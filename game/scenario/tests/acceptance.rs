@@ -1157,7 +1157,7 @@ fn inherited_save_and_capsule_output_is_journaled_before_lines() {
     recorder.observe(&replayed).unwrap();
     let from_capsule = Scenario::new(
         "capsule output",
-        Start::capsule(&recorder.finish(), 1, identity),
+        Start::capsule(&recorder.finish().unwrap(), 1, identity),
     )
     .expect(Expect::Cue {
         kind: "roar".into(),
@@ -1185,7 +1185,7 @@ fn inherited_capsule_output_is_visible_by_its_original_tick() {
     recorder.observe(&sim).unwrap();
     let report = Scenario::new(
         "capsule pending output",
-        Start::capsule(&recorder.finish(), 1, identity),
+        Start::capsule(&recorder.finish().unwrap(), 1, identity),
     )
     .expect(Expect::Cue {
         kind: "roar".into(),
@@ -1409,7 +1409,7 @@ fn capsule_message_pointer_and_release_starts_run() {
         sim.step(1);
         recorder.observe(&sim).unwrap();
     }
-    let start = Start::capsule(&recorder.finish(), 2, identity)
+    let start = Start::capsule(&recorder.finish().unwrap(), 2, identity)
         .view(ViewStart::new(3, 100.0, 100.0, 1.0))
         .player(PlayerStart::new(Player(0), &["right"]));
     let report = Scenario::new("capsule inputs", start)

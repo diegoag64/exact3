@@ -559,7 +559,7 @@ pub fn exercise_state_boundaries() {
     let mut recorder = exact_game_replay::Recorder::start(&recorded, 1).unwrap();
     recorded.step(1);
     recorder.observe(&recorded).unwrap();
-    let capsule = recorder.finish();
+    let capsule = recorder.finish().unwrap();
     let mut replay =
         exact_game_replay::Replay::open::<GuideGame>(&capsule, Identity::default()).unwrap();
     replay.step_to(recorded.tick()).unwrap();

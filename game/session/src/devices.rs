@@ -8,7 +8,7 @@
 use crate::panicked;
 #[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
 use crate::refusal::make_data;
-use crate::{refusal, Refusal, Seed, Session};
+use crate::{Refusal, Seed, Session};
 pub use data::{At, DeviceEvent, Held, Pad};
 use exact_game_core::{InputEvent, InputKind as K, Lifetime, Player, Pointer};
 use exact_game_core::{PointerPhase as Phase, Sim, Tick};
@@ -242,6 +242,15 @@ pub(crate) fn forget(s: &mut Session) {
     }
 }
 
+/// The world is due to be reconciled with the device rules, if they are installed.
+pub(crate) fn due(s: &mut Session) {
+    if s.sim.is_some() && s.devices.is_some() {
+        if let Ok(rules) = s.rules() {
+            rules.due = true;
+        }
+    }
+}
+
 /// Called after each rewind (`rewound`: the hub starts over from what the devices
 /// hold now) and before each tick: reconciles the world if it is due.
 pub(crate) fn restored(s: &mut Session, rewound: bool) -> Result<(), Refusal> {
@@ -324,13 +333,17 @@ impl Session {
     }
 
     /// Admits what the hub made of an event, at the tick it was stamped with, and
-    /// then, if the world is due, what reconciling it with the hub makes.
+    /// then, if the world is due, what reconciling it with the hub makes. While a tape
+    /// supplies the world's inputs it admits nothing, and the world stays due.
     fn admit(&mut self) -> Result<(), Refusal> {
+        if self.supplied && !self.seeded(Seed::SupplyReconciles) {
+            self.rules()?.out.clear();
+            return Ok(());
+        }
         loop {
             let mut out = std::mem::take(&mut self.rules()?.out);
             for event in out.drain(..) {
-                let admitted = self.sim_mut().input(event);
-                admitted.map_err(refusal::refused_error)?;
+                self.queue(event)?;
                 self.nudged = true;
             }
             let (at, rules) = (self.stamp(), self.rules()?);

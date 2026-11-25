@@ -354,6 +354,7 @@ impl Sim {
         }
         let outbox = w.outbox.borrow();
         hash.u64(digest(scratch, |s| self.pending().hash_encode(s)));
+        self.input.hash_moves(&mut hash, scratch);
         if w.store.work().fault(Fault::HashCoversOutbox) {
             hash.u64(digest(scratch, |s| outbox.messages.encode(s)));
             hash.u64(digest(scratch, |s| outbox.cues.encode(s)));
@@ -388,7 +389,9 @@ impl Sim {
     /// alike in pages of 64 rows and of 512.
     ///
     /// It is computed when asked, never by a step, and costs the pages written
-    /// since the last one: each page caches the sum of its rows' hashes.
+    /// since the last one: each page caches the sum of its rows' hashes. Held pointer
+    /// moves additionally sort by player and view and encode once per hash; an empty
+    /// held list adds no bytes or allocation.
     #[track_caller]
     pub fn hash(&self) -> u64 {
         self.digest(true, Location::caller())
@@ -469,7 +472,12 @@ impl Sim {
             });
         }
         let outbox = world.outbox.borrow();
-        w.section(|w| self.pending().encode(w));
+        w.section(|w| {
+            self.pending().encode(w);
+            if !self.input.moves.is_empty() {
+                self.input.moves.encode(w);
+            }
+        });
         w.section(|w| outbox.messages.encode(w));
         w.section(|w| outbox.cues.encode(w));
         w.u64(outbox.digest);
@@ -677,7 +685,7 @@ impl Sim {
             } else {
                 content_args
             };
-        let mut pending = Pending::read(p.input, p.version)?;
+        let (mut pending, moves) = Pending::read(p.input, p.version)?;
         let resources = match schema.registration.content_ops {
             Some(ops) => Some(
                 (ops.load)(&schema, &*content_args, source, &p.resources, &pending)
@@ -757,6 +765,7 @@ impl Sim {
             args.0 = tick;
         }
         sim.input.pending = pending;
+        sim.input.moves = moves;
         sim.args_paused = sim.pause_value(&*sim.args);
         sim.refresh_pause();
         sim.rebuild_derived();
@@ -1175,7 +1184,7 @@ fn prepare<const REPORT: bool>(
     } else {
         argument(p.content_args)?
     };
-    let mut pending = Pending::read(p.input, p.version)?;
+    let (mut pending, moves) = Pending::read(p.input, p.version)?;
     for bytes in pending.arguments() {
         if fault != 7 {
             *bytes = argument(bytes)?;
@@ -1314,7 +1323,12 @@ fn prepare<const REPORT: bool>(
     for (_, _, _, bytes) in columns.iter().chain(&resources) {
         w.bytes(bytes);
     }
-    w.section(|w| pending.encode(w));
+    w.section(|w| {
+        pending.encode(w);
+        if !moves.is_empty() {
+            moves.encode(w);
+        }
+    });
     w.bytes(p.messages);
     w.bytes(p.cues);
     w.u64(p.digest);

@@ -12,6 +12,18 @@ exact_game_web::calls! {
     record(s) -> u32 = record_bytes(s);
 }
 
+// Built only for the readings of what a history and a rolling recorder add (`reading.mjs`).
+#[cfg(any(replay_page = "history", replay_page = "rolling"))]
+exact_game_web::calls! {
+    under(s) -> u32 = match script::under() {
+        Some(bytes) => {
+            s.output = bytes;
+            0
+        }
+        None => 1,
+    };
+}
+
 /// Plays the capsule in the session's bytes, binary or text, from its start to its end and
 /// returns the world's hash; a refusal's receipt (its code and arguments) is written to the
 /// session's output, and the call returns zero. A delivery refuses the text form.

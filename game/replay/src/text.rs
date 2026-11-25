@@ -175,6 +175,7 @@ impl Capsule {
                     scalar()?
                 ),
                 30 => format!("checkpoint {}", hex(b)),
+                41 if !crate::fault!(self, CrashMarkerOptional) => "crashed".into(),
                 255 => format!("end {}", scalar()?),
                 _ => format!("optional {} {}", p.tag, hex(b)),
             };
@@ -256,6 +257,7 @@ impl Capsule {
                     Some(4) => (4, true, data::encode(&parse::<u32>(Some(rest))?)),
                     Some(tag) => (tag, true, data::encode(&parse::<u64>(Some(rest))?)),
                     None if key == "checkpoint" => (30, false, payload(&w, rest)?),
+                    None if key == "crashed" && rest.is_empty() => (41, true, vec![]),
                     None if key == "end" => (255, true, data::encode(&parse::<u64>(Some(rest))?)),
                     None if key == "optional" => {
                         let (tag, bytes) =

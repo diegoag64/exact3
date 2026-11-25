@@ -555,6 +555,7 @@ fn case_7_save_and_schema_pins_hold_with_the_content_variant() {
     let header = exact_game_replay::Recorder::start(&sim, 60)
         .unwrap()
         .finish()
+        .unwrap()
         .header()
         .clone();
     sim.step(600);

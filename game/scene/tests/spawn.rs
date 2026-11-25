@@ -263,7 +263,7 @@ fn the_spawned_worlds_hash_survives_a_save_a_restore_and_a_replay() {
     restored.restore(&checkpoint).unwrap();
     restored.step(6);
     assert_eq!(restored.hash(), hash, "a restore");
-    let capsule = recorder.finish();
+    let capsule = recorder.finish().unwrap();
     let mut replay =
         Replay::open_with::<probe::G>(&capsule, Identity::default(), &source, &[]).unwrap();
     replay.step_to(exact_game_core::Tick(6)).unwrap();

@@ -226,7 +226,8 @@ pub(crate) fn refused_error(error: Refused) -> Refusal { match error {
 #[path = "../tests/unit/refusal.rs"]
 mod tests;
 
-fn content_error(error: exact_game_core::data::refusal::Fragment) -> Refusal {
+/// A refusal of the core's, the content's or a tape's, carried as itself.
+pub(crate) fn content_error(error: exact_game_core::data::refusal::Fragment) -> Refusal {
     Refusal {
         #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
         code: error.data.code,

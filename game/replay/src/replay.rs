@@ -1,6 +1,8 @@
 use crate::{
     capsule::{schema, shapes},
-    cause, fault, refusal, Capsule, Error, Recorder,
+    cause, fault,
+    keeper::Keeper,
+    refusal, Capsule, Error, Recorder,
 };
 use exact_game_core::{
     Checkpoint, Content, Delivery, Game, Identity, LoadError, Outbound, Policy, Sim, Tick,
@@ -45,7 +47,7 @@ pub fn replay_recording<G: Game>(capsule: &Capsule, identity: Identity) -> Resul
         replay.sim.step(1);
         recorder.observe(&replay.sim)?;
     }
-    Ok(recorder.finish())
+    recorder.finish()
 }
 
 /// Playback owns its mutations. A backward seek opens a new history; a new
@@ -53,11 +55,8 @@ pub fn replay_recording<G: Game>(capsule: &Capsule, identity: Identity) -> Resul
 pub struct Replay {
     pub(crate) capsule: Capsule,
     sim: Sim,
-    /// Kept checkpoints in tick order, each once; the start's is first.
-    checkpoints: Vec<(Tick, Checkpoint)>,
-    /// Ticks between kept boundaries: a multiple of the hash interval, doubled at each
-    /// release.
-    spacing: u64,
+    /// Kept checkpoints, on a spacing that is a multiple of the hash interval.
+    keeper: Keeper,
     load: fn(&[u8], Option<&Content>) -> Result<Sim, LoadError>,
     source: Option<Content>,
     pub(crate) ticks_stepped: u64,
@@ -168,7 +167,12 @@ impl Replay {
         if sim.tick() != h.start_tick {
             return Err(refusal::starting_tick());
         }
-        let checkpoints = vec![(sim.tick(), sim.checkpoint())];
+        let spacing = if fault!(_options, UnalignedSpacing) {
+            CHECKPOINT_INTERVAL
+        } else {
+            CHECKPOINT_INTERVAL.div_ceil(h.hash_every) * h.hash_every
+        };
+        let keeper = Keeper::new(sim.tick(), sim.checkpoint(), spacing, CHECKPOINT_CAP);
         let good = sim.checkpoint();
         // Each record's events are admitted alone, as if queued at the start: one probe,
         // restored to the start after each record that queued any.
@@ -202,12 +206,7 @@ impl Replay {
         Ok(Self {
             capsule: capsule.clone(),
             sim,
-            checkpoints,
-            spacing: if fault!(_options, UnalignedSpacing) {
-                CHECKPOINT_INTERVAL
-            } else {
-                CHECKPOINT_INTERVAL.div_ceil(h.hash_every) * h.hash_every
-            },
+            keeper,
             load,
             source: _options.source,
             ticks_stepped: 0,
@@ -285,17 +284,30 @@ impl Replay {
             if r.hash.is_some() {
                 self.good = self.sim.checkpoint();
             }
-            let tick = self.sim.tick();
-            if r.hash.is_some()
-                && (tick.0 - self.capsule.header.start_tick.0).is_multiple_of(self.spacing)
-            {
-                if let Err(at) = self.kept(tick) {
-                    let checkpoint = self.sim.checkpoint();
-                    self.keep(at, tick, checkpoint);
-                }
+            if r.hash.is_some() {
+                self.keeper.thins = !fault!(self, KeepReplayCheckpoints);
+                let (tick, sim) = (self.sim.tick(), &mut self.sim);
+                self.keeper.offer(tick, || sim.checkpoint());
             }
         }
         Ok(())
+    }
+    /// Plays the capsule to its end, then the events it carries for the end tick, which did
+    /// not finish where it was recorded (`Recorder::crashed`), and that tick: a capsule a
+    /// panic left reaches the same panic, refused as E0980.
+    pub fn step_pending(&mut self) -> Result<(), Error> {
+        self.step_to(self.capsule.end_tick())?;
+        for e in &self.capsule.pending {
+            self.sim.input(e.clone()).map_err(cause::call)?;
+        }
+        let tick = self.sim.tick().0;
+        let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.sim.step(1)));
+        step.map_err(|_| {
+            self.sim = self.good.open();
+            let e = refusal::callback_panicked(tick);
+            self.halted = Some(e.clone());
+            e
+        })
     }
     /// Forward seek plays continuously. Backward seek starts a new history from
     /// the nearest retained or recorded checkpoint, retaining its pending output.
@@ -307,7 +319,7 @@ impl Replay {
         self.step_to(target)
     }
     fn restore_nearest(&mut self, target: Tick) -> Result<(), Error> {
-        let kept = self.checkpoints[at_or_before(&self.checkpoints, target)].0;
+        let kept = self.keeper.before(target).0;
         let saved = &self.capsule.checkpoints;
         let saved = saved
             .get(at_or_before(saved, target))
@@ -318,19 +330,17 @@ impl Replay {
             if r.hash != Some(loaded.hash()) || r.emitted != Some(loaded.emitted_digest()) {
                 return Err(refusal::checkpoint_hash());
             }
-            let start = self.capsule.header.start_tick.0;
-            if (tick.0 - start).is_multiple_of(self.spacing) || fault!(self, SavedOffSpacing) {
+            if self.keeper.due(*tick) || fault!(self, SavedOffSpacing) {
                 let checkpoint = loaded.checkpoint();
-                match self.kept(*tick) {
-                    Ok(at) => self.checkpoints[at].1 = checkpoint,
-                    Err(at) => self.keep(at, *tick, checkpoint),
+                self.keeper.thins = !fault!(self, KeepReplayCheckpoints);
+                match self.keeper.find(*tick) {
+                    Ok(at) => self.keeper.list[at].1 = checkpoint,
+                    Err(at) => self.keeper.keep(at, *tick, checkpoint),
                 }
             }
             self.sim = loaded;
         } else {
-            self.sim = self.checkpoints[at_or_before(&self.checkpoints, target)]
-                .1
-                .open();
+            self.sim = self.keeper.before(target).1.open();
         }
         self.good = self.sim.checkpoint();
         self.halted = None;
@@ -345,31 +355,16 @@ impl Replay {
     pub(crate) fn save_at(&mut self, target: Tick) -> Result<Vec<u8>, Error> {
         self.bounds(target)?;
         if fault!(self, SearchFromStart) {
-            self.sim = self.checkpoints[0].1.open();
+            self.sim = self.keeper.list[0].1.open();
         } else {
             self.restore_nearest(target)?;
         }
         self.step_to(target)?;
         Ok(self.sim.save())
     }
-    /// Where a checkpoint at `tick` is kept, or where it would be.
-    fn kept(&self, tick: Tick) -> Result<usize, usize> {
-        self.checkpoints.binary_search_by_key(&tick, |(t, _)| *t)
-    }
-    /// Keeps a checkpoint at its place, then releases checkpoints by [`CHECKPOINT_CAP`]'s rule.
-    fn keep(&mut self, at: usize, tick: Tick, checkpoint: Checkpoint) {
-        self.checkpoints.insert(at, (tick, checkpoint));
-        let start = self.capsule.header.start_tick.0;
-        while self.checkpoints.len() > CHECKPOINT_CAP && !fault!(self, KeepReplayCheckpoints) {
-            self.spacing = self.spacing.saturating_mul(2);
-            let spacing = self.spacing;
-            self.checkpoints
-                .retain(|(t, _)| (t.0 - start).is_multiple_of(spacing));
-        }
-    }
     #[cfg(test)]
     pub(crate) fn kept_checkpoints(&self) -> Vec<Tick> {
-        self.checkpoints.iter().map(|(t, _)| *t).collect()
+        self.keeper.list.iter().map(|(t, _)| *t).collect()
     }
     /// A new history with captured output; refuses takeover while playback is halted.
     pub fn take_over(mut self) -> Result<Sim, Error> {

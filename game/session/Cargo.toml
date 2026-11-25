@@ -17,3 +17,4 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(web_seed_linked)', 'cfg(we
 
 [dev-dependencies]
 exact-game-drift.workspace = true
+exact-game-replay.workspace = true

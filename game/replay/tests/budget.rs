@@ -24,7 +24,12 @@ impl Game for Heavy {
 /// A world of `Heavy` whose recording starts `room` bytes under the limit.
 fn heavy(room: usize) -> Sim {
     let small = Sim::new::<Heavy>(0, 9, Identity::default()).unwrap();
-    let base = Recorder::start(&small, 1).unwrap().finish().encode().len();
+    let base = Recorder::start(&small, 1)
+        .unwrap()
+        .finish()
+        .unwrap()
+        .encode()
+        .len();
     let len = MAX_CAPSULE_BYTES - base - room;
     Sim::new::<Heavy>(len as u32, 9, Identity::default()).unwrap()
 }

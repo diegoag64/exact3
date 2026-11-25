@@ -381,7 +381,7 @@ impl Rollback {
         if r.capsule.end_tick() != self.sim.tick() && r.full.is_none() {
             return Err(refusal::unconfirmed());
         }
-        Ok(r.finish())
+        r.finish()
     }
 }
 

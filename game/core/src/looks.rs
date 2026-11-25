@@ -44,7 +44,6 @@ impl<L: Look> LookValue for Buffer<L> {
 }
 
 /// A row's value and value before, as the look `L`.
-#[inline(always)]
 fn typed<'r, L: Look>(
     (value, before): (&'r dyn Any, Option<&'r dyn Any>),
 ) -> Option<(&'r L, Option<&'r L>)> {

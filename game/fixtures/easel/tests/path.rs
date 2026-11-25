@@ -285,7 +285,7 @@ fn capsule(baked: PathBuf) -> Vec<u8> {
             .observe(session.sim().expect("a world"))
             .expect("observed");
     }
-    recorder.finish().encode()
+    recorder.finish().unwrap().encode()
 }
 
 /// Law 1's capsule: one recorded across a repainted picture holds the same

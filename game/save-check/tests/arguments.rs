@@ -136,3 +136,27 @@ fn seeded_sealed_arguments_are_refused() {
 fn seeded_queued_arguments_are_refused() {
     assert!(accept::<2>().is_err());
 }
+/// A move a host holds for the next tick is in the save's input section after the queue;
+/// a save that is migrated keeps it, as a load of its own identity does.
+#[test]
+fn a_held_move_survives_a_migrated_load() {
+    let mut s = Sim::new::<old::Old>(old::Args { rate: 3 }, 0, OLD).unwrap();
+    s.step(1);
+    let held = InputEvent {
+        at: Tick(1),
+        player: Player(0),
+        kind: InputKind::Pointer(Pointer {
+            position: [9, 0],
+            view_size: [64, 64],
+            view: 0,
+            phase: PointerPhase::Move,
+            ray: None,
+        }),
+    };
+    s.held_moves().push(held.clone());
+    let mut now = Sim::load::<Current<0>>(&s.save()).unwrap();
+    assert_eq!(now.held_moves(), &vec![held.clone()]);
+    let mut again = Sim::load::<Current<0>>(&now.save()).unwrap();
+    assert_eq!(again.held_moves(), &vec![held]);
+    assert_eq!(now.hash(), again.hash());
+}

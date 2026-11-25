@@ -25,7 +25,7 @@ fn capsule(source: &Content) -> Capsule {
         sim.step(1);
         recorder.observe(&sim).unwrap();
     }
-    recorder.finish()
+    recorder.finish().unwrap()
 }
 fn acceptance(seed: bool) {
     let source = Content::default();

@@ -77,7 +77,7 @@ fn run(seed: u32, grid: &str, seeds: Seeds) -> (u64, Vec<u8>, Vec<u8>) {
         sim.step(1);
         recorder.observe(&sim).expect("observed");
     }
-    (sim.hash(), sim.save(), recorder.finish().encode())
+    (sim.hash(), sim.save(), recorder.finish().unwrap().encode())
 }
 
 #[test]

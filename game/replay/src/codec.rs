@@ -183,6 +183,20 @@ impl Capsule {
                 bytes: bytes.clone(),
             });
         }
+        if self.crashed && !crate::fault!(self, CrashUnmarked) {
+            out.push(Part {
+                tag: 41,
+                required: true,
+                bytes: vec![],
+            });
+        }
+        if !self.pending.is_empty() {
+            out.push(Part {
+                tag: 40,
+                required: false,
+                bytes: data::encode(&FrameData(0, self.pending.clone())),
+            });
+        }
         out
     }
     pub fn encode(&self) -> Vec<u8> {
@@ -226,6 +240,7 @@ impl Capsule {
         let mut headers: [Option<Vec<u8>>; 14] = Default::default();
         let (mut records, mut checkpoints, mut starting_save) =
             (Vec::<Record>::new(), Vec::<(Tick, Vec<u8>)>::new(), None);
+        let (mut pending, mut crashed) = (None, false);
         let mut chain_seen = true;
         for p in all {
             let tag = p.tag;
@@ -295,8 +310,12 @@ impl Capsule {
                         Err(at) => checkpoints.insert(at, (tick, p.bytes)),
                     }
                 }
+                41 if p.required && p.bytes.is_empty() && !crashed => crashed = true,
+                40 if !p.required && pending.is_none() && crashed => {
+                    pending = Some(frame_data(&p.bytes, &_options)?.1)
+                }
                 255 => {}
-                _ if p.required || matches!(tag, 1..=13 | 20..=25 | 30 | 255..=511) => {
+                _ if p.required || matches!(tag, 1..=13 | 20..=25 | 30 | 40 | 41 | 255..=511) => {
                     return Err(refusal::unknown_part(tag))
                 }
                 _ => {}
@@ -329,6 +348,8 @@ impl Capsule {
             records,
             checkpoints,
             original: Some(bytes.to_vec()),
+            crashed,
+            pending: pending.unwrap_or_default(),
         };
         capsule.validate(&_options)?;
         Ok(capsule)

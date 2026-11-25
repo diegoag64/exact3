@@ -18,7 +18,7 @@ macro_rules! refusals {
 
 // The web build reads this declaration to emit the same templates and argument names.
 refusals! {
-    capsule_size(len: usize, limit: usize) = "E0900": "a capsule of {len} bytes is over the limit of {limit}; record one with fewer saved checkpoints, or in parts";
+    capsule_size(len: usize, limit: usize) = "E0900": "a capsule of {len} bytes is over the limit of {limit}; record or export a shorter span, or keep fewer saved checkpoints";
     malformed(cause: Fragment) = "E0901": "{cause}";
     format() = "E0902": "unknown capsule format; use a reader for this version";
     suffix() = "E0903": "bytes after the end record; remove the suffix";
@@ -129,4 +129,13 @@ refusals! {
     input_print(name: String, print: u64, tag: u32) = "E0508": "capsule input `{name}` ({print:#018x}) is not this build's input at tag {tag}: it was renamed, or exchanged with another of its shape; use the recorded build";
     input_print_id(print: u64, tag: u32) = "E0509": "capsule input {print:#018x} is not this build's input at tag {tag}: it was renamed, or exchanged with another of its shape; use the recorded build";
     unprinted() = "E0510": "the capsule's inputs carry no fingerprints of their names, being written before them, and it or this build holds no names to compare; open it in a native or development build, or record it again";
+    claim_start() = "E0511": "a claim records a new world from tick zero, holding and queuing no input; start the recorder before the first tick";
+    claim_content(tick: u64) = "E0512": "a claim's inputs are a player's alone: the content edit queued at tick {tick} is refused; record the claim with the content its build ships";
+    claim_arguments(tick: u64) = "E0513": "a claim's inputs are a player's alone: the arguments queued at tick {tick} change more than its pause field; record it under `history` or `rolling`";
+    detached() = "E0514": "this recorder was detached from its world and records no more; take its capsule, and start a new recorder to record";
+    spill_none(bytes: usize) = "E0515": "the history's input archive is past {bytes} bytes and it has no sink to spill to; give it a sink, or record under `rolling`";
+    spill_failed(at: u64) = "E0516": "the history's sink failed a write at offset {at}; what the history holds replays: take its capsule, and start a new history with a sink that writes";
+    sink_read(at: u64) = "E0517": "the history's sink did not read back the bytes it wrote at offset {at}; give the history the sink it wrote to";
+    supplied(at: u64) = "E0518": "a capsule supplies this world's inputs, so the live event for tick {at} is refused; take the capsule's supply away to play";
+
 }

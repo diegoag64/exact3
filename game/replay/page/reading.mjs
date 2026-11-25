@@ -36,8 +36,8 @@ const env = {
   CARGO_ENCODED_RUSTFLAGS: [...remaps.map(([a, b]) => `--remap-path-prefix=${a}=${b}`), ...NIGHTLY_RUSTC].join('\x1f'),
   CARGO_PROFILE_RELEASE_STRIP: 'debuginfo', CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z',
 };
-async function built(pkg) {
-  output(['cargo', 'build', '--manifest-path', 'game/Cargo.toml', '-p', pkg, '--target', 'wasm32-unknown-unknown', '--release', '--locked', ...NIGHTLY_CARGO], env);
+async function built(pkg, extra = []) {
+  output(['cargo', 'build', '--manifest-path', 'game/Cargo.toml', '-p', pkg, '--target', 'wasm32-unknown-unknown', '--release', '--locked', ...NIGHTLY_CARGO, ...extra], env);
   const named = await readFile(`${target}/wasm32-unknown-unknown/release/${pkg.replaceAll('-', '_')}.wasm`);
   const counted = ledger(named), stripped = stripNames(named);
   return { raw: stripped.length, brotli: brotliCompressSync(stripped).length, counted, stripped, exports: (await WebAssembly.compile(stripped)) };
@@ -84,8 +84,34 @@ const functions = [...new Set([...before.keys(), ...after.keys()])]
 const rows = Object.fromEntries([...new Set([...Object.keys(page.counted.rows), ...Object.keys(check.counted.rows)])].sort()
   .map(row => [row, (check.counted.rows[row] ?? 0) - (page.counted.rows[row] ?? 0)]).filter(([, n]) => n));
 const kinds = functions.reduce((m, f) => ({ ...m, [f.kind]: (m[f.kind] ?? 0) + f.bytes }), {});
+// What a recording under `history` and under `rolling` adds to the check page, which links a
+// recorder already: the check page built again with one call more, which records the kept
+// session through a history or a rolling recorder (`src/script.rs`), its flag given to the
+// check page alone, so nothing else is built again. Each capsule it makes is replayed by the
+// same page's reader to the kept session's hash; the seed `drop`, a history that drops the
+// last press, must replay elsewhere.
+const recordUnder = async (kind, flags = []) => {
+  const cfg = ['--cfg', `replay_page="${kind}"`, ...flags].map(f => JSON.stringify(f)).join(', ');
+  const flag = `profile.release.package.exact-game-replay-page.rustflags=[${cfg}]`;
+  const read = await built('exact-game-replay-page', ['-Zprofile-rustflags', '--config', flag]);
+  const { instance: { exports: y } } = await WebAssembly.instantiate(read.stripped, {});
+  const s = y.session_new(0, 0n);
+  assert.equal(y.under(s), 0, `the check page records the kept session under ${kind}`);
+  const made = Buffer.from(new Uint8Array(y.memory.buffer, y.output(s), y.output_len(s)));
+  const at = y.allocate(s, made.length);
+  new Uint8Array(y.memory.buffer, at, made.length).set(made);
+  return { read, hash: BigInt.asUintN(64, y.replay(s)) };
+};
+const under = {};
+for (const kind of ['history', 'rolling']) {
+  const { read, hash } = await recordUnder(kind);
+  assert.equal(hash, END, `the check page's ${kind} capsule replays to the kept session's hash`);
+  under[kind] = { raw: read.raw - check.raw, brotli: read.brotli - check.brotli };
+}
+const dropped = await recordUnder('history', ['--cfg', 'replay_page_drop']);
+assert.notEqual(dropped.hash, END, 'the seed that drops a press is refused: its capsule replays to the kept hash');
 console.log(JSON.stringify({
-  toolchain: NIGHTLY, contract: { end: '0x' + END.toString(16), recorded: recorded.length, kept: kept.length }, page: { raw: page.raw, brotli: page.brotli }, check: { raw: check.raw, brotli: check.brotli },
+  toolchain: NIGHTLY, under, contract: { end: '0x' + END.toString(16), recorded: recorded.length, kept: kept.length }, page: { raw: page.raw, brotli: page.brotli }, check: { raw: check.raw, brotli: check.brotli },
   adds: { raw: check.raw - page.raw, brotli: check.brotli - page.brotli }, kinds, rows,
   functions: functions.slice(0, shown), removed: functions.filter(f => f.bytes < 0).slice(-shown),
 }, null, 1));

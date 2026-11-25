@@ -74,6 +74,8 @@ pub enum InputFault {
     FoldStreamOrder,
     FoldOwnsContacts,
     ReverseStream,
+    HashOmitsHeldMoves,
+    AdmissionKeepsHeldMove,
 }
 
 /// What happened.
@@ -156,8 +158,10 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    /// The pending input a save holds, and the moves its host held, which follow it only
+    /// when there are any.
     #[inline(never)]
-    pub(crate) fn read(bytes: &[u8], version: u32) -> Result<Self, DecodeError> {
+    pub(crate) fn read(bytes: &[u8], version: u32) -> Result<(Self, Vec<InputEvent>), DecodeError> {
         let r = &mut Reader::new(bytes);
         let pending = if version == 3 {
             Self {
@@ -168,8 +172,12 @@ impl Pending {
         } else {
             Self::decode(r)?
         };
+        let moves = match r.is_empty() {
+            true => vec![],
+            false => Vec::decode(r)?,
+        };
         r.finish()?;
-        Ok(pending)
+        Ok((pending, moves))
     }
     pub(crate) fn hash_encode(&self, w: &mut Writer) {
         self.held.encode(w);
@@ -205,6 +213,15 @@ impl Pending {
 }
 
 impl crate::Sim {
+    /// Each contact's last pointer move for the next tick, which a host holds here until
+    /// a tick runs and then queues (LLP 1183.008.000 W2). It is pending state of the world:
+    /// a save, a checkpoint and a fork hold it, and a load or a restore gives it back,
+    /// still held. No tick admits what is here. The hash covers these moves in player
+    /// and view order; an admitted pointer consumes its held slot for the same tick.
+    pub fn held_moves(&mut self) -> &mut Vec<InputEvent> {
+        &mut self.input.moves
+    }
+
     /// What input holds between ticks, as the events that make it, stamped with the
     /// next tick: each player's actions down (`Pressed`) and axes at their values
     /// (`Axis`), each contact (`Pointer`, `Down` in its view, at no position), then
@@ -244,6 +261,8 @@ impl crate::Sim {
 #[derive(Clone, Default)]
 pub struct Input {
     pub(crate) pending: Pending,
+    /// Each contact's last move for the next tick, which its host holds ([`Sim::held_moves`]).
+    pub(crate) moves: Vec<InputEvent>,
     tick: Tick,
     pressed: Vec<Edge>,
     /// How this tick read each action that was pressed and released before it:
@@ -312,9 +331,48 @@ impl Input {
         &mut self.pending.presses
     }
 
+    pub(crate) fn hash_moves(&self, hash: &mut crate::data::Hasher, scratch: &mut Writer) {
+        #[cfg(debug_assertions)]
+        if self.fault == Some(InputFault::HashOmitsHeldMoves) {
+            return;
+        }
+        if self.moves.is_empty() {
+            return;
+        }
+        let key = |e: &InputEvent| {
+            let view = match &e.kind {
+                InputKind::Pointer(p) => p.view,
+                _ => {
+                    unreachable!("a held move must be a pointer; queue other input with Sim::input")
+                }
+            };
+            (e.player, view)
+        };
+        let mut moves: Vec<_> = self.moves.iter().collect();
+        crate::data::shared_sort_by(&mut moves, |a, b| key(a).cmp(&key(b)));
+        scratch.clear();
+        scratch.len(moves.len());
+        for event in moves {
+            event.encode(scratch);
+        }
+        hash.bytes(scratch.as_bytes());
+    }
+
     /// Queues an event behind the ones for its tick and before any for a later
     /// one. Returns how many changes of arguments are queued before it.
     pub(crate) fn push(&mut self, event: InputEvent) -> usize {
+        let consumes = true;
+        #[cfg(debug_assertions)]
+        let consumes = consumes && self.fault != Some(InputFault::AdmissionKeepsHeldMove);
+        if consumes && !self.moves.is_empty() {
+            if let InputKind::Pointer(pointer) = &event.kind {
+                self.moves.retain(|held| {
+                    held.at != event.at
+                        || held.player != event.player
+                        || !matches!(&held.kind, InputKind::Pointer(p) if p.view == pointer.view)
+                });
+            }
+        }
         let queue = &mut self.pending.queue;
         let at = queue.partition_point(|queued| queued.at <= event.at);
         let arguments = |queued: &&InputEvent| matches!(queued.kind, InputKind::Arguments(_));

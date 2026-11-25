@@ -463,6 +463,7 @@ impl Renderer {
 
     /// Whether the simulation is another, or its look store started over (a
     /// restore, a load), since the renderer last read it.
+    #[inline(always)]
     fn starts_over(&self, sim: &Sim) -> bool {
         self.lifetime.as_ref() != Some(sim.lifetime()) || sim.looks().starts_over(self.serial)
     }
@@ -1098,6 +1099,36 @@ impl Renderer {
             self.read(sim, &mut views.iter().map(|view| &**view));
         };
         sim.advance_views(views, n, settings, &mut read)
+    }
+
+    /// As [`Renderer::advance`], with `around` called before and after each tick
+    /// ([`Sim::advance_around`]): a host with a tape presents what one without presents.
+    /// It is apart from `advance`, and generic over `around`, so a host with no tape
+    /// compiles none of it.
+    pub fn advance_around(
+        &mut self,
+        sim: &mut Sim,
+        views: &mut [&mut View],
+        n: u64,
+        settings: &Settings,
+        around: &mut impl FnMut(&mut Sim, bool) -> bool,
+    ) -> PresentReport {
+        let over = self.starts_over(sim) && !self.fault(RenderFault::AdvanceUnread);
+        if over {
+            for view in views.iter_mut() {
+                sim.prepare_view(view, settings);
+            }
+            self.read(sim, &mut views.iter().map(|view| &**view));
+        }
+        let last = sim.tick().0 + n;
+        let mut read = |sim: &Sim, views: &mut [&mut View]| {
+            let skipped = sim.tick().0 != last && self.fault(RenderFault::ViewsRunOnce);
+            for view in views.iter_mut().filter(|_| !skipped) {
+                sim.view(view, settings);
+            }
+            self.read(sim, &mut views.iter().map(|view| &**view));
+        };
+        sim.advance_around(views, n, settings, &mut read, around)
     }
 
     /// Forgets a view: its overlay's records, their payloads and pose slots, and

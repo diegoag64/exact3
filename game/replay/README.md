@@ -77,6 +77,58 @@ retain undelivered messages and cues: a new `Delivery` receives those once,
 including output captured before the new boundary. The old delivery is refused.
 `take_over` returns a result because halted playback cannot be taken over.
 
+## A history and the recording rule
+
+A host records through `Recorder::under(sim, policy)` a tick a call (LLP 1183.008.000
+W2): each event through `input`, then `before` and `observe` around each tick. A
+session runs several ticks a call and hands each to its tape (`Session::tape`), so
+the capsule is the same as one tick a call. Every policy hashes each 64 ticks, and
+refuses a content edit at the door before the world queues it (`E0965`) until a
+capsule carries a content timeline (LLP 1183.004 K34).
+
+- `Policy::History` keeps every frame from a starting save.
+- `Policy::claim::<G>(pause)` keeps the whole run from tick zero with no starting save,
+  and refuses a content frame (`E0512`) and arguments that change more than the pause
+  field (`E0513`) at the door, before the world queues them; a recorder started past
+  tick zero, or on a world that holds or queues input, is refused (`E0511`).
+- `Policy::Rolling { every }` keeps two saves `every` ticks apart, the frames since the
+  older, which is its start, and the saved checkpoints after it.
+
+A pointer's rule is the session's, taped or not: it admits each contact's down, up and
+cancel, and its last move before a tick runs; a down, up or cancel follows its own
+contact's held move and no other's; a paused session holds the moves. The device rules
+make no move outside a contact; one a host queues itself is queued, and no tick admits it. The recorder applies no rule of its own: what it stores is what
+the world queued, so it is what the tick admitted. A starting save holds what the world
+had queued, so input given before a recorder starts is in its capsule. `before` takes
+the queued events, so a panic in the tick leaves them recorded. `detach` releases the
+world's input log, after which the recorder refuses to record (`E0514`) and exports
+what it holds; a session detaches a tape it replaces or takes away. `Supply` is a
+capsule supplying a world's inputs: it queues each tick's recorded frames, checks each
+recorded hash, and refuses every live event (`E0518`); a session it supplies admits and
+reconciles nothing of its devices until it is taken away.
+
+`History` is a recorder under `Policy::History` with a keeper of checkpoints, the one
+`Replay` keeps with another cap: one each 64 ticks, at most `HISTORY_CAP` (256),
+thinned by halves at the bound. `at(tick)` opens the nearest earlier checkpoint and
+steps at most one spacing. The input archive past `SPILL_BYTES` (1 MiB) is written to a
+`Sink` the host supplies and read back by `at` and `capsule`; a history with no sink
+refuses the spill (`E0515`), and a sink that fails a write refuses that tick and every
+one after (`E0516`), leaving what the history holds to replay. Each chunk is kept with
+its digest: a read that fills less than its chunk, or bytes that are not the ones
+written, are refused (`E0517`); a chunk is decoded to its last byte (`E0901`). `held` reports the
+checkpoints, the archive in memory and in the sink, and in a development build the
+bytes of pages the world copied because a checkpoint shared them (each then held by a
+checkpoint alone) and the input log the newest checkpoint holds. It cannot report the
+pages two checkpoints share, the queues and outbox a capture clones, or a capability's
+snapshot. A checkpoint that alone held more than `CHECKPOINT_BYTES` (64 MiB), by that
+count, leaves the history its first checkpoint alone (`held().over`). After a panic in
+a tick, `crashed` makes a capsule from the last checkpoint kept to the last tick that
+finished, carrying the events queued for the tick that panicked; `Replay::step_pending`
+plays them and reaches the panic (`E0980`). It reads nothing of the panicked world.
+`capsule`, `crashed` and `Recorder::crashed` measure the whole of what they export and
+refuse a capsule over `MAX_CAPSULE_BYTES` (`E0900`): a shorter span of the history is
+exported instead.
+
 ## Binary and text format
 
 Version 4 starts with `EX3CAP04`. Every part is a little-endian u16 tag, a boolean
@@ -92,6 +144,8 @@ refused. Unknown optional parts are preserved byte-for-byte in their position.
 | 21, 22 | Argument or message events, each with its target tick |
 | 23–25 | Boundary world hash, emitted digest and cumulative chain |
 | 30 | Optional saved checkpoint; its tick comes from the core save reader |
+| 40 | Optional events queued for the end tick; only after tag 41 |
+| 41 | Required, empty: the end tick panicked where it was recorded, so a reader that does not know it refuses the capsule rather than play it as a clean one |
 | 256–511 | Player frame, player id equal to tag minus 256 |
 | 255 | End digest, required and last |
 

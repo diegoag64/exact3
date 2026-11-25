@@ -22,7 +22,7 @@ fn branching_restore_records_the_checkpoint_inputs() {
     s.step(1);
     s.confirm(Tick(0)).unwrap();
     r.observe(&s).unwrap();
-    let mut replay = Replay::open::<Ordered>(&r.finish(), Identity::default()).unwrap();
+    let mut replay = Replay::open::<Ordered>(&r.finish().unwrap(), Identity::default()).unwrap();
     replay.step_to(Tick(1)).unwrap();
     assert_eq!(replay.sim().hash(), s.hash());
 }
@@ -51,7 +51,7 @@ fn empty_ticks_have_no_wire_record_and_checkpoints_default_off() {
         s.step(1);
         r.observe(&s).unwrap();
     }
-    let c = r.finish();
+    let c = r.finish().unwrap();
     assert!(c.checkpoints.is_empty());
     let ticks = c.parts().iter().filter(|p| p.tag == 20).count();
     assert_eq!(ticks, 600 / c.header.hash_every as usize);
@@ -66,7 +66,7 @@ fn incompatible_chain_cadence_is_refused() {
             s.step(1);
             r.observe(&s).unwrap();
         }
-        r.finish()
+        r.finish().unwrap()
     };
     let e = first_divergence::<Ordered>(&record(1), &record(8), Identity::default()).unwrap_err();
     assert!(e.to_string().contains("interval"));
@@ -105,7 +105,8 @@ fn recorder_restarts_a_cursor_invalidated_by_restore() {
         s.confirm(Tick(0)).unwrap();
         assert_eq!(r.observe(&s).is_ok(), fault == Fault::None);
         if fault == Fault::None {
-            let mut replay = Replay::open::<Ordered>(&r.finish(), Identity::default()).unwrap();
+            let mut replay =
+                Replay::open::<Ordered>(&r.finish().unwrap(), Identity::default()).unwrap();
             replay.step_to(Tick(1)).unwrap();
             assert_eq!(replay.sim().hash(), s.hash());
         }
@@ -179,7 +180,7 @@ fn sparse(fault: Fault) -> bool {
         s.step(1);
         r.observe(&s).unwrap();
     }
-    let c = r.finish();
+    let c = r.finish().unwrap();
     c.checkpoints.is_empty()
         && c.parts().iter().filter(|p| p.tag == 20).count() == 75
         && c.parts().iter().filter(|p| p.tag == 25).count() == 75
@@ -253,7 +254,7 @@ fn a_short_final_interval_is_folded_and_checkpoints_are_validated() {
             s.step(1);
             r.observe(&s).unwrap();
         }
-        r.finish()
+        r.finish().unwrap()
     };
     let a = record(None);
     let b = record(Some(17));
@@ -395,7 +396,7 @@ fn text_uses_header_names_for_all_event_shapes() {
         s.step(1);
         r.observe(&s).unwrap();
     }
-    let mut c = r.finish();
+    let mut c = r.finish().unwrap();
     let offset = c
         .header
         .input_shapes

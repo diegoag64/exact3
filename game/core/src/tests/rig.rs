@@ -1,5 +1,6 @@
 //! Hook mutations use the same view, advance and rollback paths as acceptance.
-include!("../../tests/rig.rs");
+const TAPED: bool = false;
+include!("../../tests/rig/rig.rs");
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Fault {
@@ -154,7 +155,8 @@ seed!(
 );
 
 mod fixes {
-    include!("../../tests/rig_fixes.rs");
+    const TAPED: bool = false;
+    include!("../../tests/rig/rig_fixes.rs");
     use super::Fault;
     fn refused(fault: Fault, check: impl Fn(&dyn Fn(&mut View))) {
         check(&|_| {});
@@ -240,5 +242,17 @@ mod lens_validation {
             ))
             .is_err());
         }
+    }
+}
+
+mod taped_fixes {
+    const TAPED: bool = true;
+    include!("../../tests/rig/rig_fixes.rs");
+    #[test]
+    fn seeded_taped_pause_order_is_refused() {
+        early_pause(|_| {});
+        let refusal =
+            std::panic::catch_unwind(|| early_pause(|v| v.fault = Some(super::Fault::PauseOrder)));
+        assert!(refusal.is_err(), "the rig stepped before its view update");
     }
 }

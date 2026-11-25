@@ -910,6 +910,7 @@ dependencies = [
  "exact-game-drift",
  "exact-game-input",
  "exact-game-render-core",
+ "exact-game-replay",
  "exact-gpu-device",
 ]
 

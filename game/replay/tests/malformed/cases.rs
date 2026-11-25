@@ -56,7 +56,7 @@ pub fn valid() -> Capsule {
         .unwrap();
     sim.step(1);
     recorder.observe(&sim).unwrap();
-    recorder.finish()
+    recorder.finish().unwrap()
 }
 
 /// A capsule's parts before its end record: each tag, whether it is required, and its bytes.
@@ -292,7 +292,12 @@ pub enum Growth {
 /// A world of `Heavy` whose recording starts `room` bytes under the limit.
 fn heavy(room: i64) -> Sim {
     let small = Sim::new::<Heavy>(0, 9, Identity::default()).unwrap();
-    let base = Recorder::start(&small, 1).unwrap().finish().encode().len();
+    let base = Recorder::start(&small, 1)
+        .unwrap()
+        .finish()
+        .unwrap()
+        .encode()
+        .len();
     let len = (MAX_CAPSULE_BYTES - base) as i64 - room;
     Sim::new::<Heavy>(len as u32, 9, Identity::default()).unwrap()
 }
@@ -341,7 +346,9 @@ pub fn across_limit(growth: Growth, seed: bool) -> Result<(&'static str, u64), S
             }
         }
     }
-    let capsule = recorder.finish();
+    let capsule = recorder
+        .finish()
+        .map_err(|e| format!("its finish refused with {:?}", Some(e.code())))?;
     let bytes = capsule.encode();
     if bytes.len() > MAX_CAPSULE_BYTES {
         let text = capsule.to_text().err().map(|e| e.code());

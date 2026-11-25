@@ -193,6 +193,11 @@ pub struct Capsule {
     /// Saved checkpoints in tick order, each once.
     pub(crate) checkpoints: Vec<(Tick, Vec<u8>)>,
     pub(crate) original: Option<Vec<u8>>,
+    /// Whether the end tick panicked (`Recorder::crashed`): a required part, so a reader
+    /// that does not know it refuses the capsule rather than play it as a clean one.
+    pub(crate) crashed: bool,
+    /// Events queued for the end tick, which did not finish: a panic's. An optional part.
+    pub(crate) pending: Vec<InputEvent>,
 }
 impl Capsule {
     pub fn header(&self) -> &Header {
@@ -203,6 +208,14 @@ impl Capsule {
     }
     pub fn end_tick(&self) -> Tick {
         self.header.end_tick
+    }
+    /// The events queued for the end tick of a run whose tick there panicked.
+    pub fn pending(&self) -> &[InputEvent] {
+        &self.pending
+    }
+    /// Whether the run's tick at its end panicked.
+    pub fn crashed(&self) -> bool {
+        self.crashed
     }
     pub(crate) fn record(&self, tick: Tick) -> Record {
         self.records
@@ -260,6 +273,9 @@ impl Capsule {
             }
             anchors += u64::from(interval);
         }
+        if self.pending.iter().any(|e| e.at < h.end_tick) {
+            return Err(refusal::frame_order());
+        }
         if anchors != (h.end_tick.0 - h.start_tick.0) / h.hash_every {
             return Err(refusal::missing_boundary());
         }
@@ -281,8 +297,8 @@ impl Capsule {
         }
         Ok(())
     }
-    #[cfg(test)]
-    pub(crate) fn rechain(&mut self) {
+    /// Writes each boundary's chain again from the start, and returns the last.
+    pub(crate) fn rechain(&mut self) -> u64 {
         self.original = None;
         let mut chain = 0;
         for tick in self.header.start_tick.0..self.header.end_tick.0 {
@@ -295,5 +311,6 @@ impl Capsule {
                 };
             }
         }
+        chain
     }
 }

@@ -46,7 +46,7 @@ fn recorded() -> Capsule {
         sim.step(1);
         recorder.observe(&sim).unwrap();
     }
-    recorder.finish()
+    recorder.finish().unwrap()
 }
 /// `legacy-input.capsule.hex` holds, as hexadecimal text, a capsule recorded with input and replay sources from
 /// commit fad6f4a71d091170ec6814e3205d5129f569dacb, before the content input.

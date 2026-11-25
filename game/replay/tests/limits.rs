@@ -16,7 +16,7 @@ fn long(ticks: u64, every: u64, saves: u64) -> Capsule {
         sim.step(1);
         recorder.observe(&sim).unwrap();
     }
-    recorder.finish()
+    recorder.finish().unwrap()
 }
 
 /// Stated before the run: a backward seek plays fewer ticks than the larger of the first
@@ -205,7 +205,7 @@ fn pressed(ticks: u64) -> Capsule {
         sim.step(1);
         recorder.observe(&sim).unwrap();
     }
-    recorder.finish()
+    recorder.finish().unwrap()
 }
 
 /// The checkpoints opening a replay of a capsule with a frame in each of `ticks` ticks opens.

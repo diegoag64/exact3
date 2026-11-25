@@ -61,7 +61,7 @@ pub(super) fn scripted(n: u64, changed: Option<u64>, fault: Fault) -> (Capsule, 
         recorder.observe(&sim).unwrap();
         hashes.push(sim.hash());
     }
-    (recorder.finish(), hashes)
+    (recorder.finish().unwrap(), hashes)
 }
 fn replay_check(fault: Fault) -> Result<(), String> {
     let (c, h) = scripted(600, None, fault);
@@ -152,7 +152,7 @@ mod content_replay {
         live.set_args(Args { bytes: 2 });
         live.step(1);
         recorder.observe(&live).unwrap();
-        let capsule = recorder.finish();
+        let capsule = recorder.finish().unwrap();
 
         let mut replay = Replay::open::<Content>(&capsule, Identity::default()).unwrap();
         replay.step_to(Tick(1)).unwrap();
@@ -606,7 +606,7 @@ fn opening(fault: Fault, kind: &str) -> bool {
     let mut rec = Recorder::start(&original, 1).unwrap();
     original.step(1);
     rec.observe(&original).unwrap();
-    let mut capsule = rec.finish();
+    let mut capsule = rec.finish().unwrap();
     let mut identity = Identity::default();
     match kind {
         "identity" => identity.logic = 42,
@@ -674,7 +674,7 @@ fn sealed(parts: Vec<crate::codec::Part>) -> Vec<u8> {
     w.into_bytes()
 }
 fn format_check(fault: Fault) -> Result<(), String> {
-    let capsule = Recorder::start(&ordered(), 1).unwrap().finish();
+    let capsule = Recorder::start(&ordered(), 1).unwrap().finish().unwrap();
     let mut pieces = capsule.parts();
     pieces.insert(
         4,
@@ -739,7 +739,11 @@ fn tagged_format_integrity_and_mutations() {
     for fault in [Fault::TrailingParts, Fault::IgnoreDigest] {
         assert!(format_check(fault).is_err());
     }
-    let bytes = Recorder::start(&ordered(), 1).unwrap().finish().encode();
+    let bytes = Recorder::start(&ordered(), 1)
+        .unwrap()
+        .finish()
+        .unwrap()
+        .encode();
     for at in 0..bytes.len() {
         assert!(Capsule::decode(&bytes[..at]).is_err());
         let mut corrupted = bytes.clone();
@@ -748,7 +752,7 @@ fn tagged_format_integrity_and_mutations() {
             .unwrap()
             .is_err());
     }
-    let mut c = Recorder::start(&ordered(), 1).unwrap().finish();
+    let mut c = Recorder::start(&ordered(), 1).unwrap().finish().unwrap();
     c.starting_save = None;
     assert!(Replay::open::<Ordered>(&c, Identity::default()).is_ok());
 }
@@ -761,7 +765,7 @@ fn histories(fault: Fault) -> Result<(), String> {
         hashes.push(sim.hash());
         rec.observe(&sim).unwrap();
     }
-    let c = rec.finish();
+    let c = rec.finish().unwrap();
     let mut r = Replay::open::<Ordered>(&c, Identity::default()).map_err(|e| e.to_string())?;
     r.fault = fault;
     for target in [129, 64, 111, 3, 140, 100] {
@@ -803,7 +807,7 @@ fn histories(fault: Fault) -> Result<(), String> {
     if takeover.hash() == hashes[101] {
         return Err("takeover did not diverge".into());
     }
-    let c = rec.finish();
+    let c = rec.finish().unwrap();
     let mut replay = Replay::open::<Ordered>(&c, Identity::default()).unwrap();
     replay.step_to(c.end_tick()).unwrap();
     if replay.sim().hash() != takeover.hash() {
@@ -850,7 +854,7 @@ pub(super) fn quiet(n: u64, changed: Option<u64>, transient_args: bool, seed: u6
         s.step(1);
         r.observe(&s).unwrap();
     }
-    r.finish()
+    r.finish().unwrap()
 }
 fn reconvergence(n: u64, args: bool, fault: Fault) -> Result<(), String> {
     let at = n / 2;
@@ -960,7 +964,7 @@ fn prequeued_inputs_survive_recording_start_once() {
         s.step(1);
         rec.observe(&s).unwrap();
     }
-    let c = rec.finish();
+    let c = rec.finish().unwrap();
     let mut r = Replay::open::<Ordered>(&c, Identity::default()).unwrap();
     r.step_to(Tick(10)).unwrap();
     assert_eq!(r.sim().hash(), s.hash());
@@ -1056,7 +1060,7 @@ fn equal_save_difference_contains_only_changed_player_frames() {
                 .unwrap();
             s.step(1);
             r.observe(&s).unwrap();
-            r.finish()
+            r.finish().unwrap()
         };
         let mut a = Replay::open::<Quiet>(&record(false), Identity::default()).unwrap();
         a.fault = fault;
@@ -1072,7 +1076,7 @@ fn equal_save_difference_contains_only_changed_player_frames() {
 #[test]
 fn starting_arguments_must_match_the_header() {
     for fault in [Fault::None, Fault::IgnoreStartingArguments] {
-        let mut c = Recorder::start(&ordered(), 1).unwrap().finish();
+        let mut c = Recorder::start(&ordered(), 1).unwrap().finish().unwrap();
         c.header.initial_arguments = core::data::encode(&42u32);
         let refused = Replay::open_options::<Ordered>(
             &c,

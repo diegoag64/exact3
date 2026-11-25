@@ -805,9 +805,9 @@ impl<S> Time for Main<S> {
 }
 
 /// The fixture at `HZ` ticks a second, whose frames carry the pointer events it
-/// admitted: the n-th (from zero) is at n pixels on x ([`mark`]), and each one
-/// admitted in that order spawns a prop, so a frame draws three props more than
-/// it has admitted.
+/// admitted: the n-th (from zero) is at n pixels on x ([`mark`]), and admitting the
+/// m-th brings the props past the first three up to m + 1, so a frame draws three
+/// props more than the marks up to the highest it has admitted.
 pub struct Marked<const HZ: u32>;
 
 impl<const HZ: u32> Game for Marked<HZ> {
@@ -828,8 +828,11 @@ impl<const HZ: u32> Game for Marked<HZ> {
             .filter(|e| !w.has::<exact_game_drift::Body>(**e))
             .count() as i32
             - 3;
+        // A session admits a contact's last move in a tick: a mark admitted counts every
+        // mark before it.
         for pointer in input.player(Player(0)).pointers() {
-            if pointer.position[0] == 64 * n {
+            let x = pointer.position[0];
+            while x % 64 == 0 && n <= x / 64 {
                 let at = exact_game_core::math::Vec3::new(-9.0, -12.0, -1.0);
                 let pose = exact_game_core::math::Pose::IDENTITY;
                 w.spawn(exact_game_core::Transform(exact_game_core::math::Pose {

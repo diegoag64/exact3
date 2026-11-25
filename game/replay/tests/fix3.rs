@@ -18,7 +18,7 @@ fn recorded(ticks: u64, changed: Option<u64>) -> Capsule {
         sim.step(1);
         recorder.observe(&sim).unwrap();
     }
-    recorder.finish()
+    recorder.finish().unwrap()
 }
 
 // A release build has no seeded reader, so the update fills nothing there.

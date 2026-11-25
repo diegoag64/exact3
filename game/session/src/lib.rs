@@ -23,7 +23,9 @@ pub use exact_game_core as core;
 pub use exact_game_render_core::Renderer;
 pub use refusal::Refusal;
 
-use exact_game_core::{data, Game, Identity, InputEvent, Settings, Sim, Size, Tick, View, ViewId};
+use exact_game_core::data::refusal::Fragment;
+use exact_game_core::{data, Game, Identity, InputEvent, InputKind, PointerPhase, Settings, Sim};
+use exact_game_core::{Size, Tick, View, ViewId};
 use exact_game_render_core::{LookReport, HANDLE_BASE, TARGET_FORMAT};
 use exact_gpu_device::{Capabilities, Command, Frame, Handle, Kind, PresentTarget, SampleCount};
 use exact_gpu_device::{SurfaceId, TextureDesc, TextureUsage};
@@ -156,6 +158,58 @@ pub enum Seed {
     ChecksEachStep,
     /// A rebuilt device's layers are written again with the world presenting.
     RebuildLeavesGateOpen,
+    /// A tape is told of an advance's ticks once, after all of them.
+    TapeOncePerAdvance,
+    /// A contact's moves are held only while a tape records.
+    CoalesceOnlyTaped,
+    /// A contact's down, up or cancel commits every contact's held move.
+    FlushEveryContact,
+    /// A paused world is given the held moves though no tick runs.
+    CommitWhilePaused,
+    /// A replacement tape is made while the old one still records.
+    TapeBeforeDetach,
+    /// Taking the tape away drops the held moves.
+    UntapeDropsHeld,
+    /// A world a capsule supplies is reconciled with the devices.
+    SupplyReconciles,
+    /// A tape detached from a healthy session drops what its log holds past what it saw.
+    DetachDropsLog,
+    /// A save holds no held move.
+    SaveDropsHeld,
+    /// A save queues the held moves, so a later move cannot replace them.
+    SaveFlushesHeld,
+    /// A supply is given the move held when it was installed.
+    SupplyKeepsHeld,
+    /// A held move its tape refuses is dropped.
+    RefusedMoveDropped,
+    /// A taped advance presents each tick.
+    PresentEachTick,
+}
+
+/// What a host hands a session to record the ticks it runs (LLP 1183.008.000 W2): each
+/// event the session admits passes through `input`, and `before` and `after` run around
+/// each tick, one tick a call however many an advance runs. The replay crate's `Recorder`
+/// and `History` have these methods; a host joins one to this with a few lines.
+pub trait Tape: std::any::Any {
+    /// Admits a live event into `sim`, or refuses it.
+    fn input(&mut self, sim: &mut Sim, event: InputEvent) -> Result<(), Fragment>;
+    /// Runs before each tick.
+    fn before(&mut self, sim: &mut Sim) -> Result<(), Fragment>;
+    /// Runs after each tick.
+    fn after(&mut self, sim: &mut Sim) -> Result<(), Fragment>;
+    /// Stops recording and releases the world's input log, so another tape may record
+    /// it. Given the world (a healthy session's), a recorder first keeps what the log
+    /// holds that it has not taken, so attaching again loses nothing; a poisoned session
+    /// gives none, and the tape reads nothing of the world.
+    fn detach(&mut self, sim: Option<&Sim>);
+    /// Records again from the world as it is, after a detach: a replacement refused
+    /// leaves the tape it would have replaced recording.
+    fn attach(&mut self, sim: &Sim) -> Result<(), Fragment>;
+    /// Whether the tape supplies the world's inputs (a capsule's): while it does, the
+    /// device rules admit nothing and reconcile nothing.
+    fn supplies(&self) -> bool {
+        false
+    }
 }
 /// Where a world comes from: the game's identity (the digests of its logic and its
 /// simulation content, LLP 1183.000 F7), its arguments in the core's encoding, its
@@ -352,6 +406,12 @@ pub struct Session {
     // `start` has arrived, which `arriving` says has not.
     arrive: Option<(Step, Box<dyn std::any::Any>)>,
     arriving: bool,
+    // Installed by `tape`, with how a tick runs and an event is admitted through it, so a
+    // session with none links neither.
+    tape: Option<Box<dyn Tape>>,
+    taped: Option<Taped>,
+    /// The tape supplies the world's inputs, and the device rules are suspended.
+    supplied: bool,
     /// A seeded failure; a release build ignores it.
     #[doc(hidden)]
     pub seed: Option<Seed>,
@@ -360,6 +420,12 @@ pub struct Session {
 /// A step of an arrival that has not finished.
 type Step = fn(&mut Session) -> Result<(), Refusal>;
 
+/// How a taped session runs ticks, admits an event, and queues a held move.
+type Taped = (
+    fn(&mut Session, u64) -> Result<(), Refusal>,
+    fn(&mut Session, InputEvent) -> Result<(), Refusal>,
+    fn(&mut Session, usize) -> Result<(), Refusal>,
+);
 /// Reconciles controls after a durable restore.
 type Resume = fn(&mut Session, Vec<InputEvent>) -> Result<(), Refusal>;
 
@@ -428,6 +494,9 @@ impl Session {
             volumes: vec![],
             arrive: None,
             arriving: false,
+            tape: None,
+            taped: None,
+            supplied: false,
             seed: None,
         }
     }
@@ -731,7 +800,7 @@ impl Session {
         call!(self, |s| {
             s.ready()?;
             s.run_resume_before_input()?;
-            s.sim_mut().input(event).map_err(refusal::refused_error)?;
+            s.queue(event)?;
             s.nudged = true;
             Ok(())
         })
@@ -752,10 +821,217 @@ impl Session {
             return arrive(self);
         }
         self.follow(false)?;
-        self.sync(n);
+        if n > 0 {
+            self.settle()?;
+        }
+        match self.taped.filter(|_| n > 0) {
+            Some((run, ..)) => run(self, n)?,
+            None => self.sync(n),
+        }
         self.nudged &= n == 0;
         self.deliver();
         Ok(())
+    }
+
+    /// Queues an event by the one rule for a pointer, taped or not (LLP 1183.008.000
+    /// W2): a contact's move for the next tick is held, the last replacing the one
+    /// before, until a tick runs ([`Session::settle`]); a contact's down, up or cancel
+    /// is queued after its own held move and no other's. A tape is given what is queued.
+    /// The device rules make no move outside a contact; one a host queues itself is
+    /// queued, and no tick admits it.
+    fn queue(&mut self, event: InputEvent) -> Result<(), Refusal> {
+        if let InputKind::Pointer(p) = &event.kind {
+            let key = (event.player, p.view);
+            let next = event.at == self.sim_mut().tick();
+            let holds = self.taped.is_some() || !self.seeded(Seed::CoalesceOnlyTaped);
+            let holds = p.phase == PointerPhase::Move && next && holds && !self.supplied;
+            let moves = self.sim_mut().held_moves();
+            let at = moves.iter().position(|e| contact(e) == key);
+            if holds {
+                match at {
+                    Some(at) => moves[at] = event,
+                    None => moves.push(event),
+                }
+                return Ok(());
+            }
+            if self.seeded(Seed::FlushEveryContact) {
+                self.commit()?;
+            } else if let Some(at) = at {
+                self.release(at)?;
+            }
+        }
+        self.enqueue(event)
+    }
+
+    /// Queues each contact's held move, in the order they came.
+    fn commit(&mut self) -> Result<(), Refusal> {
+        while !self.sim_mut().held_moves().is_empty() {
+            self.release(0)?;
+        }
+        Ok(())
+    }
+
+    /// Queues the held move at `at`: through the tape where one is installed.
+    fn release(&mut self, at: usize) -> Result<(), Refusal> {
+        if let Some((_, _, release)) = self.taped {
+            return release(self, at);
+        }
+        let held = self.sim_mut().held_moves().remove(at);
+        self.enqueue(held)
+    }
+
+    /// Queues the held move at `at` through the tape; one it refuses is held again where
+    /// it was.
+    fn release_taped(&mut self, at: usize) -> Result<(), Refusal> {
+        let held = self.sim_mut().held_moves().remove(at);
+        let (when, player) = (held.at, held.player);
+        let kept = match held.kind {
+            InputKind::Pointer(p) if !self.seeded(Seed::RefusedMoveDropped) => Some(p),
+            _ => None,
+        };
+        let queued = self.enqueue(held);
+        if let (Err(_), Some(p)) = (&queued, kept) {
+            let kind = InputKind::Pointer(p);
+            let held = InputEvent {
+                at: when,
+                player,
+                kind,
+            };
+            self.sim_mut().held_moves().insert(at, held);
+        }
+        queued
+    }
+
+    /// Before ticks run: queues each contact's held move. A paused world runs no tick,
+    /// and the moves stay held.
+    fn settle(&mut self) -> Result<(), Refusal> {
+        if self.sim_mut().is_paused() && !self.seeded(Seed::CommitWhilePaused) {
+            return Ok(());
+        }
+        self.commit()
+    }
+
+    /// Queues an event the world admits: through the tape where one is installed.
+    #[inline(never)]
+    fn enqueue(&mut self, event: InputEvent) -> Result<(), Refusal> {
+        if let Some((_, admit, _)) = self.taped {
+            return admit(self, event);
+        }
+        let sim = self.sim.as_mut().expect("checked ready");
+        sim.input(event).map_err(refusal::refused_error)
+    }
+
+    /// Admits an event through the tape.
+    fn admit_taped(&mut self, event: InputEvent) -> Result<(), Refusal> {
+        let tape = self.tape.as_mut().expect("a tape");
+        let sim = self.sim.as_mut().expect("checked ready");
+        tape.input(sim, event).map_err(refusal::content_error)
+    }
+
+    /// Runs `n` ticks as an untaped advance does, presenting the last two, the tape told
+    /// before and after each.
+    fn taped(&mut self, n: u64) -> Result<(), Refusal> {
+        if self.seeded(Seed::TapeOncePerAdvance) || self.seeded(Seed::PresentEachTick) {
+            return self.taped_each(n);
+        }
+        let tape = self.tape.as_mut().expect("a tape");
+        let mut refused = None;
+        let mut around = |sim: &mut Sim, after: bool| {
+            let told = match after {
+                false => tape.before(sim),
+                true => tape.after(sim),
+            };
+            told.map_err(|e| refused = Some(e)).is_ok()
+        };
+        let mut views: Vec<&mut View> = self.views.iter_mut().collect();
+        let renderer = self.renderer.as_mut().expect("checked ready");
+        let sim = self.sim.as_mut().expect("checked ready");
+        renderer.advance_around(sim, &mut views, n, &Settings::default(), &mut around);
+        refused.map_or(Ok(()), |e| Err(refusal::content_error(e)))
+    }
+
+    /// Runs `n` ticks a call of `each` at a time, presenting each call's last two: the
+    /// seeded failures `TapeOncePerAdvance` and `PresentEachTick`.
+    fn taped_each(&mut self, n: u64) -> Result<(), Refusal> {
+        let each = match self.seeded(Seed::TapeOncePerAdvance) {
+            true => n,
+            false => 1,
+        };
+        for _ in 0..n / each {
+            let tape = self.tape.as_mut().expect("a tape");
+            let sim = self.sim.as_mut().expect("checked ready");
+            tape.before(sim).map_err(refusal::content_error)?;
+            self.sync(each);
+            let tape = self.tape.as_mut().expect("a tape");
+            let sim = self.sim.as_mut().expect("checked ready");
+            tape.after(sim).map_err(refusal::content_error)?;
+        }
+        Ok(())
+    }
+
+    /// Installs the tape `make` gives for the world, which records each tick from now on
+    /// and admits each event, and returns the one it replaces, detached first. A refusal
+    /// of `make` leaves the tape there was recording, with all it was given. A tape that
+    /// supplies the world's inputs starts with no move held. An advance presents its last
+    /// two ticks, taped or not.
+    #[inline]
+    pub fn tape(
+        &mut self,
+        make: impl FnOnce(&mut Sim) -> Result<Box<dyn Tape>, Fragment>,
+    ) -> Result<Option<Box<dyn Tape>>, Refusal> {
+        call!(self, |s| {
+            s.ready()?;
+            let mut old = s.tape.take();
+            let early = s.seeded(Seed::TapeBeforeDetach);
+            let blind = s.seeded(Seed::DetachDropsLog);
+            if let Some(old) = old.as_mut().filter(|_| !early) {
+                old.detach(s.sim.as_ref().filter(|_| !blind));
+            }
+            let tape = match make(s.sim_mut()) {
+                Ok(tape) => tape,
+                Err(e) => {
+                    if let Some(old) = old.as_mut() {
+                        old.attach(s.sim_mut()).map_err(refusal::content_error)?;
+                    }
+                    s.tape = old;
+                    return Err(refusal::content_error(e));
+                }
+            };
+            if tape.supplies() && !s.seeded(Seed::SupplyKeepsHeld) {
+                s.sim_mut().held_moves().clear();
+            }
+            s.suspend(tape.supplies());
+            s.taped = Some((Session::taped, Session::admit_taped, Session::release_taped));
+            s.tape = Some(tape);
+            Ok(old)
+        })
+    }
+
+    /// Takes the tape away, detached, a poisoned session's too: a host takes a history
+    /// whose tick panicked to make its capsule. The moves held for the next tick stay
+    /// held, and the next tick admits them.
+    pub fn untape(&mut self) -> Option<Box<dyn Tape>> {
+        self.taped = None;
+        let drops = !self.poisoned && self.seeded(Seed::UntapeDropsHeld);
+        if let Some(sim) = self.sim.as_mut().filter(|_| drops) {
+            sim.held_moves().clear();
+        }
+        let mut tape = self.tape.take()?;
+        let blind = self.poisoned || self.seeded(Seed::DetachDropsLog);
+        tape.detach(self.sim.as_ref().filter(|_| !blind));
+        if !self.poisoned {
+            self.suspend(false);
+        }
+        Some(tape)
+    }
+
+    /// Suspends the device rules while a tape supplies the world's inputs; when it no
+    /// longer does, the world is due to be reconciled with them.
+    fn suspend(&mut self, supplied: bool) {
+        if self.supplied && !supplied {
+            devices::due(self);
+        }
+        self.supplied = supplied;
     }
 
     /// Reconciles a restored world with the device rules, if they are installed.
@@ -959,12 +1235,25 @@ impl Session {
         })
     }
 
-    /// The world's save.
+    /// The world's save, with the moves held for the next tick.
     #[inline]
     pub fn save(&mut self) -> Result<Vec<u8>, Refusal> {
         call!(self, |s| {
             s.ready()?;
-            Ok(s.sim.as_ref().expect("checked ready").save())
+            if s.seeded(Seed::SaveFlushesHeld) {
+                s.commit()?;
+            }
+            let sim = s.sim.as_mut().expect("checked ready");
+            #[cfg(debug_assertions)]
+            let dropped = (s.seed == Some(Seed::SaveDropsHeld)).then(|| sim.held_moves().clone());
+            #[cfg(debug_assertions)]
+            sim.held_moves().retain(|_| dropped.is_none());
+            let save = sim.save();
+            #[cfg(debug_assertions)]
+            if let Some(dropped) = dropped {
+                *sim.held_moves() = dropped;
+            }
+            Ok(save)
         })
     }
 
@@ -1170,6 +1459,14 @@ impl Session {
             s.deliver();
             Ok(())
         })
+    }
+}
+
+/// The contact a pointer event is of: its player and view.
+fn contact(event: &InputEvent) -> (exact_game_core::Player, u32) {
+    match &event.kind {
+        InputKind::Pointer(p) => (event.player, p.view),
+        _ => (event.player, u32::MAX),
     }
 }
 

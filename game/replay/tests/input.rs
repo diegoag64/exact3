@@ -82,7 +82,7 @@ fn check(fault: Fault) -> Result<(), String> {
         hashes.push(live.hash());
     }
     assert_eq!(live.world().resource::<Seen>().value, 12_049);
-    let capsule = recorder.finish();
+    let capsule = recorder.finish().unwrap();
     let text = capsule.to_text().unwrap();
     let capsule = Capsule::from_text(&text).map_err(|e| e.to_string())?;
     let capsule = Capsule::decode(&capsule.encode()).map_err(|e| e.to_string())?;
@@ -304,7 +304,7 @@ fn queue_order(fault: Fault) -> Result<(), Error> {
         hashes.push(live.hash());
         recorder.observe(&live)?;
     }
-    let c = recorder.finish();
+    let c = recorder.finish().unwrap();
     let c = Capsule::from_text(&c.to_text()?)?;
     let c = Capsule::decode(&c.encode())?;
     let mut replay = Replay::open::<Pausing>(&c, Identity::default())?;

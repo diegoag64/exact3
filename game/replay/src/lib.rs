@@ -6,17 +6,22 @@ mod capsule;
 mod cause;
 mod codec;
 mod events;
+mod history;
+mod keeper;
 mod recorder;
 mod refusal;
 mod replay;
 mod rollback;
+mod rule;
 mod search;
 mod text;
 pub use capsule::{Capsule, Error, Frame, Header, Record, HASH_INTERVAL_CEILING};
 pub use codec::MAX_CAPSULE_BYTES;
-pub use recorder::Recorder;
+pub use history::{Held, History, Sink, CHECKPOINT_BYTES, HISTORY_CAP, SPILL_BYTES};
+pub use recorder::{Recorder, POLICY_HASH_EVERY};
 pub use replay::{replay_recording, Replay, CHECKPOINT_CAP, CHECKPOINT_INTERVAL};
 pub use rollback::{Rollback, RollbackReport};
+pub use rule::{Policy, Supply};
 pub use search::{first_divergence, first_divergence_against, Divergence, Probe};
 pub use text::MAX_CAPSULE_TEXT;
 
@@ -58,6 +63,10 @@ mod fix2;
 mod fix3;
 
 #[cfg(test)]
+#[path = "../tests/history.rs"]
+mod history_checks;
+
+#[cfg(test)]
 #[path = "../tests/input.rs"]
 mod input;
 
@@ -68,3 +77,7 @@ mod limits;
 #[cfg(test)]
 #[path = "../tests/refusals.rs"]
 mod refusals;
+
+#[cfg(test)]
+#[path = "../tests/round.rs"]
+mod round;

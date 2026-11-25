@@ -255,6 +255,7 @@ struct State {
     seed: u64,
     outbox: Outbox,
     input: Pending,
+    moves: Vec<InputEvent>,
     queued: VecDeque<QueuedArgs>,
     content: Option<Rc<dyn Any>>,
     args: Rc<dyn Any>,
@@ -739,6 +740,17 @@ impl Sim {
         settings: &Settings,
         each: &mut dyn FnMut(&Sim, &mut [&mut View]),
     ) -> PresentReport {
+        self.advance_body(views, n, settings, each, &mut |_, _| true)
+    }
+
+    pub(crate) fn advance_body(
+        &mut self,
+        views: &mut [&mut View],
+        n: u64,
+        settings: &Settings,
+        each: &mut dyn FnMut(&Sim, &mut [&mut View]),
+        around: &mut impl FnMut(&mut Sim, bool) -> bool,
+    ) -> PresentReport {
         self.whole();
         for view in views.iter_mut() {
             #[cfg(all(test, debug_assertions))]
@@ -753,47 +765,48 @@ impl Sim {
                 view.step_rig(&sim.read(), settings);
             }
         };
-        let mut present_views = |sim: &Sim, views: &mut [&mut View]| {
-            each(sim, views);
-            step_views(sim, views);
-        };
         let n = self.unpaused_steps(n);
-        if n > 1 {
-            if views.is_empty() {
-                self.step_settings(settings, n - 1);
-            } else {
-                for _ in 0..n - 2 {
-                    self.step_settings(settings, 1);
-                    if self.is_paused() {
-                        #[cfg(all(test, debug_assertions))]
-                        for view in views.iter_mut() {
-                            if view.seeded(crate::view::tests::Fault::PauseOrder) {
-                                view.step_rig(&self.read(), settings);
-                            }
+        let mut report = None;
+        for i in 0..n.max(1) {
+            let was = self.world.tick;
+            let go = n > 0 && !self.is_paused() && around(self, false) && {
+                self.step_settings(settings, 1);
+                self.world.tick != was && around(self, true)
+            };
+            let ticked = self.world.tick != was;
+            let paused = self.is_paused();
+            let last = !go || paused || i + 1 >= n;
+            if (ticked && (i + 2 >= n || last)) || (last && report.is_none()) {
+                #[cfg(all(test, debug_assertions))]
+                if paused {
+                    for view in views.iter_mut() {
+                        if view.seeded(crate::view::tests::Fault::PauseOrder) {
+                            view.step_rig(&self.read(), settings);
                         }
-                        break;
                     }
+                }
+                report = Some(self.present(settings));
+                if last || !self.world.store.work().fault(Fault::ReadAfterLastPresent) {
+                    each(self, views);
                     step_views(self, views);
                 }
-                self.step_settings(settings, 1);
-            }
-            let report = self.present(settings);
-            if !self.world.store.work().fault(Fault::ReadAfterLastPresent) {
-                present_views(self, views);
-            }
-            if self.is_paused() {
                 #[cfg(debug_assertions)]
-                if self.input.fault == Some(crate::input::InputFault::DuplicatePresent) {
+                if paused
+                    && n > 1
+                    && self.input.fault == Some(crate::input::InputFault::DuplicatePresent)
+                {
                     self.present(settings);
-                    present_views(self, views);
+                    each(self, views);
+                    step_views(self, views);
                 }
-                return report;
+            } else if ticked {
+                step_views(self, views);
+            }
+            if last {
+                break;
             }
         }
-        self.step_settings(settings, n.min(1));
-        let report = self.present(settings);
-        present_views(self, views);
-        report
+        report.expect("an advance presents once at least")
     }
 
     /// Queues an input for the tick it names. A change of arguments is decoded
@@ -1034,6 +1047,7 @@ impl Sim {
             seed: self.world.seed,
             outbox: self.world.outbox.get_mut().clone(),
             input: self.input.pending.clone(),
+            moves: self.input.moves.clone(),
             queued: self.queued.clone(),
             content: self.content.clone(),
             args_paused: self.args_paused,
@@ -1074,6 +1088,7 @@ impl Sim {
         self.world.hier.resume();
         self.epochs.start_over(revision, &self.world.hier);
         self.input = Input::resume(state.input.clone());
+        self.input.moves = state.moves.clone();
         self.queued = state.queued.clone();
         let content = std::mem::replace(&mut self.content, state.content.clone());
         #[cfg(debug_assertions)]
@@ -1454,6 +1469,9 @@ impl Sim {
         self.scopes.since()
     }
 }
+
+#[path = "around.rs"]
+mod around;
 
 #[cfg(test)]
 #[path = "queued_tests.rs"]

@@ -1,86 +1,82 @@
 {
   "nightly": {
     "total": 151992,
-    "grow": []
+    "grow": [
+      {"bytes": 1010, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+    ]
   },
   "stable": {
     "total": 173771,
-    "grow": []
+    "grow": [
+      {"bytes": 1125, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+    ]
   },
   "lantern-field": {
     "total": 209841,
     "grow": [
-      {
-        "bytes": 646,
-        "for": "a live frame's wire and the ring's kept plans"
-      },
-      {
-        "bytes": 3339,
-        "for": "touching pairs in pages, one collision source, a character's body and ground that carries"
-      }
+      {"bytes": 646, "for": "a live frame's wire and the ring's kept plans"},
+      {"bytes": 3339, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"},
+      {"bytes": 980, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
     ]
   },
   "lantern-field-stable": {
     "total": 248514,
     "grow": [
-      {
-        "bytes": 611,
-        "for": "a live frame's wire and the ring's kept plans"
-      },
-      {
-        "bytes": 3651,
-        "for": "touching pairs in pages, one collision source, a character's body and ground that carries"
-      }
+      {"bytes": 611, "for": "a live frame's wire and the ring's kept plans"},
+      {"bytes": 3651, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"},
+      {"bytes": 1341, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
     ]
   },
   "sounding-nightly": {
     "total": 194580,
-    "grow": []
+    "grow": [
+      {"bytes": 1143, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+    ]
   },
   "sounding-stable": {
     "total": 227280,
-    "grow": []
+    "grow": [
+      {"bytes": 1432, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+    ]
   },
   "belfry-nightly": {
     "total": 265725,
     "grow": [
-      {
-        "bytes": 618,
-        "for": "a live frame's wire and the ring's kept plans"
-      },
-      {
-        "bytes": 4781,
-        "for": "touching pairs in pages, one collision source, a character's body and ground that carries"
-      }
+      {"bytes": 618, "for": "a live frame's wire and the ring's kept plans"},
+      {"bytes": 4781, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"},
+      {"bytes": 1167, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
     ]
   },
   "belfry-stable": {
     "total": 308156,
     "grow": [
-      {
-        "bytes": 779,
-        "for": "a live frame's wire and the ring's kept plans"
-      },
-      {
-        "bytes": 5094,
-        "for": "touching pairs in pages, one collision source, a character's body and ground that carries"
-      }
+      {"bytes": 779, "for": "a live frame's wire and the ring's kept plans"},
+      {"bytes": 5094, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"},
+      {"bytes": 1112, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
     ]
   },
   "drift-kept-nightly": {
     "total": 154712,
-    "grow": []
+    "grow": [
+      {"bytes": 1236, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+    ]
   },
   "drift-kept-stable": {
     "total": 176611,
-    "grow": []
+    "grow": [
+      {"bytes": 1317, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+    ]
   },
   "sounding-kept-nightly": {
     "total": 197468,
-    "grow": []
+    "grow": [
+      {"bytes": 1231, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+    ]
   },
   "sounding-kept-stable": {
     "total": 230324,
-    "grow": []
+    "grow": [
+      {"bytes": 1228, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+    ]
   }
 }

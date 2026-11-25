@@ -7,7 +7,8 @@ impl Runner {
             .recorder
             .take()
             .ok_or_else(|| "record/replay was not prepared at the scenario start".to_owned())?
-            .finish();
+            .finish()
+            .map_err(|e| e.to_string())?;
         let size = capsule.encode().len();
         let identity = capsule.header().identity;
         let observed = replay_recording::<G>(&capsule, identity).map_err(|e| e.to_string())?;
