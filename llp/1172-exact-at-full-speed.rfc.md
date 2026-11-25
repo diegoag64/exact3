@@ -3,7 +3,7 @@
 **Type:** RFC
 **Status:** Draft, 2026-11-14
 **Systems:** All. Each sub-LLP names the code it covers.
-**Related:** LLP 1177 (exact3, which builds this end state), LLP 1177.000 (one retained scene), LLP 1160 (the shop benchmark), LLP 1072 (the owner thread), LLP 1078 (rebinding rows), LLP 1115 (write the web, ship the platform), LLP 1171 (quiet scrolling). Sub-LLPs: 1172.000 to 1172.025.
+**Related:** LLP 1177 (exact3, which builds this end state), LLP 1177.000 (one retained scene), LLP 1160 (the shop benchmark), LLP 1072 (the owner thread), LLP 1078 (rebinding rows), LLP 1115 (write the web, ship the platform), LLP 1171 (quiet scrolling). Sub-LLPs: 1172.000 to 1172.026.
 
 ## Summary
 
