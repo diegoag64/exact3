@@ -296,7 +296,8 @@ impl Game for LanternField {
                     Number::new((round.score_ticks / HZ as u64) as i64, 0.7, [255; 4])
                         .order(Order::Key(10)),
                 )
-                .look(Place(at(Vec2::new(7.5, 5.6))));
+                // A number grows leftward from its anchor: at 8.0 three digits clear the label.
+                .look(Place(at(Vec2::new(8.0, 5.6))));
             out.instance("score-label")
                 .look(Text::new("SCORE", 0.7, [255; 4]).order(Order::Key(10)))
                 .look(Place(at(Vec2::new(3.7, 5.6))));

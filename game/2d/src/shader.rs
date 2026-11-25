@@ -134,6 +134,9 @@ fn pixel_clip(pose: ExactPose, local: vec3f, factor: f32) -> vec4f {
 }"#;
 
 pub(crate) fn numbers(parts: &mut Parts, shared: bool, _fixed_strip: bool) {
+    parts
+        .vertex
+        .push_str(" if (kind == 1u) { out.uv_or_local = vec2f(corner.x + 0.5, 0.5 - corner.y); }");
     if shared {
         parts.digit = DIGIT_FRAGMENT_SHARED;
         #[cfg(debug_assertions)]
@@ -238,7 +241,9 @@ fn arc_gradient(pt: vec2f, radius: f32, hw: f32, from_a: f32, to_a: f32) -> vec2
 "#;
 
 const DIGIT_FRAGMENT: &str = r#"    if (kind == 1u) {
-        if (textureSampleLevel(digit_atlas, sprite_sampler, in.uv_or_local, 0.0).a < 0.5) { discard; }
+        let digit = (in.meta_word>>8u)&0xffu;
+        let cell = min(vec2u(in.uv_or_local * vec2f(5.0, 7.0)), vec2u(4u, 6u));
+        if (textureLoad(digit_atlas, vec2u(digit * 5u, 0u) + cell, 0).a < 0.5) { discard; }
         return select(in.colour, vec4f(in.colour.rgb, 1.0), blend == 0u);
     }
 "#;
@@ -250,8 +255,8 @@ const DIGIT_FRAGMENT_SHARED: &str = r#"    if (kind == 1u) {
         else if(digit==11u) { ascii=14u; }
         else if(digit==12u) { ascii=26u; }
         else if(digit==13u) { ascii=5u; }
-        let local = fract(in.uv_or_local.x*14.0);
-        let uv = vec2f((f32(ascii)+local)*5.0, in.uv_or_local.y*7.0)/DIGIT_ATLAS;
+        let cell = min(vec2u(in.uv_or_local * vec2f(5.0, 7.0)), vec2u(4u, 6u));
+        let uv = (vec2f(vec2u(ascii * 5u, 0u) + cell) + vec2f(0.5))/DIGIT_ATLAS;
         if(textureSampleLevel(text_atlas, sprite_sampler, uv, 0.0).a<0.5) { discard; }
         return select(in.colour, vec4f(in.colour.rgb, 1.0), blend == 0u);
     }

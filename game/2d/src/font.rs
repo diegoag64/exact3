@@ -6,6 +6,22 @@
 /// Width and height of one glyph in bitmap pixels.
 pub const GLYPH_SIZE: [u32; 2] = [5, 7];
 
+pub(crate) const LINE_HEIGHT: f32 = 8.0;
+pub(crate) const BASELINE: f32 = 7.0;
+
+/// Places the bottom-left of a glyph from its baseline pen and baked metrics.
+pub(crate) fn place_glyph(
+    scale: f32,
+    baseline: f32,
+    pen: exact_game_core::math::Vec2,
+    glyph: &crate::Glyph,
+) -> exact_game_core::math::Vec2 {
+    exact_game_core::math::Vec2::new(
+        (pen.x + glyph.offset.x) * scale,
+        pen.y + (baseline - glyph.offset.y - glyph.cell[3] as f32) * scale,
+    )
+}
+
 /// Width and height of the generated font atlas in pixels (14 glyphs of 5x7, 1,960 RGBA bytes).
 pub const FONT_ATLAS_SIZE: [u32; 2] = [70, 7];
 
@@ -143,6 +159,14 @@ pub fn builtin_glyph(ch: char) -> Option<crate::Glyph> {
     })
 }
 
+#[cfg(debug_assertions)]
+pub(crate) fn seed_advance(mut glyph: crate::Glyph, advance: Option<f32>) -> crate::Glyph {
+    if let Some(advance) = advance {
+        glyph.advance = advance;
+    }
+    glyph
+}
+
 /// Returns the built-in printable-ASCII bitmap, or `None` outside that set.
 pub fn builtin_glyph_bitmap(ch: char) -> Option<[u8; 7]> {
     let index = (ch as u32).checked_sub(32)? as usize;
@@ -173,8 +197,8 @@ pub(crate) fn ascii_set() -> crate::GlyphSet {
         crate::GlyphSetId::BUILTIN,
         ASCII_ATLAS_SIZE,
         ascii_atlas_rgba(),
-        8.0,
-        7.0,
+        LINE_HEIGHT,
+        BASELINE,
         '?',
         (32..=126)
             .map(|code| builtin_glyph(char::from_u32(code).unwrap()).unwrap())

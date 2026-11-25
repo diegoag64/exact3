@@ -127,7 +127,7 @@ async function pageRefusal(browser, url, trigger, expected, label) {
 const LABEL = { x: 400, y: 0, width: 80, height: 40 };
 
 /** The label's RGBA, read from the canvas the delivery drew. */
-async function labelPixels(page, draw) {
+async function labelPixels(page, draw, box = LABEL) {
   assert.deepEqual([draw.report.pixels[0], draw.report.pixels[1]], [640, 360]);
   const png = await page.locator('canvas').screenshot();
   const pixels = await page.evaluate(async ({ encoded, box }) => {
@@ -137,8 +137,30 @@ async function labelPixels(page, draw) {
     const canvas = new OffscreenCanvas(image.width, image.height), context = canvas.getContext('2d');
     context.drawImage(image, 0, 0);
     return Array.from(context.getImageData(box.x, box.y, box.width, box.height).data);
-  }, { encoded: png.toString('base64'), box: LABEL });
+  }, { encoded: png.toString('base64'), box });
   return { png, pixels };
+}
+
+// The counters and their label share the same seven bitmap rows at tick zero.
+async function checkCounters(page, profile) {
+  const { pixels } = await labelPixels(page, await call(page, 'draw', 1), { x: 0, y: 0, width: 640, height: 48 });
+  const bounds = (start, end) => {
+    const points = [];
+    for (let y = 0; y < 48; y++) for (let x = start; x < end; x++) {
+      const at = 4 * (y * 640 + x);
+      if (pixels.slice(at, at + 3).every(c => c === 255)) points.push([x, y]);
+    }
+    assert(points.length, `${profile} counter region ${start}..${end} is empty`);
+    return [Math.min(...points.map(p => p[0])), Math.min(...points.map(p => p[1])),
+      Math.max(...points.map(p => p[0])), Math.max(...points.map(p => p[1]))];
+  };
+  const label = bounds(400, 500), score = bounds(500, 550), clock = bounds(40, 120);
+  for (const [name, rect] of Object.entries({ score, clock })) {
+    assert.deepEqual([rect[1], rect[3]], [label[1], label[3]], `${profile} ${name} cap and baseline match SCORE`);
+    assert(rect[0] > 0 && rect[2] < 639 && rect[1] > 0, `${profile} ${name} stays inside the view`);
+  }
+  assert(score[0] > label[2], `${profile} score follows its label`);
+  return { label, score, clock };
 }
 
 const decode = byte => (byte / 255 > 0.04045 ? ((byte / 255 + 0.055) / 1.055) ** 2.4 : byte / 255 / 12.92);
@@ -201,13 +223,14 @@ async function runProfile(browser, origin, profile) {
   try {
     await drive.goto(`${origin}/index.html?held`);
     await drive.evaluate(() => window.game);
+    const counters = await checkCounters(drive, profile);
     const post = await checkPost(drive, profile);
     const ticks = profile === 'development' ? 60 : 600;
     const world = await call(drive, 'advance', ticks);
     const pic = await call(drive, 'draw', 1);
     assert.equal(String(pic.report.tick), String(world.tick), `${profile} Lantern Field picture tick`);
     assert(pic.report.rectangles?.length > 0 && pic.report.colours?.length > 0, `${profile} Lantern Field drawn report`);
-    return { sentences, codes, post, drive: { tick: world.tick, rectangles: pic.report.rectangles.length, colours: pic.report.colours.length } };
+    return { sentences, codes, post, counters, drive: { tick: world.tick, rectangles: pic.report.rectangles.length, colours: pic.report.colours.length } };
   } finally {
     await drive.close();
   }
@@ -253,7 +276,8 @@ try {
     assert.deepEqual(results.stable.sentences, results.development.sentences, 'stable capability refusals match development');
   }
   const post = Object.fromEntries(Object.entries(results).map(([profile, result]) => [profile, result.post]));
-  console.log(JSON.stringify({ status: 'PASS', seed, profiles: Object.keys(results), post, cases: CASES.length, elapsedMs: Math.round(performance.now() - started) }));
+  const counters = Object.fromEntries(Object.entries(results).map(([profile, result]) => [profile, result.counters]));
+  console.log(JSON.stringify({ counters, status: 'PASS', seed, profiles: Object.keys(results), post, cases: CASES.length, elapsedMs: Math.round(performance.now() - started) }));
 } catch (error) {
   console.error(JSON.stringify({ status: 'FAIL', seed, reason: String(error) }));
   process.exitCode = 1;

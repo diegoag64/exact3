@@ -464,6 +464,7 @@ name = "exact-game-2d"
 version = "0.1.0"
 dependencies = [
  "exact-game-core",
+ "exact-game-lantern-field",
  "exact-game-math",
  "exact-game-render-core",
  "exact-gpu-device",

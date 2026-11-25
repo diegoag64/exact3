@@ -85,7 +85,14 @@ fn number_pixels_are_link_independent(fault: Option<Fault2d>) -> Check {
     }
     ensure!(
         pictures[0] == pictures[1],
-        "linking text changed number pixels"
+        "linking text changed number pixels: {:?}",
+        pictures[0]
+            .iter()
+            .zip(&pictures[1])
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .take(12)
+            .collect::<Vec<_>>()
     );
     ensure!(
         pictures[0] == pictures[2],

@@ -839,7 +839,6 @@ impl Game for GpuNumberGame {
     fn tick(_: &mut World, _: &Input, _: &()) {}
     fn present(w: &Read, p: &mut Present, _: &Settings) {
         p.each::<DigitItem>(w, |_, item, out| {
-            // size = 14/16 at ppu=16 -> 10x14 px per glyph (2x2 screen pixels per bitmap bit).
             out.look(Number::new(item.value, 14.0 / 16.0, WHITE));
         });
     }
@@ -851,22 +850,22 @@ impl Game for GpuNumberGame {
 fn verify_number_pixels(pixels: &[[u8; 4]], text: &str) -> Check {
     for (g, ch) in text.chars().enumerate() {
         let bm = glyph_bitmap(ch).ok_or_else(|| format!("no bitmap for {ch}"))?;
-        let gx = 128 - (text.len() - g) as u32 * 12;
-        let gy = 121u32;
-        for (row, &bits) in bm.iter().enumerate() {
-            for col in 0..5u32 {
-                let lit = (bits >> (4 - col)) & 1 != 0;
-                let want = if lit { WHITE } else { BLACK };
-                for dy in 0..2 {
-                    for dx in 0..2 {
-                        let got = px_at(pixels, 256, gx + col * 2 + dx, gy + row as u32 * 2 + dy);
-                        ensure!(
-                            got == want,
-                            "glyph '{ch}' (#{g}) bitmap ({col},{row}) pixel ({dx},{dy}): \
-                             got {got:?}, want {want:?}"
-                        );
-                    }
-                }
+        let gx = 128.0 - (text.len() - g) as f32 * 10.5;
+        let gy = 115.75;
+        for (row, bits) in bm.iter().enumerate() {
+            for col in 0..5 {
+                let x = (gx + (col as f32 + 0.5) * 1.75).floor() as u32;
+                let y = (gy + (row as f32 + 0.5) * 1.75).floor() as u32;
+                let want = if (bits >> (4 - col)) & 1 != 0 {
+                    WHITE
+                } else {
+                    BLACK
+                };
+                let got = px_at(pixels, 256, x, y);
+                ensure!(
+                    got == want,
+                    "glyph '{ch}' (#{g}) bitmap ({col},{row}): got {got:?}, want {want:?}"
+                );
             }
         }
     }

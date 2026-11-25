@@ -539,9 +539,9 @@ fn check_digits_hostless(fault: Option<Fault2d>) -> Check {
                 && info.colour == [255, 200, 100, 255],
             "glyph {i} reported {info:?}, expected {want_ch}"
         );
-        // At ppu=16 and size=14/16, glyph is 10x14 px with 12 px advance from x=128.
-        let x0 = 128.0 - (i as f32 + 1.0) * 12.0;
-        let want_rect = [x0, 121.0, x0 + 10.0, 135.0];
+        // Fourteen line pixels give 1.75 pixels per font row, ending at the baseline.
+        let x0 = 128.0 - (i as f32 + 1.0) * 10.5;
+        let want_rect = [x0, 115.75, x0 + 8.75, 128.0];
         ensure!(
             near(info.rect, want_rect),
             "glyph {i} ({want_ch}) rect {:?}, expected {want_rect:?}",
@@ -941,7 +941,7 @@ fn number_handles_zero_i64_min_and_right_aligned_padding() {
     assert_eq!(report.seen.len(), 1);
     let d = describe(&report.seen[0]).unwrap();
     assert_eq!(d.kind, DrawnKind::Glyph('5'));
-    assert!(near(d.rect, [116.0, 121.0, 126.0, 135.0]));
+    assert!(near(d.rect, [117.5, 115.75, 126.25, 128.0]));
 
     // i64::MIN must not overflow (20 glyphs: '-' + 19 digits).
     sim.edit(|w| {

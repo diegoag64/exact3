@@ -3,6 +3,9 @@
 //!
 //! Draw order is blend class, layer, mode, then world y or key; the core breaks ties.
 //! [`Number`] uses a generated 5x7 bitmap atlas and retains one record per glyph.
+//! Built-in text and numbers place their baseline at the owner's local `y = 0`.
+//! `size` is the eight-row line height; capitals and digits occupy seven rows.
+//! Text aligns its pen by `Alignment`; numbers anchor their advance at the right.
 #![forbid(unsafe_code)]
 
 macro_rules! setters {
@@ -355,6 +358,12 @@ fn pos(v: f32) -> bool {
 #[derive(Default)]
 struct DebugState {
     #[cfg(debug_assertions)]
+    number_metrics: bool,
+    #[cfg(debug_assertions)]
+    builtin_advance: Option<f32>,
+    #[cfg(debug_assertions)]
+    separate_number_metrics: bool,
+    #[cfg(debug_assertions)]
     faults: u32,
     #[cfg(debug_assertions)]
     y_owners: OrderedSet<Owner>,
@@ -572,6 +581,19 @@ pub struct Sprites {
 }
 
 impl Sprites {
+    /// Restores the separate number metrics for the baseline acceptance check.
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn seed_number_metrics(&mut self) {
+        self.debug.number_metrics = true;
+    }
+    /// Changes built-in advance for the shared-metrics acceptance check.
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn seed_builtin_advance(&mut self, advance: f32, separate_numbers: bool) {
+        self.debug.builtin_advance = Some(advance);
+        self.debug.separate_number_metrics = separate_numbers;
+    }
     /// A producer drawing sprites alone from `atlas`.
     #[allow(unexpected_cfgs)]
     pub fn new(atlas: Atlas) -> Sprites {
@@ -1039,6 +1061,23 @@ impl Sprites {
         r: &mut Registrar<'_>,
         name: &'static str,
     ) {
+        self.register_shared::<L, false>(r, name);
+    }
+
+    /// Registers atlas cutout for opaque records; blended records keep atlas alpha.
+    pub fn register_cutout_for<L: exact_game_core::Look>(
+        &mut self,
+        r: &mut Registrar<'_>,
+        name: &'static str,
+    ) {
+        self.register_shared::<L, true>(r, name);
+    }
+
+    fn register_shared<L: exact_game_core::Look, const CUTOUT: bool>(
+        &mut self,
+        r: &mut Registrar<'_>,
+        name: &'static str,
+    ) {
         r.name(name);
         r.look::<L>();
         if self.fault(Fault2d::FullResort) || self.fault(Fault2d::OwnerPoseNotifications) {
@@ -1056,6 +1095,12 @@ impl Sprites {
         let mut wgsl = shader::source(parts);
         if let Some(extras) = &self.extras {
             wgsl = extras.patch_shader(wgsl, faults);
+        }
+        if CUTOUT && self.atlas.rgba.chunks_exact(4).any(|p| p[3] != 255) {
+            wgsl = wgsl.replace(
+                "return select(s, vec4f(s.rgb, 1.0), blend == 0u);",
+                "if (blend == 0u && s.a < 0.5) { discard; } return select(s, vec4f(s.rgb, 1.0), blend == 0u);",
+            );
         }
         r.shader(wgsl);
         r.payload(PAYLOAD);

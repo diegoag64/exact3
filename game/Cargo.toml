@@ -10,6 +10,7 @@ version = "0.1.0"
 license = "MIT"
 
 [workspace.dependencies]
+exact-game-lantern-field = { path = "fixtures/lantern-field" }
 exact-game-tiles = { path = "tiles" }
 exact-game-data = { path = "data" }
 exact-game-derive = { path = "derive" }

@@ -1,6 +1,6 @@
 use super::*;
-/// A right-anchored counter drawn from the built-in 5x7 font. Its glyph baseline
-/// differs from [`Text`](crate::Text) at the same size and world position.
+/// A right-anchored counter drawn from the built-in 5x7 font.
+/// Its anchor and size follow the crate's shared text metrics.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Number {
@@ -82,11 +82,25 @@ impl Kind2d for NumbersState {
             }
             opaque_alpha("Number colour", number.blend, number.colour[3]);
             let glyphs = font::format_number(number, state.fault(Fault2d::IgnoreFormats));
-            let (gh, gw) = (
-                number.size,
-                number.size * (GLYPH_SIZE[0] as f32 / GLYPH_SIZE[1] as f32),
+            let scale = number.size / font::LINE_HEIGHT;
+            #[cfg(debug_assertions)]
+            let scale = if state.debug.number_metrics {
+                number.size / GLYPH_SIZE[1] as f32
+            } else {
+                scale
+            };
+            let glyph = font::builtin_glyph('0').unwrap();
+            #[cfg(debug_assertions)]
+            let glyph = font::seed_advance(
+                glyph,
+                if state.debug.separate_number_metrics {
+                    None
+                } else {
+                    state.debug.builtin_advance
+                },
             );
-            let advance = number.size * ((GLYPH_SIZE[0] + 1) as f32 / GLYPH_SIZE[1] as f32);
+            let (gw, gh) = (glyph.cell[2] as f32 * scale, glyph.cell[3] as f32 * scale);
+            let advance = glyph.advance;
             let (aw, cw) = (FONT_ATLAS_SIZE[0] as f32, GLYPH_SIZE[0] as f32);
             let style = state.glyph_style(
                 number.blend,
@@ -103,6 +117,18 @@ impl Kind2d for NumbersState {
                         col
                     };
                 let (u0, u1) = (glyph_idx as f32 * cw / aw, (glyph_idx + 1) as f32 * cw / aw);
+                let at = font::place_glyph(
+                    scale,
+                    font::BASELINE,
+                    Vec2::new(-(col as f32 + 1.0) * advance, 0.0),
+                    &glyph,
+                );
+                #[cfg(debug_assertions)]
+                let at = if state.debug.number_metrics {
+                    at - Vec2::new(0.0, gh * 0.5)
+                } else {
+                    at
+                };
                 state.put_glyph(
                     &mut self.cache,
                     out,
@@ -113,9 +139,9 @@ impl Kind2d for NumbersState {
                         kind: KIND_DIGIT,
                         aux: glyph_idx,
                         word0: number.colour,
-                        size_pivot: [gw, gh, 0.0, 0.5],
+                        size_pivot: [gw, gh, 0.0, 0.0],
                         uv: [u0, 0.0, u1, 1.0],
-                        offset: [-(col as f32 + 1.0) * advance, 0.0],
+                        offset: [at.x, at.y],
                     },
                 );
             }

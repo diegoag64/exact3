@@ -346,20 +346,27 @@ pub(crate) trait GlyphSource {
     fn kern(&self, prev: char, ch: char) -> f32;
 }
 
-pub(crate) struct BuiltinSet;
+pub(crate) struct BuiltinSet {
+    #[cfg(debug_assertions)]
+    advance: Option<f32>,
+}
 
 impl GlyphSource for BuiltinSet {
     fn line_height(&self) -> f32 {
-        8.0
+        font::LINE_HEIGHT
     }
 
     fn baseline(&self) -> f32 {
-        7.0
+        font::BASELINE
     }
 
     fn glyph(&self, ch: char) -> (Glyph, bool) {
         match font::builtin_glyph(ch) {
-            Some(glyph) => (glyph, false),
+            Some(glyph) => {
+                #[cfg(debug_assertions)]
+                let glyph = font::seed_advance(glyph, self.advance);
+                (glyph, false)
+            }
             None => (Glyph::new('?', [31 * 5, 0, 5, 7], 6.0, Vec2::ZERO), true),
         }
     }
@@ -485,10 +492,7 @@ pub(crate) fn layout_each(
                 Alignment::Center => 64 + column - count / 2,
                 Alignment::End => 127 - (count - 1 - column),
             };
-            let at = Vec2::new(
-                (pen + glyph.offset.x) * scale,
-                baseline + (set_baseline - glyph.offset.y - glyph.cell[3] as f32) * scale,
-            );
+            let at = font::place_glyph(scale, set_baseline, Vec2::new(pen, baseline), &glyph);
             let (w, h) = (glyph.cell[2] as f32 * scale, glyph.cell[3] as f32 * scale);
             rect = [
                 rect[0].min(at.x),
@@ -657,7 +661,10 @@ impl Kind2d for TextState {
             };
             validate_text(value);
             let source: &dyn GlyphSource = if value.set == GlyphSetId::BUILTIN {
-                &BuiltinSet
+                &BuiltinSet {
+                    #[cfg(debug_assertions)]
+                    advance: sprites.debug.builtin_advance,
+                }
             } else {
                 self.custom
                     .as_deref()

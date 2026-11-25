@@ -327,7 +327,7 @@ Write a `Track` once when its cause happens instead of rewriting a look every ti
 
 `each::<C>` reruns for an owner when its supplied row, membership, settings, or a recorded read changes. `out.resource` records a resource read. `global` likewise reruns when one of its recorded reads or the settings changes. Only `each_always` reruns every present. A read made while no scope is running belongs to the whole present, so a change reruns every scope. One scope owns all looks it declares for that owner; do not declare the same look of one owner from two scopes.
 
-`Text` and `Number` use different built-in glyph metrics: equal `size` and world `y` do not put them on one visual baseline. Place them separately when composing a label and value.
+Built-in `Text` and `Number` place their baseline at the owner's local `y = 0`. `size` is the eight-row line height; capitals and digits occupy seven rows. Text aligns its pen by `Alignment`; numbers anchor their advance at the right.
 
 ```rust
 use exact_game_2d::{
@@ -965,7 +965,7 @@ pub fn walk_on_tiles(
 
 ```
 
-Insert the layer during setup. Declare its `TileLayer` look from `present`, then add `Tiles::new(atlas)` to the renderer. The producer retains page marks and rebuilds only changed chunks. `TileLayer.layer` and `order` sort tiles within the tile producer; they do not interleave tiles with a separate `Sprites` producer. Producers draw in renderer-add order, with depth still applying, so use distinct world `z` values for cross-producer front/back placement today. Keep `Tiles::report_index()` before moving the producer into the renderer, then call `chunk_report(&report.seen, &index)` for chunk rectangles and tile counts. Tile pixels are opaque today; alpha-zero atlas pixels are not a cutout.
+Insert the layer during setup. Declare its `TileLayer` look from `present`, then add `Tiles::new(atlas)` to the renderer. The producer retains page marks and rebuilds only changed chunks. `TileLayer.layer` and `order` sort tiles within the tile producer; they do not interleave tiles with a separate `Sprites` producer. Producers draw in renderer-add order, with depth still applying, so use distinct world `z` values for cross-producer front/back placement today. Keep `Tiles::report_index()` before moving the producer into the renderer, then call `chunk_report(&report.seen, &index)` for chunk rectangles and tile counts. The default `TileLayer.blend = Blend::Opaque` is cutout: atlas alpha below one half draws nothing, and surviving texels replace colour and write depth. Set `blend` to `Blend::Alpha` or `Blend::Add` for the same blending a shape uses. Fully opaque atlases keep the opaque shader.
 
 `solid_at`, `overlap`, `ray` and `sweep_box` answer in cell/world units. Their contacts use the collision crate's normal, distance, point, depth and exactness, with the cell coordinate alongside. `Obstacles { layer, entity, on }` lets `kinematic::walk_against` use the same character solver for tiles and world colliders; `ONE_WAY` accepts downward crossings from above. Because `walk_against` needs `&mut World`, clone the `Layer` resource first, then let `Obstacles` borrow that cheap shared-page snapshot, as `walk_on_tiles` does. Collision coordinates must remain within 4,194,304 cells of the origin so adjacent cell edges stay distinct in the collision interface.
 

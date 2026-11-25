@@ -267,10 +267,10 @@ fn check(fault: bool) {
             "format fields determine text"
         );
         for (col, row) in glyphs.iter().enumerate() {
-            assert_eq!(f(row, 1), size);
-            assert!((f(row, 0) - size * 5. / 7.).abs() < 1e-5);
+            assert_eq!(f(row, 1), size * 7. / 8.);
+            assert!((f(row, 0) - size * 5. / 8.).abs() < 1e-5);
             assert!(
-                (f(row, 8) + (col + 1) as f32 * size * 6. / 7.).abs() < 1e-5,
+                (f(row, 8) + (col + 1) as f32 * size * 6. / 8.).abs() < 1e-5,
                 "columns grow left"
             );
             metadata(row, colour, layer, order, blend);

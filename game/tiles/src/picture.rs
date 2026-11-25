@@ -1,14 +1,13 @@
 //! One retained snapshot per layer; only differing chunks rebuild atlas records.
 use crate::{Layer, CHUNK, FLIP_X, FLIP_Y};
-use exact_game_2d::{Atlas, Order, Sprite, Sprites};
+use exact_game_2d::{Atlas, Blend, Order, Sprite, Sprites};
 use exact_game_core::{data::OrderedMap, math::Vec2, Owner};
 use exact_game_render_core::{
     Changes, Pass, Producer, Records, Registrar, Reported, Role, Seen, ViewMath,
 };
 
-/// A saved layer's opaque picture. Atlas ids are one-based in cells; zero draws
-/// nothing. Atlas alpha is not a cutout. Layer and order sort only among this
-/// tile producer's records, not against records of another producer.
+/// A saved layer's picture. Atlas ids are one-based; zero draws nothing.
+/// Opaque layers discard atlas alpha below one half and write depth elsewhere.
 #[derive(Clone, PartialEq)]
 pub struct TileLayer {
     /// A cheap shared-page snapshot of the saved cells.
@@ -17,6 +16,8 @@ pub struct TileLayer {
     pub layer: i16,
     /// The draw order inside this producer.
     pub order: Order,
+    /// Cutout by default; alpha and additive blending use the 2D blend rules.
+    pub blend: Blend,
 }
 impl TileLayer {
     pub fn new(cells: &Layer) -> Self {
@@ -24,6 +25,7 @@ impl TileLayer {
             cells: cells.clone(),
             layer: 0,
             order: Order::Key(0),
+            blend: Blend::Opaque,
         }
     }
 }
@@ -48,6 +50,10 @@ pub struct Tiles {
     rebuild_all: bool,
     #[cfg(debug_assertions)]
     forget_removed: bool,
+    #[cfg(debug_assertions)]
+    ignore_alpha: bool,
+    #[cfg(debug_assertions)]
+    ignore_blend: bool,
 }
 impl Tiles {
     pub fn new(atlas: Atlas) -> Self {
@@ -61,11 +67,23 @@ impl Tiles {
             rebuild_all: false,
             #[cfg(debug_assertions)]
             forget_removed: false,
+            #[cfg(debug_assertions)]
+            ignore_alpha: false,
+            #[cfg(debug_assertions)]
+            ignore_blend: false,
         }
     }
     #[cfg(debug_assertions)]
     pub fn seed_forget_removed(&mut self) {
         self.forget_removed = true;
+    }
+    #[cfg(debug_assertions)]
+    pub fn seed_ignore_alpha(&mut self) {
+        self.ignore_alpha = true;
+    }
+    #[cfg(debug_assertions)]
+    pub fn seed_ignore_blend(&mut self) {
+        self.ignore_blend = true;
     }
     pub fn report_index(&self) -> ReportIndex {
         self.reports.clone()
@@ -82,7 +100,12 @@ impl Tiles {
 }
 impl Producer for Tiles {
     fn register(&mut self, out: &mut Registrar<'_>) {
-        self.sprites.register_for::<TileLayer>(out, "tiles");
+        #[cfg(debug_assertions)]
+        if self.ignore_alpha {
+            self.sprites.register_for::<TileLayer>(out, "tiles");
+            return;
+        }
+        self.sprites.register_cutout_for::<TileLayer>(out, "tiles");
     }
     fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
         for (owner, layer) in changes.of::<TileLayer>() {
@@ -102,9 +125,11 @@ impl Producer for Tiles {
                 continue;
             };
             let mut changed = Vec::new();
-            let rebuild = before
-                .as_ref()
-                .is_none_or(|b| b.look.layer != layer.layer || b.look.order != layer.order);
+            let rebuild = before.as_ref().is_none_or(|b| {
+                b.look.layer != layer.layer
+                    || b.look.order != layer.order
+                    || b.look.blend != layer.blend
+            });
             #[cfg(debug_assertions)]
             let rebuild = rebuild || self.rebuild_all;
             if rebuild {
@@ -149,10 +174,18 @@ impl Producer for Tiles {
                 let cells = layer.cells.chunks.get(&key);
                 for i in 0..64 {
                     let cell = cells.map_or(crate::Cell::EMPTY, |cells| cells[i]);
+                    let blend = layer.blend;
+                    #[cfg(debug_assertions)]
+                    let blend = if self.ignore_blend {
+                        Blend::Opaque
+                    } else {
+                        blend
+                    };
                     let sprite = (cell.tile != 0).then(|| {
                         Sprite::cell(cell.tile - 1, Vec2::splat(1.0))
                             .layer(layer.layer)
                             .order(layer.order)
+                            .blend(blend)
                             .flip([cell.flags & FLIP_X != 0, cell.flags & FLIP_Y != 0])
                     });
                     let offset = Vec2::new(
