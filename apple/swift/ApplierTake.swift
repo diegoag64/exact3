@@ -96,8 +96,7 @@ extension SessionView {
       try loadVectorsIfNeeded()
       #if CANVAS
         if canvasFrame.drawingOnly, let snapshot {
-          let seed = seedCanvasSideCopies()
-          guard exact_canvas_apply_drawing(session, snapshot.raw, revision.raw, seed) else {
+          guard exact_canvas_apply_drawing(session, snapshot.raw, revision.raw) else {
             throw NSError(domain: stringBytes { exact_snapshot_error(snapshot.raw, $0) }, code: 1)
           }
           #if CANVAS_FIELD_EVENTS

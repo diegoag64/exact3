@@ -473,12 +473,11 @@ pub unsafe extern "C" fn exact_canvas_apply_drawing(
     _session: *mut c_void,
     held: *mut c_void,
     revision: *const c_void,
-    seed: bool,
 ) -> bool {
     let held = &mut *held.cast::<super::Held>();
     #[cfg(exact_canvas_measure)]
     let before = held.scene.copied_side_rows;
-    let accepted = held.apply_drawing(&*revision.cast::<Revision>(), seed);
+    let accepted = held.apply_drawing(&*revision.cast::<Revision>());
     #[cfg(exact_canvas_measure)]
     {
         let session = &mut *_session.cast::<Session>();

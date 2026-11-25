@@ -436,9 +436,6 @@ fn one_canvas_changes_with_constant_listener_and_replay_work() -> Result<(), Str
                 refusal.contains("the press visited another canvas"),
                 "{refusal}"
             );
-            // The resident host links the native entry layout, where the general
-            // scene apply takes only the header of a revision with no items, removals
-            // or side rows. The seed's drawing through that path can copy nothing.
             assert_eq!(changed["press"]["sideCopies"], 0, "{refusal}");
         } else if let Err(error) = result {
             failures.push(format!(
@@ -494,7 +491,7 @@ fn work_fixture(staged: &Path, count: usize, retained: usize, seed: bool) -> Res
     fs::write(staged.join("app.contract"), source).map_err(|error| error.to_string())?;
     fs::write(
         staged.join("assets/canvas-witness.json"),
-        serde_json::json!({"measure": count, "scan": seed, "copySides": seed}).to_string(),
+        serde_json::json!({"measure": count, "scan": seed}).to_string(),
     )
     .map_err(|error| error.to_string())
 }

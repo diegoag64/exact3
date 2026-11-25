@@ -1,4 +1,72 @@
 use super::*;
+
+#[cfg(target_os = "macos")]
+const LIMIT_PROBE: &str = "EXACT_TEST_OPEN_FILE_LIMIT";
+
+#[cfg(target_os = "macos")]
+fn soft_open_file_limit() -> (libc::rlim_t, libc::rlim_t) {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
+    (limit.rlim_cur, limit.rlim_max.min(10_240))
+}
+
+/// Runs one test of this binary again from a shell whose soft limit of open files is 256,
+/// and requires that it ran and passed there.
+#[cfg(target_os = "macos")]
+fn passes_from_a_limit_of_256(test: &str) {
+    let child = Command::new("/bin/sh")
+        .args(["-c", "ulimit -S -n 256 && exec \"$@\"", "sh"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--test-threads=1"])
+        .env(LIMIT_PROBE, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn tool_children_inherit_a_raised_open_file_limit() {
+    if std::env::var_os(LIMIT_PROBE).is_none() {
+        return passes_from_a_limit_of_256("tests::tool_children_inherit_a_raised_open_file_limit");
+    }
+    let (soft, target) = soft_open_file_limit();
+    assert_eq!(soft, 256);
+    let observed = run("/bin/sh", &strings(&["-c", "ulimit -n"])).unwrap();
+    assert_eq!(
+        observed.parse::<libc::rlim_t>().unwrap(),
+        target,
+        "child reported a soft open-file limit of {observed}"
+    );
+}
+
+/// A carrier build starts Cargo from another crate, outside the tool's own child launcher.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_carrier_build_starts_under_a_raised_open_file_limit() {
+    if std::env::var_os(LIMIT_PROBE).is_none() {
+        return passes_from_a_limit_of_256(
+            "tests::a_carrier_build_starts_under_a_raised_open_file_limit",
+        );
+    }
+    let (soft, target) = soft_open_file_limit();
+    assert_eq!(soft, 256);
+    let missing = std::env::temp_dir().join("exact-no-such-app");
+    assert!(crate::selection::drawing_worker(&missing).is_err());
+    assert_eq!(soft_open_file_limit().0, target);
+}
+
 #[test]
 fn failed_qualification_keeps_its_artifacts() {
     let evidence =

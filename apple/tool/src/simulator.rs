@@ -1,4 +1,4 @@
-use crate::{build::Product, root, run, sdk_tool, strings, Failure, Result, SUITE};
+use crate::{build::Product, root, run, sdk_tool, strings, tool_command, Failure, Result, SUITE};
 use serde_json::Value;
 use std::{
     fs,
@@ -75,7 +75,7 @@ pub fn simctl(args: &[&str]) -> Result<String> {
     } else {
         30
     };
-    let mut command = Command::new("xcrun");
+    let mut command = tool_command("xcrun");
     command.arg("simctl").args(args).current_dir(root());
     simctl_until(command, &args.join(" "), Duration::from_secs(seconds))
 }
@@ -604,7 +604,7 @@ impl Simulator {
 
     /// Streams the app's and the system's events; returns once the stream is filtering.
     pub fn events(&self) -> Result<Events> {
-        let mut child = Command::new("xcrun")
+        let mut child = tool_command("xcrun")
             .args([
                 "simctl", "spawn", &self.id, "log", "stream", "--style", "ndjson",
             ])

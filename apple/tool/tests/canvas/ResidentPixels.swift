@@ -19,7 +19,6 @@ final class ResidentCanvasPixels {
     private let recoverWhole: Bool
     private let allocation: CanvasView.AllocationSeed?
     private let scan: Bool
-    private let copySides: Bool
     private var baseline: [String: Double] = [:]
     private var retained: [NSDictionary] = []
     private var phase = "mount"
@@ -101,7 +100,6 @@ final class ResidentCanvasPixels {
         default: allocation = nil
         }
         scan = options?["scan"] as? Bool ?? false
-        copySides = options?["copySides"] as? Bool ?? false
     }
 
     func prepareTraitsOnMount() {
@@ -575,8 +573,6 @@ final class ResidentCanvasPixels {
 #endif
 
 #if CANVAS_DEVELOPMENT
-    func seedSideCopies() -> Bool { copySides && phase == "press" }
-
     func excessViews() -> Int {
         guard scan, phase == "press", let host else { return 0 }
         return host.snapshot?.all.reduce(0) { seen, id in

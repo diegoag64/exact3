@@ -36,7 +36,6 @@ pub(super) struct SwiftHooks {
     pub vector_acceptance: bool,
     pub scene_admission_acceptance: bool,
     pub canvas_acceptance: bool,
-    pub canvas_development: bool,
 }
 
 impl SwiftHooks {
@@ -263,13 +262,6 @@ impl SwiftHooks {
             );
         } else {
             out.push_str("  @inline(__always) func exerciseDeferredCanvasOpen() {}\n");
-        }
-        if self.canvas_acceptance && self.canvas_development {
-            out.push_str(
-                "  func seedCanvasSideCopies() -> Bool { canvasPixels.seedSideCopies() }\n",
-            );
-        } else {
-            out.push_str("  @inline(__always) func seedCanvasSideCopies() -> Bool { false }\n");
         }
         if self.canvas_acceptance && self.images {
             out.push_str("  func notifyCanvasImageMountAcknowledged() { canvasPixels.acknowledgedImageMount() }\n");

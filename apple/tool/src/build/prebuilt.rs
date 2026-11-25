@@ -493,7 +493,7 @@ struct BuilderIdentity {
 impl BuilderIdentity {
     fn still_running(&self) -> Result<bool> {
         // An unreaped process still has a start time but can no longer own a lock.
-        let output = std::process::Command::new("ps")
+        let output = tool_command("ps")
             .args(["-p", &self.pid.to_string(), "-o", "stat=", "-o", "lstart="])
             .output()
             .map_err(|e| format!("cannot inspect the host builder: {e}; restore ps"))?;

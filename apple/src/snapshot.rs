@@ -344,13 +344,8 @@ fn uikit_presentation(r: &Revision) -> Result<(), String> {
 
 #[cfg(exact_apple_canvas)]
 impl Held {
-    pub(crate) fn apply_drawing(&mut self, revision: &Revision, seed: bool) -> bool {
-        let result = if cfg!(exact_canvas_measure) && seed {
-            self.scene.apply(revision)
-        } else {
-            self.scene.advance_drawing(revision)
-        };
-        match result {
+    pub(crate) fn apply_drawing(&mut self, revision: &Revision) -> bool {
+        match self.scene.advance_drawing(revision) {
             Ok(()) => true,
             Err(error) => {
                 self.error = format!("{error}; request a whole snapshot with Engine::refuse");

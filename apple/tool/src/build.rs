@@ -1,4 +1,6 @@
-use crate::{artifact, ledger, root, run, run_swift, sdk_tool, strings, Failure, Result};
+use crate::{
+    artifact, ledger, root, run, run_swift, sdk_tool, strings, tool_command, Failure, Result,
+};
 use exact_engine_interim::Interim;
 use exact_op::Outcome;
 use prebuilt::ResidentKind;
@@ -847,7 +849,6 @@ fn build_at(
             vector_acceptance: vectors && development && app.starts_with("apple-vectors"),
             scene_admission_acceptance,
             canvas_acceptance: canvas_product.is_some_and(|product| simulator && product.fixture),
-            canvas_development: canvas && development,
         };
         has_acceptance = hooks.has_acceptance();
         hooks.emit(&mut registry);

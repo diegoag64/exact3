@@ -1,4 +1,4 @@
-use crate::Result;
+use crate::{tool_command, Result};
 use exact_engine_interim::Interim;
 include!("../../link_table.rs");
 macro_rules! presenter {
@@ -48,7 +48,8 @@ pub(crate) fn resident_canvas(
     canvas_selection(plan, app, true)
 }
 
-fn drawing_worker(app: &std::path::Path) -> Result<std::path::PathBuf> {
+pub(crate) fn drawing_worker(app: &std::path::Path) -> Result<std::path::PathBuf> {
+    crate::raise_open_file_limit();
     let Some(target) = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET") else {
         return Ok(exact_engine_carrier::built_drawing(app)?);
     };
@@ -127,7 +128,7 @@ fn canvas_selection(
     }
     let roster = (|| -> Result<Vec<(String, usize)>> {
         let worker = drawing_worker(app)?;
-        let output = std::process::Command::new(worker)
+        let output = tool_command(worker)
             .current_dir(app)
             .arg("--drawers")
             .output()

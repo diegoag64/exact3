@@ -425,7 +425,7 @@ fn compile_archive(args: &mut Vec<String>, loader: &[PathBuf]) -> Result<String>
 }
 
 fn run_catalogue_tool(program: &str, args: &[String], paths: &[PathBuf]) -> Result<String> {
-    let mut command = std::process::Command::new(program);
+    let mut command = tool_command(program);
     command.current_dir(root()).args(args);
     if paths.is_empty() {
         command.env_remove(inputs::LOADER);

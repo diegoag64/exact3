@@ -12,6 +12,7 @@ use exact_diag::ids;
 use exact_op::{Artifact, Envelope, Outcome, Receipt, Request};
 use sha2::{Digest, Sha256};
 use std::{
+    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -25,10 +26,39 @@ pub fn root() -> PathBuf {
         .expect("workspace exists")
 }
 
+fn tool_command(program: impl AsRef<OsStr>) -> Command {
+    raise_open_file_limit();
+    Command::new(program)
+}
+
+/// Raises the soft limit of open files that this process's children inherit. A build that
+/// another crate starts in this process, such as an app's data carrier, calls it first.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn raise_open_file_limit() {}
+
+/// Raises the soft limit of open files that this process's children inherit. A build that
+/// another crate starts in this process, such as an app's data carrier, calls it first.
+#[cfg(target_os = "macos")]
+pub(crate) fn raise_open_file_limit() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return;
+    }
+    // setrlimit(2), COMPATIBILITY: macOS refuses a soft limit above OPEN_MAX.
+    let target = limit.rlim_max.min(10_240);
+    if limit.rlim_cur < target {
+        limit.rlim_cur = target;
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+    }
+}
+
 /// Runs a tool with the supplied arguments. A launch error is an environment failure.
 /// A nonzero exit retains the command, status and output for the caller.
 pub fn run(program: &str, args: &[String]) -> Result<String> {
-    let output = Command::new(program)
+    let output = tool_command(program)
         .args(args)
         .current_dir(root())
         .output()
@@ -165,7 +195,7 @@ pub fn qualify() -> Result<Outcome> {
     if path.exists() {
         fs::remove_file(&path).map_err(|e| e.to_string())?;
     }
-    let output = Command::new(SUITE[0])
+    let output = tool_command(SUITE[0])
         .args(&SUITE[1..])
         .current_dir(root())
         .output()

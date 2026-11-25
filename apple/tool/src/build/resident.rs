@@ -36,6 +36,7 @@ impl Resident {
         let worker = if names.is_empty() {
             None
         } else {
+            crate::raise_open_file_limit();
             match exact_engine_carrier::built(app) {
                 Ok(worker) => Some(worker),
                 Err(error) => {
