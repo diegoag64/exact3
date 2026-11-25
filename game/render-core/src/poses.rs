@@ -42,13 +42,22 @@ pub(crate) const INSTANCE: u32 = 0x8000_0000;
 /// The bytes of one pose: a translation, a rotation and a scale.
 pub(crate) const POSE_BYTES: usize = 40;
 
-#[inline]
+#[inline(always)]
 pub(crate) fn encode_into(pose: &Pose, out: &mut [u8]) {
     let (t, r, s) = (pose.translation, pose.rotation, pose.scale);
-    let fields = [t.x, t.y, t.z, r.x, r.y, r.z, r.w, s.x, s.y, s.z];
-    for (bytes, field) in out.chunks_exact_mut(4).zip(fields) {
-        bytes.copy_from_slice(&field.to_le_bytes());
-    }
+    let fields = [
+        t.x.to_le_bytes(),
+        t.y.to_le_bytes(),
+        t.z.to_le_bytes(),
+        r.x.to_le_bytes(),
+        r.y.to_le_bytes(),
+        r.z.to_le_bytes(),
+        r.w.to_le_bytes(),
+        s.x.to_le_bytes(),
+        s.y.to_le_bytes(),
+        s.z.to_le_bytes(),
+    ];
+    out.copy_from_slice(fields.as_flattened());
 }
 
 pub(crate) fn encode(pose: &Pose) -> [u8; POSE_BYTES] {

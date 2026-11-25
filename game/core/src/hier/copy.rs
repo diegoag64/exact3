@@ -66,9 +66,9 @@ pub(super) fn copy(w: &mut World, since: Revision, s: &mut Scratch) {
 #[inline]
 fn as_given(local: &Pose) -> bool {
     let t = local.translation;
-    let negative_zero = [t.x, t.y, t.z]
-        .iter()
-        .fold(false, |any, x| any | (x.to_bits() == 0x8000_0000));
+    let negative_zero = (t.x.to_bits() == 0x8000_0000)
+        | (t.y.to_bits() == 0x8000_0000)
+        | (t.z.to_bits() == 0x8000_0000);
     kept(local) & !negative_zero
 }
 
@@ -79,13 +79,17 @@ fn as_given(local: &Pose) -> bool {
 #[inline]
 fn kept(local: &Pose) -> bool {
     let (t, r, s) = (local.translation, local.rotation, local.scale);
-    let all = [t.x, t.y, t.z, s.x, s.y, s.z, r.x, r.y, r.z, r.w];
-    let infinite = all.iter().fold(false, |any, x| {
-        any | (x.to_bits() & 0x7f80_0000 == 0x7f80_0000)
-    });
-    let zero = all[6..]
-        .iter()
-        .fold(false, |any, x| any | (x.to_bits() & 0x7fff_ffff == 0));
+    let infinite = !t.x.is_finite()
+        | !t.y.is_finite()
+        | !t.z.is_finite()
+        | !s.x.is_finite()
+        | !s.y.is_finite()
+        | !s.z.is_finite()
+        | !r.x.is_finite()
+        | !r.y.is_finite()
+        | !r.z.is_finite()
+        | !r.w.is_finite();
+    let zero = (r.x == 0.0) | (r.y == 0.0) | (r.z == 0.0) | (r.w == 0.0);
     !(infinite | zero | ((r.dot(r) - 1.0).abs() > 1e-5))
 }
 
@@ -97,11 +101,15 @@ fn kept(local: &Pose) -> bool {
 pub(super) fn rooted(local: Pose, hier: &Hier) -> Pose {
     if hier.fault(HierFault::CopyAsGiven) {
         return local;
-    } else if !kept(&local) {
-        return ROOT.child(Some(local), hier).pose;
     }
     hier.count(|c| c.compositions += 1);
     let mut pose = local;
+    if !kept(&local) {
+        if !hier.fault(HierFault::RotationAsGiven) {
+            pose.rotation = pose.rotation.unit();
+        }
+        return ROOT.pose.compose(pose);
+    }
     pose.translation = local.translation + Vec3::ZERO;
     pose
 }

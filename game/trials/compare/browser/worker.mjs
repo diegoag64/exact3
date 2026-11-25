@@ -2,12 +2,25 @@ import { bindEncoder } from './ring/ring.mjs';
 import { decodeReplies } from './ring/shared/replies.mjs';
 import { ordinary } from './ordinary.mjs';
 
-onmessage = async ({ data: { canvas, args, warm, frames, seed, idle, stationary } }) => {
+onmessage = async ({ data: { canvas, args, warm, frames, seed, idle, stationary, floor } }) => {
   let device, wasm, pointer;
   try {
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter || adapter.info.isFallbackAdapter) throw Error('hardware adapter required');
     const raw = await adapter.requestDevice();
+    const write = raw.queue.writeBuffer.bind(raw.queue);
+    const floorBuffer = floor && raw.createBuffer({ size: 8 * 1024 * 1024, usage: 12 });
+    let writes, writeUs, largest;
+    if (floor) raw.queue.writeBuffer = (buffer, offset, data) => {
+      if (!(data instanceof Uint8Array)) throw Error('upload probe needs byte views');
+      const start = performance.now();
+      write(buffer, offset, data);
+      if (writes) {
+        writeUs += (performance.now() - start) * 1000;
+        writes.push(data.byteLength);
+        if (!largest || data.byteLength > largest.byteLength) largest = data;
+      }
+    };
     const module = await WebAssembly.compileStreaming(fetch('./fixture.wasm'));
     const bound = bindEncoder(raw, module);
     ({ device, wasm, pointer } = bound);
@@ -42,9 +55,10 @@ onmessage = async ({ data: { canvas, args, warm, frames, seed, idle, stationary 
       postMessage({ rows: [[us, 0, 0, us]], turnsPerBlock: frames, submitted: submitted - before, scheduled, cameraBefore, cameraAfter: camera(), adapter: adapter.info.description });
       return;
     }
-    const rows = [], first = wasm.next_tick(pointer);
+    const rows = [], uploads = [], first = wasm.next_tick(pointer);
     for (let i = 0; i < warm + frames; i++) {
       await new Promise(resolve => requestAnimationFrame(resolve));
+      if (floor) { writes = []; writeUs = 0; largest = null; }
       const t0 = performance.now();
       if (seed !== 'skip-advance') {
         if (idle && i >= warm) invoke('live', 0); else invoke('advance', 1n);
@@ -53,11 +67,29 @@ onmessage = async ({ data: { canvas, args, warm, frames, seed, idle, stationary 
       bound.draw(BigInt(i + 2), 0, 1);
       const t2 = performance.now(), frame = globalThis.frameMicros;
       if (i >= warm) rows.push([(t1 - t0) * 1000, frame, (t2 - t1) * 1000 - frame, (t2 - t0) * 1000]);
+      if (floor) {
+        if (!largest || largest.byteLength > floorBuffer.size) throw Error('upload floor needs one bounded upload');
+        const start = performance.now();
+        if (seed !== 'skip-floor') write(floorBuffer, 0, largest);
+        const floorUs = (performance.now() - start) * 1000;
+        if (i >= warm) uploads.push({ writes, writeUs, floorUs, floorBytes: largest.byteLength });
+        writes = null;
+      }
       await drain();
     }
     if (wasm.next_tick(pointer) !== first + BigInt(warm + (idle ? 0 : frames))) throw Error('tick count differs');
     if (rows.length !== frames || rows.some(row => row.some(n => !Number.isFinite(n) || n < 0))) throw Error('incomplete timing');
-    postMessage({ rows, adapter: adapter.info.description });
+    if (floor) {
+      const readback = raw.createBuffer({ size: largest.byteLength, usage: 9 });
+      const encoder = raw.createCommandEncoder();
+      encoder.copyBufferToBuffer(floorBuffer, 0, readback, 0, largest.byteLength);
+      raw.queue.submit([encoder.finish()]);
+      await readback.mapAsync(1);
+      const actual = new Uint8Array(readback.getMappedRange());
+      if (!actual.every((byte, i) => byte === largest[i])) throw Error('upload floor bytes differ');
+      readback.unmap(); readback.destroy();
+    }
+    postMessage({ rows, ...(floor ? { uploads } : {}), adapter: adapter.info.description });
   } catch (error) { postMessage({ error: String(error) }); }
   finally { device?.free(); if (wasm && pointer) wasm.session_free(pointer); }
 };

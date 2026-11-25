@@ -4,7 +4,7 @@
 cubes and sprites at 8,000 and 64,000 instances, with all, one percent and no
 instances turning, plus four stationary cells. The camera moves in the first
 twelve cells. Nothing here is a delivery
-game. It uses the delivery compiler and flags, the ordinary session exports,
+game. It uses the delivery compiler, flags and pinned optimizer, the ordinary session exports,
 the ring, a worker and the repository's browser launcher.
 
 Each of five fresh browser processes runs every cell, rotating their order.
@@ -48,3 +48,15 @@ reading; a failed page is never reported as qualified.
 worker after setup. It prints self and inclusive samples by function, keeping
 names only in that temporary page. The profiler changes timings; use the main
 reading for costs. Remove this directory's `target` and `dist` after measuring.
+
+`--floor --cell 3` also records the lengths and CPU time of the ring's buffer
+writes, followed by one bare write of the largest upload into a retained buffer.
+The bare write is outside the frame timing. Its final bytes are read back from
+the GPU and compared with the source. Cell 0 supplies the 8,000-instance reading.
+`--floor --seed skip-floor --cell 3 --runs 1 --warm 1 --frames 1` must fail that
+same byte comparison. Floor readings include the upload timer's overhead; use
+ordinary paired readings for the frame bars.
+
+`bun test game/trials/compare/browser/pass.test.mjs` holds pass descriptors to
+one per retained command plan at eight and sixty-four submissions, and refuses
+the mutation that builds them again on every submission.

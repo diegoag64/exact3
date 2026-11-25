@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { loadavg } from 'node:os';
 import { chromium } from '../../../../tools/browser/launch.mjs';
 import { Steps } from '../../../web/tests/steps.mjs';
-import { NIGHTLY, NIGHTLY_CARGO, NIGHTLY_RUSTC, serve } from '../../../web/build.mjs';
+import { NIGHTLY, NIGHTLY_CARGO, NIGHTLY_RUSTC, optimizeWasm, serve } from '../../../web/build.mjs';
 import { stripNames } from '../../../web/build-ledger.mjs';
 import { ordinaryWorker, stationaryAcceptance } from './ordinary.mjs';
 
@@ -14,7 +14,9 @@ const dist = option('--reuse', option('--dist', `${root}/target/page-${process.p
 const runs = Number(option('--runs', 5)), frames = Number(option('--frames', 120)), warm = Number(option('--warm', 60));
 assert([runs, frames, warm].every(n => Number.isInteger(n) && n > 0));
 const idle = process.argv.includes('--idle');
-const seed = option('--seed', ''); assert(['', 'skip-advance', 'force-draw'].includes(seed));
+const floor = process.argv.includes('--floor');
+const seed = option('--seed', ''); assert(['', 'skip-advance', 'force-draw', 'skip-floor'].includes(seed));
+assert(seed !== 'skip-floor' || floor, 'skip-floor needs --floor');
 const env = { ...process.env, CARGO_BUILD_JOBS: '4', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' };
 const run = async (args, environment = env) => {
   const child = Bun.spawn(args, { env: environment, stdout: 'pipe', stderr: 'inherit' });
@@ -30,7 +32,7 @@ assert(packages.every(p => ['render-core', 'store', 'core'].includes(p.split(':'
 const overrides = packages.flatMap(p => { const [name, level = '3'] = p.split(':'); assert(['1', '2', '3', 's', 'z'].includes(level)); return ['--config', `profile.release.package.exact-game-${name}.opt-level=${isNaN(Number(level)) ? JSON.stringify(level) : level}`]; });
 if (!process.argv.includes('--reuse')) {
 await run(['cargo', 'build', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-compare-browser', '--release', '--target', 'wasm32-unknown-unknown', ...NIGHTLY_CARGO, ...overrides], wasmEnv);
-await writeFile(`${dist}/fixture.wasm`, stripNames(await readFile(`${target}/wasm32-unknown-unknown/release/exact_game_compare_browser.wasm`)));
+await writeFile(`${dist}/fixture.wasm`, stripNames(await optimizeWasm(`${target}/wasm32-unknown-unknown/release/exact_game_compare_browser.wasm`, false)));
 const argumentsRows = (await run(['cargo', 'run', '--quiet', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-compare-browser', '--example', 'arguments'])).trim().split('\n').map(JSON.parse);
 assert.equal(argumentsRows.length, 16);
 await writeFile(`${dist}/arguments.json`, JSON.stringify(argumentsRows));
@@ -62,14 +64,14 @@ try {
       if (cell >= available.get(variant)) continue;
       const page = await steps.browser.newPage(); await page.goto(`http://127.0.0.1:${server.port}/${variant}/index.html`);
       const load = loadavg()[0];
-      const result = await page.evaluate(({ args, frames, warm, seed, idle, stationary }) => new Promise((resolve, reject) => {
+      const result = await page.evaluate(({ args, frames, warm, seed, idle, stationary, floor }) => new Promise((resolve, reject) => {
         const worker = new Worker('./worker.mjs', { type: 'module' });
         const timer = setTimeout(() => { worker.terminate(); reject(Error('frame watchdog')); }, 60000);
         worker.onmessage = ({ data }) => { clearTimeout(timer); worker.terminate(); data.error ? reject(Error(data.error)) : resolve(data); };
         worker.onerror = event => { clearTimeout(timer); worker.terminate(); reject(Error(event.message)); };
         const canvas = document.querySelector('canvas').transferControlToOffscreen();
-        worker.postMessage({ canvas, args, frames, warm, seed, idle, stationary }, [canvas]);
-      }), { args: argumentsRows[cell], frames, warm, seed, idle, stationary: cell >= 12 });
+        worker.postMessage({ canvas, args, frames, warm, seed, idle, stationary, floor }, [canvas]);
+      }), { args: argumentsRows[cell], frames, warm, seed, idle, stationary: cell >= 12, floor });
       if (cell >= 12) stationaryAcceptance({ frames, ...result });
       readings.push({ variant, run, cell, load, ...result });
       console.error(JSON.stringify({ variant, run, cell, load, medians: [0, 1, 2, 3].map(i => median(result.rows.map(row => row[i]))) }));
@@ -86,7 +88,7 @@ try {
       ...(cell >= 12 ? { submitted: rows.map(r => r.submitted), scheduled: rows.map(r => r.scheduled) } : {}),
       us: ['advance', 'frame', 'ring', 'whole'].map((name, i) => [name, median(rows.map(r => median(r.rows.map(row => row[i]))))]) };
   }));
-  const report = { packages, runs, frames, warm, idle, dist, table, readings };
+  const report = { packages, runs, frames, warm, idle, floor, dist, table, readings };
   await writeFile(option('--output', `${dist}/readings.json`), JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify({ packages, runs, frames, warm, table }));
 } finally { if (steps.child) await steps.close('cleanup'); server.stop(true); }

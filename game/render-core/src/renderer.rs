@@ -575,17 +575,17 @@ impl Renderer {
                 {
                     #[cfg(debug_assertions)]
                     let value = if repeat_first { &values[0] } else { value };
-                    let pose = value.0;
+                    let pose = &value.0;
                     if notify && state.used((at + k) as u32) {
-                        if state.logical[0][at + k] != pose {
-                            state.notify((at + k) as u32, &pose, slots, counters, faults);
+                        if state.logical[0][at + k] != *pose {
+                            state.notify((at + k) as u32, pose, slots, counters, faults);
                         }
-                        state.logical[0][at + k] = pose;
+                        state.logical[0][at + k] = *pose;
                         if cfg!(debug_assertions) {
                             counters.logical_pose_writes += 1;
                         }
                     }
-                    encode_into(&pose, out);
+                    encode_into(pose, out);
                 }
             });
         self.counters.bytes_uploaded += marked;
