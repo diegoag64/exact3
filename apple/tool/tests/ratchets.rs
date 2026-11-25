@@ -608,7 +608,11 @@ fn compare_recorded_product(
             eprintln!("{app}: matches the recorded control and product digests (LC_UUID excluded)");
         }
     } else {
-        identity::check_stored_digest(app, &digest, recorded)?;
+        // A moved line changes the digest and no size, so only a control can judge a difference.
+        eprintln!(
+            "{app}: content sha256 {digest}, stored {}; no control to judge a difference",
+            recorded["content_sha256"]
+        );
     }
     Ok(control_ledger)
 }

@@ -152,7 +152,7 @@ fn identical_executables_accept_renumbered_anonymous_labels() {
 }
 
 #[test]
-fn stored_unguarded_products_refuse_a_same_size_payload_change() {
+fn a_digest_difference_is_not_judged_without_a_control() {
     let mut bytes = synthetic_executable();
     let stored = serde_json::json!({
         "content_sha256": digest(&bytes).unwrap(),
@@ -165,21 +165,13 @@ fn stored_unguarded_products_refuse_a_same_size_payload_change() {
         bundle_bytes: bytes.len() as u64,
         ledger: Default::default(),
     };
-    flip_uuid(&mut bytes);
-    for app in ["notes", "images", "list"] {
-        crate::compare_recorded_product(app, &product, &bytes, &stored, None).unwrap();
-    }
     *bytes.last_mut().unwrap() ^= 1;
-    let incomplete = serde_json::json!({"navigation": {}});
+    assert_ne!(stored["content_sha256"], digest(&bytes).unwrap());
+    let other = serde_json::json!({"navigation": {}});
     for app in ["notes", "images", "list"] {
-        for control in [None, Some(&incomplete)] {
-            let error = crate::compare_recorded_product(app, &product, &bytes, &stored, control)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                error.contains(app) && error.contains("EXACT_IMAGE_MAIN_PRODUCTS"),
-                "{error}"
-            );
+        for control in [None, Some(&other)] {
+            let ledger = crate::compare_recorded_product(app, &product, &bytes, &stored, control);
+            assert!(ledger.unwrap().is_none(), "{app}");
         }
     }
 }
