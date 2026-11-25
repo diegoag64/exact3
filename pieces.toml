@@ -1105,6 +1105,14 @@ exception = "copied"
 reason = "Changed in place against its oracle (copied/fixture.toml)."
 
 [[piece]]
+path = "apps/duo-lab/rust"
+check = "cargo test --locked -p duo-lab-data"
+seeded = "cargo test --locked -p duo-lab-data seeded"
+interface = "apps/duo-lab/rust/src/lib.rs"
+ceiling = 180
+grow = []
+
+[[piece]]
 path = "canvas"
 exception = "copied"
 reason = "Changed in place against its oracle (copied/runner.toml)."

@@ -13,6 +13,7 @@ members = [
     "apps/caltrain",
     "apps/caltrain/data",
     "apps/caltrain/logic",
+    "apps/duo-lab/rust",
     "apps/forma-workload",
     "apps/hello/data",
     "canvas",

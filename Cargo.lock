@@ -480,6 +480,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "duo-lab-data"
+version = "0.1.0"
+dependencies = [
+ "exact-logic-abi",
+ "exact-runner",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "ecdsa"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

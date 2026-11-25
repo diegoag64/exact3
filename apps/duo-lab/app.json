@@ -27,6 +27,7 @@
       "ios"
     ]
   },
+  "rust": { "module": { "package": "duo-lab-data" } },
   "host": {
     "web": {},
     "ios": {}

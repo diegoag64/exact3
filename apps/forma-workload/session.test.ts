@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 
 const root = process.env.FIXTURE_ROOT ? new URL(`file://${process.env.FIXTURE_ROOT}/apps/`) : new URL("../", import.meta.url);
 const read = (file: URL) => readFileSync(file, "utf8");
+const sha256 = (input: string | Buffer) => createHash("sha256").update(input).digest("hex");
 const session = Bun.TOML.parse(read(new URL("forma-workload/session.toml", root))) as any;
 
 function target(row: any) {
@@ -78,7 +80,9 @@ function webReadingFailures(reading: any): string[] {
         }
       }
     } else {
-      require(step.status === "blocked" && reading.duo_lab.steps.includes(id), `${id} must name its launch dependency`);
+      require(step.status === "blocked" && reading.duo_lab.steps.includes(id) &&
+        step.blocked_by === "web_reading.duo_lab.refusal" &&
+        step.source.split("; ")[0] === reading.duo_lab.source, `${id} must name its launch dependency`);
     }
   }
   for (const className of Object.keys(session.classes)) {
@@ -97,8 +101,33 @@ function webReadingFailures(reading: any): string[] {
   return failures;
 }
 
+const duoInputFiles = [
+  "app.json", "app.contract", "arrangement.contract", "arrangement-view.contract", "app.forma",
+  "rust/Cargo.toml", "rust/src/lib.rs", "rust/src/tests.rs",
+];
+
+function sourceDigestFailures(reading: any): string[] {
+  const starter = read(new URL("forma-starter/app.contract", root));
+  const sources = reading.source;
+  const checks: [string, string, string][] = [
+    ["forma-starter/app.contract", sources.starter_input_sha256, sha256(starter)],
+    ["forma-starter/app.contract (spacing)", sources.starter_spacing_sha256,
+      sha256(starter.replace('testId="starter" padding=12', 'testId="starter" padding=16'))],
+    ["forma-starter/app.forma", sources.starter_forma_sha256,
+      sha256(readFileSync(new URL("forma-starter/app.forma", root)))],
+    ...duoInputFiles.map((file): [string, string, string] => [
+      'duo-lab/' + file, reading.duo_lab.inputs?.[file],
+      sha256(readFileSync(new URL("duo-lab/" + file, root))),
+    ]),
+  ];
+  return checks.filter(([, recorded, actual]) => recorded !== actual)
+    .map(([path, recorded]) => recorded ? `${path}: SHA-256 differs from the web reading` :
+      `${path}: the web reading has no SHA-256`);
+}
+
 test("the web reading covers every step in both browser profiles", () => {
   expect(webReadingFailures(session.web_reading)).toEqual([]);
+  expect(sourceDigestFailures(session.web_reading)).toEqual([]);
 });
 
 test("a missing layout sample and an incorrect E4 status are refused", () => {
@@ -113,6 +142,12 @@ test("a missing layout sample and an incorrect E4 status are refused", () => {
   ]);
 });
 
+test("a changed Duo Lab manifest digest is refused", () => {
+  const seeded = structuredClone(session.web_reading);
+  seeded.duo_lab.inputs["app.json"] = "0".repeat(64);
+  expect(sourceDigestFailures(seeded)).toEqual(["duo-lab/app.json: SHA-256 differs from the web reading"]);
+});
+
 test("the spacing edit and its inverse keep the panes route selected", () => {
   let url = "/";
   for (const step of session.step) {
@@ -124,15 +159,17 @@ test("the spacing edit and its inverse keep the panes route selected", () => {
   }
 });
 
-test("the accessibility brief changes a currently missing name", () => {
+test("the accessibility brief removes and restores the accepted icon name", () => {
   const brief = session.brief.find((b: any) => b.id === "accessibility-fix");
   const source = read(new URL(`${brief.app}/${brief.file}`, root));
   const block = source.split(`testId="${brief.node}"`)[1].split(/\n(?=      \S)/)[0];
-  expect(block).not.toMatch(/aria-label=|text /);
-  expect(block).toContain("aria-hidden=true");
+  const name = ` aria-label="${brief.name_after}"`;
   expect(brief.name_before).toBe("");
   expect(brief.name_after.length).toBeGreaterThan(0);
-  expect(source).not.toContain(brief.name_after);
+  expect(block).toContain(name);
+  const unnamed = block.replace(name, "");
+  expect(unnamed).not.toMatch(/aria-label=|text /);
+  expect(unnamed).toContain("aria-hidden=true");
   expect(brief.acceptance).toContain(brief.name_after);
 });
 

@@ -1,12 +1,12 @@
 // The checked writes have their own packaged reading in session/web/tests/checked-writes.mjs.
-// CARGO_INCREMENTAL=0 cargo build --locked -p exact-cli
-// bun apps/forma-workload/tests/web-reading.mjs /tmp/forma-web-reading.json
+// CARGO_INCREMENTAL=0 bun apps/forma-workload/tests/web-reading.mjs /tmp/forma-web-reading.json
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { browserEnv, command, connect, passed, profile, root, trace } from './web-browser.mjs';
+import { firstPaintAfter, rendererAt, rendererFrames } from '../../../web/tests/bar-frames.mjs';
+import { bakeEnv, browserEnv, command, connect, passed, profile, root, trace } from './web-browser.mjs';
 
 const fromRoot = path => readFileSync(join(root, path), 'utf8');
 export const workload = Bun.TOML.parse(fromRoot('apps/forma-workload/session.toml'));
@@ -18,9 +18,10 @@ const step = id => workload.step.find(row => row.id === id);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const text = (app, name) => readFileSync(join(app, name), 'utf8');
 const source = app => text(app, 'app.contract');
-const snapshot = app => Object.fromEntries(readdirSync(app).sort()
-  .filter(name => name.endsWith('.contract') || name === 'app.forma')
-  .map(name => [name, hash(text(app, name))]));
+const authoredFiles = app => readdirSync(app).sort()
+  .filter(name => name.endsWith('.contract') || name === 'app.forma');
+const snapshot = (app, files = authoredFiles(app)) =>
+  Object.fromEntries(files.map(name => [name, hash(readFileSync(join(app, name)))]));
 const ok = async (app, env, ...args) => passed(await command(app, env, ...args));
 
 export const style = (page, id, property) => page((id, property) => {
@@ -33,9 +34,9 @@ function result(call) {
   return { ...call, ms: call.end - call.start };
 }
 
-function refusal(call, pattern) {
+function refusal(call, message) {
   assert.notEqual(call.answer.verdict, 'pass', call.answer.verb);
-  const finding = call.answer.findings.find(f => pattern.test(f.message));
+  const finding = call.answer.findings.find(f => f.message === message);
   assert(finding, JSON.stringify(call.answer.findings));
   return { ...result(call), refusal: finding.message };
 }
@@ -74,6 +75,25 @@ export async function edit(app, env, page, id, property, value) {
   };
 }
 
+export function editedFrame(entries) {
+  const { clock: start, renderer } = rendererAt(entries, 'forma-apply-start');
+  const mark = name => {
+    const matches = renderer.filter(event => event.name === name);
+    assert.equal(matches.length, 1, name);
+    return matches[0];
+  };
+  mark('forma-apply-start');
+  const end = mark('forma-apply-end'), ack = mark('forma-presented');
+  const frame = firstPaintAfter(rendererFrames(entries, renderer), end.ts);
+  assert(frame?.paint <= ack.ts, 'the edited page did not paint before acknowledging');
+  assert(frame.commit >= frame.paint, 'the edited renderer did not commit its paint');
+  assert(frame.shown >= frame.commit && frame.shown <= ack.ts,
+    'the edited renderer frame did not reach Chromium presentation feedback before acknowledging');
+  const paint = renderer.find(event => event.name === 'Paint' && event.ts === frame.paint);
+  return { start, end, frame, paint,
+    renderer: renderer.filter(event => event.ts >= end.ts && event.ts <= ack.ts) };
+}
+
 export async function measuredEdit(app, env, browser, id, property, value) {
   const { page } = browser;
   await page(() => {
@@ -89,34 +109,21 @@ export async function measuredEdit(app, env, browser, id, property, value) {
     };
   });
   const { sample, entries } = await trace(browser, () => edit(app, env, page, id, property, value));
-  const mark = name => {
-    const matches = entries.filter(e => e.name === name);
-    assert.equal(matches.length, 1, name);
-    return matches[0];
-  };
-  const start = mark('forma-apply-start'), end = mark('forma-apply-end'), ack = mark('forma-presented');
-  const renderer = entries.filter(e => e.pid === start.pid && e.tid === start.tid && e.ts >= end.ts && e.ts <= ack.ts);
-  const paint = renderer.filter(e => e.name === 'Paint').sort((a, b) => a.ts - b.ts)[0];
-  assert(paint, 'the edited page did not paint before acknowledging');
-  const display = renderer.filter(e => e.name === 'AnimationFrame::Presentation' && e.ts >= paint.ts
-    && e.args?.begin_frame_id?.sequence_number > 0
-    && entries.some(frame => frame.name === 'FramePresented' && frame.ts === e.ts))
-    .sort((a, b) => a.ts - b.ts)[0];
-  assert(display, 'the edited renderer frame did not reach Chromium presentation feedback');
+  const { start, end, renderer, paint, frame } = editedFrame(entries);
   const startMs = await page(() => window.formaApplyStart);
-  const frameMs = startMs + (display.ts - start.ts) / 1000;
+  const frameMs = startMs + (frame.shown - start.ts) / 1000;
   assert(frameMs >= sample.start && frameMs <= sample.presented.stamp, 'the compositor timestamp must lie between input and acknowledgement');
   const phases = {
     'input to browser apply': startMs - sample.start,
     'apply styles and sites': (end.ts - start.ts) / 1000,
-    'apply to compositor presentation': (display.ts - end.ts) / 1000,
+    'apply to compositor presentation': (frame.shown - end.ts) / 1000,
   };
   const browserWork = Object.fromEntries(['UpdateLayoutTree', 'Layout', 'PrePaint', 'Paint'].map(event => [
-    event, renderer.filter(e => e.name === event && e.ph === 'X' && e.ts < display.ts).reduce((ms, e) => ms + e.dur / 1000, 0),
+    event, renderer.filter(e => e.name === event && e.ph === 'X' && e.ts < frame.shown).reduce((ms, e) => ms + e.dur / 1000, 0),
   ]));
   return {
     sample: { ...sample, ms: frameMs - sample.start, acknowledgement_ms: sample.ms,
-      compositor: { stamp: frameMs, frame: paint.args?.data?.frame, ...display.args.begin_frame_id },
+      compositor: { stamp: frameMs, frame: paint.args?.data?.frame, source_id: frame.source, sequence_number: frame.presented_sequence },
       phases, browserWork },
     entries,
   };
@@ -206,21 +213,26 @@ async function starter(dir, env, definition) {
   });
 }
 
-const duoReason = /App source arrangementSupport needs a carrier: no specialisable app\.ts for this resource/;
+const duoReading = workload.web_reading.duo_lab;
 
 async function duo(dir, env) {
   const app = join(dir, 'duo-lab');
   cpSync(join(root, 'apps/duo-lab'), app, { recursive: true });
   try {
-    const input = snapshot(app), opens = {};
+    const files = Object.keys(duoReading.inputs);
+    const input = snapshot(app, files), opens = {};
+    assert.deepEqual(input, duoReading.inputs);
     for (const url of new Set(workload.step.filter(s => s.app === 'duo-lab' && s.url).map(s => s.url))) {
-      opens[url] = refusal(await command(app, env, 'open', 'web', url), duoReason);
+      opens[url] = refusal(await command(app, env, 'open', 'web', url), duoReading.open_refusal);
     }
-    assert.deepEqual(snapshot(app), input);
+    assert.deepEqual(snapshot(app, files), input);
     assert(Object.keys(opens).length > 0, 'Duo Lab has no declared route to open');
     const release = await command(app, env, '--static-web', 'build', '.', '--out', join(dir, 'duo-release'));
-    const { answer } = refusal(release, duoReason);
-    assert.equal(answer.findings[0].range.line, 103);
+    const { answer } = refusal(release, duoReading.refusal);
+    const finding = answer.findings[0];
+    const { file, line, column } = finding.range;
+    assert.equal(finding.id, duoReading.diagnostic);
+    assert.equal(`apps/${file}:${line}:${column}`, duoReading.source);
     return { input, opens, steps: workload.step.filter(s => s.app === 'duo-lab').map(s => s.id) };
   } finally {
     await command(app, env, 'close');
@@ -234,7 +246,7 @@ if (import.meta.main) {
   assert(output, 'give a path outside the worktree for the reading JSON');
   const dir = mkdtempSync(join(tmpdir(), 'forma-web-'));
   const runs = [];
-  let worst;
+  let worst, duoEnvironment;
   try {
     const env = browserEnv(dir);
     for (const [name, definition] of Object.entries(profiles)) {
@@ -246,7 +258,8 @@ if (import.meta.main) {
           continue;
         }
         const { entries, ...starterRun } = await starter(dir, env, definition);
-        runs.push({ profile: name, repeat, ...starterRun, duo: await duo(dir, env) });
+        duoEnvironment ??= bakeEnv(env);
+        runs.push({ profile: name, repeat, ...starterRun, duo: await duo(dir, duoEnvironment) });
         const { ms } = starterRun.rows['typed-spacing'];
         if (!worst || ms > worst.ms) worst = { ms, traceEvents: entries };
         console.log(`${name} ${repeat}: typed spacing ${ms.toFixed(2)} ms`);

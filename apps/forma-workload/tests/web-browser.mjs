@@ -18,6 +18,10 @@ export function browserEnv(dir) {
   return { ...process.env, CHROME: wrapper };
 }
 
+export function bakeEnv(env) {
+  return { ...env, EXACT_WEB_BAKE: tool(root, 'exact-web-bake', ['--locked', '-p', 'exact-web-bake']) };
+}
+
 export async function command(app, env, ...args) {
   const start = now();
   const child = Bun.spawn([exact, ...args, '--json'], { cwd: app, env, stdout: 'pipe', stderr: 'pipe' });
