@@ -83,6 +83,36 @@ the line and column at both ends, from its first token through its last, its
 children included, on one line or several. A Studio edit replaces exactly
 that text, and an inspector highlights it. Release output omits the table and the development inspection surface.
 
+## Grouped lists
+
+Contract's grouped sheet supplies the section and action layout. Publication
+reads its neutral metrics for `inset-grouped`, `grouped` and `plain`. Authored
+styles take precedence. Each document carries the sheet for the list sites
+it can render. The development session can open any declared route in place.
+A list-free development page may carry the grouped sheet needed for an in-place open.
+A row background draws the one-pixel separator from the
+leading content edge to the trailing padding edge. A shown unsized leading
+symbol moves the line to the title's edge using the row's fixed column gap.
+Publication refuses a bound or themed gap as `groupedListSeparatorGap`.
+Give the row a literal column gap or an authored bottom edge.
+Inset cards use the browser's surface curve when it is available. The last
+shown row and cardless sections have no separator. An authored bottom edge
+or background image owns that row's edge. An authored top edge owns the edge above its row.
+An inset card with hidden rows keeps its border. An empty card has no border.
+
+A card can contain any number of hidden rows when the next shown row has no
+authored top edge. The selectors can reach an authored top edge across zero,
+one or two hidden rows. Publication refuses `groupedListNextShownEdge` if
+three or more potentially hidden rows can lie between a separating row and
+an authored top edge. Give the edge to the row above, or show the rows in a
+separate section. Keyed additions, removals and display changes use the same
+stylesheet as the first paint. Publication refuses
+`groupedListMediaVisibility` when a pointer media rule can hide a row.
+Move the pointer condition to a separate section. A raster image that needs
+a separator receives `groupedListReplacedRow`. Wrap the image in a row.
+`groupedListSeparatorPadding` asks for a fixed bottom inset when a separator
+would need to follow a changing or percentage bottom inset.
+
 ## Refusals
 
 | Id | What must change |

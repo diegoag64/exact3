@@ -35,7 +35,7 @@
   },
   {
    "property": "groupedRowSeparator",
-   "reason": "groupedRowSeparator needs grouped-list separator layout; use hr"
+   "reason": "the site presentation owns the grouped row flags; its grouped-list comparison covers this row"
   },
   {
    "property": "focusable",
@@ -578,10 +578,6 @@
    "reason": "this property needs host behaviour beyond an HTML attribute"
   },
   {
-   "property": "listStyle",
-   "reason": "listStyle needs grouped-list layout and separators; use a list with authored CSS"
-  },
-  {
    "property": "sharedElement",
    "reason": "this property needs host behaviour beyond an HTML attribute"
   },
@@ -731,7 +727,7 @@
   },
   {
    "property": "groupedAction",
-   "reason": "groupedAction needs grouped-list action placement; use an authored button"
+   "reason": "the compiler's sheet places and colours the action as a button row"
   },
   {
    "property": "partition",
@@ -1996,6 +1992,18 @@
   "generated": "<div id=\"target\"><input step=\"a &amp; &lt; b\"></div>",
   "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'input',key:'n1'+k,attrs:{step:\"a & \\u003c b\"},children:[],press:null}],press:null}]",
   "reference": "<div id=\"target\"><input step=\"a &amp; &lt; b\"></div>",
+  "same": true
+ },
+ "listStyle=\"sample\"": {
+  "generated": "<div id=\"target\"><div data-exact-list-style=\"sample\"></div></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'div',key:'n1'+k,attrs:{'data-exact-list-style':\"sample\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><div data-exact-list-style=\"sample\"></div></div>",
+  "same": true
+ },
+ "listStyle=\"a & < b\"": {
+  "generated": "<div id=\"target\"><div data-exact-list-style=\"a &amp; &lt; b\"></div></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'div',key:'n1'+k,attrs:{'data-exact-list-style':\"a & \\u003c b\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><div data-exact-list-style=\"a &amp; &lt; b\"></div></div>",
   "same": true
  },
  "rows=2": {

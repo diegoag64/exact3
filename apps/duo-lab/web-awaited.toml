@@ -38,18 +38,6 @@ development = 4
 
 [[refusal]]
 id = "web.static-required"
-mechanism = "property groupedAction"
-release = 6
-development = 6
-
-[[refusal]]
-id = "web.static-required"
-mechanism = "property groupedRowSeparator"
-release = 18
-development = 18
-
-[[refusal]]
-id = "web.static-required"
 mechanism = "property hatch"
 release = 12
 development = 12
@@ -59,12 +47,6 @@ id = "web.static-required"
 mechanism = "property heightDragFor"
 release = 1
 development = 1
-
-[[refusal]]
-id = "web.static-required"
-mechanism = "property listStyle"
-release = 2
-development = 2
 
 [[refusal]]
 id = "web.static-required"

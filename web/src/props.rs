@@ -35,6 +35,7 @@ pub(crate) enum Target {
 pub(crate) enum Disposition {
     Attribute(&'static str, Printer, Target),
     List(&'static str, Printer),
+    AtSite(&'static str, SiteValue),
     Text,
     Element,
     Route,
@@ -43,6 +44,28 @@ pub(crate) enum Disposition {
     Inert(&'static str),
     Behaviour(&'static str),
     NotYet(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SiteValue {
+    GroupedSeparator,
+}
+
+impl SiteValue {
+    fn present(
+        self,
+        plan: &Plan,
+        site: usize,
+        value: Option<bool>,
+    ) -> Result<Option<String>, String> {
+        match (self, value) {
+            (Self::GroupedSeparator, Some(true)) => Ok(Some(crate::grouped::row(plan, site))),
+            (Self::GroupedSeparator, Some(false)) => Ok(None),
+            (Self::GroupedSeparator, None) => {
+                Err("the grouped separator needs a literal Boolean".into())
+            }
+        }
+    }
 }
 
 #[rustfmt::skip]
@@ -177,9 +200,9 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::ReachMargin => List("data-exact-margin", Printer::String),
         P::ButtonStyle => Behaviour("buttonStyle needs platform button-style projection; use a native button with authored CSS"),
         P::Destructive => Behaviour("destructive needs menu or grouped-action styling; use an authored button color"),
-        P::GroupedRowSeparator => Behaviour("groupedRowSeparator needs grouped-list separator layout; use hr"),
-        P::ListStyle => Behaviour("listStyle needs grouped-list layout and separators; use a list with authored CSS"),
-        P::GroupedAction => Behaviour("groupedAction needs grouped-list action placement; use an authored button"),
+        P::GroupedRowSeparator => AtSite(crate::grouped::ROW, SiteValue::GroupedSeparator),
+        P::ListStyle => Attribute(crate::grouped::LIST, Printer::String, Target::Any),
+        P::GroupedAction => Inert("the compiler's sheet places and colours the action as a button row"),
         P::ContextPopover => Behaviour("contextPopover needs a context-menu presenter with anchoring, focus and dismissal; use a button and showModal"),
         P::ContextPreview => Behaviour("contextPreview needs a context-menu preview controller; use authored dialog content"),
         P::ContextTarget => Behaviour("contextTarget needs a context-menu presenter; use a button and showModal"),
@@ -250,7 +273,9 @@ pub(crate) fn native_focus_hint(binding: &exact_plan::BindingsRow) -> bool {
 
 pub(crate) fn omitted(id: PropId, value: &str) -> bool {
     match disposition(id) {
-        Disposition::Attribute(_, Printer::Presence, _) => value == "false",
+        Disposition::Attribute(_, Printer::Presence, _) | Disposition::AtSite(..) => {
+            value == "false"
+        }
         Disposition::Attribute(_, Printer::InversePresence, _) => value == "true",
         _ => false,
     }
@@ -667,6 +692,12 @@ pub(crate) fn expression_scoped(
     scope: &crate::expr::Scope,
     retained: impl FnOnce() -> Result<String, String>,
 ) -> Result<String, String> {
+    if let Disposition::AtSite(name, printer) = disposition(id) {
+        return printer
+            .present(plan, site, value.parse().ok())?
+            .map(|text| Ok(format!("'{name}':{}", crate::resource::quote(&text))))
+            .unwrap_or_else(|| Err(format!("property {} has no site value", id.name())));
+    }
     if id == PropId::Type
         && plan.router.is_some()
         && plan.node(exact_plan::NodesId(site as u32)).node_type
@@ -688,8 +719,11 @@ pub(crate) fn expression_scoped(
                 } else {
                     ",role:'img'"
                 };
+                let symbol = crate::grouped::symbol_mark(plan, site, &source)
+                    .map(|(name, value)| format!(",'{name}':'{value}'"))
+                    .unwrap_or_default();
                 return Ok(format!(
-                    "viewBox:{},width:'1em',height:'1em'{role},'data-symbol':{}",
+                    "viewBox:{},width:'1em',height:'1em'{role},'data-symbol':{}{symbol}",
                     crate::resource::quote(&view_box),
                     crate::resource::quote(&paths)
                 ));
@@ -939,6 +973,12 @@ pub(crate) fn attribute_at(
     }
     let (site, path) = runner.site_of(node.id).ok_or("property has no plan site")?;
     let site = site.0 as usize;
+    if let Disposition::AtSite(name, printer) = disposition(id) {
+        return Ok(printer
+            .present(plan, site, value.as_bool())?
+            .map(|text| format!(" {name}=\"{}\"", super::escape(&text)))
+            .unwrap_or_default());
+    }
     if id == PropId::ImageSource
         && node.style.mask.has(exact_kernel::StyleId::TintColor)
         && !value.as_str().is_some_and(|s| s.starts_with("symbol:"))
@@ -954,8 +994,11 @@ pub(crate) fn attribute_at(
                 .is_none_or(str::is_empty)
             && !has_prop(plan, site, PropId::AccessibilityRole)
             && !has_prop(plan, site, PropId::AccessibilityElementsHidden);
+        let symbol = crate::grouped::symbol_mark(plan, site, value.as_str().unwrap())
+            .map(|(name, value)| format!(" {name}=\"{value}\""))
+            .unwrap_or_default();
         return Ok(format!(
-            " viewBox=\"{}\" width=\"1em\" height=\"1em\"{}{}",
+            " viewBox=\"{}\" width=\"1em\" height=\"1em\"{}{}{symbol}",
             super::escape(&view_box),
             if has_prop(plan, site, PropId::AccessibilityRole) {
                 ""

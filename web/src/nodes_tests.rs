@@ -300,6 +300,7 @@ fn cases() -> Value {
                 props::Disposition::Element => "the element table projects the semantic tag",
                 props::Disposition::Route => "the URL projection owns this row",
                 props::Disposition::List(..) => "the list lowering owns containment, estimates and edge margins; its runner and browser comparisons cover these rows",
+                props::Disposition::AtSite(..) => "the site presentation owns the grouped row flags; its grouped-list comparison covers this row",
                 props::Disposition::Attribute(..) => unreachable!(),
             };
             assert!(!reason.is_empty());
@@ -670,9 +671,6 @@ fn chrome_properties_without_a_presenter_refuse_with_the_mechanism_and_fix() {
     for id in [
         P::ButtonStyle,
         P::Destructive,
-        P::GroupedRowSeparator,
-        P::ListStyle,
-        P::GroupedAction,
         P::ContextPopover,
         P::ContextPreview,
         P::ContextTarget,
@@ -707,6 +705,21 @@ fn chrome_properties_without_a_presenter_refuse_with_the_mechanism_and_fix() {
         );
         assert!(result.unwrap_err().contains(id.name()));
     }
+}
+
+#[test]
+fn grouped_separator_uses_its_site_presentation() {
+    let emission = props::attribute(
+        P::GroupedRowSeparator,
+        &exact_kernel::PropValue::Bool(true),
+        "div",
+        nodes::HTML,
+        &[],
+    );
+    assert!(
+        emission.is_err(),
+        "the generic property printer emitted a grouped separator without its row site: {emission:?}"
+    );
 }
 
 #[path = "../tests/support/author.rs"]

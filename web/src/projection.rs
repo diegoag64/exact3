@@ -49,6 +49,7 @@ pub(crate) struct Page {
     pub root_height: bool,
     pub covered: bool,
     pub split_style: String,
+    pub grouped_style: String,
     pub paired_paint: bool,
     pub head: exact_runner::head::Head,
     pub elements: BTreeMap<String, Range>,

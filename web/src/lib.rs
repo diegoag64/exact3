@@ -24,6 +24,7 @@ mod list_window;
 #[doc(hidden)]
 pub use exact_session_host::edit_timing;
 pub(crate) mod expr;
+mod grouped;
 pub(crate) mod head;
 pub(crate) mod leaf_updates;
 mod list_maximum;
@@ -483,6 +484,7 @@ fn prepare_inner(
         &compiled_here
     };
     let mut compiled = compiled.clone();
+    grouped::neutral(&mut compiled);
     let reading = timed();
     let compiled_text = map.compiled_sources().collect::<BTreeMap<_, _>>();
     // The graph also finds package manifests, strings and icons. Resolve it over
@@ -547,9 +549,13 @@ fn prepare_inner(
         );
     }
     let comparing = timed();
-    if options.fragment.is_none() {
+    let grouped_pointer = if options.fragment.is_none() {
+        let grouped = grouped::pointer_checks(&compiled);
         census.pointer = viewport_pointer::lower(&mut compiled);
-    }
+        grouped
+    } else {
+        grouped::PointerChecks::default()
+    };
     let pointer_local_insets = projection::styles::reads_local_inset(&census.pointer.css);
     resource::sources::omit_unread_viewport(&mut compiled);
     let app_data_wasm_sha256 =
@@ -626,6 +632,7 @@ fn prepare_inner(
         style_candidate,
         census,
     )?;
+    grouped::admit(&plan, map, &app, census, &grouped_pointer);
     let viewport_meta = projection::props::viewport_meta(&plan, options.fragment.is_some())
         .map_err(|(site, why)| {
             let mut diagnostic = refusal(
@@ -888,16 +895,18 @@ fn prepare_inner(
                     || resource::sources::platforms(&plan)
                     || window_mode::enabled(&plan);
                 let activates = !census.native && publishes_runtime;
+                let grouped = grouped::selected(document_plan);
+                let can_change_route = (all_tabs.enabled || grouped)
+                    && plan.router.is_some()
+                    && !native
+                    && publishes_runtime
+                    && base_live
+                    && (routes::input(&plan) || split_regions)
+                    && (!split_regions
+                        || pattern_shell
+                        || regions::continues(&plan, &runner).map_err(projection::unsupported)?);
                 let current;
                 let tabs = if all_tabs.enabled && plan.router.is_some() {
-                    let can_change_route = !native
-                        && publishes_runtime
-                        && base_live
-                        && (routes::input(&plan) || split_regions)
-                        && (!split_regions
-                            || pattern_shell
-                            || regions::continues(&plan, &runner)
-                                .map_err(projection::unsupported)?);
                     if can_change_route {
                         &all_tabs
                     } else {
@@ -912,7 +921,7 @@ fn prepare_inner(
                 if tabs.enabled {
                     tabs_by_document.insert(file.clone(), !tabs.authored.is_empty());
                 }
-                projection::project(
+                let mut page = projection::project(
                     &runner,
                     map,
                     &app,
@@ -920,7 +929,21 @@ fn prepare_inner(
                     census,
                     options.development || activates && base_live,
                     style_candidate && (options.development || activates && snapshot.is_none()),
-                )
+                )?;
+                if grouped {
+                    let writes_router = (options.development || activates && base_live)
+                        && document_plan
+                            .router
+                            .is_some_and(|id| active::writable(document_plan).contains(&id.0));
+                    // The development surface can open any declared route in place.
+                    let development_open = options.development && document_plan.router.is_some();
+                    page.grouped_style = grouped::document_sheet(
+                        document_plan,
+                        &runner,
+                        can_change_route || writes_router || development_open,
+                    );
+                }
+                Ok(page)
             })
             .map_err(|mut d| {
                 if file == "404.html" {
@@ -959,7 +982,8 @@ fn prepare_inner(
         if page.paired_paint && census.edit_scripts.is_some() {
             census.paired_documents.insert(file.clone());
         }
-        let scheme = page.paired_paint.then_some(census.edit_scheme);
+        let scheme =
+            (page.paired_paint || !page.grouped_style.is_empty()).then_some(census.edit_scheme);
         let mode_css = census.mode_css.values().cloned().collect::<String>();
         if census.edit_scripts.is_some() && !mode_css.is_empty() {
             census.edit_mode_css.insert(file.clone(), mode_css.clone());
@@ -997,8 +1021,12 @@ fn prepare_inner(
         use projection::styles::{html_css, local_insets, HtmlCss};
         let mut layout_css = census.layout_defaults.css()
             + html_css(&mode_css, HtmlCss::StyleElement).as_ref()
-            + html_css(&census.pointer.css, HtmlCss::StyleElement).as_ref();
-        if census.local_insets || pointer_local_insets {
+            + html_css(&census.pointer.css, HtmlCss::StyleElement).as_ref()
+            + html_css(&page.grouped_style, HtmlCss::StyleElement).as_ref();
+        if census.local_insets
+            || pointer_local_insets
+            || projection::styles::reads_local_inset(&page.grouped_style)
+        {
             local_insets(
                 &mut layout_css,
                 if options.fragment.is_some() {
