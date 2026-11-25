@@ -160,6 +160,13 @@ pub enum Origin {
         #[data(tag = 2)]
         identity: Identity,
     },
+    #[data(tag = 3)]
+    SaveWith {
+        #[data(tag = 0, owned)]
+        bytes: Vec<u8>,
+        #[data(tag = 1, owned)]
+        content: Vec<Vec<u8>>,
+    },
 }
 /// Frozen data from which a world scenario starts.
 #[derive(Clone, Debug, PartialEq, exact_game_core::Data)]
@@ -181,6 +188,12 @@ impl Start {
     }
     pub fn save(bytes: Vec<u8>) -> Self {
         Self::from_origin(Origin::Save(bytes))
+    }
+    /// A saved world with the source for its current and queued content digests.
+    pub fn save_with(bytes: Vec<u8>, source: &exact_game_core::Content) -> Self {
+        let mut content = Vec::new();
+        source.each(|_, bytes| content.push(bytes.to_vec()));
+        Self::from_origin(Origin::SaveWith { bytes, content })
     }
     pub fn capsule(capsule: &Capsule, tick: u64, identity: Identity) -> Self {
         Self::from_origin(Origin::Capsule {

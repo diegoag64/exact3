@@ -467,6 +467,7 @@ pub struct Registration {
     pub(crate) content: Vec<u64>,
     pub(crate) paged: Vec<crate::paged::PagedOps>,
     pub(crate) content_ops: Option<ContentOps>,
+    pub(crate) load_hook: Option<crate::save::LoadHook>,
     pub(crate) initialisers: Vec<Initialiser>,
     pub(crate) supplied_ops: Option<SuppliedOps>,
     #[cfg(debug_assertions)]
@@ -499,6 +500,7 @@ impl Registration {
             content: Vec::new(),
             paged: Vec::new(),
             content_ops: None,
+            load_hook: None,
             initialisers: Vec::new(),
             supplied_ops: None,
             #[cfg(debug_assertions)]
@@ -623,7 +625,7 @@ impl Registration {
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(not(all(target_arch = "wasm32", not(debug_assertions))), derive(Debug))]
 pub enum SimError {
-    /// A content initialiser refused its arguments or source.
+    /// Registration or content initialization refused its declaration.
     InitialContent(crate::data::refusal::Fragment),
     /// Two components, resources or looks have one id: their declared names are equal.
     DuplicateId {
@@ -726,6 +728,9 @@ pub(crate) enum Owner {
 
 impl Schema {
     pub fn new(registration: Registration) -> Result<Schema, SimError> {
+        if let Some(hook) = &registration.load_hook {
+            (hook.check)(&*hook.definition)?;
+        }
         if registration.hz == 0 {
             return Err(SimError::Shape {
                 what: "a tick rate is at least one tick a second",

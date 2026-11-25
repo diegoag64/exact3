@@ -144,14 +144,31 @@ pub struct DriveHash {
 }
 pub fn drive<G: Game>(bytes: &[u8]) -> Result<Vec<DriveHash>, String> {
     let drive: Drive = data::decode(bytes).map_err(|error| error.to_string())?;
-    if drive.pins.is_empty() || drive.pins.windows(2).any(|p| p[0].tick >= p[1].tick) {
+    let args = data::decode::<G::Args>(&drive.arguments).map_err(|error| error.to_string())?;
+    let sim = Sim::new::<G>(args, drive.seed, drive.identity).map_err(|e| e.to_string())?;
+    continue_drive(sim, drive)
+}
+/// Drives a kept save with its content source. Input ticks and pins are absolute.
+/// Refuses inputs before the saved tick and any malformed drive, as `drive` does.
+pub fn drive_from_save<G: Game>(
+    save: &[u8],
+    bytes: &[u8],
+    source: &exact_game_core::Content,
+) -> Result<Vec<DriveHash>, String> {
+    let drive = data::decode::<Drive>(bytes).map_err(|e| e.to_string())?;
+    let sim = Sim::load_with::<G>(save, source).map_err(|e| e.to_string())?;
+    continue_drive(sim, drive)
+}
+fn continue_drive(mut sim: Sim, drive: Drive) -> Result<Vec<DriveHash>, String> {
+    if drive.pins.is_empty()
+        || drive.pins.windows(2).any(|p| p[0].tick >= p[1].tick)
+        || drive.pins.first().is_some_and(|p| p.tick < sim.tick())
+    {
         return Err("drive pins must be nonempty and increasing; add ordered ticks".into());
     }
     if drive.inputs.windows(2).any(|p| p[0].enqueue > p[1].enqueue) {
         return Err("drive inputs must be ordered by enqueue tick; order the script".into());
     }
-    let args = data::decode::<G::Args>(&drive.arguments).map_err(|error| error.to_string())?;
-    let mut sim = Sim::new::<G>(args, drive.seed, drive.identity).map_err(|e| e.to_string())?;
     let mut next = 0;
     let mut hashes = Vec::with_capacity(drive.pins.len());
     for pin in drive.pins {

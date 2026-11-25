@@ -10,7 +10,7 @@ mod report;
 mod run;
 mod start;
 
-pub use drive::{drive, Drive, DriveHash, DriveInput, DrivePin};
+pub use drive::{drive, drive_from_save, Drive, DriveHash, DriveInput, DrivePin};
 pub use report::{
     JournalEntry, LineReport, PinEvidence, PinReport, Report, RunOutcome, Status, Summary,
 };

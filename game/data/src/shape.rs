@@ -364,17 +364,57 @@ impl Shape {
         Ok(true)
     }
 
-    /// Advances over one value without rendering its names or values.
-    #[rustfmt::skip]
+    /// Advances over one value; refuses counts exceeding the remaining bytes.
+    /// Repetitions of a zero-width shape take constant work.
     pub fn skip(&self, r: &mut Reader) -> Result<(), DecodeError> {
+        #[cfg(debug_assertions)]
+        {
+            r.steps += 1;
+        }
         match self {
-            Shape::Bool => r.pass(1, true)?, Shape::U8 | Shape::I8 => r.pass(1, false)?,
-            Shape::U16 | Shape::I16 => r.pass(2, false)?, Shape::U32 | Shape::I32 | Shape::F32 => r.pass(4, false)?,
-            Shape::U64 | Shape::I64 | Shape::F64 => r.pass(8, false)?, Shape::Str(_) => { r.str()?; }
-            Shape::Seq(item, _) => for _ in 0..r.count()? { item.skip(r)?; }, Shape::Array(item, n) => for _ in 0..*n { item.skip(r)?; },
-            Shape::Option(item) => if r.bool()? { item.skip(r)?; }, Shape::Record(record) => for field in &record.fields { field.shape.skip(r)?; },
-            Shape::Enum(e) => for field in &Self::variant(e, r)?.fields { field.shape.skip(r)?; },
-        } Ok(())
+            Shape::Bool => r.pass(1, true)?,
+            Shape::U8 | Shape::I8 => r.pass(1, false)?,
+            Shape::U16 | Shape::I16 => r.pass(2, false)?,
+            Shape::U32 | Shape::I32 | Shape::F32 => r.pass(4, false)?,
+            Shape::U64 | Shape::I64 | Shape::F64 => r.pass(8, false)?,
+            Shape::Str(_) => {
+                r.str()?;
+            }
+            Shape::Seq(item, _) => item.skip_many(r.u32()?, r)?,
+            Shape::Array(item, n) => item.skip_many(*n, r)?,
+            Shape::Option(item) => {
+                if r.bool()? {
+                    item.skip(r)?;
+                }
+            }
+            Shape::Record(record) => {
+                for field in &record.fields {
+                    field.shape.skip(r)?;
+                }
+            }
+            Shape::Enum(e) => {
+                for field in &Self::variant(e, r)?.fields {
+                    field.shape.skip(r)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn skip_many(&self, n: u32, r: &mut Reader) -> Result<(), DecodeError> {
+        let least = self.least();
+        if r.fault() != CodecFault::CountUnbounded {
+            if least == 0 {
+                return Ok(());
+            }
+            if u64::from(n).saturating_mul(least) > r.rest().len() as u64 {
+                return Err(DecodeError::End { at: r.position() });
+            }
+        }
+        for _ in 0..n {
+            self.skip(r)?;
+        }
+        Ok(())
     }
 
     /// The fewest bytes a value of this shape takes, or one where it takes

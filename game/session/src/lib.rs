@@ -162,6 +162,7 @@ pub struct Origin {
     pub seed: u64,
     new: fn(&[u8], u64, Identity) -> Result<Sim, Refusal>,
     load: fn(&[u8]) -> Result<Sim, Refusal>,
+    accepts: Option<fn(&Sim, Identity, Identity) -> bool>,
     producers: fn(&mut Renderer),
     #[cfg(not(target_arch = "wasm32"))]
     typed: Option<Box<dyn std::any::Any>>,
@@ -188,6 +189,7 @@ impl Origin {
                     .map_err(|e| refusal::bad_args(refusal::decode_error(e)))?;
                 Sim::new::<G>(args, seed, identity).map_err(refusal::sim_error)
             },
+            accepts: None,
             load: |bytes| {
                 Sim::load::<G>(bytes).map_err(|e| refusal::load_failed(refusal::load_error(e)))
             },
@@ -262,6 +264,7 @@ impl Origin {
                     .map_err(|e| refusal::bad_args(refusal::decode_error(e)))?;
                 Sim::new::<G>(args, seed, identity).map_err(refusal::sim_error)
             },
+            accepts: None,
             load: |bytes| {
                 Sim::load::<G>(bytes).map_err(|e| refusal::load_failed(refusal::load_error(e)))
             },
@@ -480,6 +483,7 @@ impl Session {
             };
             #[cfg(target_arch = "wasm32")]
             let sim = (origin.new)(&origin.args, origin.seed, identity)?;
+            origin.accepts = sim.identity_acceptance();
             let mut renderer = Renderer::new(Capabilities::default(), s.generation, s.lifetime);
             #[cfg(not(target_arch = "wasm32"))]
             match origin.native_producers.take() {
@@ -907,7 +911,12 @@ impl Session {
             let saved = Sim::identity_of(bytes);
             let saved = saved.map_err(|e| refusal::load_failed(refusal::load_error(e)))?;
             let ours = origin.identity;
-            if saved != ours && !s.seeded(Seed::LoadAnyIdentity) {
+            if saved != ours
+                && !origin.accepts.is_some_and(|accepts| {
+                    accepts(s.sim.as_ref().expect("checked ready"), saved, ours)
+                })
+                && !s.seeded(Seed::LoadAnyIdentity)
+            {
                 let Identity { logic, content } = saved;
                 return Err(refusal::load_identity(logic, content));
             }

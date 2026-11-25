@@ -1101,3 +1101,59 @@ impl Store {
         }
     }
 }
+
+impl Column {
+    /// Rewrites saved runs and rows together. `row` consumes exactly one old row;
+    /// false removes it. Refuses unordered, empty or overflowing runs and trailing bytes.
+    pub fn rewrite_saved(
+        bytes: &[u8],
+        allocator: &crate::Capture,
+        mut row: impl FnMut(
+            &mut exact_game_data::Reader,
+            &mut Writer,
+        ) -> Result<bool, exact_game_data::DecodeError>,
+    ) -> Result<Vec<u8>, exact_game_data::DecodeError> {
+        use exact_game_data::{DecodeError, Reader};
+        let mut r = Reader::new(bytes);
+        let mut runs = Vec::new();
+        let mut end = 0;
+        for _ in 0..r.count()? {
+            let (start, len) = (r.u32()?, r.u32()?);
+            let next = start
+                .checked_add(len)
+                .filter(|next| {
+                    len > 0
+                        && start >= end
+                        && *next <= allocator.len
+                        && (start..*next).all(|i| allocator.alive.has(i))
+                })
+                .ok_or(DecodeError::Invalid {
+                    at: r.position(),
+                    what: exact_game_data::shown("ordered live rows; repair the save"),
+                })?;
+            runs.push(start..next);
+            end = next;
+        }
+        let mut kept: Vec<(u32, u32)> = Vec::new();
+        let mut values = Writer::new();
+        for index in runs.into_iter().flatten() {
+            let mut value = Writer::new();
+            if row(&mut r, &mut value)? {
+                match kept.last_mut() {
+                    Some((start, len)) if *start + *len == index => *len += 1,
+                    _ => kept.push((index, 1)),
+                }
+                values.raw(value.as_bytes());
+            }
+        }
+        r.finish()?;
+        let mut out = Writer::new();
+        out.len(kept.len());
+        for (start, len) in kept {
+            out.u32(start);
+            out.u32(len);
+        }
+        out.raw(values.as_bytes());
+        Ok(out.into_bytes())
+    }
+}

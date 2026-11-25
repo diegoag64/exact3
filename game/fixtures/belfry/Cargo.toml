@@ -26,6 +26,7 @@ exact-game-web-sound = { path = "../../web/sound" }
 exact-game-native = { workspace = true }
 
 [dev-dependencies]
+exact-game-save-check = { path = "../../save-check" }
 exact-game-replay = { workspace = true }
 exact-game-scenario = { workspace = true }
 
@@ -35,4 +36,8 @@ crate-type = ["cdylib"]
 
 [[example]]
 name = "wasm_drive"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "migration_page"
 crate-type = ["cdylib"]

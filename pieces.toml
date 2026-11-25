@@ -1984,6 +1984,15 @@ interface = "game/asset-bake/src/lib.rs"
 ceiling = 2400
 grow = []
 
+# The harness that holds a game's kept saves to an expected report and hash. No game links it.
+[[piece]]
+path = "game/save-check"
+check = "cargo test --manifest-path game/save-check/Cargo.toml"
+seeded = "cargo test --manifest-path game/save-check/Cargo.toml seeded_"
+interface = "game/save-check/src/lib.rs"
+ceiling = 120
+grow = []
+
 # A baked scene bundle as content: its form, its resolve to a build's layout, and its validation.
 [[piece]]
 path = "game/scene"

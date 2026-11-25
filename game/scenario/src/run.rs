@@ -546,6 +546,7 @@ impl Sample {
 
 struct Runner {
     sim: Sim,
+    source: exact_game_core::Content,
     reference: Option<Sim>,
     recorder: Option<Recorder>,
     registration: Registration,
@@ -568,6 +569,7 @@ impl Runner {
             .start
             .as_ref()
             .ok_or_else(|| "scenario has no start; construct it with `Scenario::new`".to_owned())?;
+        let source = exact_game_core::Content::default();
         let mut sim = match &start.origin {
             Origin::New {
                 arguments,
@@ -577,6 +579,12 @@ impl Runner {
                 let args = data::decode::<G::Args>(arguments)
                     .map_err(|error| format!("start arguments were refused: {error}"))?;
                 Sim::new::<G>(args, *seed, *identity).map_err(|error| error.to_string())?
+            }
+            Origin::SaveWith { bytes, content } => {
+                for bytes in content {
+                    source.add(bytes.clone());
+                }
+                Sim::load_with::<G>(bytes, &source).map_err(|e| e.to_string())?
             }
             Origin::Save(bytes) => Sim::load::<G>(bytes).map_err(|error| error.to_string())?,
             Origin::Capsule {
@@ -629,6 +637,7 @@ impl Runner {
         let renderer = (scenario.renderer)();
         Ok(Self {
             sim,
+            source,
             reference: None,
             recorder,
             registration: G::registration(),
@@ -944,7 +953,8 @@ impl Runner {
     fn save_load<G: Game>(&mut self) -> Result<usize, String> {
         self.collect()?;
         let save = self.sim.save();
-        let mut loaded = Sim::load::<G>(&save).map_err(|error| error.to_string())?;
+        let mut loaded =
+            Sim::load_with::<G>(&save, &self.source).map_err(|error| error.to_string())?;
         loaded.hold_confirmation();
         let difference =
             first_difference(&save, &loaded.save()).map_err(|error| error.to_string())?;

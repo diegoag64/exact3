@@ -544,6 +544,7 @@ dependencies = [
  "exact-game-physics-kinematic",
  "exact-game-render-core",
  "exact-game-replay",
+ "exact-game-save-check",
  "exact-game-scenario",
  "exact-game-spatial",
  "exact-game-tiles",
@@ -845,6 +846,15 @@ dependencies = [
  "exact-game-lantern-field",
  "exact-game-replay",
  "exact-game-web",
+]
+
+[[package]]
+name = "exact-game-save-check"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-guide",
+ "exact-game-scenario",
 ]
 
 [[package]]

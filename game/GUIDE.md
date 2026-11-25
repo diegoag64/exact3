@@ -688,6 +688,10 @@ The one thing to know is that these preserve different boundaries.
 
 A save is canonical durable bytes and may be loaded by a compatible build. A checkpoint shares pages with one live history and is for cheap rollback; it is not a save. `restore` stays in the same history, while `checkpoint.open()` starts a new one. A replay capsule starts from a save or arguments and records confirmed input plus periodic hashes; `Replay` validates identity, schema, input shapes, chance mix, and tick rate before playback.
 
+`Registration::continues(current, old, steps)` lists a direct route from a saved identity to this build. Each old identity is listed once, and every list targets the same current identity. Lists never chain: if release A changes a `u32` from seconds to ticks in B, and B changes ticks to milliseconds in C, C's list for A must include both conversions. C's separate list for B contains only the second. Registering A to B beside B to C is refused, as are duplicate sources and an identity continuing itself.
+
+Construct an opaque step with `data::migrate::<Old, New>(f)`, `data::renamed(old_id, new_id)`, or `data::dropped(id)`. A typed step is a pure `fn(Old) -> Option<New>` over one record; `None` removes the row. Steps over several components belong to a later interface. `Sim::load_reported` returns record and top-level field-tag counts: values supplied by a step are changed, while fields schema evolution fills are defaulted. Nested reporting is not yet available. Keep bytes written by each release and pass them to `exact-game-save-check::check` with their report, continuation drive and hash; it compares ordinary and reported loads before driving and checks the resaved identity.
+
 Hold confirmation before speculative work.
 
 ```rust
