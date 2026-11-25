@@ -1228,6 +1228,11 @@ impl<S: Answering> Interim<S> {
 pub struct CapturedInputs<const CLOCK: bool, const SHOWN: bool>;
 
 impl<const CLOCK: bool, const SHOWN: bool> DataSource for CapturedInputs<CLOCK, SHOWN> {
+    #[inline(always)]
+    fn selects_timer_index() -> bool {
+        CLOCK
+    }
+
     fn query(&mut self, name: &str, args: &[Value]) -> Result<Value, DataError> {
         Declared.query(name, args)
     }

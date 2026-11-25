@@ -365,6 +365,16 @@ macro_rules! data_source {
         /// (LLP 1004 D4). Leaves implement this trait; sources that wrap another
         /// implement [`DataSourceWrapper`] to handle host capabilities explicitly.
         pub trait DataSource {
+            /// Opt into the runner's authored deadline index for a clock-selected construction.
+            #[doc(hidden)]
+            #[inline(always)]
+            fn selects_timer_index() -> bool
+            where
+                Self: Sized,
+            {
+                false
+            }
+
             /// This source binds numbered subscription deliveries. Its mapper commits
             /// report refusals to the carrier and spend frames as they commit.
             #[inline(always)]

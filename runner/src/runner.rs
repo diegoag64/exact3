@@ -1093,8 +1093,7 @@ impl<D: DataSource> Runner<D> {
         runner.journal_kept_seeds();
         runner.init_late_slots(carried)?;
         let now = runner.now_ms;
-        // A gated task starts idle; the gate step arms the ones whose gate
-        // holds, over the settled state (LLP 1092 D8).
+        // Start gated tasks idle so settlement can arm them (LLP 1092 D8).
         runner.timers = runner
             .plan
             .timers
@@ -1114,6 +1113,7 @@ impl<D: DataSource> Runner<D> {
                 k: 1,
             })
             .collect();
+        runner.init_agenda();
         runner.gate_step()?;
         runner.launch.clear();
         // No commit's end follows the boot's settlement: what it did here.

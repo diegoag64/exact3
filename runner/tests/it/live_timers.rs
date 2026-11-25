@@ -800,3 +800,65 @@ component App
     assert_eq!(existing.take_requests().len(), 2);
     assert_eq!(existing.slot("ordered"), r.slot("ordered"));
 }
+
+#[test]
+fn a_reply_then_between_tied_timers_is_owned_by_advance() {
+    let source = r#"shape Ack
+  n: number
+component App
+  state trace = 0
+  mutation m as shape Ack then follow
+  action request
+    send m = later()
+  action first
+    trace = trace * 10 + 1
+  action follow
+    trace = trace * 10 + 2
+  action last
+    trace = trace * 10 + 3
+  task first mount
+    after(10, first)
+  task last mount
+    after(10, last)
+  view
+    text `${trace}`
+"#;
+    let mut whole = boot(source);
+    let mut stepped = boot(source);
+    for r in [&mut whole, &mut stepped] {
+        r.act("request", vec![]).unwrap();
+    }
+    assert_eq!(whole.advance_one_timed(10.0).receipts.len(), 1);
+    assert!(stepped
+        .step_scheduled(10.0, 10.0)
+        .unwrap()
+        .unwrap()
+        .result
+        .is_ok());
+    for r in [&mut whole, &mut stepped] {
+        assert_eq!(number(r, "trace"), 1.0);
+        let request = r.take_requests().pop().unwrap();
+        r.fulfill(
+            request.ticket,
+            Outcome::Failed {
+                kind: FailureKind::Network,
+                message: "reply".into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+    }
+    let rest = whole.advance_timed(10.0);
+    assert!(rest.error.is_none());
+    assert_eq!(rest.receipts.len(), 2);
+    assert_eq!(number(&whole, "trace"), 123.0);
+    assert!(stepped
+        .step_scheduled(10.0, 10.0)
+        .unwrap()
+        .unwrap()
+        .result
+        .is_ok());
+    assert_eq!(number(&stepped, "trace"), 13.0);
+    assert_eq!(stepped.land_then().receipts.len(), 1);
+    assert_eq!(number(&stepped, "trace"), 132.0);
+}

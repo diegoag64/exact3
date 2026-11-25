@@ -18,6 +18,11 @@ impl<const CLOCK: bool, const SHOWN: bool> CapturedAppSources<CLOCK, SHOWN> {
 }
 
 impl<const CLOCK: bool, const SHOWN: bool> DataSource for CapturedAppSources<CLOCK, SHOWN> {
+    #[inline(always)]
+    fn selects_timer_index() -> bool {
+        CLOCK
+    }
+
     fn query(&mut self, name: &str, args: &[Value]) -> Result<Value, DataError> {
         self.0.query(name, args)
     }

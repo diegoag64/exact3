@@ -69,6 +69,8 @@ pub struct CarriedTask {
     delay: u32,
     key: Option<String>,
     next_ms: f64,
+    #[cfg(test)]
+    skip_rekey: bool,
 }
 
 impl<D: super::DataSource> super::Runner<D> {
@@ -86,6 +88,11 @@ impl<D: super::DataSource> super::Runner<D> {
                 && old.key == task.key
             {
                 task.next_ms = old.next_ms;
+                #[cfg(test)]
+                if old.skip_rekey {
+                    continue;
+                }
+                self.rekey_timer(old.index);
             }
         }
     }
@@ -178,6 +185,9 @@ impl<D: super::DataSource> super::Runner<D> {
                     delay: row.interval_ms,
                     key: task.key.clone(),
                     next_ms: task.next_ms,
+                    #[cfg(test)]
+                    skip_rekey: self.clock.timer_visits.seed
+                        == super::advance::AgendaSeed::SkipCarriedRekey,
                 })
                 .collect(),
             takeover_ms: self.clock.takeover,

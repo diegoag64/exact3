@@ -25,7 +25,7 @@ impl WaitKinds {
     pub const fn from_bits(bits: u8) -> Self {
         Self(bits & Self::ALL.0)
     }
-    fn contains(self, kind: u8) -> bool {
+    pub(super) fn contains(self, kind: u8) -> bool {
         kind != 0 && self.0 & (1 << kind) != 0
     }
 }
@@ -88,6 +88,11 @@ impl<D: DataSource> Runner<D> {
             return result;
         }
         for (i, t) in self.timers.iter().enumerate() {
+            #[cfg(test)]
+            {
+                let visits = &self.clock.timer_visits.wait_reads;
+                visits.set(visits.get() + 1);
+            }
             let kind = self.plan.timers[i].wait;
             if !t.next_ms.is_finite() || !self.clock.waits.contains(kind) {
                 continue;
@@ -139,6 +144,10 @@ impl<D: DataSource> Runner<D> {
             .iter()
             .enumerate()
             .filter(|(i, t)| {
+                #[cfg(test)]
+                {
+                    self.clock.timer_visits.wait_releases += 1;
+                }
                 !stopped
                     && t.next_ms <= cutoff
                     && self.clock.waits.contains(self.plan.timers[*i].wait)
@@ -211,33 +220,6 @@ impl<D: DataSource> Runner<D> {
         self.timers[i].next_ms + bound
     }
 
-    pub(super) fn timer_execution(&self, i: usize) -> f64 {
-        let t = &self.timers[i];
-        let row = &self.plan.timers[i];
-        if !t.next_ms.is_finite() {
-            return t.next_ms;
-        }
-        // Wakes may hold change work past the commit that queued it.
-        if row.change {
-            return t.next_ms.max(self.now_ms);
-        }
-        if self.clock_live() {
-            if self.native_timer(i) {
-                f64::INFINITY
-            } else if self.clock.waits.contains(row.wait) {
-                self.timer_cap(i)
-            } else {
-                t.next_ms
-            }
-        } else if let Some(at) = self.clock.takeover.filter(|at| t.next_ms <= *at) {
-            at
-        } else if row.wait == 1 {
-            frame_at_or_after(t.next_ms)
-        } else {
-            t.next_ms
-        }
-    }
-
     pub(super) fn fire_timer(
         &mut self,
         i: usize,
@@ -247,8 +229,14 @@ impl<D: DataSource> Runner<D> {
         admitted: bool,
     ) -> Result<CommitReceipt, RunnerError> {
         let row = &self.plan.timers[i];
-        let (once, frame, interval, waiting) =
-            (row.once, row.frame, row.interval_ms as f64, row.wait != 0);
+        let (once, frame, interval, wait, action) = (
+            row.once,
+            row.frame,
+            row.interval_ms as f64,
+            row.wait,
+            row.action,
+        );
+        let waiting = wait != 0;
         let live = self.clock_live();
         let coalesce = (live || waiting) && !once;
         let next_ms = if once {
@@ -274,11 +262,12 @@ impl<D: DataSource> Runner<D> {
             execution
         };
         self.timers[i].next_ms = next_ms;
+        self.rekey_timer(i);
         let kind = if frame {
             6
         } else if admitted || (!live && waiting) {
-            row.wait as usize
-        } else if live && self.clock.waits.contains(row.wait) {
+            wait as usize
+        } else if live && self.clock.waits.contains(wait) {
             5
         } else {
             0
@@ -287,7 +276,6 @@ impl<D: DataSource> Runner<D> {
             self.ids.work.timer_firings[kind] += 1;
         }
         let instance = self.timers[i].key.clone();
-        let action = self.plan.timers[i].action;
         let fire = |r: &mut Self| {
             let result = r.traced_action("task", action, Vec::new(), &[]);
             if !r.ids.work.sites.is_empty() {
@@ -298,7 +286,7 @@ impl<D: DataSource> Runner<D> {
             }
             result
         };
-        let result = if admitted || (live && waiting && self.clock.waits.contains(row.wait)) {
+        let result = if admitted || (live && waiting && self.clock.waits.contains(wait)) {
             // Sample before choosing the scheduling instant for a held firing
             self.clock.admitting = true;
             let result = self.scheduled(self.now_ms, fire);
@@ -310,7 +298,8 @@ impl<D: DataSource> Runner<D> {
         let done = self.now_ms;
         let t = &mut self.timers[i];
         if coalesce && t.armed {
-            let same = t.key == instance && t.next_ms == next_ms;
+            let before_completion = t.next_ms;
+            let same = t.key == instance && before_completion == next_ms;
             t.next_ms = if frame {
                 (t.base, t.k) = (done, 1);
                 virtual_frame(done, 1)
@@ -323,6 +312,15 @@ impl<D: DataSource> Runner<D> {
             } else {
                 done + interval
             };
+            if t.next_ms != before_completion {
+                #[cfg(test)]
+                if self.clock.timer_visits.seed == advance::AgendaSeed::SkipCompletionRekey
+                    && self.timers[i].next_ms == next_ms
+                {
+                    return result;
+                }
+                self.rekey_timer(i);
+            }
         }
         result
     }

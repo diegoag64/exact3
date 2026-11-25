@@ -120,8 +120,6 @@ impl<D: DataSource> Runner<D> {
         self.derives_evaluated = 0;
         self.copied_at_checkpoint = self.store.copied_bytes();
         let store = self.store.checkpoint();
-        #[cfg(test)]
-        self.clock.timer_visits.checkpoint(self.timers.len());
         self.adopt_presence();
         self.turn = Some(self.spare_turn.take().unwrap_or_default());
         Checkpoint {
@@ -137,7 +135,15 @@ impl<D: DataSource> Runner<D> {
             reconciling: self.reconciling.clone(),
             pending: self.pending.clone(),
             queues: self.queues.save(),
-            timers: self.timers.clone(),
+            timers: if D::selects_timer_index() {
+                Vec::new()
+            } else {
+                #[cfg(test)]
+                {
+                    self.clock.timer_visits.checkpoint += self.timers.len();
+                }
+                self.timers.clone()
+            },
             requests: self.requests.len(),
             commands: self.commands.len(),
             sockets: self.sockets.len(),
@@ -163,6 +169,7 @@ impl<D: DataSource> Runner<D> {
         self.conclude_router(refused);
         match result {
             Ok(_) => {
+                self.finish_timer_turn(false);
                 // Once the record lets go of what the commit replaced.
                 self.unpublished = None;
                 self.release_compiled();
@@ -226,7 +233,11 @@ impl<D: DataSource> Runner<D> {
                 self.origins_restore(c.origins);
                 self.refused_restore(c.refused_args);
                 self.queues.restore(c.queues);
-                self.timers = c.timers;
+                if D::selects_timer_index() {
+                    self.finish_timer_turn(true);
+                } else {
+                    self.timers = c.timers;
+                }
                 if let Some(p) = self.unpublished.take() {
                     self.settled = p.settled;
                     self.derives = p.derives;

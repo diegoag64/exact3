@@ -63,7 +63,15 @@ impl<D: DataSource> Runner<D> {
     /// Read the earliest eligible time for [`Self::step_scheduled`].
     /// Reading the deadline leaves the clock, pending work and journal intact.
     pub fn next_scheduled_due_ms(&self) -> Option<f64> {
-        self.scheduled_timer(MAX_CLOCK_MS)
+        #[cfg(test)]
+        let timer = if self.clock.timer_visits.seed == AgendaSeed::ScanDeadline {
+            self.scan_timer(MAX_CLOCK_MS, true, !self.clock.presenting)
+        } else {
+            self.scheduled_timer(MAX_CLOCK_MS)
+        };
+        #[cfg(not(test))]
+        let timer = self.scheduled_timer(MAX_CLOCK_MS);
+        timer
             .map(|(_, at)| at)
             .into_iter()
             .chain(self.scheduled_polls(MAX_CLOCK_MS).map(|(_, at)| at))
@@ -95,12 +103,6 @@ impl<D: DataSource> Runner<D> {
         let Some((due, at)) = self.scheduled_due(cutoff_ms) else {
             return Ok(None);
         };
-        #[cfg(test)]
-        {
-            self.clock.timer_visits.selection +=
-                self.timers.len() - usize::from(matches!(due, Due::Timer(_)));
-        }
-
         // Keep live repeat and wait semantics while the caller owns observation.
         let clock = self.clock.sample.take();
         let live = clock.is_some();
@@ -164,42 +166,7 @@ impl<D: DataSource> Runner<D> {
     }
 
     fn scheduled_timer(&self, cutoff_ms: f64) -> Option<(usize, f64)> {
-        self.due_timer(
-            cutoff_ms,
-            !self.wake_stops_timers(),
-            !self.clock.presenting,
-            |i| self.timer_execution(i),
-        )
-    }
-
-    /// Select the first eligible timer in the runner's existing tie order.
-    #[inline]
-    pub(super) fn due_timer(
-        &self,
-        cutoff_ms: f64,
-        timers: bool,
-        frames: bool,
-        execution: impl Fn(usize) -> f64,
-    ) -> Option<(usize, f64)> {
-        self.timers
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| timers || (self.plan.timers[*i].change && !self.wake_stops_timers()))
-            .filter(|(i, _)| frames || !self.plan.timers[*i].frame)
-            .map(|(i, _)| (i, execution(i)))
-            .filter(|(_, at)| *at <= cutoff_ms)
-            .min_by(|(ia, a), (ib, b)| {
-                a.total_cmp(b)
-                    .then_with(|| {
-                        (self.plan.timers[*ia].wait == 4).cmp(&(self.plan.timers[*ib].wait == 4))
-                    })
-                    .then_with(|| {
-                        self.timers[*ia]
-                            .next_ms
-                            .total_cmp(&self.timers[*ib].next_ms)
-                    })
-                    .then(ia.cmp(ib))
-            })
+        self.due_timer(cutoff_ms, !self.wake_stops_timers(), !self.clock.presenting)
     }
 
     /// Execute a selected timer callback and journal its refusal.

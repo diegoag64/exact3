@@ -20,12 +20,17 @@ impl<D: DataSource> Runner<D> {
         // A sequence's gate, key and arguments (LLP 1125 D2).
         self.sequence_step()?;
         let mut seen = Vec::new();
-        for (i, row) in self.plan.timers.iter().enumerate() {
-            #[cfg(test)]
-            self.clock.timer_visits.gate(i);
-            if !row.gated && !row.keyed {
-                continue;
-            }
+        let (indexed, scanned) = if D::selects_timer_index() {
+            (self.gated_timer_rows(), &[][..])
+        } else {
+            (&[][..], self.plan.timers.as_slice())
+        };
+        let indexed = indexed.iter().map(|&i| (i, &self.plan.timers[i]));
+        let scanned = scanned
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.gated || row.keyed);
+        for (i, row) in indexed.chain(scanned) {
             let on = self
                 .eval(row.gate, &[], &[])
                 .map_err(|e| e.evaluated(|| format!("task {:?} gate", self.plan.str(row.name))))?
@@ -45,16 +50,25 @@ impl<D: DataSource> Runner<D> {
             } else {
                 None
             };
-            seen.push((i, on, key));
+            let timer = &self.timers[i];
+            #[cfg(test)]
+            {
+                let gates = &self.clock.timer_visits.gates;
+                gates.set(gates.get() + 1);
+            }
+            if timer.armed != on || timer.key != key {
+                seen.push((i, on, key));
+            }
         }
         let now = self.now_ms;
         for (i, on, key) in seen {
+            self.save_timer(i);
             let t = &mut self.timers[i];
             if !on {
                 t.armed = false;
                 t.next_ms = f64::INFINITY;
                 t.key = None;
-            } else if !t.armed || t.key != key {
+            } else {
                 t.armed = true;
                 t.generation = t.generation.wrapping_add(1);
                 t.key = key;
@@ -70,6 +84,7 @@ impl<D: DataSource> Runner<D> {
                     t.next_ms = now + row.interval_ms as f64;
                 }
             }
+            self.rekey_timer(i);
         }
         Ok(())
     }
@@ -104,23 +119,19 @@ impl<D: DataSource> Runner<D> {
     /// present frames: then its frame source wakes it (LLP 1073 D4).
     /// @ref LLP 1043.000 §3 D8 — hosts wake near the authored timer's due time.
     pub fn timer_due_ms(&self) -> Option<f64> {
-        self.timers
-            .iter()
-            .zip(&self.plan.timers)
-            .enumerate()
-            .filter(|(_, (_, row))| !(row.frame && self.clock.presenting))
-            // No timer fires while a wake runs unseen (LLP 1133.017 D6).
-            .filter(|_| !self.wake_stops_timers())
-            .map(|(i, _)| self.timer_execution(i))
+        (!self.wake_stops_timers())
+            .then(|| self.due_timer(f64::INFINITY, true, !self.clock.presenting))
+            .flatten()
+            .map(|(_, at)| at)
+            .into_iter()
             .chain(self.other_timer_due_ms())
-            .filter(|ms| ms.is_finite())
             .reduce(f64::min)
     }
 
     /// Wake tolerance bounded by every armed timer and other known deadline.
     /// It changes host wakes only; advances retain their nominal due times.
     pub fn timer_tolerance_ms(&self) -> f64 {
-        if !self.clock_live() || !self.plan.timers.iter().any(|row| row.tolerance_ms != 0) {
+        if !self.clock_live() || !self.has_timer_tolerance() {
             return 0.0;
         }
         let Some(due) = self.timer_due_ms() else {
@@ -131,6 +142,11 @@ impl<D: DataSource> Runner<D> {
             .iter()
             .enumerate()
             .filter(|(i, _)| {
+                #[cfg(test)]
+                {
+                    let visits = &self.clock.timer_visits.tolerance;
+                    visits.set(visits.get() + 1);
+                }
                 !(self.plan.timers[*i].frame && self.clock.presenting) && !self.wake_stops_timers()
             })
             .map(|(i, _)| self.timer_execution(i) + self.plan.timers[i].tolerance_ms as f64)

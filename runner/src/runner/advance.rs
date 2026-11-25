@@ -5,6 +5,7 @@
 
 use super::*;
 
+mod agenda;
 mod data_timers;
 mod inputs;
 mod step;
@@ -30,6 +31,7 @@ pub(super) struct Clock {
     pub(super) untraced_change: bool,
     #[cfg(test)]
     pub(super) timer_visits: TimerVisits,
+    agenda: Option<Box<agenda::Agenda>>,
     /// When the commit running started, or the input or reply it serves
     /// arrived
     started: f64,
@@ -44,21 +46,28 @@ pub(super) struct Clock {
 #[cfg(test)]
 #[derive(Default)]
 pub(super) struct TimerVisits {
-    pub(super) due_row: usize,
-    pub(super) selection: usize,
+    pub(super) scans: std::cell::Cell<usize>,
+    pub(super) earliest: std::cell::Cell<usize>,
+    pub(super) index_work: usize,
+    pub(super) seed: AgendaSeed,
     pub(super) checkpoint: usize,
-    pub(super) gates: usize,
+    pub(super) gates: std::cell::Cell<usize>,
+    pub(super) tolerance: std::cell::Cell<usize>,
+    pub(super) wait_reads: std::cell::Cell<usize>,
+    pub(super) wait_releases: usize,
 }
 
 #[cfg(test)]
-impl TimerVisits {
-    pub(super) fn checkpoint(&mut self, rows: usize) {
-        self.checkpoint += rows - usize::from(self.due_row < rows);
-    }
-
-    pub(super) fn gate(&mut self, row: usize) {
-        self.gates += usize::from(row != self.due_row);
-    }
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum AgendaSeed {
+    #[default]
+    None,
+    ScanDeadline,
+    KeepCancelled,
+    InsertionOrder,
+    SkipRestore,
+    SkipCompletionRekey,
+    SkipCarriedRekey,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -312,6 +321,7 @@ impl<D: DataSource> Runner<D> {
             self.timers[i].base = at;
             self.timers[i].k = 1;
             self.timers[i].next_ms = super::virtual_frame(at, 1);
+            self.rekey_timer(i);
             if !self.ids.work.sites.is_empty() {
                 self.ids.work.timer_firings[6] += 1;
             }
@@ -371,14 +381,8 @@ impl<D: DataSource> Runner<D> {
             .iter()
             .chain(&self.queues.next_due)
             .chain([&self.transport.answer_due, &self.midi.answer_due])
-            .chain(
-                self.timers
-                    .iter()
-                    .zip(&self.plan.timers)
-                    .filter(|(_, row)| row.change)
-                    .map(|(t, _)| &t.next_ms),
-            )
             .copied()
+            .chain(self.change_deadline())
             .filter(|ms| ms.is_finite())
             .reduce(f64::min);
         if then.is_none() || then != self.timer_due_ms() {
@@ -436,8 +440,7 @@ impl<D: DataSource> Runner<D> {
 
     /// Whether a change action is due by `now_ms`.
     fn change_due_by(&self, now_ms: f64) -> bool {
-        (self.timers.iter().enumerate())
-            .any(|(i, t)| self.plan.timers[i].change && t.next_ms <= now_ms)
+        self.change_deadline().is_some_and(|at| at <= now_ms)
     }
 
     /// Run the scheduled segments, sharing the fire allowance when serving a held input.
@@ -538,7 +541,7 @@ impl<D: DataSource> Runner<D> {
                     needs_apply: true,
                 };
             }
-            let due = self.due_timer(now_ms, timers, frames, |i| self.timer_execution(i));
+            let due = self.due_timer(now_ms, timers, frames);
             // A sequence's end is a timer after every task (LLP 1125 D2): its
             // index is the last; its own wake (a fill, the count-in's end)
             // comes after everything due at the same time (D3).
@@ -916,106 +919,11 @@ fn stopped_advance(now_ms: f64, receipts: Vec<Timed>, error: Option<RunnerError>
 }
 
 #[cfg(test)]
+mod schedule_tests;
+
+#[cfg(test)]
 mod tests {
-    use super::{beat_after, Runner};
-
-    fn retained_timer_visits(retained: usize) -> [usize; 3] {
-        use std::fmt::Write;
-
-        let mut source = String::from(
-            "component App
-  state fired = 0
-  action tick
-    fired = fired + 1
-  task due mount
-    after(10, tick)
-",
-        );
-        for row in 0..retained {
-            writeln!(
-                source,
-                "  task retained{row} mount
-    after(1000, tick)"
-            )
-            .unwrap();
-        }
-        source.push_str(
-            r#"  view
-    text "timer"
-"#,
-        );
-        let mut runner = Runner::boot(
-            contract::compile(&source).unwrap(),
-            (),
-            exact_kernel::Kernel::with_monospace(),
-            Default::default(),
-            "/",
-        )
-        .unwrap();
-        assert_eq!(runner.tasks().len(), retained + 1);
-        runner.clock.timer_visits = Default::default();
-        let started = std::time::Instant::now();
-        let step = runner.step_scheduled(10.0, 10.0).unwrap().unwrap();
-        let elapsed = started.elapsed();
-        assert!(step.result.unwrap().is_some());
-        assert_eq!(runner.slot("fired"), Some(&exact_plan::Value::Number(1.0)));
-        let visits = &runner.clock.timer_visits;
-        let retained_visits = [visits.selection, visits.checkpoint, visits.gates];
-        assert_eq!(runner.next_scheduled_due_ms(), Some(1000.0));
-        println!(
-            "{retained} retained timers: selection {}, checkpoint {}, gates {}, {elapsed:?}",
-            retained_visits[0], retained_visits[1], retained_visits[2]
-        );
-        retained_visits
-    }
-
-    #[test]
-    fn reading_the_deadline_does_not_record_visits() {
-        let source = r#"component App
-  state count = 0
-  action tick
-    count = count + 1
-  task first mount
-    after(10, tick)
-  task second mount
-    after(20, tick)
-  view
-    text "timer""#;
-        let mut runner = Runner::boot(
-            contract::compile(source).unwrap(),
-            (),
-            exact_kernel::Kernel::with_monospace(),
-            Default::default(),
-            "/",
-        )
-        .unwrap();
-        let visits = runner.clock.timer_visits.selection;
-        assert_eq!(runner.next_scheduled_due_ms(), Some(10.0));
-        assert_eq!(runner.next_scheduled_due_ms(), Some(10.0));
-        assert_eq!(runner.clock.timer_visits.selection, visits);
-
-        for due in [10.0, 20.0] {
-            let step = runner.step_scheduled(due, due + 1.0).unwrap().unwrap();
-            assert!(step.result.unwrap().is_some());
-        }
-        assert_eq!(runner.clock.timer_visits.selection, visits + 2);
-        assert_eq!(runner.next_scheduled_due_ms(), None);
-        assert_eq!(runner.clock.timer_visits.selection, visits + 2);
-    }
-
-    #[test]
-    fn measure_scheduled_step_timer_visits() {
-        for retained in [8, 64, 512] {
-            retained_timer_visits(retained);
-        }
-    }
-
-    #[test]
-    #[ignore = "awaited: selecting and spending one deadline visits zero unchanged timer rows"]
-    fn scheduled_step_visits_no_unchanged_timer_rows() {
-        let readings = [8, 64, 512].map(retained_timer_visits);
-        assert_eq!(readings, [[0; 3]; 3], "selection, checkpoint, gates");
-    }
+    use super::beat_after;
 
     #[test]
     fn the_next_beat_is_strictly_after_the_time_whatever_the_rounding() {
@@ -1038,3 +946,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod checked_schedules;
