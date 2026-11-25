@@ -236,10 +236,9 @@ impl<S: Answering> Interim<S> {
                             return Verdict::Dropped;
                         }
                     }
-                    if !me
-                        .scene
-                        .scroll_input(node, runner.kernel(), &me.at.scene_facts())
-                    {
+                    if !layout::with_input_facts(runner, me.at.scene_facts(), |facts| {
+                        me.scene.scroll_input(node, runner.kernel(), facts)
+                    }) {
                         return Verdict::Dropped;
                     }
                 }

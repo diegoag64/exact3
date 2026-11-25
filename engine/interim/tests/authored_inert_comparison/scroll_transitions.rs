@@ -168,31 +168,86 @@ fn push_while_held(counts: &mut Counts, selection: &str, links: Links, authored:
     assert!(engine.take_revision().unwrap().is_none());
 }
 
-fn native_header(counts: &mut Counts, selection: &str, links: Links) {
-    for bar in ["auto", "transparent", "none"] {
-        let source = format!(
-            r#"component App
+#[test]
+fn pressed_button_header_refuses_scroll_on_both_paths() {
+    for links in [Links::CORE, Links::ALL] {
+        let mut engine = header_engine(links, "auto", true);
+        let [node, _] = engine.scrollable().try_into().unwrap();
+        assert!(
+            !scroll(&mut engine, node, 7.),
+            "posted scroll in a pressed header"
+        );
+
+        let mut engine = header_engine(links, "none", true);
+        let revision = engine.take_revision().unwrap().unwrap();
+        let [node, _] = engine.scrollable().try_into().unwrap();
+        let stamp = target(&engine, revision.header.revision, node);
+        let Answered::Node(Some(page)) = engine
+            .sync(Question::Find {
+                test_id: "page".into(),
+            })
+            .unwrap()
+        else {
+            panic!("missing page");
+        };
+        commit(
+            &mut engine,
+            &[Op::SetProp {
+                id: page,
+                prop: PropId::NavigationBar,
+                value: "auto".into(),
+            }],
+        );
+        assert!(!observation(
+            &mut engine,
+            stamp,
+            1,
+            Observed::Scroll,
+            Phase::Changed,
+            "9"
+        ));
+        assert!(engine.take_revision().unwrap().is_none());
+    }
+}
+
+fn header_engine(links: Links, bar: &str, pressed: bool) -> Captured {
+    let content = if pressed {
+        r#"          button press=save
+            scroll height=30 width=100
+              view height=250"#
+    } else {
+        r#"          h1 "Title"
+          scroll height=30 width=100
+            view height=250"#
+    };
+    let source = format!(
+        r#"component App
+  state n = 0
+  action save
+    n = n + 1
   view
     column navigationBack="back"
-      column navigationKey="page" navigationBar="{bar}"
+      column navigationKey="page" navigationBar="{bar}" testId="page"
         header
-          h1 "Title"
-          scroll height=30 width=100
-            view height=250
+{content}
         scroll height=30 width=100
           view height=250
 "#
-        );
-        let plan = contract::compile(&source).unwrap().encode();
-        let mut engine = Captured::from_captured_plan::<true>(
-            &plan,
-            7,
-            Box::new(Fixed),
-            DEFAULT_VIEWPORT,
-            links,
-        )
-        .unwrap();
-        engine.open("/").unwrap();
+    );
+    let plan = contract::compile(&source).unwrap().encode();
+    let mut engine =
+        Captured::from_captured_plan::<true>(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT, links)
+            .unwrap();
+    engine.open("/").unwrap();
+    engine
+}
+
+fn native_header(counts: &mut Counts, selection: &str, links: Links) {
+    for (bar, pressed) in ["auto", "transparent", "none"]
+        .into_iter()
+        .flat_map(|bar| [false, true].map(|pressed| (bar, pressed)))
+    {
+        let mut engine = header_engine(links, bar, pressed);
         let revision = engine.take_revision().unwrap().unwrap();
         let mut shown = Snapshot::default();
         shown.apply(&revision).unwrap();
@@ -202,7 +257,12 @@ fn native_header(counts: &mut Counts, selection: &str, links: Links) {
         for node in [header, body] {
             let stamp = target(&engine, revision.header.revision, node);
             let expected = node != header || bar == "none";
-            let case = || format!("{selection} bar={bar} header={}", node == header);
+            let case = || {
+                format!(
+                    "{selection} bar={bar} pressed={pressed} header={}",
+                    node == header
+                )
+            };
             counts.check(
                 "observed scroll in native header",
                 expected,

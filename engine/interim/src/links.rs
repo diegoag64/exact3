@@ -23,6 +23,8 @@ pub struct SelectedRouter {
     pub factory: RouterFactory,
     pub canonical_url: host::Url,
     pub input_bindings: Option<InstallInputBindings>,
+    /// Mounted scrolls still need entry coverage when the live reader is omitted.
+    pub mounted_scroll_bindings: Option<InstallInputBindings>,
 }
 
 impl Links {
@@ -45,11 +47,14 @@ impl Links {
 
     #[inline(always)]
     pub(super) fn resolve(self, plan: &Plan) -> (RunnerLinks, Option<SelectedRouter>) {
-        let selected = self.router.map(|select| {
-            let input_bindings = plan.router.is_some();
+        let selected = self.router.and_then(|select| {
+            let routed = plan.router.is_some();
+            let input_bindings = routed;
             #[cfg(exact_native)]
             let input_bindings = input_bindings || build::has_native_navigation(plan);
-            select(&RouterSelection { input_bindings })
+            let router = select(&RouterSelection { input_bindings });
+            (!routed || router.input_bindings.is_some() || router.mounted_scroll_bindings.is_some())
+                .then_some(router)
         });
         let router = selected.as_ref().map(|selected| selected.factory);
         (
@@ -117,6 +122,9 @@ impl CheckedRouterRequest for RouterSelection {
             input_bindings: self
                 .input_bindings
                 .then_some(host::Host::select_input_bindings),
+            mounted_scroll_bindings: self
+                .input_bindings
+                .then_some(host::Host::select_scroll_bindings),
         }
     }
 }

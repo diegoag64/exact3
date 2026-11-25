@@ -1432,6 +1432,6 @@ fn initial_publication_validates_each_scene_record_once() {
 #[path = "input_admission/authored_inert.rs"]
 mod authored_inert;
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, exact_native))]
 #[path = "input_admission/no_inert_work.rs"]
 mod no_inert_work;

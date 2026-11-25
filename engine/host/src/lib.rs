@@ -67,6 +67,7 @@ struct Admission {
     publishable: bool,
     authored_inert: bool,
     mounted_only: bool,
+    native_scroll_headers: bool,
     #[cfg(all(exact_native, debug_assertions))]
     authored_reads: usize,
     bindings: Option<Box<dyn LiveCoverage>>,
@@ -196,13 +197,20 @@ impl Host {
         self.walk_coverage = false;
     }
     #[doc(hidden)]
-    pub fn select_scroll_admission(&mut self, navigation: bool) {
-        self.scroll_projection = Some(Self::mounted_scroll);
+    /// A scroll-only entry reader supplied by the checked router.
+    pub fn select_scroll_bindings(&mut self) {
         let state = self.input.get_mut();
-        if navigation && state.bindings.is_none() {
+        if state.bindings.is_none() {
             state.bindings = Some(Box::<InputBindings>::default());
             state.mounted_only = true;
         }
+    }
+    #[doc(hidden)]
+    /// Install scroll admission with local header reads for a routerless native plan.
+    pub fn select_scroll_admission(&mut self, native_headers: bool) {
+        self.scroll_projection = Some(Self::mounted_scroll);
+        let state = self.input.get_mut();
+        state.native_scroll_headers = native_headers && state.bindings.is_none();
         if let Some(bindings) = &mut state.bindings {
             bindings.select_scroll_coverage();
         }
@@ -428,9 +436,6 @@ impl Host {
             .bindings
             .as_deref()
             .filter(|bindings| bindings.has_scroll_coverage(state.authored_inert));
-        if generation.is_none() && !state.authored_inert && coverage.is_none() {
-            return true;
-        }
         let arena = kernel.arena();
         let Some(slot) = arena.slot_of(node).filter(|&slot| {
             matches!(
@@ -445,7 +450,7 @@ impl Host {
             return false;
         }
         held.admission(kernel, facts, state.authored_inert)
-            .mounted_scroll(slot, coverage)
+            .mounted_scroll(slot, coverage, state.native_scroll_headers)
     }
 
     #[cfg(exact_native)]

@@ -90,3 +90,6 @@ awaited set; this check requires their presence until they move to the absence s
 The opaque styled examples pass the registry selection through a runtime value. They
 exercise shown typing without a router and refuse a press on a covered entry with it.
 The core example has a 300-byte allowance over the same example on main.
+The opaque List example adds the List plan's captured clock, shown input, scroll and
+receipt selections. It opens the plan, accepts a captured field edit and checks that
+the linked binary leaves entry-binding maintenance to the routed product.

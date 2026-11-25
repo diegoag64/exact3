@@ -100,14 +100,45 @@ impl<'a> InputReader<'a> {
     }
 
     #[doc(hidden)]
-    pub fn mounted_scroll(&self, slot: u32, bindings: Option<&dyn LiveCoverage>) -> bool {
+    pub fn mounted_scroll(
+        &self,
+        slot: u32,
+        bindings: Option<&dyn LiveCoverage>,
+        native_headers: bool,
+    ) -> bool {
         #[cfg(debug_assertions)]
         let bindings = bindings.filter(|_| self.seed() != crate::walk::InputSeed::IgnoreCoverage);
+        #[cfg(debug_assertions)]
+        let native_headers =
+            native_headers && self.seed() != crate::walk::InputSeed::IgnoreCoverage;
         let scroller = InputNode(slot);
         match bindings {
             Some(bindings) => bindings.permits(self, scroller, LiveInput::Scroll),
-            None => attached(self, scroller, LiveInput::Scroll, |_| false, |_| false),
+            None => {
+                let covered = |_id| {
+                    #[cfg(exact_native)]
+                    return native_headers && self.projected_header(_id);
+                    #[cfg(not(exact_native))]
+                    {
+                        let _ = native_headers;
+                        false
+                    }
+                };
+                attached(self, scroller, LiveInput::Scroll, covered, |_| false)
+            }
         }
+    }
+
+    #[cfg(exact_native)]
+    fn projected_header(&self, id: u32) -> bool {
+        let Some(node) = self.read(|| self.kernel.node(id)) else { return false };
+        let Some(route) = self.read(|| node.parent.and_then(|parent| self.kernel.node(parent)))
+        else {
+            return false;
+        };
+        candidate_node(&route)
+            && self.read(|| route.child_nodes().next().is_some_and(|first| first.id == id))
+            && covered_header(self.kernel, &route, self.facts, &mut |_| {}) == Some(id)
     }
 
     pub fn held_text(&self, node: u32) -> Option<&str> {
@@ -498,7 +529,21 @@ impl InputBindings {
             #[cfg(exact_native)]
             {
                 next.header_nodes.insert(key);
-                next.header = covered_header(kernel, &n, facts, &mut next);
+                next.header = covered_header(kernel, &n, facts, &mut |node| {
+                    next.dependencies.insert(node.key);
+                    next.header_nodes.insert(node.key);
+                    for name in [PropId::Commandfor, PropId::Popovertarget]
+                        .into_iter()
+                        .filter_map(|prop| node.props.str(prop))
+                        .filter(|name| !name.is_empty())
+                    {
+                        next.names.insert(name.to_owned());
+                        for target in kernel.find_by_id(name) {
+                            next.dependencies.insert(target);
+                            next.header_nodes.insert(target);
+                        }
+                    }
+                });
                 if let Some(header) = next.header {
                     *self.headers.entry(header).or_default() += 1;
                 }
@@ -753,38 +798,25 @@ fn covered_header(
     kernel: &Kernel,
     route: &NodeRef<'_>,
     facts: &Facts,
-    next: &mut Candidate,
+    visit: &mut dyn FnMut(&NodeRef<'_>),
 ) -> Option<u32> {
     use exact_kernel::{bars, Invocation};
     use std::cell::RefCell;
 
-    struct Header<'a> {
+    struct Header<'a, 'b> {
         kernel: &'a Kernel,
         route: u32,
         back: Option<&'a str>,
         facts: &'a Facts<'a>,
-        next: RefCell<&'a mut Candidate>,
+        visit: RefCell<&'b mut dyn FnMut(&NodeRef<'_>)>,
     }
-    impl bars::Tree for Header<'_> {
+    impl bars::Tree for Header<'_, '_> {
         type Node = u32;
 
         fn facts(&self, id: u32) -> u32 {
             self.facts.count_input();
             let Some(node) = self.kernel.node(id) else { return 0 };
-            let mut next = self.next.borrow_mut();
-            next.dependencies.insert(node.key);
-            next.header_nodes.insert(node.key);
-            for name in [PropId::Commandfor, PropId::Popovertarget]
-                .into_iter()
-                .filter_map(|prop| node.props.str(prop))
-                .filter(|name| !name.is_empty())
-            {
-                next.names.insert(name.to_owned());
-                for target in self.kernel.find_by_id(name) {
-                    next.dependencies.insert(target);
-                    next.header_nodes.insert(target);
-                }
-            }
+            (self.visit.borrow_mut())(&node);
             let opens = Invocation::of(self.kernel, &node).is_some_and(|i| i.opens());
             bars::fact::of(
                 &node.facts(),
@@ -795,11 +827,15 @@ fn covered_header(
         }
 
         fn children(&self, id: u32) -> Vec<u32> {
+            let first_only = id == self.route;
+            #[cfg(debug_assertions)]
+            let first_only =
+                first_only && self.facts.input_seed != crate::walk::InputSeed::ReadArena;
             self.kernel
                 .node(id)
                 .into_iter()
                 .flat_map(|n| n.child_nodes())
-                .take(if id == self.route { 1 } else { usize::MAX })
+                .take(if first_only { 1 } else { usize::MAX })
                 .map(|child| {
                     self.facts.count_input();
                     child.id
@@ -816,7 +852,7 @@ fn covered_header(
         route: route.id,
         back: route.props.str(PropId::NavigationBack),
         facts,
-        next: RefCell::new(next),
+        visit: RefCell::new(visit),
     };
     bars::header_bar(&tree, route.id, true).map(|shape| shape.header)
 }

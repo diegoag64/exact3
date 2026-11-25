@@ -34,6 +34,30 @@ fn requirements_refuse_seeded_router_omission() {
     links.router = None;
     assert!(construct(&bytes, links).err().unwrap().contains("router"));
 }
+
+#[test]
+fn requirements_refuse_a_router_without_either_binding_installer() {
+    use exact_engine_interim::{checked_router, RouterSelection, SelectedRouter};
+
+    fn without_installers(selection: &RouterSelection) -> SelectedRouter {
+        SelectedRouter {
+            input_bindings: None,
+            mounted_scroll_bindings: None,
+            ..checked_router(selection)
+        }
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let plan = contract::compile_path(&root.join("apps/notes/app.contract")).unwrap();
+    let bytes = plan.encode();
+    let mut links = Interim::required_links(&bytes).unwrap();
+    assert!(construct(&bytes, links).is_ok());
+    links.router = Some(without_installers);
+    assert_eq!(
+        construct(&bytes, links).err().as_deref(),
+        Some("missing links: router; supply these capability links")
+    );
+}
 #[test]
 fn every_compiling_corpus_plan_admits_exactly_its_links_and_refuses_each_removal() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

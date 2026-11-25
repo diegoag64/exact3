@@ -140,19 +140,11 @@ pub(super) fn shown<S: Answering>(
     generation: u32,
     input: Event,
 ) -> Result<Event, Verdict> {
-    let facts = engine.at.scene_facts();
-    #[cfg(exact_native)]
-    let facts = Facts {
-        pressed: Some(&|node| {
-            runner
-                .handlers_of(node)
-                .contains(&exact_plan::EventKind::Press)
-        }),
-        ..facts
-    };
-    engine
-        .scene
-        .shown(revision, generation, input, runner.kernel(), &facts)
+    with_input_facts(runner, engine.at.scene_facts(), |facts| {
+        engine
+            .scene
+            .shown(revision, generation, input, runner.kernel(), facts)
+    })
 }
 
 // A document continuation can change the live tree before its receipt exists.
@@ -181,16 +173,27 @@ pub(super) fn retain_input<S: Answering>(
     runner: &Runner<S>,
     facts: &Facts,
 ) {
+    with_input_facts(runner, *facts, |facts| {
+        scene.retain_with(runner.kernel(), facts);
+    });
+}
+
+#[inline(always)]
+pub(super) fn with_input_facts<S: Answering, R>(
+    _runner: &Runner<S>,
+    facts: Facts<'_>,
+    read: impl FnOnce(&Facts<'_>) -> R,
+) -> R {
     #[cfg(exact_native)]
-    let facts = &Facts {
+    let facts = Facts {
         pressed: Some(&|node| {
-            runner
+            _runner
                 .handlers_of(node)
                 .contains(&exact_plan::EventKind::Press)
         }),
-        ..*facts
+        ..facts
     };
-    scene.retain_with(runner.kernel(), facts);
+    read(&facts)
 }
 
 #[cfg(exact_native)]

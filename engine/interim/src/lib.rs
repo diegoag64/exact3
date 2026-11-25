@@ -423,13 +423,16 @@ impl<S: Answering> Interim<S> {
         let native_navigation = build::has_native_navigation(&plan);
         #[cfg(not(exact_native))]
         let native_navigation = false;
-        if let Some(select) = router.and_then(|router| router.input_bindings) {
+        if let Some(select) = router.as_ref().and_then(|router| router.input_bindings) {
             select(&mut scene);
         } else if native_navigation {
             scene.use_walk_coverage();
         }
         if let Some(prepare) = prepare_scroll.filter(|_| has_scroll(&plan)) {
-            prepare(&mut scene, canonical.is_some() || native_navigation);
+            if let Some(install) = router.and_then(|router| router.mounted_scroll_bindings) {
+                install(&mut scene);
+            }
+            prepare(&mut scene, native_navigation);
         }
         Ok(Self {
             canonical,
@@ -808,10 +811,9 @@ impl<S: Answering> Interim<S> {
                     let Some(runner) = &me.runner else {
                         return Verdict::Dropped;
                     };
-                    match me
-                        .scene
-                        .observed(record, &value, runner.kernel(), &me.at.scene_facts())
-                    {
+                    match layout::with_input_facts(runner, me.at.scene_facts(), |facts| {
+                        me.scene.observed(record, &value, runner.kernel(), facts)
+                    }) {
                         Ok(Some(e)) => {
                             #[cfg(exact_native)]
                             if matches!(&e, Event::Text { .. }) {

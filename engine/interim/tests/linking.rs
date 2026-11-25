@@ -362,7 +362,12 @@ fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
         }
         build
     };
-    let programs = tools::artifacts(build(&root, &target).args(["--example", "opaque-router"]));
+    let programs = tools::artifacts(build(&root, &target).args([
+        "--example",
+        "opaque-router",
+        "--example",
+        "opaque-list",
+    ]));
     let output = tempfile::tempdir().unwrap();
     let core = &output.path().join("opaque-core");
     let router = &output.path().join("opaque-router");
@@ -370,17 +375,26 @@ fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
     std::fs::copy(&programs["opaque-router"], router).unwrap();
     let reference = tools::artifacts(&mut build(control.path(), &control.path().join("target")));
     let main_core = &reference["opaque-core"];
-    let bindings = |path: &Path| {
+    let linked = |path: &Path, names: &[&'static str]| {
         let seen = symbols(path);
-        BINDINGS
+        names
             .iter()
-            .chain(SCROLL_ADMISSION)
             .copied()
-            .filter(|s| seen.contains(s))
+            .filter(|s| {
+                seen.lines().any(|line| {
+                    !line.contains("drop_slow")
+                        && !line.contains("drop_in_place")
+                        && line.contains(s)
+                })
+            })
             .collect::<Vec<_>>()
     };
-    let core_bindings = bindings(core);
-    let router_bindings = bindings(router);
+    let core_bindings = linked(core, BINDINGS);
+    let core_scroll = linked(core, SCROLL_ADMISSION);
+    let router_bindings = linked(router, BINDINGS);
+    let list = &programs["opaque-list"];
+    let list_bindings = linked(list, BINDINGS);
+    let list_sections = section_bytes(list);
     let core_has_url_check = symbols(core).contains("canonical_url");
     let main_sections = section_bytes(main_core);
     let core_sections = section_bytes(core);
@@ -390,6 +404,7 @@ fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
         main.trim()
     );
     println!("opaque core binding symbols: {core_bindings:?}; opaque router binding symbols: {router_bindings:?}");
+    println!("opaque list section bytes: {list_sections}; binding symbols: {list_bindings:?}");
     let mut errors = Vec::new();
     for (binary, source) in [
         (main_core, include_str!("fixtures/opaque_core.contract")),
@@ -408,18 +423,50 @@ fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
             ));
         }
     }
+    let app = root.join("apps/apple-list/app.contract");
+    let (plan, _) = contract::compile_path_mapped(&app).unwrap();
+    let delivered = output.path().join("list.plan");
+    std::fs::write(&delivered, plan.encode()).unwrap();
+    let result = Command::new(list).arg(delivered).output().unwrap();
+    if !result.status.success() {
+        errors.push(format!(
+            "opaque list: {}",
+            String::from_utf8_lossy(&result.stderr)
+        ));
+    }
     if !core_bindings.is_empty() {
         errors.push(format!(
             "opaque core links binding maintenance: {core_bindings:?}"
         ));
     }
+    if !core_scroll.is_empty() {
+        errors.push(format!(
+            "opaque core links scroll admission: {core_scroll:?}"
+        ));
+    }
+    if !list_bindings.is_empty() {
+        errors.push(format!(
+            "opaque list links entry-binding maintenance: {list_bindings:?}"
+        ));
+    }
     if core_has_url_check {
         errors.push("opaque core links the router's URL check".into());
     }
-    if delta > 300 {
-        errors.push(format!(
-            "opaque core grows {delta} section bytes (maximum 300)"
-        ));
+    if delta > 0 {
+        errors.push(format!("opaque core grows {delta} section bytes over main"));
+    }
+    // The recorded pre-inert control (02eca0896) is an arm64 Mach-O.
+    const PRE_INERT_LIST: u64 = 4_362_045;
+    const LIST_ALLOWANCE: u64 = 4_000;
+    if (std::env::consts::OS, std::env::consts::ARCH) == ("macos", "aarch64") {
+        if list_sections > PRE_INERT_LIST + LIST_ALLOWANCE {
+            errors.push(format!(
+                "opaque list grows {} section bytes (maximum {LIST_ALLOWANCE})",
+                list_sections - PRE_INERT_LIST
+            ));
+        }
+    } else {
+        println!("opaque list byte ceiling has no recorded control on this host");
     }
     // The optimizer may inline the entry walk into this trait implementation.
     for name in [
