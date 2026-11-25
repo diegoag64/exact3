@@ -5,371 +5,421 @@
 mod common;
 
 use common::*;
-#[cfg(debug_assertions)]
-use exact_game_core::math::{Pose, Vec3};
 use exact_game_core::*;
 use exact_game_render_core::*;
-#[cfg(debug_assertions)]
-use exact_gpu_device::encode;
-#[cfg(debug_assertions)]
-use std::cell::RefCell;
-#[cfg(debug_assertions)]
-use std::rc::Rc;
 
 #[cfg(debug_assertions)]
-fn all_moving(n: u32, y_order: bool) -> Sim {
-    let mut sim = if y_order {
-        Sim::new::<motion::Motion>(n, 1, Identity::default()).unwrap()
-    } else {
-        stage(n)
-    };
-    sim.edit(|w| {
-        w.query::<&mut Actor>().for_each(|mut actor| {
-            actor.step = Vec3::new(0.001, 0.0, 0.0);
-            actor.until = u64::MAX;
-        });
-    });
-    sim
-}
+mod counted {
+    use super::*;
+    use exact_game_core::math::{Pose, Vec3};
+    use exact_gpu_device::encode;
 
-#[cfg(debug_assertions)]
-#[derive(Default)]
-struct MoveLog {
-    events: Rc<RefCell<Vec<(Owner, Pose)>>>,
-}
-
-#[cfg(debug_assertions)]
-impl Producer for MoveLog {
-    fn register(&mut self, r: &mut Registrar<'_>) {
-        r.name("move-log");
-        r.look::<Ring>();
-        r.poses();
-        r.pipeline(Pipeline::new(Role::DepthOnly, "vertex", &[]));
-    }
-
-    fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
-        for (owner, ring) in changes.of::<Ring>() {
-            if ring.is_some() {
-                out.set(owner, 0, Draw::new(0));
-            } else {
-                out.remove(owner, 0);
-            }
-        }
-        for (owner, pose) in changes.changed_poses() {
-            self.events.borrow_mut().push((owner.clone(), *pose));
-        }
-    }
-
-    fn draw(&self, _: Role, _: &mut Pass<'_>) {}
-    fn report(&self, _: &ViewMath, _: &mut Reported<'_>) {}
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn run_based_pose_sync_matches_slot_by_slot_frames_reports_and_generations() {
-    let settings = Settings::default();
-    let n = 1_100u32;
-    let build = |fault: Option<RenderFault>| {
+    fn all_moving(n: u32) -> Sim {
         let mut sim = stage(n);
         sim.edit(|w| {
-            let mut q = w.query::<&mut Actor>();
-            q.for_each_entity(|e, mut actor| {
-                // Contiguous runs across store-page boundaries, with a gap at 512..516
-                // and a break inside a run at tick 3 (entities 0, 511, 517, 1024).
-                if !(512..516).contains(&e.index) {
-                    actor.step = Vec3::new(0.05, 0.02, 0.0);
+            w.query::<&mut Actor>().for_each(|mut actor| {
+                actor.step = Vec3::new(0.001, 0.0, 0.0);
+                actor.until = u64::MAX;
+            });
+        });
+        sim
+    }
+
+    fn page_cost(fault: Option<RenderFault>) -> Check {
+        for n in [64_000u32, 512_000] {
+            let mut sim = all_moving(n);
+            sim.edit(|w| {
+                w.query::<&mut Transform>().for_each_run(|_, rows| {
+                    for row in rows {
+                        row.0.rotation = math::Quat {
+                            x: 0.5,
+                            y: 0.5,
+                            z: 0.5,
+                            w: 0.5,
+                        };
+                    }
+                })
+            });
+            let mut r = renderer(fault);
+            let mut v = view(256, 256);
+            r.advance(&mut sim, &mut [&mut v], 2, &Settings::default());
+            let mut shadow = independent::MirrorShadow::default();
+            shadow.apply(&r.frame(&sim, &v, 1.0, target(0, 1)))?;
+            sim.step(1);
+            sim.present(&Settings::default());
+            sim.view(&mut v, &Settings::default());
+            sim.reset_counters();
+            let before = r.counters();
+            r.sync(&sim, &[&v]);
+            let after = r.counters();
+            let writes = after.pose_mirror_writes - before.pose_mirror_writes;
+            ensure!(
+                after.logical_pose_writes == before.logical_pose_writes,
+                "unused logical writes"
+            );
+            ensure!(writes <= u64::from(n.div_ceil(512)), "copy a row: {writes}");
+            ensure!(
+                after.pose_rows_visited == before.pose_rows_visited,
+                "row probes on a whole page"
+            );
+            ensure!(
+                sim.counters().row_marks_probed() == 0,
+                "floor probed row marks"
+            );
+            ensure!(
+                sim.counters().allocator_probes() == 0,
+                "allocator probe per row"
+            );
+            ensure!(
+                sim.counters().presence_probes() == 0,
+                "presence probe per row"
+            );
+            let frame = r.frame(&sim, &v, 1.0, target(0, 1));
+            let (ranges, bytes) = shadow.uploads(&frame)?;
+            ensure!(
+                ranges <= u64::from(n.div_ceil(512)),
+                "fragmented pose uploads: {ranges}"
+            );
+            ensure!(bytes == u64::from(n) * 40, "pose upload bytes: {bytes}");
+            eprintln!("dense N={n}: mirror writes={writes}, upload ranges={ranges}, bytes={bytes}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn changed_pages_copy_runs_without_row_probes() {
+        page_cost(None).unwrap();
+    }
+
+    #[test]
+    fn seeded_page_copy_a_row_is_refused() {
+        refused(
+            page_cost(Some(RenderFault::PoseRunSlotBySlot)),
+            "copy a row",
+        );
+    }
+
+    #[test]
+    fn seeded_upload_and_probe_work_is_refused() {
+        for (fault, why) in [
+            (RenderFault::PoseUploadPerRow, "fragmented pose uploads"),
+            (RenderFault::PosePresencePerRow, "presence probe per row"),
+            (RenderFault::PoseAllocatorPerRow, "allocator probe per row"),
+        ] {
+            refused(page_cost(Some(fault)), why);
+        }
+    }
+
+    fn page_script(fault: Option<RenderFault>, after_restore: bool) -> Check {
+        let settings = Settings::default();
+        let mut sim = stage(4_000);
+        sim.hold_confirmation();
+        let build = |fault| {
+            let mut r = Renderer::new(exact_gpu_device::Capabilities::default(), 1, 1);
+            r.add(
+                exact_game_drift::sprites()
+                    .pixel_art(exact_game_2d::PixelArt::new([256, 256]).snapping()),
+            );
+            inject(&mut r, fault);
+            (r, independent::MirrorShadow::default())
+        };
+        let (mut a, mut mirror_a) = build(fault.filter(|_| !after_restore));
+        let (mut b, mut mirror_b) = build(Some(RenderFault::PoseRunSlotBySlot));
+        let mut views = [view_of(0, 256, 256), view_of(1, 128, 128)];
+        let mut checkpoint = None;
+        let mut random = 73u32;
+        for tick in 0..16 {
+            if tick == 8 {
+                sim.restore(checkpoint.as_ref().unwrap()).unwrap();
+                if after_restore {
+                    inject(&mut a, fault);
+                }
+            } else {
+                sim.edit(|w| {
+                    let mut all = Vec::new();
+                    w.query::<&Actor>().for_each_entity(|e, _| all.push(e));
+                    if tick == 2 {
+                        w.despawn(all[300]);
+                    }
+                    if tick == 3 {
+                        let actor = *w.require::<Actor>(all[0]);
+                        let e = w.spawn((actor, Transform(at(29.0, 7.0))));
+                        assert_eq!(e.index, 300);
+                    }
+                    w.query::<&mut Transform>().for_each_run(|_, rows| {
+                        for row in rows {
+                            row.0.translation.x += 0.125;
+                            row.0.rotation = math::Quat {
+                                x: 0.5,
+                                y: 0.5,
+                                z: 0.5,
+                                w: 0.5,
+                            };
+                        }
+                    });
+                    for _ in 0..16 {
+                        random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+                        let e = all[512 + random as usize % (all.len() - 512)];
+                        match random % 4 {
+                            0 => w.teleport(e),
+                            1 => {
+                                w.set_parent(e, Some(all[0])).unwrap();
+                            }
+                            2 => {
+                                w.set_parent(e, None).unwrap();
+                            }
+                            _ => {
+                                w.require_mut::<Actor>(e).lit ^= 1;
+                            }
+                        }
+                    }
+                });
+                if tick > 0 {
+                    sim.step(1);
+                }
+            }
+            sim.present(&settings);
+            if tick == 2 {
+                checkpoint = Some(sim.checkpoint());
+            }
+            for v in &mut views {
+                sim.view(v, &settings);
+            }
+            a.sync(&sim, &[&views[0], &views[1]]);
+            b.sync(&sim, &[&views[0], &views[1]]);
+            if tick == 10 {
+                a.rebuild(2);
+                b.rebuild(2);
+            }
+            for (id, v) in views.iter().enumerate() {
+                for phase in [0.0, 0.5, 1.0] {
+                    let fa = a.frame(&sim, v, phase, target(id as u32, 1));
+                    let fb = b.frame(&sim, v, phase, target(id as u32, 1));
+                    ensure!(
+                        encode(&fa) == encode(&fb),
+                        "tick {tick}: encoded frames differ"
+                    );
+                    mirror_a.apply(&fa)?;
+                    mirror_b.apply(&fb)?;
+                    ensure!(mirror_a == mirror_b, "pose mirrors differ");
+                    ensure!(
+                        a.report(&sim, v, phase) == b.report(&sim, v, phase),
+                        "look reports differ"
+                    );
+                    if tick == 2 || tick == 8 {
+                        ensure!(
+                            mirror_a.pair(300)? == (Pose::IDENTITY, Pose::IDENTITY),
+                            "absent row keeps a pose"
+                        );
+                    }
+                    if tick == 3 {
+                        let pair = mirror_a.pair(300)?;
+                        ensure!(
+                            pair.0 == pair.1,
+                            "reused index interpolates from its former owner"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pages_match_rows_through_moves_removals_restores_views_and_rebuilds() {
+        page_script(None, false).unwrap();
+    }
+
+    #[test]
+    fn seeded_page_frames_refuse_repeated_rows_and_missing_removal_breaks() {
+        for fault in [
+            RenderFault::PoseRunRepeatsFirst,
+            RenderFault::KeepsRemovedPose,
+        ] {
+            refused(page_script(Some(fault), false), "encoded frames differ");
+        }
+        refused(
+            page_script(Some(RenderFault::KeepsRemovedPose), true),
+            "encoded frames differ",
+        );
+    }
+
+    #[test]
+    fn y_ordered_all_moving_matches_slot_by_slot_reports_and_frames() {
+        let settings = Settings::default();
+        let build = |fault: Option<RenderFault>| {
+            let mut sim = Sim::new::<motion::Motion>(1_024, 1, Identity::default()).unwrap();
+            sim.edit(|w| {
+                w.query::<&mut Actor>().for_each_entity(|e, mut actor| {
+                    actor.step = Vec3::new(0.01, if e.index % 3 == 0 { 0.05 } else { 0.0 }, 0.0);
                     actor.until = 4;
-                }
-                if matches!(e.index, 0 | 511 | 517 | 1024) {
-                    actor.jump = 3;
-                    actor.to = Vec3::new(9.0, -4.0, 0.0);
-                }
-                if e.index % 97 == 0 {
-                    actor.lit = 1;
-                }
+                });
             });
-        });
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut r = Renderer::new(exact_gpu_device::Capabilities::default(), 1, 1);
-        r.add(exact_game_drift::sprites());
-        r.add(MoveLog {
-            events: log.clone(),
-        });
-        inject(&mut r, fault);
-        let view = view(256, 256);
-        let host = Host::new(&[[256, 256]]);
-        (sim, r, view, host, log)
-    };
-
-    let (mut sim_a, mut ren_a, mut view_a, mut host_a, log_a) = build(None);
-    let (mut sim_b, mut ren_b, mut view_b, mut host_b, log_b) =
-        build(Some(RenderFault::PoseRunSlotBySlot));
-
-    // Tick 0 (initial present), ticks 1..=4 (moving + tick 3 breaks + tick 4 removal),
-    // tick 5 (all stop -> finish settles), tick 6 (rest -> 0 bytes), then restore (over).
-    let mut checkpoint_a = None;
-    let mut checkpoint_b = None;
-    for step in 0..=7 {
-        if step == 2 {
-            checkpoint_a = Some(sim_a.checkpoint());
-            checkpoint_b = Some(sim_b.checkpoint());
-        }
-        if step == 4 {
-            // Remove a pose inside a run to exercise mixed present + removed marks.
-            let target_a = actor(&sim_a, 600);
-            let target_b = actor(&sim_b, 600);
-            sim_a.edit(|w| {
-                w.remove::<Transform>(target_a);
-            });
-            sim_b.edit(|w| {
-                w.remove::<Transform>(target_b);
-            });
-        }
-        if step == 7 {
-            let mut open_a = checkpoint_a.as_ref().unwrap().open();
-            let mut open_b = checkpoint_b.as_ref().unwrap().open();
-            std::mem::swap(&mut sim_a, &mut open_a);
-            std::mem::swap(&mut sim_b, &mut open_b);
-        }
-        let ticks = u64::from(step > 0 && step < 7);
-        let before_a = ren_a.counters();
-        let before_b = ren_b.counters();
-        ren_a.advance(&mut sim_a, &mut [&mut view_a], ticks, &settings);
-        ren_b.advance(&mut sim_b, &mut [&mut view_b], ticks, &settings);
-        let after_a = ren_a.counters();
-        let after_b = ren_b.counters();
-        assert_eq!(
-            after_a.bytes_uploaded - before_a.bytes_uploaded,
-            after_b.bytes_uploaded - before_b.bytes_uploaded,
-            "step {step}: bytes_uploaded diverged"
-        );
-        assert_eq!(
-            after_a.poses_written - before_a.poses_written,
-            after_b.poses_written - before_b.poses_written,
-            "step {step}: poses_written diverged"
-        );
-        if step == 6 {
+            let mut r = renderer(fault);
+            let mut v = view(256, 256);
+            r.advance(&mut sim, &mut [&mut v], 2, &settings);
+            let _ = r.frame(&sim, &v, 1.0, target(0, 1));
+            (sim, r, v)
+        };
+        let (mut sa, mut ra, mut va) = build(None);
+        let (mut sb, mut rb, mut vb) = build(Some(RenderFault::PoseRunSlotBySlot));
+        for step in 0..3 {
+            ra.advance(&mut sa, &mut [&mut va], 1, &settings);
+            rb.advance(&mut sb, &mut [&mut vb], 1, &settings);
             assert_eq!(
-                after_a.bytes_uploaded - before_a.bytes_uploaded,
-                0,
-                "rest tick after settling must mark zero bytes"
-            );
-        }
-        assert_eq!(
-            *log_a.borrow(),
-            *log_b.borrow(),
-            "step {step}: producer pose notifications diverged"
-        );
-        for phase in [0.5, 1.0] {
-            let fa = ren_a.frame(&sim_a, &view_a, phase, target(0, 1));
-            let fb = ren_b.frame(&sim_b, &view_b, phase, target(0, 1));
-            host_a.submit(&fa).unwrap();
-            host_b.submit(&fb).unwrap();
-            assert_eq!(
-                encode(&fa),
-                encode(&fb),
-                "step {step} phase {phase}: encoded frames diverged"
+                encode(&ra.frame(&sa, &va, 0.5, target(0, 1))),
+                encode(&rb.frame(&sb, &vb, 0.5, target(0, 1))),
+                "step {step}: y-ordered frames diverged"
             );
             assert_eq!(
-                ren_a.report(&sim_a, &view_a, phase),
-                ren_b.report(&sim_b, &view_b, phase),
-                "step {step} phase {phase}: look reports diverged"
+                ra.report(&sa, &va, 0.5),
+                rb.report(&sb, &vb, 0.5),
+                "step {step}: y-ordered reports diverged"
             );
         }
     }
-}
 
-#[cfg(debug_assertions)]
-#[test]
-fn y_ordered_all_moving_matches_slot_by_slot_reports_and_frames() {
-    let settings = Settings::default();
-    let n = 1_024u32;
-    let build = |fault: Option<RenderFault>| {
-        let mut sim = Sim::new::<motion::Motion>(n, 1, Identity::default()).unwrap();
-        sim.edit(|w| {
-            w.query::<&mut Actor>().for_each_entity(|e, mut actor| {
-                actor.step = Vec3::new(0.01, if e.index % 3 == 0 { 0.05 } else { 0.0 }, 0.0);
-                actor.until = 4;
-            });
-        });
-        let mut r = renderer(fault);
-        let mut v = view(256, 256);
-        r.advance(&mut sim, &mut [&mut v], 2, &settings);
-        let _ = r.frame(&sim, &v, 1.0, target(0, 1));
-        (sim, r, v)
-    };
-    let (mut sa, mut ra, mut va) = build(None);
-    let (mut sb, mut rb, mut vb) = build(Some(RenderFault::PoseRunSlotBySlot));
-    for step in 0..3 {
-        let ba = ra.counters();
-        let bb = rb.counters();
-        ra.advance(&mut sa, &mut [&mut va], 1, &settings);
-        rb.advance(&mut sb, &mut [&mut vb], 1, &settings);
-        assert_eq!(
-            ra.counters().bytes_uploaded - ba.bytes_uploaded,
-            rb.counters().bytes_uploaded - bb.bytes_uploaded,
-            "step {step}: bytes_uploaded diverged"
-        );
-        assert_eq!(
-            encode(&ra.frame(&sa, &va, 0.5, target(0, 1))),
-            encode(&rb.frame(&sb, &vb, 0.5, target(0, 1))),
-            "step {step}: y-ordered frames diverged"
-        );
-        assert_eq!(
-            ra.report(&sa, &va, 0.5),
-            rb.report(&sb, &vb, 0.5),
-            "step {step}: y-ordered reports diverged"
-        );
-    }
-}
+    fn all_moving_cost_law(fault: Option<RenderFault>) -> Check {
+        let settings = Settings::default();
+        for n in [8_000u32, 64_000] {
+            let (mut sim, mut view) = (all_moving(n), view(256, 256));
+            let mut r = renderer(fault);
+            r.advance(&mut sim, &mut [&mut view], 2, &settings);
+            let _ = r.frame(&sim, &view, 1.0, target(0, 1));
 
-#[cfg(debug_assertions)]
-fn all_moving_cost_law(fault: Option<RenderFault>) -> Check {
-    let settings = Settings::default();
-    for n in [8_000u32, 64_000] {
-        let (mut sim, mut view) = (all_moving(n, false), view(256, 256));
-        let mut r = renderer(fault);
-        r.advance(&mut sim, &mut [&mut view], 2, &settings);
-        let _ = r.frame(&sim, &view, 1.0, target(0, 1));
-
-        // Steady moving tick: every entity moves as one contiguous run.
-        // Each page does get_mut+remove on pending (2) and get_mut+insert on unsettled (2) = 4 * pages.
-        let before = r.counters();
-        r.advance(&mut sim, &mut [&mut view], 1, &settings);
-        let after = r.counters();
-        let lookups = after.pose_set_lookups - before.pose_set_lookups;
-        let writes = after.pose_mirror_writes - before.pose_mirror_writes;
-        let pages = u64::from(n.div_ceil(4096));
-        let lookup_bound = 4 * pages;
-        let write_bound = 2;
-        eprintln!(
+            // A copy per column page: two keyed updates each, plus one removal
+            // and insertion per membership page.
+            let before = r.counters();
+            r.advance(&mut sim, &mut [&mut view], 1, &settings);
+            let after = r.counters();
+            let lookups = after.pose_set_lookups - before.pose_set_lookups;
+            let writes = after.pose_mirror_writes - before.pose_mirror_writes;
+            let pages = u64::from(n.div_ceil(4096));
+            let lookup_bound = 2 * u64::from(n.div_ceil(512)) + 2 * pages;
+            let write_bound = u64::from(n.div_ceil(512));
+            eprintln!(
             "all-moving N={n} fault={fault:?}: map_ops={lookups} (bound {lookup_bound}), mirror_writes={writes} (bound {write_bound})"
         );
-        ensure!(
+            ensure!(
             lookups >= lookup_bound,
             "all-moving N={n}: pose_set_lookups={lookups} under-counted expected {lookup_bound}"
         );
-        ensure!(
-            lookups <= lookup_bound,
-            "all-moving N={n}: pose_set_lookups={lookups} exceeded bound {lookup_bound}"
-        );
-        ensure!(
-            writes <= write_bound,
-            "all-moving N={n}: pose_mirror_writes={writes} exceeded bound {write_bound}"
-        );
+            ensure!(
+                lookups <= lookup_bound,
+                "all-moving N={n}: pose_set_lookups={lookups} exceeded bound {lookup_bound}"
+            );
+            ensure!(
+                writes <= write_bound,
+                "all-moving N={n}: pose_mirror_writes={writes} exceeded bound {write_bound}"
+            );
 
-        // All entities stop -> Poses::finish settles the run by page/run.
-        // Each page does first_key_value + get_mut + remove = 3 * pages.
-        sim.edit(|w| {
-            w.query::<&mut Actor>()
-                .for_each(|mut actor| actor.until = 0);
-        });
-        let before = r.counters();
-        r.advance(&mut sim, &mut [&mut view], 1, &settings);
-        let after = r.counters();
-        let finish_lookups = after.pose_set_lookups - before.pose_set_lookups;
-        let finish_writes = after.pose_mirror_writes - before.pose_mirror_writes;
-        let finish_lookup_bound = 3 * pages;
-        let finish_write_bound = pages;
-        eprintln!(
+            // All entities stop -> Poses::finish settles the run by page/run.
+            // Each page does first_key_value + get_mut + remove = 3 * pages.
+            sim.edit(|w| {
+                w.query::<&mut Actor>()
+                    .for_each(|mut actor| actor.until = 0);
+            });
+            let before = r.counters();
+            r.advance(&mut sim, &mut [&mut view], 1, &settings);
+            let after = r.counters();
+            let finish_lookups = after.pose_set_lookups - before.pose_set_lookups;
+            let finish_writes = after.pose_mirror_writes - before.pose_mirror_writes;
+            let finish_lookup_bound = 3 * pages;
+            let finish_write_bound = pages;
+            eprintln!(
             "all-stop N={n} fault={fault:?}: map_ops={finish_lookups} (bound {finish_lookup_bound}), mirror_writes={finish_writes} (bound {finish_write_bound})"
         );
-        ensure!(
+            ensure!(
             finish_lookups >= finish_lookup_bound,
             "all-stop N={n}: pose_set_lookups={finish_lookups} under-counted expected {finish_lookup_bound}"
         );
-        ensure!(
+            ensure!(
             finish_lookups <= finish_lookup_bound,
             "all-stop N={n}: pose_set_lookups={finish_lookups} exceeded bound {finish_lookup_bound}"
         );
-        ensure!(
+            ensure!(
             finish_writes <= finish_write_bound,
             "all-stop N={n}: pose_mirror_writes={finish_writes} exceeded bound {finish_write_bound}"
         );
+        }
+        Ok(())
     }
-    Ok(())
-}
 
-#[cfg(debug_assertions)]
-fn scattered_cost_law(fault: Option<RenderFault>) -> Check {
-    let settings = Settings::default();
-    for n in [8_000u32, 64_000] {
-        let (mut sim, mut view) = (motion::scene(n, false, false), view(256, 256));
-        let mut r = renderer(fault);
-        r.advance(&mut sim, &mut [&mut view], 2, &settings);
-        let _ = r.frame(&sim, &view, 1.0, target(0, 1));
+    fn scattered_cost_law(fault: Option<RenderFault>) -> Check {
+        let settings = Settings::default();
+        for n in [8_000u32, 64_000] {
+            let (mut sim, mut view) = (motion::scene(n, false, false), view(256, 256));
+            let mut r = renderer(fault);
+            r.advance(&mut sim, &mut [&mut view], 2, &settings);
+            let _ = r.frame(&sim, &view, 1.0, target(0, 1));
 
-        let before = r.counters();
-        r.advance(&mut sim, &mut [&mut view], 1, &settings);
-        let after = r.counters();
-        let movers = u64::from(n / 100);
-        let pages = u64::from(n.div_ceil(4096));
-        let lookups = after.pose_set_lookups - before.pose_set_lookups;
-        let writes = after.pose_mirror_writes - before.pose_mirror_writes;
-        // Each scattered mover does 2 get_mut ops (pending, unsettled), plus each
-        // touched page does 1 remove on pending and 1 insert on unsettled.
-        let lookup_bound = 2 * movers + 2 * pages;
-        let write_bound = movers;
-        eprintln!(
+            let before = r.counters();
+            r.advance(&mut sim, &mut [&mut view], 1, &settings);
+            let after = r.counters();
+            let movers = u64::from(n / 100);
+            let pages = u64::from(n.div_ceil(4096));
+            let lookups = after.pose_set_lookups - before.pose_set_lookups;
+            let writes = after.pose_mirror_writes - before.pose_mirror_writes;
+            // Each scattered mover does 2 get_mut ops (pending, unsettled), plus each
+            // touched page does 1 remove on pending and 1 insert on unsettled.
+            let lookup_bound = 2 * movers + 2 * pages;
+            let write_bound = movers;
+            eprintln!(
             "scattered-1% N={n} fault={fault:?}: map_ops={lookups} (bound {lookup_bound}), mirror_writes={writes} (bound {write_bound})"
         );
-        ensure!(
+            ensure!(
             lookups >= lookup_bound,
             "scattered-1% N={n}: pose_set_lookups={lookups} under-counted expected {lookup_bound}"
         );
-        ensure!(
-            lookups <= lookup_bound,
-            "scattered-1% N={n}: pose_set_lookups={lookups} exceeded bound {lookup_bound}"
-        );
-        ensure!(
-            writes <= write_bound,
-            "scattered-1% N={n}: pose_mirror_writes={writes} exceeded bound {write_bound}"
+            ensure!(
+                lookups <= lookup_bound,
+                "scattered-1% N={n}: pose_set_lookups={lookups} exceeded bound {lookup_bound}"
+            );
+            ensure!(
+                writes <= write_bound,
+                "scattered-1% N={n}: pose_mirror_writes={writes} exceeded bound {write_bound}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn all_moving_pose_runs_bound_lookups_per_page_and_writes_per_run() {
+        all_moving_cost_law(None).unwrap();
+    }
+
+    #[test]
+    fn scattered_one_percent_pose_moves_stay_under_single_slot_bounds() {
+        scattered_cost_law(None).unwrap();
+    }
+
+    #[test]
+    fn seeded_slot_by_slot_run_handling_is_refused() {
+        refused(
+            all_moving_cost_law(Some(RenderFault::PoseRunSlotBySlot)),
+            "exceeded bound",
         );
     }
-    Ok(())
-}
 
-#[cfg(debug_assertions)]
-#[test]
-fn all_moving_pose_runs_bound_lookups_per_page_and_writes_per_run() {
-    all_moving_cost_law(None).unwrap();
-}
+    #[test]
+    fn seeded_omitting_map_write_lookups_is_refused() {
+        refused(
+            all_moving_cost_law(Some(RenderFault::OmitMapWriteLookups)),
+            "under-counted",
+        );
+        refused(
+            scattered_cost_law(Some(RenderFault::OmitMapWriteLookups)),
+            "under-counted",
+        );
+    }
 
-#[cfg(debug_assertions)]
-#[test]
-fn scattered_one_percent_pose_moves_stay_under_single_slot_bounds() {
-    scattered_cost_law(None).unwrap();
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn seeded_slot_by_slot_run_handling_is_refused() {
-    refused(
-        all_moving_cost_law(Some(RenderFault::PoseRunSlotBySlot)),
-        "exceeded bound",
-    );
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn seeded_omitting_map_write_lookups_is_refused() {
-    refused(
-        all_moving_cost_law(Some(RenderFault::OmitMapWriteLookups)),
-        "under-counted",
-    );
-    refused(
-        scattered_cost_law(Some(RenderFault::OmitMapWriteLookups)),
-        "under-counted",
-    );
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn seeded_extra_scattered_pose_lookup_is_refused() {
-    refused(
-        scattered_cost_law(Some(RenderFault::ExtraPoseLookup)),
-        "exceeded bound",
-    );
+    #[test]
+    fn seeded_extra_scattered_pose_lookup_is_refused() {
+        refused(
+            scattered_cost_law(Some(RenderFault::ExtraPoseLookup)),
+            "exceeded bound",
+        );
+    }
 }
 
 mod independent {
@@ -577,8 +627,8 @@ mod independent {
 
     /// Replays device buffer and bind-group commands from each `Frame` to hold the
     /// exact mirror bytes the renderer uploaded for both pose generations.
-    #[derive(Default)]
-    struct MirrorShadow {
+    #[derive(Default, PartialEq, Eq)]
+    pub(super) struct MirrorShadow {
         buffers: BTreeMap<u32, Vec<u8>>,
         core_groups: BTreeMap<u32, (u32, u32)>,
         active: Option<(u32, u32)>,
@@ -586,7 +636,7 @@ mod independent {
     }
 
     impl MirrorShadow {
-        fn apply(&mut self, frame: &Frame) -> Check {
+        pub(super) fn apply(&mut self, frame: &Frame) -> Check {
             for cmd in &frame.commands {
                 match cmd {
                     Command::CreateBuffer(h, desc) => {
@@ -642,7 +692,20 @@ mod independent {
             Ok(())
         }
 
-        fn pair(&self, slot: u32) -> Result<(Pose, Pose), String> {
+        #[cfg(debug_assertions)]
+        pub(super) fn uploads(&self, frame: &Frame) -> Result<(u64, u64), String> {
+            let (before, now) = self.active.ok_or("no active pose buffers")?;
+            Ok(frame.commands.iter().fold((0, 0), |(ranges, total), cmd| {
+                if let Command::WriteBuffer { buffer, bytes, .. } = cmd {
+                    if buffer.index == before || buffer.index == now {
+                        return (ranges + 1, total + u64::from(bytes.length));
+                    }
+                }
+                (ranges, total)
+            }))
+        }
+
+        pub(super) fn pair(&self, slot: u32) -> Result<(Pose, Pose), String> {
             let (before_id, now_id) = self.active.ok_or("no active pose bind group")?;
             let at = slot as usize * 40;
             let before = decode_pose(&self.buffers[&before_id][at..at + 40]);

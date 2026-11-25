@@ -192,3 +192,166 @@ fn seeded_a_row_present_before_it_is_written_is_undefined_behaviour() {
     derive(&mut s, Some(ROWS));
     std::hint::black_box(s.require::<D>(all[ROWS as usize - 1]).0);
 }
+
+fn page_marks(_fault: Option<Fault>) {
+    let (mut s, _, all) = filled(Dest::Present);
+    #[cfg(debug_assertions)]
+    _fault.into_iter().for_each(|f| s.work().inject(f));
+    let since = s.revision();
+    derive(&mut s, None);
+    s.work().reset();
+    let pages = s.pages::<D>();
+    let changed: Vec<_> = pages.changed(since).collect();
+    assert_eq!(changed, vec![(0, [u64::MAX, 0, 0, 0, 0, 0, 0, 0], true)]);
+    #[cfg(debug_assertions)]
+    assert_eq!(s.work().counters().row_marks_probed(), 0);
+    drop(pages);
+    let since = s.revision();
+    s.require_mut::<D>(all[0]).0 += 1;
+    s.require_mut::<D>(all[63]).0 += 1;
+    assert_eq!(
+        s.pages::<D>().changed(since).collect::<Vec<_>>(),
+        vec![(0, [1 | 1 << 63, 0, 0, 0, 0, 0, 0, 0], false)]
+    );
+}
+
+fn page_runs(_fault: Option<Fault>) {
+    let (mut s, _, all) = filled(Dest::Present);
+    #[cfg(debug_assertions)]
+    _fault.into_iter().for_each(|f| s.work().inject(f));
+    let read = |s: &Store| {
+        let pages = s.pages::<D>();
+        let mut runs = Vec::new();
+        pages.page(0).unwrap().for_each_run(1..63, |start, rows| {
+            runs.push((start, rows.iter().map(|d| d.0).collect::<Vec<_>>()));
+        });
+        runs
+    };
+    assert_eq!(read(&s), vec![(1, (1001..1063).collect())]);
+    s.remove::<D>(all[32]);
+    assert_eq!(
+        read(&s),
+        vec![(1, (1001..1032).collect()), (33, (1033..1063).collect())]
+    );
+    let capture = s.capture();
+    s.insert(all[32], D(999));
+    s.restore(&capture);
+    assert_eq!(
+        read(&s),
+        vec![(1, (1001..1032).collect()), (33, (1033..1063).collect())]
+    );
+}
+
+#[test]
+fn page_readers_distinguish_floors_from_two_edge_marks() {
+    page_marks(None);
+}
+
+#[test]
+fn page_runs_borrow_only_initialized_rows_within_the_range() {
+    page_runs(None);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_page_readers_refuse_a_false_floor_and_a_skipped_row() {
+    assert!(catch_unwind(|| page_marks(Some(Fault::PageSpanWhole))).is_err());
+    assert!(catch_unwind(|| page_runs(Some(Fault::PageRunsSkipFirst))).is_err());
+}
+
+#[test]
+fn page_runs_cover_page_ends_partial_tails_and_empty_pages() {
+    boundary_runs(None);
+}
+fn boundary_runs(_fault: Option<Fault>) {
+    for per in [64, 512] {
+        let mut s = Store::new(per, vec![(LIST, vec![Kind::saved::<A>(A::ID, "A", per)])]);
+        let all: Vec<_> = (0..per + 7).map(|i| s.spawn(A(i as u32))).collect();
+        #[cfg(debug_assertions)]
+        if let Some(fault) = _fault {
+            s.work().inject(fault);
+        }
+        let pages = s.pages::<A>();
+        let mut kept = Vec::new();
+        pages
+            .page(0)
+            .unwrap()
+            .for_each_run(1..per, |start, rows| kept.push((start, rows)));
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].1.last(), Some(&A(per as u32 - 1)));
+        pages.page(1).unwrap().for_each_run(0..per, |start, rows| {
+            assert_eq!(start, 0);
+            assert_eq!(
+                rows,
+                &(per as u32..per as u32 + 7).map(A).collect::<Vec<_>>()
+            );
+        });
+        // The slice survives its callback; its reader still excludes every writer.
+        assert!(catch_unwind(AssertUnwindSafe(|| s.get_mut::<A>(all[0]))).is_err());
+        assert_eq!(kept[0].1[0], A(1));
+        drop(kept);
+        drop(pages);
+        for e in all {
+            s.remove::<A>(e);
+        }
+        let pages = s.pages::<A>();
+        for page in 0..pages.len() {
+            if let Some(page) = pages.page(page) {
+                page.for_each_run(0..per, |_, _| panic!("empty page lends a row"));
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Empty;
+impl Data for Empty {
+    fn encode(&self, _: &mut Writer) {}
+    fn decode(_: &mut Reader) -> Result<Self, DecodeError> {
+        Ok(Self)
+    }
+    fn shape() -> Shape {
+        <()>::shape()
+    }
+}
+impl Component for Empty {
+    const ID: u64 = 42;
+    const LIST: ListId = LIST;
+    const INDEX: u32 = 0;
+    const CLASS: Class = Class::Saved;
+    const LISTED: Listed = Listed::by_the_list_macro();
+}
+impl Stored for Empty {}
+
+#[test]
+fn page_runs_lend_zero_sized_values() {
+    zero_runs(None);
+}
+fn zero_runs(_fault: Option<Fault>) {
+    let mut s = Store::new(
+        64,
+        vec![(LIST, vec![Kind::saved::<Empty>(42, "Empty", 64)])],
+    );
+    let all: Vec<_> = (0..67).map(|_| s.spawn(Empty)).collect();
+    #[cfg(debug_assertions)]
+    if let Some(fault) = _fault {
+        s.work().inject(fault);
+    }
+    s.remove::<Empty>(all[32]);
+    let pages = s.pages::<Empty>();
+    let mut runs = Vec::new();
+    for p in 0..pages.len() {
+        pages.page(p).unwrap().for_each_run(0..64, |start, rows| {
+            assert!(rows.iter().all(|v| *v == Empty));
+            runs.push((p * 64 + start, rows.len()));
+        });
+    }
+    assert_eq!(runs, vec![(0, 32), (33, 31), (64, 3)]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_boundary_and_zero_sized_runs_refuse_skipped_rows() {
+    assert!(catch_unwind(|| boundary_runs(Some(Fault::PageRunsSkipFirst))).is_err());
+    assert!(catch_unwind(|| zero_runs(Some(Fault::PageRunsSkipFirst))).is_err());
+}

@@ -42,6 +42,15 @@ impl<'w, C: Stored> Pages<'w, C> {
         self.len() == 0
     }
 
+    /// Changed pages, their marked row bits, and whether the floor answers every
+    /// row. A floor reads no row mark; absent marked rows are removals.
+    pub fn changed(
+        &self,
+        since: crate::Revision,
+    ) -> impl Iterator<Item = (usize, [u64; 8], bool)> + '_ {
+        self.column().marked_words(since.0)
+    }
+
     /// The row at an entity index, or `None` when the column has no row there.
     pub fn get(&self, index: u32) -> Option<&C> {
         let index = index as usize;
@@ -56,6 +65,10 @@ impl<'w, C: Stored> Pages<'w, C> {
         // keeps every writer away, so the rows do not change under the slice.
         (!ptr.is_null()).then(|| unsafe {
             Page {
+                #[cfg(debug_assertions)]
+                work: self.column().work(),
+                #[cfg(debug_assertions)]
+                skip: self.column().work().fault(crate::Fault::PageRunsSkipFirst),
                 mask: Kind::mask(ptr),
                 rows: std::slice::from_raw_parts(ptr.add(offset_of::<C>()).cast(), self.rows()),
             }
@@ -65,6 +78,10 @@ impl<'w, C: Stored> Pages<'w, C> {
 
 /// One page of a column: its rows in index order, and which of them are present.
 pub struct Page<'p, C> {
+    #[cfg(debug_assertions)]
+    work: &'p crate::Work,
+    #[cfg(debug_assertions)]
+    skip: bool,
     mask: &'p [Cell<u64>; HEAD / 8],
     rows: &'p [MaybeUninit<C>],
 }
@@ -80,9 +97,44 @@ impl<'p, C> Page<'p, C> {
         self.mask[word].get()
     }
 
+    /// Lends each initialized run within `range`, with its first row. Rows outside
+    /// the page are refused; absent rows end a run. A slice may outlive the
+    /// callback, but cannot outlive the reader holding the column:
+    ///
+    /// ```compile_fail
+    /// use exact_game_store::{Store, Stored};
+    /// fn escape<C: Stored>(store: &Store) -> &[C] {
+    ///     let pages = store.pages::<C>();
+    ///     let mut kept = &[][..];
+    ///     pages.page(0).unwrap().for_each_run(0..pages.rows(), |_, rows| kept = rows);
+    ///     kept
+    /// }
+    /// ```
+    pub fn for_each_run(&self, range: std::ops::Range<usize>, mut run: impl FnMut(usize, &'p [C])) {
+        assert!(
+            range.start <= range.end && range.end <= self.rows.len(),
+            "read a range within the page"
+        );
+        let words = std::array::from_fn::<_, 8, _>(|word| self.word(word));
+        crate::dense::runs(&words[..self.rows.len() / 64], |start, len| {
+            let (start, end) = (start.max(range.start), (start + len).min(range.end));
+            #[cfg(debug_assertions)]
+            let start = start + usize::from(self.skip);
+            if start < end {
+                // SAFETY: invariants 1 and 2 of lib.rs give initialized C rows;
+                // invariants 3 and 4 keep the reading hold and its page alive.
+                run(start, unsafe {
+                    std::slice::from_raw_parts(self.rows[start..end].as_ptr().cast(), end - start)
+                });
+            }
+        });
+    }
+
     /// A row, if it is present.
     #[inline]
     pub fn get(&self, row: usize) -> Option<&'p C> {
+        #[cfg(debug_assertions)]
+        self.work.add(crate::Count::PresenceProbes, 1);
         let present = row < self.rows.len() && self.word(row / 64) >> (row % 64) & 1 == 1;
         // SAFETY: a row whose bit is set is initialized.
         present.then(|| unsafe { self.rows[row].assume_init_ref() })

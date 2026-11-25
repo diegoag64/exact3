@@ -206,7 +206,7 @@ impl Column {
         }
     }
 
-    fn work(&self) -> &Work {
+    pub(crate) fn work(&self) -> &Work {
         &self.shared.work
     }
 
@@ -233,6 +233,7 @@ impl Column {
     /// Whether the row is present.
     #[inline]
     pub(crate) fn has(&self, index: u32) -> bool {
+        self.work().add(Count::PresenceProbes, 1);
         let (page, row) = self.split(index);
         let ptr = self.page(page);
         // SAFETY: a non-null slot is a page this table holds.
@@ -786,6 +787,28 @@ impl Column {
                 let index = (page << self.shift | row) as u32;
                 (index, self.has(index))
             })
+        })
+    }
+
+    pub fn marked_words(&self, since: u64) -> impl Iterator<Item = (usize, [u64; 8], bool)> + '_ {
+        self.marked_sides(since).map(move |(page, side)| {
+            let whole = side.floor.get() > since;
+            let mut words = [0; 8];
+            if whole {
+                words[..side.marks.len() / 64].fill(u64::MAX);
+            } else {
+                for (row, mark) in side.marks.iter().enumerate() {
+                    self.work().add(Count::RowMarksProbed, 1);
+                    if mark.get() > since {
+                        words[row / 64] |= 1 << (row % 64);
+                    }
+                }
+            }
+            (
+                page,
+                words,
+                whole || self.work().fault(Fault::PageSpanWhole),
+            )
         })
     }
 

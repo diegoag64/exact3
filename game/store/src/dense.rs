@@ -136,7 +136,7 @@ impl<Q: Dense> Query<'_, Q> {
 }
 
 /// Calls `run` with the start and the length of each run of set bits, in order.
-fn runs(words: &[u64], mut run: impl FnMut(usize, usize)) {
+pub(crate) fn runs(words: &[u64], mut run: impl FnMut(usize, usize)) {
     let (end, mut row) = (words.len() * 64, 0);
     while row < end {
         let rest = words[row / 64] >> (row % 64);

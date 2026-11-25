@@ -10,7 +10,7 @@
 
 use crate::mirror::Mirror;
 use crate::order::{Chunks, List, CHUNK};
-use crate::poses::{Poses, Scope, ScopeKey};
+use crate::poses::{Instances, Scope, ScopeKey};
 use crate::producer::{Draw, PayloadId, PoseRange};
 use crate::renderer::RenderFault;
 use exact_game_core::data::{KeyMap, KeySet, OrderedMap};
@@ -254,7 +254,7 @@ pub(crate) struct Store {
     by_entity: Vec<u32>,
     /// The renderer's seeded faults.
     #[cfg(debug_assertions)]
-    pub faults: u64,
+    pub faults: u128,
 }
 
 impl Store {
@@ -435,7 +435,7 @@ impl Store {
 
     /// Counts one record more, or one fewer, that names what a record names: its
     /// payload and its run of poses.
-    fn name(&mut self, record: &Record, poses: &mut Poses, scope: Scope, names: bool) {
+    fn name(&mut self, record: &Record, poses: &mut Instances, scope: Scope, names: bool) {
         let payload = record.payload.and_then(|id| self.payloads.named(id));
         let run = record.poses.and_then(|run| poses.named(run));
         let sk = ScopeKey(scope);
@@ -455,7 +455,7 @@ impl Store {
 
     /// Makes a key's record what `draw` says, adding it when there is none.
     /// Returns the bytes marked. `to_end` is a seeded fault of the order.
-    pub fn set(&mut self, key: Key, draw: &Draw, poses: &mut Poses, to_end: bool) -> u64 {
+    pub fn set(&mut self, key: Key, draw: &Draw, poses: &mut Instances, to_end: bool) -> u64 {
         let mut marked = 0;
         let row = |index: &u32| self.rows[*index as usize].as_ref().expect("a keyed row");
         let was = self.find(&key).map(|index| (index, row(&index).record));
@@ -660,7 +660,12 @@ impl Store {
     }
 
     /// Removes a key's record. Returns it and the bytes marked.
-    pub fn remove(&mut self, key: &Key, poses: &mut Poses, to_end: bool) -> Option<(Record, u64)> {
+    pub fn remove(
+        &mut self,
+        key: &Key,
+        poses: &mut Instances,
+        to_end: bool,
+    ) -> Option<(Record, u64)> {
         let index = self.unlink(key)?;
         let row = self.rows[index as usize].take().expect("a keyed row");
         if self.track_poses {

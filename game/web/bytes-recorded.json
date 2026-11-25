@@ -1,36 +1,51 @@
 {
   "nightly": {
     "total": 157802,
-    "grow": []
+    "grow": [
+      {"bytes": 688, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
+    ]
   },
   "stable": {
     "total": 178849,
-    "grow": []
+    "grow": [
+      {"bytes": 1084, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
+    ]
   },
   "lantern-field": {
     "total": 219886,
-    "grow": []
+    "grow": [
+      {"bytes": 724, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
+    ]
   },
   "lantern-field-stable": {
     "total": 257506,
-    "grow": []
+    "grow": [
+      {"bytes": 1281, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
+    ]
   },
   "sounding-nightly": {
     "total": 203826,
-    "grow": []
+    "grow": [
+      {"bytes": 832, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
+    ]
   },
   "sounding-stable": {
     "total": 234973,
-    "grow": []
+    "grow": [
+      {"bytes": 1081, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
+    ]
   },
   "belfry-nightly": {
     "total": 290447,
-    "grow": []
+    "grow": [
+      {"bytes": 1403, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
+    ]
   },
   "belfry-stable": {
     "total": 330716,
     "grow": [
-      {"bytes": 679, "for": "tile cutouts and one placement for text and numbers, from the 2D lane merged after this page was first recorded"}
+      {"bytes": 679, "for": "tile cutouts and one placement for text and numbers, from the 2D lane merged after this page was first recorded"},
+      {"bytes": 1328, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
     ]
   }
 }

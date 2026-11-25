@@ -99,6 +99,22 @@ fn all_moving_scene(n: u32, y_order: bool) -> Sim {
     } else {
         stage(n)
     };
+    if let Some(rows) = std::env::var("MEASURE_PAGE_ROWS")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+    {
+        sim.edit(|w| {
+            let mut removed = Vec::new();
+            w.query::<&Transform>().for_each_entity(|e, _| {
+                if e.index % 512 >= rows {
+                    removed.push(e);
+                }
+            });
+            for e in removed {
+                w.despawn(e);
+            }
+        });
+    }
     sim.edit(|w| {
         w.query::<&mut Actor>().for_each(|mut actor| {
             actor.step = exact_game_core::math::Vec3::new(0.001, 0.0, 0.0);

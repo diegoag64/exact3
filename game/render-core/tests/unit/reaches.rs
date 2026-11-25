@@ -81,7 +81,8 @@ fn seeded_sorted_vector_geometry_reaches_is_refused() {
 /// apart from it.
 #[cfg(debug_assertions)]
 fn keys_listed(seed: bool) -> Result<(), String> {
-    use super::{Key, Poses, Store};
+    use super::{Key, Store};
+    use crate::poses::Instances;
     use crate::renderer::RenderFault;
     use exact_game_core::{Entity, Owner, ViewId};
     let entity = |index, generation| Owner::Entity(Entity { index, generation });
@@ -97,7 +98,7 @@ fn keys_listed(seed: bool) -> Result<(), String> {
         (None, entity(1, 1), 0),
         (None, entity(1, 0), 0),
     ];
-    let (mut store, mut poses) = (Store::new(8), Poses::default());
+    let (mut store, mut poses) = (Store::new(8), Instances::default());
     if seed {
         store.faults |= 1 << RenderFault::KeysFromMap as u32;
     }

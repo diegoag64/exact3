@@ -169,10 +169,7 @@ impl<'w> Read<'w> {
     /// presence. Removed rows remain marked so consumers can remove their copies.
     pub fn marked<C: Stored>(&self, since: Revision) -> impl Iterator<Item = (u32, bool)> + 'w {
         self.column::<C>();
-        let store = &self.world.store;
-        let present = |index| store.at(index).is_some_and(|entity| store.has::<C>(entity));
-        let marked = store.marked::<C>(since);
-        marked.map(move |index| (index, present(index)))
+        self.world.store.marked_presence::<C>(since)
     }
 
     /// Each page of `C` with a row marked after `since`: its number, and the rows

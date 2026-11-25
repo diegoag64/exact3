@@ -23,6 +23,8 @@ use crate::records::Users;
 use exact_game_core::data::{KeyMap, OrderedMap, PackKey};
 use exact_game_core::math::{Lerp, Pose, Quat, Vec3};
 use exact_game_core::{Owner, ViewId};
+#[cfg(debug_assertions)]
+use std::cell::Cell;
 
 /// Whose a record or an instance's slot is: the world's, or one view's overlay.
 pub(crate) type Scope = Option<ViewId>;
@@ -101,17 +103,30 @@ struct SparseSlots {
     pages: KeyMap<u32, ([u64; 64], u16)>,
     len: usize,
     #[cfg(debug_assertions)]
-    lookups: u64,
+    lookups: Cell<u64>,
     #[cfg(debug_assertions)]
     omit_writes: bool,
+    #[cfg(debug_assertions)]
+    omit_reads: bool,
 }
 
 impl SparseSlots {
+    fn contains(&self, slot: u32) -> bool {
+        #[cfg(debug_assertions)]
+        if !self.omit_reads {
+            self.count_op(false);
+        }
+        self.pages
+            .get(slot >> 12)
+            .is_some_and(|p| p.0[((slot >> 6) & 63) as usize] >> (slot & 63) & 1 != 0)
+    }
+
     #[inline]
-    fn count_op(&mut self, write: bool) {
+    fn count_op(&self, write: bool) {
         #[cfg(debug_assertions)]
         {
-            self.lookups += u64::from(!write || !self.omit_writes);
+            self.lookups
+                .set(self.lookups.get() + u64::from(!write || !self.omit_writes));
         }
         #[cfg(not(debug_assertions))]
         let _ = write;
@@ -290,30 +305,18 @@ impl Runs {
     }
 }
 
+/// One slot range, with its pending settlement and its two mirrors.
 #[derive(Default)]
-pub(crate) struct Poses {
-    entities: Range,
-    instances: Range,
-    /// Which buffer holds the tick now.
+pub(crate) struct Generations {
+    range: Range,
+    /// The mirror holding the current tick, except for pending slots.
     now: usize,
-    /// Slots whose two generations differ: written at the last tick, not as a break.
+    /// Slots written this tick whose generations still differ.
     unsettled: SparseSlots,
-    /// What was unsettled when the generations last turned, less what the sync
-    /// that turned them has written.
+    /// Slots awaiting a copy from the previous mirror after a turn.
     pending: SparseSlots,
-    /// Slots of the second range taken and not written since.
+    /// Newly allocated instance slots awaiting their first write.
     fresh: SparseSlots,
-    /// Each instance that has a slot: the slot, and how many records use it.
-    slots: OrderedMap<(Scope, Owner), (u32, u32)>,
-    /// The instances that took a slot since they were last asked for.
-    taken: Vec<(Scope, Owner)>,
-    runs: Runs,
-    /// Each run a producer holds, by its first slot, and how many records name
-    /// it; and the generation of the next run.
-    held: KeyMap<u32, (PoseRange, Users)>,
-    generation: u32,
-    /// Hands an instance an entity's slot (a seeded fault).
-    pub collide: bool,
     pub reallocate: bool,
     #[cfg(debug_assertions)]
     pub dense_sets: bool,
@@ -324,48 +327,19 @@ pub(crate) struct Poses {
     #[cfg(debug_assertions)]
     mirror_writes: u64,
 }
-
-impl Poses {
-    #[cfg(debug_assertions)]
-    pub fn set_faults(&mut self, scan: bool, omit_writes: bool, extra_lookup: bool) {
-        self.runs.scan = scan;
-        self.extra_lookup = extra_lookup;
-        for s in [&mut self.unsettled, &mut self.pending, &mut self.fresh] {
-            s.omit_writes = omit_writes;
-        }
-    }
-
-    #[cfg(debug_assertions)]
-    pub fn counters(&self) -> (u64, u64, u64, u64) {
-        let lookups = self.unsettled.lookups + self.pending.lookups + self.fresh.lookups;
-        (
-            self.set_visits,
-            lookups,
-            self.mirror_writes,
-            self.runs.steps,
-        )
-    }
-
+impl Generations {
     fn range(&mut self, slot: u32) -> (&mut Range, u32) {
-        match slot & INSTANCE {
-            0 => (&mut self.entities, slot),
-            _ => (&mut self.instances, slot & !INSTANCE),
-        }
+        (&mut self.range, slot & !INSTANCE)
     }
-
-    /// The buffer that holds the tick now: 0 or 1.
     pub fn now(&self) -> usize {
         self.now
     }
-
-    /// Whether any slot's two generations differ.
     pub fn moving(&self) -> bool {
         self.unsettled.len != 0
     }
-
     /// Turns the generations, for a sync that reads a new tick: the other buffer
     /// becomes "now". What was written at the tick before is written into it by
-    /// [`Poses::finish`], unless the sync writes it first.
+    /// [`Generations::finish`], unless the sync writes it first.
     pub fn turn(&mut self) {
         self.now ^= 1;
         if cfg!(debug_assertions) && self.reallocate {
@@ -374,7 +348,6 @@ impl Poses {
             std::mem::swap(&mut self.pending, &mut self.unsettled);
         }
     }
-
     /// Writes a contiguous run of entity slots `start..start + count`, encoding
     /// directly into the generation mirror(s). Returns the bytes marked.
     pub fn write_entity_run(
@@ -384,15 +357,15 @@ impl Poses {
         breaks: bool,
         encode_run: impl FnOnce(&mut [u8]),
     ) -> u64 {
-        debug_assert!(!self.collide && count > 0);
+        debug_assert!(count > 0);
         self.pending.update_run(start, count, false);
         #[cfg(debug_assertions)]
         if self.extra_lookup {
             self.fresh.probe_run(start, count);
         }
-        let mut marked = self.entities.generations[self.now].write_run(start, count, encode_run);
+        let mut marked = self.range.generations[self.now].write_run(start, count, encode_run);
         if breaks {
-            marked += self.entities.copy_between(self.now ^ 1, start, count);
+            marked += self.range.copy_between(self.now ^ 1, start, count);
         }
         self.unsettled.update_run(start, count, !breaks);
         #[cfg(debug_assertions)]
@@ -402,7 +375,6 @@ impl Poses {
         }
         marked
     }
-
     /// Writes a slot's pose at the tick now, and at the tick before too when it is
     /// a break or the slot's first pose. Returns the bytes marked for upload.
     pub fn write(&mut self, slot: u32, pose: &Pose, breaks: bool) -> u64 {
@@ -422,7 +394,6 @@ impl Poses {
         }
         marked
     }
-
     /// Ends a sync. Each slot that was written at the tick before and not in this
     /// sync is given the pose it had, so both generations agree; `stale` leaves
     /// them as they are (a seeded fault). A slot taken and never written is given
@@ -445,8 +416,7 @@ impl Poses {
         }
         #[cfg(debug_assertions)]
         if self.dense_sets && (had_pending || self.unsettled.len != 0) {
-            let (entities, instances) = self.lens();
-            let slots = entities.max(instances) as usize;
+            let slots = self.len() as usize;
             let dense = vec![false; slots];
             for entry in &dense {
                 std::hint::black_box(entry);
@@ -462,41 +432,65 @@ impl Poses {
         }
         marked
     }
-
-    /// Forgets the entities' poses: the simulation read is another.
-    pub fn forget_entities(&mut self) {
-        self.entities = Range::default();
-        self.unsettled.drop_entities();
-        self.pending.drop_entities();
-    }
-
-    /// Whether an entity's slot holds anything but the identity.
     pub fn holds(&self, index: u32) -> bool {
         let identity = encode(&Pose::IDENTITY);
-        let mut generations = self.entities.generations.iter();
+        let mut generations = self.range.generations.iter();
         generations.any(|mirror| mirror.get(index) != identity)
     }
-
-    /// A slot's pose at the tick before and at the tick now.
-    pub fn pair(&self, slot: u32) -> (Pose, Pose) {
-        let (range, index) = match slot & INSTANCE {
-            0 => (&self.entities, slot),
-            _ => (&self.instances, slot & !INSTANCE),
-        };
-        let read = |generation: usize| decode(range.generations[generation].get(index));
-        (read(self.now ^ 1), read(self.now))
+    /// Reads the latest pose even before pending settlement is copied forward.
+    pub fn latest(&self, slot: u32) -> Pose {
+        let pending = self.pending.contains(slot);
+        self.read(slot, self.now ^ usize::from(pending))
     }
-
-    /// Stops tracking slots that are free again.
+    pub fn pair(&self, slot: u32) -> (Pose, Pose) {
+        (self.read(slot, self.now ^ 1), self.read(slot, self.now))
+    }
     fn dropped(&mut self, slots: std::ops::Range<u32>) {
         let len = slots.end - slots.start;
         self.unsettled.update_run(slots.start, len, false);
         self.pending.update_run(slots.start, len, false);
         self.fresh.update_run(slots.start, len, false);
     }
+    pub fn cover(&mut self, slots: u32) {
+        let identity = encode(&Pose::IDENTITY);
+        for mirror in &mut self.range.generations {
+            if mirror.len() < slots {
+                mirror.set(slots - 1, &identity);
+            }
+        }
+    }
+    fn read(&self, slot: u32, generation: usize) -> Pose {
+        decode(self.range.generations[generation].get(slot & !INSTANCE))
+    }
+    fn len(&self) -> u32 {
+        self.range.generations[0]
+            .len()
+            .max(self.range.generations[1].len())
+    }
+    #[cfg(debug_assertions)]
+    fn counters(&self) -> (u64, u64, u64) {
+        (
+            self.set_visits,
+            self.unsettled.lookups.get() + self.pending.lookups.get() + self.fresh.lookups.get(),
+            self.mirror_writes,
+        )
+    }
+}
 
+/// Instance allocations and generations, writable while entity poses are read.
+#[derive(Default)]
+pub(crate) struct Instances {
+    data: Generations,
+    slots: OrderedMap<(Scope, Owner), (u32, u32)>,
+    taken: Vec<(Scope, Owner)>,
+    runs: Runs,
+    held: KeyMap<u32, (PoseRange, Users)>,
+    generation: u32,
+    pub collide: bool,
+}
+impl Instances {
     /// The slot of an instance, taking the lowest free one when it has none. Each
-    /// call is one use; [`Poses::release`] ends one.
+    /// call is one use; [`Instances::release`] ends one.
     pub fn acquire(&mut self, key: &(Scope, Owner)) -> u32 {
         if let Some((slot, uses)) = self.slots.get_mut(key) {
             *uses += 1;
@@ -508,21 +502,16 @@ impl Poses {
             false => index | INSTANCE,
         };
         self.slots.insert(key.clone(), (slot, 1));
-        self.fresh.update_run(slot, 1, true);
+        self.data.fresh.update_run(slot, 1, true);
         self.taken.push(key.clone());
         slot
     }
-
-    /// The slot an instance has.
     pub fn slot(&self, key: &(Scope, Owner)) -> Option<u32> {
         self.slots.get(key).map(|(slot, _)| *slot)
     }
-
-    /// The instances that took a slot since this was last called.
     pub fn taken(&mut self) -> Vec<(Scope, Owner)> {
         std::mem::take(&mut self.taken)
     }
-
     /// Ends one use of an instance's slot. A slot with no use left is free.
     pub fn release(&mut self, key: &(Scope, Owner)) {
         let Some((slot, uses)) = self.slots.get_mut(key) else {
@@ -533,10 +522,9 @@ impl Poses {
             let slot = *slot;
             self.slots.remove(key);
             self.runs.give(slot & !INSTANCE, 1);
-            self.dropped(slot..slot + 1);
+            self.data.dropped(slot..slot + 1);
         }
     }
-
     /// A run of `len` slots for a producer's own poses: the lowest that fits.
     pub fn take_run(&mut self, len: u32, owner: u32, renderer: u64) -> PoseRange {
         let generation = self.generation;
@@ -545,7 +533,7 @@ impl Poses {
             None => crate::refusal::pose_generations(),
         };
         let first = self.runs.take(len) | INSTANCE;
-        self.fresh.update_run(first, len, true);
+        self.data.fresh.update_run(first, len, true);
         let range = PoseRange {
             first,
             len,
@@ -556,47 +544,119 @@ impl Poses {
         self.held.set(first, (range, Users::new()));
         range
     }
-
-    /// How many records name a run; `None` when no producer holds it: it was
-    /// freed.
     pub fn named(&mut self, range: PoseRange) -> Option<&mut Users> {
         let held = self.held.get_mut(range.first)?;
         (held.0 == range).then_some(&mut held.1)
     }
-
     /// Frees a producer's run.
     pub fn give_run(&mut self, range: PoseRange) {
         self.held.erase(range.first);
         self.runs.give(range.first & !INSTANCE, range.len);
-        self.dropped(range.first..range.first + range.len);
+        self.data.dropped(range.first..range.first + range.len);
     }
-
-    /// Makes the entities' range at least `slots` long: a slot never written holds
-    /// the identity.
-    pub fn cover(&mut self, slots: u32) {
-        let identity = encode(&Pose::IDENTITY);
-        for mirror in &mut self.entities.generations {
-            if mirror.len() < slots {
-                mirror.set(slots - 1, &identity);
-            }
-        }
-    }
-
-    /// How many slots of each range have been written: entities, then instances.
-    pub fn lens(&self) -> (u32, u32) {
-        let len = |range: &Range| range.generations[0].len().max(range.generations[1].len());
-        (len(&self.entities), len(&self.instances))
-    }
-
-    /// The ranges of one generation: the entities', then the instances'.
-    pub fn mirrors(&mut self, generation: usize) -> [&mut Mirror; 2] {
-        [
-            &mut self.entities.generations[generation],
-            &mut self.instances.generations[generation],
-        ]
+    pub fn write(&mut self, slot: u32, pose: &Pose, breaks: bool) -> u64 {
+        self.data.write(slot, pose, breaks)
     }
 }
 
+/// Entity generations can be read while a producer writes instance poses.
+#[derive(Default)]
+pub(crate) struct Poses {
+    pub entities: Generations,
+    pub instances: Instances,
+}
+impl Poses {
+    #[cfg(debug_assertions)]
+    pub fn seed_reads(&mut self, omit: bool) {
+        self.entities.pending.omit_reads = omit;
+        self.entities.unsettled.omit_reads = omit;
+    }
+    #[cfg(debug_assertions)]
+    pub fn set_faults(&mut self, scan: bool, omit_writes: bool, extra_lookup: bool) {
+        self.instances.runs.scan = scan;
+        for data in [&mut self.entities, &mut self.instances.data] {
+            data.extra_lookup = extra_lookup;
+            for set in [&mut data.unsettled, &mut data.pending, &mut data.fresh] {
+                set.omit_writes = omit_writes;
+            }
+        }
+    }
+    #[cfg(debug_assertions)]
+    pub fn counters(&self) -> (u64, u64, u64, u64) {
+        let a = self.entities.counters();
+        let b = self.instances.data.counters();
+        (a.0 + b.0, a.1 + b.1, a.2 + b.2, self.instances.runs.steps)
+    }
+    pub fn now(&self) -> usize {
+        self.entities.now()
+    }
+    pub fn moving(&self) -> bool {
+        self.entities.moving() || self.instances.data.moving()
+    }
+    pub fn turn(&mut self) {
+        self.entities.turn();
+        self.instances.data.turn();
+    }
+    pub fn write_entity_run(
+        &mut self,
+        start: u32,
+        count: u32,
+        breaks: bool,
+        encode: impl FnOnce(&mut [u8]),
+    ) -> u64 {
+        self.entities.write_entity_run(start, count, breaks, encode)
+    }
+    pub fn write(&mut self, slot: u32, pose: &Pose, breaks: bool) -> u64 {
+        if slot & INSTANCE == 0 {
+            self.entities.write(slot, pose, breaks)
+        } else {
+            self.instances.write(slot, pose, breaks)
+        }
+    }
+    pub fn finish(&mut self, stale: bool, single: bool) -> u64 {
+        self.entities.finish(stale, single) + self.instances.data.finish(stale, single)
+    }
+    pub fn forget_entities(&mut self) {
+        self.entities.range = Range::default();
+        self.entities.unsettled.drop_entities();
+        self.entities.pending.drop_entities();
+    }
+    pub fn holds(&self, index: u32) -> bool {
+        self.entities.holds(index)
+    }
+    pub fn pair(&self, slot: u32) -> (Pose, Pose) {
+        if slot & INSTANCE == 0 {
+            self.entities.pair(slot)
+        } else {
+            self.instances.data.pair(slot)
+        }
+    }
+    pub fn slot(&self, key: &(Scope, Owner)) -> Option<u32> {
+        self.instances.slot(key)
+    }
+    pub fn taken(&mut self) -> Vec<(Scope, Owner)> {
+        self.instances.taken()
+    }
+    pub fn cover(&mut self, slots: u32) {
+        self.entities.cover(slots);
+    }
+    pub fn lens(&self) -> (u32, u32) {
+        (self.entities.len(), self.instances.data.len())
+    }
+    pub fn mirrors(&mut self, generation: usize) -> [&mut Mirror; 2] {
+        [
+            &mut self.entities.range.generations[generation],
+            &mut self.instances.data.range.generations[generation],
+        ]
+    }
+    #[cfg(debug_assertions)]
+    pub fn seed_sets(&mut self, reallocate: bool, dense: bool) {
+        for data in [&mut self.entities, &mut self.instances.data] {
+            data.reallocate = reallocate;
+            data.dense_sets = dense;
+        }
+    }
+}
 /// A pose between two, as the shaders mix them: translation and scale along the
 /// line, rotation along the shorter arc.
 pub(crate) fn mix(before: Pose, now: Pose, phase: f32) -> Pose {

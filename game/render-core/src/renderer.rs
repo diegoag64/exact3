@@ -43,6 +43,8 @@ pub struct RenderCounters {
     pub pose_set_lookups: u64,
     /// Pose mirror write calls during pose sync and finish, in development builds.
     pub pose_mirror_writes: u64,
+    /// Logical pose rows retained for readers, in development builds.
+    pub logical_pose_writes: u64,
     /// Free-run index steps during pose-run releases, in development builds.
     pub free_run_steps: u64,
     /// Records producers set, the world's and every view's overlay's.
@@ -168,6 +170,22 @@ pub enum RenderFault {
     PostSweepEveryFrame,
     /// Sampling pipelines allocate their retained view list before comparing it.
     PostInputsAllocateBeforeCompare,
+    /// A producer reads an unsubscribed owner's retained logical pose.
+    CachedOwnerPose,
+    /// Pose upload ranges are split into individual poses.
+    PoseUploadPerRow,
+    /// Run encoding probes each row's presence.
+    PosePresencePerRow,
+    /// Dense sync asks the allocator about each row.
+    PoseAllocatorPerRow,
+    /// Dense absence visits are not counted.
+    UncountedPoseAbsences,
+    /// Latest-generation pending membership reads are not counted.
+    UncountedPoseReads,
+    /// A dense marked page copies unmarked present rows too.
+    PoseDenseAllPresent,
+    /// A cached entity owner resolves without checking its generation.
+    StaleOwnerGeneration,
 }
 
 /// One producer, what it registered and its records.
@@ -235,7 +253,7 @@ pub struct Renderer {
     pub(crate) epoch: u64,
     state: PoseMap,
     moved_entities: Vec<u32>,
-    faults: u64,
+    faults: u128,
     pub(crate) pixel: Option<Box<dyn PixelHook>>,
     pub(crate) retired_post_views: Vec<u32>,
 }
@@ -382,9 +400,13 @@ impl Renderer {
         for slot in &mut self.slots {
             slot.store.faults = self.faults;
         }
-        self.poses.reallocate = self.fault(RenderFault::AllocatingPoseSets);
-        self.poses.collide = self.fault(RenderFault::InstanceTakesEntitySlot);
-        self.poses.dense_sets = self.fault(RenderFault::DensePoseSets);
+        self.poses.seed_sets(
+            self.fault(RenderFault::AllocatingPoseSets),
+            self.fault(RenderFault::DensePoseSets),
+        );
+        self.poses.instances.collide = self.fault(RenderFault::InstanceTakesEntitySlot);
+        self.poses
+            .seed_reads(self.fault(RenderFault::UncountedPoseReads));
         self.poses.set_faults(
             self.fault(RenderFault::ScanFreeRuns),
             self.fault(RenderFault::OmitMapWriteLookups),
@@ -483,7 +505,12 @@ impl Renderer {
     }
 
     fn write_pose(&mut self, slot: u32, pose: Pose, breaks: bool) {
-        self.state.set(slot, pose);
+        if self.state.used(slot) {
+            self.state.set(slot, pose);
+            if cfg!(debug_assertions) {
+                self.counters.logical_pose_writes += 1;
+            }
+        }
         self.counters.bytes_uploaded += self.poses.write(slot, &pose, breaks);
     }
 
@@ -503,48 +530,41 @@ impl Renderer {
         self.counters.poses_written += 1;
     }
 
-    fn flush_present_run(
-        &mut self,
-        pages: &exact_game_core::Pages<'_, WorldPose>,
-        (start, len, breaks): (u32, u32, bool),
-    ) {
-        if len == 0 {
-            return;
-        }
-        let (per, end, faults) = (pages.rows(), (start + len) as usize, self.faults);
-        if self.state.logical[0].len() < end {
-            self.state.logical[0].resize(end, Pose::IDENTITY);
+    fn write_present_run(&mut self, start: u32, values: &[WorldPose], breaks: bool) {
+        let (at, len, faults) = (start as usize, values.len(), self.faults);
+        let notify = self.state.sub_count > 0
+            && (at < self.state.world_sub.len() || at < self.state.extra[0].len());
+        if notify && self.state.logical[0].len() < at + len {
+            self.state.logical[0].resize(at + len, Pose::IDENTITY);
         }
         let (state, slots, counters) = (&mut self.state, &mut self.slots, &mut self.counters);
-        let repeat_first =
-            cfg!(debug_assertions) && faults & (1 << RenderFault::PoseRunRepeatsFirst as u32) != 0;
-        let mut first = None;
-        let marked = self.poses.write_entity_run(start, len, breaks, |dst| {
-            let (mut at, mut off) = (start as usize, 0);
-            while at < end {
-                let (p, row, take) = (at / per, at % per, (per - at % per).min(end - at));
-                let page = pages.page(p).expect("a present marked pose");
-                let notify = state.sub_count > 0
-                    && (at < state.world_sub.len() || at < state.extra[0].len());
-                for (k, out) in dst[off..off + take * POSE_BYTES]
-                    .chunks_exact_mut(POSE_BYTES)
+        #[cfg(debug_assertions)]
+        let repeat_first = faults & (1 << RenderFault::PoseRunRepeatsFirst as u32) != 0;
+        let marked = self
+            .poses
+            .write_entity_run(start, len as u32, breaks, |dst| {
+                for (k, (value, out)) in values
+                    .iter()
+                    .zip(dst.chunks_exact_mut(POSE_BYTES))
                     .enumerate()
                 {
-                    let mut pose = page.get(row + k).expect("a present marked pose").0;
-                    if repeat_first {
-                        pose = *first.get_or_insert(pose);
+                    #[cfg(debug_assertions)]
+                    let value = if repeat_first { &values[0] } else { value };
+                    let pose = value.0;
+                    if notify && state.used((at + k) as u32) {
+                        if state.logical[0][at + k] != pose {
+                            state.notify((at + k) as u32, &pose, slots, counters, faults);
+                        }
+                        state.logical[0][at + k] = pose;
+                        if cfg!(debug_assertions) {
+                            counters.logical_pose_writes += 1;
+                        }
                     }
-                    if notify && state.logical[0][at + k] != pose {
-                        state.notify((at + k) as u32, &pose, slots, counters, faults);
-                    }
-                    state.logical[0][at + k] = pose;
                     encode_into(&pose, out);
                 }
-                (at, off) = (at + take, off + take * POSE_BYTES);
-            }
-        });
+            });
         self.counters.bytes_uploaded += marked;
-        self.counters.poses_written += u64::from(len);
+        self.counters.poses_written += len as u64;
     }
 
     /// Reads the simulation's poses and looks.
@@ -572,6 +592,7 @@ impl Renderer {
         exact_game_core::data::shared_sort_by_key_with(&mut breaks, &mut self.sort, |&i| i as u64);
         breaks.dedup();
         let pages = world.pages::<WorldPose>();
+        #[cfg(debug_assertions)]
         if self.fault(RenderFault::RemovedSpans) {
             for (page, span) in world.changed_pages::<WorldPose>(self.revision) {
                 for row in span {
@@ -580,12 +601,19 @@ impl Renderer {
                 }
             }
         }
+        let uncounted_absences = self.fault(RenderFault::UncountedPoseAbsences);
+        #[cfg(debug_assertions)]
+        let allocator_probe = self.fault(RenderFault::PoseAllocatorPerRow);
+        #[cfg(debug_assertions)]
+        let presence_probe = self.fault(RenderFault::PosePresencePerRow);
+        let all_present = self.fault(RenderFault::PoseDenseAllPresent);
         let linear = self.fault(RenderFault::LinearBreakSearch);
         let slot_by_slot = linear
             || self.fault(RenderFault::PoseRunSlotBySlot)
             || self.fault(RenderFault::PhysicalPoseComparison)
             || self.fault(RenderFault::ProbeEveryMover)
             || self.fault(RenderFault::InstanceTakesEntitySlot);
+        #[cfg(debug_assertions)]
         if self.fault(RenderFault::UploadWhole) {
             world.query::<&WorldPose>().for_each_entity(|e, pose| {
                 if cfg!(debug_assertions) {
@@ -594,50 +622,133 @@ impl Renderer {
                 let broken = break_search(&breaks, e.index, linear).0;
                 self.write_entity_pose(e.index, pose.0, over || broken, wants_poses);
             });
-        } else {
-            let (per, mut run, mut break_at) = (pages.rows(), (0u32, 0u32, false), 0);
-            for (index, present) in world.marked::<WorldPose>(self.revision) {
-                if cfg!(debug_assertions) {
-                    self.counters.pose_rows_visited += 1;
-                }
-                if !present {
-                    self.flush_present_run(&pages, run);
-                    run.1 = 0;
-                    if !self.fault(RenderFault::KeepsRemovedPose) && self.poses.holds(index) {
-                        if wants_poses {
-                            self.moved(index, &Pose::IDENTITY);
+        }
+        if !self.fault(RenderFault::UploadWhole) {
+            let (per, mut break_at) = (pages.rows(), 0);
+            for (number, words, whole) in pages.changed(self.revision) {
+                let page = pages.page(number);
+                // Sixteen changed rows amortize run dispatch on a partial page.
+                let dense = !slot_by_slot
+                    && (whole || words.iter().map(|w| w.count_ones()).sum::<u32>() >= 16);
+                let mut visit = |index: u32, values: &[WorldPose]| {
+                    let present = !values.is_empty();
+                    let count = values.len().max(1) as u32;
+                    #[cfg(debug_assertions)]
+                    if allocator_probe {
+                        for index in index..index + count {
+                            std::hint::black_box(world.alive(exact_game_core::Entity {
+                                index,
+                                generation: 0,
+                            }));
                         }
-                        self.write_pose(index, Pose::IDENTITY, true);
                     }
-                } else if slot_by_slot {
-                    let pose = pages
-                        .page(index as usize / per)
-                        .and_then(|p| p.get(index as usize % per))
-                        .expect("a present marked pose")
-                        .0;
-                    let broken = break_search(&breaks, index, linear).0;
-                    self.write_entity_pose(index, pose, over || broken, wants_poses);
-                } else {
-                    while break_at < breaks.len() && breaks[break_at] < index {
-                        break_at += 1;
+                    #[cfg(debug_assertions)]
+                    if presence_probe {
+                        for index in index..index + count {
+                            std::hint::black_box(pages.get(index));
+                        }
                     }
-                    let row_breaks = over || breaks.get(break_at) == Some(&index);
-                    if run.1 > 0 && index == run.0 + run.1 && row_breaks == run.2 {
-                        run.1 += 1;
+                    if (!dense || !present && !uncounted_absences) && cfg!(debug_assertions) {
+                        self.counters.pose_rows_visited += 1;
+                    }
+                    if !present {
+                        if !self.fault(RenderFault::KeepsRemovedPose) && self.poses.holds(index) {
+                            if wants_poses {
+                                self.moved(index, &Pose::IDENTITY);
+                            }
+                            self.write_pose(index, Pose::IDENTITY, true);
+                        }
+                    } else if slot_by_slot {
+                        let pose = pages.get(index).expect("a present marked pose").0;
+                        let broken = break_search(&breaks, index, linear).0;
+                        self.write_entity_pose(index, pose, over || broken, wants_poses);
                     } else {
-                        self.flush_present_run(&pages, run);
-                        run = (index, 1, row_breaks);
+                        let first = index;
+                        let mut index = index;
+                        let end = index + count;
+                        while index < end {
+                            while break_at < breaks.len() && breaks[break_at] < index {
+                                break_at += 1;
+                            }
+                            let broken = over || breaks.get(break_at) == Some(&index);
+                            let next = if over {
+                                end
+                            } else if broken {
+                                index + 1
+                            } else {
+                                end.min(breaks.get(break_at).copied().unwrap_or(end))
+                            };
+                            self.write_present_run(
+                                index,
+                                &values[(index - first) as usize..(next - first) as usize],
+                                broken,
+                            );
+                            index = next;
+                        }
+                    }
+                };
+                for (w, &word) in words[..per / 64].iter().enumerate() {
+                    let presence = page.as_ref().map_or(0, |p| p.word(w));
+                    let mut bits = if dense { word & !presence } else { word };
+                    while bits != 0 {
+                        let row = bits.trailing_zeros() as usize;
+                        visit(
+                            (number * per + w * 64 + row) as u32,
+                            if presence >> row & 1 != 0 {
+                                std::slice::from_ref(
+                                    page.as_ref()
+                                        .unwrap()
+                                        .get(w * 64 + row)
+                                        .expect("a present marked pose"),
+                                )
+                            } else {
+                                &[]
+                            },
+                        );
+                        bits &= bits - 1;
+                    }
+                }
+                if dense {
+                    if let Some(page) = page {
+                        let mut copy = |range| {
+                            page.for_each_run(range, |row, values| {
+                                visit((number * per + row) as u32, values);
+                            })
+                        };
+                        if whole || all_present {
+                            copy(0..per);
+                        } else {
+                            let mut run = 0..0;
+                            for (w, &word) in words[..per / 64].iter().enumerate() {
+                                let mut bits = word;
+                                while bits != 0 {
+                                    let bit = bits.trailing_zeros() as usize;
+                                    let len = (bits >> bit).trailing_ones() as usize;
+                                    let start = w * 64 + bit;
+                                    if run.end != start {
+                                        if !run.is_empty() {
+                                            copy(run);
+                                        }
+                                        run = start..start;
+                                    }
+                                    run.end = start + len;
+                                    bits &= !(u64::MAX >> (64 - len) << bit);
+                                }
+                            }
+                            if !run.is_empty() {
+                                copy(run);
+                            }
+                        }
                     }
                 }
             }
-            self.flush_present_run(&pages, run);
         }
         self.breaks = breaks;
         drop(pages);
         self.revision = world.revision();
         let since = same.then_some(self.serial);
         let mut known = std::mem::take(&mut self.known);
-        self.read_looks(None, looks, since, &mut known, over, sim.tick());
+        self.read_looks(None, looks, since, &mut known, over, &world);
         self.known = known;
         (self.serial, self.tick) = (looks.serial(), sim.tick());
     }
@@ -659,7 +770,7 @@ impl Renderer {
             .any(|s| s.moved.binary_search_by_key(&Some(id), |m| m.0).is_ok());
         if seat.serial != Some(looks.serial()) || whole || moved || reset {
             let since = seat.serial.filter(|_| !whole && !reset);
-            self.read_looks(Some(id), looks, since, &mut seat.known, false, sim.tick());
+            self.read_looks(Some(id), looks, since, &mut seat.known, false, &sim.world());
             seat.serial = Some(looks.serial());
         }
         seat.tick = Some(sim.tick());
@@ -689,8 +800,9 @@ impl Renderer {
         since: Option<u64>,
         known: &mut OrderedSet<(Owner, u64)>,
         breaks: bool,
-        tick: Tick,
+        world: &exact_game_core::Read,
     ) {
+        let tick = world.tick();
         let over = since.is_none_or(|since| looks.starts_over(since));
         let given = match over {
             true => std::mem::take(known),
@@ -730,7 +842,14 @@ impl Renderer {
             self.reorder_scope(scope);
             return;
         }
-        self.draw_looks(scope, looks, rows, breaks, (false, over), tick);
+        self.draw_looks(
+            scope,
+            looks,
+            rows,
+            breaks,
+            (false, over),
+            (tick, Some(world)),
+        );
         self.reorder_scope(scope);
     }
 
@@ -752,8 +871,9 @@ impl Renderer {
         rows: Rows<'a>,
         breaks: bool,
         state: (bool, bool),
-        tick: Tick,
+        source: (Tick, Option<&exact_game_core::Read>),
     ) {
+        let (tick, world) = source;
         let (gone, starts_over) = state;
         let Rows { mut by, mut placed } = rows;
         by.resize_with(self.slots.len(), Vec::new);
@@ -777,12 +897,17 @@ impl Renderer {
         let faults = faults.map(|fault| self.fault(fault));
         let tie_by_slot = self.fault(RenderFault::TieBySlot);
         let scan = self.fault(RenderFault::PoseScan);
+        #[cfg(debug_assertions)]
         let physical = self.fault(RenderFault::PhysicalPoseComparison);
+        #[cfg(debug_assertions)]
         let probe_all = self.fault(RenderFault::ProbeEveryMover);
         let search = self.fault(RenderFault::SearchChangedLook);
+        let cached = self.fault(RenderFault::CachedOwnerPose);
+        let stale_owner = self.fault(RenderFault::StaleOwnerGeneration);
         // Bounded by the world's scope plus the renderer's attached views.
         let mut shared = KeySet::new();
         for (producer, (slot, rows)) in self.slots.iter_mut().zip(&by).enumerate() {
+            #[cfg(debug_assertions)]
             let stale: Vec<_> = rows
                 .iter()
                 .filter(|_| physical)
@@ -792,10 +917,20 @@ impl Renderer {
                 })
                 .collect();
             let pose = |owner: &Owner| match owner {
-                Owner::Entity(e) => stale
-                    .iter()
-                    .find(|s| s.0 == e.index)
-                    .map_or_else(|| self.state.get(e.index), |s| s.1),
+                Owner::Entity(e) if !stale_owner && !world.is_some_and(|world| world.alive(*e)) => {
+                    Pose::IDENTITY
+                }
+                Owner::Entity(e) => {
+                    #[cfg(debug_assertions)]
+                    if let Some((_, pose)) = stale.iter().find(|s| s.0 == e.index) {
+                        return *pose;
+                    }
+                    if cached || self.state.used(e.index) {
+                        self.state.get(e.index)
+                    } else {
+                        self.poses.entities.latest(e.index)
+                    }
+                }
                 Owner::Instance { .. } => looks
                     .row::<Place>(owner)
                     .filter(|_| !gone)
@@ -803,6 +938,7 @@ impl Renderer {
             };
             let mut moved = Vec::new();
             if slot.registered.wants_poses || slot.registered.pose_order.is_some() {
+                #[cfg(debug_assertions)]
                 if probe_all {
                     for index in &self.moved_entities {
                         std::hint::black_box(slot.store.get(&(
@@ -853,7 +989,7 @@ impl Renderer {
             let mut records = Records {
                 store: &mut slot.store,
                 scope,
-                poses: &mut self.poses,
+                poses: &mut self.poses.instances,
                 geometry: &mut slot.registered.geometry,
                 counters: &mut self.counters,
                 producer: slot.registered.name,
@@ -864,7 +1000,12 @@ impl Renderer {
                 shared: &mut shared,
             };
             slot.producer.sync(&changes, &mut records);
-            self.state.update(producer, &mut slot.store);
+            self.state.update(
+                producer,
+                &mut slot.store,
+                &self.poses.entities,
+                &mut self.counters,
+            );
         }
         if !self.fault(RenderFault::SharedAsleep) {
             if !shared.is_empty() && self.fault(RenderFault::OverlayWakesAll) {
@@ -957,14 +1098,19 @@ impl Renderer {
             rows,
             false,
             (true, true),
-            self.tick,
+            (self.tick, None),
         );
         // What a producer left of the view goes too.
         for (producer, slot) in self.slots.iter_mut().enumerate() {
             for key in slot.store.keys(Some(view)) {
-                slot.store.remove(&key, &mut self.poses, false);
+                slot.store.remove(&key, &mut self.poses.instances, false);
             }
-            self.state.update(producer, &mut slot.store);
+            self.state.update(
+                producer,
+                &mut slot.store,
+                &self.poses.entities,
+                &mut self.counters,
+            );
             slot.store.pending.erase(ScopeKey(Some(view)));
         }
         self.counters.bytes_uploaded += self.poses.finish(false, false);
@@ -1078,6 +1224,12 @@ struct PoseMap {
 }
 
 impl PoseMap {
+    fn used(&self, slot: u32) -> bool {
+        let (r, i) = ((slot >> 31) as usize, (slot & 0x7fff_ffff) as usize);
+        (r == 0 && self.world_sub.get(i).is_some_and(|s| s.2 != 0))
+            || self.extra[r].get(i).is_some_and(|users| !users.is_empty())
+    }
+
     fn set(&mut self, slot: u32, pose: Pose) {
         let (r, i) = ((slot >> 31) as usize, (slot & 0x7fff_ffff) as usize);
         self.logical[r].resize(self.logical[r].len().max(i + 1), Pose::IDENTITY);
@@ -1096,7 +1248,7 @@ impl PoseMap {
         pose: &Pose,
         slots: &mut [Slot],
         counters: &mut RenderCounters,
-        faults: u64,
+        faults: u128,
     ) {
         let has = |f: RenderFault| cfg!(debug_assertions) && faults & (1 << f as u32) != 0;
         let (scan, eager) = (
@@ -1130,9 +1282,21 @@ impl PoseMap {
         }
     }
 
-    fn update(&mut self, producer: usize, store: &mut Store) {
+    fn update(
+        &mut self,
+        producer: usize,
+        store: &mut Store,
+        entities: &crate::poses::Generations,
+        counters: &mut RenderCounters,
+    ) {
         for (scope, owner, pose, record, added) in store.owner_changes.drain(..) {
             let (r, i) = ((pose >> 31) as usize, (pose & 0x7fff_ffff) as usize);
+            if r == 0 && added && !self.used(pose) {
+                self.set(pose, entities.latest(pose));
+                if cfg!(debug_assertions) {
+                    counters.logical_pose_writes += 1;
+                }
+            }
             let step = |c: u32| if added { c + 1 } else { c - 1 };
             if let (0, None, Some(rec)) = (r, scope, record) {
                 let cur = self.world_sub.get(i).copied().unwrap_or((0, 0, 0));

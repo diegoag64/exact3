@@ -147,7 +147,7 @@ pub(crate) struct Gpu {
     generation: u32,
     next: u32,
     /// The seeded faults a pipeline is made with.
-    pub faults: u64,
+    pub faults: u128,
     base: Option<Base>,
     made: Vec<Made>,
     /// Bounded by targets in the renderer's declared pass schedule.
@@ -414,7 +414,19 @@ impl Gpu {
         }
         for (generation, buffer) in pose.into_iter().enumerate() {
             let [entities, instances] = poses.mirrors(generation);
-            w.upload(buffer, 0, entities);
+            if self.fault(RenderFault::PoseUploadPerRow) {
+                for (start, end) in entities.take() {
+                    for row in start..end {
+                        w.write(
+                            buffer,
+                            row as u64 * POSE_BYTES as u64,
+                            entities.bytes(row, row + 1),
+                        );
+                    }
+                }
+            } else {
+                w.upload(buffer, 0, entities);
+            }
             w.upload(buffer, want.0, instances);
         }
     }

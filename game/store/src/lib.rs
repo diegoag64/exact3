@@ -398,6 +398,7 @@ impl Store {
     #[track_caller]
     pub fn alive(&self, entity: Entity) -> bool {
         self.shared.whole();
+        self.work().add(Count::AllocatorProbes, 1);
         self.alive.has(entity.index) && self.generation(entity.index) == entity.generation
     }
 
@@ -405,6 +406,7 @@ impl Store {
     #[track_caller]
     pub fn at(&self, index: u32) -> Option<Entity> {
         self.shared.whole();
+        self.work().add(Count::AllocatorProbes, 1);
         let generation = self.alive.has(index).then(|| self.generation(index))?;
         Some(Entity { index, generation })
     }
@@ -632,6 +634,16 @@ impl Store {
     pub fn marked<C: Stored>(&self, since: Revision) -> impl Iterator<Item = u32> + '_ {
         self.shared.whole();
         self.column::<C>().marked(since.0).map(|(index, _)| index)
+    }
+
+    /// Marked rows with their column's presence, including removals. Invariant 6
+    /// makes a present row sufficient: no allocator probe is needed.
+    pub fn marked_presence<C: Stored>(
+        &self,
+        since: Revision,
+    ) -> impl Iterator<Item = (u32, bool)> + '_ {
+        self.shared.whole();
+        self.column::<C>().marked(since.0)
     }
 
     /// Allocator indexes marked since a revision, with the current live identity.

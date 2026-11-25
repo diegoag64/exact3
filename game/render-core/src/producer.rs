@@ -7,7 +7,7 @@
 
 use crate::frame::ScheduledPass;
 use crate::pixel::{install_pixel, PixelConfig, PixelInit, UniformWrite};
-use crate::poses::{mix, Poses, Scope, ScopeKey};
+use crate::poses::{mix, Instances, Scope, ScopeKey};
 use crate::records::{Geometry, Record, Store};
 use crate::view::ViewMath;
 use crate::RenderCounters;
@@ -611,7 +611,7 @@ impl Draw {
 pub struct Records<'a> {
     pub(crate) store: &'a mut Store,
     pub(crate) scope: Scope,
-    pub(crate) poses: &'a mut Poses,
+    pub(crate) poses: &'a mut Instances,
     pub(crate) geometry: &'a mut [Geometry],
     pub(crate) counters: &'a mut RenderCounters,
     pub(crate) producer: &'static str,

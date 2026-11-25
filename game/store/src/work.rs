@@ -54,6 +54,10 @@ macro_rules! counts {
 }
 
 counts! {
+    /// Allocator presence probes made by `alive` and `at`.
+    allocator_probes = AllocatorProbes;
+    /// Single-row presence probes made by column and page readers.
+    presence_probes = PresenceProbes;
     /// Row addresses resolved through the runtime component layout.
     row_layout_reads = RowLayoutReads;
     /// Column holds acquired by queries and single-row or page readers.
@@ -139,6 +143,10 @@ impl Counters {
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
+    /// A reader treats every changed page as wholly changed.
+    PageSpanWhole,
+    /// A page reader omits the first initialized row of each run.
+    PageRunsSkipFirst,
     /// Typed guards resolve every read through the runtime row layout.
     DynamicRowLayout,
     /// Derivation rewrites presence even when all selected rows already exist.
