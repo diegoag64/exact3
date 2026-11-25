@@ -98,6 +98,29 @@ fn listener_disconnected(kind: ErrorKind) -> bool {
             | ErrorKind::UnexpectedEof
     )
 }
+fn exchange_line(
+    stream: &mut Option<BufReader<UnixStream>>,
+    wire: &Value,
+) -> Result<Vec<u8>, Box<Diagnostic>> {
+    let listener = stream
+        .as_mut()
+        .ok_or_else(|| refused("iOS host is closed; launch a new host"))?;
+    let mut line = Vec::new();
+    let reply = writeln!(listener.get_mut(), "{wire}")
+        .and_then(|()| exact_session_host::read_reply(listener, &mut line));
+    if let Err(error) = reply {
+        // A reply left unread would answer the next request.
+        *stream = None;
+        return Err(refused(error));
+    }
+    if line.last() != Some(&b'\n') {
+        *stream = None;
+        return Err(refused(
+            "the iOS listener closed before completing its reply",
+        ));
+    }
+    Ok(line)
+}
 fn checked<T, E: ToString>(r: Result<T, E>) -> Result<T, String> {
     r.map_err(|e| e.to_string())
 }
@@ -356,25 +379,7 @@ impl Ios {
             self.count_edit_work("records", 1);
             self.count_edit_work("requests-bytes", wire.to_string().len() as u64 + 1);
         }
-        let stream = self
-            .stream
-            .as_mut()
-            .ok_or_else(|| refused("iOS host is closed; launch a new host"))?;
-        let mut line = Vec::new();
-        let reply = writeln!(stream.get_mut(), "{wire}")
-            .and_then(|()| exact_session_host::read_reply(stream, &mut line));
-        if let Err(error) = reply {
-            if listener_disconnected(error.kind()) {
-                self.stream = None;
-            }
-            return Err(refused(error));
-        }
-        if line.last() != Some(&b'\n') {
-            self.stream = None;
-            return Err(refused(
-                "the iOS listener closed before completing its reply",
-            ));
-        }
+        let line = exchange_line(&mut self.stream, wire)?;
         #[cfg(test)]
         self.count_edit_work("replies-bytes", line.len() as u64);
         let reply: Value = serde_json::from_slice(&line).map_err(refused)?;
@@ -657,3 +662,48 @@ mod resident_tests;
 mod tests;
 #[cfg(test)]
 mod typed_tests;
+
+#[cfg(test)]
+mod exchange_tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn a_late_reply_does_not_answer_the_next_request() {
+        let socket = std::env::temp_dir().join(format!("ex3-ios-late-{}.sock", std::process::id()));
+        let _ = fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut peer = BufReader::new(listener.accept().unwrap().0);
+            let mut line = vec![];
+            while exact_session_host::read_reply(&mut peer, &mut line).unwrap_or(0) != 0 {
+                let request: Value = serde_json::from_slice(&line).unwrap();
+                if request["n"] == 1 {
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                if writeln!(peer.get_mut(), "{{\"n\":{}}}", request["n"]).is_err() {
+                    break;
+                }
+                line.clear();
+            }
+        });
+        let client = UnixStream::connect(&socket).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut stream = Some(BufReader::new(client));
+
+        let first = exchange_line(&mut stream, &serde_json::json!({"n": 1}));
+        assert!(first.is_err(), "the first request did not time out");
+        std::thread::sleep(Duration::from_millis(400));
+        let second = exchange_line(&mut stream, &serde_json::json!({"n": 2}))
+            .map(|line| String::from_utf8(line).unwrap());
+        match second {
+            Ok(reply) => panic!("the second request read {reply:?}"),
+            Err(error) => assert!(error.message.contains("host is closed"), "{error:?}"),
+        }
+        drop(stream);
+        server.join().unwrap();
+        fs::remove_file(socket).unwrap();
+    }
+}
