@@ -593,16 +593,23 @@ async function pointerAcceptance(host, native, seed = s => s, variants = ['point
     holdActivation = streaming;
     try {
      await send('Page.navigate',{url:server.url.href});
-     await page.getByTestId('pointer-style').waitFor({timeout:fixtureDeadlineMs});
+     const style = page.getByTestId('pointer-style');
+     await style.waitFor({state:'attached',timeout:fixtureDeadlineMs});
      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
      await checkStyle(start);
-     if (!onlyStyle) expect(await text()).toEqual(Array(count).fill(shown('fine')));
+     if (!onlyStyle) {
+      expect(await text()).toEqual(Array(count).fill(shown('fine')));
+      expect(await style.isVisible()).toBe(shown(start) === shown('fine'));
+     }
     } finally {
      releaseActivation?.();
      holdActivation = streaming = false;
     }
     await page.waitForLoadState('load',{timeout:fixtureDeadlineMs});
-    if (!onlyStyle) expect(await text()).toEqual(Array(count).fill(shown(start)));
+    if (!onlyStyle) {
+     expect(await text()).toEqual(Array(count).fill(shown(start)));
+     expect(await page.getByTestId('pointer-style').isVisible()).toBe(true);
+    }
     const reading = () => page.evaluate(() => {
      const {turns, viewportSamples:samples} = document.body.turnWork ?? {};
      return {turns,samples};
@@ -616,9 +623,11 @@ async function pointerAcceptance(host, native, seed = s => s, variants = ['point
     const actual = await page.evaluate(() => pointerWork);
     const after = await reading();
     const queries = (onlyStyle ? [] : compared ? ['coarse'] : pointerValues).map(value => '(pointer: '+value+')').sort();
-    expect(actual.queries.sort()).toEqual(queries);
-    expect(actual.registrations.sort()).toEqual(queries);
-    expect(actual.removals).toEqual([]);
+    const guard = onlyStyle ? [] : [compared ? '(pointer: coarse)' : '(pointer: coarse),(pointer: none)'];
+    const observed = [...queries,...guard].sort();
+    expect(actual.queries.sort()).toEqual(observed);
+    expect(actual.registrations.sort()).toEqual(observed);
+    expect(actual.removals).toEqual(guard);
     if (development) {
      expect(after.turns-before.turns).toBe(onlyStyle?0:1);
      if (!onlyStyle) expect(after.samples-before.samples).toBe(1);
@@ -634,7 +643,7 @@ async function pointerAcceptance(host, native, seed = s => s, variants = ['point
        document.body.dispatchEvent(new Event('exact-retire')), {once:true});
      });
      await changeTouch(page,send,target !== 'coarse');
-     expect((await page.evaluate(() => pointerWork.removals)).sort()).toEqual(queries);
+     expect((await page.evaluate(() => pointerWork.removals)).sort()).toEqual(observed);
      expect(await text()).toEqual(Array(count).fill(shown(target)));
      expect(await reading()).toEqual(prior);
     }

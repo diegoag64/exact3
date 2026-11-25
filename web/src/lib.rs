@@ -552,14 +552,17 @@ fn prepare_inner(
     }
     let pointer_local_insets = projection::styles::reads_local_inset(&census.pointer.css);
     resource::sources::omit_unread_viewport(&mut compiled);
-    let app_data_wasm_sha256 = match app_data::specialize(&mut compiled, map, &app, &manifest)? {
-        Some(app_data::Input::TypeScript(bytes)) => {
-            inputs.insert(app_data::MODULE.into(), bytes);
-            None
-        }
-        Some(app_data::Input::Wasm(digest)) => Some(digest),
-        None => None,
-    };
+    let app_data_wasm_sha256 =
+        match resource::sources::preserve_viewport_rows(&mut compiled, |plan| {
+            app_data::specialize(plan, map, &app, &manifest)
+        })? {
+            Some(app_data::Input::TypeScript(bytes)) => {
+                inputs.insert(app_data::MODULE.into(), bytes);
+                None
+            }
+            Some(app_data::Input::Wasm(digest)) => Some(digest),
+            None => None,
+        };
     let mut plan = plan::Plan::new(&compiled);
     plan.facts.development = options.development;
     if commands::selected(&plan).scheme {

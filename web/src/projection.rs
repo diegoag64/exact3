@@ -285,19 +285,7 @@ pub(crate) fn project(
     census.paired_paint = false;
     census.mounted_shadows.clear();
     if crate::resource::sources::platforms(plan) {
-        let mut selected = crate::plan::Plan::new(plan);
-        selected.facts.route_arms = Some(crate::regions::selection(plan, runner));
-        let handlers = selected
-            .nodes
-            .iter()
-            .filter(|n| crate::regions::included(&selected, n.parent, n.arm))
-            .flat_map(|n| n.handlers.iter())
-            .collect::<Vec<_>>();
-        page.viewport_reads = Some(exact_runner::viewport_reads::Reads::of_codes(
-            plan,
-            &crate::regions::codes(&selected),
-            &handlers,
-        ));
+        page.viewport_reads = Some(painted_viewport_reads(plan, runner));
     }
     let literal_mode = if !live && census.fragment.is_none() {
         crate::window_mode::bare(plan)
@@ -415,6 +403,71 @@ pub(crate) fn project(
     page.control_needs = crate::control::needs(plan);
     context.census.local_insets |= plan.facts.local_insets.get();
     Ok(page)
+}
+
+fn painted_viewport_reads(
+    plan: &crate::plan::Plan,
+    runner: &Runner<()>,
+) -> exact_runner::viewport_reads::Reads {
+    use exact_runner::instance::InstanceStep;
+    use std::collections::BTreeSet;
+
+    let mut sites = BTreeSet::new();
+    let mut arms = BTreeSet::new();
+    for (_, site, path) in runner.sites_all() {
+        sites.insert(site);
+        for step in path {
+            let arm = match step {
+                InstanceStep::Row { region, .. } => plan.region(region).arms.iter().next(),
+                InstanceStep::Arm { region, arm } => {
+                    arm.and_then(|index| plan.region(region).arms.iter().nth(index))
+                }
+            };
+            arms.extend(arm);
+        }
+    }
+    let mut codes = Vec::new();
+    let mut handlers = Vec::new();
+    for site in &sites {
+        let node = plan.node(*site);
+        codes.extend(node.bindings.iter().map(|id| plan.binding(id).expr));
+        for id in node.handlers.iter() {
+            handlers.push(id);
+            let handler = plan.handler(id);
+            codes.push(plan.action(handler.action).body);
+            codes.extend(handler.args.iter().map(|id| plan.arg(id).expr));
+        }
+    }
+    // The subject still decides membership for an empty list at a mounted site.
+    for region in &plan.regions {
+        if region.parent.is_none_or(|site| sites.contains(&site))
+            && region.arm.is_none_or(|arm| arms.contains(&arm))
+        {
+            codes.push(region.subject);
+            if region.arms.iter().any(|arm| arms.contains(&arm)) {
+                codes.push(region.key);
+            }
+        }
+    }
+    if plan.resources.iter().any(|row| !row.gate.is_empty()) {
+        let reached = crate::active::walk(plan, codes.clone())
+            .into_iter()
+            .flat_map(|i| {
+                i.op.operands()
+                    .iter()
+                    .zip(i.args)
+                    .filter_map(|(operand, id)| {
+                        (*operand == exact_plan::Operand::Idx("resources")).then_some(id as usize)
+                    })
+            })
+            .collect::<BTreeSet<_>>();
+        codes.extend(
+            reached
+                .into_iter()
+                .flat_map(|id| plan.resources[id].gate.iter().map(|a| plan.arg(a).expr)),
+        );
+    }
+    exact_runner::viewport_reads::Reads::of_codes(plan, &codes, &handlers)
 }
 
 fn mounted_live_shadow(node: NodeRef<'_>, runner: &Runner<()>, plan: &crate::plan::Plan) -> bool {

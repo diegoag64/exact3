@@ -3,14 +3,20 @@
 [[refusal]]
 id = "web.static-required"
 mechanism = "LoadItem lowering"
-release = 1
-development = 1
+release = 2
+development = 2
 
 [[refusal]]
 id = "web.static-required"
-mechanism = "exactViewport carrier takes no arguments, each, keep, reader, initial or placeholder"
-release = 1
-development = 1
+mechanism = "browser Command blur"
+release = 2
+development = 2
+
+[[refusal]]
+id = "web.static-required"
+mechanism = "browser Command focus"
+release = 2
+development = 2
 
 [[refusal]]
 id = "web.static-required"
@@ -65,6 +71,12 @@ id = "web.static-required"
 mechanism = "property retainFocus"
 release = 3
 development = 3
+
+[[refusal]]
+id = "web.static-required"
+mechanism = "resource NativeProps"
+release = 1
+development = 1
 
 [[refusal]]
 id = "web.static-required"

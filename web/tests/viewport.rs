@@ -8,6 +8,7 @@ const _: &str = include_str!("../ratchets/viewport_pointer_eight.toml");
 const POINTER: &str = include_str!("../../apps/web-fixture/viewport-pointer/app.contract");
 const POINTER_STYLE: &str =
     include_str!("../../apps/web-fixture/viewport-pointer/style/app.contract");
+const WIDTH_ONLY: &str = "shape Window\n  width: number\ncomponent App\n  resource viewport = exactViewport() as shape Window\n  view\n    text `${viewport.width}`\n";
 
 fn eight_pointer_reads() -> String {
     POINTER.replace(
@@ -182,8 +183,7 @@ fn viewport_bytes_and_seeded_growth() {
             println!("VIEWPORT_BYTE_SEEDS {name}: raw-only={} Brotli-only={}; deleting either comparison refuses", raw_seed.len(), compressed(&compressed_seed));
         }
         if name == "data" {
-            let width = "shape Window\n  width: number\ncomponent App\n  resource viewport = exactViewport() as shape Window\n  view\n    text `${viewport.width}`\n";
-            let (width_temp, width_result) = publish("width", width, false, false);
+            let (width_temp, width_result) = publish("width", WIDTH_ONLY, false, false);
             assert_eq!(width_result.exit_code, 0);
             let width_html = std::fs::read(width_temp.path().join("width/index.html")).unwrap();
             println!(
@@ -212,6 +212,52 @@ fn viewport_bytes_and_seeded_growth() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
+}
+
+#[test]
+#[ignore = "requires a control publisher for the same width-only source"]
+fn width_only_publication_matches_control_in_both_modes() {
+    let control = PathBuf::from(
+        std::env::var_os("EXACT_VIEWPORT_CONTROL")
+            .expect("set EXACT_VIEWPORT_CONTROL to the control publisher"),
+    );
+    for (mode, development) in [("release", false), ("dev", true)] {
+        let (temp, result) = publish(mode, WIDTH_ONLY, false, development);
+        assert_eq!(result.exit_code, 0);
+        let expected = temp.path().join("control");
+        let mut publish = std::process::Command::new(&control);
+        publish.arg(temp.path().join("app")).arg(&expected);
+        if development {
+            publish.arg("dev");
+        }
+        let output = publish.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for file in ["index.html", "404.html"] {
+            let control = std::fs::read(expected.join(file)).unwrap();
+            let same = |bytes: &[u8]| {
+                (control == bytes)
+                    .then_some(())
+                    .ok_or_else(|| format!("{mode}/{file} differs from the control publication"))
+            };
+            let mut bytes = std::fs::read(temp.path().join(mode).join(file)).unwrap();
+            assert_eq!(same(&bytes), Ok(()));
+            println!(
+                "WIDTH_ONLY_CONTROL {mode}/{file} {} identical bytes",
+                bytes.len()
+            );
+            bytes[0] ^= 1;
+            assert_eq!(
+                same(&bytes),
+                Err(format!(
+                    "{mode}/{file} differs from the control publication"
+                ))
+            );
+        }
+    }
 }
 
 #[test]
@@ -535,6 +581,160 @@ fn topology_source(fields: &[usize], size: usize, width: bool) -> String {
     source
 }
 
+fn gated_topology_source(gate: &str, through_derive: bool) -> String {
+    let mut source = topology_source(&[], 0, true);
+    source.insert_str(0, "shape Measured\n  width: number\n");
+    let derive = if through_derive {
+        "  derive foldGate = viewport.devicePosture == \"folded\"\n"
+    } else {
+        ""
+    };
+    source = source.replace(
+        "  view\n",
+        &format!("{derive}  resource measured = exactViewport(){gate} as shape Measured\n  view\n"),
+    );
+    if through_derive {
+        source = source.replace(
+            "  view\n",
+            "  derive measuredWidth = measured.width\n  view\n",
+        );
+        source.push_str("      text `${measuredWidth}` testId=\"measured\"\n");
+    } else {
+        source.push_str("      text `${measured.width}` testId=\"measured\"\n");
+    }
+    source
+}
+
+#[test]
+fn viewport_gate_without_facts_keeps_the_guard_bytes() {
+    let sources = ["", " when rowLabel == \"Row\""].map(|gate| gated_topology_source(gate, false));
+    for development in [false, true] {
+        let guards = sources.each_ref().map(|source| {
+            let (temp, result) = publish("site", source, false, development);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+            let guards = html
+                .split("<script>")
+                .filter_map(|script| script.split_once("</script>").map(|(script, _)| script))
+                .filter(|script| script.contains("guard.dataset.exactViewportPending"))
+                .collect::<Vec<_>>();
+            assert_eq!(guards.len(), 1);
+            guards[0].to_owned()
+        });
+        assert_eq!(guards[0], guards[1]);
+    }
+}
+
+#[test]
+fn viewport_topology_comparisons() {
+    use exact_plan::Opcode::{self, Eq, Ge, Gt, Le, Lt, Ne};
+    use exact_runner::{
+        viewport::{Posture, Viewport},
+        viewport_reads::{Comparison, Constant},
+    };
+    let operators: [(&str, Opcode); 6] = [
+        ("<", Lt),
+        ("<=", Le),
+        (">", Gt),
+        (">=", Ge),
+        ("==", Eq),
+        ("!=", Ne),
+    ];
+    let baked = Viewport::default();
+    let mut cases = Vec::new();
+    let mut failures = Vec::new();
+    for (axis, (field, ty, _)) in TOPOLOGY_FIELDS.into_iter().enumerate() {
+        let mut changed = baked;
+        match axis {
+            0 => changed.fold.posture = Posture::Folded,
+            1 => changed.fold.cols = 2,
+            _ => changed.fold.rows = 2,
+        }
+        let constants = if axis == 0 {
+            ["closed", "continuous", "folded", "ready"]
+        } else {
+            ["0", "1", "2", "3"]
+        };
+        for (symbol, op) in operators {
+            for (constant_id, constant) in constants.into_iter().enumerate() {
+                let (literal, constant) = if axis == 0 {
+                    (format!(r#""{constant}""#), Constant::Str(constant.into()))
+                } else {
+                    (constant.into(), Constant::Number(constant.parse().unwrap()))
+                };
+                let comparison = Comparison {
+                    fact: field,
+                    op,
+                    constant,
+                };
+                let before = comparison.holds(&baked);
+                let after = comparison.holds(&changed);
+                let name = format!("comparison-{axis}-{op:?}-{constant_id}");
+                for (kind, declarations, retained) in [
+                    ("one", &[false][..], 0),
+                    ("two", &[false, false][..], 0),
+                    ("whole", &[true][..], 0),
+                    ("whole-two", &[true, true][..], 0),
+                    ("mixed-eight", &[false, false, true, true][..], 8),
+                    ("mixed-sixty-four", &[false, false, true, true][..], 64),
+                ] {
+                    if retained != 0 && !(axis == 1 && op == Lt && [2, 3].contains(&constant_id)) {
+                        continue;
+                    }
+                    let name = format!("{name}-{kind}");
+                    let mut source = format!("shape Window\n  {field}: {ty}\ncomponent App\n  state retained = \"Row\"\n");
+                    for i in 0..declarations.len() {
+                        source.push_str(&format!(
+                            "  resource viewport{i} = exactViewport() as shape Window\n"
+                        ));
+                    }
+                    source.push_str(
+                        "  view\n    column\n      text \"Comparison\" testId=\"marker\"\n",
+                    );
+                    for (i, whole) in declarations.iter().enumerate() {
+                        source.push_str(&format!("      text (viewport{i}.{field} {symbol} {literal} ? \"yes\" : \"no\") testId=\"answer{i}\"\n"));
+                        if *whole {
+                            source.push_str(&format!(
+                                "      text `${{viewport{i}.{field}}}` testId=\"whole{i}\"\n"
+                            ));
+                        }
+                    }
+                    if retained != 0 {
+                        source.push_str(&format!("      for i in range({retained}) key=i\n        text retained testId=\"row\"\n"));
+                    }
+                    cases.push(serde_json::json!({
+                        "name": name, "axis": axis, "before": before, "after": after,
+                        "whole": declarations, "retained": retained,
+                    }));
+                    for development in [false, true] {
+                        let (temp, result) = publish("site", &source, false, development);
+                        let mode = if development { "dev" } else { "release" };
+                        if result.exit_code != 0 {
+                            failures.push(format!("{name}-{mode}: {:?}", result.findings));
+                        } else if let Some(out) = std::env::var_os("EXACT_VIEWPORT_TOPOLOGY_OUTPUT")
+                        {
+                            std::fs::copy(
+                                temp.path().join("site/index.html"),
+                                Path::new(&out).join(format!("{name}-{mode}-1.html")),
+                            )
+                            .unwrap();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(cases.len(), 292, "generated comparison publication floor");
+    if let Some(out) = std::env::var_os("EXACT_VIEWPORT_TOPOLOGY_OUTPUT") {
+        std::fs::write(
+            Path::new(&out).join("comparisons.json"),
+            serde_json::to_vec(&cases).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
 #[test]
 fn viewport_topology_publication() {
     let mut failures = Vec::new();
@@ -552,6 +752,7 @@ fn viewport_topology_publication() {
             ("presentation", &[0, 1, 2][..], 0),
             ("compare", &[][..], 0),
             ("gated-topology", &[][..], 0),
+            ("gated-topology-derived", &[][..], 0),
         ] {
             for two in [false, true] {
                 let away = if two {
@@ -573,13 +774,9 @@ fn viewport_topology_publication() {
                         "      text (viewport.horizontalViewportSegments < 3 ? \"Below three\" : \"Three or more\") testId=\"comparison\"\n",
                     ),
                     "gated-topology" => {
-                        view.insert_str(0, "shape Measured\n  width: number\n");
-                        view = view.replace(
-                            "  state rowLabel = \"Row\"\n",
-                            "  resource measured = exactViewport() when viewport.devicePosture == \"folded\" as shape Measured\n",
-                        );
-                        view.push_str("      text `${measured.width}` testId=\"measured\"\n");
+                        view = gated_topology_source(" when viewport.devicePosture == \"folded\"", false)
                     }
+                    "gated-topology-derived" => view = gated_topology_source(" when foldGate", true),
                     _ => {}
                 }
                 if case == "refused" {

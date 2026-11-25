@@ -731,8 +731,13 @@ The baked posture and segment counts are `continuous`, 1 and 1. Browsers
 without posture or segment primitives report those same undivided viewport facts.
 Posture follows the Device Posture API or the `device-posture` media feature.
 Segment counts follow the columns and rows in `window.viewport.segments` or the
-corresponding viewport segment media features. Each fact subscribes only where
-the plan reads it. A viewport with the rectangle API alone checks its segment
+corresponding viewport segment media features. A document selects readers from
+the union of its viewport reads. A component mounted in several places shares
+its declaration's answer across those copies. Each declaration keeps its shape.
+A coalesced frame samples the union once and projects its facts into each shape.
+A new copy starts with the current document facts and removal leaves the
+document readers available until the document retires. A viewport with the
+rectangle API alone checks its segment
 counts on resize, including when the API starts with a null answer. On restore
 from the back-forward cache the active watchers refresh before the carrier
 samples the resource.
@@ -740,13 +745,18 @@ Activation carries the runner's settled resource values, including dormant
 placeholders, so adoption reproduces the snapshot before the first measured
 observation enters through the subscription door.
 
-Before the mount, a small script compares painted viewport size, posture and
-segment reads with their baked answers. For a constant size comparison it
-compares the answer. Posture and segment reads compare the whole fact, including
-when the plan only compares it with a constant. A change to that fact can hide
-the snapshot before activation or deliver an active turn while the authored
-comparison still has the same answer. Other reads compare the fact itself. The
-screen-only rule uses visibility:hidden and preserves the snapshot's box. Its
+Before the mount, a small script compares viewport facts read by mounted
+bodies and their membership expressions with their baked answers. It includes
+resource gates reached through derives and other resources. CSS still answers
+pointer style selections, and the guard watches pointer answers used as text.
+If a viewport change opens such a gate, the guard hides the dormant snapshot until
+activation settles the current value. A fact used only in constant comparisons
+is compared by those answers. A whole-value read compares the fact itself.
+The carrier keys each delivery by the reads of its declaration.
+A shared fact change can update a declaration that reads the whole value while
+leaving a comparison-only declaration undelivered when its answers stay equal.
+An opening gate stages its observation and key with the row's turn.
+The screen-only rule uses visibility:hidden and preserves the snapshot's box. Its
 style lives in the head, outside the patcher's children. The first turn's return,
 an activation error, or a 1,000 ms timer removes the rule. Without script and in
 print the snapshot remains visible. Equal answers show the snapshot immediately.
@@ -754,11 +764,13 @@ print the snapshot remains visible. Equal answers show the snapshot immediately.
 The cost law counts turns, generated binding evaluations, row construction and
 real DOM mutation primitives in release and development test publications.
 At 8 and 64 retained rows, each of two size crossings costs one turn, two
-viewport binding evaluations, one text write and zero row visits. Each of the
-six resizes crossing nothing costs one sample and zero turns, bindings or
-writes; idle frames cost zero. Comparison-only pages deliver crossings, not
-every pixel. Development patch visits and DOM scans are at most twelve per
-crossing. A refused class attempts once, preserves every published observation,
+viewport binding evaluations, one text write and zero row visits. An unchanged
+resize costs one read of the layout viewport to learn that nothing changed, and
+nothing after it. Idle frames cost zero. A shared document samples each
+selected fact at most once per event frame and delivers changed declarations
+once in one turn. Only their dependent bindings are evaluated, with at most one
+write per binding. Development patch visits and DOM scans are at most twelve
+per crossing. A refused class attempts once, preserves every published observation,
 and visits zero retained rows before repair. Timings accompany the counts;
 per-frame sampling, a row walk, duplicate turns and extra writes are refused.
 Release output contains none of these counters.

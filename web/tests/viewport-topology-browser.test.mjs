@@ -11,7 +11,7 @@ let out, browser, server, publication, release;
 beforeAll(async () => {
   out = mkdtempSync(join(tmpdir(), 'exact-topology-'));
   const child = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-static-web', '--test', 'viewport',
-    'viewport_topology_publication', '--', '--exact'], {
+    'viewport_topology'], {
     env: {...process.env, EXACT_VIEWPORT_TOPOLOGY_OUTPUT: out}, stdout: 'inherit', stderr: 'inherit',
   });
   expect(await child.exited).toBe(0);
@@ -130,6 +130,19 @@ globalThis.cancelAnimationFrame = id => id < 0 ? held?.delete(id) : cancel(id);
 `;
 
 function count(html, caseName) {
+  if (caseName.startsWith('comparison-')) {
+    html = activationSeed(html, 'function platformDeliver(entry,reply){',
+      'function platformDeliver(entry,reply){readings.deliveredRows+=reply.values.length;');
+    html = once(html, 'function platformSample(first=false){', 'function platformSample(first=false){readings.frames++;');
+    if (caseName.includes('-mixed-')) {
+      html = once(html, 'function kept(id,key,inputs,compute,site){',
+        "function kept(id,key,inputs,compute,site){const evaluate=compute;compute=(...args)=>{if(String(id).startsWith('binding:'))readings.bindings++;return evaluate(...args);};");
+      html = once(html, 'rows.flatMap(v=>{', 'rows.flatMap(v=>{readings.rowVisits++;');
+    } else {
+      html = once(html, 'const value=compute();bindingCache.set(identity,{inputs,value});',
+        "if(String(id).startsWith('binding:'))readings.bindings++;const value=compute();bindingCache.set(identity,{inputs,value});");
+    }
+  }
   html = once(html, 'function turn(body){', 'function turn(body){readings.turns++;');
   html = once(html, 'function platformDeliver(entry,reply){', 'function platformDeliver(entry,reply){readings.deliveries++;');
   html = once(html, 'function platformRead(row){', 'function platformRead(row){readings.samples++;');
@@ -143,7 +156,7 @@ function count(html, caseName) {
 
 async function page(caseName, check, options = {}) {
   const {seed = html => html, two = false, modes = ['release', 'dev'], beforeActivate, inject = '',
-    host = browser, cold, cache = false} = options;
+    host = browser, cold, cache = false, paint} = options;
   for (const mode of modes) {
     const name = `${caseName}-${mode}-${two ? 2 : 1}`;
     publication = {pause: true, cache, html: count(seed(readFileSync(join(out, name + '.html'), 'utf8')), caseName)};
@@ -157,22 +170,29 @@ async function page(caseName, check, options = {}) {
     };
     try {
       await send('Page.enable');
-      await send('Page.addScriptToEvaluateOnNewDocument', {source: probe + inject});
+      const comparisonProbe = caseName.startsWith('comparison-')
+        ? 'Object.assign(readings,{deliveredRows:0,frames:0});' : '';
+      await send('Page.addScriptToEvaluateOnNewDocument', {source: probe + comparisonProbe + inject});
       await metrics(send);
       if (cold) await setFacts(send, cold);
       await send('Page.navigate', {url: server.url.href});
       await fixtureReady({evaluate}, name, '!!document.querySelector(\'[data-testid="marker"]\')');
       expect(await evaluate('document.readyState')).toBe('loading');
       const selection = await marks(evaluate);
-      expect(await marks(evaluate, ['width', 'marker'])).toEqual([
-        caseName === 'posture-only' ? null : '390', 'function platformTopologyChanged(){platformChanged();}',
-      ]);
+      if (!caseName.startsWith('comparison-')) {
+        expect(await marks(evaluate, ['width', 'marker'])).toEqual([
+          caseName === 'posture-only' ? null : '390', 'function platformTopologyChanged(){platformChanged();}',
+        ]);
+      }
       expect(selection).toEqual(fields.map((_, i) => {
         const selected = {'posture': [0], 'posture-only': [0], 'horizontal': [1], 'vertical': [2],
-          'width': [], 'compare': [], 'gated-topology': []}[caseName];
+          'width': [], 'compare': [], 'gated-topology': [], 'gated-topology-derived': []}[caseName] ??
+          (caseName.startsWith('comparison-') ? [] : undefined);
         return !selected || selected.includes(i) ? flat[i] : null;
       }));
-      expect(await visibility(evaluate)).toBe(cold?.some((fact, i) => fact !== flat[i]) ? 'hidden' : 'visible');
+      if (paint !== false) {
+        expect(await visibility(evaluate)).toBe(paint ?? (cold?.some((fact, i) => fact !== flat[i]) ? 'hidden' : 'visible'));
+      }
       const activated = beforeActivate ? await beforeActivate(evaluate, send, selection) : cold ?? selection;
       publication.pause = false;
       release();
@@ -426,53 +446,175 @@ async function presentationAcceptance(options = {}) {
 }
 test('a live topology pane and style match fresh publications including the return to flat', () => presentationAcceptance(), 30_000);
 
-test('records the comparison-only guard and delivery that await the runner reader', async () => {
-  for (const mode of ['release', 'dev']) {
-    const modes = [mode];
-    await expect(page('compare', async () => {}, {
-      modes,
-      beforeActivate: async (e, send, baked) => {
-        expect(await marks(e, ['comparison'])).toEqual(['Below three']);
-        await metrics(send, 'vertical');
-        await frames(e);
-        expect(await oracle(e)).toEqual(['continuous', '2', '1']);
-        if (await visibility(e) !== 'visible') throw Error('one and two columns paint the same comparison but the guard hid it');
-        return baked;
-      },
-    })).rejects.toThrow('one and two columns paint the same comparison but the guard hid it');
-    await expect(page('compare', async ({evaluate: e, send}) => {
-      const before = await getWork(e);
-      await metrics(send, 'vertical');
-      await frames(e);
-      expect(await oracle(e)).toEqual(['continuous', '2', '1']);
-      expect(await marks(e, ['comparison'])).toEqual(['Below three']);
-      if ((await getWork(e)).turns !== before.turns) throw Error('one to two columns delivered an unchanged comparison');
-    }, {modes})).rejects.toThrow('one to two columns delivered an unchanged comparison');
-  }
-});
+async function unchangedComparison(options = {}) {
+  const {paint = true, delivery = true, ...pageOptions} = options;
+  const twoColumns = async (e, send) => {
+    await metrics(send, 'vertical');
+    await frames(e);
+    expect(await oracle(e)).toEqual(['continuous', '2', '1']);
+    expect(await marks(e, ['comparison'])).toEqual(['Below three']);
+  };
+  await page('compare', async ({evaluate: e, send}) => {
+    if (!delivery) return;
+    const before = await getWork(e);
+    await twoColumns(e, send);
+    const work = delta(before, await getWork(e));
+    if (work.turns || work.deliveries || work.bindings || work.writes) {
+      throw Error('one to two columns delivered an unchanged comparison: ' + JSON.stringify(work));
+    }
+  }, {...pageOptions, beforeActivate: paint ? async (e, send, baked) => {
+    await twoColumns(e, send);
+    if (await visibility(e) !== 'visible') throw Error('one and two columns paint the same comparison but the guard hid it');
+    return baked;
+  } : undefined});
+}
 
-test('records the dormant resource gate that awaits projection dependencies', async () => {
-  const reason = 'a folded browser exposed the dormant measured width before activation';
+test('one and two columns show the same comparison before activation', () => unchangedComparison({delivery: false}));
+test('one and two columns deliver no unchanged comparison', () => unchangedComparison({paint: false}));
+
+const comparisonCases = () => JSON.parse(readFileSync(join(out, 'comparisons.json'), 'utf8'));
+async function compareTopology(entry, options = {}) {
+  const {name, axis, before, after, whole, retained} = entry;
+  const changed = [...flat];
+  changed[axis] = axis === 0 ? 'folded' : '2';
+  const ids = whole.flatMap((raw, i) => raw ? [`answer${i}`, `whole${i}`] : [`answer${i}`]);
+  const values = (answer, fact) => whole.flatMap(raw => [
+    answer ? 'yes' : 'no', ...(raw ? [fact] : []),
+  ]);
+  const baked = values(before, flat[axis]), next = values(after, changed[axis]);
+  const changedRows = whole.filter(raw => raw || before !== after).length;
+  const renders = whole.reduce((sum, raw) => sum + (raw ? 2 : Number(before !== after)), 0);
+  const writes = ids.filter((_, i) => baked[i] !== next[i]).length;
+  const drive = async (e, send, facts) => {
+    await setFacts(send, facts);
+    await frames(e);
+    expect(await oracle(e)).toEqual(facts);
+  };
+  await page(name, async ({evaluate: e, send, mode}) => {
+    expect(await marks(e, ids)).toEqual(baked);
+    expect(await e('document.querySelectorAll(\'[data-testid="row"]\').length')).toBe(retained);
+    const sweep = async (facts, expected) => {
+      const start = await getWork(e), at = performance.now();
+      await drive(e, send, facts);
+      const work = delta(start, await getWork(e));
+      if (work.turns !== Number(changedRows > 0) || work.deliveries !== Number(changedRows > 0) ||
+          work.deliveredRows !== changedRows) {
+        throw Error(`${name} delivered ${work.deliveredRows} rows in ${work.turns} turns, expected ${changedRows} rows`);
+      }
+      expect(work.frames).toBe(1);
+      expect(work.samples).toBe(whole.length);
+      expect(work.rowVisits).toBe(0);
+      expect(work.postureReads).toBe(Number(axis === 0));
+      expect(work.segmentReads).toBe(Number(axis !== 0));
+      if (work.bindings !== renders) {
+        throw Error(`${name} evaluated ${work.bindings} bindings, expected ${renders}`);
+      }
+      expect(work.writes).toBe(writes);
+      expect(await marks(e, ids)).toEqual(expected);
+      if (retained) console.info('TOPOLOGY_COMPARISON_WORK=' + JSON.stringify({name, mode, retained, ...work, ms:performance.now()-at}));
+    };
+    await sweep(changed, next);
+    if (retained) await sweep(flat, baked);
+  }, {...options, beforeActivate: async (e, send, initial) => {
+    expect(await marks(e, ids)).toEqual(baked);
+    await drive(e, send, changed);
+    const visible = await visibility(e) === 'visible';
+    if (visible !== (changedRows === 0)) throw Error(`${name} guard disagrees with the comparison answers`);
+    if (visible) expect(await marks(e, ids)).toEqual(next);
+    await drive(e, send, flat);
+    expect(await visibility(e)).toBe('visible');
+    return initial;
+  }});
+  if (!options.seed && (retained || name === 'comparison-1-Lt-3-one')) {
+    await page(name, async ({evaluate: e}) => {
+      expect(await marks(e, ids)).toEqual(next);
+    }, {...options, cold: changed, paint: changedRows ? 'hidden' : 'visible',
+      beforeActivate: async (e, _send, initial) => {
+        expect(await oracle(e)).toEqual(changed);
+        expect(await marks(e, ids)).toEqual(baked);
+        return initial;
+      },
+    });
+  }
+}
+
+for (const [axis, field] of fields.entries()) {
+  test(`constant comparisons of ${field} match the runner's answers`, async () => {
+    const cases = comparisonCases().filter(c => c.axis === axis && !c.retained);
+    expect(cases.length).toBe(96);
+    const failures = [];
+    for (const entry of cases) {
+      try {
+        await compareTopology(entry);
+      } catch (error) {
+        failures.push(`${entry.name}: ${error.message}`);
+      }
+    }
+    expect(failures).toEqual([]);
+  }, 120_000);
+}
+
+test('four declarations deliver only changed keys beside 8 and 64 retained rows', async () => {
+  const cases = comparisonCases().filter(c => c.retained);
+  expect(cases.length).toBe(4);
+  for (const entry of cases) await compareTopology(entry);
+}, 30_000);
+
+test('topology comparison checks refuse wrong keys and unrelated binding work in both modes', async () => {
+  const cases = comparisonCases();
+  const key = (from, to) => html => activationSeed(html, `JSON.stringify([${from}])`, `JSON.stringify([${to}])`);
   for (const mode of ['release', 'dev']) {
-    const modes = [mode];
-    const fold = async (e, send, baked) => {
-      expect(await marks(e, ['width', 'measured'])).toEqual(['390', '0']);
+    for (const [suffix, seed, reason] of [
+      ['3-one', html => once(html, 'if((v[0]<3)!==true)document.head.append(guard)',
+        'if(v[0]!==1)document.head.append(guard)'), 'guard disagrees with the comparison answers'],
+      ['3-one', key('v[0]<3', 'v[0]'), 'delivered 1 rows in 1 turns, expected 0 rows'],
+      ['2-one', key('v[0]<2', ''), 'delivered 0 rows in 0 turns, expected 1 rows'],
+      ['3-whole', key('v[0]', 'v[0]<3'), 'delivered 0 rows in 0 turns, expected 1 rows'],
+      ['3-mixed-eight', html => activationSeed(html, 'continue;if(first||row.platform.key(value)',
+        'continue;platformLatest.set(index,value);if(first||row.platform.key(value)'),
+      'evaluated 6 bindings, expected 4'],
+    ]) {
+      const entry = cases.find(c => c.name === `comparison-1-Lt-${suffix}`);
+      await expect(compareTopology(entry, {seed, modes: [mode]})).rejects.toThrow(reason);
+      console.info('TOPOLOGY_COMPARISON_SEED_REFUSED=' + JSON.stringify({mode, name: entry.name, reason}));
+    }
+  }
+}, 30_000);
+
+const folded = ['folded', '1', '1'];
+async function gatedPaint(name, coldStart, options = {}) {
+  await page(name, async ({evaluate: e}) => {
+    expect(await marks(e, ['width', 'measured'])).toEqual(['390', '390']);
+    expect(await visibility(e)).toBe('visible');
+  }, {...options, cold: coldStart ? folded : undefined, paint: false, beforeActivate: async (e, send, baked) => {
+    expect(await marks(e, ['width', 'measured'])).toEqual(['390', '0']);
+    if (!coldStart) {
+      expect(await visibility(e)).toBe('visible');
       await posture(send, 'folded');
       await frames(e);
-      expect(await oracle(e)).toEqual(['folded', '1', '1']);
-      return baked;
-    };
-    await expect(page('gated-topology', async () => {}, {
-      modes,
-      beforeActivate: async (e, send, baked) => {
-        await fold(e, send, baked);
-        if (await visibility(e) !== 'hidden') throw Error(reason);
-        return baked;
-      },
-    })).rejects.toThrow(reason);
-    await page('gated-topology', async ({evaluate: e}) => {
-      expect(await marks(e, ['width', 'measured'])).toEqual(['390', '390']);
-    }, {modes, beforeActivate: fold});
+    }
+    expect(await oracle(e)).toEqual(folded);
+    if (await visibility(e) !== 'hidden') throw Error('a folded browser exposed the dormant measured width before activation');
+    return baked;
+  }});
+}
+
+for (const mode of ['release', 'dev']) {
+  test(`a viewport resource gate prevents dormant first paint in ${mode}`, async () => {
+    for (const name of ['gated-topology', 'gated-topology-derived']) {
+      for (const cold of [false, true]) {
+        await gatedPaint(name, cold, {modes: [mode]});
+      }
+    }
+  });
+}
+
+test('omitting a reachable resource gate fails the paused first-paint check in both modes', async () => {
+  const seed = html => once(html, '||(v[1]==="folded")!==false', '');
+  const reason = 'a folded browser exposed the dormant measured width before activation';
+  for (const mode of ['release', 'dev']) {
+    await expect(gatedPaint('gated-topology', true, {seed, modes: [mode]})).rejects.toThrow(reason);
+    console.info('TOPOLOGY_GATE_SEED_REFUSED=' + JSON.stringify({mode, reason}));
   }
 });
 

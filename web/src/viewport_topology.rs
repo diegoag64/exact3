@@ -2,8 +2,8 @@
 
 use super::{quote, value, viewport_size, Checked, Plan};
 use exact_runner::{
-    viewport::Viewport,
-    viewport_reads::{Constant, Media, Reads},
+    viewport::{Pointer, Viewport},
+    viewport_reads::{Constant, Reads},
 };
 
 #[derive(Clone, Copy)]
@@ -111,6 +111,29 @@ impl Watches {
     }
 }
 
+fn pointer_difference(reads: &Reads, baked: Viewport) -> Option<String> {
+    if !reads.reads("pointer") {
+        return None;
+    }
+    let comparisons = reads.comparisons_for("pointer");
+    let queries = [Pointer::Fine, Pointer::Coarse, Pointer::None]
+        .into_iter()
+        .filter(|&pointer| {
+            comparisons
+                .as_ref()
+                .map_or(pointer != baked.preferences.pointer, |tests| {
+                    let mut sample = baked;
+                    sample.preferences.pointer = pointer;
+                    tests
+                        .iter()
+                        .any(|test| test.holds(&sample) != test.holds(&baked))
+                })
+        })
+        .map(|pointer| format!("(pointer: {})", pointer.keyword()))
+        .collect::<Vec<_>>();
+    (!queries.is_empty()).then(|| queries.join(","))
+}
+
 /// Hide the mount only while the measured answers differ from the snapshot.
 pub(crate) fn paint_guard(
     plan: &Plan,
@@ -125,16 +148,8 @@ pub(crate) fn paint_guard(
     let all = Reads::of(plan);
     let reads = painted.unwrap_or(&all);
     let topology = Watches::new(reads);
-    if topology.is_empty() {
-        let pointer_only =
-            crate::viewport_pointer::declared(plan) && !all.reads("width") && !all.reads("height");
-        let topology_unpainted =
-            !Watches::new(&all).is_empty() && !reads.reads("width") && !reads.reads("height");
-        if pointer_only || topology_unpainted {
-            return Ok(String::new());
-        }
-    }
     let baked = Viewport::default();
+    let pointer = pointer_difference(reads, baked);
     let mut differences = Vec::new();
     let mut inputs = Vec::new();
     for (field, size) in [("width", baked.width), ("height", baked.height)] {
@@ -147,7 +162,7 @@ pub(crate) fn paint_guard(
             for m in media {
                 differences.push(format!(
                     "({})!=={}",
-                    viewport_comparison(&m, &input)?,
+                    viewport_comparison(m.op, &m.constant, &input)?,
                     m.holds(&baked)
                 ));
             }
@@ -155,7 +170,10 @@ pub(crate) fn paint_guard(
             differences.push(format!("{input}!=={size}"));
         }
     }
-    let resize = !inputs.is_empty() || topology.is_empty();
+    let resize = !inputs.is_empty();
+    if !resize && topology.is_empty() && pointer.is_none() {
+        return Ok(String::new());
+    }
     let mut inputs: Vec<_> = inputs.into_iter().map(str::to_owned).collect();
     let mut valid = if topology.is_empty() {
         "v.every(n=>Number.isInteger(n)&&n>=0)".into()
@@ -168,8 +186,18 @@ pub(crate) fn paint_guard(
         let input = format!("v[{}]", inputs.len());
         inputs.push(field.read());
         write!(valid, "&&{}", field.valid(&input)).unwrap();
-        let baked = baked.field(field.name()).expect("admitted viewport fact");
-        differences.push(format!("{input}!=={}", value(&baked)?));
+        if let Some(comparisons) = reads.comparisons_for(field.name()) {
+            for comparison in comparisons {
+                differences.push(format!(
+                    "({})!=={}",
+                    viewport_comparison(comparison.op, &comparison.constant, &input)?,
+                    comparison.holds(&baked)
+                ));
+            }
+        } else {
+            let baked = baked.field(field.name()).expect("admitted viewport fact");
+            differences.push(format!("{input}!=={}", value(&baked)?));
+        }
     }
     if !topology.is_empty() {
         valid = format!("({valid})");
@@ -178,34 +206,53 @@ pub(crate) fn paint_guard(
     let mut close = String::new();
     topology.install(&mut install, "check");
     topology.close(&mut close);
+    if let Some(query) = pointer {
+        use std::fmt::Write;
+        write!(
+            install,
+            "const pointer=matchMedia({});pointer.addEventListener('change',check);",
+            quote(&query)
+        )
+        .unwrap();
+        differences.push("pointer.matches".into());
+        close.push_str("pointer.removeEventListener('change',check);");
+    }
     if resize {
         install.push_str("addEventListener('resize',check);");
         close.push_str("removeEventListener('resize',check);");
     }
-    let inputs = inputs.join(",");
-    let condition = if differences.is_empty() {
-        "false".into()
+    let sample = if inputs.is_empty() {
+        String::new()
     } else {
-        differences.join("||")
+        format!("const v=[{}];if(!{valid})return;", inputs.join(","))
     };
+    let condition = differences.join("||");
     let guard = format!(
-        "<script>(()=>{{const root=document.currentScript.parentElement,guard=document.createElement('style');guard.dataset.exactViewportPending='';guard.textContent='@media screen{{body,body *{{visibility:hidden!important}}}}';const check=()=>{{const v=[{inputs}];if(!{valid})return;if({condition})document.head.append(guard);else guard.remove();}},reveal=()=>{{guard.remove();clearTimeout(timer);{close}removeEventListener('error',reveal);delete root._viewportReveal;}},timer=setTimeout(reveal,1000);root._viewportReveal=reveal;addEventListener('error',reveal);{install}check();document.currentScript.remove();}})();</script>"
+        "<script>(()=>{{const root=document.currentScript.parentElement,guard=document.createElement('style');guard.dataset.exactViewportPending='';guard.textContent='@media screen{{body,body *{{visibility:hidden!important}}}}';const check=()=>{{{sample}if({condition})document.head.append(guard);else guard.remove();}},reveal=()=>{{guard.remove();clearTimeout(timer);{close}removeEventListener('error',reveal);delete root._viewportReveal;}},timer=setTimeout(reveal,1000);root._viewportReveal=reveal;addEventListener('error',reveal);{install}check();document.currentScript.remove();}})();</script>"
     );
     Ok(guard)
 }
 
-pub(super) fn viewport_comparison(media: &Media, input: &str) -> Checked<String> {
+pub(super) fn viewport_comparison(
+    opcode: exact_plan::Opcode,
+    constant: &Constant,
+    input: &str,
+) -> Checked<String> {
     use exact_plan::Opcode::*;
-    let op = match media.op {
+    let op = match opcode {
         Lt => "<",
         Le => "<=",
         Gt => ">",
         Ge => ">=",
         Eq => "===",
         Ne => "!==",
-        _ => return Err("viewport comparison has no web operator; use a size comparison".into()),
+        _ => {
+            return Err(
+                "viewport comparison has no web operator; use <, <=, >, >=, == or !=".into(),
+            )
+        }
     };
-    let constant = match &media.constant {
+    let constant = match constant {
         Constant::Number(v) => v.to_string(),
         Constant::Str(v) => quote(v),
         Constant::Bool(v) => v.to_string(),
