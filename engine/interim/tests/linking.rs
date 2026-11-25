@@ -121,8 +121,16 @@ fn cargo_at(root: &Path, target: &Path, canvas: bool) -> Command {
     cargo
 }
 
+/// The hourly tier refuses a nested build whose output directory is outside the row's own.
+fn scratch_parent(root: &Path) -> PathBuf {
+    std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
+        .map_or_else(|| root.join("target"), PathBuf::from)
+}
+
 fn archive_main(root: &Path, main: &str) -> tempfile::TempDir {
-    let control = tempfile::tempdir_in(root.join("target")).unwrap();
+    let parent = scratch_parent(root);
+    std::fs::create_dir_all(&parent).unwrap();
+    let control = tempfile::tempdir_in(parent).unwrap();
     let mut archive = Command::new("git")
         .current_dir(root)
         .args(["archive", main])
@@ -169,8 +177,7 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
         .unwrap();
     assert!(main.status.success(), "resolve the main control revision");
     let main = String::from_utf8(main.stdout).unwrap();
-    let target = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
-        .map_or_else(|| root.join("target"), PathBuf::from);
+    let target = scratch_parent(&root);
     let mut build = cargo_at(&root, &target, false);
     build.args([
         "build",
@@ -351,8 +358,7 @@ fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::copy(root.join(examples).join(file), target).unwrap();
     }
-    let target = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
-        .map_or_else(|| root.join("target"), PathBuf::from);
+    let target = scratch_parent(&root);
     let build = |root: &Path, target: &Path| {
         let mut build = cargo_at(root, target, false);
         build.args([
