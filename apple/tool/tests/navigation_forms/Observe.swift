@@ -841,11 +841,11 @@ final class Observe: XCTestCase {
     }
 
     @MainActor
-    private func recordBack(_ app: XCUIApplication) async throws -> [[Double]] {
+    private func recordBack(_ tap: () throws -> Void) async throws -> [[Double]] {
         let started: Bool = try await control("record-back")
         try require(started, "recording", "The display recorder must start before the tap")
         do {
-            try tapNativeBack(app)
+            try tap()
             try await Task.sleep(for: .milliseconds(450))
         } catch {
             let _: [[Double]]? = try? await control("read-back")
@@ -854,8 +854,9 @@ final class Observe: XCTestCase {
         return try await control("read-back")
     }
 
-    private func popMotion(_ frames: [[Double]]) throws -> (milliseconds: Double, travel: Double) {
-        try require(frames.first.map { $0[1] > 0.85 } == true, "pop-start", "The recording did not start on the red visit")
+    private func popMotion(_ frames: [[Double]], covered: Bool = false) throws -> (milliseconds: Double, travel: Double) {
+        try require(frames.first.map { covered ? $0[2] < 0.03 : $0[1] > 0.85 } == true,
+                    "pop-start", "Expected the leaving visit before the tap")
         guard let mixed = frames.firstIndex(where: { $0[1] > 0.03 && $0[2] > 0.03 }),
               let finished = frames[mixed...].firstIndex(where: { $0[1] < 0.03 && $0[2] > 0.80 }),
               finished >= mixed + 2 else {
@@ -870,40 +871,96 @@ final class Observe: XCTestCase {
 
     @MainActor
     func testCleanBackMatchesStockUIKitFrames() async throws {
+        enum Departure: String {
+            case stock
+            case clean = "clean Back"
+            case discard = "Discard"
+        }
         let settings: Settings = try await control("config")
-        for profile in settings.profiles where ["back-8-guard-control", "back-8-release", "back-8-skips-guarded-pop-animation"].contains(profile.name) {
+        let seeds = [
+            "back-8-skips-guarded-pop-animation": ("skips-guarded-pop-animation", "pop-animation"),
+            "pop-photo-seed": ("clears-departing-image", "pop-photo"),
+            "pop-backing-seed": ("keeps-outgoing-backing", "pop-backing"),
+        ]
+        let controls = ["back-8-guard-control", "back-8-release", "frames-development", "frames-release"]
+        for profile in settings.profiles where controls.contains(profile.name) || seeds[profile.name] != nil {
             do {
-                let seed = profile.name.hasSuffix("skips-guarded-pop-animation") ? "skips-guarded-pop-animation" : ""
+                let (seed, expected) = seeds[profile.name] ?? ("", "")
                 let app = XCUIApplication(bundleIdentifier: profile.identifier)
                 app.launchArguments = ["--applier-seed", seed]
-                func pop(guarded: Bool) async throws -> [[Double]] {
+                func pop(_ departure: Departure) async throws -> [[Double]] {
                     app.launch()
                     defer { app.terminate() }
                     try press(app, "Retain visits", "pop-setup")
                     try visible(app.staticTexts["Visit 7"], "pop-setup", "The top visit was not presented")
-                    try press(app, "Unrelated", "pop-setup")
-                    try visible(app.staticTexts["Quiet 1"], "pop-setup", "The guard did not become clean")
-                    if !guarded {
+                    if departure != .discard {
+                        try press(app, "Unrelated", "pop-setup")
+                        try visible(app.staticTexts["Quiet 1"], "pop-setup", "The guard did not become clean")
+                    }
+                    if departure == .stock {
                         try press(app, "Clear guard", "pop-setup")
                         try visible(app.staticTexts["Guard cleared"], "pop-setup", "UIKit did not regain its Back action")
                     }
-                    let frames = try await recordBack(app)
+                    if departure == .discard {
+                        try tapNativeBack(app)
+                        let shown = try await waitForPresentation(app, previous: app.staticTexts["Visit 6"].firstMatch)
+                        try require(shown, "guarded-sheet", "Dirty Back did not present its choices")
+                        try visible(app.sheets.staticTexts["Stay on this visit?"], "guarded-sheet", "UIKit did not show the discard sheet")
+                    }
+                    let frames = try await recordBack {
+                        if departure == .discard { try press(app, "Discard changes", "discard-choice") }
+                        else { try tapNativeBack(app) }
+                    }
                     try visible(app.staticTexts["Visit 6"], "pop-destination", "Back did not show the previous visit")
                     return frames
                 }
-                let stock = try await popMotion(pop(guarded: false))
-                print("NAVIGATION FORMS STOCK POP \(profile.name): \(stock)")
-                let frames = try await pop(guarded: true)
+                func photoWidth(_ frames: [[Double]]) throws -> Double {
+                    let exposed = frames.filter { $0[1] > 0.32 && $0[2] > 0.08 }
+                    try require(!exposed.isEmpty, "pop-photo", "No frames expose both the outgoing photo and destination")
+                    return exposed.map { $0[4] }.min()!
+                }
+                app.launchArguments += ["--url", "exact3:///visit/6"]
+                app.launch()
+                let cold: Double
                 do {
-                    let guarded = try popMotion(frames)
-                    let tolerance = max(80, stock.milliseconds * 0.25)
-                    try require(abs(guarded.milliseconds - stock.milliseconds) <= tolerance
-                        && abs(guarded.travel - stock.travel) <= 0.10,
-                        "pop-animation", "Guarded pop \(guarded) differs from stock pop \(stock)")
-                    try require(seed.isEmpty, "escaped-seed", "The unanimated pop passed the outside comparison")
-                    print("NAVIGATION FORMS POP FRAMES \(profile.name): stock \(stock), guarded \(guarded), tolerance \(tolerance) ms")
-                } catch let finding as Finding where finding.code == "pop-animation" && !seed.isEmpty {
-                    print("NAVIGATION FORMS SEED unanimated pop refused: \(finding)")
+                    defer { app.terminate() }
+                    try visible(app.staticTexts["Visit 6"], "pop-backing", "The cold destination did not mount")
+                    let frames = try await recordBack {}
+                    cold = frames.last![5]
+                }
+                app.launchArguments.removeLast(2)
+                XCTAssertGreaterThan(cold, 0.85, "The cold destination does not show the authored backing")
+                let stockFrames = try await pop(.stock)
+                print("NAVIGATION FORMS POP START \(profile.name): \(stockFrames.first!)")
+                let stock = try popMotion(stockFrames)
+                let loaded = stockFrames.first![4], stockPhoto = try photoWidth(stockFrames)
+                try require(loaded > 0.20 && stockPhoto > 0.16, "pop-photo",
+                            "Stock Back did not expose the loaded photo: before \(loaded), sliding \(stockPhoto)")
+                print("NAVIGATION FORMS STOCK POP \(profile.name): \(stock)")
+                for departure in [Departure.clean, .discard] {
+                    do {
+                        let frames = try await pop(departure)
+                        let guarded = try popMotion(frames, covered: departure == .discard)
+                        let photo = try photoWidth(frames)
+                        print("NAVIGATION FORMS POP PHOTO \(profile.name) \(departure.rawValue): stock before \(loaded), stock sliding \(stockPhoto), guarded sliding \(photo)")
+                        let exposed = frames.filter { $0[1] > 0.10 && $0[2] > 0.18 }
+                        let sliding = exposed.map { $0[5] }.min() ?? 0
+                        let settled = frames.last![5]
+                        print("NAVIGATION FORMS POP BACKING \(profile.name) \(departure.rawValue): cold \(cold), sliding \(sliding), settled \(settled)")
+                        try require(photo >= stockPhoto - 0.08, "pop-photo", "The outgoing photo disappeared during \(departure.rawValue)")
+                        try require(sliding > 0.8 && abs(settled - cold) < 0.10, "pop-backing",
+                                    "The authored backing differs from the cold destination during or after the pop")
+                        let tolerance = max(80, stock.milliseconds * 0.25)
+                        try require(abs(guarded.milliseconds - stock.milliseconds) <= tolerance
+                            && abs(guarded.travel - stock.travel) <= 0.10,
+                            "pop-animation", "Guarded pop \(guarded) differs from stock pop \(stock)")
+                        try require(seed.isEmpty, "escaped-seed", "\(seed) passed the outside comparison")
+                        print("NAVIGATION FORMS POP FRAMES \(profile.name) \(departure.rawValue): stock \(stock), guarded \(guarded), tolerance \(tolerance) ms")
+                    } catch let finding as Finding where finding.code == expected {
+                        print("NAVIGATION FORMS SEED \(seed) \(departure.rawValue) refused: \(finding)")
+                    } catch {
+                        XCTFail("\(profile.name) \(departure.rawValue): \(error)")
+                    }
                 }
             } catch {
                 XCTFail("\(profile.name): \(error)")
@@ -922,7 +979,7 @@ final class Observe: XCTestCase {
             defer { app.terminate() }
             try press(app, "Retain visits", "pop-setup")
             try visible(app.staticTexts["Visit 7"], "pop-setup", "The dirty visit was not presented")
-            let frames = try await recordBack(app)
+            let frames = try await recordBack { try tapNativeBack(app) }
             try require(frames.first.map { $0[1] > 0.85 } == true, "pop-start", "No red source frame before the dirty Back")
             let exposed = frames.filter { $0[2] > 0.10 }.count
             if seeded {
@@ -954,6 +1011,38 @@ final class Observe: XCTestCase {
             _ = try chooseDiscard(app, keep: true)
             try values(app, "Retained draft", "3")
             print("NAVIGATION FORMS REPLACED OUTLET \(profile.name) the retained Back action ran")
+        }
+    }
+
+    @MainActor
+    func testGuardedVisitMovesBetweenOutlets() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where profile.name.hasPrefix("moved-") {
+            let app = XCUIApplication(bundleIdentifier: profile.identifier)
+            app.launchArguments = ["--dialog-command-witness", profile.name]
+            if profile.name == "moved-seed" { app.launchArguments += ["--applier-seed", "stages-retained-pop"] }
+            app.launch()
+            defer { app.terminate() }
+            do {
+                try press(app, "Show visit", "move-visit")
+                let moving = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Moving visit ")).firstMatch
+                try visible(moving, "move-visit", "The guarded visit did not appear in the first outlet")
+                let visit = String(moving.label.dropFirst("Moving visit ".count))
+                try require(UInt64(visit) != nil, "move-visit", "The detail must expose its visit identity")
+                try press(app, "Move visit", "move-visit")
+                let moved = app.staticTexts["Moved visit " + visit]
+                let root = app.staticTexts["First outlet root"]
+                try visible(root, "move-visit", "The first outlet did not settle on its root")
+                try visible(moved, "move-visit", "The same visit did not appear in the second outlet")
+                try press(app, "Check visit", "move-visit")
+                try visible(app.staticTexts["Visit settled"], "move-visit", "The moved visit did not handle input")
+                print("NAVIGATION FORMS MOVED VISIT \(profile.name): visit \(visit) responds from the second outlet")
+            } catch let finding as Finding where profile.name == "moved-seed" && finding.code == "move-visit"
+                && finding.description == "The first outlet did not settle on its root" {
+                print("NAVIGATION FORMS SEED stages-retained-pop refused: \(finding)")
+            } catch {
+                XCTFail("\(profile.name): \(error)")
+            }
         }
     }
 
@@ -1005,6 +1094,8 @@ final class Observe: XCTestCase {
             try visible(current, "guarded-destination", "Guarded Back did not return to \(previousVisit)")
             try require(current.isHittable, "guarded-destination", "The previous visit is still covered")
             try require(!app.sheets.firstMatch.exists, "unguarded-back", "UIKit Back called the removed guard")
+            try press(app, "Unrelated", "guarded-settlement")
+            try visible(app.staticTexts["Quiet 2"], "guarded-settlement", "The destination did not accept its next turn")
         }
     }
 

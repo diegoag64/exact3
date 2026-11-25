@@ -23,7 +23,13 @@ struct Reading {
     guard_stack: usize,
     guard_retained: usize,
     guard_micros: f64,
+    pop_visits: usize,
+    pop_attachments: usize,
+    pop_removed_attachments: usize,
+    pop_layer_reads: usize,
+    pop_retire_micros: f64,
     guard_pop_ms: u32,
+    pop_staged: usize,
 }
 
 fn one_acknowledgement() -> usize {
@@ -69,6 +75,12 @@ fn within_guard_bound(readings: &[Reading], retained: usize) -> Result<()> {
         if row.guard_checks > row.guard_rows || row.guard_updates > row.guard_checks {
             return Err(format!("back guards inspected retained entries: {row:?}").into());
         }
+        if row.pop_visits > 1
+            || row.pop_attachments != row.pop_removed_attachments
+            || row.pop_layer_reads > 16 * row.pop_removed_attachments
+        {
+            return Err(format!("Back pop repeated its retirement checks: {row:?}").into());
+        }
     }
     let expected_updates = 4;
     let updates = readings.iter().map(|row| row.guard_updates).sum::<usize>();
@@ -98,9 +110,13 @@ fn within_guard_bound(readings: &[Reading], retained: usize) -> Result<()> {
     if animated.len() != 1 {
         return Err(format!("expected one animated UIKit pop, saw {animated:?}").into());
     }
+    let pop = animated[0];
+    if pop.pop_visits != 1 || pop.pop_attachments == 0 || pop.pop_layer_reads == 0 {
+        return Err(format!("Back pop did not retire the outgoing content: {pop:?}").into());
+    }
     eprintln!(
-        "UIKit pop at {retained} visits: {} ms",
-        animated[0].guard_pop_ms
+        "UIKit pop at {retained} visits: {} ms, {} retired visit, {} checks for {} removed attachments, {} layer reads, {:.3} µs",
+        pop.guard_pop_ms, pop.pop_visits, pop.pop_attachments, pop.pop_removed_attachments, pop.pop_layer_reads, pop.pop_retire_micros
     );
     Ok(())
 }
@@ -121,6 +137,165 @@ fn image_dialog_commands_follow_the_applied_publication() -> Result<()> {
 #[ignore = "runs image dialog products with optional inputs on a dedicated simulator"]
 fn image_dialog_commands_with_a_clock_and_scroller() -> Result<()> {
     check_dialog_commands(true, true)
+}
+
+#[test]
+#[ignore = "compares guarded Back pixels on a dedicated simulator"]
+fn guarded_back_matches_stock_frames() -> Result<()> {
+    let scratch = super::Scratch::create()?;
+    build::prebuild(true)?;
+    let source = super::products::guarded_source(&scratch.0, 8)?;
+    let device = exact_session_ios::IsolatedSimulator::create(
+        &scratch.0,
+        "guarded-back-frames",
+        &scratch.0,
+        "org.exact.skeleton.back-guards-8",
+    )?;
+    let release = super::products::guard_product(&source, 8, false)?;
+    let development = super::products::guard_product(&source, 8, true)?;
+    for product in [&release, &development] {
+        super::journey::install(device.id(), &product.bundle)?;
+    }
+    super::journey::check(
+        device.id(),
+        &[
+            ("back-8-release", &release.identifier),
+            ("back-8-guard-control", &development.identifier),
+            ("pop-photo-seed", &development.identifier),
+            ("pop-backing-seed", &development.identifier),
+        ],
+        &scratch.0,
+    )
+}
+
+#[test]
+#[ignore = "moves a retained guarded visit on an owned simulator"]
+fn guarded_visits_move_between_outlets() -> Result<()> {
+    let scratch = super::Scratch::create()?;
+    build::prebuild(true)?;
+    let source = scratch.0.join("moved-guard.contract");
+    fs::write(&source, include_str!("moved_guard.contract")).map_err(|error| error.to_string())?;
+    let device = exact_session_ios::IsolatedSimulator::create(
+        &scratch.0,
+        "guarded-outlets",
+        &scratch.0,
+        "org.exact.skeleton.moved-guard",
+    )?;
+    let product = |development| {
+        build::build_app_from(
+            Options {
+                simulator: true,
+                development,
+                reference: false,
+            },
+            "moved-guard",
+            &source,
+        )
+    };
+    let release = product(false)?;
+    let development = product(true)?;
+    for product in [&release, &development] {
+        super::journey::install(device.id(), &product.bundle)?;
+    }
+    let profiles = [
+        ("moved-release", release.identifier.as_str()),
+        ("moved-development", development.identifier.as_str()),
+        ("moved-seed", development.identifier.as_str()),
+    ];
+    let directory = simctl(&[
+        "get_app_container",
+        device.id(),
+        &development.identifier,
+        "data",
+    ])?;
+    let journey = super::journey::check(device.id(), &profiles, &scratch.0);
+    let mut failures = Vec::new();
+    if let Err(error) = journey {
+        failures.push(error.to_string());
+    }
+    for (name, _) in profiles.iter().skip(1) {
+        let witness = std::path::Path::new(&directory)
+            .join("Documents")
+            .join(name);
+        let result = (|| -> Result<()> {
+            let contents = fs::read(&witness).map_err(|e| format!("read {witness:?}: {e}"))?;
+            let rows: Vec<Reading> =
+                serde_json::from_slice(&contents).map_err(|e| e.to_string())?;
+            let guarded = rows.iter().map(|row| row.guard_updates).sum::<usize>();
+            let staged = rows.iter().map(|row| row.pop_staged).sum::<usize>();
+            eprintln!("Guarded visit moves: {guarded} guard updates, {staged} staged pops");
+            if guarded == 0 || staged != usize::from(*name == "moved-seed") {
+                return Err(
+                    format!("{name}: a retained visit must move without an animated pop").into(),
+                );
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            failures.push(error.to_string());
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n").into())
+    }
+}
+
+#[test]
+#[ignore = "counts removal work and refuses duplicate checks on an owned simulator"]
+fn guarded_pop_retirement_checks_use_removed_attachments() -> Result<()> {
+    let scratch = super::Scratch::create()?;
+    build::prebuild(true)?;
+    let device = exact_session_ios::IsolatedSimulator::create(
+        &scratch.0,
+        "guarded-retirement",
+        &scratch.0,
+        "org.exact.skeleton.back-guards",
+    )?;
+    let mut profiles = Vec::new();
+    let mut witnesses = Vec::new();
+    for retained in [8, 64] {
+        let source = super::products::guarded_source(&scratch.0, retained)?;
+        let product = super::products::guard_product(&source, retained, true)?;
+        super::journey::install(device.id(), &product.bundle)?;
+        let directory = simctl(&[
+            "get_app_container",
+            device.id(),
+            &product.identifier,
+            "data",
+        ])?;
+        let documents = std::path::Path::new(&directory).join("Documents");
+        for (profile, mode) in [
+            ("work-control", "guard-control"),
+            (
+                "duplicates-pop-attachment-check",
+                "duplicates-pop-attachment-check",
+            ),
+        ] {
+            let name = format!("back-{retained}-{profile}");
+            witnesses.push((retained, mode, documents.join(&name)));
+            profiles.push((name, product.identifier.clone()));
+        }
+    }
+    let profiles: Vec<_> = profiles
+        .iter()
+        .map(|(name, id)| (name.as_str(), id.as_str()))
+        .collect();
+    super::journey::check(device.id(), &profiles, &scratch.0)?;
+    let failures: Vec<_> = witnesses
+        .into_iter()
+        .filter_map(|(retained, mode, path)| {
+            check_witness(retained, mode, &path)
+                .err()
+                .map(|error| format!("{mode}, {retained} retained: {error}"))
+        })
+        .collect();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n").into())
+    }
 }
 
 fn check_dialog_commands(companion: bool, clock: bool) -> Result<()> {
@@ -236,38 +411,17 @@ fn check_dialog_commands(companion: bool, clock: bool) -> Result<()> {
     }
     if companion && !clock {
         for retained in [8, 64] {
-            let anchor = "    nav = push(nav, \"/visit/1\")";
-            let mut pushes = String::from("    let visits0 = nav\n");
-            for n in 1..retained {
-                pushes.push_str(&format!(
-                    "    let visits{n} = push(visits{}, \"/visit/{n}\")\n",
-                    n - 1
-                ));
-            }
-            pushes.push_str(&format!("    nav = visits{}", retained - 1));
-            let fixture = super::products::replace_once(
-                include_str!("back_guards.contract"),
-                anchor,
-                &pushes,
-            )?;
-            let source = scratch.0.join(format!("back-{retained}.contract"));
-            fs::write(&source, fixture).map_err(|error| error.to_string())?;
+            let source = super::products::guarded_source(&scratch.0, retained)?;
             for development in [false, true] {
-                let product = build::build_app_from(
-                    Options {
-                        simulator: true,
-                        development,
-                        reference: false,
-                    },
-                    &format!("back-guards-{retained}"),
-                    &source,
-                )?;
+                let product = super::products::guard_product(&source, retained, development)?;
                 install(&product)?;
                 let modes: &[&str] = if development {
                     &[
                         "guard-control",
                         "walks-retained-back-guards",
                         "skips-guarded-pop-animation",
+                        "rechecks-pop-content",
+                        "duplicates-pop-attachment-check",
                         "pops-before-back-guard",
                     ]
                 } else {
@@ -279,6 +433,8 @@ fn check_dialog_commands(companion: bool, clock: bool) -> Result<()> {
                         witnesses.push((retained, *mode, documents(&product)?.join(&name)));
                     }
                     if retained == 8 && *mode == "guard-control" {
+                        profiles.push(("pop-photo-seed".into(), product.identifier.clone()));
+                        profiles.push(("pop-backing-seed".into(), product.identifier.clone()));
                         let duplicate = format!("back-{retained}-replays-completed-back");
                         for profile in [&name, &duplicate] {
                             witnesses.push((
@@ -409,12 +565,24 @@ fn check_witness(retained: usize, mode: &str, witness: &std::path::Path) -> Resu
                 );
             }
         }
-        "walks-retained-back-guards" | "skips-guarded-pop-animation" => {
-            let expected = if mode == "walks-retained-back-guards" {
-                "back guards inspected retained entries"
-            } else {
-                "expected one animated UIKit pop"
+        "walks-retained-back-guards"
+        | "skips-guarded-pop-animation"
+        | "rechecks-pop-content"
+        | "duplicates-pop-attachment-check" => {
+            let expected = match mode {
+                "walks-retained-back-guards" => "back guards inspected retained entries",
+                "rechecks-pop-content" | "duplicates-pop-attachment-check" => {
+                    "Back pop repeated its retirement checks"
+                }
+                _ => "expected one animated UIKit pop",
             };
+            if mode == "duplicates-pop-attachment-check" {
+                require!(
+                    readings.iter().all(|row| row.pop_visits <= 1
+                        && row.pop_layer_reads <= 16 * row.pop_attachments),
+                    "the caller seed must still satisfy the previous bound"
+                );
+            }
             let error = within_guard_bound(&readings, retained)
                 .err()
                 .ok_or("Back guard seed escaped")?;

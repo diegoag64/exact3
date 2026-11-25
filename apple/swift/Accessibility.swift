@@ -1,4 +1,71 @@
 import UIKit
+#if AUTHORED_INERT
+extension SessionView {
+    func inertGateProjection(_ scene: Snapshot, _ roots: [UInt32]?) -> ([UInt32], (UInt32) -> Bool, (UInt32) -> Bool) {
+        guard let roots, !roots.isEmpty else { return ([], scene.inert, scene.inert) }
+        let extra = seeded("visits-retained-inert-gates")
+        let starts = extra ? scene.all : roots
+        var pending = starts.reversed().map { ($0, Optional<Bool>.none) }
+        var order: [UInt32] = [], resolved: [UInt32: Bool] = [:]
+        let repeats = seeded("walks-inert-ancestors")
+#if DEVELOPMENT
+        let observation = argument("--observe-status")
+        var reads = 0, ancestorQueries = 0
+#endif
+        func readAncestors(_ id: UInt32) -> Bool {
+#if DEVELOPMENT
+            ancestorQueries += 1
+#endif
+            return scene.inert(id)
+        }
+#if NAVIGATION
+        let entries = Set(scene.entries.map(\.node))
+#endif
+        while let (id, inherited) = pending.popLast() {
+            guard resolved[id] == nil else { continue }
+#if DEVELOPMENT
+            reads += 1
+#endif
+            guard let node = scene.node(id) else { continue }
+            let inert: Bool
+            if repeats || inherited == nil {
+                inert = readAncestors(id)
+            } else if inherited == true || node.flags & SceneFlag.authoredInert != 0 {
+                inert = true
+            } else {
+#if NAVIGATION
+                // UIKit admits push entries only. Entry roots can add scene-owned coverage.
+#if DEVELOPMENT
+                reads += 1
+#endif
+                let covered: ExactSceneCovered? = scene.row(id, .covered)
+                inert = covered?.whole == 1 || (entries.contains(id) && readAncestors(id))
+#else
+                inert = false
+#endif
+            }
+            resolved[id] = inert
+            order.append(id)
+#if DEVELOPMENT
+            reads += 1
+#endif
+            pending.append(contentsOf: scene.children(id).reversed().map { ($0, inert) })
+        }
+#if DEVELOPMENT
+        if let observation { NSLog("Exact status %@ gate-reads %ld %ld", observation, reads, ancestorQueries) }
+#endif
+        if seeded("misses-inert-gates") { return (order, scene.inert, scene.inert) }
+        let effective = { (id: UInt32) in resolved[id] ?? scene.inert(id) }
+#if DEVELOPMENT && STATUS_OBSERVATION
+        if seeded("keeps-rehold-gates") {
+            return (order, effective, { id in self.views[id] is UIControl && resolved[id] == true ? false : effective(id) })
+        }
+#endif
+        return (order, effective, effective)
+    }
+}
+#endif
+#if ACCESSIBILITY
 extension SessionView {
     func authored(_ id: UInt32) -> ExactSceneAuthored? { snapshot?.row(id, .authored) }
     func accessState(_ id: UInt32) -> UInt32 { authored(id)?.state ?? 0 }
@@ -15,7 +82,7 @@ extension SessionView {
         guard seeded("recreates-on-state"), views[id] != nil else { return false }
         return presentedStates[id].map { $0 != accessState(id) } ?? false
     }
-    func presentAccess(_ view: UIView, _ id: UInt32) {
+    func presentAccess(_ view: UIView, _ id: UInt32, inert: @autoclosure () -> Bool? = nil) {
         guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
         let role = snapshot.role(id), state = accessState(id)
         presentedStates[id] = state
@@ -46,7 +113,7 @@ extension SessionView {
             view.accessibilityViewIsModal = access.modal && !seeded("dialog-behind-reachable")
         }
 #if !ACCESSIBILITY_HIDDEN
-        view.accessibilityElementsHidden = snapshot.inert(id) || (state & SceneState.hidden != 0 && !seeded("hidden-reachable"))
+        view.accessibilityElementsHidden = (inert() ?? snapshot.inert(id)) || (state & SceneState.hidden != 0 && !seeded("hidden-reachable"))
 #endif
     }
     func accessibleTree(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
@@ -68,6 +135,7 @@ extension SessionView {
         return ids.flatMap { id -> [Any] in
             guard accessExposed(id, in: snapshot) else { return [] }
             let role = snapshot.role(id), children = { self.accessContent(snapshot.children(id), within: root, forAutomation: forAutomation) }
+            if role == .status && seeded("omits-released-status") { return [] }
             // UIKit owns the presented subtree. A sheet asks for its own contents.
             if nativeDialogOwnsAccessibility(id) { return id == root ? children() : [] }
             if role == .none {
@@ -126,6 +194,9 @@ extension SessionView {
 #if TEST_IDENTIFIERS
             if forAutomation && role.control { setContainerElements(element, children(), forAutomation: true) }
 #endif
+#if STATUS_OBSERVATION
+            if role == .status && !forAutomation && seeded("duplicates-voiceover-status") { return [element, element] }
+#endif
             return [element] + (role.control ? [] : children())
         }
     }
@@ -162,7 +233,7 @@ extension SessionView {
 #endif
     }
 #if STATUS_ANNOUNCEMENTS
-    func statusProjection(_ scene: Snapshot, _ revision: Revision, moved: [UInt32], entries: [UInt32]) -> () -> Void {
+    func statusProjection(_ scene: Snapshot, _ revision: Revision, moved: [UInt32], entries: [UInt32], inert: [UInt32]) -> ([UInt32]) -> Void {
         let inputs = revision.nodes.map(\.node) + revision.roles.map(\.node) + revision.texts.map(\.node)
         let gates = revision.roles.filter { row in
             (row.state & SceneState.hidden != 0) != accessHidden(row.node)
@@ -192,21 +263,51 @@ extension SessionView {
                 while parent >= 0 {
                     let ancestor = UInt32(parent)
                     guard (!accessHidden(ancestor) || seeded("hidden-reachable")), !scene.role(ancestor).control else { return nil }
+#if ALERTS
+                    if nativeDialogOwnsAccessibility(ancestor) && !seeded("announces-closed-dialog-status") {
+                        guard let controller = dialogues.controllers[ancestor], !(controller is UIAlertController),
+                              controller.presentingViewController != nil, !controller.isBeingDismissed,
+                              controller.viewIfLoaded?.window != nil else { return nil }
+                    }
+#endif
                     parent = scene.parent(ancestor)
                 }
             }
             return (node.generation, scene.text(id))
         }
         let before = scene.subtree(roots)
+#if AUTHORED_INERT
+        let tracksInert = !seeded("misses-inert-status")
+        let beforeInert = tracksInert && !inert.isEmpty ? scene.subtree(inert) : []
+        let previous = candidates(beforeInert.isEmpty ? before : before + beforeInert)
+#else
         let previous = candidates(before)
+#endif
         let prior = Dictionary(uniqueKeysWithValues: previous.compactMap { id in status(id).map { (id, $0) } })
-        return {
+        return { inertNodes in
             let repeatStatus = self.seeded("status-posts-every-revision")
             let after = scene.subtree(roots)
-            let visits = repeatStatus ? scene.all : candidates(after)
-#if DEVELOPMENT
+#if AUTHORED_INERT
+            let scope = tracksInert && !inertNodes.isEmpty ? after + inertNodes : after
+#else
+            let scope = after
+#endif
+            let visits = repeatStatus ? scene.all : candidates(scope)
+#if DEVELOPMENT || STATUS_OBSERVATION
             let observation = argument("--observe-status")
-            if let observation { NSLog("Exact status %@ work %ld %ld %ld %ld %ld", observation, inputs.count, before.count, previous.count, after.count, visits.count) }
+#endif
+#if STATUS_OBSERVATION
+            if let observation { self.observeStatusProjection(observation) }
+#endif
+#if DEVELOPMENT
+            if let observation {
+#if AUTHORED_INERT
+                NSLog("Exact status %@ work %ld %ld %ld %ld %ld", observation, inputs.count, before.count + beforeInert.count, previous.count, scope.count, visits.count)
+                NSLog("Exact status %@ inert %ld", observation, beforeInert.count + inertNodes.count)
+#else
+                NSLog("Exact status %@ work %ld %ld %ld %ld %ld", observation, inputs.count, before.count, previous.count, after.count, visits.count)
+#endif
+            }
 #endif
             for id in visits {
                 guard let (generation, text) = status(id), !text.isEmpty,
@@ -216,16 +317,20 @@ extension SessionView {
                 } else {
                     [.accessibilitySpeechQueueAnnouncement: true]
                 }
+#if STATUS_OBSERVATION && !STATUS_POST_OMITTED
+                UIAccessibility.post(notification: .announcement, argument: self.observeStatusArgument(observation, text, attributes))
+#elseif !STATUS_POST_OMITTED
                 UIAccessibility.post(notification: .announcement, argument: NSAttributedString(string: text, attributes: attributes))
 #if DEVELOPMENT
                 if let observation { NSLog("Exact status %@ post %@", observation, text) }
+#endif
 #endif
             }
         }
     }
 #endif
 #if ACCESSIBILITY_HIDDEN
-    func hiddenProjection(_ scene: Snapshot, _ revision: Revision) -> ((UInt32) -> Void, () -> Void) {
+    func hiddenProjection(_ scene: Snapshot, _ revision: Revision) -> ((UInt32, ((UInt32) -> Bool)?) -> Void, () -> Void) {
         let changed = revision.roles.filter { ($0.state & SceneState.hidden != 0) != accessHidden($0.node) }.map(\.node)
             + revision.removals.compactMap {
                 guard $0.table == SceneTable.authored.rawValue, let id = UInt32(exactly: $0.key) else { return nil }
@@ -240,14 +345,14 @@ extension SessionView {
             resolved[id] = hidden
             return hidden
         }
-        func project(_ id: UInt32) -> Bool {
+        func project(_ id: UInt32, _ inert: ((UInt32) -> Bool)? = nil) -> Bool {
             guard projected.insert(id).inserted else { return false }
             guard let view = views[id] else { return true }
-            let hidden = scene.inert(id) || (!seeded("hidden-reachable") && concealed(Int64(id)))
+            let hidden = (inert?(id) ?? scene.inert(id)) || (!seeded("hidden-reachable") && concealed(Int64(id)))
             if view.accessibilityElementsHidden != hidden { view.accessibilityElementsHidden = hidden }
             return true
         }
-        return ({ _ = project($0) }, {
+        return ({ _ = project($0, $1) }, {
             let revisit = self.seeded("hidden-rewalks-mounted")
             var pending = self.seeded("hidden-visits-retained") ? scene.all : changed
             while let id = pending.popLast() {
@@ -258,3 +363,4 @@ extension SessionView {
     }
 #endif
 }
+#endif

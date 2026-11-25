@@ -273,3 +273,29 @@ extension SessionView {
 #endif
 }
 #endif
+#if NAVIGATION || ALERTS
+final class SceneContent: UIView {
+    weak var host: SessionView?
+    override var accessibilityElements: [Any]? {
+        get {
+#if ALERTS
+            if host?.dialogues.coversAccessibility(of: next as? UIViewController) == true { return [] }
+#endif
+            return host?.accessibleContent(UInt32(tag))
+        }
+        set { super.accessibilityElements = newValue }
+    }
+#if TEST_IDENTIFIERS
+    @available(iOS 17.0, *)
+    override var automationElements: [Any]? {
+        get {
+#if ALERTS
+            if host?.dialogues.coversAccessibility(of: next as? UIViewController) == true { return [] }
+#endif
+            return host?.accessibleContent(UInt32(tag), forAutomation: true)
+        }
+        set { super.automationElements = newValue }
+    }
+#endif
+}
+#endif

@@ -85,7 +85,7 @@ impl Publication {
 }
 
 pub(super) fn plist(identifier: &str, images: bool) -> String {
-    plist_with_network(identifier, "Hello", images, false, false, None)
+    plist_with_network(identifier, "Hello", images, false, false, None, None)
 }
 pub(super) fn plist_with_network(
     identifier: &str,
@@ -94,6 +94,7 @@ pub(super) fn plist_with_network(
     identifiers: bool,
     field_submit: bool,
     dialog_features: Option<(bool, bool, bool)>,
+    authored_inert: Option<bool>,
 ) -> String {
     let network = if images {
         "<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>"
@@ -114,6 +115,11 @@ pub(super) fn plist_with_network(
         let flags = u8::from(commands) | (u8::from(guards) << 1) | (u8::from(invokers) << 2);
         format!("<key>ExactDialogFeatures</key><integer>{flags}</integer>")
     });
+    let inert = match authored_inert {
+        Some(true) => "<key>ExactAuthoredInert</key><true/>",
+        Some(false) => "<key>ExactAuthoredInert</key><false/>",
+        None => "",
+    };
     let name = name
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -133,7 +139,7 @@ pub(super) fn plist_with_network(
 <key>UISceneConfigurations</key><dict><key>UIWindowSceneSessionRoleApplication</key><array><dict>
 <key>UISceneConfigurationName</key><string>Exact</string><key>UISceneClassName</key><string>UIWindowScene</string>
 <key>UISceneDelegateClassName</key><string>ExactHello.SceneDelegate</string></dict></array></dict></dict>
-{network}{identifiers}{submit}{dialogs}</dict></plist>
+{network}{identifiers}{submit}{dialogs}{inert}</dict></plist>
 "#
     )
 }

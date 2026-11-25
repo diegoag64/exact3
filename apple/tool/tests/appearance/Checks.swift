@@ -15,7 +15,17 @@ final class AppearanceChecks {
     var stage=0,comparisons=0,failures:[String]=[],ticks=0
     var paintRevision: UInt64?, lightBorders: [String: [Int]] = [:], paintTicks = 0
     let reference=UIScrollView(frame:CGRect(x:0,y:0,width:300,height:100)),snap=ReferenceSnap()
-    init(_ host:SessionView){self.host=host;reference.contentSize=CGSize(width:900,height:100);reference.delegate=snap;DispatchQueue.main.async{self.next()}}
+    init(_ host: SessionView) {
+        self.host = host
+        reference.contentSize = CGSize(width: 900, height: 100)
+        reference.delegate = snap
+#if DEVELOPMENT
+        if host.seeded("delays-paint-frame") || host.seeded("withholds-paint-frame") {
+            host.layer.isHidden = true
+        }
+#endif
+        DispatchQueue.main.async { self.next() }
+    }
     func check(_ test:Bool,_ name:String){comparisons += 1;if !test{failures.append("stage \(stage) \(name)")}}
     func view(_ label:String)->UIView? {host?.views.values.first(where:{$0.accessibilityLabel==label && !($0 is UILabel)})}
     func button(_ label:String)->UIControl? {host?.views.values.compactMap{$0 as? UIControl}.first(where:{$0.accessibilityLabel==label})}
@@ -195,8 +205,28 @@ final class AppearanceChecks {
                     "allocated": allocated, "preserved": preserved]
         }
 #endif
+#if DEVELOPMENT
+        if host.seeded("delays-paint-frame") { releasePaintAfterBlankCapture() }
+#endif
         writePaint(report)
     }
+#if DEVELOPMENT
+    private func releasePaintAfterBlankCapture() {
+        guard let host else { return }
+        let cue = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("release-paint-frame")
+        guard FileManager.default.fileExists(atPath: cue.path) else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.releasePaintAfterBlankCapture()
+            }
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        host.layer.isHidden = false
+        CATransaction.commit()
+    }
+#endif
     func writePaint(_ report: [String: Any]) {
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("appearance.json")

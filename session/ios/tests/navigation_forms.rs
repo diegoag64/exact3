@@ -199,8 +199,22 @@ fn observe(
     if let Ok(identifier) = &plain {
         profiles.push((&plain_name, identifier));
     }
+    let frames = (|| -> Result<_> {
+        let source = products::guarded_source(out, 8)?;
+        let product = products::guard_product(&source, 8, name == "development")?;
+        install((product.identifier, product.bundle))
+    })();
+    if let Ok(identifier) = &frames {
+        let profile = if name == "development" {
+            "frames-development"
+        } else {
+            "frames-release"
+        };
+        profiles.push((profile, identifier));
+    }
     let journey = journey::check(device, &profiles, &out.join(format!("observer-{name}")));
     report([
+        ("guarded Back publication", frames.map(drop)),
         ("outside journey", journey),
         ("seed publication", seed.map(drop)),
         ("publication without submit", plain.map(drop)),

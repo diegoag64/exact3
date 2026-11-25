@@ -436,6 +436,7 @@ fn build_at(
     let mut document_head = resident.is_some();
     let mut landmarks = resident.is_some();
     let mut status_announcements = false;
+    let mut authored_inert = false;
     let mut colour_scopes = resident.is_some();
     let mut image_control_hit = false;
     let mut scene_admission = resident.is_some();
@@ -504,6 +505,7 @@ fn build_at(
         document_head |= crate::selection::native(&plan, "Head");
         landmarks |= crate::selection::landmarks(&plan);
         status_announcements = crate::selection::status_announcements(&plan);
+        authored_inert = prebuilt::authored_inert(&plan);
         colour_scopes |= crate::selection::colour_scopes(&plan);
         scene_admission = canvas || document_head || landmarks || colour_scopes;
         if colour_scopes {
@@ -646,6 +648,9 @@ fn build_at(
                 companion,
                 accessibility,
             );
+        }
+        if authored_inert && !accessibility {
+            sources.push(root().join("apple/swift/Accessibility.swift"));
         }
         if test_identifiers {
             if let Some(selected) = selected_inputs {
@@ -1056,6 +1061,7 @@ fn build_at(
         for (needed, flag) in [
             (accessibility_hidden, "ACCESSIBILITY_HIDDEN"),
             (status_announcements, "STATUS_ANNOUNCEMENTS"),
+            (authored_inert, "AUTHORED_INERT"),
             (prompt_fields, "PROMPT_FIELDS"),
             (field_keys, "FIELD_KEYS"),
             (hover, "HOVER"),
@@ -1103,6 +1109,7 @@ fn build_at(
             (document_head, "DOCUMENT_HEAD"),
             (landmarks, "LANDMARKS"),
             (status_announcements, "STATUS_ANNOUNCEMENTS"),
+            (authored_inert, "AUTHORED_INERT"),
             (colour_scopes, "COLOUR_SCOPES"),
             (navigation_acceptance, "NAVIGATION_ACCEPTANCE"),
             (appearance_acceptance, "APPEARANCE_ACCEPTANCE"),
@@ -1217,6 +1224,7 @@ fn build_at(
             args.push(out.join("Clock.o").display().to_string());
         }
     }
+    prebuilt::status_observation(simulator, app, app_dir, &mut sources, &mut args);
     args.extend(
         sources
             .iter()

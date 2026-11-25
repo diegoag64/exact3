@@ -45,6 +45,10 @@ final class SessionView: UIView {
     var navigation: [UInt32: UINavigationController] = [:]
     var controllers: [UInt64: UIViewController] = [:]
     var installing = false
+#if BACK_GUARDS
+    var departingLayers: Set<CALayer> = []
+    var pendingGuardedPops: [UInt32: UIViewController] = [:]
+#endif
 #if ROUTED_PAINT
     var navigationAncestors: [UInt32: Set<UInt32>] = [:]
 #endif
@@ -59,6 +63,9 @@ final class SessionView: UIView {
     var usesBackGuards: Bool { (dialogFeatures & 2) != 0 }
     private var usesNativeDialogInvokers: Bool { (dialogFeatures & 4) != 0 }
     private let dialogWitness = argument("--dialog-command-witness")
+#endif
+#if AUTHORED_INERT && RESIDENT && !CANVAS
+    let authoredInert = Bundle.main.object(forInfoDictionaryKey: "ExactAuthoredInert") as? Bool
 #endif
 #if FIELD
     var fieldValues: [UInt32: String] = [:]
@@ -138,6 +145,9 @@ final class SessionView: UIView {
         backgroundColor = .systemBackground; viewport = frame.size
 #if !CANVAS
         do {
+#if AUTHORED_INERT && RESIDENT
+            guard authoredInert != nil else { throw NSError(domain: "missing authored inert selection; restamp the development bundle", code: 1) }
+#endif
 #if RESIDENT && (DIALOG_COMMANDS || BACK_GUARDS)
             guard let features = Bundle.main.object(forInfoDictionaryKey: "ExactDialogFeatures") as? Int,
                   (0...7).contains(features) else {
@@ -675,6 +685,9 @@ final class SessionView: UIView {
 #endif
     }
     func apply(_ revision: Revision) throws {
+#if NAVIGATION && BACK_GUARDS
+        defer { finishGuardedPops() }
+#endif
 #if IMAGES && DEVELOPMENT
         let imageStart = CACurrentMediaTime(); configuredImages = []
         defer { imageBatch = ["configured": configuredImages, "milliseconds": (CACurrentMediaTime()-imageStart)*1000, "requests": imageLoader.requests] }
@@ -716,8 +729,18 @@ final class SessionView: UIView {
 #if STATUS_ANNOUNCEMENTS
         var statusMoves: [UInt32] = []
 #endif
+#if AUTHORED_INERT && RESIDENT && !CANVAS
+        var inertRoots: [UInt32]? = authoredInert == true && !whole ? [] : nil
+#elseif AUTHORED_INERT
+        var inertRoots: [UInt32]? = whole ? nil : []
+#elseif STATUS_ANNOUNCEMENTS
+        let inertRoots: [UInt32]? = nil
+#endif
         for n in revision.nodes {
             let old = snapshot.node(n.node), children = Array(revision.children[Int(n.children_offset)..<Int(n.children_offset) + Int(n.children_count)])
+#if AUTHORED_INERT
+            if inertRoots != nil && ((old?.flags ?? 0) ^ n.flags) & SceneFlag.authoredInert != 0 { inertRoots?.append(n.node) }
+#endif
 #if HOVER
             let shapeFlags = SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.nativeHover
 #else
@@ -788,6 +811,7 @@ final class SessionView: UIView {
 #endif
 #else
         var containers = Set<Int64>()
+        let entryNodes = Set<UInt32>(), navChanged = false
 #endif
         let removed = revision.removals.filter { $0.table == SceneTable.node.rawValue }.map { UInt32(truncatingIfNeeded: $0.key) }
         if rootsChanged { containers.insert(-1) }
@@ -803,12 +827,7 @@ final class SessionView: UIView {
         }
 #endif
 #if STATUS_ANNOUNCEMENTS
-#if NAVIGATION
-        let statusEntries = navChanged ? entryNodes.sorted() : []
-#else
-        let statusEntries: [UInt32] = []
-#endif
-        let postStatus = statusProjection(snapshot, revision, moved: statusMoves + movedRoots, entries: statusEntries)
+        let postStatus = statusProjection(snapshot, revision, moved: statusMoves + movedRoots, entries: navChanged ? entryNodes.sorted() : [], inert: inertRoots ?? [])
 #endif
         if seeded("accepts-wrong-base") && revision.header.whole == 0 {
             _ = exact_snapshot_seed_base(snapshot.raw, revision.raw)
@@ -823,6 +842,10 @@ final class SessionView: UIView {
             try snapshot.apply(revision)
 #endif
         }
+#if NAVIGATION && BACK_GUARDS
+        retainDepartingLayers(removedEntries, replacing: whole ? oldEntries : [], with: snapshot)
+        defer { departingLayers.removeAll() }
+#endif
 #if APPEARANCE
         for id in revision.raising where (views[id] != nil) != (snapshot.node(id).map(snapshot.tier) == .view) && !seeded("keeps-raised-tier") { replaced.append(id); geometry.append(id) }
 #endif
@@ -916,7 +939,7 @@ final class SessionView: UIView {
 #endif
             mount(id, ordering: orderSet.contains(id), framing: frameSet.contains(id))
 #if ACCESSIBILITY_HIDDEN
-            worked("hidden-visit", id); projectHidden(id)
+            worked("hidden-visit", id); projectHidden(id, nil)
 #endif
             #if SCROLL || NOTES
             if let scroll = placement(id)?.0 as? UIScrollView { scrolls.insert(UInt32(scroll.tag)) }
@@ -936,6 +959,12 @@ final class SessionView: UIView {
         if navChanged { gates.formUnion(snapshot.subtree(entryNodes.filter { snapshot.node($0) != nil && coveredEntries.contains($0) != snapshot.inert($0) }).filter { views[$0]?.accessibilityElementsHidden != snapshot.inert($0) }) }
 #endif
         gates.formUnion(snapshot.subtree(reordered).filter { views[$0]?.accessibilityElementsHidden != snapshot.inert($0) })
+#endif
+#if AUTHORED_INERT
+        let (inertNodes, effectiveInert, inputInert) = inertGateProjection(snapshot, inertRoots)
+        if !inertNodes.isEmpty && !seeded("misses-inert-gates") { gates.formUnion(inertNodes) }
+#else
+        let (inertNodes, effectiveInert, inputInert) = ([UInt32](), snapshot.inert, snapshot.inert)
 #endif
         if whole || seeded("remounts-all") { gates = Set(snapshot.all) }
 #if NAVIGATION
@@ -959,7 +988,7 @@ final class SessionView: UIView {
         for id in gates {
             guard let view = views[id], let n = snapshot.node(id) else { continue }
             worked("gates", id)
-            let enabled = !snapshot.inert(id) && n.flags & SceneFlag.disabled == 0
+            let enabled = !inputInert(id) && n.flags & SceneFlag.disabled == 0
 #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
             if !enabled { cancelFieldChange(id) }
 #endif
@@ -976,14 +1005,14 @@ final class SessionView: UIView {
             if seeded("button-keeps-enabled-face"), view is UIButton { (view as? UIControl)?.isEnabled = true }
 #endif
 #if ACCESSIBILITY_HIDDEN
-            projectHidden(id)
+            projectHidden(id, effectiveInert)
             view.accessibilityLabel = snapshot.name(id)
 #else
-            view.accessibilityElementsHidden = snapshot.inert(id); view.accessibilityLabel = snapshot.name(id)
+            view.accessibilityElementsHidden = effectiveInert(id); view.accessibilityLabel = snapshot.name(id)
 #endif
             view.accessibilityTraits = snapshot.role(id).traits.union(n.flags & SceneFlag.disabled != 0 && !seeded("drops-disabled-trait") ? .notEnabled : [])
 #if ACCESSIBILITY
-            presentAccess(view, id)
+            presentAccess(view, id, inert: effectiveInert(id))
 #endif
 #if VECTOR_ACCEPTANCE
             vectorAccessibilitySeed(view)
@@ -1029,7 +1058,7 @@ final class SessionView: UIView {
         dialogues.refresh(replaced: Set(generations))
 #endif
 #if STATUS_ANNOUNCEMENTS
-        postStatus()
+        postStatus(inertNodes)
 #endif
 #if ROUTED_PAINT && OBSERVATION && DEVELOPMENT && !RESIDENT
         observePaintCommit()
@@ -1069,7 +1098,9 @@ final class SessionView: UIView {
     func remove(_ id: UInt32) {
 #if IMAGES
         if views[id] is SceneImageView && seeded("image-retired-view") { return }
+#if !(NAVIGATION && BACK_GUARDS)
         (views[id] as? SceneImageView)?.cancelImage()
+#endif
         pendingImageSizes.removeValue(forKey: id)
 #endif
 #if FIELD
@@ -1086,9 +1117,16 @@ final class SessionView: UIView {
 #if SCROLL && VIEWPORT
         scrollInsets.remove(id)
 #endif
+#if NAVIGATION && BACK_GUARDS
+        if let view = views.removeValue(forKey: id) { retireNavigationView(view) }
+#if APPEARANCE
+        if let layer = layers.removeValue(forKey: id), !keepsDepartingAttachment(layer) { layer.removeFromSuperlayer() }
+#endif
+#else
         views.removeValue(forKey: id)?.removeFromSuperview()
 #if APPEARANCE
         layers.removeValue(forKey: id)?.removeFromSuperlayer()
+#endif
 #endif
     }
     func platformFont(_ id: UInt32) -> UIFont {
@@ -1437,32 +1475,6 @@ final class SessionView: UIView {
 #endif
     }
 }
-#if NAVIGATION || ALERTS
-final class SceneContent: UIView {
-    weak var host: SessionView?
-    override var accessibilityElements: [Any]? {
-        get {
-#if ALERTS
-            if host?.dialogues.coversAccessibility(of: next as? UIViewController) == true { return [] }
-#endif
-            return host?.accessibleContent(UInt32(tag))
-        }
-        set { super.accessibilityElements = newValue }
-    }
-#if TEST_IDENTIFIERS
-    @available(iOS 17.0, *)
-    override var automationElements: [Any]? {
-        get {
-#if ALERTS
-            if host?.dialogues.coversAccessibility(of: next as? UIViewController) == true { return [] }
-#endif
-            return host?.accessibleContent(UInt32(tag), forAutomation: true)
-        }
-        set { super.automationElements = newValue }
-    }
-#endif
-}
-#endif
 #if NAVIGATION_ACCEPTANCE
 extension SessionView {
     func withZeroScrollView(in controller: UIViewController, check: () -> Void) {

@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn authored_inert_is_selected_from_the_compiled_prop() {
+    for (body, selected) in [
+        ("text \"inert=true\"", false),
+        ("column inert=true\n      text \"Ready\"", true),
+        ("column inert=false\n      text \"Ready\"", true),
+        ("column inert=held\n      text \"Ready\"", true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  state held = false\n  view\n    {body}\n"
+        ))
+        .unwrap();
+        assert_eq!(authored_inert(&plan), selected, "{body}");
+    }
+    for kind in [
+        ResidentKind::Core,
+        ResidentKind::Calls,
+        ResidentKind::Canvas,
+        ResidentKind::CanvasCalls,
+    ] {
+        let flags: Vec<_> = Recipe::new(kind).swift_defines().collect();
+        assert_eq!(
+            flags
+                .windows(2)
+                .any(|pair| pair == ["-D", "AUTHORED_INERT"]),
+            !kind.draws(),
+        );
+    }
+}
+
+#[test]
 fn app_specific_canvas_hosts_omit_the_shared_hidden_projection() {
     let caltrain = contract::compile_path(&root().join("apps/caltrain/app.contract")).unwrap();
     assert!(!crate::selection::accessibility_hidden(&caltrain));
@@ -777,21 +807,44 @@ component App
                 .ok_or("the executable's link map must name its Rust catalogue")?
                 .to_owned();
             eprintln!("{name}: {archive}, {} B, {flags}", product.executable_bytes);
+            if name == "unguarded-selection" {
+                assert_eq!(archive, "rust", "unguarded Rust catalogue");
+                assert!(
+                    !flags
+                        .split_ascii_whitespace()
+                        .any(|flag| matches!(flag, "NATIVE_HINTS" | "-DNATIVE_HINTS")),
+                    "the unguarded product must omit NATIVE_HINTS: {flags}"
+                );
+            }
             readings.push((archive, flags));
         }
         let [(control_archive, control), (guard_archive, guard)] = readings.as_slice() else {
             unreachable!("both paired builds are read");
         };
-        assert_eq!(
-            guard.replace(" -D BACK_GUARDS", ""),
-            *control,
-            "guard-only Swift selection"
-        );
         assert!(
             guard.contains(" -D BACK_GUARDS"),
             "the guarded product needs Back support"
         );
-        assert_eq!(guard_archive, control_archive, "guard-only Rust catalogue");
+        let guarded_matches =
+            guard.replace(" -D BACK_GUARDS", "") == *control && guard_archive == control_archive;
+        let awaited: toml::Value = toml::from_str(include_str!("../../../awaited.toml")).unwrap();
+        if let Some(reason) = awaited
+            .get("back_guard_selection")
+            .and_then(|rows| rows.get("guard_only_catalogue"))
+        {
+            assert!(
+                !guarded_matches,
+                "remove the guard_only_catalogue awaited entry"
+            );
+            eprintln!("guard_only_catalogue awaited: {reason}");
+        } else {
+            assert_eq!(guard_archive, control_archive, "guard-only Rust catalogue");
+            assert_eq!(
+                guard.replace(" -D BACK_GUARDS", ""),
+                *control,
+                "guard-only Swift selection"
+            );
+        }
         Ok(())
     })();
     fs::remove_dir_all(&source).map_err(|e| e.to_string())?;

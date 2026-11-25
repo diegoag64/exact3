@@ -16,7 +16,10 @@ pub fn check(device: &str, profiles: &[(&str, &str)], out: &Path) -> Result<()> 
         return Err("no Navigation and Forms publication could be installed".into());
     }
     created(fs::create_dir_all(out))?;
-    if profiles.iter().any(|(name, _)| name.starts_with("back-")) {
+    if profiles
+        .iter()
+        .any(|(name, _)| name.starts_with("back-") || name.starts_with("frames-"))
+    {
         exact_apple_tool::run(
             "xcrun",
             &[

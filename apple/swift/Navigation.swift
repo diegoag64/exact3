@@ -80,24 +80,26 @@ extension SessionView: UINavigationControllerDelegate {
 #endif
         }
         for (outlet, nav) in navigation {
+#if BACK_GUARDS
+            if let outgoing = nav.topViewController, outgoing.navigationItem.backAction != nil,
+               let layer = outgoing.viewIfLoaded?.layer,
+               departingLayers.contains(layer) || seeded("stages-retained-pop"),
+               let stack = stacks[outlet], !stack.isEmpty,
+               nav.viewControllers.dropLast().elementsEqual(stack), nav.viewIfLoaded?.window != nil {
+#if NATIVE_HINTS && DEVELOPMENT
+                worked("navigation-stack", outlet)
+#endif
+#if DEVELOPMENT
+                worked("back-pop-staged", outlet)
+#endif
+                pendingGuardedPops[outlet] = stack.last
+                continue
+            }
+#endif
             let retained = nav.viewControllers.filter { c in stacks[outlet]?.contains(where: { $0 === c }) == true }
             if retained != nav.viewControllers {
 #if NATIVE_HINTS && DEVELOPMENT
                 worked("navigation-stack", outlet)
-#endif
-#if BACK_GUARDS
-                if nav.topViewController?.navigationItem.backAction != nil,
-                   let stack = stacks[outlet], retained == stack,
-                   !retained.isEmpty, nav.viewControllers.dropLast().elementsEqual(retained),
-                   nav.viewIfLoaded?.window != nil {
-                    nav.popViewController(animated: !seeded("skips-guarded-pop-animation"))
-#if DEVELOPMENT
-                    if let transition = nav.transitionCoordinator, transition.isAnimated {
-                        worked("back-pop-ms", UInt32(transition.transitionDuration * 1000))
-                    }
-#endif
-                    continue
-                }
 #endif
                 nav.setViewControllers(retained, animated: false)
             }
@@ -131,6 +133,9 @@ extension SessionView: UINavigationControllerDelegate {
                 worked("navigation-insert",outlet); addSubview(nav.view); nav.view.frame = bounds; nav.didMove(toParent: nav.parent)
                 navigation[outlet] = nav
             }
+#if BACK_GUARDS
+            if pendingGuardedPops[outlet] != nil { continue }
+#endif
             if nav.viewControllers != stack {
 #if NATIVE_HINTS && DEVELOPMENT
                 worked("navigation-stack", outlet)
@@ -143,6 +148,78 @@ extension SessionView: UINavigationControllerDelegate {
         for visit in Array(controllers.keys) where !entries.contains(where: { $0.visit == visit }) { controllers.removeValue(forKey: visit) }
     }
 #if BACK_GUARDS
+    func finishGuardedPops() {
+        let pops = pendingGuardedPops
+        pendingGuardedPops.removeAll()
+        for outlet in pops.keys {
+            guard let nav = navigation[outlet] else { continue }
+            nav.popViewController(animated: !seeded("skips-guarded-pop-animation"))
+#if DEVELOPMENT
+            if let transition = nav.transitionCoordinator, transition.isAnimated {
+                worked("back-pop-ms", UInt32(transition.transitionDuration * 1000))
+            }
+#endif
+        }
+    }
+
+    func retainDepartingLayers(_ removed: Set<UInt64>, replacing old: [ExactSceneEntry], with snapshot: Snapshot) {
+#if RESIDENT
+        guard usesBackGuards else { return }
+#endif
+        let visits = old.isEmpty ? removed
+            : Set(old.lazy.map(\.visit)).subtracting(snapshot.entries.lazy.map(\.visit))
+        guard !visits.isEmpty else { return }
+        departingLayers = Set(visits.compactMap { visit in
+#if DEVELOPMENT
+            worked("back-pop-visit", 0)
+#endif
+            guard let controller = controllers[visit], controller.navigationItem.backAction != nil,
+                  controller.navigationController?.topViewController === controller else { return nil }
+            return controller.viewIfLoaded?.layer
+        })
+    }
+
+    func retireNavigationView(_ view: UIView) {
+        let departing = keepsDepartingAttachment(view.layer)
+#if IMAGES
+        (view as? SceneImageView)?.retireImage(keepingDisplay: departing && !seeded("clears-departing-image"))
+#endif
+        if !departing { view.removeFromSuperview() }
+    }
+
+    // Called once for each attachment removed from the session's dictionaries.
+    func keepsDepartingAttachment(_ layer: CALayer) -> Bool {
+#if DEVELOPMENT
+        if !departingLayers.isEmpty {
+            worked("back-pop-removed-attachment", 0)
+            if seeded("duplicates-pop-attachment-check") { _ = leavesWithPop(layer) }
+        }
+#endif
+        return leavesWithPop(layer)
+    }
+
+    // UIKit releases the outgoing hierarchy after the pop.
+    private func leavesWithPop(_ layer: CALayer) -> Bool {
+        guard !departingLayers.isEmpty else { return false }
+#if DEVELOPMENT
+        let started = CACurrentMediaTime()
+        worked("back-pop-attachment", 0)
+        defer { worked("back-pop-retire-ns", UInt32(clamping: Int((CACurrentMediaTime() - started) * 1_000_000_000))) }
+#endif
+        func containsDeparture() -> Bool {
+            sequence(first: layer, next: \.superlayer).contains { ancestor in
+#if DEVELOPMENT
+                worked("back-pop-layer-read", 0)
+#endif
+                return departingLayers.contains(ancestor)
+            }
+        }
+#if DEVELOPMENT
+        if seeded("rechecks-pop-content") { for _ in 0..<16 { _ = containsDeparture() } }
+#endif
+        return containsDeparture()
+    }
+
     func changesNavigation(_ entries: UnsafeBufferPointer<ExactSceneEntry>, from snapshot: Snapshot) -> Bool {
         if entries.isEmpty { return false }
         var count = 0
@@ -260,10 +337,15 @@ extension SessionView: UINavigationControllerDelegate {
             var target = seeded("lifts-stack-outside-wrapper") ? self : placed?.0 ?? self
             if installing || navigationAncestors[outlet] == nil {
                 var backing: UIView?
+#if BACK_GUARDS
+                let destination = pendingGuardedPops[outlet] ?? nav.topViewController
+#else
+                let destination = nav.topViewController
+#endif
                 if !installing, let snapshot = snapshot {
                     var ancestors = Set<UInt32>()
                     for _ in 0..<(seeded("root-paint-excess-work") ? 16 : 1) {
-                        var at = Int64(nav.topViewController?.view.tag ?? 0)
+                        var at = Int64(destination?.view.tag ?? 0)
                         while at >= 0 {
                             let id = UInt32(at); ancestors.insert(id); at = navigationParent(snapshot, id)
                             guard at >= 0, backing == nil,
@@ -278,8 +360,16 @@ extension SessionView: UINavigationControllerDelegate {
                     navigationAncestors[outlet] = ancestors
                 }
                 let clear = backing.flatMap { layers[UInt32($0.tag)]?.backgroundColor?.alpha } == 1 || (backing != nil && seeded("root-paint-clears-nonfill"))
-                for entry in nav.viewControllers where entry === nav.topViewController || !seeded("keeps-covered-backing") {
-                    let content = entry.view!, clear = clear && entry === nav.topViewController
+#if BACK_GUARDS
+                let backingEntry = seeded("keeps-outgoing-backing") ? nav.topViewController : destination
+#else
+                let backingEntry = destination
+#endif
+                for entry in nav.viewControllers where entry === backingEntry || !seeded("keeps-covered-backing") {
+#if BACK_GUARDS
+                    if pendingGuardedPops[outlet] != nil && entry === nav.topViewController && entry !== backingEntry { continue }
+#endif
+                    let content = entry.view!, clear = clear && entry === backingEntry
                     let background: UIColor = clear ? .clear : .systemBackground
                     if content.backgroundColor != background { content.backgroundColor = background }
                     if content.isOpaque == clear { content.isOpaque = !clear }

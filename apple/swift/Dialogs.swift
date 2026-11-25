@@ -53,6 +53,12 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
                                 "guard_stack": host?.revisionWork["back-guard-stack"]?.count ?? 0,
                                 "guard_retained": host?.snapshot?.entries.count ?? 0,
                                 "guard_micros": Double(host?.operationWork["back-guard-ns"] ?? 0) / 1000,
+                                "pop_visits": host?.revisionWork["back-pop-visit"]?.count ?? 0,
+                                "pop_staged": host?.revisionWork["back-pop-staged"]?.count ?? 0,
+                                "pop_attachments": host?.revisionWork["back-pop-attachment"]?.count ?? 0,
+                                "pop_removed_attachments": host?.revisionWork["back-pop-removed-attachment"]?.count ?? 0,
+                                "pop_layer_reads": host?.revisionWork["back-pop-layer-read"]?.count ?? 0,
+                                "pop_retire_micros": Double(host?.revisionWork["back-pop-retire-ns"]?.reduce(0) { $0 + Int($1) } ?? 0) / 1000,
                                 "guard_pop_ms": host?.revisionWork["back-pop-ms"]?.first ?? 0])
         writeReadings(commandReadings, witness)
     }
@@ -253,6 +259,14 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
                     handler { target, close in self?.deliverAlert(target, then: close) == true }
                 }
                 action.isEnabled = s.node(part.node).map {$0.flags & SceneFlag.disabled == 0} ?? false
+#if AUTHORED_INERT
+#if RESIDENT && !CANVAS
+                let projectsInert = host.authoredInert == true
+#else
+                let projectsInert = true
+#endif
+                if projectsInert && !host.seeded("alert-allows-inert-action") && s.inert(part.node) { action.isEnabled = false }
+#endif
 #if TEST_IDENTIFIERS
                 identifierActions[part.node] = action
                 setTestIdentifier(part.node, host.testIdentifier(part.node))

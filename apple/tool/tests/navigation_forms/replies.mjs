@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+// A green PNG gives the outgoing photo a colour absent from the page below.
+const photo = Uint8Array.fromBase64("iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nGMQu+hFU8QwasGoBaMWjFowasGoBaMWjFowasGoBaMWDBULAC2LxD1hcThaAAAAAElFTkSuQmCC");
 const app = process.argv[2];
 const [processDevice, processOutput] = process.argv.slice(5);
 const profiles = JSON.parse(process.argv[3]);
@@ -217,6 +219,7 @@ function serve() {
     async fetch(request) {
       const url = new URL(request.url);
       const path = url.pathname;
+      if (path === "/__forms/pop-photo.png") return new Response(photo, { headers: { "Content-Type": "image/png" } });
       if (path.startsWith("/api/")) {
         const current = state;
         return active(current, () => reply(request, path, current));

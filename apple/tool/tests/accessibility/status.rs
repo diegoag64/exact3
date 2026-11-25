@@ -9,7 +9,100 @@ use exact_apple_tool::{
 };
 use std::path::Path;
 
-const AUTHORED_INERT: &str = include_str!("authored-inert.contract");
+#[test]
+#[cfg(debug_assertions)]
+fn authored_inert_gate_scene_reads_follow_nodes() {
+    use exact_scene::{flag, Header, Host, Kind, Node, Revision, Snapshot, Table, Tier, SCHEMA};
+    use std::{cell::Cell, time::Instant};
+
+    let mut failures = Vec::new();
+    for depth in [1, 8, 64] {
+        let started = Instant::now();
+        let rows = 65;
+        let mut revision = Revision {
+            header: Header {
+                schema: SCHEMA,
+                session: 1,
+                revision: 1,
+                generation: 1,
+                whole: 1,
+                roots: 1,
+                tables: 1 << Table::Node as u32,
+                ..Header::default()
+            },
+            children: vec![1],
+            ..Revision::default()
+        };
+        for node in 1..=rows {
+            let children = match node {
+                1 => (2..=rows)
+                    .filter(|child| *child == 2 || *child > depth + 1)
+                    .collect(),
+                2.. if node <= depth => vec![node + 1],
+                _ => vec![],
+            };
+            revision.nodes.push(Node {
+                node,
+                generation: 1,
+                kind: Kind::Button as u32,
+                flags: if node == 1 { flag::AUTHOREDINERT } else { 0 },
+                children_offset: revision.children.len() as u32,
+                children_count: children.len() as u32,
+                ..Node::default()
+            });
+            revision.children.extend(children);
+        }
+        let mut snapshot = Snapshot::default();
+        snapshot.apply(&revision).unwrap();
+        let work = Cell::new([0; 3]);
+        for node in snapshot.all_reading_order() {
+            assert_eq!(snapshot.tier(node, Host::Uikit), Some(Tier::View));
+            assert!(snapshot.counted_inert(node, &work));
+        }
+        let [reads, _, _] = work.get();
+        eprintln!(
+            "inert gates: {rows} mounted, depth {depth}, {reads} scene reads in {:?}",
+            started.elapsed()
+        );
+        if reads > 4 * rows as usize {
+            failures.push((depth, reads));
+        }
+    }
+    // The Apple gate's per-node ancestor-walk seed is pinned to the scene's real reads.
+    assert_eq!(
+        failures,
+        [(64, 4225)],
+        "the old gate must exceed four reads per node"
+    );
+}
+
+fn inert_source(held: usize, retained: usize, starts_held: bool, can_uncover: bool) -> String {
+    inert_source_with_depth(held, retained, starts_held, can_uncover, 0)
+}
+
+fn inert_source_with_depth(
+    held: usize,
+    retained: usize,
+    starts_held: bool,
+    can_uncover: bool,
+    depth: usize,
+) -> String {
+    let has_work = depth != 0;
+    let mut work = String::from("component InertWork\n  view\n    scroll width=0 height=0\n");
+    for level in 1..depth {
+        work.push_str(&format!(
+            "{}scroll width=0 height=0\n",
+            "  ".repeat(level + 2)
+        ));
+    }
+    for _ in depth.max(1)..65 {
+        work.push_str("      scroll width=0 height=0\n");
+    }
+    format!(
+        "component App\n  view\n    InertFixture(heldRows={held}, retainedRows={retained}, startsHeld={starts_held}, canUncover={can_uncover}, hasWork={has_work})\n{}\n{work}",
+        include_str!("authored-inert.contract"),
+    )
+}
 
 fn inert_descendants(scene: &exact_scene::Snapshot) -> Result<(u32, u32)> {
     use exact_scene::Role;
@@ -50,28 +143,59 @@ fn authored_inert_in_the_scene() -> Result<()> {
         }
     }
 
-    let plan = contract::compile(AUTHORED_INERT).map_err(|error| error.to_string())?;
-    assert!(plan.bindings.iter().any(|binding| {
-        binding.kind == exact_plan::BindingKind::Prop
-            && binding.id == exact_kernel::PropId::Inert as u16
-    }));
-    let mut engine = Interim::from_plan(
-        &plan.encode(),
-        1,
-        Box::new(Measure),
-        Viewport {
-            width: 390.,
-            height: 844.,
-            font: 17.,
-        },
-        Links::ALL,
-    )?;
-    engine.open("/").map_err(|error| error.detail)?;
-    let mut scene = Snapshot::default();
-    let revision = engine
-        .take_revision()?
-        .ok_or("missing authored inert publication")?;
-    scene.apply(&revision)?;
+    let open = |held, retained, depth| -> Result<_> {
+        let plan = contract::compile(&inert_source_with_depth(held, retained, true, true, depth))
+            .map_err(|error| error.to_string())?;
+        assert!(plan.bindings.iter().any(|binding| {
+            binding.kind == exact_plan::BindingKind::Prop
+                && binding.id == exact_kernel::PropId::Inert as u16
+        }));
+        let mut engine = Interim::from_plan(
+            &plan.encode(),
+            1,
+            Box::new(Measure),
+            Viewport {
+                width: 390.,
+                height: 844.,
+                font: 17.,
+            },
+            Links::ALL,
+        )?;
+        engine.open("/").map_err(|error| error.detail)?;
+        let revision = engine
+            .take_revision()?
+            .ok_or("missing authored inert publication")?;
+        let mut scene = Snapshot::default();
+        scene.apply(&revision)?;
+        Ok((engine, scene, revision))
+    };
+    let (mut engine, mut scene, revision) = open(0, 0, 0)?;
+    let base = scene.all_reading_order().len();
+    for (held, retained) in [(0, 0), (40, 0), (0, 128), (40, 128)] {
+        let (_, fixture, _) = open(held, retained, 0)?;
+        let mounted = fixture.all_reading_order();
+        let gated = mounted.iter().filter(|&&id| fixture.inert(id)).count();
+        assert_eq!(mounted.len(), base + held + retained);
+        assert_eq!(gated, 5 + held);
+        eprintln!(
+            "inert fixture: {gated} scoped nodes of {} mounted",
+            mounted.len()
+        );
+    }
+    for depth in [8, 64] {
+        use exact_scene::{Host, Tier};
+        let (_, fixture, _) = open(0, 0, depth)?;
+        let mounted = fixture.all_reading_order();
+        assert_eq!(mounted.len(), base + 65);
+        let gates = mounted
+            .iter()
+            .filter(|&&id| fixture.inert(id) && fixture.tier(id, Host::Uikit) == Some(Tier::View))
+            .count();
+        assert!(
+            gates >= 65,
+            "depth {depth} only has {gates} mounted gate views"
+        );
+    }
     let (status, control) = inert_descendants(&scene)?;
     assert_eq!(
         scene.row::<Text>(status).map(|(_, s)| s.as_str()),
@@ -136,31 +260,8 @@ fn authored_inert_in_the_scene() -> Result<()> {
     assert!(!scene.inert(status) && scene.takes_input(control));
     let uncovered_order = scene.reading_order();
     assert!(uncovered_order.contains(&status) && uncovered_order.contains(&control));
-    assert!(
-        initial == [false; 6] || initial == [true; 6],
-        "partial inert scene gates: {initial:?}"
-    );
-    check_authored_inert(initial == [true; 6], "scene gates and live reading order")
-}
-
-fn check_authored_inert(held: bool, reading: &str) -> Result<()> {
-    let awaited: toml::Value =
-        toml::from_str(include_str!("../../../awaited.toml")).map_err(|error| error.to_string())?;
-    let waiting = awaited
-        .get("accessibility")
-        .and_then(|table| table.get("authored_inert"))
-        .is_some();
-    match (held, waiting) {
-        (true, false) => Ok(()),
-        (false, true) => {
-            eprintln!("authored inert awaited: {reading}");
-            Ok(())
-        }
-        (true, true) => {
-            Err(format!("{reading} now holds; remove the authored inert awaited entry").into())
-        }
-        (false, false) => Err(format!("authored inert failed: {reading}").into()),
-    }
+    assert_eq!(initial, [true; 6], "scene gates and live reading order");
+    Ok(())
 }
 
 #[test]
@@ -185,19 +286,73 @@ fn status_announcements_follow_accessibility_exposure() -> Result<()> {
         for (_, product) in &fixtures {
             observer::install(&id, &product.bundle)?;
         }
+        let identifier = |name| {
+            fixtures
+                .iter()
+                .find(|(fixture, _)| *fixture == name)
+                .unwrap()
+                .1
+                .identifier
+                .as_str()
+        };
         let profiles = fixtures
             .iter()
             .map(|(name, product)| (*name, product.identifier.as_str(), None))
             .chain([
                 (
                     "status-seed",
-                    fixtures[1].1.identifier.as_str(),
+                    identifier("status-large"),
                     Some("status-posts-every-revision"),
                 ),
                 (
                     "status-hidden-seed",
-                    fixtures[0].1.identifier.as_str(),
+                    identifier("status-small"),
                     Some("status-ignores-exposure"),
+                ),
+                (
+                    "inert-gates-seed",
+                    identifier("inert-small"),
+                    Some("misses-inert-gates"),
+                ),
+                (
+                    "inert-status-seed",
+                    identifier("inert-small"),
+                    Some("misses-inert-status"),
+                ),
+                (
+                    "inert-exposure-seed",
+                    identifier("inert-small"),
+                    Some("omits-released-status"),
+                ),
+                (
+                    "inert-work-seed",
+                    identifier("inert-large-document"),
+                    Some("visits-retained-inert-gates"),
+                ),
+                (
+                    "inert-ancestor-seed",
+                    identifier("inert-depth-64"),
+                    Some("walks-inert-ancestors"),
+                ),
+                (
+                    "inert-voiceover-seed",
+                    identifier("inert-small"),
+                    Some("duplicates-voiceover-status"),
+                ),
+                (
+                    "inert-rehold-seed",
+                    identifier("inert-small"),
+                    Some("keeps-rehold-gates"),
+                ),
+                (
+                    "closed-status-seed",
+                    identifier("closed-status-development"),
+                    Some("announces-closed-dialog-status"),
+                ),
+                (
+                    "alert-held-seed",
+                    identifier("alert-held-development"),
+                    Some("alert-allows-inert-action"),
                 ),
             ]);
         let mut swift = include_str!("Status.swift").to_owned();
@@ -210,7 +365,17 @@ fn status_announcements_follow_accessibility_exposure() -> Result<()> {
         }
         swift.push_str("]\n");
         let log = observer::observe(&id, &out.join("observation"), &swift, "STATUS ")?;
-        status_receipts(&id, &log)
+        let checks = [alert_receipts(&log), status_receipts(&id, &log)];
+        let failures: Vec<_> = checks
+            .into_iter()
+            .filter_map(Result::err)
+            .map(|error| error.to_string())
+            .collect();
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("\n").into())
+        }
     })();
     let cleanup = simulator::dispose(&id);
     result.and(cleanup)
@@ -218,17 +383,72 @@ fn status_announcements_follow_accessibility_exposure() -> Result<()> {
 
 fn status_products(out: &Path) -> Result<Vec<(&'static str, Product)>> {
     use std::fs;
-    let cases = [
+    let status = [
         ("status-small", 8, true),
         ("status-large", 256, true),
         ("status-release", 8, false),
-        ("inert-development", 0, true),
-        ("inert-release", 0, false),
-        ("inert-uncover-seed", 0, true),
-    ];
-    cases
-        .into_iter()
-        .map(|(name, retained, development)| {
+    ]
+    .into_iter()
+    .map(|(name, retained, development)| {
+        let source = format!(
+            "{}      for row in range({retained}) key=row\n        box width=0 height=0\n",
+            include_str!("status.contract")
+        );
+        (name, source, development)
+    });
+    let inert = [
+        ("inert-small", 0, 0, true, true),
+        ("inert-large-subtree", 40, 0, true, true),
+        ("inert-large-document", 0, 128, true, true),
+        ("inert-large-both", 40, 128, true, true),
+        ("inert-release", 0, 0, true, false),
+        ("inert-release-post-removed", 0, 0, true, false),
+        ("inert-cold-open", 0, 0, false, false),
+        ("inert-uncover-seed", 0, 0, true, true),
+    ]
+    .into_iter()
+    .map(|(name, held, retained, starts_held, development)| {
+        (
+            name,
+            inert_source(held, retained, starts_held, name != "inert-uncover-seed"),
+            development,
+        )
+    });
+    status
+        .chain(inert)
+        .chain(
+            [("inert-depth-8", 8), ("inert-depth-64", 64)].map(|(name, depth)| {
+                (name, inert_source_with_depth(0, 0, true, true, depth), true)
+            }),
+        )
+        .chain(
+            [
+                ("alert-open-control", false, false),
+                ("alert-held-development", true, true),
+                ("alert-held-release", true, false),
+            ]
+            .map(|(name, held, development)| {
+                let source = format!(
+                    "component App\n  view\n    AlertFixture(held={held})\n{}",
+                    include_str!("held-alert.contract")
+                );
+                (name, source, development)
+            }),
+        )
+        .chain(
+            [
+                ("closed-status-development", true),
+                ("closed-status-release", false),
+            ]
+            .map(|(name, development)| {
+                (
+                    name,
+                    include_str!("closed-status.contract").to_owned(),
+                    development,
+                )
+            }),
+        )
+        .map(|(name, source, development)| {
             let dir = out.join(name);
             fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let manifest = serde_json::json!({
@@ -236,23 +456,6 @@ fn status_products(out: &Path) -> Result<Vec<(&'static str, Product)>> {
                 "host": {"ios": {"minimumOS": "17.0"}}
             });
             fs::write(dir.join("app.json"), manifest.to_string()).map_err(|e| e.to_string())?;
-            let source = if name == "inert-uncover-seed" {
-                let anchor = "    covered = false\n";
-                let occurrences = AUTHORED_INERT.matches(anchor).count();
-                if occurrences != 1 {
-                    return Err(
-                        format!("inert uncover seed anchor matched {occurrences} times").into(),
-                    );
-                }
-                AUTHORED_INERT.replacen(anchor, "    covered = true\n", 1)
-            } else if retained == 0 {
-                AUTHORED_INERT.to_owned()
-            } else {
-                format!(
-                    "{}      for row in range({retained}) key=row\n        box width=0 height=0\n",
-                    include_str!("status.contract")
-                )
-            };
             let path = dir.join("app.contract");
             fs::write(&path, source).map_err(|e| e.to_string())?;
             let options = Options {
@@ -263,6 +466,41 @@ fn status_products(out: &Path) -> Result<Vec<(&'static str, Product)>> {
             Ok((name, build::build_app_from(options, name, &path)?))
         })
         .collect()
+}
+
+fn alert_receipts(log: &str) -> Result<()> {
+    let awaited: toml::Value =
+        toml::from_str(include_str!("../../../awaited.toml")).map_err(|error| error.to_string())?;
+    let held = if awaited
+        .get("accessibility")
+        .and_then(|table| table.get("held_native_alert_action_is_hidden"))
+        .is_some()
+    {
+        "true false true false"
+    } else {
+        "false false true false"
+    };
+    let mut failures = Vec::new();
+    for (name, expected) in [
+        ("alert-open-control", "true true false true"),
+        ("alert-held-development", held),
+        ("alert-held-release", held),
+        ("alert-held-seed", "true true false false"),
+    ] {
+        let prefix = format!("STATUS ALERT {name} ");
+        let actual = log
+            .lines()
+            .find_map(|line| line.trim_start().strip_prefix(&prefix));
+        eprintln!("{name}: exposed, enabled, presented after tap, chose: {actual:?}");
+        if actual != Some(expected) {
+            failures.push(format!("{name}: expected {expected}, read {actual:?}"));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n").into())
+    }
 }
 
 fn status_receipts(device: &str, log: &str) -> Result<()> {
@@ -279,6 +517,7 @@ fn status_receipts(device: &str, log: &str) -> Result<()> {
         "eventMessage BEGINSWITH \"Exact status \"",
     ])?;
     let mut cold_candidates = Vec::new();
+    let mut failures = Vec::new();
     for name in [
         "status-small",
         "status-large",
@@ -297,11 +536,13 @@ fn status_receipts(device: &str, log: &str) -> Result<()> {
             .lines()
             .filter_map(|line| line.split_once(&marker).map(|(_, tail)| tail))
             .collect();
-        let posts = status_posts(&rows, name != "status-release");
+        let posts = status_posts(&rows);
         let work = status_law(&rows);
         match name {
             "status-release" => {
-                posts?;
+                if let Err(error) = posts {
+                    failures.push(format!("{name}: {error}"));
+                }
                 if rows.iter().any(|row| row.starts_with("work ")) {
                     return Err("release included development status work receipts".into());
                 }
@@ -355,34 +596,106 @@ fn status_receipts(device: &str, log: &str) -> Result<()> {
         )
         .into());
     }
-    inert_receipts(log, &native)?;
-    let prefix = "STATUS INERT uncover seed refused:";
-    if log
-        .lines()
-        .filter(|line| line.trim_start().starts_with(prefix))
-        .count()
-        != 1
-    {
-        return Err("the no-op Uncover escaped the outside transition check".into());
+    failures.extend(
+        [
+            inert_receipts(log, &native),
+            closed_status_receipts(log, &native),
+        ]
+        .into_iter()
+        .filter_map(Result::err)
+        .map(|error| error.to_string()),
+    );
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n").into())
     }
-    Ok(())
+}
+
+fn closed_status_receipts(log: &str, native: &str) -> Result<()> {
+    let mut failures = Vec::new();
+    for name in [
+        "closed-status-development",
+        "closed-status-release",
+        "closed-status-seed",
+    ] {
+        let prefix = format!("STATUS CLOSED {name} ");
+        let result = log
+            .lines()
+            .find_map(|line| line.trim_start().strip_prefix(&prefix))
+            .ok_or_else(|| format!("missing closed dialog result for {name}"))?;
+        let (token, exposed) = result
+            .split_once(' ')
+            .ok_or("missing closed status reading")?;
+        let marker = format!("Exact status {token} ");
+        let rows: Vec<_> = native
+            .lines()
+            .filter_map(|line| line.split_once(&marker).map(|(_, row)| row))
+            .collect();
+        let phases: Vec<_> = rows
+            .iter()
+            .filter_map(|row| row.strip_prefix("phase "))
+            .collect();
+        let posts: Vec<_> = rows
+            .iter()
+            .filter_map(|row| row.strip_prefix("post "))
+            .collect();
+        let expected: &[&str] = if name == "closed-status-seed" {
+            &["Closed inventory ready"]
+        } else {
+            &[]
+        };
+        eprintln!("{name}: exposed {exposed}, posts {posts:?}");
+        if phases != ["initial", "uncover"] || exposed != "false" || posts != expected {
+            failures.push(format!(
+                "{name}: closed status exposed {exposed}, posted {posts:?}"
+            ));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n").into())
+    }
 }
 
 fn inert_receipts(log: &str, native: &str) -> Result<()> {
-    let readings = ["inert-development", "inert-release"].map(|name| -> Result<bool> {
+    let mut failures = Vec::new();
+    for (name, subtree, seed) in [
+        ("inert-small", 5, ""),
+        ("inert-large-subtree", 45, ""),
+        ("inert-large-document", 5, ""),
+        ("inert-large-both", 45, ""),
+        ("inert-release", 0, ""),
+        ("inert-release-post-removed", 0, "announcements"),
+        ("inert-cold-open", 0, ""),
+        ("inert-gates-seed", 5, "interaction"),
+        ("inert-status-seed", 5, "announcements"),
+        ("inert-exposure-seed", 5, "order"),
+        ("inert-work-seed", 5, "work"),
+        ("inert-depth-8", 70, ""),
+        ("inert-depth-64", 70, ""),
+        ("inert-ancestor-seed", 70, "work"),
+        ("inert-voiceover-seed", 5, "voiceover"),
+        ("inert-rehold-seed", 5, "mounted gates"),
+    ] {
         let prefix = format!("STATUS INERT {name} ");
         let result = log
             .lines()
             .find_map(|line| line.trim_start().strip_prefix(&prefix))
-            .ok_or_else(|| format!("missing outside status and hit result for {name}"))?;
+            .ok_or_else(|| format!("missing outside inert result for {name}"))?;
         let fields: Vec<_> = result.split_whitespace().collect();
-        let [token, cold, live, activated] = fields.as_slice() else {
+        let [token, cold, open, held, tap, milliseconds] = fields.as_slice() else {
             return Err(format!("invalid outside inert result: {result}").into());
         };
         let marker = format!("Exact status {token} ");
         let mut phase = "";
         let mut phases = Vec::new();
         let mut posts = Vec::new();
+        let mut work = Vec::new();
+        let mut gate_reads = Vec::new();
+        let mut voiceover = std::collections::BTreeMap::new();
+        let mut mounted = std::collections::BTreeMap::new();
         for row in native
             .lines()
             .filter_map(|line| line.split_once(&marker).map(|(_, tail)| tail))
@@ -394,40 +707,171 @@ fn inert_receipts(log: &str, native: &str) -> Result<()> {
             if let Some(post) = row.strip_prefix("post ") {
                 posts.push((phase, post));
             }
+            if let Some(count) = row.strip_prefix("inert ") {
+                work.push((phase, count));
+            }
+            if let Some(reads) = row.strip_prefix("gate-reads ") {
+                let (direct, ancestors) = reads.split_once(' ').ok_or("missing ancestor count")?;
+                let direct = direct.parse::<usize>().map_err(|error| error.to_string())?;
+                let ancestors = ancestors
+                    .parse::<usize>()
+                    .map_err(|error| error.to_string())?;
+                gate_reads.push((phase, direct, ancestors));
+            }
+            if let Some(order) = row.strip_prefix("voiceover ") {
+                voiceover.insert(phase, voiceover_order(order)?);
+            }
+            if let Some(gates) = row.strip_prefix("mounted-gate ") {
+                mounted.insert(phase, gates);
+            }
         }
-        assert_eq!(phases, ["initial", "uncover", "cover", "uncover-again"]);
-        let (expected, premature): (&[(&str, &str)], &[(&str, &str)]) =
-            if name == "inert-development" {
-                (
-                    &[("uncover", "Inventory ready"), ("uncover-again", "Inventory ready")],
-                    &[("initial", "Inventory ready")],
-                )
+        let expected_phases: &[&str] = if name == "inert-cold-open" {
+            &["initial"]
+        } else {
+            &["initial", "uncover", "cover", "uncover-again", "unrelated"]
+        };
+        if phases != expected_phases {
+            return Err(
+                format!("{name}: expected phases {expected_phases:?}, got {phases:?}").into(),
+            );
+        }
+        let mut refused = Vec::new();
+        if name == "inert-cold-open" {
+            if *cold != "uncover,cover,status,child,open" {
+                refused.push("order");
+            }
+        } else {
+            if [*cold, *open, *held]
+                != [
+                    "uncover,cover,held",
+                    "uncover,cover,status,child,open",
+                    "uncover,cover,held",
+                ]
+            {
+                refused.push("order");
+            }
+            if *tap != "held,acted" {
+                refused.push("interaction");
+            }
+        }
+        if name != "inert-gates-seed" {
+            let expected = if name == "inert-cold-open" {
+                vec![("initial", *cold, "1 1")]
             } else {
-                (&[], &[])
+                vec![
+                    ("initial", *cold, "0 0"),
+                    ("uncover", *open, "1 1"),
+                    ("cover", *held, "0 0"),
+                    ("uncover-again", *open, "1 1"),
+                    ("unrelated", *open, "1 1"),
+                ]
             };
-        eprintln!(
-            "authored inert {name}: exposed cold={cold} live={live}, activated={activated}, posts={posts:?}"
-        );
-        let held = [*cold, *live, *activated] == ["000", "000", "false"] && posts == expected;
-        let missing = [*cold, *live, *activated] == ["111", "111", "true"] && posts == premature;
-        if !held && !missing {
-            return Err(format!("{name}: changed inert behavior {result}; posts: {posts:?}").into());
+            if expected
+                .iter()
+                .any(|(phase, order, _)| voiceover.get(phase).map(String::as_str) != Some(*order))
+            {
+                refused.push("voiceover");
+            }
+            if expected
+                .iter()
+                .any(|(phase, _, gates)| mounted.get(phase).copied() != Some(*gates))
+            {
+                refused.push("mounted gates");
+            }
         }
-        Ok(held)
-    });
-    let [development, release] = readings;
-    let (development, release) = (development?, release?);
-    assert_eq!(
-        development, release,
-        "both builds expose the same inert behavior"
-    );
-    check_authored_inert(
-        development,
-        "outside tree, coordinate tap and announcement receipts",
-    )
+        let expected: &[(&str, &str)] = if name == "inert-cold-open" {
+            &[("initial", "Inventory ready")]
+        } else {
+            &[
+                ("uncover", "Inventory ready"),
+                ("uncover-again", "Inventory ready"),
+            ]
+        };
+        if posts != expected {
+            refused.push("announcements");
+        }
+        let gate_law = gate_reads.iter().all(|&(phase, direct, ancestors)| {
+            matches!(phase, "uncover" | "cover" | "uncover-again")
+                && direct <= 2 * subtree
+                && ancestors <= 1
+        }) && (subtree == 0 || gate_reads.len() == 3);
+        if !inert_work(&work, subtree)? || !gate_law {
+            refused.push("work");
+        }
+        eprintln!(
+            "{name}: automation {cold} / {open} / {held}; VoiceOver {voiceover:?}; mounted gates {mounted:?}; tap {tap}; posts {posts:?}; work {work:?}; gate reads {gate_reads:?}; {milliseconds} ms; refused {refused:?}"
+        );
+        let expected: &[&str] = match seed {
+            "" => &[],
+            "interaction" => &["order", "interaction"],
+            _ => &[seed],
+        };
+        if refused != expected {
+            failures.push(format!(
+                "{name}: refused {refused:?}, expected {expected:?}"
+            ));
+        }
+    }
+    let prefix = "STATUS INERT uncover seed refused:";
+    if log
+        .lines()
+        .filter(|line| line.trim_start().starts_with(prefix))
+        .count()
+        != 1
+    {
+        failures.push("the no-op Uncover escaped the outside transition check".into());
+    }
+    if !failures.is_empty() {
+        return Err(failures.join("\n").into());
+    }
+    Ok(())
 }
 
-fn status_posts(rows: &[&str], observed: bool) -> std::result::Result<(), String> {
+fn inert_work(rows: &[(&str, &str)], subtree: usize) -> Result<bool> {
+    if subtree == 0 {
+        return Ok(rows.is_empty());
+    }
+    let mut counts = [0usize; 5];
+    let mut attempts = [0usize; 5];
+    for &(phase, count) in rows {
+        let index = match phase {
+            "initial" => 0,
+            "uncover" => 1,
+            "cover" => 2,
+            "uncover-again" => 3,
+            "unrelated" => 4,
+            _ => return Err(format!("unexpected inert work phase {phase}").into()),
+        };
+        let count = count.parse::<usize>().map_err(|error| error.to_string())?;
+        counts[index] += count;
+        attempts[index] += 1;
+    }
+    // Each changed subtree is visited once on each side of the publication.
+    Ok(attempts.iter().all(|&count| count > 0)
+        && counts
+            .into_iter()
+            .zip([0, 2 * subtree, 2 * subtree, 2 * subtree, 0])
+            .all(|(count, limit)| count <= limit))
+}
+
+fn voiceover_order(row: &str) -> Result<String> {
+    let labels: Vec<String> = serde_json::from_str(row).map_err(|error| error.to_string())?;
+    Ok(labels
+        .iter()
+        .filter_map(|label| match label.as_str() {
+            "Uncover" => Some("uncover"),
+            "Cover" => Some("cover"),
+            "Inventory ready" => Some("status"),
+            "Count item" => Some("child"),
+            "Covered" => Some("held"),
+            "Uncovered" => Some("open"),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(","))
+}
+
+fn status_posts(rows: &[&str]) -> std::result::Result<(), String> {
     let expected: [(&str, &[&str]); 9] = [
         ("initial", &[]),
         ("mount", &["First status"]),
@@ -453,13 +897,12 @@ fn status_posts(rows: &[&str], observed: bool) -> std::result::Result<(), String
         return Err("status receipts preceded the initial phase".into());
     }
     for ((phase, posts), receipts) in expected.into_iter().zip(phases) {
-        let expected = if observed { posts } else { &[] };
         let actual: Vec<_> = receipts
             .iter()
             .filter_map(|row| row.strip_prefix("post "))
             .collect();
-        if actual != expected {
-            return Err(format!("{phase} posted {actual:?}, expected {expected:?}"));
+        if actual != posts {
+            return Err(format!("{phase} posted {actual:?}, expected {posts:?}"));
         }
     }
     Ok(())
@@ -539,11 +982,11 @@ fn status_receipt_requires_real_posts_and_changed_candidate_work() {
         "work 1 0 1 0 1",
         "post Second status",
     ];
-    status_posts(&rows, true).unwrap();
+    status_posts(&rows).unwrap();
     let mut silent_mount = rows;
     silent_mount[4] = "work 0 0 0 0 0";
     assert_eq!(
-        status_posts(&silent_mount, true).unwrap_err(),
+        status_posts(&silent_mount).unwrap_err(),
         "mount posted [], expected [\"First status\"]"
     );
     status_law(&rows).unwrap();

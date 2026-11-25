@@ -1,8 +1,8 @@
 use super::source;
 use exact_apple_tool::{
     build::{self, Options, Product},
-    run,
-    simulator::Simulator,
+    root, run,
+    simulator::{simctl, Simulator},
     strings, Result,
 };
 use serde_json::Value;
@@ -12,6 +12,9 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+
+const SCREENSHOT_ATTEMPTS: usize = 16;
+const OLD_PAINT_CUTOFF: Duration = Duration::from_secs(5);
 
 struct Pixels {
     width: usize,
@@ -55,7 +58,15 @@ fn capture(
     args: &[&str],
 ) -> Result<(Value, Pixels)> {
     let docs = simulator.documents(product)?;
-    for name in ["appearance.json", "paint-presented.json"] {
+    let delayed = args
+        .iter()
+        .any(|arg| matches!(*arg, "delays-paint-frame" | "releases-paint-early"));
+    let release_frame = docs.join("release-paint-frame");
+    for name in [
+        "appearance.json",
+        "paint-committed.json",
+        "release-paint-frame",
+    ] {
         let file = docs.join(name);
         if file.exists() {
             fs::remove_file(file).map_err(|e| e.to_string())?;
@@ -68,33 +79,59 @@ fn capture(
                 "--appearance-suite",
                 "--paint-census",
                 "--tree",
-                "paint-presented.json",
+                "paint-committed.json",
             ],
             args,
         ]
         .concat(),
     )?;
     let result = (|| -> Result<_> {
-        let row = simulator.tree(product, "appearance.json", pid)?;
+        let row = simulator.tree_in(&docs, "appearance.json", pid)?;
         if !row["kinds"]["Plain"]["frame"].is_array() {
             return Err(format!("expected the paint fixture's Plain frame, read {row}").into());
         }
-        simulator.tree(product, "paint-presented.json", pid)?;
+        // The tree records the commit. The screenshot confirms the paint.
+        simulator.tree_in(&docs, "paint-committed.json", pid)?;
         let plain = Region::read(&row, "Plain");
-        let until = Instant::now() + Duration::from_secs(5);
-        loop {
-            let path = simulator.screenshot(&format!("paint-{label}.png"))?;
+        let path = root()
+            .join("target/skelios/evidence")
+            .join(format!("paint-{label}.png"));
+        let path_arg = path.to_str().ok_or("paint screenshot path is not UTF-8")?;
+        let start = Instant::now();
+        let mut slowest = Duration::ZERO;
+        let mut blank_capture = None;
+        for attempt in 1..=SCREENSHOT_ATTEMPTS {
+            let before = Instant::now();
+            simctl(&["io", &simulator.id, "screenshot", path_arg])
+                .map_err(|error| format!("{label}: screenshot {attempt} failed: {error}"))?;
+            slowest = slowest.max(before.elapsed());
             let pixels = Pixels::read(&path)?;
             if plain.is_presented(&pixels) {
+                if delayed && blank_capture.is_none() {
+                    return Err(format!("{label}: paint appeared before a completed blank capture beyond the old cutoff").into());
+                }
+                eprintln!(
+                    "{label}: Plain paint in {attempt} screenshots after {:?}, slowest {slowest:?}",
+                    start.elapsed()
+                );
                 return Ok((row, pixels));
             }
-            if Instant::now() >= until {
-                return Err(
-                    format!("{label}: screenshot never showed the Plain fixture paint").into(),
+            let elapsed = start.elapsed();
+            if delayed && blank_capture.is_none() && elapsed >= OLD_PAINT_CUTOFF {
+                fs::write(&release_frame, []).map_err(|error| error.to_string())?;
+                blank_capture = Some(attempt);
+                eprintln!(
+                    "{label}: capture {attempt} was blank at {elapsed:?}; released the frame"
                 );
             }
-            std::thread::sleep(Duration::from_millis(100));
+            if attempt < SCREENSHOT_ATTEMPTS {
+                std::thread::sleep(Duration::from_millis(500));
+            }
         }
+        Err(format!(
+            "{label}: screenshot never showed the Plain fixture paint after {SCREENSHOT_ATTEMPTS} completed captures in {:?}, slowest {slowest:?}",
+            start.elapsed()
+        ).into())
     })();
     simulator.stop(pid)?;
     result
@@ -286,6 +323,44 @@ fn simple_box_pixels_match_the_masked_path() -> Result<()> {
     };
     let dev = build::build_app_from(development, "apple-appearance", &source)?;
     device.install(&dev)?;
+    // A fresh simulator cannot show pixels from an earlier launch of this app.
+    let Err(refusal) = capture(
+        &mut device,
+        &dev,
+        "withheld-frame",
+        &["--applier-seed", "withholds-paint-frame"],
+    ) else {
+        panic!("the withheld-frame fixture supplied Plain paint");
+    };
+    let refusal = refusal.to_string();
+    assert!(
+        refusal.starts_with(&format!(
+            "withheld-frame: screenshot never showed the Plain fixture paint after {SCREENSHOT_ATTEMPTS} completed captures"
+        )),
+        "{refusal}"
+    );
+    eprintln!("{refusal}");
+    let Err(refusal) = capture(
+        &mut device,
+        &dev,
+        "early-frame",
+        &["--applier-seed", "releases-paint-early"],
+    ) else {
+        panic!("the early frame escaped the completed-blank assertion");
+    };
+    assert!(
+        refusal
+            .to_string()
+            .starts_with("early-frame: paint appeared before a completed blank capture"),
+        "{refusal}"
+    );
+    eprintln!("{refusal}");
+    capture(
+        &mut device,
+        &dev,
+        "delayed-frame",
+        &["--applier-seed", "delays-paint-frame"],
+    )?;
     let masked = capture(
         &mut device,
         &dev,

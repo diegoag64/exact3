@@ -46,6 +46,37 @@ const ARCHIVE: &str = "libexact_apple_development.a";
 const LINK: &str = "resident link";
 const CHECKSUM: &str = "executable.sha256";
 
+pub(super) fn authored_inert(plan: &exact_plan::Plan) -> bool {
+    plan.bindings.iter().any(|binding| {
+        binding.kind == exact_plan::BindingKind::Prop
+            && binding.id == exact_kernel::PropId::Inert as u16
+    })
+}
+
+pub(super) fn status_observation(
+    simulator: bool,
+    app: &str,
+    source: &Path,
+    sources: &mut Vec<PathBuf>,
+    args: &mut Vec<String>,
+) {
+    if simulator
+        && source.starts_with(root().join("target/status-observer"))
+        && ["status-", "inert-", "closed-status-"]
+            .iter()
+            .any(|prefix| app.starts_with(prefix))
+    {
+        args.extend(strings(&["-D", "STATUS_OBSERVATION"]));
+        if app == "inert-release-post-removed" {
+            args.extend(strings(&["-D", "STATUS_POST_OMITTED"]));
+        }
+        sources.extend(
+            ["Tree", "InertWitness"]
+                .map(|name| root().join(format!("apple/tool/tests/accessibility/{name}.swift"))),
+        );
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ResidentKind {
     Core,
@@ -156,6 +187,7 @@ impl Recipe {
             "DOCUMENT_HEAD",
             "LANDMARKS",
             "STATUS_ANNOUNCEMENTS",
+            "AUTHORED_INERT",
             "COLOUR_SCOPES",
             "IMAGES",
             "IMAGE_CONTROL_HIT",
@@ -175,6 +207,7 @@ impl Recipe {
                     *flag,
                     "ACCESSIBILITY_HIDDEN"
                         | "STATUS_ANNOUNCEMENTS"
+                        | "AUTHORED_INERT"
                         | "IMAGE_REPORTS"
                         | "IMAGES"
                         | "IMAGE_CONTROL_HIT"
@@ -898,6 +931,7 @@ pub(super) fn stamp_with<'a>(
                 crate::selection::alerts(&plan),
             )
         }),
+        (!kind.draws()).then(|| authored_inert(&plan)),
     );
     fs::write(bundle.join("Info.plist"), &plist).map_err(|e| e.to_string())?;
     fs::write(bundle.join("hello.plan"), &bytes).map_err(|e| e.to_string())?;

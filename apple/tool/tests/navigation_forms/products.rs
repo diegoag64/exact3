@@ -16,6 +16,40 @@ pub fn build_both(source: &Path, out: &Path) -> Products {
     }
 }
 
+pub fn guarded_source(scratch: &Path, retained: usize) -> Result<std::path::PathBuf> {
+    use std::fmt::Write as _;
+    let mut pushes = String::from("    let visits0 = nav\n");
+    for n in 1..retained {
+        writeln!(
+            pushes,
+            "    let visits{n} = push(visits{}, \"/visit/{n}\")",
+            n - 1
+        )
+        .unwrap();
+    }
+    write!(pushes, "    nav = visits{}", retained - 1).unwrap();
+    let fixture = replace_once(
+        include_str!("back_guards.contract"),
+        "    nav = push(nav, \"/visit/1\")",
+        &pushes,
+    )?;
+    let source = scratch.join(format!("back-{retained}.contract"));
+    std::fs::write(&source, fixture).map_err(|error| error.to_string())?;
+    Ok(source)
+}
+
+pub fn guard_product(source: &Path, retained: usize, development: bool) -> Result<Product> {
+    build::build_app_from(
+        Options {
+            simulator: true,
+            development,
+            reference: false,
+        },
+        &format!("back-guards-{retained}"),
+        source,
+    )
+}
+
 pub fn build_release(source: &Path) -> Result<Product> {
     release_named("navigation-forms", source)
 }

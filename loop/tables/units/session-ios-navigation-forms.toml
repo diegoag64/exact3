@@ -1,5 +1,5 @@
 check = '''
-output=$(cargo test -p exact-session-ios --test navigation_forms -- --ignored --exact --test-threads=1 dialogs::uikit_presents_an_acknowledged_action_dialog 2>&1)
+output=$(cargo test -p exact-session-ios --test navigation_forms -- --ignored --exact --nocapture --test-threads=1 dialogs::uikit_presents_an_acknowledged_action_dialog 2>&1)
 status=$?
 printf '%s\n' "$output"
 [ "$status" -eq 0 ] || exit "$status"
@@ -7,8 +7,28 @@ printf '%s\n' "$output" | rg -q '^running 1 test$' || {
     printf '%s\n' "The Navigation and Forms unit must select its one UIKit journey" >&2
     exit 1
 }
+printf '%s\n' "$output" | awk '
+    /^NAVIGATION FORMS POP FRAMES frames-(development|release) / {
+        if (($6 == "clean" && $7 == "Back:") || $6 == "Discard:") counts[$5 " " $6]++
+    }
+    END {
+        split("development release", builds)
+        split("clean Discard:", departures)
+        failed = 0
+        for (i = 1; i <= 2; i++) {
+            for (j = 1; j <= 2; j++) {
+                key = "frames-" builds[i] " " departures[j]
+                if (counts[key] != 1) {
+                    printf "Expected one guarded Back frame comparison for %s, saw %d\n", key, counts[key] > "/dev/stderr"
+                    failed = 1
+                }
+            }
+        }
+        exit failed
+    }
+'
 '''
-hourly_seconds = 420
+hourly_seconds = 840
 exclusive = ["simulator", "browser"]
 prebuilt = ["cache:apple-resident", "cache:apple-simulator"]
 gate = false

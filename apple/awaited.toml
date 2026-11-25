@@ -4,6 +4,9 @@
 
 [blocked_seeds]
 
+[accessibility]
+held_native_alert_action_is_hidden = "In the authored inert alert witness, a held native action is disabled and a physical tap leaves the alert presented. UIKit still exposes its generated button. A live change to the native alert's action exposure needs a platform adapter."
+
 [launch_link]
 
 [captured_companion]
@@ -38,9 +41,6 @@ native_tab_uses_authored_control_identifier = 'In development and release, activ
 ios_16_roleless_view_keeps_identifier_without_voiceover_container = 'On iOS 16, query a tagged roleless UIView by its accessibilityIdentifier and verify that a VoiceOver traversal adds neither a stop nor an empty-label container.'
 ios_16_viewless_tag_under_synthesized_control = 'On iOS 16, query a tagged viewless child under a synthesized accessibility control. Verify that the outside tree exposes the parent control by role and name and exposes no separate child with the authored identifier.'
 
-[accessibility]
-authored_inert = "Publish the authored inert bit from the kernel in the scene node row, inherit it in the scene's inert reader, and invalidate the affected UIKit input and status subtree when the bit changes. The held subtree currently remains exposed and takes a coordinate tap, and its cold status posts before uncovering."
-
 [canvas_dialog_commands]
 native_composite_dialog_commands = "Select the Canvas dialog carrier before open, release commands with the composite acknowledgement, and report the presented stack through the Canvas session."
 
@@ -48,4 +48,4 @@ native_composite_dialog_commands = "Select the Canvas dialog carrier before open
 guard_only_catalogue = "Link the paired untabbed guard-only products. The only Swift selection change is BACK_GUARDS and the base Rust catalogue stays selected."
 
 [guarded_pop]
-standard_guarded_pop_frames = "Run testCleanBackMatchesStockUIKitFrames with the stock and guarded routes on the same simulator in development and release. Both reach the destination. Only the stock pop exposes the sliding transition."
+retained_transfer_seed_stage_reading = "The outside check refuses the staged retained transfer when the first outlet fails to show its root. Its settlement witness reads zero staged pops. Read the staging decision even when that transfer fails to settle."

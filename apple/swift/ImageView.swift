@@ -43,6 +43,18 @@ final class SceneImageView: UIImageView {
 #endif
     deinit { if let (url, ticket) = interest { loader?.cancel(url, ticket) } }
     func cancelImage() {
+        cancelImageRequest()
+        image = nil; pixels = .zero; natural = .zero
+    }
+#if BACK_GUARDS
+    func retireImage(keepingDisplay: Bool) {
+        if !keepingDisplay { cancelImage(); return }
+        cancelImageRequest()
+        loader = nil
+        onNatural = nil
+    }
+#endif
+    private func cancelImageRequest() {
 #if IMAGE_ACCEPTANCE
         if !source.isEmpty {
             mountProbe?.removed(self, cancelled: interest != nil)
@@ -50,7 +62,7 @@ final class SceneImageView: UIImageView {
 #endif
         identity = UUID()
         if !seeded("image-stale-response"), let (url, ticket) = interest { loader?.cancel(url, ticket) }
-        interest = nil; image = nil; pixels = .zero; natural = .zero
+        interest = nil
     }
     func configure(source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,
                    loader: ImageLoader, seed: String = "", initialSize: CGSize? = nil,

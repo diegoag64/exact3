@@ -12,7 +12,7 @@ final class Observe: XCTestCase {
 
     @MainActor
     private func visible(_ element: XCUIElement, _ code: String, _ message: String) throws {
-        try require(element.waitForExistence(timeout: 4) && !element.frame.isEmpty, code, message)
+        try require((element.exists || element.waitForExistence(timeout: 4)) && !element.frame.isEmpty, code, message)
     }
 
     @MainActor
@@ -25,21 +25,9 @@ final class Observe: XCTestCase {
             .withOffset(CGVector(dx: frame.midX - origin.x, dy: frame.midY - origin.y)).tap()
     }
 
-    private struct MissingCoverageState: Error {
-        let label: String
-    }
-
-    @MainActor
-    private func waitForCoverage(_ app: XCUIApplication, _ label: String) throws {
-        let marker = app.staticTexts[label]
-        guard (marker.exists || marker.waitForExistence(timeout: 4)) && !marker.frame.isEmpty else {
-            throw MissingCoverageState(label: label)
-        }
-    }
-
     @MainActor
     func testStatusRevisionChanges() async throws {
-        for profile in profiles where !profile.name.hasPrefix("inert-") {
+        for profile in profiles where profile.name.hasPrefix("status-") {
             let start = Date()
             let app = XCUIApplication(bundleIdentifier: profile.identifier)
             let token = UUID().uuidString
@@ -85,52 +73,120 @@ final class Observe: XCTestCase {
     }
 
     @MainActor
+    func testHeldAlertAction() throws {
+        var control: CGVector?
+        for profile in profiles where profile.name.hasPrefix("alert-") {
+            let app = XCUIApplication(bundleIdentifier: profile.identifier)
+            if let seed = profile.seed { app.launchArguments = ["--applier-seed", seed] }
+            app.launch()
+            defer { app.terminate() }
+            let invoker = app.buttons["Open alert"]
+            try visible(invoker, "alert-open", profile.name)
+            invoker.tap()
+            let title = app.staticTexts.matching(identifier: "Choose an item").firstMatch
+            try visible(title, "alert-open", profile.name)
+            let action = app.buttons.matching(identifier: "choose-item").firstMatch
+            let exposed = action.exists
+            let enabled = exposed && action.isEnabled
+            let origin = app.frame.origin
+            let frame = exposed ? action.frame : .zero
+            let actionPoint = frame.isEmpty ? nil : CGVector(dx: frame.midX - origin.x, dy: frame.midY - origin.y)
+            if profile.name == "alert-open-control" { control = try XCTUnwrap(actionPoint) }
+            let point = app.coordinate(withNormalizedOffset: .zero).withOffset(try XCTUnwrap(actionPoint ?? control))
+            point.tap()
+            let dismissed = title.waitForNonExistence(timeout: 2)
+            let chose = dismissed && app.staticTexts["Chose item"].waitForExistence(timeout: 2)
+            print("STATUS ALERT \(profile.name) \(exposed) \(enabled) \(!dismissed) \(chose)")
+        }
+    }
+
+    @MainActor
+    func testClosedDialogStatus() throws {
+        for profile in profiles where profile.name.hasPrefix("closed-status-") {
+            let app = XCUIApplication(bundleIdentifier: profile.identifier)
+            let token = UUID().uuidString
+            app.launchArguments = ["--observe-status", token]
+            if let seed = profile.seed { app.launchArguments += ["--applier-seed", seed] }
+            NSLog("Exact status %@ phase initial", token)
+            app.launch()
+            defer { app.terminate() }
+            try visible(app.staticTexts["Covered"], "closed-status-initial", profile.name)
+            NSLog("Exact status %@ phase uncover", token)
+            try press(app, "Uncover", "closed-status-uncover")
+            try visible(app.staticTexts["Uncovered"], "closed-status-uncover", profile.name)
+            print("STATUS CLOSED \(profile.name) \(token) \(app.staticTexts["Closed inventory ready"].exists)")
+        }
+    }
+
+    @MainActor
     func testAuthoredInert() throws {
-        for profile in profiles where profile.name.hasPrefix("inert-") {
+        let labels = [
+            "Uncover": "uncover", "Cover": "cover", "Inventory ready": "status",
+            "Count item": "child", "Covered": "held", "Uncovered": "open"
+        ]
+        let inert = profiles.filter { $0.name.hasPrefix("inert-") }
+        var coldOffset: CGVector?
+        for profile in inert.filter({ $0.name == "inert-cold-open" }) + inert.filter({ $0.name != "inert-cold-open" }) {
+            let start = Date()
             let app = XCUIApplication(bundleIdentifier: profile.identifier)
             let token = UUID().uuidString
             func phase(_ name: String) { NSLog("Exact status %@ phase %@", token, name) }
+            func order() -> String {
+                // Automation also exposes the views behind the accessibility elements.
+                var seen = Set<String>()
+                return app.descendants(matching: .any).allElementsBoundByIndex
+                    .compactMap { labels[$0.label] }.filter { seen.insert($0).inserted }
+                    .joined(separator: ",")
+            }
             app.launchArguments = ["--observe-status", token]
+            if let seed = profile.seed { app.launchArguments += ["--applier-seed", seed] }
             phase("initial")
             app.launch()
             defer { app.terminate() }
-            let status = app.staticTexts["Inventory ready"], child = app.buttons["Count item"]
-            let seeded = profile.name == "inert-uncover-seed"
-            func exposure() -> String {
-                [status.exists, child.exists, child.isHittable].map { $0 ? "1" : "0" }.joined()
+            let child = app.buttons["Count item"]
+            func offset() -> CGVector {
+                let frame = child.frame, origin = app.frame.origin
+                return CGVector(dx: frame.midX - origin.x, dy: frame.midY - origin.y)
             }
-            try waitForCoverage(app, "Covered")
-            let cold = exposure()
+            if profile.name == "inert-cold-open" {
+                try visible(app.staticTexts["Uncovered"], "inert-initial", profile.name)
+                try visible(child, "inert-child", profile.name)
+                coldOffset = offset()
+                print("STATUS INERT \(profile.name) \(token) \(order()) - - - \(Int(Date().timeIntervalSince(start) * 1000))")
+                continue
+            }
+            try visible(app.staticTexts["Covered"], "inert-initial", profile.name)
+            let cold = order()
             phase("uncover")
             try press(app, "Uncover", "inert-uncover")
-            do {
-                try waitForCoverage(app, "Uncovered")
-            } catch let error as MissingCoverageState where seeded && error.label == "Uncovered" {
-                try waitForCoverage(app, "Covered")
+            if profile.name == "inert-uncover-seed" {
+                try require(!app.staticTexts["Uncovered"].waitForExistence(timeout: 2), "inert-uncover-seed",
+                            "The no-op Uncover reached the uncovered phase")
+                try visible(app.staticTexts["Covered"], "inert-uncover-seed", profile.name)
                 print("STATUS INERT uncover seed refused: the fixture stayed Covered")
                 continue
             }
-            try require(!seeded, "inert-uncover-seed", "The no-op Uncover reached the uncovered phase")
-            try visible(status, "inert-status", "Uncovered status is missing")
-            try visible(child, "inert-child", "Uncovered child is missing")
-            try require(child.isHittable, "inert-hittable", "Uncovered child cannot be tapped")
-            let frame = child.frame, origin = app.frame.origin
-            let point = app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: frame.midX - origin.x, dy: frame.midY - origin.y))
+            try visible(app.staticTexts["Uncovered"], "inert-uncover", profile.name)
+            let open = order()
+            let position = child.exists && !child.frame.isEmpty ? offset() : try XCTUnwrap(coldOffset)
+            let point = app.coordinate(withNormalizedOffset: .zero).withOffset(position)
             phase("cover")
             try press(app, "Cover", "inert-cover")
-            try waitForCoverage(app, "Covered")
-            let live = exposure()
+            try visible(app.staticTexts["Covered"], "inert-cover", profile.name)
+            let held = order()
             point.tap()
             let activated = app.staticTexts["Count: 1"].waitForExistence(timeout: 1)
             phase("uncover-again")
             try press(app, "Uncover", "inert-uncover-again")
-            try waitForCoverage(app, "Uncovered")
-            try visible(status, "inert-status", "Status did not return")
-            try press(app, "Count item", "inert-child-press")
-            try visible(app.staticTexts[activated ? "Count: 2" : "Count: 1"], "inert-child-count", profile.name)
-            print("STATUS INERT \(profile.name) \(token) \(cold) \(live) \(activated)")
+            try visible(app.staticTexts["Uncovered"], "inert-uncover-again", profile.name)
+            let enabled = child.exists && child.isEnabled
+            point.tap()
+            let acted = app.staticTexts[activated ? "Count: 2" : "Count: 1"].waitForExistence(timeout: 2)
+            phase("unrelated")
+            try press(app, "Unrelated", "inert-unrelated")
+            try visible(app.staticTexts["Edited"], "inert-unrelated", profile.name)
+            let tap = "\(activated ? "acted" : "held"),\(acted && enabled ? "acted" : "blocked")"
+            print("STATUS INERT \(profile.name) \(token) \(cold) \(open) \(held) \(tap) \(Int(Date().timeIntervalSince(start) * 1000))")
         }
     }
-
 }
