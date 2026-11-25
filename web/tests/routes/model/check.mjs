@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import { world, run, apply, see, broken, visitsOf, topOf, TODAY, RULE, SAME, GO, FORM } from './session.mjs';
-import { sequences, keptSequences, leakedValue, PRIVATE_VALUES, TABS, WORDS, TRIPS, AWAY, ALPHABET, SHOP, savedDraftEvents, forwardJumpEvents, draftRepublication, identicalDraft, legacyDeparture, legacyValue } from './sequences.mjs';
+import { sequences, keptSequences, leakedValue, PRIVATE_VALUES, TABS, WORDS, TRIPS, AWAY, ALPHABET, SHOP, savedDraftEvents, forwardJumpEvents, draftRepublication, changedSavedPathRule, identicalDraft, legacyDeparture, legacyValue } from './sequences.mjs';
 
 import { splitChecks } from './split.mjs';
 
@@ -61,6 +61,15 @@ for (const [name, options, events, read, expected] of [...sequences, ...keptSequ
   assert.throws(() => assert.deepEqual(actual, expected, name),
     error => error.code === 'ERR_ASSERTION' && error.message.split('\n',1)[0] === name);
   console.info('SEED stale-publication-keys refused: the old layout restored the previous draft');
+}
+{
+  const [name, options, events, read, expected] = changedSavedPathRule;
+  const sameVersion = events.map(event=>event[0]==='publish'?['publish',event[1],options.schema]:event);
+  const actual = read(run(world(options), sameVersion));
+  assert.deepEqual(actual, [['/','/a','/b'],false,{2:90}]);
+  assert.throws(() => assert.deepEqual(actual, expected, name),
+    error => error.code === 'ERR_ASSERTION' && error.message.split('\n',1)[0] === name);
+  console.info('SEED previous saved-path version refused: reload adopted the old stack and offset');
 }
 {
   const [name, options, events, read, expected] = legacyDeparture;

@@ -97,13 +97,13 @@ export function move(T, nav, op, raw, destination) {
 // session and a visit's own slot with the visit, in memory.
 export const SCALAR_SCHEMA = { roots: [['count','number']], exclusions: [] };
 function publicationFacts(routes, form, schema, rules) {
-  const {roots, exclusions = [], query = [], ownInitial = {}, sensitiveField = false} = schema;
+  const {roots, exclusions = [], query = [], ownInitial = {}, sensitiveField = false, savedPathVersion = 1} = schema;
   const sensitive = sensitiveField || exclusions.length > 0;
   const ownNames = Object.keys(ownInitial), ownKeys = sensitive ? [] : ownNames;
   const layout = rules.kept === 'form' && form === 'scalar' && roots.length > exclusions.length
     ? rules.seed === 'slot-count' ? roots.length : [roots, exclusions]
     : ownKeys.length ? schema.own ?? ownKeys : null;
-  return { T: table(routes), publication: JSON.stringify([routes, query, form, layout, sensitive]),
+  return { T: table(routes), publication: JSON.stringify([routes, query, form, layout, sensitive ? savedPathVersion : null]),
     sensitiveField: sensitive, ownInitial, ownNames, ownKeys };
 }
 // `initial` declares session slots and `ownInitial` declares the slots each visit owns.

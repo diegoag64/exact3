@@ -204,6 +204,28 @@ fn delivery_startup_publications() {
         "      scroll height=64 width=\"100%\" overflow-y=\"auto\" testId=\"scroller\"\n",
         "        box height=480 flex-shrink=0\n",
     );
+    let first_capture_ordinary = edit(
+        &gap,
+        &[
+            ("              Draft()\n", "              text \"Middle\"\n"),
+            ("  task once mount\n    after(300, sample)\n", ""),
+        ],
+    );
+    let first_capture = edit(
+        &first_capture_ordinary,
+        &[(
+            "input value=draft input=restore",
+            "input type=\"password\" value=draft input=restore",
+        )],
+    );
+    let first_capture_window = edit(&first_capture, &[(scroller, "")]);
+    let first_capture_kept = edit(
+        &first_capture_ordinary,
+        &[(
+            "              column testId=\"collection\"",
+            "              if visit.name == \"catalogue\"\n                Draft()\n              column testId=\"collection\"",
+        )],
+    );
     let scrollers = |count| {
         edit(&gap, &[(scroller, &format!(concat!(
             "      for i in range({}) key=i\n",
@@ -224,6 +246,10 @@ fn delivery_startup_publications() {
         ("scrollers-8", scrollers(8)),
         ("scrollers-64", scrollers(64)),
         ("gap", gap),
+        ("first-capture", first_capture),
+        ("first-capture-ordinary", first_capture_ordinary),
+        ("first-capture-window", first_capture_window),
+        ("first-capture-kept", first_capture_kept),
         ("restored-control", restored_control),
     ] {
         let app = tempfile::tempdir().unwrap();

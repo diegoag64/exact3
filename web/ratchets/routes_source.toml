@@ -64,4 +64,5 @@
 # Row fragment landings share the route link door. The lane adds 12 counted source lines.
 # The merged route receipt and fragment placement sources count 3 more lines.
 # A scope version replaces the path marker and a refused write restores the in-memory capture.
-lines = 3222
+# A deferred first capture fills the kept rows when the entry has no stamp.
+lines = 3223

@@ -43,3 +43,17 @@ export async function selectByTyping(evaluate, send, letter, value, label) {
     throw Error(`Typing ${letter} should offer ${label ?? value} in a trusted select input; observed ${JSON.stringify(offered)}`);
   }
 }
+
+export function stableScroll(node) {
+  const offset = () => node ? node.scrollTop : scrollY;
+  return new Promise(done => {
+    let previous = offset(), stable = 0;
+    function sample() {
+      const next = offset();
+      stable = next === previous ? stable + 1 : 0;
+      previous = next;
+      if (stable >= 5) done(); else requestAnimationFrame(sample);
+    }
+    requestAnimationFrame(sample);
+  });
+}

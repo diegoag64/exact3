@@ -78,6 +78,7 @@ fn publish_history_commit_matrix() {
             &format!("            if panes || e.name == \"other\"\n              {scroller} testId=\"scroll\"\n                text \"Element content\" height=2000 width=1200 min-height=2000"),
         );
     let split = include_str!("history-commits-split.contract");
+    let split_sensitive = split.replace("input input=edit", "input type=\"password\" input=edit");
     let split_marker = split.replace("state draft = \"\"", "state draft = \"const view=\"");
     let extent = "text \"Other content\" height=";
     assert_eq!(split.matches(extent).count(), 1, "one cold extent");
@@ -143,6 +144,10 @@ fn publish_history_commit_matrix() {
             "              column",
         );
     let paths_ordinary = paths.replace("type=\"password\"", "type=\"text\"");
+    let paths_earlier = paths.replace(
+        "state draft = \"initial\"",
+        "state draft = \"RowKeyProbe-N7q4\"",
+    );
     let sensitive_ready = ready.replace("input input=edit", "input type=\"password\" input=edit");
     let sensitive_many = sensitive_ready.replace(small, "range(192)");
     let tabs = paths.replacen(
@@ -414,6 +419,7 @@ component Stack
         ("mounted-ready", &mounted),
         ("mounted-many", &mounted_many),
         ("split", split),
+        ("split-sensitive", &split_sensitive),
         ("split-scroll", &cold),
         ("split-marker", &split_marker),
         ("split-visit-derived", &cold_visit_graph),
@@ -479,6 +485,7 @@ component Stack
         ("private-paths-stack", paths),
         ("private-paths-focus", &paths_focus),
         ("private-paths-ordinary", &paths_ordinary),
+        ("private-paths-earlier", &paths_earlier),
         ("private-paths-tabs", &paths_tabbed),
         ("private-paths-standalone-tabs", &paths_standalone_tabs),
         ("private-paths-replacement", &paths_replacement),

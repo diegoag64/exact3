@@ -350,9 +350,9 @@ async function recordedPaths(context, kind) {
 }
 
 // The old and ordinary publications have the same route layout and no kept slots.
-function scopeFrom(root, mode, fixture) {
-  const html=readFileSync(join(root,mode,fixture,'index.html'),'utf8');
-  const keys=[...new Set(Array.from(html.matchAll(/const scopeKey="([0-9a-f]{16})";/g),match=>match[1]))];
+function scopeFrom(root, mode, fixture, file='index.html') {
+  const source=readFileSync(join(root,mode,fixture,file),'utf8');
+  const keys=[...new Set(Array.from(source.matchAll(/const scopeKey="([0-9a-f]{16})";/g),match=>match[1]))];
   assert.equal(keys.length,1,'the publication carries one scope fingerprint');
   return keys[0];
 }
@@ -360,6 +360,11 @@ function scopeFrom(root, mode, fixture) {
 function observeRowOffsets() {
   const values=window.rowOffsets=[], stamps=window.pathStamps=[];
   const update=navigation.updateCurrentEntry;
+  const staged=sessionStorage.getItem('test-path-record');
+  if(staged!==null) {
+    sessionStorage.removeItem('test-path-record');
+    update.call(navigation,{state:JSON.parse(staged)});
+  }
   navigation.updateCurrentEntry=function(options){
     const result=update.call(this,options);
     stamps.push({key:navigation.currentEntry.key,state:structuredClone(options.state)});
@@ -397,15 +402,14 @@ const arrival = page => page.evaluate(`({
 })`);
 
 async function assertFirstStamp(page, entry, earlier, key) {
-  const state=await page.evaluate(`pathStamps.find(write=>write.key===${JSON.stringify(entry)}
-    && write.state.scope?.startsWith(${JSON.stringify(key)}))?.state`);
+  const state=await page.evaluate(`pathStamps.find(write=>write.key===${JSON.stringify(entry)})?.state`);
   assert.ok(state,'the current publication stamps the entry');
   assertNewScope(state,earlier,key);
 }
 
 function assertNewScope(state, earlier, key) {
   assert.equal(JSON.stringify(state).includes(rowKeyValue),false,'the first stamp drops the earlier typed key');
-  assert.equal(state.scope.slice(0,16),key,'the entry is stamped by the current publication');
+  assert.equal(state.scope?.slice(0,16),key,'the entry is stamped by the current publication');
   assert.notEqual(state.scope,earlier.scope,'the earlier scope is foreign');
   for(const field of routeFields)
     assert.equal(Object.hasOwn(state,field),false,`the first stamp drops the earlier ${field} field`);
@@ -424,16 +428,15 @@ async function oldRecordedPaths({page,frame,toolbar,origin,wait,root,mode}, leg,
   assert.ok(earlier.scroll.nodes[0][0].some(part=>part.includes(rowKeyValue)),'the earlier scroller path reaches the typed row');
   const write=`navigation.updateCurrentEntry({state:${JSON.stringify(earlier)}});`;
   if(leg==='reload') {
-    await page.call('Page.addScriptToEvaluateOnNewDocument',{source:write});
+    await stagePathOnReload(page,earlier);
     await page.reload();
   } else {
     // Write after the capture listener has run, as a separate entry writer.
     await page.evaluate(`{
-      const save=()=>{${write}};
+      const save=()=>{${write}rowOffsets.length=pathStamps.length=0;};
       save();
       navigation.addEventListener('navigate',save,{once:true});
       addEventListener('pagehide',()=>navigation.removeEventListener('navigate',save),{once:true});
-      rowOffsets.length=pathStamps.length=0;
     }`);
     if(leg==='Back')await click(page,'public');
     else await page.navigate(origin+'/__outside');
@@ -466,15 +469,17 @@ async function oldRecordedPaths({page,frame,toolbar,origin,wait,root,mode}, leg,
   assert.deepEqual(page.errors(),[]);
 }
 
+function stagePathOnReload(page, record) {
+  return page.evaluate(`sessionStorage.setItem('test-path-record',${JSON.stringify(JSON.stringify(record))})`);
+}
+
 async function scalarLegacyPaths({page,frame,root,mode}, seed=false) {
   const key=scopeFrom(root,mode,'scalar-password');
   const unversioned=scopeFrom(root,mode,'scalar-password-ordinary');
   const original=await arrival(page);
   const earlier={...original.state,scope:(seed?key:unversioned)+original.state.scope.slice(16),
     focus:[rowKeyValue],focusVisit:0,focusFrame:null,scroll:{visit:0,window:[0,0],nodes:[]}};
-  await page.call('Page.addScriptToEvaluateOnNewDocument',{
-    source:`navigation.updateCurrentEntry({state:${JSON.stringify(earlier)}});`,
-  });
+  await stagePathOnReload(page,earlier);
   await page.reload();
   await frame(page);
   const renewed=await arrival(page);
@@ -582,20 +587,17 @@ async function replacementPresentation(context, kind) {
 
 const awaitedReplacement = "another writer's replacement of an entry";
 
-async function publicationWriter(context, writer, seed=false) {
+async function publicationWriter(context, archived, seed) {
   const {page, frame, toolbar, server, site, root, mode}=context;
   const sensitive=site(root);
-  const ordinary=join(root,mode,'private-paths-ordinary');
-  const earlier=process.env.EXACT_PATH_EARLIER_CASES;
   const original=await arrival(page);
-  const key=scopeFrom(root,mode,'private-paths-stack');
+  const key=scopeFrom(root,mode,'private-paths-earlier');
   const unversioned=scopeFrom(root,mode,'private-paths-ordinary');
-  server.site=writer==='earlier'&&earlier ? site(earlier) : ordinary;
+  server.site=archived ? join(archived,mode,'private-paths-stack') : join(root,mode,'private-paths-ordinary');
   await page.reload();
   await frame(page);
-  if(writer==='earlier'&&!earlier)await page.evaluate("matrix.node('password').type='password'");
   const written=await arrival(page);
-  assert.equal(await page.evaluate("matrix.node('password').type"),writer==='earlier'?'password':'text');
+  assert.equal(await page.evaluate("matrix.node('password').type"),archived?'password':'text');
   assert.equal(written.state.scope.slice(0,16),unversioned,'the earlier writer stamps its own publication scope');
   await typedRow(context,'focus');
   await click(page,'inside');
@@ -606,13 +608,15 @@ async function publicationWriter(context, writer, seed=false) {
   assert.ok(JSON.stringify(raw.state.focus).includes(rowKeyValue),'the earlier writer captures the typed focus path');
   assert.ok(JSON.stringify(raw.state.scroll).includes(rowKeyValue),'the earlier writer captures the typed scroller path');
   server.site=sensitive;
-  if(seed)server.seed=html=>attachProbeForScope(html,unversioned);
+  if(seed)server.seed=html=>seed(html,raw.state,unversioned);
   await page.reload();
   await frame(page);
-  assertNewScope((await arrival(page)).state,raw.state,key);
+  const restored=await arrival(page);
+  assert.equal(await inputValue(page,'password'),rowKeyValue,'the initial row resolves the earlier typed key');
+  assert.equal(restored.offset,0,'the versioned publication starts the row scroller at its origin');
+  assert.ok(restored.writes.every(value=>value!==70),'the versioned publication never places the old offset');
+  assertNewScope(restored.state,raw.state,key);
   await assertFirstStamp(page,original.key,raw.state,key);
-  assert.equal(await page.evaluate("matrix.node('strip').scrollLeft"),0,'the versioned publication starts the row scroller at its origin');
-  assert.ok((await arrival(page)).writes.every(value=>value!==70),'the versioned publication never places the old offset');
   assert.deepEqual(page.errors(),[]);
 }
 
@@ -622,15 +626,14 @@ function attachProbeForScope(html, prefix) {
   return html.replace(scope,`const scopeKey="${prefix}";`);
 }
 
-async function unversionedReload({page, frame, toolbar, server, site, root, mode}, seed=false) {
+async function unversionedReload({page, frame, toolbar, server, root, mode}, {seed, archived}={}) {
   await click(page,'public');
   await toolbar(page,-1);
   await click(page,'public');
   const original=await arrival(page);
   assert.equal(original.state.router.stack.length,2,'the versioned entry has a saved root and detail');
   assert.ok(original.state.router.next>2,'the previous visit advances the saved counter past a fresh open');
-  const earlier=process.env.EXACT_PATH_EARLIER_CASES;
-  server.site=earlier?site(earlier):join(root,mode,'private-paths-ordinary');
+  server.site=archived ? join(archived,mode,'private-paths-stack') : join(root,mode,'private-paths-ordinary');
   if(seed)server.seed=html=>attachProbeForScope(html,scopeFrom(root,mode,'private-paths-stack'));
   await page.reload();
   await frame(page);
@@ -638,8 +641,40 @@ async function unversionedReload({page, frame, toolbar, server, site, root, mode
   assert.deepEqual([opened.key,opened.address],[original.key,original.address],'the writer opens the requested entry');
   assert.notEqual(opened.state.router.next,original.state.router.next,'the unversioned writer does not adopt the saved router');
   assert.notEqual(opened.state.scope,original.state.scope,'the versioned scope is foreign to the earlier writer');
-  assert.equal(opened.state.scope.slice(0,16),scopeFrom(root,mode,'private-paths-ordinary'),
+  const earlier=archived ? scopeFrom(archived,mode,'private-paths-stack') : scopeFrom(root,mode,'private-paths-ordinary');
+  assert.equal(opened.state.scope.slice(0,16),earlier,
     'the earlier publication stamps its own scope');
+  assert.deepEqual(page.errors(),[]);
+}
+
+async function oldColdContinuation({page, wait, root, mode}) {
+  const manifest=JSON.parse(readFileSync(join(root,mode,'split','matrix-regions.json'),'utf8'));
+  const prefix=scopeFrom(root,mode,'split',manifest.continuation);
+  const old={
+    scope:prefix+crypto.randomUUID(),
+    router:{stack:[[60,'home','/','home',[],'']],next:61},
+    focus:[rowKeyValue],focusVisit:60,focusFrame:null,
+    visitState:[rowKeyValue],kept:{0:[rowKeyValue]},
+  };
+  const key=await page.evaluate(`(()=>{
+    navigation.updateCurrentEntry({state:${JSON.stringify(old)}});
+    return navigation.currentEntry.key;
+  })()`);
+  assert.deepEqual(await page.evaluate(`[location.pathname,document.activeElement===document.body,
+    document.querySelector('exact-scroll,[data-testid=scroll]')===null,
+    performance.getEntriesByType('resource').filter(e=>new URL(e.name).pathname.startsWith('/regions/')).length]`),
+  ['/',true,true,0],'the canonical cold entry has body focus and no scroller or continuation requests');
+  assert.equal(await contains(page,rowKeyValue),true,'the cold document receives the unversioned record');
+  await click(page,'detail');
+  assert.equal(await wait(page,"location.pathname==='/detail' && matrix.text('route')==='Detail'"),true,
+    'the first cold link commits Detail');
+  const departed=await page.evaluate(`navigation.entries().find(entry=>entry.key===${JSON.stringify(key)}).getState()`);
+  const destination=await page.evaluate('navigation.currentEntry.getState()');
+  assert.equal(JSON.stringify(departed).includes(rowKeyValue),false,'the cold link clears the old typed fields on departure');
+  assert.equal(typeof destination?.scope,'string','the destination has a scope stamp');
+  assert.equal(departed?.scope,destination.scope,'the departed entry has the destination’s full scope');
+  assert.notEqual(departed.scope,old.scope,'the continuation stamps its own scope on the departed entry');
+  assert.equal(departed.router?.stack.at(-1)?.[1],'home','the departed entry records Home');
   assert.deepEqual(page.errors(),[]);
 }
 
@@ -664,7 +699,9 @@ async function refusedCapture(context, prior, retained) {
     await toolbar(page,-1);
     assert.equal(await page.evaluate('document.activeElement.dataset.testid'),'inside','the earlier capture is in memory');
   }
-  const key=await page.evaluate('navigation.currentEntry.key');
+  const entry=()=>page.evaluate('({key:navigation.currentEntry.key,state:navigation.currentEntry.getState()})');
+  const before=await entry();
+  const {key}=before;
   if(retained)await page.evaluate(`matrix.countCapture(${retained})`);
   const refusal=await page.evaluate(`(()=>{
     const update=navigation.updateCurrentEntry;
@@ -679,11 +716,13 @@ async function refusedCapture(context, prior, retained) {
     return {failure,key:navigation.currentEntry.key,address:location.pathname};
   })()`);
   assert.deepEqual(refusal,{failure:'DataCloneError',key,address:'/'},'the browser rejects the capture write');
+  assert.deepEqual(await entry(),before,'the refused write leaves the browser entry untouched');
   if(retained) {
     const work=await page.evaluate('matrix.captureWork()');
-    console.info('HISTORY_CAPTURE_REFUSAL_WORK',JSON.stringify({retained,...work}));
-    const [reads,stores,deletes]=work.counts;
-    assert.ok(reads<=1&&stores+deletes<=2,'a refused replacement reads at most one capture and changes it at most twice');
+    console.info('HISTORY_CAPTURE_REFUSAL_WORK',JSON.stringify({prior,retained,...work}));
+    assert.deepEqual(work.counts,{
+      get:1,set:prior?2:1,delete:prior?0:1,keys:0,values:0,entries:0,forEach:0,has:0,iteration:0,
+    },'capture refusal does only the write and its rollback');
   }
   await page.evaluate('document.activeElement.blur()');
   await click(page,'public');
@@ -693,19 +732,26 @@ async function refusedCapture(context, prior, retained) {
   assert.equal(await page.evaluate('navigation.currentEntry.key'),key,'Back returns to the same entry after the refusal');
   assert.equal(await page.evaluate('document.activeElement.dataset.testid'),prior?'inside':'heading',
     prior?'a refused capture keeps the earlier focus':'a refused first capture leaves no new opener');
+  assert.deepEqual(page.errors(),[],'the browser reports no page errors after the refusal');
+  assert.deepEqual(await page.evaluate('matrix.errors'),[],'the page reports no errors after the refusal');
 }
 
 function countCapture(attachProbe, html) {
   return attachProbe(html,'const captures=new Map();',`
     matrix.countCapture=size=>{
       for(let i=0;i<size;i++)captures.set('retained:'+i,{});
-      const methods=['get','set','delete'],counts=[0,0,0],start=performance.now();
-      for(const [i,method] of methods.entries())captures[method]=function(...args){
-        counts[i]++;
-        return Map.prototype[method].apply(this,args);
-      };
+      const methods={get:'get',set:'set',delete:'delete',keys:'keys',values:'values',
+        entries:'entries',forEach:'forEach',has:'has',iteration:Symbol.iterator};
+      const counts={},start=performance.now();
+      for(const [name,method] of Object.entries(methods)){
+        counts[name]=0;
+        captures[method]=function(...args){
+          counts[name]++;
+          return Map.prototype[method].apply(this,args);
+        };
+      }
       matrix.captureWork=()=>{
-        for(const method of methods)delete captures[method];
+        for(const method of Object.values(methods))delete captures[method];
         return {counts,ms:performance.now()-start};
       };
     };
@@ -1207,16 +1253,48 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
       await assert.rejects(()=>run(journey,mode,{fixture:'private-paths-replacement',seed}),
         error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===assertion);
     },deadline);
-    const writerOptions={fixture:'private-paths-stack',init:observeRowOffsets};
-    for(const [label,writer] of [['A1','earlier'],['A2','ordinary']]) {
-      record(context=>publicationWriter(context,writer),mode,writerOptions,`saved path scope ${label}/${mode}`);
-      test(`history commits saved path scope ${label} seed/${mode}`,()=>assert.rejects(
-        ()=>run(context=>publicationWriter(context,writer,true),mode,writerOptions),
-        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='the first stamp drops the earlier typed key'),deadline);
+    const writerOptions={fixture:'private-paths-earlier',init:observeRowOffsets};
+    const archived=process.env.EXACT_PATH_EARLIER_CASES;
+    const compatibleSeed=(html,_,prefix)=>attachProbeForScope(html,prefix);
+    const writer=(label,archive,options)=>{
+      record(context=>publicationWriter(context,archive),mode,options,`saved path scope ${label}/${mode}`);
+      test(`history commits saved path scope ${label} compatible seed/${mode}`,()=>assert.rejects(
+        ()=>run(context=>publicationWriter(context,archive,compatibleSeed),mode,options),
+        error=>error.code==='ERR_ASSERTION'&&error.actual===70
+          &&error.message.split('\n',1)[0]==='the versioned publication starts the row scroller at its origin'),deadline);
+    };
+    writer('unversioned writer',undefined,writerOptions);
+    if(archived) writer('archived writer',archived,writerOptions);
+    else console.info('HISTORY_ARCHIVED_WRITER not run',mode);
+    const badFirst=(html,state)=>attachProbe(html,'writeRecord({scope:routeScope,router:nav});',
+      `navigation.updateCurrentEntry({state:${JSON.stringify(state)}});`,true);
+    test(`history commits saved path scope first stamp seed/${mode}`,()=>assert.rejects(
+      ()=>run(context=>publicationWriter(context,undefined,badFirst),mode,writerOptions),
+      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='the first stamp drops the earlier typed key'),deadline);
+    for(const engine of engines.slice(1)) {
+      record(context=>publicationWriter(context),mode,{...writerOptions,engine},`saved path scope unversioned writer/${engine}/${mode}`);
+    }
+    if(mode==='release') {
+      const options={fixture:'split-sensitive'};
+      for(const engine of engines) record(oldColdContinuation,mode,{...options,engine},
+        `saved path scope earlier cold continuation/${engine??'chromium'}`);
+      const continuationSeed={name:'old value on cold stamp',anchor:'patch(r,source);stamp();',
+        code:`navigation.updateCurrentEntry({state:{...historyEntry().getState(),visitState:[${JSON.stringify(rowKeyValue)}]}});`};
+      test('history commits saved path scope earlier cold continuation seed',()=>assert.rejects(
+        ()=>run(oldColdContinuation,mode,{...options,continuationSeed}),
+        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='the cold link clears the old typed fields on departure'),deadline);
+      const emptyRecord={name:'empty departed record',anchor:'patch(r,source);stamp();',
+        code:'navigation.updateCurrentEntry({state:{}});'};
+      test('history commits saved path scope earlier cold continuation empty record seed',()=>assert.rejects(
+        ()=>run(oldColdContinuation,mode,{...options,continuationSeed:emptyRecord}),
+        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='the departed entry has the destination’s full scope'),deadline);
     }
     record(unversionedReload,mode,writerOptions,`saved path scope unversioned reader/${mode}`);
+    if(archived) record(context=>unversionedReload(context,{archived}),mode,writerOptions,
+      `saved path scope archived reader/${mode}`);
+    else console.info('HISTORY_ARCHIVED_READER not run',mode);
     test(`history commits saved path scope unversioned reader seed/${mode}`,()=>assert.rejects(
-      ()=>run(context=>unversionedReload(context,true),mode,writerOptions),
+      ()=>run(context=>unversionedReload(context,{seed:true}),mode,writerOptions),
       error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='the unversioned writer does not adopt the saved router'),deadline);
     const replacedOptions={fixture:'private-paths-stack'};
     record(replacedCapture,mode,replacedOptions,`presentation record replacement without capture/${mode}`);
@@ -1238,13 +1316,13 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
     }
     if(mode==='dev') {
       const count=html=>countCapture(attachProbe,html);
-      for(const size of [8,64])test(`history commits refused capture work ${size}`,
-        ()=>run(context=>refusedCapture(context,true,size),mode,{...refusalOptions,seed:count}),deadline);
+      for(const prior of [true,false])for(const size of [8,64])test(`history commits refused capture work ${prior?'replacement':'first'} ${size}`,
+        ()=>run(context=>refusedCapture(context,prior,size),mode,{...refusalOptions,seed:count}),deadline);
       const seed=html=>attachProbe(count(html),'if(prior)captures.set(key,prior);',
-        "for(let i=0;i<64;i++)captures.get('retained:'+i);",true);
+        'for(const value of captures.values())void value;',true);
       test('history commits refused capture excess work seed',()=>assert.rejects(
         ()=>run(context=>refusedCapture(context,true,64),mode,{...refusalOptions,seed}),
-        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='a refused replacement reads at most one capture and changes it at most twice'),deadline);
+        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='capture refusal does only the write and its rollback'),deadline);
     }
     const replacedVisit=context=>replacementPresentation(context,'saved');
     const changedVisitOptions={fixture:'private-paths-changed-visit'};

@@ -71,7 +71,8 @@ function readRecord(){
   return host;
 }
 function writeRecord(fields){
-  const old=published?record=readRecord():current(),state={/*cold-continuation{*/scope:routeScope,/*}else{*//*}cold-continuation*/...old,...fields};
+  const old=published?record=readRecord():current(),state={/*startup{*/scope:routeScope,router:published,/*}else{*//*cold-continuation{*/scope:routeScope,/*}else{*//*}cold-continuation*//*}startup*/...old,...fields};
+  /*owner-kept{*//*startup{*/state.kept??=keptCopy();/*}else{*//*}startup*//*}else{*//*}owner-kept*/
   /*owner-kept{*//*}else{*/delete state.kept;/*}owner-kept*/delete state.visitState;
   writing=true;
   try{navigation.updateCurrentEntry({state});if(record===old)record=state;}finally{writing=false;}

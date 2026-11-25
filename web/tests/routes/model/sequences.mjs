@@ -50,6 +50,18 @@ export const draftRepublication = [
   },
   [['/','/b'], '', [], null, 'previous entry', true],
 ];
+const firstSavedPathRule = {...passwordDraft, savedPathVersion:1};
+export const changedSavedPathRule = [
+  'a saved-path rule change opens the foreign entry at its URL',
+  {routes:SHOP, schema:firstSavedPathRule},
+  [['cold','/'], ['push','/a'], ['push','/b'], ['scroll','own',90],
+    ['publish',SHOP,{...firstSavedPathRule,savedPathVersion:2}], ['reload']],
+  w => {
+    const current = currentRecord(w), earlier = w.browser.entries[1].rec;
+    return [see(w).stack, current.scope !== earlier.scope, w.screen.own];
+  },
+  [['/','/b'], true, {}],
+];
 export const legacyValue = ['legacy value'];
 const legacyEntry = {visitState:legacyValue, kept:{0:['old row']}};
 export const legacyDeparture = [
@@ -505,7 +517,7 @@ export const privateDraft = {
 
 // These readers inspect visit values and record reads the emitted comparison cannot observe.
 export const keptSequences = [
-  draftRepublication, identicalDraft, legacyDeparture, legacyStamp,
+  draftRepublication, changedSavedPathRule, identicalDraft, legacyDeparture, legacyStamp,
   ['turn counts exclude inputs that deliver no turn', { routes: SHOP }, [['cold', '/']],
     (w) => [['traverse', -1], ['confirm'], ['replace', '/a'], ['bump']].map((event) => {
       apply(w, event);

@@ -3,7 +3,8 @@ import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {cdpBrowser, suiteBrowser} from '../../tools/browser/launch.mjs';
-import {fixtureReady} from './support/browser.mjs';
+import {fixtureReady, stableScroll} from './support/browser.mjs';
+import {firstCaptureTests} from './delivery-first-capture.mjs';
 import './delivery-cold-scroll-browser.test.mjs';
 
 const modes = ['release', 'development'];
@@ -155,19 +156,6 @@ function observe({hold, preAdopt, dropTap, throwPath, journal, historyGap, fakeC
     });
   };
 }
-function stableScroll(node) {
-  const offset = () => node ? node.scrollTop : scrollY;
-  return new Promise(done => {
-    let previous = offset(), stable = 0;
-    function sample() {
-      const next = offset();
-      stable = next === previous ? stable + 1 : 0;
-      previous = next;
-      if (stable >= 5) done(); else requestAnimationFrame(sample);
-    }
-    requestAnimationFrame(sample);
-  });
-}
 function checkOrSeed(check, seed, failure) {
   if (seed) {
     expect(check).toThrow(failure);
@@ -253,7 +241,8 @@ function gapPublication(html) {
     ';document.body.append(script);};document.currentScript.remove();' + html.slice(end);
 }
 function beforeActivation(html, seed, countAdoption = false) {
-  if (seed && seeds[seed]) html = seeds[seed](html);
+  if (typeof seed === 'function') html = seed(html);
+  else if (seed && seeds[seed]) html = seeds[seed](html);
   if (countAdoption) html = once(html, 'function activate(){try{',
     'function activate(){startup.adoption=(startup.adoption??0)+1;try{');
   return once(html, '<script>(()=>{', '<script>(()=>{beforeActivation();');
@@ -381,7 +370,7 @@ describe('cold shell', () => {
 
   async function platformJourney(engine, mode, {
     variant = 'inputs', path = '/', seed, hold, historyGap, fakeClock, dropKeys, holdReply,
-    gap, cold, holdNavigation, countScroll, countAdoption, countHold, observeHold,
+    gap, cold, holdNavigation, outsideFirst, countScroll, countAdoption, countHold, observeHold,
   }, run) {
     const file = path.startsWith('/arrivals/') ? 'routes/1.html' : 'index.html';
     const product = name => readFileSync(join(output, variant, mode, name), 'utf8');
@@ -424,6 +413,7 @@ describe('cold shell', () => {
         preAdopt:!cold && baseline !== 'trunk', hold, historyGap, fakeClock, dropKeys, countScroll, countHold:countHold || observeHold,
       });
       if (cold) await page.addInitScript('globalThis.exactSessionCold=true');
+      if (outsideFirst) await page.goto(new URL('/outside', server.url).href);
       await page.goto(new URL(path, server.url).href);
       if (!cold) await page.waitForFunction('!!startup.resume');
       const wait = (name, signal) => fixtureReady(page, name, signal);
@@ -431,19 +421,24 @@ describe('cold shell', () => {
       const journey = run({page, wait, frames, address:server.url,
         nativeRequest:async () => {
           await fixtureReady({evaluate:() => !!nativeRequest}, 'native navigation request', '');
-          return nativeRequest;
+          const answer = nativeRequest;
+          return status => {
+            nativeRequest = undefined;
+            answer(status);
+          };
         },
         departure:async () => {
           await fixtureReady({evaluate:() => !!departure}, 'native pagehide witness', '');
           return departure;
         }});
       // Raw input has no Playwright timeout. Unwind here before Bun times out the test.
-      await (holdNavigation ? Promise.race([journey, new Promise((_, reject) => {
+      const result = await (holdNavigation ? Promise.race([journey, new Promise((_, reject) => {
         deadline = setTimeout(() => reject(Error('held navigation journey stalled')), 8000);
       })]) : journey);
       if (!holdNavigation && !['activationThrow', 'refuseFirst', 'silentFirst'].includes(seed)) {
         expect(await page.evaluate('startup.errors')).toEqual([]);
       }
+      return result;
     } finally {
       clearTimeout(deadline);
       nativeRequest?.(204);
@@ -683,6 +678,7 @@ describe('cold shell', () => {
       }
     };
     const address = page => page.evaluate(`[location.search, navigation.currentEntry.getState()??null, startup.errors]`);
+    firstCaptureTests({engine, mode, gap, beginNavigation, resume, isLive, liveWithin, output:()=>output});
     const nativeOutcomes = ['finishes', 'stops', 'returns 204'];
     if (engine === 'chromium') for (const outcome of nativeOutcomes) {
       // A provisional navigation blocks driver evaluation. The current

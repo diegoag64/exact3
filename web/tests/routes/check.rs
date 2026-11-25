@@ -574,7 +574,9 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The departure check counts entries and distinguishes URL writes from record writes.
 // Private row key journeys, their stopped-path seeds and awaited rows add 83 lines.
 // Foreign-scope journeys replace the marker and cleaning-write checks.
-const ROUTES_CHECK_CEILING: usize = 20792;
+// First-stamp, refusal-work and cold continuation checks add 73 counted lines.
+// The cold departure record and archived reader add 14 counted lines.
+const ROUTES_CHECK_CEILING: usize = 20879;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,
