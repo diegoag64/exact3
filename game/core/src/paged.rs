@@ -1,5 +1,5 @@
 //! Paged resources and deterministic keyed access (LLP 1183 D4).
-use crate::data::{Data, DecodeError, Field, Reader, Record, SavedField, Shape, Writer};
+use crate::data::{Data, DecodeError, Field, Hasher, Reader, Record, SavedField, Shape, Writer};
 use crate::paged_index::Index;
 use crate::{Registration, Resource};
 pub use exact_game_store::{PagedDifference, PagedMut, PagedPage, PagedVec};
@@ -50,12 +50,18 @@ fn check(registration: &Registration) -> Result<(), crate::SimError> {
 }
 
 /// A canonical map with logarithmic lookup; structural writes stage pages and poison on unwind.
+///
+/// Its entries are rows in pages, found by a directory of their keys. Where
+/// the value is nothing (a zero-sized type: the map is a set), the directory
+/// is the whole map, its nodes the pages, and no rows are kept or linked.
 pub struct PagedMap<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> {
     poisoned: bool,
     #[cfg(debug_assertions)]
     fault: Option<MapFault>,
     index: Index<K>,
-    rows: PagedVec<Entry<K, V>>,
+    rows: Option<PagedVec<Entry<K, V>>>,
+    /// A set's one value, once one is inserted.
+    unit: Option<V>,
 }
 /// Structural faults retained by the paged map checks.
 #[cfg(debug_assertions)]
@@ -69,6 +75,9 @@ pub enum MapFault {
     IdentityEq,
     MarkChanges,
     WalkAll,
+    RangeFromFirst,
+    RangeSeeksEachLeaf,
+    ChangesUnaligned,
 }
 impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> Clone for PagedMap<K, V> {
     fn clone(&self) -> Self {
@@ -79,6 +88,7 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> Clone for PagedMa
             fault: None,
             index: self.index.clone(),
             rows: self.rows.clone(),
+            unit: self.unit,
         }
     }
 }
@@ -109,7 +119,27 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> PagedMap<K, V> {
             #[cfg(debug_assertions)]
             fault: None,
             index: Index::new(),
-            rows: PagedVec::keyed(),
+            rows: (!Self::SET).then(PagedVec::keyed),
+            unit: None,
+        }
+    }
+    /// Whether the value is nothing, so the directory is the whole map.
+    const SET: bool = std::mem::size_of::<V>() == 0;
+    /// The rows, where the value is something.
+    fn rows(&self) -> &PagedVec<Entry<K, V>> {
+        self.rows.as_ref().expect("a map with values keeps rows")
+    }
+    fn rows_mut(&mut self) -> &mut PagedVec<Entry<K, V>> {
+        self.rows.as_mut().expect("a map with values keeps rows")
+    }
+    /// The entry of a key the directory holds at `slot`.
+    fn at<'a>(&'a self, key: &'a K, slot: u32) -> (&'a K, &'a V) {
+        match Self::SET {
+            true => (key, self.unit.as_ref().expect("a set's value")),
+            false => {
+                let entry = self.rows().get(slot).unwrap();
+                (&entry.key, &entry.value)
+            }
         }
     }
     fn check(&self) {
@@ -129,16 +159,21 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> PagedMap<K, V> {
     #[cfg(debug_assertions)]
     pub fn inject(&mut self, fault: MapFault) {
         self.fault = Some(fault);
+        let Some(rows) = &mut self.rows else {
+            return;
+        };
         match fault {
-            MapFault::IdentityEq => self.rows.inject(exact_game_store::PagedFault::IdentityEq),
-            MapFault::MarkChanges => self.rows.inject(exact_game_store::PagedFault::MarkChanges),
-            MapFault::WalkAll => self.rows.inject(exact_game_store::PagedFault::WalkAll),
+            MapFault::IdentityEq => rows.inject(exact_game_store::PagedFault::IdentityEq),
+            MapFault::MarkChanges => rows.inject(exact_game_store::PagedFault::MarkChanges),
+            MapFault::WalkAll => rows.inject(exact_game_store::PagedFault::WalkAll),
             _ => {}
         }
     }
     #[cfg(debug_assertions)]
     pub fn storage_rows(&self) -> u32 {
-        self.rows.len()
+        self.rows
+            .as_ref()
+            .map_or(self.len() as u32, |rows| rows.len())
     }
     pub fn len(&self) -> usize {
         self.check();
@@ -149,27 +184,33 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> PagedMap<K, V> {
     }
     pub fn get(&self, key: &K) -> Option<&V> {
         self.check();
-        Some(&self.stored(key)?.value)
+        let (key, slot) = self.index.get(key)?;
+        Some(self.at(key, *slot).1)
     }
     /// The entry a key finds, with the key as it was inserted: `K`'s order may read
     /// less of a key than its encoding holds.
-    fn stored(&self, key: &K) -> Option<&Entry<K, V>> {
-        self.rows.get(*self.index.get(key)?)
+    fn stored(&self, key: &K) -> Option<Entry<K, V>> {
+        let (key, slot) = self.index.get(key)?;
+        let (&key, &value) = self.at(key, *slot);
+        Some(Entry { key, value })
     }
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
         self.check();
         self.poisoned = true;
-        let old = if let Some(&at) = self.index.get(&key) {
-            Some(std::mem::replace(
-                &mut self.rows.get_mut(at).unwrap().value,
-                value,
-            ))
+        let old = if let Some((_, &at)) = self.index.get(&key) {
+            Some(match Self::SET {
+                true => self.unit.replace(value).expect("a set's value"),
+                false => std::mem::replace(&mut self.rows_mut().get_mut(at).unwrap().value, value),
+            })
         } else {
             let mut index = self.index.clone();
-            index.insert(key, self.rows.len());
+            index.insert(key, self.rows.as_ref().map_or(0, |rows| rows.len()));
             assert!(!self.fault_is(2), "seeded allocation failure");
             let _shared = self.fault_is(3).then(|| self.rows.clone());
-            self.rows.push(Entry { key, value });
+            match Self::SET {
+                true => self.unit = Some(value),
+                false => self.rows_mut().push(Entry { key, value }),
+            }
             self.index = index;
             None
         };
@@ -179,20 +220,22 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> PagedMap<K, V> {
     pub fn remove(&mut self, key: &K) -> Option<V> {
         self.check();
         self.poisoned = true;
-        let old = if let Some(&at) = self.index.get(key) {
-            let value = self.rows.get(at).unwrap().value;
-            let last = self.rows.len() - 1;
+        let old = if let Some((stored, &at)) = self.index.get(key) {
+            let value = *self.at(stored, at).1;
             let mut index = self.index.clone();
             index.remove(key);
-            if at != last && !self.fault_is(1) {
-                index.insert(self.rows.get(last).unwrap().key, at);
-            }
-            let _shared = self.fault_is(3).then(|| self.rows.clone());
-            assert!(!self.fault_is(2), "seeded allocation failure");
-            if self.fault_is(1) {
-                self.rows.erase(at);
-            } else {
-                self.rows.swap_remove(at);
+            if !Self::SET {
+                let last = self.rows().len() - 1;
+                if at != last && !self.fault_is(1) {
+                    index.insert(self.rows().get(last).unwrap().key, at);
+                }
+                let _shared = self.fault_is(3).then(|| self.rows.clone());
+                assert!(!self.fault_is(2), "seeded allocation failure");
+                if self.fault_is(1) {
+                    self.rows_mut().erase(at);
+                } else {
+                    self.rows_mut().swap_remove(at);
+                }
             }
             self.index = index;
             Some(value)
@@ -203,14 +246,41 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> PagedMap<K, V> {
         old
     }
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.entries(None)
+    }
+    fn entries(&self, from: Option<&K>) -> impl Iterator<Item = (&K, &V)> {
         self.check();
         self.index
-            .iter()
-            .map(|(key, index)| (key, &self.rows.get(*index).unwrap().value))
+            .range(from, self.fault_is(9))
+            .map(|(key, slot)| self.at(key, *slot))
     }
+    /// The entries from the first key at or after `from`, in ascending key order,
+    /// each with its key as it was inserted. It finds the first from the
+    /// directory's root and walks on along the directory's leaves, so reading
+    /// `k` entries costs one search and `k` steps, allocates nothing, and reads
+    /// nothing before `from`.
+    pub fn range(&self, from: &K) -> impl Iterator<Item = (&K, &V)> + '_ {
+        self.entries((!self.fault_is(8)).then_some(from))
+    }
+    /// The wrapping sum of each entry's hash (its key and value as a save
+    /// writes them), kept by page until a write unless `cached` is false.
     pub fn digest(&self, cached: bool) -> u64 {
         self.check();
-        self.rows.digest(cached)
+        if !Self::SET {
+            return self.rows().digest(cached);
+        }
+        let (mut w, value) = (Writer::new(), self.unit);
+        self.index.digest(cached, &mut |&key| {
+            w.clear();
+            Entry {
+                key,
+                value: value.expect("a set's value"),
+            }
+            .encode(&mut w);
+            let mut hash = Hasher::new();
+            hash.bytes(w.as_bytes());
+            hash.finish()
+        })
     }
     /// Visits exactly the keys whose stored entry (the key and the value, as a save
     /// writes them) differs or is missing on one side, in ascending key order, each as
@@ -220,24 +290,28 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> PagedMap<K, V> {
         self.check();
         before.check();
         let mut keys = Vec::new();
-        self.rows.changes(&before.rows, |i| {
-            for row in [self.rows.get(i), before.rows.get(i)].into_iter().flatten() {
-                keys.push(row.key);
-            }
-        });
+        match (&self.rows, &before.rows) {
+            (Some(rows), Some(was)) => rows.changes(was, |i| {
+                for row in [rows.get(i), was.get(i)].into_iter().flatten() {
+                    keys.push(row.key);
+                }
+            }),
+            _ if self.fault_is(7) => keys.extend(self.iter().chain(before.iter()).map(|e| *e.0)),
+            _ => self
+                .index
+                .changes(&before.index, self.fault_is(10), &mut |key| keys.push(*key)),
+        }
         keys.sort_unstable();
         keys.dedup();
         let (mut a, mut b) = (Writer::new(), Writer::new());
         for key in keys {
             #[cfg(debug_assertions)]
-            self.rows
-                .work()
-                .add(exact_game_store::Count::RowMarksProbed, 1);
+            self.work().add(exact_game_store::Count::RowMarksProbed, 1);
             a.clear();
             b.clear();
             let (now, was) = (self.stored(&key), before.stored(&key));
-            now.copied().encode(&mut a);
-            was.copied().encode(&mut b);
+            now.encode(&mut a);
+            was.encode(&mut b);
             if self.fault_is(4) || self.fault_is(6) || a.as_bytes() != b.as_bytes() {
                 visit(now.or(was).map_or(key, |entry| entry.key));
             }
@@ -254,18 +328,32 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> PagedMap<K, V> {
         Some(PagedDifference::keyed(
             field,
             (
-                a.map_or(&key, |entry| &entry.key),
-                a.map(|entry| &entry.value),
+                a.as_ref().map_or(&key, |entry| &entry.key),
+                a.as_ref().map(|entry| &entry.value),
             ),
             (
-                b.map_or(&key, |entry| &entry.key),
-                b.map(|entry| &entry.value),
+                b.as_ref().map_or(&key, |entry| &entry.key),
+                b.as_ref().map(|entry| &entry.value),
             ),
         ))
     }
+    /// The nodes on a path from its directory's root to a leaf: the pages a
+    /// write copies where a checkpoint shares them all.
+    #[doc(hidden)]
+    pub fn depth(&self) -> usize {
+        self.index.depth()
+    }
+    /// The counted work of its directory: [`PagedMap::work`] for a set.
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn directory_work(&self) -> exact_game_store::Work {
+        self.index.work.clone()
+    }
     #[cfg(debug_assertions)]
     pub fn work(&self) -> exact_game_store::Work {
-        self.rows.work()
+        self.rows
+            .as_ref()
+            .map_or(self.index.work.clone(), |rows| rows.work())
     }
 }
 impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> Data for PagedMap<K, V> {

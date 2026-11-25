@@ -113,7 +113,7 @@ impl Game for Single {
 }
 
 fn pairs(w: &World) -> Vec<Pair> {
-    w.resource::<Touching>().pairs().to_vec()
+    w.resource::<Touching>().pairs().copied().collect()
 }
 
 fn both_despawned(seeds: &[Seed]) -> Check {
@@ -152,29 +152,27 @@ fn seeded_what_touched_kept_outside_saved_state_loses_the_end() {
     refused(both_despawned(&[Seed::TouchingOutsideSaved]), "and loaded");
 }
 
+/// The saved pairs are written as a list was: their number, then 16 bytes a
+/// pair, in order; so a save made before they were paged holds the same bytes.
 #[test]
-fn the_saved_list_at_its_most_fits_64_kib() {
+fn the_saved_pairs_are_their_number_and_16_bytes_a_pair() {
     let mut sim = Sim::new::<Scenes>(0, 1, Identity::default()).unwrap();
-    let empty = sim.edit(|w| {
-        let mut bytes = Writer::new();
-        Data::encode(&*w.resource::<Touching>(), &mut bytes);
-        bytes.as_bytes().len()
-    });
-    let mut bytes = Writer::new();
-    Pair::of(e(1), e(2)).encode(&mut bytes);
-    let pair = bytes.as_bytes().len();
+    let saved = |sim: &mut Sim| {
+        sim.edit(|w| {
+            let mut bytes = Writer::new();
+            Data::encode(&*w.resource::<Touching>(), &mut bytes);
+            bytes.as_bytes().to_vec()
+        })
+    };
+    assert_eq!(saved(&mut sim), [0, 0, 0, 0], "no pair is its number alone");
+    sim.edit(heard);
+    let mut list = Writer::new();
+    list.len(1);
+    Pair::of(e(0), e(1)).encode(&mut list);
     assert_eq!(
-        (empty, pair),
-        (4, 16),
-        "a list is its length and 16 bytes a pair"
-    );
-    assert!(
-        empty + touching::MOST * pair <= 64 * 1024,
-        "the most pairs pass 64 KiB"
-    );
-    assert!(
-        empty + (touching::MOST + 1) * pair > 64 * 1024,
-        "one more pair than the most fits 64 KiB"
+        saved(&mut sim),
+        list.as_bytes(),
+        "one pair is its number and 16 bytes"
     );
 }
 

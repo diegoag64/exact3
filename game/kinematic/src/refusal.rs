@@ -64,7 +64,7 @@ refusals! {
     non_finite_motion(index: u32, gen: u32, x: f32, y: f32, z: f32) = "E0322": "the motion of the character {index}v{gen} is Vec3 {{ x: {x:?}, y: {y:?}, z: {z:?} }}; give it finite coordinates";
     character_has_parent(index: u32, gen: u32) = "E0323": "the character {index}v{gen} has a parent; a character is a root of the hierarchy, so its transform is where it is in the world";
     missing_transform(index: u32, gen: u32) = "E0324": "the character {index}v{gen} has no Transform; give it one";
-    pairs_limit(n: usize, most: usize, max: usize) = "E0325": "the trigger pairs would number {n}, past the {most} the crate was registered with; raise `Limits::PAIRS` in the type the game registers exact-game-physics-kinematic with (each pair is 16 bytes of one saved list, which holds at most {max} within 64 KiB), or give sensors fewer layers to touch";
+    pairs_limit(n: usize, most: usize) = "E0325": "the trigger pairs would number {n}, past the {most} the crate was registered with; raise `Limits::PAIRS` in the type the game registers exact-game-physics-kinematic with (each pair is a key in the nodes of 16 to 32 of the saved pairs, and again in those of their index by higher entity), or give sensors fewer layers to touch";
 }
 
 #[track_caller]

@@ -83,7 +83,7 @@ pub fn web_pin() -> String {
 }
 
 /// Lantern Field's pinned 600-tick architecture digest.
-pub const LANTERN_PIN: u64 = 5_056_160_403_103_995_519;
+pub const LANTERN_PIN: u64 = 8_146_823_965_224_538_505;
 
 /// A simulated time, shared by a check's clock and its display.
 pub type Now = Arc<Mutex<Duration>>;

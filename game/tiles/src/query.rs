@@ -1,11 +1,12 @@
 //! Tile queries use the collision crate's one shape test.
-use crate::{Layer, ONE_WAY, SOLID};
-use exact_game_collide::{self as collide, Cast, Hit, Placed, Shape, Touch};
-use exact_game_core::data::OrderedMap;
+use crate::{Layer, CHUNK, ONE_WAY, SOLID};
+use exact_game_collide::{self as collide, Changes, Part, Placed, Shape, Source, Touch};
 use exact_game_core::{
     math::{Pose, Vec2, Vec3},
     Entity,
 };
+use std::any::Any;
+use std::rc::Rc;
 
 /// The collision contact and the cell whose box it touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,7 +28,7 @@ fn placed(center: Vec3, half: Vec3) -> Placed {
         Err(why) => unplaced(why),
     }
 }
-/// E0403: a cell's box or a cast's shape cannot be placed. A page's delivery names the
+/// E0403: a cell's box cannot be placed. A page's delivery names the
 /// code alone: the reason holds floats, and formatting them would link float formatting
 /// into every page that has a tile layer. A native build of either profile prints it.
 #[track_caller]
@@ -95,7 +96,9 @@ fn candidates(
             .all(|v| v > f64::from(i32::MIN) + 1.0 && v < f64::from(i32::MAX)),
         "E0404: shorten the query to keep candidate coordinates in the integer range"
     );
-    let mut cached = OrderedMap::new();
+    // The chunks last read, by their column within a row of chunks: a row of
+    // cells reads its chunks again only past sixteen columns.
+    let mut cached = [None; 16];
     let (mut cells, mut chunks) = (0, 0);
     for y in low[1].ceil() as i32 - 1..=high[1].floor() as i32 {
         let (mut enter, mut exit) = (0.0f64, 1.0f64);
@@ -119,11 +122,15 @@ fn candidates(
                 "tile query exceeds 65536 cells; shorten the query"
             );
             let (key, at) = Layer::locate([x, y]);
-            if !cached.contains_key(&key) {
-                cached.insert(key, layer.chunks.get(&key));
-                chunks += 1;
-            }
-            let flags = cached.get(&key).unwrap().map_or(0, |rows| rows[at].flags);
+            let slot = &mut cached[key[0].rem_euclid(16) as usize];
+            let rows = match *slot {
+                Some((k, rows)) if k == key => rows,
+                _ => {
+                    chunks += 1;
+                    slot.insert((key, layer.chunks.get(&key))).1
+                }
+            };
+            let flags = rows.map_or(0, |rows| rows[at].flags);
             visit([x, y], flags);
         }
     }
@@ -181,6 +188,19 @@ impl Layer {
         );
         self.first(&shape, Vec3::new(motion.x, motion.y, 0.0))
     }
+    /// [`Layer::sweep_box`] that lists its hits in a fresh list first: a sweep
+    /// that allocates, for a check to refuse.
+    #[cfg(debug_assertions)]
+    pub fn seed_sweep_listed(&self, center: Vec2, half: Vec2, motion: Vec2) -> Option<TileHit> {
+        let v = |v: Vec2| Vec3::new(v.x, v.y, 0.0);
+        let mut hits = Vec::new();
+        self.sweep(&placed(v(center), v(half)), v(motion), |hit| hits.push(hit));
+        hits.into_iter().reduce(|a, b| {
+            let mut first = Some(a);
+            keep_first(&mut first, b);
+            first.unwrap()
+        })
+    }
     fn first(&self, shape: &Placed, motion: Vec3) -> Option<TileHit> {
         let mut first: Option<TileHit> = None;
         self.sweep(shape, motion, |hit| {
@@ -232,30 +252,68 @@ fn keep_first(first: &mut Option<TileHit>, hit: TileHit) {
         *first = Some(hit);
     }
 }
-/// A layer presented to the kinematic character as one entity's additional
-/// obstacles. Clone a world resource before calling `walk_against`, so this can
-/// borrow the snapshot while that call mutably borrows the world.
+/// A layer as a collision source: queries, walks and trigger updates see its
+/// solid cells (and its one-way cells, crossed downward from above) under one
+/// entity's name and layers, each hit naming its cell ([`Part::cell`]). Clone
+/// the world's resource first, so this can
+/// borrow that cheap shared-page snapshot while a walk borrows the world.
 pub struct Obstacles<'a> {
     /// The cheap shared-page snapshot to query.
     pub layer: &'a Layer,
     /// The entity reported as the owner of tile contacts.
     pub entity: Entity,
-    /// The collision layer presented to the character's filter.
+    /// The collision layers it is on.
     pub on: u32,
 }
-impl exact_game_physics_kinematic::Obstacles for Obstacles<'_> {
-    fn append_hits(&self, cast: &Cast, hits: &mut Vec<Hit>) {
-        if !cast.filter.allows(self.entity, self.on, false) {
-            return;
-        }
-        let shape = match Placed::new(&cast.shape, Vec3::ZERO, &cast.pose) {
-            Ok(shape) => shape,
-            Err(why) => unplaced(why),
-        };
-        self.layer.sweep(&shape, cast.motion, |hit| {
-            let mut contact = Hit::of(self.entity, &hit.touch);
-            contact.cell = Some(hit.cell);
-            hits.push(contact)
+impl Source for Obstacles<'_> {
+    fn owner(&self) -> Entity {
+        self.entity
+    }
+    fn on(&self) -> u32 {
+        self.on
+    }
+    fn sweep(&self, shape: &Placed, motion: Vec3, hit: &mut dyn FnMut(Part, Touch)) {
+        self.layer
+            .sweep(shape, motion, |h| hit(Part::cell(h.cell), h.touch));
+    }
+    fn overlaps(&self, shape: &Placed) -> bool {
+        let mut found = false;
+        candidates(self.layer, shape, [0.0; 2], false, false, |at, flags| {
+            found |= blocks(flags, shape.bounds().0.y, at[1], true)
+                && collide::overlaps(shape, &tile(at));
         });
+        found
+    }
+}
+impl Changes for Obstacles<'_> {
+    /// A changed chunk's part is its least cell, and its box reaches as far in
+    /// `z` as a tile's. What it holds of the layer is replaced where a chunk
+    /// changed, in place where no checkpoint shares it.
+    fn changes(
+        &self,
+        seen: &mut Option<Rc<dyn Any>>,
+        changed: &mut dyn FnMut(Part, Vec3, Vec3),
+    ) -> bool {
+        let Some(before) = seen.as_ref().and_then(|b| b.downcast_ref::<Layer>()) else {
+            *seen = Some(Rc::new(self.layer.clone()));
+            return false;
+        };
+        let mut any = false;
+        self.layer.changes(before, |[x, y]| {
+            let cell = [x * CHUNK, y * CHUNK];
+            let lo = Vec3::new(cell[0] as f32, cell[1] as f32, -1024.0);
+            changed(
+                Part::cell(cell),
+                lo,
+                lo + Vec3::new(CHUNK as f32, CHUNK as f32, 2048.0),
+            );
+            any = true;
+        });
+        match seen.as_mut().and_then(Rc::get_mut) {
+            _ if !any => {}
+            Some(held) => *held.downcast_mut::<Layer>().expect("a layer") = self.layer.clone(),
+            None => *seen = Some(Rc::new(self.layer.clone())),
+        }
+        true
     }
 }

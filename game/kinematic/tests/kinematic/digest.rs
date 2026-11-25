@@ -12,7 +12,7 @@ use exact_game_physics_kinematic::Seed;
 #[path = "../common/script.rs"]
 mod script;
 
-const PINNED_DIGEST: u64 = 0xfb51_2221_ce22_3712;
+const PINNED_DIGEST: u64 = 0x9fb4_2696_8928_539a;
 
 fn hashes(sim: &mut Sim, ticks: u64) -> Vec<u64> {
     (0..ticks)
@@ -88,7 +88,7 @@ fn the_script_walks_and_triggers() {
     });
     for _ in 0..script::TICKS {
         sim.step(1);
-        touching += sim.edit(|w| w.resource::<Touching>().pairs().len());
+        touching += sim.edit(|w| w.resource::<Touching>().len());
     }
     sim.edit(|w| {
         let walkers: Vec<(Entity, Vec3)> = w

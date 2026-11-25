@@ -71,12 +71,15 @@ fn equal_distance_hits_order_by_entity_then_cell() {
     };
     let collider = Hit::new(e, 1.0, Vec3::ZERO, Vec3::Y, 0.0);
     let mut a = collider;
-    a.cell = Some([0, 1]);
+    a.part = Some(exact_game_collide::Part::cell([0, 1]));
     let mut b = collider;
-    b.cell = Some([1, 0]);
+    b.part = Some(exact_game_collide::Part::cell([1, 0]));
     let mut hits = [b, a, collider];
     hits.sort_by(Hit::order);
-    assert_eq!(hits.map(|h| h.cell), [None, Some([0, 1]), Some([1, 0])]);
+    assert_eq!(
+        hits.map(|h| h.part.map(exact_game_collide::Part::as_cell)),
+        [None, Some([0, 1]), Some([1, 0])]
+    );
 }
 
 #[test]
@@ -118,15 +121,19 @@ fn seeded_distance_entity_order_omitting_cell_is_refused() {
         0.0,
     );
     let mut b = a;
-    a.cell = Some([1, 0]);
-    b.cell = Some([0, 1]);
+    a.part = Some(exact_game_collide::Part::cell([1, 0]));
+    b.part = Some(exact_game_collide::Part::cell([0, 1]));
     let mut hits = [a, b];
     hits.sort_by(|a, b| {
         a.distance
             .total_cmp(&b.distance)
             .then(a.entity.cmp(&b.entity))
     });
-    assert!(std::panic::catch_unwind(|| assert_eq!(hits[0].cell, Some([0, 1]))).is_err());
+    assert!(std::panic::catch_unwind(|| assert_eq!(
+        hits[0].part,
+        Some(exact_game_collide::Part::cell([0, 1]))
+    ))
+    .is_err());
 }
 
 #[test]

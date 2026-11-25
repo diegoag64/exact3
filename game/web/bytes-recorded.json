@@ -1,7 +1,9 @@
 {
   "nightly": {
     "total": 151349,
-    "grow": []
+    "grow": [
+      {"bytes": 617, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"}
+    ]
   },
   "stable": {
     "total": 173123,
@@ -12,13 +14,15 @@
   "lantern-field": {
     "total": 209841,
     "grow": [
-      {"bytes": 646, "for": "a live frame's wire and the ring's kept plans"}
+      {"bytes": 646, "for": "a live frame's wire and the ring's kept plans"},
+      {"bytes": 3339, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"}
     ]
   },
   "lantern-field-stable": {
     "total": 248514,
     "grow": [
-      {"bytes": 611, "for": "a live frame's wire and the ring's kept plans"}
+      {"bytes": 611, "for": "a live frame's wire and the ring's kept plans"},
+      {"bytes": 3651, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"}
     ]
   },
   "sounding-nightly": {
@@ -36,13 +40,15 @@
   "belfry-nightly": {
     "total": 265725,
     "grow": [
-      {"bytes": 618, "for": "a live frame's wire and the ring's kept plans"}
+      {"bytes": 618, "for": "a live frame's wire and the ring's kept plans"},
+      {"bytes": 4781, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"}
     ]
   },
   "belfry-stable": {
     "total": 308156,
     "grow": [
-      {"bytes": 779, "for": "a live frame's wire and the ring's kept plans"}
+      {"bytes": 779, "for": "a live frame's wire and the ring's kept plans"},
+      {"bytes": 5094, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"}
     ]
   }
 }

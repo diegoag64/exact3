@@ -583,10 +583,10 @@ fn seeded_an_update_that_scans_the_list_for_a_moved_entity_is_refused() {
     refused(law(&[Seed::ScansPartners]), "entries read");
 }
 
-/// The most pairs the list holds.
+/// A budget past what the crowd needs.
 pub struct Most;
 impl Limits for Most {
-    const PAIRS: usize = touching::MOST;
+    const PAIRS: usize = 4096;
 }
 
 /// A box sensor and `n` small balls in a lattice inside it; on even ticks the

@@ -831,7 +831,7 @@ pub fn scenarios_seeded(seeded: Seeded) -> Vec<exact_game_scenario::Scenario> {
                 1,
                 JournalRange::SinceLastStep,
             ))
-            .expect(pin(12_733_607_447_567_535_008, 9_616_219_349_347_642_065)),
+            .expect(pin(10_872_897_507_603_404_216, 9_616_219_349_347_642_065)),
         Scenario::new("keeper keeps three lanterns for 60 seconds", start())
             .step(Step::hold(Player(0), "left", 80))
             .step(Step::hold(Player(0), "down", 47))
@@ -844,7 +844,7 @@ pub fn scenarios_seeded(seeded: Seeded) -> Vec<exact_game_scenario::Scenario> {
             .step(Step::advance(30))
             .step(Step::advance(HZ as u64 * 60 - 551))
             .expect(Expect::world(Condition::new("three relit", three_relit)))
-            .expect(pin(0x7eea_10b8_5bdb_4dd6, 0x2471_0d1d_fc21_727e)),
+            .expect(pin(0x055b_e145_d62a_6e18, 0x2471_0d1d_fc21_727e)),
         Scenario::new("bell scatters", start())
             .step(Step::advance(300))
             .step(Step::press(Player(0), "ring"))
@@ -859,21 +859,21 @@ pub fn scenarios_seeded(seeded: Seeded) -> Vec<exact_game_scenario::Scenario> {
                 1,
                 JournalRange::SinceTicks(2),
             ))
-            .expect(pin(1_729_997_067_170_340_443, 2_920_199_273_777_635_149)),
+            .expect(pin(13_323_115_773_416_069_446, 2_920_199_273_777_635_149)),
         Scenario::new("save and load mid-round", start())
             .step(Step::advance(240))
             .step(Step::save_load())
             .step(Step::advance(180))
-            .expect(pin(13_462_911_186_372_690_974, 0)),
+            .expect(pin(5_062_851_572_176_349_539, 0)),
         Scenario::new("recorded capsule replays", start())
             .step(Step::hold(Player(0), "right", 90))
             .step(Step::rollback(30))
             .step(Step::advance(180))
             .step(Step::record_replay())
-            .expect(pin(3_025_870_744_101_066_039, 0)),
+            .expect(pin(12_688_510_051_866_698_872, 0)),
         Scenario::new("architectures agree", start())
             .step(Step::advance(600))
-            .expect(pin(5_056_160_403_103_995_519, 0)),
+            .expect(pin(8_146_823_965_224_538_505, 0)),
     ]
 }
 

@@ -10,7 +10,7 @@ use exact_game_lantern_field::{LanternField, IDENTITY};
 use exact_game_replay::{Capsule, Replay};
 
 /// The world's hash at the kept capsule's end.
-const END: u64 = 0xecd0_2bbd_f50d_3ab0;
+const END: u64 = 0x4b80_f378_51f1_ae71;
 
 fn kept() -> Vec<u8> {
     let text = include_str!("../lantern-field.capsule.hex");

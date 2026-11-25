@@ -14,7 +14,7 @@ const SCRIPT = [
 ];
 const TICKS = 600;
 /** The world's hash after the script and the SHA-256 of the frame then drawn: the same on every build. */
-const PINS = { hash: '3b279e2c13d3ab11', digest: '690821219c11fe2f9edbe9dd1893b81a470ceb2b126e2666dd48166d17df352d' };
+const PINS = { hash: 'f963d54a4da39008', digest: '690821219c11fe2f9edbe9dd1893b81a470ceb2b126e2666dd48166d17df352d' };
 const PREVIOUS = '0f35f70a7821b5a3f77247588083c4f755f3846cc213ecdb394d1544d3a92831';
 /** The first room's left wall of grey brick, which the canvas shows only once a frame is presented: the page behind it is near black. */
 const WALL = { box: { x: 92, y: 120, width: 32, height: 260 }, rgb: [72, 78, 94] };

@@ -13,6 +13,10 @@
 //! 8. `digest`: two runs of a fixed script hash alike at every tick, its digest
 //!    is pinned, and a run restored at tick 300 continues to it.
 //!
+//! And for LLP 1183.008.010: `paged`, the pairs in pages, their cost at two
+//! sizes; `bodies`, characters that block one another and walk in entity
+//! order; `ground`, a walk over a heightfield; `riding`, ground that carries.
+//!
 //! Each `seeded_` test is a failure its check must refuse.
 
 macro_rules! ensure {
@@ -24,11 +28,17 @@ macro_rules! ensure {
     };
 }
 
+mod bodies;
+mod carry;
 mod digest;
+mod ground;
 mod limits;
 mod offsets;
+mod paged;
 mod pairs;
+mod riding;
 mod skin;
+mod sources;
 mod triggers;
 mod walking;
 
@@ -68,6 +78,7 @@ impl Grid for Two {
 pub struct Few;
 impl Limits for Few {
     const PAIRS: usize = 64;
+    const BODIES: bool = true;
 }
 
 /// Holds the key that reads the crates' counted work.

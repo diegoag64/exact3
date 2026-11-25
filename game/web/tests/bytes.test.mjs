@@ -244,8 +244,8 @@ test('typed refusal receipts decode integers, signed, hex, nested, formats, text
     "a ray's greatest distance is -1; give a finite distance of at least zero",
   );
   assert.equal(
-    decodeRefusal(record('E0325', [[1, 200], [1, 128], [1, 4095]]), table),
-    'the trigger pairs would number 200, past the 128 the crate was registered with; raise `Limits::PAIRS` in the type the game registers exact-game-physics-kinematic with (each pair is 16 bytes of one saved list, which holds at most 4095 within 64 KiB), or give sensors fewer layers to touch',
+    decodeRefusal(record('E0325', [[1, 200], [1, 128]]), table),
+    'the trigger pairs would number 200, past the 128 the crate was registered with; raise `Limits::PAIRS` in the type the game registers exact-game-physics-kinematic with (each pair is a key in the nodes of 16 to 32 of the saved pairs, and again in those of their index by higher entity), or give sensors fewer layers to touch',
   );
   assert.equal(
     decodeRefusal(record('E0342', [[3, 'reached'], [2, -0.5]]), table),

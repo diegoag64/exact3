@@ -1001,7 +1001,6 @@ pub fn belfry_tick(world: &mut World, input: &Input, args: &BelfryArgs) {
     let active_pairs: Vec<(Entity, Entity)> = world
         .resource::<touching::Touching>()
         .pairs()
-        .iter()
         .map(|p| (p.low, p.high))
         .collect();
     for (a, b) in active_pairs {

@@ -4,6 +4,7 @@
 use crate::pair::{cast, check_ray, overlaps, swept, Found};
 use crate::placed::{place, Placed, Shape};
 use crate::refusal;
+use crate::source::{Answer, Asking, Source};
 use crate::wide::{outward, W};
 use crate::{has, Collider, Seed, WorkCell};
 use exact_game_core::data::{shared_sort_by_with, SortScratch};
@@ -121,8 +122,9 @@ pub struct Cast {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Hit {
-    /// A tile coordinate, or none for a collider.
-    pub cell: Option<[i32; 2]>,
+    /// The part of a source it touched (a tile, a heightfield's cell, a
+    /// triangle), or none for a collider.
+    pub part: Option<crate::Part>,
     pub entity: Entity,
     pub distance: f32,
     pub point: Vec3,
@@ -137,7 +139,7 @@ impl Hit {
     /// A hit whose distance is exact.
     pub fn new(entity: Entity, distance: f32, point: Vec3, normal: Vec3, depth: f32) -> Hit {
         Hit {
-            cell: None,
+            part: None,
             entity,
             distance,
             point,
@@ -155,12 +157,13 @@ impl Hit {
         }
     }
 
-    /// Orders by distance, entity, then cell coordinates; a collider precedes tiles of the same entity.
+    /// Orders by distance, entity, then part; a collider precedes the parts of
+    /// a source of the same entity.
     pub fn order(&self, other: &Hit) -> Ordering {
         self.distance
             .total_cmp(&other.distance)
             .then(self.entity.cmp(&other.entity))
-            .then(self.cell.cmp(&other.cell))
+            .then(self.part.cmp(&other.part))
     }
 }
 
@@ -240,6 +243,10 @@ impl Scratch {
 /// shape cannot be placed at its world pose.
 pub struct Colliders<'a> {
     view: View<'a>,
+    sources: &'a [&'a dyn Source],
+    /// How the sources answer: set by [`Colliders::with`] alone, so a page that
+    /// shows no source links none of it.
+    answer: Option<Answer>,
     steps: u32,
     scratch: Rc<RefCell<Scratch>>,
     #[cfg(debug_assertions)]
@@ -250,7 +257,25 @@ pub struct Colliders<'a> {
 impl<'a> Colliders<'a> {
     #[rustfmt::skip]
     pub(crate) fn new(view: View<'a>, steps: u32, scratch: Rc<RefCell<Scratch>>, _seeds: u32, work: WorkCell) -> Colliders<'a> {
-        Colliders { view, steps, scratch, #[cfg(debug_assertions)] seeds: _seeds, work }
+        Colliders { view, sources: &[], answer: None, steps, scratch, #[cfg(debug_assertions)] seeds: _seeds, work }
+    }
+
+    /// The same colliders with `sources` beside them ([`crate::among`]).
+    pub(crate) fn with(self, sources: &'a [&'a dyn Source]) -> Colliders<'a> {
+        let answer = Some(crate::source::answer as Answer);
+        Colliders {
+            sources,
+            answer,
+            ..self
+        }
+    }
+
+    /// Appends to `out` each entity whose box in the spatial index the box from
+    /// `min` to `max` touches, by the filter's layers and exception, in entity
+    /// order: the candidates a query of that box tests.
+    pub fn candidates(&self, min: Vec3, max: Vec3, filter: Filter, out: &mut Vec<Entity>) {
+        let filter = filter.spatial(self.seeds());
+        self.view.candidates_into(&InBox { min, max, filter }, out);
     }
 
     #[inline]
@@ -362,6 +387,12 @@ impl<'a> Colliders<'a> {
                 if let Some(f) = cast(q.origin, s.dirs[r], q.max, &b, self.steps) {
                     hit(r, self.found_hit(e, f));
                 }
+            }
+            if let Some(answer) = self.answer {
+                let ray = Asking::Ray(q.origin, (s.dirs[r] * f64::from(q.max)).narrow());
+                answer(self.sources, &q.filter, ray, self.seeds(), &mut |h| {
+                    hit(r, h)
+                });
             }
         }
     }
@@ -501,6 +532,10 @@ impl<'a> Colliders<'a> {
                     out[slot].push(Overlap::new(e));
                 }
             }
+            if let Some(answer) = self.answer {
+                let asked = Asking::Overlap(&s.shapes[r], me, &mut out[slot]);
+                answer(self.sources, &f, asked, self.seeds(), &mut |_| {});
+            }
         }
     }
 
@@ -532,6 +567,12 @@ impl<'a> Colliders<'a> {
                 if let Some(f) = swept(&s.shapes[r], s.motions[r], &b, self.steps) {
                     hit(r, self.found_hit(e, f));
                 }
+            }
+            if let Some(answer) = self.answer {
+                let asked = Asking::Sweep(&s.shapes[r], c.motion);
+                answer(self.sources, &c.filter, asked, self.seeds(), &mut |h| {
+                    hit(r, h)
+                });
             }
         }
     }

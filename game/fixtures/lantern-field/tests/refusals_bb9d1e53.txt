@@ -22,7 +22,7 @@ kinematic.missing_character	0v0 has no Character; give it one before walking it
 kinematic.non_finite_motion	the motion of the character 0v0 is Vec3 { x: NaN, y: 0.0, z: 0.0 }; give it finite coordinates
 kinematic.character_has_parent	the character 1v0 has a parent; a character is a root of the hierarchy, so its transform is where it is in the world
 kinematic.missing_transform	the character 0v0 has no Transform; give it one
-kinematic.pairs_limit	the trigger pairs would number 3, past the 1 the crate was registered with; raise `Limits::PAIRS` in the type the game registers exact-game-physics-kinematic with (each pair is 16 bytes of one saved list, which holds at most 4095 within 64 KiB), or give sensors fewer layers to touch
+kinematic.pairs_limit	the trigger pairs would number 3, past the 1 the crate was registered with; raise `Limits::PAIRS` in the type the game registers exact-game-physics-kinematic with (each pair is a key in the nodes of 16 to 32 of the saved pairs, and again in those of their index by higher entity), or give sensors fewer layers to touch
 steer.hz_zero	steer: `hz` is 0; pass a positive tick rate such as `World::hz()`
 steer.non_finite_vec	steer: `target` is non-finite (Vec3 { x: NaN, y: 0.0, z: 0.0 }); replace NaN or infinite components with finite numbers
 steer.negative_scalar	steer: `max_speed` is -1; pass a finite value >= 0

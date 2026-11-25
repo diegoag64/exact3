@@ -235,3 +235,108 @@ fn seeded_walks_whose_queries_ask_into_fresh_lists_are_refused() {
         Err(why) => assert!(why.contains("the walk allocated"), "{why}"),
     }
 }
+
+/// A slab under every sensor, as a source that never changes.
+struct Slab;
+impl collide::Source for Slab {
+    fn owner(&self) -> Entity {
+        Entity {
+            index: 0,
+            generation: 0,
+        }
+    }
+    fn on(&self) -> u32 {
+        1
+    }
+    fn sweep(
+        &self,
+        shape: &collide::Placed,
+        motion: Vec3,
+        hit: &mut dyn FnMut(collide::Part, collide::Touch),
+    ) {
+        if let Some(t) = collide::sweep(shape, motion, &slab()) {
+            hit(collide::Part::index(0), t);
+        }
+    }
+    fn overlaps(&self, shape: &collide::Placed) -> bool {
+        collide::overlaps(shape, &slab())
+    }
+}
+impl collide::Changes for Slab {
+    fn changes(
+        &self,
+        seen: &mut Option<std::rc::Rc<dyn Any>>,
+        _: &mut dyn FnMut(collide::Part, Vec3, Vec3),
+    ) -> bool {
+        let held = seen.is_some();
+        seen.get_or_insert_with(|| std::rc::Rc::new(()));
+        held
+    }
+}
+
+fn slab() -> collide::Placed {
+    let half = Vec3::new(100.0, 0.5, 100.0);
+    let pose = Pose {
+        translation: Vec3::new(0.0, -0.5, 0.0),
+        ..Pose::IDENTITY
+    };
+    collide::Placed::new(&Shape::Box { half }, Vec3::ZERO, &pose).expect("a slab")
+}
+
+struct Many;
+impl Limits for Many {
+    const PAIRS: usize = 256;
+}
+
+/// Sixty-four sensors on the slab, each with a ball resting inside.
+struct Rest;
+impl Game for Rest {
+    type Args = ();
+    fn registration() -> Registration {
+        let r = collide::register::<Two>(Registration::new());
+        kinematic::register::<Many>(r)
+    }
+    fn setup(w: &mut World, _: &()) {
+        kinematic::touching::begin(w);
+        w.spawn((Transform(Pose::IDENTITY),));
+        for k in 0..64 {
+            let at = Transform(Pose {
+                translation: Vec3::new((k % 8) as f32 * 3.0, 0.25, (k / 8) as f32 * 3.0),
+                ..Pose::IDENTITY
+            });
+            w.spawn((at, Collider::sensor(Shape::Sphere { radius: 0.5 })));
+            w.spawn((at, Collider::new(Shape::Sphere { radius: 0.2 })));
+        }
+    }
+    fn tick(_: &mut World, _: &Input, _: &()) {}
+}
+
+/// The allocations of 100 updates of the resting pairs, after ten.
+fn resting(seeds: &[Seed]) -> u64 {
+    let mut sim = Sim::new::<Rest>((), 1, Identity::default()).unwrap();
+    sim.edit(|w| {
+        seeds.iter().for_each(|s| kinematic::inject(w, *s));
+        let heard = kinematic::touching::update_with(w, &[&Slab]).len();
+        assert_eq!(heard, 128, "each sensor touches its ball and the slab");
+        for _ in 0..10 {
+            kinematic::touching::update_with(w, &[&Slab]);
+        }
+        let before = made();
+        for _ in 0..100 {
+            std::hint::black_box(kinematic::touching::update_with(w, &[&Slab]));
+        }
+        made() - before
+    })
+}
+
+#[test]
+fn a_tick_of_resting_pairs_allocates_nothing() {
+    let n = resting(&[]);
+    eprintln!("100 updates of 128 resting pairs after a warm-up: {n} allocations");
+    assert_eq!(n, 0);
+}
+
+#[test]
+fn seeded_pairs_by_higher_entity_built_each_update_are_refused() {
+    assert!(resting(&[Seed::TouchingOutsideSaved]) > 0);
+}

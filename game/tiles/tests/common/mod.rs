@@ -172,8 +172,7 @@ pub fn fixture_layer() -> Layer {
 }
 
 pub fn contact_order() {
-    use exact_game_collide::{Cast, Filter, Hit, Placed, Shape};
-    use exact_game_physics_kinematic::Obstacles as _;
+    use exact_game_collide::{Cast, Filter, Hit, Placed, Shape, Source};
     let mut layer = Layer::default();
     for cell in [[0, 1], [1, 0]] {
         layer.set(
@@ -198,13 +197,17 @@ pub fn contact_order() {
         filter: Filter::ALL,
     };
     let mut hits = Vec::new();
-    Obstacles {
+    let shape = Placed::new(&cast.shape, Vec3::ZERO, &cast.pose).unwrap();
+    let tiles = Obstacles {
         layer: &layer,
         entity,
         on: 1,
-    }
-    .append_hits(&cast, &mut hits);
-    let shape = Placed::new(&cast.shape, Vec3::ZERO, &cast.pose).unwrap();
+    };
+    tiles.sweep(&shape, cast.motion, &mut |part, touch| {
+        let mut hit = Hit::of(entity, &touch);
+        hit.part = Some(part);
+        hits.push(hit);
+    });
     let box_shape = Placed::new(
         &Shape::Box {
             half: Vec3::new(0.5, 0.5, 1024.0),
@@ -223,7 +226,9 @@ pub fn contact_order() {
     hits.sort_by(Hit::order);
     assert_eq!(hits.len(), 3);
     assert_eq!(
-        hits.iter().map(|h| h.cell).collect::<Vec<_>>(),
+        hits.iter()
+            .map(|h| h.part.map(exact_game_collide::Part::as_cell))
+            .collect::<Vec<_>>(),
         [None, Some([0, 1]), Some([1, 0])]
     );
     assert!(hits.iter().all(|h| h.distance == hits[0].distance));

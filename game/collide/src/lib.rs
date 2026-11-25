@@ -80,7 +80,9 @@
 //! # Queries
 //!
 //! Each asks the spatial index for its candidates and tests each exactly
-//! ([`Colliders`]). A collider's world pose is as of the last pose step: a tick
+//! ([`Colliders`]). Geometry that is not a collider (tiles, a [`Heightfield`])
+//! is a [`Source`]: shown to a tick's queries with [`Colliders::with`], it is
+//! answered beside the colliders under its owner's name. A collider's world pose is as of the last pose step: a tick
 //! that moved one and asks about it calls
 //! [`World::propagate`](exact_game_core::World::propagate) first.
 #![forbid(unsafe_code)]
@@ -90,6 +92,7 @@ mod near;
 mod pair;
 mod placed;
 mod refusal;
+mod source;
 mod wide;
 mod world;
 
@@ -100,6 +103,7 @@ pub use pair::{sweep_traced, STEPS};
 #[doc(hidden)]
 pub use placed::place_seeded;
 pub use placed::{Placed, Shape, Unplaced};
+pub use source::{Changes, Heightfield, Part, Source};
 pub use world::{Cast, Colliders, Filter, Hit, Overlap, Probe, Ray};
 
 use exact_game_core::data::{shared_sort_by_with, DecodeError, Reader as DataReader, Writer};
@@ -323,6 +327,11 @@ pub enum Seed {
     OffsetKept,
     /// A refresh does not read the offsets written since the last.
     OffsetUnread,
+    /// A heightfield cuts each cell along its other diagonal.
+    OtherDiagonal,
+    /// A heightfield reads the cells a box's open span reaches, so a box on a
+    /// cell's far edge reads none of it.
+    CellsOpen,
 }
 
 pub(crate) fn bits(_seeds: &[Seed]) -> u32 {
@@ -378,6 +387,29 @@ pub fn remove(w: &mut World, e: Entity) -> Option<Collider> {
         w.remove::<Layers>(e);
     }
     Some(collider)
+}
+
+/// The colliders of a world with `sources` beside them: each query answers
+/// what they hold as it answers a collider's, under the owner's name with its
+/// part, in the same order ([`Hit::order`]). A filter takes a source as a
+/// collider on its layers that is no sensor; a ray that starts inside a part
+/// reports it as it reports a collider it starts inside.
+///
+/// # Panics
+/// With E0317, naming the owner, on a source whose owner is not alive.
+pub fn among<'a>(w: &'a mut World, sources: &'a [&'a dyn Source]) -> Colliders<'a> {
+    sources.iter().for_each(|s| alive(w, *s));
+    of(w).with(sources)
+}
+
+/// Refuses a source whose owner is not alive, with E0317 naming the owner: a
+/// source is shown only while its owner lives.
+#[inline]
+#[track_caller]
+pub fn alive(w: &World, source: &dyn Source) {
+    if !w.alive(source.owner()) {
+        refusal::source_gone(source.owner())
+    }
 }
 
 /// The view of the colliders a tick asks, with their extents brought up to the

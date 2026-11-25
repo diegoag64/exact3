@@ -54,7 +54,7 @@ const words = Object.values(table).flatMap(({ template }) => template.split(/\{[
 const held = words.filter(piece => check.stripped.includes(Buffer.from(piece)));
 assert.deepEqual(held, [], `the check page holds replay refusal sentences: ${held.join(' | ')}`);
 // The kept capsule's world hash at its end, as `tests/contract.rs` pins it.
-const END = 0xecd02bbdf50d3ab0n;
+const END = 0x4b80f37851f1ae71n;
 const { instance } = await WebAssembly.instantiate(check.stripped, {});
 const x = instance.exports, session = x.session_new(0, 0n);
 const call = (name, bytes = []) => {

@@ -22,6 +22,10 @@ pub(crate) enum Core {
         axes: [W; 3],
         half: W,
     },
+    /// Three corners, not in a line, and the tests of a triangle: the source
+    /// that makes triangles supplies them ([`Triangles`]), so a page with none
+    /// links no test of one.
+    Triangle([W; 3], Facet),
 }
 
 /// The nearest points of two cores, the first's then the second's, and the
@@ -62,6 +66,7 @@ impl Core {
                 axes,
                 half,
             },
+            Core::Triangle(t, f) => Core::Triangle(f.0.shifted(&t, v), f),
         }
     }
 
@@ -71,6 +76,7 @@ impl Core {
             Core::Point(p) => (p, 0.0),
             Core::Segment(p, q) => ((p + q) * 0.5, (q - p).length() * 0.5),
             Core::Box { c, half, .. } => (c, half.length()),
+            Core::Triangle(t, f) => f.0.reach(&t),
         }
     }
 
@@ -84,6 +90,7 @@ impl Core {
                     axes[0].abs() * half.x + axes[1].abs() * half.y + axes[2].abs() * half.z;
                 (c - reach, c + reach)
             }
+            Core::Triangle(t, f) => f.0.bounds(&t),
         }
     }
 
@@ -95,6 +102,7 @@ impl Core {
             Core::Point(_) => {}
             Core::Segment(p, q) => out.extend((q - p).unit()),
             Core::Box { axes, .. } => out.extend(axes),
+            Core::Triangle(t, f) => f.0.edges(&t, &mut out),
         }
         out
     }
@@ -114,6 +122,7 @@ impl Core {
                 let m = c.dot(n);
                 (m - r, m + r)
             }
+            Core::Triangle(t, f) => f.0.span(&t, n),
         }
     }
 }
@@ -132,7 +141,144 @@ pub(crate) fn near(a: &Core, b: &Core, seeds: u32) -> Near {
         (Core::Segment(p, q), Core::Box { c, axes, half }) => segment_box(p, q, c, &axes, half),
         (Core::Box { .. }, Core::Segment(..)) => near(b, a, seeds).swapped(),
         (Core::Box { .. }, Core::Box { .. }) => boxes(a, b),
+        (_, Core::Triangle(t, f)) => f.0.near(a, &t),
+        (Core::Triangle(t, f), _) => f.0.near(b, &t).swapped(),
     }
+}
+
+/// The tests of a triangle core, reached through the core alone. Every one
+/// gives the same answers for the same corners, so triangles compare by their
+/// corners alone.
+#[derive(Clone, Copy)]
+pub(crate) struct Facet(pub &'static dyn Facets);
+
+impl PartialEq for Facet {
+    fn eq(&self, _: &Facet) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Facet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Facet")
+    }
+}
+
+/// The tests of a triangle, which [`Core`]'s arms for one call: a trait, so
+/// that only a page that makes a triangle ([`Triangles`]) links them.
+pub(crate) trait Facets {
+    fn shifted(&self, t: &[W; 3], v: W) -> [W; 3];
+    fn reach(&self, t: &[W; 3]) -> (W, f64);
+    fn bounds(&self, t: &[W; 3]) -> (W, W);
+    fn edges(&self, t: &[W; 3], out: &mut Few<W, 3>);
+    fn span(&self, t: &[W; 3], n: W) -> (f64, f64);
+    fn normal(&self, t: &[W; 3]) -> Option<W>;
+    fn near(&self, a: &Core, t: &[W; 3]) -> Near;
+}
+
+/// A triangle's tests.
+pub(crate) struct Triangles;
+
+impl Facets for Triangles {
+    fn shifted(&self, [a, b, c]: &[W; 3], v: W) -> [W; 3] {
+        [*a + v, *b + v, *c + v]
+    }
+
+    fn reach(&self, &[a, b, c]: &[W; 3]) -> (W, f64) {
+        let m = (a + b + c) * (1.0 / 3.0);
+        let r = (a - m).length().max((b - m).length()).max((c - m).length());
+        (m, r)
+    }
+
+    fn bounds(&self, &[a, b, c]: &[W; 3]) -> (W, W) {
+        (a.min(b).min(c), a.max(b).max(c))
+    }
+
+    fn edges(&self, &[a, b, c]: &[W; 3], out: &mut Few<W, 3>) {
+        out.extend([b - a, c - b, a - c].into_iter().flat_map(W::unit))
+    }
+
+    fn span(&self, &[a, b, c]: &[W; 3], n: W) -> (f64, f64) {
+        let (x, y, z) = (a.dot(n), b.dot(n), c.dot(n));
+        (x.min(y).min(z), x.max(y).max(z))
+    }
+
+    fn normal(&self, t: &[W; 3]) -> Option<W> {
+        (t[1] - t[0]).cross(t[2] - t[0]).unit()
+    }
+
+    /// The nearest points of a point, a segment or a box and a triangle.
+    fn near(&self, a: &Core, t: &[W; 3]) -> Near {
+        let t = *t;
+        match *a {
+            Core::Point(p) => Near::of(p, on_triangle(p, t)),
+            Core::Segment(p, q) => segment_triangle(p, q, t),
+            Core::Box { c, axes, half } => {
+                let edges = box_edges(c, &axes, half).map(|(s, e)| segment_triangle(s, e, t));
+                let sides =
+                    [0, 1, 2].map(|i| segment_box(t[i], t[(i + 1) % 3], c, &axes, half).swapped());
+                nearest(edges.into_iter().chain(sides))
+            }
+            Core::Triangle(..) => crate::refusal::triangles(),
+        }
+    }
+}
+
+/// The nearest of several pairs of points.
+fn nearest(pairs: impl Iterator<Item = Near>) -> Near {
+    pairs
+        .reduce(|a, b| if b.d < a.d { b } else { a })
+        .expect("a pair")
+}
+
+/// The point of a triangle nearest `p`, by which of its corners, sides or face
+/// `p` lies beyond.
+fn on_triangle(p: W, [a, b, c]: [W; 3]) -> W {
+    let (ab, ac) = (b - a, c - a);
+    let (d1, d2) = (ab.dot(p - a), ac.dot(p - a));
+    let (d3, d4) = (ab.dot(p - b), ac.dot(p - b));
+    let (d5, d6) = (ab.dot(p - c), ac.dot(p - c));
+    let (va, vb, vc) = (d3 * d6 - d5 * d4, d5 * d2 - d1 * d6, d1 * d4 - d3 * d2);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        a
+    } else if d3 >= 0.0 && d4 <= d3 {
+        b
+    } else if d6 >= 0.0 && d5 <= d6 {
+        c
+    } else if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        a + ab * (d1 / (d1 - d3))
+    } else if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        a + ac * (d2 / (d2 - d6))
+    } else if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)))
+    } else {
+        let s = 1.0 / (va + vb + vc);
+        a + ab * (vb * s) + ac * (vc * s)
+    }
+}
+
+/// The nearest points of a segment and a triangle: where the segment crosses
+/// the triangle's face, or of its ends against the triangle and the triangle's
+/// sides against it, whichever is nearest.
+fn segment_triangle(p: W, q: W, t: [W; 3]) -> Near {
+    let n = (t[1] - t[0]).cross(t[2] - t[0]);
+    let (dp, dq) = ((p - t[0]).dot(n), (q - t[0]).dot(n));
+    if dp * dq <= 0.0 && dp != dq {
+        let x = p + (q - p) * (dp / (dp - dq));
+        let inside = (0..3).all(|i| (t[(i + 1) % 3] - t[i]).cross(x - t[i]).dot(n) >= 0.0);
+        if inside {
+            return Near::of(x, x);
+        }
+    }
+    let ends = [p, q].map(|e| Near::of(e, on_triangle(e, t)));
+    let sides = [0, 1, 2].map(|i| {
+        near(
+            &Core::Segment(p, q),
+            &Core::Segment(t[i], t[(i + 1) % 3]),
+            0,
+        )
+    });
+    nearest(ends.into_iter().chain(sides))
 }
 
 /// The point of a segment nearest `p`.
@@ -334,8 +480,10 @@ pub(crate) fn depth(a: &Core, b: &Core, seeds: u32) -> (f64, W) {
     let (ea, eb) = (ea.as_slice(), eb.as_slice());
     let mut axes: Few<W, 15> = Few::new();
     for (core, edges) in [(a, ea), (b, eb)] {
-        if let Core::Box { .. } = core {
-            axes.extend(edges.iter().copied());
+        match core {
+            Core::Box { .. } => axes.extend(edges.iter().copied()),
+            Core::Triangle(t, f) => axes.extend(f.0.normal(t)),
+            _ => {}
         }
     }
     for x in ea.iter().filter(|_| !has(seeds, Seed::FaceAxesOnly)) {
@@ -363,3 +511,7 @@ pub(crate) fn depth(a: &Core, b: &Core, seeds: u32) -> (f64, W) {
     }
     best.expect("an axis")
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/triangles.rs"]
+mod triangles_tests;

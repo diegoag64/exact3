@@ -29,8 +29,10 @@ macro_rules! ensure {
 mod contacts;
 mod edges;
 mod extents;
+mod heightfield;
 mod layers;
 mod offsets;
+mod parts;
 mod queries;
 mod reference;
 mod shapes;

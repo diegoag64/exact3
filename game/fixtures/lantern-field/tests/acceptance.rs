@@ -251,9 +251,9 @@ fn rollback_and_load_keep_the_follow_rigs_picture() {
 #[test]
 fn portable_drive_keeps_a_hash_with_the_unsigned_bit_set() {
     let mut drive = scenarios().remove(5).drive().unwrap();
-    drive.seed = 0;
+    drive.seed = 12;
     let hashes = exact_game_scenario::drive::<LanternField>(&drive.encode()).unwrap();
-    assert_eq!(hashes[0].world, 17_367_309_047_509_132_386);
-    assert_eq!(hashes[0].emitted, 9_506_111_669_070_498_546);
+    assert_eq!(hashes[0].world, 10_101_726_556_878_016_546);
+    assert_eq!(hashes[0].emitted, 1_659_859_561_393_241_920);
     assert_eq!(hashes[0].world >> 63, 1);
 }

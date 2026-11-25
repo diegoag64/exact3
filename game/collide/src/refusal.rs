@@ -129,6 +129,34 @@ pub(crate) fn collider_unplaced(e: Entity, why: Unplaced) -> ! {
     collider_unplaced_inner(e.index, e.generation, unplaced_part(why))
 }
 
+/// E0317: a source shown after its owner was despawned. A page's delivery
+/// names the code alone, as it does for the two below.
+#[track_caller]
+pub(crate) fn source_gone(owner: Entity) -> ! {
+    #[cfg(not(any(
+        exact_delivery_refusals,
+        exact_collide_delivery_refusals,
+        all(target_arch = "wasm32", not(debug_assertions))
+    )))]
+    panic!("E0317: the source owned by {owner} is shown after its owner was despawned; show a source only while its owner lives");
+    #[cfg(any(
+        exact_delivery_refusals,
+        exact_collide_delivery_refusals,
+        all(target_arch = "wasm32", not(debug_assertions))
+    ))]
+    {
+        let _ = owner;
+        panic!("E0317")
+    }
+}
+
+/// E0318: a triangle tested against a triangle, which no test of this crate
+/// answers.
+#[track_caller]
+pub(crate) fn triangles() -> ! {
+    panic!("E0318: a triangle meets a triangle, and no test answers two; test a triangle against a sphere, a capsule or a box")
+}
+
 #[track_caller]
 pub(crate) fn query_unplaced(why: Unplaced) -> ! {
     query_unplaced_inner(unplaced_part(why))

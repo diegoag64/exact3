@@ -74,15 +74,35 @@
 //! answers a distance only known clear ([`Hit::exact`] false) stops the motion
 //! there.
 //!
-//! Ground that moves under a character is not carried: that needs the ground's
-//! motion over the tick, which a walk would read from the ground's previous world
-//! pose, and the order of walks and of the ground's own moves within a tick.
+//! # Ground that carries
+//!
+//! Where a game registers it ([`crate::Limits::RIDING`]), a walk that ends on an
+//! entity with a world pose saves its place in that entity's frame
+//! ([`Riding`]), and the next walk first sweeps it to where that place is now,
+//! past the ground itself and stopping at anything else, before its own
+//! motion: a game moves its platforms before it walks. A walk that moves it no
+//! further than that keeps the place it had, so a character at rest on ground
+//! that stays writes nothing. [`Walked::moved`] counts the carry.
+//!
+//! # Bodies
+//!
+//! A character with a [`Body`] stops the walk of every other character whose
+//! `touches` names one of its layers: each sweep of a walk meets the upright
+//! capsules of the bodies near it, where their last walk left them, as it meets
+//! a collider. A body is found through the spatial index by the box of its
+//! entity: its collider's, where a game gives it one (its own contact volume,
+//! with trigger masks of its own), and otherwise one this crate keeps, on no
+//! layer, so no search by mask finds it. A walk asks the index for the box it
+//! sweeps grown by the largest body's reach, so a body whose box is smaller
+//! than itself is still found.
 
-use crate::{has, Kinematic, Seed};
-use exact_game_collide::{self as collide, Cast, Colliders, Filter, Hit, Ray, Shape};
+use crate::{has, Body, Kinematic, Riding, Seed};
+use exact_game_collide::{self as collide, Cast, Collider, Colliders, Filter, Hit, Ray, Shape};
+use exact_game_collide::{Placed, Source};
 use exact_game_core::data::{shared_sort_by_with, SortScratch};
 use exact_game_core::math::{self, Pose, Vec3};
-use exact_game_core::{Data, Entity, Transform, World};
+use exact_game_core::{engine, Data, Entity, Transform, World, WorldPose};
+use exact_game_spatial::{Extent, Layers};
 use std::cell::RefCell;
 use std::slice;
 
@@ -216,21 +236,27 @@ pub struct Walked {
 /// the world), or when its character is not one; and on a motion that is not
 /// finite. When the collide crate or this one is not registered.
 pub fn walk(w: &mut World, e: Entity, motion: Vec3) -> Walked {
-    walk_with::<false>(w, e, motion, None)
+    walk_with::<false>(w, e, motion, &[])
 }
-/// Appends contacts from saved geometry such as a tile layer; order is fixed by the character.
-pub trait Obstacles {
-    fn append_hits(&self, cast: &Cast, hits: &mut Vec<Hit>);
+
+/// [`walk`] against a source beside the colliders, a tile layer's or a
+/// heightfield's.
+pub fn walk_against(w: &mut World, e: Entity, motion: Vec3, source: &dyn Source) -> Walked {
+    walk_with::<true>(w, e, motion, &[source])
 }
-/// Walks against world colliders and additional obstacles through the same character sweep.
-pub fn walk_against(w: &mut World, e: Entity, motion: Vec3, obstacles: &dyn Obstacles) -> Walked {
-    walk_with::<true>(w, e, motion, Some(obstacles))
+
+/// [`walk`] against sources beside the colliders: each sweep meets what they
+/// hold as it meets a collider ([`Colliders::with`]).
+pub fn walk_among(w: &mut World, e: Entity, motion: Vec3, sources: &[&dyn Source]) -> Walked {
+    walk_with::<true>(w, e, motion, sources)
 }
-fn walk_with<const EXTRA: bool>(
+
+/// A walk, with what reads sources compiled in where they are given.
+fn walk_with<const SOURCED: bool>(
     w: &mut World,
     e: Entity,
     motion: Vec3,
-    obstacles: Option<&dyn Obstacles>,
+    sources: &[&dyn Source],
 ) -> Walked {
     let c = *w
         .get::<Character>(e)
@@ -247,28 +273,250 @@ fn walk_with<const EXTRA: bool>(
         .unwrap_or_else(|| crate::refusal::missing_transform(e.index, e.generation))
         .0
         .translation;
+    w.propagate();
+    let me = w.capability::<Kinematic>();
+    let (hook, rides) = (me.body, me.riding);
+    let reach = hook.and_then(|h| (h.refresh)(w).map(|r| (r, h.hits)));
     let me = w.capability_mut::<Kinematic>();
-    let (seeds, hits, sort) = (
+    let (seeds, hits, sort, near) = (
         me.seeds(),
         std::mem::take(&mut me.hits),
         std::mem::take(&mut me.sort),
+        std::mem::take(&mut me.near),
     );
-    w.propagate();
-    let mut mover = Mover::<EXTRA>::new(collide::of(w), c, e, seeds, hits, sort);
-    mover.obstacles = obstacles;
-    let (end, walked) = mover.walk(start, motion);
-    let (hits, sort) = mover.hits.into_inner();
+    let view = match SOURCED {
+        true => collide::among(w, sources),
+        false => collide::of(w),
+    };
+    let mut mover = Mover::new(view, c, e, seeds, (hits, sort, near));
+    mover.sourced = SOURCED && !sources.is_empty();
+    mover.bodies = reach.filter(|_| !has(seeds, Seed::BodiesIgnored));
+    let (carried, whole) = rides.map_or((start, true), |r| (r.carry)(&mover, start));
+    let (end, mut walked) = mover.walk(carried, motion);
+    let (hits, sort, near) = mover.hits.into_inner();
     let me = w.capability_mut::<Kinematic>();
-    (me.hits, me.sort) = (hits, sort);
+    (me.hits, me.sort, me.near) = (hits, sort, near);
+    if let Some(r) = rides {
+        (r.keep)(w, e, [start, carried, end], whole, &mut walked);
+    }
     if end != start || has(seeds, Seed::NeverRests) {
         w.require_mut::<Transform>(e).0.translation = end;
     }
     walked
 }
 
-struct Mover<'a, const EXTRA: bool> {
+/// Brings the largest body's reach up to the world's revision, and gives each
+/// body with no collider the box the spatial index finds it by; none where
+/// there is no body. The reach is taken over every body read, a body with a
+/// contact volume among them. A first read and the read after a load take
+/// every body. It runs after the collide crate's refresh, which takes away the
+/// box of a collider that went, so a body whose collider went is given its own
+/// box again: where a body's collider went since the last read, it reads every
+/// body, as after a load, because the store names a removed row by its index
+/// alone.
+fn bodies(w: &mut World) -> Option<f32> {
+    collide::refresh(w);
+    let me = w.capability_mut::<Kinematic>();
+    let (key, since, mut reach, seeds) = (me.key, me.bodies, me.reach, me.seeds());
+    let mut read = std::mem::take(&mut me.near);
+    let marks = engine::marks(w, &key);
+    if since != Some(marks.revision()) {
+        read.clear();
+        let gone = since.is_some_and(|since| {
+            let (bodies, colliders) = (marks.pages::<Body>(), marks.pages::<Collider>());
+            let mut gone = marks.marked::<Collider>(since);
+            let unseen = has(seeds, Seed::VolumeGoneUnseen);
+            !unseen && gone.any(|i| bodies.get(i).is_some() && colliders.get(i).is_none())
+        });
+        match since.filter(|_| !gone) {
+            Some(since) => {
+                read.extend(marks.changed::<Body>(since));
+                read.extend(marks.changed::<Character>(since));
+            }
+            None if has(seeds, Seed::VolumesUnread) => w
+                .query::<&Body>()
+                .without::<Collider>()
+                .for_each_entity(|e, _| read.push(e)),
+            None => w.query::<&Body>().for_each_entity(|e, _| read.push(e)),
+        }
+        for &e in &read {
+            let Some(c) = w
+                .get::<Character>(e)
+                .filter(|_| w.has::<Body>(e))
+                .map(|c| *c)
+            else {
+                continue;
+            };
+            reach = reach.max(c.radius).max(c.height * 0.5);
+            let half = Vec3::new(c.radius, c.height * 0.5, c.radius);
+            if !w.has::<Collider>(e) && w.get::<Extent>(e).map(|x| x.half) != Some(half) {
+                w.insert(e, Extent { half });
+                w.insert(e, Layers(0));
+            }
+        }
+        let now = engine::marks(w, &key).revision();
+        w.capability_mut::<Kinematic>().bodies = Some(now);
+    }
+    let me = w.capability_mut::<Kinematic>();
+    (me.reach, me.near) = (reach, read);
+    (reach > 0.0).then_some(reach)
+}
+
+/// Walks each character by its motion, in entity order: `moves` is sorted by
+/// entity (stably, so an entity given twice walks twice in the order given),
+/// and `walked` holds what each walk did, in that order. Each is a [`walk`],
+/// which meets the characters walked before it where they ended.
+pub fn walk_each(w: &mut World, moves: &mut [(Entity, Vec3)], walked: &mut Vec<Walked>) {
+    let me = w.capability_mut::<Kinematic>();
+    if !has(me.seeds(), Seed::EachAsGiven) {
+        shared_sort_by_with(moves, &mut me.sort, |a, b| a.0.cmp(&b.0));
+    }
+    walked.clear();
+    for &(e, motion) in moves.iter() {
+        walked.push(walk(w, e, motion));
+    }
+}
+
+/// What a walk reaches the ground that carries through, installed by a
+/// registration that asks for it, so a game whose ground stays links none.
+#[derive(Clone, Copy)]
+pub(crate) struct Rides {
+    carry: fn(&Mover<'_>, Vec3) -> (Vec3, bool),
+    keep: fn(&mut World, Entity, [Vec3; 3], bool, &mut Walked),
+}
+
+pub(crate) const RIDES: Rides = Rides {
+    carry: carried,
+    keep: kept,
+};
+
+/// Where the ground a character stood on carries it from `start`: toward its
+/// place in the ground's frame, as the ground's world pose has it now, held to
+/// its plane as a walk's motion is; and whether it got all the way.
+fn carried(m: &Mover<'_>, start: Vec3) -> (Vec3, bool) {
+    let reader = m.view.reader();
+    let ride = reader.get::<Riding>(m.e).map(|r| *r);
+    let Some((r, at)) = ride.and_then(|r| Some((r, reader.get::<WorldPose>(r.ground)?.0))) else {
+        return (start, true);
+    };
+    let Riding { local, .. } = r;
+    let by = match has(m.seeds(), Seed::CarryOffPlane) {
+        true => at.transform(local) - start,
+        false => m.flat(at.transform(local) - start),
+    };
+    let mut p = start;
+    for _ in 0..1 + usize::from(has(m.seeds(), Seed::CarriedTwice)) {
+        if by != Vec3::ZERO {
+            p = m.carry(p, by, r.ground);
+        }
+    }
+    (p, p == start + by)
+}
+
+/// Saves where a walk from `start`, carried to the second point, ended (the
+/// third) on what it stands on, in that entity's frame, and what it moved in
+/// all; takes it away where it stands on nothing with a world pose. A walk
+/// carried all the way (`whole`) and no further keeps the place it had, so one
+/// at rest on ground that stays writes nothing; a carry something stopped
+/// takes the place where it ended, so nothing of it is left to make.
+fn kept(w: &mut World, e: Entity, points: [Vec3; 3], whole: bool, walked: &mut Walked) {
+    let [start, carried, end] = points;
+    walked.moved = end - start;
+    let was = w.get::<Riding>(e).map(|r| *r);
+    let on = walked
+        .ground
+        .and_then(|g| Some((g, w.get::<WorldPose>(g)?.0)));
+    let seeds = w.capability::<Kinematic>().seeds();
+    let whole = whole || has(seeds, Seed::BlockedCarryKept);
+    let now = match on {
+        Some((g, _)) if end == carried && whole && was.is_some_and(|r| r.ground == g) => was,
+        Some((ground, at)) if at.scale.x * at.scale.y * at.scale.z != 0.0 => {
+            let v = at.rotation.inverse().rotate(end - at.translation);
+            let s = at.scale;
+            let local = Vec3::new(v.x / s.x, v.y / s.y, v.z / s.z);
+            Some(Riding { ground, local })
+        }
+        _ => None,
+    };
+    match now {
+        _ if now == was && !has(seeds, Seed::AnchorRewritten) => {}
+        Some(r) => w.insert(e, r),
+        None => drop(w.remove::<Riding>(e)),
+    }
+}
+
+/// The kept lists a walk's sweeps answer into: hits, the sort's scratch, and
+/// the candidates for bodies.
+type Lists = (Vec<Hit>, SortScratch, Vec<Entity>);
+
+/// Adds to a sweep's hits those of the bodies near it.
+type BodyHits = fn(&Mover<'_>, &Cast, f32, &mut Lists);
+
+/// What a walk reaches bodies through, installed by a registration that has
+/// them, so a game without bodies links none of it.
+#[derive(Clone, Copy)]
+pub(crate) struct Bodies {
+    refresh: fn(&mut World) -> Option<f32>,
+    hits: BodyHits,
+}
+
+pub(crate) const BODIES: Bodies = Bodies {
+    refresh: bodies,
+    hits: body_hits,
+};
+
+/// The hits of a sweep against the bodies whose entity's box is within the
+/// largest body's reach of the sweep's.
+fn body_hits(m: &Mover<'_>, cast: &Cast, reach: f32, (hits, sort, near): &mut Lists) {
+    let (p, motion) = (cast.pose.translation, cast.motion);
+    let grow = reach * (1.0 + 1.0 / 1024.0)
+        + m.c.height
+        + m.c.skin
+        + (far(p) + motion.length()) * (1.0 / 1_048_576.0);
+    let q = p + motion;
+    let lo = Vec3::new(p.x.min(q.x), p.y.min(q.y), p.z.min(q.z)) - Vec3::splat(grow);
+    let hi = Vec3::new(p.x.max(q.x), p.y.max(q.y), p.z.max(q.z)) + Vec3::splat(grow);
+    near.clear();
+    m.view.candidates(lo, hi, Filter::EVERY.except(m.e), near);
+    let Ok(me) = Placed::new(&cast.shape, Vec3::ZERO, &cast.pose) else {
+        return;
+    };
+    let (reader, before) = (m.view.reader(), hits.len());
+    for &o in near.iter() {
+        let any = has(m.seeds(), Seed::BodyLayersIgnored);
+        let blocks = reader
+            .get::<Body>(o)
+            .is_some_and(|b| any || b.on & m.c.touches != 0);
+        let (Some(c), Some(at)) = (reader.get::<Character>(o), reader.get::<WorldPose>(o)) else {
+            continue;
+        };
+        let body = Shape::Capsule {
+            radius: c.radius,
+            half_height: c.height * 0.5 - c.radius,
+        };
+        let pose = Pose {
+            translation: at.0.translation,
+            ..Pose::IDENTITY
+        };
+        let placed = Placed::new(&body, Vec3::ZERO, &pose)
+            .ok()
+            .filter(|_| blocks);
+        if let Some(t) = placed.and_then(|b| collide::sweep(&me, motion, &b)) {
+            hits.push(Hit::of(o, &t));
+        }
+    }
+    if hits.len() > before {
+        shared_sort_by_with(hits, sort, Hit::order);
+    }
+}
+
+struct Mover<'a> {
     view: Colliders<'a>,
-    obstacles: Option<&'a dyn Obstacles>,
+    /// Whether sources stand beside the colliders.
+    sourced: bool,
+    /// The largest body's reach and the hits of bodies, where there are any.
+    bodies: Option<(f32, BodyHits)>,
+    e: Entity,
     c: Character,
     /// The capsule grown by its skin, which every sweep moves.
     shape: Shape,
@@ -282,9 +530,9 @@ struct Mover<'a, const EXTRA: bool> {
     /// The plane's unit normal.
     plane: Option<Vec3>,
     #[cfg(debug_assertions)]
-    seeds: u32,
-    /// The hits of the last sweep and sort scratch, kept from walk to walk.
-    hits: RefCell<(Vec<Hit>, SortScratch)>,
+    seeds: u64,
+    /// The hits of the last sweep and the rest of the kept lists.
+    hits: RefCell<Lists>,
 }
 
 /// A vector's level part.
@@ -317,15 +565,8 @@ fn toward(x: f32, to: f32) -> f32 {
     }
 }
 
-impl<'a, const EXTRA: bool> Mover<'a, EXTRA> {
-    fn new(
-        view: Colliders<'a>,
-        c: Character,
-        e: Entity,
-        seeds: u32,
-        hits: Vec<Hit>,
-        sort: SortScratch,
-    ) -> Mover<'a, EXTRA> {
+impl<'a> Mover<'a> {
+    fn new(view: Colliders<'a>, c: Character, e: Entity, seeds: u64, lists: Lists) -> Mover<'a> {
         let half_height = c.height * 0.5 - c.radius;
         let body = Shape::Capsule {
             radius: c.radius,
@@ -340,7 +581,9 @@ impl<'a, const EXTRA: bool> Mover<'a, EXTRA> {
         };
         Mover {
             view,
-            obstacles: None,
+            sourced: false,
+            bodies: None,
+            e,
             c,
             shape,
             body,
@@ -350,12 +593,12 @@ impl<'a, const EXTRA: bool> Mover<'a, EXTRA> {
             plane: c.plane.map(Vec3::normalize_or_zero),
             #[cfg(debug_assertions)]
             seeds,
-            hits: RefCell::new((hits, sort)),
+            hits: RefCell::new(lists),
         }
     }
 
     #[inline]
-    fn seeds(&self) -> u32 {
+    fn seeds(&self) -> u64 {
         #[cfg(debug_assertions)]
         return self.seeds;
         #[cfg(not(debug_assertions))]
@@ -399,14 +642,17 @@ impl<'a, const EXTRA: bool> Mover<'a, EXTRA> {
 
     /// Every hit of `shape` swept from `p` by `motion`, into the kept list.
     fn sweep_all(&self, p: Vec3, motion: Vec3, shape: Shape) {
-        let cast = self.cast(p, motion, shape);
-        let mut hits = self.hits.borrow_mut();
+        self.swept(&self.cast(p, motion, shape));
+    }
+
+    /// Every hit of a cast, into the kept list.
+    #[inline(always)]
+    fn swept(&self, cast: &Cast) {
+        let mut lists = self.hits.borrow_mut();
         self.view
-            .sweep_all_each(slice::from_ref(&cast), slice::from_mut(&mut hits.0));
-        if let Some(obstacles) = self.obstacles.filter(|_| EXTRA) {
-            obstacles.append_hits(&cast, &mut hits.0);
-            let (hits, sort) = &mut *hits;
-            exact_game_core::data::shared_sort_by_with(hits, sort, Hit::order);
+            .sweep_all_each(slice::from_ref(cast), slice::from_mut(&mut lists.0));
+        if let Some((reach, hits)) = self.bodies {
+            hits(self, cast, reach, &mut lists);
         }
     }
 
@@ -415,6 +661,13 @@ impl<'a, const EXTRA: bool> Mover<'a, EXTRA> {
     /// the least gap the move keeps from what it passes, at most the skin.
     fn first(&self, p: Vec3, motion: Vec3) -> (Option<Hit>, f32) {
         self.sweep_all(p, motion, self.shape);
+        self.blocking(motion)
+    }
+
+    /// The first of the kept hits that a move by `motion` closes on, and the
+    /// least gap the move keeps from those it passes before it.
+    #[inline(always)]
+    fn blocking(&self, motion: Vec3) -> (Option<Hit>, f32) {
         let length = motion.length();
         let dir = match length > 0.0 {
             true => motion * (1.0 / length),
@@ -429,6 +682,31 @@ impl<'a, const EXTRA: bool> Mover<'a, EXTRA> {
             room = room.min(self.c.skin - h.depth - length * closing.max(0.0));
         }
         (None, room)
+    }
+
+    /// Where the ground's motion `by` takes the capsule from `p`: swept, past
+    /// the ground itself (its collider and its body), to the first thing else
+    /// it meets, less its skin.
+    fn carry(&self, p: Vec3, by: Vec3, ground: Entity) -> Vec3 {
+        let mut cast = self.cast(p, by, self.shape);
+        cast.filter = Filter::layers(self.c.touches).except(ground);
+        self.swept(&cast);
+        let me = self.e;
+        let past = match has(self.seeds(), Seed::GroundBodyMet) {
+            true => me,
+            false => ground,
+        };
+        self.hits
+            .borrow_mut()
+            .0
+            .retain(|h| h.entity != me && h.entity != past);
+        let (hit, room) = self.blocking(by);
+        let length = by.length();
+        match hit.map_or(length, |h| h.distance.min(length)) {
+            travel if travel == length => self.commit(p, p + by, room),
+            travel if self.makes(travel) => self.commit(p, p + by * (travel / length), room),
+            _ => p,
+        }
     }
 
     /// Where a move from `from` to `to` ends: at `to` as stored, where its
@@ -499,7 +777,7 @@ impl<'a, const EXTRA: bool> Mover<'a, EXTRA> {
             max: skin * 2.0,
             filter: self.filter,
         };
-        let top = if EXTRA && self.obstacles.is_some() {
+        let top = if self.sourced {
             self.sweep_all(
                 ray.origin,
                 ray.direction * ray.max,
@@ -577,7 +855,7 @@ impl<'a, const EXTRA: bool> Mover<'a, EXTRA> {
     fn within(&self, p: Vec3, shape: Shape) -> Option<Hit> {
         self.sweep_all(p, Vec3::ZERO, shape);
         let mut guard = self.hits.borrow_mut();
-        let (hits, sort) = &mut *guard;
+        let (hits, sort, _) = &mut *guard;
         hits.retain(|h| h.depth > 0.0);
         let order: fn(&Hit, &Hit) -> std::cmp::Ordering =
             |a, b| b.depth.total_cmp(&a.depth).then(a.entity.cmp(&b.entity));
