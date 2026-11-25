@@ -35,5 +35,8 @@ run_wasm() { bun scripts/hash-wasm.mjs target/wasm32-unknown-unknown/release/exa
 
 leg "$(rustc -vV | sed -n 's/^host: //p')" build_native run_native
 leg x86_64-apple-darwin build_x86 run_x86
+build_optimized() { bun scripts/optimizer.mjs target/wasm32-unknown-unknown/release/exact_game_drift.wasm target/wasm32-unknown-unknown/release/exact_game_drift.optimized.wasm; }
+run_optimized() { bun scripts/hash-wasm.mjs target/wasm32-unknown-unknown/release/exact_game_drift.optimized.wasm; }
 leg wasm32-unknown-unknown build_wasm run_wasm
+leg wasm32-optimized build_optimized run_optimized
 exit $status

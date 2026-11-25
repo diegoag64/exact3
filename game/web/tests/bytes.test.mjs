@@ -645,6 +645,8 @@ describe('delivery JavaScript bundling and minification', () => {
     const dirA = await mkdtemp(join(tmpdir(), 'exact-checkout-a-'));
     const dirB = await mkdtemp(join(tmpdir(), 'exact-checkout-longer-b-'));
     const filesToCopy = [
+      'game/scripts/optimizer.mjs',
+      'game/web/tests/devices.mjs',
       'package.json',
       'game/web/build.mjs',
       'game/web/build-ledger.mjs',

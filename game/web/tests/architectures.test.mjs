@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'bun:test';
+
+test('architecture comparisons require both wasm legs and refuse either changed digest', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'game-architecture-legs-'));
+  const driver = resolve('game/scripts/architectures');
+  const script = async (name, text) => writeFile(join(dir, name), '#!/bin/sh\n' + text, { mode: 0o755 });
+  try {
+    await script('cargo', 'case "$*" in *"run "*" -- run "*) echo "0 0x1234 0x5678";; esac\n');
+    await script('uname', 'echo x86_64\n');
+    await script('bun', `case "$1" in
+      */optimizer.mjs) echo optimized >> "$TRACE"; exit 0;;
+    esac
+    case "$2" in *.optimized.wasm) leg=optimized;; *) leg=compiler;; esac
+    echo "$leg" >> "$TRACE"
+    if [ "$FAULT" = "$leg" ]; then echo "0 0x9999 0x5678"; else echo "0 0x1234 0x5678"; fi
+    `);
+    const accept = async fault => {
+      const trace = join(dir, 'trace');
+      await writeFile(trace, '');
+      const child = Bun.spawn(['sh', driver, 'fixture', 'drive'], {
+        stdout: 'pipe', stderr: 'pipe', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, TRACE: trace, FAULT: fault },
+      });
+      const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      return { code, text: out + err, legs: (await readFile(trace, 'utf8')).trim().split('\n') };
+    };
+    const good = await accept('');
+    assert.equal(good.code, 0, good.text);
+    assert(good.legs.includes('compiler') && good.legs.includes('optimized'), 'missing optimized comparison');
+    for (const fault of ['compiler', 'optimized']) {
+      const bad = await accept(fault);
+      assert.notEqual(bad.code, 0, `${fault} mutation was accepted`);
+      assert.match(bad.text, /hashes first differ/);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

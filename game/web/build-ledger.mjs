@@ -29,7 +29,7 @@ export function definingPath(name) {
   return `code/${crate}${parts[1] === 'exact_game_core' || !parts[1].startsWith('exact_') ? '/' + (parts[2] ?? 'root') : ''}`;
 }
 
-/** Raw bodies plus data and section framing sum to the stripped Wasm, including its header. */
+/** Raw bodies, data and framing sum to shipped bytes; surviving names cannot attribute merged or inlined origins. */
 export function ledger(named, accounting = inspectWasm(named), names) {
   names ??= accounting.functions.length ? execFileSync('c++filt', { input: accounting.functions.map(f => f.name).join('\n') + '\n', encoding: 'utf8' }).trim().split('\n') : [];
   assert.equal(names.length, accounting.functions.length, 'ledger function names');

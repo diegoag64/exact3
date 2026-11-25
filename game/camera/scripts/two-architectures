@@ -30,7 +30,10 @@ build_native() { $example camera_digest; }
 run_native() { "$target/release/examples/camera_digest"; }
 build_wasm() { $example camera_digest_wasm --target wasm32-unknown-unknown; }
 run_wasm() { bun scripts/digest-wasm.mjs "$target/wasm32-unknown-unknown/release/examples/camera_digest_wasm.wasm"; }
+build_optimized() { bun ../scripts/optimizer.mjs "$target/wasm32-unknown-unknown/release/examples/camera_digest_wasm.wasm" "$target/wasm32-unknown-unknown/release/examples/camera_digest_wasm.optimized.wasm"; }
+run_optimized() { bun scripts/digest-wasm.mjs "$target/wasm32-unknown-unknown/release/examples/camera_digest_wasm.optimized.wasm"; }
 
 leg "$(rustc -vV | sed -n 's/^host: //p')" build_native run_native
 leg wasm32-unknown-unknown build_wasm run_wasm
+leg wasm32-optimized build_optimized run_optimized
 exit $status

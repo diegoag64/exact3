@@ -34,8 +34,11 @@ build_x86() { $example audio_digest --target x86_64-apple-darwin; }
 run_x86() { "$target/x86_64-apple-darwin/release/examples/audio_digest"; }
 build_wasm() { $example audio_digest_wasm --target wasm32-unknown-unknown; }
 run_wasm() { bun scripts/digest-wasm.mjs "$target/wasm32-unknown-unknown/release/examples/audio_digest_wasm.wasm"; }
+build_optimized() { bun ../scripts/optimizer.mjs "$target/wasm32-unknown-unknown/release/examples/audio_digest_wasm.wasm" "$target/wasm32-unknown-unknown/release/examples/audio_digest_wasm.optimized.wasm"; }
+run_optimized() { bun scripts/digest-wasm.mjs "$target/wasm32-unknown-unknown/release/examples/audio_digest_wasm.optimized.wasm"; }
 
 leg "$(rustc -vV | sed -n 's/^host: //p')" build_native run_native
 leg x86_64-apple-darwin build_x86 run_x86
 leg wasm32-unknown-unknown build_wasm run_wasm
+leg wasm32-optimized build_optimized run_optimized
 exit $status

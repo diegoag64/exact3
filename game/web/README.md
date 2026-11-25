@@ -15,6 +15,22 @@ The delivery build compiles the wasm with the pinned nightly named once in
 builds, tests and native builds use stable. On a nightly a panic is a trap: the
 page reports `E0003` once and the loop stops. A refusal a capability raises keeps
 its sentence there: the capability writes its receipt before the trap.
+
+Delivery builds run the pinned optimizer, the release's own `wasm-opt` 133, from
+`.cache/exact3/binaryen/version_133` under the home directory (or the directory
+`EXACT3_BINARYEN` names):
+`bun game/scripts/optimizer.mjs --install` fetches the release's archive, holds it
+to its SHA-256 and unpacks it there. A build reads each file the optimizer runs
+from, holds it to its hash before anything is compiled, and records the version in
+`bytes.json`; a binary on `PATH` is never used. Link refusals and tier checks read the
+compiler's named module before optimization. The byte ledger counts the optimized
+module; its surviving names cannot identify all merged or inlined origins.
+Names are then removed from the shipped module. The helper refuses a changed
+export name or kind. Architecture and layered-frame checks run both modules;
+`bun game/scripts/digests.mjs` also compares nine pins with the native suites.
+The same path optimizes the game's module, its mixer and its check modules.
+Development builds keep the compiler's bytes.
+
 `--check` holds the total under brotli to `bytes-recorded.json`, one row a toolchain
 kind: more than 512 over it fails (remove the bytes or add a grow entry; the 512
 are for where the tree is checked out, which moves the bytes by about a hundred), more than 1,024 under

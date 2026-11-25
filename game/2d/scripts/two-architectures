@@ -7,4 +7,8 @@ native=$(cargo run --quiet --release -p exact-game-2d --example text_layout_hash
 cargo build --quiet --release -p exact-game-2d --example text_layout_hash_wasm --target wasm32-unknown-unknown
 wasm=$(bun scripts/layout-wasm.mjs "$target/wasm32-unknown-unknown/release/examples/text_layout_hash_wasm.wasm")
 test "$native" = "$wasm" || { echo "text layout differs: native $native, wasm $wasm" >&2; exit 1; }
+path="$target/wasm32-unknown-unknown/release/examples/text_layout_hash_wasm"
+bun ../scripts/optimizer.mjs "$path.wasm" "$path.optimized.wasm"
+optimized=$(bun scripts/layout-wasm.mjs "$path.optimized.wasm")
+test "$native" = "$optimized" || { echo "text layout differs: native $native, optimized wasm $optimized" >&2; exit 1; }
 echo "$native"

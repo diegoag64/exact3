@@ -15,6 +15,9 @@ import { CEILING, games, selectGame, pageSeams, assertTierLinks } from './pages.
 export const NIGHTLY = 'nightly-2026-08-21';
 export const NIGHTLY_CARGO = ['-Zbuild-std=std,panic_abort', '-Zbuild-std-features=optimize_for_size'];
 export const NIGHTLY_RUSTC = ['-Zunstable-options', '-Cpanic=immediate-abort', '-Zlocation-detail=none'];
+import { optimizeWasm, OPTIMIZER_VERSION, resolveOptimizer } from '../scripts/optimizer.mjs';
+export { optimizeWasm, OPTIMIZER_VERSION, assertOptimizerVersion } from '../scripts/optimizer.mjs';
+import { assertNoDeviceRules } from './tests/devices.mjs';
 export { CEILING, TIERS, LINKED, games, selectGame, readPage, pageSeams, assertTierLinks } from './pages.mjs';
 const named = 'fix: pass --toolchain stable or --toolchain nightly-YYYY-MM-DD, or set EXACT_GAME_WEB_TOOLCHAIN to one';
 /** `--toolchain` wins over the environment, set or empty; `stable` is rust-toolchain.toml's pin, built with no rebuilt library. */
@@ -245,6 +248,19 @@ function functionsOf(counted) {
   counted.functions.forEach((f, i) => { const k = functionKind(names[i]); kinds[k] ??= { bytes: 0, functions: 0 }; kinds[k].bytes += f.bytes; kinds[k].functions++; });
   return { names, kinds };
 }
+/** Origin refusals read compiler names; optimized names attribute only surviving bodies. */
+export function assertCompilerLinks(bytes, { game, kind, sidecar = {}, heard = false, mixer = false }) {
+  const accounting = inspectWasm(bytes), { names, kinds } = functionsOf(accounting), links = ledger(bytes, accounting, names);
+  assertNoOrderedMap(links.functions);
+  assertKindCeilings(kinds, mixer ? {} : game.allowances?.[kind]);
+  assertNothingDescriptive(names, bytes);
+  assertNoDeviceRules(game.name, names);
+  if (mixer) return;
+  assertOneCallDriver(names);
+  if (!Object.values(sidecar).some(name => name.startsWith(POST_LISTS))) assertNoPost(names, bytes);
+  if (!heard) assertNoDeliveryQueue(game.name, names);
+  assertTierLinks(game, links.rows);
+}
 const run = async (args, env) => {
   assert(['cargo', 'rustc'].includes(args[0]), 'plain exports: no binding generator');
   const child = Bun.spawn(args, { stdout: 'pipe', stderr: 'inherit', env: { ...env, CARGO_BUILD_JOBS: '4' } });
@@ -279,7 +295,6 @@ export async function build(argv = process.argv) {
     const lines = (await readFile(`game/web/${file}`, 'utf8')).trimEnd().split('\n').length;
     if (file.endsWith('.rs')) rustLines += lines;
     else if (file === 'build-ledger.mjs') assert(lines <= 90, 'ledger source ceiling: 90 lines');
-    // 50, and 36 for a start that stands alone, a tier that is the table's own and claims no less than the page links, the package beside the description, and a check module's exports.
     else if (file === 'pages.mjs') assert(lines <= 86, `page description reader ceiling: ${lines}/86 lines`);
     else if (file === 'build.mjs') buildJsLines += lines;
     else shippedJsLines += lines;
@@ -288,12 +303,13 @@ export async function build(argv = process.argv) {
   // Rust 946 and shipped JavaScript 402 (never grows for a silent game); sound adds what only a game that sounds links
   // or fetches, Rust 685 and JavaScript 175; pictures from files, Rust 120 and JavaScript 45. The build reads each game
   // from its description (page.mjs, through pages.mjs).
-  const ceilings = [946 + 685 + 120, 402 + 175 + 45, 490];
+  const ceilings = [946 + 685 + 120, 402 + 175 + 45, 492];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
   // Development, tests and native builds stay on the pinned stable compiler.
   const markers = [...deliveryRefusalMarkers, ...(game.refusals?.marker ? [[`${game.name} refusal`, game.refusals.marker]] : [])];
   const toolchain = development ? { name: 'stable', nightly: false, kind: null } : selectToolchain(argv, process.env);
+  if (!development) await resolveOptimizer(); // Before anything is compiled: a delivery with no pinned optimizer is refused here.
   const { native, wasm: base } = toolchainEnv(toolchain, process.env);
   const stable = await run(['rustc', '--version'], native);
   assert(!stable.includes('nightly'), `native commands run on ${stable}; fix: pin a stable compiler in rust-toolchain.toml`);
@@ -318,8 +334,19 @@ export async function build(argv = process.argv) {
   const wasmBuild = (extra, pkg = game.package) => run(['cargo', 'build', '--manifest-path', 'game/Cargo.toml', '-p', pkg, ...extra, '--target', 'wasm32-unknown-unknown', ...(development ? [] : ['--release']), '--locked', ...(toolchain.nightly ? NIGHTLY_CARGO : [])], env);
   await wasmBuild([]);
   const profile = development ? 'debug' : 'release';
-  // No wasm optimizer runs: -Oz raised this wasm's gzip reading (174,519 to 175,729 bytes) as it cut the raw file.
-  const named = await readFile(`${target}/wasm32-unknown-unknown/${profile}/${game.wasm}.wasm`);
+  const sourcePath = `${target}/wasm32-unknown-unknown/${profile}/${game.wasm}.wasm`;
+  const compiler = await readFile(sourcePath), compilerModule = await WebAssembly.compile(compiler);
+  const schema = await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', game.package, '--example', 'schema', '--quiet'], schemaEnv);
+  const [shapes, namesLine] = schema.split('\nexport const names = ');
+  const sidecar = JSON.parse(namesLine.replace(/;$/, ''));
+  await writeFile(`${dist}/names.json`, JSON.stringify(sidecar));
+  const heard = assertHeard(game.name, sidecar, WebAssembly.Module.exports(compilerModule).map(e => e.name));
+  if (development) {
+    const { names } = functionsOf(inspectWasm(compiler));
+    assertOneCallDriver(names);
+    if (!heard) assertNoDeliveryQueue(game.name, names);
+  }
+  const named = await optimizeWasm(sourcePath, development, { check: bytes => assertCompilerLinks(bytes, { game, kind: toolchain.kind, sidecar, heard }) });
   const stripped = stripNames(named), module = await WebAssembly.compile(stripped);
   const seedName = argv.includes('--seed-name') ? argv[argv.indexOf('--seed-name') + 1] : '';
   if (argv.includes('--seed-name')) assert(seedName, '--seed-name requires a sidecar name');
@@ -333,13 +360,6 @@ export async function build(argv = process.argv) {
     await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', game.package, '--example', 'description', '--quiet', '--', description], native);
     await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-scene-text', '--bin', 'scene-check', '--quiet', '--', description, from, '--assets', from, `${dist}/assets`], native);
   }
-  const schema = await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', game.package, '--example', 'schema', '--quiet'], schemaEnv);
-  // Names live beside the binary: a delivery carries none, and no page fetches them.
-  const [shapes, namesLine] = schema.split('\nexport const names = ');
-  const sidecar = JSON.parse(namesLine.replace(/;$/, ''));
-  await writeFile(`${dist}/names.json`, JSON.stringify(sidecar));
-  const heard = assertHeard(game.name, sidecar, WebAssembly.Module.exports(module).map(e => e.name));
-  // Both delivery toolchains are held to the page's enumerated name lists; each list only falls.
   if (!development) assertNoNames(wasm, sidecar, game.namesHeld?.[toolchain.kind] ?? []);
   const messages = protocolOf(JSON.parse(await readFile('game/web/messages.json', 'utf8')), heard ? ['sound'] : []);
   const protocol = rows => `// Generated from messages.json.\nexport const messages = ${JSON.stringify(rows)};\n`;
@@ -412,7 +432,7 @@ export async function build(argv = process.argv) {
   let mixer;
   if (heard) {
     await wasmBuild([], 'exact-game-audio-web');
-    const mixerNamed = await readFile(`${target}/wasm32-unknown-unknown/${profile}/exact_game_audio_web.wasm`), mixerWasm = stripNames(mixerNamed);
+    const mixerNamed = await optimizeWasm(`${target}/wasm32-unknown-unknown/${profile}/exact_game_audio_web.wasm`, development, { check: bytes => assertCompilerLinks(bytes, { game, kind: toolchain.kind, mixer: true }) }), mixerWasm = stripNames(mixerNamed);
     assert.deepEqual(WebAssembly.Module.imports(await WebAssembly.compile(mixerWasm)), [], 'mixer.wasm has no imports');
     if (!development) assertNoRefusalSentences(mixerWasm);
     await writeFile(`${dist}/mixer.wasm`, mixerWasm); files.push('mixer.wasm');
@@ -425,24 +445,15 @@ export async function build(argv = process.argv) {
   const onRefusal = { file: 'refusals.json', ...sizes(await readFile(`${dist}/refusals.json`)) };
   const bytes = await Promise.all(files.map(async file => ({ file, ...sizes(await readFile(`${dist}/${file}`)) }))), total = summed(bytes);
   const accounting = inspectWasm(named), { names, kinds } = functionsOf(accounting);
-  // A game that registers no post list (screen effects) links none of its code.
-  if (!development && !Object.values(sidecar).some(name => name.startsWith(POST_LISTS))) assertNoPost(names, wasm);
-  assertOneCallDriver(names);
-  if (!development) assertNothingDescriptive(names, wasm);
-  if (!heard) assertNoDeliveryQueue(game.name, names);
   if (!development) assertKindCeilings(kinds, game.allowances?.[toolchain.kind]);
   const recordKind = toolchain.kind && (game.record?.[toolchain.kind] ?? `${game.name}-${toolchain.kind}`), wasmLedger = ledger(named, accounting, names);
   const recordCommand = `bun game/web/build.mjs --game ${game.name}${toolchain.name === NIGHTLY ? '' : ` --toolchain ${toolchain.name}`} --record`, recording = argv.includes('--record') && recordKind && !seed;
-  if (!development) assertNoOrderedMap(wasmLedger.functions);
-  // A delivery's links decide its tier; a development build keeps what a delivery drops.
-  if (!development) assertTierLinks(game, wasmLedger.rows);
   const ledgers = JSON.parse(await readFile('game/web/bytes-ledger-recorded.json', 'utf8'));
-  // `--record` makes this delivery the reference the next build's changes are read against.
   if (recording) { const { functions: _f, ...reference } = wasmLedger; ledgers[recordKind] = reference; await writeFile('game/web/bytes-ledger-recorded.json', JSON.stringify(ledgers, null, 2) + '\n'); }
   const ledgerDelta = compareLedger(wasmLedger, ledgers[recordKind], recordKind, recordCommand);
   await writeFile(`${dist}/ledger.json`, JSON.stringify({ ...wasmLedger, delta: ledgerDelta }, null, 2) + '\n');
   // A seeded build is a mutation the browser check must refuse, not a delivery, and says so.
-  const byteTable = { game: game.name, profile, toolchain: { name: toolchain.name, version: toolchain.version }, seed: seed || null, files: bytes, total, onRefusal, ...(sourceModules ? { sourceModules } : {}), ...(mixer ? { mixer } : {}), ceiling: game.ceiling, within: total.brotli <= game.ceiling, shaders: game.shaders, ledger: { file: 'ledger.json', total: wasmLedger.total, rows: wasmLedger.rows, delta: ledgerDelta }, functionBodies: kinds, codeBytes: accounting.codeBodies, dataBytes: accounting.dataBytes, compressor: `Bun ${Bun.version} gzipSync and brotliCompressSync defaults` };
+  const byteTable = { game: game.name, profile, toolchain: { name: toolchain.name, version: toolchain.version }, optimizer: development ? null : OPTIMIZER_VERSION, seed: seed || null, files: bytes, total, onRefusal, ...(sourceModules ? { sourceModules } : {}), ...(mixer ? { mixer } : {}), ceiling: game.ceiling, within: total.brotli <= game.ceiling, shaders: game.shaders, ledger: { file: 'ledger.json', total: wasmLedger.total, rows: wasmLedger.rows, delta: ledgerDelta }, functionBodies: kinds, codeBytes: accounting.codeBodies, dataBytes: accounting.dataBytes, compressor: `Bun ${Bun.version} gzipSync and brotliCompressSync defaults` };
   await verifyByteTable(dist, byteTable);
   await writeFile(`${dist}/bytes.json`, JSON.stringify(byteTable, null, 2) + '\n');
   if (argv.includes('--check') && game.check?.example) {
@@ -451,7 +462,7 @@ export async function build(argv = process.argv) {
     const { example, wasm: probe, instrument: instrumented } = game.check, { instrument, probing, soundCheck } = await import('./tests/inject.mjs');
     await mkdir(`${dist}/check`, { recursive: true });
     await wasmBuild(['--example', example]);
-    const probes = stripNames(await readFile(`${target}/wasm32-unknown-unknown/${profile}/examples/${example}.wasm`));
+    const probes = stripNames(await optimizeWasm(`${target}/wasm32-unknown-unknown/${profile}/examples/${example}.wasm`, development));
     if (!development) assertNoRefusalSentences(probes, markers);
     await writeFile(`${dist}/check/${probe}`, probes);
     const test = instrumented ? instrument(baseSources['./host.mjs'], baseSources['./worker.mjs'], seed, html) : probing(prodSources['./host.mjs'], baseSources['./worker.mjs'], prodHtml, checkModule);

@@ -1,60 +1,34 @@
 {
   "nightly": {
-    "total": 157802,
-    "grow": [
-      {"bytes": 688, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"},
-      {"bytes": 882, "for": "array textures in the device and the render core"}
-    ]
+    "total": 151349,
+    "grow": []
   },
   "stable": {
-    "total": 178849,
-    "grow": [
-      {"bytes": 1084, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"},
-      {"bytes": 909, "for": "array textures in the device and the render core"},
-      {"bytes": 515, "for": "a saved allocator is checked before a page table grows"}
-    ]
+    "total": 173123,
+    "grow": []
   },
   "lantern-field": {
-    "total": 219886,
-    "grow": [
-      {"bytes": 724, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"},
-      {"bytes": 591, "for": "array textures in the device and the render core"},
-      {"bytes": 578, "for": "a view may ask for the scene in linear light; depth bias in the device and the frame wire at version 5"}
-    ]
+    "total": 209841,
+    "grow": []
   },
   "lantern-field-stable": {
-    "total": 257506,
-    "grow": [
-      {"bytes": 1281, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"},
-      {"bytes": 887, "for": "array textures in the device and the render core"},
-      {"bytes": 587, "for": "read in this checkout; no page links the replay crate"}
-    ]
+    "total": 248514,
+    "grow": []
   },
   "sounding-nightly": {
-    "total": 203826,
-    "grow": [
-      {"bytes": 832, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"},
-      {"bytes": 648, "for": "array textures in the device and the render core"}
-    ]
+    "total": 194061,
+    "grow": []
   },
   "sounding-stable": {
-    "total": 234973,
-    "grow": [
-      {"bytes": 1081, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"},
-      {"bytes": 924, "for": "array textures in the device and the render core"},
-      {"bytes": 606, "for": "the session's arrival rule and a sprite's picture region; a page with pictures is read on the easel fixture"}
-    ]
+    "total": 226721,
+    "grow": []
   },
   "belfry-nightly": {
-    "total": 281034,
-    "grow": [
-      {"bytes": 609, "for": "array textures in the device and the render core, merged after the paged and tile diagnostics left this page"}
-    ]
+    "total": 265725,
+    "grow": []
   },
   "belfry-stable": {
-    "total": 321801,
-    "grow": [
-      {"bytes": 566, "for": "a view may ask for the scene in linear light; depth bias in the device and the frame wire at version 5"}
-    ]
+    "total": 308156,
+    "grow": []
   }
 }

@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { optimizeWasm } from '../../scripts/optimizer.mjs';
 import { chromium as choose } from '../../../tools/browser/launch.mjs';
 
 const SEEDS = ['bound', 'ring-layer', 'ring-view'];
@@ -40,7 +41,9 @@ await run(['cargo', 'build', '-q', '--release', '--manifest-path', 'game/Cargo.t
 const ringTarget = resolve('gpu/target/ring-development');
 await run(['cargo', 'build', '-q', '--manifest-path', 'gpu/Cargo.toml', '-p', 'exact-gpu-ring-fixture', '--release', '--target', 'wasm32-unknown-unknown', '--locked'], { CARGO_TARGET_DIR: ringTarget, CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true' });
 await copyFile(`${ringTarget}/wasm32-unknown-unknown/release/exact_gpu_ring_fixture.wasm`, `${dist}/fixture.wasm`);
-await copyFile('game/target/wasm32-unknown-unknown/release/examples/layered_wasm.wasm', `${dist}/layered.wasm`);
+const compilerPath = 'game/target/wasm32-unknown-unknown/release/examples/layered_wasm.wasm';
+await copyFile(compilerPath, `${dist}/layered.wasm`);
+await writeFile(`${dist}/layered-optimized.wasm`, await optimizeWasm(compilerPath, false));
 for (const name of ['command-reader.mjs', 'reply-schema.mjs', 'page.mjs']) await copyFile(`gpu/ring/${name}`, `${dist}/${name}`);
 await copyFile('gpu/web/shared/replies.mjs', `${dist}/shared/replies.mjs`);
 let ring = await readFile('gpu/ring/ring.mjs', 'utf8');
@@ -66,8 +69,8 @@ async function answers(device, id, wanted) {
   }
   throw Error('the ring did not answer frame ' + id);
 }
-export async function layered(bound) {
-  const { instance } = await WebAssembly.instantiate(await (await fetch('./layered.wasm')).arrayBuffer(), {});
+export async function layered(bound, module) {
+  const { instance } = await WebAssembly.instantiate(await (await fetch('./' + module + '.wasm')).arrayBuffer(), {});
   const { memory, layered_frames, layered_hostile } = instance.exports;
   const frames = framesAt(memory, layered_frames(bound)), hostile = framesAt(memory, layered_hostile());
   const device = await make(document.querySelector('#target'));
@@ -106,25 +109,28 @@ const { chromium } = await import('playwright-core');
 const browser = await chromium.launch({ executablePath: selected.executable, headless: true, args: ['--enable-unsafe-webgpu'] });
 let exit = 0;
 try {
-  const page = await browser.newPage();
-  const errors = [];
-  page.on('pageerror', e => errors.push(e.message));
-  await page.goto(`http://127.0.0.1:${server.port}/`);
-  const found = await page.evaluate(async bound => (await import('./check.mjs')).layered(bound), seed === 'bound' ? 1024 : 2048);
-  assert.deepEqual(errors, []);
-  const failures = [];
-  if (JSON.stringify(found.frames) !== JSON.stringify(native.frames)) failures.push(`the page's frames ${found.frames} are not the window's ${native.frames}`);
-  for (const [i, answer] of found.answers.entries()) if (!answer.split(', ').includes('Committed') || /Refused|Fault/.test(answer)) failures.push(`the ring answers frame ${i}: ${answer}`);
-  if (JSON.stringify(found.refusals) !== JSON.stringify(native.refusals)) failures.push(`the ring refuses ${JSON.stringify(found.refusals)} where native validation refuses ${JSON.stringify(native.refusals)}`);
-  let band = null;
-  if (found.picture) {
-    band = Math.max(...found.picture.map((value, i) => Math.abs(value - native.picture[i])));
-    if (found.picture.length !== native.picture.length || band > 2) failures.push(`the ring's picture is ${band} levels from the native executor's`);
-    const lit = native.picture.filter((v, i) => i % 4 < 3 && v > 0).length;
-    if (lit < 1000) failures.push(`the native picture is nearly empty (${lit} lit channels)`);
-  } else failures.push('the ring read no picture back');
-  if (failures.length) { console.log(JSON.stringify({ refused: failures[0], failures })); exit = 1; }
-  else console.log(JSON.stringify({ layered: 'PASS', frames: found.frames.length, refusals: found.refusals.length, band, chromium: browser.version() }));
+  for (const module of ['layered', 'layered-optimized']) {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.goto(`http://127.0.0.1:${server.port}/`);
+    const found = await page.evaluate(async ({ bound, module }) => (await import('./check.mjs')).layered(bound, module), { bound: seed === 'bound' ? 1024 : 2048, module });
+    assert.deepEqual(errors, []);
+    const failures = [];
+    if (JSON.stringify(found.frames) !== JSON.stringify(native.frames)) failures.push(`the page's frames ${found.frames} are not the window's ${native.frames}`);
+    for (const [i, answer] of found.answers.entries()) if (!answer.split(', ').includes('Committed') || /Refused|Fault/.test(answer)) failures.push(`the ring answers frame ${i}: ${answer}`);
+    if (JSON.stringify(found.refusals) !== JSON.stringify(native.refusals)) failures.push(`the ring refuses ${JSON.stringify(found.refusals)} where native validation refuses ${JSON.stringify(native.refusals)}`);
+    let band = null;
+    if (found.picture) {
+      band = Math.max(...found.picture.map((value, i) => Math.abs(value - native.picture[i])));
+      if (found.picture.length !== native.picture.length || band > 2) failures.push(`the ring's picture is ${band} levels from the native executor's`);
+      const lit = native.picture.filter((v, i) => i % 4 < 3 && v > 0).length;
+      if (lit < 1000) failures.push(`the native picture is nearly empty (${lit} lit channels)`);
+    } else failures.push('the ring read no picture back');
+    if (failures.length) { console.log(JSON.stringify({ refused: failures[0], failures })); exit = 1; }
+    else console.log(JSON.stringify({ layered: 'PASS', module, frames: found.frames.length, refusals: found.refusals.length, band, chromium: browser.version() }));
+    await page.close();
+  }
 } finally {
   await browser.close();
   server.stop(true);

@@ -69,7 +69,7 @@ export async function readPage(dir) {
   assert.deepEqual(loose, [], `${file}'s start does not stand alone: ${loose.join(', ')}; fix: write the value inline, or take it from options (the worker evaluates the object by itself, where only ${ALONE.join(' and ')} are in scope)`);
   return { ...page, dir, wasm: page.package.replaceAll('-', '_'), dist: join(dir, page.dist ?? 'web/dist'), ceiling: TIERS[page.tier].ceiling, startText: text.slice(start.body.start, start.body.end) };
 }
-/** A page claims no lower tier than its links: each crate of `LINKED` its delivery's ledger has a row of is of a kind its tier admits. */
+/** A page claims no lower tier than its compiler module's links, before optimization merges or inlines their names. */
 export function assertTierLinks(page, rows) {
   const linked = Object.entries(LINKED).flatMap(([kind, crates]) => crates.filter(crate => Object.hasOwn(rows, `code/${crate}`)).map(crate => ({ crate, kind })));
   const outside = linked.filter(({ kind }) => !TIERS[page.tier].admits.includes(kind));
