@@ -46,6 +46,7 @@ grow = [
   [38, "The Navigation and Forms command captures the Cargo result to require its UIKit test, extending the cold replay."],
   [366, "The Navigation and Forms journey records stock, clean and Discard frames in both publications."],
   [3, "The asset, asset-bake, scene-text and derive rows extend the cold replay."],
+  [1, "The lit crate and render core rows extend the cold replay."],
 ]
 
 [shared_writers]
@@ -89,6 +90,7 @@ grow = [
   [1, "The Duo Lab publication unit builds its selected Wasm evaluator under shared build-directory ownership."],
   [2, "The asset, asset-bake, scene-text and derive rows add writers that each build in their own workspace's build directory."],
   [2, "The evaluator work check and the Duo Lab plan oracle prepare their builds in the shared Cargo directory."],
+  [1, "The lit crate and render core rows add writers that each build in their own workspace's build directory."],
 ]
 
 [measured_seconds]
