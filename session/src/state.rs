@@ -11,7 +11,7 @@ use crate::Carries;
 mod selection;
 use exact_engine_api::{
     Answered, Arrival, CallFailure, CapabilityInfo, Cause, Engine, Event, Question, Reply, Ticket,
-    Verdict, Viewport, Work,
+    Turn, Verdict, Viewport, Work,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -48,6 +48,20 @@ enum Entry {
     /// An edit the engine recorded as a turn; the session replays its own between turns.
     Edit,
 }
+pub(super) enum Between {
+    Call(Op),
+    ResetPresentation,
+}
+
+impl Between {
+    pub(super) fn call(&self) -> Option<&Op> {
+        match self {
+            Self::Call(op) => Some(op),
+            Self::ResetPresentation => None,
+        }
+    }
+}
+
 impl Entry {
     fn digest(&self, prefix: u64) -> u64 {
         // Checkpoint identity depends on the replay input, independent of its ingress reading.
@@ -162,9 +176,8 @@ pub(crate) struct State<E: Engine> {
     state_schema: Option<String>,
     make: Box<dyn Fn() -> Result<E, String>>,
     journal: Vec<Entry>,
-    /// Calls between turns, each after the journal's first `n` entries: presentation, which
-    /// restores the snapshot and viewport a Shown input resolved against, and edits.
-    pub(super) between: Vec<(usize, Op)>,
+    /// Entries between turns restore the presentation, viewport and edits that a turn saw.
+    pub(super) between: Vec<(usize, Between)>,
     /// The app's design file, which edits write; `None` when the session acts for no app
     /// directory, and so cannot rebuild an app it edited.
     pub(super) design: Option<PathBuf>,
@@ -291,10 +304,12 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let (moved, at) = self.digests[n];
         let digest = self.between[..cursor]
             .iter()
+            // Reopening a checkpoint resets its presentation and preserves its identity.
+            .filter_map(|(at, record)| record.call().map(|op| (at, op)))
             .fold(at, |d, op| crate::digest(d, format!("{op:?}").as_bytes()));
         let boards = self.between[..cursor]
             .iter()
-            .filter(|(_, op)| matches!(op, Op::Studio { .. }))
+            .filter(|(_, record)| matches!(record.call(), Some(Op::Studio { .. })))
             .count();
         (moved + boards as u64, digest)
     }
@@ -463,9 +478,13 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             _ => edited || !edit,
         };
         if let Some(op) = host.filter(retain) {
-            self.between.push((self.journal.len(), op));
+            self.journal_call(op);
         }
         Ok(answer)
+    }
+
+    pub(super) fn journal_call(&mut self, op: Op) {
+        self.between.push((self.journal.len(), Between::Call(op)));
     }
 
     fn authorize(&self, claimed: &CapabilityInfo) -> Result<&E::Capability, Verdict> {
@@ -788,7 +807,12 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 )
             };
             let kind = |op: &Op| typed == matches!(op, Op::SetStyle { .. });
-            if !self.between.iter().any(|(_, op)| edits(op) && kind(op)) {
+            if !self
+                .between
+                .iter()
+                .filter_map(|(_, record)| record.call())
+                .any(|op| edits(op) && kind(op))
+            {
                 continue;
             }
             let (Some(path), Some((opened, written))) = (path, kept) else {
@@ -824,7 +848,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     /// The source as opened with each typed edit before between-turn call `cursor` applied.
     fn source_at(&self, opened: &[u8], cursor: usize) -> Result<Vec<u8>, String> {
         let mut text = String::from_utf8_lossy(opened).into_owned();
-        for (_, op) in &self.between[..cursor] {
+        for op in self.between[..cursor]
+            .iter()
+            .filter_map(|(_, record)| record.call())
+        {
             if let Op::SetStyle {
                 test_id,
                 property,
@@ -890,15 +917,19 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             Err(error) => return refused(false, &error),
         };
         let texts = vec![(edit.path.clone(), edit.after.clone())];
-        let only_token_edits = self.between.iter().all(|(_, op)| {
-            !matches!(
-                op,
-                Op::Studio {
-                    op: exact_studio::api::Op::Edit { .. },
-                    ..
-                }
-            )
-        });
+        let only_token_edits = self
+            .between
+            .iter()
+            .filter_map(|(_, record)| record.call())
+            .all(|op| {
+                !matches!(
+                    op,
+                    Op::Studio {
+                        op: exact_studio::api::Op::Edit { .. },
+                        ..
+                    }
+                )
+            });
         let saved_design = match (&self.design, &self.kept) {
             (Some(path), Some((opened, _))) if only_token_edits => {
                 match String::from_utf8(opened.clone()) {
@@ -934,7 +965,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             .take()
             .map_or_else(|| edit.before.into_bytes(), |(opened, _)| opened);
         self.source = Some((opened, edit.after.into_bytes()));
-        self.between.push((self.journal.len(), op));
+        self.journal_call(op);
         self.source_shifts.push((self.between.len(), shift));
         Ok(Answer::StyleSet(Ok(edit.diff)))
     }
@@ -946,7 +977,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     fn located_selection(&self, id: &str) -> Option<(usize, usize, usize)> {
         let (count, _) = api::parse_checkpoint(id)?;
         (0..self.digests.len()).find_map(|n| {
-            (0..=self.between.len()).find_map(|cursor| {
+            // Presentation resets preserve the checkpoint id. Include the latest
+            // matching reset so replay can reproduce turns before the next take.
+            (0..=self.between.len()).rev().find_map(|cursor| {
                 if !self.between[..cursor].iter().all(|(at, _)| *at <= n) {
                     return None;
                 }
@@ -971,8 +1004,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let replay_design = commit
             .as_ref()
             .is_none_or(|(_, replay_design)| *replay_design);
-        let (fresh, mut books, seen) = self.replay(n, cursor, replay_design).map_err(not)?;
-        let (was, now) = (self.engine.turns(0), fresh.turns(0));
+        let was = self.engine.turns(0);
+        let (mut fresh, mut books, mut seen) =
+            self.replay(n, cursor, replay_design, &was).map_err(not)?;
+        let now = fresh.turns(0);
         let (prefix, suffix) = was.split_at(n.min(was.len()));
         let changed = "; the app or the engine changed since";
         if let Some(i) = (0..n.max(now.len())).find(|&i| prefix.get(i) != now.get(i)) {
@@ -1054,12 +1089,19 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         if let Some(board) = board {
             self.board = board;
         }
+        let reset = fresh.finish_journal_replay();
+        if reset {
+            seen.presented = 0;
+        }
         (self.engine, self.books) = (fresh, books);
         self.state_schema = None;
         self.mounts.truncate(n);
         self.shown = self.scene();
         self.journal.truncate(n);
         self.between.truncate(cursor);
+        if reset {
+            self.between.push((n, Between::ResetPresentation));
+        }
         self.source_shifts.retain(|(at, _)| *at <= cursor);
         self.authored = self.app.as_deref().map(crate::authored::Sources::read);
         self.digests.truncate(n + 1);
@@ -1078,6 +1120,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         n: usize,
         cursor: usize,
         replay_design: bool,
+        original_turns: &[Turn],
     ) -> Result<(E, Books<E::Capability>, Revisions), String> {
         #[cfg(test)]
         let cursor = if self.ignore_cursor {
@@ -1089,7 +1132,14 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             ((self.make)()?, Books::new(), Revisions::default());
         let (mut taken, mut applied) = (None::<exact_engine_api::Acknowledgement>, None);
         for i in 0..=n {
-            for (_, op) in self.between[..cursor].iter().filter(|(at, _)| *at == i) {
+            for (_, record) in self.between[..cursor].iter().filter(|(at, _)| *at == i) {
+                let Some(op) = record.call() else {
+                    if engine.finish_journal_replay() {
+                        (taken, applied) = (None, None);
+                        seen.presented = 0;
+                    }
+                    continue;
+                };
                 match op {
                     Op::TakeRevision => {
                         if let Some(revision) = engine.take_revision()? {
@@ -1148,7 +1198,15 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                     let _ = engine.open(url);
                 }
                 Entry::Event(event, arrival) => {
-                    engine.replay_event(event.clone(), *arrival);
+                    let admitted_observation = matches!(event, Event::Observed { .. })
+                        && original_turns.get(i).is_some_and(|turn| {
+                            // These outcomes reached the live publisher's generation check.
+                            matches!(
+                                turn.verdict,
+                                Verdict::Accepted | Verdict::CommitRefused | Verdict::Dropped
+                            )
+                        });
+                    engine.replay_event(event.clone(), *arrival, admitted_observation);
                 }
                 Entry::Clock(firing) => {
                     let verdict = engine.replay_clock_step(firing);
@@ -1170,9 +1228,6 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 }
             }
             books.take(&mut engine, None);
-        }
-        if engine.finish_journal_replay() {
-            seen.presented = 0;
         }
         Ok((engine, books, seen))
     }
@@ -1292,10 +1347,14 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                     .iter()
                     .all(|n| n.is_finite() && *n > 0.)
             };
-            let resized = self.between.iter().rev().find_map(|(_, op)| match op {
-                Op::Resize(v) if valid(v) => Some(*v),
-                _ => None,
-            });
+            let resized = self
+                .between
+                .iter()
+                .rev()
+                .find_map(|(_, record)| match record.call() {
+                    Some(Op::Resize(v)) if valid(v) => Some(*v),
+                    _ => None,
+                });
             self.engine
                 .resize(resized.unwrap_or(exact_engine_interim::DEFAULT_VIEWPORT));
         }

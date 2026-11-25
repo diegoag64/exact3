@@ -13,6 +13,20 @@ fn hides_popover(n: &NodeRef<'_>) -> bool {
         .is_some_and(|action| action.eq_ignore_ascii_case("hide"))
 }
 
+/// Resolve the additional native forms selected by action dialog commands.
+#[doc(hidden)]
+pub fn read_dialog_popover(kernel: &Kernel, node: &NodeRef<'_>) -> (bool, Option<u32>) {
+    let closes = node
+        .props
+        .str(PropId::Popovertarget)
+        .filter(|_| !node.props.contains(PropId::Commandfor) && hides_popover(node))
+        .and_then(|name| exact_kernel::invocation::element(kernel, name))
+        .and_then(|key| kernel.node_by_key(key))
+        .filter(alert_popover)
+        .map(|target| target.id);
+    (alert_popover(node), closes)
+}
+
 fn dialog(n: &NodeRef<'_>) -> bool {
     n.props.str(PropId::SemanticTag) == Some("dialog")
         || n.props.contains(PropId::Popover)
@@ -24,16 +38,9 @@ pub(crate) fn record<S: Sink>(
     facts: &Facts,
     sink: &mut S,
 ) -> Refusal {
-    let popover_close = n
-        .props
-        .str(PropId::Popovertarget)
-        .filter(|_| {
-            facts.dialog_popovers && !n.props.contains(PropId::Commandfor) && hides_popover(n)
-        })
-        .and_then(|name| exact_kernel::invocation::element(kernel, name))
-        .and_then(|key| kernel.node_by_key(key))
-        .filter(alert_popover);
-    if (n.props.contains(PropId::Popover) && !(facts.dialog_popovers && alert_popover(n)))
+    let (popover, popover_close) =
+        facts.dialog_popovers.map_or((false, None), |read| read(kernel, n));
+    if (n.props.contains(PropId::Popover) && !popover)
         || (n.props.contains(PropId::Popovertarget) && popover_close.is_none())
         || n.props
             .str(PropId::Command)
@@ -45,7 +52,7 @@ pub(crate) fn record<S: Sink>(
         );
     }
     if let Some(target) = popover_close {
-        row(sink, Invocation::new(n.id, target.id, native_command("close")?), String::new)?;
+        row(sink, Invocation::new(n.id, target, native_command("close")?), String::new)?;
     } else if let Some(name) = n.props.str(PropId::Commandfor) {
         let target = exact_kernel::invocation::element(kernel, name).ok_or_else(|| {
             format!("commandfor `{name}` has no target; give the dialog or popover that id")
@@ -103,9 +110,8 @@ pub(crate) fn record<S: Sink>(
             == Some(Kind::Button);
         if button {
             let pressed = facts.pressed.is_some_and(|f| f(id));
-            let closes = if alert_popover(n) {
-                hides_popover(&child)
-                    && child.props.str(PropId::Popovertarget) == n.props.str(PropId::Id)
+            let closes = if popover {
+                facts.dialog_popovers.and_then(|read| read(kernel, &child).1) == Some(n.id)
             } else {
                 child.props.str(PropId::Command) == Some("close")
                     && child.props.str(PropId::Commandfor) == n.props.str(PropId::Id)

@@ -343,6 +343,7 @@ struct Sequence<'a> {
     snapshot: Displayed,
     on_platform: Vec<DialogId>,
     expected: Vec<DialogId>,
+    reported: Vec<DialogId>,
     requests: Vec<Intent>,
     flight: Option<Flight>,
     last: Option<(Stamp, bool)>,
@@ -378,6 +379,18 @@ fn transition(stack: &mut Vec<DialogId>, (id, action): Intent) -> bool {
     true
 }
 
+fn release(stack: &mut Vec<DialogId>, intent: Intent, reported: &[DialogId]) -> bool {
+    if !transition(stack, intent) {
+        return false;
+    }
+    if intent.1 == DialogAction::Close {
+        if let Some(index) = reported.iter().position(|id| *id == intent.0) {
+            stack.retain(|id| !reported[index + 1..].contains(id));
+        }
+    }
+    true
+}
+
 impl<'a> Sequence<'a> {
     fn new(
         plan: &'a [u8],
@@ -397,6 +410,7 @@ impl<'a> Sequence<'a> {
             snapshot: door.displayed(),
             on_platform: vec![],
             expected: vec![],
+            reported: vec![],
             requests: vec![],
             flight: None,
             last: None,
@@ -454,7 +468,7 @@ impl<'a> Sequence<'a> {
             ));
         }
         for intent in actual {
-            if !transition(&mut self.on_platform, intent) {
+            if !release(&mut self.on_platform, intent, &self.reported) {
                 return Err(format!("I3: idle command was delivered: {intent:?}"));
             }
         }
@@ -473,7 +487,7 @@ impl<'a> Sequence<'a> {
         let commands: Vec<_> = intents
             .iter()
             .copied()
-            .filter(|intent| transition(&mut requested, *intent))
+            .filter(|intent| release(&mut requested, *intent, &self.reported))
             .collect();
         let Some(revision) = self.engine.take()? else {
             return if commands.is_empty() {
@@ -523,7 +537,7 @@ impl<'a> Sequence<'a> {
         let wanted: Vec<_> = flight
             .commands
             .into_iter()
-            .filter(|intent| transition(&mut self.expected, *intent))
+            .filter(|intent| release(&mut self.expected, *intent, &self.reported))
             .collect();
         let repeated = matches!(self.seed, Seed::RepeatPresentation).then(|| commands.clone());
         self.observe(commands, &wanted, true)?;
@@ -675,6 +689,18 @@ impl<'a> Sequence<'a> {
         Ok(())
     }
 
+    fn report(&mut self, stack: &[u32]) {
+        self.reported = stack
+            .iter()
+            .filter_map(|node| {
+                [DialogId::Confirm, DialogId::Alert]
+                    .into_iter()
+                    .find(|id| self.engine.find(id.test_id()) == Some(*node))
+            })
+            .collect();
+        self.engine.report(stack);
+    }
+
     fn operate(&mut self, op: Op) -> Result<(), String> {
         use DialogAction::{Close, ShowModal};
         use DialogId::{Alert, Confirm};
@@ -685,7 +711,7 @@ impl<'a> Sequence<'a> {
             .is_some_and(|(when, _)| *when <= self.operations)
         {
             let (_, stack) = self.reports.pop_front().unwrap();
-            self.engine.report(&stack);
+            self.report(&stack);
         }
         let action: Option<(&str, &[Intent])> = match op {
             Op::Mount if !self.mounted => Some(("mount", &[(Confirm, ShowModal)])),
@@ -789,7 +815,7 @@ impl<'a> Sequence<'a> {
                     .map(|id| self.engine.find(id.test_id()).unwrap())
                     .collect::<Vec<_>>();
                 if delay == 0 && self.reports.is_empty() {
-                    self.engine.report(&stack);
+                    self.report(&stack);
                 } else {
                     let when = self.operations + usize::from(delay);
                     let when = self

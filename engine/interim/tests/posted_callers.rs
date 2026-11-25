@@ -24,6 +24,11 @@ const AWAITED: &[(&str, &str, usize)] = &[
 
 const COVERAGE: &[(&str, &str, usize)] = &[
     (
+        "engine/api/tests/completions/dialogs/shipped/host.rs",
+        "park",
+        1,
+    ),
+    (
         "engine/interim/src/input_identity_tests.rs",
         "return_before_wake",
         1,

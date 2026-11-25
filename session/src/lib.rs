@@ -135,7 +135,12 @@ pub trait Carries: Engine {
     /// Drain the calls released since the last drain.
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
     /// Execute an ordinary journaled event and restore its original recording.
-    fn replay_event(&mut self, event: Event, arrival: Option<Arrival>) -> Verdict;
+    fn replay_event(
+        &mut self,
+        event: Event,
+        arrival: Option<Arrival>,
+        admitted_observation: bool,
+    ) -> Verdict;
     /// Replay a captured wake already admitted by the journal's original engine.
     fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict;
     /// Retire presentation effects from the journal before admitting live input.
@@ -153,8 +158,13 @@ impl<S: Answering> Carries for Interim<S>
 where
     Interim<S>: Engine<Capability = exact_engine_interim::Capability>,
 {
-    fn replay_event(&mut self, event: Event, arrival: Option<Arrival>) -> Verdict {
-        Interim::replay_event(self, event, arrival)
+    fn replay_event(
+        &mut self,
+        event: Event,
+        arrival: Option<Arrival>,
+        admitted_observation: bool,
+    ) -> Verdict {
+        Interim::replay_journal_event(self, event, arrival, admitted_observation)
     }
 
     fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict {
@@ -190,8 +200,13 @@ impl<const CLOCK: bool, const SHOWN: bool> SessionCalls for CapturedAppSources<C
 }
 
 impl<S: SessionCalls> Carries for Calling<S> {
-    fn replay_event(&mut self, event: Event, arrival: Option<Arrival>) -> Verdict {
-        Interim::replay_event(self, event, arrival)
+    fn replay_event(
+        &mut self,
+        event: Event,
+        arrival: Option<Arrival>,
+        admitted_observation: bool,
+    ) -> Verdict {
+        Interim::replay_journal_event(self, event, arrival, admitted_observation)
     }
 
     fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict {

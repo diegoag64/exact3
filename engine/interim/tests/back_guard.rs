@@ -1,5 +1,5 @@
 use exact_engine_api::*;
-use exact_engine_interim::{Interim, Links, DEFAULT_VIEWPORT, RECEIPTS, WALK};
+use exact_engine_interim::{CapturedInputs, Interim, Links, DEFAULT_VIEWPORT, RECEIPTS, WALK};
 use exact_scene::Snapshot;
 
 const APP: &str = r#"
@@ -43,12 +43,12 @@ impl Platform for Fixed {
     }
 }
 
-fn run(engine: &mut Interim, event: Event) -> Verdict {
+fn run(engine: &mut impl Engine, event: Event) -> Verdict {
     assert_eq!(engine.post(event), Verdict::Queued);
     engine.run()
 }
 
-fn press(engine: &mut Interim, test_id: &str) -> Verdict {
+fn press(engine: &mut impl Engine, test_id: &str) -> Verdict {
     let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
         test_id: test_id.into(),
     }) else {
@@ -330,8 +330,7 @@ component App
 }
 
 #[test]
-#[ignore = "awaits inherited authored inertness in Back resolution"]
-fn awaiting_authored_inert_ancestor_clears_the_guard() {
+fn an_authored_inert_ancestor_clears_the_guard() {
     let button = r#"            button "Guard" id="guard" press=guard(1) disabled=disabled"#;
     assert_eq!(APP.matches(button).count(), 1);
     let source = APP.replacen(
@@ -491,4 +490,88 @@ fn awaiting_first_back_checks_no_unrelated_records() {
         counts.push(records);
     }
     assert_eq!(counts, [0, 0], "prepublication Back scanned live records");
+}
+
+#[test]
+fn captured_scroll_enables_the_guard_on_the_acknowledged_detail() {
+    let plan = contract::compile(
+        r#"
+routes nav
+  home "/"
+  detail "/detail"
+
+component App
+  state enabled = false
+  state calls = 0
+  action pushDetail
+    nav = push(nav, path("detail"))
+  action reachEnd
+    enabled = true
+  action guard
+    calls = calls + 1
+  view
+    column navigationBack="guard"
+      for visit in stack(nav) key=visit.id
+        column navigationKey=`${visit.id}`
+          if visit.name == "home"
+            button "Detail" press=pushDetail testId="push"
+          else
+            button "Guard" id="guard" press=guard disabled=!enabled
+            list virtualized=true height=64 width=120 estimated-item-height=40 reach-margin="0px" reachend=reachEnd testId="list"
+              for i in range(8) key=i
+                text `${i}` height=40
+"#,
+    )
+    .unwrap();
+    assert!(exact_engine_interim::back_guards_required(&plan));
+    assert!(!exact_engine_interim::dialog_commands_required(&plan));
+    let mut engine = Interim::<CapturedInputs<false, true>>::from_captured_plan::<true>(
+        &plan.encode(),
+        7,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::ALL,
+    )
+    .unwrap();
+    assert!(engine.select_back_guards().unwrap());
+    engine.open("/").unwrap();
+    let mut shown = Snapshot::default();
+    let publish = |engine: &mut Interim<CapturedInputs<false, true>>, shown: &mut Snapshot| {
+        let revision = engine.take_revision().unwrap().expect("a revision");
+        shown.apply(&revision).unwrap();
+        assert_eq!(engine.acknowledge(stamp(&revision)), Verdict::Accepted);
+    };
+    publish(&mut engine, &mut shown);
+    assert_eq!(press(&mut engine, "push"), Verdict::Accepted);
+    publish(&mut engine, &mut shown);
+    assert!(!shown.entries().last().unwrap().0.back_guarded());
+    assert_eq!(engine.url(), "/detail");
+    let Ok(Answered::Node(Some(list))) = engine.sync(Question::Find {
+        test_id: "list".into(),
+    }) else {
+        panic!("missing list");
+    };
+    let generation = shown.item(list).unwrap().node.generation;
+    let value = 256.0_f64.to_string().into_bytes();
+    // The captured Apple scroll entry takes the target's stamp and writes generation 1.
+    let record = Observation {
+        session: shown.header.session,
+        revision: shown.header.revision,
+        generation: 1,
+        node: list,
+        node_generation: generation,
+        interaction: 0,
+        kind: exact_scene::Observed::Scroll as u32,
+        phase: exact_scene::Phase::Changed as u32,
+        value_offset: 0,
+        value_count: value.len() as u32,
+    };
+    let verdict = run(&mut engine, Event::Observed { record, value });
+    assert_eq!(verdict, Verdict::Accepted, "captured scroll report");
+    assert_eq!(engine.state(&["enabled".into()]).unwrap(), ["true"]);
+    publish(&mut engine, &mut shown);
+    assert!(shown.entries().last().unwrap().0.back_guarded());
+    assert_eq!(run(&mut engine, Event::Back), Verdict::Accepted);
+    assert_eq!(engine.url(), "/detail");
+    assert_eq!(engine.state(&["calls".into()]).unwrap(), ["1"]);
 }

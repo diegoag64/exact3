@@ -71,8 +71,9 @@ impl exact_session::Carries for Panics {
         &mut self,
         event: Event,
         arrival: Option<exact_engine_api::Arrival>,
+        admitted_observation: bool,
     ) -> Verdict {
-        let verdict = self.0.replay_event(event, arrival);
+        let verdict = self.0.replay_journal_event(event, arrival, admitted_observation);
         self.check_refusal(verdict)
     }
 

@@ -9,9 +9,12 @@ mod input;
 mod input_identity_tests;
 pub use input::{ScrollRouterValue, Selected};
 mod posted;
+mod publication;
 mod record;
 pub use posted::PostedTransfer;
 use posted::{ArrivalStamp, InputTime, RetainedTurn, Shown, ShownStamp, Stamp};
+pub use publication::ImagePublicationOwner;
+use publication::{PublicationClaim, Publisher};
 pub use record::{Declaration, Detail, Place};
 mod why;
 pub use why::Exclusion;
@@ -219,6 +222,9 @@ pub struct Interim<S: Answering = Declared> {
     #[cfg(exact_native)]
     native_decision: exact_scene::NativeDecision,
     dialogs: Option<Box<dyn dialog_presentation::DialogCarrier<S>>>,
+    publication: Option<Box<dyn PublicationClaim>>,
+    #[cfg(all(exact_native, debug_assertions))]
+    dialog_publisher_seed: Option<&'static str>,
     #[cfg(exact_canvas_draw)]
     draw_surfaces: Option<drawing::Selection>,
     #[cfg(all(exact_canvas_draw, exact_native, debug_assertions))]
@@ -463,6 +469,9 @@ impl<S: Answering> Interim<S> {
             #[cfg(exact_native)]
             native_decision: Default::default(),
             dialogs: None,
+            publication: None,
+            #[cfg(all(exact_native, debug_assertions))]
+            dialog_publisher_seed: None,
             #[cfg(exact_canvas_draw)]
             draw_surfaces: None,
             #[cfg(all(exact_canvas_draw, exact_native, debug_assertions))]
@@ -735,25 +744,62 @@ impl<S: Answering> Interim<S> {
         }
         self.enqueue_input(event, None, time)
     }
-    fn run_posted(&mut self, input: impl FnOnce(&mut Self, Event, bool) -> Verdict) -> Verdict {
+    fn run_posted(
+        &mut self,
+        input: impl FnOnce(&mut Self, Event, bool) -> Verdict,
+        publisher: Publisher,
+    ) -> Verdict {
+        self.run_posted_input(input, publisher)
+            .unwrap_or(Verdict::OutOfOrder)
+    }
+
+    fn drain_posted(
+        &mut self,
+        input: impl Fn(&mut Self, Event, bool) -> Verdict + Copy,
+    ) -> Result<(), Verdict> {
+        while self
+            .run_posted_input(input, Publisher::Ordinary)
+            .ok_or(Verdict::OutOfOrder)?
+            != Verdict::Idle
+        {}
+        Ok(())
+    }
+
+    // A blocked publisher leaves the event queued. A dispatched verdict may be a refusal.
+    fn run_posted_input(
+        &mut self,
+        input: impl FnOnce(&mut Self, Event, bool) -> Verdict,
+        publisher: Publisher,
+    ) -> Option<Verdict> {
+        let _owner = match &self.publication {
+            Some(claim) => Some(claim.admit_input(
+                publisher,
+                &self.at.queue,
+                self.dialog_publisher_seeded("input owner"),
+            )?),
+            None => None,
+        };
         #[cfg(exact_native)]
         let mut shown_secure = false;
         let (event, arrival) = match self.pop_posted::<true>(
             #[cfg(exact_native)]
             &mut shown_secure,
+            #[cfg(exact_native)]
+            _owner,
         ) {
             Some(Ok(event)) => event,
-            Some(Err(verdict)) => return verdict,
-            None => return Verdict::Idle,
+            Some(Err(verdict)) => return Some(verdict),
+            None => return Some(Verdict::Idle),
         };
-        self.with_posted_arrival(arrival, |engine| {
+        Some(self.with_posted_arrival(arrival, |engine| {
             engine.dispatch_posted(
                 event,
                 input,
                 #[cfg(exact_native)]
                 shown_secure,
+                publisher,
             )
-        })
+        }))
     }
 
     fn dispatch_posted(
@@ -761,6 +807,7 @@ impl<S: Answering> Interim<S> {
         event: Event,
         input: impl FnOnce(&mut Self, Event, bool) -> Verdict,
         #[cfg(exact_native)] shown_secure: bool,
+        publisher: Publisher,
     ) -> Verdict {
         if matches!(event, Event::Clock { .. } | Event::Scroll { .. }) {
             return input(self, event, false);
@@ -812,6 +859,16 @@ impl<S: Answering> Interim<S> {
         let verdict = self.turn(Cause::Event(cause), |me| {
             let event = match event {
                 Event::Observed { record, value } => {
+                    #[cfg(exact_native)]
+                    if record.kind == exact_scene::Observed::Navigation as u32 {
+                        if let Some(carrier) = &me.dialogs {
+                            if let Some(verdict) =
+                                (carrier.hooks().image_navigation)(me, publisher, record, &value)
+                            {
+                                return verdict;
+                            }
+                        }
+                    }
                     let Some(runner) = &me.runner else {
                         return Verdict::Dropped;
                     };
@@ -819,6 +876,17 @@ impl<S: Answering> Interim<S> {
                         me.scene.observed(record, &value, runner.kernel(), facts)
                     }) {
                         Ok(Some(e)) => {
+                            #[cfg(exact_native)]
+                            if matches!(&e, Event::Back) {
+                                if let Some(carrier) = &me.dialogs {
+                                    return (carrier.hooks().attempt_navigation)(
+                                        me,
+                                        publisher,
+                                        record.revision,
+                                        record.interaction,
+                                    );
+                                }
+                            }
                             #[cfg(exact_native)]
                             if matches!(&e, Event::Text { .. }) {
                                 edited = Some((record.node, record.node_generation));
@@ -839,11 +907,13 @@ impl<S: Answering> Interim<S> {
                 value,
             } = event
             {
-                return me.native_event(target, kind, request, value);
+                return me.native_event(publisher, target, kind, request, value);
             }
             if matches!(&event, Event::Back) {
-                if let Some(verdict) = me.follow_back() {
-                    return verdict;
+                if let Some(back) = me.dialogs.as_ref().and_then(|carrier| carrier.hooks().back) {
+                    if let Some(verdict) = back(me, publisher) {
+                        return verdict;
+                    }
                 }
             }
             let Some(runner) = me.runner.as_mut() else {
@@ -879,6 +949,115 @@ impl<S: Answering> Interim<S> {
         verdict
     }
 }
+impl<S: Answering> Interim<S> {
+    fn acknowledge_scene_revision(
+        &mut self,
+        publisher: Publisher,
+        shown: Acknowledgement,
+    ) -> Verdict {
+        if !self.accepts_publisher(publisher, "acknowledge") {
+            return Verdict::OutOfOrder;
+        }
+        self.scene.acknowledge(shown)
+    }
+
+    fn refuse_scene_revision(&mut self, shown: Acknowledgement, publisher: Publisher) -> Verdict {
+        if !self.accepts_publisher(publisher, "refuse") {
+            return Verdict::OutOfOrder;
+        }
+        let verdict = self.scene.refuse(shown);
+        if verdict == Verdict::Accepted {
+            self.settle_dialog_publication(
+                publisher,
+                shown,
+                dialog_presentation::DialogReceipt::Refused,
+            );
+            #[cfg(exact_native)]
+            if let Some(receive) = self.input_slots.submit {
+                receive(input_slots::field_submit::Input::Refused(
+                    self,
+                    shown.revision,
+                ));
+            }
+        }
+        verdict
+    }
+
+    fn take_scene_revision(&mut self, publisher: Publisher) -> Result<Option<Revision>, String> {
+        if let Some(claim) = &self.publication {
+            claim.admit_take(publisher, self.dialog_publisher_seeded("take"))?;
+        }
+        if self.scene.in_flight() {
+            return Ok(None);
+        }
+        self.publication_layout()?;
+        let revision = if let Some(carrier) = &self.dialogs {
+            (carrier.hooks().publish)(self, publisher)
+        } else {
+            self.next_scene_revision(None)
+        };
+        #[cfg(exact_native)]
+        if revision.is_ok() {
+            self.field_publication_taken();
+        }
+        revision
+    }
+
+    fn next_scene_revision(
+        &mut self,
+        guarded: Option<dialog_presentation::GuardedNext<S>>,
+    ) -> Result<Option<Revision>, String> {
+        let me = self;
+        let facts = me.at.scene_facts();
+        #[cfg(all(exact_native, not(exact_canvas_draw)))]
+        let pressed = me.native_pressed();
+        #[cfg(all(exact_native, not(exact_canvas_draw)))]
+        let facts = Facts {
+            pressed: Some(&|id| pressed.contains(&id)),
+            ..presented_stack::facts(&me.at, facts)
+        };
+        #[cfg(all(exact_native, exact_canvas_draw))]
+        let bulk = me.draw_surfaces.is_none().then(|| me.native_pressed());
+        #[cfg(all(exact_native, exact_canvas_draw))]
+        let pressed = |id| match &bulk {
+            Some(pressed) => pressed.contains(&id),
+            None => me.runner.as_ref().is_some_and(|runner| {
+                runner
+                    .handlers_of(id)
+                    .contains(&exact_plan::EventKind::Press)
+            }),
+        };
+        #[cfg(all(exact_native, exact_canvas_draw))]
+        let facts = Facts {
+            pressed: Some(&pressed),
+            ..presented_stack::facts(&me.at, facts)
+        };
+        #[cfg(exact_native)]
+        let input_flags = me
+            .runner
+            .as_ref()
+            .and_then(|runner| me.input_slots.flags(runner));
+        #[cfg(exact_native)]
+        let facts = Facts {
+            input_flags: input_flags
+                .as_ref()
+                .map(|read| read as &exact_scene::InputFlags<'_>),
+            ..facts
+        };
+        let Some(runner) = me.runner.as_ref() else {
+            return Ok(None);
+        };
+        if let Some(guarded) = guarded {
+            let carrier = me
+                .dialogs
+                .as_deref()
+                .expect("the Back publisher was selected");
+            return guarded(runner, carrier, &mut me.scene, &facts);
+        }
+        me.scene.next(runner.kernel(), &facts)
+    }
+}
+
 macro_rules! engine {
     ($input:path; $($head:tt)*) => { $($head)* {
     type Capability = Capability;
@@ -889,10 +1068,10 @@ macro_rules! engine {
         self.post_input(event, InputTime::Host(None))
     }
     fn run(&mut self) -> Verdict {
-        self.run_posted($input)
+        self.run_posted($input, Publisher::Ordinary)
     }
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
-        while self.run() != Verdict::Idle {}
+        self.drain_posted($input)?;
         let kernel = self.runner.as_ref().ok_or(Verdict::Ended)?.kernel();
         Ok(match question {
             Question::Find { test_id } => {
@@ -922,7 +1101,9 @@ macro_rules! engine {
         std::mem::take(&mut self.at.cancelled)
     }
     fn resize(&mut self, viewport: Viewport) -> Verdict {
-        while self.run() != Verdict::Idle {}
+        if let Err(blocked) = self.drain_posted($input) {
+            return blocked;
+        }
         if !host::valid(viewport) {
             return Verdict::AppRefused;
         }
@@ -931,45 +1112,15 @@ macro_rules! engine {
             .map_or(Verdict::AppRefused, |_| Verdict::Accepted)
     }
     fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {
-        #[cfg(all(exact_native, exact_canvas_draw))]
-        if self.interim().canvas_owns_dialog_publication() {
-            return Verdict::OutOfOrder;
-        }
-        let verdict = self.scene.acknowledge(shown);
-        if verdict == Verdict::Accepted {
-            self.interim().settle_dialog_publication(shown, dialog_presentation::DialogReceipt::Silent);
-        }
-        verdict
+        self.interim().acknowledge_dialog_scene(
+            Publisher::Ordinary, shown, dialog_presentation::DialogReceipt::Silent,
+        ).map_or_else(|verdict| verdict, |_| Verdict::Accepted)
     }
     fn refuse(&mut self, shown: Acknowledgement) -> Verdict {
-        #[cfg(exact_native)]
-        let revision = shown.revision;
-        let verdict = self.scene.refuse(shown);
-        if verdict == Verdict::Accepted {
-            self.interim().settle_dialog_publication(shown, dialog_presentation::DialogReceipt::Refused);
-            #[cfg(exact_native)]
-            if let Some(receive) = self.input_slots.submit {
-                receive(input_slots::field_submit::Input::Refused(self, revision));
-            }
-        }
-        verdict
+        self.interim().refuse_scene_revision(shown, Publisher::Ordinary)
     }
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
-        if self.scene.in_flight() {
-            return Ok(None);
-        }
-        self.publication_layout()?;
-        let me = self.interim();
-        let revision = if let Some(carrier) = &me.dialogs {
-            (carrier.hooks().publish)(me)
-        } else {
-            me.next_scene_revision(None)
-        };
-        #[cfg(exact_native)]
-        if revision.is_ok() {
-            me.field_publication_taken();
-        }
-        revision
+        self.interim().take_scene_revision(Publisher::Ordinary)
     }
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
         if self.plan.router.is_none() && url == "/" && self.runner.is_some() {
@@ -1126,62 +1277,6 @@ mod slot_tests;
 mod slots;
 
 mod field_edit_queue;
-
-impl<S: Answering> Interim<S> {
-    fn next_scene_revision(
-        &mut self,
-        guarded: Option<dialog_presentation::GuardedNext<S>>,
-    ) -> Result<Option<Revision>, String> {
-        let me = self;
-        let facts = me.at.scene_facts();
-        #[cfg(all(exact_native, not(exact_canvas_draw)))]
-        let pressed = me.native_pressed();
-        #[cfg(all(exact_native, not(exact_canvas_draw)))]
-        let facts = Facts {
-            pressed: Some(&|id| pressed.contains(&id)),
-            ..presented_stack::facts(&me.at, facts)
-        };
-        #[cfg(all(exact_native, exact_canvas_draw))]
-        let bulk = me.draw_surfaces.is_none().then(|| me.native_pressed());
-        #[cfg(all(exact_native, exact_canvas_draw))]
-        let pressed = |id| match &bulk {
-            Some(pressed) => pressed.contains(&id),
-            None => me.runner.as_ref().is_some_and(|runner| {
-                runner
-                    .handlers_of(id)
-                    .contains(&exact_plan::EventKind::Press)
-            }),
-        };
-        #[cfg(all(exact_native, exact_canvas_draw))]
-        let facts = Facts {
-            pressed: Some(&pressed),
-            ..presented_stack::facts(&me.at, facts)
-        };
-        #[cfg(exact_native)]
-        let input_flags = me
-            .runner
-            .as_ref()
-            .and_then(|runner| me.input_slots.flags(runner));
-        #[cfg(exact_native)]
-        let facts = Facts {
-            input_flags: input_flags
-                .as_ref()
-                .map(|read| read as &exact_scene::InputFlags<'_>),
-            ..facts
-        };
-        let Some(runner) = me.runner.as_ref() else {
-            return Ok(None);
-        };
-        if let Some(guarded) = guarded {
-            let carrier = me
-                .dialogs
-                .as_deref()
-                .expect("the Back publisher was selected");
-            return guarded(runner, carrier, &mut me.scene, &facts);
-        }
-        me.scene.next(runner.kernel(), &facts)
-    }
-}
 
 impl<S: Answering> Interim<S> {
     /// Retire presentation effects reconstructed from historical input.

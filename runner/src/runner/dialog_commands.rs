@@ -1,6 +1,7 @@
 use super::super::{Command, DataSource, Runner, RunnerError};
 use exact_kernel::invocation::Action;
 use exact_kernel::{Kernel, NodeKey, Op, ViewId};
+use std::collections::VecDeque;
 
 trait Carrier {
     fn state(&self) -> &Commands;
@@ -42,7 +43,8 @@ pub(in crate::runner) struct Selection {
 struct Commands {
     // A nested update restores the outer action's precommit state.
     prepared: Vec<Prepared>,
-    ready: Vec<(ViewId, NodeKey, Action)>,
+    ready: VecDeque<(ViewId, NodeKey, Action)>,
+    released: usize,
     diagnostic: Option<String>,
     #[cfg(debug_assertions)]
     work: [usize; 3],
@@ -65,7 +67,8 @@ impl<D: DataSource> Runner<D> {
         self.extensions.dialogs.carrier.get_or_insert_with(|| {
             Box::new(Commands {
                 prepared: Vec::new(),
-                ready: Vec::new(),
+                ready: VecDeque::new(),
+                released: 0,
                 diagnostic: None,
                 #[cfg(debug_assertions)]
                 work: [0; 3],
@@ -75,20 +78,31 @@ impl<D: DataSource> Runner<D> {
         });
     }
 
-    /// The accepted action commands, with their allocation identity.
-    pub fn dialog_commands(&self) -> &[(ViewId, NodeKey, Action)] {
+    /// The accepted command queue and the position of its first command.
+    pub fn dialog_commands(&self) -> (usize, Option<&VecDeque<(ViewId, NodeKey, Action)>>) {
         self.extensions
             .dialogs
             .carrier
             .as_ref()
-            .map_or(&[], |carrier| &carrier.state().ready)
+            .map_or((0, None), |carrier| {
+                let state = carrier.state();
+                (state.released, Some(&state.ready))
+            })
     }
 
-    /// Release commands after the publisher has accepted them.
-    pub fn release_dialog_commands(&mut self) {
+    /// Release the commands through the end of the publisher's captured queue.
+    pub fn release_dialog_commands_before(&mut self, end: usize) {
         if let Some(dialogs) = self.extensions.dialogs.carrier.as_mut() {
-            dialogs.state_mut().ready.clear();
+            let state = dialogs.state_mut();
+            let count = end.saturating_sub(state.released).min(state.ready.len());
+            state.ready.drain(..count);
+            state.released += count;
         }
+    }
+
+    /// Release all queued commands during replay retirement.
+    pub fn release_dialog_commands(&mut self) {
+        self.release_dialog_commands_before(usize::MAX);
     }
 
     #[cfg(debug_assertions)]
@@ -244,7 +258,7 @@ fn finish(dialogs: &mut Commands, kernel: &Kernel, accepted: bool) {
         for (view, index) in prepared.resolved {
             let (command, action) = &prepared.requested[index];
             if let Some(target) = view.and_then(|id| kernel.node(id)) {
-                dialogs.ready.push((target.id, target.key, *action));
+                dialogs.ready.push_back((target.id, target.key, *action));
             } else if *action == Action::ShowModal {
                 let diagnostic = format!(
                     "showModal \"{}\" dropped: its dialog is absent after the turn",

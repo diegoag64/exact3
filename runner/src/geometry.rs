@@ -1448,3 +1448,30 @@ fn measure_ahead(
     }
     answers
 }
+
+impl<D: crate::DataSource> crate::Runner<D> {
+    /// The still-live presentations above the named allocation in the host's stack.
+    #[doc(hidden)]
+    #[cfg(exact_native)]
+    pub fn presented_above<'a>(
+        &'a self,
+        target: NodeKey,
+        #[cfg(debug_assertions)] visits: &'a std::cell::Cell<usize>,
+    ) -> impl Iterator<Item = (ViewId, u32)> + 'a {
+        let stack = &self.top_layer_open().top_layer;
+        let above = stack
+            .iter()
+            .rposition(|open| {
+                #[cfg(debug_assertions)]
+                visits.update(|n| n + 1);
+                open.key == target
+            })
+            .map_or(&stack[..0], |index| &stack[index + 1..]);
+        above.iter().rev().filter_map(move |open| {
+            #[cfg(debug_assertions)]
+            visits.update(|n| n + 1);
+            let node = self.kernel().node_by_key(open.key)?;
+            Some((node.id, node.key.generation))
+        })
+    }
+}

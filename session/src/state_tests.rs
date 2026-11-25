@@ -1390,7 +1390,9 @@ fn posted_arrival_is_written_to_the_session_record() {
     let old: exact_engine_api::Turn = serde_json::from_value(json).unwrap();
     assert!(old.arrival.is_none());
     state.journal[1] = Entry::Event(Event::Press { node }, old.arrival);
-    let (mut restored, ..) = state.replay(2, state.between.len(), true).unwrap();
+    let (mut restored, ..) = state
+        .replay(2, state.between.len(), true, &state.engine.turns(0))
+        .unwrap();
     assert_eq!(restored.turns(1), [old]);
     assert_eq!(restored.post_at(Event::Back, 2.), Verdict::Queued);
 }

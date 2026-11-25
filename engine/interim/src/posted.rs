@@ -64,12 +64,61 @@ impl ShownStamp for Option<ShownIdentity> {
     }
 }
 
+#[cfg(exact_native)]
+#[derive(Clone, Copy)]
+pub(super) enum InputScope {
+    Plain,
+    Secure,
+    Image(u32),
+    SecureImage(u32),
+    #[cfg(exact_canvas_draw)]
+    Canvas,
+    #[cfg(exact_canvas_draw)]
+    SecureCanvas,
+}
+
+#[cfg(exact_native)]
+impl InputScope {
+    pub(super) fn new(publisher: Publisher, secure: bool) -> Self {
+        match (publisher, secure) {
+            (Publisher::Ordinary, false) => Self::Plain,
+            (Publisher::Ordinary, true) => Self::Secure,
+            (Publisher::Image(generation), false) => Self::Image(generation),
+            (Publisher::Image(generation), true) => Self::SecureImage(generation),
+            #[cfg(exact_canvas_draw)]
+            (Publisher::Canvas, false) => Self::Canvas,
+            #[cfg(exact_canvas_draw)]
+            (Publisher::Canvas, true) => Self::SecureCanvas,
+        }
+    }
+
+    pub(super) fn publisher(self) -> Publisher {
+        match self {
+            Self::Plain | Self::Secure => Publisher::Ordinary,
+            Self::Image(generation) | Self::SecureImage(generation) => Publisher::Image(generation),
+            #[cfg(exact_canvas_draw)]
+            Self::Canvas | Self::SecureCanvas => Publisher::Canvas,
+        }
+    }
+
+    pub(super) fn secure(self) -> bool {
+        match self {
+            Self::Plain | Self::Image(_) => false,
+            Self::Secure | Self::SecureImage(_) => true,
+            #[cfg(exact_canvas_draw)]
+            Self::Canvas => false,
+            #[cfg(exact_canvas_draw)]
+            Self::SecureCanvas => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct InputStamp<A, I> {
     pub(super) arrival: A,
     pub(super) shown: I,
     #[cfg(exact_native)]
-    pub(super) secure: bool,
+    pub(super) scope: InputScope,
 }
 
 impl<A: ArrivalStamp, I: ShownStamp> Default for InputStamp<A, I> {
@@ -88,10 +137,16 @@ impl<A, I> InputStamp<A, I> {
             arrival,
             shown,
             #[cfg(exact_native)]
-            secure: _secure,
+            scope: InputScope::new(Publisher::Ordinary, _secure),
         }
     }
 }
+
+#[cfg(exact_native)]
+const _: () = assert!(
+    std::mem::size_of::<InputStamp<(), Option<ShownIdentity>>>()
+        == std::mem::size_of::<(Option<ShownIdentity>, bool)>()
+);
 
 pub(super) struct QueueStamps<A, I> {
     pub(super) entries: VecDeque<InputStamp<A, I>>,
@@ -347,7 +402,7 @@ impl<S: Answering> Interim<S> {
     #[inline(always)]
     pub(super) fn uses_posted_stamps(&self) -> bool {
         #[cfg(exact_native)]
-        let captures_secure = self.input_slots.capture.is_some();
+        let captures_secure = self.input_slots.capture.is_some() || self.publication.is_some();
         #[cfg(not(exact_native))]
         let captures_secure = false;
         S::Clock::SELECTED || S::CAPTURES_SHOWN || captures_secure
@@ -398,16 +453,53 @@ impl<S: Answering> Interim<S> {
     /// Replay a journaled event through ordinary dispatch and restore its recorded arrival.
     #[doc(hidden)]
     pub fn replay_event(&mut self, event: Event, arrival: Option<Arrival>) -> Verdict {
+        self.replay_journal_event(event, arrival, false)
+    }
+
+    /// Replay a turn, translating the construction of an observation the journal admitted.
+    #[doc(hidden)]
+    pub fn replay_journal_event(
+        &mut self,
+        event: Event,
+        arrival: Option<Arrival>,
+        admitted_observation: bool,
+    ) -> Verdict {
         if !self.posted_is_empty() {
             return Verdict::OutOfOrder;
         }
+        #[cfg(exact_native)]
+        let (event, original_generation) = {
+            let mut event = event;
+            let generation = match &mut event {
+                Event::Observed { record, .. }
+                    if admitted_observation && self.publication_owner() == Publisher::Ordinary =>
+                {
+                    Some(std::mem::replace(
+                        &mut record.generation,
+                        self.scene.snapshot().header.generation,
+                    ))
+                }
+                _ => None,
+            };
+            (event, generation)
+        };
+        #[cfg(not(exact_native))]
+        let _ = admitted_observation;
         let posted = self.post_input(event, InputTime::Recorded(arrival));
         if posted != Verdict::Queued {
             return posted;
         }
         let from = self.turns.len();
         let previous = self.recorded_arrival();
-        let verdict = self.run_posted(Self::input_event);
+        let verdict = self.run_posted(Self::input_event, self.publication_owner());
+        #[cfg(exact_native)]
+        if let Some(generation) = original_generation {
+            for turn in &mut self.turns[from..] {
+                if let Cause::Event(Event::Observed { record, .. }) = &mut turn.cause {
+                    record.generation = generation;
+                }
+            }
+        }
         if S::Clock::SELECTED && arrival.is_none() {
             if let Some(clock) = self.replies.as_mut().and_then(|book| book.clock.arm_mut()) {
                 clock.arrival = previous;

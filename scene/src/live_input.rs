@@ -916,6 +916,44 @@ fn order_path(
     path
 }
 
+/// Realized entry roots and their settled coverage for an authored Back reader.
+#[doc(hidden)]
+pub fn navigation_coverage(
+    facts: &Facts<'_>,
+    binding: impl Fn(u64) -> Option<(u32, u32)>,
+) -> (Ids, Ids) {
+    #[cfg(exact_native)]
+    let selected: BTreeMap<_, _> = facts
+        .presented
+        .into_iter()
+        .flat_map(|stack| {
+            stack.visits.iter().zip(0..).map(move |(&visit, order)| (visit, (stack.route, order)))
+        })
+        .collect();
+    let rows: Vec<_> = facts
+        .visits
+        .iter()
+        .zip(0..)
+        .map(|(&(visit, _), order)| {
+            let (node, outlet) = binding(visit).unwrap_or_default();
+            let entry = Entry::new(visit, node, outlet, order, 0, 0);
+            #[cfg(exact_native)]
+            let entry = if facts.presented.is_some() {
+                let (presented_stack, order) = selected.get(&visit).copied().unwrap_or_default();
+                Entry { presented_stack, order, ..entry }
+            } else {
+                entry
+            };
+            entry
+        })
+        .collect();
+    let roots = rows.iter().filter_map(|row| (row.node != 0).then_some(row.node)).collect();
+    let covered = entry_coverage(rows.into_iter(), Some(facts))
+        .filter_map(|(node, blocked)| blocked.then_some(node))
+        .collect();
+    (roots, covered)
+}
+
 fn entry_coverage<'a>(
     rows: impl Iterator<Item = Entry>,
     facts: Option<&'a Facts<'a>>,
@@ -1037,6 +1075,26 @@ pub fn live_target(
         return bindings.permits(reader, n, input);
     }
     attached(reader, n, input, |_| false, |_| false)
+}
+
+/// Check a named Back control against the same live ancestry as ordinary input.
+#[doc(hidden)]
+pub fn live_guard_target(
+    kernel: &Kernel,
+    node: NodeKey,
+    facts: &Facts,
+    roots: &Ids,
+    covered: &Ids,
+) -> bool {
+    let empty = Snapshot::default();
+    let reader = empty.admission(kernel, facts, true);
+    attached(
+        &reader,
+        InputNode(node.index),
+        LiveInput::Press,
+        |id| covered.contains(&id),
+        |id| roots.contains(&id) && !covered.contains(&id),
+    )
 }
 
 #[inline]

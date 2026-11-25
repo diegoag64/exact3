@@ -31,8 +31,8 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
                 ((i + 1, cursor), self.recorded(i, t))
             })
             .collect();
-        for (k, (n, op)) in self.between.iter().enumerate() {
-            if let Some(edit) = self.edited(*n, k, op, &turns) {
+        for (k, (n, record)) in self.between.iter().enumerate() {
+            if let Some(edit) = record.call().and_then(|op| self.edited(*n, k, op, &turns)) {
                 all.push(((*n, k + 1), edit));
             }
         }

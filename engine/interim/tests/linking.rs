@@ -524,3 +524,195 @@ fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
     }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
+
+const DIALOG_FAMILY: &[&str] = &[
+    "dialog_presentation",
+    "dialog_navigation",
+    "read_dialog_popover",
+    "alert_popover",
+    "hides_popover",
+    "navigation_for_guards",
+    "dialog_commands_required",
+    "back_guards_required",
+    "with_image_guard",
+    "project_image_guard",
+];
+
+fn dialog_code(line: &str) -> bool {
+    !line.contains("drop_slow")
+        && !line.contains("drop_in_place")
+        && !line.contains("core3ptr9drop_glue")
+}
+
+fn linked_dialogs(symbols: &str) -> Vec<&'static str> {
+    DIALOG_FAMILY
+        .iter()
+        .chain(BACK_GUARD)
+        .copied()
+        .filter(|name| {
+            symbols
+                .lines()
+                .filter(|line| dialog_code(line))
+                .any(|line| line.contains(name))
+        })
+        .collect()
+}
+
+#[test]
+fn dialog_symbol_matcher_recognizes_each_family_in_sample_text() {
+    assert!(linked_dialogs("t exact_engine_interim7interim11native_event").is_empty());
+    assert!(linked_dialogs(
+        "t _RINvNtCs_4core3ptr9drop_glueINtCs_20exact_engine_interim19dialog_presentation16CompanionDialogsEE"
+    )
+    .is_empty());
+    for name in DIALOG_FAMILY.iter().chain(BACK_GUARD) {
+        assert_eq!(
+            linked_dialogs(&format!("t exact_engine_interim{name}")),
+            [*name]
+        );
+    }
+}
+
+#[test]
+#[ignore = "builds matched native hostless products and reads optimized text"]
+fn unselected_routed_products_have_no_matching_dialog_symbols() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let control = archive_main(&root, "d0ac09ca9");
+    let main = archive_main(&root, "main");
+    for file in ["opaque-router-image.rs", "support/mod.rs"] {
+        let example = Path::new("engine/interim/examples").join(file);
+        std::fs::copy(root.join(&example), main.path().join(&example)).unwrap();
+    }
+    let output = tempfile::tempdir_in(scratch_parent(&root)).unwrap();
+    let build = |root: &Path, target: &Path, examples: &[&str]| {
+        let mut cargo = cargo_at(root, target, false);
+        let flags = format!(
+            "--remap-path-prefix={}=/build\x1f--cfg\x1fexact_native\x1f--cfg\x1fexact_typography",
+            target.display()
+        );
+        cargo.env("CARGO_ENCODED_RUSTFLAGS", flags).args([
+            "build",
+            "-p",
+            "exact-engine-interim",
+            "--release",
+            "--config",
+            "profile.release.lto=\"fat\"",
+            "--config",
+            "profile.release.opt-level=\"z\"",
+            "--config",
+            "profile.release.strip=false",
+        ]);
+        for example in examples {
+            cargo.args(["--example", example]);
+        }
+        for package in ["exact-kernel", "exact-runner", "taffy"] {
+            cargo.args([
+                "--config",
+                &format!("profile.release.package.{package}.opt-level=3"),
+            ]);
+        }
+        tools::artifacts(&mut cargo)
+    };
+    let source = include_str!("fixtures/dialog_free_router.contract");
+    let plan = contract::compile(source).unwrap();
+    assert!(plan.router.is_some());
+    assert!(plan
+        .bindings
+        .iter()
+        .all(|binding| binding.kind != exact_plan::BindingKind::Prop
+            || binding.id != exact_kernel::PropId::NavigationBack as u16));
+    let delivered = output.path().join("dialog-free.plan");
+    std::fs::write(&delivered, plan.encode()).unwrap();
+    let old = build(
+        control.path(),
+        &control.path().join("target"),
+        &["opaque-router"],
+    );
+    let main = build(
+        main.path(),
+        &main.path().join("target"),
+        &["opaque-router-image"],
+    );
+    let current = build(
+        &root,
+        &output.path().join("target"),
+        &["opaque-router", "opaque-router-image"],
+    );
+    let old = &old["opaque-router"];
+    let ordinary = &current["opaque-router"];
+    let image = &current["opaque-router-image"];
+    let main_image = &main["opaque-router-image"];
+    let text = |binary: &Path| -> u64 {
+        let result = Command::new("objdump")
+            .arg("-h")
+            .arg(binary)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8_lossy(&result.stdout)
+            .lines()
+            .find_map(|line| {
+                let mut fields = line.split_whitespace();
+                fields.next()?.parse::<usize>().ok()?;
+                matches!(fields.next()?, ".text" | "__text")
+                    .then(|| u64::from_str_radix(fields.next().unwrap(), 16).unwrap())
+            })
+            .expect("the linked program has a text section")
+    };
+    let mut failures = Vec::new();
+    for binary in [old, ordinary, image, main_image] {
+        let run = Command::new(binary).arg(&delivered).output().unwrap();
+        if !run.status.success() {
+            failures.push(format!(
+                "{} failed the routed plan: {}",
+                binary.file_name().unwrap().to_string_lossy(),
+                String::from_utf8_lossy(&run.stderr)
+            ));
+        }
+    }
+    for (product, binary) in [("ordinary", ordinary), ("image", image)] {
+        let seen = symbols(binary);
+        let linked = linked_dialogs(&seen);
+        if !linked.is_empty() {
+            let code: Vec<_> = seen
+                .lines()
+                .filter(|line| dialog_code(line) && linked.iter().any(|name| line.contains(name)))
+                .collect();
+            failures.push(format!("the unselected routed {product} links {code:?}"));
+        }
+        println!(
+            "routed {product} .text: {} B, optional symbols {linked:?}",
+            text(binary)
+        );
+    }
+    let before = text(old);
+    let after = text(ordinary);
+    let delta = after as i64 - before as i64;
+    println!("routed ordinary .text: {before} B control, {after} B current, {delta:+} B");
+    if delta >= 1000 {
+        failures.push(format!(
+            "routed .text grows by {delta} B, budget under 1000 B"
+        ));
+    }
+    let stripped_image_text = |binary: &Path, name: &str| {
+        let stripped = output.path().join(name);
+        stripped_bytes(binary, &stripped);
+        text(&stripped)
+    };
+    let main_image_text = stripped_image_text(main_image, "main-image-stripped");
+    let image_text = stripped_image_text(image, "image-stripped");
+    println!("routed image stripped .text: {main_image_text} B main, {image_text} B current");
+    if image_text > main_image_text {
+        failures.push(format!(
+            "routed image .text grows from {main_image_text} to {image_text} B"
+        ));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

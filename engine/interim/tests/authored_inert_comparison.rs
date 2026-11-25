@@ -477,9 +477,9 @@ fn probe(
         }
         if site.kind == Kind::Scroll {
             let mut record = Observation::new(
-                7,
+                held.header.session,
                 target.revision,
-                1,
+                held.header.generation,
                 target.node,
                 target.generation,
                 1,
@@ -563,9 +563,9 @@ fn probe(
             );
             counts.check("image submit", live, verdict == Verdict::Accepted, case);
             let mut record = Observation::new(
-                7,
+                held.header.session,
                 target.revision,
-                1,
+                held.header.generation,
                 target.node,
                 target.generation,
                 1,

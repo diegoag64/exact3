@@ -478,7 +478,12 @@ grow = [[561, "Typed optional field, dialog, appearance, link, chrome and viewpo
   [10, "Resolve named platform colours to the Apple palette in the Canvas scene."],
   [10, "Generate optional native focus and blur cases from the scene table."],
   [37, "Resolve authored tint roles through the Canvas node ancestry and count parent reads against the scoped colour law."],
+  [28, "Share realized entry coverage with guarded navigation and move alert popovers behind a selected reader."],
+  [18, "Select the guard reader once before writing the visits."],
   [35, "Read standalone scroll coverage on the target ancestry with the shared native header rule."],
+  [19, "Admit authored Back controls through the live inert ancestry reader."],
+  [1, "Share guarded navigation coverage between the base layout and the native layout."],
+  [17, "Replace the replayed construction identity while preserving the scene publication sequence."],
 ]
 ceiling = 2265 # Main plus 84 typography lines, including matching core and image catalogues.
 
@@ -745,6 +750,8 @@ grow = [
   [9, "Replay captured clock and shown input with the selected engine."],
   [4, "Checkpoint admitted spent clock callbacks and refuse a replay that observes different input."],
   [-3, "Project settled captured clock time and subsequent seek intervals in the command answer."],
+  [21, "Carry the original observation admission into journal replay."],
+  [47, "Replay presentation resets between accepted turns and preserve dropped navigation verdicts."],
 ]
 # +4 buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -806,6 +813,7 @@ grow = [
   [4, "Keep the receipt when Termination cannot place warnings and name coverage faults with their entry and counts."],
   [8, "The verifier seed forwards admission and journal capture through the real interim door."],
   [3, "Forward captured clock replay through the verifier's interim adapter."],
+  [1, "Forward the journal admission through the verifier's seed engine."],
 ]
 
 [[piece]]
@@ -952,7 +960,13 @@ grow = [
   [117, "Admit native callbacks through the selected captured publication, compare its target before the turn, and record the request decision only after acceptance."],
   [125, "Resolve captured native input from the held scene, compare canvas mount identity before translation, and count admission work in development."],
   [28, "Share the image publisher's live target projection and compile host counting only in native development builds."],
+  [628, "Keep publisher-owned flights, invocation bases, receipts and navigation admission, with seeded ownership and work checks."],
+  [382, "Carry posted input ownership, record navigation attempts, and measure routed image reachability."],
   [73, "Supply mounted entry bindings through the checked router and check the opaque captured List product for stray binding symbols."],
+  [115, "Read the standalone image Back guard, settle navigation completions against their presenting revision, and share observation decoding."],
+  [87, "Retain exact commanded dismissals and refused guard coverage and link both layouts’ guard reader only when selected."],
+  [42, "Keep wrapper ownership and admission in the selected publication claim and stop synchronous drains at a blocked queue."],
+  [43, "Retire guard-only acknowledgements at replay and settle deferred dismissals for the covered stack suffix."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.

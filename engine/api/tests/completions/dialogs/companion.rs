@@ -206,7 +206,27 @@ fn guard_check(initial: u8, next: u8, seed: GuardSeed) -> Result<(), String> {
     let rebuilt = fresh.sides.entries[&entry.visit].0;
     assert_eq!(rebuilt.back_guarded(), next == 1);
     let before = engine.state(&["guarded".into()]).unwrap();
-    assert_eq!(event(&mut engine, Event::Back), Verdict::Accepted);
+    let h = shown.header;
+    let record = exact_scene::Observation::new(
+        h.session,
+        h.revision,
+        h.generation,
+        entry.node,
+        shown.item(entry.node).unwrap().node.generation,
+        1,
+        exact_scene::Observed::Navigation as u32,
+        exact_scene::Phase::Completed as u32,
+    );
+    assert_eq!(
+        event(
+            &mut engine,
+            Event::Observed {
+                record,
+                value: vec![]
+            }
+        ),
+        Verdict::Accepted
+    );
     let dispatched = engine.state(&["guarded".into()]).unwrap() != before;
     if entry.back_guarded() != dispatched {
         return Err(format!(
@@ -626,12 +646,13 @@ fn guard_work_reads_only_the_candidates_for_each_visit() {
                     assert_eq!(engine.acknowledge(&frame.stamp()), Ok(vec![]));
                     let [_, _, _, _, visits, ancestors] =
                         engine.core_mut().take_dialog_delivery_work();
-                    // Two retained visits and one capture, one candidate per lookup, depth at most three.
-                    let mut bounded = (1..=3).contains(&visits) && ancestors <= 3 * visits;
+                    // Two retained visits and one capture. Each reads a candidate and walks
+                    // its scope and the entry’s own ancestry at depth at most two.
+                    let mut bounded = (1..=3).contains(&visits) && ancestors <= 4 * visits;
                     assert_eq!(engine.input(Event::Back), Verdict::Accepted);
                     let [_, _, _, _, back_visits, back_ancestors] =
                         engine.core_mut().take_dialog_delivery_work();
-                    bounded &= (back_visits, back_ancestors) == (1, 2);
+                    bounded &= (back_visits, back_ancestors) == (1, 3);
                     assert_eq!(
                         bounded, !seeded,
                         "{visits}/{ancestors}, {back_visits}/{back_ancestors}"

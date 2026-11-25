@@ -245,3 +245,15 @@ impl Producer {
         self.session
     }
 }
+
+impl Producer {
+    #[doc(hidden)]
+    #[cfg(exact_native)]
+    pub fn restart_generation(&mut self, generation: u32) {
+        self.generation = generation;
+        self.walked = Snapshot::default();
+        if let Some(state) = &mut self.receipts {
+            state.restart_generation(generation);
+        }
+    }
+}

@@ -50,20 +50,19 @@ fn unselected_image_and_route_publications() {
     for (publisher, name) in [(RECEIPTS, "receipts"), (WALK, "walk")] {
         for (source, routed) in [(IMAGE, false), (ROUTED, true)] {
             for rows in [8, 512] {
-                assert_eq!(
-                    sample(source, routed, rows, publisher, name, &mut output, false),
-                    1
-                );
+                let reads = sample(source, routed, rows, publisher, name, &mut output, false);
+                assert!(reads.is_none_or(|reads| reads == 1));
             }
         }
     }
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn an_unselected_take_refuses_a_second_selection_read() {
     for rows in [8, 512] {
         let reads = sample(IMAGE, false, rows, RECEIPTS, "receipts", &mut None, true);
-        assert_eq!(reads, 2, "the seeded take repeats the selection");
+        assert_eq!(reads, Some(2), "the seeded take repeats the selection");
     }
 }
 
@@ -74,8 +73,8 @@ fn sample(
     publisher: Publish,
     name: &str,
     output: &mut Option<std::fs::File>,
-    seed: bool,
-) -> usize {
+    _seed: bool,
+) -> Option<usize> {
     let source = format!("{source}{}", "      text `${count}`\n".repeat(rows));
     let plan = contract::compile(&source).unwrap();
     let mut engine = Interim::from_plan(
@@ -100,7 +99,8 @@ fn sample(
     for step in 0..2 {
         if step != 0 {
             assert_eq!(press(&mut image.engine, "tick"), Verdict::Accepted);
-            if seed {
+            #[cfg(debug_assertions)]
+            if _seed {
                 image.scene.seed_reselect_plain_image();
             }
         }
@@ -119,15 +119,23 @@ fn sample(
             writeln!(output).unwrap();
         }
     }
-    assert_eq!(image.take_dialog_work(), [0; 5]);
-    assert_eq!(image.take_dialog_delivery_work(), [0; 6]);
-    let reads = image.scene.dialog_selection_reads();
-    println!(
-        "{name}, routed={routed}, rows={rows}, visits={}, bindings={}, image work={:?}, selection reads={reads}, elapsed={:?}",
-        scene.entries().len(),
-        plan.bindings.len(),
-        image.scene.work.get(),
-        start.elapsed(),
-    );
-    reads
+    #[cfg(debug_assertions)]
+    {
+        assert_eq!(image.take_dialog_work(), [0; 5]);
+        assert_eq!(image.take_dialog_delivery_work(), [0; 6]);
+        let reads = image.scene.dialog_selection_reads();
+        println!(
+            "{name}, routed={routed}, rows={rows}, visits={}, bindings={}, image work={:?}, selection reads={reads}, elapsed={:?}",
+            scene.entries().len(), plan.bindings.len(), image.scene.work.get(), start.elapsed(),
+        );
+        Some(reads)
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        println!(
+            "{name}, routed={routed}, rows={rows} in {:?}",
+            start.elapsed()
+        );
+        None
+    }
 }

@@ -32,7 +32,7 @@ mod walk;
 pub use producer::Producer;
 pub use snapshot::Snapshot;
 #[cfg(exact_native)]
-pub use walk::InputFlags;
+pub use walk::{read_dialog_popover, InputFlags};
 pub use walk::{walk, Access, Facts};
 use walk::{walk_into, Sink};
 include!(concat!(env!("OUT_DIR"), "/body-images.rs"));

@@ -498,8 +498,13 @@ mod companion;
 
 #[path = "dialogs/dimensions.rs"]
 mod dimensions;
+
 #[path = "dialogs/doors.rs"]
 mod doors;
-#[cfg(debug_assertions)]
+#[path = "dialogs/publishers.rs"]
+mod publishers;
 #[path = "dialogs/unselected.rs"]
 mod unselected;
+
+#[path = "dialogs/stacked_close.rs"]
+mod stacked_close;

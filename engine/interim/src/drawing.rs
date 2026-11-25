@@ -90,6 +90,8 @@ pub struct Drawing<S: Answering = Declared> {
     scene: Option<SceneHead>,
     issued: u64,
     shown: Option<PublicationStamp>,
+    #[cfg(exact_native)]
+    previous: Option<PublicationStamp>,
     flight: Option<Flight>,
     whole: bool,
     refused_whole: Option<DrawInputStamp>,
@@ -178,6 +180,7 @@ impl<S: Answering> Drawing<S> {
                         && (binding.id == NavigationKey as u16 || binding.id == SemanticTag as u16)
                 }),
         });
+        core.claim_canvas_publication()?;
         Ok(Self {
             core,
             incarnation,
@@ -187,6 +190,8 @@ impl<S: Answering> Drawing<S> {
             scene: None,
             issued: 0,
             shown: None,
+            #[cfg(exact_native)]
+            previous: None,
             flight: None,
             whole: false,
             refused_whole: None,
@@ -208,8 +213,11 @@ impl<S: Answering> Drawing<S> {
         shown: &CanvasAcknowledgement,
     ) -> Result<Vec<DialogCommand>, Verdict> {
         self.settle_canvas(shown, |core, stamp| {
-            core.interim()
-                .acknowledge_dialog_scene(stamp, dialog_presentation::DialogReceipt::Applied)
+            core.interim().acknowledge_dialog_scene(
+                Publisher::Canvas,
+                stamp,
+                dialog_presentation::DialogReceipt::Applied,
+            )
         })
     }
 
@@ -221,6 +229,7 @@ impl<S: Answering> Drawing<S> {
         }
         self.flight = None;
         self.shown = None;
+        self.previous = None;
         self.refused_whole = None;
         self.draws.repaint();
         true
@@ -246,9 +255,8 @@ impl<S: Answering> Drawing<S> {
             .map_or_else(|| Ok(T::default()), |scene| settle(&mut self.core, scene))?;
         self.flight = None;
         #[cfg(exact_native)]
-        if let Some(carrier) = &mut self.core.dialogs {
-            carrier.publication_mut().canvas_previous =
-                self.shown.map(|stamp| (stamp.outer, stamp.inner));
+        if self.core.dialogs.is_some() {
+            self.previous = self.shown;
         }
         self.shown = Some(flight.stamp);
         Ok(result)
@@ -540,27 +548,57 @@ impl<S: Answering> Engine for Drawing<S> {
         };
         let clock = matches!(self.core.at.queue.front(), Some(Event::Clock { .. }));
         #[cfg(exact_native)]
-        if self.core.dialog_commands_selected() {
-            let previous = self
-                .core
-                .dialogs
-                .as_ref()
-                .and_then(|carrier| carrier.publication().canvas_previous);
-            if let Some(Event::Native {
-                target,
-                kind: exact_scene::NativeEvent::Activate,
-                ..
-            }) = self.core.at.queue.front_mut()
-            {
-                target.revision = translate(target.revision)
-                    .or_else(|| {
-                        previous
-                            .filter(|&(outer, _)| outer == target.revision)
-                            .map(|(_, inner)| inner)
-                    })
-                    .unwrap_or(0);
+        let dialog_input = if self.core.dialog_commands_selected() {
+            use exact_scene::NativeEvent::{Activate, Close};
+            let at = self.core.at.queue.front().and_then(|event| {
+                let (event, captured) = match event {
+                    Event::Shown { input, .. } => (input.as_ref(), true),
+                    event => (event, false),
+                };
+                let Event::Native {
+                    target,
+                    kind: kind @ (Activate | Close),
+                    ..
+                } = event
+                else {
+                    return None;
+                };
+                let outer = target.revision;
+                let current = translate(outer);
+                let previous = self.previous.filter(|stamp| stamp.outer == outer);
+                let inner = current.or_else(|| previous.map(|stamp| stamp.inner));
+                let superseded = current.is_none()
+                    || (captured
+                        && self.flight.is_some_and(|flight| {
+                            flight.stamp.outer != outer && Some(flight.stamp.inner) == inner
+                        }));
+                let predecessor = *kind == Close
+                    || (superseded
+                        && inner.is_some_and(|inner| {
+                            self.core.canvas_invocation_at(inner, target.node)
+                        }));
+                let inner = inner.filter(|_| !superseded || predecessor);
+                Some((inner, predecessor))
+            });
+            if let Some((inner, predecessor)) = at {
+                if let Some(Event::Native { target, .. }) = self.core.at.queue.front_mut() {
+                    target.revision = inner.unwrap_or(0);
+                }
+                predecessor
+            } else {
+                false
             }
-        }
+        } else {
+            false
+        };
+        #[cfg(exact_native)]
+        let translate_dialog = |outer| {
+            translate(outer).or_else(|| {
+                self.previous
+                    .filter(|stamp| dialog_input && stamp.outer == outer)
+                    .map(|stamp| stamp.inner)
+            })
+        };
         #[cfg(exact_canvas_field_events)]
         if let Some(Event::Native { target, kind, .. }) = self.core.at.queue.front() {
             use exact_scene::NativeEvent::{Blur, Focus};
@@ -570,7 +608,7 @@ impl<S: Answering> Engine for Drawing<S> {
             {
                 return match self
                     .core
-                    .pop_posted::<false>(&mut false)
+                    .pop_posted::<false>(&mut false, Some(Publisher::Canvas))
                     .expect("queued native input")
                 {
                     Ok((event, arrival)) => self.core.with_posted_arrival(arrival, |engine| {
@@ -594,6 +632,8 @@ impl<S: Answering> Engine for Drawing<S> {
             _ => None,
         };
         if let Some(revision) = revision {
+            #[cfg(exact_native)]
+            let translate = translate_dialog;
             let Some(inner) = translate(*revision) else {
                 #[cfg(exact_native)]
                 let mut secure = false;
@@ -602,6 +642,8 @@ impl<S: Answering> Engine for Drawing<S> {
                     .pop_posted::<false>(
                         #[cfg(exact_native)]
                         &mut secure,
+                        #[cfg(exact_native)]
+                        Some(Publisher::Canvas),
                     )
                     .expect("queued revision input")
                 {
@@ -634,16 +676,17 @@ impl<S: Answering> Engine for Drawing<S> {
                     };
                     // A drawing-only flight supersedes the outer stamp without changing the
                     // inner stamp. Check that identity while both stamps are still available.
-                    let stale_mount = self.flight.is_some_and(|flight| {
-                        flight.stamp.outer != outer
-                            && (mounted_field || flight.stamp.inner == inner)
-                    });
+                    let stale_mount = !dialog_input
+                        && self.flight.is_some_and(|flight| {
+                            flight.stamp.outer != outer
+                                && (mounted_field || flight.stamp.inner == inner)
+                        });
                     #[cfg(test)]
                     let stale_mount = stale_mount && check_mount;
                     if target.revision != outer || stale_mount {
                         return self
                             .core
-                            .pop_posted::<false>(&mut false)
+                            .pop_posted::<false>(&mut false, Some(Publisher::Canvas))
                             .expect("queued shown input")
                             .map_or_else(|verdict| verdict, |_| Verdict::Dropped);
                     }
@@ -658,7 +701,7 @@ impl<S: Answering> Engine for Drawing<S> {
                     if verdict != Verdict::Accepted {
                         return self
                             .core
-                            .pop_posted::<false>(&mut false)
+                            .pop_posted::<false>(&mut false, Some(Publisher::Canvas))
                             .expect("queued shown input")
                             .map_or_else(|verdict| verdict, |_| verdict);
                     }
@@ -666,7 +709,9 @@ impl<S: Answering> Engine for Drawing<S> {
             }
         }
         let before = self.core.turns.len();
-        let verdict = self.core.run();
+        let verdict = self
+            .core
+            .run_posted(Interim::input_event, Publisher::Canvas);
         // Earlier timers can stand when a later timer in the same clock event is refused.
         if verdict == Verdict::Accepted || (clock && self.core.turns.len() > before) {
             self.committed_inputs();
@@ -827,16 +872,13 @@ impl<S: Answering> Draws for Drawing<S> {
 
     fn acknowledge_canvas(&mut self, shown: &CanvasAcknowledgement) -> Verdict {
         self.settle_canvas(shown, |core, stamp| {
-            #[cfg(exact_native)]
-            return core
-                .interim()
-                .acknowledge_dialog_scene(stamp, dialog_presentation::DialogReceipt::Silent)
-                .map(drop);
-            #[cfg(not(exact_native))]
-            match core.acknowledge(stamp) {
-                Verdict::Accepted => Ok(()),
-                verdict => Err(verdict),
-            }
+            core.interim()
+                .acknowledge_dialog_scene(
+                    Publisher::Canvas,
+                    stamp,
+                    dialog_presentation::DialogReceipt::Silent,
+                )
+                .map(drop)
         })
         .map_or_else(|verdict| verdict, |()| Verdict::Accepted)
     }
@@ -851,7 +893,7 @@ impl<S: Answering> Draws for Drawing<S> {
             Err(verdict) => return verdict,
         };
         if let Some(scene) = flight.scene {
-            let verdict = self.core.refuse(scene);
+            let verdict = self.core.refuse_scene_revision(scene, Publisher::Canvas);
             if verdict != Verdict::Accepted {
                 return verdict;
             }
@@ -892,7 +934,7 @@ impl<S: Answering> Draws for Drawing<S> {
         } else {
             None
         };
-        let core = self.core.take_revision()?;
+        let core = self.core.take_scene_revision(Publisher::Canvas)?;
         let scene_ack = core.as_ref().map(|scene| {
             let h = scene.header;
             self.scene = Some(SceneHead {

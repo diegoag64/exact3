@@ -192,6 +192,7 @@ impl ImageScene {
             let vector_site = |id| engine.vector_site(id);
             #[cfg(exact_native)]
             let input_flags = engine.native_input_flags();
+            let mut revision = None;
             let mut publish = |back_guard: Option<&dyn Fn(u32, u32) -> bool>| {
                 let facts = scene::Facts {
                     #[cfg(debug_assertions)]
@@ -209,7 +210,7 @@ impl ImageScene {
                     pressed: Some(&|id| pressed.contains(&id)),
                     back_guard,
                     #[cfg(exact_native)]
-                    dialog_popovers: DIALOGS && engine.dialog_commands_selected(),
+                    dialog_popovers: DIALOGS.then(|| engine.dialog_popover_reader()).flatten(),
                     #[cfg(exact_native)]
                     presented: shared.presented.map(|s| scene::PresentedStack {
                         route: s.route,
@@ -220,16 +221,18 @@ impl ImageScene {
                 };
                 #[cfg(debug_assertions)]
                 self.receipt_publishes.update(|n| n + 1);
-                if reader_changed {
-                    return self.producer.inner.publish_reader_change(kernel, &facts);
-                }
-                self.producer.inner.publish(kernel, &facts)
+                revision = Some(if reader_changed {
+                    self.producer.inner.publish_reader_change(kernel, &facts)
+                } else {
+                    self.producer.inner.publish(kernel, &facts)
+                });
             };
-            if DIALOGS {
-                engine.with_image_guard(publish)
+            if let Some(guard) = DIALOGS.then(|| engine.image_guard()).flatten() {
+                guard(engine, &mut publish);
             } else {
-                publish(None)
+                publish(None);
             }
+            revision.expect("the image reader publishes once")
         };
         let revision = if report {
             engine.image_report_scene(take)
@@ -285,6 +288,7 @@ impl ImageScene {
             .dialogs
             .as_ref()
             .is_some_and(|scope| !engine.owns_companion_dialogs(scope))
+            && !engine.dialog_publisher_seeded("image take")
         {
             return Err("use the engine that opened this image publisher".into());
         }
@@ -312,7 +316,8 @@ impl ImageScene {
     ) -> Result<Option<scene::Revision>, String> {
         let visit = engine.presented_visit();
         let back = image_back_binding(self.producer.snapshot(), visit);
-        engine.publish_companion_back(back, |changed| {
+        let scope = self.dialogs.as_ref().expect("selected image publisher");
+        engine.publish_companion_back(scope, back, |changed| {
             let revision = match revision {
                 None if changed => Some(self.producer.inner.effect_revision()?),
                 revision => revision,
@@ -339,14 +344,15 @@ impl ImageScene {
             count_rows: &|| snapshot.tables().items.len(),
             back,
         };
-        let Some(batch) = engine.prepare_companion_dialogs(&facts) else {
-            return Ok(revision);
-        };
+        let scope = self.dialogs.as_ref().expect("selected image publisher");
+        let batch = engine
+            .prepare_companion_dialogs(scope, &facts)
+            .ok_or("settle this image publisher's flight before taking another revision")?;
         let (revision, effect_only) = match revision {
             Some(revision) => (revision, false),
             None if batch.needs_revision() => (self.producer.inner.effect_revision()?, true),
             None => {
-                engine.publish_companion_dialogs(&facts, None, batch);
+                engine.publish_companion_dialogs(scope, &facts, None, batch);
                 return Ok(None);
             }
         };
@@ -368,14 +374,16 @@ impl ImageScene {
                     r.table == scene::Table::Node as u32 || r.table == scene::Table::Dialog as u32,
                     r.table == scene::Table::Node as u32
                         || r.table == scene::Table::Invocation as u32,
+                    r.table == scene::Table::Node as u32,
                 )
             }),
+            nodes: &mut revision.nodes.iter().map(|row| (row.node, row.generation)),
             invocations: &mut revision
                 .invocations
                 .iter()
                 .map(|r| (r.node, r.target, r.command)),
         };
-        engine.publish_companion_dialogs(&facts, Some(delta), batch);
+        engine.publish_companion_dialogs(scope, &facts, Some(delta), batch);
         Ok(Some(revision))
     }
 
@@ -426,6 +434,7 @@ impl ImageScene {
             .dialogs
             .as_ref()
             .is_some_and(|scope| !engine.owns_companion_dialogs(scope))
+            && !engine.dialog_publisher_seeded("image apply")
         {
             return Err(Verdict::StaleGeneration);
         }
@@ -514,7 +523,7 @@ impl ImageScene {
                     visits: shared.visits,
                     routes: shared.routes,
                     #[cfg(exact_native)]
-                    dialog_popovers: engine.dialog_commands_selected(),
+                    dialog_popovers: engine.dialog_popover_reader(),
                     #[cfg(exact_native)]
                     pressed: S::CAPTURES_SHOWN.then_some::<&dyn Fn(u32) -> bool>(&is_pressed),
                     #[cfg(exact_native)]
@@ -656,6 +665,9 @@ impl ImageScene {
     pub fn scope_sizes(self) -> ScopedImageScene {
         ScopedImageScene {
             scene: self,
+            owner: None,
+            #[cfg(exact_native)]
+            completed_navigation: Default::default(),
             scope: ImageSizeScope(std::sync::Arc::new(())),
             #[cfg(debug_assertions)]
             size_scope_reads: Default::default(),
@@ -671,6 +683,9 @@ pub struct ImageSizeScope(std::sync::Arc<()>);
 pub struct ScopedImageScene {
     scene: ImageScene,
     scope: ImageSizeScope,
+    owner: Option<exact_engine_interim::ImagePublicationOwner>,
+    #[cfg(exact_native)]
+    completed_navigation: std::cell::RefCell<(u64, std::collections::BTreeSet<u32>)>,
     #[cfg(debug_assertions)]
     size_scope_reads: std::cell::Cell<usize>,
 }
@@ -738,14 +753,31 @@ pub struct Imaged<S: Answering = Declared> {
     pub scene: ScopedImageScene,
 }
 impl<S: Answering> Imaged<S> {
-    pub fn new(engine: Interim<S>, session: u64) -> Result<Self, String> {
-        Ok(Self {
-            engine,
-            scene: ImageScene::new(session)?.scope_sizes(),
-        })
+    pub fn new(mut engine: Interim<S>, session: u64) -> Result<Self, String> {
+        engine.check_image_publication(session)?;
+        let mut scene = ImageScene::new(session)?.scope_sizes();
+        #[cfg(exact_native)]
+        {
+            scene.select_dialogs(&mut engine)?;
+            if scene.dialogs.is_none() {
+                scene.producer.flight = Flight::Plain;
+            }
+        }
+        #[cfg(exact_native)]
+        let generation = scene.producer.inner.generation();
+        #[cfg(not(exact_native))]
+        let generation = 1;
+        scene.owner = Some(engine.claim_image_publication(session, generation)?);
+        Ok(Self { engine, scene })
     }
+
     pub fn take_revision(&mut self) -> Result<Option<scene::Revision>, String> {
-        self.scene.take(&mut self.engine)
+        let revision = self.scene.take(&mut self.engine)?;
+        #[cfg(exact_native)]
+        if let Some(owner) = &self.scene.owner {
+            owner.renew(self.scene.producer.inner.generation());
+        }
+        Ok(revision)
     }
     pub fn acknowledge(&mut self, a: Acknowledgement) -> Verdict {
         self.scene.acknowledge(a)
@@ -783,16 +815,32 @@ where
     Interim<S>: Engine,
 {
     pub fn run(&mut self) -> Verdict {
-        let image = &*self.scene;
-        self.engine
-            .run_published_submit(image)
-            .or_else(|| {
-                let scope = image.dialogs.as_ref()?;
-                self.engine.run_image_navigation(|engine, record, value| {
-                    image.admit_navigation(engine, scope, record, value)
-                })
-            })
-            .unwrap_or_else(|| self.engine.run())
+        let image = &self.scene;
+        self.engine.run_published_image_input(
+            &image.scene,
+            |engine, record, value| image.admit_navigation(engine, record, value),
+            |record| {
+                let mut completed = image.completed_navigation.borrow_mut();
+                if completed.0 != record.revision {
+                    completed.0 = record.revision;
+                    completed.1.clear();
+                }
+                completed.1.insert(record.interaction);
+            },
+        )
+    }
+
+    pub fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
+        let mut pending = self.engine.posted_len();
+        while pending != 0 {
+            let verdict = self.run();
+            let remaining = self.engine.posted_len();
+            if remaining >= pending {
+                return Err(verdict);
+            }
+            pending = remaining;
+        }
+        self.engine.sync(question)
     }
 }
 
@@ -1018,7 +1066,7 @@ impl ImageScene {
                     }
                 }
                 let access = self.access;
-                let live = with_facts(engine, access, |facts| {
+                let live = with_facts(engine, self.dialogs.is_some(), access, |facts| {
                     #[cfg(debug_assertions)]
                     let facts = &scene::Facts {
                         work: Some(&self.work),
@@ -1054,8 +1102,9 @@ impl ImageScene {
 
 fn with_facts<S: Answering, R>(
     engine: &Interim<S>,
+    dialogs: bool,
     access: Option<scene::Access>,
-    read: impl FnOnce(&scene::Facts<'_>) -> R,
+    mut read: impl FnMut(&scene::Facts<'_>) -> R,
 ) -> R {
     let shared = engine.scene_facts();
     #[cfg(exact_native)]
@@ -1064,8 +1113,9 @@ fn with_facts<S: Answering, R>(
     let vector_site = |id| engine.vector_site(id);
     #[cfg(exact_native)]
     let input_flags = engine.native_input_flags();
-    engine.with_image_guard(|back_guard| {
-        read(&scene::Facts {
+    let mut result = None;
+    let mut read_facts = |back_guard: Option<&dyn Fn(u32, u32) -> bool>| {
+        result = Some(read(&scene::Facts {
             #[cfg(exact_native)]
             input_flags: input_flags
                 .as_ref()
@@ -1079,7 +1129,7 @@ fn with_facts<S: Answering, R>(
             pressed: Some(&|id| pressed.contains(&id)),
             back_guard,
             #[cfg(exact_native)]
-            dialog_popovers: engine.dialog_commands_selected(),
+            dialog_popovers: engine.dialog_popover_reader(),
             #[cfg(exact_native)]
             presented: shared.presented.map(|s| scene::PresentedStack {
                 route: s.route,
@@ -1087,8 +1137,14 @@ fn with_facts<S: Answering, R>(
                 roots: s.roots,
             }),
             ..scene::Facts::default()
-        })
-    })
+        }));
+    };
+    if let Some(guard) = dialogs.then(|| engine.image_guard()).flatten() {
+        guard(engine, &mut read_facts);
+    } else {
+        read_facts(None);
+    }
+    result.expect("the image reader reads once")
 }
 
 impl ImageScene {
@@ -1157,6 +1213,34 @@ impl ImageScene {
 
 #[cfg(exact_native)]
 impl<S: Answering> exact_engine_interim::CompanionInput<S> for ImageScene {
+    fn dialog_scope(&self) -> Option<&CompanionDialogs> {
+        self.dialogs.as_ref()
+    }
+
+    fn generation(&self) -> u32 {
+        self.producer.inner.generation()
+    }
+
+    fn secure_field(&self, target: exact_scene::Target) -> bool {
+        self.producer
+            .snapshot()
+            .row::<scene::FieldHints>(target.node)
+            .is_some_and(|(field, _)| field.secure != 0)
+    }
+
+    fn admits_callback(
+        &self,
+        engine: &Interim<S>,
+        target: exact_scene::Target,
+        kind: exact_scene::NativeEvent,
+    ) -> bool {
+        if engine.native_reader_selected(kind) {
+            self.reader_target(engine, target)
+        } else {
+            self.target_with(engine, target, kind != exact_scene::NativeEvent::Activate)
+        }
+    }
+
     fn admits(&self, engine: &Interim<S>, target: exact_scene::Target, required: u32) -> bool {
         self.producer
             .snapshot()
@@ -1209,20 +1293,21 @@ fn accepts_target(snapshot: &scene::Snapshot, target: &scene::Target, control: b
 }
 
 #[cfg(exact_native)]
-impl ImageScene {
+impl ScopedImageScene {
     fn admit_navigation<S: Answering>(
         &self,
         engine: &Interim<S>,
-        scope: &CompanionDialogs,
         record: &Observation,
         value: &[u8],
     ) -> Verdict {
         if record.session != self.session() {
             return Verdict::WrongSession;
         }
-        if record.generation != scope.generation()
-            || scope.retired()
-            || !engine.owns_companion_dialogs(scope)
+        if record.generation != self.producer.inner.generation()
+            || self
+                .dialogs
+                .as_ref()
+                .is_some_and(|scope| !engine.owns_companion_dialogs(scope))
         {
             return Verdict::StaleGeneration;
         }
@@ -1241,17 +1326,15 @@ impl ImageScene {
         {
             return Verdict::Dropped;
         }
-        let live = engine.image_read(|kernel, _, _| {
-            let target = kernel
-                .node(record.node)
-                .filter(|node| node.key.generation == record.node_generation);
-            std::iter::successors(target, |node| node.parent.and_then(|id| kernel.node(id)))
-                .any(|node| node.is_root)
-        });
-        if live == Some(true) {
-            Verdict::Accepted
-        } else {
+        let completed = self.completed_navigation.borrow();
+        if !engine.navigation_target_is_live(record)
+            || (record.phase == scene::Phase::Completed as u32
+                && completed.0 == record.revision
+                && completed.1.contains(&record.interaction))
+        {
             Verdict::Dropped
+        } else {
+            Verdict::Accepted
         }
     }
 }

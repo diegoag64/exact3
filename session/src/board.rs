@@ -31,7 +31,7 @@ impl<E: crate::Carries + Resolved + Provenance> state::State<E> {
                     .map_err(|e| Refused::new(Code::Malformed, e.to_string()))?;
                 self.kept = Some((self.kept.take().map_or(before, |k| k.0), written));
             }
-            self.between.push((self.turns() as usize, record));
+            self.journal_call(record);
         }
         Ok(api::Answer::Studio(said))
     }
@@ -59,7 +59,7 @@ impl<E: crate::Carries + Resolved + Provenance> state::State<E> {
     ) -> Result<Option<exact_studio::Board>, Refused> {
         let mut board = None;
         for (_, record) in &self.between[..cursor] {
-            if let Op::Studio { op, bounds } = record {
+            if let Some(Op::Studio { op, bounds }) = record.call() {
                 if board.is_none() {
                     board = Some(self.fresh_board(bounds.unwrap_or(Bounds::DECLARED))?);
                 }

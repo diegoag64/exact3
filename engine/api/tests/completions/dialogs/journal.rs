@@ -118,3 +118,131 @@ fn reopening_the_session_journal_does_not_reissue_an_unpresented_command() {
         replay(take_before_reopen).unwrap();
     }
 }
+
+#[test]
+fn reopening_a_guard_only_checkpoint_replays_an_admitted_field_edit() {
+    use exact_engine_api::{Answered, Observation, Question};
+    use exact_scene::{Observed, Phase};
+
+    let plan = contract::compile(
+        r#"routes nav
+  home "/"
+  detail "/detail"
+
+component App
+  state draft = "start"
+  action edit(value: string)
+    draft = value
+  action guard
+    draft = "back"
+  view
+    column navigationBack="guard"
+      button id="guard" press=guard
+        text "Back"
+      input value=draft input=edit testId="field" aria-label="Draft"
+      text draft testId="value"
+"#,
+    )
+    .unwrap()
+    .encode();
+    let path = tempfile::tempdir().unwrap();
+    let Started::New(worker) = exact_session::embed(path.path(), move || {
+        let mut engine = Interim::from_plan(
+            &plan,
+            23,
+            Box::new(crate::harness::Fixed),
+            exact_engine_interim::DEFAULT_VIEWPORT,
+            exact_engine_interim::Links::ALL,
+        )?;
+        assert!(!engine.select_dialog_commands()?);
+        Ok(engine)
+    })
+    .unwrap() else {
+        panic!("expected a new session");
+    };
+    let client = Client::connect(path.path()).unwrap();
+    let result = (|| -> Result<(), String> {
+        let call = |op| client.call(op).map_err(|error| error.message);
+        let take = || match call(Op::TakeRevision)? {
+            Answer::Revision(Ok(Some(revision))) => Ok(revision),
+            other => Err(format!("expected a publication, received {other:?}")),
+        };
+        let publish = || -> Result<Snapshot, String> {
+            let revision = take()?;
+            let h = revision.header;
+            let mut shown = Snapshot::default();
+            shown.apply(&revision)?;
+            assert!(matches!(
+                call(Op::Acknowledge(Acknowledgement::new(
+                    h.session,
+                    h.revision,
+                    h.generation
+                )))?,
+                Answer::Verdict(Verdict::Accepted)
+            ));
+            Ok(shown)
+        };
+        let find = |test_id: &str| match call(Op::Sync(Question::Find {
+            test_id: test_id.into(),
+        }))? {
+            Answer::Answered(Answered::Node(Some(node))) => Ok(node),
+            other => Err(format!("expected {test_id}, received {other:?}")),
+        };
+        assert!(matches!(call(Op::Open("/".into()))?, Answer::Opened(Ok(_))));
+        let shown = publish()?;
+        let node = find("field")?;
+        let value = b"edited".to_vec();
+        let record = Observation {
+            value_count: value.len() as u32,
+            ..Observation::new(
+                shown.header.session,
+                shown.header.revision,
+                shown.header.generation,
+                node,
+                shown.item(node).unwrap().node.generation,
+                1,
+                Observed::Value as u32,
+                Phase::Completed as u32,
+            )
+        };
+        let edit = Event::Observed { record, value };
+        assert!(matches!(
+            call(Op::Input(edit.clone()))?,
+            Answer::Verdict(Verdict::Accepted)
+        ));
+        assert!(matches!(
+            call(Op::Reopen(client.checkpoint()))?,
+            Answer::Url(_)
+        ));
+        let restored = publish()?;
+        let old = shown.header;
+        let checkpoint = client.checkpoint();
+        assert!(matches!(
+            call(Op::Acknowledge(Acknowledgement::new(
+                old.session,
+                old.revision,
+                old.generation
+            )))?,
+            Answer::Verdict(Verdict::StaleGeneration)
+        ));
+        assert_eq!(client.checkpoint(), checkpoint);
+        let value = find("value")?;
+        assert!(matches!(
+            call(Op::Sync(Question::Text { node: value }))?,
+            Answer::Answered(Answered::Texts(text)) if text == ["edited"]
+        ));
+        assert_ne!(restored.header.generation, shown.header.generation);
+        assert!(matches!(
+            call(Op::Input(edit))?,
+            Answer::Verdict(Verdict::StaleGeneration)
+        ));
+        assert!(matches!(
+            call(Op::Reopen(client.checkpoint()))?,
+            Answer::Url(_)
+        ));
+        Ok(())
+    })();
+    exact_session::close(path.path()).unwrap();
+    worker.join();
+    result.unwrap();
+}

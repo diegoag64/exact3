@@ -217,7 +217,7 @@ where
     ) -> (Option<f64>, Option<ShownIdentity>, bool) {
         let arrival = Stamp::<S>::export(stamp.arrival.record()).map(Arrival::ms);
         #[cfg(exact_native)]
-        let secure = stamp.secure;
+        let secure = stamp.scope.secure();
         #[cfg(not(exact_native))]
         let secure = false;
         (arrival, stamp.shown.identity(), secure)

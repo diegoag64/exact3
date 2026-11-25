@@ -1441,3 +1441,6 @@ fn captured_submit_checks_construction_and_target_in_imaged_fifo() {
     assert_eq!(imaged.engine.state(&["count".into()]).unwrap(), ["1"]);
     assert_eq!(imaged.run(), Verdict::Idle);
 }
+
+#[path = "dialogs/shipped.rs"]
+mod shipped;

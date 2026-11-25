@@ -113,17 +113,17 @@ impl<S: Answering> Interim<S> {
             .is_some_and(|capture| capture(self, record::Capture::Input(&event)));
         if self.uses_posted_stamps() {
             self.sync_posted_stamps();
+            #[cfg(exact_native)]
+            let scope = posted::InputScope::new(self.publication_owner(), secure);
             let book = self.replies.get_or_insert_with(Default::default);
             let stamps = &mut book.posted_stamps;
-            stamps.entries.push_back(posted::InputStamp::new(
-                arrival,
-                Shown::<S>::from_shown(shown),
-                secure,
-            ));
+            let stamp = posted::InputStamp::new(arrival, Shown::<S>::from_shown(shown), secure);
             #[cfg(exact_native)]
-            {
+            let stamp = {
                 stamps.secure += usize::from(secure);
-            }
+                posted::InputStamp { scope, ..stamp }
+            };
+            stamps.entries.push_back(stamp);
             if S::CAPTURES_SHOWN && shown.is_some() {
                 *book
                     .clock
@@ -167,6 +167,7 @@ impl<S: Answering> Interim<S> {
     pub(super) fn pop_posted<const DISPATCH: bool>(
         &mut self,
         #[cfg(exact_native)] shown_secure: &mut bool,
+        #[cfg(exact_native)] publisher: Option<Publisher>,
     ) -> Option<Result<(Event, Stamp<S>), Verdict>> {
         self.sync_posted_stamps();
         let event = self.at.queue.pop_front()?;
@@ -183,7 +184,7 @@ impl<S: Answering> Interim<S> {
                 .expect("a stamp for the queued event");
             #[cfg(exact_native)]
             {
-                stamps.secure -= usize::from(stamp.secure);
+                stamps.secure -= usize::from(stamp.scope.secure());
             }
             if stamp.shown.identity().is_some() {
                 *book
@@ -200,7 +201,15 @@ impl<S: Answering> Interim<S> {
         };
         #[cfg(exact_native)]
         {
-            *shown_secure = stamp.secure;
+            *shown_secure = stamp.scope.secure();
+            if let Some(owner) = publisher {
+                if stamp.scope.publisher() != owner
+                    && scoped_input(&event)
+                    && !self.dialog_publisher_seeded("queued owner")
+                {
+                    return Some(Err(Verdict::StaleGeneration));
+                }
+            }
         }
         let (arrival, shown) = (stamp.arrival, stamp.shown);
         if shown.identity().is_some() {
@@ -363,6 +372,15 @@ impl<S: Answering> Calling<S> {
 #[cfg(exact_native)]
 #[doc(hidden)]
 pub trait CompanionInput<S: Answering> {
+    fn dialog_scope(&self) -> Option<&dialog_presentation::CompanionDialogs>;
+    fn generation(&self) -> u32;
+    fn secure_field(&self, target: Target) -> bool;
+    fn admits_callback(
+        &self,
+        engine: &Interim<S>,
+        target: Target,
+        kind: exact_scene::NativeEvent,
+    ) -> bool;
     fn admits(&self, engine: &Interim<S>, target: Target, required: u32) -> bool;
 }
 
@@ -418,6 +436,15 @@ impl<S: CapturesShown> Interim<S> {
         if target.revision == 0 || self.runner.is_none() {
             return Verdict::Dropped;
         }
+        #[cfg(exact_native)]
+        let publisher = match companion {
+            Some(companion) => match self.companion_input_publisher(companion) {
+                Ok(publisher) => publisher,
+                Err(verdict) => return verdict,
+            },
+            None if self.accepts_input_publisher(Publisher::Ordinary) => Publisher::Ordinary,
+            None => return Verdict::OutOfOrder,
+        };
         let (node, text) = match &input {
             Event::Press { node } => (*node, None),
             Event::Text { node, text } => (*node, Some(text)),
@@ -433,7 +460,9 @@ impl<S: CapturesShown> Interim<S> {
                     });
             }
             #[cfg(exact_native)]
-            Event::Native { .. } => return self.dispatch_native_published(target, input, resolve),
+            Event::Native { .. } => {
+                return self.dispatch_native_published(publisher, target, input, resolve)
+            }
             _ => return Verdict::Dropped,
         };
         if node != target.node || !resolve(self, target) {
@@ -461,53 +490,134 @@ impl<S: CapturesShown> Interim<S> {
 
 #[cfg(exact_native)]
 impl<S: Answering> Interim<S> {
-    /// Take a captured Return from the hostless companion's FIFO.
-    #[doc(hidden)]
-    pub fn run_published_submit(&mut self, companion: &dyn CompanionInput<S>) -> Option<Verdict> {
-        if !S::CAPTURES_SHOWN
-            || self
-                .replies
-                .as_ref()
-                .and_then(|book| book.clock.shown())
-                .is_none_or(|q| q.queued.is_none())
-            || !matches!(self.at.queue.front(), Some(Event::Shown { input, .. }) if matches!(**input, Event::Submit { .. }))
-        {
-            return None;
+    pub(super) fn host_back(&mut self) -> Verdict {
+        let Some(runner) = &mut self.runner else {
+            return Verdict::Ended;
+        };
+        committed(&mut self.at.refusal, runner.host_back(self.at.top))
+    }
+
+    fn companion_input_publisher(
+        &self,
+        companion: &dyn CompanionInput<S>,
+    ) -> Result<Publisher, Verdict> {
+        let publisher = Publisher::Image(companion.generation());
+        if let Some(scope) = companion.dialog_scope() {
+            if !self.owns_companion_dialogs(scope)
+                || scope.retired()
+                || scope.generation() != companion.generation()
+            {
+                return Err(Verdict::StaleGeneration);
+            }
         }
-        let (event, arrival) = match self.pop_posted::<false>(&mut false) {
+        self.accepts_input_publisher(publisher)
+            .then_some(publisher)
+            .ok_or(Verdict::OutOfOrder)
+    }
+
+    #[doc(hidden)]
+    pub fn run_published_image_input(
+        &mut self,
+        companion: &dyn CompanionInput<S>,
+        admit_navigation: impl FnOnce(&Self, &Observation, &[u8]) -> Verdict,
+        record_navigation: impl FnOnce(Observation),
+    ) -> Verdict {
+        let publisher = match self.companion_input_publisher(companion) {
+            Ok(publisher) => publisher,
+            Err(verdict) => return verdict,
+        };
+        let mut secure = false;
+        let (event, arrival) = match self.pop_posted::<false>(&mut secure, Some(publisher)) {
             Some(Ok(record)) => record,
-            Some(Err(verdict)) => return Some(verdict),
-            None => unreachable!("the queue contains a Submit"),
+            Some(Err(verdict)) => return verdict,
+            None => return Verdict::Idle,
         };
-        let Event::Shown {
-            revision,
-            generation,
-            input,
-        } = event
-        else {
-            unreachable!("the head is a shown Submit");
-        };
-        let Event::Submit { target } = *input else {
-            unreachable!()
-        };
-        let verdict = self.with_posted_arrival(arrival, |engine| {
-            engine
-                .input_slots
-                .submit
-                .map_or(Verdict::AppRefused, |receive| {
-                    receive(input_slots::field_submit::Input::Companion(
-                        engine,
-                        Target::new(revision, target.node, generation),
-                        &target,
-                        Some(companion),
-                    ))
-                })
-        });
-        Some(verdict)
+        self.with_posted_arrival(arrival, |engine| {
+            let event = match event {
+                Event::Shown {
+                    revision,
+                    generation,
+                    input,
+                } => {
+                    let (target, required) = match &*input {
+                        Event::Native { target, kind, .. } => {
+                            if target.revision != revision
+                                || target.generation != generation
+                                || !companion.admits_callback(engine, *target, *kind)
+                            {
+                                return Verdict::Dropped;
+                            }
+                            let secure = secure
+                                || (*kind == exact_scene::NativeEvent::Key
+                                    && companion.secure_field(*target));
+                            if secure && engine.input_slots.capture.is_none() {
+                                return Verdict::AppRefused;
+                            }
+                            return engine.dispatch_posted(
+                                *input,
+                                Self::input_event,
+                                secure,
+                                publisher,
+                            );
+                        }
+                        Event::Submit { target } => {
+                            return engine.input_slots.submit.map_or(
+                                Verdict::AppRefused,
+                                |receive| {
+                                    receive(input_slots::field_submit::Input::Companion(
+                                        engine,
+                                        Target::new(revision, target.node, generation),
+                                        target,
+                                        Some(companion),
+                                    ))
+                                },
+                            );
+                        }
+                        Event::Press { node } => (
+                            Target::new(revision, *node, generation),
+                            exact_scene::flag::PRESSABLE,
+                        ),
+                        Event::Text { node, .. } => (
+                            Target::new(revision, *node, generation),
+                            exact_scene::flag::EDITABLE,
+                        ),
+                        _ => return Verdict::Dropped,
+                    };
+                    if !companion.admits(engine, target, required) {
+                        return Verdict::Dropped;
+                    }
+                    if matches!(&*input, Event::Text { .. }) && companion.secure_field(target) {
+                        if engine.input_slots.capture.is_none() {
+                            return Verdict::AppRefused;
+                        }
+                        secure = true;
+                    }
+                    *input
+                }
+                Event::Observed { record, ref value }
+                    if record.kind == exact_scene::Observed::Navigation as u32
+                        && companion.dialog_scope().is_none() =>
+                {
+                    let checked = admit_navigation(engine, &record, value);
+                    return engine.turn(Cause::Event(event), |engine| {
+                        if checked != Verdict::Accepted
+                            || record.phase != exact_scene::Phase::Completed as u32
+                        {
+                            return checked;
+                        }
+                        record_navigation(record);
+                        engine.host_back()
+                    });
+                }
+                event => event,
+            };
+            engine.dispatch_posted(event, Self::input_event, secure, publisher)
+        })
     }
 
     fn dispatch_native_published(
         &mut self,
+        publisher: Publisher,
         target: exact_scene::Target,
         input: Event,
         resolve: impl FnOnce(&Self, exact_scene::Target) -> bool,
@@ -548,9 +658,22 @@ impl<S: Answering> Interim<S> {
                 request,
                 value: value.clone(),
             }),
-            |me| me.native_event(target, kind, request, value),
+            |me| me.native_event(publisher, target, kind, request, value),
         )
     }
+}
+
+#[cfg(exact_native)]
+#[inline(always)]
+pub(super) fn scoped_input(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Back
+            | Event::Shown { .. }
+            | Event::Observed { .. }
+            | Event::Native { .. }
+            | Event::Submit { .. }
+    )
 }
 
 #[inline(always)]
@@ -622,7 +745,7 @@ impl<S: Answering> Interim<S> {
     pub(super) fn forget_shown_privacy(&mut self) {
         let stamps = &mut self.replies.as_mut().unwrap().posted_stamps;
         for stamp in &mut stamps.entries {
-            stamp.secure = false;
+            stamp.scope = posted::InputScope::new(stamp.scope.publisher(), false);
         }
         stamps.secure = 0;
     }

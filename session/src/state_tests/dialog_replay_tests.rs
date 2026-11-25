@@ -90,3 +90,121 @@ fn replayed_dialog_effects_do_not_reach_the_new_presenter() {
             .is_some());
     }
 }
+
+#[test]
+fn seeded_missing_presentation_reset_refuses_reopen_without_replacing_the_live_session() {
+    use exact_engine_api::{Observation, Question};
+    use exact_engine_interim::Interim;
+    use exact_scene::{Observed, Phase};
+
+    let app = EditApp(std::env::temp_dir().join(format!("dialog-replay-{}", std::process::id())));
+    std::fs::create_dir(&app.0).unwrap();
+    let source = app.0.join("app.contract");
+    std::fs::write(
+        &source,
+        r#"component App
+  state draft = ""
+  action edit(value: string)
+    draft = value
+  action show
+    showModal("confirm")
+  view
+    column
+      input value=draft input=edit testId="field" aria-label="Draft"
+      text draft
+      button press=show
+        text "Show"
+      dialog id="confirm"
+        text "Confirm"
+"#,
+    )
+    .unwrap();
+    let publish = |state: &mut State<Interim>, shown: &mut exact_scene::Snapshot| {
+        let Answer::Revision(Ok(Some(revision))) = state.handle(Op::TakeRevision).unwrap() else {
+            panic!("expected a field publication");
+        };
+        shown.apply(&revision).unwrap();
+        let h = revision.header;
+        let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+        assert_eq!(
+            wired_verdict(state, Op::Acknowledge(ack)),
+            Verdict::Accepted
+        );
+    };
+    for seed in [false, true] {
+        let source = source.clone();
+        let make = move || {
+            let mut engine = Interim::new(&source, 23)?;
+            assert!(engine.select_dialog_commands()?);
+            Ok(engine)
+        };
+        let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
+        assert!(matches!(
+            state.handle(Op::Open("/".into())),
+            Ok(Answer::Opened(Ok(_)))
+        ));
+        let mut shown = exact_scene::Snapshot::default();
+        publish(&mut state, &mut shown);
+        for text in ["first", "second"] {
+            let find = Question::Find {
+                test_id: "field".into(),
+            };
+            let Ok(Answered::Node(Some(node))) = state.engine.sync(find) else {
+                panic!("expected a field");
+            };
+            let value = text.as_bytes().to_vec();
+            let h = shown.header;
+            let record = Observation {
+                value_count: value.len() as u32,
+                ..Observation::new(
+                    h.session,
+                    h.revision,
+                    h.generation,
+                    node,
+                    shown.item(node).unwrap().node.generation,
+                    1,
+                    Observed::Value as u32,
+                    Phase::Completed as u32,
+                )
+            };
+            assert_eq!(
+                wired_verdict(&mut state, Op::Input(Event::Observed { record, value })),
+                Verdict::Accepted
+            );
+            publish(&mut state, &mut shown);
+            if text == "first" {
+                assert!(matches!(
+                    state.handle(Op::Reopen(state.checkpoint())),
+                    Ok(Answer::Url(_))
+                ));
+                shown = exact_scene::Snapshot::default();
+                publish(&mut state, &mut shown);
+            }
+        }
+
+        let checkpoint = state.checkpoint();
+        let turns = state.engine.turns(0);
+        let document = state.engine.walk().unwrap();
+        if seed {
+            let records = state.between.len();
+            state
+                .between
+                .retain(|(_, record)| !matches!(record, Between::ResetPresentation));
+            assert_eq!(state.between.len() + 1, records);
+            assert_eq!(state.checkpoint(), checkpoint);
+        }
+        let result = state.handle(Op::Reopen(checkpoint.clone()));
+        if seed {
+            let refusal = result.unwrap_err();
+            assert_eq!(refusal.code, Code::NotReproduced);
+            assert!(refusal.message.contains("turn 2 replays"));
+            assert!(refusal.message.contains("verdict: Dropped"));
+            println!("removed reset refused at the second field turn");
+        } else {
+            assert!(matches!(result, Ok(Answer::Url(_))));
+        }
+        assert_eq!(state.checkpoint(), checkpoint);
+        assert_eq!(state.engine.turns(0), turns);
+        assert_eq!(state.engine.walk().unwrap(), document);
+    }
+}

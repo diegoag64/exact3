@@ -3,25 +3,30 @@ use super::*;
 use exact_kernel::{NodeKey, PropId};
 #[cfg(exact_native)]
 use exact_scene::{Dialog, NativeEvent, Table, Target};
+use std::collections::BTreeSet;
 use std::{
     cell::Cell,
     rc::{Rc, Weak},
 };
-type PublishDialogs<S> = fn(&mut Interim<S>) -> Result<Option<Revision>, String>;
-type SettleDialogs<S> = fn(&mut Interim<S>, Acknowledgement, DialogReceipt) -> Vec<DialogCommand>;
-type Guard = (u32, u32, NodeKey);
-type GuardReader<S> = fn(&Runner<S>, u32, u32, &DialogPublication) -> Option<Guard>;
-type ImageGuard<S> = fn(&Runner<S>, &DialogPublication, &mut dyn FnMut(&dyn Fn(u32, u32) -> bool));
-type GuardedWalk<S> = fn(&Interim<S>, &Runner<S>, &Facts) -> Result<Tables, String>;
+type PublishDialogs<S> = fn(&mut Interim<S>, Publisher) -> Result<Option<Revision>, String>;
 pub(super) type GuardedNext<S> = fn(
     &Runner<S>,
     &dyn DialogCarrier<S>,
     &mut host::Host,
     &Facts,
 ) -> Result<Option<Revision>, String>;
-
+type SettleDialogs<S> =
+    fn(&mut Interim<S>, Publisher, Acknowledgement, DialogReceipt) -> Vec<DialogCommand>;
+type Guard = (u32, u32, NodeKey);
+type NavigationCoverage = (BTreeSet<u32>, BTreeSet<u32>);
 #[cfg(exact_native)]
+type PopoverReader = fn(&Kernel, &exact_kernel::NodeRef<'_>) -> (bool, Option<Node>);
+type ImageGuard<S> = fn(&Interim<S>, &mut dyn FnMut(Option<&dyn Fn(u32, u32) -> bool>));
+type GuardedWalk<S> = fn(&Interim<S>, &Runner<S>, &Facts) -> Result<Tables, String>;
+type PublishedGuard<S> = fn(&Interim<S>, u32, u32) -> Option<Guard>;
+
 #[doc(hidden)]
+#[cfg(exact_native)]
 pub struct DialogScene<'a> {
     pub generation_of_dialog: &'a dyn Fn(Node) -> Option<u32>,
     #[cfg(debug_assertions)]
@@ -29,20 +34,23 @@ pub struct DialogScene<'a> {
     pub back: Option<(u32, u32)>,
 }
 
-#[cfg(exact_native)]
 #[doc(hidden)]
+#[cfg(exact_native)]
 pub struct DialogDelta<'a> {
     pub stamp: Acknowledgement,
     pub whole: bool,
     pub effect_only: bool,
-    pub removals: &'a mut dyn ExactSizeIterator<Item = (Node, bool, bool)>,
+    pub removals: &'a mut dyn ExactSizeIterator<Item = (Node, bool, bool, bool)>,
+    pub nodes: &'a mut dyn ExactSizeIterator<Item = (Node, u32)>,
     pub invocations: &'a mut dyn ExactSizeIterator<Item = (Node, Node, u32)>,
 }
 
-#[cfg(exact_native)]
 #[doc(hidden)]
+#[cfg(exact_native)]
 pub struct DialogBatch {
-    commands: Vec<(DialogCommand, NodeKey)>,
+    publisher: Publisher,
+    commands: Vec<(usize, DialogCommand, NodeKey)>,
+    commands_end: usize,
     effect: bool,
     visit: ShownVisit,
 }
@@ -60,9 +68,19 @@ impl DialogBatch {
 pub struct CompanionDialogs(Rc<CompanionAuthority>);
 
 struct CompanionAuthority {
+    session: u64,
     generation: u32,
+    pending: Cell<Option<Acknowledgement>>,
     receipt: Cell<Option<(Acknowledgement, DialogReceipt)>>,
     retired: Cell<bool>,
+    #[cfg(debug_assertions)]
+    seed_receipt: Cell<bool>,
+}
+
+impl CompanionAuthority {
+    fn publisher(&self) -> Publisher {
+        Publisher::Image(self.generation)
+    }
 }
 
 impl CompanionDialogs {
@@ -75,16 +93,35 @@ impl CompanionDialogs {
     }
 
     pub fn acknowledged(&self, stamp: Acknowledgement) {
-        self.0.receipt.set(Some((stamp, DialogReceipt::Silent)));
+        self.record(stamp, DialogReceipt::Silent);
     }
 
     #[cfg(exact_native)]
     pub fn applied(&self, stamp: Acknowledgement) {
-        self.0.receipt.set(Some((stamp, DialogReceipt::Applied)));
+        self.record(stamp, DialogReceipt::Applied);
     }
 
     pub fn refused(&self, stamp: Acknowledgement) {
-        self.0.receipt.set(Some((stamp, DialogReceipt::Refused)));
+        self.record(stamp, DialogReceipt::Refused);
+    }
+
+    fn record(&self, stamp: Acknowledgement, receipt: DialogReceipt) {
+        let foreign = stamp.generation != self.generation();
+        #[cfg(debug_assertions)]
+        let foreign = foreign && !self.0.seed_receipt.get();
+        if self.retired()
+            || stamp.session != self.0.session
+            || foreign
+            || self
+                .0
+                .pending
+                .get()
+                .is_none_or(|pending| pending.revision != stamp.revision)
+            || self.0.receipt.get().is_some()
+        {
+            return;
+        }
+        self.0.receipt.set(Some((stamp, receipt)));
     }
 }
 
@@ -122,12 +159,18 @@ impl<S: Answering, const BACK: bool> DialogCarrier<S> for SelectedDialogs<BACK> 
                 } else {
                     None
                 },
-                guard: if BACK { Some(enabled_back_guard) } else { None },
                 image_guard: if BACK {
                     Some(project_image_guard)
                 } else {
                     None
                 },
+                published_guard: if BACK {
+                    Some(Interim::read_guard_for_visit)
+                } else {
+                    None
+                },
+                #[cfg(exact_native)]
+                popover_reader: exact_scene::read_dialog_popover,
                 #[cfg(exact_native)]
                 prepare: DialogPublication::prepare,
                 #[cfg(exact_native)]
@@ -135,6 +178,10 @@ impl<S: Answering, const BACK: bool> DialogCarrier<S> for SelectedDialogs<BACK> 
                 reconcile: Interim::reconcile_companion_dialogs,
                 #[cfg(exact_native)]
                 observe: Interim::observe_dialog_event,
+                #[cfg(exact_native)]
+                image_navigation: Interim::observe_presented_navigation,
+                #[cfg(exact_native)]
+                attempt_navigation: Interim::attempt_navigation,
                 #[cfg(exact_native)]
                 diagnostic: Runner::take_dialog_diagnostic,
                 settle: Interim::settle_selected_dialogs,
@@ -156,55 +203,80 @@ pub(super) struct DialogHooks<S: Answering> {
     #[cfg(exact_native)]
     pub(super) enable: fn(&mut Runner<S>),
     pub(super) publish: PublishDialogs<S>,
+    #[cfg(exact_native)]
+    popover_reader: PopoverReader,
     pub(super) walk: Option<GuardedWalk<S>>,
-    back: Option<fn(&mut Interim<S>) -> Option<Verdict>>,
+    pub(super) back: Option<fn(&mut Interim<S>, Publisher) -> Option<Verdict>>,
+    image_guard: Option<ImageGuard<S>>,
+    published_guard: Option<PublishedGuard<S>>,
     #[cfg(exact_native)]
     pub(super) diagnostic: fn(&mut Runner<S>) -> Option<String>,
     #[cfg(exact_native)]
-    pub(super) observe: fn(&mut Interim<S>, Target, NativeEvent, u64, String) -> Verdict,
+    pub(super) observe: fn(&mut Interim<S>, Publisher, Target, NativeEvent, u64, String) -> Verdict,
+    #[cfg(exact_native)]
+    pub(super) attempt_navigation: fn(&mut Interim<S>, Publisher, u64, u32) -> Verdict,
+    #[cfg(exact_native)]
+    pub(super) image_navigation:
+        fn(&mut Interim<S>, Publisher, Observation, &[u8]) -> Option<Verdict>,
     settle: SettleDialogs<S>,
-    guard: Option<GuardReader<S>>,
-    image_guard: Option<ImageGuard<S>>,
     #[cfg(exact_native)]
-    prepare: fn(&mut DialogPublication, &Runner<S>, &DialogScene, ShownVisit) -> DialogBatch,
+    prepare:
+        fn(&mut DialogPublication, Publisher, &Runner<S>, &DialogScene, ShownVisit) -> DialogBatch,
     #[cfg(exact_native)]
-    register: fn(&mut Interim<S>, &DialogScene, Option<DialogDelta>, DialogBatch),
-    reconcile: fn(&mut Interim<S>),
+    register:
+        fn(&mut Interim<S>, &CompanionDialogs, &DialogScene, Option<DialogDelta>, DialogBatch),
+    reconcile: fn(&mut Interim<S>, Publisher),
     pub(super) discard: fn(&mut Interim<S>),
 }
 
 #[derive(Default)]
 pub(super) struct DialogPublication {
-    flight: Option<DialogFlight>,
+    core: PublisherState,
+    image: Option<PublisherState>,
     companion: Option<Weak<CompanionAuthority>>,
     #[cfg(exact_native)]
     commands: bool,
-    shown: ShownVisit,
+    back: bool,
     #[cfg(exact_native)]
-    expected_open: BTreeMap<Node, u32>,
+    navigation: bool,
     #[cfg(exact_native)]
-    ordinary_invocations: Invocations,
-    #[cfg(exact_native)]
-    companion_invocations: Invocations,
-    #[cfg(exact_native)]
-    shown_companion: bool,
-    #[cfg(all(exact_native, exact_canvas_draw))]
-    pub(super) canvas_previous: Option<(u64, u64)>,
+    expected: BTreeMap<Node, (u32, DialogPhase)>,
     #[cfg(debug_assertions)]
     #[cfg(exact_native)]
     work: [usize; 2],
     #[cfg(debug_assertions)]
     delivery_work: std::cell::Cell<[usize; 6]>,
+    #[cfg(all(exact_native, debug_assertions))]
+    close_stack_reads: Cell<usize>,
+    #[cfg(debug_assertions)]
+    #[cfg(exact_native)]
+    navigation_work: Cell<[usize; 4]>,
     #[cfg(debug_assertions)]
     seed_walk: bool,
+    #[cfg(debug_assertions)]
+    seed_ancestor: Option<&'static str>,
 }
 
-#[cfg(exact_native)]
 #[derive(Default)]
+struct PublisherState {
+    publisher: Publisher,
+    flight: Option<DialogFlight>,
+    shown: ShownVisit,
+    #[cfg(exact_native)]
+    invocations: Invocations,
+    acknowledged: Option<Acknowledgement>,
+    #[cfg(exact_native)]
+    held_nodes: BTreeMap<Node, u32>,
+    #[cfg(exact_native)]
+    completed_navigation: BTreeSet<u32>,
+}
+
+#[derive(Default)]
+#[cfg(exact_native)]
 struct Invocations {
     shown: Option<Acknowledgement>,
     current: BTreeMap<Node, Transition>,
-    previous: Option<(u64, InvocationBefore)>,
+    previous: Option<(Acknowledgement, InvocationBefore)>,
 }
 
 // A delta keeps only the rows it replaced. A whole revision can move the old map.
@@ -243,7 +315,7 @@ impl Invocations {
             .shown
             .replace(stamp)
             .filter(|shown| shown.generation == stamp.generation)
-            .map(|shown| (shown.revision, before));
+            .map(|shown| (shown, before));
     }
 
     fn holds(&self, revision: u64) -> bool {
@@ -251,7 +323,7 @@ impl Invocations {
             || self
                 .previous
                 .as_ref()
-                .is_some_and(|(shown, _)| *shown == revision)
+                .is_some_and(|(shown, _)| shown.revision == revision)
     }
 
     fn at(
@@ -265,7 +337,7 @@ impl Invocations {
             *reads += 1;
         }
         match &self.previous {
-            Some((shown, before)) if *shown == revision => match before {
+            Some((shown, before)) if shown.revision == revision => match before {
                 InvocationBefore::Delta(undo) => undo.get(&node).copied().unwrap_or_else(|| {
                     #[cfg(debug_assertions)]
                     {
@@ -280,25 +352,79 @@ impl Invocations {
     }
 }
 
+#[cfg(exact_native)]
+impl PublisherState {
+    fn invocation_at(
+        &self,
+        revision: u64,
+        node: Node,
+        #[cfg(debug_assertions)] reads: &mut usize,
+    ) -> Option<Transition> {
+        let overlay = self
+            .flight
+            .as_ref()
+            .filter(|flight| flight.stamp.revision == revision)
+            .and_then(|flight| {
+                #[cfg(debug_assertions)]
+                {
+                    *reads += 1;
+                }
+                flight
+                    .invocations
+                    .get(&node)
+                    .copied()
+                    .or_else(|| flight.whole.then_some(None))
+            });
+        overlay.unwrap_or_else(|| {
+            (self.invocations.holds(revision)
+                || self
+                    .flight
+                    .as_ref()
+                    .is_some_and(|flight| flight.stamp.revision == revision))
+            .then(|| {
+                self.invocations.at(
+                    revision,
+                    node,
+                    #[cfg(debug_assertions)]
+                    reads,
+                )
+            })
+            .flatten()
+        })
+    }
+}
+
 struct DialogFlight {
     stamp: Acknowledgement,
-    companion: bool,
+    publisher: Publisher,
     #[cfg(debug_assertions)]
     #[cfg(exact_native)]
     excess_work: usize,
     visit: ShownVisit,
     #[cfg(exact_native)]
-    retired: Vec<Node>,
+    retired: Vec<(Node, u32)>,
     #[cfg(exact_native)]
-    commands: Vec<(DialogCommand, NodeKey)>,
+    commands: Vec<(usize, DialogCommand, NodeKey)>,
     #[cfg(exact_native)]
     invocations: BTreeMap<Node, Option<Transition>>,
+    #[cfg(exact_native)]
+    nodes: BTreeMap<Node, Option<u32>>,
+    #[cfg(exact_native)]
+    completed_navigation: BTreeSet<u32>,
     #[cfg(exact_native)]
     whole: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg(exact_native)]
+enum DialogPhase {
+    Open,
+    Closing(Option<(Publisher, u64)>),
+    Dismissed,
+}
+
 #[derive(Clone, Copy)]
+#[cfg(exact_native)]
 struct Transition {
     node: Node,
     generation: u32,
@@ -318,60 +444,6 @@ impl ShownVisit {
 }
 
 impl<S: Answering> Interim<S> {
-    /// Select authored Back before opening the first URL. Returns whether the plan uses it.
-    pub fn select_back_guards(&mut self) -> Result<bool, String> {
-        if self.runner.is_some() {
-            return Err("select Back guards before opening the first URL".into());
-        }
-        if !back_guards_required(&self.plan) {
-            return Ok(false);
-        }
-        if !self.scene.has_live_input_bindings() {
-            return Err("missing links: live input bindings; supply the checked router input bindings for Back guards".into());
-        }
-        if self
-            .dialogs
-            .as_ref()
-            .is_none_or(|carrier| carrier.hooks().guard.is_none())
-        {
-            let publication = self
-                .dialogs
-                .take()
-                .map_or_else(DialogPublication::default, |mut carrier| {
-                    std::mem::take(carrier.publication_mut())
-                });
-            self.dialogs = Some(Box::new(SelectedDialogs::<true>(publication)));
-        }
-        Ok(true)
-    }
-
-    /// Select dialog actions and the plan's authored Back guards before opening.
-    #[cfg(exact_native)]
-    pub fn select_dialog_commands(&mut self) -> Result<bool, String> {
-        let selected = self.select_dialog_actions()?;
-        self.select_back_guards()?;
-        Ok(selected)
-    }
-
-    /// Select only dialog actions for a registry that selects authored Back independently.
-    #[cfg(exact_native)]
-    pub fn select_dialog_actions(&mut self) -> Result<bool, String> {
-        if self.runner.is_some() {
-            return Err("select dialog commands before opening the first URL".into());
-        }
-        let selected = dialog_commands_required(&self.plan);
-        if selected && !self.dialog_commands_selected() {
-            let generation = dialog_generation(self.scene.session())?;
-            self.scene.select_generation(generation)?;
-            self.scene.enable_dialog_popovers();
-            self.dialogs
-                .get_or_insert_with(|| Box::<SelectedDialogs<false>>::default())
-                .publication_mut()
-                .commands = true;
-        }
-        Ok(selected)
-    }
-
     #[doc(hidden)]
     #[cfg(exact_native)]
     pub fn dialog_commands_selected(&self) -> bool {
@@ -380,7 +452,53 @@ impl<S: Answering> Interim<S> {
             .is_some_and(|carrier| carrier.publication().commands)
     }
 
-    /// Give the selected image publisher an acknowledgement scope in this engine.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn dialog_publisher_seeded(&self, check: &str) -> bool {
+        #[cfg(all(exact_native, debug_assertions))]
+        return self.dialog_publisher_seed == Some(check);
+        #[cfg(not(all(exact_native, debug_assertions)))]
+        {
+            let _ = check;
+            false
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    #[cfg(exact_native)]
+    pub fn seed_dialog_publisher(&mut self, check: &'static str) {
+        self.dialog_publisher_seed = Some(check);
+        if matches!(
+            check,
+            "numeric ancestor" | "covered ancestor" | "inert guard"
+        ) {
+            if let Some(carrier) = &mut self.dialogs {
+                carrier.publication_mut().seed_ancestor = Some(check);
+            }
+        }
+        if let Some(scope) = self
+            .dialogs
+            .as_ref()
+            .and_then(|carrier| carrier.publication().companion.as_ref())
+            .and_then(Weak::upgrade)
+        {
+            scope.seed_receipt.set(check == "receipt");
+        }
+    }
+
+    #[doc(hidden)]
+    #[inline(always)]
+    #[cfg(exact_native)]
+    pub fn dialog_popover_reader(&self) -> Option<PopoverReader> {
+        let carrier = self.dialogs.as_ref()?;
+        carrier
+            .publication()
+            .commands
+            .then(|| carrier.hooks().popover_reader)
+    }
+
+    /// Each selected companion has a generation of its own, including across reopen.
     #[doc(hidden)]
     pub fn open_companion_dialogs(
         &mut self,
@@ -405,73 +523,73 @@ impl<S: Answering> Interim<S> {
         let generation = dialog_generation(session)?;
         #[cfg(not(exact_native))]
         let generation = 1;
-        if publication
-            .flight
-            .as_ref()
-            .is_some_and(|flight| flight.companion)
-        {
-            publication.flight = None;
-        }
         let companion = Rc::new(CompanionAuthority {
+            session,
             generation,
+            pending: Cell::new(None),
             receipt: Cell::new(None),
             retired: Cell::new(false),
+            #[cfg(debug_assertions)]
+            seed_receipt: Cell::new(false),
         });
-        #[cfg(exact_native)]
-        {
-            publication.companion_invocations = Invocations::default();
-        }
+        publication.image = Some(PublisherState {
+            publisher: companion.publisher(),
+            ..PublisherState::default()
+        });
         publication.companion = Some(Rc::downgrade(&companion));
         Ok(Some(CompanionDialogs(companion)))
     }
 
     #[doc(hidden)]
+    #[inline(always)]
     pub fn owns_companion_dialogs(&self, companion: &CompanionDialogs) -> bool {
-        self.dialogs
-            .as_ref()
-            .and_then(|carrier| carrier.publication().companion.as_ref())
-            .is_some_and(|active| active.as_ptr() == Rc::as_ptr(&companion.0))
+        let Some(carrier) = &self.dialogs else {
+            return false;
+        };
+        let Some(active) = &carrier.publication().companion else {
+            return false;
+        };
+        active.as_ptr() == Rc::as_ptr(&companion.0)
     }
 
     #[doc(hidden)]
-    pub fn with_image_guard<R>(
-        &self,
-        publish: impl FnOnce(Option<&dyn Fn(u32, u32) -> bool>) -> R,
-    ) -> R {
-        let Some((runner, carrier)) = self.runner.as_ref().zip(self.dialogs.as_deref()) else {
-            return publish(None);
-        };
-        let Some(project) = carrier.hooks().image_guard else {
-            return publish(None);
-        };
-        let mut publish = Some(publish);
-        let mut result = None;
-        project(runner, carrier.publication(), &mut |guard| {
-            result = Some(publish.take().unwrap()(Some(guard)));
-        });
-        result.unwrap()
+    #[inline(always)]
+    pub fn image_guard(&self) -> Option<ImageGuard<S>> {
+        self.runner.as_ref()?;
+        self.dialogs.as_deref()?.hooks().image_guard
     }
 
-    /// Publish the base companion's visit with the revision that carries it.
+    /// Publish the base companion's guard with its own revision.
     #[doc(hidden)]
     #[cfg(not(exact_native))]
     pub fn publish_companion_back<R>(
         &mut self,
+        scope: &CompanionDialogs,
         back: Option<(u32, u32)>,
         publish: impl FnOnce(bool) -> Result<(R, Option<Acknowledgement>), String>,
     ) -> Result<R, String> {
-        self.reconcile_companion_dialogs();
-        let carrier = self.dialogs.as_mut().unwrap();
-        let read = carrier.hooks().guard;
-        let publication = carrier.publication_mut();
-        let visit = publication.read_visit(self.runner.as_ref().unwrap(), self.at.top, back, read);
-        let free = publication.flight.is_none();
-        let (revision, stamp) = publish(free && publication.shown.conflicts_with(visit))?;
+        let publisher = scope.0.publisher();
+        let reconcile = self.dialogs.as_ref().unwrap().hooks().reconcile;
+        reconcile(self, publisher);
+        if !self.owns_companion_dialogs(scope) || scope.retired() {
+            return Err("use the selected image publisher for Back".into());
+        }
+        let visit = self.read_published_visit(back);
+        let state = self
+            .dialogs
+            .as_mut()
+            .unwrap()
+            .publication_mut()
+            .state_mut(publisher)
+            .ok_or("use the selected image publisher for Back")?;
+        let free = state.flight.is_none();
+        let (revision, stamp) = publish(free && state.shown.conflicts_with(visit))?;
         if let Some(stamp) = stamp.filter(|_| free) {
-            publication.flight = Some(DialogFlight {
+            scope.0.pending.set(Some(stamp));
+            state.flight = Some(DialogFlight {
                 stamp,
+                publisher,
                 visit,
-                companion: true,
             });
         }
         Ok(revision)
@@ -479,28 +597,53 @@ impl<S: Answering> Interim<S> {
 
     #[doc(hidden)]
     #[cfg(exact_native)]
-    pub fn prepare_companion_dialogs(&mut self, scene: &DialogScene<'_>) -> Option<DialogBatch> {
-        let hooks = self.dialogs.as_ref()?.hooks();
-        let (reconcile, prepare, read) = (hooks.reconcile, hooks.prepare, hooks.guard);
-        reconcile(self);
-        let publication = self.dialogs.as_mut()?.publication_mut();
-        let runner = self.runner.as_ref()?;
-        publication.flight.is_none().then(|| {
-            let visit = publication.read_visit(runner, self.at.top, scene.back, read);
-            prepare(publication, runner, scene, visit)
-        })
+    pub fn run_image_input(&mut self, scope: Option<&CompanionDialogs>) -> Verdict {
+        let publisher = match scope {
+            Some(scope) if self.owns_companion_dialogs(scope) && !scope.retired() => {
+                scope.0.publisher()
+            }
+            Some(_) => return Verdict::StaleGeneration,
+            None => return Verdict::OutOfOrder,
+        };
+        self.run_posted(Self::input_event, publisher)
     }
 
     #[doc(hidden)]
     #[cfg(exact_native)]
+    pub fn prepare_companion_dialogs(
+        &mut self,
+        scope: &CompanionDialogs,
+        scene: &DialogScene<'_>,
+    ) -> Option<DialogBatch> {
+        if !self.owns_companion_dialogs(scope) {
+            return None;
+        }
+        let publisher = scope.0.publisher();
+        let hooks = self.dialogs.as_ref()?.hooks();
+        let (reconcile, prepare) = (hooks.reconcile, hooks.prepare);
+        reconcile(self, publisher);
+        let visit = self.read_published_visit(scene.back);
+        let publication = self.dialogs.as_mut()?.publication_mut();
+        let runner = self.runner.as_ref()?;
+        publication
+            .state(publisher)?
+            .flight
+            .is_none()
+            .then(|| prepare(publication, publisher, runner, scene, visit))
+    }
+
+    #[doc(hidden)]
+    #[inline(always)]
+    #[cfg(exact_native)]
     pub fn publish_companion_dialogs(
         &mut self,
+        scope: &CompanionDialogs,
         scene: &DialogScene<'_>,
         delta: Option<DialogDelta<'_>>,
         batch: DialogBatch,
     ) {
         if let Some(carrier) = &self.dialogs {
-            (carrier.hooks().register)(self, scene, delta, batch);
+            (carrier.hooks().register)(self, scope, scene, delta, batch);
         }
     }
 
@@ -515,37 +658,42 @@ impl<S: Answering> Interim<S> {
         else {
             return Vec::new();
         };
-        if scope.receipt.get() != Some((shown, DialogReceipt::Applied)) {
+        let Some(pending) = scope.pending.get() else {
+            return Vec::new();
+        };
+        if shown.session != scope.session
+            || (Publisher::Image(shown.generation) != scope.publisher()
+                && !self.dialog_publisher_seeded("release"))
+            || pending.revision != shown.revision
+            || scope.receipt.get() != Some((pending, DialogReceipt::Applied))
+        {
             return Vec::new();
         }
-        scope.receipt.set(None);
-        self.settle_dialog_publication(shown, DialogReceipt::Applied)
+        self.settle_dialog_publication(scope.publisher(), pending, DialogReceipt::Applied)
     }
 
-    #[cfg(exact_native)]
     pub(super) fn acknowledge_dialog_scene(
         &mut self,
+        publisher: Publisher,
         shown: Acknowledgement,
         receipt: DialogReceipt,
     ) -> Result<Vec<DialogCommand>, Verdict> {
-        match self.scene.acknowledge(shown) {
-            Verdict::Accepted => Ok(self.settle_dialog_publication(shown, receipt)),
+        match self.acknowledge_scene_revision(publisher, shown) {
+            Verdict::Accepted => Ok(self.settle_dialog_publication(publisher, shown, receipt)),
             verdict => Err(verdict),
         }
     }
 
-    #[cfg(all(exact_native, exact_canvas_draw))]
-    pub(super) fn canvas_owns_dialog_publication(&self) -> bool {
-        self.draw_surfaces.is_some() && self.dialogs.is_some()
-    }
-
-    #[cfg(all(exact_native, exact_canvas_draw))]
+    #[cfg(exact_canvas_draw)]
+    #[cfg(exact_native)]
     pub(super) fn has_dialog_commands_pending(&self) -> bool {
         self.dialog_commands_selected()
-            && self
-                .runner
-                .as_ref()
-                .is_some_and(|runner| !runner.dialog_commands().is_empty())
+            && self.runner.as_ref().is_some_and(|runner| {
+                runner
+                    .dialog_commands()
+                    .1
+                    .is_some_and(|commands| !commands.is_empty())
+            })
     }
 
     #[doc(hidden)]
@@ -568,6 +716,15 @@ impl<S: Answering> Interim<S> {
 
     /// Counts command checks, expectation updates, removals, invocation row operations,
     /// guard candidates and their ancestor visits, including failed attempts.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    #[cfg(exact_native)]
+    pub fn take_image_navigation_work(&self) -> [usize; 4] {
+        self.dialogs.as_ref().map_or([0; 4], |carrier| {
+            carrier.publication().navigation_work.take()
+        })
+    }
+
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn take_dialog_delivery_work(&mut self) -> [usize; 6] {
@@ -596,58 +753,30 @@ impl<S: Answering> Interim<S> {
         self.runner.as_mut().unwrap().take_dialog_calls()
     }
 
-    fn walk_with_back_guard(&self, runner: &Runner<S>, facts: &Facts) -> Result<Tables, String> {
-        let guard = guard_reader(Some(runner), self.dialogs.as_deref());
-        self.scene.walk(
-            runner.kernel(),
-            &Facts {
-                back_guard: guard.as_ref().map(|read| read as &dyn Fn(u32, u32) -> bool),
-                ..*facts
-            },
-        )
-    }
-
-    fn next_with_back_guard(
-        runner: &Runner<S>,
-        carrier: &dyn DialogCarrier<S>,
-        host: &mut host::Host,
-        facts: &Facts,
+    fn publish_dialog_commands<const BACK: bool>(
+        &mut self,
+        publisher: Publisher,
     ) -> Result<Option<Revision>, String> {
-        let guard = guard_reader(Some(runner), Some(carrier));
-        host.next(
-            runner.kernel(),
-            &Facts {
-                back_guard: guard.as_ref().map(|read| read as &dyn Fn(u32, u32) -> bool),
-                ..*facts
-            },
-        )
-    }
-
-    fn publish_dialog_commands<const BACK: bool>(&mut self) -> Result<Option<Revision>, String> {
-        let next: Option<GuardedNext<S>> = if BACK {
-            Some(Self::next_with_back_guard)
-        } else {
-            None
-        };
+        let next: Option<GuardedNext<S>> = BACK.then_some(next_with_back_guard);
         let revision = self.next_scene_revision(next)?;
-        self.reconcile_companion_dialogs();
-        let Some(runner) = &self.runner else {
+        let Some(_runner) = &self.runner else {
             return Ok(revision);
         };
-        let carrier = self.dialogs.as_mut().unwrap();
-        let read = carrier.hooks().guard;
-        let publication = carrier.publication_mut();
-        if publication.flight.is_some() {
+        let publication = self.dialogs.as_ref().unwrap().publication();
+        if publication
+            .state(publisher)
+            .is_none_or(|state| state.flight.is_some())
+        {
             return Ok(revision);
         }
         let snapshot = self.scene.snapshot();
-        let back = read.and_then(|_| {
-            snapshot
-                .entry(self.at.top)
-                .filter(|entry| entry.back_guarded() && !snapshot.inert(entry.node))
-                .map(|entry| (entry.node, entry.outlet))
-        });
-        let visit = publication.read_visit(runner, self.at.top, back, read);
+        let back = BACK
+            .then(|| snapshot.entry(self.at.top))
+            .flatten()
+            .filter(|entry| entry.back_guarded() && !snapshot.inert(entry.node))
+            .map(|entry| (entry.node, entry.outlet));
+        let visit = self.read_published_visit(back);
+        let publication = self.dialogs.as_mut().unwrap().publication_mut();
         #[cfg(exact_native)]
         let facts = DialogScene {
             generation_of_dialog: &|node| dialog_node(snapshot, node),
@@ -656,11 +785,17 @@ impl<S: Answering> Interim<S> {
             back,
         };
         #[cfg(exact_native)]
-        let batch = publication.prepare(runner, &facts, visit);
+        let batch = publication.prepare(publisher, _runner, &facts, visit);
+        #[cfg(exact_native)]
+        let commands_end = batch.commands_end;
         #[cfg(exact_native)]
         let effect = batch.needs_revision();
         #[cfg(not(exact_native))]
-        let effect = publication.shown.conflicts_with(visit);
+        let effect = publication
+            .state(publisher)
+            .unwrap()
+            .shown
+            .conflicts_with(visit);
         let effect_only = revision.is_none() && effect;
         let revision = match revision {
             None if effect_only => Some(self.scene.effect_revision()?),
@@ -670,10 +805,10 @@ impl<S: Answering> Interim<S> {
         if let Some(revision) = &revision {
             let h = revision.header;
             let stamp = Acknowledgement::new(h.session, h.revision, h.generation);
-            publication.flight = Some(DialogFlight {
+            publication.state_mut(publisher).unwrap().flight = Some(DialogFlight {
                 stamp,
+                publisher,
                 visit,
-                companion: false,
             });
         }
         #[cfg(exact_native)]
@@ -696,18 +831,23 @@ impl<S: Answering> Interim<S> {
                         r.key as Node,
                         r.table == Table::Node as u32 || r.table == Table::Dialog as u32,
                         r.table == Table::Node as u32 || r.table == Table::Invocation as u32,
+                        r.table == Table::Node as u32,
                     )
                 }),
+                nodes: &mut revision.nodes.iter().map(|row| (row.node, row.generation)),
                 invocations: &mut revision
                     .invocations
                     .iter()
                     .map(|r| (r.node, r.target, r.command)),
             };
-            publication.register(&facts, delta, batch, false);
+            publication.register(&facts, delta, batch);
         }
         #[cfg(exact_native)]
         if publication.commands {
-            self.runner.as_mut().unwrap().release_dialog_commands();
+            self.runner
+                .as_mut()
+                .unwrap()
+                .release_dialog_commands_before(commands_end);
         }
         Ok(revision)
     }
@@ -715,17 +855,39 @@ impl<S: Answering> Interim<S> {
     #[cfg(exact_native)]
     fn register_dialog_publication(
         &mut self,
+        scope: &CompanionDialogs,
         scene: &DialogScene<'_>,
         delta: Option<DialogDelta<'_>>,
         batch: DialogBatch,
     ) {
+        if !self.owns_companion_dialogs(scope)
+            || batch.publisher != scope.0.publisher()
+            || scope.0.pending.get().is_some()
+        {
+            return;
+        }
+        if let Some(delta) = &delta {
+            if delta.stamp.generation != scope.generation()
+                || delta.stamp.session != scope.0.session
+            {
+                return;
+            }
+            scope.0.pending.set(Some(delta.stamp));
+        }
+        let seed = self.dialog_publisher_seeded("batch cut");
         let publication = self.dialogs.as_mut().unwrap().publication_mut();
         let runner = self.runner.as_mut().unwrap();
+        let (released, _) = runner.dialog_commands();
+        let commands_end = batch.commands_end;
         if let Some(delta) = delta {
-            publication.register(scene, delta, batch, true);
+            let mut batch = batch;
+            batch
+                .commands
+                .retain(|(position, _, _)| *position >= released);
+            publication.register(scene, delta, batch);
         }
         if publication.commands {
-            runner.release_dialog_commands();
+            runner.release_dialog_commands_before(if seed { usize::MAX } else { commands_end });
         }
     }
 
@@ -734,142 +896,146 @@ impl<S: Answering> Interim<S> {
         self.at.top
     }
 
-    fn reconcile_companion_dialogs(&mut self) {
+    fn reconcile_companion_dialogs(&mut self, publisher: Publisher) {
         let publication = self.dialogs.as_ref().unwrap().publication();
         let pending = publication
-            .flight
+            .companion
             .as_ref()
-            .filter(|flight| flight.companion)
-            .and_then(
-                |flight| match publication.companion.as_ref().and_then(Weak::upgrade) {
-                    Some(companion) => companion.receipt.take(),
-                    None => Some((flight.stamp, DialogReceipt::Refused)),
-                },
-            );
+            .and_then(Weak::upgrade)
+            .filter(|scope| scope.publisher() == publisher)
+            .and_then(|scope| scope.receipt.get());
         if let Some((stamp, receipt)) = pending {
-            self.settle_selected_dialogs(stamp, receipt);
+            #[cfg(exact_native)]
+            if receipt == DialogReceipt::Applied && !self.dialog_publisher_seeded("applied batch") {
+                return;
+            }
+            self.settle_selected_dialogs(publisher, stamp, receipt);
         }
-    }
-
-    pub(super) fn follow_back(&mut self) -> Option<Verdict> {
-        let hooks = self.dialogs.as_ref()?.hooks();
-        let dispatch = hooks.back;
-        (hooks.reconcile)(self);
-        dispatch?(self)
-    }
-
-    fn dispatch_dialog_back(&mut self) -> Option<Verdict> {
-        let carrier = self.dialogs.as_ref()?;
-        let reader = carrier.hooks().guard?;
-        let publication = carrier.publication();
-        let shown = publication.shown;
-        let runner = self.runner.as_ref()?;
-        let facts = self.at.scene_facts();
-        #[cfg(exact_native)]
-        let pressed = |id| {
-            runner
-                .handlers_of(id)
-                .contains(&exact_plan::EventKind::Press)
-        };
-        #[cfg(exact_native)]
-        let facts = Facts {
-            pressed: Some(&pressed),
-            ..facts
-        };
-        let live = self
-            .scene
-            .live_navigation_binding(self.at.top, runner.kernel(), &facts)
-            .and_then(|(entry, outlet)| reader(runner, entry, outlet, publication));
-        if shown.conflicts_with(ShownVisit {
-            id: self.at.top,
-            guard: live,
-        }) {
-            return Some(Verdict::Dropped);
-        }
-        let (_, id, _) = live?;
-        let runner = self.runner.as_mut()?;
-        Some(committed(
-            &mut self.at.refusal,
-            runner.dispatch(id, Raw::Press),
-        ))
     }
 
     fn discard_replayed_dialogs(&mut self) {
         let dialogs = self.dialogs.as_mut().unwrap().publication_mut();
-        dialogs.flight = None;
+        #[cfg(exact_native)]
+        if !dialogs.commands {
+            let generation =
+                dialog_generation(self.scene.session()).expect("a new replay generation");
+            self.scene.restart_generation(generation);
+        }
+        #[cfg(exact_native)]
+        if let Some(runner) = &mut self.runner {
+            runner.release_dialog_commands();
+            runner.top_layer(&[]);
+        }
         if let Some(companion) = dialogs.companion.take().and_then(|scope| scope.upgrade()) {
             companion.retired.set(true);
         }
         #[cfg(exact_native)]
-        {
-            if let Some(runner) = &mut self.runner {
-                runner.release_dialog_commands();
-                runner.top_layer(&[]);
-            }
-            dialogs.expected_open.clear();
-            dialogs.ordinary_invocations = Invocations::default();
-            dialogs.companion_invocations = Invocations::default();
-            dialogs.shown_companion = false;
-            #[cfg(exact_canvas_draw)]
-            {
-                dialogs.canvas_previous = None;
-            }
-        }
-        dialogs.shown = ShownVisit::default();
+        dialogs.expected.clear();
+        dialogs.core = PublisherState {
+            publisher: dialogs.core.publisher,
+            ..PublisherState::default()
+        };
+        dialogs.image = None;
         self.scene.republish_after_replay();
     }
 
     pub(super) fn settle_dialog_publication(
         &mut self,
+        publisher: Publisher,
         shown: Acknowledgement,
         receipt: DialogReceipt,
     ) -> Vec<DialogCommand> {
         let Some(carrier) = &self.dialogs else {
             return Vec::new();
         };
-        (carrier.hooks().settle)(self, shown, receipt)
+        (carrier.hooks().settle)(self, publisher, shown, receipt)
     }
 
     fn settle_selected_dialogs(
         &mut self,
+        publisher: Publisher,
         shown: Acknowledgement,
         receipt: DialogReceipt,
     ) -> Vec<DialogCommand> {
         let dialogs = self.dialogs.as_mut().unwrap().publication_mut();
-        let Some(flight) = dialogs.flight.take_if(|flight| flight.stamp == shown) else {
+        let scope = dialogs
+            .companion
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .filter(|scope| scope.publisher() == publisher);
+        #[cfg(exact_native)]
+        let commands = dialogs.commands;
+        let Some(state) = dialogs.state_mut(publisher) else {
             return Vec::new();
         };
+        let Some(flight) = state
+            .flight
+            .take_if(|flight| flight.publisher == publisher && flight.stamp == shown)
+        else {
+            return Vec::new();
+        };
+        if let Some(scope) = scope {
+            scope.pending.set(None);
+            scope.receipt.set(None);
+        }
         if matches!(receipt, DialogReceipt::Refused) {
             return Vec::new();
         }
-        dialogs.shown = flight.visit;
+        state.shown = flight.visit;
+        state.acknowledged = Some(shown);
         #[cfg(not(exact_native))]
         return Vec::new();
         #[cfg(exact_native)]
         {
-            dialogs.shown_companion = flight.companion;
-            for node in flight.retired {
-                dialogs.expected_open.remove(&node);
-            }
-            if dialogs.commands {
-                let invocations = if flight.companion {
-                    &mut dialogs.companion_invocations
+            #[cfg(debug_assertions)]
+            let navigation_updates = flight.nodes.len()
+                + if flight.whole {
+                    state.held_nodes.len()
                 } else {
-                    &mut dialogs.ordinary_invocations
+                    0
                 };
+            state.completed_navigation = flight.completed_navigation;
+            if flight.whole {
+                state.held_nodes.clear();
+            }
+            for (node, generation) in flight.nodes {
+                if let Some(generation) = generation {
+                    state.held_nodes.insert(node, generation);
+                } else {
+                    state.held_nodes.remove(&node);
+                }
+            }
+            if commands {
+                let invocations = &mut state.invocations;
+                #[cfg(debug_assertions)]
+                let rows = flight.invocations.len()
+                    + invocations
+                        .previous
+                        .as_ref()
+                        .map_or(0, |(_, before)| match before {
+                            InvocationBefore::Delta(undo) => undo.len(),
+                            InvocationBefore::Whole(whole) => whole.len(),
+                        });
+                invocations.acknowledge(shown, flight.whole, flight.invocations);
                 #[cfg(debug_assertions)]
                 dialogs.delivery_work.update(|mut work| {
-                    work[3] += flight.invocations.len()
-                        + invocations
-                            .previous
-                            .as_ref()
-                            .map_or(0, |(_, before)| match before {
-                                InvocationBefore::Delta(undo) => undo.len(),
-                                InvocationBefore::Whole(whole) => whole.len(),
-                            });
+                    work[3] += rows;
                     work
                 });
-                invocations.acknowledge(shown, flight.whole, flight.invocations);
+            }
+            #[cfg(debug_assertions)]
+            dialogs.navigation_work.update(|mut work| {
+                work[1] += navigation_updates;
+                work
+            });
+            for (node, generation) in flight.retired {
+                if dialogs
+                    .expected
+                    .get(&node)
+                    .is_some_and(|entry| entry.0 == generation)
+                {
+                    dialogs.expected.remove(&node);
+                }
             }
             if matches!(receipt, DialogReceipt::Silent) {
                 return Vec::new();
@@ -882,90 +1048,158 @@ impl<S: Answering> Interim<S> {
             flight
                 .commands
                 .into_iter()
-                .filter_map(|(command, key)| {
+                .filter_map(|(_, command, key)| {
                     let open = command.action == DialogAction::ShowModal;
-                    if (dialogs.expected_open.get(&command.target) == Some(&key.generation)) == open
-                    {
+                    if dialogs.is_open(command.target, key.generation) == open {
                         return None;
                     }
-                    dialogs.advance(Transition {
-                        node: command.target,
-                        generation: key.generation,
-                        open,
-                    });
+                    let stamp = Some((publisher, shown.revision));
+                    if !open {
+                        if let Some(runner) = &self.runner {
+                            #[cfg(debug_assertions)]
+                            let reads = Cell::new(flight.excess_work);
+                            for (node, generation) in runner.presented_above(
+                                key,
+                                #[cfg(debug_assertions)]
+                                &reads,
+                            ) {
+                                dialogs.advance(
+                                    Transition {
+                                        node,
+                                        generation,
+                                        open,
+                                    },
+                                    stamp,
+                                );
+                            }
+                            #[cfg(debug_assertions)]
+                            dialogs.close_stack_reads.update(|n| n + reads.get());
+                        }
+                    }
+                    dialogs.advance(
+                        Transition {
+                            node: command.target,
+                            generation: key.generation,
+                            open,
+                        },
+                        stamp,
+                    );
                     Some(command)
                 })
                 .collect()
         }
     }
 
+    #[doc(hidden)]
+    #[cfg(all(exact_native, debug_assertions))]
+    pub fn take_close_stack_reads(&self) -> usize {
+        self.dialogs
+            .as_ref()
+            .unwrap()
+            .publication()
+            .close_stack_reads
+            .take()
+    }
+
+    #[cfg(exact_canvas_draw)]
+    #[cfg(exact_native)]
+    pub(super) fn canvas_invocation_at(&self, revision: u64, node: Node) -> bool {
+        let Some(state) = self
+            .dialogs
+            .as_ref()
+            .and_then(|carrier| carrier.publication().state(Publisher::Canvas))
+        else {
+            return false;
+        };
+        state
+            .invocation_at(
+                revision,
+                node,
+                #[cfg(debug_assertions)]
+                &mut 0,
+            )
+            .is_some()
+    }
+
     #[cfg(exact_native)]
     fn observe_dialog_event(
         &mut self,
+        publisher: Publisher,
         target: Target,
         kind: NativeEvent,
         request: u64,
         value: String,
     ) -> Verdict {
+        if !self.accepts_input_publisher(publisher) {
+            return Verdict::OutOfOrder;
+        }
         if !matches!(kind, NativeEvent::Activate | NativeEvent::Close)
             || !self.dialogs.as_ref().unwrap().publication().commands
         {
             return self.dispatch_native(target, kind, request, value);
         }
-        self.reconcile_companion_dialogs();
+        let publisher = if self.dialog_publisher_seeded("lookup") {
+            Publisher::Ordinary
+        } else {
+            publisher
+        };
+        self.reconcile_companion_dialogs(publisher);
         let dialogs = self.dialogs.as_ref().unwrap().publication();
-        let displayed = dialogs.invocation_base(dialogs.shown_companion);
-        let flight = dialogs.flight.as_ref().filter(|flight| {
-            flight.stamp.revision == target.revision
-                && (flight.companion == dialogs.shown_companion
-                    || !displayed.holds(target.revision))
+        let Some(state) = dialogs.state(publisher) else {
+            return Verdict::Dropped;
+        };
+        let invocations = &state.invocations;
+        let flight = state.flight.as_ref().filter(|flight| {
+            flight.publisher == publisher && flight.stamp.revision == target.revision
         });
-        let invocations = flight.map_or(displayed, |flight| {
-            dialogs.invocation_base(flight.companion)
-        });
-        if kind == NativeEvent::Activate && flight.is_none() && !invocations.holds(target.revision)
-        {
+        let dismissal = (kind == NativeEvent::Close)
+            .then(|| dialogs.expected.get(&target.node).copied())
+            .flatten();
+        let completes_command = dismissal
+            == Some((
+                target.generation,
+                DialogPhase::Closing(Some((publisher, target.revision))),
+            ));
+        let held = flight.is_some() || invocations.holds(target.revision);
+        #[cfg(debug_assertions)]
+        if !held && kind == NativeEvent::Close {
+            dialogs.delivery_work.update(|mut work| {
+                work[3] += 1;
+                work
+            });
+        }
+        if !held && !completes_command {
             self.at.refusal = Some(format!(
-                "native Activate revision {} is retired or was never published. Post a target from a held revision.",
+                "native {kind:?} revision {} is retired or was never published. Post a target from a held revision.",
                 target.revision,
             ));
             return Verdict::Dropped;
         }
+        if kind == NativeEvent::Close {
+            if dismissal == Some((target.generation, DialogPhase::Dismissed))
+                && !self.dialog_publisher_seeded("dismissal")
+            {
+                return Verdict::Dropped;
+            }
+            let verdict = self.dispatch_native(target, kind, request, value);
+            let dialogs = self.dialogs.as_mut().unwrap().publication_mut();
+            // The platform has dismissed the dialog even if the authored turn refuses.
+            if dialogs.is_open(target.node, target.generation) {
+                dialogs.count_transition();
+            }
+            dialogs
+                .expected
+                .insert(target.node, (target.generation, DialogPhase::Dismissed));
+            return verdict;
+        }
         #[cfg(debug_assertions)]
         let mut reads = 0;
-        let transition = match kind {
-            NativeEvent::Activate => {
-                let overlay = flight.and_then(|flight| {
-                    #[cfg(debug_assertions)]
-                    {
-                        reads += 1;
-                    }
-                    flight
-                        .invocations
-                        .get(&target.node)
-                        .copied()
-                        .or_else(|| flight.whole.then_some(None))
-                });
-                overlay.unwrap_or_else(|| {
-                    invocations.at(
-                        target.revision,
-                        target.node,
-                        #[cfg(debug_assertions)]
-                        &mut reads,
-                    )
-                })
-            }
-            NativeEvent::Close
-                if dialogs.expected_open.get(&target.node) == Some(&target.generation) =>
-            {
-                Some(Transition {
-                    node: target.node,
-                    generation: target.generation,
-                    open: false,
-                })
-            }
-            _ => None,
-        };
+        let transition = state.invocation_at(
+            target.revision,
+            target.node,
+            #[cfg(debug_assertions)]
+            &mut reads,
+        );
         #[cfg(debug_assertions)]
         {
             if dialogs.seed_walk && kind == NativeEvent::Activate {
@@ -978,20 +1212,18 @@ impl<S: Answering> Interim<S> {
         }
         let verdict = self.dispatch_native(target, kind, request, value);
         if let Some(transition) = transition {
-            // Dismissal happened on the platform before this turn, even if its handler refuses.
-            let dismissal = kind == NativeEvent::Close;
             let accepted_activation = verdict == Verdict::Accepted
                 && self
                     .runner
                     .as_ref()
                     .and_then(|runner| runner.kernel().node(transition.node))
                     .is_some_and(|node| node.key.generation == transition.generation);
-            if dismissal || accepted_activation {
+            if accepted_activation {
                 self.dialogs
                     .as_mut()
                     .unwrap()
                     .publication_mut()
-                    .advance(transition);
+                    .advance(transition, None);
             }
         }
         verdict
@@ -1012,121 +1244,29 @@ fn dialog_node(snapshot: &exact_scene::Snapshot, node: Node) -> Option<u32> {
     Some(snapshot.item(node)?.node.generation)
 }
 
-#[inline(always)]
-fn guard_reader<'a, S: Answering>(
-    runner: Option<&'a Runner<S>>,
-    carrier: Option<&'a dyn DialogCarrier<S>>,
-) -> Option<impl Fn(u32, u32) -> bool + 'a> {
-    let runner = runner?;
-    let carrier = carrier?;
-    let publication = carrier.publication();
-    let reader = carrier.hooks().guard?;
-    Some(move |node, outlet| reader(runner, node, outlet, publication).is_some())
-}
-
-fn project_image_guard<S: Answering>(
-    runner: &Runner<S>,
-    publication: &DialogPublication,
-    publish: &mut dyn FnMut(&dyn Fn(u32, u32) -> bool),
-) {
-    publish(&|node, outlet| enabled_back_guard(runner, node, outlet, publication).is_some());
-}
-
-fn enabled_back_guard<S: Answering>(
-    runner: &Runner<S>,
-    entry: u32,
-    outlet: u32,
-    _publication: &DialogPublication,
-) -> Option<Guard> {
-    let kernel = runner.kernel();
-    let outlet = kernel.node(outlet)?;
-    let name = outlet
-        .props
-        .str(PropId::NavigationBack)
-        .filter(|name| !name.is_empty())?;
-    let candidates = kernel.find_by_id(name);
-    #[cfg(debug_assertions)]
-    let work = &_publication.delivery_work;
-    #[cfg(debug_assertions)]
-    work.update(|mut counts| {
-        counts[4] += candidates.len();
-        if _publication.seed_walk {
-            counts[4] += kernel.arena().iter_live().count();
-        }
-        counts
-    });
-    // A visit mounted inside another entry of its outlet is covered with that entry.
-    let mut parent = kernel.node(entry)?.parent;
-    while let Some(id) = parent.filter(|&id| id != outlet.id) {
-        #[cfg(debug_assertions)]
-        work.update(|mut counts| {
-            counts[5] += 1;
-            counts
-        });
-        let ancestor = kernel.node(id)?;
-        if ancestor
-            .props
-            .str(PropId::NavigationKey)
-            .is_some_and(|key| key.parse::<u64>().is_ok())
-        {
-            return None;
-        }
-        parent = ancestor.parent;
-    }
-    candidates
-        .into_iter()
-        .filter_map(|key| kernel.node_by_key(key))
-        .filter(|node| {
-            node.props.bool(PropId::Disabled) != Some(true)
-                && runner
-                    .handlers_of(node.id)
-                    .contains(&exact_plan::EventKind::Press)
-        })
-        .filter_map(|node| {
-            let scope =
-                std::iter::successors(Some(node.id), |&id| kernel.node(id)?.parent).find(|&id| {
-                    #[cfg(debug_assertions)]
-                    work.update(|mut counts| {
-                        counts[5] += 1;
-                        counts
-                    });
-                    id == entry
-                        || id == outlet.id
-                        || kernel
-                            .node(id)
-                            .is_some_and(|node| node.props.contains(PropId::NavigationKey))
-                });
-            match scope {
-                Some(id) if id == entry => Some((false, node)),
-                Some(id) if id == outlet.id => Some((true, node)),
-                None => Some((true, node)),
-                _ => None,
-            }
-        })
-        .min_by_key(|(shared, node)| (*shared, node.id))
-        .map(|(_, node)| (entry, node.id, node.key))
-}
-
 impl DialogPublication {
-    fn read_visit<S: Answering>(
-        &self,
-        runner: &Runner<S>,
-        id: u64,
-        binding: Option<(u32, u32)>,
-        read: Option<GuardReader<S>>,
-    ) -> ShownVisit {
-        let guard = binding
-            .zip(read)
-            .and_then(|((node, outlet), read)| read(runner, node, outlet, self));
-        ShownVisit { id, guard }
+    #[cfg(exact_canvas_draw)]
+    pub(super) fn claim_canvas(&mut self) {
+        self.core.publisher = Publisher::Canvas;
     }
 
-    #[cfg(exact_native)]
-    fn invocation_base(&self, companion: bool) -> &Invocations {
-        if companion {
-            &self.companion_invocations
+    fn state(&self, publisher: Publisher) -> Option<&PublisherState> {
+        if matches!(publisher, Publisher::Image(_)) {
+            self.image
+                .as_ref()
+                .filter(|state| state.publisher == publisher)
         } else {
-            &self.ordinary_invocations
+            (self.core.publisher == publisher).then_some(&self.core)
+        }
+    }
+
+    fn state_mut(&mut self, publisher: Publisher) -> Option<&mut PublisherState> {
+        if matches!(publisher, Publisher::Image(_)) {
+            self.image
+                .as_mut()
+                .filter(|state| state.publisher == publisher)
+        } else {
+            (self.core.publisher == publisher).then_some(&mut self.core)
         }
     }
 
@@ -1138,50 +1278,55 @@ impl DialogPublication {
     #[cfg(exact_native)]
     fn prepare<S: Answering>(
         &mut self,
+        publisher: Publisher,
         runner: &Runner<S>,
         scene: &DialogScene<'_>,
         visit: ShownVisit,
     ) -> DialogBatch {
-        let rows = if self.commands {
+        let (first, rows) = if self.commands {
             runner.dialog_commands()
         } else {
-            &[]
+            (0, None)
         };
+        let count = rows.map_or(0, |rows| rows.len());
         #[cfg(debug_assertions)]
         {
-            self.work[0] += rows.len();
+            self.work[0] += count;
         }
         let commands: Vec<_> = rows
-            .iter()
-            .filter_map(|&(target, key, action)| {
-                ((scene.generation_of_dialog)(target) == Some(key.generation))
-                    .then_some((DialogCommand { target, action }, key))
+            .into_iter()
+            .flatten()
+            .zip(first..)
+            .filter_map(|(&(target, key, action), position)| {
+                ((scene.generation_of_dialog)(target) == Some(key.generation)).then_some((
+                    position,
+                    DialogCommand { target, action },
+                    key,
+                ))
             })
             .collect();
-        let effect = commands.iter().any(|(command, key)| {
-            (self.expected_open.get(&command.target) == Some(&key.generation))
+        let effect = commands.iter().any(|(_, command, key)| {
+            self.is_open(command.target, key.generation)
                 != (command.action == DialogAction::ShowModal)
         });
+        let shown = self.state(publisher).expect("registered publisher").shown;
         DialogBatch {
+            publisher,
             commands,
-            effect: effect || self.shown.conflicts_with(visit),
+            commands_end: first + count,
+            effect: effect || shown.conflicts_with(visit),
             visit,
         }
     }
 
     #[cfg(exact_native)]
-    fn register(
-        &mut self,
-        scene: &DialogScene<'_>,
-        delta: DialogDelta<'_>,
-        batch: DialogBatch,
-        companion: bool,
-    ) {
+    fn register(&mut self, scene: &DialogScene<'_>, delta: DialogDelta<'_>, batch: DialogBatch) {
         let DialogDelta {
             stamp,
             whole,
             effect_only: _effect_only,
             removals,
+            nodes,
             invocations,
         } = delta;
         #[cfg(debug_assertions)]
@@ -1190,7 +1335,7 @@ impl DialogPublication {
             self.delivery_work.update(|mut work| {
                 work[2] += removals.len()
                     + if whole {
-                        self.expected_open.len()
+                        self.expected.len()
                     } else {
                         removals.len()
                     };
@@ -1202,40 +1347,81 @@ impl DialogPublication {
         let mut transitions = BTreeMap::new();
         if whole {
             retired.extend(
-                self.expected_open
+                self.expected
                     .iter()
-                    .filter_map(|(&node, &generation)| {
-                        ((scene.generation_of_dialog)(node) != Some(generation)).then_some(node)
+                    .filter_map(|(&node, &(generation, _))| {
+                        ((scene.generation_of_dialog)(node) != Some(generation))
+                            .then_some((node, generation))
                     }),
             );
         }
-        for (node, dialog, invocation) in removals {
+        let navigation = self.navigation
+            && (matches!(batch.publisher, Publisher::Image(_))
+                || (self.back && batch.publisher == Publisher::Ordinary));
+        let mut node_changes = BTreeMap::new();
+        #[cfg(debug_assertions)]
+        if navigation {
+            self.navigation_work.update(|mut work| {
+                work[0] += nodes.len() + removals.len();
+                work
+            });
+        }
+        for (node, dialog, invocation, removed) in removals {
+            if navigation && removed {
+                node_changes.insert(node, None);
+            }
             if !whole && dialog {
-                retired.push(node);
+                if let Some(&(generation, _)) = self.expected.get(&node) {
+                    retired.push((node, generation));
+                }
             }
             if invocation {
                 transitions.insert(node, None);
             }
+        }
+        if navigation {
+            node_changes.extend(nodes.map(|(node, generation)| (node, Some(generation))));
         }
         transitions.extend(
             invocations.map(|(node, target, command)| {
                 (node, Transition::invocation(scene, target, command))
             }),
         );
-        self.flight = Some(DialogFlight {
+        #[cfg(debug_assertions)]
+        let excess_work = if self.seed_walk {
+            (scene.count_rows)()
+        } else {
+            0
+        };
+        let state = self
+            .state_mut(batch.publisher)
+            .expect("registered publisher");
+        state.flight = Some(DialogFlight {
             stamp,
             visit: batch.visit,
             retired,
             commands: batch.commands,
             invocations: transitions,
+            nodes: node_changes,
+            completed_navigation: BTreeSet::new(),
             whole,
-            companion,
+            publisher: batch.publisher,
             #[cfg(debug_assertions)]
-            excess_work: if self.seed_walk {
-                (scene.count_rows)()
-            } else {
-                0
-            },
+            excess_work,
+        });
+    }
+
+    #[cfg(exact_native)]
+    fn is_open(&self, node: Node, generation: u32) -> bool {
+        self.expected.get(&node) == Some(&(generation, DialogPhase::Open))
+    }
+
+    #[cfg(exact_native)]
+    fn count_transition(&self) {
+        #[cfg(debug_assertions)]
+        self.delivery_work.update(|mut work| {
+            work[1] += 1;
+            work
         });
     }
 
@@ -1247,16 +1433,14 @@ impl DialogPublication {
             generation,
             open,
         }: Transition,
+        command: Option<(Publisher, u64)>,
     ) {
-        #[cfg(debug_assertions)]
-        self.delivery_work.update(|mut work| {
-            work[1] += 1;
-            work
-        });
+        self.count_transition();
         if open {
-            self.expected_open.insert(node, generation);
-        } else if self.expected_open.get(&node) == Some(&generation) {
-            self.expected_open.remove(&node);
+            self.expected.insert(node, (generation, DialogPhase::Open));
+        } else if self.is_open(node, generation) {
+            self.expected
+                .insert(node, (generation, DialogPhase::Closing(command)));
         }
     }
 }
@@ -1288,11 +1472,7 @@ macro_rules! dialog_commands {
             shown: Acknowledgement,
         ) -> Result<Vec<DialogCommand>, Verdict> {
             let engine = self.interim();
-            #[cfg(exact_canvas_draw)]
-            if engine.canvas_owns_dialog_publication() {
-                return Err(Verdict::OutOfOrder);
-            }
-            engine.acknowledge_dialog_scene(shown, DialogReceipt::Applied)
+            engine.acknowledge_dialog_scene(Publisher::Ordinary, shown, DialogReceipt::Applied)
         }
 
         fn set_presented_dialogs(&mut self, open: &[Node]) {
@@ -1308,44 +1488,8 @@ dialog_commands!(impl<S: Answering> DialogCommands for Calling<S>);
 #[cfg(exact_native)]
 dialog_commands!(impl<const INPUTS: bool> DialogCommands for Selected<INPUTS>);
 
-#[cfg(exact_native)]
-impl<S: Answering> Interim<S> {
-    /// Consume a navigation observation against the image publisher's own scene.
-    #[doc(hidden)]
-    pub fn run_image_navigation(
-        &mut self,
-        admit: impl FnOnce(&Self, &Observation, &[u8]) -> Verdict,
-    ) -> Option<Verdict> {
-        use exact_scene::{Observed, Phase};
-
-        if !matches!(
-            self.at.queue.front(),
-            Some(Event::Observed { record, .. }) if record.kind == Observed::Navigation as u32
-        ) {
-            return None;
-        }
-        let (event, arrival) = match self.pop_posted::<false>(&mut false)? {
-            Ok(posted) => posted,
-            Err(verdict) => return Some(verdict),
-        };
-        let Event::Observed { record, value } = &event else {
-            unreachable!()
-        };
-        let checked = admit(self, record, value);
-        let completed = record.phase == Phase::Completed as u32;
-        Some(self.with_posted_arrival(arrival, |engine| {
-            engine.turn(Cause::Event(event), |engine| {
-                if checked != Verdict::Accepted || !completed {
-                    return checked;
-                }
-                if let Some(verdict) = engine.follow_back() {
-                    return verdict;
-                }
-                let Some(runner) = &mut engine.runner else {
-                    return Verdict::Ended;
-                };
-                committed(&mut engine.at.refusal, runner.host_back(engine.at.top))
-            })
-        }))
-    }
-}
+#[path = "dialog_guards.rs"]
+mod guards;
+#[path = "dialog_navigation.rs"]
+mod navigation;
+use guards::{next_with_back_guard, project_image_guard};

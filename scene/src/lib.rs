@@ -27,11 +27,11 @@ mod walk;
 pub use exact_kernel::invocation::Action as DialogAction;
 pub use producer::Producer;
 pub use snapshot::Snapshot;
-#[cfg(exact_native)]
-pub use walk::InputFlags;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use walk::InputSeed;
+#[cfg(exact_native)]
+pub use walk::{read_dialog_popover, InputFlags};
 pub use walk::{walk, Access, Facts};
 use walk::{walk_into, Sink};
 
@@ -87,4 +87,6 @@ mod paint {
 pub mod canvas_colour;
 
 mod live_input;
+#[doc(hidden)]
+pub use live_input::{live_guard_target, navigation_coverage};
 pub use live_input::{live_target, AdmissionCheck, InputBindings, LiveCoverage, LiveInput};

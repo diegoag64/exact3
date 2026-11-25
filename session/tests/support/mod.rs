@@ -704,8 +704,10 @@ impl exact_session::Carries for Stub {
         &mut self,
         event: Event,
         arrival: Option<exact_engine_api::Arrival>,
+        admitted_observation: bool,
     ) -> Verdict {
-        self.0.replay_event(event, arrival)
+        self.0
+            .replay_journal_event(event, arrival, admitted_observation)
     }
 
     fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict {

@@ -336,7 +336,7 @@ impl Receipts {
             .collect();
         let mut removed: Vec<_> =
             wiped.iter().filter_map(|id| self.snapshot.items.get(id)).collect();
-        removed.sort_by_key(|i| self.path(i.node.node));
+        sort_item_paths(&mut removed, &|node| self.path(node));
         let removals = removed
             .iter()
             .map(|i| Removal { key: i.node.key(), table: Table::Node as u32 })
@@ -358,7 +358,7 @@ impl Receipts {
                         != kernel.node(i.node.node).and_then(|n| n.parent)
             })
             .collect();
-        changed.sort_by_key(|i| path(i.node.node));
+        sort_item_paths(&mut changed, &path);
         let changed_any = !changed.is_empty()
             || diff.rows != Sides::default()
             || !diff.removals.is_empty()
@@ -477,6 +477,11 @@ impl Receipts {
         path
     }
 }
+#[inline(never)]
+fn sort_item_paths(items: &mut [&Item], path: &dyn Fn(u32) -> Vec<usize>) {
+    items.sort_by_cached_key(|item| path(item.node.node));
+}
+
 fn attached(k: &Kernel, mut id: u32, scene: bool) -> bool {
     while let Some(n) = k.node(id) {
         if scene && n.is_inline_run() {
@@ -653,5 +658,12 @@ impl Receipts {
 impl Receipts {
     pub(super) fn acknowledged_revision(&self) -> u64 {
         self.acknowledged
+    }
+}
+
+impl Receipts {
+    #[cfg(exact_native)]
+    pub(super) fn restart_generation(&mut self, generation: u32) {
+        self.generation = generation;
     }
 }

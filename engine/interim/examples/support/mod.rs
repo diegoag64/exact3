@@ -14,7 +14,7 @@ impl StyledPlatform for Measure {
     }
 }
 
-pub fn open(links: Linked) -> (Interim, Revision) {
+pub fn engine(links: Linked) -> Interim {
     let path = std::env::args_os().nth(1).expect("supply a delivered plan");
     let plan = std::fs::read(path).unwrap();
     let links = std::hint::black_box(links);
@@ -27,6 +27,11 @@ pub fn open(links: Linked) -> (Interim, Revision) {
     )
     .unwrap();
     engine.open("/").unwrap();
+    engine
+}
+
+pub fn open(links: Linked) -> (Interim, Revision) {
+    let mut engine = engine(links);
     let revision = engine.take_revision().unwrap().unwrap();
     let h = revision.header;
     assert_eq!(

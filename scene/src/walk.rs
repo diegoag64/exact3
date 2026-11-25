@@ -6,6 +6,10 @@ use crate::*;
 #[path = "native_dialogs.rs"]
 mod native_dialogs;
 #[cfg(exact_native)]
+pub use native_dialogs::read_dialog_popover;
+#[cfg(exact_native)]
+type DialogPopoverReader = fn(&Kernel, &NodeRef<'_>) -> (bool, Option<u32>);
+#[cfg(exact_native)]
 #[path = "native_effects.rs"]
 mod native_effects;
 #[cfg(exact_native)]
@@ -76,7 +80,7 @@ pub struct Facts<'a> {
     pub input_flags: Option<&'a InputFlags<'a>>,
     /// The selected action carrier presents alert popovers as modal dialogs.
     #[cfg(exact_native)]
-    pub dialog_popovers: bool,
+    pub dialog_popovers: Option<DialogPopoverReader>,
     #[cfg(debug_assertions)]
     pub work: Option<&'a std::cell::Cell<[usize; 3]>>,
     #[cfg(debug_assertions)]

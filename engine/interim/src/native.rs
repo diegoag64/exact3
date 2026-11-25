@@ -189,11 +189,15 @@ impl<S: Answering> Interim<S> {
 
     pub(super) fn native_event(
         &mut self,
+        publisher: Publisher,
         target: Target,
         kind: NativeEvent,
         request: u64,
         value: String,
     ) -> Verdict {
+        if !self.accepts_input_publisher(publisher) {
+            return Verdict::OutOfOrder;
+        }
         if self.runner.is_none() {
             return Verdict::Ended;
         }
@@ -205,7 +209,7 @@ impl<S: Answering> Interim<S> {
             return self.native_field_event(target, kind);
         }
         if let Some(carrier) = &self.dialogs {
-            return (carrier.hooks().observe)(self, target, kind, request, value);
+            return (carrier.hooks().observe)(self, publisher, target, kind, request, value);
         }
         self.dispatch_native(target, kind, request, value)
     }

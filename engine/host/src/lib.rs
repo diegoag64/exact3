@@ -54,7 +54,7 @@ pub struct Host {
     scroll_projection: Option<ScrollProjection>,
     walk_coverage: bool,
     #[cfg(exact_native)]
-    dialog_popovers: bool,
+    dialog_popovers: Option<fn(&Kernel, &exact_kernel::NodeRef<'_>) -> (bool, Option<u32>)>,
     #[cfg(debug_assertions)]
     stamp_checks: std::cell::Cell<usize>,
     #[cfg(all(exact_native, debug_assertions))]
@@ -181,7 +181,7 @@ impl Host {
             scroll_projection: None,
             walk_coverage: false,
             #[cfg(exact_native)]
-            dialog_popovers: false,
+            dialog_popovers: None,
             #[cfg(debug_assertions)]
             stamp_checks: Default::default(),
             #[cfg(all(exact_native, debug_assertions))]
@@ -460,6 +460,7 @@ impl Host {
     }
 
     /// On consumption, the stamp matches this publisher's current revision and the node's live generation.
+    #[inline(never)]
     pub fn observed(
         &mut self,
         o: Observation,
@@ -834,10 +835,10 @@ impl Host {
         }
     }
 
-    #[cfg(exact_native)]
     #[doc(hidden)]
+    #[cfg(exact_native)]
     pub fn enable_dialog_popovers(&mut self) {
-        self.dialog_popovers = true;
+        self.dialog_popovers = Some(exact_scene::read_dialog_popover);
     }
 
     #[doc(hidden)]
@@ -853,11 +854,42 @@ impl Host {
         kernel: &Kernel,
         facts: &Facts,
     ) -> Option<(u32, u32)> {
+        self.with_navigation_bindings(kernel, facts, |bindings| bindings.visit_binding(visit))?
+    }
+
+    /// Read coverage and the current binding from the same settled entries.
+    #[doc(hidden)]
+    pub fn navigation_for_guards(
+        &self,
+        visit: u64,
+        kernel: &Kernel,
+        facts: &Facts,
+    ) -> Option<(
+        Option<(u32, u32)>,
+        (
+            std::collections::BTreeSet<u32>,
+            std::collections::BTreeSet<u32>,
+        ),
+    )> {
+        self.with_navigation_bindings(kernel, facts, |bindings| {
+            (
+                bindings.visit_binding(visit),
+                exact_scene::navigation_coverage(facts, |visit| bindings.visit_binding(visit)),
+            )
+        })
+    }
+
+    fn with_navigation_bindings<R>(
+        &self,
+        kernel: &Kernel,
+        facts: &Facts,
+        read: impl FnOnce(&dyn LiveCoverage) -> R,
+    ) -> Option<R> {
+        let mut admission = self.input.borrow_mut();
         #[cfg(exact_native)]
         let facts = &self.dialog_facts(*facts);
-        let mut admission = self.input.borrow_mut();
         admission.retain(kernel, facts, AdmissionCheck::Committed);
-        admission.bindings.as_ref()?.visit_binding(visit)
+        admission.bindings.as_deref().map(read)
     }
 
     /// A new presenter starts without the candidate's replayed presentation.
@@ -867,9 +899,15 @@ impl Host {
         self.flight = false;
     }
 
+    #[doc(hidden)]
     #[cfg(exact_native)]
+    pub fn restart_generation(&mut self, generation: u32) {
+        self.scene.restart_generation(generation);
+    }
+
     /// Select a construction-scoped generation before publishing a scene.
     #[doc(hidden)]
+    #[cfg(exact_native)]
     pub fn select_generation(&mut self, generation: u32) -> Result<(), String> {
         if self.scene.snapshot().header.revision != 0 || self.flight {
             return Err("select a scene generation before the first publication".into());

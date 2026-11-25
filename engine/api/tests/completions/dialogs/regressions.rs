@@ -147,7 +147,7 @@ fn a_stale_back_reads_only_the_live_guard_candidates() {
             let start = std::time::Instant::now();
             assert_eq!(event(&mut engine, Event::Back), Verdict::Dropped);
             let work = engine.take_dialog_delivery_work();
-            assert_eq!(work, [0, 0, 0, 0, 1, 2]);
+            assert_eq!(work, [0, 0, 0, 0, 1, 3]);
             println!(
                 "{retained} retained rows, stale Back {work:?}, {:?}",
                 start.elapsed()

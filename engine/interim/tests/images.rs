@@ -350,3 +350,20 @@ fn conflicting_batch_sizes_are_refused_before_a_turn_in_either_order() {
         assert_eq!(s.header.revision, revision);
     }
 }
+
+#[test]
+fn image_wrapper_reserves_publication_for_its_scene() {
+    let mut host = engine();
+    assert!(Engine::take_revision(&mut host.engine).is_err());
+    let frame = host.take_revision().unwrap().unwrap();
+    let h = frame.header;
+    let stamp = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(
+        Engine::acknowledge(&mut host.engine, stamp),
+        Verdict::OutOfOrder
+    );
+    assert_eq!(Engine::refuse(&mut host.engine, stamp), Verdict::OutOfOrder);
+    let mut shown = Snapshot::default();
+    shown.apply(&frame).unwrap();
+    assert_eq!(host.acknowledge(stamp), Verdict::Accepted);
+}
