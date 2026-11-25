@@ -484,14 +484,6 @@ fn a_refused_revision_and_its_resend_do_not_release_a_dialog() {
     shown.publish(&mut engine, &[show(dialog)]);
 }
 
-#[test]
-#[ignore = "awaits UIKit applying the revision and presenting its acknowledged dialog command"]
-fn uikit_presents_an_acknowledged_action_dialog() {
-    panic!(
-        "run the navigation-forms dirty Cancel and Back journeys with the UIKit dialog command presenter"
-    );
-}
-
 #[path = "dialogs/delivery.rs"]
 mod delivery;
 

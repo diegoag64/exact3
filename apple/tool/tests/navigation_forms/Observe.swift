@@ -24,8 +24,14 @@ private struct Patch: Codable, Equatable {
 }
 
 private struct Requests: Decodable {
+    struct StoredItem: Decodable, Equatable {
+        let id: Int
+        let title: String
+        let quantity: Int
+    }
     let reads: [String]
     let patches: [Patch]
+    let items: [StoredItem]
     let failure: String?
     let inFlight: Int
     let quietMs: Double
@@ -94,6 +100,12 @@ final class Observe: XCTestCase {
             let witness = socket + ".witness"
             app.launchArguments = ["--host-socket", socket, "--host-witness", witness]
             if let seed { app.launchArguments += ["--applier-seed", seed] }
+            if profile.name.hasPrefix("unselected-") {
+                app.launchArguments += ["--dialog-command-witness", profile.name]
+                if profile.name.contains("-seed-") {
+                    app.launchArguments += ["--applier-seed", "runs-unselected-dialog-features"]
+                }
+            }
             addTeardownBlock {
                 try? FileManager.default.removeItem(atPath: socket)
                 try? FileManager.default.removeItem(atPath: witness)
@@ -242,38 +254,112 @@ final class Observe: XCTestCase {
     }
 
     @MainActor
-    private func discard(_ app: XCUIApplication, native: Bool) async throws {
-        func leave() throws {
-            if native {
-                let back = app.navigationBars.buttons.firstMatch
-                try visible(back, "native-back", "No native navigation-bar Back button")
-                try tap(back, in: app)
-            } else {
-                try press(app, "Cancel", "cancel")
-            }
-        }
-        func dialogChoice(_ name: String) async throws {
-            let alert = app.alerts.firstMatch
-            if !alert.exists && !alert.waitForExistence(timeout: 4) {
-                try await writes(0, title: "Draft", quantity: 3, reads: 2)
-                let title = field(app, "Title")
-                try require(title.exists && !title.frame.isEmpty && title.value as? String == "Draft",
-                    "draft-lost", "Departure lost the displayed dirty Title before any discard choice")
-                try visible(field(app, "Quantity"), "draft-lost", "Departure hid the editor before any discard choice")
-                throw Finding(code: "discard-dialog", description: "No native discard dialog. The dirty editor remains and no PATCH was sent.")
-            }
-            let choice = alert.buttons[name]
-            try visible(choice, "discard-choice", "Discard dialog did not expose \(name)")
-            try tap(choice, in: app)
-        }
+    private func tapNativeBack(_ app: XCUIApplication) throws {
+        let back = app.navigationBars.buttons.firstMatch
+        try visible(back, "native-back", "No native navigation-bar Back button")
+        try require(back.isHittable, "native-back", "UIKit Back is covered")
+        back.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82)).tap()
+    }
+
+    @MainActor
+    private func swipeNativeBack(_ app: XCUIApplication) {
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.48))
+        let far = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.48))
+        edge.press(forDuration: 0.05, thenDragTo: far)
+    }
+
+    @MainActor
+    private func discard(_ app: XCUIApplication, native: Bool, keep: Bool) async throws {
         try replace(app, "Title", "Draft")
-        try leave()
-        try await dialogChoice("Keep editing")
-        try values(app, "Draft", "3")
-        try leave()
-        try await dialogChoice("Discard changes")
-        try press(app, "Pencils", "discard-destination")
-        try values(app, "Pencils", "3")
+        if native {
+            try tapNativeBack(app)
+        } else {
+            try press(app, "Cancel", "cancel")
+        }
+        let previous = native ? button(app, "Pencils") : nil
+        let presented = try await waitForPresentation(app, previous: previous)
+        if !presented {
+            try await writes(0, title: "Draft", quantity: 3, reads: 2)
+            let title = field(app, "Title")
+            try require(title.exists && !title.frame.isEmpty && title.value as? String == "Draft",
+                "draft-lost", "Departure lost the displayed dirty Title before any discard choice")
+            try visible(field(app, "Quantity"), "draft-lost", "Departure hid the editor before any discard choice")
+            throw Finding(code: "discard-dialog", description: "No native discard dialog. The dirty editor remains and no PATCH was sent.")
+        }
+        let presentation = try chooseDiscard(app, keep: keep)
+        print("NAVIGATION FORMS PRESENTATION \(native ? "j" : "i"): \(presentation)")
+        if keep {
+            try values(app, "Draft", "3")
+        } else {
+            try require(field(app, "Title").waitForNonExistence(timeout: 4),
+                "discard-destination", "Discard left the editor on screen")
+            try press(app, "Pencils", "discard-destination")
+            try values(app, "Pencils", "3")
+        }
+        try await writes(0, title: "Pencils", quantity: 3, reads: 2)
+        try require(app.alerts.count + app.sheets.count == 0, "discard-count", "A second dialog appeared after the choice")
+        let stored = try await requests().items.first { $0.id == 1 }
+        try require(stored == Requests.StoredItem(id: 1, title: "Pencils", quantity: 3),
+            "discard-storage", "Expected stored Pencils and quantity 3 after the choice, saw \(String(describing: stored))")
+    }
+
+    @MainActor
+    private func presentation(_ app: XCUIApplication) -> (element: XCUIElement, sheet: Bool)? {
+        let sheet = app.sheets.firstMatch
+        if sheet.exists { return (sheet, true) }
+        let alert = app.alerts.firstMatch
+        return alert.exists ? (alert, false) : nil
+    }
+
+    @MainActor
+    private func waitForPresentation(_ app: XCUIApplication, previous: XCUIElement?) async throws -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        while presentation(app) == nil && ContinuousClock.now < deadline {
+            if let previous {
+                try require(!previous.isHittable, "premature-pop",
+                            "The previous visit became hittable before the discard sheet")
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return presentation(app) != nil
+    }
+
+    @MainActor
+    private func chooseDiscard(_ app: XCUIApplication, keep: Bool, named name: String = "Discard changes?") throws -> String {
+        guard let (presented, isSheet) = presentation(app) else {
+            throw Finding(code: "discard-presentation", description: "UIKit showed no discard presentation")
+        }
+        try require(app.alerts.count + app.sheets.count == 1, "discard-count", "Expected one UIKit discard presentation")
+        let title = presented.staticTexts[name]
+        try visible(title, "discard-title", "UIKit did not expose the authored discard title")
+        let choices = presented.buttons.allElementsBoundByIndex.filter(\.isHittable)
+        let labels = Set(choices.map(\.label))
+        let cancel = labels.first { $0 == "Keep editing" || $0 == "Cancel" }
+        try require(labels.contains("Discard changes") && labels.count == (cancel == nil ? 1 : 2)
+            && (isSheet || cancel == "Keep editing"), "discard-choice", "Unexpected discard buttons \(labels.sorted())")
+        let requested = keep ? "Keep editing" : "Discard changes"
+        if keep, cancel == nil {
+            let top = CGPoint(x: app.frame.midX, y: app.frame.minY + app.frame.height * 0.20)
+            let content = choices.reduce(title.frame) { $0.union($1.frame) }
+            try require(!content.contains(top), "discard-choice", "The outside dismissal point is inside the sheet")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.20)).tap()
+        } else if let choice = choices.first(where: { $0.label == (keep ? cancel : requested) }) {
+            try tap(choice, in: app)
+        } else {
+            throw Finding(code: "discard-choice", description: "UIKit did not expose \(requested)")
+        }
+        try require(presented.waitForNonExistence(timeout: 4), "discard-dismissal", "A UIKit dialog remained after the choice")
+        let cancellation = cancel.map { "\($0) button" } ?? "outside dismissal"
+        return isSheet ? "action sheet, \(cancellation)" : "alert"
+    }
+
+    @MainActor
+    private func discardChoices(_ profile: Profile, native: Bool) async throws {
+        for keep in [true, false] {
+            let app = try await editor(profile)
+            defer { app.terminate() }
+            try await discard(app, native: native, keep: keep)
+        }
     }
 
     @MainActor
@@ -568,8 +654,16 @@ final class Observe: XCTestCase {
     private func finishRefresh(_ app: XCUIApplication, title: String, quantity: String,
                                pressBackEarly: Bool = false) async throws {
         try visible(app.staticTexts["Loading item…"], "save-refresh", "The held refresh did not reach the editor")
-        if pressBackEarly { try press(app, "Back", "authored-back") }
+        if pressBackEarly {
+            try tapNativeBack(app)
+            let shown = try await waitForPresentation(app, previous: nil)
+            try require(shown, "discard-dialog", "Back during the held refresh did not ask before leaving")
+        }
         let _: Requests = try await control("release-detail")
+        if pressBackEarly {
+            try await writes(1, title: title, quantity: Int(quantity)!, reads: 4)
+            _ = try chooseDiscard(app, keep: true)
+        }
         try values(app, title, quantity)
     }
 
@@ -637,20 +731,523 @@ final class Observe: XCTestCase {
     @MainActor
     func testICancelConfirmsDiscard() async throws {
         try await run("i") { profile in
-            let app = try await editor(profile)
-            defer { app.terminate() }
-            try await discard(app, native: false)
-            try await writes(0, title: "Pencils", quantity: 3, reads: 2)
+            try await discardChoices(profile, native: false)
         }
     }
 
     @MainActor
     func testJNativeBackConfirmsDiscard() async throws {
         try await run("j") { profile in
+            try await discardChoices(profile, native: true)
+        }
+    }
+
+    @MainActor
+    func testJGuardedSwipeAndCleanBack() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where ["development", "release"].contains(profile.name) {
             let app = try await editor(profile)
             defer { app.terminate() }
-            try await discard(app, native: true)
-            try await writes(0, title: "Pencils", quantity: 3, reads: 2)
+            try press(app, "Edit Folders", "second-visit")
+            try values(app, "Folders", "5")
+            try requireGuardedSwipe(app)
+            try tapNativeBack(app)
+            try values(app, "Pencils", "3")
+            try require(!button(app, "Pencils").isHittable && !app.sheets.firstMatch.exists,
+                        "guarded-clean-pop", "One clean Back must pop exactly one visit")
+            try await writes(0, title: "Pencils", quantity: 3, reads: 3)
+            print("NAVIGATION FORMS GUARDED BACK \(profile.name) swipe stayed and clean Back popped once")
+        }
+    }
+
+    @MainActor
+    private func requireGuardedSwipe(_ app: XCUIApplication) throws {
+        swipeNativeBack(app)
+        let title = field(app, "Title")
+        try require(title.exists && title.value as? String == "Folders"
+                    && !app.sheets.firstMatch.exists, "guarded-swipe", "The guarded edge swipe ran Back")
+    }
+
+    @MainActor
+    func testJBackInterceptionSeeds() async throws {
+        let settings: Settings = try await control("config")
+        guard let profile = settings.profiles.first(where: { $0.name == "development" }) else { return }
+        let swipe = try await editor(profile, seed: "allows-guarded-swipe")
+        defer { swipe.terminate() }
+        try press(swipe, "Edit Folders", "second-visit")
+        try values(swipe, "Folders", "5")
+        do {
+            try requireGuardedSwipe(swipe)
+            XCTFail("The guarded swipe check accepted a native pop")
+        } catch let error as Finding where error.code == "guarded-swipe" {
+            print("NAVIGATION FORMS SEED guarded swipe refused: \(error)")
+        }
+    }
+
+    @MainActor
+    func testJMountedGuardClears() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where profile.name.hasPrefix("without-submit-") {
+            for seed in profile.resident ? [nil, "keeps-back-action"] : [nil] {
+                let app = try await editor(profile, seed: seed)
+                defer { app.terminate() }
+                try replace(app, "Title", "No guard")
+                swipeNativeBack(app)
+                let popped = field(app, "Title").waitForNonExistence(timeout: 4)
+                if seed != nil {
+                    try require(!popped, "stale-guard-seed", "The stale interception seed allowed the swipe")
+                    try values(app, "No guard", "3")
+                    print("NAVIGATION FORMS SEED stale Back interception refused")
+                } else {
+                    try require(popped, "stale-guard", "UIKit did not regain its swipe after the guard cleared")
+                    try visible(button(app, "Pencils"), "unguarded-destination", "Back did not restore Items")
+                    try await writes(0, title: "Pencils", quantity: 3, reads: 2)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testJItemsResetsTheGuardedStack() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where ["development", "release"].contains(profile.name) {
+            for keep in [true, false] {
+                let app = try await editor(profile)
+                defer { app.terminate() }
+                try replace(app, "Title", "Draft")
+                try press(app, "Edit Folders", "second-visit")
+                try values(app, "Folders", "5")
+                try press(app, "Items", "items-reset")
+                let shown = try await waitForPresentation(app, previous: nil)
+                try require(shown, "discard-stack", "UIKit did not present the Items discard choices")
+                _ = try chooseDiscard(app, keep: keep, named: "Discard changes in Items?")
+                if keep {
+                    try values(app, "Folders", "5")
+                    try tapNativeBack(app)
+                    try values(app, "Draft", "3")
+                } else {
+                    try require(field(app, "Title").waitForNonExistence(timeout: 4),
+                                "discard-stack", "Discard did not reset the Items stack")
+                    try press(app, "Pencils", "items-reset")
+                    try values(app, "Pencils", "3")
+                }
+                try await writes(0, title: "Pencils", quantity: 3, reads: 3)
+                let stored = try await requests().items.first { $0.id == 1 }
+                try require(stored == Requests.StoredItem(id: 1, title: "Pencils", quantity: 3),
+                            "discard-stack-storage", "Reset changed the stored item")
+                print("NAVIGATION FORMS ITEMS RESET \(profile.name) \(keep ? "kept" : "discarded")")
+            }
+        }
+    }
+
+    @MainActor
+    private func recordBack(_ app: XCUIApplication) async throws -> [[Double]] {
+        let started: Bool = try await control("record-back")
+        try require(started, "recording", "The display recorder must start before the tap")
+        do {
+            try tapNativeBack(app)
+            try await Task.sleep(for: .milliseconds(450))
+        } catch {
+            let _: [[Double]]? = try? await control("read-back")
+            throw error
+        }
+        return try await control("read-back")
+    }
+
+    private func popMotion(_ frames: [[Double]]) throws -> (milliseconds: Double, travel: Double) {
+        try require(frames.first.map { $0[1] > 0.85 } == true, "pop-start", "The recording did not start on the red visit")
+        guard let mixed = frames.firstIndex(where: { $0[1] > 0.03 && $0[2] > 0.03 }),
+              let finished = frames[mixed...].firstIndex(where: { $0[1] < 0.03 && $0[2] > 0.80 }),
+              finished >= mixed + 2 else {
+            throw Finding(code: "pop-animation", description: "The pop exposed no sliding transition")
+        }
+        let markers = frames[mixed...finished].map { $0[3] }.filter { $0 >= 0 }
+        guard let first = markers.first, let last = markers.last, last - first >= 0.08 else {
+            throw Finding(code: "pop-animation", description: "The underlying page did not move right under the leaving page")
+        }
+        return (frames[finished][0] - frames[mixed][0], last - first)
+    }
+
+    @MainActor
+    func testCleanBackMatchesStockUIKitFrames() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where ["back-8-guard-control", "back-8-release", "back-8-skips-guarded-pop-animation"].contains(profile.name) {
+            do {
+                let seed = profile.name.hasSuffix("skips-guarded-pop-animation") ? "skips-guarded-pop-animation" : ""
+                let app = XCUIApplication(bundleIdentifier: profile.identifier)
+                app.launchArguments = ["--applier-seed", seed]
+                func pop(guarded: Bool) async throws -> [[Double]] {
+                    app.launch()
+                    defer { app.terminate() }
+                    try press(app, "Retain visits", "pop-setup")
+                    try visible(app.staticTexts["Visit 7"], "pop-setup", "The top visit was not presented")
+                    try press(app, "Unrelated", "pop-setup")
+                    try visible(app.staticTexts["Quiet 1"], "pop-setup", "The guard did not become clean")
+                    if !guarded {
+                        try press(app, "Clear guard", "pop-setup")
+                        try visible(app.staticTexts["Guard cleared"], "pop-setup", "UIKit did not regain its Back action")
+                    }
+                    let frames = try await recordBack(app)
+                    try visible(app.staticTexts["Visit 6"], "pop-destination", "Back did not show the previous visit")
+                    return frames
+                }
+                let stock = try await popMotion(pop(guarded: false))
+                print("NAVIGATION FORMS STOCK POP \(profile.name): \(stock)")
+                let frames = try await pop(guarded: true)
+                do {
+                    let guarded = try popMotion(frames)
+                    let tolerance = max(80, stock.milliseconds * 0.25)
+                    try require(abs(guarded.milliseconds - stock.milliseconds) <= tolerance
+                        && abs(guarded.travel - stock.travel) <= 0.10,
+                        "pop-animation", "Guarded pop \(guarded) differs from stock pop \(stock)")
+                    try require(seed.isEmpty, "escaped-seed", "The unanimated pop passed the outside comparison")
+                    print("NAVIGATION FORMS POP FRAMES \(profile.name): stock \(stock), guarded \(guarded), tolerance \(tolerance) ms")
+                } catch let finding as Finding where finding.code == "pop-animation" && !seed.isEmpty {
+                    print("NAVIGATION FORMS SEED unanimated pop refused: \(finding)")
+                }
+            } catch {
+                XCTFail("\(profile.name): \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    func testDirtyBackStartsOutsideObservationBeforeTheTap() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where ["back-8-guard-control", "back-8-release", "back-8-pops-before-back-guard"].contains(profile.name) {
+            let seeded = profile.name.hasSuffix("pops-before-back-guard")
+            let app = XCUIApplication(bundleIdentifier: profile.identifier)
+            app.launchArguments = ["--applier-seed", seeded ? "pops-before-back-guard" : ""]
+            app.launch()
+            defer { app.terminate() }
+            try press(app, "Retain visits", "pop-setup")
+            try visible(app.staticTexts["Visit 7"], "pop-setup", "The dirty visit was not presented")
+            let frames = try await recordBack(app)
+            try require(frames.first.map { $0[1] > 0.85 } == true, "pop-start", "No red source frame before the dirty Back")
+            let exposed = frames.filter { $0[2] > 0.10 }.count
+            if seeded {
+                try require(exposed > 0, "escaped-seed", "Premature native pop exposed no frame of the previous visit")
+                print("NAVIGATION FORMS SEED premature pop refused at \(exposed) frames")
+            } else {
+                try require(exposed == 0, "premature-pop", "Dirty Back exposed \(exposed) frames of the previous visit")
+                let shown = try await waitForPresentation(app, previous: nil)
+                try require(shown, "guarded-sheet", "Dirty Back did not present its choices")
+                print("NAVIGATION FORMS DIRTY FRAMES \(profile.name): \(frames.count) frames, none of the previous visit")
+            }
+        }
+    }
+
+    @MainActor
+    func testBackOnARetainedVisitUsesItsNewOutlet() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where ["development", "release"].contains(profile.name) {
+            let app = try await editor(profile)
+            defer { app.terminate() }
+            try replace(app, "Title", "Retained draft")
+            try press(app, "Settings", "replace-outlet")
+            try visible(button(app, "Show item counts"), "replace-outlet", "Settings did not replace the Items outlet")
+            try press(app, "Items", "replace-outlet")
+            try values(app, "Retained draft", "3")
+            try tapNativeBack(app)
+            let shown = try await waitForPresentation(app, previous: button(app, "Pencils"))
+            try require(shown, "replaced-outlet-back", "Back did not reach the retained visit's guard")
+            _ = try chooseDiscard(app, keep: true)
+            try values(app, "Retained draft", "3")
+            print("NAVIGATION FORMS REPLACED OUTLET \(profile.name) the retained Back action ran")
+        }
+    }
+
+    @MainActor
+    func testCompletedBackIsDeliveredOnce() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where ["back-8-guard-control", "back-8-replays-completed-back"].contains(profile.name) {
+            let app = XCUIApplication(bundleIdentifier: profile.identifier)
+            let seed = profile.name.hasSuffix("replays-completed-back") ? "replays-completed-back" : ""
+            app.launchArguments = ["--dialog-command-witness", "deliveries-" + profile.name, "--applier-seed", seed]
+            app.launch()
+            defer { app.terminate() }
+            try press(app, "Retain visits", "back-delivery")
+            try visible(app.staticTexts["Visit 7"], "back-delivery", "The top visit did not mount")
+            try tapNativeBack(app)
+            let shown = try await waitForPresentation(app, previous: nil)
+            try require(shown, "back-delivery", "A completed Back did not show its dialog")
+        }
+    }
+
+    @MainActor
+    func testBackGuardPublications() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where profile.name.hasPrefix("back-") && !profile.name.hasSuffix("pops-before-back-guard") && !profile.name.hasSuffix("replays-completed-back") {
+            let parts = profile.name.split(separator: "-")
+            let retained = Int(parts[1])!
+            let mode = parts.dropFirst(2).joined(separator: "-")
+            let app = XCUIApplication(bundleIdentifier: profile.identifier)
+            app.launchArguments = ["--dialog-command-witness", profile.name, "--applier-seed", mode]
+            app.launch()
+            defer { app.terminate() }
+            try press(app, "Retain visits", "retain-visits")
+            let destination = "Visit \(retained - 1)"
+            try visible(app.staticTexts[destination].firstMatch, "top-visit", "The retained stack did not reach \(destination)")
+            let previousVisit = "Visit \(retained - 2)"
+            try tapNativeBack(app)
+            let shown = try await waitForPresentation(app, previous: app.staticTexts[previousVisit].firstMatch)
+            try require(shown, "guarded-sheet", "Guarded Back did not produce the sheet")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.20)).tap()
+            try require(presentation(app) == nil, "guarded-sheet", "The discard presentation remained")
+            try press(app, "Unrelated", "unrelated")
+            try visible(app.staticTexts["Quiet 1"].firstMatch, "quiet-revision", "The quiet revision did not apply")
+            try press(app, "Clear guard", "clear-guard")
+            try visible(app.staticTexts["Guard cleared"].firstMatch, "clear-guard", "The guard did not clear")
+            try press(app, "Arm guard", "arm-guard")
+            try visible(app.staticTexts["Guarded"].firstMatch, "arm-guard", "The guard did not return")
+            try tapNativeBack(app)
+            let current = app.staticTexts[previousVisit].firstMatch
+            try visible(current, "guarded-destination", "Guarded Back did not return to \(previousVisit)")
+            try require(current.isHittable, "guarded-destination", "The previous visit is still covered")
+            try require(!app.sheets.firstMatch.exists, "unguarded-back", "UIKit Back called the removed guard")
+        }
+    }
+
+    @MainActor
+    func testDialogCommandPublications() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where profile.name.hasPrefix("dialogs-") {
+            let app = XCUIApplication(bundleIdentifier: profile.identifier)
+            let mode = profile.name.split(separator: "-").dropFirst(2).joined(separator: "-")
+            app.launchArguments = ["--dialog-command-witness", profile.name, "--applier-seed", mode]
+            app.launch()
+            defer { app.terminate() }
+            let dialog = app.staticTexts["Commanded confirmation"]
+            do {
+                try visible(app.staticTexts["takeDialogCommands"], "registry-text", "Authored text did not survive registry selection")
+                try press(app, "Close when closed", "closed-command")
+                try visible(app.staticTexts["Quiet 1"], "quiet-revision", "The no-op close did not publish its text change")
+                try require(!dialog.exists, "closed-command", "Close presented a closed dialog")
+                try press(app, "Refuse a show", "refused-turn")
+                try require(!dialog.exists, "refused-turn", "A refused turn presented a dialog")
+                try visible(app.staticTexts["Unchanged"], "refused-turn", "A refused turn mounted the dialog")
+                try press(app, "Mount and show", "mount-command")
+                if mode == "wrong-base" {
+                    try visible(app.staticTexts["Mounted"], "aborted-revision", "The whole retry did not mount the replacement")
+                    try require(!dialog.exists, "aborted-revision", "The whole retry presented a discarded command")
+                    print("NAVIGATION FORMS DIALOG COMMANDS \(profile.name) discarded the aborted revision's command")
+                    continue
+                }
+                try visible(dialog, "mount-command", "The applied revision did not present its new dialog")
+                try replace(app, "Repeat show", "x")
+                try visible(dialog, "repeat-command", "A repeated show removed the open dialog")
+                let close = field(app, "Command close")
+                try tap(close, in: app)
+                close.typeText("x")
+                try require(dialog.waitForNonExistence(timeout: 4), "close-command", "Close left a dialog on screen")
+                try visible(app.staticTexts["Quiet 1"], "dismissed-dialog", "The covered screen did not return")
+                if mode == "release" {
+                    try press(app, "Show then close", "command-order")
+                    try visible(app.staticTexts["Quiet 2"], "command-order", "The ordered revision did not apply")
+                    try require(!dialog.exists, "command-order", "The same revision presented Close before ShowModal")
+                }
+                try require(mode != "drops-dialog-command" && mode != "ignores-dialog-close"
+                            && mode != "presents-dialog-before-apply" && mode != "presents-dialog-twice",
+                            "escaped-seed", mode)
+                print("NAVIGATION FORMS DIALOG COMMANDS \(profile.name) passed")
+            } catch let finding as Finding {
+                let expected = [
+                    "drops-dialog-command": "mount-command",
+                    "ignores-dialog-close": "close-command",
+                    "presents-dialog-before-apply": "mount-command",
+                ][mode]
+                let duplicateCoveredField = mode == "presents-dialog-twice"
+                    && ["mount-command", "software-keyboard", "typing", "close-command"].contains(finding.code)
+                guard expected == finding.code || duplicateCoveredField else {
+                    XCTFail("\(profile.name) \(finding.code): \(finding)")
+                    continue
+                }
+                print("NAVIGATION FORMS DIALOG COMMANDS \(profile.name) refused \(finding.code): \(finding)")
+            }
+        }
+    }
+
+    @MainActor
+    func testUnselectedResidentPublishesTheChangedPlan() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where profile.name.hasPrefix("unselected-") {
+            let app = try await open(profile, "/")
+            defer { app.terminate() }
+            try visible(app.staticTexts["Turns 0"], "unselected-cold", "The resident did not show the cold plan")
+            try press(app, "Update", "unselected-turn")
+            try visible(app.staticTexts["Turns 1"], "unselected-turn", "The unselected revision did not publish")
+        }
+    }
+
+    @MainActor
+    func testTwoPressesCannotDispatchThroughThePresentingDialog() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where ["dialogs-8-control", "dialogs-8-release", "input-holds-dialog-ack", "input-dispatches-before-dialog-ack"].contains(profile.name) {
+            let app = XCUIApplication(bundleIdentifier: profile.identifier)
+            if profile.name.hasPrefix("input-") {
+                app.launchArguments = ["--applier-seed", String(profile.name.dropFirst("input-".count))]
+            }
+            app.launch()
+            defer { app.terminate() }
+            let trigger = button(app, "Show on press")
+            try visible(trigger, "covered-input", "The dialog trigger did not mount")
+            trigger.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
+            try visible(app.staticTexts["Commanded confirmation"], "covered-input", "The first press did not present its dialog")
+            let close = field(app, "Command close")
+            try tap(close, in: app)
+            close.typeText("x")
+            try require(close.waitForNonExistence(timeout: 4), "dismissal", "The command did not dismiss the field")
+            let seeded = profile.name == "input-dispatches-before-dialog-ack"
+            do {
+                try visible(app.staticTexts["Presses 1"], "covered-input", "A second press reached the engine under the presenting sheet")
+                try require(!seeded, "escaped-seed", "An early press escaped the input hold check")
+                print("NAVIGATION FORMS COVERED INPUT \(profile.name) accepted one press")
+            } catch let finding as Finding where seeded && finding.code == "covered-input" {
+                try visible(app.staticTexts["Presses 2"], "covered-input", "The seed did not dispatch the second press")
+                print("NAVIGATION FORMS SEED early press refused after two engine effects")
+            }
+        }
+    }
+
+    @MainActor
+    func testCommandedCloseNotifiesExactlyOnce() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where ["dialogs-8-control", "dialogs-8-release"].contains(profile.name) {
+            let app = XCUIApplication(bundleIdentifier: profile.identifier)
+            app.launch()
+            defer { app.terminate() }
+            try press(app, "Mount and show", "close-handler")
+            let close = field(app, "Command close")
+            try tap(close, in: app)
+            close.typeText("x")
+            try require(close.waitForNonExistence(timeout: 4), "dismissal", "The command did not dismiss the field")
+            try visible(app.staticTexts["Closed 1"], "commanded-close-handler", "The authored Close handler did not run once")
+            try press(app, "Close when closed", "repeat-close-handler")
+            try visible(app.staticTexts["Quiet 1"], "repeat-close-handler", "The repeated Close turn did not settle")
+            try visible(app.staticTexts["Closed 1"], "repeat-close-handler", "The repeated Close ran the handler again")
+            for (keep, count) in [(false, 2), (true, 3)] {
+                try press(app, "Open discard sheet", "native-close-handler")
+                let shown = try await waitForPresentation(app, previous: nil)
+                try require(shown, "native-close-handler", "UIKit showed no discard presentation")
+                _ = try chooseDiscard(app, keep: keep)
+                try visible(app.staticTexts["Closed \(count)"], "native-close-handler", "The native dismissal did not run the handler once")
+            }
+            print("NAVIGATION FORMS CLOSE HANDLER \(profile.name) command, repeat, native action and dismissal")
+        }
+    }
+
+    @MainActor
+    private func enterDialogInput(_ app: XCUIApplication, _ name: String) throws {
+        let fields = app.textFields.matching(NSPredicate(format: "label == %@", name)).allElementsBoundByIndex
+        guard let front = fields.first(where: \.isHittable) else {
+            throw Finding(code: "stack-input", description: "The front presentation has no hittable " + name)
+        }
+        try tap(front, in: app)
+        front.typeText("x")
+    }
+
+    @MainActor
+    func testClosingACoveredDialogSettlesThePresentedStack() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where ["dialogs-8-control", "dialogs-8-release", "stack-sorts-dialog-stack", "stack-dismisses-covered-dialog-directly"].contains(profile.name) {
+            let app = XCUIApplication(bundleIdentifier: profile.identifier)
+            if profile.name == "dialogs-8-control" {
+                app.launchArguments = ["--dialog-stack-witness", "stack-control"]
+            } else if profile.name == "stack-sorts-dialog-stack" {
+                app.launchArguments = ["--dialog-stack-witness", profile.name, "--applier-seed", "sorts-dialog-stack"]
+            }
+            let direct = profile.name == "stack-dismisses-covered-dialog-directly"
+            if direct { app.launchArguments = ["--applier-seed", "dismisses-covered-dialog-directly"] }
+            app.launch()
+            defer { app.terminate() }
+            let lower = app.staticTexts["Lower dialog"], upper = app.staticTexts["Upper dialog"]
+            for covered in [true, false] {
+                try press(app, "Open lower", "open-lower")
+                try visible(lower, "open-lower", "UIKit did not show the lower dialog")
+                try enterDialogInput(app, "Open upper")
+                try visible(upper, "open-upper", "UIKit did not cover the lower dialog")
+                if covered {
+                    try enterDialogInput(app, "Open third")
+                    try visible(app.staticTexts["Top dialog"], "open-third", "UIKit did not show a three-deep stack")
+                }
+                try enterDialogInput(app, covered ? "Close covered" : "Close upper")
+                try require(upper.waitForNonExistence(timeout: 4), "close-stacked", "UIKit left the upper dialog on screen")
+                if covered {
+                    try require(app.staticTexts["Top dialog"].waitForNonExistence(timeout: 4),
+                                "close-covered", "UIKit left the top dialog on screen")
+                }
+                if !covered {
+                    try visible(lower, "close-stacked", "UIKit removed the uncovered lower dialog")
+                    try enterDialogInput(app, "Close lower")
+                }
+                let lowerClosed = lower.waitForNonExistence(timeout: 4)
+                if direct {
+                    try require(!lowerClosed, "escaped-seed", "Direct dismissal escaped the covered-dialog check")
+                    print("NAVIGATION FORMS SEED direct dismissal left the covered dialog on screen")
+                    break
+                }
+                try require(lowerClosed, "close-covered", "UIKit left the lower dialog on screen")
+                try visible(button(app, "Open lower"), "close-stacked", "The base screen did not return")
+            }
+            print("NAVIGATION FORMS STACK \(profile.name) covered and frontmost Close settled")
+        }
+    }
+
+    @MainActor
+    func testStackReportChangesTheEngineHitResult() async throws {
+        let settings: Settings = try await control("config")
+        let controls = ["dialogs-8-control", "dialogs-8-release", "stack-empties-dialog-stack-at-bridge"]
+        for profile in settings.profiles where controls.contains(profile.name) {
+            let app = XCUIApplication(bundleIdentifier: profile.identifier)
+            let seeded = profile.name.hasPrefix("stack-")
+            if seeded { app.launchArguments = ["--applier-seed", "empties-dialog-stack-at-bridge"] }
+            app.launch()
+            defer { app.terminate() }
+            func read(_ layer: String) throws {
+                try enterDialogInput(app, "Read presentation")
+                let expected = app.staticTexts["Hit " + layer].firstMatch
+                try require(expected.waitForExistence(timeout: 4), "stack-effect",
+                            "Expected Hit " + layer + ", observed " + app.staticTexts.allElementsBoundByIndex
+                                .map(\.label).filter { $0.hasPrefix("Hit ") }.joined(separator: ", "))
+            }
+            try press(app, "Open lower", "open-lower")
+            try visible(app.staticTexts["Lower dialog"], "open-lower", "UIKit did not show the lower dialog")
+            do {
+                try read("lower")
+                try require(!seeded, "escaped-seed", "An empty stack passed the engine's hit probe")
+            } catch let finding as Finding where seeded && finding.code == "stack-effect" {
+                print("NAVIGATION FORMS SEED empty bridge report refused by the engine hit probe")
+                continue
+            }
+            try enterDialogInput(app, "Open upper")
+            try visible(app.staticTexts["Upper dialog"], "open-upper", "UIKit did not cover the lower dialog")
+            try read("upper")
+            try enterDialogInput(app, "Close upper")
+            try visible(app.staticTexts["Lower dialog"], "close-stacked", "UIKit did not uncover the lower dialog")
+            try read("lower")
+            try enterDialogInput(app, "Close lower")
+            try visible(button(app, "Open lower"), "close-stacked", "The base screen did not return")
+            try read("base")
+            print("NAVIGATION FORMS STACK EFFECT \(profile.name) lower, upper, lower, base")
+        }
+    }
+
+    @MainActor
+    func testCommandedDiscardUsesUIKitPresentation() async throws {
+        let settings: Settings = try await control("config")
+        let controls = ["dialogs-8-release", "dialogs-64-release", "dialogs-8-control", "dialogs-64-control"]
+        for profile in settings.profiles where controls.contains(profile.name) {
+            let app = XCUIApplication(bundleIdentifier: profile.identifier)
+            app.launch()
+            defer { app.terminate() }
+            for keep in [true, false] {
+                try press(app, "Open discard sheet", "discard-dialog")
+                let shown = try await waitForPresentation(app, previous: nil)
+                try require(shown, "discard-dialog", "UIKit showed no discard presentation")
+                let presentation = try chooseDiscard(app, keep: keep)
+                try visible(app.staticTexts[keep ? "Quiet 0" : "Quiet 1"], "discard-effect", "The discard action settled to the wrong state")
+                print("NAVIGATION FORMS PRESENTATION ordinary: \(presentation)")
+            }
         }
     }
 
@@ -661,7 +1258,7 @@ final class Observe: XCTestCase {
             let app = try await editor(profile)
             defer { app.terminate() }
             do {
-                try await discard(app, native: false)
+                try await discard(app, native: false, keep: true)
                 XCTFail("The dirty editor accepted an immediate departure")
             } catch let error as Finding where error.code == "draft-lost" {
                 try visible(button(app, "Pencils"), "seed-destination", "The immediate departure did not return to Items")

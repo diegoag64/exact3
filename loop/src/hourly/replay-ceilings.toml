@@ -43,6 +43,7 @@ grow = [
   [22, "The core and renderer rows extend the cold replay."],
   [13, "The capability rows extend the cold replay."],
   [34, "The added game crate tests and hourly architecture and browser rows extend the cold replay."],
+  [38, "The Navigation and Forms command captures the Cargo result to require its UIKit test, extending the cold replay."],
 ]
 
 [shared_writers]
@@ -81,6 +82,7 @@ grow = [
   [1, "The session crate's rows and the web, native and core rows add writers that each build in their own workspace's build directory."],
   [3, "The player, encoder and device crates' rows and the native and audio rows add writers that each build in their own workspace's build directory."],
   [1, "The post crate's rows and the render core, spatial and web rows add writers that each build in their own workspace's build directory."],
+  [1, "The Navigation and Forms command captures its Cargo test inside a shell and retains shared build-directory ownership."],
 ]
 
 [measured_seconds]

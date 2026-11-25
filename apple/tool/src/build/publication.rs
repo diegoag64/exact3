@@ -85,7 +85,7 @@ impl Publication {
 }
 
 pub(super) fn plist(identifier: &str, images: bool) -> String {
-    plist_with_network(identifier, "Hello", images, false, false)
+    plist_with_network(identifier, "Hello", images, false, false, None)
 }
 pub(super) fn plist_with_network(
     identifier: &str,
@@ -93,6 +93,7 @@ pub(super) fn plist_with_network(
     images: bool,
     identifiers: bool,
     field_submit: bool,
+    dialog_features: Option<(bool, bool, bool)>,
 ) -> String {
     let network = if images {
         "<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>"
@@ -109,6 +110,10 @@ pub(super) fn plist_with_network(
     } else {
         String::new()
     };
+    let dialogs = dialog_features.map_or_else(String::new, |(commands, guards, invokers)| {
+        let flags = u8::from(commands) | (u8::from(guards) << 1) | (u8::from(invokers) << 2);
+        format!("<key>ExactDialogFeatures</key><integer>{flags}</integer>")
+    });
     let name = name
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -128,7 +133,21 @@ pub(super) fn plist_with_network(
 <key>UISceneConfigurations</key><dict><key>UIWindowSceneSessionRoleApplication</key><array><dict>
 <key>UISceneConfigurationName</key><string>Exact</string><key>UISceneClassName</key><string>UIWindowScene</string>
 <key>UISceneDelegateClassName</key><string>ExactHello.SceneDelegate</string></dict></array></dict></dict>
-{network}{identifiers}{submit}</dict></plist>
+{network}{identifiers}{submit}{dialogs}</dict></plist>
 "#
     )
+}
+
+pub(super) fn launch_link(manifest: &serde_json::Value) -> Result<bool> {
+    let Some(apple) = manifest.get("apple") else {
+        return Ok(true);
+    };
+    let apple = apple
+        .as_object()
+        .ok_or("apple must be an object; use {\"launchLink\": false} to opt out")?;
+    apple.get("launchLink").map_or(Ok(true), |value| {
+        value
+            .as_bool()
+            .ok_or_else(|| "apple.launchLink must be true or false; use false to opt out".into())
+    })
 }

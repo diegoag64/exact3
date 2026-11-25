@@ -216,6 +216,10 @@ impl Recipe {
                 "CAPTURED_CLOCK",
                 "-D",
                 "CAPTURED_SHOWN",
+                "-D",
+                "DIALOG_COMMANDS",
+                "-D",
+                "BACK_GUARDS",
             ]))
     }
 
@@ -887,6 +891,13 @@ pub(super) fn stamp_with<'a>(
         true,
         crate::selection::test_identifiers(&plan),
         !kind.draws() && crate::selection::field_submit(&plan),
+        (!kind.draws()).then(|| {
+            (
+                exact_engine_interim::dialog_commands_required(&plan),
+                exact_engine_interim::back_guards_required(&plan),
+                crate::selection::alerts(&plan),
+            )
+        }),
     );
     fs::write(bundle.join("Info.plist"), &plist).map_err(|e| e.to_string())?;
     fs::write(bundle.join("hello.plan"), &bytes).map_err(|e| e.to_string())?;

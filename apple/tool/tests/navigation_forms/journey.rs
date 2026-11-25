@@ -16,7 +16,22 @@ pub fn check(device: &str, profiles: &[(&str, &str)], out: &Path) -> Result<()> 
         return Err("no Navigation and Forms publication could be installed".into());
     }
     created(fs::create_dir_all(out))?;
-    let mut replies = Replies::start(out, profiles)?;
+    if profiles.iter().any(|(name, _)| name.starts_with("back-")) {
+        exact_apple_tool::run(
+            "xcrun",
+            &[
+                "swiftc".into(),
+                "-parse-as-library".into(),
+                root()
+                    .join("apple/tool/tests/navigation_forms/BackFrames.swift")
+                    .display()
+                    .to_string(),
+                "-o".into(),
+                out.join("BackFrames").display().to_string(),
+            ],
+        )?;
+    }
+    let mut replies = Replies::start(device, out, profiles)?;
     let log = observer::observe(
         device,
         out,
@@ -51,7 +66,7 @@ fn created<T>(result: std::io::Result<T>) -> Result<T> {
 struct Replies(Child);
 
 impl Replies {
-    fn start(out: &Path, profiles: &[(&str, &str)]) -> Result<Self> {
+    fn start(device: &str, out: &Path, profiles: &[(&str, &str)]) -> Result<Self> {
         let log = out.join("replies.log");
         let stdout = created(File::create(&log))?;
         let stderr = created(stdout.try_clone())?;
@@ -66,6 +81,8 @@ impl Replies {
                 .arg(workspace.join("apps/navigation-forms"))
                 .arg(json!(profiles).to_string())
                 .arg(workspace.join("apple/awaited.toml"))
+                .arg(device)
+                .arg(out)
                 .stdin(Stdio::null())
                 .stdout(stdout)
                 .stderr(stderr)

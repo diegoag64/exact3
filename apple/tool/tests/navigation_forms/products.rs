@@ -117,11 +117,16 @@ pub fn without_submit_source(source: &Path, out: &Path) -> Result<()> {
         "input=editQuantity submit=submitQuantity ",
         "input=editQuantity ",
     )?;
+    let variant = replace_once(
+        &variant,
+        "navigationBack=\"back\"",
+        "navigationBack=(title == \"No guard\" ? \"\" : \"back\")",
+    )?;
     fs::write(out.join("app.contract"), variant).map_err(|error| error.to_string())?;
     Ok(())
 }
 
-fn replace_once(source: &str, anchor: &str, seeded: &str) -> Result<String> {
+pub(super) fn replace_once(source: &str, anchor: &str, seeded: &str) -> Result<String> {
     let occurrences = source.matches(anchor).count();
     if occurrences != 1 {
         return Err(format!("seed anchor {anchor:?} matched {occurrences} times").into());

@@ -9,9 +9,11 @@ impl CapturedInputs {
         clock: bool,
         scroll: bool,
         companion: bool,
+        dialogs: bool,
     ) -> Option<Self> {
         use exact_plan::EventKind;
-        let shown = crate::selection::alerts(plan)
+        let shown = dialogs
+            || crate::selection::alerts(plan)
             || crate::selection::hrefs(plan)
             || crate::selection::native(plan, "Field")
             || plan.handlers.iter().any(|h| {
@@ -187,6 +189,91 @@ impl CapturedInputs {
             *header += &format!("bool {prefix}sizes(void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t);\n");
             *swift += &format!("let exact_images_sizes = {prefix}sizes\n");
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DialogEntries {
+    prefix: &'static str,
+    pub commands: bool,
+    pub guards: bool,
+    resident: bool,
+}
+
+impl DialogEntries {
+    pub fn for_plan(
+        plan: &exact_plan::Plan,
+        canvas: bool,
+        resident: bool,
+        companion: bool,
+    ) -> Option<Self> {
+        if canvas {
+            return None;
+        }
+        // The resident executable is shared by stamped plans. Its constructor selects
+        // the carrier from the delivered plan before the first open.
+        let commands = resident || exact_engine_interim::dialog_commands_required(plan);
+        let guards = resident || exact_engine_interim::back_guards_required(plan);
+        (commands || guards).then_some(Self {
+            prefix: if companion {
+                "exact_images_clock_shown_"
+            } else {
+                "exact_clock_shown_"
+            },
+            commands,
+            guards,
+            resident,
+        })
+    }
+
+    pub fn emit(self, create: &mut String, header: &mut String, swift: &mut String) {
+        let prefix = self.prefix;
+        if !self.resident {
+            create.push_str("_dialogs");
+        }
+        if self.commands {
+            *header += &format!(
+                "bool {prefix}acknowledge_dialogs(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, bool));\n\
+                 void {prefix}set_presented_dialogs(void *, const uint32_t *, size_t);\n"
+            );
+            *swift += &format!(
+                "let takeDialogCommands = {prefix}acknowledge_dialogs\n\
+                 let publishDialogStack = {prefix}set_presented_dialogs\n"
+            );
+        }
+    }
+}
+
+#[test]
+fn dialog_products_select_their_constructor_and_acknowledgement_together() {
+    let compile = |path| contract::compile_path(&crate::root().join(path)).unwrap();
+    let ordinary = compile("apple/tool/tests/navigation_forms/dialog_commands.contract");
+    let forms = compile("apps/navigation-forms/app.contract");
+    let hello = compile("apps/hello/app.contract");
+    assert!(DialogEntries::for_plan(&hello, false, false, false).is_none());
+    assert!(DialogEntries::for_plan(&forms, true, false, false).is_none());
+    assert!(crate::selection::native(&forms, "Image"));
+    assert!(!crate::selection::native(&ordinary, "Image"));
+    for (plan, companion, prefix) in [
+        (&ordinary, false, "exact_clock_shown_"),
+        (&forms, true, "exact_images_clock_shown_"),
+    ] {
+        let dialogs = DialogEntries::for_plan(plan, false, false, companion)
+            .expect("each publication selects its own dialog acknowledgement");
+        let mut create = format!("{prefix}create_styled_inputs");
+        let mut header = String::new();
+        let mut swift = String::new();
+        dialogs.emit(&mut create, &mut header, &mut swift);
+        assert_eq!(create, format!("{prefix}create_styled_inputs_dialogs"));
+        assert!(header.contains(&format!("{prefix}acknowledge_dialogs")));
+        assert!(header.contains(&format!("{prefix}set_presented_dialogs")));
+        assert_eq!(
+            swift,
+            format!(
+                "let takeDialogCommands = {prefix}acknowledge_dialogs\n\
+                     let publishDialogStack = {prefix}set_presented_dialogs\n"
+            )
+        );
     }
 }
 

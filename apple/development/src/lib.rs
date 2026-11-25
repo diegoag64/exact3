@@ -450,7 +450,7 @@ macro_rules! session_constructor {
         ) -> *mut c_void {
             let links = *Box::from_raw(links.cast::<exact_engine_interim::Linked>());
             let result = exact_apple_images::resident_image_session::<ResidentSource>(id, || {
-                exact_apple_images::captured::both::E::$boot::<true>(
+                let engine = exact_apple_images::captured::both::E::$boot::<true>(
                     slice::from_raw_parts(bytes, len),
                     id,
                     Box::new(exact_apple_session::$platform(measure)),
@@ -460,7 +460,10 @@ macro_rules! session_constructor {
                         font,
                     },
                     links,
-                )
+                );
+                #[cfg(exact_native)]
+                let engine = engine.and_then(exact_apple_images::captured::select_dialog_carrier);
+                engine
             });
             match result {
                 Ok(raw) => raw,

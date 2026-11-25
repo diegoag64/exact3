@@ -512,3 +512,129 @@ exact_apple_session::native_input_installers!(
     FieldSession,
     install_field_submit,
 );
+
+#[cfg(exact_native)]
+pub fn deliver_dialog_commands(
+    commands: Vec<DialogCommand>,
+    context: *mut c_void,
+    receive: extern "C" fn(*mut c_void, u32, bool),
+) -> Result<(), String> {
+    if commands.iter().any(|command| {
+        !matches!(
+            command.action,
+            DialogAction::ShowModal | DialogAction::Close
+        )
+    }) {
+        return Err(
+            "dialog acknowledgement returned a popover action; publish ShowModal or Close".into(),
+        );
+    }
+    for command in commands {
+        receive(
+            context,
+            command.target,
+            command.action == DialogAction::ShowModal,
+        );
+    }
+    Ok(())
+}
+
+#[cfg(exact_native)]
+pub fn select_dialog_carrier<S: Answering>(mut engine: Calling<S>) -> Result<Calling<S>, String> {
+    engine.select_dialog_commands()?;
+    Ok(engine)
+}
+
+#[cfg(exact_native)]
+mod dialogs {
+    use super::*;
+
+    type DialogSession = Session<Selected<{ !cfg!(feature = "shown-archive") }, true>>;
+
+    macro_rules! constructor {
+        ($name:ident, $factory:ident, $measure:ty, $scroll:literal) => {
+            #[no_mangle]
+            unsafe extern "C" fn $name(
+                bytes: *const u8,
+                len: usize,
+                id: u64,
+                width: f32,
+                height: f32,
+                font: f32,
+                measure: $measure,
+                links: *mut c_void,
+            ) -> *mut c_void {
+                create(
+                    $factory::<SelectedSource<{ !cfg!(feature = "shown-archive") }, true>, $scroll>(
+                        (bytes, len),
+                        id,
+                        Viewport { width, height, font },
+                        measure,
+                        links,
+                    )
+                    .and_then(select_dialog_carrier),
+                )
+            }
+        };
+    }
+
+    constructor!(
+        exact_clock_shown_create_dialogs,
+        unstyled_engine,
+        Option<Measure>,
+        false
+    );
+    constructor!(
+        exact_clock_shown_create_inputs_dialogs,
+        unstyled_engine,
+        Option<Measure>,
+        true
+    );
+    constructor!(
+        exact_clock_shown_create_styled_dialogs,
+        styled_engine,
+        StyledMeasure,
+        false
+    );
+    constructor!(
+        exact_clock_shown_create_styled_inputs_dialogs,
+        styled_engine,
+        StyledMeasure,
+        true
+    );
+
+    #[no_mangle]
+    unsafe extern "C" fn exact_clock_shown_acknowledge_dialogs(
+        raw: *mut c_void,
+        ack: *const Acknowledgement,
+        context: *mut c_void,
+        receive: extern "C" fn(*mut c_void, u32, bool),
+    ) -> bool {
+        let session = &mut *raw.cast::<DialogSession>();
+        let result = session.engine().and_then(|loaded| {
+            loaded.engine.acknowledge_dialogs(*ack).map_err(|verdict| {
+                format!("dialog acknowledgement {verdict:?}; acknowledge the applied revision")
+            })
+        });
+        session
+            .record(result.and_then(|commands| deliver_dialog_commands(commands, context, receive)))
+    }
+
+    #[no_mangle]
+    unsafe extern "C" fn exact_clock_shown_set_presented_dialogs(
+        raw: *mut c_void,
+        nodes: *const u32,
+        count: usize,
+    ) {
+        let session = &mut *raw.cast::<DialogSession>();
+        let loaded = session
+            .engine()
+            .expect("report the dialog stack to a live session");
+        let open = if count == 0 {
+            &[]
+        } else {
+            slice::from_raw_parts(nodes, count)
+        };
+        loaded.engine.set_presented_dialogs(open);
+    }
+}

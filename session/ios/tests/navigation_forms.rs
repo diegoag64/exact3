@@ -1,5 +1,7 @@
 use exact_apple_tool::{root, Result};
 use std::path::{Path, PathBuf};
+#[path = "../../../apple/tool/tests/navigation_forms/commands.rs"]
+mod commands;
 #[path = "../../../apple/tool/tests/navigation_forms/journey.rs"]
 mod journey;
 #[path = "../../../apple/tool/tests/navigation_forms/products.rs"]
@@ -55,8 +57,14 @@ impl Drop for Scratch {
     }
 }
 
-#[test]
-#[ignore = "creates and deletes its own iOS simulator"]
+mod dialogs {
+    #[test]
+    #[ignore = "drives the UIKit journey on an owned iOS simulator"]
+    fn uikit_presents_an_acknowledged_action_dialog() -> exact_apple_tool::Result<()> {
+        super::navigation_forms_host_conforms()
+    }
+}
+
 fn navigation_forms_host_conforms() -> Result<()> {
     const OVERRIDE: &str = "EXACT_TEST_BOOTED_SIMULATOR";
     const ABSENT_DEVICE: &str = "00000000-0000-0000-0000-000000000000";
@@ -65,7 +73,8 @@ fn navigation_forms_host_conforms() -> Result<()> {
             .args([
                 "--ignored",
                 "--exact",
-                "navigation_forms_host_conforms",
+                "dialogs::uikit_presents_an_acknowledged_action_dialog",
+                "--test-threads=1",
                 "--nocapture",
             ])
             .env(OVERRIDE, ABSENT_DEVICE)

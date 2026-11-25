@@ -41,6 +41,11 @@ ios_16_viewless_tag_under_synthesized_control = 'On iOS 16, query a tagged viewl
 [accessibility]
 authored_inert = "Publish the authored inert bit from the kernel in the scene node row, inherit it in the scene's inert reader, and invalidate the affected UIKit input and status subtree when the bit changes. The held subtree currently remains exposed and takes a coordinate tap, and its cold status posts before uncovering."
 
-[navigation_forms]
-i = "both discard-dialog: Cancel leaves the dirty editor visible with zero PATCH requests and no native discard confirmation. Carry the accepted show's typed dialog command from engine/interim/src/native.rs through the scene to apple/swift/Dialogs.swift, even when the turn changes no scene rows. Estimate 80–120 shipped lines. Check keep editing and discard separately."
-j = "both discard-dialog: The UIKit BackButton leaves the dirty editor visible with zero PATCH requests and no confirmation. Carry the guard's dialog command to apple/swift/Dialogs.swift and keep the Back interception in apple/swift/Navigation.swift. Estimate 5–10 integration and test lines after the command carrier. Check that Keep editing keeps the draft and Discard leaves the stored item."
+[canvas_dialog_commands]
+native_composite_dialog_commands = "Select the Canvas dialog carrier before open, release commands with the composite acknowledgement, and report the presented stack through the Canvas session."
+
+[back_guard_selection]
+guard_only_catalogue = "Link the paired untabbed guard-only products. The only Swift selection change is BACK_GUARDS and the base Rust catalogue stays selected."
+
+[guarded_pop]
+standard_guarded_pop_frames = "Run testCleanBackMatchesStockUIKitFrames with the stock and guarded routes on the same simulator in development and release. Both reach the destination. Only the stock pop exposes the sliding transition."

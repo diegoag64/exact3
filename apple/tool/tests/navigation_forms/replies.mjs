@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const app = process.argv[2];
+const [processDevice, processOutput] = process.argv.slice(5);
 const profiles = JSON.parse(process.argv[3]);
 const awaitedTable = Bun.TOML.parse(readFileSync(process.argv[4], "utf8")).navigation_forms ?? {};
 const awaited = Object.fromEntries(profiles.map(({ name }) => [name, {}]));
@@ -129,10 +130,51 @@ function serve() {
   let state = fixture();
   let resident;
   let failure;
+  let recording;
+  const video = join(process.argv[6], "back.mov");
+
+  async function startRecording() {
+    assert.equal(recording, undefined, "only one recording at a time");
+    const process = Bun.spawn([
+      "xcrun", "simctl", "io", processDevice, "recordVideo",
+      "--codec=h264", "--mask=ignored", "--force", video,
+    ], { stderr: "pipe" });
+    const watchdog = setTimeout(() => process.kill("SIGINT"), 8000);
+    const stream = process.stderr.getReader();
+    const decoder = new TextDecoder();
+    recording = { process, watchdog, stream };
+    let log = "";
+    for (;;) {
+      const row = await stream.read();
+      assert.ok(!row.done, `The display recorder exited: ${log}`);
+      log += decoder.decode(row.value, { stream: true });
+      if (log.includes("Recording started")) return true;
+    }
+  }
+
+  async function readRecording() {
+    assert.ok(recording, "start the display recorder before the tap");
+    const { process, watchdog, stream } = recording;
+    recording = undefined;
+    clearTimeout(watchdog);
+    process.kill("SIGINT");
+    const messages = new TextDecoder();
+    let log = "";
+    for (;;) {
+      const row = await stream.read();
+      if (row.done) break;
+      log += messages.decode(row.value, { stream: true });
+    }
+    assert.equal(await process.exited, 0, log);
+    const decoder = Bun.spawnSync([join(processOutput, "BackFrames"), video]);
+    assert.equal(decoder.exitCode, 0, decoder.stderr.toString());
+    return JSON.parse(decoder.stdout.toString());
+  }
 
   function readback() {
     return {
       reads: state.reads, patches: state.patches, failure: failure ?? null,
+      items: [...state.items.values()],
       inFlight: state.inFlight, quietMs: performance.now() - state.lastActivity,
     };
   }
@@ -179,6 +221,8 @@ function serve() {
         const current = state;
         return active(current, () => reply(request, path, current));
       }
+      if (path === "/__forms/record-back") return json(await startRecording());
+      if (path === "/__forms/read-back") return json(await readRecording());
       if (path === "/__forms/config") return json({ profiles, awaited });
       if (path === "/__forms/reset") {
         const previous = resident;

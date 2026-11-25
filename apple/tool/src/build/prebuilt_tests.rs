@@ -707,3 +707,93 @@ fn resident_admission_names_both_refusals_with_source_positions() {
     assert!(std::panic::catch_unwind(|| check(seeded)).is_err());
     fs::remove_dir_all(out).unwrap();
 }
+
+#[test]
+#[ignore = "links two simulator products from the prebuilt catalogue"]
+fn an_untabbed_guard_selects_only_back_support() -> Result<()> {
+    const SOURCE: &str = r#"
+routes nav
+  home "/"
+  detail "/detail"
+  notfound
+
+component App
+  action next
+    nav = push(nav, "/detail")
+  action previous
+    nav = back(nav)
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="back"
+      for entry in stack(nav) key=entry.id
+        column navigationKey=`${entry.id}`
+          if entry.name == "home"
+            button "Open" press=next
+          if entry.name == "detail"
+            button id="back" press=previous
+              text "Return"
+          if entry.name == "notfound"
+            text "Missing"
+"#;
+    let source = root().join(format!("target/guard-selection-{}", std::process::id()));
+    fs::create_dir_all(&source).map_err(|e| e.to_string())?;
+    let result = (|| -> Result<()> {
+        fs::write(
+            source.join("app.json"),
+            r#"{"app":{"id":"org.exact.guard-selection","name":"Guard selection"}}"#,
+        )
+        .map_err(|e| e.to_string())?;
+        let plan = source.join("app.contract");
+        let mut readings = Vec::new();
+        for (name, content) in [
+            (
+                "unguarded-selection",
+                SOURCE.replace(" navigationBack=\"back\"", ""),
+            ),
+            ("guarded-selection", SOURCE.to_owned()),
+        ] {
+            fs::write(&plan, content).map_err(|e| e.to_string())?;
+            let mut flags = String::new();
+            let product = super::super::app_product_at(
+                Options {
+                    simulator: true,
+                    development: false,
+                    reference: false,
+                },
+                name,
+                true,
+                false,
+                None,
+                &plan,
+                super::super::BuildAction::RecordSwift(&mut flags),
+                None,
+            )?;
+            let link_map = fs::read(product.bundle.parent().unwrap().join("link.map"))
+                .map_err(|e| e.to_string())?;
+            let archive = String::from_utf8_lossy(&link_map)
+                .lines()
+                .find(|line| line.contains("/libexact_apple_"))
+                .and_then(|line| line.split("/aarch64-apple-ios-sim/").next())
+                .and_then(|prefix| prefix.rsplit('/').next())
+                .ok_or("the executable's link map must name its Rust catalogue")?
+                .to_owned();
+            eprintln!("{name}: {archive}, {} B, {flags}", product.executable_bytes);
+            readings.push((archive, flags));
+        }
+        let [(control_archive, control), (guard_archive, guard)] = readings.as_slice() else {
+            unreachable!("both paired builds are read");
+        };
+        assert_eq!(
+            guard.replace(" -D BACK_GUARDS", ""),
+            *control,
+            "guard-only Swift selection"
+        );
+        assert!(
+            guard.contains(" -D BACK_GUARDS"),
+            "the guarded product needs Back support"
+        );
+        assert_eq!(guard_archive, control_archive, "guard-only Rust catalogue");
+        Ok(())
+    })();
+    fs::remove_dir_all(&source).map_err(|e| e.to_string())?;
+    result
+}

@@ -1,4 +1,13 @@
-check = "cargo test -p exact-session-ios --test navigation_forms -- --ignored navigation_forms_host_conforms"
+check = '''
+output=$(cargo test -p exact-session-ios --test navigation_forms -- --ignored --exact --test-threads=1 dialogs::uikit_presents_an_acknowledged_action_dialog 2>&1)
+status=$?
+printf '%s\n' "$output"
+[ "$status" -eq 0 ] || exit "$status"
+printf '%s\n' "$output" | rg -q '^running 1 test$' || {
+    printf '%s\n' "The Navigation and Forms unit must select its one UIKit journey" >&2
+    exit 1
+}
+'''
 hourly_seconds = 420
 exclusive = ["simulator", "browser"]
 prebuilt = ["cache:apple-resident", "cache:apple-simulator"]

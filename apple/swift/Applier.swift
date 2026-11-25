@@ -50,6 +50,16 @@ final class SessionView: UIView {
 #endif
 #endif
     var acknowledgement: CFRunLoopObserver?
+#if DIALOG_COMMANDS
+    private var heldDialogPresses: [() -> Void] = []
+#endif
+#if RESIDENT && (DIALOG_COMMANDS || BACK_GUARDS)
+    private var dialogFeatures = 0
+    var usesDialogCommands: Bool { (dialogFeatures & 1) != 0 }
+    var usesBackGuards: Bool { (dialogFeatures & 2) != 0 }
+    private var usesNativeDialogInvokers: Bool { (dialogFeatures & 4) != 0 }
+    private let dialogWitness = argument("--dialog-command-witness")
+#endif
 #if FIELD
     var fieldValues: [UInt32: String] = [:]
     var dirtyFields: [UInt32: String?] = [:]
@@ -128,6 +138,13 @@ final class SessionView: UIView {
         backgroundColor = .systemBackground; viewport = frame.size
 #if !CANVAS
         do {
+#if RESIDENT && (DIALOG_COMMANDS || BACK_GUARDS)
+            guard let features = Bundle.main.object(forInfoDictionaryKey: "ExactDialogFeatures") as? Int,
+                  (0...7).contains(features) else {
+                throw NSError(domain: "missing or invalid dialog selection; restamp the development bundle", code: 1)
+            }
+            dialogFeatures = seeded("runs-unselected-dialog-features") ? features | 3 : features
+#endif
             guard let url = Bundle.main.url(forResource: "hello", withExtension: "plan") else {
                 throw NSError(domain: "embed a compiled plan; rebuild the bundle", code: 1)
             }
@@ -453,6 +470,16 @@ final class SessionView: UIView {
 #if CANVAS_ACCEPTANCE
         if canvasPixels.refuseNextDrawing(revision) { revision = Revision(exact_revision_wrong_base(revision.raw)!) }
 #endif
+#if DIALOG_COMMANDS && DEVELOPMENT
+        let earlyDialogAck: Bool
+        if seeded("presents-dialog-before-apply"), revision.header.whole == 0 {
+            let h = revision.header
+            var ack = ExactSceneAcknowledgement(session: h.session, revision: h.revision, generation: h.generation)
+            earlyDialogAck = dialogues.acknowledge(session, &ack)
+        } else {
+            earlyDialogAck = false
+        }
+#endif
         do {
 #if VECTORS
             if vectorCatalogue == nil { try loadVectors() }
@@ -545,12 +572,21 @@ final class SessionView: UIView {
 #if SCENE_ADMISSION_ACCEPTANCE && VIEWPORT
         captureViewportFrame(revision.header.revision)
 #endif
+#if DIALOG_COMMANDS && DEVELOPMENT
+        let holdDialogAck = (seeded("holds-dialog-ack") || seeded("dispatches-before-dialog-ack"))
+            && revision.header.whole == 0
+            ? CACurrentMediaTime() + 0.4 : 0
+        if holdDialogAck != 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {} }
+#endif
         // The acknowledgement is after this turn's layout and before another input turn.
         // It also waits for UIKit's bar chrome, which can still move after a pop's didShow.
         acknowledgement = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue,
             true, CFIndex.max - 1) { [weak self] observer, _ in
             guard let self = self, let session = self.session, let snapshot = self.snapshot else { CFRunLoopObserverInvalidate(observer); return }
             self.layoutIfNeeded()
+#if DIALOG_COMMANDS && DEVELOPMENT
+            if holdDialogAck != 0 && CACurrentMediaTime() < holdDialogAck { return }
+#endif
 #if NAVIGATION_ACCEPTANCE
             self.navigationAcceptance?.captureFirstLateScrollFrame()
 #endif
@@ -569,12 +605,33 @@ final class SessionView: UIView {
                 opening?.finish(.refused("acknowledge the open frame after presentation"))
 #endif
                 self.acknowledgement = nil
+#if DIALOG_COMMANDS
+                self.heldDialogPresses.removeAll()
+#endif
                 if self.presentationIsSettled { self.afterPresentation?() }
                 return
             }
 #endif
 #if CANVAS
             let accepted = settleCanvasPublication(session, &ack, refused: false)
+#elseif DIALOG_COMMANDS
+#if RESIDENT
+            let unselectedStart = self.dialogWitness != nil && !self.usesDialogCommands ? CACurrentMediaTime() : 0
+            let accepted = self.usesDialogCommands
+                ? earlyDialogAck || self.dialogues.acknowledge(session, &ack)
+                : exact_session_acknowledge(session, &ack)
+            if accepted, !self.usesDialogCommands {
+                if self.usesNativeDialogInvokers { self.dialogues.publishRetiredStack() }
+                if let witness = self.dialogWitness {
+                    self.dialogues.readCommandWork(witness, ack.revision, calls: 0,
+                                                   micros: (CACurrentMediaTime() - unselectedStart) * 1_000_000)
+                }
+            }
+#elseif DEVELOPMENT
+            let accepted = earlyDialogAck || self.dialogues.acknowledge(session, &ack)
+#else
+            let accepted = self.dialogues.acknowledge(session, &ack)
+#endif
 #else
             let accepted = exact_session_acknowledge(session, &ack)
 #endif
@@ -585,6 +642,11 @@ final class SessionView: UIView {
             if !accepted { self.refuse(self.sessionError()) }
 #endif
             self.acknowledgement = nil
+#if DIALOG_COMMANDS
+            let held = self.heldDialogPresses
+            self.heldDialogPresses = []
+            if accepted { held.forEach { $0() } }
+#endif
 #if CANVAS_ACCEPTANCE && IMAGES
             if accepted { self.canvasPixels.acknowledgedImageMount() }
 #endif
@@ -690,22 +752,33 @@ final class SessionView: UIView {
         let rootsChanged = oldRoots != Array(revision.children.prefix(Int(revision.header.roots)))
 #if NAVIGATION
         let removedEntries = Set(revision.removals.filter { $0.table == SceneTable.entry.rawValue }.map { $0.key })
-        let navChanged = whole || !revision.entries.isEmpty || !removedEntries.isEmpty
+#if BACK_GUARDS
+#if RESIDENT
+        let navChanged = whole || !removedEntries.isEmpty ||
+            (usesBackGuards ? changesNavigation(revision.entries, from: snapshot) : !revision.entries.isEmpty)
+#else
+        let navChanged = whole || !removedEntries.isEmpty || changesNavigation(revision.entries, from: snapshot)
+#endif
+        let entryChanges = navChanged ? revision.entries : UnsafeBufferPointer(start: nil, count: 0)
+#else
+        let entryChanges = revision.entries
+        let navChanged = whole || !entryChanges.isEmpty || !removedEntries.isEmpty
+#endif
         let oldEntries = navChanged ? snapshot.entries : []
-        let changedVisits = Set(revision.entries.map { $0.visit }).union(removedEntries)
-        let outlets = Set(revision.entries.map { $0.outlet } + oldEntries.filter { changedVisits.contains($0.visit) }.map { $0.outlet })
+        let changedVisits = Set(entryChanges.map { $0.visit }).union(removedEntries)
+        let outlets = Set(entryChanges.map { $0.outlet } + oldEntries.filter { changedVisits.contains($0.visit) }.map { $0.outlet })
 #if NATIVE_HINTS
         let oldStack = oldEntries.first { $0.presented_stack != 0 }?.presented_stack
-        let newStack = revision.entries.first { $0.presented_stack != 0 }?.presented_stack
+        let newStack = entryChanges.first { $0.presented_stack != 0 }?.presented_stack
         let switchesTab = !whole && oldStack != nil && newStack != nil && oldStack != newStack
         let relevantEntries = oldEntries.filter { oldStack == nil || $0.presented_stack != 0 || changedVisits.contains($0.visit) }
         let entryRoots = relevantEntries.filter { e in outlets.contains(e.outlet) || removedEntries.contains(e.visit) }.map { $0.node }
-        let entryNodes = Set(relevantEntries.map { $0.node } + revision.entries.map { $0.node }), coveredEntries = Set(entryNodes.filter { snapshot.inert($0) })
-        var containers = switchesTab ? Set<Int64>() : Set((entryRoots + revision.entries.map { $0.node }).filter { $0 != 0 }.compactMap { placement($0)?.0 }.map { $0 === self ? -1 : Int64($0.tag) })
+        let entryNodes = Set(relevantEntries.map { $0.node } + entryChanges.map { $0.node }), coveredEntries = Set(entryNodes.filter { snapshot.inert($0) })
+        var containers = switchesTab ? Set<Int64>() : Set((entryRoots + entryChanges.map { $0.node }).filter { $0 != 0 }.compactMap { placement($0)?.0 }.map { $0 === self ? -1 : Int64($0.tag) })
 #else
         let entryRoots = oldEntries.filter { e in outlets.contains(e.outlet) || removedEntries.contains(e.visit) }.map { $0.node }
-        let entryNodes = Set(oldEntries.map { $0.node } + revision.entries.map { $0.node }), coveredEntries = Set(entryNodes.filter { snapshot.inert($0) })
-        var containers = Set((entryRoots + revision.entries.map { $0.node }).filter { $0 != 0 }.compactMap { placement($0)?.0 }.map { $0 === self ? -1 : Int64($0.tag) })
+        let entryNodes = Set(oldEntries.map { $0.node } + entryChanges.map { $0.node }), coveredEntries = Set(entryNodes.filter { snapshot.inert($0) })
+        var containers = Set((entryRoots + entryChanges.map { $0.node }).filter { $0 != 0 }.compactMap { placement($0)?.0 }.map { $0 === self ? -1 : Int64($0.tag) })
 #endif
 #if ROUTED_PAINT
         let fillChanges = revision.paints.compactMap { paint -> UInt32? in
@@ -760,6 +833,11 @@ final class SessionView: UIView {
         if !seeded("ignores-removal") { removed.forEach { remove($0) } }
 #if NAVIGATION
         if navChanged { try presentEntries() }
+#if BACK_GUARDS && RESIDENT
+        if usesBackGuards { applyBackGuards(revision.entries) }
+#elseif BACK_GUARDS
+        applyBackGuards(revision.entries)
+#endif
 #endif
 #if (CAPTURED_SHOWN && (HREFS || ALERTS || FIELD_KEYS || HOVER)) || CANVAS_FIELD_EVENTS
         if let session { snapshot.publishNativeInputs(session) }
@@ -1174,6 +1252,24 @@ final class SessionView: UIView {
 #endif
     }
     @objc func press(_ control: UIControl) {
+#if DIALOG_COMMANDS
+#if RESIDENT
+        let waitsForDialogCommands = usesDialogCommands
+#else
+        let waitsForDialogCommands = true
+#endif
+        if waitsForDialogCommands && acknowledgement != nil && !seeded("dispatches-before-dialog-ack") {
+            guard heldDialogPresses.count < 64 else { refuse("finish presenting the dialog before pressing again"); return }
+            heldDialogPresses.append { [weak self, weak control] in
+                guard let self, let control, control.window != nil else { return }
+                if let front = self.dialogues.owner(), front !== self.dialogues.hostController() {
+                    guard let view = front.viewIfLoaded, control.isDescendant(of: view) else { return }
+                }
+                self.press(control)
+            }
+            return
+        }
+#endif
         guard let snapshot = snapshot, (seeded("accepts-removed-control") || views[UInt32(clamping: control.tag)] === control), let n = snapshot.node(UInt32(control.tag)), !snapshot.inert(n.node), n.flags & SceneFlag.disabled == 0 else { return }
 #if HREFS
         if followHref(n.node){return}
@@ -1300,6 +1396,9 @@ final class SessionView: UIView {
     }
     func dispose() {
         if let acknowledgement = acknowledgement { CFRunLoopObserverInvalidate(acknowledgement) }; acknowledgement = nil
+#if DIALOG_COMMANDS
+        heldDialogPresses.removeAll()
+#endif
 #if TEST_IDENTIFIERS
         exact_identifier_cursor_free(testIdentifiers.cursor); testIdentifiers = TestIdentifiers()
 #endif

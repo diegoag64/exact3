@@ -2,6 +2,9 @@ use super::*;
 
 macro_rules! constructor {
     ($prefix:literal, $name:ident, $symbol:literal, $factory:ident, $measure:ty, $scroll:literal) => {
+        constructor!(@entry $prefix, $name, $symbol, $factory, $measure, $scroll);
+    };
+    (@entry $prefix:literal, $name:ident, $symbol:literal, $factory:ident, $measure:ty, $scroll:literal $(, $select:path)?) => {
         /// # Safety
         /// Plan and callback follow exact_session_create. Links transfers once.
         #[export_name = concat!($prefix, $symbol)]
@@ -26,7 +29,7 @@ macro_rules! constructor {
                     },
                     measure,
                     links,
-                )
+                )$(.and_then($select))?
             })
             .map_or(ptr::null_mut(), ImageSession::into_raw)
         }
@@ -204,6 +207,42 @@ macro_rules! entry {
             }
         }
     };
+    (dialogs, $prefix:literal) => {
+        #[cfg(exact_native)]
+        constructor!(@entry $prefix, create_dialogs, "create_dialogs", unstyled_engine, Option<Measure>, false, captured::select_dialog_carrier);
+        #[cfg(exact_native)]
+        constructor!(@entry $prefix, create_inputs_dialogs, "create_inputs_dialogs", unstyled_engine, Option<Measure>, true, captured::select_dialog_carrier);
+        #[cfg(exact_native)]
+        constructor!(@entry $prefix, create_styled_dialogs, "create_styled_dialogs", styled_engine, StyledMeasure, false, captured::select_dialog_carrier);
+        #[cfg(exact_native)]
+        constructor!(@entry $prefix, create_styled_inputs_dialogs, "create_styled_inputs_dialogs", styled_engine, StyledMeasure, true, captured::select_dialog_carrier);
+
+        #[cfg(exact_native)]
+        #[export_name = concat!($prefix, "acknowledge_dialogs")]
+        unsafe extern "C" fn acknowledge_dialogs(
+            raw: *mut c_void,
+            ack: *const Acknowledgement,
+            context: *mut c_void,
+            receive: extern "C" fn(*mut c_void, u32, bool),
+        ) -> bool {
+            let session = &mut *raw.cast::<SelectedSession>();
+            let result = session.base.engine().and_then(|loaded| {
+                session.images.acknowledge_dialogs(&mut loaded.engine, *ack).map_err(|verdict| {
+                    format!("dialog acknowledgement {verdict:?}; acknowledge the applied image revision")
+                })
+            });
+            session.base.record(result.and_then(|commands| captured::deliver_dialog_commands(commands, context, receive)))
+        }
+
+        #[cfg(exact_native)]
+        #[export_name = concat!($prefix, "set_presented_dialogs")]
+        unsafe extern "C" fn set_presented_dialogs(raw: *mut c_void, nodes: *const u32, count: usize) {
+            let session = &mut *raw.cast::<SelectedSession>();
+            let loaded = session.base.engine().expect("report the dialog stack to a live image session");
+            let open = if count == 0 { &[] } else { slice::from_raw_parts(nodes, count) };
+            session.images.set_presented_dialogs(&mut loaded.engine, open);
+        }
+    };
     (clock, $prefix:literal) => {
         #[export_name = concat!($prefix, "wake")]
         pub unsafe extern "C" fn exact_images_wake(
@@ -261,9 +300,9 @@ use exact_engine_interim::CapturedAppSources as SourceInputs;
 use exact_engine_interim::CapturedInputs as SourceInputs;
 
 #[cfg(not(feature = "shown-archive"))]
-companion!(selected, "exact_images_clock_shown_", SourceInputs<true, true>, Some(dispatch_shown); shown, clock, resident);
+companion!(selected, "exact_images_clock_shown_", SourceInputs<true, true>, Some(dispatch_shown); shown, clock, resident, dialogs);
 #[cfg(feature = "shown-archive")]
-companion!(selected, "exact_images_clock_shown_", SourceInputs<false, true>, Some(dispatch_shown); shown);
+companion!(selected, "exact_images_clock_shown_", SourceInputs<false, true>, Some(dispatch_shown); shown, dialogs);
 
 type FieldSession = ImageSession<SourceInputs<{ !cfg!(feature = "shown-archive") }, true>>;
 

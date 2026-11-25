@@ -1,0 +1,49 @@
+routes nav
+  home "/"
+  visit "/visit/:number"
+
+component App
+  state guarded = true
+  state quiet = 0
+  action retainVisits
+    nav = push(nav, "/visit/1")
+  action unrelated
+    quiet = quiet + 1
+  action clear
+    guarded = false
+  action arm
+    guarded = true
+  action keep
+    if quiet == 0
+      showModal("confirmation")
+    else
+      nav = back(nav)
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="back" position="absolute" inset=0
+      for entry in stack(nav) key=entry.id
+        column navigationKey=`${entry.id}` position="absolute" inset=0
+          if entry.name == "home"
+            header
+              text "Home"
+            button "Retain visits" press=retainVisits
+          if entry.name == "visit"
+            column position="absolute" inset=0 pointer-events="none" background-color=(entry.params.number == "6" ? "#2075f0" : "#cc2030")
+              if entry.params.number == "6"
+                column position="absolute" left="45%" top="48%" width="12%" height="20%" background-color="#ffee16"
+            header
+              text `Visit ${entry.params.number}`
+              if entry.id == top(nav).id
+                button id=(guarded ? "back" : "inactive-back") press=keep
+                  text "Stay"
+            if entry.id == top(nav).id
+              text `Quiet ${quiet}`
+              text (guarded ? "Guarded" : "Guard cleared")
+              button "Unrelated" press=unrelated
+              button "Clear guard" press=clear
+              button "Arm guard" press=arm
+              image "symbol:sf/star.fill" width=8 height=8
+      dialog id="confirmation" role="alertdialog" aria-label="Stay on this visit?"
+        button commandfor="confirmation" command="close"
+          text "Stay"
+        button press=unrelated commandfor="confirmation" command="close"
+          text "Advance"

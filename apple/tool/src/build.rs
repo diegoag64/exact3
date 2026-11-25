@@ -158,7 +158,7 @@ mod paths;
 use paths::{list_fixtures, source_paths};
 pub mod prebuilt;
 mod publication;
-use publication::plist;
+use publication::{launch_link, plist};
 pub mod resident;
 mod vectors;
 pub fn build_resident(session: &str, out: &Path) -> Result<resident::Publication> {
@@ -431,6 +431,7 @@ fn build_at(
     let mut input_catalogue = false;
     let mut request_catalogue = false;
     let mut selected_inputs = None;
+    let (mut dialog_commands, mut back_guards) = (false, false);
     let mut native_hints = resident.is_some() || !standalone_drawers.is_empty();
     let mut document_head = resident.is_some();
     let mut landmarks = resident.is_some();
@@ -530,7 +531,12 @@ fn build_at(
             sources.push(root().join("apple/tool/tests/navigation/Checks.swift"));
             sources.push(root().join("apple/tool/tests/navigation/LateScroll.swift"));
         }
-        alerts |= crate::selection::alerts(&plan);
+        let companion = !canvas && (images || vectors);
+        let dialogs =
+            captured_inputs::DialogEntries::for_plan(&plan, canvas, resident.is_some(), companion);
+        (dialog_commands, back_guards) =
+            dialogs.map_or((false, false), |dialog| (dialog.commands, dialog.guards));
+        alerts |= dialog_commands || crate::selection::alerts(&plan);
         accessibility |= alerts;
         field = resident.is_some() || crate::selection::native(&plan, "Field");
         field_policy = resident.is_some() || crate::selection::field_policy(&plan);
@@ -566,6 +572,7 @@ fn build_at(
         native_hints |= crate::selection::native_hints(&plan)
             || scene_admission
             || alerts
+            || back_guards
             || visual_effects
             || snap
             || nav_chrome
@@ -610,7 +617,6 @@ fn build_at(
             |canvas| canvas.accessibility_hidden,
         );
         clock = resident.is_some() || crate::selection::clock(&plan);
-        let companion = !canvas && (images || vectors);
         image_reports = companion && resident.is_none() && reports;
         selected_inputs = if canvas {
             None
@@ -620,7 +626,13 @@ fn build_at(
                 shown: true,
             })
         } else {
-            captured_inputs::CapturedInputs::for_plan(&plan, clock, scroll || reports, companion)
+            captured_inputs::CapturedInputs::for_plan(
+                &plan,
+                clock,
+                scroll || reports,
+                companion,
+                dialogs.is_some(),
+            )
         };
         input_catalogue = selected_inputs.is_some();
         if let Some(selected) = selected_inputs {
@@ -640,7 +652,7 @@ fn build_at(
                 selected.emit_identifiers(&mut header, &mut registry);
             }
         }
-        let create = match (resident.is_some(), selected_inputs, text_styles) {
+        let mut create = match (resident.is_some(), selected_inputs, text_styles) {
             (true, _, true) => "exact_host_styled_session".to_owned(),
             (true, _, false) => "exact_host_session".to_owned(),
             (false, Some(selected), _) => {
@@ -656,6 +668,9 @@ fn build_at(
             (false, None, true) => "exact_session_create_styled".to_owned(),
             (false, None, false) => "exact_session_create".to_owned(),
         };
+        if let Some(dialogs) = dialogs {
+            dialogs.emit(&mut create, &mut header, &mut registry);
+        }
         if captured_input_checks {
             sources.push(root().join("apple/tool/tests/list/CapturedChecks.swift"));
         }
@@ -1077,6 +1092,8 @@ fn build_at(
             (typography, "TYPOGRAPHY"),
             (native_hints, "NATIVE_HINTS"),
             (alerts, "ALERTS"),
+            (dialog_commands, "DIALOG_COMMANDS"),
+            (back_guards, "BACK_GUARDS"),
             (prompt_fields, "PROMPT_FIELDS"),
             (visual_effects, "VISUAL_STYLE"),
             (snap, "SNAP"),
@@ -1468,20 +1485,6 @@ fn directory_bytes(path: &Path) -> Result<u64> {
 #[path = "../../transport/build.rs"]
 mod transport;
 pub use transport::byte_specimens;
-
-fn launch_link(manifest: &serde_json::Value) -> Result<bool> {
-    let Some(apple) = manifest.get("apple") else {
-        return Ok(true);
-    };
-    let apple = apple
-        .as_object()
-        .ok_or("apple must be an object; use {\"launchLink\": false} to opt out")?;
-    apple.get("launchLink").map_or(Ok(true), |value| {
-        value
-            .as_bool()
-            .ok_or_else(|| "apple.launchLink must be true or false; use false to opt out".into())
-    })
-}
 
 #[cfg(test)]
 #[path = "launch_link_tests.rs"]

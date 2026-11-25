@@ -39,6 +39,13 @@ extension SessionView: UINavigationControllerDelegate {
     func presentEntries() throws {
         guard let snapshot = snapshot else { return }
         let entries = snapshot.entries
+#if BACK_GUARDS && DEVELOPMENT
+#if RESIDENT
+        if usesBackGuards { worked("back-guard-stack", 0) }
+#else
+        worked("back-guard-stack", 0)
+#endif
+#endif
 #if NATIVE_HINTS
         // A realised visit can keep content while its stack is off screen.
         for entry in entries where entry.node != 0 && entry.presented_stack == 0 && controllers[entry.visit] == nil {
@@ -78,6 +85,20 @@ extension SessionView: UINavigationControllerDelegate {
 #if NATIVE_HINTS && DEVELOPMENT
                 worked("navigation-stack", outlet)
 #endif
+#if BACK_GUARDS
+                if nav.topViewController?.navigationItem.backAction != nil,
+                   let stack = stacks[outlet], retained == stack,
+                   !retained.isEmpty, nav.viewControllers.dropLast().elementsEqual(retained),
+                   nav.viewIfLoaded?.window != nil {
+                    nav.popViewController(animated: !seeded("skips-guarded-pop-animation"))
+#if DEVELOPMENT
+                    if let transition = nav.transitionCoordinator, transition.isAnimated {
+                        worked("back-pop-ms", UInt32(transition.transitionDuration * 1000))
+                    }
+#endif
+                    continue
+                }
+#endif
                 nav.setViewControllers(retained, animated: false)
             }
         }
@@ -92,9 +113,18 @@ extension SessionView: UINavigationControllerDelegate {
             worked("navigation-remove",outlet); nav.willMove(toParent: nil); nav.view.removeFromSuperview(); nav.removeFromParent()
         }
         for (outlet, stack) in stacks.sorted(by: { (snapshot.all.firstIndex(of:$0.key) ?? 0) < (snapshot.all.firstIndex(of:$1.key) ?? 0) }) {
+#if BACK_GUARDS && RESIDENT
+            let nav = navigation[outlet] ?? (usesBackGuards ? GuardedNavigationController(outlet: outlet) : UINavigationController())
+#elseif BACK_GUARDS
+            let nav = navigation[outlet] ?? GuardedNavigationController(outlet: outlet)
+#else
             let nav = navigation[outlet] ?? UINavigationController()
+#endif
             if navigation[outlet] == nil {
-                nav.delegate = self; nav.interactivePopGestureRecognizer?.isEnabled = false
+                nav.delegate = self
+#if !BACK_GUARDS
+                nav.interactivePopGestureRecognizer?.isEnabled = false
+#endif
                 var responder: UIResponder? = self
                 while responder != nil && !(responder is UIViewController) { responder = responder?.next }
                 if let owner = responder as? UIViewController { owner.addChild(nav) }
@@ -112,6 +142,64 @@ extension SessionView: UINavigationControllerDelegate {
         layoutEntries()
         for visit in Array(controllers.keys) where !entries.contains(where: { $0.visit == visit }) { controllers.removeValue(forKey: visit) }
     }
+#if BACK_GUARDS
+    func changesNavigation(_ entries: UnsafeBufferPointer<ExactSceneEntry>, from snapshot: Snapshot) -> Bool {
+        if entries.isEmpty { return false }
+        var count = 0
+        let rows = UnsafeBufferPointer(start: exact_snapshot_entries(snapshot.raw, &count), count: count)
+        return entries.contains { entry in
+            let index = Int(entry.stackOrder)
+            guard rows.indices.contains(index) else { return true }
+            let old = rows[index]
+            return old.visit != entry.visit || old.node != entry.node || old.outlet != entry.outlet
+                || old.presentation != entry.presentation || old.route != entry.route
+                || old.presented_stack != entry.presented_stack || old.stackOrder != entry.stackOrder
+                || old.backGuarded == entry.backGuarded
+        }
+    }
+
+    func applyBackGuards(_ entries: UnsafeBufferPointer<ExactSceneEntry>) {
+#if DEVELOPMENT
+        let started = CACurrentMediaTime()
+        operationWork["back-guard-rows"] = entries.count
+        defer { operationWork["back-guard-ns"] = Int((CACurrentMediaTime() - started) * 1_000_000_000) }
+        if seeded("walks-retained-back-guards"), let snapshot {
+            snapshot.entries.forEach(updateBackGuard)
+            return
+        }
+#endif
+        entries.forEach(updateBackGuard)
+    }
+
+    private func updateBackGuard(_ entry: ExactSceneEntry) {
+#if DEVELOPMENT
+        worked("back-guard-check", entry.node)
+#endif
+        guard let controller = controllers[entry.visit],
+              let nav = navigation[entry.outlet] as? GuardedNavigationController else { return }
+        let item = controller.navigationItem
+        let guarded = entry.backGuarded && nav.viewControllers.first !== controller
+        guard (item.backAction != nil) != guarded else { return }
+#if DEVELOPMENT
+        if !guarded && seeded("keeps-back-action") { return }
+        worked("back-guard-update", entry.node)
+#endif
+        // backAction preserves UIKit's button appearance and replaces its tap action.
+        // https://developer.apple.com/documentation/uikit/uinavigationitem/backaction
+        item.backAction = guarded ? UIAction { [weak self, weak controller] _ in
+            guard let controller, let nav = controller.navigationController as? GuardedNavigationController,
+                  nav.topViewController === controller else { return }
+#if DEVELOPMENT
+            if self?.seeded("pops-before-back-guard") == true || self?.seeded("replays-completed-back") == true {
+                nav.popViewController(animated: true)
+                return
+            }
+#endif
+            self?.postBack(nav.outlet)
+        } : nil
+        if nav.topViewController === controller { nav.updatePopGuard() }
+    }
+#endif
 #if NATIVE_HINTS
     private func entryController(_ entry: ExactSceneEntry) -> UIViewController {
         if let controller = controllers[entry.visit] {
@@ -267,7 +355,17 @@ extension SessionView: UINavigationControllerDelegate {
         }
         return navigation.values.contains { moving($0.navigationBar.layer) }
     }
+#if BACK_GUARDS
+    func navigationController(_ navigationController: UINavigationController, willShow viewController: UIViewController, animated: Bool) {
+        (navigationController as? GuardedNavigationController)?.expectCompletion(viewController)
+    }
+#endif
     func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
+#if BACK_GUARDS
+        let guardedNavigation = navigationController as? GuardedNavigationController
+        guardedNavigation?.updatePopGuard()
+        defer { guardedNavigation?.expectCompletion(nil) }
+#endif
         guard !installing,
               let outlet = navigation.first(where: { $0.value === navigationController || seeded("ignores-pop-outlet") })?.key else { return }
         let entries = entriesForPop(outlet)
@@ -276,6 +374,25 @@ extension SessionView: UINavigationControllerDelegate {
         guard entries.dropLast().last.map({ controllers[$0.visit] === viewController }) == true else {
             refuse("pop destination differs from the previous scene entry; request a whole snapshot"); return
         }
+#if BACK_GUARDS
+        if let guardedNavigation {
+            func complete() {
+                if guardedNavigation.consumeCompletion(viewController) { postBack(outlet) }
+            }
+            complete()
+#if DEVELOPMENT
+            if seeded("replays-completed-back") { complete() }
+#endif
+            return
+        }
+#endif
+        postBack(outlet)
+    }
+
+    private func postBack(_ outlet: UInt32) {
+#if BACK_GUARDS && DEVELOPMENT
+        operationWork["back-deliveries", default: 0] += 1
+#endif
 #if RESIDENT
         hostWitness.delivered()
 #endif
@@ -288,3 +405,58 @@ extension SessionView: UINavigationControllerDelegate {
         runPosted()
     }
 }
+
+#if BACK_GUARDS
+private final class GuardedNavigationController: UINavigationController {
+    let outlet: UInt32
+
+    init(outlet: UInt32) {
+        self.outlet = outlet
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    private lazy var edge = PopGuard()
+    private lazy var content = PopGuard()
+    private weak var completing: UIViewController?
+
+    func expectCompletion(_ destination: UIViewController?) { completing = destination }
+
+    func consumeCompletion(_ destination: UIViewController) -> Bool {
+        let expected = completing
+        completing = nil
+        return expected === destination
+    }
+
+    func updatePopGuard() {
+        let guarded = topViewController?.navigationItem.backAction != nil
+#if DEVELOPMENT
+        if argument("--applier-seed") == "allows-guarded-swipe" { return }
+#endif
+        if guarded || interactivePopGestureRecognizer?.delegate is PopGuard {
+            edge.update(interactivePopGestureRecognizer, guarded: guarded)
+        }
+        if #available(iOS 26.0, *), guarded || interactiveContentPopGestureRecognizer?.delegate is PopGuard {
+            content.update(interactiveContentPopGestureRecognizer, guarded: guarded)
+        }
+    }
+}
+
+private final class PopGuard: NSObject, UIGestureRecognizerDelegate {
+    private weak var platform: UIGestureRecognizerDelegate?
+
+    func update(_ recognizer: UIGestureRecognizer?, guarded: Bool) {
+        guard let recognizer else { return }
+        if guarded && recognizer.delegate !== self {
+            platform = recognizer.delegate
+            recognizer.delegate = self
+        } else if !guarded && recognizer.delegate === self {
+            recognizer.delegate = platform
+            platform = nil
+        }
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool { false }
+}
+#endif
