@@ -36,7 +36,14 @@ const ABSENT: &[&str] = &[
     "exact_engine_carrier7drawing",
     "exact_engine_interim7drawing",
     "InputBindings",
-    "covered_entries",
+    "entry_coverage",
+];
+const SCROLL_ADMISSION: &[&str] = &[
+    "scroll_input",
+    "scroll_in_published_projection",
+    "select_scroll_admission",
+    "mounted_scroll",
+    "held_scroller",
 ];
 /// What the copied runner still reaches from every construction. The check requires these to
 /// be present, so that the change which removes one fails here and moves it to `ABSENT`.
@@ -51,6 +58,7 @@ fn absent(symbols: &str) -> Result<(), Vec<&'static str>> {
     let code = |l: &&str| !l.contains("drop_slow") && !l.contains("drop_in_place");
     let found: Vec<_> = ABSENT
         .iter()
+        .chain(SCROLL_ADMISSION)
         .copied()
         .filter(|s| symbols.lines().filter(code).any(|l| l.contains(s)))
         .collect();
@@ -121,6 +129,8 @@ fn archive_main(root: &Path, main: &str) -> tempfile::TempDir {
 
 fn main_core_bytes(root: &Path, main: &str, build: &Command, output: &Path) -> u64 {
     let control = archive_main(root, main);
+    let fixture = Path::new("engine/interim/tests/fixtures/core_host.rs");
+    std::fs::copy(root.join(fixture), control.path().join(fixture)).unwrap();
     let target = control.path().join("target");
     let binaries = tools::artifacts(
         cargo_at(control.path(), &target, false)
@@ -266,7 +276,7 @@ fn clockless_byte_check_allows_shrinkage_and_refuses_growth_over_the_ceiling() {
 const BINDINGS: &[&str] = &[
     "InputBindings",
     "precedes",
-    "covered_entries",
+    "entry_coverage",
     "select_input_bindings",
     "refresh_bindings",
     "admission_records_publish",
@@ -364,6 +374,7 @@ fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
         let seen = symbols(path);
         BINDINGS
             .iter()
+            .chain(SCROLL_ADMISSION)
             .copied()
             .filter(|s| seen.contains(s))
             .collect::<Vec<_>>()

@@ -29,6 +29,9 @@ pub use producer::Producer;
 pub use snapshot::Snapshot;
 #[cfg(exact_native)]
 pub use walk::InputFlags;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use walk::InputSeed;
 pub use walk::{walk, Access, Facts};
 use walk::{walk_into, Sink};
 

@@ -220,3 +220,326 @@ fn retirement_work(scrollers: usize, seed: bool) {
         );
     }
 }
+
+#[test]
+fn inert_scroll_input_leaves_the_offset_and_the_apps_scroll_command_intact() {
+    let plan = contract::compile(
+        r#"component App
+  state blocked = false
+  action block
+    blocked = true
+  action seek
+    scrollIntoView("feed", 80)
+  view
+    column
+      button "Block" press=block testId="block"
+      button "Seek" press=seek testId="seek"
+      column inert=blocked
+        list id="feed" testId="feed" virtualized=true height=60 estimated-item-height=20
+          for row in range(100) key=row
+            text `${row}` testId=`row-${row}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    let mut engine =
+        Interim::from_plan(&plan, 7, Box::new(Measure), DEFAULT_VIEWPORT, Links::ALL).unwrap();
+    engine.open("/").unwrap();
+    let find = |engine: &mut Interim, test_id: &str| {
+        let Ok(Answered::Node(node)) = engine.sync(Question::Find {
+            test_id: test_id.into(),
+        }) else {
+            panic!("find must answer with a node");
+        };
+        node
+    };
+    let feed = find(&mut engine, "feed").unwrap();
+    let block = find(&mut engine, "block").unwrap();
+    let seek = find(&mut engine, "seek").unwrap();
+    let held = engine.take_revision().unwrap().unwrap();
+    let generation = held
+        .nodes
+        .iter()
+        .find(|n| n.node == feed)
+        .unwrap()
+        .generation;
+    let send = |engine: &mut Interim, event| {
+        assert_eq!(engine.post(event), Verdict::Queued);
+        engine.run()
+    };
+    assert_eq!(
+        engine.scroll_turn(feed, ScrollMotion::Offset(10.)),
+        Verdict::Accepted
+    );
+    assert_eq!(engine.scroll_offset(feed), 10.);
+    assert_eq!(
+        send(&mut engine, Event::Press { node: block }),
+        Verdict::Accepted
+    );
+    let value = b"50".to_vec();
+    let observation = Observation {
+        value_count: value.len() as u32,
+        ..Observation::new(
+            7,
+            held.header.revision,
+            held.header.generation,
+            feed,
+            generation,
+            1,
+            exact_scene::Observed::Scroll as u32,
+            exact_scene::Phase::Changed as u32,
+        )
+    };
+    assert_eq!(
+        send(
+            &mut engine,
+            Event::Observed {
+                record: observation,
+                value
+            }
+        ),
+        Verdict::Dropped
+    );
+    assert_eq!(engine.scroll_offset(feed), 10.);
+    assert_eq!(
+        engine.scroll_turn(feed, ScrollMotion::Offset(50.)),
+        Verdict::Dropped
+    );
+    assert_eq!(engine.scroll_offset(feed), 10.);
+    assert!(find(&mut engine, "row-80").is_none());
+    assert_eq!(
+        send(&mut engine, Event::Press { node: seek }),
+        Verdict::Accepted
+    );
+    assert!(
+        find(&mut engine, "row-80").is_some(),
+        "app command reveals the requested row"
+    );
+}
+
+#[test]
+fn first_posted_scroll_survives_a_scene_refusal() {
+    first_posted_scroll(true, false);
+}
+
+#[test]
+fn first_posted_scroll_does_not_publish_the_scene() {
+    first_posted_scroll(false, false);
+}
+
+#[cfg(all(exact_native, debug_assertions))]
+#[test]
+#[should_panic(expected = "posting tries no scene publication")]
+fn a_first_scroll_publisher_fails_the_work_bound() {
+    first_posted_scroll(false, true);
+}
+
+#[cfg(all(exact_native, debug_assertions))]
+#[test]
+#[should_panic(expected = "the mounted scroller moves before first publication")]
+fn a_first_scroll_publisher_drops_the_offset_on_an_unrelated_refusal() {
+    first_posted_scroll(true, true);
+}
+
+fn first_posted_scroll(refused_sibling: bool, _seed: bool) {
+    for rows in [8, 512] {
+        let sibling = if refused_sibling {
+            "      column popover=\"auto\"\n"
+        } else {
+            ""
+        };
+        let source = format!(
+            r#"routes nav
+  home "/"
+component App
+  view
+    column
+      scroll height=30 width=100 testId="feed"
+        for row in range({rows}) key=row
+          view height=20
+{sibling}"#
+        );
+        let plan = contract::compile(&source).unwrap().encode();
+        let mut engine =
+            Interim::from_plan(&plan, 7, Box::new(Measure), DEFAULT_VIEWPORT, Links::ALL).unwrap();
+        engine.open("/").unwrap();
+        let [feed] = engine.scrollable().try_into().expect("one scroller");
+        #[cfg(all(exact_native, debug_assertions))]
+        if _seed {
+            engine.seed_input_admission(Facts::PUBLISH_BEFORE_SCROLL);
+        }
+        #[cfg(debug_assertions)]
+        let _ = engine.take_scroll_work();
+        #[cfg(all(exact_native, debug_assertions))]
+        let before = engine.scene.input_work();
+        #[cfg(debug_assertions)]
+        let start = std::time::Instant::now();
+        assert_eq!(
+            engine.scroll_turn(feed, ScrollMotion::Offset(10.)),
+            Verdict::Accepted,
+            "the mounted scroller moves before first publication, sibling={refused_sibling}"
+        );
+        assert_eq!(engine.scroll_offset(feed), 10.);
+        #[cfg(all(exact_native, debug_assertions))]
+        assert_eq!(
+            engine.scene.input_work(),
+            before,
+            "posting tries no scene publication"
+        );
+        #[cfg(debug_assertions)]
+        {
+            let work = engine.take_scroll_work();
+            eprintln!(
+                "{rows} rows, refused sibling {refused_sibling}: {work:?} scroll work in {:?}",
+                start.elapsed()
+            );
+            #[cfg(exact_native)]
+            assert_eq!(work, [2, 2, 1, 1, 1]);
+        }
+        #[cfg(exact_native)]
+        assert_eq!(engine.take_revision().is_err(), refused_sibling);
+    }
+}
+
+#[cfg(all(exact_native, debug_assertions))]
+#[test]
+fn input_property_reads_follow_committed_changes() {
+    property_reads_follow_commits(false);
+}
+
+#[cfg(all(exact_native, debug_assertions))]
+#[test]
+#[should_panic(expected = "one read per changed kernel epoch")]
+fn rereading_the_property_count_at_publication_fails_the_work_bound() {
+    property_reads_follow_commits(true);
+}
+
+#[cfg(all(exact_native, debug_assertions))]
+fn property_reads_follow_commits(seed: bool) {
+    use exact_scene::{NativeEvent, Observed, Phase, Target};
+
+    for rows in [8, 512] {
+        let plan = contract::compile(&format!(
+            r#"component App
+  state mark = false
+  action toggle
+    mark = not mark
+  action quiet
+    mark = mark
+  view
+    column
+      button "Toggle" press=toggle testId="toggle" aria-pressed=mark
+      button "Quiet" press=quiet testId="quiet"
+      input aria-label="Draft"
+      scroll height=30 width=100
+        for row in range({rows}) key=row
+          view height=20
+"#
+        ))
+        .unwrap()
+        .encode();
+        let start = std::time::Instant::now();
+        let mut engine =
+            Interim::from_plan(&plan, 7, Box::new(Measure), DEFAULT_VIEWPORT, Links::CORE).unwrap();
+        engine.open("/").unwrap();
+        engine.layout().unwrap();
+        if seed {
+            engine.seed_input_admission(Facts::REREAD_AUTHORED_INERT);
+        }
+        let [scroll] = engine.scrollable().try_into().unwrap();
+        let find = |engine: &mut Interim, test_id: &str| {
+            let Answered::Node(Some(node)) = engine
+                .sync(Question::Find {
+                    test_id: test_id.into(),
+                })
+                .unwrap()
+            else {
+                panic!("{test_id} must be mounted");
+            };
+            node
+        };
+        let toggle = find(&mut engine, "toggle");
+        let quiet = find(&mut engine, "quiet");
+        let mut reads = vec![engine.scene.input_authored_reads()];
+        let held = engine.take_revision().unwrap().unwrap();
+        let target = |revision: &exact_scene::Revision, node| {
+            let generation = revision
+                .nodes
+                .iter()
+                .find(|item| item.node == node)
+                .unwrap()
+                .generation;
+            Target::new(revision.header.revision, node, generation)
+        };
+        let scroll = target(&held, scroll);
+        reads.push(engine.scene.input_authored_reads());
+        let mut record = Observation::new(
+            7,
+            scroll.revision,
+            1,
+            scroll.node,
+            scroll.generation,
+            1,
+            Observed::Scroll as u32,
+            Phase::Changed as u32,
+        );
+        record.value_count = 2;
+        let mut run = |engine: &mut Interim, event| {
+            assert_eq!(engine.post(event), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+            reads.push(engine.scene.input_authored_reads());
+        };
+        run(
+            &mut engine,
+            Event::Observed {
+                record,
+                value: b"10".to_vec(),
+            },
+        );
+        for node in [quiet, toggle] {
+            run(
+                &mut engine,
+                Event::Native {
+                    target: target(&held, node),
+                    kind: NativeEvent::Activate,
+                    request: 1,
+                    value: String::new(),
+                },
+            );
+        }
+        assert_eq!(
+            engine.acknowledge(Acknowledgement::new(7, held.header.revision, 1)),
+            Verdict::Accepted
+        );
+        let cause = Cause::Event(Event::Press { node: toggle });
+        assert_eq!(
+            engine.image_turn(cause, |kernel| {
+                kernel
+                    .apply(
+                        0,
+                        kernel.epoch() + 1,
+                        &[exact_kernel::Op::SetProp {
+                            id: quiet,
+                            prop: exact_kernel::PropId::AccessibilityLabel,
+                            value: "Changed".into(),
+                        }],
+                    )
+                    .unwrap();
+                Verdict::Accepted
+            }),
+            Verdict::Accepted
+        );
+        reads.push(engine.scene.input_authored_reads());
+        engine.take_revision().unwrap().unwrap();
+        reads.push(engine.scene.input_authored_reads());
+        eprintln!(
+            "{rows} rows: property reads {reads:?} in {:?}",
+            start.elapsed()
+        );
+        assert_eq!(
+            reads,
+            [2, 2, 2, 2, 3, 4, 4],
+            "one read per changed kernel epoch"
+        );
+    }
+}

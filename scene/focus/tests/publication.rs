@@ -520,6 +520,32 @@ mod changed_members;
 #[path = "publication/awaited.rs"]
 mod awaited;
 
+#[cfg(debug_assertions)]
+#[test]
+fn scope_without_authored_inert_reads_no_scene_ancestry() {
+    for rows in [8, 512] {
+        let mut runner = page(rows, 5, 0, false, 2);
+        let (_, visits) = selected_state(runner.kernel_mut());
+        let facts = Facts { visits: &visits, ..Facts::default() };
+        let mut applied = Applied::default();
+        let publication = first(runner.kernel(), &facts);
+        applied.apply(&publication).unwrap();
+        let start = Instant::now();
+        let sheet = key(runner.kernel(), id(runner.kernel(), "sheet"));
+        assert_eq!(applied.scope().unwrap().root, sheet);
+        let reads = applied.scope_gate_reads();
+        assert_eq!(reads, 0);
+        let elapsed = start.elapsed();
+        let mut scene = exact_scene::Snapshot::default();
+        scene.apply(&publication.scene).unwrap();
+        let work = std::cell::Cell::new([0; 3]);
+        assert!(!scene.counted_inert(sheet as u32, &work));
+        let seeded = work.get()[0];
+        assert!(seeded > reads, "unconditional scene scope lookup exceeds its zero-inert bound");
+        eprintln!("{rows} rows: {reads} scope gate reads in {elapsed:?}, coverage seed {seeded}");
+    }
+}
+
 #[test]
 fn dimensions_guarded_root_does_not_outrank_the_detail() {
     let mut runner = page(1, 2, 0, false, 2);

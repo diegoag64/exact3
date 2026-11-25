@@ -159,7 +159,8 @@ impl Subject {
             oracle.resolve(&press).is_ok(),
             oracle
                 .item(FIELD)
-                .is_some_and(|i| i.node.generation == self.field.generation),
+                .is_some_and(|i| i.node.generation == self.field.generation)
+                && (!self.kernel.has_prop(PropId::Inert) || !oracle.inert(FIELD)),
         )
     }
 }
@@ -1427,3 +1428,10 @@ fn initial_publication_validates_each_scene_record_once() {
         );
     }
 }
+
+#[path = "input_admission/authored_inert.rs"]
+mod authored_inert;
+
+#[cfg(debug_assertions)]
+#[path = "input_admission/no_inert_work.rs"]
+mod no_inert_work;

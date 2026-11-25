@@ -49,6 +49,9 @@ fn core_hello_links_no_copied_runner_or_optional_subsystem() {
             "exact_runner8instance10collection",
             "exact_runner8instance4list",
             "exact_runner6runner8canvas2d",
+            "scroll_in_published_projection",
+            "select_scroll_admission",
+            "mounted_scroll",
         ];
         let reached: Vec<_> = forbidden
             .iter()
@@ -57,12 +60,14 @@ fn core_hello_links_no_copied_runner_or_optional_subsystem() {
             .collect();
         let stripped = output.path().join(format!("{name}-stripped"));
         std::fs::copy(binary, &stripped).unwrap();
-        assert!(Command::new("xcrun")
-            .arg("strip")
-            .arg(&stripped)
-            .status()
-            .unwrap()
-            .success());
+        let mut strip = if std::env::consts::OS == "macos" {
+            let mut command = Command::new("xcrun");
+            command.arg("strip");
+            command
+        } else {
+            Command::new("strip")
+        };
+        assert!(strip.arg(&stripped).status().unwrap().success());
         println!(
             "{name}: {} unstripped bytes, {} stripped bytes; reached {reached:?}",
             std::fs::metadata(binary).unwrap().len(),

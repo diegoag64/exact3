@@ -58,7 +58,8 @@
     "fieldBlur",
     "fieldKey",
     "nativeHover",
-    "fieldSubmit"
+    "fieldSubmit",
+    "authoredInert"
   ],
   "roles": [
     {

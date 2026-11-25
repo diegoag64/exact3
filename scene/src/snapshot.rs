@@ -14,6 +14,8 @@ pub struct Snapshot {
     pub(crate) sides: Sides,
     /// The content nodes of entries covered by a later entry in their outlet: inert.
     pub(crate) covered: Ids,
+    pub(crate) authored_inert: u32,
+    pub(crate) modals: Ids,
     /// Side rows copied by general applies in the selected development build.
     #[cfg(exact_canvas_measure)]
     pub copied_side_rows: usize,
@@ -81,13 +83,39 @@ impl Snapshot {
         {
             self.copied_side_rows += copies;
         }
-        gone.iter().for_each(|g| _ = (self.items.remove(g), self.parents.remove(g)));
-        self.items.extend(items.into_iter().map(|i| (i.node.node, i)));
+        for g in gone {
+            self.remove_item(g);
+            self.parents.remove(g);
+        }
+        for item in items {
+            self.put_item(item);
+        }
         self.parents.extend(parents);
         roots.iter().for_each(|r| _ = self.parents.remove(r));
         (self.roots, self.sides, self.header) = (roots, held, *h);
         self.cover();
         Ok(())
+    }
+
+    /// Whether this revision carries any authored inert flags.
+    #[inline]
+    pub fn has_authored_inert(&self) -> bool {
+        self.authored_inert != 0
+    }
+
+    pub(crate) fn put_item(&mut self, item: Item) {
+        let inert = item.node.flags & flag::AUTHOREDINERT != 0;
+        let previous = self.items.insert(item.node.node, item);
+        let was_inert = previous.is_some_and(|item| item.node.flags & flag::AUTHOREDINERT != 0);
+        self.authored_inert = self.authored_inert - u32::from(was_inert) + u32::from(inert);
+    }
+
+    pub(crate) fn remove_item(&mut self, id: &u32) -> Option<Item> {
+        let previous = self.items.remove(id);
+        self.authored_inert -= u32::from(
+            previous.as_ref().is_some_and(|item| item.node.flags & flag::AUTHOREDINERT != 0),
+        );
+        previous
     }
 
     /// Advance a Canvas-only publication. The producer keeps the held root
@@ -198,6 +226,12 @@ impl Snapshot {
     /// In each outlet only the top entry takes input; the content of the others is covered.
     /// When the selected top has no outlet yet, its previous content stays inert until placement.
     pub(crate) fn cover(&mut self) {
+        self.modals.clear();
+        self.collect_coverage();
+    }
+
+    fn collect_coverage(&mut self) {
+        self.covered.clear();
         let (mut top, mut outlet) = (BTreeMap::new(), 0);
         #[cfg(exact_native)]
         let tabbed = self.sides.entries.values().any(|(entry, _)| entry.stack().is_some());
@@ -214,17 +248,17 @@ impl Snapshot {
             outlet = coverage_outlet(outlet, e);
             top.insert(outlet, if cfg!(exact_native) { e.stack_order() } else { e.order });
         }
-        let entries = self.sides.entries.values().map(|(e, _)| e);
-        #[cfg(exact_native)]
-        let covered = entries.filter(|e| {
-            e.node != 0
-                && (pending
-                    || (tabbed && e.stack().is_none())
-                    || top.get(&e.outlet) != Some(&e.stack_order()))
-        });
-        #[cfg(not(exact_native))]
-        let covered = entries.filter(|e| e.node != 0 && top.get(&e.outlet) != Some(&e.order));
-        self.covered = covered.map(|e| e.node).collect();
+        for (entry, _) in self.sides.entries.values().filter(|(entry, _)| entry.node != 0) {
+            let order = if cfg!(exact_native) { entry.stack_order() } else { entry.order };
+            let covered = top.get(&entry.outlet) != Some(&order);
+            #[cfg(exact_native)]
+            let covered = covered || pending || (tabbed && entry.stack().is_none());
+            if covered {
+                self.covered.insert(entry.node);
+            } else if self.authored_inert != 0 && entry.presentation == Presentation::Sheet as u32 {
+                self.modals.insert(entry.node);
+            }
+        }
     }
 }
 
@@ -255,4 +289,28 @@ fn check_header(held: &Header, h: &Header) -> Refusal {
         return Err(format!("revision {n} on base {b} does not follow the held {at}; publish against the last acknowledged"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_retained_modal_seed_disagrees_after_the_sheet_closes() {
+    let mut scene = Snapshot::default();
+    scene.put_item(Item {
+        node: Node { node: 1, flags: flag::AUTHOREDINERT, ..Node::default() },
+        children: vec![2],
+    });
+    scene.put_item(Item { node: Node { node: 2, ..Node::default() }, children: vec![] });
+    scene.parents.insert(2, 1);
+    scene
+        .sides
+        .entries
+        .insert(1, (Entry::new(1, 2, 1, 0, Presentation::Sheet as u32, 0), String::new()));
+    scene.cover();
+    assert!(!scene.inert(2), "open modal escapes");
+    scene.sides.entries.clear();
+    let mut seeded = scene.clone();
+    seeded.collect_coverage();
+    scene.cover();
+    assert!(scene.inert(2), "closed modal inherits");
+    assert_ne!(seeded.inert(2), scene.inert(2), "retained modal seed");
 }

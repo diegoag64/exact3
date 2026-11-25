@@ -29,7 +29,7 @@ impl<S: Answering> Calling<S> {
             Box::new(move || Box::new(host::StyledMeasure(platform.clone()))),
             viewport,
             links,
-            Interim::host_input::<INPUTS>(),
+            Interim::select_input::<INPUTS>(Interim::host_input::<INPUTS>()),
         )
         .map(Self)
     }
@@ -48,7 +48,7 @@ impl<S: Answering> Calling<S> {
             platform,
             viewport,
             links,
-            Interim::host_input::<INPUTS>(),
+            Interim::select_input::<INPUTS>(Interim::host_input::<INPUTS>()),
         )
         .map(Self)
     }

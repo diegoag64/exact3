@@ -129,7 +129,7 @@ pub fn read(s: &Snapshot) -> Result<Read, String> {
     let mut covered = Vec::new();
     let mut owned = Vec::new();
     for node in s.paint_order() {
-        if s.inert(node) {
+        if s.navigation_covered(node) {
             covered.push(node);
             continue;
         }

@@ -40,6 +40,8 @@ pub(super) struct InputSlots<S: Answering> {
     pub(super) companion_secure: bool,
     #[cfg(test)]
     pub(super) reader_fallback: [usize; 2],
+    #[cfg(all(test, debug_assertions))]
+    pub(super) live_reads: std::cell::Cell<[usize; 3]>,
     #[cfg(test)]
     pub(super) capture_reads: [usize; 2],
     #[cfg(test)]
@@ -62,6 +64,8 @@ impl<S: Answering> Default for InputSlots<S> {
             companion_secure: false,
             #[cfg(test)]
             reader_fallback: [0; 2],
+            #[cfg(all(test, debug_assertions))]
+            live_reads: Default::default(),
             #[cfg(test)]
             capture_reads: [0; 2],
             #[cfg(test)]
@@ -257,9 +261,21 @@ impl<S: Answering> Interim<S> {
             return false;
         };
         let kernel = runner.kernel();
+        #[cfg(all(test, debug_assertions))]
+        let work = &self.input_slots.live_reads;
+        #[cfg(all(test, debug_assertions))]
+        work.update(|[reads, records, text]| [reads + 1, records, text]);
         let Some(mut node) = kernel.node(target.node) else {
             return checked!(self, ReaderLive, false);
         };
+        #[cfg(all(test, debug_assertions))]
+        work.update(|[reads, records, text]| {
+            [
+                reads + 2 + usize::from(kind == EventKind::Hover),
+                records,
+                text,
+            ]
+        });
         let blocked_hover = kind == EventKind::Hover
             && matches!(
                 node.computed(StyleId::PointerEvents),
@@ -287,26 +303,51 @@ impl<S: Answering> Interim<S> {
         {
             return false;
         }
-        loop {
-            if !checked!(
-                self,
-                ReaderInert,
-                node.props.bool(PropId::Inert) != Some(true)
-            ) || !checked!(
-                self,
-                ReaderCovered,
-                kernel.arena().cover(node.key.index) != Some(exact_kernel::HostCover::Whole)
-            ) {
-                return false;
+        let authored = self.scene.has_authored_inert(kernel);
+        #[cfg(all(test, debug_assertions))]
+        let authored =
+            authored || self.native_seed() == crate::native_tests::Seed::RebuildReaderCoverage;
+        if !authored {
+            loop {
+                #[cfg(all(test, debug_assertions))]
+                work.update(|[reads, records, text]| [reads + 2, records, text]);
+                if !checked!(
+                    self,
+                    ReaderInert,
+                    node.props.bool(PropId::Inert) != Some(true)
+                ) || !checked!(
+                    self,
+                    ReaderCovered,
+                    kernel.arena().cover(node.key.index) != Some(exact_kernel::HostCover::Whole)
+                ) {
+                    return false;
+                }
+                if node.is_root {
+                    return true;
+                }
+                #[cfg(all(test, debug_assertions))]
+                work.update(|[reads, records, text]| [reads + 1, records, text]);
+                let Some(parent) = node.parent.and_then(|parent| kernel.node(parent)) else {
+                    return false;
+                };
+                node = parent;
             }
-            if node.is_root {
-                return true;
-            }
-            let Some(parent) = node.parent.and_then(|parent| kernel.node(parent)) else {
-                return false;
-            };
-            node = parent;
         }
+        let facts = self.at.scene_facts();
+        #[cfg(all(test, debug_assertions))]
+        let facts = Facts {
+            work: Some(work),
+            ..facts
+        };
+        self.scene.live_control(
+            kernel,
+            &facts,
+            Target::new(target.revision, target.node, node.key.generation),
+            exact_scene::LiveInput::Control {
+                authored: !checked!(self, ReaderInert, false),
+                host_cover: !checked!(self, ReaderCovered, false),
+            },
+        )
     }
 
     fn key(&mut self, target: Target, value: String) -> Verdict {

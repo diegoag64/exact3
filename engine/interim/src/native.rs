@@ -151,20 +151,38 @@ impl<S: Answering> Interim<S> {
         if kind == NativeEvent::Activate
             || item.node.flags & (exact_scene::flag::PRESSABLE | exact_scene::flag::EDITABLE) != 0
         {
-            return shown
-                .resolve(&target)
-                .map(|_| ())
-                .map_err(|_| Verdict::Dropped);
+            shown.resolve(&target).map_err(|_| Verdict::Dropped)?;
+        } else {
+            let revision = target.revision <= shown.header.revision;
+            #[cfg(test)]
+            let revision = revision || self.native_seed() == crate::native_tests::Seed::Revision;
+            if !revision
+                || target.generation != item.node.generation
+                || item.node.flags & exact_scene::flag::DISABLED != 0
+                || shown.inert(target.node)
+            {
+                return Err(Verdict::Dropped);
+            }
         }
-        let revision = target.revision <= shown.header.revision;
-        #[cfg(test)]
-        let revision = revision || self.native_seed() == crate::native_tests::Seed::Revision;
-        if !revision
-            || target.generation != item.node.generation
-            || item.node.flags & exact_scene::flag::DISABLED != 0
-            || shown.inert(target.node)
+        let kernel = self.runner.as_ref().ok_or(Verdict::Dropped)?.kernel();
+        #[cfg(debug_assertions)]
+        if self.at.input_seed == Facts::SKIP_DIALOG_CONTROL
+            && item.node.flags & (exact_scene::flag::PRESSABLE | exact_scene::flag::EDITABLE) == 0
         {
-            return Err(Verdict::Dropped);
+            return Ok(());
+        }
+        if self.scene.has_authored_inert(kernel) {
+            if !self.scene.live_control(
+                kernel,
+                &self.at.scene_facts(),
+                target,
+                exact_scene::LiveInput::Control {
+                    authored: true,
+                    host_cover: true,
+                },
+            ) {
+                return Err(Verdict::Dropped);
+            }
         }
         Ok(())
     }

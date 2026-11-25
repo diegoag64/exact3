@@ -185,6 +185,9 @@ pub struct Capability {
 const QUEUE_BOUND: usize = 16;
 #[doc = "The plan's input part: a posted scroll or clock, or (`within` a turn) a scroll an\nobservation resolved to."]
 type Input<S> = fn(&mut Interim<S>, Event, bool) -> Verdict;
+type PrepareScroll = fn(&mut host::Host, bool);
+type SelectedInput<S> = (Input<S>, Option<PrepareScroll>);
+
 type Edit<S> = fn(&mut Interim<S>, String, String) -> Result<Answered, Verdict>;
 pub struct Interim<S: Answering = Declared> {
     app: PathBuf,
@@ -228,6 +231,8 @@ pub struct Interim<S: Answering = Declared> {
 }
 #[derive(Default)]
 struct Ledger {
+    #[cfg(debug_assertions)]
+    input_seed: exact_scene::InputSeed,
     files: Vec<PathBuf>,
     queue: VecDeque<Event>,
     issued: BTreeMap<Ticket, Verdict>,
@@ -283,24 +288,15 @@ impl Interim<Declared> {
             host,
             viewport,
             links,
-            if INPUTS {
-                Self::input
-            } else {
-                |_, _, _| Verdict::AppRefused
-            },
+            Self::select_input::<INPUTS>(Self::host_input::<INPUTS>()),
         )
     }
     /// Plans select the two input handlers at build time, like their app sources and router.
     pub fn required_inputs(bytes: &[u8]) -> Result<bool, String> {
         let plan = Plan::decode(bytes).map_err(|e| e.to_string())?;
-        Ok(!plan.timers.is_empty()
-            || plan.nodes.iter().any(|n| {
-                matches!(
-                    exact_kernel::NodeType::from_wire(n.node_type),
-                    Some(exact_kernel::NodeType::List | exact_kernel::NodeType::ScrollView)
-                )
-            }))
+        Ok(!plan.timers.is_empty() || has_scroll(&plan))
     }
+
     /// A styled platform receives every resolved run and paragraph fact.
     pub fn from_styled_plan(
         plan: &[u8],
@@ -327,11 +323,7 @@ impl Interim<Declared> {
             Box::new(move || Box::new(host::StyledMeasure(platform.clone()))),
             viewport,
             links,
-            if INPUTS {
-                Self::input
-            } else {
-                |_, _, _| Verdict::AppRefused
-            },
+            Self::select_input::<INPUTS>(Self::host_input::<INPUTS>()),
         )
     }
     #[doc = "The plan's app sources: rows no `fetches` or `modules` row answers and the runner does not\nown. A host with none constructs this engine; one with any, [`Calling`] over a source\nthat answers them as calls."]
@@ -344,6 +336,15 @@ impl Interim<Declared> {
         app_sources(&self.plan)
     }
 }
+fn has_scroll(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        matches!(
+            exact_kernel::NodeType::from_wire(node.node_type),
+            Some(exact_kernel::NodeType::List | exact_kernel::NodeType::ScrollView)
+        )
+    })
+}
+
 fn app_sources(plan: &Plan) -> Vec<String> {
     let names = plan.sources.iter().map(|s| plan.str(s.name));
     let app = |n: &&str| {
@@ -374,7 +375,7 @@ impl<S: Answering> Interim<S> {
             host,
             viewport,
             links,
-            Self::host_input::<true>(),
+            Self::select_input::<true>(Self::host_input::<true>()),
         )
     }
     fn calling_with_input(
@@ -383,7 +384,7 @@ impl<S: Answering> Interim<S> {
         host: Box<dyn Platform>,
         viewport: Viewport,
         links: impl Into<Linked>,
-        input: Input<S>,
+        input: SelectedInput<S>,
     ) -> Result<Self, String> {
         let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
         let host: std::rc::Rc<dyn Platform> = host.into();
@@ -403,7 +404,7 @@ impl<S: Answering> Interim<S> {
         measure: Box<dyn Fn() -> Box<dyn exact_kernel::TextMeasurer>>,
         viewport: Viewport,
         Linked(links, publish): Linked,
-        input: Input<S>,
+        (input, prepare_scroll): SelectedInput<S>,
     ) -> Result<Self, String> {
         let (links, router) = links.resolve(&plan);
         links.check(&plan)?;
@@ -418,13 +419,17 @@ impl<S: Answering> Interim<S> {
             url(&plan, None).map_err(|e| e.to_string())?;
         }
         let mut scene = host::Host::unrouted(session, publish)?;
+        #[cfg(exact_native)]
+        let native_navigation = build::has_native_navigation(&plan);
+        #[cfg(not(exact_native))]
+        let native_navigation = false;
         if let Some(select) = router.and_then(|router| router.input_bindings) {
             select(&mut scene);
-        } else {
-            #[cfg(exact_native)]
-            if build::has_native_navigation(&plan) {
-                scene.use_walk_coverage();
-            }
+        } else if native_navigation {
+            scene.use_walk_coverage();
+        }
+        if let Some(prepare) = prepare_scroll.filter(|_| has_scroll(&plan)) {
+            prepare(&mut scene, canonical.is_some() || native_navigation);
         }
         Ok(Self {
             canonical,
@@ -591,13 +596,19 @@ impl<S: Answering> Interim<S> {
         let at = &mut self.at;
         let (mut released, mut cancelled) = (vec![], vec![]);
         if let Some(runner) = self.runner.as_mut() {
-            layout::retain_input(&mut self.scene, runner);
-            if let Some(change) = runner.take_router_change() {
+            let changed = runner.take_router_change();
+            let routes_changed = changed.is_some();
+            if let Some(change) = changed {
                 (at.url, at.top) = (change.location(), change.top);
                 (at.visits, at.routes) = (change.visits, change.routes);
                 #[cfg(exact_native)]
                 presented_stack::commit(at, &self.plan, runner);
             }
+            let facts = Facts {
+                routes_changed,
+                ..at.scene_facts()
+            };
+            layout::retain_input(&mut self.scene, runner, &facts);
             for out in runner.take_requests() {
                 let ticket = out.ticket;
                 let mut capability = Capability {
@@ -947,11 +958,7 @@ macro_rules! engine {
         }
         self.publication_layout()?;
         let me = self.interim();
-        let facts = Facts {
-            visits: &me.at.visits,
-            routes: &me.at.routes,
-            ..Facts::default()
-        };
+        let facts = me.at.scene_facts();
         #[cfg(all(exact_native, not(exact_canvas_draw)))]
         let pressed=me.native_pressed();
         #[cfg(all(exact_native, not(exact_canvas_draw)))]

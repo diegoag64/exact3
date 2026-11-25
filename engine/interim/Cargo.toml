@@ -32,6 +32,8 @@ toml = "0.8"
 exact-engine-images = { path = "../images" }
 exact-image-api = { path = "../api/images" }
 exact-scene-images = { path = "../../scene/images" }
+exact-scene-focus = { path = "../../scene/focus" }
+exact-painted = { path = "../../painted" }
 exact-engine-slice = { path = "../slice" }
 
 [[example]]

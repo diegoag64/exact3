@@ -37,6 +37,8 @@ pub(super) enum Seed {
     CaptureAgain,
     ReaderWalk,
     #[cfg(debug_assertions)]
+    RebuildReaderCoverage,
+    #[cfg(debug_assertions)]
     Walk,
 }
 
@@ -298,3 +300,97 @@ fn seeded_cancel_verdict_disagrees_with_the_standing_commit() {
 
 #[path = "input_slots_tests.rs"]
 mod input_slots_tests;
+
+#[test]
+fn authored_inert_drops_shown_press_and_field_edit() {
+    for inert in [false, true] {
+        let bytes = contract::compile(&format!(
+            r#"component App
+  state count = 0
+  state value = "start"
+  action add
+    count = count + 1
+  action edit(text: string)
+    value = text
+  view
+    column inert={inert}
+      button press=add testId="press"
+        text `${{count}}`
+      input type="text" value=value input=edit testId="field" aria-label="Field"
+"#
+        ))
+        .unwrap()
+        .encode();
+        let mut e = Captured::from_captured_plan::<false>(
+            &bytes,
+            7,
+            Box::new(Fixed),
+            DEFAULT_VIEWPORT,
+            Links::ALL,
+        )
+        .unwrap();
+        e.open("/").unwrap();
+        let first = e.take_revision().unwrap().unwrap();
+        let h = first.header;
+        assert_eq!(
+            e.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+            Verdict::Accepted
+        );
+        let identity = e.shown_identity();
+        let target = |e: &mut Captured, test_id: &str| {
+            let Ok(Answered::Node(Some(node))) = e.sync(Question::Find {
+                test_id: test_id.into(),
+            }) else {
+                panic!("the fixture target must be mounted");
+            };
+            Target::new(
+                h.revision,
+                node,
+                first
+                    .nodes
+                    .iter()
+                    .find(|n| n.node == node)
+                    .unwrap()
+                    .generation,
+            )
+        };
+        let button = target(&mut e, "press");
+        let field = target(&mut e, "field");
+        let turns = e.turns(0).len();
+        let events = [
+            (button, Event::Press { node: button.node }),
+            (
+                field,
+                Event::Text {
+                    node: field.node,
+                    text: "edited".into(),
+                },
+            ),
+        ];
+        let verdicts = events.map(|(target, event)| {
+            post(&mut e, identity, target, event);
+            e.run()
+        });
+        assert_eq!(
+            verdicts,
+            [if inert {
+                Verdict::Dropped
+            } else {
+                Verdict::Accepted
+            }; 2]
+        );
+        assert_eq!(e.turns(0).len(), turns + if inert { 0 } else { 2 });
+        let settled = e.state(&["count".into(), "value".into()]).unwrap();
+        assert_eq!(
+            settled,
+            if inert {
+                ["0", "\"start\""]
+            } else {
+                ["1", "\"edited\""]
+            }
+        );
+        if inert {
+            assert!(e.take_revision().unwrap().is_none());
+        }
+    }
+}

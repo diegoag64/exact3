@@ -224,7 +224,27 @@ impl<S: Answering> Interim<S> {
                 motion,
                 position: None,
             }),
-            |me| me.move_scroll(node, motion),
+            |me| {
+                if let Some(runner) = &me.runner {
+                    #[cfg(all(test, exact_native, debug_assertions))]
+                    if me.at.input_seed == Facts::PUBLISH_BEFORE_SCROLL {
+                        if me
+                            .scene
+                            .counted_input_oracle(runner.kernel(), &me.at.scene_facts())
+                            .is_err()
+                        {
+                            return Verdict::Dropped;
+                        }
+                    }
+                    if !me
+                        .scene
+                        .scroll_input(node, runner.kernel(), &me.at.scene_facts())
+                    {
+                        return Verdict::Dropped;
+                    }
+                }
+                me.move_scroll(node, motion)
+            },
         );
         if verdict == Verdict::Accepted {
             let mut layout = self.report_layout();
@@ -537,7 +557,7 @@ impl<const INPUTS: bool> Selected<INPUTS> {
         links: impl Into<Linked>,
     ) -> Result<Self, String> {
         assert_eq!(INPUTS, ENABLED);
-        Interim::from_plan_inputs::<false>(plan, session, host, viewport, links).map(Self)
+        Interim::from_plan_inputs::<INPUTS>(plan, session, host, viewport, links).map(Self)
     }
     pub(super) fn dispatch_input(engine: &mut Interim, event: Event, within: bool) -> Verdict {
         if INPUTS {
@@ -548,6 +568,10 @@ impl<const INPUTS: bool> Selected<INPUTS> {
     }
 }
 impl<S: Answering> Interim<S> {
+    pub(super) fn select_input<const INPUTS: bool>(input: Input<S>) -> SelectedInput<S> {
+        (input, INPUTS.then_some(host::Host::select_scroll_admission))
+    }
+
     pub(super) fn host_input<const INPUTS: bool>() -> Input<S> {
         if S::Clock::SELECTED || !S::LEGACY_CLOCK {
             Self::captured_input::<INPUTS>
@@ -1291,7 +1315,7 @@ where
             host,
             viewport,
             links,
-            Self::host_input::<INPUTS>(),
+            Self::select_input::<INPUTS>(Self::host_input::<INPUTS>()),
         )
     }
 }

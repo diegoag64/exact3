@@ -996,3 +996,108 @@ fn raw_text_dispatch_does_not_reach_a_reused_wire_id() {
         "raw Text must leave the replacement's value alone"
     );
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn routed_native_readers_keep_the_ancestry_read_bound() {
+    let mut readings = None;
+    for rows in [8, 512] {
+        let source = format!(
+            r#"routes nav
+  home "/"
+  sheet "/sheet"
+component App
+  state heard = 0
+  action show
+    nav = push(nav, "/sheet")
+  action key(value: string)
+    heard = heard + 1
+  action hover(entered: bool)
+    heard = heard + 1
+  action submit
+    heard = heard + 1
+  view
+    main navigationBack="back"
+      button "Show" press=show testId="show"
+      for entry in stack(nav) key=entry.id
+        if entry.name == "home"
+          column navigationKey=`${{entry.id}}`
+            for row in range({rows}) key=row
+              text `${{row}}`
+        else
+          column navigationBack="back"
+            column navigationKey=`${{entry.id}}` navigationPresentation="modal"
+              input key=key hover=hover submit=submit testId="owner" aria-label="Owner"
+"#,
+        );
+        let mut engine = Captured::from_captured_plan::<false>(
+            &contract::compile(&source).unwrap().encode(),
+            TARGET,
+            Box::new(Fixed),
+            DEFAULT_VIEWPORT,
+            Links::ALL,
+        )
+        .unwrap();
+        engine.install_field_policy();
+        engine.install_key_receiver();
+        engine.install_hover_receiver();
+        engine.install_field_submit();
+        engine.open("/").unwrap();
+        let Ok(Answered::Node(Some(show))) = engine.sync(Question::Find {
+            test_id: "show".into(),
+        }) else {
+            panic!("missing sheet driver")
+        };
+        assert_eq!(engine.post(Event::Press { node: show }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let h = engine.take_revision().unwrap().unwrap().header;
+        assert_eq!(
+            engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+            Verdict::Accepted
+        );
+        assert_eq!(engine.at.visits.len(), 2);
+        let target = find_target(&mut engine, "owner");
+        let identity = engine.shown_identity();
+        let native = |kind, value: &str| Event::Native {
+            target,
+            kind,
+            request: 0,
+            value: value.into(),
+        };
+        let mut run = |label, event, seed| {
+            engine.seed_native(seed);
+            engine.input_slots.live_reads.set([0; 3]);
+            let start = std::time::Instant::now();
+            assert_eq!(
+                engine.post_shown(identity, target.revision, target.generation, event),
+                Verdict::Queued
+            );
+            assert_eq!(engine.run(), Verdict::Accepted);
+            assert_eq!(engine.input_slots.reader_fallback, [0, 0]);
+            let reads = engine.input_slots.live_reads.get()[0];
+            eprintln!(
+                "{rows} rows {label}: {reads} live target reads in {:?}",
+                start.elapsed()
+            );
+            reads
+        };
+        let counts = [
+            run("key", native(NativeEvent::Key, "a"), Seed::None),
+            run("hover", native(NativeEvent::HoverEnter, ""), Seed::None),
+            run("Return", Event::Submit { target }, Seed::None),
+        ];
+        assert_eq!(*readings.get_or_insert(counts), counts);
+        // Four records on the target-to-root path, with two lookups each plus three parent reads.
+        assert_eq!(counts, [14, 15, 14]);
+        let seeded = run(
+            "coverage seed",
+            native(NativeEvent::Key, "a"),
+            Seed::RebuildReaderCoverage,
+        );
+        assert!(
+            seeded > counts[0],
+            "{seeded} must exceed the key's ancestry bound"
+        );
+        assert_eq!(engine.state(&["heard".into()]).unwrap(), ["4"]);
+    }
+}

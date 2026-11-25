@@ -176,21 +176,21 @@ pub(super) fn invalidate_unfinished_input<S: Answering>(
     }
 }
 
-pub(super) fn retain_input<S: Answering>(scene: &mut host::Host, runner: &Runner<S>) {
+pub(super) fn retain_input<S: Answering>(
+    scene: &mut host::Host,
+    runner: &Runner<S>,
+    facts: &Facts,
+) {
     #[cfg(exact_native)]
-    scene.retain_with(
-        runner.kernel(),
-        &Facts {
-            pressed: Some(&|node| {
-                runner
-                    .handlers_of(node)
-                    .contains(&exact_plan::EventKind::Press)
-            }),
-            ..Facts::default()
-        },
-    );
-    #[cfg(not(exact_native))]
-    scene.retain(runner.kernel());
+    let facts = &Facts {
+        pressed: Some(&|node| {
+            runner
+                .handlers_of(node)
+                .contains(&exact_plan::EventKind::Press)
+        }),
+        ..*facts
+    };
+    scene.retain_with(runner.kernel(), facts);
 }
 
 #[cfg(exact_native)]

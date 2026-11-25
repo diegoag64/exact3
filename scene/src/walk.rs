@@ -36,6 +36,14 @@ pub enum InputSeed {
     RebuildBindings,
     ReadArena,
     AdmitAttached,
+    IgnoreAuthoredInert,
+    InheritThroughSheet,
+    CutAtPush,
+    StaleAuthoredInert,
+    RereadAuthoredInert,
+    PublishBeforeScroll,
+    KeepBlockedComposition,
+    SkipDialogControl,
 }
 
 /// What the engine knows beside the kernel.
@@ -46,6 +54,11 @@ pub struct Facts<'a> {
     /// The route each retained visit names, by visit: its position in the plan's routes table
     /// plus one, as the router names it.
     pub routes: &'a [(u64, u32)],
+    /// The host's cached reading for the committed kernel epoch being published.
+    #[doc(hidden)]
+    pub authored_inert: Option<bool>,
+    #[doc(hidden)]
+    pub routes_changed: bool,
     /// Development builds: the plan site a node came from.
     pub site: Option<&'a dyn Fn(u32) -> Option<u32>>,
     #[cfg(exact_vectors)]
@@ -80,6 +93,14 @@ impl Facts<'_> {
     pub const REBUILD_BINDINGS: InputSeed = InputSeed::RebuildBindings;
     pub const READ_ARENA: InputSeed = InputSeed::ReadArena;
     pub const ADMIT_ATTACHED: InputSeed = InputSeed::AdmitAttached;
+    pub const IGNORE_AUTHORED_INERT: InputSeed = InputSeed::IgnoreAuthoredInert;
+    pub const INHERIT_THROUGH_SHEET: InputSeed = InputSeed::InheritThroughSheet;
+    pub const CUT_AT_PUSH: InputSeed = InputSeed::CutAtPush;
+    pub const STALE_AUTHORED_INERT: InputSeed = InputSeed::StaleAuthoredInert;
+    pub const REREAD_AUTHORED_INERT: InputSeed = InputSeed::RereadAuthoredInert;
+    pub const PUBLISH_BEFORE_SCROLL: InputSeed = InputSeed::PublishBeforeScroll;
+    pub const KEEP_BLOCKED_COMPOSITION: InputSeed = InputSeed::KeepBlockedComposition;
+    pub const SKIP_DIALOG_CONTROL: InputSeed = InputSeed::SkipDialogControl;
 }
 
 impl Facts<'_> {
@@ -209,6 +230,7 @@ pub(crate) fn record_node<S: Sink>(
     kernel: &Kernel,
     n: &NodeRef<'_>,
     facts: &Facts,
+    authored_inert: bool,
     sink: &mut S,
 ) -> Refused<Node> {
     #[cfg(debug_assertions)]
@@ -246,6 +268,9 @@ pub(crate) fn record_node<S: Sink>(
     }
     if props.bool(PropId::Disabled) == Some(true) {
         flags |= flag::DISABLED;
+    }
+    if authored_inert && props.bool(PropId::Inert) == Some(true) {
+        flags |= flag::AUTHOREDINERT;
     }
     let role = props.str(PropId::AccessibilityRole).map(Role::authored).transpose()?.flatten();
     #[cfg(exact_native)]
@@ -382,9 +407,10 @@ pub(crate) fn record<S: Sink>(
     kernel: &Kernel,
     n: &NodeRef<'_>,
     facts: &Facts,
+    authored_inert: bool,
     sink: &mut S,
 ) -> Refused<Item> {
-    let record = record_node(kernel, n, facts, sink)?;
+    let record = record_node(kernel, n, facts, authored_inert, sink)?;
     let inline = |c: &u32| kernel.node(*c).is_some_and(|c| c.is_inline_run());
     let children = n.children().into_iter().filter(|c| !inline(c)).collect();
     Ok(Item { node: record, children })
@@ -410,9 +436,10 @@ pub(crate) fn walk_into<S: Sink>(kernel: &Kernel, facts: &Facts, sink: &mut S) -
     let mut realised = entries.then(BTreeMap::new);
     let mut stack: Vec<(u32, u32)> = roots.iter().rev().map(|&r| (r, 0)).collect();
     sink.roots(roots)?;
+    let authored_inert = facts.read_authored_inert(kernel);
     while let Some((id, outlet)) = stack.pop() {
         let n = kernel.node(id).ok_or("a settled node disappeared; publish after the commit")?;
-        let item = record_selected(kernel, &n, facts, sink)?;
+        let item = record_selected(kernel, &n, facts, authored_inert, sink)?;
         let key = n.props.str(PropId::NavigationKey).filter(|_| entries && outlet != 0);
         let visit = key.and_then(|k| k.parse::<u64>().ok());
         if let (Some(visit), Some(realised)) = (visit, &mut realised) {
@@ -453,6 +480,7 @@ pub(crate) fn record_selected<S: Sink>(
     kernel: &Kernel,
     n: &NodeRef<'_>,
     facts: &Facts,
+    authored_inert: bool,
     sink: &mut S,
 ) -> Refused<Item> {
     if n.node_type.is_metadata() {
@@ -460,7 +488,7 @@ pub(crate) fn record_selected<S: Sink>(
         facts.count_record();
         return native_navigation::metadata(n, sink);
     }
-    record(kernel, n, facts, sink)
+    record(kernel, n, facts, authored_inert, sink)
 }
 
 mod scroll_work {
@@ -492,6 +520,10 @@ impl Facts<'_> {
 }
 
 impl Facts<'_> {
+    pub(crate) fn read_authored_inert(&self, kernel: &Kernel) -> bool {
+        self.authored_inert.unwrap_or_else(|| kernel.has_prop(PropId::Inert))
+    }
+
     #[doc(hidden)]
     #[inline(always)]
     pub fn count_input(&self) {

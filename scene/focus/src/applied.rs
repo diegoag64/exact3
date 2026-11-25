@@ -26,6 +26,8 @@ pub struct Applied {
     #[cfg(debug_assertions)]
     rank_work: [usize; 4],
     #[cfg(debug_assertions)]
+    scope_gate_work: std::cell::Cell<[usize; 3]>,
+    #[cfg(debug_assertions)]
     publication_work: [usize; 4],
     #[cfg(debug_assertions)]
     member_work: [usize; 3],
@@ -759,6 +761,21 @@ impl Applied {
         self.entries.scope().unwrap_or_else(|| self.roots.first().copied())
     }
 
+    #[cfg(debug_assertions)]
+    pub fn scope_gate_reads(&self) -> usize {
+        self.scope_gate_work.get()[0]
+    }
+
+    fn scope_inert(&self, node: u32) -> bool {
+        if !self.scene.has_authored_inert() {
+            return false;
+        }
+        #[cfg(debug_assertions)]
+        return self.scene.counted_inert(node, &self.scope_gate_work);
+        #[cfg(not(debug_assertions))]
+        self.scene.inert(node)
+    }
+
     /// Supersede any former position after a keyboard landing commits.
     pub fn accepted_focus(&mut self) {
         self.gaps.clear();
@@ -800,6 +817,9 @@ impl FormerFocusTree for Applied {
 impl Snapshot for Applied {
     fn scope(&self) -> Option<Scope> {
         let root = self.active_root()?;
+        if self.scope_inert(root as u32) {
+            return None;
+        }
         Some(Scope { root, ranks: self.ranks.count(root) })
     }
 

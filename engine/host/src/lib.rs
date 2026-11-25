@@ -3,8 +3,6 @@
 mod web_entry;
 use exact_engine_api::*;
 use exact_kernel::{AxisOffer, Kernel, TextMeasureRequest, TextMeasurer, TextMetrics};
-#[cfg(all(exact_native, debug_assertions))]
-use exact_scene::Snapshot;
 use exact_scene::{
     live_target, AdmissionCheck, Facts, InputBindings, LiveCoverage, LiveInput, Observed, Phase,
     Producer, Revision, Tables, Target,
@@ -42,6 +40,9 @@ pub const RECEIPTS: Publish = |h, k, f| h.scene.publish_keeping(k, f, &h.composi
 /// The settled kernel's walk, compared with what the consumer acknowledged (R6): the same
 /// revisions, at a cost that follows the screen.
 pub const WALK: Publish = |h, k, f| h.walk(k, f).and_then(|t| h.scene.walked(t));
+type ScrollProjection =
+    fn(&Admission, &exact_scene::Snapshot, Node, Option<u32>, &Kernel, &Facts) -> bool;
+
 #[derive(Debug)]
 pub struct Host {
     session: u64,
@@ -50,6 +51,7 @@ pub struct Host {
     flight: bool,
     composing: BTreeMap<Node, (u32, u32, String)>,
     input: RefCell<Admission>,
+    scroll_projection: Option<ScrollProjection>,
     walk_coverage: bool,
     #[cfg(exact_native)]
     dialog_popovers: bool,
@@ -61,50 +63,104 @@ pub struct Host {
 #[derive(Debug, Default)]
 struct Admission {
     stamp: Option<(Arc<()>, u64, u64)>,
+    published_epoch: Option<u64>,
     publishable: bool,
+    authored_inert: bool,
+    mounted_only: bool,
+    #[cfg(all(exact_native, debug_assertions))]
+    authored_reads: usize,
     bindings: Option<Box<dyn LiveCoverage>>,
 }
 
 impl Admission {
     fn since(&self, kernel: &Kernel) -> Option<u64> {
+        self.kernel_epoch(kernel).and(self.published_epoch)
+    }
+
+    fn kernel_epoch(&self, kernel: &Kernel) -> Option<u64> {
         let (domain, incarnation, epoch) = self.stamp.as_ref()?;
         (*incarnation == kernel.incarnation()
             && Arc::ptr_eq(domain, kernel.arena().allocation_stamp().0))
         .then_some(*epoch)
     }
 
-    #[inline]
-    fn retain(&mut self, kernel: &Kernel, facts: &Facts, check: AdmissionCheck) {
-        let since = self.since(kernel);
-        let epoch = kernel.epoch();
-        if since == Some(epoch) {
-            return;
+    fn authored(&mut self, kernel: &Kernel) -> bool {
+        let before = self.kernel_epoch(kernel);
+        if before != Some(kernel.epoch()) {
+            if before.is_none() {
+                self.published_epoch = None;
+            }
+            self.authored_inert = kernel.has_prop(exact_kernel::PropId::Inert);
+            #[cfg(all(exact_native, debug_assertions))]
+            {
+                self.authored_reads += 1;
+            }
+            self.stamp = Some((
+                kernel.arena().allocation_stamp().0.clone(),
+                kernel.incarnation(),
+                kernel.epoch(),
+            ));
         }
-        let publishable = match &mut self.bindings {
-            Some(bindings) => bindings.retain(kernel, facts, since, check),
-            None => match check {
-                AdmissionCheck::Committed => return,
-                AdmissionCheck::Published { .. } => true,
-                AdmissionCheck::Walked { publishable } => publishable,
-            },
-        };
-        self.remember(kernel, publishable);
+        self.authored_inert
     }
 
-    fn remember(&mut self, kernel: &Kernel, publishable: bool) {
+    fn live_bindings(&self) -> Option<&dyn LiveCoverage> {
+        self.bindings.as_deref().filter(|_| !self.mounted_only)
+    }
+
+    #[inline]
+    fn retain(&mut self, kernel: &Kernel, facts: &Facts, check: AdmissionCheck) {
+        let mounted = matches!(check, AdmissionCheck::Mounted);
+        let first = matches!(check, AdmissionCheck::Published { .. });
+        let since = if mounted || first {
+            self.kernel_epoch(kernel)
+        } else {
+            self.since(kernel)
+        };
+        let epoch = kernel.epoch();
+        let authored_inert = self.authored(kernel);
+        let refresh = since != Some(epoch) || first;
+        if !refresh && !facts.routes_changed {
+            return;
+        }
+        let facts = Facts {
+            authored_inert: Some(authored_inert),
+            ..*facts
+        };
+        if let Some(bindings) = &mut self.bindings {
+            let publishable = if !refresh {
+                None
+            } else if mounted {
+                bindings.retain(kernel, &facts, since, AdmissionCheck::Mounted);
+                None
+            } else if !self.mounted_only {
+                Some(bindings.retain(kernel, &facts, since, check))
+            } else {
+                None
+            };
+            bindings.retain_scroll_coverage(&facts);
+            if let Some(publishable) = publishable {
+                self.remember(epoch, publishable);
+                return;
+            }
+        }
+        match check {
+            AdmissionCheck::Committed | AdmissionCheck::Mounted => {}
+            AdmissionCheck::Published { .. } => self.remember(epoch, true),
+            AdmissionCheck::Walked { publishable } => self.remember(epoch, publishable),
+        }
+    }
+
+    fn remember(&mut self, epoch: u64, publishable: bool) {
         self.publishable = publishable;
-        self.stamp = Some((
-            kernel.arena().allocation_stamp().0.clone(),
-            kernel.incarnation(),
-            kernel.epoch(),
-        ));
+        self.published_epoch = Some(epoch);
     }
 }
 
 impl Host {
     pub fn new(session: u64) -> Result<Self, String> {
         let mut host = Self::unrouted(session, RECEIPTS)?;
-        host.walk_coverage = true;
+        host.use_walk_coverage();
         Ok(host)
     }
     pub fn publishing(session: u64, publish: Publish) -> Result<Self, String> {
@@ -121,6 +177,7 @@ impl Host {
             flight: false,
             composing: BTreeMap::new(),
             input: Default::default(),
+            scroll_projection: None,
             walk_coverage: false,
             #[cfg(exact_native)]
             dialog_popovers: false,
@@ -134,8 +191,21 @@ impl Host {
     pub fn select_input_bindings(&mut self) {
         let admission = self.input.get_mut();
         admission.bindings = Some(Box::<InputBindings>::default());
-        admission.stamp = None;
+        admission.published_epoch = None;
+        admission.mounted_only = false;
         self.walk_coverage = false;
+    }
+    #[doc(hidden)]
+    pub fn select_scroll_admission(&mut self, navigation: bool) {
+        self.scroll_projection = Some(Self::mounted_scroll);
+        let state = self.input.get_mut();
+        if navigation && state.bindings.is_none() {
+            state.bindings = Some(Box::<InputBindings>::default());
+            state.mounted_only = true;
+        }
+        if let Some(bindings) = &mut state.bindings {
+            bindings.select_scroll_coverage();
+        }
     }
     #[doc(hidden)]
     pub fn use_walk_coverage(&mut self) {
@@ -152,22 +222,25 @@ impl Host {
         let facts = &self.dialog_facts(*facts);
         self.composing
             .retain(|&node, (g, ..)| kernel.node(node).is_some_and(|n| n.key.generation == *g));
-        let admission = self.input.get_mut();
-        if admission.bindings.is_some() && self.scene.snapshot().header.revision != 0 {
-            admission.retain(kernel, facts, AdmissionCheck::Committed);
-        }
+        let check =
+            if self.scene.snapshot().header.revision == 0 || self.input.get_mut().mounted_only {
+                AdmissionCheck::Mounted
+            } else {
+                AdmissionCheck::Committed
+            };
+        self.input.get_mut().retain(kernel, facts, check);
     }
 
     /// A later phase can refuse after changing the kernel without a receipt.
     #[doc(hidden)]
     pub fn forget_input_stamp(&mut self) {
-        self.input.get_mut().stamp = None;
+        self.input.get_mut().published_epoch = None;
     }
 
     fn stale(&self, state: &Admission, kernel: &Kernel, _facts: &Facts) -> bool {
         let stale = state.since(kernel) != Some(kernel.epoch());
         #[cfg(debug_assertions)]
-        if state.bindings.is_some() {
+        if state.live_bindings().is_some() {
             if _facts.input_seed == Facts::STALE_BINDINGS {
                 return false;
             }
@@ -181,19 +254,31 @@ impl Host {
     #[cold]
     fn current(&self, kernel: &Kernel, facts: &Facts, refresh: bool) -> Result<Producer, String> {
         let mut current = Producer::new(self.session, 1)?;
-        let result = self.walk(kernel, facts).and_then(|tables| {
+        #[cfg(debug_assertions)]
+        let previous = self.input.borrow().authored_inert;
+        let authored = self.input.borrow_mut().authored(kernel);
+        let facts = Facts {
+            authored_inert: Some(authored),
+            ..*facts
+        };
+        let result = self.walk(kernel, &facts).and_then(|tables| {
             #[cfg(all(exact_native, debug_assertions))]
             let tables = self.count_temporary_build(tables);
             current.walked(tables)
         });
         if refresh {
-            self.input.borrow_mut().retain(
+            let mut state = self.input.borrow_mut();
+            state.retain(
                 kernel,
-                facts,
+                &facts,
                 AdmissionCheck::Walked {
                     publishable: result.is_ok(),
                 },
             );
+            #[cfg(debug_assertions)]
+            if facts.input_seed == Facts::STALE_AUTHORED_INERT {
+                state.authored_inert = previous;
+            }
         }
         result.map(|_| current)
     }
@@ -222,8 +307,12 @@ impl Host {
     }
     #[cfg(all(exact_native, debug_assertions))]
     #[doc(hidden)]
-    pub fn counted_input_oracle(&self, kernel: &Kernel, facts: &Facts) -> Result<Snapshot, String> {
-        let mut current = Snapshot::default();
+    pub fn counted_input_oracle(
+        &self,
+        kernel: &Kernel,
+        facts: &Facts,
+    ) -> Result<exact_scene::Snapshot, String> {
+        let mut current = exact_scene::Snapshot::default();
         let r = Producer::new(self.session, 1)?
             .next(self.count_temporary_build(self.walk(kernel, facts)?))?
             .expect("fresh scene");
@@ -244,11 +333,14 @@ impl Host {
             _ => return Err(Verdict::Dropped),
         };
         let target = Target::new(revision, node, generation);
-        let reader = self.scene.snapshot().admission(kernel, facts);
-        if reader.resolve(&target).is_err() {
+        let state = self.input.borrow();
+        let reader = self
+            .scene
+            .snapshot()
+            .admission(kernel, facts, state.authored_inert);
+        if !reader.held_target(&target, None) {
             return Err(Verdict::Dropped);
         }
-        let state = self.input.borrow();
         let stale = self.stale(&state, kernel, facts);
         let walked = self.walk_coverage
             && (!facts.visits.is_empty()
@@ -262,21 +354,106 @@ impl Host {
                     .any(|id| kernel.has_prop(id))));
         let live = if stale || walked {
             drop(state);
-            self.current(kernel, facts, stale)
-                .and_then(|current| {
-                    current
-                        .snapshot()
-                        .resolve(&Target::new(0, node, generation))
-                })
-                .is_ok()
+            self.current(kernel, facts, stale).is_ok_and(|current| {
+                current
+                    .snapshot()
+                    .accepts_target(&Target::new(0, node, generation))
+            })
         } else {
-            state.publishable && live_target(&reader, target, gate, state.bindings.as_deref())
+            state.publishable && live_target(&reader, target, gate, state.live_bindings())
         };
         if !live {
             return Err(Verdict::Dropped);
         }
         Ok(input)
     }
+    /// The live half of a native callback, after its held record was checked.
+    #[cfg(exact_native)]
+    pub fn live_control(
+        &self,
+        kernel: &Kernel,
+        facts: &Facts,
+        target: Target,
+        input: LiveInput,
+    ) -> bool {
+        let state = self.input.borrow();
+        let stale = state.since(kernel) != Some(kernel.epoch());
+        if stale || (state.live_bindings().is_none() && !facts.visits.is_empty()) {
+            drop(state);
+            return self.current(kernel, facts, stale).is_ok_and(|current| {
+                let snapshot = current.snapshot();
+                let blocked = match input {
+                    LiveInput::Control {
+                        authored: false, ..
+                    } => snapshot.navigation_covered(target.node),
+                    _ => snapshot.inert(target.node),
+                };
+                !blocked
+                    && snapshot
+                        .item(target.node)
+                        .is_some_and(|item| item.node.generation == target.generation)
+            });
+        }
+        let reader = self
+            .scene
+            .snapshot()
+            .admission(kernel, facts, state.authored_inert);
+        state.publishable && live_target(&reader, target, input, state.live_bindings())
+    }
+
+    /// Admit a posted scroll against the mounted input target.
+    pub fn scroll_input(&self, node: Node, kernel: &Kernel, facts: &Facts) -> bool {
+        self.scroll_projection.is_none_or(|project| {
+            project(
+                &self.input.borrow(),
+                self.scene.snapshot(),
+                node,
+                None,
+                kernel,
+                facts,
+            )
+        })
+    }
+
+    #[inline(never)]
+    fn mounted_scroll(
+        state: &Admission,
+        held: &exact_scene::Snapshot,
+        node: Node,
+        generation: Option<u32>,
+        kernel: &Kernel,
+        facts: &Facts,
+    ) -> bool {
+        let coverage = state
+            .bindings
+            .as_deref()
+            .filter(|bindings| bindings.has_scroll_coverage(state.authored_inert));
+        if generation.is_none() && !state.authored_inert && coverage.is_none() {
+            return true;
+        }
+        let arena = kernel.arena();
+        let Some(slot) = arena.slot_of(node).filter(|&slot| {
+            matches!(
+                arena.node_type(slot),
+                exact_kernel::NodeType::List | exact_kernel::NodeType::ScrollView
+            )
+        }) else {
+            // The posted scroll's geometry reports invalid IDs and kinds.
+            return generation.is_none();
+        };
+        if generation.is_some_and(|generation| generation != arena.key(slot).generation) {
+            return false;
+        }
+        held.admission(kernel, facts, state.authored_inert)
+            .mounted_scroll(slot, coverage)
+    }
+
+    #[cfg(exact_native)]
+    #[doc(hidden)]
+    pub fn has_authored_inert(&self, kernel: &Kernel) -> bool {
+        self.input.borrow_mut().authored(kernel)
+    }
+
     /// On consumption, the stamp matches this publisher's current revision and the node's live generation.
     pub fn observed(
         &mut self,
@@ -296,41 +473,102 @@ impl Host {
             return Err(Verdict::StaleGeneration);
         }
         let target = Target::new(o.revision, o.node, o.node_generation);
-        let reader = self.scene.snapshot().admission(kernel, facts);
+        let state = self.input.borrow();
+        let authored = state.authored_inert;
+        let reader = self.scene.snapshot().admission(kernel, facts, authored);
         if o.revision != reader.revision() {
             return Err(Verdict::Dropped);
         }
         let (Some(kind), Some(phase)) = (Observed::of(o.kind), Phase::of(o.phase)) else {
             return Err(Verdict::Dropped);
         };
-        // Value and composition observations resolve the held node, including its generation.
-        let held = match kind {
-            Observed::Composition | Observed::Value => reader.resolve(&target).is_ok(),
-            _ => reader.held_generation(o.node) == Some(o.node_generation),
-        };
-        if !held {
-            return Err(Verdict::Dropped);
-        }
-        let state = self.input.borrow();
-        let live = if self.stale(&state, kernel, facts) {
-            drop(state);
-            self.current(kernel, facts, true).is_ok_and(|current| {
-                current
-                    .snapshot()
-                    .item(o.node)
-                    .is_some_and(|item| item.node.generation == o.node_generation)
-            })
-        } else {
-            state.publishable && live_target(&reader, target, LiveInput::Observation, None)
-        };
-        if !live {
-            return Err(Verdict::Dropped);
-        }
         let text = value
             .get(o.value_offset as usize..)
             .and_then(|v| v.get(..o.value_count as usize))
             .and_then(|v| std::str::from_utf8(v).ok())
             .ok_or(Verdict::Dropped)?;
+        let edit = matches!(kind, Observed::Composition | Observed::Value);
+        let retire = kind == Observed::Composition
+            && matches!(phase, Phase::Completed | Phase::Cancelled)
+            && self
+                .composing
+                .get(&o.node)
+                .is_some_and(|(generation, interaction, _)| {
+                    (*generation, *interaction) == (o.node_generation, o.interaction)
+                });
+        #[cfg(debug_assertions)]
+        let retire = retire && facts.input_seed != Facts::KEEP_BLOCKED_COMPOSITION;
+        let held = match kind {
+            Observed::Composition | Observed::Value => reader.held_target(&target, Some(kind)),
+            Observed::Scroll if phase != Phase::Cancelled => {
+                reader.held_target(&target, Some(kind))
+            }
+            _ => reader.held_generation(o.node) == Some(o.node_generation),
+        };
+        if !held {
+            if retire
+                && reader.held_generation(o.node) == Some(o.node_generation)
+                && self.scene.snapshot().inert(o.node)
+                && kernel
+                    .node(o.node)
+                    .is_some_and(|node| node.key.generation == o.node_generation)
+            {
+                self.composing.remove(&o.node);
+            }
+            return Err(Verdict::Dropped);
+        }
+        let moving = phase != Phase::Cancelled;
+        let scrolling = kind == Observed::Scroll && moving;
+        if let Some(project) = self.scroll_projection.filter(|_| scrolling) {
+            if !project(
+                &state,
+                self.scene.snapshot(),
+                o.node,
+                Some(o.node_generation),
+                kernel,
+                facts,
+            ) {
+                return Err(Verdict::Dropped);
+            }
+            return scroll_event(o.node, text);
+        }
+        let input = match kind {
+            Observed::Scroll if scrolling => LiveInput::Scroll,
+            Observed::Value | Observed::Composition if moving && authored => LiveInput::Value,
+            _ => LiveInput::Observation,
+        };
+        let stale = self.stale(&state, kernel, facts);
+        let walk = stale
+            || (input != LiveInput::Observation
+                && state.bindings.is_none()
+                && !facts.visits.is_empty());
+        let (live, blocked) = if walk {
+            drop(state);
+            self.current(kernel, facts, stale)
+                .map_or((false, false), |current| {
+                    let snapshot = current.snapshot();
+                    let attached = snapshot
+                        .item(o.node)
+                        .is_some_and(|item| item.node.generation == o.node_generation);
+                    let inert = (scrolling || (moving && edit && snapshot.has_authored_inert()))
+                        && snapshot.inert(o.node);
+                    (attached && !inert, attached && inert)
+                })
+        } else {
+            let live =
+                state.publishable && live_target(&reader, target, input, state.live_bindings());
+            let blocked = retire
+                && !live
+                && state.publishable
+                && live_target(&reader, target, LiveInput::Observation, None);
+            (live, blocked)
+        };
+        if !live {
+            if retire && blocked {
+                self.composing.remove(&o.node);
+            }
+            return Err(Verdict::Dropped);
+        }
         match kind {
             Observed::Composition | Observed::Value => {
                 if let Some((g, interaction, _)) = self.composing.get(&o.node) {
@@ -358,17 +596,7 @@ impl Host {
                 }
             }
             Observed::Navigation if phase == Phase::Completed => return Ok(Some(Event::Back)),
-            Observed::Scroll if phase != Phase::Cancelled => {
-                let offset = text.parse::<f64>().map_err(|_| Verdict::Dropped)?;
-                if !offset.is_finite() {
-                    return Err(Verdict::Dropped);
-                }
-                return Ok(Some(Event::Scroll {
-                    node: o.node,
-                    motion: ScrollMotion::Offset(offset),
-                    position: None,
-                }));
-            }
+            Observed::Scroll if scrolling => return scroll_event(o.node, text),
             _ => {}
         }
         Ok(None)
@@ -416,18 +644,27 @@ impl Host {
         if self.flight {
             return Ok(None);
         }
-        let first =
-            self.input.get_mut().bindings.is_some() && self.scene.snapshot().header.revision == 0;
-        let revision = (self.publish)(self, kernel, facts)?;
+        let state = self.input.get_mut();
+        let first = state.live_bindings().is_some() && self.scene.snapshot().header.revision == 0;
+        #[cfg(all(exact_native, debug_assertions))]
+        if facts.input_seed == Facts::REREAD_AUTHORED_INERT {
+            state.authored_reads += 1;
+            std::hint::black_box(kernel.has_prop(exact_kernel::PropId::Inert));
+        }
+        let facts = Facts {
+            authored_inert: Some(state.authored(kernel)),
+            ..*facts
+        };
+        let revision = (self.publish)(self, kernel, &facts)?;
         if let Some(published) = &revision {
             self.flight = true;
             let admission = self.input.get_mut();
             if first {
                 let all_records =
                     published.header.whole != 0 && published.nodes.len() == kernel.live_count();
-                admission.retain(kernel, facts, AdmissionCheck::Published { all_records });
-            } else if admission.bindings.is_none() {
-                admission.remember(kernel, true);
+                admission.retain(kernel, &facts, AdmissionCheck::Published { all_records });
+            } else if admission.live_bindings().is_none() {
+                admission.remember(kernel.epoch(), true);
             }
         }
         Ok(revision)
@@ -455,11 +692,28 @@ impl Host {
         self.input_work.get()
     }
 
+    #[cfg(all(exact_native, debug_assertions))]
+    pub fn input_authored_reads(&self) -> usize {
+        self.input.borrow().authored_reads
+    }
+
     #[cfg(exact_native)]
     /// The newest publication held by the producer, including an in-flight revision.
     pub fn snapshot(&self) -> &exact_scene::Snapshot {
         self.scene.snapshot()
     }
+}
+
+fn scroll_event(node: Node, text: &str) -> Result<Option<Event>, Verdict> {
+    let offset = text.parse::<f64>().map_err(|_| Verdict::Dropped)?;
+    if !offset.is_finite() {
+        return Err(Verdict::Dropped);
+    }
+    Ok(Some(Event::Scroll {
+        node,
+        motion: ScrollMotion::Offset(offset),
+        position: None,
+    }))
 }
 
 pub use web_entry::web_entry_url;

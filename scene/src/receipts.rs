@@ -173,10 +173,11 @@ impl Receipts {
         dirty.retain(|id| !gone.contains(id));
         let mut delta = Tables { roots, ..Tables::default() };
         let mut pack = Pack::<{ !0 }>(Revision::default());
+        let authored_inert = !dirty.is_empty() && facts.read_authored_inert(kernel);
         for &id in &dirty {
             let n =
                 kernel.node(id).ok_or("a settled node disappeared; publish after the commit")?;
-            let item = walk::record_selected(kernel, &n, facts, &mut pack)?;
+            let item = walk::record_selected(kernel, &n, facts, authored_inert, &mut pack)?;
             pack.item(item)?;
         }
         let (_, items, mut sides) = sides::decode(&pack.0)?;
@@ -387,7 +388,7 @@ impl Receipts {
         };
         // Trusted kernel rows update the producer's snapshot without a second validation or copy.
         for &id in &wiped {
-            if let Some(i) = self.snapshot.items.remove(&id) {
+            if let Some(i) = self.snapshot.remove_item(&id) {
                 if let Some(key) = self.allocations.remove(&id) {
                     self.keys.remove(&key);
                 }
@@ -418,7 +419,7 @@ impl Receipts {
                 self.snapshot.parents.insert(c, id);
                 self.positions.insert(c, at);
             }
-            self.snapshot.items.insert(id, i);
+            self.snapshot.put_item(i);
         }
         for &id in &dirty {
             if let Some(p) = kernel.node(id).and_then(|n| n.parent) {

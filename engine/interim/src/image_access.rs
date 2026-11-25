@@ -29,6 +29,11 @@ impl<S: Answering> Interim<S> {
     pub fn scene_facts(&self) -> Facts<'_> {
         self.at.scene_facts()
     }
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn seed_input_admission(&mut self, seed: exact_scene::InputSeed) {
+        self.at.input_seed = seed;
+    }
     /// Apply validated natural dimensions inside the engine's commit boundary.
     pub fn image_turn(
         &mut self,
@@ -53,6 +58,8 @@ impl Ledger {
         Facts {
             visits: &self.visits,
             routes: &self.routes,
+            #[cfg(debug_assertions)]
+            input_seed: self.input_seed,
             #[cfg(exact_native)]
             presented: self
                 .presented

@@ -1,6 +1,6 @@
 //! Live target admission uses committed kernel records and sparse navigation bindings.
-use crate::read::{input_read, takes};
-use crate::{flag, kind_of, Entry, Facts, Ids, Snapshot, Target, Text};
+use crate::read::{inert_at, input_read, takes};
+use crate::{flag, kind_of, Entry, Facts, Ids, Observed, Presentation, Snapshot, Target, Text};
 use exact_kernel::{Kernel, NodeKey, NodeRef, PropId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,49 +10,36 @@ pub struct InputReader<'a> {
     held: &'a Snapshot,
     kernel: &'a exact_kernel::Kernel,
     facts: &'a Facts<'a>,
+    authored: bool,
 }
 
 #[doc(hidden)]
-pub struct InputNode {
-    pub id: u32,
-    pub root: bool,
-    pub inline: bool,
-    pub lists_children: bool,
-    pub parent: Option<u32>,
-}
+pub struct InputNode(u32);
 
 impl Snapshot {
     #[doc(hidden)]
-    pub fn admission<'a>(&'a self, kernel: &'a Kernel, facts: &'a Facts<'a>) -> InputReader<'a> {
-        InputReader { held: self, kernel, facts }
+    pub fn admission<'a>(
+        &'a self,
+        kernel: &'a Kernel,
+        facts: &'a Facts<'a>,
+        authored: bool,
+    ) -> InputReader<'a> {
+        InputReader { held: self, kernel, facts, authored }
     }
 }
 
-impl InputReader<'_> {
-    fn mount(node: exact_kernel::NodeRef<'_>) -> InputNode {
-        InputNode {
-            id: node.id,
-            root: node.is_root,
-            inline: node.is_inline_run(),
-            lists_children: lists_children(&node),
-            parent: node.parent,
-        }
-    }
-
-    pub(crate) fn node(&self, id: u32) -> Option<InputNode> {
-        self.read(|| self.kernel.node(id).map(Self::mount))
-    }
-
-    pub(crate) fn target(&self, target: Target, flags: bool) -> Option<InputNode> {
+impl<'a> InputReader<'a> {
+    fn target(&self, target: Target, flags: bool) -> Option<InputNode> {
         #[cfg(debug_assertions)]
         if self.seed() == crate::walk::InputSeed::ReadArena {
-            for slot in self.kernel.arena().iter_live() {
-                std::hint::black_box(self.node(self.kernel.arena().local_id(slot)));
+            let arena = self.kernel.arena();
+            for slot in arena.iter_live() {
+                std::hint::black_box(self.read(|| arena.slot_of(arena.local_id(slot))));
             }
         }
         let node = self.read(|| self.kernel.node(target.node))?;
         (node.key.generation == target.generation && (!flags || self.takes_live(&node)))
-            .then(|| Self::mount(node))
+            .then_some(InputNode(node.key.index))
     }
 
     fn takes_live(&self, node: &exact_kernel::NodeRef<'_>) -> bool {
@@ -99,22 +86,6 @@ impl InputReader<'_> {
         input_ordered(Some(self.facts), len, read)
     }
 
-    pub(crate) fn visits(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
-        self.facts.visits.iter().map(|(visit, _)| self.read(|| *visit))
-    }
-
-    #[cfg(exact_native)]
-    pub(crate) fn selection(&self) -> Option<impl Iterator<Item = (u64, (u32, usize))> + '_> {
-        self.facts.presented.map(|stack| {
-            stack
-                .visits
-                .iter()
-                .enumerate()
-                .rev()
-                .map(move |(order, &visit)| self.read(|| (visit, (stack.route, order))))
-        })
-    }
-
     #[cfg(debug_assertions)]
     pub(crate) fn seed(&self) -> crate::walk::InputSeed {
         self.facts.input_seed
@@ -128,12 +99,23 @@ impl InputReader<'_> {
         self.read(|| self.held.item(node).map(|item| item.node.generation))
     }
 
+    #[doc(hidden)]
+    pub fn mounted_scroll(&self, slot: u32, bindings: Option<&dyn LiveCoverage>) -> bool {
+        #[cfg(debug_assertions)]
+        let bindings = bindings.filter(|_| self.seed() != crate::walk::InputSeed::IgnoreCoverage);
+        let scroller = InputNode(slot);
+        match bindings {
+            Some(bindings) => bindings.permits(self, scroller, LiveInput::Scroll),
+            None => attached(self, scroller, LiveInput::Scroll, |_| false, |_| false),
+        }
+    }
+
     pub fn held_text(&self, node: u32) -> Option<&str> {
         self.read(|| self.held.row::<Text>(node).map(|(_, text)| text.as_str()))
     }
 
-    pub fn resolve(&self, target: &Target) -> crate::Refused<u32> {
-        self.held.resolve_reading(target, Some(self.facts))
+    pub fn held_target(&self, target: &Target, observation: Option<Observed>) -> bool {
+        self.held.target_refusal(target, Some(self.facts), observation).is_none()
     }
 }
 
@@ -153,12 +135,16 @@ pub enum LiveInput {
     Press,
     Text,
     Observation,
+    Value,
+    Scroll,
+    Control { authored: bool, host_cover: bool },
 }
 
 /// Publication evidence available when a host refreshes its live input reader.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub enum AdmissionCheck {
+    Mounted,
     Committed,
     Published { all_records: bool },
     Walked { publishable: bool },
@@ -173,7 +159,10 @@ pub trait LiveCoverage: std::fmt::Debug {
         since: Option<u64>,
         check: AdmissionCheck,
     ) -> bool;
-    fn permits(&self, reader: &InputReader, node: InputNode) -> bool;
+    fn select_scroll_coverage(&mut self);
+    fn retain_scroll_coverage(&mut self, facts: &Facts);
+    fn has_scroll_coverage(&self, authored: bool) -> bool;
+    fn permits(&self, reader: &InputReader, node: InputNode, input: LiveInput) -> bool;
     #[cfg(exact_native)]
     fn visit_binding(&self, visit: u64) -> Option<(u32, u32)>;
 }
@@ -184,6 +173,8 @@ pub trait LiveCoverage: std::fmt::Debug {
 pub struct InputBindings {
     records_publish: bool,
     tracks_navigation: bool,
+    scroll_roots: Option<(Ids, Ids)>,
+    scroll_roots_dirty: bool,
     candidates: BTreeMap<NodeKey, Candidate>,
     dependencies: BTreeMap<NodeKey, Dependency>,
     roots: Vec<NodeKey>,
@@ -334,6 +325,13 @@ fn remove<K: Ord + Clone, V: Ord>(map: &mut BTreeMap<K, BTreeSet<V>>, key: &K, v
 }
 
 impl InputBindings {
+    fn clear_bindings(&mut self) {
+        let scroll = self.scroll_roots.take();
+        *self = Self::default();
+        self.scroll_roots = scroll.map(|_| Default::default());
+        self.scroll_roots_dirty = self.scroll_roots.is_some();
+    }
+
     fn refresh_bindings(&mut self, kernel: &Kernel, facts: &Facts, since: Option<u64>) {
         let arena = kernel.arena();
         let navigation = (kernel.has_prop(PropId::NavigationBack)
@@ -344,7 +342,7 @@ impl InputBindings {
                     .any(|prop| kernel.has_prop(prop)));
         if !navigation {
             if self.tracks_navigation {
-                *self = Self::default();
+                self.clear_bindings();
             }
             return;
         }
@@ -425,13 +423,14 @@ impl InputBindings {
                 }
             }
         } else {
-            *self = Self::default();
+            self.clear_bindings();
             dirty.extend(arena.iter_live().filter_map(|slot| {
                 let key = arena.key(slot);
                 kernel.node_by_key(key).as_ref().filter(|n| candidate_node(n)).map(|_| key)
             }));
             self.roots.extend(arena.roots().iter().map(|&slot| arena.key(slot)));
         }
+        self.scroll_roots_dirty |= !dirty.is_empty();
         for key in dirty {
             self.replace(kernel, key, facts);
         }
@@ -537,6 +536,10 @@ impl LiveCoverage for InputBindings {
         check: AdmissionCheck,
     ) -> bool {
         let (records_publish, publishable) = match check {
+            AdmissionCheck::Mounted => {
+                self.refresh_bindings(kernel, facts, since);
+                return false;
+            }
             AdmissionCheck::Published { all_records } => {
                 // A whole revision has already validated every listed record.
                 let local = !cfg!(exact_native) || !kernel.has_prop(PropId::AccessibilityRole);
@@ -570,53 +573,101 @@ impl LiveCoverage for InputBindings {
         self.visits.get(&visit)?.first_key_value().map(|(_, &entry)| entry)
     }
 
-    fn permits(&self, reader: &InputReader, node: InputNode) -> bool {
-        let covered = (reader.visits().len() != 0).then(|| self.covered(reader));
-        attached(reader, node, |id| {
+    fn select_scroll_coverage(&mut self) {
+        self.scroll_roots = Some(Default::default());
+        self.scroll_roots_dirty = true;
+    }
+
+    fn retain_scroll_coverage(&mut self, facts: &Facts) {
+        if self.scroll_roots.is_some() && (self.scroll_roots_dirty || facts.routes_changed) {
+            self.scroll_roots = Some(self.covered(facts, true));
+            self.scroll_roots_dirty = false;
+        }
+    }
+
+    fn has_scroll_coverage(&self, authored: bool) -> bool {
+        #[cfg(exact_native)]
+        if !self.headers.is_empty() {
+            return true;
+        }
+        self.scroll_roots.as_ref().is_some_and(|(covered, active)| {
+            !covered.is_empty() || (authored && !active.is_empty())
+        })
+    }
+
+    fn permits(&self, reader: &InputReader, node: InputNode, input: LiveInput) -> bool {
+        let scroll = self.scroll_roots.as_ref().filter(|_| input == LiveInput::Scroll);
+        #[cfg(debug_assertions)]
+        let scroll = scroll.filter(|_| reader.seed() != crate::walk::InputSeed::RebuildBindings);
+        let live = (scroll.is_none() && !reader.facts.visits.is_empty())
+            .then(|| self.covered(reader.facts, reader.authored));
+        let coverage = scroll.or(live.as_ref());
+        let covered = |id| {
             #[cfg(exact_native)]
             if reader.ordered(self.headers.len(), || self.headers.contains_key(&id)) {
                 return true;
             }
-            covered.as_ref().is_some_and(|rows| reader.ordered(rows.len(), || rows.contains(&id)))
-        })
+            coverage
+                .as_ref()
+                .is_some_and(|(rows, _)| reader.ordered(rows.len(), || rows.contains(&id)))
+        };
+        let active = |id| {
+            coverage
+                .as_ref()
+                .is_some_and(|(_, active)| reader.ordered(active.len(), || active.contains(&id)))
+        };
+        attached(reader, node, input, covered, active)
     }
 }
 
 impl InputBindings {
-    fn covered(&self, reader: &InputReader) -> Ids {
+    fn covered(&self, facts: &Facts, authored: bool) -> (Ids, Ids) {
         #[cfg(exact_native)]
-        let selection = reader.selection();
+        let tabbed = facts.presented.is_some();
         #[cfg(exact_native)]
-        let tabbed = selection.is_some();
-        #[cfg(exact_native)]
-        let selected = selection.into_iter().flatten().fold(BTreeMap::new(), |mut visits, row| {
-            reader.ordered(visits.len(), || visits.insert(row.0, row.1));
-            visits
-        });
-        let rows = reader.visits().enumerate().map(|(order, visit)| {
-            let (node, outlet) = reader
-                .ordered(self.visits.len(), || self.visits.get(&visit))
-                .and_then(|rows| reader.ordered(rows.len(), || rows.first_key_value()))
-                .map(|(_, &entry)| entry)
-                .unwrap_or_default();
+        let selected = facts
+            .presented
+            .into_iter()
+            .flat_map(|stack| {
+                stack.visits.iter().enumerate().rev().map(move |(order, &visit)| {
+                    input_read(Some(facts), || (visit, (stack.route, order)))
+                })
+            })
+            .fold(BTreeMap::new(), |mut visits, row| {
+                input_ordered(Some(facts), visits.len(), || visits.insert(row.0, row.1));
+                visits
+            });
+        let rows = facts.visits.iter().enumerate().map(|(order, (visit, _))| {
+            let visit = input_read(Some(facts), || *visit);
+            let (node, outlet) =
+                input_ordered(Some(facts), self.visits.len(), || self.visits.get(&visit))
+                    .and_then(|rows| {
+                        input_ordered(Some(facts), rows.len(), || rows.first_key_value())
+                    })
+                    .map(|(_, &entry)| entry)
+                    .unwrap_or_default();
             let entry = Entry::new(visit, node, outlet, order as u32, 0, 0);
             #[cfg(exact_native)]
             let entry = if tabbed {
-                let (presented_stack, order) = reader
-                    .ordered(selected.len(), || selected.get(&visit))
-                    .copied()
-                    .unwrap_or_default();
+                let (presented_stack, order) =
+                    input_ordered(Some(facts), selected.len(), || selected.get(&visit))
+                        .copied()
+                        .unwrap_or_default();
                 Entry { presented_stack, order: order as u32, ..entry }
             } else {
                 entry
             };
             entry
         });
-        let mut covered = Ids::new();
-        for node in covered_entries(rows, Some(reader.facts)) {
-            reader.ordered(covered.len(), || covered.insert(node));
+        let (mut covered, mut active) = (Ids::new(), Ids::new());
+        for (node, blocked) in entry_coverage(rows, Some(facts)) {
+            if blocked {
+                input_ordered(Some(facts), covered.len(), || covered.insert(node));
+            } else if authored {
+                input_ordered(Some(facts), active.len(), || active.insert(node));
+            }
         }
-        covered
+        (covered, active)
     }
 }
 
@@ -650,6 +701,7 @@ fn admission_records_publish(kernel: &Kernel, facts: &Facts, since: Option<u64>)
         work: None,
         ..*facts
     };
+    let authored_inert = facts.read_authored_inert(kernel);
     let mut valid = |key| {
         let Some(node) = kernel.node_by_key(key) else { return true };
         #[cfg(debug_assertions)]
@@ -667,7 +719,14 @@ fn admission_records_publish(kernel: &Kernel, facts: &Facts, since: Option<u64>)
         let presentation = node.props.str(PropId::NavigationPresentation).unwrap_or_default();
         lists_children(&node)
             && crate::Presentation::from_kernel(presentation).is_some()
-            && crate::walk::record_node(kernel, &node, &quiet, &mut ValidateInputRecord).is_ok()
+            && crate::walk::record_node(
+                kernel,
+                &node,
+                &quiet,
+                authored_inert,
+                &mut ValidateInputRecord,
+            )
+            .is_ok()
     };
     match since.and_then(|epoch| kernel.receipts_since(epoch)) {
         Some(mut receipts) => {
@@ -764,7 +823,11 @@ fn covered_header(
 
 /// Inline runs and metadata's children have no separate scene record.
 pub(crate) fn lists_children(n: &NodeRef<'_>) -> bool {
-    !(cfg!(exact_scene_admission) && n.node_type.is_metadata())
+    exports_children(n.node_type)
+}
+
+fn exports_children(kind: exact_kernel::NodeType) -> bool {
+    !(cfg!(exact_scene_admission) && kind.is_metadata())
 }
 
 fn attached_outlet<'a>(
@@ -819,10 +882,10 @@ fn order_path(
     path
 }
 
-fn covered_entries<'a>(
+fn entry_coverage<'a>(
     rows: impl Iterator<Item = Entry>,
     facts: Option<&'a Facts<'a>>,
-) -> impl Iterator<Item = u32> + 'a {
+) -> impl Iterator<Item = (u32, bool)> + 'a {
     use crate::snapshot::coverage_outlet;
 
     let rows: Vec<_> = rows.collect();
@@ -861,7 +924,7 @@ fn covered_entries<'a>(
         #[cfg(exact_native)]
         let covered = covered
             || selected_top.is_some_and(|(_, _, outlet)| outlet == 0 || row.stack().is_none());
-        (row.node != 0 && covered).then_some(row.node)
+        (row.node != 0).then_some((row.node, covered))
     })
 }
 
@@ -898,7 +961,7 @@ mod tests {
             walk.walked(tables).unwrap();
             assert_eq!(walk.snapshot().inert(1), covered, "pending outlet {pending_outlet}");
             assert_eq!(
-                covered_entries(rows.into_iter(), None).any(|node| node == 1),
+                entry_coverage(rows.into_iter(), None).any(|row| row == (1, true)),
                 covered,
                 "pending outlet {pending_outlet}"
             );
@@ -913,10 +976,9 @@ pub fn live_target(
     input: LiveInput,
     bindings: Option<&dyn LiveCoverage>,
 ) -> bool {
-    let shown = input != LiveInput::Observation;
     #[cfg(debug_assertions)]
     let seed = reader.seed();
-    let flags = shown;
+    let flags = matches!(input, LiveInput::Press | LiveInput::Text);
     #[cfg(debug_assertions)]
     let flags = flags
         && !matches!(
@@ -926,7 +988,8 @@ pub fn live_target(
     let Some(n) = reader.target(target, flags) else { return false };
     #[cfg(debug_assertions)]
     if seed == crate::walk::InputSeed::IgnoreAncestry {
-        return n.root || n.parent.is_some();
+        let arena = reader.kernel.arena();
+        return arena.is_root(n.0) || arena.parent(n.0).is_some();
     }
 
     #[cfg(debug_assertions)]
@@ -936,28 +999,70 @@ pub fn live_target(
             crate::walk::InputSeed::IgnoreCoverage | crate::walk::InputSeed::AdmitAttached
         )
     });
-    if let Some(bindings) = bindings.filter(|_| shown) {
-        return bindings.permits(reader, n);
+    if let Some(bindings) = bindings.filter(|_| input != LiveInput::Observation) {
+        return bindings.permits(reader, n, input);
     }
-    attached(reader, n, |_| false)
+    attached(reader, n, input, |_| false, |_| false)
 }
 
 #[inline]
-fn attached(reader: &InputReader, mut n: InputNode, covered: impl Fn(u32) -> bool) -> bool {
+fn attached(
+    reader: &InputReader<'_>,
+    InputNode(mut slot): InputNode,
+    input: LiveInput,
+    covered: impl Fn(u32) -> bool,
+    active: impl Fn(u32) -> bool,
+) -> bool {
+    let arena = reader.kernel.arena();
+    let mut inherits = reader.authored
+        && !matches!(input, LiveInput::Observation | LiveInput::Control { authored: false, .. });
     loop {
-        if covered(n.id) {
+        let id = || arena.local_id(slot);
+        if covered(id()) {
             return false;
         }
-        if n.root {
+        #[cfg(exact_native)]
+        if matches!(input, LiveInput::Control { host_cover: true, .. })
+            && arena.cover(slot) == Some(exact_kernel::HostCover::Whole)
+        {
+            return false;
+        }
+        if inherits {
+            let props = arena.props(slot);
+            let own = reader.read(|| props.bool(PropId::Inert) == Some(true));
+            #[cfg(debug_assertions)]
+            let own = own && reader.seed() != crate::walk::InputSeed::IgnoreAuthoredInert;
+            let sheet = || {
+                if !active(id()) {
+                    return false;
+                }
+                #[cfg(debug_assertions)]
+                match reader.seed() {
+                    crate::walk::InputSeed::InheritThroughSheet => return false,
+                    crate::walk::InputSeed::CutAtPush => return true,
+                    _ => {}
+                }
+                reader.read(|| {
+                    props.str(PropId::NavigationPresentation).and_then(Presentation::from_kernel)
+                        == Some(Presentation::Sheet)
+                })
+            };
+            match inert_at(own, sheet) {
+                Some(true) => return false,
+                Some(false) => inherits = false,
+                None => {}
+            }
+        }
+        if arena.is_root(slot) {
             return true;
         }
-        if n.inline {
+        if arena.is_inline_run(slot) {
             return false;
         }
-        let Some(parent) = n.parent.and_then(|id| reader.node(id)) else { return false };
-        if !parent.lists_children {
+        let Some(parent) = arena.parent(slot) else { return false };
+        if !reader.read(|| exports_children(arena.node_type(parent))) {
             return false;
         }
-        n = parent;
+        slot = parent;
     }
 }

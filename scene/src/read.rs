@@ -12,6 +12,17 @@ pub(crate) fn input_read<T>(facts: Option<&Facts>, read: impl FnOnce() -> T) -> 
     read()
 }
 
+// An active sheet ends authored inheritance after its own flag.
+pub(crate) fn inert_at(blocked: bool, modal: impl FnOnce() -> bool) -> Option<bool> {
+    if blocked {
+        Some(true)
+    } else if modal() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 impl Snapshot {
     pub fn item(&self, node: u32) -> Option<&Item> {
         self.items.get(&node)
@@ -74,34 +85,73 @@ impl Snapshot {
         Some(texts.map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" "))
     }
 
-    /// Whether the node is inside a covered entry's content: shown, but taking no input and
-    /// not read.
+    /// Whether authored inertness or a covered entry prevents input and accessibility.
     pub fn inert(&self, node: u32) -> bool {
-        self.inert_reading(node, None)
+        self.inert_reading(node, None, self.authored_inert != 0)
     }
 
-    fn inert_reading(&self, node: u32, facts: Option<&Facts>) -> bool {
-        let uncovered = self.covered.is_empty();
-        #[cfg(exact_native)]
-        let uncovered = uncovered && Covered::of(&self.sides).is_empty();
-        if uncovered {
-            return false;
-        }
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn counted_inert(&self, node: u32, work: &std::cell::Cell<[usize; 3]>) -> bool {
+        let facts = Facts { work: Some(work), ..Facts::default() };
+        self.inert_reading(node, Some(&facts), self.has_authored_inert())
+    }
+
+    pub(crate) fn inert_reading(
+        &self,
+        node: u32,
+        facts: Option<&Facts>,
+        mut inherits: bool,
+    ) -> bool {
+        let coverage = self.has_coverage();
         let mut at = Some(node);
-        while let Some(id) = at {
-            #[cfg(exact_native)]
-            {
-                if input_read(facts, || self.row::<Covered>(id)).is_some_and(|(r, _)| r.whole != 0)
-                {
-                    return true;
-                }
-            }
-            if input_read(facts, || self.covered.contains(&id)) {
+        while let Some(id) = at.filter(|_| coverage || inherits) {
+            if coverage && self.covered_at(id, facts) {
                 return true;
+            }
+            if inherits {
+                let own = input_read(facts, || {
+                    self.item(id).is_some_and(|i| i.node.flags & flag::AUTHOREDINERT != 0)
+                });
+                match inert_at(own, || self.modals.contains(&id)) {
+                    Some(true) => return true,
+                    Some(false) => inherits = false,
+                    None => {}
+                }
             }
             at = input_read(facts, || self.parent(id));
         }
         false
+    }
+
+    /// Whether a later entry or a platform cover hides this part of the scene.
+    pub fn navigation_covered(&self, node: u32) -> bool {
+        self.inert_reading(node, None, false)
+    }
+
+    fn has_coverage(&self) -> bool {
+        #[cfg(exact_native)]
+        if !Covered::of(&self.sides).is_empty() {
+            return true;
+        }
+        !self.covered.is_empty()
+    }
+
+    fn covered_at(&self, id: u32, facts: Option<&Facts>) -> bool {
+        #[cfg(exact_native)]
+        if (facts.is_some() || !Covered::of(&self.sides).is_empty())
+            && input_read(facts, || self.row::<Covered>(id)).is_some_and(|(r, _)| r.whole != 0)
+        {
+            return true;
+        }
+        input_read(facts, || self.covered.contains(&id))
+    }
+
+    fn authored_in_walk(&self, item: &Item, inherited: bool) -> bool {
+        inert_at(item.node.flags & flag::AUTHOREDINERT != 0, || {
+            inherited && self.modals.contains(&item.node.node)
+        })
+        .unwrap_or(inherited)
     }
 
     /// The subtree under `node` in preorder, without inert subtrees when `live`.
@@ -110,13 +160,39 @@ impl Snapshot {
     }
 
     fn preorder_visiting(&self, node: u32, live: bool, visit: &mut impl FnMut()) -> Vec<u32> {
+        if live && self.authored_inert != 0 {
+            return self.preorder_live(node, visit);
+        }
         let (mut out, mut stack) = (vec![], vec![node]);
         while let Some(id) = stack.pop() {
             visit();
-            if let Some(item) = self.items.get(&id).filter(|_| !live || !self.covered.contains(&id))
+            if let Some(item) = self.items.get(&id).filter(|_| !live || !self.covered_at(id, None))
             {
                 stack.extend(item.children.iter().rev());
                 out.push(id);
+            }
+        }
+        out
+    }
+
+    fn preorder_live(&self, node: u32, visit: &mut impl FnMut()) -> Vec<u32> {
+        let parent = self.parent(node);
+        if parent.is_some_and(|id| self.navigation_covered(id)) {
+            return vec![];
+        }
+        let inherited = parent.is_some_and(|id| self.inert(id));
+        let (mut out, mut stack) = (vec![], vec![(node, inherited)]);
+        while let Some((id, inherited)) = stack.pop() {
+            visit();
+            let Some(item) = self.item(id).filter(|_| !self.covered_at(id, None)) else {
+                continue;
+            };
+            let inert = self.authored_in_walk(item, inherited);
+            if !inert {
+                out.push(id);
+            }
+            if !inert || !self.modals.is_empty() {
+                stack.extend(item.children.iter().rev().map(|&child| (child, inert)));
             }
         }
         out
@@ -129,7 +205,7 @@ impl Snapshot {
     }
 
     /// Reading order with one observation per traversal step, including covered roots.
-    #[cfg(exact_scene_admission)]
+    #[doc(hidden)]
     pub fn reading_order_visiting(&self, mut visit: impl FnMut()) -> Vec<u32> {
         self.roots.iter().flat_map(|&r| self.preorder_visiting(r, true, &mut visit)).collect()
     }
@@ -207,11 +283,35 @@ impl Snapshot {
     /// point inside every ancestor's clip, given each scroller's live offset, which the
     /// platform owns while it scrolls.
     pub fn hit(&self, x: f32, y: f32, offset: Offset) -> Option<u32> {
-        self.roots.iter().rev().find_map(|&r| self.hit_in(r, (0., 0.), (x, y), offset))
+        self.roots.iter().rev().find_map(|&r| {
+            self.hit_in(
+                r,
+                (0., 0.),
+                (x, y),
+                offset,
+                false,
+                #[cfg(test)]
+                &|| {},
+            )
+        })
     }
 
-    fn hit_in(&self, id: u32, origin: (f32, f32), at: (f32, f32), offset: Offset) -> Option<u32> {
-        let item = self.items.get(&id).filter(|_| !self.covered.contains(&id))?;
+    fn hit_in(
+        &self,
+        id: u32,
+        origin: (f32, f32),
+        at: (f32, f32),
+        offset: Offset,
+        inherited: bool,
+        #[cfg(test)] visit: &dyn Fn(),
+    ) -> Option<u32> {
+        #[cfg(test)]
+        visit();
+        let item = self.item(id).filter(|_| !self.covered_at(id, None))?;
+        let inert = self.authored_inert != 0 && self.authored_in_walk(item, inherited);
+        if inert && self.modals.is_empty() {
+            return None;
+        }
         let (n, s) = (&item.node, self.row::<Slop>(id).map_or(Slop::default(), |(s, _)| *s));
         let (ox, oy) = (origin.0 + n.x, origin.1 + n.y);
         let within =
@@ -221,11 +321,17 @@ impl Snapshot {
         let open = |(c, _): &(ClipRect, String)| within(ox + c.x, oy + c.y, c.width, c.height);
         if self.row(id).is_none_or(open) && (!scrolls || within(ox, oy, n.width, n.height)) {
             let (sx, sy) = if scrolls { offset(id) } else { (0., 0.) };
-            let mut hits = self
-                .ordered_children(id)
-                .into_iter()
-                .rev()
-                .filter_map(|c| self.hit_in(c, (ox - sx, oy - sy), at, offset));
+            let mut hits = self.ordered_children(id).into_iter().rev().filter_map(|c| {
+                self.hit_in(
+                    c,
+                    (ox - sx, oy - sy),
+                    at,
+                    offset,
+                    inert,
+                    #[cfg(test)]
+                    visit,
+                )
+            });
             if let Some(hit) = hits.next() {
                 return Some(hit);
             }
@@ -235,44 +341,75 @@ impl Snapshot {
             return None;
         }
         let (w, h) = (n.width + s.left + s.right, n.height + s.top + s.bottom);
-        (takes(n.flags) && within(ox - s.left, oy - s.top, w, h)).then_some(id)
+        (takes(n.flags) && within(ox - s.left, oy - s.top, w, h) && !inert).then_some(id)
     }
 
     /// The node an input names, if it is still what was shown: held at the generation the
     /// input saw, and not inert. A row rebound to another item since has another generation.
     pub fn resolve(&self, target: &Target) -> Refused<u32> {
-        self.resolve_reading(target, None)
+        let node = target.node;
+        let message = match self.target_refusal(target, None, None) {
+            None => return Ok(node),
+            Some(TargetRefusal::Ahead(held)) => format!("input against revision {} is ahead of the held {held}; resolve it after that revision applies", target.revision),
+            Some(TargetRefusal::Gone) => format!("node {node} is gone; the input is dropped"),
+            Some(TargetRefusal::Rebound(held)) => format!("node {node} generation {} is stale against the held {held}: it was rebound; the input is dropped", target.generation),
+            #[cfg(exact_native)]
+            Some(TargetRefusal::Pointer) => format!("node {node} has pointer-events none; target an eligible descendant"),
+            Some(TargetRefusal::Inert) => format!("node {node} is inert; target a control outside the inert or covered subtree"),
+            Some(TargetRefusal::Kind) => format!("node {node} takes no input; the input is dropped"),
+        };
+        Err(message)
     }
 
-    pub(crate) fn resolve_reading(&self, target: &Target, facts: Option<&Facts>) -> Refused<u32> {
-        let (node, seen, held) =
-            (target.node, target.generation, input_read(facts, || self.header.revision));
-        if target.revision > held {
-            return Err(format!(
-                "input against revision {} is ahead of the held {held}; resolve it after that revision applies",
-                target.revision
-            ));
+    #[doc(hidden)]
+    pub fn accepts_target(&self, target: &Target) -> bool {
+        self.target_refusal(target, None, None).is_none()
+    }
+
+    pub(crate) fn target_refusal(
+        &self,
+        target: &Target,
+        facts: Option<&Facts>,
+        observation: Option<Observed>,
+    ) -> Option<TargetRefusal> {
+        let observed_scroll = matches!(observation, Some(Observed::Scroll));
+        let node = target.node;
+        if !observed_scroll {
+            let held = input_read(facts, || self.header.revision);
+            if target.revision > held {
+                return Some(TargetRefusal::Ahead(held));
+            }
         }
         match input_read(facts, || self.items.get(&node)).map(|i| (i.node.generation, i.node.flags))
         {
-            None => Err(format!("node {node} is gone; the input is dropped")),
-            Some((g, _)) if g != seen => Err(format!(
-                "node {node} generation {seen} is stale against the held {g}: it was rebound; the input is dropped"
-            )),
+            None => Some(TargetRefusal::Gone),
+            Some((g, _)) if g != target.generation => Some(TargetRefusal::Rebound(g)),
+            Some((_, flags)) if observed_scroll && flags & flag::SCROLLS == 0 => {
+                Some(TargetRefusal::Kind)
+            }
             #[cfg(exact_native)]
-            Some(_) if !input_read(facts, || self.native_pointer(node)) => {
-                Err(format!("node {node} has pointer-events none; target an eligible descendant"))
+            Some(_) if !observed_scroll && !input_read(facts, || self.native_pointer(node)) => {
+                Some(TargetRefusal::Pointer)
             }
-            Some(_) if self.inert_reading(node, facts) => Err(format!(
-                "node {node} is covered by a later entry; only the top entry takes input"
-            )),
-            Some((_, flags)) if !takes(flags) => {
-                Err(format!("node {node} takes no input; the input is dropped"))
+            Some(_) if self.inert_reading(node, facts, self.authored_inert != 0) => {
+                Some(TargetRefusal::Inert)
             }
-            Some(_) => Ok(node),
+            Some((_, flags)) if !observed_scroll && !takes(flags) => Some(TargetRefusal::Kind),
+            Some(_) => None,
         }
     }
 }
+
+pub(crate) enum TargetRefusal {
+    Ahead(u64),
+    Gone,
+    Rebound(u32),
+    #[cfg(exact_native)]
+    Pointer,
+    Inert,
+    Kind,
+}
+
 pub(crate) fn takes(flags: u32) -> bool {
     flags & (flag::PRESSABLE | flag::EDITABLE) != 0 && flags & flag::DISABLED == 0
 }
@@ -348,3 +485,40 @@ impl Snapshot {
         self.item(node).is_some_and(|item| item.node.flags & flag::FIELDSUBMIT != 0)
     }
 }
+
+#[cfg(all(test, exact_native))]
+mod authored_inert_tests {
+    use super::*;
+
+    #[test]
+    fn removing_unrelated_inert_keeps_covered_header_out_of_both_preorders() {
+        let mut scene = Snapshot::default();
+        scene.roots.push(1);
+        for (id, children) in [(1, vec![2, 4]), (2, vec![3]), (3, vec![]), (4, vec![])] {
+            let node = Node { node: id, ..Node::default() };
+            scene.put_item(Item { node, children });
+        }
+        scene.parents.extend([(2, 1), (3, 2), (4, 1)]);
+        scene.sides.covered.insert(2, (Covered::new(2, 1), String::new()));
+        let mut results = Vec::new();
+        for flags in [flag::AUTHOREDINERT, 0] {
+            let node = Node { node: 4, flags, ..Node::default() };
+            scene.put_item(Item { node, children: vec![] });
+            let expected = if flags == 0 { vec![1, 4] } else { vec![1] };
+            assert!(scene.inert(2) && scene.inert(3));
+            let ordinary = scene.reading_order();
+            let counted = scene.preorder_visiting(1, true, &mut || {});
+            results.push((expected, ordinary, counted));
+        }
+        assert!(
+            results
+                .iter()
+                .all(|(expected, ordinary, counted)| expected == ordinary && expected == counted),
+            "{results:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[path = "authored_inert_work.rs"]
+mod authored_inert_work;
