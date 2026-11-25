@@ -17,7 +17,6 @@ budget_ms = 500
 gate = true
 
 package = "exact-static-web"
-block_on_dependency_change = true
 paths = ["apps/duo-lab", "web/src", "web/tests/duo_lab_publication.rs", "toolchain/web-bake"]
 
 builds = "Preparation builds the Wasm evaluator and records both publication censuses."
