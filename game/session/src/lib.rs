@@ -13,6 +13,7 @@ mod deliver;
 pub mod refusal;
 mod report;
 
+pub use arrive::{Arrive, BOUND};
 pub use clock::Clock;
 pub use deliver::Seed as DeliverySeed;
 pub use deliver::{Entry, Reader, Unread, KEPT};
@@ -138,6 +139,19 @@ pub enum Seed {
     InstalledSettled,
     /// The rules keep one pointer read for every view.
     OnePointer,
+    /// A record arrives whatever its bytes hash to.
+    DigestUnchecked,
+    /// The world presents and a frame is drawn before `start` has arrived.
+    ShowsArriving,
+    /// A rebuilt device's layers are not written again from what the producers kept.
+    LayersNotReplayed,
+    /// The world presents once the rows of `start` are in the producers, and its
+    /// frames write them to the device: no upload writes any.
+    OpensAtCopy,
+    /// A record's data is checked again at each step of its arrival.
+    ChecksEachStep,
+    /// A rebuilt device's layers are written again with the world presenting.
+    RebuildLeavesGateOpen,
 }
 /// Where a world comes from: the game's identity (the digests of its logic and its
 /// simulation content, LLP 1183.000 F7), its arguments in the core's encoding, its
@@ -217,6 +231,17 @@ impl Origin {
             Sim::load_with::<G>(&bytes[..save], &source).map_err(refused)
         };
         origin
+    }
+
+    /// This origin drawn natively by `producers`, before any the session adds
+    /// when it is given a catalogue ([`Session::shelve`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn drawn_by(self, producers: NativeProducers) -> Origin {
+        let native_producers = Some(producers);
+        Origin {
+            native_producers,
+            ..self
+        }
     }
 
     /// Native game `G`, retaining its arguments for the first construction while
@@ -311,10 +336,17 @@ pub struct Session {
     // Installed with them: reconciles a restored world with them (`rewound`), or
     // before a tick one a load left due.
     restored: Option<Restored>,
+    // Installed by `shelve`: a step of its arrival, and what it steps; kept once
+    // `start` has arrived, which `arriving` says has not.
+    arrive: Option<(Step, Box<dyn std::any::Any>)>,
+    arriving: bool,
     /// A seeded failure; a release build ignores it.
     #[doc(hidden)]
     pub seed: Option<Seed>,
 }
+
+/// A step of an arrival that has not finished.
+type Step = fn(&mut Session) -> Result<(), Refusal>;
 
 /// What the device rules do after a rewind (`true`) and before each tick.
 type Restored = fn(&mut Session, bool) -> Result<(), Refusal>;
@@ -339,6 +371,7 @@ macro_rules! call {
     }};
 }
 
+mod arrive;
 mod devices;
 
 /// The refusal of a call that panicked, with the panic's text.
@@ -371,6 +404,8 @@ impl Session {
             queue: None,
             devices: None,
             restored: None,
+            arrive: None,
+            arriving: false,
             seed: None,
         }
     }
@@ -549,6 +584,9 @@ impl Session {
     }
 
     fn sync(&mut self, n: u64) {
+        if self.arriving && !self.seeded(Seed::ShowsArriving) {
+            return;
+        }
         let mut views: Vec<&mut View> = self.views.iter_mut().collect();
         let (renderer, sim) = (self.renderer.as_mut(), self.sim.as_mut());
         let (renderer, sim) = renderer.zip(sim).expect("checked ready");
@@ -686,6 +724,9 @@ impl Session {
     }
 
     fn advance_by(&mut self, n: u64) -> Result<(), Refusal> {
+        if let Some(arrive) = self.arrive.as_ref().map(|a| a.0).filter(|_| self.arriving) {
+            return arrive(self);
+        }
         self.follow(false)?;
         self.sync(n);
         self.nudged &= n == 0;
@@ -707,8 +748,13 @@ impl Session {
     pub fn live(&mut self, now: u64) -> Result<Turn, Refusal> {
         call!(self, |s| {
             s.ready()?;
-            let (ticks, phase) = s.clock.due(now);
-            if ticks > 0 {
+            // While `start` arrives, a turn writes a step of it and runs no tick.
+            let arriving = s.arriving;
+            let (ticks, phase) = match arriving {
+                true => (0, 1.0),
+                false => s.clock.due(now),
+            };
+            if ticks > 0 || arriving {
                 s.advance_by(ticks)?;
             }
             let draw = s.wanting();
@@ -758,6 +804,9 @@ impl Session {
             let at = s.at(id)?;
             if !(0.0..=1.0).contains(&phase) {
                 return Err(refusal::invalid_frame_phase());
+            }
+            if s.arriving && !s.seeded(Seed::ShowsArriving) {
+                return Err(refusal::arriving());
             }
             let phase = match s.seeded(Seed::WallPhase) {
                 true => wall_phase(),
@@ -829,6 +878,24 @@ impl Session {
         })
     }
 
+    /// `save` followed by the content the world resolves from and that content's
+    /// length: what a load takes for a game that supplies content
+    /// ([`Origin::supplied`]), as its saves name content by digest.
+    pub fn with_content(&self, save: &[u8]) -> Vec<u8> {
+        let mut with = data::Writer::new();
+        with.raw(save);
+        let source = self.sim().and_then(Sim::content).unwrap_or_default();
+        let mut n = 0;
+        source.each(|_, _| n += 1);
+        with.len(n);
+        source.each(|digest, bytes| {
+            with.u64(digest);
+            with.bytes(bytes);
+        });
+        with.u32((with.as_bytes().len() - save.len()) as u32);
+        with.into_bytes()
+    }
+
     /// Replaces the world with a save of this game, presents it to every view and
     /// delivers; refuses a save of another game's logic or content by its identity,
     /// and leaves the world as it was.
@@ -860,8 +927,9 @@ impl Session {
         })
     }
 
-    /// After a lost device: every resource is made again in `generation`. Refuses a
-    /// generation no later than the one it holds.
+    /// After a lost device: every resource is made again in `generation`, and a
+    /// session given a catalogue arrives again until the device holds every row
+    /// of `start`. Refuses a generation no later than the one it holds.
     #[inline]
     pub fn rebuild(&mut self, generation: u32) -> Result<(), Refusal> {
         call!(self, |s| {
@@ -882,6 +950,10 @@ impl Session {
             if s.seeded(Seed::RebuildForgetsHeld) {
                 devices::forget(s);
             }
+            // The producers' rows are written to the new device before it shows a
+            // frame: `start` arrives again, and the clock stops until it has. With
+            // nothing to write, the next step ends it.
+            s.arriving |= s.arrive.is_some() && !s.seeded(Seed::RebuildLeavesGateOpen);
             Ok(())
         })
     }
@@ -892,6 +964,9 @@ impl Session {
     }
 
     fn wanting(&self) -> bool {
+        if self.arriving {
+            return false;
+        }
         let Some((renderer, sim)) = self.renderer.as_ref().zip(self.sim.as_ref()) else {
             return false;
         };
@@ -911,7 +986,7 @@ impl Session {
             .as_ref()
             .zip(self.sim.as_ref())
             .expect("ready");
-        Ok(renderer.wants_frame(sim, view))
+        Ok(!self.arriving && renderer.wants_frame(sim, view))
     }
 
     /// The world, to read; none before `make` or once poisoned.

@@ -99,8 +99,9 @@ function watchLoss() {
   const generation = device.generation();
   device.lost().then(() => enqueue(async () => {
     if (failed || generation !== device.generation()) return;
-    stopCallback(); device.poll(); await device.recover(); invoke('rebuild', device.generation());
-    if (!held) await draw(1, false); watchLoss(); wake();
+    stopCallback(); if (ASSETS) await (await import('./assets.mjs')).arrive(null, held ? null : () => draw(1));
+    else { device.poll(); await device.recover(); invoke('rebuild', device.generation()); if (!held) await draw(1, false); }
+    watchLoss(); wake();
   }));
 }
 // Test worker seam.
@@ -120,12 +121,15 @@ async function dispatch(data) {
       ({ wasm, pointer, device, draw: submitFrame } = binding);
       const args = encode(PAGE_START, argumentsShape);
       const bytes = new Uint8Array(args.length + 8); bytes.set(args); new DataView(bytes.buffer).setBigUint64(args.length, seed, true);
-      put(bytes); invoke('make');
+      const assets = ASSETS && await import('./assets.mjs');
+      if (ASSETS) await assets.make({ wasm, pointer, put, invoke, output, device, decodeReplies }, bytes); else { put(bytes); invoke('make'); }
       // Only a game that registers sound fetches it (`SOUND` is the build's).
       if (SOUND) heard = (await import('./sound-worker.mjs')).worker(wasm, pointer, tickRate);
       invoke('attach', 0, facts.width, facts.height, facts.ratio); [canvas.width, canvas.height] = pixels();
-      await device.attach(0, canvas);
-      held = options.held ?? false; await draw(1, false); watchLoss(); wake(); return SOUND ? { ...state(), sound: true } : state();
+      // A page shows no frame before the device holds its pictures of `start` (LLP 1183.006 B7).
+      const arrived = ASSETS ? await assets.arrive(() => device.attach(0, canvas), () => draw(1)) : await device.attach(0, canvas);
+      held = options.held ?? false; const shown = ASSETS ? arrived : await draw(1, false); watchLoss(); wake(); if (ASSETS) return { ...state(), first: shown.digest, uploads: shown.uploads };
+      return SOUND ? { ...state(), sound: true } : state();
     }
     case 'input':
       put(encode({ at: wasm.next_tick(pointer), player: 0, kind: data.kind }, input)); invoke('input'); schedule(); return;

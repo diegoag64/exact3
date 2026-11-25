@@ -2,9 +2,11 @@
 //! its seed and the producers that draw it.
 use crate::Seed;
 use crate::{Consumer, Reader};
+use exact_game_asset::Shelf;
 use exact_game_core::{Game, Identity};
 use exact_game_render_core::Renderer;
 use exact_game_session::{NativeProducers, Origin, Session};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Where a consumer is made: a window's live loop, or a held run, which opens no
@@ -15,6 +17,9 @@ pub enum Run {
     Held,
 }
 
+/// What adds the producers that draw pictures from a shelf.
+type Add = fn(&mut Renderer, &Shelf);
+
 /// A world of game `G` to start: the game's identity, its args, its seed and the
 /// producers that draw it.
 pub struct Start<G: Game> {
@@ -23,6 +28,7 @@ pub struct Start<G: Game> {
     seed: u64,
     producers: NativeProducers,
     consumer: Option<fn(Run, Reader) -> Consumer>,
+    pictures: Option<(PathBuf, Add)>,
 }
 
 impl<G: Game> Clone for Start<G> {
@@ -33,6 +39,7 @@ impl<G: Game> Clone for Start<G> {
             seed: self.seed,
             producers: self.producers.clone(),
             consumer: self.consumer,
+            pictures: self.pictures.clone(),
         }
     }
 }
@@ -48,7 +55,18 @@ impl<G: Game> Start<G> {
             seed: 0,
             producers: Arc::new(|_| {}),
             consumer: None,
+            pictures: None,
         }
+    }
+
+    /// Draws pictures from files (LLP 1183.006): `baked` is the directory the bake
+    /// wrote (`facts`, `catalogue`, `records/<digest>`), and `add` adds the
+    /// producers that draw from the shelf, after those `producers` adds. The world
+    /// starts from the facts, and shows nothing until every record of `start` has
+    /// arrived.
+    pub fn pictures(self, baked: impl Into<PathBuf>, add: fn(&mut Renderer, &Shelf)) -> Self {
+        let pictures = Some((baked.into(), add));
+        Start { pictures, ..self }
     }
 
     pub fn seed(self, seed: u64) -> Self {
@@ -74,13 +92,28 @@ impl<G: Game> Start<G> {
         &self.args
     }
 
+    pub(crate) fn parts(&self) -> (Identity, u64, &NativeProducers) {
+        (self.identity, self.seed, &self.producers)
+    }
+
+    /// Whether the world starts from content it was supplied (its pictures'
+    /// facts), which a save it loads names by digest.
+    pub(crate) fn supplies(&self) -> bool {
+        self.pictures.is_some()
+    }
+
     pub(crate) fn consumes(&self) -> Option<fn(Run, Reader) -> Consumer> {
         self.consumer
     }
 
-    /// A session holding the world; refuses a registration the core refuses.
+    /// A session holding the world; refuses a registration the core refuses, and
+    /// with pictures, a file it cannot read or a record the session refuses.
     pub fn session(&self, seed: Option<Seed>) -> Result<Session, String> {
         let mut session = sized(seed);
+        if let Some((baked, add)) = &self.pictures {
+            crate::shelf::make::<G>(&mut session, self, baked, *add, seed)?;
+            return Ok(session);
+        }
         session.make(|| {
             Ok(Origin::native::<G>(
                 self.identity,

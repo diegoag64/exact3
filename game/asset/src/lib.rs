@@ -7,6 +7,9 @@
 //!   written for them, never by the general codec (B3).
 //! - **The catalogue** ([`Catalogue`]): fixed-width rows sorted by handle, read by
 //!   binary search (B6).
+//! - **Arrival** ([`Arrival`], [`Shelf`]): a host's records of the `start` group,
+//!   checked and written into their layers, and what a producer resolves a
+//!   handle with (B7, B8).
 //! - **Facts** ([`Facts`]): what a tick may know of an asset, asked for where it is
 //!   declared, supplied as content by digest (B1).
 //!
@@ -15,10 +18,12 @@
 
 #![forbid(unsafe_code)]
 
+mod arrival;
 pub mod catalogue;
 mod facts;
 pub mod record;
 
+pub use arrival::{Arrival, Found, Missed, Placed, Shelf, START};
 pub use catalogue::{Catalogue, Cells, Entry, Place};
 pub use facts::{resolve, Fact, Facts, FACT_NAMES};
 pub use record::{Rect, Refused, Sampling};

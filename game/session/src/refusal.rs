@@ -146,6 +146,10 @@ refusals! { pub(crate),
 // What the browser's shell refuses of its own.
 refusals! { pub,
     world_absent() = "E0100": "world absent; fix: call make first";
+    arriving() = "E0171": "the pictures of `start` have not arrived, so no frame is shown; fix: give the session each record it wants, and advance it until they have";
+    asset(handle: u64, code: &'static str, fix: &'static str) = "E0172": "the record of asset {handle:#018x} is refused ({code}), and the game does not start; fix: {fix}";
+    catalogue(code: &'static str, fix: &'static str) = "E0173": "the asset catalogue is refused ({code}); fix: {fix}";
+    unshelved() = "E0174": "no asset catalogue is shelved; fix: shelve the catalogue the bake wrote after make";
     alloc_failed() = "E0101": "input allocation failed; fix: send fewer bytes";
     world_exists() = "E0102": "world exists; fix: use load or a new session";
     missing_seed() = "E0103": "missing seed; fix: append eight seed bytes";

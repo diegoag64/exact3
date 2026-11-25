@@ -58,8 +58,9 @@ mod shapes;
 mod sort;
 mod text;
 
+pub use exact_game_asset::Picture;
 pub use font::{builtin_glyph, builtin_glyph_bitmap, glyph_bitmap, FONT_ATLAS_SIZE, GLYPH_SIZE};
-pub use layers::{write, MAX_LAYERS};
+pub use layers::{arrive, write, MAX_LAYERS};
 pub use numbers::Number;
 pub use pixel::PixelArt;
 pub use report::{
@@ -128,6 +129,10 @@ pub enum Region {
         layer: u32,
         rect: [u32; 4],
     },
+    /// Rectangle `frame` of a picture from a file ([`Sprite::of`]), drawn from
+    /// where it arrived (`Sprites::pictures`): until it has, nothing, and in a
+    /// development build the atlas's first cell in magenta.
+    Picture { picture: Picture, frame: u32 },
 }
 
 /// A textured quad drawn at its owner's pose.
@@ -172,6 +177,24 @@ impl Sprite {
             },
             ..Sprite::cell(0, size)
         }
+    }
+
+    /// An opaque, centered, unflipped sprite showing a picture from a file:
+    /// its whole picture, or the first cell of its grid ([`Sprite::frame`]).
+    pub fn of(picture: Picture) -> Sprite {
+        Sprite {
+            region: Region::Picture { picture, frame: 0 },
+            ..Sprite::cell(0, Vec2::ONE)
+        }
+    }
+
+    /// The sprite of rectangle `frame` of its picture, counted along rows from
+    /// the top left; a sprite of no picture is unchanged.
+    pub fn frame(mut self, frame: u32) -> Sprite {
+        if let Region::Picture { picture, .. } = self.region {
+            self.region = Region::Picture { picture, frame };
+        }
+        self
     }
 
     /// An opaque, centered, unflipped sprite showing a rectangle `[x, y, width,
@@ -355,8 +378,14 @@ impl Atlas {
                 }
                 (x, y, width, height)
             }
-            // Sprites that asked for no layers have no picture for it.
+            // Sprites that asked for no layers, or for no pictures, have no picture for it.
             Region::Layer { rect, .. } => refusal::region(rect[0], rect[1], rect[2], rect[3], 0, 0),
+            Region::Picture { .. } => {
+                #[cfg(debug_assertions)]
+                panic!("a sprite names a picture, and its sprites were given no shelf: build them with `Sprites::pictures`");
+                #[allow(unreachable_code)]
+                refusal::region(0, 0, 0, 0, 0, 0)
+            }
         };
         (uv([x, y, w, h], self.size, flip), self.pixel(x, y))
     }
@@ -738,8 +767,27 @@ impl Sprites {
     pub fn layers(mut self, filter: Filter, count: u32, size: [u32; 2]) -> Self {
         let arrays = self
             .layers
-            .get_or_insert_with(|| Box::new(layers::Arrays([None, None])));
+            .get_or_insert_with(|| Box::new(layers::Arrays([None, None], None)));
         arrays.ask(filter, layers::Layers::new(count, size));
+        self
+    }
+
+    /// Draws pictures from files by handle ([`Sprite::of`]) from where `shelf`
+    /// places them: asks for the layers its catalogue states, and resolves each
+    /// picture's rectangle through it. A sprite of a picture that has not
+    /// arrived draws nothing (a development build, the atlas's first cell in
+    /// magenta). A game that names no picture calls none of it.
+    pub fn pictures(mut self, shelf: &exact_game_asset::Shelf) -> Self {
+        let (side, pools) = shelf.arrays().unwrap_or((0, [0, 0]));
+        for (filter, count) in [(Filter::Nearest, pools[0]), (Filter::Linear, pools[1])] {
+            if count > 0 {
+                self = self.layers(filter, count, [side, side]);
+            }
+        }
+        let arrays = self
+            .layers
+            .get_or_insert_with(|| Box::new(layers::Arrays([None, None], None)));
+        arrays.shelve(shelf.clone());
         self
     }
 
@@ -1041,9 +1089,21 @@ impl SyncState<'_> {
         } else {
             (s.region, s.pivot, s.flip)
         };
-        // A layer's sprite adds its kind and its layer to the record's word.
+        // A layer's sprite adds its kind and its layer to the record's word; a
+        // picture's is placed where it arrived, and draws nothing until it has.
         let (uv, sample, picture) = match (region, self.layers) {
-            (Region::Layer { .. }, Some(layers)) => layers.place(region, flip),
+            (Region::Layer { .. } | Region::Picture { .. }, Some(layers)) => {
+                match layers.place(region, flip) {
+                    Some(placed) => placed,
+                    #[cfg(debug_assertions)]
+                    None => return self.unarrived(out, owner, part, s, offset, y, extra, extras),
+                    #[cfg(not(debug_assertions))]
+                    None => {
+                        Self::remove_part(out, owner, part);
+                        return None;
+                    }
+                }
+            }
             _ => {
                 let (uv, sample) = self.atlas.region_uv_and_colour(region, flip);
                 (uv, sample, 0)
@@ -1076,6 +1136,30 @@ impl SyncState<'_> {
         self.set_part(out, owner, part, sort, payload, words);
         self.note_y(s.order, owner);
         Some(payload)
+    }
+
+    /// A sprite of a picture that has not arrived, in a development build: the
+    /// atlas's first cell in magenta.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(debug_assertions)]
+    #[cold]
+    fn unarrived(
+        &mut self,
+        out: &mut Records<'_>,
+        owner: &Owner,
+        part: u32,
+        s: &Sprite,
+        offset: Vec2,
+        y: f32,
+        extra: u32,
+        extras: Option<&dyn Extras>,
+    ) -> Option<PayloadId> {
+        let marked = Sprite {
+            region: Region::Cell(0),
+            tint: [255, 0, 255, s.tint[3]],
+            ..s.clone()
+        };
+        self.sprite_part(out, owner, part, Some(&marked), offset, y, extra, extras)
     }
 
     fn upsert(out: &mut Records<'_>, held: Option<PayloadId>, bytes: &[u8; PAYLOAD]) -> PayloadId {

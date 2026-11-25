@@ -83,6 +83,14 @@ pub enum Refused {
     Palette,
     /// A pixel's index past its palette.
     Index,
+    /// A record whose bytes do not hash to the digest it was fetched by.
+    Digest,
+    /// A record that is not the picture its catalogue row places.
+    Unlike,
+    /// A record a catalogue row names that did not arrive.
+    Absent,
+    /// A picture's row wider than the bytes arrival writes a step.
+    Bound,
 }
 
 impl Refused {
@@ -104,12 +112,20 @@ impl Refused {
             Place => "E0832",
             Palette => "E0833",
             Index => "E0834",
+            Digest => "E0835",
+            Unlike => "E0836",
+            Absent => "E0837",
+            Bound => "E0838",
         }
     }
 
     pub const fn fix(self) -> &'static str {
         match self {
             Refused::Version => "bake the assets again with this build's tool",
+            Refused::Absent => "serve every record the catalogue names beside it, or bake again",
+            Refused::Bound => {
+                "raise the bytes written a frame (`layer_bound`), or use a narrower picture"
+            }
             _ => "this is not a record the bake wrote; bake the assets again",
         }
     }
@@ -190,6 +206,12 @@ pub enum ReadSeed {
     IndexUnchecked,
     /// Catalogue rows scanned one after another.
     LinearScan,
+    /// A record arrives whatever its bytes hash to.
+    DigestUnchecked,
+    /// A record's rows are written in one step, whatever the bound.
+    WrittenWhole,
+    /// A record's data checked again at each step of its arrival.
+    CheckedEachStep,
 }
 
 /// The seed a read runs with: none, outside a development build.
@@ -311,6 +333,14 @@ pub fn picture_seeded(bytes: &[u8], seed: ReadSeed) -> Result<PictureRecord<'_>,
 }
 
 fn read_picture(bytes: &[u8], seeds: Seeded) -> Result<PictureRecord<'_>, Refused> {
+    let record = opened(bytes, seeds)?;
+    record.data(seeds)?;
+    Ok(record)
+}
+
+/// A picture record's header, sizes and the offsets of its parts, checked: no
+/// byte of its data is read.
+pub(crate) fn opened(bytes: &[u8], seeds: Seeded) -> Result<PictureRecord<'_>, Refused> {
     header(bytes, 1, PICTURE_HEADER, seeds)?;
     let sampling = match bytes[6] {
         0 => Sampling::Nearest,
@@ -361,30 +391,43 @@ fn read_picture(bytes: &[u8], seeds: Seeded) -> Result<PictureRecord<'_>, Refuse
         palette: &bytes[(at + 4).min(at + entries)..at + entries],
         body: &bytes[at + entries..at + entries + pixels as usize],
     };
-    let count = record.palette.len() / 4;
-    let past = |i: &u8| usize::from(*i) >= count;
-    if count > 0 && !seeds.has(ReadSeed::IndexUnchecked) && record.body.iter().any(past) {
-        return Err(Refused::Index);
-    }
-    match record.cut {
-        Ok([cols, rows]) => {
-            let fits = |n: u32, c: u32| n.is_multiple_of(c) && n / c > 2 * border;
-            if rows == 0 || !fits(width, cols) || !fits(height, rows) {
-                return Err(Refused::Grid);
-            }
-        }
-        Err(_) if seeds.has(ReadSeed::RectsUnchecked) => {}
-        Err(_) => {
-            for i in 0..a {
-                let r = record.rect(i).ok_or(Refused::Rect)?;
-                let inside = |at: u32, n: u32, of: u32| u64::from(at) + u64::from(n) <= of.into();
-                if r.w == 0 || r.h == 0 || !inside(r.x, r.w, width) || !inside(r.y, r.h, height) {
-                    return Err(Refused::Rect);
-                }
-            }
-        }
-    }
     Ok(record)
+}
+
+impl PictureRecord<'_> {
+    /// The one pass over a record's data that opening it leaves: each palette
+    /// index against its palette, each named rectangle inside the picture.
+    /// Returns the indices and rectangles it visited.
+    pub(crate) fn data(&self, seeds: Seeded) -> Result<u64, Refused> {
+        let ([width, height], count) = ([self.width, self.height], self.palette.len() / 4);
+        let indexed = count > 0 && !seeds.has(ReadSeed::IndexUnchecked);
+        if indexed && self.body.iter().any(|i| usize::from(*i) >= count) {
+            return Err(Refused::Index);
+        }
+        let visited = [0, self.body.len() as u64][usize::from(indexed)];
+        match self.cut {
+            Ok([cols, rows]) => {
+                let fits = |n: u32, c: u32| n.is_multiple_of(c) && n / c > 2 * self.border;
+                if rows == 0 || !fits(width, cols) || !fits(height, rows) {
+                    return Err(Refused::Grid);
+                }
+                Ok(visited)
+            }
+            Err(_) if seeds.has(ReadSeed::RectsUnchecked) => Ok(visited),
+            Err(_) => {
+                for i in 0..self.frames() {
+                    let r = self.rect(i).ok_or(Refused::Rect)?;
+                    let inside =
+                        |at: u32, n: u32, of: u32| u64::from(at) + u64::from(n) <= of.into();
+                    if r.w == 0 || r.h == 0 || !inside(r.x, r.w, width) || !inside(r.y, r.h, height)
+                    {
+                        return Err(Refused::Rect);
+                    }
+                }
+                Ok(visited + u64::from(self.frames()))
+            }
+        }
+    }
 }
 
 impl<'a> PictureRecord<'a> {

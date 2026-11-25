@@ -50,6 +50,8 @@ export async function open(canvas, options = {}) {
   facts = size(); const offscreen = canvas.transferControlToOffscreen();
   const { onError: _, ...workerOptions } = options;
   const started = await request('start', { canvas: offscreen, facts, options: workerOptions }, [offscreen]);
+  // A game with pictures from files leaves the digest of the first frame it showed, for its check.
+  if (ASSETS) Object.assign(canvas.dataset, { first: started.first, uploads: started.uploads });
   // `SOUND` is the build's: true for a game that registers sound, so a silent game bundles none of this.
   const sound = SOUND && started.sound ? import('./sound.mjs').then(m => m.page(request, listen, !!options.held)) : null;
   const resized = () => {

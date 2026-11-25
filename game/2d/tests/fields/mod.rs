@@ -194,6 +194,7 @@ fn check(fault: bool) {
                 height,
             } => (x, y, width, height),
             Region::Layer { .. } => unreachable!("the samples name no layer: tests/layers.rs does"),
+            Region::Picture { .. } => unreachable!("the samples name no picture: easel's tests do"),
         };
         let mut uv = [
             x as f32 / 4.,

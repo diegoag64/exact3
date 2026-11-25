@@ -274,6 +274,8 @@ pub struct World {
     pub display: Box<dyn Display>,
     /// Keep each frame's times (a bounded timing run).
     pub timing: bool,
+    /// Where each frame shown is kept, whole and encoded (`--frames`).
+    pub frames: Option<Vec<u8>>,
     on: On,
     summary: Summary,
     consumer: Option<(Reader, Consumer)>,
@@ -308,6 +310,7 @@ impl World {
             session,
             display,
             timing: false,
+            frames: None,
             on,
             summary,
             consumer: None,
@@ -519,11 +522,46 @@ impl World {
             frame.commands.extend(drawn.commands);
             frame.bytes = drawn.bytes;
         }
+        if let Some(kept) = &mut self.frames {
+            let encoded = exact_gpu_device::encode(&frame);
+            kept.extend((encoded.len() as u32).to_le_bytes());
+            kept.extend(encoded);
+        }
         let shown = self.display.show(frame, read)?;
         if let (Shown::Lost(generation), false) = (&shown, self.is(Seed::RebuildSkipped)) {
             self.session.rebuild(*generation)?;
         }
         Ok(shown)
+    }
+
+    /// Writes every record of `start` to the device before the first frame: a
+    /// step of arrival and its upload at a time (LLP 1183.006 B7).
+    pub fn arrive(&mut self) -> Result<(), String> {
+        while !self.session.arrived() {
+            self.session.advance(0)?;
+            self.upload()?;
+        }
+        Ok(())
+    }
+
+    /// Submits the rows the last step of arrival wrote, which shows nothing, and
+    /// keeps it with the frames kept. A loss rebuilds the host, and the rows kept
+    /// are written again.
+    fn upload(&mut self) -> Result<(), String> {
+        let frame = self.session.upload()?;
+        if let Some(kept) = &mut self.frames {
+            let encoded = exact_gpu_device::encode(&frame);
+            kept.extend((encoded.len() as u32).to_le_bytes());
+            kept.extend(encoded);
+        }
+        if frame.commands.is_empty() {
+            return Ok(());
+        }
+        let shown = self.display.show(frame, false)?;
+        if let (Shown::Lost(generation), false) = (&shown, self.is(Seed::RebuildSkipped)) {
+            self.session.rebuild(*generation)?;
+        }
+        Ok(())
     }
 
     /// One turn: follow the size, run the ticks due at `now`, and draw if the view
@@ -575,9 +613,16 @@ impl World {
         }
         self.turned = Some(turn);
         self.serve()?;
+        // While `start` arrives a turn writes a step of it to the device and draws
+        // nothing: a frame owed stays owed.
+        let arriving = !self.session.arrived();
+        if arriving {
+            self.upload()?;
+        }
+        let draws = !arriving || self.is(Seed::DrawsArriving);
         let (due, phase, wants) = (turn.ticks, turn.phase, turn.draw);
         let (mut shown, mut encoded) = (None, Duration::ZERO);
-        if shows && !failed && (owed || wants) {
+        if draws && shows && !failed && (owed || wants) {
             shown = Some(self.draw(phase, false, &mut |_| encoded = started.elapsed())?);
         }
         let done = matches!(shown, Some(Shown::Done(_)));

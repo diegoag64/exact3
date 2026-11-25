@@ -15,6 +15,7 @@
 
 mod display;
 pub mod held;
+mod shelf;
 mod start;
 mod window;
 mod world;
@@ -61,6 +62,11 @@ macro_rules! seeds {
                     Seed::LoadAnyIdentity => S::LoadAnyIdentity,
                     Seed::CapsTheSum => S::CapsTheSum,
                     Seed::ReadsGoBack => S::ReadsGoBack,
+                    Seed::DigestUnchecked => S::DigestUnchecked,
+                    Seed::ShowsArriving => S::ShowsArriving,
+                    Seed::LayersNotReplayed => S::LayersNotReplayed,
+                    Seed::OpensAtCopy => S::OpensAtCopy,
+                    Seed::RebuildLeavesGateOpen => S::RebuildLeavesGateOpen,
                     _ => return None,
                 })
             }
@@ -78,7 +84,8 @@ seeds! {
     RenewalFailureKept, RetiredKept, QueuedKept, ConstructionDrops, ClosesEarly, WaitsAfterEncode,
     BlitTransposed, HoldKept, OutcomeDropped, TicksTwice, TicksSkipped, HeldSkipsReady,
     InputDropped, MailboxUnpaced, AcquireLossStops, StaleAcquire, RestsOwed, QueueAlways,
-    HeldMakesTwice, UnstatedTakesInput, PadsNotWritten,
+    HeldMakesTwice, UnstatedTakesInput, PadsNotWritten, DecodesItself, DigestUnchecked, ShowsArriving,
+    DrawsArriving, LayersNotReplayed, LoadsBare, OpensAtCopy, RebuildLeavesGateOpen,
 }
 
 /// What a game gives the host: its title, its start, its bindings and its view's
@@ -100,6 +107,9 @@ pub struct Command {
     pub input: Option<PathBuf>,
     pub screenshot: Option<PathBuf>,
     pub report: Option<PathBuf>,
+    /// Each frame shown, whole and encoded as every host encodes it, a
+    /// little-endian `u32` length before each: what a page's frames are compared with.
+    pub frames: Option<PathBuf>,
     pub hash: bool,
     pub save: Option<PathBuf>,
     pub load: Option<PathBuf>,
@@ -113,7 +123,7 @@ pub struct Command {
     pub seed: Option<Seed>,
 }
 
-const USAGE: &str = "fix: use --held [--window] [--ticks N] [--input FILE] [--screenshot PNG] [--report JSON] [--hash] [--save FILE] [--load FILE], --offscreen, --seconds T, --size WxH, --scale S";
+const USAGE: &str = "fix: use --held [--window] [--ticks N] [--input FILE] [--screenshot PNG] [--report JSON] [--frames FILE] [--hash] [--save FILE] [--load FILE], --offscreen, --seconds T, --size WxH, --scale S";
 
 impl Command {
     /// Reads the arguments after the program's name; refuses an unknown one.
@@ -140,6 +150,7 @@ impl Command {
                 "--input" => c.input = Some(value()?.into()),
                 "--screenshot" => c.screenshot = Some(value()?.into()),
                 "--report" => c.report = Some(value()?.into()),
+                "--frames" => c.frames = Some(value()?.into()),
                 "--save" => c.save = Some(value()?.into()),
                 "--load" => c.load = Some(value()?.into()),
                 "--scale" => c.scale = Some(number(&value()?)? as f32),
@@ -154,6 +165,7 @@ impl Command {
         }
         let script =
             c.ticks > 0 || c.input.is_some() || c.screenshot.is_some() || c.report.is_some();
+        let script = script || c.frames.is_some();
         if (script || c.hash || c.save.is_some() || c.load.is_some() || c.window) && !c.held {
             return Err("a script needs a held clock; fix: add --held".into());
         }
@@ -284,6 +296,7 @@ pub fn spawn<G: Game<Args: Send>>(
             let mut session = options.start.session(seed)?;
             session.attach(VIEW, points, scale)?;
             let mut world = World::new(session, options.bindings, display)?.seeded(seed);
+            world.arrive()?;
             if let Some(make) = options.start.consumes() {
                 let reader = world.reader();
                 let mut consumer = world.session.read(|_| make(Run::Live, reader.clone()))?;

@@ -463,6 +463,7 @@ dependencies = [
 name = "exact-game-2d"
 version = "0.1.0"
 dependencies = [
+ "exact-game-asset",
  "exact-game-core",
  "exact-game-lantern-field",
  "exact-game-math",
@@ -623,6 +624,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-easel"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-asset",
+ "exact-game-asset-bake",
+ "exact-game-core",
+ "exact-game-mesh",
+ "exact-game-native",
+ "exact-game-render-core",
+ "exact-game-replay",
+ "exact-game-session",
+ "exact-game-web",
+ "exact-game-web-pictures",
+ "exact-gpu-device",
+ "exact-gpu-wgpu",
+]
+
+[[package]]
 name = "exact-game-guide"
 version = "0.1.0"
 dependencies = [
@@ -699,6 +719,8 @@ dependencies = [
 name = "exact-game-native"
 version = "0.1.0"
 dependencies = [
+ "exact-game-2d",
+ "exact-game-asset",
  "exact-game-audio",
  "exact-game-core",
  "exact-game-drift",
@@ -837,6 +859,7 @@ dependencies = [
 name = "exact-game-session"
 version = "0.1.0"
 dependencies = [
+ "exact-game-asset",
  "exact-game-core",
  "exact-game-drift",
  "exact-game-input",
@@ -913,6 +936,15 @@ dependencies = [
  "exact-game-render-core",
  "exact-game-web",
  "exact-gpu-device",
+]
+
+[[package]]
+name = "exact-game-web-pictures"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-asset",
+ "exact-game-web",
 ]
 
 [[package]]

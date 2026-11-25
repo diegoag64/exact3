@@ -95,8 +95,8 @@ export function assertNoNames(wasm, names, held) {
 }
 /** The list a game registers to sound (`exact_game_audio::list()`), as its sidecar names it; and the prefix of the post capability's. */
 export const AUDIO_LIST = 'exact-game-audio::exact_game_audio', POST_LISTS = 'exact-game-post::';
-/** The page's sound glue is written under `SOUND`, which the build sets: a silent game's bundles drop it. */
-export const soundGate = (source, sounds) => source.replace(/\bSOUND\b/g, String(sounds));
+/** The page's sound glue is written under `SOUND`, and its picture glue under `ASSETS`, which the build sets: a silent game's bundles drop the one, and a game with no pictures the other. */
+export const soundGate = (source, sounds, assets = false) => source.replace(/\bSOUND\b/g, String(sounds)).replace(/\bASSETS\b/g, String(assets));
 /** What only check and architecture builds hold. */
 export const CHECK_ONLY = { exports: ['sound_hold', 'sound_rewind', 'sound_confirm', 'exact_scenario_drive_alloc', 'exact_scenario_drive', 'exact_scenario_drive_free_bytes', 'exact_scenario_drive_free_words'], messages: ['rollback'] };
 export function assertNoCheckOnly(exports, code) {
@@ -122,7 +122,7 @@ export function assertKindCeilings(kinds, allow = {}) {
 }
 /** The refusal tables a page's refusals.json holds, in its order: the engine's, its own game's (its description's `refusals`) and the audio crate's last. */
 export const refusalSources = game => [
-  ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 65], ['game/2d/src/refusal.rs', 35],
+  ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 69], ['game/2d/src/refusal.rs', 35],
   ['game/render-core/src/refusal.rs', 62], ['game/collide/src/refusal.rs', 17], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 45], ['game/replay/src/refusal.rs', 111],
   ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 18], ['game/input/src/refusal.rs', 3], ['game/input/src/errors.rs', 8],
@@ -286,8 +286,9 @@ export async function build(argv = process.argv) {
   }
   const jsLines = shippedJsLines + buildJsLines;
   // Rust 946 and shipped JavaScript 402 (never grows for a silent game); sound adds what only a game that sounds links
-  // or fetches, Rust 685 and JavaScript 175. The build reads each game from its description (page.mjs, through pages.mjs).
-  const ceilings = [946 + 685, 402 + 175, 480];
+  // or fetches, Rust 685 and JavaScript 175; pictures from files, Rust 120 and JavaScript 45. The build reads each game
+  // from its description (page.mjs, through pages.mjs).
+  const ceilings = [946 + 685 + 120, 402 + 175 + 45, 490];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
   // Development, tests and native builds stay on the pinned stable compiler.
@@ -310,7 +311,7 @@ export async function build(argv = process.argv) {
   const flags = [...remaps.map(([a, b]) => `--remap-path-prefix=${a}=${b}`), ...(toolchain.nightly ? NIGHTLY_RUSTC : [])];
   const env = { ...base, CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f'), CARGO_TARGET_DIR: resolve(target), CARGO_PROFILE_RELEASE_STRIP: 'debuginfo', CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z' };
   const { soundCfg } = await import('./tests/heard.mjs');
-  const cfg = { 'one-session': 'web_seed_sessions', 'raise-unwritten': 'exact_render_seed_unwritten', 'cap-unwritten': 'exact_cap_seed_unwritten', 'hook-drops-payload': 'web_seed_drop_payload', 'delivery-linked': 'web_seed_linked', 'post-picture': 'exact_post_seed' }[seed] ?? (soundCfg[seed] && `exact_sound_seed="${soundCfg[seed]}"`);
+  const cfg = { 'one-session': 'web_seed_sessions', 'raise-unwritten': 'exact_render_seed_unwritten', 'cap-unwritten': 'exact_cap_seed_unwritten', 'hook-drops-payload': 'web_seed_drop_payload', 'delivery-linked': 'web_seed_linked', 'post-picture': 'exact_post_seed', 'digest-unchecked': 'web_seed_digest_unchecked', 'rebuild-gate-open': 'web_seed_rebuild_gate_open' }[seed] ?? (soundCfg[seed] && `exact_sound_seed="${soundCfg[seed]}"`);
   if (cfg) env.CARGO_ENCODED_RUSTFLAGS += `\x1f--cfg=${cfg}`;
   // The registration is read natively (the schema): a seed's cfg reaches it too, built apart.
   const schemaEnv = cfg ? { ...native, CARGO_ENCODED_RUSTFLAGS: `--cfg=${cfg}`, CARGO_TARGET_DIR: resolve('game/target/web-seeded-native') } : native;
@@ -326,6 +327,12 @@ export async function build(argv = process.argv) {
   if (!development) assertNoRefusalSentences(wasm, markers);
   await writeFile(`${dist}/fixture.wasm`, wasm);
   assert.deepEqual(WebAssembly.Module.imports(module), [], 'wasm has no imports');
+  // A game with pictures from files (its description's `assets`): the bake, one command, writes its records, catalogue and facts into the page's assets/.
+  if (game.assets) {
+    const description = resolve(target, `${game.wasm}.description`), from = join(game.dir, game.assets);
+    await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', game.package, '--example', 'description', '--quiet', '--', description], native);
+    await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-scene-text', '--bin', 'scene-check', '--quiet', '--', description, from, '--assets', from, `${dist}/assets`], native);
+  }
   const schema = await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', game.package, '--example', 'schema', '--quiet'], schemaEnv);
   // Names live beside the binary: a delivery carries none, and no page fetches them.
   const [shapes, namesLine] = schema.split('\nexport const names = ');
@@ -358,6 +365,9 @@ export async function build(argv = process.argv) {
   const checkModule = game.check?.module && `./${basename(game.check.module)}`;
   if (checkModule) baseSources[checkModule] = await readFile(join(game.dir, game.check.module), 'utf8');
   pageSeams(baseSources, game);
+  // A game with pictures from files fetches its asset glue beside its page; another bundles none of it.
+  if (game.assets) baseSources['./assets.mjs'] = await readFile('game/web/assets.mjs', 'utf8');
+  for (const name of ['./host.mjs', './worker.mjs']) baseSources[name] = baseSources[name].replace(/\bASSETS\b/g, String(!!game.assets));
   const bare = {};
   for (const name of ['./host.mjs', './worker.mjs']) { const without = withoutSound(baseSources[name]); bare[name] = [baseSources[name] = soundGate(baseSources[name], gated), without]; }
   if (seed) { const { ringSeed } = await import('./tests/inject.mjs'); baseSources['./ring/ring.mjs'] = ringSeed(baseSources['./ring/ring.mjs'], seed); }
@@ -368,7 +378,7 @@ export async function build(argv = process.argv) {
     await mkdir(`${dist}/ring/shared`, { recursive: true });
     await writeFile(`${dist}/index.html`, html);
     for (const [id, code] of Object.entries(baseSources)) { const rel = id.slice(2); await writeFile(`${dist}/${rel}`, code); files.push(rel); }
-    assertUnbundledDev(files, ['schema.mjs', 'protocol.mjs', 'host.mjs', 'worker.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'ring/ring.mjs', 'ring/command-reader.mjs', 'ring/reply-schema.mjs', 'ring/shared/replies.mjs', ...(heard ? soundFiles : [])]);
+    assertUnbundledDev(files, ['schema.mjs', 'protocol.mjs', 'host.mjs', 'worker.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'ring/ring.mjs', 'ring/command-reader.mjs', 'ring/reply-schema.mjs', 'ring/shared/replies.mjs', ...(heard ? soundFiles : []), ...(game.assets ? ['assets.mjs'] : [])]);
   } else {
     const hostExports = ['open'];
     prodSources = { ...baseSources, './ring/ring.mjs': stripRingFixture(baseSources['./ring/ring.mjs']) };

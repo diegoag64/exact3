@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+exact-game-asset.workspace = true
 exact-game-core.workspace = true
 exact-game-input.workspace = true
 exact-game-render-core.workspace = true

@@ -4,6 +4,7 @@
 //! either array and of the computed atlas are one ordered batch.
 
 use crate::{refusal, Region};
+use exact_game_asset::{Arrival, Missed, Sampling, Shelf};
 use exact_game_render_core::{Filter, Registrar, Renderer, Reported, ViewMath};
 
 /// The most layers an array holds: WebGPU's least limit, and what a record's byte names.
@@ -18,21 +19,28 @@ const NAMES: [&str; 2] = ["sprites.nearest", "sprites.linear"];
 /// sprites ask for none links none of it.
 pub(crate) trait Pictures: 'static {
     fn ask(&mut self, filter: Filter, layers: Layers);
+    fn shelve(&mut self, shelf: Shelf);
     /// Registers the arrays and returns the shader that samples them.
     fn register(&self, r: &mut Registrar<'_>, source: String) -> String;
-    fn place(&self, region: Region, flip: [bool; 2]) -> ([f32; 4], [u8; 4], u32);
+    /// A sprite of a layer or a picture: none for a picture not arrived.
+    fn place(&self, region: Region, flip: [bool; 2]) -> Option<([f32; 4], [u8; 4], u32)>;
     fn pixels(&mut self, binding: u32, layer: u32) -> &mut [u8];
     /// The look report of the sprites, plain or pixel art, reading a layered
     /// sprite's colour from the pixels kept now.
     fn report(&self, view: &ViewMath, out: &mut Reported<'_>, pixel_art: bool);
 }
 
-/// The nearest array's layers and the linear array's, each where asked for.
-pub(crate) struct Arrays(pub [Option<Layers>; 2]);
+/// The nearest array's layers and the linear array's, each where asked for, and
+/// the shelf that places pictures by handle in them.
+pub(crate) struct Arrays(pub [Option<Layers>; 2], pub Option<Shelf>);
 
 impl Pictures for Arrays {
     fn ask(&mut self, filter: Filter, layers: Layers) {
         self.0[of(filter)] = Some(layers);
+    }
+
+    fn shelve(&mut self, shelf: Shelf) {
+        self.1 = Some(shelf);
     }
 
     /// Registers each array asked for, the linear sampler with the linear array, and
@@ -79,14 +87,23 @@ impl Pictures for Arrays {
     /// A sprite of a layer: its texture coordinates, its rectangle's first pixel
     /// (`x | y << 16`, where the look report reads its colour), and its record's
     /// kind and layer byte as they are added to the record's word.
-    fn place(&self, region: Region, flip: [bool; 2]) -> ([f32; 4], [u8; 4], u32) {
-        let Region::Layer {
-            filter,
-            layer,
-            rect,
-        } = region
-        else {
-            unreachable!("a sprite of the atlas is placed by the atlas");
+    fn place(&self, region: Region, flip: [bool; 2]) -> Option<([f32; 4], [u8; 4], u32)> {
+        let (filter, layer, rect) = match region {
+            Region::Layer {
+                filter,
+                layer,
+                rect,
+            } => (filter, layer, rect),
+            Region::Picture { picture, frame } => {
+                let (sampling, layer, rect) = self.1.as_ref()?.placed(picture.0, frame)?;
+                let linear = sampling == Sampling::Linear;
+                (
+                    [Filter::Nearest, Filter::Linear][usize::from(linear)],
+                    layer,
+                    rect,
+                )
+            }
+            _ => unreachable!("a sprite of the atlas is placed by the atlas"),
         };
         let [x, y, w, h] = rect;
         let l = self.0[of(filter)].as_ref();
@@ -99,7 +116,7 @@ impl Pictures for Arrays {
         }
         let kind = [KIND_NEAREST, KIND_LINEAR][of(filter)];
         let at = (x | y << 16).to_le_bytes();
-        (crate::uv(rect, size, flip), at, kind | layer << 8)
+        Some((crate::uv(rect, size, flip), at, kind | layer << 8))
     }
 
     fn report(&self, view: &ViewMath, out: &mut Reported<'_>, pixel_art: bool) {
@@ -175,4 +192,12 @@ impl Layers {
 /// rectangle or the bytes do not fit it.
 pub fn write(renderer: &mut Renderer, filter: Filter, layer: u32, rect: [u32; 4], rgba: &[u8]) {
     renderer.write_layer(NAMES[of(filter)], layer, rect, rgba);
+}
+
+/// One step of `arrival` into the renderer's sprites ([`write`]): true once
+/// every record of `start` is written.
+pub fn arrive(renderer: &mut Renderer, arrival: &mut Arrival) -> Result<bool, Missed> {
+    arrival.step(&mut |sampling, layer, rect, rows| {
+        renderer.write_layer(NAMES[sampling as usize], layer, rect, rows);
+    })
 }

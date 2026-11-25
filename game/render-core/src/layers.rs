@@ -257,6 +257,26 @@ impl Renderer {
         self.epoch += 1;
     }
 
+    /// The frame that writes rows of the layers asked for and draws nothing: what
+    /// does not exist yet is made first, then rows up to the bound, in the order
+    /// asked, as a drawn frame writes them. Empty when no row waits. A host
+    /// submits it in order with the frames it draws.
+    pub fn upload(&mut self) -> Frame {
+        let mut w = Writer::default();
+        if self.writing() {
+            let (poses, slots) = (&mut self.poses, &mut self.slots);
+            self.gpu
+                .prepare(&mut w, poses, slots, self.pixel.as_deref_mut());
+            if let Some(write) = self.gpu.layer_write {
+                write(self, &mut w);
+            }
+        }
+        Frame {
+            commands: w.commands,
+            bytes: w.bytes,
+        }
+    }
+
     /// Whether rows of layers are asked for and not yet in a frame.
     pub fn writing(&self) -> bool {
         !self.gpu.writes.is_empty()

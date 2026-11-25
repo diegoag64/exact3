@@ -8,10 +8,10 @@ mod exports;
 pub mod panic;
 
 use core::{data, Game, Identity, InputEvent, Sim, ViewId};
-pub use exact_game_session::DeliverySeed;
 use exact_game_session::Seed::{TimeTruncated, Unguarded};
 pub use exact_game_session::{core, Entry, Reader, Renderer, Unread, KEPT};
 use exact_game_session::{refusal, Origin, Refusal, CAP};
+pub use exact_game_session::{DeliverySeed, Seed};
 use exact_gpu_device::{Command, Frame};
 
 /// Supplies the game's drawing capabilities before the renderer first reads it.
@@ -67,6 +67,13 @@ impl Session {
     #[doc(hidden)]
     pub fn shared(&mut self) -> &mut exact_game_session::Session {
         &mut self.session
+    }
+
+    /// What a call of a capability's part of the shell did, as [`Session::code`]
+    /// gives it: its refusal kept for the host to read.
+    #[doc(hidden)]
+    pub fn done(&mut self, done: Result<(), exact_game_session::Refusal>) -> u32 {
+        self.code(done)
     }
 
     /// Bytes exported for the last refusal: UTF-8 in development, typed wire data in
@@ -312,7 +319,9 @@ impl Session {
         self.code(done)
     }
 
-    fn encode(&mut self, frame: Frame) {
+    /// Leaves `frame` encoded in the output, for the binding to submit.
+    #[doc(hidden)]
+    pub fn encode(&mut self, frame: Frame) {
         use Command::*;
         self.arena = frame.bytes.len() as u32;
         self.staged = frame.commands.iter().any(|c| {
@@ -371,22 +380,8 @@ impl Session {
     /// source of the world it replaces, which follows the save.
     #[inline]
     pub fn load_supplied(&mut self) -> u32 {
-        let mut with = data::Writer::new();
-        with.raw(&self.bytes);
-        let source = self
-            .session
-            .sim()
-            .and_then(Sim::content)
-            .unwrap_or_default();
-        let mut n = 0;
-        source.each(|_, _| n += 1);
-        with.len(n);
-        source.each(|digest, bytes| {
-            with.u64(digest);
-            with.bytes(bytes);
-        });
-        with.u32((with.as_bytes().len() - self.bytes.len()) as u32);
-        let done = self.session.load(with.as_bytes());
+        let with = self.session.with_content(&self.bytes);
+        let done = self.session.load(&with);
         self.code(done)
     }
 

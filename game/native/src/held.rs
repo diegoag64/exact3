@@ -254,7 +254,10 @@ pub fn run_on<G: Game>(
     let held = match &command.load {
         Some(path) => {
             let bytes = read(path)?;
-            session.load(&bytes)?;
+            match options.start.supplies() && !seeded(Seed::LoadsBare) {
+                true => session.load(&session.with_content(&bytes))?,
+                false => session.load(&bytes)?,
+            }
             let unchecked = seeded(Seed::ResumeUnchecked);
             let tick = session.next_tick().map_or(0, |t| t.0);
             resume_data(path, &bytes, tick, unchecked)?
@@ -275,6 +278,9 @@ pub fn run_on<G: Game>(
         (None, false) => Box::new(()),
     };
     let mut world = World::new(session, options.bindings.clone(), display)?.seeded(command.seed);
+    world.frames = command.frames.as_ref().map(|_| vec![]);
+    // A held run starts once every picture of `start` has arrived.
+    world.arrive()?;
     world.resume(held)?;
     let consumes = options.start.consumes();
     if let Some(make) = consumes {
@@ -308,6 +314,11 @@ pub fn run_on<G: Game>(
                         return Ok(picture);
                     }
                     Shown::Again if events.is_some() => {}
+                    // The device was rebuilt: `start` is written to it again first.
+                    Shown::Lost(_) => {
+                        world.arrive()?;
+                        continue;
+                    }
                     _ => break,
                 }
             }
@@ -449,6 +460,9 @@ pub fn write(command: &Command, world: &mut World, drawn: &Drawn) -> Result<Stri
     }
     if let Some(path) = &command.report {
         write(path, json(drawn).as_bytes())?;
+    }
+    if let (Some(path), Some(frames)) = (&command.frames, &world.frames) {
+        write(path, frames)?;
     }
     if let Some(path) = &command.save {
         let (save, tick) = (world.session.save()?, world.sim().tick().0);

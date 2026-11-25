@@ -102,6 +102,21 @@ impl<'a> Catalogue<'a> {
         read(bytes, Seeded(Some(seed)))
     }
 
+    /// A catalogue [`read`](Self::read) accepted before, taken without its
+    /// checks; none for bytes too short to be one.
+    pub(crate) fn checked(bytes: &'a [u8]) -> Option<Catalogue<'a>> {
+        let [rows, rects, layer, nearest, linear] =
+            [8, 12, 16, 20, 24].map(|at| bytes.get(at..at + 4).map_or(0, |_| u32_at(bytes, at)));
+        let at = HEADER + rows as usize * ROW;
+        Some(Catalogue {
+            rows: bytes.get(HEADER..at)?,
+            rects: bytes.get(at..at + rects as usize * RECT)?,
+            layer,
+            pools: [nearest, linear],
+            seeds: Seeded::default(),
+        })
+    }
+
     pub fn len(&self) -> usize {
         self.rows.len() / ROW
     }
