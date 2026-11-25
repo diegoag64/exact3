@@ -5,6 +5,6 @@ readings_ms = [106, 92, 92, 94, 92]
 
 gate = true
 
-paths = ["apps/hello", "apps/notes", "contract", "plan", "apple/ledger.toml", "apple/tool/Cargo.toml", "apple/tool/tests/plan_bytes.rs", "canvas", "color", "forma", "grants", "host/svg-file", "js/value", "kernel", "motion", "num", "route", "runner", "svg-filter", "textflow", "vendor/taffy"]
+paths = ["apps/hello", "apps/notes", "contract", "plan", "apple/ledger.toml", "apple/tool/Cargo.toml", "apple/tool/tests/plan_bytes.rs"]
 
 reason = "The device compiler and encoder produce the Hello and Notes plans without an SDK. The device ledger supplies both plan ceilings, and one source byte seeds a named Notes refusal."
