@@ -166,3 +166,21 @@ fn seeded_a_change_that_omits_a_moved_nodes_record() {
     let refusal = applied.unwrap_err();
     assert!(refusal.contains("node 3 moved to another parent without its record"), "{refusal}");
 }
+
+/// A revision the walked snapshot refuses is not taken: nothing is in flight, and the next
+/// walk publishes against the acknowledged revision.
+#[test]
+fn a_walk_the_snapshot_refuses_leaves_nothing_in_flight() {
+    let mut producer = Producer::new(1, 1).unwrap();
+    assert!(producer.walked(row_x()).unwrap().is_some());
+    producer.acknowledge(&Acknowledgement { session: 1, generation: 1, revision: 1 }).unwrap();
+    let refusal = producer.walked(row_a()).unwrap_err();
+    assert!(refusal.contains("generation 1 is stale against the held 2"), "{refusal}");
+    assert_eq!(producer.snapshot().tables(), row_x(), "the snapshot is unchanged");
+    let next = tables(&[(1, 1, &[4], ""), (4, 3, &[], "y")]);
+    let revision = producer.walked(next.clone()).unwrap().expect("the next walk publishes");
+    assert_eq!(revision.header.base, 1);
+    let ack = Acknowledgement { session: 1, generation: 1, revision: revision.header.revision };
+    producer.acknowledge(&ack).unwrap();
+    assert_eq!(producer.snapshot().tables(), next);
+}

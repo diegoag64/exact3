@@ -81,11 +81,14 @@ impl Producer {
         self.receipts.as_ref().map_or(&self.walked, |r| &r.snapshot)
     }
 
-    /// [`Producer::next`], holding what it takes as [`Producer::snapshot`].
+    /// [`Producer::next`], holding what it takes as [`Producer::snapshot`]. A revision the
+    /// snapshot refuses is not taken, so none is in flight and the next walk replaces it.
     pub fn walked(&mut self, tables: Tables) -> Refused<Option<Revision>> {
-        let revision = self.next(tables)?;
-        revision.iter().try_for_each(|r| self.walked.apply(r))?;
-        Ok(revision)
+        self.offer(tables)?;
+        if let Some((_, _, Some(r))) = &self.out {
+            self.walked.apply(r)?;
+        }
+        Ok(self.take())
     }
 
     /// Offer a fresh walk and take what that publishes, for a caller that hands each revision
