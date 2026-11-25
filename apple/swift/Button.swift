@@ -1,27 +1,45 @@
 import UIKit
+
 final class SceneButton: UIButton {
-    weak var host: SessionView?
-    var slop = UIEdgeInsets.zero
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { bounds.inset(by: slop).contains(point) }
-    override var isHighlighted: Bool { didSet { if host?.seeded("button-applier-highlight") == true { alpha = isHighlighted ? 0.3 : 1 } } }
+  weak var host: SessionView?
+  var slop = UIEdgeInsets.zero
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    bounds.inset(by: slop).contains(point)
+  }
+  override var isHighlighted: Bool {
+    didSet {
+      if host?.seeded("button-applier-highlight") == true { alpha = isHighlighted ? 0.3 : 1 }
+    }
+  }
 }
 extension SessionView {
-    func buttonFace(_ id: UInt32) {
-        guard let snapshot = snapshot, let button = views[id] as? SceneButton else { return }
-        let ids = snapshot.subtree([id])
-        button.setTitle(ids.map { snapshot.text($0) }.filter { !$0.isEmpty }.joined(separator: " "), for: .normal)
-        let size = ids.compactMap { snapshot.font($0) }.first
-        let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
-        button.titleLabel?.adjustsFontForContentSizeCategory = size == nil
-        button.titleLabel?.font = size.map { body.withSize(CGFloat($0)) } ?? body
-#if TEXT_STYLES
-        if let node = ids.first(where: { textStyle($0) != nil }) { button.titleLabel?.font = platformFont(node); if let label = button.titleLabel { styleText(label, node) } }
-#endif
-        let ink: ExactSceneTextColour? = ids.compactMap { snapshot.row($0, .textcolour) as ExactSceneTextColour? }.first
-        if !seeded("button-ignores-colour") {
-            button.setTitleColor(ink.map { packedControlColour($0.light, $0.dark) }, for: .normal)
-        }
-        let slop: ExactSceneSlop? = snapshot.row(id, .slop)
-        button.slop = slop.map { UIEdgeInsets(top: -CGFloat($0.top), left: -CGFloat($0.left), bottom: -CGFloat($0.bottom), right: -CGFloat($0.right)) } ?? .zero
+  func buttonFace(_ id: UInt32) {
+    guard let snapshot = snapshot, let button = views[id] as? SceneButton else { return }
+    let ids = snapshot.subtree([id])
+    button.setTitle(
+      ids.map { snapshot.text($0) }.filter { !$0.isEmpty }.joined(separator: " "), for: .normal)
+    let size = ids.compactMap { snapshot.font($0) }.first
+    let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+    button.titleLabel?.adjustsFontForContentSizeCategory = size == nil
+    button.titleLabel?.font = size.map { body.withSize(CGFloat($0)) } ?? body
+    #if TEXT_STYLES
+      if let node = ids.first(where: { textStyle($0) != nil }) {
+        button.titleLabel?.font = platformFont(node)
+        if let label = button.titleLabel { styleText(label, node) }
+      }
+    #endif
+    let ink: ExactSceneTextColour? = ids.compactMap {
+      snapshot.row($0, .textcolour) as ExactSceneTextColour?
+    }.first
+    if !seeded("button-ignores-colour") {
+      button.setTitleColor(ink.map { packedControlColour($0.light, $0.dark) }, for: .normal)
     }
+    let slop: ExactSceneSlop? = snapshot.row(id, .slop)
+    button.slop =
+      slop.map {
+        UIEdgeInsets(
+          top: -CGFloat($0.top), left: -CGFloat($0.left), bottom: -CGFloat($0.bottom),
+          right: -CGFloat($0.right))
+      } ?? .zero
+  }
 }

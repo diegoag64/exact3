@@ -1,74 +1,94 @@
 import UIKit
 
 private final class SubmitObservation {
-    static let key = unsafeBitCast(SubmitObservation.self, to: UnsafeRawPointer.self)
+  static let key = unsafeBitCast(SubmitObservation.self, to: UnsafeRawPointer.self)
 }
-private extension UITextField {
-    @objc func submitFromAccessory() {
-        guard isFirstResponder else { return }
-        _ = delegate?.textFieldShouldReturn?(self)
-    }
+extension UITextField {
+  @objc fileprivate func submitFromAccessory() {
+    guard isFirstResponder else { return }
+    _ = delegate?.textFieldShouldReturn?(self)
+  }
 }
 extension SessionView {
-    @objc func textFieldShouldBeginEditing(_ field: UITextField) -> Bool {
-        _ = updateFieldAccessory(field, refreshing: false)
-        return true
+  @objc func textFieldShouldBeginEditing(_ field: UITextField) -> Bool {
+    _ = updateFieldAccessory(field, refreshing: false)
+    return true
+  }
+  func updateFieldAccessory(_ field: UITextField, refreshing: Bool) -> Bool {
+    if refreshing && (!field.isFirstResponder || seeded("field-keeps-focused-accessory")) {
+      return false
     }
-    func updateFieldAccessory(_ field: UITextField, refreshing: Bool) -> Bool {
-        if refreshing && (!field.isFirstResponder || seeded("field-keeps-focused-accessory")) { return false }
-        let id = UInt32(clamping: field.tag)
-        let submits = (snapshot?.node(id)?.flags ?? 0) & SceneFlag.fieldSubmit != 0
-        let pad = field.keyboardType == .numberPad || field.keyboardType == .decimalPad
-        guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,
-              pad || seeded("field-accessory-on-text"), submits || seeded("field-accessory-without-submit") else {
-            guard field.inputAccessoryView != nil else { return false }
-            field.inputAccessoryView = nil
-            return true
+    let id = UInt32(clamping: field.tag)
+    let submits = (snapshot?.node(id)?.flags ?? 0) & SceneFlag.fieldSubmit != 0
+    let pad = field.keyboardType == .numberPad || field.keyboardType == .decimalPad
+    guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,
+      pad || seeded("field-accessory-on-text"), submits || seeded("field-accessory-without-submit")
+    else {
+      guard field.inputAccessoryView != nil else { return false }
+      field.inputAccessoryView = nil
+      return true
+    }
+    if field.inputAccessoryView != nil { return false }
+    let toolbar = UIToolbar()
+    let done = UIBarButtonItem(
+      barButtonSystemItem: pad && submits ? .done : .cancel, target: field,
+      action: #selector(UITextField.submitFromAccessory))
+    toolbar.items = [
+      UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil), done,
+    ]
+    toolbar.sizeToFit()
+    field.inputAccessoryView = toolbar
+    return true
+  }
+  func rememberFieldDelivery(_ id: UInt32, _ value: String) {
+    guard let field = views[id] as? UITextField,
+      let node = snapshot?.node(id), node.flags & SceneFlag.fieldSubmit != 0
+    else { return }
+    if fieldValues[id] != nil { dirtyFields[id] = value }
+    objc_setAssociatedObject(field, SubmitObservation.key, value, .OBJC_ASSOCIATION_COPY_NONATOMIC)
+  }
+  func settleFieldDelivery(_ id: UInt32, _ field: UITextField) {
+    if fieldValues[id] != nil {
+      objc_setAssociatedObject(field, SubmitObservation.key, nil, .OBJC_ASSOCIATION_COPY_NONATOMIC)
+    }
+  }
+  @objc func textFieldShouldReturn(_ field: UITextField) -> Bool {
+    let id = UInt32(clamping: field.tag)
+    guard views[id] === field, let session, let snapshot, let node = snapshot.node(id),
+      node.flags & SceneFlag.fieldSubmit != 0, !snapshot.inert(id),
+      field.isEnabled, field.markedTextRange == nil,
+      let shown = snapshot.shown(
+        ExactSceneTarget(
+          revision: snapshot.header.revision,
+          node: id, generation: node.generation))
+    else { return true }
+    let observed = objc_getAssociatedObject(field, SubmitObservation.key) as? String
+    let pending =
+      dirtyFields[id] != nil
+      || (composingFields[id] != nil && !seeded("field-replays-composition-on-return"))
+    let last = pending ? observed ?? fieldValues[id] : fieldValues[id] ?? observed
+    let value = field.text ?? ""
+    guard
+      node.flags & (SceneFlag.fieldInput | SceneFlag.fieldChange) == 0
+        || (last ?? "").utf8.elementsEqual(value.utf8) || deliverText(shown, value)
+    else { return false }
+    #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
+      if changeDrafts[id] != nil {
+        changeDrafts[id] =
+          seeded("field-forgets-return-value")
+          ? nil : FieldChangeDraft(original: value, owner: nil)
+      }
+    #endif
+    if !seeded("field-drops-submit") {
+      for _ in 0..<(seeded("field-repeats-submit") ? 2 : 1) {
+        var target = shown.target
+        var queued = false
+        if !postFieldSubmit(session, &target, shown.authority.raw, &queued) {
+          refuse(sessionError())
         }
-        if field.inputAccessoryView != nil { return false }
-        let toolbar = UIToolbar()
-        let done = UIBarButtonItem(barButtonSystemItem: pad && submits ? .done : .cancel, target: field, action: #selector(UITextField.submitFromAccessory))
-        toolbar.items = [UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil), done]
-        toolbar.sizeToFit()
-        field.inputAccessoryView = toolbar
-        return true
+        if queued { runPosted(shown: true) }
+      }
     }
-    func rememberFieldDelivery(_ id: UInt32, _ value: String) {
-        guard let field = views[id] as? UITextField,
-              let node = snapshot?.node(id), node.flags & SceneFlag.fieldSubmit != 0 else { return }
-        if fieldValues[id] != nil { dirtyFields[id] = value }
-        objc_setAssociatedObject(field, SubmitObservation.key, value, .OBJC_ASSOCIATION_COPY_NONATOMIC)
-    }
-    func settleFieldDelivery(_ id: UInt32, _ field: UITextField) {
-        if fieldValues[id] != nil { objc_setAssociatedObject(field, SubmitObservation.key, nil, .OBJC_ASSOCIATION_COPY_NONATOMIC) }
-    }
-    @objc func textFieldShouldReturn(_ field: UITextField) -> Bool {
-        let id = UInt32(clamping: field.tag)
-        guard views[id] === field, let session, let snapshot, let node = snapshot.node(id),
-              node.flags & SceneFlag.fieldSubmit != 0, !snapshot.inert(id),
-              field.isEnabled, field.markedTextRange == nil,
-              let shown = snapshot.shown(ExactSceneTarget(revision: snapshot.header.revision,
-                                                         node: id, generation: node.generation)) else { return true }
-        let observed = objc_getAssociatedObject(field, SubmitObservation.key) as? String
-        let pending = dirtyFields[id] != nil ||
-            (composingFields[id] != nil && !seeded("field-replays-composition-on-return"))
-        let last = pending ? observed ?? fieldValues[id] : fieldValues[id] ?? observed
-        let value = field.text ?? ""
-        guard node.flags & (SceneFlag.fieldInput | SceneFlag.fieldChange) == 0 ||
-              (last ?? "").utf8.elementsEqual(value.utf8) || deliverText(shown, value) else { return false }
-#if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
-        if changeDrafts[id] != nil {
-            changeDrafts[id] = seeded("field-forgets-return-value")
-                ? nil : FieldChangeDraft(original: value, owner: nil)
-        }
-#endif
-        if !seeded("field-drops-submit") {
-            for _ in 0..<(seeded("field-repeats-submit") ? 2 : 1) {
-                var target = shown.target, queued = false
-                if !postFieldSubmit(session, &target, shown.authority.raw, &queued) { refuse(sessionError()) }
-                if queued { runPosted(shown: true) }
-            }
-        }
-        return false
-    }
+    return false
+  }
 }

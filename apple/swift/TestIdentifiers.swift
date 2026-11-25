@@ -1,79 +1,87 @@
 import UIKit
+
 struct TestIdentifiers {
-#if RESIDENT
+  #if RESIDENT
     let selected = Bundle.main.object(forInfoDictionaryKey: "ExactTestIdentifiers") as? Bool == true
-#endif
-    var cursor: OpaquePointer?
-    var slots: [UInt32: UInt32] = [:]
-    var names: [UInt32: (slot: UInt32, value: String)] = [:]
+  #endif
+  var cursor: OpaquePointer?
+  var slots: [UInt32: UInt32] = [:]
+  var names: [UInt32: (slot: UInt32, value: String)] = [:]
 }
 
 extension SessionView {
-    func testIdentifier(_ id: UInt32) -> String? { testIdentifiers.names[id]?.value }
+  func testIdentifier(_ id: UInt32) -> String? { testIdentifiers.names[id]?.value }
 
-    func updateTestIdentifier(_ id: UInt32) {
-        let identifier = testIdentifier(id)
-#if ALERTS
-        dialogues.setTestIdentifier(id, identifier)
-#endif
-        guard let view = views[id] else { return }
-        guard view.accessibilityIdentifier != identifier else { return }
-        view.accessibilityIdentifier = identifier
-        if identifier == nil && snapshot?.role(id) == SceneRole.none {
-            setContainerElements(view, nil, forAutomation: true)
-        }
+  func updateTestIdentifier(_ id: UInt32) {
+    let identifier = testIdentifier(id)
+    #if ALERTS
+      dialogues.setTestIdentifier(id, identifier)
+    #endif
+    guard let view = views[id] else { return }
+    guard view.accessibilityIdentifier != identifier else { return }
+    view.accessibilityIdentifier = identifier
+    if identifier == nil && snapshot?.role(id) == SceneRole.none {
+      setContainerElements(view, nil, forAutomation: true)
     }
+  }
 
-    func syncTestIdentifiers(_ session: UnsafeMutableRawPointer) {
-#if RESIDENT
-        guard testIdentifiers.selected else { return }
-#endif
-        guard !seeded("drops-test-identifiers") else { return }
-        let cursor = exact_session_identifiers(session, testIdentifiers.cursor, Unmanaged.passUnretained(self).toOpaque()) {
-            context, slot, id, bytes, count in
-            let host = Unmanaged<SessionView>.fromOpaque(context!).takeUnretainedValue()
-            host.receiveTestIdentifier(slot, id, bytes, count)
-        }
-        testIdentifiers.cursor = cursor
+  func syncTestIdentifiers(_ session: UnsafeMutableRawPointer) {
+    #if RESIDENT
+      guard testIdentifiers.selected else { return }
+    #endif
+    guard !seeded("drops-test-identifiers") else { return }
+    let cursor = exact_session_identifiers(
+      session, testIdentifiers.cursor, Unmanaged.passUnretained(self).toOpaque()
+    ) {
+      context, slot, id, bytes, count in
+      let host = Unmanaged<SessionView>.fromOpaque(context!).takeUnretainedValue()
+      host.receiveTestIdentifier(slot, id, bytes, count)
     }
-    private func receiveTestIdentifier(_ slot: UInt32, _ id: UInt32, _ bytes: UnsafePointer<UInt8>?, _ count: Int) {
-#if DEVELOPMENT
-        if bytes == nil && seeded("keeps-removed-test-identifiers") { return }
-        if testIdentifiers.names[id] != nil && seeded("keeps-renamed-test-identifiers") { return }
-#endif
-        let previous = bytes == nil
-            ? testIdentifiers.slots.removeValue(forKey: slot)
-            : testIdentifiers.slots.updateValue(id, forKey: slot)
-        if let previous, previous != id || bytes == nil, testIdentifiers.names[previous]?.slot == slot {
-            testIdentifiers.names[previous] = nil
-            updateTestIdentifier(previous)
-        }
-        guard let bytes else { return }
-        testIdentifiers.names[id] = (slot, String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self))
-        updateTestIdentifier(id)
+    testIdentifiers.cursor = cursor
+  }
+  private func receiveTestIdentifier(
+    _ slot: UInt32, _ id: UInt32, _ bytes: UnsafePointer<UInt8>?, _ count: Int
+  ) {
+    #if DEVELOPMENT
+      if bytes == nil && seeded("keeps-removed-test-identifiers") { return }
+      if testIdentifiers.names[id] != nil && seeded("keeps-renamed-test-identifiers") { return }
+    #endif
+    let previous =
+      bytes == nil
+      ? testIdentifiers.slots.removeValue(forKey: slot)
+      : testIdentifiers.slots.updateValue(id, forKey: slot)
+    if let previous, previous != id || bytes == nil, testIdentifiers.names[previous]?.slot == slot {
+      testIdentifiers.names[previous] = nil
+      updateTestIdentifier(previous)
     }
-    func setContainerElements(_ container: NSObject, _ children: [Any]?, forAutomation: Bool) {
-        if !forAutomation {
-            container.accessibilityElements = children
-        } else if #available(iOS 17.0, *) {
-            container.automationElements = children
-        }
+    guard let bytes else { return }
+    testIdentifiers.names[id] = (
+      slot, String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
+    )
+    updateTestIdentifier(id)
+  }
+  func setContainerElements(_ container: NSObject, _ children: [Any]?, forAutomation: Bool) {
+    if !forAutomation {
+      container.accessibilityElements = children
+    } else if #available(iOS 17.0, *) {
+      container.automationElements = children
     }
-    /// UIKit's automation tree can include a container without adding a VoiceOver stop.
-    func identifiedContainer(_ id: UInt32, forAutomation: Bool, children: () -> [Any]) -> [Any]? {
-        guard forAutomation, #available(iOS 17.0, *) else { return nil }
-        guard let identifier = testIdentifier(id) else { return nil }
-        if let view = views[id] { return [view] + children() }
-#if ACCESSIBILITY
-        guard let element = accessObject(id) else { return nil }
-#else
-        guard let (parent, frame) = placement(id) else { return nil }
-        let element = UIAccessibilityElement(accessibilityContainer: parent)
-        element.accessibilityFrameInContainerSpace = frame
-#endif
-        element.accessibilityIdentifier = identifier
-        element.accessibilityLabel = ""
-        element.isAccessibilityElement = true
-        return [element] + children()
-    }
+  }
+  /// UIKit's automation tree can include a container without adding a VoiceOver stop.
+  func identifiedContainer(_ id: UInt32, forAutomation: Bool, children: () -> [Any]) -> [Any]? {
+    guard forAutomation, #available(iOS 17.0, *) else { return nil }
+    guard let identifier = testIdentifier(id) else { return nil }
+    if let view = views[id] { return [view] + children() }
+    #if ACCESSIBILITY
+      guard let element = accessObject(id) else { return nil }
+    #else
+      guard let (parent, frame) = placement(id) else { return nil }
+      let element = UIAccessibilityElement(accessibilityContainer: parent)
+      element.accessibilityFrameInContainerSpace = frame
+    #endif
+    element.accessibilityIdentifier = identifier
+    element.accessibilityLabel = ""
+    element.isAccessibilityElement = true
+    return [element] + children()
+  }
 }

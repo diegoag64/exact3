@@ -209,3 +209,41 @@ fn the_formatter_writes_plain_hunks_under_a_colour_terminal() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.lines().any(|line| line == "-fn added( ) {}"), "{text:?}");
 }
+
+#[test]
+fn the_gate_refuses_added_code_golfed_swift_beside_old_drift() {
+    // Seed: skipping Swift files lets semicolon-packed, space-stripped lines pass the gate.
+    let repo = pinned(&channel());
+    repo.write("apple/a.swift", "let old=1;let older=2\n");
+    repo.commit();
+    let refused: Vec<_> = revision_refusals(&repo, |repo| {
+        repo.write("apple/a.swift", "let old=1;let older=2\nif let x=Optional(1){let y=x+1;_=y}\n");
+    })
+    .into_iter()
+    .filter(|f| f.unit == "revision:swift-format")
+    .collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(refused[0].reason.contains("apple/a.swift:2:"), "{}", refused[0].reason);
+    assert!(
+        refused[0].reason.contains("xcrun swift-format format -i apple/a.swift"),
+        "{}",
+        refused[0].reason
+    );
+}
+
+#[test]
+fn added_formatted_swift_passes_beside_old_drift() {
+    let repo = pinned(&channel());
+    repo.write("apple/a.swift", "let old=1;let older=2\n");
+    repo.commit();
+    let refused: Vec<_> = revision_refusals(&repo, |repo| {
+        repo.write(
+            "apple/a.swift",
+            "let old=1;let older=2\n\nfunc clean(_ value: Int) -> Int {\n  return value + 1\n}\n",
+        );
+    })
+    .into_iter()
+    .filter(|f| f.unit == "revision:swift-format")
+    .collect();
+    assert!(refused.is_empty(), "{refused:?}");
+}

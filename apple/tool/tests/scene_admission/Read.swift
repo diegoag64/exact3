@@ -477,8 +477,27 @@ private func scopeMounts(_ host: SessionView) throws -> [String: Any] {
 }
 #endif
 
-extension SessionView {
 #if VIEWPORT
+  private final class ViewportFrameRecorder {
+    var frames: [[String: Any]] = []
+  }
+#endif
+
+extension SessionView {
+  #if VIEWPORT
+    var viewportFrames: [[String: Any]] {
+      get { acceptanceSuite(ViewportFrameRecorder.self)?.frames ?? [] }
+      set {
+        if let recorder = acceptanceSuite(ViewportFrameRecorder.self) {
+          recorder.frames = newValue
+        } else {
+          let recorder = ViewportFrameRecorder()
+          recorder.frames = newValue
+          acceptanceSuites.append(recorder)
+        }
+      }
+    }
+
     func captureViewportFrame(_ revision: UInt64) {
         guard CommandLine.arguments.contains("--viewport-frames"), let window else { return }
         var row = safeAreaGeometry(window)

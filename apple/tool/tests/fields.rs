@@ -73,7 +73,7 @@ fn fields_match_uikit_and_refuse_trait_mutations() -> Result<()> {
 
 #[test]
 fn the_queue_question_immediately_follows_the_take_entry() {
-    let source = include_str!("../../swift/Applier.swift");
+    let source = include_str!("../../swift/ApplierTake.swift");
     let field = include_str!("../../swift/Field.swift");
     let guard = "guard acknowledgement == nil, let session = session else { return }";
     let helper = "func fieldEditsQueued(_ session: UnsafeMutableRawPointer) -> Set<UInt32> {\n";
@@ -81,19 +81,19 @@ fn the_queue_question_immediately_follows_the_take_entry() {
         source.contains(guard)
             && source.contains(concat!(
                 "let taken = exact_canvas_take(session)\n",
-                "#else\n",
-                "        let taken = exact_session_take(session)\n",
-                "#endif\n",
-                "#if FIELD\n",
-                "        let queuedEdits = fieldEditsQueued(session)\n"
+                "    #else\n",
+                "      let taken = exact_session_take(session)\n",
+                "    #endif\n",
+                "    #if FIELD\n",
+                "      let queuedEdits = fieldEditsQueued(session)\n"
             ))
             && field.split_once(helper).is_some_and(|(_, body)| {
                 body.starts_with(concat!(
-                    "        var queued = Set<UInt32>()\n",
-                    "        for id in dirtyFields.keys {\n",
-                    "            worked(\"field-answer\", id)\n",
-                    "            if let generation = snapshot?.node(id)?.generation,\n",
-                    "               exact_session_field_edit_queued(session, id, generation),\n",
+                    "    var queued = Set<UInt32>()\n",
+                    "    for id in dirtyFields.keys {\n",
+                    "      worked(\"field-answer\", id)\n",
+                    "      if let generation = snapshot?.node(id)?.generation,\n",
+                    "        exact_session_field_edit_queued(session, id, generation),\n",
                 ))
             })
     };
@@ -110,15 +110,15 @@ fn the_queue_question_immediately_follows_the_take_entry() {
         !follows_take(&seed, field),
         "a blocked take never asks about fields"
     );
-    let anchor = "        let queuedEdits = fieldEditsQueued(session)";
+    let anchor = "      let queuedEdits = fieldEditsQueued(session)";
     assert_eq!(source.matches(anchor).count(), 1);
-    let seed = source.replace(anchor, &format!("        _ = sessionError()\n{anchor}"));
+    let seed = source.replace(anchor, &format!("      _ = sessionError()\n{anchor}"));
     assert!(
         !follows_take(&seed, field),
         "an intervening session call invalidates the take's queue question"
     );
     assert_eq!(field.matches(helper).count(), 1);
-    let seed = field.replace(helper, &format!("{helper}        _ = sessionError()\n"));
+    let seed = field.replace(helper, &format!("{helper}    _ = sessionError()\n"));
     assert!(
         !follows_take(source, &seed),
         "an intervening session call inside the queue helper invalidates the take's question"

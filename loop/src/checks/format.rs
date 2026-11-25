@@ -1,4 +1,4 @@
-//! Added lines are checked for conflict markers and, in Rust packages, pinned formatting.
+//! Added lines are checked for conflict markers, pinned Rust formatting, and Swift formatting.
 use crate::process::capture;
 use crate::tree::Inputs;
 use crate::units::Units;
@@ -9,6 +9,24 @@ use std::time::Instant;
 /// Without `--color never`, rustfmt colours its diff whenever `TERM` names a colour terminal, even
 /// into a file, and no hunk line then starts with `-` or `+`.
 pub(super) const SCRIPT: &str = r#"exec rustfmt "+$0" --color never --edition "$1" --check < "$2""#;
+
+/// Formats a Swift file into a temporary copy and emits unified zero-context hunks against the
+/// original file. On platforms without Swift tooling, prints a single marker line and exits 0.
+pub(super) const SWIFT_SCRIPT: &str = r#"set -e
+file=$0
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+if command -v swift-format >/dev/null 2>&1; then
+    swift-format format "$file" > "$tmp"
+elif command -v xcrun >/dev/null 2>&1 && xcrun --find swift-format >/dev/null 2>&1; then
+    xcrun swift-format format "$file" > "$tmp"
+else
+    printf 'swift-format-unavailable\n'
+    exit 0
+fi
+status=0
+diff -U0 "$file" "$tmp" || status=$?
+[ "$status" -le 1 ]"#;
 
 /// Each (file, line, category, fix): added conflict markers and overlapping rustfmt hunks.
 /// A file in no local package is not formatted, as `cargo fmt --all` leaves it.
@@ -38,6 +56,45 @@ pub(crate) fn refusals(
             }
         }
     }
+    for (file, lines) in
+        added.iter().filter(|(file, lines)| file.ends_with(".swift") && !lines.is_empty())
+    {
+        let added_lines: BTreeSet<_> = lines.keys().copied().collect();
+        let path = root.join(file);
+        let name = path.file_name().unwrap().to_str().ok_or("non UTF-8 file name")?;
+        let args = ["sh", "-c", SWIFT_SCRIPT, name];
+        let text = match capture(path.parent().unwrap(), &args, tools, deadline) {
+            Ok(text) => text,
+            Err(e) if crate::process::stopped(&e) => return Err(e),
+            Err(e) => {
+                let first = e.lines().next().unwrap_or_default();
+                refusals.push((
+                    (*file).into(),
+                    *added_lines.first().unwrap(),
+                    "swift-format",
+                    format!("swift-format failed on {file}: {first}"),
+                ));
+                continue;
+            }
+        };
+        if text.trim() == "swift-format-unavailable" {
+            #[cfg(target_os = "macos")]
+            refusals.push((
+                (*file).into(),
+                *added_lines.first().unwrap(),
+                "swift-format",
+                format!("swift-format did not run; install Xcode command-line tools and run `xcrun swift-format format -i {file}`"),
+            ));
+            continue;
+        }
+        let changed = unified_old_lines(&text);
+        let fix = format!("swift-format changes it; run `xcrun swift-format format -i {file}`");
+        for &line in added_lines.intersection(&changed) {
+            if !(added_lines.contains(&(line - 1)) && changed.contains(&(line - 1))) {
+                refusals.push(((*file).into(), line, "swift-format", fix.clone()));
+            }
+        }
+    }
     let Some(pin) = inputs.get("rust-toolchain.toml") else { return Ok(refusals) };
     let pin: toml::Value = toml::from_str(&String::from_utf8_lossy(pin.bytes()?))
         .map_err(|e| format!("rust-toolchain.toml: {e}"))?;
@@ -60,7 +117,9 @@ pub(crate) fn refusals(
                 let at = e.split("<stdin>:").nth(1).and_then(|r| r.split(':').next()?.parse().ok());
                 let fix = match at {
                     Some(_) => format!("rustfmt cannot parse it: {error}"),
-                    None => format!("rustfmt +{channel} did not run: {error}; run `rustup toolchain install {channel} --component rustfmt`"),
+                    None => format!(
+                        "rustfmt +{channel} did not run: {error}; run `rustup toolchain install {channel} --component rustfmt`"
+                    ),
                 };
                 refusals.push((
                     (*file).into(),
@@ -95,6 +154,24 @@ pub(crate) fn refusals(
         }
     }
     Ok(refusals)
+}
+
+fn unified_old_lines(diff: &str) -> BTreeSet<usize> {
+    let mut changed = BTreeSet::new();
+    for line in diff.lines() {
+        let Some(rest) = line.strip_prefix("@@ -") else { continue };
+        let old = rest.split(' ').next().unwrap_or_default();
+        let (start, count) = match old.split_once(',') {
+            Some((s, c)) => (s.parse::<usize>().unwrap_or(0), c.parse::<usize>().unwrap_or(0)),
+            None => (old.parse::<usize>().unwrap_or(0), 1),
+        };
+        if count == 0 {
+            changed.extend([start, start + 1]);
+        } else {
+            changed.extend(start..start + count);
+        }
+    }
+    changed
 }
 
 fn additions(diff: &str) -> Result<BTreeMap<&str, BTreeMap<usize, &str>>, String> {

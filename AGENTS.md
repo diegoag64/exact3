@@ -27,10 +27,12 @@ A merge queue is the only writer to `main`. Do not push to `main`.
 ## Repository rules
 
 - **Never `git stash`.** Every worktree of a checkout shares the stash, and work in it is lost silently. Commit to a branch.
-- **A source file is at most 1,500 lines.** The gate checks it.
-- **Pay for what you use** (RULES.md, P9). Hello's size, launch and web bytes are ratchets; growth fails unless it is a recorded exception.
+- **A source file is at most 1,500 lines.** The gate checks it, after enforcing canonical formatting (`rustfmt` on `.rs`, `swift-format` on `.swift`). Never compress whitespace or pack statements onto one line to satisfy a line cap.
+- **Pay for what you use** (RULES.md, P9). Hello's size, launch and web bytes are ratchets; growth fails unless it is a recorded exception. Optional Apple Swift features and acceptance hooks enter through generated `Links.swift` stubs, not new `#if` matrices or `*_ACCEPTANCE` flags in `SessionView`.
 - **Edit the table, never generated code** (P15).
 - **No process-wide mutable state** (P12). Everything mutable hangs off a session.
+- **Keep W1 seeded failures out of production host code.** Put new seeded failures in tests, boundary doubles, or out-of-band source/input mutations; do not add runtime `seeded(...)` branches to production Swift.
+- **No new unattached subsystems.** Join new crates to the root workspace; `Cargo.toml`'s `exclude` list is capped.
 - **Kill only processes you started,** by the PID you recorded.
 - **Add no apparatus** (scripts, checks, services) unless a person asks for it.
 

@@ -1,83 +1,90 @@
 import UIKit
 
 final class ScopedPaintLayer: CALayer {
-    weak var traitOwner: UIView?
-    var paintedScheme: UIUserInterfaceStyle?
+  weak var traitOwner: UIView?
+  var paintedScheme: UIUserInterfaceStyle?
 }
 
 extension SessionView {
-    func needsColourScopes(_ revision: Revision) -> Bool {
-        if seeded("scope-attempts-without-rows") { return true }
-        // A publication omitting the last scope still has an installed override to clear.
-        return !revision.scopes.isEmpty
-            || (!installedColourScopes.isEmpty && !seeded("scope-skips-last-removal"))
-    }
+  func needsColourScopes(_ revision: Revision) -> Bool {
+    if seeded("scope-attempts-without-rows") { return true }
+    // A publication omitting the last scope still has an installed override to clear.
+    return !revision.scopes.isEmpty
+      || (!installedColourScopes.isEmpty && !seeded("scope-skips-last-removal"))
+  }
 
-    func presentColourScopes(_ revision: Revision, mounted: [UInt32]) {
-        guard let snapshot else { return }
-        var removed = Set(revision.removals.filter { $0.table == SceneTable.colourscope.rawValue }
-            .map { UInt32(truncatingIfNeeded: $0.key) })
-        let authored = Set(revision.scopes.map { $0.node })
-        if revision.header.whole != 0 && !seeded("scope-keeps-whole-override") {
-            removed.formUnion(installedColourScopes.subtracting(authored))
-        }
-        installedColourScopes.subtract(removed)
-        installedColourScopes.subtract(revision.removals.lazy.filter { $0.table == SceneTable.node.rawValue }
-            .map { UInt32(truncatingIfNeeded: $0.key) })
-        installedColourScopes.formUnion(authored)
-        var appearanceChanges = seeded("scope-skips-mounted-paint") ? [] : mounted
-        if seeded("scope-keeps-removed-paint") { appearanceChanges.removeAll { removed.contains($0) } }
-        // A scope-only delta probes each changed scope row once. An affected scheme can
-        // visit each member of its subtree once, and each visited member can repaint once.
-        let candidates = authored.union(removed).union(mounted)
-        let ids = seeded("scope-visits-retained") ? Set(snapshot.all) : candidates
-        for id in ids {
-            worked("scope-read", id)
-            let scope: ExactSceneColourScope? = snapshot.row(id, .colourscope)
-            guard scope != nil || removed.contains(id) else { continue }
-            worked("colour-scope", id)
-            guard let view = views[id] else {
-                // A removed row can take its wrapper view away before descendants repaint.
-                if removed.contains(id) && !seeded("scope-keeps-removed-paint") { appearanceChanges.append(id) }
-                continue
-            }
-            let style: UIUserInterfaceStyle
-            switch SceneScopeScheme(rawValue: scope?.scheme ?? 0)! {
-            case .inherit: style = .unspecified
-            case .light: style = .light
-            case .dark: style = .dark
-            }
-            if view.overrideUserInterfaceStyle != style {
-                view.overrideUserInterfaceStyle = style
-                if #available(iOS 17, *) { view.updateTraitsIfNeeded() }
-                appearanceChanges.append(id)
-            }
-            let tint: UIColor?
-            switch SceneScopeAccent(rawValue: seeded("drops-accent") ? 0 : scope?.accent ?? 0)! {
-            case .inherit: tint = nil
-            case .auto:
-                tint = seeded("accent-keeps-inherited") ? nil : UIColor { [weak self] traits in
-                    (self?.window?.tintColor ?? .systemBlue).resolvedColor(with: traits)
-                }
-            case .rgba: tint = packedControlColour(scope!.light, scope!.dark)
-            }
-#if IMAGES
-            if let image = view as? SceneImageView, !seeded("scope-erases-symbol-ink") {
-                image.scopeTint = tint
-                continue
-            }
-#endif
-            view.tintColor = tint
-        }
-        // UIKit resolves dynamic colours on views. A CALayer stores resolved CGColors.
-        for id in snapshot.subtree(appearanceChanges) {
-            worked("scope-visit", id)
-            guard let layer = layers[id] as? ScopedPaintLayer else { continue }
-            let owner = views[id] ?? placement(id)?.0 ?? self
-            if #available(iOS 17, *) { owner.updateTraitsIfNeeded() }
-            guard layer.paintedScheme != owner.traitCollection.userInterfaceStyle else { continue }
-            worked("scope-paint", id)
-            style(id)
-        }
+  func presentColourScopes(_ revision: Revision, mounted: [UInt32]) {
+    guard let snapshot else { return }
+    var removed = Set(
+      revision.removals.filter { $0.table == SceneTable.colourscope.rawValue }
+        .map { UInt32(truncatingIfNeeded: $0.key) })
+    let authored = Set(revision.scopes.map { $0.node })
+    if revision.header.whole != 0 && !seeded("scope-keeps-whole-override") {
+      removed.formUnion(installedColourScopes.subtracting(authored))
     }
+    installedColourScopes.subtract(removed)
+    installedColourScopes.subtract(
+      revision.removals.lazy.filter { $0.table == SceneTable.node.rawValue }
+        .map { UInt32(truncatingIfNeeded: $0.key) })
+    installedColourScopes.formUnion(authored)
+    var appearanceChanges = seeded("scope-skips-mounted-paint") ? [] : mounted
+    if seeded("scope-keeps-removed-paint") { appearanceChanges.removeAll { removed.contains($0) } }
+    // A scope-only delta probes each changed scope row once. An affected scheme can
+    // visit each member of its subtree once, and each visited member can repaint once.
+    let candidates = authored.union(removed).union(mounted)
+    let ids = seeded("scope-visits-retained") ? Set(snapshot.all) : candidates
+    for id in ids {
+      worked("scope-read", id)
+      let scope: ExactSceneColourScope? = snapshot.row(id, .colourscope)
+      guard scope != nil || removed.contains(id) else { continue }
+      worked("colour-scope", id)
+      guard let view = views[id] else {
+        // A removed row can take its wrapper view away before descendants repaint.
+        if removed.contains(id) && !seeded("scope-keeps-removed-paint") {
+          appearanceChanges.append(id)
+        }
+        continue
+      }
+      let style: UIUserInterfaceStyle
+      switch SceneScopeScheme(rawValue: scope?.scheme ?? 0)! {
+      case .inherit: style = .unspecified
+      case .light: style = .light
+      case .dark: style = .dark
+      }
+      if view.overrideUserInterfaceStyle != style {
+        view.overrideUserInterfaceStyle = style
+        if #available(iOS 17, *) { view.updateTraitsIfNeeded() }
+        appearanceChanges.append(id)
+      }
+      let tint: UIColor?
+      switch SceneScopeAccent(rawValue: seeded("drops-accent") ? 0 : scope?.accent ?? 0)! {
+      case .inherit: tint = nil
+      case .auto:
+        tint =
+          seeded("accent-keeps-inherited")
+          ? nil
+          : UIColor { [weak self] traits in
+            (self?.window?.tintColor ?? .systemBlue).resolvedColor(with: traits)
+          }
+      case .rgba: tint = packedControlColour(scope!.light, scope!.dark)
+      }
+      #if IMAGES
+        if let image = view as? SceneImageView, !seeded("scope-erases-symbol-ink") {
+          image.scopeTint = tint
+          continue
+        }
+      #endif
+      view.tintColor = tint
+    }
+    // UIKit resolves dynamic colours on views. A CALayer stores resolved CGColors.
+    for id in snapshot.subtree(appearanceChanges) {
+      worked("scope-visit", id)
+      guard let layer = layers[id] as? ScopedPaintLayer else { continue }
+      let owner = views[id] ?? placement(id)?.0 ?? self
+      if #available(iOS 17, *) { owner.updateTraitsIfNeeded() }
+      guard layer.paintedScheme != owner.traitCollection.userInterfaceStyle else { continue }
+      worked("scope-paint", id)
+      style(id)
+    }
+  }
 }

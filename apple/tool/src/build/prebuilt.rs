@@ -152,14 +152,18 @@ impl Recipe {
                 ",'--cfg','exact_vectors','--cfg','exact_vector_images','--cfg','exact_app_calls'"
             }
             ResidentKind::Canvas => ",'--cfg','exact_canvas_draw','--cfg','exact_apple_canvas'",
-            ResidentKind::CanvasCalls => ",'--cfg','exact_canvas_draw','--cfg','exact_apple_canvas','--cfg','exact_app_calls'",
+            ResidentKind::CanvasCalls => {
+                ",'--cfg','exact_canvas_draw','--cfg','exact_apple_canvas','--cfg','exact_app_calls'"
+            }
         };
         let counts = if measure && self.kind.draws() {
             ",'--cfg','exact_canvas_measure'"
         } else {
             ""
         };
-        format!("['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission'{selected}{counts}]")
+        format!(
+            "['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission'{selected}{counts}]"
+        )
     }
 
     pub(super) fn swift_defines(&self) -> impl Iterator<Item = String> + '_ {
@@ -194,8 +198,7 @@ impl Recipe {
             "VECTORS",
             "ACCESSIBILITY",
             "TEST_IDENTIFIERS",
-            "IMAGE_ACCESSIBILITY_ACCEPTANCE",
-            "ACCESSIBILITY_ACCEPTANCE",
+            "ACCEPTANCE",
             "NAVIGATION",
             "ROUTED_PAINT",
             "DEVELOPMENT",
@@ -212,8 +215,7 @@ impl Recipe {
                         | "IMAGES"
                         | "IMAGE_CONTROL_HIT"
                         | "VECTORS"
-                        | "IMAGE_ACCESSIBILITY_ACCEPTANCE"
-                        | "ACCESSIBILITY_ACCEPTANCE"
+                        | "ACCEPTANCE"
                 )
         })
         .chain((self.kind.calls()).then_some("APP_CALLS"))
@@ -585,7 +587,9 @@ fn claim_host_build_with(
 ) -> Result<Option<HostBuild>> {
     let pending = host.with_extension(HOST_BUILD_MARKER);
     let unavailable = |e| {
-        format!("prebuilt host {key} rebuild unavailable: {e}; check the host cache directory and retry")
+        format!(
+            "prebuilt host {key} rebuild unavailable: {e}; check the host cache directory and retry"
+        )
     };
     let lock_path = host.with_extension("lock");
     let waiting = || {

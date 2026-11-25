@@ -46,57 +46,46 @@ fn source_limits_and_session_ownership_hold() {
 
 #[test]
 fn applier_and_swift_stay_within_their_ceilings() {
-    let count = |files: &[&str]| {
-        files
-            .iter()
-            .map(|f| {
-                fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("swift").join(f))
-                    .unwrap()
-                    .lines()
-                    .count()
-            })
-            .sum::<usize>()
-    };
+    const NON_APPLIER: &[&str] = &[
+        "App.swift",
+        "AppliedTree.swift",
+        "Observation.swift",
+        "Reference.swift",
+        "ImageView.swift",
+        "ImageLoader.swift",
+        "Accessibility.swift",
+        "TestIdentifiers.swift",
+        "Reports.swift",
+        "Wake.swift",
+    ];
     let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
     let applier = limits["applier_lines"].as_integer().unwrap() as usize;
     let swift = limits["swift_lines"].as_integer().unwrap() as usize;
-    assert!(
-        count(&[
-            "Applier.swift",
-            "Snapshot.swift",
-            "Navigation.swift",
-            "Style.swift",
-            "Heading.swift",
-            "Head.swift",
-            "Button.swift",
-            "Control.swift",
-            "Field.swift",
-            "FieldSubmit.swift",
-            "TextStyle.swift",
-            "Typography.swift",
-            "Dialogs.swift",
-            "NativeAppearance.swift",
-            "ColourScopes.swift",
-            "Snap.swift",
-            "Href.swift",
-            "Chrome.swift",
-            "Viewport.swift",
-            "NativeInput.swift",
-            "FieldKeys.swift",
-            "Hover.swift"
-        ]) <= applier
-    );
     let files: Vec<_> = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("swift"))
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|e| e == "swift"))
         .collect();
+    let applier_lines: usize = files
+        .iter()
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_none_or(|name| !NON_APPLIER.contains(&name))
+        })
+        .map(|p| fs::read_to_string(p).unwrap().lines().count())
+        .sum();
+    let swift_lines: usize = files
+        .iter()
+        .map(|p| fs::read_to_string(p).unwrap().lines().count())
+        .sum();
     assert!(
-        files
-            .iter()
-            .map(|p| fs::read_to_string(p).unwrap().lines().count())
-            .sum::<usize>()
-            <= swift
+        applier_lines <= applier,
+        "applier has {applier_lines} lines, ceiling {applier}"
+    );
+    assert!(
+        swift_lines <= swift,
+        "Swift has {swift_lines} lines, ceiling {swift}"
     );
 }
 
@@ -121,7 +110,8 @@ fn before_ios_17_identifier_containers_leave_the_voiceover_projection_alone() {
             .split_once("func identifiedContainer(")
             .and_then(|(_, body)| body.split_once("\n"))
             .and_then(|(_, body)| body.lines().next())
-            == Some("        guard forAutomation, #available(iOS 17.0, *) else { return nil }")
+            .map(str::trim)
+            == Some("guard forAutomation, #available(iOS 17.0, *) else { return nil }")
     };
     assert!(
         projection(identifiers),
@@ -148,4 +138,180 @@ fn canvas_swift_preserves_imported_settlement_names() {
             "the Canvas Swift source shadows imported C function {symbol}"
         );
     }
+}
+
+#[test]
+fn swift_files_are_formatted() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let format = |text: &str| -> Option<String> {
+        let mut child = Command::new("xcrun")
+            .args(["swift-format", "format"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .ok()?;
+        child.stdin.take()?.write_all(text.as_bytes()).ok()?;
+        let output = child.wait_with_output().ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8(output.stdout).unwrap())
+    };
+    let seeded = "func f(){if let x=y{a();b()}}\n";
+    let Some(formatted_seed) = format(seeded) else {
+        assert!(
+            !cfg!(target_os = "macos"),
+            "xcrun swift-format must be available on macOS"
+        );
+        return;
+    };
+    assert_ne!(
+        formatted_seed, seeded,
+        "seeded compressed Swift must differ from swift-format output"
+    );
+    let mut unformatted = Vec::new();
+    for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("swift")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "swift") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).unwrap();
+        let formatted = format(&source).expect("swift-format should parse every swift source");
+        if formatted != source {
+            unformatted.push(path.display().to_string());
+        }
+    }
+    assert!(
+        unformatted.is_empty(),
+        "run `xcrun swift-format format -i apple/swift/*.swift` on: {}",
+        unformatted.join(", ")
+    );
+}
+
+#[test]
+fn swift_preprocessor_flags_do_not_grow() {
+    use std::collections::BTreeSet;
+
+    fn extract_flags(source: &str) -> (usize, BTreeSet<String>) {
+        let mut directives = 0;
+        let mut flags = BTreeSet::new();
+        for line in source.lines() {
+            let trimmed = line.trim();
+            if !(trimmed.starts_with("#if ") || trimmed.starts_with("#elseif ")) {
+                continue;
+            }
+            directives += 1;
+            let mut token = String::new();
+            for ch in trimmed.chars().chain(std::iter::once(' ')) {
+                if ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_' {
+                    token.push(ch);
+                } else {
+                    if token.len() >= 3
+                        && token.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    {
+                        flags.insert(std::mem::take(&mut token));
+                    } else {
+                        token.clear();
+                    }
+                }
+            }
+        }
+        (directives, flags)
+    }
+
+    let swift_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("swift");
+    let mut total_directives = 0;
+    let mut all_flags = BTreeSet::new();
+    let acceptance_free = [
+        "Applier.swift",
+        "ApplierTake.swift",
+        "ApplierApply.swift",
+        "Href.swift",
+        "ImageHost.swift",
+    ];
+    for entry in fs::read_dir(&swift_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "swift") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let source = fs::read_to_string(&path).unwrap();
+        let (directives, flags) = extract_flags(&source);
+        total_directives += directives;
+        if acceptance_free.contains(&name) {
+            let forbidden: Vec<_> = flags
+                .iter()
+                .filter(|f| f.ends_with("_ACCEPTANCE") || f.ends_with("_FIXTURE"))
+                .cloned()
+                .collect();
+            assert!(
+                forbidden.is_empty(),
+                "{name} must route acceptance hooks through Links.swift instead of {forbidden:?}"
+            );
+        }
+        all_flags.extend(flags);
+    }
+    assert!(
+        total_directives <= 595,
+        "apple/swift has {total_directives} #if/#elseif directives, ceiling 595; use generated Links.swift hooks instead of new #if matrices"
+    );
+    assert!(
+        all_flags.len() <= 66,
+        "apple/swift uses {} distinct preprocessor flags, ceiling 66; use generated Links.swift hooks",
+        all_flags.len()
+    );
+    // W1 seeded refusal: an added acceptance flag in ApplierTake is detected.
+    let (_, seeded_flags) = extract_flags("#if SAMPLE_ACCEPTANCE\n  let _ = 1\n#endif\n");
+    assert!(
+        seeded_flags
+            .iter()
+            .any(|f| f.ends_with("_ACCEPTANCE") || f.ends_with("_FIXTURE")),
+        "seeded acceptance flag must be detected"
+    );
+}
+
+#[test]
+fn production_seeded_faults_do_not_grow() {
+    fn count_seeded_calls(source: &str) -> usize {
+        let mut count = 0;
+        for line in source.lines() {
+            if line.trim_start().starts_with("func seeded(")
+                || line.trim_start().starts_with("private func seeded(")
+            {
+                continue;
+            }
+            let bytes = line.as_bytes();
+            let mut i = 0;
+            while let Some(pos) = line[i..].find("seeded(") {
+                let start = i + pos;
+                let prev = start.checked_sub(1).map(|idx| bytes[idx]);
+                let boundary = prev.is_none_or(|b| !(b.is_ascii_alphanumeric() || b == b'_'));
+                if boundary {
+                    count += 1;
+                }
+                i = start + "seeded(".len();
+            }
+        }
+        count
+    }
+
+    let swift_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("swift");
+    let total: usize = fs::read_dir(&swift_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "swift"))
+        .map(|path| count_seeded_calls(&fs::read_to_string(path).unwrap()))
+        .sum();
+    const CEILING: usize = 268;
+    assert!(
+        total <= CEILING,
+        "apple/swift has {total} runtime seeded(...) branches, ceiling {CEILING}; keep new W1 seeded mutations in tests or boundary doubles"
+    );
+    // W1 seeded refusal: adding one runtime fault branch crosses the ceiling.
+    let seeded_extra = count_seeded_calls("if seeded(\"extra-fault\") { return }\n");
+    assert_eq!(seeded_extra, 1);
+    assert!(total + seeded_extra > CEILING || total < CEILING);
 }

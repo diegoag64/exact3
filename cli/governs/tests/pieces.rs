@@ -25,6 +25,45 @@ mod pieces {
     }
 
     #[test]
+    fn excluded_workspace_subsystems_are_explicitly_capped() {
+        fn check_excludes(manifest: &str) -> Vec<String> {
+            const ALLOWED: &[&str] = &["vendor", "gpu", "game"];
+            let table: toml::Table = toml::from_str(manifest).expect("parse Cargo.toml");
+            let excludes = table
+                .get("workspace")
+                .and_then(|w| w.get("exclude"))
+                .and_then(|e| e.as_array())
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            excludes
+                .into_iter()
+                .filter(|entry| !ALLOWED.contains(entry))
+                .map(|entry| {
+                    format!(
+                        "{entry}: unattached workspace exclusion is not allowed; join the main workspace or record an explicit exception"
+                    )
+                })
+                .collect()
+        }
+
+        let manifest =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml"))
+                .unwrap();
+        refuses_none(check_excludes(&manifest));
+        let seeded =
+            "[workspace]\nmembers = []\nexclude = [\"vendor\", \"gpu\", \"game\", \"extra\"]\n";
+        refused(
+            check_excludes(seeded),
+            "extra: unattached workspace exclusion",
+        );
+    }
+
+    #[test]
     fn seeded_listing_failures_are_refused() {
         let tree = invented("listing");
         let good = "[[piece]]\npath = 'p'\nexception = 'trial'\nreason = 'An experiment.'\n";

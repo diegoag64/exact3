@@ -1,91 +1,101 @@
 import UIKit
+
 // Each scroller reports its newest offset at most once per run-loop wait (LLP 1172.005 E6).
 // The core posts the observation. The companion drains posted input and applies a current report directly.
 // The engine decides the list window and edges. UIKit keeps scrolling, deceleration and rubber-banding.
 struct ScrollReport {
-    weak var view: UIScrollView?
-    let session: UInt64
-    let target: ExactSceneTarget
-    let offset: Double
+  weak var view: UIScrollView?
+  let session: UInt64
+  let target: ExactSceneTarget
+  let offset: Double
 }
 
 final class ScrollReports {
-    var pending: [UInt32: ScrollReport] = [:]
-    var observer: CFRunLoopObserver?
-#if OBSERVATION || LIST_ACCEPTANCE
+  var pending: [UInt32: ScrollReport] = [:]
+  var observer: CFRunLoopObserver?
+  #if OBSERVATION || LIST_ACCEPTANCE
     var posted = 0
-#endif
+  #endif
 
-    func cancel() {
-        if let observer = observer { CFRunLoopObserverInvalidate(observer) }
-        observer = nil
-        pending.removeAll()
-    }
+  func cancel() {
+    if let observer = observer { CFRunLoopObserverInvalidate(observer) }
+    observer = nil
+    pending.removeAll()
+  }
 }
 /// A scroll view's offset and largest offset along its main axis, insets included.
 func mainAxis(_ s: UIScrollView) -> (offset: Double, maximum: Double, across: Bool) {
-    let i = s.adjustedContentInset
-    let across = s.contentSize.width > s.bounds.width && s.contentSize.height <= s.bounds.height
-    let (offset, extent, port) = across ? (s.contentOffset.x + i.left, s.contentSize.width + i.left + i.right, s.bounds.width)
-        : (s.contentOffset.y + i.top, s.contentSize.height + i.top + i.bottom, s.bounds.height)
-    return (Double(offset), Double(max(0, extent - port)), across)
+  let i = s.adjustedContentInset
+  let across = s.contentSize.width > s.bounds.width && s.contentSize.height <= s.bounds.height
+  let (offset, extent, port) =
+    across
+    ? (s.contentOffset.x + i.left, s.contentSize.width + i.left + i.right, s.bounds.width)
+    : (s.contentOffset.y + i.top, s.contentSize.height + i.top + i.bottom, s.bounds.height)
+  return (Double(offset), Double(max(0, extent - port)), across)
 }
 extension SessionView: UIScrollViewDelegate {
-    func scrollViewDidScroll(_ scroll: UIScrollView) {
-        let id = UInt32(clamping: scroll.tag)
-        guard views[id] === scroll, let snapshot = snapshot, let node = snapshot.node(id) else { return }
-        let header = snapshot.header
-        let target = ExactSceneTarget(revision: header.revision, node: id, generation: node.generation)
-        reports.pending[id] = ScrollReport(view: scroll, session: header.session, target: target,
-                                           offset: mainAxis(scroll).offset)
-        guard reports.observer == nil else { return }
-        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, CFIndex.max - 2) { [weak self] _, _ in self?.flushReports() }
-        reports.observer = observer
-        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+  func scrollViewDidScroll(_ scroll: UIScrollView) {
+    let id = UInt32(clamping: scroll.tag)
+    guard views[id] === scroll, let snapshot = snapshot, let node = snapshot.node(id) else {
+      return
     }
-    func flushReports() {
-        let pending = reports.pending
-        reports.cancel()
-        guard let session = session else { return }
-        var sent = false
-        for (id, report) in pending.sorted(by: { $0.key < $1.key }) {
-            guard let scroll = report.view,
-                  views[id] === scroll || seeded("scroll-ignores-replaced-view") else { continue }
-            var target = report.target
-            let offset = report.offset
-#if DEVELOPMENT
-            if seeded("scroll-restamps-target"), let snapshot = snapshot {
-                target.revision = snapshot.header.revision
-            }
-            if seeded("reports-only-at-end"), offset < mainAxis(scroll).maximum - 0.5 { continue }
-            if seeded("reports-reset-offset") {
-                _ = postScroll(session, report.session, &target, 0)
-            }
-#endif
-            sent = true
-            if !postScroll(session, report.session, &target, offset) { refuse(sessionError()) }
+    let header = snapshot.header
+    let target = ExactSceneTarget(revision: header.revision, node: id, generation: node.generation)
+    reports.pending[id] = ScrollReport(
+      view: scroll, session: header.session, target: target,
+      offset: mainAxis(scroll).offset)
+    guard reports.observer == nil else { return }
+    let observer = CFRunLoopObserverCreateWithHandler(
+      nil, CFRunLoopActivity.beforeWaiting.rawValue, false, CFIndex.max - 2
+    ) { [weak self] _, _ in self?.flushReports() }
+    reports.observer = observer
+    CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+  }
+  func flushReports() {
+    let pending = reports.pending
+    reports.cancel()
+    guard let session = session else { return }
+    var sent = false
+    for (id, report) in pending.sorted(by: { $0.key < $1.key }) {
+      guard let scroll = report.view,
+        views[id] === scroll || seeded("scroll-ignores-replaced-view")
+      else { continue }
+      var target = report.target
+      let offset = report.offset
+      #if DEVELOPMENT
+        if seeded("scroll-restamps-target"), let snapshot = snapshot {
+          target.revision = snapshot.header.revision
         }
-        if sent { take() }
+        if seeded("reports-only-at-end"), offset < mainAxis(scroll).maximum - 0.5 { continue }
+        if seeded("reports-reset-offset") {
+          _ = postScroll(session, report.session, &target, 0)
+        }
+      #endif
+      sent = true
+      if !postScroll(session, report.session, &target, offset) { refuse(sessionError()) }
     }
+    if sent { take() }
+  }
 
-    private func postScroll(
-        _ session: UnsafeMutableRawPointer, _ identity: UInt64, _ target: inout ExactSceneTarget, _ offset: Double
-    ) -> Bool {
-#if OBSERVATION || LIST_ACCEPTANCE
-        reports.posted += 1
-#endif
-#if RESIDENT
-        if argument("--host-seed") == "uses-core-scroll-target" {
-            return exact_session_scrolled(session, identity, &target, offset)
-        }
-        return exact_host_scrolled(session, identity, &target, offset)
-#elseif IMAGE_REPORTS
-        if seeded("uses-core-scroll-target") {
-            return exact_session_scrolled(session, identity, &target, offset)
-        }
-        return exact_images_scrolled(session, identity, &target, offset)
-#else
+  private func postScroll(
+    _ session: UnsafeMutableRawPointer, _ identity: UInt64, _ target: inout ExactSceneTarget,
+    _ offset: Double
+  ) -> Bool {
+    #if OBSERVATION || LIST_ACCEPTANCE
+      reports.posted += 1
+    #endif
+    #if RESIDENT
+      if argument("--host-seed") == "uses-core-scroll-target" {
         return exact_session_scrolled(session, identity, &target, offset)
-#endif
-    }
+      }
+      return exact_host_scrolled(session, identity, &target, offset)
+    #elseif IMAGE_REPORTS
+      if seeded("uses-core-scroll-target") {
+        return exact_session_scrolled(session, identity, &target, offset)
+      }
+      return exact_images_scrolled(session, identity, &target, offset)
+    #else
+      return exact_session_scrolled(session, identity, &target, offset)
+    #endif
+  }
 }

@@ -158,6 +158,7 @@ mod paths;
 use paths::{list_fixtures, source_paths};
 pub mod prebuilt;
 mod publication;
+mod swift_hooks;
 use publication::{launch_link, plist};
 pub mod resident;
 mod vectors;
@@ -313,12 +314,24 @@ fn build_at(
         if !development {
             let sources = Interim::app_sources(&bytes)?;
             if !sources.is_empty() {
-                return Err(Failure::finding(format!("iOS release cannot answer app-source calls from {}. Build a plan without app sources until a device carrier is available.", sources.join(", ")), &fix));
+                return Err(Failure::finding(
+                    format!(
+                        "iOS release cannot answer app-source calls from {}. Build a plan without app sources until a device carrier is available.",
+                        sources.join(", ")
+                    ),
+                    &fix,
+                ));
             }
         } else if resident.is_none() {
             let sources = Interim::app_sources(&bytes)?;
             if !sources.is_empty() {
-                return Err(Failure::finding(format!("iOS standalone development cannot answer app-source calls from {}. Open the app in a resident iOS session.", sources.join(", ")), &["exact", "open", "ios", "/"]));
+                return Err(Failure::finding(
+                    format!(
+                        "iOS standalone development cannot answer app-source calls from {}. Open the app in a resident iOS session.",
+                        sources.join(", ")
+                    ),
+                    &["exact", "open", "ios", "/"],
+                ));
             }
         }
         // Before the kind refusals: this one names each canvas and its surface.
@@ -449,6 +462,8 @@ fn build_at(
     let navigation_acceptance = simulator
         && (matches!(app, "apple-navigation" | "navigation-inset-work")
             || app.starts_with("navigation-late-scroll-"));
+    let scene_admission_acceptance = simulator && app == "scene-admission";
+    let mut has_acceptance = false;
     let standalone_canvas = if standalone_drawers.is_empty() {
         None
     } else {
@@ -703,7 +718,9 @@ fn build_at(
             } else {
                 "ExactMeasure"
             };
-            header += &format!("void *{create}(const uint8_t *, size_t, uint64_t, float, float, float, {measure_type}, void *);\n");
+            header += &format!(
+                "void *{create}(const uint8_t *, size_t, uint64_t, float, float, float, {measure_type}, void *);\n"
+            );
         }
         let measure = if text_styles {
             "measureStyledText"
@@ -712,10 +729,11 @@ fn build_at(
         };
         match canvas_product {
             Some(canvas) => canvas.emit_clock(&mut header, &mut registry),
-            None => registry += &format!("func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float) -> UnsafeMutableRawPointer? {{ {create}(b,n,id,w,h,font,{measure},appLinks()) }}\n"),
-        }
-        if !text_styles {
-            registry += "extension SessionView { func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }; func styleText(_ label: UILabel, _ id: UInt32) {} }\n";
+            None => {
+                registry += &format!(
+                    "func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float) -> UnsafeMutableRawPointer? {{ {create}(b,n,id,w,h,font,{measure},appLinks()) }}\n"
+                )
+            }
         }
         heading = navigation || crate::selection::heading(&plan);
         button = resident.is_some() || crate::selection::native(&plan, "Button");
@@ -762,32 +780,9 @@ fn build_at(
         if development && app == "apple-fields" {
             sources.push(root().join("apple/tool/tests/fields/Checks.swift"));
         }
-        registry += &format!(
-            "typealias PlatformControl = {}\ntypealias PlatformScroll = {}\ntypealias PlatformBox = {}\ntypealias PlatformLabel = {}\n",
-            if appearance { "SceneControl" } else { "UIControl" },
-            if appearance { "SceneScroll" } else { "UIScrollView" },
-            if appearance { "SceneBox" } else { "UIView" },
-            if typography { "TypographyLabel" } else if button || field { "ControlLabel" } else { "UILabel" }
-        );
-        registry += &format!(
-            "extension SessionView {{ func controlFace(_ id: UInt32) {{ {} {} }} }}\n",
-            if field { "fieldFace(id);" } else { "" },
-            if button { "buttonFace(id)" } else { "" }
-        );
-        let registry = if appearance {
-            registry
-        } else {
-            registry + "extension SessionView { func style(_ id: UInt32) {} ; func refreshAppearance() {} ; func mountOrder(_ roots: [UInt32]) -> [UInt32] { snapshot?.subtree(roots) ?? [] } }\n"
-        };
         if appearance {
             sources.push(root().join("apple/swift/Style.swift"));
         }
-        let registry = if heading {
-            registry
-        } else {
-            registry
-                + "extension SessionView { func headingFont(_ id: UInt32) -> UIFont? { nil } }\n"
-        };
         if heading {
             sources.push(root().join("apple/swift/Heading.swift"));
         }
@@ -812,12 +807,50 @@ fn build_at(
                 );
             }
         }
-        if simulator && images && accessibility {
+        let image_accessibility_acceptance = simulator && images && accessibility && !canvas;
+        if image_accessibility_acceptance {
             sources.push(root().join("apple/tool/tests/images/MixedChecks.swift"));
         }
         if test_identifiers {
             sources.push(root().join("apple/swift/TestIdentifiers.swift"));
         }
+        let hooks = swift_hooks::SwiftHooks {
+            appearance,
+            heading,
+            text_styles,
+            typography,
+            button,
+            field,
+            vectors,
+            hrefs,
+            images,
+            hover,
+            visual_effects,
+            document_head,
+            test_identifiers,
+            accessibility,
+            scroll,
+            viewport,
+            clock,
+            resident: resident.is_some(),
+            tabs_acceptance: development && app == "apple-tabs",
+            navigation_acceptance,
+            appearance_acceptance,
+            alerts_acceptance: (development || simulator) && app == "apple-alerts",
+            fields_acceptance: development && app == "apple-fields",
+            image_acceptance: images && development && app == "apple-images",
+            list_acceptance: list_checks,
+            image_accessibility_acceptance,
+            accessibility_acceptance: accessibility
+                && development
+                && (accessibility_fixture || (resident.is_some() && !canvas)),
+            vector_acceptance: vectors && development && app.starts_with("apple-vectors"),
+            scene_admission_acceptance,
+            canvas_acceptance: canvas_product.is_some_and(|product| simulator && product.fixture),
+            canvas_development: canvas && development,
+        };
+        has_acceptance = hooks.has_acceptance();
+        hooks.emit(&mut registry);
         fs::write(out.join("Links.h"), header).map_err(|e| e.to_string())?;
         fs::write(out.join("Links.swift"), registry).map_err(|e| e.to_string())?;
         sources.push(out.join("Links.swift"));
@@ -846,64 +879,15 @@ fn build_at(
         if app == "notes" {
             fs::write(bundle.join("fixtures.json"), "[]").map_err(|e| e.to_string())?;
         }
-        let admission_headers = if vectors {
-            exact_scene_images::VECTORS_ADMISSION_HEADERS
-        } else {
-            exact_scene::ADMISSION_HEADERS[usize::from(images)]
-        };
-        fs::write(
-            out.join("Scene.h"),
-            if scene_admission {
-                admission_headers.0
-            } else if vectors && native_hints {
-                exact_scene_images::VECTORS_NATIVE_C_HEADER
-            } else if vectors && typography {
-                exact_scene_images::VECTORS_TYPOGRAPHY_C_HEADER
-            } else if vectors {
-                exact_scene_images::VECTORS_C_HEADER
-            } else if native_hints && images {
-                exact_scene::NATIVE_IMAGES_C_HEADER
-            } else if native_hints {
-                exact_scene::NATIVE_C_HEADER
-            } else if typography && images {
-                exact_scene_images::TYPOGRAPHY_C_HEADER
-            } else if typography {
-                exact_scene::TYPOGRAPHY_C_HEADER
-            } else if images {
-                exact_scene_images::C_HEADER
-            } else {
-                exact_scene::C_HEADER
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        fs::write(
-            out.join("Scene.swift"),
-            if scene_admission {
-                admission_headers.1
-            } else if vectors && native_hints {
-                exact_scene_images::VECTORS_NATIVE_SWIFT
-            } else if vectors && typography {
-                exact_scene_images::VECTORS_TYPOGRAPHY_SWIFT
-            } else if vectors {
-                exact_scene_images::VECTORS_SWIFT
-            } else if native_hints && images {
-                exact_scene::NATIVE_IMAGES_SWIFT
-            } else if native_hints {
-                exact_scene::NATIVE_SWIFT
-            } else if typography && images {
-                exact_scene_images::TYPOGRAPHY_SWIFT
-            } else if typography {
-                exact_scene::TYPOGRAPHY_SWIFT
-            } else if images {
-                exact_scene_images::SWIFT
-            } else {
-                exact_scene::SWIFT
-            },
-        )
-        .map_err(|e| e.to_string())?;
+        let (scene_h, scene_swift) =
+            swift_hooks::scene_headers(scene_admission, vectors, native_hints, typography, images);
+        fs::write(out.join("Scene.h"), scene_h).map_err(|e| e.to_string())?;
+        fs::write(out.join("Scene.swift"), scene_swift).map_err(|e| e.to_string())?;
         sources.extend([
             out.join("Scene.swift"),
             root().join("apple/swift/Applier.swift"),
+            root().join("apple/swift/ApplierTake.swift"),
+            root().join("apple/swift/ApplierApply.swift"),
             root().join("apple/swift/Snapshot.swift"),
         ]);
         if transport {
@@ -1111,13 +1095,11 @@ fn build_at(
             (authored_inert, "AUTHORED_INERT"),
             (colour_scopes, "COLOUR_SCOPES"),
             (navigation_acceptance, "NAVIGATION_ACCEPTANCE"),
-            (appearance_acceptance, "APPEARANCE_ACCEPTANCE"),
             (development && app == "apple-tabs", "TABS_ACCEPTANCE"),
             (
                 (development || simulator) && app == "apple-alerts",
                 "ALERTS_ACCEPTANCE",
             ),
-            (development && app == "apple-fields", "FIELDS_ACCEPTANCE"),
             (images, "IMAGES"),
             (image_control_hit, "IMAGE_CONTROL_HIT"),
             (vectors, "VECTORS"),
@@ -1127,14 +1109,6 @@ fn build_at(
             ),
             (accessibility, "ACCESSIBILITY"),
             (test_identifiers, "TEST_IDENTIFIERS"),
-            (
-                simulator && images && accessibility,
-                "IMAGE_ACCESSIBILITY_ACCEPTANCE",
-            ),
-            (
-                accessibility && development && (accessibility_fixture || resident.is_some()),
-                "ACCESSIBILITY_ACCEPTANCE",
-            ),
             (
                 images && development && app == "apple-images",
                 "IMAGE_ACCEPTANCE",
@@ -1150,6 +1124,9 @@ fn build_at(
                 args.extend(strings(&["-D", flag]));
             }
         }
+    }
+    if ordinary_resident.is_none() && has_acceptance {
+        args.extend(strings(&["-D", "ACCEPTANCE"]));
     }
     if let Some(selected) = selected_inputs.filter(|_| ordinary_resident.is_none()) {
         args.extend(strings(&["-D", "CAPTURED_SESSION"]));
@@ -1402,9 +1379,13 @@ fn build_at(
     ];
     if let Some((marker, found, _)) = markers.iter().find(|(_, found, want)| found != want) {
         let message = if *found {
-            format!("the {flavor} {platform} executable holds {marker:?}; compile the self-open under DEVELOPMENT and the event log under OBSERVATION only")
+            format!(
+                "the {flavor} {platform} executable holds {marker:?}; compile the self-open under DEVELOPMENT and the event log under OBSERVATION only"
+            )
         } else {
-            format!("the {flavor} {platform} executable lacks {marker:?}, so its absence elsewhere proves nothing; name a marker the instrument links")
+            format!(
+                "the {flavor} {platform} executable lacks {marker:?}, so its absence elsewhere proves nothing; name a marker the instrument links"
+            )
         };
         return Err(Failure::finding(
             message,

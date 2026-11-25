@@ -128,12 +128,17 @@ fn check_size(
     }
     let table = || {
         if app == "notes" {
-            return format!("write in apple/ledger.toml:\n{}\nnotes' total ceilings are the sums of this attribution; remove growth before recording it", ledger::table(app, measured));
+            return format!(
+                "write in apple/ledger.toml:\n{}\nnotes' total ceilings are the sums of this attribution; remove growth before recording it",
+                ledger::table(app, measured)
+            );
         }
         format!(
-        "write in apple/ledger.toml:\n{}\nwrite in apple/ratchets.toml:\n[device.{app}]\nexecutable_bytes = {}\nbundle_bytes = {}",
-        ledger::table(app, measured), actual.executable_bytes, actual.bundle_bytes
-    )
+            "write in apple/ledger.toml:\n{}\nwrite in apple/ratchets.toml:\n[device.{app}]\nexecutable_bytes = {}\nbundle_bytes = {}",
+            ledger::table(app, measured),
+            actual.executable_bytes,
+            actual.bundle_bytes
+        )
     };
     if !result.failures.is_empty() {
         let growth: Vec<_> = measured
@@ -256,41 +261,34 @@ pub fn check_against(evidence: &mut Value, main: &BTreeMap<String, Ledger>) -> R
         failures.extend(sizes.failures);
         advice.extend(sizes.advice);
     }
-    let applier_files = vec![
-        "Applier.swift",
-        "Snapshot.swift",
-        "Navigation.swift",
-        "Style.swift",
-        "Heading.swift",
-        "Button.swift",
-        "Control.swift",
-        "Field.swift",
-        "TextStyle.swift",
-        "Typography.swift",
-        "Dialogs.swift",
-        "NativeAppearance.swift",
-        "Snap.swift",
-        "Href.swift",
-        "Chrome.swift",
-        "Viewport.swift",
-        "NativeInput.swift",
-        "ImageHost.swift",
+    const NON_APPLIER: &[&str] = &[
+        "App.swift",
+        "AppliedTree.swift",
+        "Observation.swift",
+        "Reference.swift",
+        "ImageView.swift",
+        "ImageLoader.swift",
+        "Accessibility.swift",
+        "TestIdentifiers.swift",
+        "Reports.swift",
+        "Wake.swift",
     ];
-    let swift_files: Vec<_> = applier_files
+    let swift_files: Vec<_> = std::fs::read_dir(root().join("apple/swift"))
+        .map_err(|e| e.to_string())?
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "swift"))
+        .collect();
+    let applier_files: Vec<_> = swift_files
         .iter()
-        .copied()
-        .chain([
-            "App.swift",
-            "AppliedTree.swift",
-            "Observation.swift",
-            "Reference.swift",
-            "ImageView.swift",
-            "ImageLoader.swift",
-            "Accessibility.swift",
-            "TestIdentifiers.swift",
-            "Reports.swift",
-            "Wake.swift",
-        ])
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_none_or(|name| !NON_APPLIER.contains(&name))
+        })
+        .cloned()
         .collect();
     for (name, files, limit) in [
         ("applier", applier_files, limits.applier_lines),
@@ -298,10 +296,7 @@ pub fn check_against(evidence: &mut Value, main: &BTreeMap<String, Ledger>) -> R
     ] {
         let lines: usize = files
             .iter()
-            .map(|f| {
-                std::fs::read_to_string(root().join("apple/swift").join(f))
-                    .map(|s| s.lines().count())
-            })
+            .map(|path| std::fs::read_to_string(path).map(|s| s.lines().count()))
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?
             .iter()

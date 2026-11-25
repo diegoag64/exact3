@@ -41,6 +41,9 @@ final class SceneVectorView: UIView {
     override func layoutSubviews() { super.layoutSubviews(); vector?.frame = bounds }
 }
 extension SessionView {
+  func loadVectorsIfNeeded() throws {
+    if vectorCatalogue == nil { try loadVectors() }
+  }
     func loadVectors() throws {
         guard let url = Bundle.main.url(forResource: "vectors", withExtension: "bin") else { throw NSError(domain: "embed the baked vector catalogue; rebuild the app", code: 1) }
         vectorCatalogue = try VectorCatalogue(Data(contentsOf: url))

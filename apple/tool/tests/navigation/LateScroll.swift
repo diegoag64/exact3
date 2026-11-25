@@ -237,3 +237,16 @@ extension NavigationChecks {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.next() }
     }
 }
+
+extension SessionView {
+  func withZeroScrollView(in controller: UIViewController, check: () -> Void) {
+    let scroll = UIScrollView()
+    let previous = views.updateValue(scroll, forKey: 0)
+    controller.view.addSubview(scroll)
+    defer {
+      views[0] = previous
+      scroll.removeFromSuperview()
+    }
+    check()
+  }
+}

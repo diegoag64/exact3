@@ -1,88 +1,124 @@
 import UIKit
+
 final class Revision: SceneRevision {
-    let raw: UnsafeMutableRawPointer
-    var header: ExactSceneHeader { exact_revision_header(raw).pointee }
-    init(_ raw: UnsafeMutableRawPointer) { self.raw = raw }
-#if CANVAS
+  let raw: UnsafeMutableRawPointer
+  var header: ExactSceneHeader { exact_revision_header(raw).pointee }
+  init(_ raw: UnsafeMutableRawPointer) { self.raw = raw }
+  #if CANVAS
     private var combined: CanvasFrame?
-    convenience init(_ frame: CanvasFrame) { self.init(frame.scene); combined = frame }
+    convenience init(_ frame: CanvasFrame) {
+      self.init(frame.scene)
+      combined = frame
+    }
     deinit { if combined == nil { exact_revision_release(raw) } }
-#else
+  #else
     deinit { exact_revision_release(raw) }
-#endif
-    func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer? { exact_revision_rows(raw, array.rawValue, &count) }
+  #endif
+  func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer? {
+    exact_revision_rows(raw, array.rawValue, &count)
+  }
 }
 func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> String {
-    var count = 0
-    return String(decoding: UnsafeBufferPointer(start: read(&count), count: count), as: UTF8.self)
+  var count = 0
+  return String(decoding: UnsafeBufferPointer(start: read(&count), count: count), as: UTF8.self)
 }
 #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
-final class ShownAuthority {
+  final class ShownAuthority {
     let raw: OpaquePointer
     init(_ raw: OpaquePointer) { self.raw = raw }
     deinit {
-#if CANVAS_FIELD_EVENTS
+      #if CANVAS_FIELD_EVENTS
         exact_canvas_shown_identity_release(raw)
-#else
+      #else
         exact_shown_identity_release(raw)
-#endif
+      #endif
     }
-#if HREFS || ALERTS || CANVAS_FIELD_EVENTS
-    func same(as other: ShownAuthority) -> Bool {
-#if CANVAS_FIELD_EVENTS
-        exact_canvas_shown_identity_same(raw, other.raw)
-#else
-        exact_shown_identity_same(raw, other.raw)
-#endif
-    }
-#endif
-}
-struct ShownTarget {
+    #if HREFS || ALERTS || CANVAS_FIELD_EVENTS
+      func same(as other: ShownAuthority) -> Bool {
+        #if CANVAS_FIELD_EVENTS
+          exact_canvas_shown_identity_same(raw, other.raw)
+        #else
+          exact_shown_identity_same(raw, other.raw)
+        #endif
+      }
+    #endif
+  }
+  struct ShownTarget {
     var target: ExactSceneTarget
     let authority: ShownAuthority
-}
+  }
 #endif
 final class Snapshot {
-#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
+  #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
     var authority: ShownAuthority?
     func shown(_ target: ExactSceneTarget) -> ShownTarget? {
-        authority.map { ShownTarget(target: target, authority: $0) }
+      authority.map { ShownTarget(target: target, authority: $0) }
     }
-#endif
-    let raw = exact_snapshot_create()!
-    var header: ExactSceneHeader { exact_snapshot_header(raw).pointee }
-    var order: [UInt32] { var n = 0; let p = exact_snapshot_order(raw, &n); return Array(UnsafeBufferPointer(start: p, count: n)) }
-    var all: [UInt32] { var n = 0; let p = exact_snapshot_all(raw, &n); return Array(UnsafeBufferPointer(start: p, count: n)) }
-    var nodes: [ExactSceneNode] { all.compactMap { node($0) } }
-    var entries: [ExactSceneEntry] { var n = 0; let p = exact_snapshot_entries(raw, &n); return Array(UnsafeBufferPointer(start: p, count: n)) }
-    func node<T: BinaryInteger>(_ id: T) -> ExactSceneNode? { guard let id = UInt32(exactly: id) else { return nil }; return exact_snapshot_node(raw, id)?.pointee }
-    func parent<T: BinaryInteger>(_ id: T) -> Int64 { exact_snapshot_parent(raw, UInt32(id)) }
-    func children(_ id: UInt32) -> [UInt32] { var n = 0; let p = exact_snapshot_children(raw, id, &n); return Array(UnsafeBufferPointer(start: p, count: n)) }
-    func subtree(_ roots: [UInt32]) -> [UInt32] {
-        var stack = Array(roots.reversed()), seen = Set<UInt32>(), result: [UInt32] = []
-        while let id = stack.popLast() { if node(id) != nil && seen.insert(id).inserted { result.append(id); stack.append(contentsOf: children(id).reversed()) } }
-        return result
+  #endif
+  let raw = exact_snapshot_create()!
+  var header: ExactSceneHeader { exact_snapshot_header(raw).pointee }
+  var order: [UInt32] {
+    var n = 0
+    let p = exact_snapshot_order(raw, &n)
+    return Array(UnsafeBufferPointer(start: p, count: n))
+  }
+  var all: [UInt32] {
+    var n = 0
+    let p = exact_snapshot_all(raw, &n)
+    return Array(UnsafeBufferPointer(start: p, count: n))
+  }
+  var nodes: [ExactSceneNode] { all.compactMap { node($0) } }
+  var entries: [ExactSceneEntry] {
+    var n = 0
+    let p = exact_snapshot_entries(raw, &n)
+    return Array(UnsafeBufferPointer(start: p, count: n))
+  }
+  func node<T: BinaryInteger>(_ id: T) -> ExactSceneNode? {
+    guard let id = UInt32(exactly: id) else { return nil }
+    return exact_snapshot_node(raw, id)?.pointee
+  }
+  func parent<T: BinaryInteger>(_ id: T) -> Int64 { exact_snapshot_parent(raw, UInt32(id)) }
+  func children(_ id: UInt32) -> [UInt32] {
+    var n = 0
+    let p = exact_snapshot_children(raw, id, &n)
+    return Array(UnsafeBufferPointer(start: p, count: n))
+  }
+  func subtree(_ roots: [UInt32]) -> [UInt32] {
+    var stack = Array(roots.reversed())
+    var seen = Set<UInt32>()
+    var result: [UInt32] = []
+    while let id = stack.popLast() {
+      if node(id) != nil && seen.insert(id).inserted {
+        result.append(id)
+        stack.append(contentsOf: children(id).reversed())
+      }
     }
-    func text(_ id: UInt32) -> String { stringBytes { exact_snapshot_text(raw, id, $0) } }
-    func name(_ id: UInt32) -> String { stringBytes { exact_snapshot_name(raw, id, $0) } }
-    func role(_ id: UInt32) -> SceneRole { SceneRole(rawValue: exact_snapshot_role(raw, id))! }
-    func inert(_ id: UInt32) -> Bool { exact_snapshot_inert(raw, id) }
-    func font(_ id: UInt32) -> Float? { exact_snapshot_font(raw, id)?.pointee.size }
-#if APPEARANCE
-    func tier(_ n: ExactSceneNode) -> SceneTier { n.tier { exact_snapshot_row(raw, $0.rawValue, UInt64(n.node)) != nil } }
-#endif
-    func row<T>(_ id: UInt32, _ table: SceneTable) -> T? { exact_snapshot_row(raw, table.rawValue, UInt64(id))?.assumingMemoryBound(to: T.self).pointee }
-    func apply(_ revision: Revision) throws {
-        guard exact_snapshot_apply(raw, revision.raw) else {
-            throw NSError(domain: stringBytes { exact_snapshot_error(raw, $0) }, code: 1)
-        }
+    return result
+  }
+  func text(_ id: UInt32) -> String { stringBytes { exact_snapshot_text(raw, id, $0) } }
+  func name(_ id: UInt32) -> String { stringBytes { exact_snapshot_name(raw, id, $0) } }
+  func role(_ id: UInt32) -> SceneRole { SceneRole(rawValue: exact_snapshot_role(raw, id))! }
+  func inert(_ id: UInt32) -> Bool { exact_snapshot_inert(raw, id) }
+  func font(_ id: UInt32) -> Float? { exact_snapshot_font(raw, id)?.pointee.size }
+  #if APPEARANCE
+    func tier(_ n: ExactSceneNode) -> SceneTier {
+      n.tier { exact_snapshot_row(raw, $0.rawValue, UInt64(n.node)) != nil }
     }
-#if DEVELOPMENT && COLOUR_SCOPES
+  #endif
+  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+    exact_snapshot_row(raw, table.rawValue, UInt64(id))?.assumingMemoryBound(to: T.self).pointee
+  }
+  func apply(_ revision: Revision) throws {
+    guard exact_snapshot_apply(raw, revision.raw) else {
+      throw NSError(domain: stringBytes { exact_snapshot_error(raw, $0) }, code: 1)
+    }
+  }
+  #if DEVELOPMENT && COLOUR_SCOPES
     func applyMeasuring(_ revision: Revision, _ work: inout [Int]) throws {
-        guard exact_snapshot_apply_measured(raw, revision.raw, &work) else {
-            throw NSError(domain: stringBytes { exact_snapshot_error(raw, $0) }, code: 1)
-        }
+      guard exact_snapshot_apply_measured(raw, revision.raw, &work) else {
+        throw NSError(domain: stringBytes { exact_snapshot_error(raw, $0) }, code: 1)
+      }
     }
-#endif
-    deinit { exact_snapshot_free(raw) }
+  #endif
+  deinit { exact_snapshot_free(raw) }
 }
