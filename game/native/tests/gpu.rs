@@ -97,6 +97,25 @@ fn drift_picture(seed: Option<Seed>) -> Check {
     .map(drop)
 }
 
+/// The report's painter bounds a layer's depth as the GPU does: a look on the near
+/// plane stays on it, tied with the layers above, and every layer ties on the far one.
+#[test]
+fn the_report_paints_a_layer_on_a_plane_where_the_gpu_draws_it() {
+    for layer in [1, 5, 127, 200] {
+        assert_eq!(depth_2d(1.0, layer), 1.0, "layer {layer} on the near plane");
+        assert_eq!(depth_2d(0.0, layer), 0.0, "layer {layer} on the far plane");
+        assert!(depth_2d(0.5, layer) > depth_2d(0.5, layer - 1).min(0.5));
+    }
+    assert!(
+        depth_2d(1.0, -1) < 1.0,
+        "a negative layer leaves the near plane"
+    );
+    assert!(
+        depth_2d(1.5, 1) > 1.5,
+        "a look past the near plane stays past it"
+    );
+}
+
 #[test]
 fn two_the_fixtures_picture_is_its_report_and_the_screenshot_is_that_picture() {
     if adapter("two_the_fixtures_picture_is_its_report_and_the_screenshot_is_that_picture") {

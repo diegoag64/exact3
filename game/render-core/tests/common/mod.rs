@@ -59,7 +59,8 @@ pub struct Actor {
     /// Not zero: its sprite is white, not grey.
     pub lit: u32,
     /// Not zero: it has a halo, a look instance drawn at its place. Two: the halo
-    /// has no place. Three: the halo is beneath every sprite.
+    /// has no place. Three: the halo is beneath every sprite. Four: the halo is on
+    /// its sprite's layer, and the sprite's key sorts it after the halo.
     pub halo: u32,
     /// Its sprite's layer.
     pub layer: i32,
@@ -215,7 +216,8 @@ impl Game for Stage {
             out.look(
                 Sprite::cell(4, Vec2::splat(0.5))
                     .tint(if actor.lit != 0 { WHITE } else { GREY })
-                    .layer(actor.layer as i16),
+                    .layer(actor.layer as i16)
+                    .order(exact_game_2d::Order::Key((actor.halo == 4).into())),
             );
             if actor.lit != 0 {
                 out.look(Ring);
@@ -223,7 +225,11 @@ impl Game for Stage {
             if actor.halo != 0 {
                 let halo = Sprite::cell(3, Vec2::splat(0.25))
                     .tint(WHITE)
-                    .layer(if actor.halo == 3 { -5 } else { 1 });
+                    .layer(match actor.halo {
+                        3 => -5,
+                        4 => actor.layer as i16,
+                        _ => 1,
+                    });
                 let halo = out.instance("halo").look(halo);
                 if actor.halo != 2 {
                     halo.look(Place(w.require::<Transform>(entity).0));

@@ -1,5 +1,10 @@
 //! Unified WGSL for sprites, signed-distance shapes, and built-in bitmap digits.
 
+/// `depth_2d` is the 2D depth rule: a look's clip depth times `1 + layer / 2^22`,
+/// its layer clamped to -127..=127, and a point on or inside the near plane kept there
+/// (the crate's docs say why). A product of a depth of zero or more is zero or more,
+/// so the far plane needs no bound. A point outside keeps the product, so a primitive
+/// that crosses a plane is scaled alike at both ends.
 const WGSL: &str = r#"struct Payload2d {
     a: vec4f,
     b: vec4f,
@@ -20,6 +25,11 @@ struct VertexOut {
     @location(3) @interpolate(flat) meta_word: u32,
 }
 
+fn depth_2d(p: vec4f, word: u32) -> vec4f {
+    let z = p.z * (1.0 + f32(clamp(bitcast<i32>(word) >> 16u, -127, 127)) * 0x1p-22f);
+    return vec4f(p.xy, select(z, min(z, p.w), p.z <= p.w), p.w);
+}
+
 @vertex
 fn sprite_vertex(@location(0) corner: vec2f, @builtin(instance_index) instance: u32) -> VertexOut {
     let record = exact_record(instance);
@@ -32,6 +42,7 @@ fn sprite_vertex(@location(0) corner: vec2f, @builtin(instance_index) instance: 
         out.position = exact_clip(exact_world(pose, vec3f(local, 0.0)));
         out.uv_or_local = mix(p.b.xy, p.b.zw, vec2f(corner.x + 0.5, 0.5 - corner.y));
     } SHAPE_VERTEX
+    out.position = depth_2d(out.position, record.word1);
     out.colour = unpack4x8unorm(record.word0);
     out.payload_index = record.payload;
     out.meta_word = record.word1;
@@ -52,6 +63,24 @@ DIGIT_FRAGMENT
 SHAPE_FRAGMENT
 }
 "#;
+
+/// Breaks the layer's depth on purpose, for an acceptance check to refuse.
+#[cfg(debug_assertions)]
+pub(crate) fn seed_depth(source: String, seed: crate::LayerDepthSeed) -> String {
+    use crate::LayerDepthSeed::*;
+    let (from, to) = match seed {
+        Omitted => ("out.position = depth_2d(out.position, record.word1);", ""),
+        Reversed => ("(1.0 + f32(", "(1.0 - f32("),
+        Unclamped => (
+            "clamp(bitcast<i32>(word) >> 16u, -127, 127)",
+            "bitcast<i32>(word) >> 16u",
+        ),
+        Fine => ("0x1p-22f", "0x1p-26f"),
+        PastPlane => ("select(z, min(z, p.w), p.z <= p.w)", "z"),
+    };
+    assert!(source.contains(from), "the seed {from:?} matches nothing");
+    source.replace(from, to)
+}
 
 #[derive(Default)]
 pub(crate) struct Parts {

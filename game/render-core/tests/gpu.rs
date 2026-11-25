@@ -59,6 +59,49 @@ fn the_fixture_is_drawn_headless_and_its_pixels_are_the_reports() {
     the_fixture_is_drawn(test, None).unwrap();
 }
 
+/// A halo and its keyed sprite on one layer at one `z`: they tie in depth, so
+/// depth cannot order them as it orders looks on different layers. The sprite's
+/// key sorts it after the halo, and the later of two ties is drawn.
+fn a_keyed_sprite_is_drawn(test: &str, fault: Option<RenderFault>) -> Check {
+    let Some(mut device) = open(test) else {
+        return Ok(());
+    };
+    // Sixteen pixels a unit: an actor is eight pixels square, a halo four.
+    let size = [1024, 1024];
+    attach(&mut device, 0, size)?;
+    let (mut sim, mut view) = (stage(4), view(size[0], size[1]));
+    direct(&mut sim, 1, |actor| actor.halo = 4);
+    let mut renderer = renderer(fault);
+    renderer.advance(&mut sim, &mut [&mut view], 1, &settings());
+    let read = draw(
+        &mut device,
+        renderer.frame(&sim, &view, 1.0, target(0, 1)),
+        0,
+    )?;
+    let report = renderer.report(&sim, &view, 1.0);
+    let instance = |seen: &&Seen| matches!(seen.owner, Owner::Instance { .. });
+    let [x, y] = report
+        .seen
+        .iter()
+        .find(instance)
+        .map(centre)
+        .ok_or("no halo")?;
+    let at = read[y as usize * size[0] as usize + x as usize];
+    ensure!(
+        at == GREY,
+        "where the halo and its keyed sprite overlap on one layer, the pixel at the centre \
+         is {at:?}, not the sprite's {GREY:?}"
+    );
+    agrees_everywhere(&read, &report);
+    Ok(())
+}
+
+#[test]
+fn a_keyed_sprite_is_drawn_over_a_look_of_its_layer_that_sorts_before_it() {
+    let test = "a_keyed_sprite_is_drawn_over_a_look_of_its_layer_that_sorts_before_it";
+    a_keyed_sprite_is_drawn(test, None).unwrap();
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn seeded_records_drawn_in_the_order_they_were_made_are_refused() {
@@ -67,7 +110,7 @@ fn seeded_records_drawn_in_the_order_they_were_made_are_refused() {
         return;
     }
     refused(
-        the_fixture_is_drawn(test, Some(RenderFault::Unsorted)),
+        a_keyed_sprite_is_drawn(test, Some(RenderFault::Unsorted)),
         "the pixel at the centre is",
     );
 }

@@ -84,7 +84,7 @@ pub fn belfry_present(read: &Read, present: &mut Present, _: &Settings) {
                 ..Pose::IDENTITY
             }));
 
-        // Background stone shaft backdrop (behind tiles in Z)
+        // Background stone shaft backdrop: at the tiles' z, behind them by its layer
         out.instance("shaft-backdrop")
             .look(
                 DrawShape::rounded_box(
@@ -94,10 +94,10 @@ pub fn belfry_present(read: &Read, present: &mut Present, _: &Settings) {
                 )
                 .layer(-10),
             )
-            .look(Place(Pose {
-                translation: Vec3::new(TOWER_WIDTH as f32 * 0.5, TOWER_HEIGHT as f32 * 0.5, -2.0),
-                ..Pose::IDENTITY
-            }));
+            .look(Place(at(
+                TOWER_WIDTH as f32 * 0.5,
+                TOWER_HEIGHT as f32 * 0.5,
+            )));
 
         // World stone inscriptions
         out.instance("sign-title")

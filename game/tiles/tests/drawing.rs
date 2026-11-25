@@ -62,18 +62,33 @@ impl Game for Drawing {
     }
 }
 
-fn picture(case: u8, tiles_first: bool, _seed: bool) -> Vec<[u8; 4]> {
+/// Which seed a picture draws with: none, the old number metrics, or the backdrop's
+/// producer leaving `layer` out of its depth.
+#[derive(Clone, Copy, PartialEq)]
+enum Seed {
+    None,
+    NumberMetrics,
+    #[cfg(debug_assertions)]
+    LayerOmitted,
+}
+
+fn picture(case: u8, tiles_first: bool, _seed: Seed) -> Vec<[u8; 4]> {
     let mut device = host::gpu::open("2D drawing rules").expect("drawing needs an adapter");
     let mut sim = Sim::new::<Drawing>(case, 0, Identity::default()).unwrap();
     let mut renderer = Renderer::new(Default::default(), device.generation(), 1);
-    let atlas = Atlas::flat(1, 1, &[[0, 0, 255, 255]]);
+    // A cutout tile whose top right texel is a hole.
+    let blue = [0, 0, 255, 255];
+    let atlas = Atlas::from_rgba([2, 2], [blue, [0; 4], blue, blue].concat());
     let tiles = Tiles::new(atlas);
     let sprites = Sprites::without_atlas().shapes().text().numbers();
     #[cfg(debug_assertions)]
     let (tiles, sprites) = {
         let mut sprites = sprites;
-        if _seed {
+        if _seed == Seed::NumberMetrics {
             sprites.seed_number_metrics();
+        }
+        if _seed == Seed::LayerOmitted {
+            sprites.seed_layer_depth(exact_game_2d::LayerDepthSeed::Omitted);
         }
         (tiles, sprites)
     };
@@ -94,20 +109,29 @@ fn picture(case: u8, tiles_first: bool, _seed: bool) -> Vec<[u8; 4]> {
     host::gpu::draw(&mut device, frame, 0).unwrap()
 }
 
-fn ordering() -> Result<(), String> {
-    let a = picture(0, true, false);
-    let b = picture(0, false, false);
+/// The backdrop on layer -10 is behind the tile on layer 0 at one z, whichever
+/// producer was added first, and shows through the tile's hole.
+fn ordering(seed: Seed) -> Result<(), String> {
+    let a = picture(0, true, seed);
+    let b = picture(0, false, seed);
     let changed = a.iter().zip(&b).filter(|(a, b)| a != b).count();
-    if changed != 0 || a[100 * 200 + 100] != [0, 0, 255, 255] {
+    // The tile covers pixels 50 to 150 each way; its top right quarter is a hole
+    // over the green backdrop.
+    let (solid, hole) = (b[125 * 200 + 75], b[75 * 200 + 125]);
+    if changed != 0 || solid != [0, 0, 255, 255] || hole != [0, 255, 0, 255] {
         return Err(format!(
-            "registration changes {changed} pixels; centre {:?} / {:?}",
-            a[20100], b[20100]
+            "registration changes {changed} pixels; solid {solid:?}, hole {hole:?}"
         ));
     }
     Ok(())
 }
 
 fn baseline(seed: bool) -> Result<(), String> {
+    let seed = if seed {
+        Seed::NumberMetrics
+    } else {
+        Seed::None
+    };
     let pixels = picture(2, false, seed);
     let rows = |start: usize, end: usize| {
         (0..200)
@@ -128,27 +152,24 @@ fn baseline(seed: bool) -> Result<(), String> {
     Ok(())
 }
 
-// Each entry must fail until its implementation lands (LLP 1177.010 W1).
-const PENDING: &[&str] = &["ordering"];
+#[test]
+fn a_backdrop_on_a_lower_layer_is_behind_the_tiles_at_their_z() {
+    ordering(Seed::None).unwrap();
+}
 
 #[test]
-fn drawing_rules() {
-    for (name, check) in [
-        ("ordering", ordering as fn() -> _),
-        ("baseline", || baseline(false)),
-    ] {
-        let result: Result<(), String> = check();
-        eprintln!("{name}: {result:?}");
-        assert_eq!(
-            result.is_err(),
-            PENDING.contains(&name),
-            "{name}: {result:?}"
-        );
-    }
+fn text_and_numbers_share_a_baseline() {
+    baseline(false).unwrap();
 }
 
 #[test]
 #[cfg(debug_assertions)]
 fn seeded_number_offsets_are_refused() {
     host::refused(baseline(true), "text cap/baseline");
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn seeded_layer_left_out_of_the_backdrops_depth_is_refused() {
+    host::refused(ordering(Seed::LayerOmitted), "registration changes");
 }

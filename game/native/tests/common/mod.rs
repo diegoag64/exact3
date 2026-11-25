@@ -693,9 +693,21 @@ pub fn unpng(bytes: &[u8]) -> ([u32; 2], Vec<u8>) {
     (size, rows.collect())
 }
 
+/// The 2D rule's depth of a look whose `z` is at `depth`: times `1 + layer / 2^22`,
+/// the layer clamped to -127..=127, and a depth inside the view's range kept inside.
+pub fn depth_2d(depth: f32, layer: i32) -> f32 {
+    let product = depth * (1.0 + layer.clamp(-127, 127) as f32 * 2f32.powi(-22));
+    if depth <= 1.0 {
+        product.min(1.0)
+    } else {
+        product
+    }
+}
+
 /// Each tint's pixels in the report, painted in the order drawn: a record covers
-/// a pixel at its depth or behind, and only an opaque one writes its depth. A
-/// pixel is in a rectangle when its centre is. Also each tint's perimeter.
+/// a pixel at its depth or behind, and only an opaque one writes its depth. Its
+/// depth is the 2D rule's (`depth_2d`). A pixel is in a rectangle when its centre
+/// is. Also each tint's perimeter.
 pub fn areas(
     report: &exact_game_render_core::LookReport,
 ) -> std::collections::BTreeMap<[u8; 4], (u64, f32)> {
@@ -709,8 +721,8 @@ pub fn areas(
         at(from)..at(to)
     };
     for s in &report.seen {
-        let ([left, top, right, bottom], tint, depth) =
-            (s.placed.rect, s.placed.tint, s.placed.depth);
+        let ([left, top, right, bottom], tint) = (s.placed.rect, s.placed.tint);
+        let depth = depth_2d(s.placed.depth, s.placed.layer);
         out.entry(tint).or_insert((0, 0.)).1 += 2. * ((right - left).abs() + (bottom - top).abs());
         for y in span(top, bottom, height) {
             for x in span(left, right, width) {

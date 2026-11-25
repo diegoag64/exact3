@@ -2,6 +2,37 @@
 //! LLP 1183.000 C1). A game adds `Sprites::new(atlas)` and the capabilities it uses.
 //!
 //! Draw order is blend class, layer, mode, then world y or key; the core breaks ties.
+//!
+//! # Depth
+//!
+//! A 2D look is drawn at the depth of its world `z` times `1 + layer / 2^22`, its
+//! layer clamped to -127..=127, and never past the near plane. Every 2D producer
+//! draws through this one rule (`depth_2d` in the shader), the tile producer too, so
+//! at one `z` a higher layer is in front of a lower one whichever producer drew it:
+//! opaque and cutout looks write depth, and the depth test orders them across
+//! producers. A layer past ±127 draws as ±127. Layers tie on a view's two planes: a
+//! positive layer never carries a look past the near plane, so a look on or just
+//! inside it is drawn there, tied with the layers above, and every layer of a look on
+//! the far plane draws at depth zero. The 255 layers span a fraction 254 / 2^22 of a
+//! depth. In an orthographic view that is under an eighth of a world unit of `z`
+//! anywhere (0.121 at the near end of its range, 0.061 at the camera's plane), so
+//! looks an eighth of a unit apart in `z` keep their `z` order whatever their layers.
+//! In a perspective view it is 1/16,500 of the distance, so looks keep their `z`
+//! order when they are farther apart than 1/16,500 of their distance from the camera:
+//! an eighth of a unit only up to about 2,060 units away. A coarser step would lose
+//! the orthographic eighth, and a finer one ties adjacent layers.
+//! Depth is a reversed 32-bit float, so its precision is
+//! relative and the same at both ends of a range: adjacent layers are 2 to 4
+//! representable depths apart in an orthographic view and at least 1 in a
+//! perspective one, whose division rounds once more. Layer zero is drawn at exactly
+//! its `z`'s depth. `Order` does not enter depth: a key
+//! has 32 bits the record has no room for, and `Order::Y` has no stated range to map
+//! into the room between two layers; within a producer it orders as above. Looks of
+//! different producers on one layer at one `z` tie, and a tie draws in the order the
+//! producers were added. Blended looks test depth and do not write it, so an opaque
+//! or cutout look in front of one, nearer or on a higher layer at its `z`, hides it
+//! from any producer, and otherwise they draw in producer order. `Text` and `Number` are blended unless made opaque.
+//!
 //! [`Number`] uses a generated 5x7 bitmap atlas and retains one record per glyph.
 //! Built-in text and numbers place their baseline at the owner's local `y = 0`.
 //! `size` is the eight-row line height; capitals and digits occupy seven rows.
@@ -193,6 +224,22 @@ pub enum Fault2d {
     PayloadIndexedText,
 }
 
+/// The layer's depth broken on purpose, for an acceptance check to refuse.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerDepthSeed {
+    /// The layer is left out of depth.
+    Omitted,
+    /// A higher layer is drawn behind a lower one.
+    Reversed,
+    /// Every layer is distinct, so the span of layers outgrows a `z` step.
+    Unclamped,
+    /// A layer adds a sixteenth of the depth it should: adjacent layers round together.
+    Fine,
+    /// A positive layer carries a look on or just inside the near plane past it.
+    PastPlane,
+}
+
 /// A texture a game provides as RGBA bytes, optionally cut into a uniform grid.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Atlas {
@@ -373,6 +420,8 @@ struct DebugState {
     glyph_cache: Option<std::rc::Rc<std::cell::Cell<usize>>>,
     #[cfg(debug_assertions)]
     glyph_metric: u8,
+    #[cfg(debug_assertions)]
+    depth_seed: Option<LayerDepthSeed>,
 }
 struct SyncState<'a> {
     atlas: &'a Atlas,
@@ -593,6 +642,12 @@ impl Sprites {
     pub fn seed_builtin_advance(&mut self, advance: f32, separate_numbers: bool) {
         self.debug.builtin_advance = Some(advance);
         self.debug.separate_number_metrics = separate_numbers;
+    }
+    /// Breaks the layer's depth in this producer's shader.
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn seed_layer_depth(&mut self, seed: LayerDepthSeed) {
+        self.debug.depth_seed = Some(seed);
     }
     /// A producer drawing sprites alone from `atlas`.
     #[allow(unexpected_cfgs)]
@@ -1101,6 +1156,10 @@ impl Sprites {
                 "return select(s, vec4f(s.rgb, 1.0), blend == 0u);",
                 "if (blend == 0u && s.a < 0.5) { discard; } return select(s, vec4f(s.rgb, 1.0), blend == 0u);",
             );
+        }
+        #[cfg(debug_assertions)]
+        if let Some(seed) = self.debug.depth_seed {
+            wgsl = shader::seed_depth(wgsl, seed);
         }
         r.shader(wgsl);
         r.payload(PAYLOAD);

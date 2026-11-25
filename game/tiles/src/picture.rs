@@ -12,7 +12,7 @@ use exact_game_render_core::{
 pub struct TileLayer {
     /// A cheap shared-page snapshot of the saved cells.
     pub cells: Layer,
-    /// The draw layer inside this producer.
+    /// The draw layer: in front of lower layers of every 2D producer at one `z`.
     pub layer: i16,
     /// The draw order inside this producer.
     pub order: Order,
@@ -84,6 +84,11 @@ impl Tiles {
     #[cfg(debug_assertions)]
     pub fn seed_ignore_blend(&mut self) {
         self.ignore_blend = true;
+    }
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn seed_layer_depth(&mut self, seed: exact_game_2d::LayerDepthSeed) {
+        self.sprites.seed_layer_depth(seed);
     }
     pub fn report_index(&self) -> ReportIndex {
         self.reports.clone()
