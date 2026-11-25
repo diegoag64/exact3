@@ -146,9 +146,9 @@ starter_forma_sha256 = "f2bdd0cf15368c3f5cc2af580d89a7424cc76599b1a4a44a87ef726f
 [web_reading.duo_lab]
 status = "Both declared URLs refuse before Chromium presents a frame."
 diagnostic = "web.static-required"
-refusal = "viewport.devicePosture is not provided on the web yet; use width, height or pointer, or remove this field until its web slice is provided"
-source = "apps/duo-lab/app.contract:104:3"
-open_refusal = "`web` did not launch: Development publication: [Diagnostic { id: \"web.static-required\", class: Finding, severity: Error, message: \"viewport.devicePosture is not provided on the web yet; use width, height or pointer, or remove this field until its web slice is provided\", range: Some(Range { file: \"duo-lab/app.contract\", start: 2834, end: 2842, line: 104, column: 3 }), lost: Some(\"No site is published.\"), expected: Some(\"A route whose complete state settles at build time\"), actual: Some(\"viewport.devicePosture is not provided on the web yet; use width, height or pointer, or remove this field until its web slice is provided\"), related: [], host_fact: Some(HostFact { host: \"web\", fact: \"This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.\" }), fixes: [Fix { title: \"Remove the named requirement, or build this route with an emitter that supports active regions\", applicability: None, action: Command { argv: [\"exact\", \"build\", \"web\", \"<app>\"] } }], doc: \"web/README.md#refusals\", consequences: [] }]"
+refusal = "LoadItem lowering"
+source = "apps/duo-lab/app.contract:298:27"
+open_refusal = "`web` did not launch: Development publication:"
 steps = ["inspect-lab", "explain-pane", "tint-pane", "select-panes", "lab-spacing", "undo-spacing", "save-session", "reopen-session"]
 
 [web_reading.duo_lab.inputs]
@@ -359,49 +359,49 @@ status = "within"
 [web_reading.steps.inspect-lab]
 status = "blocked"
 detail = "The /arrangement open refused before the tab could be inspected."
-source = "apps/duo-lab/app.contract:104:3"
+source = "apps/duo-lab/app.contract:298:27"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [web_reading.steps.explain-pane]
 status = "blocked"
 detail = "No presented pane was available for provenance."
-source = "apps/duo-lab/app.contract:104:3"
+source = "apps/duo-lab/app.contract:298:27"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [web_reading.steps.tint-pane]
 status = "blocked"
 detail = "No live reader was available for the token edit or final tint check."
-source = "apps/duo-lab/app.contract:104:3"
+source = "apps/duo-lab/app.contract:298:27"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [web_reading.steps.select-panes]
 status = "blocked"
 detail = "The /panes open independently refused before it could present a target."
-source = "apps/duo-lab/app.contract:104:3"
+source = "apps/duo-lab/app.contract:298:27"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [web_reading.steps.lab-spacing]
 status = "blocked"
 detail = "No panes session reached the component edit. The typed row requires a literal test id and an authored number."
-source = "apps/duo-lab/app.contract:104:3; apps/duo-lab/arrangement.contract:31"
+source = "apps/duo-lab/app.contract:298:27; apps/duo-lab/arrangement.contract:31"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [web_reading.steps.undo-spacing]
 status = "blocked"
 detail = "No spacing edit was accepted or produced an inverse. The debug CLI has no undo verb."
-source = "apps/duo-lab/app.contract:104:3; cli/tables/operations.toml"
+source = "apps/duo-lab/app.contract:298:27; cli/tables/operations.toml"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [web_reading.steps.save-session]
 status = "blocked"
 detail = "No session had an accepted changeset to save. The debug CLI has no changeset save verb."
-source = "apps/duo-lab/app.contract:104:3; cli/tables/operations.toml"
+source = "apps/duo-lab/app.contract:298:27; cli/tables/operations.toml"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [web_reading.steps.reopen-session]
 status = "blocked"
 detail = "No saved changeset or Duo Lab web checkpoint was issued. The reopen operation takes a checkpoint."
-source = "apps/duo-lab/app.contract:104:3; cli/tables/operations.toml:1192"
+source = "apps/duo-lab/app.contract:298:27; cli/tables/operations.toml:1192"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [[step]]

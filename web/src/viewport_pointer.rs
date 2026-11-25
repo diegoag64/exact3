@@ -101,10 +101,7 @@ impl<'a> Inputs<'a> {
             .iter()
             .map(|row| {
                 if plan.type_(row.ty).fields.iter().all(|id| {
-                    matches!(
-                        plan.str(plan.field(id).name),
-                        "pointer" | "width" | "height"
-                    )
+                    crate::resource::sources::viewport_field(plan.str(plan.field(id).name))
                 }) && row.gate.is_empty()
                     && row.args.is_empty()
                     && row.each.is_empty()

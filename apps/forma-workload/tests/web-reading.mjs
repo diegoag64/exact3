@@ -34,9 +34,9 @@ function result(call) {
   return { ...call, ms: call.end - call.start };
 }
 
-function refusal(call, message) {
+function refusal(call, matches) {
   assert.notEqual(call.answer.verdict, 'pass', call.answer.verb);
-  const finding = call.answer.findings.find(f => f.message === message);
+  const finding = call.answer.findings.find(matches);
   assert(finding, JSON.stringify(call.answer.findings));
   return { ...result(call), refusal: finding.message };
 }
@@ -214,6 +214,7 @@ async function starter(dir, env, definition) {
 }
 
 const duoReading = workload.web_reading.duo_lab;
+const duoOpenPrefix = `${duoReading.open_refusal} [Diagnostic { id: ${JSON.stringify(duoReading.diagnostic)}, class: Finding, severity: Error, message: ${JSON.stringify(duoReading.refusal)},`;
 
 async function duo(dir, env) {
   const app = join(dir, 'duo-lab');
@@ -223,12 +224,13 @@ async function duo(dir, env) {
     const input = snapshot(app, files), opens = {};
     assert.deepEqual(input, duoReading.inputs);
     for (const url of new Set(workload.step.filter(s => s.app === 'duo-lab' && s.url).map(s => s.url))) {
-      opens[url] = refusal(await command(app, env, 'open', 'web', url), duoReading.open_refusal);
+      opens[url] = refusal(await command(app, env, 'open', 'web', url),
+        finding => finding.id === 'cli.host-unsupported' && finding.message.startsWith(duoOpenPrefix));
     }
     assert.deepEqual(snapshot(app, files), input);
     assert(Object.keys(opens).length > 0, 'Duo Lab has no declared route to open');
     const release = await command(app, env, '--static-web', 'build', '.', '--out', join(dir, 'duo-release'));
-    const { answer } = refusal(release, duoReading.refusal);
+    const { answer } = refusal(release, finding => finding.message === duoReading.refusal);
     const finding = answer.findings[0];
     const { file, line, column } = finding.range;
     assert.equal(finding.id, duoReading.diagnostic);

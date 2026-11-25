@@ -56,10 +56,10 @@ fn publish(
 #[test]
 fn viewport_unprovided_fields_and_embedded_mounts_are_refused() {
     let declarations = include_str!("fixtures/viewport/unprovided.contract");
-    for field in exact_runner::viewport::FIELDS
-        .iter()
-        .filter(|f| !["width", "height", "pointer"].contains(f))
-    {
+    for field in exact_runner::viewport::FIELDS.iter().filter(|f| {
+        !["width", "height", "pointer"].contains(f)
+            && !TOPOLOGY_FIELDS.iter().any(|(field, ..)| field == *f)
+    }) {
         let declaration = declarations
             .lines()
             .find(|line| line.trim_start().starts_with(&format!("{field}:")))
@@ -87,8 +87,11 @@ fn viewport_unprovided_fields_and_embedded_mounts_are_refused() {
             );
         }
     }
-    for field in ["width", "height"] {
-        let source = format!("shape Window\n  {field}: number\ncomponent App\n  resource viewport = exactViewport() as shape Window\n  view\n    text `${{viewport.{field}}}`\n");
+    for (field, ty, _) in [("width", "number", "390"), ("height", "number", "844")]
+        .into_iter()
+        .chain(TOPOLOGY_FIELDS)
+    {
+        let source = format!("shape Window\n  {field}: {ty}\ncomponent App\n  resource viewport = exactViewport() as shape Window\n  view\n    text `${{viewport.{field}}}`\n");
         let (_, result) = publish("embedded", &source, true, false);
         assert_ne!(result.exit_code, 0);
         assert!(result
@@ -420,6 +423,7 @@ fn unread_viewport_beside_fetch_costs_nothing_before_admission() {
 #[test]
 fn viewport_publication_pointer() {
     let repeated = eight_pointer_reads();
+    let topology = pointer_style_with_topology();
     let compare = POINTER
         .replace("  view\n", "  derive isCoarse = viewport.pointer == \"coarse\"\n  state answer = \"Unrecorded\"\n  action remember(coarse: bool)\n    answer = coarse ? \"coarse\" : \"other\"\n  view\n")
         .replace("text viewport.pointer", "text (isCoarse ? \"coarse\" : \"other\")")
@@ -434,10 +438,202 @@ fn viewport_publication_pointer() {
             ("pointer", POINTER),
             ("pointer-eight", repeated.as_str()),
             ("pointer-style", POINTER_STYLE),
+            ("pointer-style-topology", topology.as_str()),
             ("pointer-compare", compare.as_str()),
             ("pointer-refused", refused.as_str()),
         ] {
             emit(&format!("{name}{suffix}"), source, development);
         }
     }
+}
+
+const TOPOLOGY_DECLARATIONS: &str =
+    "  devicePosture: string\n  horizontalViewportSegments: number\n  verticalViewportSegments: number\n";
+
+fn pointer_style_with_topology() -> String {
+    POINTER_STYLE.replace(
+        "  pointer: string\n",
+        &format!("  pointer: string\n{TOPOLOGY_DECLARATIONS}"),
+    )
+}
+
+#[test]
+fn viewport_pointer_css_ignores_unread_topology() {
+    for fields in ["  devicePosture: string\n", TOPOLOGY_DECLARATIONS] {
+        let topology = POINTER_STYLE.replace(
+            "  pointer: string\n",
+            &format!("  pointer: string\n{fields}"),
+        );
+        // Keep the published source positions fixed when comparing executable bytes.
+        let padding = fields.replace(|c: char| c != '\n', " ");
+        let aligned = POINTER_STYLE.replace(
+            "  pointer: string\n",
+            &format!("  pointer: string\n{padding}"),
+        );
+        for development in [false, true] {
+            let html = |source| {
+                let (temp, result) = publish("pointer-style", source, false, development);
+                assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+                std::fs::read(temp.path().join("pointer-style/index.html")).unwrap()
+            };
+            let baseline = html(POINTER_STYLE);
+            let extended = html(&topology);
+            assert!(
+                development || !extended.windows(7).any(|bytes| bytes == b"<script"),
+                "an unread topology field adds activation script to pointer CSS"
+            );
+            assert!(
+            extended == html(&aligned),
+            "unread topology changes pointer CSS publication (dev={development}): {} vs {} bytes",
+            extended.len(),
+            baseline.len()
+        );
+            println!(
+                "pointer CSS, {} unread field(s), development={development}: {} -> {} bytes",
+                fields.lines().count(),
+                baseline.len(),
+                extended.len()
+            );
+        }
+    }
+}
+
+const TOPOLOGY_FIELDS: [(&str, &str, &str); 3] = [
+    ("devicePosture", "string", "continuous"),
+    ("horizontalViewportSegments", "number", "1"),
+    ("verticalViewportSegments", "number", "1"),
+];
+
+fn topology_source(fields: &[usize], size: usize, width: bool) -> String {
+    let mut source = String::from("shape Window\n");
+    if width {
+        source.push_str("  width: number\n");
+    }
+    for (id, (field, ty, _)) in TOPOLOGY_FIELDS.iter().enumerate() {
+        if fields.contains(&id) || fields.is_empty() {
+            source.push_str(&format!("  {field}: {ty}\n"));
+        }
+    }
+    source.push_str("component App\n  resource viewport = exactViewport() as shape Window\n  state rowLabel = \"Row\"\n  view\n    column\n");
+    if width {
+        source.push_str("      text `${viewport.width}` testId=\"width\"\n");
+    }
+    for &id in fields {
+        let (field, _, _) = TOPOLOGY_FIELDS[id];
+        source.push_str(&format!(
+            "      text `${{viewport.{field}}}` testId=\"{field}\"\n"
+        ));
+    }
+    source.push_str(
+        "      text \"function platformTopologyChanged(){platformChanged();}\" testId=\"marker\"\n",
+    );
+    if size != 0 {
+        source.push_str(&format!(
+            "      for i in range({size}) key=i\n        text rowLabel testId=\"row\"\n"
+        ));
+    }
+    source
+}
+
+#[test]
+fn viewport_topology_publication() {
+    let mut failures = Vec::new();
+    for development in [false, true] {
+        let mode = if development { "dev" } else { "release" };
+        for (case, fields, size) in [
+            ("posture", &[0][..], 0),
+            ("posture-only", &[0][..], 0),
+            ("horizontal", &[1][..], 0),
+            ("vertical", &[2][..], 0),
+            ("fold-eight", &[0, 1, 2][..], 8),
+            ("fold-sixty-four", &[0, 1, 2][..], 64),
+            ("width", &[][..], 0),
+            ("refused", &[0, 1, 2][..], 0),
+            ("presentation", &[0, 1, 2][..], 0),
+            ("compare", &[][..], 0),
+            ("gated-topology", &[][..], 0),
+        ] {
+            for two in [false, true] {
+                let away = if two {
+                    "  away \"/away\" render=build\n"
+                } else {
+                    ""
+                };
+                let width = case != "posture-only";
+                let mut view = topology_source(fields, size, width);
+                match case {
+                    "presentation" => view.push_str(concat!(
+                        "      if viewport.devicePosture == \"folded\"\n",
+                        "        text \"Folded pane\" testId=\"pane\"\n",
+                        "      else\n",
+                        "        text \"Flat pane\" testId=\"pane\"\n",
+                        "      text \"Topology style\" color=(viewport.horizontalViewportSegments > 1 ? \"red\" : \"blue\") testId=\"topology-style\"\n",
+                    )),
+                    "compare" => view.push_str(
+                        "      text (viewport.horizontalViewportSegments < 3 ? \"Below three\" : \"Three or more\") testId=\"comparison\"\n",
+                    ),
+                    "gated-topology" => {
+                        view.insert_str(0, "shape Measured\n  width: number\n");
+                        view = view.replace(
+                            "  state rowLabel = \"Row\"\n",
+                            "  resource measured = exactViewport() when viewport.devicePosture == \"folded\" as shape Measured\n",
+                        );
+                        view.push_str("      text `${measured.width}` testId=\"measured\"\n");
+                    }
+                    _ => {}
+                }
+                if case == "refused" {
+                    view = view.replace("  view\n", concat!(
+                        "  state allowed = false\n",
+                        "  state witness = \"Kept\"\n",
+                        "  state attempted = false\n",
+                        "  derive ratio = 100 / (not allowed and viewport.devicePosture == \"folded\" ? 0 : 2)\n",
+                        "  action fix\n    allowed = true\n",
+                        "  action abort\n    attempted = true\n    witness = `${100 / (allowed ? 1 : 0)}`\n",
+                        "  view\n",
+                    ));
+                    view.push_str(concat!(
+                        "      text `${ratio}` testId=\"ratio\"\n",
+                        "      text witness testId=\"witness\"\n",
+                        "      button press=fix testId=\"fix\"\n        text \"Allow\"\n",
+                        "      button press=abort testId=\"abort\"\n        text \"Abort\"\n",
+                    ));
+                }
+                let source = format!("routes nav\n  home \"/\" render=build\n{away}{view}");
+                let (temp, result) = publish("site", &source, false, development);
+                let name = format!("{case}-{mode}-{}", if two { 2 } else { 1 });
+                if result.exit_code != 0 {
+                    failures.push(format!("{name}: {:?}", result.findings));
+                    continue;
+                }
+                let read =
+                    |path| std::fs::read_to_string(temp.path().join("site").join(path)).unwrap();
+                let html = read("index.html");
+                let has_baked = |field, expected| {
+                    html.contains(&format!("data-testid=\"{field}\">{expected}</"))
+                };
+                for (field, _, expected) in fields
+                    .iter()
+                    .map(|i| TOPOLOGY_FIELDS[*i])
+                    .chain(width.then_some(("width", "number", "390")))
+                {
+                    if !has_baked(field, expected) {
+                        failures.push(format!("{name}: missing baked {field}={expected}"));
+                    }
+                }
+                if let Some(out) = std::env::var_os("EXACT_VIEWPORT_TOPOLOGY_OUTPUT") {
+                    let out = Path::new(&out);
+                    std::fs::write(out.join(format!("{name}.html")), html).unwrap();
+                    if two {
+                        std::fs::write(
+                            out.join(format!("{name}-away.html")),
+                            read("away/index.html"),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

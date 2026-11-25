@@ -726,15 +726,28 @@ node once: N array elements beside one scalar cost N+3 visits (11 and 67).
 Repeated traversal is refused even when its extra output is discarded. Native
 counters compile only in tests; browser counters exist only in test documents.
 
-Viewport resources provide only the standalone document's width and height.
+A standalone document can read `width`, `height`, `pointer`, `devicePosture`,
+`horizontalViewportSegments` and `verticalViewportSegments` from `exactViewport()`.
 The baked size is 390 × 844 CSS pixels, from the runner's default viewport.
+The baked posture and segment counts are `continuous`, 1 and 1. Browsers
+without posture or segment primitives report those same undivided viewport facts.
+Posture follows the Device Posture API or the `device-posture` media feature.
+Segment counts follow the columns and rows in `window.viewport.segments` or the
+corresponding viewport segment media features. Each fact subscribes only where
+the plan reads it. A viewport with the rectangle API alone checks its segment
+counts on resize, including when the API starts with a null answer. On restore
+from the back-forward cache the active watchers refresh before the carrier
+samples the resource.
 Activation carries the runner's settled resource values, including dormant
 placeholders, so adoption reproduces the snapshot before the first measured
 observation enters through the subscription door.
 
-Before the mount, a small script compares the page's size comparisons with their
-baked answers. If every read is a constant comparison, only changed answers hide
-the mount; arithmetic and displayed sizes compare the sizes themselves. The
+Before the mount, a small script compares painted viewport size, posture and
+segment reads with their baked answers. For a constant size comparison it
+compares the answer. Posture and segment reads compare the whole fact, including
+when the plan only compares it with a constant. A change to that fact can hide
+the snapshot before activation or deliver an active turn while the authored
+comparison still has the same answer. Other reads compare the fact itself. The
 screen-only rule uses visibility:hidden and preserves the snapshot's box. Its
 style lives in the head, outside the patcher's children. The first turn's return,
 an activation error, or a 1,000 ms timer removes the rule. Without script and in
@@ -752,8 +765,8 @@ and visits zero retained rows before repair. Timings accompany the counts;
 per-frame sampling, a row walk, duplicate turns and extra writes are refused.
 Release output contains none of these counters.
 
-Later slices restore insets, keyboard and segments separately, each with its own
-subscription. An embedded mount needs measurement with no layout feedback.
+Insets, the keyboard and segment rectangles each need their own slice.
+An embedded mount needs measurement with no layout feedback.
 Pure display branches on static arms can lower to @media on one DOM.
 
 A host's foreign siblings keep their position before retained list ranges.

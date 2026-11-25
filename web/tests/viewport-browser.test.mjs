@@ -559,11 +559,11 @@ async function changeTouch(page, send, enabled) {
  return value;
 }
 
-async function pointerAcceptance(host, native, seed = s => s, variants = ['pointer','pointer-eight','pointer-style','pointer-compare']) {
+async function pointerAcceptance(host, native, seed = s => s, variants = ['pointer','pointer-eight','pointer-style','pointer-style-topology','pointer-compare']) {
  const readings = [];
  for (const variant of variants) for (const development of [false, true]) for (const routes of ['', '-two']) {
   const name = variant + (development ? '-dev' : '') + routes;
-  const onlyStyle = variant === 'pointer-style', compared = variant === 'pointer-compare';
+  const onlyStyle = variant.startsWith('pointer-style'), compared = variant === 'pointer-compare';
   const shown = value => compared && value !== 'coarse' ? 'other' : value;
   const count = variant === 'pointer-eight' ? 8 : 1;
   for (const start of [native, 'coarse']) {

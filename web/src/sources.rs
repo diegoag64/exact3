@@ -4,6 +4,10 @@ use super::{quote, transactional, Checked};
 use crate::plan::Plan;
 use exact_plan::{TypeKind, TypesId};
 
+#[path = "viewport_topology.rs"]
+mod topology;
+pub(crate) use topology::paint_guard;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Form {
     Scalar(&'static str),
@@ -923,7 +927,7 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
     ))
 }
 
-/// The document size is the only platform resource this web slice provides.
+/// The viewport resource is answered by the standalone document.
 pub(crate) fn platform(plan: &Plan, row: &exact_plan::ResourcesRow) -> bool {
     plan.str(row.source) == exact_runner::viewport::SOURCE
 }
@@ -1020,12 +1024,20 @@ pub(crate) fn viewport_admit(
         }
         for field in plan.type_(row.ty).fields.iter() {
             let name = plan.str(plan.field(field).name);
-            if !matches!(name, "width" | "height" | "pointer") {
-                return Err((row.name, format!("viewport.{name} is not provided on the web yet; use width, height or pointer, or remove this field until its web slice is provided")));
+            if !viewport_field(name) {
+                return Err((
+                    row.name,
+                    format!(
+                        "viewport.{name} is not provided on the web yet; use width, height or pointer, or remove this field until its web slice is provided"
+                    ),
+                ));
             }
         }
     }
     Ok(())
+}
+pub(crate) fn viewport_field(name: &str) -> bool {
+    viewport_size(name).is_some() || name == "pointer" || topology::Field::named(name).is_some()
 }
 fn viewport_size(name: &str) -> Option<&'static str> {
     match name {
@@ -1052,14 +1064,26 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     let reads = exact_runner::viewport_reads::Reads::of(plan);
     for f in plan.type_(row.ty).fields.iter() {
         let name = plan.str(plan.field(f).name);
-        let read = match name {
-            "pointer" if reads.reads(name) => "platformPointerValue()",
-            "pointer" => "'fine'",
-            _ => viewport_size(name).ok_or_else(|| {
-                format!(
-                    "viewport.{name} is not provided on the web yet; use width, height or pointer"
-                )
-            })?,
+        let read = if let Some(field) = topology::Field::named(name) {
+            if reads.reads(name) {
+                field.read()
+            } else {
+                value(
+                    &exact_runner::viewport::Viewport::default()
+                        .field(name)
+                        .expect("admitted viewport fact"),
+                )?
+            }
+        } else {
+            match name {
+                "pointer" if reads.reads(name) => "platformPointerValue()",
+                "pointer" => "'fine'",
+                _ => viewport_size(name).ok_or_else(|| {
+                    format!(
+                        "viewport.{name} is not provided on the web yet; use width, height or pointer"
+                    )
+                })?,
+            }.to_owned()
         };
         values.push(read);
         names.push(name);
@@ -1068,7 +1092,7 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     for (index, name) in names.iter().enumerate().filter(|(_, n)| reads.reads(n)) {
         if let Some(media) = reads.media_for(name) {
             for m in media {
-                keys.push(viewport_comparison(&m, &format!("v[{index}]"))?);
+                keys.push(topology::viewport_comparison(&m, &format!("v[{index}]"))?);
             }
         } else {
             keys.push(format!("v[{index}]"));
@@ -1098,8 +1122,26 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
                 .collect::<Checked<Vec<_>>>()?;
             (format!("[{}]", values.join(",")), true)
         };
-    let value_valid = if let Some(index) = names.iter().position(|name| *name == "pointer") {
-        format!("v.every((n,i)=>i==={index}?n==='fine'||n==='coarse'||n==='none':Number.isInteger(n)&&n>=0)")
+    let fields = names
+        .iter()
+        .enumerate()
+        .filter_map(|(i, name)| topology::Field::named(name).map(|field| (i, field)))
+        .collect::<Vec<_>>();
+    let value_valid = if !fields.is_empty() {
+        let valid = fields.iter().fold(
+            "Number.isInteger(n)&&n>=0".to_owned(),
+            |tail, (i, field)| format!("i==={i}?{}:{tail}", field.valid("n")),
+        );
+        let valid = if let Some(i) = names.iter().position(|name| *name == "pointer") {
+            format!("i==={i}?n==='fine'||n==='coarse'||n==='none':{valid}")
+        } else {
+            valid
+        };
+        format!("v.every((n,i)=>{valid})")
+    } else if let Some(index) = names.iter().position(|name| *name == "pointer") {
+        format!(
+            "v.every((n,i)=>i==={index}?n==='fine'||n==='coarse'||n==='none':Number.isInteger(n)&&n>=0)"
+        )
     } else {
         "v.every(n=>Number.isInteger(n)&&n>=0)".into()
     };
@@ -1107,77 +1149,10 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
         "Array.isArray(v)&&v.length==={}&&{value_valid}",
         names.len()
     );
-    Ok(format!("{{platform:{{read:()=>[{body}],key:v=>{key},valid:v=>{validation}}},value:{initial},enabled:{enabled},pending:false,failed:false,failure:null,active:null,gate:()=>{gate}}}"))
+    Ok(format!(
+        "{{platform:{{read:()=>[{body}],key:v=>{key},valid:v=>{validation}}},value:{initial},enabled:{enabled},pending:false,failed:false,failure:null,active:null,gate:()=>{gate}}}"
+    ))
 }
-/// Hide the mount only while the measured answers differ from the snapshot.
-pub(crate) fn paint_guard(
-    plan: &Plan,
-    document: bool,
-    painted: Option<&exact_runner::viewport_reads::Reads>,
-) -> Checked<String> {
-    if !document {
-        return Err(
-            "an embedded mount does not measure itself yet; publish a standalone document".into(),
-        );
-    }
-    let all = exact_runner::viewport_reads::Reads::of(plan);
-    if crate::viewport_pointer::declared(plan) && !all.reads("width") && !all.reads("height") {
-        return Ok(String::new());
-    }
-    let reads = painted.unwrap_or(&all);
-    let baked = exact_runner::viewport::Viewport::default();
-    let mut differences = Vec::new();
-    let mut inputs = Vec::new();
-    for (field, size) in [("width", baked.width), ("height", baked.height)] {
-        if !reads.reads(field) {
-            continue;
-        }
-        let input = format!("v[{}]", inputs.len());
-        inputs.push(viewport_size(field).expect("admitted size"));
-        if let Some(media) = reads.media_for(field) {
-            for m in media {
-                differences.push(format!(
-                    "({})!=={}",
-                    viewport_comparison(&m, &input)?,
-                    m.holds(&baked)
-                ));
-            }
-        } else {
-            differences.push(format!("{input}!=={size}"));
-        }
-    }
-    let inputs = inputs.join(",");
-    let condition = if differences.is_empty() {
-        "false".into()
-    } else {
-        differences.join("||")
-    };
-    let guard = format!("<script>(()=>{{const root=document.currentScript.parentElement,guard=document.createElement('style');guard.dataset.exactViewportPending='';guard.textContent='@media screen{{body,body *{{visibility:hidden!important}}}}';const check=()=>{{const v=[{inputs}];if(!v.every(n=>Number.isInteger(n)&&n>=0))return;if({condition})document.head.append(guard);else guard.remove();}},reveal=()=>{{guard.remove();clearTimeout(timer);removeEventListener('resize',check);removeEventListener('error',reveal);delete root._viewportReveal;}},timer=setTimeout(reveal,1000);root._viewportReveal=reveal;addEventListener('error',reveal);addEventListener('resize',check);check();document.currentScript.remove();}})();</script>");
-
-    Ok(guard)
-}
-fn viewport_comparison(
-    media: &exact_runner::viewport_reads::Media,
-    input: &str,
-) -> Checked<String> {
-    use exact_plan::Opcode::*;
-    let op = match media.op {
-        Lt => "<",
-        Le => "<=",
-        Gt => ">",
-        Ge => ">=",
-        Eq => "===",
-        Ne => "!==",
-        _ => return Err("viewport comparison has no web operator; use a size comparison".into()),
-    };
-    let constant = match &media.constant {
-        exact_runner::viewport_reads::Constant::Number(v) => v.to_string(),
-        exact_runner::viewport_reads::Constant::Str(v) => quote(v),
-        exact_runner::viewport_reads::Constant::Bool(v) => v.to_string(),
-    };
-    Ok(format!("{input}{op}{constant}"))
-}
-
 fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String> {
     if !platforms(plan) {
         return Ok(runtime);
@@ -1188,31 +1163,61 @@ fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String> {
         "resources:resources.map(r=>({...r}))",
         "resources:resources.map(r=>({...r,...(r.platform?{platform:{...r.platform}}:{})}))",
     )?;
-    runtime = replace(&runtime, "if(hidden)return 'OwnerGone';if(entry.status!==", "if(entry.platform)return platformDeliver(entry,reply);if(hidden)return 'OwnerGone';if(entry.status!==")?;
+    runtime = replace(
+        &runtime,
+        "if(hidden)return 'OwnerGone';if(entry.status!==",
+        "if(entry.platform)return platformDeliver(entry,reply);if(hidden)return 'OwnerGone';if(entry.status!==",
+    )?;
     runtime = replace(
         &runtime,
         "function gates(){",
         "function gates(){platformReplay();",
     )?;
     if keyed(plan) {
-        runtime = replace(&runtime, "do{changed=false;", "do{changed=false;for(const i of platformRows){const row=resources[i],before=row.enabled;platformGate(row,forced.has(i));if(row.enabled!==before)changed=true;}")?;
+        runtime = replace(
+            &runtime,
+            "do{changed=false;",
+            "do{changed=false;for(const i of platformRows){const row=resources[i],before=row.enabled;platformGate(row,forced.has(i));if(row.enabled!==before)changed=true;}",
+        )?;
     } else {
         runtime = replace(
             &runtime,
             "r.enabled=enabled;r.pending=enabled;",
             "if(r.platform){platformGate(r,false);changed=true;continue;}r.enabled=enabled;r.pending=enabled;",
         )?;
-        runtime = replace(&runtime, "resources.forEach((r,index)=>{if(!r.enabled)", "resources.forEach((r,index)=>{if(r.platform){platformGate(r,forced.has(index));return;}if(!r.enabled)")?;
+        runtime = replace(
+            &runtime,
+            "resources.forEach((r,index)=>{if(!r.enabled)",
+            "resources.forEach((r,index)=>{if(r.platform){platformGate(r,forced.has(index));return;}if(!r.enabled)",
+        )?;
     }
     runtime.push_str(&platform_helpers(PLATFORM_RUNTIME, plan.facts.development)?);
     let pointer = crate::viewport_pointer::subscriber(plan);
-    let resize = pointer.as_ref().is_none_or(|pointer| pointer.resize);
+    let reads = exact_runner::viewport_reads::Reads::of(plan);
+    let topology = topology::Watches::new(&reads);
+    if topology.is_empty() {
+        runtime.push_str(PLATFORM_CHANGED);
+    } else {
+        // On restore the browser can update its facts after the pageshow task.
+        runtime.push_str("function platformChanged(restore){if(!r.isConnected)platformRetire();if(hidden)return;if(restore===true&&platformFrame!==null){cancelAnimationFrame(platformFrame);platformFrame=null;}if(platformFrame===null)platformFrame=requestAnimationFrame(()=>{if(restore===true&&r.isConnected){");
+        topology.refresh(&mut runtime);
+        runtime.push_str("}platformSample();});}\n");
+    }
+    let resize = if topology.is_empty() {
+        pointer.as_ref().is_none_or(|pointer| pointer.resize)
+    } else {
+        reads.reads("width") || reads.reads("height")
+    };
     runtime.push_str("r._viewportReveal?.();");
     if resize {
         runtime.push_str("addEventListener('resize',platformChanged);");
     }
     if let Some(pointer) = &pointer {
         runtime.push_str(&pointer.install);
+    }
+    topology.install(&mut runtime, "platformTopologyChanged");
+    if !topology.is_empty() {
+        runtime.push_str("function platformTopologyChanged(){platformChanged();}");
     }
     runtime.push_str(PLATFORM_RETIRE);
     if plan.facts.development {
@@ -1224,7 +1229,12 @@ fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String> {
     if pointer.is_some() {
         runtime.push_str("for(const [,list]of platformPointer)list.removeEventListener('change',platformChanged);");
     }
+    topology.close(&mut runtime);
     runtime.push_str(PLATFORM_LIFETIME);
+    if !topology.is_empty() {
+        runtime.push_str("true");
+    }
+    runtime.push_str(PLATFORM_LIFETIME_END);
     runtime = replace(
         &runtime,
         "putBack(saved);forced.clear();",
@@ -1271,12 +1281,13 @@ const platformCapability=Object.freeze({session,generation,owner,ticket:++ticket
 function platformDeliver(entry,reply){if(!r.isConnected)platformRetire();if(hidden||entry.status!=='Subscribed')return 'OwnerGone';if(!Number.isSafeInteger(reply.sequence)||reply.sequence<=entry.sequence)return 'StaleSequence';if(!Array.isArray(reply.values)||reply.values.some(v=>!Array.isArray(v)||v.length!==2||!platformIndices.has(v[0])))return 'WrongResource';if(reply.values.some(([i,v])=>!resources[i].platform.valid(v)))return 'Shape';if(!reply.values.length&&!reply.first)return 'Accepted';platformSequence=Math.max(platformSequence,reply.sequence);for(const [i,value]of reply.values){platformLatest.set(i,value.slice());platformAttempted.set(i,resources[i].platform.key(value));}return turn(()=>{});}
 function platformFirst(){platformSample(true);}
 function platformSample(first=false){platformFrame=null;if(!r.isConnected)platformRetire();if(hidden)return;const values=[];for(const index of platformRows){const row=resources[index];if(!row.enabled&&!first)continue;const value=platformRead(row);if(!row.platform.valid(value))continue;platformLatest.set(index,value);if(first||row.platform.key(value)!==platformAttempted.get(index))values.push([index,value]);}if(first||values.length)complete(platformCapability,{first,kind:'Platform',sequence:++platformSequence,values});}
-function platformChanged(){if(!r.isConnected)platformRetire();if(!hidden&&platformFrame===null)platformFrame=requestAnimationFrame(()=>platformSample());}
 "#;
+const PLATFORM_CHANGED: &str = "function platformChanged(){if(!r.isConnected)platformRetire();if(!hidden&&platformFrame===null)platformFrame=requestAnimationFrame(()=>platformSample());}\n";
 const PLATFORM_RETIRE: &str = "
 function platformRetire(){if(platformEntry.status==='OwnerGone')return;hidden=true;platformEntry.status='OwnerGone';if(platformFrame!==null)cancelAnimationFrame(platformFrame);platformFrame=null;";
 const PLATFORM_LIFETIME: &str = r#"removeEventListener('pagehide',platformPageHide);removeEventListener('pageshow',platformPageShow);r.removeEventListener('exact-retire',platformRetire);if(wake!==null)clearTimeout(wake);wake=null;for(const entry of book.values())if(entry.status==='Pending'){entry.status='OwnerGone';entry.controller.abort();}}
-const platformPageHide=event=>{if(!event.persisted)platformRetire();},platformPageShow=event=>{if(event.persisted)platformChanged();};
+const platformPageHide=event=>{if(!event.persisted)platformRetire();},platformPageShow=event=>{if(event.persisted)platformChanged("#;
+const PLATFORM_LIFETIME_END: &str = r#");};
 addEventListener('pagehide',platformPageHide);addEventListener('pageshow',platformPageShow);r.addEventListener('exact-retire',platformRetire);
 "#;
 
