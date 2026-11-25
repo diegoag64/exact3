@@ -19,6 +19,83 @@ use exact_plan::{BindingKind, Opcode, Stdlib};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
 
+#[test]
+fn interpolated_lengths_check_each_reachable_string_once() {
+    fn examined(parts: usize, shared: bool, equal: bool) -> Vec<String> {
+        use std::fmt::Write;
+        let mut source = "component Lengths\n  state flag = false\n".to_owned();
+        let mut text = "calc(10px".to_owned();
+        for i in 0..parts {
+            let flag = if shared {
+                "flag".into()
+            } else {
+                let flag = format!("flag{i}");
+                writeln!(source, "  state {flag} = false").unwrap();
+                flag
+            };
+            let no = if equal { 1 } else { 0 };
+            writeln!(
+                source,
+                "  derive part{i} = {flag} ? \" + 1px\" : \" + {no}px\""
+            )
+            .unwrap();
+            write!(text, "${{part{i}}}").unwrap();
+        }
+        writeln!(source, "  view\n    box width=`{text})`").unwrap();
+        let compiled = contract::compile(&source).unwrap();
+        let plan = crate::plan::Plan::new(&compiled);
+        let code = plan
+            .bindings
+            .iter()
+            .find(|b| b.kind == BindingKind::Style && b.id == exact_kernel::StyleId::Width as u16)
+            .unwrap()
+            .expr;
+        let mut scope = super::expr::Scope::default();
+        scope.dimension_strings = true;
+        let mut values = Vec::new();
+        super::expr::finite(&plan, code, &scope, &mut |value| {
+            let text = value.as_str().unwrap();
+            values.push(text.to_owned());
+            Ok(super::resource::quote(text))
+        })
+        .unwrap();
+        values
+    }
+
+    let within = |values: &[String], alternatives| {
+        assert_eq!(values.len(), alternatives, "length alternatives examined");
+        assert_eq!(
+            values
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            alternatives
+        );
+    };
+    for parts in [1, 8] {
+        let started = std::time::Instant::now();
+        let shared = examined(parts, true, false);
+        let elapsed = started.elapsed();
+        within(&shared, 2);
+        within(&examined(parts, true, true), 1);
+        eprintln!(
+            "INTERPOLATION shared parts={parts} examined={} elapsed_us={}",
+            shared.len(),
+            elapsed.as_micros()
+        );
+    }
+    let started = std::time::Instant::now();
+    let separate = examined(8, false, false);
+    let elapsed = started.elapsed();
+    assert_eq!(separate.len(), 256);
+    assert!(std::panic::catch_unwind(|| within(&separate, 2)).is_err());
+    eprintln!(
+        "INTERPOLATION seed examined={} bound=2 elapsed_us={}",
+        separate.len(),
+        elapsed.as_micros()
+    );
+}
+
 /// The row a case exercises.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Of {

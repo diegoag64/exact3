@@ -550,6 +550,7 @@ fn prepare_inner(
     if options.fragment.is_none() {
         census.pointer = viewport_pointer::lower(&mut compiled);
     }
+    let pointer_local_insets = projection::styles::reads_local_inset(&census.pointer.css);
     resource::sources::omit_unread_viewport(&mut compiled);
     let app_data_wasm_sha256 = match app_data::specialize(&mut compiled, map, &app, &manifest)? {
         Some(app_data::Input::TypeScript(bytes)) => {
@@ -613,13 +614,13 @@ fn prepare_inner(
     inputs.extend(external_inputs);
     let literal_mode =
         !options.development && options.fragment.is_none() && window_mode::bare(&plan).is_some();
-    let shadow_candidate = resource::has_live_shadow(&plan);
+    let style_candidate = resource::has_live_style(&plan);
     admission::admit(
         &plan,
         map,
         &app,
         snapshot.is_some(),
-        shadow_candidate,
+        style_candidate,
         census,
     )?;
     let viewport_meta = projection::props::viewport_meta(&plan, options.fragment.is_some())
@@ -915,7 +916,7 @@ fn prepare_inner(
                     &routes,
                     census,
                     options.development || activates && base_live,
-                    shadow_candidate && (options.development || activates && snapshot.is_none()),
+                    style_candidate && (options.development || activates && snapshot.is_none()),
                 )
             })
             .map_err(|mut d| {
@@ -990,7 +991,20 @@ fn prepare_inner(
                 tabs_by_document.get(file).copied(),
             );
         }
-        let layout_css = census.layout_defaults.css() + &mode_css + &census.pointer.css;
+        use projection::styles::{html_css, local_insets, HtmlCss};
+        let mut layout_css = census.layout_defaults.css()
+            + html_css(&mode_css, HtmlCss::StyleElement).as_ref()
+            + html_css(&census.pointer.css, HtmlCss::StyleElement).as_ref();
+        if census.local_insets || pointer_local_insets {
+            local_insets(
+                &mut layout_css,
+                if options.fragment.is_some() {
+                    ":scope"
+                } else {
+                    ":root"
+                },
+            );
+        }
         let covering = if page.covered {
             output::COVERING_CSS
         } else {
@@ -1149,11 +1163,11 @@ fn prepare_inner(
                 .map_err(|e| refusal(diagnostic::IO, e.to_string(), "Rebuild the site"))?,
         );
     }
-    if shadow_candidate && snapshot.is_none() && !base_live && !census.live_shadow {
+    if style_candidate && snapshot.is_none() && !base_live && !census.live_style {
         admission::admit_static(&plan, map, &app, census)?;
     }
     if census.refusals.is_empty() {
-        census.finish(&plan, base_live || census.live_shadow)?;
+        census.finish(&plan, base_live || census.live_style)?;
     }
     let mut warnings: Vec<_> = readonly_sites
         .into_iter()

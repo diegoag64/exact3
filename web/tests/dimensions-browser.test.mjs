@@ -1,0 +1,391 @@
+import {afterAll, beforeAll, expect, test} from 'bun:test';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {resolve} from 'node:path';
+import {cdpBrowser} from '../../tools/browser/launch.mjs';
+import {fixtureReady} from './support/browser.mjs';
+
+const root = resolve(import.meta.dir, '../..');
+const modes = ['release', 'development'];
+const shells = ['standalone', 'scroller', 'one-route', 'two-routes'];
+const feature = {orientation:'vertical', offset:480, maskLength:40};
+const metrics = {width:1000, height:800, deviceScaleFactor:1, mobile:false, displayFeature:feature};
+const insets = {top:11, right:13, bottom:17, left:19};
+let temp, browser, server, matrix, bindings, reviews;
+const documents = new Map();
+
+beforeAll(async () => {
+  temp = mkdtempSync(resolve(tmpdir(), 'exact-dimensions-'));
+  const matrixPath = resolve(temp, 'matrix.json'), bindingsPath = resolve(temp, 'bindings.json');
+  const reviewsPath = resolve(temp, 'reviews.json');
+  const child = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-static-web', '--test', 'dimensions', '--', '--nocapture'], {
+    cwd:root, env:{...process.env, EXACT_DIMENSION_MATRIX:matrixPath, EXACT_DIMENSION_BINDINGS:bindingsPath, EXACT_DIMENSION_REVIEWS:reviewsPath},
+    stdout:'inherit', stderr:'inherit',
+  });
+  expect(await child.exited, 'generated dimension publications').toBe(0);
+  matrix = JSON.parse(readFileSync(matrixPath, 'utf8'));
+  bindings = JSON.parse(readFileSync(bindingsPath, 'utf8'));
+  reviews = JSON.parse(readFileSync(reviewsPath, 'utf8'));
+  server = Bun.serve({port:0, fetch(request) {
+    const html = documents.get(new URL(request.url).pathname);
+    return new Response(html, {
+      status:html === undefined ? 404 : 200,
+      headers:{'content-type':'text/html; charset=utf-8', 'cache-control':'no-store'},
+    });
+  }});
+  browser = await cdpBrowser({args:['--hide-scrollbars']});
+}, 120000);
+
+afterAll(async () => {
+  await browser?.close();
+  server?.stop(true);
+  if (temp) rmSync(temp, {recursive:true, force:true});
+});
+
+async function page(html, check, cold = false, geometry = metrics) {
+  const path = '/';
+  documents.set(path, html);
+  const {targetId, sessionId} = await browser.page();
+  const send = (method, params = {}) => browser.cdp.send(method, params, sessionId);
+  const evaluate = async expression => {
+    const result = await send('Runtime.evaluate', {expression, returnByValue:true, awaitPromise:true});
+    if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails));
+    return result.result.value;
+  };
+  try {
+    await send('Page.enable');
+    await send('Emulation.setDeviceMetricsOverride', geometry);
+    await send('Emulation.setSafeAreaInsetsOverride', {insets});
+    await send('Emulation.setScriptExecutionDisabled', {value:cold});
+    await send('Page.addScriptToEvaluateOnNewDocument', {source:`
+      globalThis.errors=[];
+      addEventListener('error',e=>errors.push(e.message));
+      globalThis.dimensionWork=0;
+    `});
+    await send('Page.navigate', {url:new URL(path, server.url).href});
+    await fixtureReady({evaluate}, path, "document.readyState==='complete' && !!document.querySelector('[data-testid=holder]')");
+    return await check(evaluate, send);
+  } finally {
+    documents.delete(path);
+    await browser.cdp.send('Target.closeTarget', {targetId});
+  }
+}
+
+function computed(probes) {
+  const holder = document.querySelector('[data-testid=holder]');
+  holder.style.position = 'relative';
+  holder.style.display = 'block';
+  // Some properties keep their percentage in computed CSS. Resolve that
+  // computed value against the same definite basis with a native inset probe.
+  const ruler = document.createElement('div');
+  ruler.style.cssText = 'position:absolute;width:0;height:0;padding:0;border:0;';
+  holder.appendChild(ruler);
+  const values = probes.map(({id, css}) => {
+    const node = document.querySelector('[data-testid="' + id + '"]');
+    if (!node) return {id, value:'missing'};
+    if (node instanceof HTMLElement) node.style.position = 'absolute';
+    const value = getComputedStyle(node).getPropertyValue(css);
+    if (/^-?(\d*\.)?\d+px$/.test(value)) return {id, value, pixels:parseFloat(value)};
+    ruler.style.left = '';
+    ruler.style.left = value;
+    return {id, value, pixels:ruler.style.left && value !== 'auto'
+      ? ruler.getBoundingClientRect().left - holder.getBoundingClientRect().left : null};
+  });
+  ruler.remove();
+  return values;
+}
+
+function differences(probes, values) {
+  return probes.flatMap(({id, pixels}, i) => {
+    const got = values[i];
+    if (typeof got?.pixels === 'number' && Math.abs(got.pixels - pixels) < 0.06) return [];
+    return [id + ': expected ' + pixels + 'px, observed ' + JSON.stringify(got)];
+  });
+}
+
+function once(source, anchor, replacement) {
+  const matches = source.split(anchor).length - 1;
+  expect(matches, 'dimension seed has one anchor: ' + anchor).toBe(1);
+  return source.replace(anchor, replacement);
+}
+
+async function matrixValues(html, probes) {
+  return page(html, e => readMatrix(e, probes), true);
+}
+
+const readMatrix = (e, probes) => e('(' + computed + ')(' + JSON.stringify(probes) + ')');
+const settle = e => e('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))');
+const click = (e, id) => e(`document.querySelector('[data-testid="${id}"]').click()`);
+const read = e => e(`[...document.querySelectorAll('[data-testid^="row-"]')].map(n=>parseFloat(getComputedStyle(n).paddingLeft))`);
+const widths = e => e(`[...document.querySelectorAll('[data-testid^="row-"]')].map(n=>parseFloat(getComputedStyle(n).width))`);
+const activity = e => e('({writes:styleWrites,evaluations:dimensionWork})');
+const reset = e => e('styleWrites.length=dimensionWork=0');
+
+function countDimensions(html) {
+  const factories = [...html.matchAll(/function (j\d+)\(([^)]*)\)\{([^{}]*)\}/g)];
+  for (const declaration of ['"padding-left:min(', '"width:240px;"']) {
+    const matches = factories.filter(([, , , body]) => body.includes(declaration));
+    expect(matches, 'one bound length evaluator for ' + declaration).toHaveLength(1);
+    const [, name, args] = matches[0];
+    const start = `function ${name}(${args}){`;
+    html = once(html, start,
+      `${start}globalThis.dimensionWork++;globalThis.repeatDimension=()=>${name}(${args});`);
+  }
+  return html;
+}
+
+async function observe(e) {
+  await e(`{
+    globalThis.styleWrites = [];
+    const observer = new MutationObserver(records=>styleWrites.push(...records.map(({target})=>target.dataset.testid)));
+    for (const node of document.querySelectorAll('[data-testid^="row-"]')) observer.observe(node,{attributes:true,attributeFilter:['style']});
+  }`);
+}
+
+async function turn(e, id) {
+  await reset(e);
+  const start = performance.now();
+  await click(e, id);
+  await settle(e);
+  return {...await activity(e), ms:performance.now() - start};
+}
+
+function assertWrites(turn, expected) {
+  expect(turn.writes, 'style attribute assignments on nodes with changed bound lengths').toEqual(expected);
+}
+
+function assertIdle(observed, event) {
+  assertWrites(observed, []);
+  expect(observed.evaluations, `bound length evaluations on ${event}`).toBe(0);
+}
+
+async function idle(e, event, change) {
+  await reset(e);
+  const start = performance.now();
+  await change?.();
+  await settle(e);
+  assertIdle(await activity(e), event);
+  return (performance.now() - start).toFixed(1);
+}
+
+for (const mode of modes) {
+  test(`${mode} schema dimensions agree with the kernel in Chromium`, async () => {
+    let accepted = 0;
+    const mismatch = [];
+    for (const {form, html, probes} of matrix[mode]) {
+      accepted += probes.length;
+      mismatch.push(...differences(probes, await matrixValues(html, probes)));
+      if (form === 'segment') {
+        expect(html).toContain('env(viewport-segment-left 1 0)');
+      }
+      expect(html.includes('--exact-safe-area-inset-left:env(')).toBe(form === 'local');
+    }
+    expect(accepted).toBeGreaterThanOrEqual(400);
+    expect(mismatch).toEqual([]);
+    console.info(`DIMENSION_CHROMIUM ${mode} accepted=${accepted}`);
+  }, 120000);
+
+  test(`${mode} pointer dimensions stay within the stylesheet and authored elements`, async () => {
+    await page(reviews[`${mode}-pointer`], async e => {
+      expect(await e("[...document.querySelector('[data-testid=holder]').children].map(n=>n.dataset.testid)"))
+        .toEqual(['comment','string','tokens','attribute','pointer-inset']);
+      expect(await e("document.body.querySelectorAll('*:not(script)').length")).toBe(6);
+      expect(await e("document.querySelector('style').textContent.includes('<probe>')")).toBe(false);
+      expect(await e("document.querySelector('[data-testid=attribute]').getAttribute('style').includes('<probe>')")).toBe(true);
+      expect(await e("document.querySelector('style').textContent.includes('--exact-safe-area-inset-left:env(')")).toBe(true);
+    });
+  });
+
+  test(`${mode} an undefined viewport segment uses a percentage of the document height`, async () => {
+    const {displayFeature, ...oneSegment} = metrics;
+    const height = e => e("document.querySelector('[data-testid=holder]').getBoundingClientRect().height");
+    const document = reviews[`${mode}-percent`];
+    expect(await page(document, height, true, oneSegment)).toBe(400);
+    expect(await page(document, height, true)).toBe(800);
+  });
+
+  const readWidth = (e, id) => e(`document.querySelector('[data-testid=${id}]')?.getBoundingClientRect().width ?? null`);
+
+  test(`${mode} an initially hidden bound length agrees with a fresh publication`, async () => {
+    const width = e => readWidth(e, 'hidden-length');
+    const closed = reviews[`${mode}-hidden-false`], open = reviews[`${mode}-hidden-true`];
+    const coldClosed = await page(closed, width, true);
+    const coldOpen = await page(open, width, true);
+    const coldWide = await page(reviews[`${mode}-hidden-wide`], width, true);
+    expect([coldClosed, coldOpen, coldWide]).toEqual([null, 30, 70]);
+    for (const [document, initial, next] of [[closed, coldClosed, coldOpen], [open, coldOpen, coldClosed]]) {
+      await page(document, async e => {
+        expect(await width(e)).toBe(initial);
+        await click(e, 'reveal');
+        expect(await width(e)).toBe(next);
+        if (next === null) await click(e, 'reveal');
+        await click(e, 'resize');
+        expect(await width(e)).toBe(coldWide);
+        await click(e, 'reveal');
+        expect(await width(e)).toBe(coldClosed);
+        await click(e, 'reveal');
+        expect(await width(e)).toBe(coldWide);
+        expect(await e('errors')).toEqual([]);
+      });
+    }
+  });
+
+  test(`${mode} shared interpolation choices agree with both cold publications`, async () => {
+    const width = e => readWidth(e, 'shared-length');
+    for (const count of [1, 8]) {
+      const first = reviews[`${mode}-shared-${count}-false`];
+      const second = reviews[`${mode}-shared-${count}-true`];
+      const coldFirst = await page(first, width, true);
+      const coldSecond = await page(second, width, true);
+      expect([coldFirst, coldSecond]).toEqual([20, 10 + count]);
+      await page(first, async e => {
+        expect(await width(e)).toBe(coldFirst);
+        await click(e, 'toggle');
+        expect(await width(e)).toBe(coldSecond);
+        await click(e, 'toggle');
+        expect(await width(e)).toBe(coldFirst);
+        expect(await e('errors')).toEqual([]);
+      });
+    }
+  });
+
+  test(`${mode} precedence and raw inset seeds fail their computed-value checks`, async () => {
+    for (const [form, id, name, css] of [
+      ['gutter','width-gutter','width','max(0px, calc(100% - 480px / 2))'],
+      ['safe','width-safe','width','calc(env(-exact-safe-area-corners-inset-top) + 8px)'],
+    ]) {
+      const fixture = matrix[mode].find(row => row.form === form);
+      const probes = fixture.probes.filter(probe => probe.id === id);
+      expect(probes).toHaveLength(1);
+      const declaration = fixture.html.match(new RegExp(`data-testid="${id}"[^>]*style="[^"]*"`))?.[0]
+        ?? fixture.html.match(new RegExp(`style="[^"]*"[^>]*data-testid="${id}"`))?.[0];
+      expect(declaration).toBeDefined();
+      const authored = declaration.match(new RegExp(`(?:[;" ])(${name}:[^;"]+)`))?.[1];
+      expect(authored).toBeDefined();
+      const seeded = once(fixture.html, declaration, once(declaration, authored, name + ':' + css));
+      const failures = differences(probes, await matrixValues(seeded, probes));
+      expect(failures).toEqual([expect.stringContaining(id + ': expected ')]);
+      console.info(`DIMENSION_SEED ${mode} ${form} ${failures[0]}`);
+    }
+  }, 60000);
+
+  test(`${mode} each schema dimension accepts a bound interpolation`, async () => {
+    const initial = bindings[`${mode}-schema-false`], fresh = bindings[`${mode}-schema-true`];
+    expect(initial.probes.length).toBeGreaterThanOrEqual(43);
+    const cold = await matrixValues(initial.html, initial.probes);
+    const rebuilt = await matrixValues(fresh.html, fresh.probes);
+    expect(differences(initial.probes, cold)).toEqual([]);
+    expect(differences(fresh.probes, rebuilt)).toEqual([]);
+    await page(initial.html, async e => {
+      expect(await readMatrix(e, initial.probes)).toEqual(cold);
+      await click(e, 'toggle');
+      await settle(e);
+      expect(await readMatrix(e, fresh.probes)).toEqual(rebuilt);
+    });
+    console.info(`DIMENSION_BOUND_CHROMIUM ${mode} rows=${initial.probes.length}`);
+  }, 60000);
+
+  for (const shell of shells) for (const n of [8,64]) {
+    test(`${mode} ${shell} ${n} retained rows write only nodes with changed lengths`, async () => {
+      const initial = bindings[`${mode}-${shell}-${n}-false`];
+      const rebuilt = await page(bindings[`${mode}-${shell}-${n}-true`], read, true);
+      const cold = await page(initial, read, true);
+      expect(cold).toEqual([27, ...Array(n - 1).fill(29)]);
+      expect(rebuilt).toEqual([60, ...Array(n - 1).fill(29)]);
+      await page(countDimensions(initial), async (e, send) => {
+        expect(await read(e)).toEqual(cold);
+        expect(await e("document.querySelector('[data-testid=marker]').textContent")).toBe('authored env( and calc(');
+        await observe(e);
+        const changed = await turn(e, 'toggle');
+        expect(await read(e)).toEqual(rebuilt);
+        assertWrites(changed, ['row-0']);
+        expect(changed.evaluations).toBeGreaterThan(0);
+        expect(changed.evaluations).toBeLessThanOrEqual(n);
+        const stretched = await turn(e, 'stretch');
+        expect(await widths(e)).toEqual([240, ...Array(n - 1).fill(200)]);
+        expect(await read(e)).toEqual(rebuilt);
+        assertWrites(stretched, ['row-0']);
+        expect(stretched.evaluations).toBeGreaterThan(0);
+        expect(stretched.evaluations).toBeLessThanOrEqual(n);
+        const quiet = await turn(e, 'quiet');
+        expect(await read(e)).toEqual(rebuilt);
+        expect(await e("document.querySelector('[data-testid=turns]').textContent")).toBe('1');
+        assertWrites(quiet, []);
+        expect(quiet.evaluations).toBeLessThanOrEqual(n);
+        const refused = await turn(e, 'refuse');
+        expect(await read(e)).toEqual(rebuilt);
+        expect(await e("document.querySelector('[data-testid=turns]').textContent")).toBe('1');
+        assertWrites(refused, []);
+        await reset(e);
+        const dropStart = performance.now();
+        await e(`{
+          const button=document.querySelector('[data-testid=toggle]');
+          const parent=button.parentNode, next=button.nextSibling;
+          button.remove();
+          button.click();
+          parent.insertBefore(button,next);
+        }`);
+        await settle(e);
+        expect(await read(e)).toEqual(rebuilt);
+        assertIdle(await activity(e), 'dropped dispatch');
+        const droppedMs = (performance.now() - dropStart).toFixed(1);
+        const geometryMs = {frame:await idle(e, 'animation frame')};
+        if (shell === 'scroller') {
+          geometryMs.scroll = await idle(e, 'scroll', async () => {
+            const scrolled = await e("(()=>{const node=document.querySelector('[data-testid=holder]');node.scrollTop=150;return node.scrollTop})()");
+            expect(scrolled).toBeGreaterThan(0);
+          });
+        }
+        geometryMs.resize = await idle(e, 'resize', () => send('Emulation.setDeviceMetricsOverride', {...metrics,width:1100}));
+        geometryMs.inset = await idle(e, 'inset change', () => send('Emulation.setSafeAreaInsetsOverride', {insets:{...insets,left:37}}));
+        expect(await read(e)).toEqual([60, ...Array(n-1).fill(47)]);
+        expect(await e('errors')).toEqual([]);
+        console.info(`DIMENSION_COST ${mode} ${shell} N=${n} writes/evals padding=${changed.writes.length}/${changed.evaluations} (${changed.ms.toFixed(1)} ms) width=${stretched.writes.length}/${stretched.evaluations} (${stretched.ms.toFixed(1)} ms) quiet=${quiet.writes.length}/${quiet.evaluations} (${quiet.ms.toFixed(1)} ms) refused=${refused.writes.length}/${refused.evaluations} (${refused.ms.toFixed(1)} ms) dropped=0/0 (${droppedMs} ms) geometry=0/0 ${JSON.stringify(geometryMs)} ms`);
+      });
+    }, 60000);
+  }
+
+  for (const n of [8,64]) {
+    test(`${mode} ${n} retained rows reject a lost write and repeated writes`, async () => {
+      const initial = bindings[`${mode}-standalone-${n}-false`];
+      const anchor = 'for(const [name,value]of Object.entries(row.attrs)){';
+      const rowStyle = "name==='style'&&row.attrs['data-testid']?.startsWith('row-')";
+      const missed = once(initial, anchor, anchor +
+        `if(${rowStyle}&&row.attrs['data-testid']==='row-0'&&!String(value).includes('env(safe-area-inset-left)'))continue;`);
+      await page(missed, async e => {
+        expect((await read(e))[0]).toBe(27);
+        await observe(e);
+        const changed = await turn(e, 'toggle');
+        expect((await read(e))[0]).toBe(27);
+        expect(() => assertWrites(changed, ['row-0'])).toThrow('style attribute assignments');
+        expect(await e('errors')).toEqual([]);
+        console.info(`DIMENSION_SEED ${mode} N=${n} dropped write kept 27px instead of 60px`);
+      });
+      const excess = once(initial, anchor, anchor + `if(${rowStyle})node.setAttribute('style',node.getAttribute('style'));`);
+      await page(excess, async e => {
+        await observe(e);
+        const quiet = await turn(e, 'quiet');
+        expect(await e("document.querySelector('[data-testid=turns]').textContent")).toBe('1');
+        console.info(`DIMENSION_SEED ${mode} N=${n} unchanged turn wrote ${quiet.writes.length} lengths`);
+        expect(quiet.writes).toHaveLength(n);
+        expect(() => assertWrites(quiet, [])).toThrow('style attribute assignments');
+        expect(await e('errors')).toEqual([]);
+      });
+      const repeated = once(countDimensions(initial), '})();</script>',
+        'addEventListener("resize",()=>globalThis.repeatDimension());})();</script>');
+      await page(repeated, async (e, send) => {
+        await observe(e);
+        await turn(e, 'toggle');
+        await reset(e);
+        await send('Emulation.setDeviceMetricsOverride', {...metrics,width:1100});
+        await settle(e);
+        const observed = await activity(e);
+        expect(observed.writes).toEqual([]);
+        expect(observed.evaluations).toBeGreaterThan(0);
+        expect(() => assertIdle(observed, 'resize')).toThrow('bound length evaluations on resize');
+        expect(await e('errors')).toEqual([]);
+        console.info(`DIMENSION_SEED ${mode} N=${n} resize evaluated ${observed.evaluations} lengths and wrote zero`);
+      });
+    }, 60000);
+  }
+}

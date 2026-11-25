@@ -26,7 +26,7 @@ pub(crate) struct Census {
     pub(crate) session_selection: bool,
     pub(crate) visit_excluded: crate::visit_writes::Excluded,
     pub emitted_live: bool,
-    pub live_shadow: bool,
+    pub live_style: bool,
     pub refusals: BTreeMap<(String, String), exact_diag::Diagnostic>,
     pub native: bool,
     pub fragment_mode: Option<String>,
@@ -36,6 +36,7 @@ pub(crate) struct Census {
     pub selections: crate::provenance::Selections,
     pub styles: BTreeMap<usize, String>,
     pub root_height: bool,
+    pub local_insets: bool,
     pub paired_paint: bool,
     pub mounted_shadows: BTreeSet<usize>,
     pub literal_window: Option<u32>,
@@ -222,14 +223,31 @@ impl Census {
     pub fn handler_count(&self, plan: &Plan, count: usize) -> Result<(), String> {
         let recorded = self
             .emitted
-            .keys()
-            .filter(|k| k.starts_with("handler "))
+            .iter()
+            .filter(|(k, classes)| k.starts_with("handler ") && !classes.contains("build"))
             .count();
         let planned = if plan.facts.route_arms.is_some() {
             crate::regions::handler_count(plan)
         } else {
             plan.handlers.len()
         };
+        let dead = if crate::bindings::dead_length_arms(plan).is_empty() {
+            0
+        } else {
+            plan.nodes
+                .iter()
+                .filter(|n| {
+                    crate::bindings::dead_length_site(plan, n)
+                        && crate::regions::included(plan, n.parent, n.arm)
+                })
+                .flat_map(|n| n.handlers.iter())
+                .filter(|id| {
+                    plan.facts.cold_region.is_none()
+                        || plan.handler(*id).event != exact_plan::EventKind::Navigate
+                })
+                .count()
+        };
+        let planned = planned - dead;
         if count == recorded && count == planned {
             Ok(())
         } else {
@@ -254,11 +272,17 @@ impl Census {
     pub fn plan(&mut self, plan: &Plan) {
         self.visit_excluded.take();
         for node in plan.nodes.iter() {
-            for id in node.handlers.iter() {
-                self.want(format!("handler {}", id.0));
-            }
-            for id in node.bindings.iter() {
-                self.want(format!("binding {}", id.0));
+            let dead = crate::bindings::dead_length_site(plan, &node);
+            for key in node
+                .handlers
+                .iter()
+                .map(|id| format!("handler {}", id.0))
+                .chain(node.bindings.iter().map(|id| format!("binding {}", id.0)))
+            {
+                if dead && !self.drops(&key) {
+                    self.record(key.clone(), "build");
+                }
+                self.want(key);
             }
         }
         for (id, _) in plan.resources.iter().enumerate() {

@@ -812,6 +812,36 @@ The gate selects directories with the same input scope as the corresponding reco
 Changing record storage preserves every value and every published app and fixture byte.
 After merging, run `EXACT_BLESS=1 cargo test -p exact-static-web --test events events_unchanged_pages_keep_all_main_artifacts`; it writes only the keys your change touches.
 
+## Lengths and insets
+
+Dimension properties read the kernel's length grammar, including percentages,
+`calc()`, `min()`, `max()`, `clamp()` and `env()`. The browser resolves the
+printed CSS against its own geometry. Indexed `viewport-segment-*` variables
+keep their CSS names and indices.
+
+Exact's corner-safe-area, layout-margin and readable-content variables,
+including the corner variants of layout margins and readable content, read
+the browser's `env(safe-area-inset-*)` for the named edge. This is the kernel's
+fallback on a host that supplies safe-area insets without separate regions.
+
+A document that reads a local inset defines all four
+`--exact-safe-area-inset-*` properties from the browser's corresponding
+`env(safe-area-inset-*)` values. An embedded publication defines them on its
+root. Authored content-owner overrides are refused by custom property name.
+
+A bound length can choose between finite string alternatives and interpolate
+them into a calculation. Shared Boolean tests keep the same value throughout
+the interpolation. With K distinct tests, at most 2^K alternatives reach the
+length grammar, and each distinct reachable string is checked once.
+
+The page publishes its initial lengths in markup. In an accepted turn the
+shared style writer assigns the `style` attribute once per node with at least
+one changed bound declaration. Every other node and every turn without a
+changed declaration receives zero style assignments. Refused and dropped turns
+write zero. A frame, scroll, resize or browser inset change evaluates zero
+bound lengths and makes zero style assignments. On a turn that changes a
+binding input the retained evaluator can visit each length that reads it.
+
 ## One outer box shadow
 
 `apps/web-fixture/shadow` publishes one non-inset shadow. The style table routes

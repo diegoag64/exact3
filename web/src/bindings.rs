@@ -4,6 +4,103 @@ use exact_plan::{ArmsId, Code, NodesId, Opcode};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "binding-members.rs"]
 mod members;
+
+pub(crate) fn length(binding: &exact_plan::BindingsRow) -> bool {
+    use crate::projection::styles::{disposition, Disposition, Printer};
+    binding.kind == exact_plan::BindingKind::Style
+        && exact_kernel::StyleId::from_bit(binding.id.into())
+            .is_some_and(|id| disposition(id) == Disposition::Print(Printer::Length))
+}
+
+pub(crate) fn live_length(plan: &Plan, binding: &exact_plan::BindingsRow) -> bool {
+    length(binding) && crate::active::depends(plan, binding.expr)
+}
+
+pub(crate) fn dead_length_arms<'a>(plan: &'a Plan<'_>) -> &'a BTreeSet<ArmsId> {
+    use exact_plan::{RegionKind, Value};
+    plan.facts.dead_length_arms.get_or_init(|| {
+        let mut dead = BTreeSet::new();
+        if plan.bindings.iter().any(|b| live_length(plan, &b)) {
+            let constants = Plan::new(plan);
+            let scope = Scope::default();
+            for region in &plan.regions {
+                let selected = match (
+                    region.kind,
+                    crate::expr::constant(&constants, region.subject, &scope),
+                ) {
+                    (RegionKind::When, Some(Value::Bool(test))) => Some(usize::from(!test)),
+                    (RegionKind::Each, Some(Value::List(items))) if items.is_empty() => None,
+                    _ => continue,
+                };
+                dead.extend(
+                    region
+                        .arms
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, arm)| (selected != Some(index)).then_some(arm)),
+                );
+            }
+        }
+        dead
+    })
+}
+
+pub(crate) fn dead_length_site(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    let dead = dead_length_arms(plan);
+    if dead.is_empty() {
+        return false;
+    }
+    let (mut parent, mut arm) = (node.parent, node.arm);
+    loop {
+        if let Some(id) = parent {
+            let parent_node = plan.node(id);
+            (parent, arm) = (parent_node.parent, parent_node.arm);
+        } else if let Some(id) = arm {
+            if dead.contains(&id) {
+                return true;
+            }
+            let region = plan.region(plan.arm(id).region);
+            (parent, arm) = (region.parent, region.arm);
+        } else {
+            return false;
+        }
+    }
+}
+
+pub(crate) fn reachable_length(plan: &Plan) -> bool {
+    use exact_kernel::{NodeType, PropId};
+    let constants = Plan::new(plan);
+    plan.nodes.iter().enumerate().any(|(site, node)| {
+        node.bindings
+            .iter()
+            .any(|id| live_length(plan, &plan.binding(id)))
+            && !dead_length_site(plan, &node)
+            && std::iter::successors(Some((site, node)), |(_, node)| {
+                let id = node.parent.or_else(|| {
+                    let mut arm = node.arm;
+                    while let Some(id) = arm {
+                        let region = plan.region(plan.arm(id).region);
+                        if region.parent.is_some() {
+                            return region.parent;
+                        }
+                        arm = region.arm;
+                    }
+                    None
+                })?;
+                Some((id.0 as usize, plan.node(id)))
+            })
+            .all(|(site, node)| match NodeType::from_wire(node.node_type) {
+                Some(NodeType::Head) => false,
+                Some(NodeType::List) => {
+                    !crate::projection::props::binding(plan, site, PropId::Virtualized)
+                        .and_then(|b| crate::expr::constant(&constants, b.expr, &Scope::default()))
+                        .is_some_and(|v| matches!(v, exact_plan::Value::Bool(true)))
+                }
+                _ => true,
+            })
+    })
+}
+
 pub(crate) fn selection(plan: &Plan) -> (bool, bool) {
     let codes = crate::regions::codes(plan);
     let ops = crate::active::walk(plan, codes);

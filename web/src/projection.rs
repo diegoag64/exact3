@@ -234,7 +234,7 @@ pub(crate) fn project(
     routes: &[(String, String)],
     census: &mut crate::census::Census,
     live: bool,
-    shadow_candidate: bool,
+    style_candidate: bool,
 ) -> Result<Page, Box<Diagnostic>> {
     let mut plan = crate::plan::Plan::new(runner.plan());
     plan.facts.development = census.development;
@@ -258,14 +258,15 @@ pub(crate) fn project(
             })
         })
         .collect();
-    plan.facts.live_shadow = shadow_candidate
-        && runner
-            .kernel()
-            .roots()
-            .iter()
-            .any(|id| mounted_live_shadow(runner.kernel().node(*id).unwrap(), runner, &plan));
-    census.live_shadow |= plan.facts.live_shadow;
-    let live = live || plan.facts.live_shadow;
+    if style_candidate {
+        plan.facts.live_shadow =
+            runner.kernel().roots().iter().any(|root| {
+                mounted_live_shadow(runner.kernel().node(*root).unwrap(), runner, &plan)
+            });
+        plan.facts.live_length = crate::bindings::reachable_length(&plan);
+    }
+    census.live_style |= plan.facts.local_style_turn();
+    let live = live || plan.facts.local_style_turn();
     let plan = &plan;
     if census.development {
         (census.sites, census.selections) =
@@ -280,6 +281,7 @@ pub(crate) fn project(
     census.layout_defaults = styles::LayoutDefaults::default();
     census.editable_button_layout = false;
     census.root_height = false;
+    census.local_insets = false;
     census.paired_paint = false;
     census.mounted_shadows.clear();
     if crate::resource::sources::platforms(plan) {
@@ -411,6 +413,7 @@ pub(crate) fn project(
     }
     page.html.push_str(&page.activation);
     page.control_needs = crate::control::needs(plan);
+    context.census.local_insets |= plan.facts.local_insets.get();
     Ok(page)
 }
 
@@ -840,7 +843,8 @@ fn emit_checked(
     page.elements.insert(path.into(), range);
     page.html.push_str(&format!("<{tag}{attrs}"));
     if !css.is_empty() {
-        page.html.push_str(&format!(" style=\"{}\"", escape(&css)));
+        let css = styles::html_css(&css, styles::HtmlCss::Attribute);
+        page.html.push_str(&format!(" style=\"{css}\""));
     }
     page.html.push('>');
     if let Some(href) = region_link.filter(|_| collect_links) {

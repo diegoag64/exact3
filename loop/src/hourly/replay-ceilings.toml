@@ -85,6 +85,7 @@ grow = [
   [3, "The player, encoder and device crates' rows and the native and audio rows add writers that each build in their own workspace's build directory."],
   [1, "The post crate's rows and the render core, spatial and web rows add writers that each build in their own workspace's build directory."],
   [1, "The Navigation and Forms command captures its Cargo test inside a shell and retains shared build-directory ownership."],
+  [1, "The dimension browser check builds its generated publications and kernel oracle in the shared build directory."],
   [1, "The Duo Lab publication unit builds its selected Wasm evaluator under shared build-directory ownership."],
   [2, "The asset, asset-bake, scene-text and derive rows add writers that each build in their own workspace's build directory."],
 ]

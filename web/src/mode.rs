@@ -210,7 +210,18 @@ pub(crate) fn read(
         bridge::set_binding_style(&mut style, b, value, plan)
     });
     bridge::set_tuple(previous);
-    result.map(|_| (style, names)).map_err(|e| format!("{e:?}"))
+    result.map(|_| (style, names)).map_err(|e| match e {
+        bridge::BridgeError::Style(exact_kernel::StyleValueError::BadEnv { style, refusal }) => {
+            format!("{}={:?}: {}", style.name(), value.text(), refusal.reason())
+        }
+        bridge::BridgeError::Style(exact_kernel::StyleValueError::BadComparison {
+            style,
+            reason,
+        }) => {
+            format!("{}={:?}: {reason}", style.name(), value.text())
+        }
+        _ => format!("{e:?}"),
+    })
 }
 
 #[derive(Clone, Default)]
@@ -373,6 +384,7 @@ pub(crate) fn leaf(
         root_height: styles::root_value(&style),
         paired: styles::paired_value(style.get(id)),
     };
+    census.local_insets |= plan.facts.local_insets.get();
     let Some(name) = names.first().filter(|_| tuples.len() > 1) else {
         return Ok((first, !names.is_empty()));
     };
@@ -398,6 +410,7 @@ pub(crate) fn leaf(
             styles::declaration(&other, id, plan).map_err(|_| refuse())?,
         ));
     }
+    census.local_insets |= plan.facts.local_insets.get();
     if arms.iter().all(|(_, css)| *css == first.text) {
         return Ok((first, true));
     }
@@ -447,7 +460,7 @@ pub(crate) fn leaf(
         } else {
             selector
         };
-        let rule = format!("{selector}{{{var}:{}}}", value.replace('<', "\\3c "));
+        let rule = format!("{selector}{{{var}:{value}}}");
         let old = census.mode_css.insert((selector, token), rule.clone());
         if old.is_some_and(|old| old != rule) {
             return Err(refuse());

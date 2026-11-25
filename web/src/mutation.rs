@@ -36,11 +36,11 @@ pub(crate) fn script(
         || crate::list_window::enabled(plan) && no_requests && plan.timers.is_empty() && !cold
         || ((!development || crate::window_mode::enabled(plan) && plan.axes.len() == 1)
             && (crate::projection::nodes::controlled(plan)
-                || plan.facts.live_shadow
+                || plan.facts.local_style_turn()
                 || crate::mode::retained(plan))
             && !crate::commands::enabled(plan)
             && plan.router.is_none_or(|router| {
-                plan.facts.live_shadow
+                plan.facts.local_style_turn()
                     && !crate::routes::enabled(plan)
                     && unread_router(plan, router)
             })

@@ -8,24 +8,6 @@ development = 1
 
 [[refusal]]
 id = "web.static-required"
-mechanism = "dimension margin_right"
-release = 2
-development = 2
-
-[[refusal]]
-id = "web.static-required"
-mechanism = "dimension padding_right"
-release = 5
-development = 5
-
-[[refusal]]
-id = "web.static-required"
-mechanism = "dimension padding_top"
-release = 6
-development = 6
-
-[[refusal]]
-id = "web.static-required"
 mechanism = "exactViewport carrier takes no arguments, each, keep, reader, initial or placeholder"
 release = 1
 development = 1
@@ -74,6 +56,12 @@ development = 1
 
 [[refusal]]
 id = "web.static-required"
+mechanism = "property listStyle"
+release = 2
+development = 2
+
+[[refusal]]
+id = "web.static-required"
 mechanism = "property retainFocus"
 release = 3
 development = 3
@@ -81,5 +69,11 @@ development = 3
 [[refusal]]
 id = "web.static-required"
 mechanism = "semantic element textarea"
+release = 1
+development = 1
+
+[[refusal]]
+id = "web.static-required"
+mechanism = "style transition projection"
 release = 1
 development = 1

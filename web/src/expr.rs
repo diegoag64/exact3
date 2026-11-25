@@ -9,7 +9,7 @@ use crate::plan::Plan;
 use crate::resource::{guarded, quote, slots, transactional};
 use exact_plan::{Code, Opcode, Stdlib, TypeKind, TypesId, Value};
 use exact_runner::vm::instructions;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What the web does with one operation or function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,6 +268,7 @@ pub(crate) struct Scope {
     pub(crate) instances: bool,
     pub(crate) parent_keys: bool,
     pub alternatives: bool,
+    pub(crate) dimension_strings: bool,
     pub(crate) finite_items: bool,
     startup: bool,
     frames: Vec<Frame>,
@@ -430,6 +431,7 @@ struct Entry {
     startup_record: Option<StartupRecord>,
     value: Option<Value>,
     choice: Option<Box<(String, Entry, Entry)>>,
+    negates: Option<String>,
     binding: Option<(String, usize)>,
     projection: Option<(String, u32)>,
     slot: Option<u32>,
@@ -460,6 +462,43 @@ fn known(v: Value) -> Option<Entry> {
         value: Some(v),
         ..Entry::default()
     })
+}
+
+fn concat_dimension(left: &Entry, right: &Entry) -> Option<Entry> {
+    fn join<'a>(
+        left: &'a Entry,
+        right: &'a Entry,
+        path: &mut BTreeMap<&'a str, bool>,
+    ) -> Option<Entry> {
+        let selected = |mut entry: &'a Entry| {
+            while let Some((condition, yes, no)) = entry.choice.as_deref() {
+                entry = match path.get(condition.as_str()) {
+                    Some(true) => yes,
+                    Some(false) => no,
+                    None => break,
+                };
+            }
+            entry
+        };
+        let (left, right) = (selected(left), selected(right));
+        let choice = left.choice.as_deref().or(right.choice.as_deref());
+        if let Some((condition, ..)) = choice {
+            path.insert(condition, true);
+            let yes = join(left, right, path);
+            path.insert(condition, false);
+            let no = join(left, right, path);
+            path.remove(condition.as_str());
+            let (yes, no) = (yes?, no?);
+            let mut result = entry(format!("({condition}?{}:{})", yes.js, no.js), true);
+            result.choice = Some(Box::new((condition.clone(), yes, no)));
+            Some(result)
+        } else {
+            let left = left.value.as_ref()?.as_str()?;
+            let right = right.value.as_ref()?.as_str()?;
+            known(Value::str(&format!("{left}{right}")))
+        }
+    }
+    join(left, right, &mut BTreeMap::new())
 }
 
 /// `form` with `{0}`, `{1}` and `{2}` replaced by the arguments, in one pass.
@@ -597,7 +636,23 @@ pub(crate) fn finite(
     scope.alternatives = true;
     let mut traps = false;
     let value = lower_checked(plan, code, &scope, None, &mut traps, None)?;
-    Ok((visit(value, map)?, traps))
+    if scope.dimension_strings {
+        let mut checked = BTreeMap::<String, String>::new();
+        let js = visit(value, &mut |value| {
+            let Some(text) = value.as_str() else {
+                return map(value);
+            };
+            if let Some(css) = checked.get(text) {
+                return Ok(css.clone());
+            }
+            let css = map(value)?;
+            checked.insert(text.into(), css.clone());
+            Ok(css)
+        })?;
+        Ok((js, traps))
+    } else {
+        Ok((visit(value, map)?, traps))
+    }
 }
 
 struct Navigation<'a> {
@@ -717,7 +772,11 @@ fn lower_checked(
                                 (true, Some(Value::Bool(true))) => yes,
                                 (true, Some(Value::Bool(false))) => no,
                                 _ => {
-                                    result.choice = Some(Box::new((condition, yes, no)));
+                                    let choice = match test.negates {
+                                        Some(positive) => (positive, no, yes),
+                                        None => (condition, yes, no),
+                                    };
+                                    result.choice = Some(Box::new(choice));
                                     result
                                 }
                             };
@@ -1067,7 +1126,21 @@ fn lower_checked(
                         2
                     };
                     let args = stack.split_off(stack.len().checked_sub(n).ok_or("operands")?);
-                    Some(entry(print(form, &args), true))
+                    let dimension = scope.dimension_strings && i.op == Opcode::Concat;
+                    Some(if dimension {
+                        concat_dimension(&args[0], &args[1])
+                            .unwrap_or_else(|| entry(print(form, &args), true))
+                    } else if scope.dimension_strings && i.op == Opcode::Not {
+                        match &args[0].negates {
+                            Some(positive) => entry(positive.clone(), true),
+                            None => Entry {
+                                negates: Some(args[0].js.clone()),
+                                ..entry(print(form, &args), true)
+                            },
+                        }
+                    } else {
+                        entry(print(form, &args), true)
+                    })
                 }
                 Opcode::Field => {
                     let record = pop(&mut stack)?;

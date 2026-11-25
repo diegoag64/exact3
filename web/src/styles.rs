@@ -8,7 +8,88 @@
 //! `web/tests/styles-chrome.json`.
 
 use contract_lower::{style_names::STYLE_NAMES, tags::AttrTarget};
+use cssparser::{Parser, ParserInput, Token};
+use exact_kernel::style::env::{Edge, LOCAL_PREFIX};
 use exact_kernel::{Dimension, RowValue, StyleId, StyleMask, StyleProps};
+use std::borrow::Cow;
+
+pub(crate) enum HtmlCss {
+    Attribute,
+    StyleElement,
+}
+
+pub(crate) fn html_css(css: &str, context: HtmlCss) -> Cow<'_, str> {
+    match context {
+        HtmlCss::Attribute => super::escape(css).into(),
+        HtmlCss::StyleElement if css.contains('<') => css.replace('<', "\\3c ").into(),
+        HtmlCss::StyleElement => css.into(),
+    }
+}
+
+#[derive(Default)]
+struct LengthReads {
+    percent: bool,
+    local_inset: bool,
+}
+
+impl LengthReads {
+    fn of(css: &str) -> Self {
+        let mut reads = Self::default();
+        reads.record(&mut Parser::new(&mut ParserInput::new(css)));
+        reads
+    }
+
+    fn record(&mut self, parser: &mut Parser<'_, '_>) {
+        while let Ok(token) = parser.next() {
+            let var = match token {
+                Token::Percentage { .. } => {
+                    self.percent = true;
+                    continue;
+                }
+                Token::Function(name) => name.eq_ignore_ascii_case("var"),
+                Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => {
+                    false
+                }
+                _ => continue,
+            };
+            let _ = parser.parse_nested_block(|nested| {
+                if var {
+                    self.local_inset |= nested
+                        .try_parse(|p| p.expect_ident_cloned())
+                        .ok()
+                        .and_then(|name| Edge::from_name(name.strip_prefix(LOCAL_PREFIX)?))
+                        .is_some();
+                }
+                self.record(nested);
+                Ok::<_, cssparser::ParseError<'_, ()>>(())
+            });
+        }
+    }
+}
+
+pub(crate) fn reads_local_inset(css: &str) -> bool {
+    LengthReads::of(css).local_inset
+}
+
+pub(crate) fn local_insets(css: &mut String, selector: &str) {
+    use std::fmt::Write;
+    write!(css, "{selector}{{").unwrap();
+    for edge in Edge::ALL.map(Edge::name) {
+        write!(css, "{LOCAL_PREFIX}{edge}:env(safe-area-inset-{edge});").unwrap();
+    }
+    css.push('}');
+}
+
+pub(crate) fn local_inset_name(id: StyleId) -> Option<String> {
+    let edge = match id {
+        StyleId::LocalInsetTop => Edge::Top,
+        StyleId::LocalInsetRight => Edge::Right,
+        StyleId::LocalInsetBottom => Edge::Bottom,
+        StyleId::LocalInsetLeft => Edge::Left,
+        _ => return None,
+    };
+    Some(format!("{LOCAL_PREFIX}{}", edge.name()))
+}
 
 /// Collected from cold elements and live templates for one publication.
 #[derive(Default)]
@@ -67,9 +148,15 @@ pub(crate) const ROOT_HEIGHT_ROWS: [StyleId; 3] =
     [StyleId::Height, StyleId::MinHeight, StyleId::MaxHeight];
 
 pub(crate) fn root_value(style: &StyleProps) -> bool {
-    ROOT_HEIGHT_ROWS
-        .iter()
-        .any(|id| matches!(style.get(*id), RowValue::Dimension(d) if d.has_percent()))
+    ROOT_HEIGHT_ROWS.iter().any(|id| match style.get(*id) {
+        RowValue::Dimension(d) if d.has_percent() => true,
+        RowValue::Dimension(Dimension::Compare(c)) => {
+            let mut css = String::new();
+            c.css(&mut css);
+            LengthReads::of(&css).percent
+        }
+        _ => false,
+    })
 }
 
 pub(crate) fn paired_shadow(style: &StyleProps) -> bool {
@@ -111,7 +198,7 @@ pub(crate) enum Printer {
     Number,
     /// A length the row holds in pixels.
     Px,
-    /// A dimension: `auto`, pixels, a percentage or a viewport length.
+    /// A dimension, including browser-resolved calculations and insets.
     Length,
     /// CSS `line-height`, keeping its kind.
     LineHeight,
@@ -286,9 +373,19 @@ pub(crate) fn declaration(
     plan: &crate::plan::Plan,
 ) -> Result<String, String> {
     let Disposition::Print(printer) = disposition(id) else {
-        return Err(format!("style {} projection", id.name()));
+        let name = local_inset_name(id);
+        return Err(format!(
+            "style {} projection",
+            name.as_deref().unwrap_or(id.name())
+        ));
     };
     let text = value(style, id, printer, plan)?;
+    if matches!(style.get(id), RowValue::Dimension(Dimension::Compare(_)))
+        && !plan.facts.local_insets.get()
+        && reads_local_inset(&text)
+    {
+        plan.facts.local_insets.set(true);
+    }
     // Symbol ink already reads the computed colour; currentcolor must not reset it.
     if id == StyleId::TintColor && (text.eq_ignore_ascii_case("currentcolor") || text == "unset") {
         return Ok(String::new());
@@ -357,15 +454,26 @@ pub(crate) fn value(
                 points.abs()
             ),
             Dimension::Viewport(unit, n) => format!("{n}{}", unit.name()),
-            Dimension::Env(edge, plus) => {
+            Dimension::Env(edge, plus) | Dimension::Region(_, edge, plus) => {
                 let value = format!("env(safe-area-inset-{})", edge.name());
                 if plus == 0.0 {
                     value
+                } else if plus < 0.0 {
+                    format!("calc({value} - {}px)", plus.abs())
                 } else {
                     format!("calc({value} + {plus}px)")
                 }
             }
-            _ => return Err(format!("dimension {} projection", id.name())),
+            Dimension::Segment(var, x, y, plus) => {
+                let mut css = String::new();
+                exact_kernel::style::env::css(var, x, y, plus, &mut css);
+                css
+            }
+            Dimension::Compare(calculation) => {
+                let mut css = String::new();
+                exact_kernel::style::env::browser_css(calculation, &mut css);
+                css
+            }
         },
         (Printer::LineHeight, RowValue::LineHeight(line)) => line.css(),
         (Printer::Bits, RowValue::Number(bits)) => bits_text(id, bits).ok_or_else(refused)?,

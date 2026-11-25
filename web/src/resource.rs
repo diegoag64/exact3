@@ -64,11 +64,13 @@ pub(crate) fn shadow_binding(b: &exact_plan::BindingsRow) -> bool {
 pub(crate) fn live_shadow_binding(plan: &Plan, b: &exact_plan::BindingsRow) -> bool {
     shadow_binding(b) && crate::active::reads_state(plan, b.expr)
 }
-pub(crate) fn has_live_shadow(plan: &Plan) -> bool {
-    plan.bindings.iter().any(|b| live_shadow_binding(plan, &b))
+pub(crate) fn has_live_style(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| live_shadow_binding(plan, &b) || crate::bindings::live_length(plan, &b))
 }
 fn transactional_fact(plan: &Plan) -> bool {
-    plan.facts.live_shadow
+    plan.facts.local_style_turn()
         || crate::window_mode::enabled(plan)
         || turns(plan)
         || sources::platforms(plan)
@@ -433,6 +435,11 @@ fn nested(
                         .iter()
                         .any(|(s, ..)| *s as u16 == b.id)
                     {
+                        if let Some(name) = StyleId::from_bit(b.id.into())
+                            .and_then(crate::projection::styles::local_inset_name)
+                        {
+                            return Err(format!("style {name} projection"));
+                        }
                         return Err(format!("resource style {} projection", b.id));
                     }
                     if census.pointer.binding(id.0) {
@@ -456,6 +463,7 @@ fn nested(
                         return Ok(());
                     }
                     let mut color_scope = scope.clone();
+                    color_scope.dimension_strings = crate::bindings::length(&b);
                     color_scope.root_background =
                         parent.is_none() && b.id == StyleId::BackgroundColor as u16;
                     let (css, _) = crate::expr::finite(plan, b.expr, &color_scope, &mut |value| {
@@ -1026,12 +1034,13 @@ fn nested(
             .iter()
             .enumerate()
             .map(|(n, a)| {
-                if plan
-                    .facts
-                    .route_arms
-                    .as_ref()
-                    .and_then(|arms| arms.get(&(id as u32)))
-                    .is_some_and(|selected| *selected != n)
+                if crate::bindings::dead_length_arms(plan).contains(&a)
+                    || plan
+                        .facts
+                        .route_arms
+                        .as_ref()
+                        .and_then(|arms| arms.get(&(id as u32)))
+                        .is_some_and(|selected| *selected != n)
                 {
                     return Ok(("[]".into(), scope.clone()));
                 }

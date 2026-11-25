@@ -66,10 +66,19 @@ pub(crate) struct Facts {
     pub(crate) list_windows: OnceCell<BTreeMap<usize, crate::list_window::Window>>,
     pub(crate) ink_boundaries: OnceCell<Result<Vec<crate::mode::Ink>, String>>,
     pub(crate) live_shadow: bool,
+    pub(crate) live_length: bool,
+    pub(crate) dead_length_arms: OnceCell<BTreeSet<exact_plan::ArmsId>>,
+    pub(crate) local_insets: Cell<bool>,
     pub(crate) transactional: OnceCell<bool>,
     pub(crate) joined: OnceCell<bool>,
     pub(crate) scroll_retention: OnceCell<bool>,
     pub(crate) indexed: OnceCell<bool>,
+}
+
+impl Facts {
+    pub(crate) fn local_style_turn(&self) -> bool {
+        self.live_shadow || self.live_length
+    }
 }
 
 #[derive(Clone)]

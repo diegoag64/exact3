@@ -442,6 +442,7 @@ dependencies = [
  "contract",
  "contract-lower",
  "contract-syntax",
+ "cssparser",
  "exact-diag",
  "exact-forma",
  "exact-kernel",

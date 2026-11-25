@@ -24,6 +24,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 brotlic = "0.8.4"
+cssparser = { version = "0.37.0", default-features = false }
 exact-session-host = { path = "../session/host" }
 tempfile = "3"
 wasmparser = { version = "=0.228.0", default-features = false, features = ["std", "validate"] }
