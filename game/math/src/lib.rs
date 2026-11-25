@@ -8,6 +8,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod mix;
+#[doc(hidden)]
+pub mod shader_fns;
 mod vector;
 
 pub use vector::{Pose, Quat, Vec2, Vec3};
@@ -84,7 +87,23 @@ pub trait Lerp: Copy {
 impl Lerp for f32 {
     #[inline]
     fn lerp(self, to: f32, t: f32) -> f32 {
-        self + (to - self) * t
+        mix::exact_lerp(self, to, t)
+    }
+}
+
+/// A colour channel (`[u8; 4]` mixes channel by channel) under one integer rule.
+///
+/// The fraction `t`, held to `0..=1`, becomes a weight `w = floor(t * 256 + 0.5)`
+/// in `0..=256`, and a channel `a` mixed toward `b` is
+/// `floor((a * (256 - w) + b * w + 128) / 256)`. Each end is exact (`w` of 0
+/// gives `a`, of 256 gives `b`), a midpoint rounds half up (0 and 255 at `t = 0.5`
+/// give 128), and two equal ends give that value at every `t`: an alpha of 255 at
+/// both ends, which an opaque look's ends must have, stays 255 across the mix.
+impl Lerp for u8 {
+    #[inline]
+    fn lerp(self, to: u8, t: f32) -> u8 {
+        let weight = mix::exact_colour_weight(t);
+        mix::exact_colour_channel(u32::from(self), u32::from(to), weight) as u8
     }
 }
 

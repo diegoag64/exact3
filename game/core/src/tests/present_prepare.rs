@@ -47,6 +47,32 @@ impl Game for Scene {
     fn tick(_: &mut World, _: &Input, _: &()) {}
     fn present(_: &Read, _: &mut Present, _: &Settings) {}
 }
+/// The scene with a list that declares tracks, so a present keeps deadlines;
+/// `LATE` reads them after publication.
+struct TrackedScene<const LATE: bool>;
+mod tracked {
+    use crate::*;
+    /// A chime, whose track no scene here declares: its list installs the keeper.
+    #[derive(Clone, Debug, PartialEq)]
+    pub(super) struct Chime(pub Track<f32>);
+    components! { tracks: [Chime(0)], }
+}
+impl<const LATE: bool> Game for TrackedScene<LATE> {
+    type Args = ();
+    fn registration() -> Registration {
+        let registration = Scene::registration().list(tracked::list());
+        #[cfg(debug_assertions)]
+        if LATE {
+            return registration.seed_deadlines(DeadlineFault::ReadAfterPublication);
+        }
+        registration
+    }
+    fn setup(w: &mut World, _: &()) {
+        Scene::setup(w, &());
+    }
+    fn tick(_: &mut World, _: &Input, _: &()) {}
+    fn present(_: &Read, _: &mut Present, _: &Settings) {}
+}
 #[derive(PartialEq)]
 struct Snapshot {
     outside: Dependencies,
@@ -93,12 +119,6 @@ fn dependencies(s: &Scopes) -> Snapshot {
     }
 }
 fn observable(a: &Looks, b: &Looks) -> bool {
-    #[cfg(debug_assertions)]
-    if a.until() != b.until()
-        || a.running(Tick(0)).collect::<Vec<_>>() != b.running(Tick(0)).collect::<Vec<_>>()
-    {
-        return false;
-    }
     a.first_unlike(b).is_none()
 }
 struct Harness {
@@ -109,6 +129,13 @@ struct Harness {
 fn harness() -> Harness {
     Harness {
         sim: Sim::new::<Scene>((), 1, Identity::default()).unwrap(),
+        looks: Looks::default(),
+        scopes: Scopes::default(),
+    }
+}
+fn tracked_harness<const LATE: bool>() -> Harness {
+    Harness {
+        sim: Sim::new::<TrackedScene<LATE>>((), 1, Identity::default()).unwrap(),
         looks: Looks::default(),
         scopes: Scopes::default(),
     }
@@ -230,7 +257,6 @@ impl exact_game_store::Component for Fragile {
     const LISTED: exact_game_store::Listed = exact_game_store::Listed::by_the_list_macro();
 }
 impl Look for Fragile {
-    #[cfg(debug_assertions)]
     fn until(&self) -> Option<Tick> {
         let n = self.control.until.get();
         if n > 0 {
@@ -262,9 +288,14 @@ fn fragile_scene(w: &Read, p: &mut Present, control: &Rc<Control>, value: u32, r
     });
 }
 fn preparation_atomic(until: bool, seed: bool) -> bool {
-    let mut sim = harness();
+    let make = match (until, seed) {
+        (false, _) => harness,
+        (true, false) => tracked_harness::<false>,
+        (true, true) => tracked_harness::<true>,
+    };
+    let mut sim = make();
     let control = Rc::new(Control::default());
-    let mut clean = harness();
+    let mut clean = make();
     let quiet = Rc::new(Control::default());
     drive(&mut clean, |w, p, _| fragile_scene(w, p, &quiet, 0, false));
     clean.sim.edit(|w| {
@@ -277,6 +308,7 @@ fn preparation_atomic(until: bool, seed: bool) -> bool {
     drive(&mut sim, |w, p, _| fragile_scene(w, p, &control, 0, false));
     let looks = sim.looks.clone();
     let deps = dependencies(&sim.scopes);
+    let deadlines = crate::deadlines::seen(&sim.scopes, &sim.looks);
     sim.sim.edit(|w| {
         w.resource_mut::<Amount>().0 += 1;
         w.teleport(Entity {
@@ -287,10 +319,9 @@ fn preparation_atomic(until: bool, seed: bool) -> bool {
     let pending = sim.sim.world.breaks.borrow().clone();
     assert_ne!(deps.since, sim.sim.world.store.revision());
     #[cfg(debug_assertions)]
-    if seed {
+    if seed && !until {
         sim.scopes.inject(PresentFault::CloneDuringPublish);
     }
-    let _ = seed;
     if until {
         control.until.set(3);
     } else {
@@ -302,6 +333,7 @@ fn preparation_atomic(until: bool, seed: bool) -> bool {
     assert!(result.is_err());
     let ok = observable(&sim.looks, &looks)
         && dependencies(&sim.scopes) == deps
+        && crate::deadlines::seen(&sim.scopes, &sim.looks) == deadlines
         && *sim.sim.world.breaks.borrow() == pending;
     control.clone.set(0);
     control.until.set(0);
@@ -309,6 +341,8 @@ fn preparation_atomic(until: bool, seed: bool) -> bool {
     drive(&mut clean, |w, p, _| fragile_scene(w, p, &quiet, 10, false));
     ok && observable(&sim.looks, &clean.looks)
         && dependencies(&sim.scopes) == dependencies(&clean.scopes)
+        && crate::deadlines::seen(&sim.scopes, &sim.looks)
+            == crate::deadlines::seen(&clean.scopes, &clean.looks)
         && sim.looks.changes(looks.serial()).count() == 3
         && sim.looks.breaks() == pending
 }
@@ -316,10 +350,17 @@ fn preparation_atomic(until: bool, seed: bool) -> bool {
 fn a_third_clone_cannot_publish_a_prefix() {
     acceptance("clone", preparation_atomic(false, false));
 }
-#[cfg(debug_assertions)]
+/// A look whose deadline panics as a present reads it leaves the looks, the
+/// pending breaks and the deadlines as they were; the next present publishes
+/// what a present that never failed does.
 #[test]
 fn a_deadline_cannot_consume_a_pending_break() {
     acceptance("until", preparation_atomic(true, false));
+}
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_deadlines_read_after_publication_are_refused() {
+    assert!(!preparation_atomic(true, true));
 }
 
 #[cfg(debug_assertions)]

@@ -102,7 +102,7 @@ impl Sim {
         let outbox = world.outbox.borrow();
         awake.messages = waiting(&mut outbox.messages.iter().map(|m| m.tick));
         awake.cues = waiting(&mut outbox.cues.iter().map(|c| c.key.tick));
-        let running = self.looks().running(self.tick());
+        let running = self.running();
         awake.tracks = running
             .map(|(owner, look, ends)| Running {
                 owner: owner.clone(),

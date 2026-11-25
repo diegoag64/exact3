@@ -133,6 +133,8 @@ pub(crate) struct Scopes {
     outside_epochs: Vec<u32>,
     outside_epoch_staging: Vec<u32>,
     reset: Revision,
+    /// The looks' deadlines, once a tracked list's keeper has read a present.
+    pub(crate) deadlines: Option<std::rc::Rc<dyn std::any::Any>>,
     #[cfg(debug_assertions)]
     pub outside_tick: Option<crate::Tick>,
     #[cfg(debug_assertions)]
@@ -572,6 +574,18 @@ impl Present<'_> {
                 run.reads.contract(own, other);
             }
         }
+        // A tracked list's keeper reads the deadlines before anything publishes.
+        let registration = &self.read.world.schema.registration;
+        let keep = self.read.world.schema.tracks.first();
+        #[cfg(debug_assertions)]
+        let keep = keep.filter(|_| !self.work.fault(Fault::LookSkipsUntil));
+        #[cfg(debug_assertions)]
+        let late = registration.deadline_fault == Some(crate::DeadlineFault::ReadAfterPublication);
+        #[cfg(not(debug_assertions))]
+        let late = false;
+        if let Some(keep) = keep.filter(|_| !late) {
+            (keep.stage)(self.scopes, self.looks, &judging, registration);
+        }
         let retain = self.scopes.fault(PresentFault::RetainStorage);
         for g in &mut self.scopes.groups {
             g.scopes
@@ -605,16 +619,18 @@ impl Present<'_> {
             self.looks.publish(value, resolved, Some(run.scope));
         }
         self.looks.publish_tail();
+        if let Some(keep) = keep {
+            if late {
+                (keep.stage)(self.scopes, self.looks, &judging, registration);
+            }
+            (keep.publish)(self.scopes, self.looks);
+        }
         self.scopes.staging.recycle_order(judging);
         for at in 0..self.scopes.active.len() {
             self.finish_scope(self.scopes.active[at]);
         }
         for g in &mut self.scopes.groups {
             g.users.commit(self.scopes.epoch);
-        }
-        #[cfg(debug_assertions)]
-        if self.work.fault(Fault::LookSkipsUntil) {
-            self.looks.tracks = Default::default();
         }
     }
 
@@ -1280,6 +1296,23 @@ impl crate::Sim {
     #[doc(hidden)]
     pub fn seed_present(&self, seed: PresentSeed) {
         self.scopes.seed(seed);
+    }
+}
+
+impl Scopes {
+    /// Each row in `judging` that the present adds or changes, with its value:
+    /// what a tracked list's keeper reads before publication.
+    pub(crate) fn each_staged(
+        &self,
+        judging: &[(usize, usize)],
+        mut each: impl FnMut(&RowKey, &dyn crate::looks::LookValue),
+    ) {
+        for &(i, r) in judging {
+            let (key, value, resolved) = &self.staging[i].rows[r];
+            if resolved.changed {
+                each(key, &**value);
+            }
+        }
     }
 }
 

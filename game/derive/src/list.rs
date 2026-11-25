@@ -223,7 +223,6 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
                 };
             });
             quote! {
-                #[cfg(debug_assertions)]
                 fn until(&self) -> Option<::exact_game_core::Tick> {
                     let ends: &[::exact_game_core::Tick] = &[#(::exact_game_core::Track::deadline(&self.#fields)?),*];
                     ends.iter().copied().max()
@@ -243,6 +242,11 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
         resources.push(quote!(#core::ResourceEntry::of::<#ty>(#core::data::shown(#name))));
     }
     let cues = &sections.cues;
+    // A list with tracks names what keeps their deadlines (LLP 1183.008.004 G5).
+    let deadlines = match sections.tracks.is_empty() {
+        true => quote!(None),
+        false => quote!(Some(#core::Keep::DEADLINES)),
+    };
     Ok(quote! {
         const LIST_NAME: &str = concat!(env!("CARGO_PKG_NAME"), "::", module_path!());
         const LIST_ID: #core::ListId = #core::ListId(#core::data::fnv1a(LIST_NAME.as_bytes()));
@@ -258,6 +262,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
                 looks: &[#(#looks),*],
                 resources: &[#(#resources),*],
                 cues: &[#(#cues),*],
+                deadlines: #deadlines,
             };
             &LIST
         }
@@ -267,6 +272,6 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
 #[cfg(test)]
 #[path = "tests/classified.rs"]
 mod classified;
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 #[path = "tests/deadline.rs"]
 mod tests;

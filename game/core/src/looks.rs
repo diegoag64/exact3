@@ -3,6 +3,7 @@
 
 use crate::math::{Lerp, Pose, Quat, Vec2, Vec3};
 use crate::registry::Look;
+use crate::sampling;
 use crate::{Data, Tick};
 use exact_game_store::{Entity, Indexed, PreparedMap};
 use std::any::Any;
@@ -14,7 +15,6 @@ pub(crate) trait LookValue: Any {
     fn boxed(&self) -> Box<dyn LookValue>;
     fn as_any(&self) -> &dyn Any;
     fn clear(&mut self);
-    #[cfg(debug_assertions)]
     fn until(&self) -> Option<Tick>;
 }
 
@@ -37,7 +37,6 @@ impl<L: Look> LookValue for Buffer<L> {
     fn clear(&mut self) {
         self.0.take();
     }
-    #[cfg(debug_assertions)]
     fn until(&self) -> Option<Tick> {
         self.0.as_ref().and_then(Look::until)
     }
@@ -257,9 +256,6 @@ pub struct Looks {
     emptied: u64,
     log: Vec<Logged>,
     breaks: Vec<Entity>,
-    /// Deadlines derived from row values; the latest is the final entry.
-    #[cfg(debug_assertions)]
-    pub(crate) tracks: PreparedMap<(Tick, RowKey), ()>,
 }
 
 impl Looks {
@@ -278,28 +274,6 @@ impl Looks {
         self.log.clear();
         self.serial += 1;
         self.emptied = self.serial;
-        #[cfg(debug_assertions)]
-        {
-            self.tracks = PreparedMap::default();
-        }
-    }
-
-    /// Latest end among the looks held; `None` when none declares a deadline.
-    #[cfg(debug_assertions)]
-    pub fn until(&self) -> Option<Tick> {
-        self.tracks.keys().last().map(|(end, _)| *end)
-    }
-
-    /// Looks whose declared deadlines are later than `now`.
-    #[cfg(debug_assertions)]
-    pub fn running(&self, now: Tick) -> impl Iterator<Item = (&Owner, u64, Tick)> {
-        self.tracks
-            .keys()
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .take_while(move |(end, _)| *end > now)
-            .map(|(end, (owner, look))| (owner, *look, *end))
     }
 
     /// The number of the latest present. It only grows; a restore advances it too.
@@ -338,6 +312,19 @@ impl Looks {
             looks: self,
             slot: e.at,
         }))
+    }
+
+    /// Each row's key and value, in the store's order.
+    pub(crate) fn each_row(&self, mut each: impl FnMut(&RowKey, &dyn LookValue)) {
+        self.rows
+            .iter()
+            .for_each(|(key, row)| each(key, &*row.value));
+    }
+
+    /// Each row the present being prepared removes.
+    pub(crate) fn each_removal(&self, mut each: impl FnMut(&RowKey)) {
+        let removed = self.pending.iter().filter(|e| e.change == Change::Removed);
+        removed.for_each(|e| each(&e.key));
     }
 
     /// A row's value, and its value before when the latest present changed it.
@@ -498,16 +485,6 @@ impl Looks {
                 _ => None,
             }
         };
-        #[cfg(debug_assertions)]
-        if changed {
-            let end = value.until();
-            if let Some(old) = slot.and_then(|i| self.rows.at(i).value.until()) {
-                self.tracks.remove(self.epoch, &(old, key.clone()));
-            }
-            if let Some(end) = end {
-                self.tracks.insert(self.epoch, (end, key.clone()), ());
-            }
-        }
         let insert = slot.unwrap_or_else(|| self.rows.prepare_insert(key.clone()));
         if self.touched.len() <= insert {
             self.touched.resize(insert + 1, 0);
@@ -577,8 +554,6 @@ impl Looks {
         }
     }
     pub(crate) fn reserve_publish(&mut self) {
-        #[cfg(debug_assertions)]
-        self.tracks.contract(self.epoch, false);
         self.log.reserve(self.pending.len());
         self.retired.reserve(self.removals.len());
     }
@@ -588,15 +563,11 @@ impl Looks {
         }
         self.rows.publish();
         self.instances.commit(self.epoch);
-        #[cfg(debug_assertions)]
-        self.tracks.commit(self.epoch);
         self.log.append(&mut self.pending);
     }
     pub(crate) fn retire(&mut self) {
         self.rows.retire();
         self.instances.retire();
-        #[cfg(debug_assertions)]
-        self.tracks.retire();
         self.retired.clear();
     }
     pub(crate) fn record_declaration(
@@ -627,10 +598,6 @@ impl Looks {
         let row = self.rows.at(slot);
         if row.scope != scope || self.touched.get(slot) == Some(&self.epoch) {
             return;
-        }
-        #[cfg(debug_assertions)]
-        if let Some(end) = row.value.until() {
-            self.tracks.remove(self.epoch, &(end, key.clone()));
         }
         self.rows.prepare_remove(key);
         self.removals.push(slot);
@@ -718,25 +685,19 @@ impl PartialEq for Looks {
 #[data(name = "core.Curve")]
 pub enum Curve {
     #[default]
-    Linear,
-    EaseIn,
-    EaseOut,
-    EaseInOut,
+    Linear = 0,
+    EaseIn = 1,
+    EaseOut = 2,
+    EaseInOut = 3,
     /// The value until the end, then the target.
-    Step,
+    Step = 4,
 }
 
 impl Curve {
     /// Eases `t`. The usual domain is `0..=1`; outside it the polynomial curves
     /// continue their polynomial and `Step` changes at one.
     pub fn ease(self, t: f32) -> f32 {
-        match self {
-            Curve::Linear => t,
-            Curve::EaseIn => t * t,
-            Curve::EaseOut => t * (2.0 - t),
-            Curve::EaseInOut => t * t * (3.0 - 2.0 * t),
-            Curve::Step => (t >= 1.0) as u8 as f32,
-        }
+        sampling::exact_track_ease(self as u32, t)
     }
 }
 
@@ -770,6 +731,12 @@ pub trait TrackValue: Lerp {
 impl TrackValue for f32 {
     fn is_finite(self) -> bool {
         self.is_finite()
+    }
+}
+/// A colour channel: a track of `[u8; 4]` mixes under `u8`'s integer rule.
+impl TrackValue for u8 {
+    fn is_finite(self) -> bool {
+        true
     }
 }
 impl<T: TrackValue, const N: usize> TrackValue for [T; N] {
@@ -830,9 +797,10 @@ impl<T: Lerp> Track<T> {
         Tick(self.start.0 + self.ticks as u64 + u64::from(self.phase != Phase::ZERO))
     }
 
-    /// The finite end, or None when it lies beyond the tick range.
+    /// [`Track::ends`], or None when it lies beyond the tick range.
     pub fn deadline(&self) -> Option<Tick> {
-        self.start.0.checked_add(u64::from(self.ticks)).map(Tick)
+        let last = u64::from(self.ticks) + u64::from(self.phase != Phase::ZERO);
+        self.start.0.checked_add(last).map(Tick)
     }
 
     /// The track's value at a tick and a phase between it and the next, in `0..1`.
@@ -852,50 +820,49 @@ impl<T: Lerp> Track<T> {
         self.sample::<false>(tick, phase, fault as u8)
     }
 
+    /// [`sampling::exact_track_fraction`] on this track, then its value there.
     fn sample<const PRECISE: bool>(&self, tick: Tick, phase: f32, _fault: u8) -> T {
-        if tick < self.start {
+        let words = |tick: Tick| (tick.0 as u32, (tick.0 >> 32) as u32);
+        let ((tick_lo, tick_hi), (start_lo, start_hi)) = (words(tick), words(self.start));
+        let start_phase = u32::from(self.phase.bits());
+        let curve = self.curve as u32;
+        let fraction = sampling::exact_track_fraction(
+            tick_lo,
+            tick_hi,
+            phase,
+            start_lo,
+            start_hi,
+            start_phase,
+            self.ticks,
+            curve,
+            PRECISE,
+        );
+        #[cfg(debug_assertions)]
+        if let Some(value) = self.seeded(tick, phase, _fault) {
+            return value;
+        }
+        if fraction <= 0.0 {
             self.value
+        } else if fraction >= 1.0 {
+            self.target
         } else {
-            let whole = tick.0 - self.start.0;
-            if whole > u64::from(u32::MAX) {
-                return self.target;
-            }
-            let phase_units = (phase * 65_536.0) as u64;
-            let elapsed = whole * 65_536 + phase_units;
-            let start = u64::from(self.phase.bits());
-            if elapsed < start {
-                return self.value;
-            }
-            let elapsed = elapsed - start;
-            let duration = u64::from(self.ticks) * 65_536;
-            #[cfg(debug_assertions)]
-            if _fault == TrackFault::FloatBoundary as u8
-                && whole as f32 + phase - self.phase.as_f32() >= self.ticks as f32
-            {
-                return self.target;
-            }
-            if duration == 0 {
-                #[cfg(debug_assertions)]
-                if _fault == TrackFault::ZeroDurationValue as u8 {
-                    return self.value;
-                }
-                return self.target;
-            }
-            if elapsed >= duration {
-                return self.target;
-            }
-            if elapsed == 0 || self.curve == Curve::Step {
-                return self.value;
-            }
-            let t = if PRECISE {
-                (whole as f32 + phase - self.phase.as_f32()) / self.ticks as f32
-            } else {
-                elapsed as f32 / duration as f32
-            };
-            if t >= 1.0 {
-                return self.target;
-            }
-            self.value.lerp(self.target, self.curve.ease(t))
+            self.value.lerp(self.target, self.curve.ease(fraction))
+        }
+    }
+
+    /// What a seeded sample returns where its fault changes it.
+    #[cfg(debug_assertions)]
+    fn seeded(&self, tick: Tick, phase: f32, fault: u8) -> Option<T> {
+        let whole = tick.0.checked_sub(self.start.0)?;
+        let whole = Some(whole).filter(|&w| w <= u64::from(u32::MAX))?;
+        if whole * 65_536 + ((phase * 65_536.0) as u64) < u64::from(self.phase.bits()) {
+            return None;
+        }
+        let late = whole as f32 + phase - self.phase.as_f32() >= self.ticks as f32;
+        match fault {
+            f if f == TrackFault::FloatBoundary as u8 && late => Some(self.target),
+            f if f == TrackFault::ZeroDurationValue as u8 && self.ticks == 0 => Some(self.value),
+            _ => None,
         }
     }
 }

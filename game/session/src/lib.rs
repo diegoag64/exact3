@@ -1354,12 +1354,13 @@ impl Session {
         let Some((renderer, sim)) = self.renderer.as_ref().zip(self.sim.as_ref()) else {
             return false;
         };
-        self.views
-            .iter()
-            .any(|view| renderer.wants_frame(sim, view))
+        let mut views = self.views.iter();
+        views.any(|view| sim.tracks_moving(view) || renderer.wants_frame(sim, view))
     }
 
-    /// Whether view `id` would draw anything new; refuses a view not attached.
+    /// Whether view `id` would draw anything new: its renderer says so, or a look's
+    /// track it shows still moves in a world not paused (`Sim::tracks_moving`).
+    /// Refuses a view not attached.
     #[inline]
     pub fn wants_frame(&self, id: ViewId) -> Result<bool, Refusal> {
         self.healthy()?;
@@ -1370,7 +1371,8 @@ impl Session {
             .as_ref()
             .zip(self.sim.as_ref())
             .expect("ready");
-        Ok(!self.arriving && renderer.wants_frame(sim, view))
+        let moving = sim.tracks_moving(view);
+        Ok(!self.arriving && (moving || renderer.wants_frame(sim, view)))
     }
 
     /// The world, to read; none before `make` or once poisoned.

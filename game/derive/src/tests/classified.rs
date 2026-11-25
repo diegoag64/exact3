@@ -55,7 +55,7 @@ extern crate self as exact_game_core;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)] pub struct Tick(u64);
 pub struct Track<T>(T);
 impl<T> Track<T> { fn deadline(&self) -> Option<Tick> { Some(Tick(1)) } }
-trait Look { #[cfg(debug_assertions)] fn until(&self) -> Option<Tick> { None } }
+trait Look { fn until(&self) -> Option<Tick> { None } }
 "#;
 #[test]
 fn omitted_and_wrong_fields_are_refused_in_both_profiles() {

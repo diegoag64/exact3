@@ -798,7 +798,7 @@ fn what_was_emitted_alone_keeps_a_world_awake_until_it_is_confirmed_and_taken() 
 }
 
 #[test]
-fn a_running_track_alone_keeps_a_world_awake_until_the_tick_it_ends() {
+fn a_running_track_alone_keeps_a_world_awake_through_the_tick_it_ends() {
     let mut sim = Sim::new::<Probe>(Probing::default(), 5, Identity::default()).unwrap();
     sim.advance(1, &settings());
     let awake = sim.why_awake();
@@ -818,8 +818,9 @@ fn a_running_track_alone_keeps_a_world_awake_until_the_tick_it_ends() {
     awake.tracks.sort_by_key(|r| r.owner.clone());
     assert_eq!(awake, expected);
     assert!(!awake.is_empty());
-    sim.advance(14, &settings());
-    assert_eq!(sim.why_awake().tracks.len(), 20);
+    // A frame between ticks 15 and 16 still moves; one after tick 17 has run does not.
+    sim.advance(16, &settings());
+    assert_eq!((sim.tick(), sim.why_awake().tracks.len()), (Tick(17), 20));
     sim.advance(1, &settings());
     assert_eq!(sim.why_awake(), Awake::default());
 }
@@ -1083,20 +1084,17 @@ fn look_deadlines(fault: bool) -> Check {
         sim.inject(Fault::LookSkipsUntil);
     }
     sim.present(&settings());
-    ensure!(
-        sim.looks().until() == Some(Tick(16)),
-        "missing look deadline"
-    );
+    ensure!(sim.looks_until() == Some(Tick(16)), "missing look deadline");
     sim.edit(|w| w.require_mut::<Gauge>(sim_entity(0)).level = 30);
     sim.present(&settings());
     ensure!(
-        sim.looks().until() == Some(Tick(36)),
+        sim.looks_until() == Some(Tick(36)),
         "stale look deadline after replacement"
     );
     sim.edit(|w| w.remove::<Gauge>(sim_entity(0)));
     sim.present(&settings());
     ensure!(
-        sim.looks().until() == Some(Tick(16)),
+        sim.looks_until() == Some(Tick(16)),
         "removed look kept the latest deadline"
     );
     Ok(())

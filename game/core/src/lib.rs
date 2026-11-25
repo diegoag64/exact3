@@ -150,6 +150,7 @@ extern crate self as exact_game_core;
 
 pub mod authoring;
 mod chance;
+mod deadlines;
 mod diff;
 pub mod engine;
 mod hier;
@@ -174,6 +175,7 @@ pub use scratch::ScratchMismatch;
 mod sim;
 mod staged;
 pub use staged::{Staging, Unstaged};
+pub mod sampling;
 mod view;
 #[cfg(debug_assertions)]
 mod warn;
@@ -186,6 +188,10 @@ pub use exact_game_data as data;
 pub use exact_game_math as math;
 
 pub use chance::{RollKey, CHANCE_ID};
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use deadlines::DeadlineFault;
+pub use deadlines::Keep;
 pub use diff::{first_difference, first_difference_shallow, Difference, Section};
 pub use exact_game_data::Data;
 pub use exact_game_derive::{components, Data};
@@ -202,6 +208,11 @@ pub use input::{Inbound, Input, InputEvent, InputKind, PlayerInput, Pointer, Poi
 #[doc(hidden)]
 pub use looks::TrackFault;
 pub use looks::{Change, Curve, LookChange, Looks, Owner, Phase, Track, TrackValue};
+
+/// A track's sampling as WGSL, for a producer that evaluates tracks in its own
+/// shader: [`math::mix`]'s text, then [`sampling`]'s. It is no part of the shader
+/// prelude, and a page that does not name it carries none of it.
+pub const TRACK_WGSL: &str = math::shader_text!(math::mix::TEXT, sampling::TEXT);
 pub use outbox::{Cue, CueKey, CueKind, Delivery, Message, Outbound, Policy};
 pub use pose::{list, Transform, WorldPose};
 pub use present::{

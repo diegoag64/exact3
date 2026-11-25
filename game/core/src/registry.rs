@@ -32,10 +32,9 @@ pub trait Derived: Stored + Rebuild {}
     note = "saved state is changed in `tick`, through the world"
 )]
 pub trait Look: Component + Clone + PartialEq {
-    /// When this value stops changing; `None` for a value without running tracks.
-    /// `components!` generates the latest finite end for a `tracks:` declaration.
-    /// Plain `looks:` declarations keep the default `None`.
-    #[cfg(debug_assertions)]
+    /// When this value stops changing: the latest [`crate::Track::deadline`] of its
+    /// tracks, which `components!` generates for a `tracks:` declaration. `None`
+    /// for a plain `looks:` declaration, and when an end lies beyond the tick range.
     fn until(&self) -> Option<crate::Tick> {
         None
     }
@@ -427,6 +426,10 @@ pub struct List {
     pub looks: &'static [LookEntry],
     pub resources: &'static [ResourceEntry],
     pub cues: &'static [CueKind],
+    /// What keeps the look store's deadlines, for a list that declares `tracks:`
+    /// ([`crate::Keep::DEADLINES`]): registering it keeps a session drawing until
+    /// each track ends. A game that registers no such list links no keeper.
+    pub deadlines: Option<&'static crate::Keep>,
 }
 
 /// What a checkpoint of a capability's state costs (LLP 1183.003 T4).
@@ -476,6 +479,8 @@ pub struct Registration {
     pub(crate) worlds: std::cell::RefCell<Option<std::rc::Rc<std::cell::Cell<u64>>>>,
     /// Each capability's maker, and the list it registered.
     pub(crate) capabilities: Vec<(Option<ListId>, Make)>,
+    #[cfg(debug_assertions)]
+    pub(crate) deadline_fault: Option<crate::DeadlineFault>,
 }
 
 /// Makes a capability, given the key it keeps.
@@ -507,6 +512,8 @@ impl Registration {
             content_fault: None,
             #[cfg(debug_assertions)]
             worlds: Default::default(),
+            #[cfg(debug_assertions)]
+            deadline_fault: None,
         }
     }
 
@@ -714,6 +721,9 @@ pub(crate) struct Schema {
     pub content: Vec<usize>,
     /// The list each capability registered, and the capability's name.
     pub owners: Vec<(ListId, &'static str)>,
+    /// The keeper of the look store's deadlines that the first tracked list
+    /// registered names, resolved once: none, or one.
+    pub tracks: &'static [crate::Keep],
 }
 
 /// Who writes a list's components through the engine's door.
@@ -743,6 +753,8 @@ impl Schema {
         }
         let (mut columns, mut resources, mut resource_bases) = (vec![], vec![], vec![]);
         let mut names: Vec<(u64, &'static str)> = Vec::new();
+        // The keeper of the look store's deadlines: the first a list names.
+        let mut tracks = None;
         for (i, list) in registration.lists.iter().enumerate() {
             if registration.lists[..i].iter().any(|l| l.id == list.id) {
                 return Err(SimError::DuplicateList { name: list.name });
@@ -759,6 +771,7 @@ impl Schema {
             for l in list.looks {
                 names.push((l.id, l.name));
             }
+            tracks = tracks.or(list.deadlines);
         }
         crate::data::shared_sort_by(&mut names, Ord::cmp);
         if let Some(pair) = names.windows(2).find(|pair| pair[0].0 == pair[1].0) {
@@ -836,7 +849,9 @@ impl Schema {
         if let Some((_, _, _, check)) = registration.paged.first() {
             check(&registration)?;
         }
+        let tracks = tracks.map_or(&[][..], std::slice::from_ref);
         Ok(Schema {
+            tracks,
             registration,
             columns,
             saved,
