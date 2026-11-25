@@ -140,6 +140,74 @@ fn image_dialog_commands_with_a_clock_and_scroller() -> Result<()> {
 }
 
 #[test]
+#[ignore = "compares guard-only Back and UIKit's stock slide on an owned simulator"]
+fn guard_only_back_and_swipe_match_both_publications() -> Result<()> {
+    let scratch = super::Scratch::create()?;
+    build::prebuild(true)?;
+    let source = include_str!("guard_only.contract");
+    let image = super::products::replace_once(
+        source,
+        "            text (allow ? \"Allowed\" : \"Held\")",
+        "            text (allow ? \"Allowed\" : \"Held\")\n            image \"symbol:sf/star.fill\" width=8 height=8",
+    )?;
+    let mut profiles = Vec::new();
+    let mut products = Vec::new();
+    for (carrier, fixture) in [("ordinary", source), ("image", image.as_str())] {
+        let source = scratch.0.join(format!("{carrier}.contract"));
+        fs::write(&source, fixture).map_err(|error| error.to_string())?;
+        for development in [true, false] {
+            let mode = if development {
+                "development"
+            } else {
+                "release"
+            };
+            let name = format!("guard-only-{carrier}-{mode}");
+            let product = build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                &name,
+                &source,
+            )?;
+            let map = product.bundle.parent().unwrap().join("link.map");
+            let map = fs::read(map).map_err(|error| error.to_string())?;
+            let piece = if carrier == "image" {
+                "images_shown"
+            } else {
+                "shown"
+            };
+            let archive = format!("/rust/aarch64-apple-ios-sim/release/libexact_apple_{piece}.a(");
+            if !String::from_utf8_lossy(&map).contains(&archive) {
+                return Err(format!("{name} must link the base {piece} catalogue").into());
+            }
+            if carrier == "ordinary" && development {
+                for seed in ["premature-pop", "swipe", "no-animation"] {
+                    profiles.push((format!("guard-only-{seed}"), product.identifier.clone()));
+                }
+            }
+            profiles.push((name, product.identifier.clone()));
+            products.push(product);
+        }
+    }
+    let device = exact_session_ios::IsolatedSimulator::create(
+        &scratch.0,
+        "guard-only-back",
+        &scratch.0,
+        &products[0].identifier,
+    )?;
+    for product in products {
+        super::journey::install(device.id(), &product.bundle)?;
+    }
+    let profiles: Vec<_> = profiles
+        .iter()
+        .map(|(name, id)| (name.as_str(), id.as_str()))
+        .collect();
+    super::journey::check(device.id(), &profiles, &scratch.0)
+}
+
+#[test]
 #[ignore = "compares guarded Back pixels on a dedicated simulator"]
 fn guarded_back_matches_stock_frames() -> Result<()> {
     let scratch = super::Scratch::create()?;

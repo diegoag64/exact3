@@ -228,9 +228,11 @@ extension SessionView: UINavigationControllerDelegate {
             let index = Int(entry.stackOrder)
             guard rows.indices.contains(index) else { return true }
             let old = rows[index]
+#if NATIVE_HINTS
+            if old.presented_stack != entry.presented_stack { return true }
+#endif
             return old.visit != entry.visit || old.node != entry.node || old.outlet != entry.outlet
-                || old.presentation != entry.presentation || old.route != entry.route
-                || old.presented_stack != entry.presented_stack || old.stackOrder != entry.stackOrder
+                || old.presentation != entry.presentation || old.route != entry.route || old.stackOrder != entry.stackOrder
                 || old.backGuarded == entry.backGuarded
         }
     }

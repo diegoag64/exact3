@@ -574,7 +574,6 @@ fn build_at(
         native_hints |= crate::selection::native_hints(&plan)
             || scene_admission
             || alerts
-            || back_guards
             || visual_effects
             || snap
             || nav_chrome

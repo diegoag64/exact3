@@ -360,3 +360,14 @@ pub(super) unsafe extern "C" fn exact_images_clock_shown_submit(
     });
     *queued
 }
+
+mod back_guards {
+    use super::*;
+    type Source = SourceInputs<{ !cfg!(feature = "shown-archive") }, true>;
+    type SelectedSession = ImageSession<Source>;
+
+    constructor!(@entry "exact_images_clock_shown_", create, "create_back_guards", unstyled_engine, Option<Measure>, false, captured::select_back_guard_carrier);
+    constructor!(@entry "exact_images_clock_shown_", create_inputs, "create_inputs_back_guards", unstyled_engine, Option<Measure>, true, captured::select_back_guard_carrier);
+    constructor!(@entry "exact_images_clock_shown_", create_styled, "create_styled_back_guards", styled_engine, StyledMeasure, false, captured::select_back_guard_carrier);
+    constructor!(@entry "exact_images_clock_shown_", create_styled_inputs, "create_styled_inputs_back_guards", styled_engine, StyledMeasure, true, captured::select_back_guard_carrier);
+}

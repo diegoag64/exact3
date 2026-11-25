@@ -774,11 +774,10 @@ component App
         .map_err(|e| e.to_string())?;
         let plan = source.join("app.contract");
         let mut readings = Vec::new();
+        let guard_binding = " navigationBack=\"back\"";
+        assert_eq!(SOURCE.matches(guard_binding).count(), 1);
         for (name, content) in [
-            (
-                "unguarded-selection",
-                SOURCE.replace(" navigationBack=\"back\"", ""),
-            ),
+            ("unguarded-selection", SOURCE.replacen(guard_binding, "", 1)),
             ("guarded-selection", SOURCE.to_owned()),
         ] {
             fs::write(&plan, content).map_err(|e| e.to_string())?;
@@ -802,13 +801,18 @@ component App
             let archive = String::from_utf8_lossy(&link_map)
                 .lines()
                 .find(|line| line.contains("/libexact_apple_"))
-                .and_then(|line| line.split("/aarch64-apple-ios-sim/").next())
-                .and_then(|prefix| prefix.rsplit('/').next())
-                .ok_or("the executable's link map must name its Rust catalogue")?
-                .to_owned();
+                .and_then(|line| line.split_once("/aarch64-apple-ios-sim/release/"))
+                .and_then(|(prefix, object)| {
+                    Some((prefix.rsplit('/').next()?, object.split_once('(')?.0))
+                })
+                .map(|(catalogue, archive)| format!("{catalogue}/{archive}"))
+                .ok_or("the executable's link map must name its Rust catalogue")?;
             eprintln!("{name}: {archive}, {} B, {flags}", product.executable_bytes);
             if name == "unguarded-selection" {
-                assert_eq!(archive, "rust", "unguarded Rust catalogue");
+                assert_eq!(
+                    archive, "rust/libexact_apple_shown.a",
+                    "unguarded Rust catalogue"
+                );
                 assert!(
                     !flags
                         .split_ascii_whitespace()
@@ -816,35 +820,72 @@ component App
                     "the unguarded product must omit NATIVE_HINTS: {flags}"
                 );
             }
-            readings.push((archive, flags));
+            readings.push((archive, flags, product.executable_bytes));
         }
-        let [(control_archive, control), (guard_archive, guard)] = readings.as_slice() else {
+        let [(control_archive, control, control_bytes), (guard_archive, guard, guard_bytes)] =
+            readings.as_slice()
+        else {
             unreachable!("both paired builds are read");
         };
         assert!(
             guard.contains(" -D BACK_GUARDS"),
             "the guarded product needs Back support"
         );
-        let guarded_matches =
-            guard.replace(" -D BACK_GUARDS", "") == *control && guard_archive == control_archive;
-        let awaited: toml::Value = toml::from_str(include_str!("../../../awaited.toml")).unwrap();
-        if let Some(reason) = awaited
-            .get("back_guard_selection")
-            .and_then(|rows| rows.get("guard_only_catalogue"))
-        {
-            assert!(
-                !guarded_matches,
-                "remove the guard_only_catalogue awaited entry"
-            );
-            eprintln!("guard_only_catalogue awaited: {reason}");
-        } else {
-            assert_eq!(guard_archive, control_archive, "guard-only Rust catalogue");
-            assert_eq!(
-                guard.replace(" -D BACK_GUARDS", ""),
-                *control,
-                "guard-only Swift selection"
-            );
-        }
+        assert_eq!(guard_archive, control_archive, "guard-only Rust catalogue");
+        assert_eq!(
+            guard.replacen(" -D BACK_GUARDS", "", 1),
+            *control,
+            "guard-only Swift selection"
+        );
+        assert!(
+            guard_bytes.saturating_sub(*control_bytes) < 20_000,
+            "guard-only executable grew from {control_bytes} to {guard_bytes} bytes"
+        );
+        let mut flags = String::new();
+        let navigation = super::super::app_product_at(
+            Options {
+                simulator: true,
+                development: false,
+                reference: false,
+            },
+            "apple-navigation",
+            true,
+            false,
+            None,
+            &root().join("apps/apple-navigation/app.contract"),
+            super::super::BuildAction::RecordSwift(&mut flags),
+            None,
+        )?;
+        let map = fs::read(navigation.bundle.parent().unwrap().join("link.map"))
+            .map_err(|error| error.to_string())?;
+        let map = String::from_utf8_lossy(&map);
+        let linked = |name: &str| {
+            map.split("# Dead Stripped Symbols:")
+                .next()
+                .unwrap()
+                .lines()
+                .any(|line| line.split_ascii_whitespace().last() == Some(name))
+        };
+        let uses_dialogs = [
+            "create_styled_dialogs",
+            "create_styled_inputs_dialogs",
+            "acknowledge_dialogs",
+            "set_presented_dialogs",
+        ]
+        .iter()
+        .any(|suffix| linked(&format!("_exact_images_clock_shown_{suffix}")));
+        eprintln!(
+            "apple-navigation: {} B, dialog carrier {uses_dialogs}, {flags}",
+            navigation.executable_bytes
+        );
+        assert!(
+            linked("_exact_images_clock_shown_create_styled_inputs_back_guards"),
+            "apple-navigation must link its image Back guard constructor"
+        );
+        assert!(
+            !uses_dialogs,
+            "apple-navigation links a dialog command entry"
+        );
         Ok(())
     })();
     fs::remove_dir_all(&source).map_err(|e| e.to_string())?;

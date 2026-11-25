@@ -229,7 +229,11 @@ impl DialogEntries {
     pub fn emit(self, create: &mut String, header: &mut String, swift: &mut String) {
         let prefix = self.prefix;
         if !self.resident {
-            create.push_str("_dialogs");
+            create.push_str(if self.commands {
+                "_dialogs"
+            } else {
+                "_back_guards"
+            });
         }
         if self.commands {
             *header += &format!(
@@ -274,6 +278,34 @@ fn dialog_products_select_their_constructor_and_acknowledgement_together() {
                      let publishDialogStack = {prefix}set_presented_dialogs\n"
             )
         );
+    }
+}
+
+#[test]
+fn back_guard_products_use_the_ordinary_acknowledgement() {
+    let plan = contract::compile(include_str!(
+        "../../tests/navigation_forms/guard_only.contract"
+    ))
+    .unwrap();
+    for (companion, prefix) in [
+        (false, "exact_clock_shown_"),
+        (true, "exact_images_clock_shown_"),
+    ] {
+        let selected = DialogEntries::for_plan(&plan, false, false, companion).unwrap();
+        assert!(selected.guards && !selected.commands);
+        for kind in [
+            "create",
+            "create_styled",
+            "create_inputs",
+            "create_styled_inputs",
+        ] {
+            let mut constructor = format!("{prefix}{kind}");
+            let mut header = String::new();
+            let mut swift = String::new();
+            selected.emit(&mut constructor, &mut header, &mut swift);
+            assert_eq!(constructor, format!("{prefix}{kind}_back_guards"));
+            assert!(header.is_empty() && swift.is_empty());
+        }
     }
 }
 

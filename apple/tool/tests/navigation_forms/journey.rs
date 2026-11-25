@@ -16,10 +16,9 @@ pub fn check(device: &str, profiles: &[(&str, &str)], out: &Path) -> Result<()> 
         return Err("no Navigation and Forms publication could be installed".into());
     }
     created(fs::create_dir_all(out))?;
-    if profiles
-        .iter()
-        .any(|(name, _)| name.starts_with("back-") || name.starts_with("frames-"))
-    {
+    if profiles.iter().any(|(name, _)| {
+        name.starts_with("back-") || name.starts_with("frames-") || name.starts_with("guard-only-")
+    }) {
         exact_apple_tool::run(
             "xcrun",
             &[
@@ -38,11 +37,24 @@ pub fn check(device: &str, profiles: &[(&str, &str)], out: &Path) -> Result<()> 
     let log = observer::observe(
         device,
         out,
-        include_str!("Observe.swift"),
+        concat!(
+            include_str!("Observe.swift"),
+            include_str!("GuardOnly.swift")
+        ),
         "NAVIGATION FORMS ",
     )?;
     replies.running()?;
     for (name, _) in profiles {
+        if name.starts_with("guard-only-") {
+            let prefix = format!("NAVIGATION FORMS GUARD ONLY {name}:");
+            let rows = log
+                .lines()
+                .filter(|line| line.trim_start().starts_with(&prefix))
+                .count();
+            if rows != 1 {
+                return Err(format!("{name}: expected one Back result, saw {rows}").into());
+            }
+        }
         if !matches!(*name, "development" | "release") {
             continue;
         }

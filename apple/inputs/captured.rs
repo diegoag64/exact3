@@ -262,7 +262,7 @@ pub fn live_alert_target<S: Answering>(engine: &Calling<S>, target: Target) -> b
 }
 
 macro_rules! constructors {
-    ($prefix:literal, $($name:ident: $suffix:literal, $factory:ident, $measure:ty, $scroll:literal);+ $(;)?) => {
+    ($prefix:literal, $($name:ident: $suffix:literal, $factory:ident, $measure:ty, $scroll:literal $(, $select:path)?);+ $(;)?) => {
         $(
             #[export_name = concat!($prefix, $suffix)]
             pub unsafe extern "C" fn $name(
@@ -277,7 +277,7 @@ macro_rules! constructors {
             ) -> *mut c_void {
                 create($factory::<Source, $scroll>(
                     (bytes, len), id, Viewport { width, height, font }, measure, links,
-                ))
+                )$(.and_then($select))?)
             }
         )+
     };
@@ -637,4 +637,23 @@ mod dialogs {
         };
         loaded.engine.set_presented_dialogs(open);
     }
+}
+
+pub fn select_back_guard_carrier<S: Answering>(
+    mut engine: Calling<S>,
+) -> Result<Calling<S>, String> {
+    engine.select_back_guards()?;
+    Ok(engine)
+}
+
+mod back_guards {
+    use super::*;
+    type Source = SelectedSource<{ !cfg!(feature = "shown-archive") }, true>;
+
+    constructors!("exact_clock_shown_",
+        plain: "create_back_guards", unstyled_engine, Option<Measure>, false, select_back_guard_carrier;
+        styled: "create_styled_back_guards", styled_engine, StyledMeasure, false, select_back_guard_carrier;
+        plain_scroll: "create_inputs_back_guards", unstyled_engine, Option<Measure>, true, select_back_guard_carrier;
+        styled_scroll: "create_styled_inputs_back_guards", styled_engine, StyledMeasure, true, select_back_guard_carrier;
+    );
 }
