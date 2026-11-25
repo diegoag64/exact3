@@ -1,4 +1,5 @@
 [events]
 # +384 raw, +92 Brotli: each of the fixture's nine fields is named (LLP 1172.024 V11).
-raw = 10704
-brotli = 3064
+# +39 raw, +5 Brotli: a resource reply whose update and failure are both refused settles failed.
+raw = 10743
+brotli = 3069

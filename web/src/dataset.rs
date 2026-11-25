@@ -272,7 +272,6 @@ pub(crate) fn guard_resource_turn(
     plan: &Plan,
     js: &mut String,
     mut runtime: String,
-    checks_data: bool,
 ) -> Checked<String> {
     let values = (0..crate::resource::slots(plan).len())
         .map(|i| format!("s{i}"))
@@ -283,16 +282,10 @@ pub(crate) fn guard_resource_turn(
     ));
     js.push_str(include_str!("finite.js"));
     js.push_str(include_str!("resource-turn.js"));
-    let recover = "turn(()=>{resource.pending=false;resource.failed=true;resource.failure=['error',turn.error.message,''];})";
-    let verdict = if checks_data {
-        format!("return result==='CommitRefused'?{recover}:result;")
-    } else {
-        format!("if(result==='CommitRefused'){recover};return 'Accepted';")
-    };
-    let settle = format!("if(!kind)resource.value=value;}});{verdict}");
+    let settle = "if(!kind)resource.value=value;});if(result==='CommitRefused'){const fail=()=>{resource.pending=false;resource.failed=true;resource.failure=['error',turn.error.message,'']};turn(fail)==='CommitRefused'&&fail()}return verdict;";
     for (anchor, replacement) in [
         ("entry.status='Consumed';resource.pending=false;", "entry.status='Consumed';const result=turn(()=>{resource.pending=false;"),
-        ("if(!kind)resource.value=value;gates();render();return 'Accepted';", settle.as_str()),
+        ("if(!kind)resource.value=value;gates();render();return 'Accepted';", settle),
         ("if(resource.enabled)ask(index,before[index]===false);else cancel(resource);", "effects.push(()=>{if(resource.enabled)ask(index,before[index]===false);else cancel(resource);});"),
         ("gates();render();", "turn(()=>{});"),
     ] {

@@ -234,6 +234,31 @@ fn ratio(source: &str, list: &str) -> String {
         )
 }
 
+/// A derive that traps once its source settles while `divisor` is zero: the reply
+/// and the failure that replaces it are both refused, whatever the reply says.
+fn settled(source: &str, of: &str) -> String {
+    let state = if source.contains("state divisor") {
+        ""
+    } else {
+        "  state divisor = 1\n"
+    };
+    let lock = if source.contains("action lock") {
+        ""
+    } else {
+        "  action lock\n    divisor = 0\n"
+    };
+    source
+        .replace(
+            "  action bump",
+            &format!("{state}  derive settled = (pending({of}) or divisor != 0) ? 0 : 1 / 0\n{lock}  action unlock\n    divisor = 1\n  action bump"),
+        )
+        .replace(
+            "      button press=bump testId=\"bump\"",
+            &format!("{}      button press=unlock testId=\"unlock\"\n        text \"Unlock\"\n      text `${{settled}}` testId=\"settled\"\n      button press=bump testId=\"bump\"",
+                if lock.is_empty() { "" } else { "      button press=lock testId=\"lock\"\n        text \"Lock\"\n" }),
+        )
+}
+
 #[path = "refusals_numeric.rs"]
 mod numeric;
 
@@ -329,6 +354,21 @@ pub fn product() -> Vec<Case> {
         ratio(RESOURCE, "feed"),
         ratio_ids.clone(),
         vec![reply(0, rows(&[("a", "Only")])), Step::Again { ticket: 0 }],
+        1,
+    ));
+    let mut settled_ids = resource_ids.clone();
+    settled_ids.push("settled");
+    out.push(resource(
+        "both-refused",
+        "a reply whose update and failure are both refused",
+        settled(RESOURCE, "feed"),
+        settled_ids,
+        vec![
+            press("lock"),
+            reply(0, ok()),
+            Step::Again { ticket: 0 },
+            press("unlock"),
+        ],
         1,
     ));
     // Mutation pages: the same shapes, plus a continuation (`then`) that traps.
@@ -438,6 +478,23 @@ pub fn product() -> Vec<Case> {
         ratio_ids,
         vec![reply(0, rows(&[("a", "Only")])), Step::Again { ticket: 0 }],
         1,
+    ));
+    let mut settled_ids = mutation_ids.clone();
+    settled_ids.push("settled");
+    out.push(mutation(
+        "both-refused",
+        "a reply whose update and failure are both refused",
+        settled(&MUTATION.replace(" refreshes list", ""), "saved"),
+        settled_ids,
+        vec![
+            reply(0, ok()),
+            press("save"),
+            press("lock"),
+            reply(1, saved()),
+            Step::Again { ticket: 1 },
+            press("unlock"),
+        ],
+        2,
     ));
     out.extend(numeric::product());
     out

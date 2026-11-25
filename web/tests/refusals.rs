@@ -189,6 +189,12 @@ fn refused_then_verdict() {
 fn refused_reply_releases_its_resource() {
     strict(&["mutation-binding-refused"]);
 }
+/// A reply whose commit and whose failure are both refused still settles its work:
+/// it is reported refused, leaves pending and lets the queue behind it run.
+#[test]
+fn refused_reply_and_failure_settle_their_work() {
+    strict(&["resource-both-refused", "mutation-both-refused"]);
+}
 #[test]
 #[ignore = "The scalar shape wording costs 34 Brotli bytes on saves, above the 10-byte limit."]
 fn refused_shape_message() {

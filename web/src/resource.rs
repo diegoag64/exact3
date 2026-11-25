@@ -1328,8 +1328,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
             census.record(key, "script");
         }
     }
-    let checks_data = crate::expr::dataset::guarded_dataset_resources(plan);
-    let guarded = guarded(plan, None) || checks_data;
+    let guarded = guarded(plan, None) || crate::expr::dataset::guarded_dataset_resources(plan);
     js.push_str(if guarded {
         "];const k='';const view=()=>"
     } else {
@@ -1352,7 +1351,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
             );
     }
     if guarded {
-        runtime = crate::expr::dataset::guard_resource_turn(plan, &mut js, runtime, checks_data)?;
+        runtime = crate::expr::dataset::guard_resource_turn(plan, &mut js, runtime)?;
     }
     let runtime = crate::number_rows::wire(plan, runtime, false)?;
     let runtime = crate::active::events::wire(plan, &runtime, "node.onclick=row.press||null;")?;
