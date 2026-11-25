@@ -927,6 +927,63 @@ Its record:
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
+<a id="session.no-selection"></a>
+## `session.no-selection`
+
+No selected node is mounted. finding, error; emitted by session.
+
+```text
+A typed style edit without a test id needs a held selection that is still
+mounted. Use `exact select <host> <test id | node n | --point x,y>` and retry.
+
+Failing input:
+  --- app.contract
+  component App
+    view
+      column padding=12 testId="pad"
+        text "Pane"
+  $ exact open /
+exact set-style --property padding --value 16
+
+Its record:
+  error[session.no-selection] finding: No selected node is mounted
+    No node is selected. Run exact select <host> <test id | node n | --point x,y> and retry.
+    lost      Nothing ran.
+    fix       Select a mounted node: exact select '<host>' '<test id | node n | --point x,y>' [a step to complete]
+    doc       diag/REFERENCE.md#session.no-selection
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="session.expectation"></a>
+## `session.expectation`
+
+The authored literal differs from the expectation. finding, error; emitted by session.
+
+```text
+The spelling given to --expect must match the current authored literal.
+Read the spelling and source range in the refusal and retry.
+
+Failing input:
+  --- app.contract
+  component App
+    view
+      column padding=12 testId="pad"
+        text "Pane"
+  $ exact open /
+exact set-style pad --property padding --value 16 --expect 11
+
+Its record:
+  error[session.expectation] finding: The authored literal differs from the expectation
+    The present spelling is "12" at app.contract:40..42. Check the source and retry with its present spelling.
+    at        app.contract:3:20 (bytes 40..42)
+    lost      Nothing ran.
+    fix       Read the rule for session.expectation: exact explain session.expectation [a step to complete]
+    doc       diag/REFERENCE.md#session.expectation
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
 <a id="session.refused"></a>
 ## `session.refused`
 

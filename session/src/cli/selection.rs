@@ -151,25 +151,15 @@ pub(super) fn subject(r: &Request, client: &Client) -> Result<Subject, Diagnosti
     }
     match ask_selection(r, client, Query::Current)? {
         Selection::Mounted(selected) => {
-            let node = selected
-                .node
-                .node
-                .ok_or_else(|| internal("selection answered without a node"))?;
-            let address = format!("node {node}");
+            let expected = selected
+                .presented_node()
+                .map_err(|error| internal(&error))?;
+            let address = format!("node {}", expected.node);
             let label = selected.node.test_id.unwrap_or_else(|| address.clone());
             Ok(Subject {
                 address,
                 label,
-                selected: Some(PresentedNode {
-                    node,
-                    site: selected.node.site,
-                    keys: selected
-                        .node
-                        .keys
-                        .ok_or_else(|| internal("selection answered without row keys"))?,
-                    presented: selected.presented_revision,
-                    source_revision: selected.source_revision,
-                }),
+                selected: Some(expected),
                 file: Some(selected.place.file),
             })
         }

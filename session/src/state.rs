@@ -49,14 +49,25 @@ enum Entry {
     Edit,
 }
 pub(super) enum Between {
-    Call(Op),
+    Call {
+        op: Op,
+        edit: Option<String>,
+        selected: Option<exact_session_host::selection::Place>,
+    },
     ResetPresentation,
 }
 
 impl Between {
     pub(super) fn call(&self) -> Option<&Op> {
         match self {
-            Self::Call(op) => Some(op),
+            Self::Call { op, .. } => Some(op),
+            Self::ResetPresentation => None,
+        }
+    }
+
+    fn edit(&self) -> Option<&str> {
+        match self {
+            Self::Call { edit, .. } => edit.as_deref(),
             Self::ResetPresentation => None,
         }
     }
@@ -190,6 +201,7 @@ pub(crate) struct State<E: Engine> {
     selection: selection::History,
     authored: Option<Result<crate::authored::Sources, String>>,
     source_shifts: Vec<(usize, crate::authored::Shift)>,
+    edit_serial: u64,
     #[cfg(test)]
     ignore_cursor: bool,
     #[cfg(test)]
@@ -254,6 +266,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             selection: Default::default(),
             authored: app.map(crate::authored::Sources::read),
             source_shifts: vec![],
+            edit_serial: 0,
             #[cfg(test)]
             ignore_cursor: false,
             #[cfg(test)]
@@ -319,8 +332,45 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         if let Op::Studio { op, bounds } = op {
             return self.studio(op, bounds);
         }
-        if let Op::SetStyle { .. } = op {
-            return self.set_style(op);
+        match op {
+            Op::SetStyle { .. } => {
+                let result = self
+                    .set_style(op, None, None)
+                    .map(|edit| edit.diff)
+                    .map_err(|diagnostic| api::EditRefused {
+                        target: diagnostic.id == exact_diag::ids::SESSION_NO_TARGET.name,
+                        message: diagnostic.message,
+                    });
+                return Ok(Answer::StyleSet(result));
+            }
+            Op::EditStyle {
+                host: None,
+                test_id,
+                property,
+                value,
+                expect,
+            } => {
+                let (test_id, selected) = match test_id {
+                    Some(test_id) => (test_id, None),
+                    None => match self.style_selection() {
+                        Ok((label, place)) => (label, Some(place)),
+                        Err(diagnostic) => {
+                            return Ok(Answer::StyleEdited(Err(Box::new(diagnostic))))
+                        }
+                    },
+                };
+                return Ok(Answer::StyleEdited(self.set_style(
+                    Op::SetStyle {
+                        test_id,
+                        property,
+                        value,
+                    },
+                    selected,
+                    expect.as_deref(),
+                )));
+            }
+            Op::EditToken { name, value } => return self.edit_token(name, value),
+            _ => {}
         }
         let edit = matches!(&op, Op::Sync(Question::SetToken { .. }));
         let host = (edit || matches!(&op, Resize(_) | Acknowledge(_) | Refuse(_) | TakeRevision))
@@ -450,7 +500,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             | Op::Close
             | Op::Host { .. }
             | Op::ReopenHost { .. }
-            | Op::SetStyle { .. } => {
+            | Op::SetStyle { .. }
+            | Op::EditStyle { .. }
+            | Op::EditToken { .. }
+            | Op::EditHostToken { .. } => {
                 unreachable!("the session's loop answers these")
             }
         };
@@ -484,7 +537,44 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     }
 
     pub(super) fn journal_call(&mut self, op: Op) {
-        self.between.push((self.journal.len(), Between::Call(op)));
+        self.journal_call_at(op, None);
+    }
+
+    fn journal_call_at(&mut self, op: Op, selected: Option<exact_session_host::selection::Place>) {
+        let edit = matches!(
+            op,
+            Op::SetStyle { .. } | Op::Sync(Question::SetToken { .. })
+        )
+        .then(|| {
+            self.edit_serial += 1;
+            format!("engine-{}", self.edit_serial)
+        });
+        self.between
+            .push((self.journal.len(), Between::Call { op, edit, selected }));
+    }
+
+    fn last_edit(&self) -> String {
+        self.between
+            .last()
+            .and_then(|(_, call)| call.edit())
+            .expect("an accepted edit has a journal entry")
+            .into()
+    }
+
+    fn edit_token(&mut self, name: String, value: String) -> Result<Answer, Refused> {
+        match self.handle(Op::Sync(Question::SetToken { name, value }))? {
+            Answer::Answered(Answered::Texts(diff)) => {
+                let Answer::Design(design) = self.handle(Op::Design)? else {
+                    unreachable!("the design read answers its revision")
+                };
+                Ok(Answer::TokenEdited {
+                    diff,
+                    design,
+                    edit: self.last_edit(),
+                })
+            }
+            answer => Ok(answer),
+        }
     }
 
     fn authorize(&self, claimed: &CapabilityInfo) -> Result<&E::Capability, Verdict> {
@@ -848,21 +938,28 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     /// The source as opened with each typed edit before between-turn call `cursor` applied.
     fn source_at(&self, opened: &[u8], cursor: usize) -> Result<Vec<u8>, String> {
         let mut text = String::from_utf8_lossy(opened).into_owned();
-        for op in self.between[..cursor]
-            .iter()
-            .filter_map(|(_, record)| record.call())
-        {
-            if let Op::SetStyle {
-                test_id,
-                property,
-                value,
-            } = op
+        for (_, entry) in &self.between[..cursor] {
+            if let Between::Call {
+                op:
+                    Op::SetStyle {
+                        test_id,
+                        property,
+                        value,
+                    },
+                selected,
+                ..
+            } = entry
             {
-                let edited = crate::edit::apply(&text, test_id, property, value);
+                let edited = match selected {
+                    Some(place) => crate::edit::replay_at(&text, place, test_id, property, value),
+                    None => {
+                        crate::edit::apply(&text, test_id, property, value).map(|(after, _)| after)
+                    }
+                };
                 let refused = |r: crate::edit::Refusal| {
                     format!("a typed edit replays refused: {}", r.message())
                 };
-                text = edited.map_err(refused)?.0;
+                text = edited.map_err(refused)?;
             }
         }
         Ok(text.into_bytes())
@@ -881,7 +978,12 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
 
     /// A typed edit prepares a replay against the checked text. The source writer and
     /// the replacement engine take effect once the candidate reproduces the journal.
-    fn set_style(&mut self, op: Op) -> Result<Answer, Refused> {
+    fn set_style(
+        &mut self,
+        op: Op,
+        selected: Option<crate::edit::SelectedSite>,
+        expect: Option<&str>,
+    ) -> Result<api::EditedStyle, Box<exact_diag::Diagnostic>> {
         let Op::SetStyle {
             test_id,
             property,
@@ -890,31 +992,32 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         else {
             unreachable!("only a typed edit is set here")
         };
-        let refused = |target, message: &str| {
-            let message = message.into();
-            Ok(Answer::StyleSet(Err(api::EditRefused { target, message })))
-        };
+        let refused = |reason: crate::edit::Refusal| Err(Box::new(reason.diagnostic()));
+        let compile = |reason: String| refused(crate::edit::Refusal::Compile(reason));
         let Some(app) = self.app.clone() else {
-            return refused(
-                false,
-                "the session acts for no app directory, so it holds no source to edit",
+            return compile(
+                "the session acts for no app directory, so it holds no source to edit".into(),
             );
         };
         if let Err(error) = self.check_saved_design() {
-            return refused(false, &error);
+            return compile(error);
         }
-        let edit = match crate::edit::check(&app, test_id, property, value).and_then(|edit| {
-            edit.entry_only()?;
-            Ok(edit)
-        }) {
-            Ok(edit) => edit,
-            Err(r) => return refused(matches!(r, crate::edit::Refusal::Target(_)), r.message()),
+        let target = crate::edit::StyleTarget {
+            test_id,
+            place: selected.as_ref().map(|site| &site.place),
+            expect,
+            revision: selected.as_ref().map(|site| site.revision.as_str()),
         };
+        let edit = match crate::edit::check_target(&app, target, property, value, None) {
+            Ok(edit) => edit,
+            Err(r) => return refused(r),
+        };
+        let place = edit.place();
         let range = crate::authored::Shift::range(&edit.before, edit.at);
         let shift = crate::authored::Shift::new("app.contract", &edit.before, &edit.after, range);
         let staged = match crate::edit::stage(&edit) {
             Ok(staged) => staged,
-            Err(error) => return refused(false, &error),
+            Err(error) => return compile(error),
         };
         let texts = vec![(edit.path.clone(), edit.after.clone())];
         let only_token_edits = self
@@ -935,7 +1038,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 match String::from_utf8(opened.clone()) {
                     Ok(text) => Some((path.clone(), text)),
                     Err(error) => {
-                        return refused(false, &format!("Read the opening app.forma: {error}"));
+                        return compile(format!("Read the opening app.forma: {error}"));
                     }
                 }
             }
@@ -958,17 +1061,22 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             }
         });
         if let Err(error) = replayed {
-            return refused(false, &error.message);
+            return compile(error.message);
         }
         let opened = self
             .source
             .take()
             .map_or_else(|| edit.before.into_bytes(), |(opened, _)| opened);
         self.source = Some((opened, edit.after.into_bytes()));
-        self.journal_call(op);
+        self.journal_call_at(op, selected.map(|site| site.place));
         self.source_shifts.push((self.between.len(), shift));
-        Ok(Answer::StyleSet(Ok(edit.diff)))
+        Ok(api::EditedStyle {
+            diff: edit.diff,
+            edit: self.last_edit(),
+            place,
+        })
     }
+
     /// The journal's turns and between-turn calls checkpoint `id` names, if it is on it.
     fn located(&self, id: &str) -> Option<(usize, usize)> {
         self.located_selection(id).map(|(n, cursor, _)| (n, cursor))

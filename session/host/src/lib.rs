@@ -30,7 +30,7 @@ pub use build::{BuildInput, BuildRecord, BuildStatus, BuildStep};
 pub use launch::{
     edit_token, revision, revision_of, superseded_edit, CheckedStyle, CheckedToken, CompiledStyle,
     Copy, HostWake, HostedCalls, Hosts, InPlaceStyle, Launch, Launched, Reopened, ReplayCheck,
-    ReplayHost, ReplayPoint, ScopedStyle, StagedStyle, StyleAccepted,
+    ReplayHost, ReplayPoint, ScopedStyle, StagedStyle, StagedStyleAt, StyleAccepted,
 };
 
 /// Compare released requests across worlds whose capabilities are minted separately.

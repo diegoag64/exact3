@@ -26,7 +26,8 @@
 # reasons a control has no name and one for `press` (LLP 1172.024 V11).
 # 43: a reply for a release abandoned by restore has its own refusal.
 [budget]
-ids = 44 # Admission reports sites whose list-step work may exceed the meter.
+# 44: Admission reports sites whose list-step work may exceed the meter.
+ids = 46 # Typed edits name an unavailable selection and a mismatched literal.
 
 [[diagnostic]]
 id = "cli.missing-verb"
@@ -338,6 +339,28 @@ title = "No node carries the test id"
 rule = """
 A verb that acts on a node finds the first one carrying the test id in what
 the app shows now. When none does, nothing ran.
+"""
+
+[[diagnostic]]
+id = "session.no-selection"
+layer = "session"
+class = "finding"
+severity = "error"
+title = "No selected node is mounted"
+rule = """
+A typed style edit without a test id needs a held selection that is still
+mounted. Use `exact select <host> <test id | node n | --point x,y>` and retry.
+"""
+
+[[diagnostic]]
+id = "session.expectation"
+layer = "session"
+class = "finding"
+severity = "error"
+title = "The authored literal differs from the expectation"
+rule = """
+The spelling given to --expect must match the current authored literal.
+Read the spelling and source range in the refusal and retry.
 """
 
 [[diagnostic]]

@@ -1,6 +1,6 @@
 //! One session's newest contiguous edit of a declaration (LLP 1172.020 E4).
 use crate::{api::Op, Msg};
-use exact_session_host::Record;
+use exact_session_host::{Record, StyleChange};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -39,9 +39,14 @@ struct Request {
     permit: Weak<Permit>,
 }
 
+pub(crate) enum Edit {
+    Style(Option<String>, String, StyleChange),
+    Token(Record),
+}
+
 #[derive(PartialEq, Eq)]
 enum Target {
-    Style(String, String),
+    Style(Option<String>, String),
     Design(PathBuf, contract_syntax::Span),
 }
 
@@ -58,30 +63,68 @@ struct Queue {
 }
 
 impl Queue {
-    fn offered(&mut self, app: Option<&Path>, host: &str, record: &Record) -> Option<Target> {
-        match record {
-            Record::SetStyle {
+    fn offered(&mut self, app: Option<&Path>, op: &Op) -> Option<(String, Target, Edit)> {
+        let (host, edit) = match op {
+            Op::Host { host, record } if host.split('#').next() == Some("web") => {
+                let edit = match serde_json::from_value(record.clone()).ok()? {
+                    Record::SetStyle {
+                        test_id,
+                        property,
+                        value,
+                    } => Edit::Style(Some(test_id), property, value),
+                    token @ Record::SetToken { .. } => Edit::Token(token),
+                    _ => return None,
+                };
+                (host, edit)
+            }
+            Op::EditStyle {
+                host: Some(host),
                 test_id,
                 property,
                 value,
-            } if crate::edit::valid_offer(property, value) => {
+                expect: None,
+            } => (
+                host,
+                Edit::Style(test_id.clone(), property.clone(), value.clone()),
+            ),
+            Op::EditHostToken {
+                host,
+                name,
+                value,
+                range,
+            } => (
+                host,
+                Edit::Token(Record::SetToken {
+                    name: name.clone(),
+                    value: value.clone(),
+                    range: range.clone(),
+                }),
+            ),
+            _ => return None,
+        };
+        if host.split('#').next() != Some("web") {
+            return None;
+        }
+        let target = match &edit {
+            Edit::Style(test_id, property, value) if crate::edit::valid_offer(property, value) => {
                 self.design = None;
-                Some(Target::Style(test_id.clone(), property.clone()))
+                Target::Style(test_id.clone(), property.clone())
             }
-            Record::SetToken { name, value, .. }
+            Edit::Token(Record::SetToken { name, value, .. })
                 if !value.trim().is_empty() && !value.contains(['\n', '\r']) =>
             {
                 if self
                     .previous
                     .as_ref()
-                    .is_none_or(|prior| prior.host != host || prior.permit.strong_count() == 0)
+                    .is_none_or(|prior| prior.host != *host || prior.permit.strong_count() == 0)
                 {
                     self.design = None;
                 }
-                self.declaration(app?, name)
+                self.declaration(app?, name)?
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        Some((host.clone(), target, edit))
     }
 
     fn declaration(&mut self, app: &Path, name: &str) -> Option<Target> {
@@ -134,37 +177,27 @@ impl Ingress {
 
     pub fn send(&self, actor: &Sender<Msg>, call: Msg) -> Result<(), SendError<Msg>> {
         let mut queue = self.queue.lock().expect("paint request ingress");
-        if let Msg::Call(sequence, Ok(Op::Host { host, record }), reply) = &call {
-            if host.split('#').next() == Some("web") {
-                if let Ok(record) = serde_json::from_value::<Record>(record.clone()) {
-                    if let Some(target) = queue.offered(self.app.as_deref(), host, &record) {
-                        if let Some(prior) = queue
-                            .previous
-                            .as_ref()
-                            .filter(|prior| prior.host == *host && prior.target == target)
-                            .and_then(|prior| prior.permit.upgrade())
-                        {
-                            #[cfg(test)]
-                            {
-                                queue.supersessions += 1;
-                            }
-                            prior.change(SUPERSEDED);
-                        }
-                        let permit = Arc::new(Permit::default());
-                        queue.previous = Some(Request {
-                            host: host.clone(),
-                            target,
-                            permit: Arc::downgrade(&permit),
-                        });
-                        return actor.send(Msg::Edit(
-                            *sequence,
-                            host.clone(),
-                            record,
-                            reply.clone(),
-                            permit,
-                        ));
+        if let Msg::Call(sequence, Ok(op), reply) = &call {
+            if let Some((host, target, edit)) = queue.offered(self.app.as_deref(), op) {
+                if let Some(prior) = queue
+                    .previous
+                    .as_ref()
+                    .filter(|prior| prior.host == host && prior.target == target)
+                    .and_then(|prior| prior.permit.upgrade())
+                {
+                    #[cfg(test)]
+                    {
+                        queue.supersessions += 1;
                     }
+                    prior.change(SUPERSEDED);
                 }
+                let permit = Arc::new(Permit::default());
+                queue.previous = Some(Request {
+                    host: host.clone(),
+                    target,
+                    permit: Arc::downgrade(&permit),
+                });
+                return actor.send(Msg::Edit(*sequence, host, edit, reply.clone(), permit));
             }
         }
         queue.barrier();

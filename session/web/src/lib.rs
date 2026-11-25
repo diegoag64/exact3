@@ -627,6 +627,9 @@ impl Web {
                 .prepare_checked_source_edit(write.after.to_owned(), Some(write.compiled))?;
             let key = build::key(&checked.table["inputs_sha256"])?;
             wire["set_style"]["publication"] = std::mem::take(&mut checked.table);
+            if write.selected {
+                wire["set_style"]["held_selection"] = true.into();
+            }
             let shift = Shift::new(file, write.before, write.after, write.range);
             publication = Some((
                 Prepared::Source {
@@ -680,6 +683,14 @@ impl Web {
                 .and_then(|_| self.input.flush())
                 .map_err(|error| error.to_string())?;
             let reply = self.read()?;
+            if reply["staleSelection"] == true {
+                return Ok(Answer {
+                    at: self.at,
+                    result: Err(Box::new(exact_session::edit::no_selection(
+                        "The selected presentation changed",
+                    ))),
+                });
+            }
             if let Some(message) = reply["inputRefusal"].as_str() {
                 let id = if reply["missingInput"] == true {
                     exact_diag::ids::SESSION_NO_TARGET
@@ -700,8 +711,9 @@ impl Web {
             let answer: Answer =
                 serde_json::from_value(reply).map_err(|error| format!("Web answer: {error}"))?;
             if matches!(
-                answer.result,
-                Ok(Answered::StyleSet(_) | Answered::TokenSet(_))
+                (record, &answer.result),
+                (Record::SetStyle { .. }, Ok(Answered::StyleSet(_)))
+                    | (Record::SetToken { .. }, Ok(Answered::TokenSet(_)))
             ) {
                 let id = offer_id
                     .filter(|id| Some(*id) == edit_id)
@@ -923,67 +935,8 @@ impl Host for Web {
                 result: Err(Box::new(self.about.refusal(verb))),
             };
         }
-        if let Record::SetStyle {
-            test_id,
-            property,
-            value,
-        } = &record
-        {
-            let beginning = exact_static_web::edit_timing::start();
-            let overlays = self.design.source_overlays();
-            let edit = self.design.with_held_design(|| {
-                exact_session::edit::locate_in(
-                    self.design.app(),
-                    test_id,
-                    property,
-                    value,
-                    &overlays,
-                )
-            });
-            let edit = match edit {
-                Ok(edit) => edit,
-                Err(r) => {
-                    let id = if matches!(r, exact_session::edit::Refusal::Target(_)) {
-                        exact_diag::ids::SESSION_NO_TARGET
-                    } else {
-                        exact_diag::ids::SESSION_REFUSED
-                    };
-                    return self.refused(id, r.message().into());
-                }
-            };
-            if beginning.is_some() {
-                exact_static_web::edit_timing::finish(
-                    beginning,
-                    "locate source literal",
-                    serde_json::json!({"source_bytes":edit.after.len()}),
-                );
-            }
-            let compiled = self
-                .design
-                .with_held_design(|| exact_session::edit::mapped(&edit));
-            let compiled = match compiled {
-                Ok(compiled) => compiled,
-                Err(error) => {
-                    let refusal =
-                        exact_session::edit::compile_refusal(error, self.design.app(), None);
-                    return self.refused_for(
-                        exact_diag::ids::SESSION_REFUSED,
-                        refusal.message().into(),
-                        "set-style",
-                    );
-                }
-            };
-            return self.answer_edit(
-                record,
-                Candidate::Source(exact_session_host::CheckedStyle {
-                    before: &edit.before,
-                    after: &edit.after,
-                    compiled: &compiled,
-                    range: Shift::range(&edit.before, edit.at),
-                    claim: &|| true,
-                }),
-                false,
-            );
+        if matches!(record, Record::SetStyle { .. }) {
+            return self.offer_style(record, None);
         }
         self.answer_edit(record, Candidate::Replay, false)
     }
@@ -1061,6 +1014,15 @@ impl exact_session_host::InPlaceStyle for Web {
         Ok(frame)
     }
 
+    fn replay_style_at(
+        &mut self,
+        record: Record,
+        place: &exact_session_host::selection::Place,
+    ) -> Answer {
+        assert!(self.replaying);
+        self.offer_style(record, Some(place))
+    }
+
     fn replay_checkpoint(
         &mut self,
         replay: &mut exact_session_host::ReplayHost<'_>,
@@ -1128,6 +1090,84 @@ impl exact_session_host::InPlaceStyle for Web {
     }
 }
 impl Web {
+    fn offer_style(
+        &mut self,
+        record: Record,
+        place: Option<&exact_session_host::selection::Place>,
+    ) -> Answer {
+        let Record::SetStyle {
+            test_id,
+            property,
+            value,
+        } = &record
+        else {
+            unreachable!("only a style record names a style edit")
+        };
+        let beginning = exact_static_web::edit_timing::start();
+        let overlays = self.design.source_overlays();
+        let edit = self.design.with_held_design(|| match place {
+            Some(place) => exact_session::edit::locate_at(
+                self.design.app(),
+                place,
+                test_id,
+                property,
+                value,
+                &overlays,
+            ),
+            None => exact_session::edit::locate_in(
+                self.design.app(),
+                test_id,
+                property,
+                value,
+                &overlays,
+            ),
+        });
+        let edit = match edit {
+            Ok(edit) => edit,
+            Err(r) => {
+                let id = if matches!(r, exact_session::edit::Refusal::Target(_)) {
+                    exact_diag::ids::SESSION_NO_TARGET
+                } else {
+                    exact_diag::ids::SESSION_REFUSED
+                };
+                return self.refused(id, r.message().into());
+            }
+        };
+        if beginning.is_some() {
+            exact_static_web::edit_timing::finish(
+                beginning,
+                "locate source literal",
+                serde_json::json!({"source_bytes":edit.after.len()}),
+            );
+        }
+        let compiled = self
+            .design
+            .with_held_design(|| exact_session::edit::mapped(&edit));
+        let compiled = match compiled {
+            Ok(compiled) => compiled,
+            Err(error) => {
+                let refusal = exact_session::edit::compile_refusal(error, self.design.app(), None);
+                return self.refused_for(
+                    exact_diag::ids::SESSION_REFUSED,
+                    refusal.message().into(),
+                    "set-style",
+                );
+            }
+        };
+        self.answer_edit(
+            record,
+            Candidate::Source(exact_session_host::CheckedStyle {
+                before: &edit.before,
+                after: &edit.after,
+                compiled: &compiled,
+                range: Shift::range(&edit.before, edit.at),
+                selected: false,
+                claim: &|| true,
+            }),
+            false,
+        )
+    }
+
     fn answer_edit(
         &mut self,
         record: Record,
@@ -1136,10 +1176,15 @@ impl Web {
     ) -> Answer {
         match self.exchange(&record, candidate, checked_write) {
             Ok(answer) => {
-                if self.offer.is_none() && !matches!(record, Record::SelectNode(_)) {
-                    self.at = answer.at;
-                }
                 if matches!(answer.result, Ok(Answered::Closed)) {
+                    if record != Record::Close {
+                        let verb = record.verb().unwrap_or("open");
+                        return self.refused_for(
+                            exact_diag::ids::SESSION_REFUSED,
+                            format!("The web helper answered `{verb}` with Closed"),
+                            verb,
+                        );
+                    }
                     self.closed = true;
                     if let Err(e) = self.child.wait() {
                         return self.refused(
@@ -1154,6 +1199,9 @@ impl Web {
                         );
                     }
                     self.leases.clear();
+                }
+                if self.offer.is_none() && !matches!(record, Record::SelectNode(_)) {
+                    self.at = answer.at;
                 }
                 answer
             }

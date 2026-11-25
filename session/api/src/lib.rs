@@ -108,6 +108,25 @@ pub enum Op {
         property: String,
         value: exact_session_host::StyleChange,
     },
+    /// A checked style edit with a receipt for its authored range.
+    EditStyle {
+        host: Option<String>,
+        test_id: Option<String>,
+        property: String,
+        value: exact_session_host::StyleChange,
+        expect: Option<String>,
+    },
+    EditToken {
+        name: String,
+        value: String,
+    },
+    /// A checked token edit with a receipt on a named carrier.
+    EditHostToken {
+        host: String,
+        name: String,
+        value: String,
+        range: Option<exact_session_host::DialRange>,
+    },
     /// One record for the host the session holds by this name, as `exact-session-host`
     /// writes it. That crate names this one's records, so this one carries its records as
     /// JSON; the session reads them back as that crate's types (LLP 1172.025 A2a). A close
@@ -197,14 +216,24 @@ pub enum Answer {
     Held(String),
     /// A host's answer to `Op::Host`, as `exact-session-host` writes it.
     Host(serde_json::Value),
-    /// A token edit a host took: the design file's changed lines, and the host's answer.
+    /// The changed lines and journal id of an edit a host took.
     Edited {
         diff: Vec<String>,
         design: String,
         host: serde_json::Value,
+        edit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<EditPlace>,
     },
-    /// A typed edit the engine took: the source's changed lines; or why it was refused.
+    /// The legacy `Op::SetStyle` answer, with the source's changed lines.
     StyleSet(Result<Vec<String>, EditRefused>),
+    /// The authored edit receipt from `Op::EditStyle` on the session's own engine.
+    StyleEdited(Result<EditedStyle, Box<exact_session_host::Diagnostic>>),
+    TokenEdited {
+        diff: Vec<String>,
+        design: String,
+        edit: String,
+    },
     /// `#rrggbbaa` for a colour, or none where no node has the test id or it sets none; a
     /// property the session does not read is refused with the one it does.
     Style(Result<Option<String>, String>),
@@ -237,6 +266,22 @@ pub struct Called {
 pub struct EditRefused {
     pub target: bool,
     pub message: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EditedStyle {
+    pub diff: Vec<String>,
+    pub edit: String,
+    pub place: EditPlace,
+}
+
+/// A range and spelling from before the source write, relative to the app directory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditPlace {
+    pub file: String,
+    pub start: usize,
+    pub end: usize,
+    pub was: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

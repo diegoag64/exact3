@@ -1,6 +1,7 @@
 //! Checked source edits (LLP 1172.020 E3, LLP 1172.025 A2a).
 use crate::authored::{test_ids, Sources};
 use contract_syntax::{Attr, Expr, File, Node, Span, TypeExpr, VisitSpans};
+use exact_session_host::selection::Place;
 use exact_session_host::StyleChange;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -19,13 +20,122 @@ pub enum Refusal {
     Target(String),
     /// The edited app would not compile.
     Compile(String),
+    /// The current spelling, or the insertion point when the property is absent.
+    Expectation(String, exact_diag::Range),
 }
 
 impl Refusal {
     pub fn message(&self) -> &str {
-        let (Refusal::Type(m) | Refusal::Target(m) | Refusal::Compile(m)) = self;
+        let (Refusal::Type(m)
+        | Refusal::Target(m)
+        | Refusal::Compile(m)
+        | Refusal::Expectation(m, _)) = self;
         m
     }
+
+    pub(crate) fn diagnostic(&self) -> exact_diag::Diagnostic {
+        use exact_diag::{ids, Applicability, Diagnostic, Fix};
+        let id = match self {
+            Self::Target(_) => ids::SESSION_NO_TARGET,
+            Self::Expectation(..) => ids::SESSION_EXPECTATION,
+            _ => ids::SESSION_REFUSED,
+        };
+        let mut diagnostic = Diagnostic::new(id, self.message())
+            .lost("Nothing ran.")
+            .fix(Fix::command(
+                format!("Read the rule for {}", id.name),
+                Applicability::None,
+                ["exact", "explain", id.name],
+            ));
+        if let Self::Expectation(_, range) = self {
+            diagnostic.range = Some(range.clone());
+        }
+        diagnostic
+    }
+}
+
+pub fn no_selection(reason: impl std::fmt::Display) -> exact_diag::Diagnostic {
+    use exact_diag::{ids, Applicability, Diagnostic, Fix};
+    Diagnostic::new(
+        ids::SESSION_NO_SELECTION,
+        format!("{reason}. Run exact select <host> <test id | node n | --point x,y> and retry."),
+    )
+    .lost("Nothing ran.")
+    .fix(Fix::command(
+        "Select a mounted node",
+        Applicability::None,
+        [
+            "exact",
+            "select",
+            "<host>",
+            "<test id | node n | --point x,y>",
+        ],
+    ))
+}
+
+pub(crate) fn held(
+    answer: exact_session_host::selection::Selection,
+) -> Result<exact_session_host::selection::Selected, &'static str> {
+    use exact_session_host::selection::{Absence, Selection};
+    match answer {
+        Selection::Mounted(selected) => Ok(selected),
+        Selection::Absent {
+            reason: Absence::Unselected,
+        } => Err("No node is selected"),
+        _ => Err("The held selection no longer names a mounted node"),
+    }
+}
+
+pub(crate) struct SelectedSite {
+    pub place: Place,
+    pub revision: String,
+}
+
+pub(crate) fn selected_site(
+    app: &Path,
+    selected: exact_session_host::selection::Selected,
+    file: String,
+    site: &exact_engine_api::Site,
+    identity: Option<&exact_session_host::selection::Identity>,
+) -> Result<(String, SelectedSite), exact_diag::Diagnostic> {
+    let place = Place::at(file, site);
+    if place != selected.place {
+        return Err(no_selection("The selected declaration changed"));
+    }
+    let refused = |error| Refusal::Compile(error).diagnostic();
+    let sources = Sources::read(app).map_err(refused)?;
+    sources
+        .verify(&selected.source_revision, &place.file)
+        .map_err(refused)?;
+    if let Some(identity) = identity {
+        let expected = sources.resolve(identity).map_err(|stale| {
+            refused(format!(
+                "selection.stale: {} changed from {} to {}; select a mounted declaration",
+                stale.file, stale.from_revision, stale.to_revision
+            ))
+        })?;
+        if place != expected || selected.node.keys.as_ref() != Some(&identity.keys) {
+            return Err(refused(
+                "The host returned a node outside the held authored identity; reopen the host and select again".into(),
+            ));
+        }
+    }
+    let revision = sources
+        .file_revision(&place.file)
+        .ok_or_else(|| no_selection("The selected declaration has no source"))?;
+    let label = selected.node.test_id.unwrap_or_else(|| {
+        format!(
+            "node {}",
+            selected.node.node.expect("the selected node was verified")
+        )
+    });
+    Ok((
+        label,
+        SelectedSite {
+            place,
+            revision: revision.into(),
+        },
+    ))
 }
 
 /// A checked edit of one source file: its text before and after, and the changed lines.
@@ -36,8 +146,27 @@ pub struct Edit {
     pub after: String,
     pub diff: Vec<String>,
     pub at: Span,
+    cut: Range<usize>,
     entry: PathBuf,
     overlays: Vec<(PathBuf, String)>,
+}
+
+pub(crate) struct StyleTarget<'a> {
+    pub test_id: &'a str,
+    pub place: Option<&'a Place>,
+    pub expect: Option<&'a str>,
+    pub revision: Option<&'a str>,
+}
+
+impl<'a> From<&'a str> for StyleTarget<'a> {
+    fn from(test_id: &'a str) -> Self {
+        Self {
+            test_id,
+            place: None,
+            expect: None,
+            revision: None,
+        }
+    }
 }
 
 fn literal(property: &str, rows: &[exact_kernel::StyleId], value: &str) -> Result<String, Refusal> {
@@ -158,8 +287,9 @@ pub fn apply<'a>(
         property,
         value.into(),
         None,
+        None,
     )
-    .map(|(after, diff, _)| (after, diff))
+    .map(|(after, diff, _, _)| (after, diff))
 }
 
 fn parse(text: &str) -> Result<File, Refusal> {
@@ -214,15 +344,15 @@ impl Targets {
         match (self.literal.len(), self.computed.is_empty()) {
             (1, true) => Ok(self.literal.into_iter().next().unwrap()),
             (2.., _) => Err(Refusal::Target(format!(
-                "testId {id:?} is ambiguous at {}. Use a literal written by one element.",
+                "testId {id:?} is ambiguous at {}. Use a literal written by one element, or select the node and omit the target.",
                 locations(&self.literal)
             ))),
             (_, false) => Err(Refusal::Target(format!(
-                "testId {id:?} cannot be resolved: the testId at {} is not literal. Use a literal written by one element.",
+                "testId {id:?} cannot be resolved: the testId at {} is not literal. Use a literal written by one element, or select the node and omit the target.",
                 locations(&self.computed)
             ))),
             (0, true) => Err(Refusal::Target(format!(
-                "no element of the app's source writes testId {id:?}; name a test id written as a literal"
+                "no element of the app's source writes testId {id:?}; give a literal test id, or select the node and omit the target"
             ))),
         }
     }
@@ -495,7 +625,8 @@ fn apply_to(
     property: &str,
     change: StyleChange<&str>,
     compiled: Option<(&Compiled<'_>, &Path)>,
-) -> Result<(String, Vec<String>, Span), Refusal> {
+    expectation: Option<(&str, &str)>,
+) -> Result<(String, Vec<String>, Span, Range<usize>), Refusal> {
     use contract_lower::tags::AttrTarget;
     let Some(AttrTarget::Styles(rows)) = contract_lower::style_names::lookup(property) else {
         return Err(Refusal::Type(format!(
@@ -534,6 +665,13 @@ fn apply_to(
                 )));
             }
 
+            if let Some((file, expected)) = expectation {
+                let start = attr.value.span();
+                let spelling = byte_range(text, start, start);
+                if text[spelling.clone()] != *expected {
+                    return Err(expectation_refusal(file, text, spelling));
+                }
+            }
             if let Some(value) = literal {
                 let at = attr.value.span();
                 if end.line != at.line {
@@ -560,7 +698,13 @@ fn apply_to(
                     "Cannot append `{property}` to `{test_id}`'s header. Add it in Contract."
                 ))
             })?;
-            (at, byte_range(text, at, at), format!(" {property}={value}"))
+            let cut = byte_range(text, at, at);
+            if let Some((file, expected)) = expectation {
+                if !expected.is_empty() {
+                    return Err(expectation_refusal(file, text, cut));
+                }
+            }
+            (at, cut, format!(" {property}={value}"))
         }
         (None, None) => {
             return Err(Refusal::Target(format!(
@@ -583,8 +727,19 @@ fn apply_to(
             "Cannot prove this edit changes only `{property}` on testId {test_id:?}. Edit its declaration in Contract."
         )));
     }
-    let diff = changed_lines(text, cut, &replacement);
-    Ok((after, diff, at))
+    let diff = changed_lines(text, cut.clone(), &replacement);
+    Ok((after, diff, at, cut))
+}
+
+fn expectation_refusal(file: &str, text: &str, bytes: Range<usize>) -> Refusal {
+    let range = exact_diag::Range::in_text(file, text, bytes.start, bytes.end);
+    Refusal::Expectation(
+        format!(
+            "The present spelling is {:?} at {file}:{}..{}. Check the source and retry with its present spelling.",
+            &text[bytes], range.start, range.end
+        ),
+        range,
+    )
 }
 
 fn offset(text: &str, at: Span) -> usize {
@@ -736,7 +891,7 @@ pub fn check<'a>(
     property: &str,
     value: impl Into<StyleChange<&'a str>>,
 ) -> Result<Edit, Refusal> {
-    check_in(app, test_id, property, value, None)
+    check_target(app, test_id.into(), property, value, None)
 }
 
 /// Check the sources an edit's private compiler actually reads.
@@ -747,17 +902,17 @@ pub fn check_in_capture<'a>(
     property: &str,
     value: impl Into<StyleChange<&'a str>>,
 ) -> Result<Edit, Refusal> {
-    check_in(app, test_id, property, value, Some(host))
+    check_target(app, test_id.into(), property, value, Some(host))
 }
 
-fn check_in<'a>(
+pub(crate) fn check_target<'a>(
     app: &Path,
-    test_id: &str,
+    target: StyleTarget<'_>,
     property: &str,
     value: impl Into<StyleChange<&'a str>>,
     host: Option<&str>,
 ) -> Result<Edit, Refusal> {
-    let edit = locate_in_with(app, test_id, property, value, &[], host)?;
+    let edit = locate_in_with(app, target, property, value, &[], host)?;
     edit.entry_only()?;
     compile(&edit, false, |path| contract::compile_path(path))
         .map_err(|error| compile_refusal(error, app, host))?;
@@ -766,7 +921,7 @@ fn check_in<'a>(
 
 pub(crate) fn locate<'a>(
     app: &Path,
-    test_id: &str,
+    target: StyleTarget<'_>,
     property: &str,
     value: impl Into<StyleChange<&'a str>>,
     in_place: bool,
@@ -774,7 +929,7 @@ pub(crate) fn locate<'a>(
     let timing = in_place
         .then(exact_session_host::edit_timing::start)
         .flatten();
-    let edit = locate_in(app, test_id, property, value, &[])?;
+    let edit = locate_in_with(app, target, property, value, &[], None)?;
     if timing.is_some() {
         exact_session_host::edit_timing::finish(
             timing,
@@ -793,7 +948,7 @@ pub fn locate_in<'a>(
     value: impl Into<StyleChange<&'a str>>,
     overlays: &[(PathBuf, String)],
 ) -> Result<Edit, Refusal> {
-    locate_in_with(app, test_id, property, value, overlays, None)
+    locate_in_with(app, test_id.into(), property, value, overlays, None)
 }
 
 /// Locate a style target in a host's private source directory.
@@ -805,17 +960,41 @@ pub fn locate_in_capture<'a>(
     value: impl Into<StyleChange<&'a str>>,
     overlays: &[(PathBuf, String)],
 ) -> Result<Edit, Refusal> {
-    locate_in_with(app, test_id, property, value, overlays, Some(host))
+    locate_in_with(app, test_id.into(), property, value, overlays, Some(host))
+}
+
+/// Replay a style edit at the declaration already admitted by the session.
+pub fn locate_at<'a>(
+    app: &Path,
+    place: &Place,
+    test_id: &str,
+    property: &str,
+    value: impl Into<StyleChange<&'a str>>,
+    overlays: &[(PathBuf, String)],
+) -> Result<Edit, Refusal> {
+    let target = StyleTarget {
+        test_id,
+        place: Some(place),
+        expect: None,
+        revision: None,
+    };
+    locate_in_with(app, target, property, value, overlays, None)
 }
 
 fn locate_in_with<'a>(
     app: &Path,
-    test_id: &str,
+    selection: StyleTarget<'_>,
     property: &str,
     value: impl Into<StyleChange<&'a str>>,
     overlays: &[(PathBuf, String)],
     host: Option<&str>,
 ) -> Result<Edit, Refusal> {
+    let StyleTarget {
+        test_id,
+        place,
+        expect,
+        revision,
+    } = selection;
     let app = app
         .canonicalize()
         .map_err(|e| Refusal::Compile(format!("{}: {e}", app.display())))?;
@@ -834,15 +1013,30 @@ fn locate_in_with<'a>(
         compile_error(error).message().to_owned()
     })
     .map_err(Refusal::Compile)?;
+    if let Some((place, revision)) = place.zip(revision) {
+        if graph.file_revision(&place.file) != Some(revision) {
+            return Err(Refusal::Compile(format!(
+                "{} changed since the selection was read; reopen the page before editing.",
+                place.file
+            )));
+        }
+    }
     let mut files = SourceFiles::new();
     let mut targets = Targets::default();
-    for (_, path, before) in graph.contracts() {
+    let mut selected = None;
+    for (name, path, before) in graph.contracts() {
         let display = path.strip_prefix(&app).unwrap_or(path);
         let before = before
             .ok_or_else(|| Refusal::Compile(format!("{} is not UTF-8", display.display())))?;
         let file = parse(before)
             .map_err(|e| Refusal::Compile(format!("{}: {}", display.display(), e.message())))?;
-        targets.read(display, &file, test_id);
+        if let Some(place) = place {
+            if place.file == name {
+                selected = declaration_at(before, &file, place).map(|head| (path.to_owned(), head));
+            }
+        } else {
+            targets.read(display, &file, test_id);
+        }
         files.insert(path.to_owned(), (before, file));
     }
     let compile_before = || {
@@ -863,8 +1057,17 @@ fn locate_in_with<'a>(
             !compiled.excludes_id(&app.join(&target.path), target.head, test_id, &slots)
         });
     }
-    let target = targets.only(test_id)?;
-    let (path, head) = (app.join(target.path), target.head);
+    let (path, head) = if let Some(place) = place {
+        selected.ok_or_else(|| {
+            Refusal::Target(format!(
+            "The selected range {}:{}..{} has no authored element. Select the mounted node again.",
+            place.file, place.start, place.end
+        ))
+        })?
+    } else {
+        let target = targets.only(test_id)?;
+        (app.join(target.path), target.head)
+    };
     if !path.starts_with(&app) {
         return Err(Refusal::Target(format!(
             "testId {test_id:?} is declared outside this app at {}:{head}. Edit it in its owning app.",
@@ -884,7 +1087,11 @@ fn locate_in_with<'a>(
         .as_ref()
         .map(|(plan, map)| Compiled { plan, map });
     let (before, file) = files.remove(&path).expect("located source is in the graph");
-    let (after, diff, at) = apply_to(
+    let file_name = path
+        .strip_prefix(&app)
+        .expect("an edit stays in the app")
+        .to_string_lossy();
+    let (after, diff, at, cut) = apply_to(
         before,
         file,
         head,
@@ -892,6 +1099,7 @@ fn locate_in_with<'a>(
         property,
         value.into(),
         compiled.as_ref().map(|compiled| (compiled, path.as_path())),
+        expect.map(|spelling| (file_name.as_ref(), spelling)),
     )?;
     Ok(Edit {
         path,
@@ -899,12 +1107,67 @@ fn locate_in_with<'a>(
         after,
         diff,
         at,
+        cut,
         entry,
         overlays,
     })
 }
 
+fn declaration_at(text: &str, file: &File, place: &Place) -> Option<Span> {
+    let start = place.start as usize;
+    let prefix = text.get(..start)?;
+    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let col = start - line_start(text, start) + 1;
+    nodes(file).find_map(|node| {
+        let span = node.span();
+        (matches!(node, Node::Element { .. })
+            && span.line as usize == line
+            && span.col as usize == col)
+            .then_some(span)
+    })
+}
+
+pub(crate) fn replay_at(
+    text: &str,
+    place: &Place,
+    test_id: &str,
+    property: &str,
+    value: &StyleChange,
+) -> Result<String, Refusal> {
+    let file = parse(text)?;
+    let head = declaration_at(text, &file, place).ok_or_else(|| {
+        Refusal::Target(
+            "The recorded declaration moved before replay. Reopen on the recorded source.".into(),
+        )
+    })?;
+    apply_to(
+        text,
+        file,
+        head,
+        test_id,
+        property,
+        value.into(),
+        None,
+        None,
+    )
+    .map(|(after, _, _, _)| after)
+}
+
 impl Edit {
+    pub(crate) fn relative<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        path.strip_prefix(self.entry.parent().unwrap()).ok()
+    }
+
+    pub(crate) fn place(&self) -> crate::api::EditPlace {
+        let file = self.relative(&self.path).expect("an edit stays in the app");
+        crate::api::EditPlace {
+            file: file.to_string_lossy().into_owned(),
+            start: self.cut.start,
+            end: self.cut.end,
+            was: self.before[self.cut.clone()].into(),
+        }
+    }
+
     /// Require the entry file on hosts whose replay stores a single source preimage.
     pub fn entry_only(&self) -> Result<(), Refusal> {
         if self.path == self.entry {
@@ -912,7 +1175,7 @@ impl Edit {
         } else {
             Err(Refusal::Target(format!(
                 "The source target is stale. The declaration is in {}. This host replays edits to app.contract. Edit the named file in Contract and reopen.",
-                self.path.strip_prefix(self.entry.parent().unwrap()).unwrap_or(&self.path).display()
+                self.relative(&self.path).expect("an edit stays in the app").display()
             )))
         }
     }

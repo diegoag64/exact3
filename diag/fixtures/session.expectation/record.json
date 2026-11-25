@@ -1,0 +1,34 @@
+{
+  "actual": null,
+  "class": "finding",
+  "consequences": [],
+  "doc": "diag/REFERENCE.md#session.expectation",
+  "expected": null,
+  "fixes": [
+    {
+      "action": {
+        "argv": [
+          "exact",
+          "explain",
+          "session.expectation"
+        ],
+        "kind": "command"
+      },
+      "applicability": "none",
+      "title": "Read the rule for session.expectation"
+    }
+  ],
+  "host_fact": null,
+  "id": "session.expectation",
+  "lost": "Nothing ran.",
+  "message": "The present spelling is \"12\" at app.contract:40..42. Check the source and retry with its present spelling.",
+  "range": {
+    "column": 20,
+    "end": 42,
+    "file": "app.contract",
+    "line": 3,
+    "start": 40
+  },
+  "related": [],
+  "severity": "error"
+}

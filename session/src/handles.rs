@@ -49,6 +49,9 @@ impl Handles {
             }
             | Op::Selection {
                 host: Some(host), ..
+            }
+            | Op::EditStyle {
+                host: Some(host), ..
             } => host,
             _ => return None,
         };

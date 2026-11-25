@@ -89,7 +89,8 @@ verbs = 41 # Add select and its inverse deselect (LLP 1172.020 E7).
 # +540 buys the hostless test page and its entry in the list.
 # +98 adds the paired range and step arguments on set-token.
 # +207 records set-style removal, its flag and the literal unset remedy.
-help_bytes = 30906
+# +314 names the held selection, expectation and their refusals in set-style.
+help_bytes = 31220
 
 [[flag]]
 name = "json"
@@ -1206,9 +1207,10 @@ output = '''
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["checkpoint", "diff"],
+  "required": ["checkpoint", "diff", "edit"],
   "properties": {
     "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "edit": { "type": "string", "description": "The accepted edit's id." },
     "design": { "type": "string", "description": "The revision the host accepted." },
     "diff": { "type": "array", "items": { "type": "string" } },
     "applied": { "enum": ["kept", "replayed", "reopen"], "description": "On a host: how its app took the edit." }
@@ -1218,32 +1220,50 @@ output = '''
 
 [[operation]]
 verb = "set-style"
-summary = "Set or remove an element's authored style literal."
+summary = "Set or remove an authored style literal on an element."
 description = """
-Use exactly one of --value and --remove. A value replaces a literal or
-appends a property. Removal deletes the whole authored attribute and refuses
-an absent or bound property. Use --remove in place of --value unset.
-Compiles the candidate and prints the changed lines."""
+Names the element by a literal test id, or, with no target, edits the held
+selection. Use exactly one of --value and --remove. A value replaces a literal
+or appends a property. --expect refuses the edit unless the literal's present
+spelling is the one given. Removal deletes the whole authored attribute and
+refuses an absent or bound property. Compiles the candidate and prints the
+changed lines."""
 handler = "exact_session::cli::set_style"
 hosts = ["web", "ios"]
 engine = true
-target = { name = "test-id", required = true, help = "The test id the element writes." }
-args = [{ name = "property", type = "string", required = true, help = "A style property, such as gap." }, { name = "value", type = "string", required = false, help = "A literal of its type, such as 16 or 20px." }]
+target = { name = "test-id", required = false, help = "The test id the element writes. Omit to edit the held selection." }
+args = [
+  { name = "property", type = "string", required = true, help = "A style property, such as gap." },
+  { name = "value", type = "string", required = false, help = "A literal of its type, such as 16 or 20px." },
+  { name = "expect", type = "string", required = false, help = "The literal's present spelling; any other refuses." },
+]
 flags = [{ name = "remove", help = "Delete the authored property." }]
 side_effects = ["writes-files"]
 progress = "none"
 cancellation = "instant"
-refusals = ["session.no-app", "session.not-running", "session.no-target", "session.refused"]
+refusals = ["session.no-app", "session.not-running", "session.no-target", "session.no-selection", "session.expectation", "session.refused"]
 refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
 output = '''
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["checkpoint", "diff", "applied"],
+  "required": ["checkpoint", "diff", "applied", "edit", "place"],
   "properties": {
     "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
     "diff": { "type": "array", "items": { "type": "string" } },
-    "applied": { "enum": ["kept", "replayed"], "description": "How the engine or host took the edit." }
+    "edit": { "type": "string", "description": "The accepted edit's id." },
+    "place": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "start", "end", "was"],
+      "properties": {
+        "file": { "type": "string" },
+        "start": { "type": "integer", "minimum": 0 },
+        "end": { "type": "integer", "minimum": 0 },
+        "was": { "type": "string" }
+      }
+    },
+    "applied": { "enum": ["kept", "replayed", "reopen"], "description": "How the engine or host took the edit." }
   }
 }
 '''

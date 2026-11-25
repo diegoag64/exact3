@@ -135,14 +135,26 @@ async function decideReplacement(accept){
 async function keepEdit(op,value){
   const {styles,sites,edit_css:css,dial_sites:dialSites}=value.publication;
   if(awaitingEdit)throw Error('Settle the current edit before making an offer');
+  const selection=value.held_selection?selectedFrame:null;
+  selectedFrame=undefined;
   awaitingEdit={id:value.offer,document:documentId};
   const applied=await evaluate(`(()=>{const host=document.body?.sessionHost;
     if(self.exactSessionDocument!==${JSON.stringify(documentId)}||!host)return false;
     const entry=navigation.currentEntry?.id;
+    if(${!!value.held_selection}){
+      const selected=${JSON.stringify(selection??null)},at=host.selectionRevision();
+      if(!selected||selected.document!==self.exactSessionDocument||selected.entry!==entry
+        ||selected.at.applied!==at.applied||selected.at.presented!==at.presented)return false;
+    }
     host.setTokens(${JSON.stringify(styles)},${JSON.stringify(sites)},${awaitingEdit.id},${JSON.stringify(css)},${JSON.stringify(dialSites)});
     return {entry};})()`);
   if(!applied){
     awaitingEdit=undefined;
+    if(value.held_selection){
+      const error=Error('The selected presentation changed');
+      error.staleSelection=true;
+      throw error;
+    }
     throw new InputRefusal(op.replace('_','-'),value.name??value.test_id,
       'The document changed before the edit; reopen the page before editing',false);
   }
@@ -516,7 +528,7 @@ try{
       if(closing)break;
     }catch(error){
       if(error instanceof InputRefusal)emit({inputRefusal:error.message,missingInput:error.missing,at});
-      else emit({error:String(error),at,recoveryPending:error.recoveryPending||undefined});
+      else emit({error:String(error),at,recoveryPending:error.recoveryPending||undefined,staleSelection:error.staleSelection||undefined});
     }
   }
 }catch(error){emit({error:String(error)});process.exitCode=1;}

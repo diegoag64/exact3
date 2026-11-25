@@ -247,7 +247,7 @@ impl Sources {
         self.files.get(file)?.text.as_deref()
     }
 
-    fn file_revision(&self, file: &str) -> Option<&str> {
+    pub(crate) fn file_revision(&self, file: &str) -> Option<&str> {
         if file.starts_with("exact:") {
             return Some("builtin");
         }

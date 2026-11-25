@@ -7,7 +7,7 @@
 mod support;
 
 use exact_diag::catalog::{Entry, ENTRIES};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::Path;
 use support::{exact, Scratch};
 
@@ -184,4 +184,218 @@ fn a_legacy_answer_refusal_offers_one_current_request_and_names_the_cli_repair()
     let delivered = exact(&app, &["answer", "1", "--failed", "current reply"]).unwrap();
     assert_eq!(delivered["verdict"], "pass", "{delivered}");
     exact_session::close(&backend).unwrap();
+}
+
+#[test]
+fn a_hostless_selected_edit_reopens_and_can_be_applied_again() {
+    let scratch = Scratch::new("selected-style-replay");
+    let path = scratch.0.join("app.contract");
+    let source = include_str!("held-style.contract");
+    std::fs::write(&path, source).unwrap();
+    let ok = |words: &[&str]| {
+        let envelope = exact(&scratch.0, words).unwrap();
+        assert_eq!(envelope["verdict"], "pass", "{envelope}");
+        envelope["result"].clone()
+    };
+    ok(&["open", "/"]);
+    let selected = ok(&["select", "pane-left"]);
+    let set = || {
+        ok(&[
+            "set-style",
+            "--property",
+            "padding",
+            "--expect",
+            "12",
+            "--value",
+            "16",
+        ])
+    };
+    let first = set();
+    let from = source.find("gap=6 padding=12").unwrap() + "gap=6 padding=".len();
+    let range = from..from + "12".len();
+    let mut expected = source.to_owned();
+    expected.replace_range(range.clone(), "16");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    assert_eq!(
+        first["place"],
+        serde_json::json!({"file":"app.contract", "start":range.start, "end":range.end, "was":"12"})
+    );
+    ok(&["reopen", first["checkpoint"].as_str().unwrap()]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    assert_eq!(
+        ok(&["show"])["selection"]["node"],
+        selected["selection"]["node"]
+    );
+    ok(&["reopen", selected["checkpoint"].as_str().unwrap()]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    let next = set();
+    assert_ne!(first["edit"], next["edit"]);
+    assert_eq!(first["checkpoint"], next["checkpoint"]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    ok(&["close"]);
+}
+
+#[test]
+fn a_hostless_style_edit_preserves_the_selection_for_the_next_edit() {
+    for id in ["pane-left", "literal"] {
+        let scratch = Scratch::new(id);
+        let path = scratch.0.join("app.contract");
+        let source = include_str!("held-style.contract");
+        std::fs::write(&path, source).unwrap();
+        let ok = |words: &[&str]| {
+            let envelope = exact(&scratch.0, words).unwrap();
+            assert_eq!(envelope["verdict"], "pass", "{id} {words:?}: {envelope}");
+            envelope["result"].clone()
+        };
+        ok(&["open", "/"]);
+        ok(&["select", id]);
+        let edit = |expect: &str, value: &str| {
+            ok(&[
+                "set-style",
+                "--property",
+                "padding",
+                "--expect",
+                expect,
+                "--value",
+                value,
+            ])
+        };
+        let first = edit("12", "160");
+        let show = ok(&["show"]);
+        assert_eq!(show["selection"]["node"]["test_id"], id, "{show}");
+        let second = edit("160", "14");
+        assert_eq!(second["place"]["was"], "160");
+        assert_ne!(first["edit"], second["edit"]);
+        let start = first["place"]["start"].as_u64().unwrap() as usize;
+        let mut expected = source.to_owned();
+        expected.replace_range(start..start + 2, "14");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+        assert_eq!(ok(&["show"])["selection"]["node"]["test_id"], id);
+        ok(&["close"]);
+    }
+}
+
+#[test]
+fn the_legacy_style_request_returns_changed_lines_over_the_socket() {
+    use exact_session::api::{receive, send};
+    use std::io::BufReader;
+    use std::os::unix::net::UnixStream;
+
+    let scratch = Scratch::new("legacy-style-wire");
+    let app = scratch.0.join("app");
+    let dir = scratch.0.join("session");
+    std::fs::create_dir(&app).unwrap();
+    let source = app.join("app.contract");
+    let before = include_str!("held-style.contract");
+    std::fs::write(&source, before).unwrap();
+    let make = exact_session::interim_for(&app, &dir);
+    exact_session::start_for(Some(&app), &dir, make, Default::default()).unwrap();
+    let mut stream = UnixStream::connect(exact_session::socket(&dir)).unwrap();
+    let mut replies = BufReader::new(stream.try_clone().unwrap());
+    let call = |stream: &mut UnixStream, replies: &mut BufReader<_>, seq, op| {
+        send(stream, &json!({"seq":seq,"op":op})).unwrap();
+        let reply: Value = receive(replies).unwrap().unwrap();
+        assert_eq!(reply["seq"], seq);
+        reply
+    };
+    let opened = call(&mut stream, &mut replies, 1, json!({"open":"/"}));
+    assert_eq!(opened["result"]["Ok"]["opened"]["Ok"], "/");
+    let edited = call(
+        &mut stream,
+        &mut replies,
+        2,
+        json!({"set_style":{"test_id":"literal","property":"padding","value":"16"}}),
+    );
+    let lines: Vec<String> =
+        serde_json::from_value(edited["result"]["Ok"]["style_set"]["Ok"].clone()).unwrap_or_else(
+            |err| panic!("legacy set_style reply is not a list of changed lines: {err}; {edited}"),
+        );
+    assert!(lines.iter().any(|line| line.contains("padding=16")));
+    assert_eq!(
+        std::fs::read_to_string(&source).unwrap(),
+        before.replace(
+            "padding=12 testId=\"literal\"",
+            "padding=16 testId=\"literal\""
+        )
+    );
+    let refused = call(
+        &mut stream,
+        &mut replies,
+        3,
+        json!({"set_style":{"test_id":"missing","property":"padding","value":"17"}}),
+    );
+    let legacy = &refused["result"]["Ok"]["style_set"]["Err"];
+    assert_eq!(legacy.as_object().unwrap().len(), 2, "{refused}");
+    assert_eq!(legacy["target"], true);
+    assert!(legacy["message"].is_string());
+    assert_eq!(refused["checkpoint"], edited["checkpoint"]);
+    let receipt = call(
+        &mut stream,
+        &mut replies,
+        4,
+        json!({"edit_style":{"test_id":"literal","property":"padding","value":"17","expect":"16"}}),
+    );
+    let edit = &receipt["result"]["Ok"]["style_edited"]["Ok"];
+    assert!(edit["edit"].is_string(), "{receipt}");
+    assert_eq!(edit["place"]["was"], "16");
+}
+
+#[test]
+fn an_absent_style_property_has_an_empty_expected_spelling() {
+    let scratch = Scratch::new("style-empty-expect");
+    let path = scratch.0.join("app.contract");
+    let source = "component App\n  view\n    column testId=\"sample\"\n";
+    std::fs::write(&path, source).unwrap();
+    let run = |words: &[&str]| exact(&scratch.0, words).unwrap();
+    assert_eq!(run(&["open", "/"])["verdict"], "pass");
+    let selected = run(&["select", "sample"]);
+    assert_eq!(selected["verdict"], "pass", "{selected}");
+    let edit = |expect: &str| {
+        run(&[
+            "set-style",
+            "--property",
+            "padding",
+            "--expect",
+            expect,
+            "--value",
+            "16",
+        ])
+    };
+    let accepted = edit("");
+    assert_eq!(
+        accepted["verdict"], "pass",
+        "empty spelling must allow insertion: {accepted}"
+    );
+    assert_eq!(accepted["result"]["place"]["was"], "");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        source.trim_end().to_owned() + " padding=16\n"
+    );
+    let removed = run(&[
+        "set-style",
+        "--property",
+        "padding",
+        "--expect",
+        "16",
+        "--remove",
+    ]);
+    assert_eq!(removed["verdict"], "pass", "{removed}");
+    let refused = edit("12");
+    assert_eq!(
+        refused["findings"][0]["id"], "session.expectation",
+        "{refused}"
+    );
+    assert!(
+        refused["findings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("The present spelling is \"\""),
+        "{refused}"
+    );
+    assert_eq!(
+        refused["result"]["checkpoint"],
+        removed["result"]["checkpoint"]
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+    assert_eq!(run(&["close"])["verdict"], "pass");
 }

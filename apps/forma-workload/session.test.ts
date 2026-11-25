@@ -152,6 +152,14 @@ test("the spacing edit and its inverse keep the panes route selected", () => {
   let url = "/";
   for (const step of session.step) {
     if (step.url) url = step.url;
+    if (step.id === "select-panes") {
+      expect(step.component).toBe("ArrangementScreen");
+      expect(step.target).toBe("the mounted node that owns gap in the unanchored copy");
+      expect(step.expected).toBe(
+        "Navigate both live copies to /panes and select the node that owns the unanchored ArrangementScreen's gap, by point or node number (its test id is computed); the selection survives the spacing edit and its undo.",
+      );
+    }
+    if (step.id === "lab-spacing") expect(step.operation).toBe("typed edit of the selection");
     if (step.id === "lab-spacing" || step.id === "undo-spacing") {
       expect(url, step.id).toBe("/panes");
       expect(step.component).toBe("ArrangementScreen");

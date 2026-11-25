@@ -17,6 +17,20 @@ pub trait StagedStyle: Host {
     ) -> Result<StyleAccepted, (Revisions, Box<Diagnostic>)>;
 }
 
+/// A staged carrier uses the authored place for a selected edit and its replay.
+pub trait StagedStyleAt: StagedStyle {
+    fn staged_style_at(
+        &mut self,
+        record: Record,
+        place: &crate::selection::Place,
+        source_digest: &str,
+        commit: Box<dyn FnOnce() -> Result<(), String> + '_>,
+    ) -> Result<StyleAccepted, (Revisions, Box<Diagnostic>)>;
+    fn replay_style_at(&mut self, record: Record, place: &crate::selection::Place) -> Answer;
+    /// A scoped carrier retains the place in its own replay journal.
+    fn scoped_calls(&mut self) -> Option<&mut dyn HostedCalls>;
+}
+
 /// The in-place carrier receives the exact source and compilation the session checked.
 pub trait InPlaceStyle: Host {
     fn edit_holder(&self) -> &crate::lease::Holder;
@@ -29,15 +43,17 @@ pub trait InPlaceStyle: Host {
     /// Read one frame, matching the pending offer or the preceding selection when requested.
     fn position(&mut self, selection: bool) -> Result<Reopened, String>;
     fn replay_checkpoint(&mut self, replay: &mut ReplayHost<'_>) -> Result<(), String>;
+    fn replay_style_at(&mut self, record: Record, place: &crate::selection::Place) -> Answer;
 }
 
-pub type ReplayHost<'a> = dyn FnMut(&mut dyn Host) -> Result<(), String> + 'a;
+pub type ReplayHost<'a> = dyn FnMut(&mut dyn InPlaceStyle) -> Result<(), String> + 'a;
 
 pub struct CheckedStyle<'a> {
     pub before: &'a str,
     pub after: &'a str,
     pub compiled: &'a CompiledStyle,
     pub range: [u32; 2],
+    pub selected: bool,
     /// At the document boundary, claim publication if a newer value has not superseded it.
     pub claim: &'a dyn Fn() -> bool,
 }
@@ -135,6 +151,7 @@ pub enum Launched {
     InPlace(Box<dyn InPlaceStyle>),
     Staged(Box<dyn StagedStyle>),
     Scoped(Box<dyn ScopedStyle>),
+    StagedAt(Box<dyn StagedStyleAt>),
 }
 
 impl<T: StagedStyle + 'static> From<Box<T>> for Launched {
@@ -153,6 +170,7 @@ impl Launched {
     pub fn calls(&mut self) -> Option<&mut dyn HostedCalls> {
         match self {
             Self::Scoped(host) => Some(host.calls()),
+            Self::StagedAt(host) => host.scoped_calls(),
             Self::Plain(_) | Self::InPlace(_) | Self::Staged(_) => None,
         }
     }
@@ -162,6 +180,14 @@ impl Launched {
             Self::Plain(_) | Self::InPlace(_) => None,
             Self::Staged(host) => Some(host.as_mut()),
             Self::Scoped(host) => Some(host.as_mut()),
+            Self::StagedAt(host) => Some(host.as_mut()),
+        }
+    }
+
+    pub fn staged_at(&mut self) -> Option<&mut dyn StagedStyleAt> {
+        match self {
+            Self::StagedAt(host) => Some(host.as_mut()),
+            _ => None,
         }
     }
 }
@@ -173,6 +199,7 @@ impl Host for Launched {
             Self::InPlace(host) => host.about(),
             Self::Staged(host) => host.about(),
             Self::Scoped(host) => host.about(),
+            Self::StagedAt(host) => host.about(),
         }
     }
 
@@ -182,6 +209,7 @@ impl Host for Launched {
             Self::InPlace(host) => host.send(record),
             Self::Staged(host) => host.send(record),
             Self::Scoped(host) => host.send(record),
+            Self::StagedAt(host) => host.send(record),
         }
     }
 }
@@ -227,6 +255,7 @@ impl Hosts {
             Launched::InPlace(host) => host,
             Launched::Staged(host) => host,
             Launched::Scoped(host) => host,
+            Launched::StagedAt(host) => host,
         })
     }
     pub fn launch_resident(&self, host: &str, app: &Path, dir: &Path) -> Result<Launched, String> {

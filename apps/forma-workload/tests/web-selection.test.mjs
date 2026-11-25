@@ -384,7 +384,7 @@ browserTest('route changes reveal and hide the held site with the same authored 
   assert.equal((await show(app, env)).node.site, kept.node.site);
 }, withOtherRoute);
 
-test('selection visits are bounded at two sizes and refuse a duplicate traversal', async () => {
+test('selection visits are bounded at two sizes and refuse a whole-tree held read', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'selection-work-'));
   try {
     const env = browserEnv(dir);
@@ -402,34 +402,53 @@ test('selection visits are bounded at two sizes and refuse a duplicate traversal
             const root = document.body, host = root.sessionHost;
             const nodes = root.querySelectorAll('[data-site]').length;
             const query = root.querySelectorAll, pick = host.selectionNode;
+            const evaluate = document.evaluate, closest = Element.prototype.closest;
             self.selectionReads = [];
             host.selectionNode = function (candidate) {
-              let queries = 0, visits = 0;
+              const all = { queries: 0, visits: 0 };
+              const declaration = { queries: 0, visits: 0 };
               root.querySelectorAll = function (selector) {
                 const list = query.call(this, selector);
-                if (selector !== '[data-site]') return list;
-                queries++;
+                if (!selector.startsWith('[data-site')) return list;
+                const work = selector === '[data-site]' ? all : declaration;
+                work.queries++;
                 return new Proxy(list, { get(list, key) {
-                  if (/^\d+$/.test(String(key))) visits++;
-                  return Reflect.get(list, key, list);
+                  if (/^\d+$/.test(String(key))) work.visits++;
+                  return key === Symbol.iterator ? Array.prototype.values : Reflect.get(list, key, list);
                 }});
+              };
+              let xpath = 0, candidates = 0;
+              Element.prototype.closest = function (selector) {
+                if (selector === '[hidden],[inert]') candidates++;
+                return closest.call(this, selector);
+              };
+              document.evaluate = function (...args) {
+                xpath++;
+                return evaluate.apply(this, args);
               };
               const started = performance.now();
               try {
-                if (self.doubleSelection) pick.call(this, candidate);
+                if (self.wholeTreeSelection) {
+                  for (const node of root.querySelectorAll('[data-site]')) void node.dataset.site;
+                }
                 return pick.call(this, candidate);
               } finally {
-                self.selectionReads.push({ queries, visits, ms: performance.now() - started });
+                self.selectionReads.push({ all, declaration, xpath, candidates, ms: performance.now() - started });
                 root.querySelectorAll = query;
+                document.evaluate = evaluate;
+                Element.prototype.closest = closest;
               }
             };
             return nodes;
           });
           assert.equal(await page(() => document.querySelectorAll('[data-testid^="work-"]').length), extra);
           const counts = () => page(() => self.selectionReads);
-          const count = (row, max) => {
-            assert.equal(row.queries, 1, 'selection enumerated the DOM more than once');
-            assert(row.visits >= n && row.visits <= max, JSON.stringify({ n, max, ...row }));
+          const count = (row, selecting) => {
+            assert.equal(row.xpath, 0, 'selection used XPath to enumerate the presentation');
+            assert.equal(row.all.queries, selecting ? 1 : 0, 'unexpected number of whole-tree enumerations');
+            assert.equal(row.all.visits, selecting ? n : 0, JSON.stringify({ n, ...row }));
+            assert.deepEqual(row.declaration, { queries: 0, visits: 0 });
+            assert.equal(row.candidates, selecting ? 2 : 1, 'mounted candidates examined');
           };
           assert.equal((await select(app, env, target)).node.test_id, target);
           assert.equal((await show(app, env)).node.test_id, target);
@@ -437,13 +456,14 @@ test('selection visits are bounded at two sizes and refuse a duplicate traversal
           await read(app, env, 'deselect', 'web');
           const rows = await counts();
           assert.equal(rows.length, 2, 'turn and deselect should resolve no selection');
-          count(rows[0], 2 * n);
-          count(rows[1], n);
+          count(rows[0], true);
+          count(rows[1], false);
           readings.push({ configuration, n, select: rows[0], current: rows[1] });
-          await page(() => { self.doubleSelection = true; });
           assert.equal((await select(app, env, target)).node.test_id, target);
+          await page(() => { self.wholeTreeSelection = true; });
+          assert.equal((await show(app, env)).node.test_id, target);
           const seeded = (await counts()).at(-1);
-          assert.throws(() => count(seeded, 2 * n), /enumerated the DOM more than once/);
+          assert.throws(() => count(seeded, false), /unexpected number of whole-tree enumerations/);
         }, source => prepare(source + Array.from({ length: extra }, (_, i) => '      text "work" testId="work-' + i + '"\n').join('')));
       }
       assert(readings[first + 1].n >= 8 * readings[first].n, JSON.stringify(readings));

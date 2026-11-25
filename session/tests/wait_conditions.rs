@@ -174,7 +174,7 @@ fn check_reordered_fields(hosts: &[Option<&str>]) {
   first: string
   last: string
 component App
-  state row = Name(first="Ada", last="Byron")
+  state row = Name(first="first-value", last="last-value")
   view
     text row.last
 "#;
@@ -196,7 +196,7 @@ component App
         let matched = run(
             "wait",
             host,
-            &["--state", r#"row.last == "Byron""#, "--within", "0"],
+            &["--state", r#"row.last == "last-value""#, "--within", "0"],
         );
         assert_eq!(matched["verdict"], "pass", "{host:?}: {matched}");
         checkpoints.push(matched["result"]["checkpoint"].clone());
@@ -209,7 +209,7 @@ component App
         let answer = run(
             "wait",
             host,
-            &["--state", r#"row.last == "Ada""#, "--within", "0"],
+            &["--state", r#"row.last == "last-value""#, "--within", "0"],
         );
         if answer["findings"][0]["id"] != "session.refused"
             || !answer["findings"][0]["message"]
@@ -225,7 +225,7 @@ component App
         let answer = run(
             "wait",
             host,
-            &["--state", r#"row.last == "Byron""#, "--within", "0"],
+            &["--state", r#"row.last == "last-value""#, "--within", "0"],
         );
         assert_eq!(answer["verdict"], "pass", "{host:?}: {answer}");
         assert_eq!(answer["result"]["checkpoint"], checkpoint, "{host:?}");

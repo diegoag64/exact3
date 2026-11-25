@@ -395,6 +395,28 @@ fn transaction(case: &str, token: bool) {
                 );
             }
         }
+        "wrong-style-answer" => {
+            let answer = if mutation == "closed" {
+                source = inject(
+                    source,
+                    "const surface='document.body.sessionHost';",
+                    "let falseClose;",
+                );
+                source = inject(
+                    source,
+                    "      if(record!=='close')await recoverRefusal(lines);",
+                    "      if(falseClose&&record?.style)clearTimeout(falseClose);",
+                );
+                r#"      if(record.set_style&&result.style_set){
+        falseClose=setTimeout(async()=>{await stop();process.exit(0);},1500);
+        emit({at,result:{Ok:'closed'},offer:awaitingEdit?.id,offer_url});
+        continue;
+      }"#
+            } else {
+                "      if(record.set_style&&result.style_set){result.token_set=result.style_set;delete result.style_set;}"
+            };
+            source = inject(source, "      if(result.token_set==='reopen'){", answer);
+        }
         "preimage" | "selected-refusal" => {
             source = inject(
                 source,
@@ -608,6 +630,14 @@ fn transaction(case: &str, token: bool) {
         call(Op::Selection {
             host: Some("web".into()),
             query: Query::Select(Target::TestId("edit".into())),
+        })
+    } else if seed == "selected-refusal" {
+        call(Op::EditStyle {
+            host: Some("web".into()),
+            test_id: None,
+            property: "opacity".into(),
+            value: "0.5".into(),
+            expect: Some("1".into()),
         })
     } else {
         call(host(if ranged {
@@ -1114,6 +1144,28 @@ fn transaction(case: &str, token: bool) {
         }
         return;
     }
+    if seed == "wrong-style-answer" {
+        assert_eq!(
+            after_style["result"], shown["result"],
+            "the wrong reply left its style offer visible"
+        );
+        assert_eq!(after_contract, input);
+        assert_eq!(after_checkpoint, checkpoint);
+        let refusal = read(changed);
+        assert_eq!(refusal["result"]["Err"]["id"], "session.refused");
+        assert!(
+            refusal["result"]["Err"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(if mutation == "closed" {
+                    "Closed"
+                } else {
+                    "TokenSet"
+                }),
+            "{refusal}"
+        );
+        return;
+    }
     let refusal = format!("{:?}", changed.result);
     let step = match seed {
         "preimage" => "the source changed",
@@ -1146,6 +1198,16 @@ fn transaction(case: &str, token: bool) {
     if !matches!(seed, "preimage" | "restore-external") {
         assert_eq!(after_revision, revision);
     }
+}
+
+#[test]
+fn edit_transaction_rejects_an_offer_with_the_wrong_reply_kind() {
+    transaction("wrong-style-answer", false);
+}
+
+#[test]
+fn a_closed_reply_to_a_style_offer_leaves_the_helper_available() {
+    transaction("wrong-style-answer/closed", false);
 }
 
 #[test]

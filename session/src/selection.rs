@@ -57,6 +57,25 @@ impl History {
 }
 
 impl<E: Carries + Resolved + Provenance> State<E> {
+    pub(super) fn style_selection(
+        &mut self,
+    ) -> Result<(String, crate::edit::SelectedSite), exact_diag::Diagnostic> {
+        use crate::edit::{held, no_selection, selected_site};
+        let selected =
+            held(self.select(Query::Current).map_err(no_selection)?).map_err(no_selection)?;
+        let expected = selected.presented_node().map_err(no_selection)?;
+        let exact_session_host::Answered::Inspected { file, site } =
+            self.read_selected(&expected, None).map_err(no_selection)?
+        else {
+            unreachable!("a selected declaration answers its authored site")
+        };
+        let app = self
+            .app
+            .as_deref()
+            .ok_or_else(|| no_selection("The session holds no app"))?;
+        selected_site(app, selected, file, &site, None)
+    }
+
     pub(super) fn show(
         &mut self,
         target: Option<String>,

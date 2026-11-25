@@ -1,11 +1,47 @@
 const hostSelectionPending=()=>hostStamp===null&&!hostAdoptionAgrees;
 const hostSelectionOwns=node=>node?._hostStyleOwner===hostStyleOwner;
 const hostSameKeys=(left,right)=>left.length===right.length&&left.every((key,index)=>key===right[index]);
+const hostPlaceKey=({file,start,end})=>JSON.stringify([file,start,end]);
+let hostSelectionSites,hostSitesByPlace;
+function hostSelectionSiteIds(place){
+  if(hostSelectionSites!==hostSites){
+    hostSelectionSites=hostSites;
+    hostSitesByPlace=new Map();
+    hostSites.forEach((entry,id)=>{
+      if(!entry?.site?.source)return;
+      const key=hostPlaceKey({...entry.site.source,file:entry.file});
+      const sites=hostSitesByPlace.get(key);
+      if(sites)sites.push(id);
+      else hostSitesByPlace.set(key,[id]);
+    });
+  }
+  return hostSitesByPlace.get(hostPlaceKey(place))??[];
+}
+// The public node number is a DOM ordinal. Index mounted sites when the structure changes.
+const hostSelectionNumbers=new WeakMap(),hostMountedBySite=new Map();
+let hostSelectedNode;
+function hostIndexSelectionNodes(){
+  hostMountedBySite.clear();
+  r.querySelectorAll('[data-site]').forEach((node,index)=>{
+    hostSelectionNumbers.set(node,index);
+    const site=+node.dataset.site,nodes=hostMountedBySite.get(site);
+    if(nodes)nodes.push(node);
+    else hostMountedBySite.set(site,[node]);
+  });
+}
+hostIndexSelectionNodes();
+new MutationObserver(records=>{
+  if(records.some(record=>record.type==='attributes'
+    ?record.oldValue!==record.target.getAttribute('data-site')
+    :[...record.addedNodes,...record.removedNodes].some(node=>node.nodeType===1)))
+    hostIndexSelectionNodes();
+}).observe(r,{subtree:true,childList:true,attributes:true,attributeOldValue:true,attributeFilter:['data-site']});
 Object.assign(r.sessionHost,{
   readSelected(expected,property){
     if(hostSelectionPending())throw Error('The server children differ from the development rows; open the page first');
-    const node=r.querySelectorAll('[data-site]')[expected.node];
-    if(!hostSelectionOwns(node)||+node.dataset.site!==expected.site||
+    const node=hostSelectedNode;
+    if(!hostSelectionOwns(node)||!r.contains(node)||+node.dataset.site!==expected.site||
+        hostSelectionNumbers.get(node)!==expected.node||
         !hostSameKeys(this.mounted([expected.site],[node])[0].keys,expected.keys))
       throw Error('The selected node changed while reading it; select a mounted declaration');
     if(property!==null)return {style_trace:this.styleTrace('node '+expected.node,property)};
@@ -16,7 +52,6 @@ Object.assign(r.sessionHost,{
   selectionRevision:()=>({applied:hostApplied,presented:hostPresented}),
   selectionNode({target,site}){
     if(hostSelectionPending())return {Err:'not_mounted'};
-    const nodes=r.querySelectorAll('[data-site]');
     const point=target?.point;
     const hit=point&&document.elementFromPoint(...point)?.closest('[data-site]');
     if(hit&&!hostSelectionOwns(hit))return {Err:'foreign_publication'};
@@ -28,11 +63,10 @@ Object.assign(r.sessionHost,{
     };
     const entryFor=node=>hostSites[node.dataset.site];
     const range=entry=>({...entry.site.source,file:entry.file});
-    const at=(entry,place)=>entry?.file===place.file
-      &&entry.site.source.start===place.start&&entry.site.source.end===place.end;
     const mounted=(node,index)=>({...this.mounted([+node.dataset.site],[node])[0],node:index});
     let place=site&&hostUnshiftPlace(site.place),keys=site?.keys;
     if(!site){
+      const nodes=r.querySelectorAll('[data-site]');
       const pick=(node,index)=>point?node===hit:
         target.node!==undefined?index===target.node:node.dataset.testid===target.test_id;
       let candidate,foreign=false;
@@ -50,20 +84,27 @@ Object.assign(r.sessionHost,{
       if(!candidate)return {Err:foreign?'foreign_publication':'not_mounted'};
     }
     const candidates=new Map();
-    for(let index=0;index<nodes.length;index++){
-      const node=nodes[index];
-      if(!hostSelectionOwns(node)||!at(entryFor(node),place)||!visible(node))continue;
-      const mount=mounted(node,index);
-      if(hostSameKeys(mount.keys,keys))candidates.set(node,mount);
+    for(const site of hostSelectionSiteIds(place)){
+      for(const node of hostMountedBySite.get(site)??[]){
+        if(!hostSelectionOwns(node)||!visible(node))continue;
+        const mount=mounted(node,null);
+        if(hostSameKeys(mount.keys,keys))candidates.set(node,mount);
+      }
     }
-    let found;
+    let found,selectedNode;
     for(const [node,mount] of candidates){
       let parent=node.parentElement;
       while(parent&&parent!==r&&!candidates.has(parent))parent=parent.parentElement;
       if(candidates.has(parent))continue;
       if(found)return {Err:'ambiguous'};
+      selectedNode=node;
       found={node:mount,...hostInspectRange(entryFor(node))};
     }
-    return found?{Ok:found}:{Err:'not_mounted'};
+    if(!found)return {Err:'not_mounted'};
+    const number=hostSelectionNumbers.get(selectedNode);
+    if(number===undefined)throw Error('The mounted node has no number; reopen the development publication');
+    hostSelectedNode=selectedNode;
+    found.node.node=number;
+    return {Ok:found};
   },
 });

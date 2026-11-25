@@ -15,7 +15,7 @@
 //! it fresh. The host's directory, which the session keyed, goes once the host has closed.
 use crate::api::{self, Answer as Said, Code, Refused, Until};
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
-use exact_session_host::selection::{Identity, Query, Selection};
+use exact_session_host::selection::{Identity, Place, Query, Selection};
 use exact_session_host::{
     same_request, Answer, Answered, CapabilityInfo, CheckedStyle, CheckedToken, Completion, Host,
     Launched, Record, Reopened, ReplayCheck, ReplayPoint, Revisions, StyleAccepted, Ticket, Work,
@@ -23,7 +23,12 @@ use exact_session_host::{
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    mpsc, Arc,
+};
+
+mod style;
 
 pub use exact_session_host::Hosts;
 
@@ -31,12 +36,34 @@ pub use exact_session_host::Hosts;
 #[derive(Clone, Debug)]
 enum Sent {
     Record(Record),
-    Styled(Record, String),
+    Styled(Record, String, Option<Place>),
     ReopenedToken(Record, usize),
     /// A completion to the request released `n`th since launch.
     Reply(usize, Completion),
     Carrier,
     Selection(Option<Identity>),
+}
+
+impl Sent {
+    fn is_edit(&self) -> bool {
+        matches!(
+            self,
+            Self::Styled(..)
+                | Self::ReopenedToken(..)
+                | Self::Record(Record::SetStyle { .. } | Record::SetToken { .. })
+        )
+    }
+
+    fn admits(&self, answer: &Answered) -> bool {
+        if matches!(
+            self,
+            Self::Styled(..) | Self::Record(Record::SetStyle { .. })
+        ) {
+            matches!(answer, Answered::StyleSet(_))
+        } else {
+            answer.admits_event()
+        }
+    }
 }
 
 /// A host's URL and outstanding requests in release order. Equality ignores capabilities.
@@ -158,9 +185,16 @@ pub(crate) struct Held {
     /// The texts read under a test id after the journal's first `n` events.
     reads: Vec<(usize, String, Vec<String>)>,
     selection: Vec<(usize, Option<Identity>)>,
+    edit_serial: Arc<AtomicU64>,
+    edits: Vec<(usize, String)>,
+    unrestored: Option<Refused>,
 }
 
 impl Held {
+    fn available(&self) -> Result<(), Refused> {
+        self.unrestored.clone().map_or(Ok(()), Err)
+    }
+
     /// The verb of `record`, if the host stated it refuses it.
     fn refuses(&self, record: &Record) -> Option<&'static str> {
         let refuses = &self.host.about().refuses;
@@ -272,7 +306,26 @@ impl Held {
         };
         self.points
             .push((crate::digest(at, input.as_bytes()), reached.into()));
+        if sent.is_edit() {
+            let serial = self.edit_serial.fetch_add(1, Ordering::Relaxed) + 1;
+            self.edits
+                .push((self.journal.len() + 1, format!("host-{serial}")));
+        }
         self.journal.push(sent);
+    }
+
+    fn last_edit(&self) -> String {
+        let (point, edit) = self
+            .edits
+            .last()
+            .expect("an accepted edit has a journal entry");
+        assert_eq!(*point, self.journal.len());
+        edit.clone()
+    }
+
+    fn truncate_journal(&mut self, n: usize) {
+        self.edits.retain(|(point, _)| *point <= n);
+        self.journal.truncate(n);
     }
 
     fn note_answers(&mut self) -> Result<bool, String> {
@@ -328,7 +381,7 @@ impl Held {
 
     fn replay_record(sent: &Sent, released: &[CapabilityInfo]) -> Result<Record, String> {
         match sent {
-            Sent::Record(record) | Sent::Styled(record, _) => Ok(record.clone()),
+            Sent::Record(record) | Sent::Styled(record, ..) => Ok(record.clone()),
             Sent::Reply(n, reply) => {
                 let unknown = format!("the host released no request {n}");
                 let capability = released.get(*n).ok_or(unknown)?.clone();
@@ -348,7 +401,11 @@ impl Held {
     fn event(&mut self, sent: Sent) -> Result<Answer, String> {
         let record = Self::replay_record(&sent, &self.released)?;
         let answer = self.send(record);
-        if answer.result.as_ref().is_ok_and(Answered::admits_event) {
+        if answer
+            .result
+            .as_ref()
+            .is_ok_and(|answer| sent.admits(answer))
+        {
             let reached = self.reached()?;
             self.publish(sent, reached);
         }
@@ -358,7 +415,7 @@ impl Held {
     fn reopen_in_place(&mut self, n: usize, app: Option<&Path>) -> Result<String, String> {
         for event in &self.journal[n..] {
             let path = match event {
-                Sent::Styled(_, file) => file,
+                Sent::Styled(_, file, _) => file,
                 Sent::Record(Record::SetToken { .. }) | Sent::ReopenedToken(..) => "app.forma",
                 _ => continue,
             };
@@ -419,8 +476,15 @@ impl Held {
                     continue;
                 }
                 let record = Self::replay_record(event, &released)?;
-                let answer = host.send(record);
-                if !answer.result.as_ref().is_ok_and(Answered::admits_event) {
+                let answer = match event {
+                    Sent::Styled(_, _, Some(place)) => host.replay_style_at(record, place),
+                    _ => host.send(record),
+                };
+                if !answer
+                    .result
+                    .as_ref()
+                    .is_ok_and(|answer| event.admits(answer))
+                {
                     return Err(format!("Event {i} replays refused: {:?}", answer.result));
                 }
                 let (_, reached) = Self::observe(host)?;
@@ -448,7 +512,7 @@ impl Held {
         })?;
         self.at = reached_at;
         self.released = released;
-        self.journal.truncate(n);
+        self.truncate_journal(n);
         self.points.truncate(n + 1);
         self.reads.retain(|(point, _, _)| *point <= n);
         self.selection.retain(|(point, _)| *point <= n);
@@ -460,6 +524,69 @@ impl Held {
             Ok(Answered::Opened(Ok(_))) => Ok(()),
             result => Err(format!("Open the replay at {url}: {result:?}")),
         }
+    }
+
+    fn reopen_by_records(&mut self, n: usize) -> Result<String, String> {
+        let reached_at = self.reached_at(n);
+        let relaunched = self.host.send(Record::Relaunch);
+        match relaunched.result {
+            Ok(Answered::Relaunched) => {}
+            Err(diagnostic) => return Err(diagnostic.message),
+            result => return Err(format!("The host did not relaunch: {result:?}")),
+        }
+        let PointReached::Observed(wanted) = &self.points[reached_at].1 else {
+            unreachable!("a checkpoint observation");
+        };
+        let mut released = Vec::new();
+        for (i, sent) in self.journal[..n].iter().enumerate() {
+            if matches!(sent, Sent::Selection(_)) {
+                continue;
+            }
+            let record = Held::replay_record(sent, &released)?;
+            let answer = match sent {
+                Sent::Styled(_, _, Some(place)) => self
+                    .host
+                    .staged_at()
+                    .ok_or("The carrier cannot replay a selected style edit")?
+                    .replay_style_at(record, place),
+                _ => self.host.send(record),
+            };
+            match answer.result {
+                Ok(answer) if sent.admits(&answer) => {}
+                Ok(answer) => return Err(format!("event {i} replays refused: {answer:?}")),
+                Err(d) => return Err(format!("event {i} replays refused: {}", d.message)),
+            }
+            let (_, reached) = Held::observe(&mut self.host)?;
+            remember_releases(&mut released, &reached.1);
+        }
+        self.host.send(Record::Cancelled);
+        let (mut at, reached) = Held::observe(&mut self.host)?;
+        remember_releases(&mut released, &reached.1);
+        let mut differs = (&reached != wanted).then(|| format!("{reached:?}, not {wanted:?}"));
+        for (_, test_id, texts) in self.reads.iter().filter(|r| r.0 == n) {
+            let answer = self.host.send(Record::Texts(test_id.clone()));
+            at = answer.at;
+            match answer.result {
+                Ok(Answered::Texts(t)) if t == *texts => {}
+                now => differs = differs.or(Some(format!("`{test_id}`: {now:?}, not {texts:?}"))),
+            }
+        }
+        if let Some(message) = differs {
+            return Err(format!(
+                "the replay reaches {message}; the app or the host changed since"
+            ));
+        }
+        self.at = at;
+        if self.host.about().host == exact_session_host::ENGINE {
+            self.aliases = RestoredReleases::verified(&wanted.1, &reached.1);
+        }
+        self.released = released;
+        self.truncate_journal(n);
+        self.points.truncate(n + 1);
+        self.reads.retain(|r| r.0 <= n);
+        self.selection.retain(|(after, _)| *after <= n);
+        self.unrestored = None;
+        Ok(reached.0)
     }
 
     fn checkpoint(&self, n: usize) -> String {
@@ -482,7 +609,11 @@ impl Held {
             return json(self.send(record)).map(Said::Host);
         };
         let no_app = "the session acts for no app directory, so it holds no design to edit";
-        let (app, mut answer) = (app.ok_or(Refused::new(Code::Malformed, no_app))?, None);
+        let (app, mut answer, mut reached) = (
+            app.ok_or(Refused::new(Code::Malformed, no_app))?,
+            None,
+            None,
+        );
         if matches!(self.host, Launched::InPlace(_)) {
             return self.edit_kept_design(&app, record, permit);
         }
@@ -509,10 +640,22 @@ impl Held {
             name,
             value,
             || {
-                let taken = self.event(Sent::Record(record.clone()))?;
+                let mut taken = self.host.send(record.clone());
+                if let Ok(other) = &taken.result {
+                    if !matches!(other, Answered::TokenSet(_)) {
+                        taken = Answer {
+                            at: self.at,
+                            result: Err(Box::new(style::protocol_refusal("set-token", other))),
+                        };
+                    }
+                }
                 let refused = taken.result.as_ref().err().map(|d| d.message.clone());
                 answer = Some(taken);
-                refused.map_or(Ok(()), Err)
+                if let Some(refused) = refused {
+                    return Err(refused);
+                }
+                reached = Some(self.reached()?);
+                Ok(())
             },
         );
         let refused = |e| {
@@ -524,12 +667,25 @@ impl Held {
             }
         };
         match (edit, answer) {
-            (Ok((diff, design)), Some(taken)) => Ok(Said::Edited {
-                diff,
-                design,
-                host: json(taken)?,
-            }),
-            (Err(e), answer) => json(answer.unwrap_or_else(|| refused(e))).map(Said::Host),
+            (Ok((diff, design)), Some(taken)) => {
+                self.publish(
+                    Sent::Record(record),
+                    reached.expect("an accepted edit observed the host"),
+                );
+                Ok(Said::Edited {
+                    diff,
+                    design,
+                    host: json(taken)?,
+                    edit: self.last_edit(),
+                    place: None,
+                })
+            }
+            (Err(e), answer) => json(
+                answer
+                    .filter(|answer| answer.result.is_err())
+                    .unwrap_or_else(|| refused(e)),
+            )
+            .map(Said::Host),
             (Ok(_), None) => unreachable!("the file is written only once the host took the edit"),
         }
     }
@@ -604,6 +760,8 @@ impl Held {
             diff,
             host: host_answer(taken)?,
             design: self.host.about().design.clone(),
+            edit: self.last_edit(),
+            place: None,
         })
     }
 
@@ -670,172 +828,6 @@ impl Held {
         };
         Ok((at, Reached(url, work)))
     }
-
-    /// Check the authored edit before offering it to the carrier.
-    /// The source is written once the host has taken it, and only if both accept.
-    /// A host that states it refuses the verb is not asked.
-    fn styled(
-        &mut self,
-        app: Option<&Path>,
-        record: Record,
-        permit: Option<&crate::paint_requests::Permit>,
-    ) -> Result<Said, Refused> {
-        let json =
-            |v| serde_json::to_value(v).map_err(|e| Refused::new(Code::Malformed, e.to_string()));
-        let (
-            Record::SetStyle {
-                test_id,
-                property,
-                value,
-            },
-            None,
-        ) = (&record, self.refuses(&record))
-        else {
-            return json(self.send(record)).map(Said::Host);
-        };
-        let no_app = "the session acts for no app directory, so it holds no source to edit";
-        let dir = app
-            .and_then(Path::parent)
-            .ok_or(Refused::new(Code::Malformed, no_app))?;
-        let refused = |at, r: crate::edit::Refusal, range| {
-            let target = matches!(r, crate::edit::Refusal::Target(_));
-            let id = [ids::SESSION_REFUSED, ids::SESSION_NO_TARGET][target as usize];
-            let title = format!("Read the rule for {}", id.name);
-            let fix = Fix::command(title, Applicability::None, ["exact", "explain", id.name]);
-            let mut d = Diagnostic::new(id, r.message())
-                .lost("Nothing ran.")
-                .fix(fix);
-            d.range = range;
-            json(Answer {
-                at,
-                result: Err(Box::new(d)),
-            })
-            .map(Said::Host)
-        };
-        let in_place = matches!(self.host, Launched::InPlace(_));
-        let edit = if in_place {
-            crate::edit::locate(dir, test_id, property, value, true)
-        } else {
-            crate::edit::check(dir, test_id, property, value)
-        };
-        let edit = match edit {
-            Ok(edit) => edit,
-            Err(r) => return refused(self.at, r, None),
-        };
-        let malformed = |e: String| Refused::new(Code::Malformed, e);
-        let taken =
-            if let Launched::InPlace(carrier) = &mut self.host {
-                // The candidate and the live carrier must describe the same checked inputs.
-                if exact_session_host::revision(dir).map_err(malformed)? != carrier.about().design {
-                    return refused(self.at, crate::edit::Refusal::Compile(
-                    "the app changed since the page was published; reopen it before editing".into()
-                ), None);
-                }
-                if permit.is_some_and(crate::paint_requests::Permit::superseded) {
-                    return json(exact_session_host::superseded_edit(self.at, "set-style"))
-                        .map(Said::Host);
-                }
-                let compiled = match crate::edit::mapped(&edit) {
-                    Ok(compiled) => compiled,
-                    Err(error) => {
-                        let file = error.file.as_deref().unwrap_or(&edit.path);
-                        let text = if file == edit.path {
-                            Some(edit.after.clone())
-                        } else {
-                            std::fs::read_to_string(file).ok()
-                        };
-                        let range = text.map(|text| {
-                            let line = text
-                                .split_inclusive('\n')
-                                .take(error.span.line.saturating_sub(1) as usize)
-                                .map(str::len)
-                                .sum::<usize>();
-                            exact_diag::Range::in_text(
-                                file.strip_prefix(dir).unwrap_or(file).to_string_lossy(),
-                                &text,
-                                line + error.span.col.saturating_sub(1) as usize,
-                                line + error.span.end_col.saturating_sub(1) as usize,
-                            )
-                        });
-                        return refused(
-                            self.at,
-                            crate::edit::compile_refusal(error, dir, None),
-                            range,
-                        );
-                    }
-                };
-                let staged = match crate::edit::stage_text_for(
-                    &edit.path,
-                    &edit.before,
-                    &edit.after,
-                    carrier.edit_holder().clone(),
-                ) {
-                    Ok(staged) => staged,
-                    Err(error) => {
-                        return refused(self.at, crate::edit::Refusal::Compile(error), None);
-                    }
-                };
-                let claim = || permit.is_none_or(crate::paint_requests::Permit::publish);
-                let checked = CheckedStyle {
-                    before: &edit.before,
-                    after: &edit.after,
-                    compiled: &compiled,
-                    range: crate::authored::Shift::range(&edit.before, edit.at),
-                    claim: &claim,
-                };
-                let mut taken = carrier.send_style(record.clone(), checked);
-                if taken.result.as_ref().is_ok_and(Answered::admits_event) {
-                    let file = edit
-                        .path
-                        .strip_prefix(dir)
-                        .unwrap_or(&edit.path)
-                        .to_string_lossy();
-                    self.commit_offer(staged, Sent::Styled(record, file.into_owned()), &mut taken)?;
-                }
-                taken
-            } else if let Some(carrier) = self.host.staged() {
-                let digest = exact_session_host::revision_of(&[], edit.before.as_bytes());
-                let commit = Box::new(|| crate::edit::commit(&edit));
-                match carrier.staged_style(record.clone(), &digest, commit) {
-                    Ok(StyleAccepted {
-                        at,
-                        applied,
-                        url,
-                        work,
-                    }) => {
-                        self.at = at;
-                        self.remember(&work);
-                        self.publish(Sent::Record(record), Self::reached_by(url, &work));
-                        Answer {
-                            at,
-                            result: Ok(Answered::StyleSet(applied)),
-                        }
-                    }
-                    Err((at, diagnostic)) => {
-                        self.at = at;
-                        Answer {
-                            at,
-                            result: Err(diagnostic),
-                        }
-                    }
-                }
-            } else {
-                let taken = self.event(Sent::Record(record)).map_err(malformed)?;
-                if taken.result.is_ok() {
-                    crate::edit::commit(&edit).map_err(malformed)?;
-                }
-                taken
-            };
-        if taken.result.is_err() {
-            return json(taken).map(Said::Host);
-        }
-        let (diff, host) = (edit.diff, json(taken)?);
-        Ok(Said::Edited {
-            diff,
-            host,
-            design: self.host.about().design.clone(),
-        })
-    }
 }
 
 /// The hosts a session holds, under its directory.
@@ -849,6 +841,7 @@ pub(crate) struct Running {
     /// Records sent to any host, so that a wait on one is checked after each.
     pub sent: u64,
     owner: Option<mpsc::Sender<crate::Msg>>,
+    edit_serial: Arc<AtomicU64>,
 }
 
 impl Running {
@@ -860,6 +853,7 @@ impl Running {
         let held = self.held.get_mut(name).ok_or_else(|| {
             format!("no recorded target `{subject}`; open `{name}` before asking why")
         })?;
+        held.available().map_err(|refusal| refusal.message)?;
         match held.send(Record::Build).result {
             Ok(Answered::Build(record)) if record.target == subject => Ok(api::Why::Build(record)),
             Ok(Answered::Build(_)) => {
@@ -884,6 +878,7 @@ impl Running {
             held,
             sent,
             owner,
+            edit_serial: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -895,6 +890,9 @@ impl Running {
         let Some(held) = self.held.get_mut(name) else {
             return;
         };
+        if held.unrestored.is_some() {
+            return;
+        }
         let wake = held.replay.as_ref().and_then(|scope| scope.wake.as_ref());
         if !wake.is_some_and(|tag| Arc::ptr_eq(tag, key)) {
             return;
@@ -914,6 +912,12 @@ impl Running {
 
     /// The host held by `name`, launched now if it is not yet running.
     pub fn get(&mut self, name: &str) -> Result<&mut Held, Refused> {
+        let held = self.carrier(name)?;
+        held.available()?;
+        Ok(held)
+    }
+
+    fn carrier(&mut self, name: &str) -> Result<&mut Held, Refused> {
         let mut parts = Path::new(name).components();
         if !matches!(
             (parts.next(), parts.next()),
@@ -967,6 +971,9 @@ impl Running {
                 aliases: RestoredReleases::default(),
                 reads,
                 selection: vec![],
+                edit_serial: Arc::clone(&self.edit_serial),
+                edits: vec![],
+                unrestored: None,
             };
             held.points[0].1 = held.reached().map_err(failed)?.into();
             if let Some(scope) = &mut held.replay {
@@ -999,6 +1006,7 @@ impl Running {
                 format!("open `{name}` before selecting a node"),
             ));
         };
+        held.available()?;
         let current = held.selection.last().and_then(|(_, mount)| mount.as_ref());
         let mut identity = None;
         let result = match query.candidate(current) {
@@ -1065,27 +1073,43 @@ impl Running {
     pub fn checked_edit(
         &mut self,
         name: &str,
-        record: Record,
+        edit: crate::paint_requests::Edit,
         permit: &crate::paint_requests::Permit,
     ) -> Result<Said, Refused> {
+        use crate::paint_requests::Edit;
+        if let Some(held) = self.held.get(name) {
+            held.available()?;
+        }
         if permit.superseded() {
             let at = self
                 .held
                 .get(name)
                 .map_or_else(Revisions::default, |host| host.at);
-            let verb = record.verb().expect("an edit names its verb");
+            let verb = match edit {
+                Edit::Style(..) => "set-style",
+                Edit::Token(_) => "set-token",
+            };
             return serde_json::to_value(exact_session_host::superseded_edit(at, verb))
                 .map(Said::Host)
                 .map_err(|error| Refused::new(Code::Malformed, error.to_string()));
         }
+        match edit {
+            Edit::Style(test_id, property, value) => {
+                self.edit_style(name, test_id, property, value, None, Some(permit))
+            }
+            Edit::Token(record) => self.edit_token(name, record, Some(permit)),
+        }
+    }
+
+    pub fn edit_token(
+        &mut self,
+        name: &str,
+        record: Record,
+        permit: Option<&crate::paint_requests::Permit>,
+    ) -> Result<Said, Refused> {
         let app = self.app.clone();
         self.sent += 1;
-        let host = self.get(name)?;
-        match record {
-            Record::SetStyle { .. } => host.styled(app.as_deref(), record, Some(permit)),
-            Record::SetToken { .. } => host.edit(app, record, Some(permit)),
-            _ => unreachable!("only an edit is offered for supersession"),
-        }
+        self.get(name)?.edit(app, record, permit)
     }
 
     /// One record for the named host, as a client wrote it.
@@ -1100,16 +1124,17 @@ impl Running {
             self.sent += 1;
             return Ok(Said::Closed(self.end(name).into_iter().collect()));
         }
-        let app = self.app.clone();
-        let held = self.get(name)?;
         if let Record::SetToken { .. } = record {
-            self.sent += 1;
-            return self.get(name)?.edit(app, record, None);
+            return self.edit_token(name, record, None);
         }
+        let app = self.app.clone();
         if let Record::SetStyle { .. } = record {
             self.sent += 1;
-            return self.get(name)?.styled(app.as_deref(), record, None);
+            return self
+                .get(name)?
+                .styled(app.as_deref(), record, None, None, None);
         }
+        let held = self.get(name)?;
         let mut read = None;
         let answer = match record {
             Record::Relaunch | Record::Close => Err("the session relaunches hosts".into()),
@@ -1148,7 +1173,7 @@ impl Running {
     pub fn reopen(&mut self, name: &str, id: &str) -> Result<Said, Refused> {
         self.sent += 1;
         let app = self.app.clone();
-        let held = self.get(name)?;
+        let held = self.carrier(name)?;
         let message = format!("no checkpoint {id} on `{name}`'s journal");
         let n = (api::parse_checkpoint(id).map(|c| c.0 as usize))
             .filter(|&n| n <= held.journal.len() && held.checkpoint(n) == id)
@@ -1180,13 +1205,13 @@ impl Running {
             let Reopened { at, url, work } = replay.reopen(point, check).map_err(not)?;
             points.truncate(n + 1);
             held.selection.retain(|(after, _)| *after <= n);
-            held.journal.truncate(n);
             held.points.truncate(n + 1);
             held.reads.truncate(end);
             held.at = at;
             for capability in held.released.drain(released..) {
                 scope.releases.remove(&release_key(&capability));
             }
+            held.truncate_journal(n);
             held.remember(&work);
             return Ok(Said::ReopenedHost {
                 url,
@@ -1199,56 +1224,7 @@ impl Running {
                 .map(Said::Url)
                 .map_err(not);
         }
-        let relaunched = held.host.send(Record::Relaunch);
-        match relaunched.result {
-            Ok(Answered::Relaunched) => {}
-            Err(diagnostic) => return Err(not(diagnostic.message)),
-            result => return Err(not(format!("`{name}` did not relaunch: {result:?}"))),
-        }
-        let PointReached::Observed(wanted) = &held.points[reached_at].1 else {
-            unreachable!("a checkpoint observation");
-        };
-        let mut released = Vec::new();
-        for (i, sent) in held.journal[..n].iter().enumerate() {
-            if matches!(sent, Sent::Selection(_)) {
-                continue;
-            }
-            let record = Held::replay_record(sent, &released).map_err(not)?;
-            match held.host.send(record).result {
-                Ok(answer) if answer.admits_event() => {}
-                Ok(answer) => return Err(not(format!("event {i} replays refused: {answer:?}"))),
-                Err(d) => return Err(not(format!("event {i} replays refused: {}", d.message))),
-            }
-            let (_, reached) = Held::observe(&mut held.host).map_err(not)?;
-            remember_releases(&mut released, &reached.1);
-        }
-        held.host.send(Record::Cancelled);
-        let (mut at, reached) = Held::observe(&mut held.host).map_err(not)?;
-        remember_releases(&mut released, &reached.1);
-        let mut differs = (&reached != wanted).then(|| format!("{reached:?}, not {wanted:?}"));
-        for (_, test_id, texts) in held.reads.iter().filter(|r| r.0 == n) {
-            let answer = held.host.send(Record::Texts(test_id.clone()));
-            at = answer.at;
-            match answer.result {
-                Ok(Answered::Texts(t)) if t == *texts => {}
-                now => differs = differs.or(Some(format!("`{test_id}`: {now:?}, not {texts:?}"))),
-            }
-        }
-        if let Some(message) = differs {
-            return Err(not(format!(
-                "the replay reaches {message}; the app or the host changed since"
-            )));
-        }
-        held.at = at;
-        if held.host.about().host == exact_session_host::ENGINE {
-            held.aliases = RestoredReleases::verified(&wanted.1, &reached.1);
-        }
-        held.released = released;
-        held.journal.truncate(n);
-        held.points.truncate(n + 1);
-        held.reads.retain(|r| r.0 <= n);
-        held.selection.retain(|(after, _)| *after <= n);
-        Ok(Said::Url(reached.0))
+        held.reopen_by_records(n).map(Said::Url).map_err(not)
     }
 
     /// Refuse unsupported observations before starting a wait; freeze its default revision.
@@ -1381,6 +1357,7 @@ impl Running {
             self.app.as_deref().and_then(Path::parent),
             None,
         );
+        task.edit_serial = Arc::clone(&self.edit_serial);
         if let Some(mut held) = self.held.remove(name) {
             held.detach_wake();
             task.held.insert(name.into(), held);

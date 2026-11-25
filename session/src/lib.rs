@@ -680,7 +680,7 @@ enum Msg {
     Edit(
         u64,
         String,
-        exact_session_host::Record,
+        paint_requests::Edit,
         mpsc::Sender<Reply>,
         Arc<paint_requests::Permit>,
     ),
@@ -1010,6 +1010,29 @@ fn serve<E: Carries + Resolved + Provenance>(
                         host: Some(host),
                         query,
                     }) => (hosts.selection(&host, query), Some(host)),
+                    Ok(Op::EditStyle {
+                        host: Some(host),
+                        test_id,
+                        property,
+                        value,
+                        expect,
+                    }) => (
+                        hosts.edit_style(&host, test_id, property, value, expect.as_deref(), None),
+                        Some(host),
+                    ),
+                    Ok(Op::EditHostToken {
+                        host,
+                        name,
+                        value,
+                        range,
+                    }) => (
+                        hosts.edit_token(
+                            &host,
+                            exact_session_host::Record::SetToken { name, value, range },
+                            None,
+                        ),
+                        Some(host),
+                    ),
                     Ok(Op::Host { host, record }) => (hosts.record(&host, record), Some(host)),
                     Ok(Op::ReopenHost { host, checkpoint }) => {
                         (hosts.reopen(&host, &checkpoint), Some(host))

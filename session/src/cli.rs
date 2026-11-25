@@ -225,28 +225,47 @@ fn asked<T>(client: &Client, host: Option<&str>, op: Op, pick: Pick<T>) -> Resul
 
 /// One record to the host the session holds by `host`; a refusal is the host's.
 fn on(client: &Client, host: &str, record: Record) -> Result<Hosted, Diagnostic> {
-    hosted(client, host, record).map(|(_, answered, _)| answered)
+    let op = host_op(host, record)?;
+    hosted(client, host, op).map(|(answered, _)| answered)
 }
 
-/// [`on`], with the file's changed lines when the record was an edit the host took.
-fn hosted(
-    client: &Client,
-    host: &str,
-    record: Record,
-) -> Result<(Vec<String>, Hosted, Option<String>), Diagnostic> {
-    let json = |e: serde_json::Error| internal(&e.to_string());
-    let (named, record) = (Some(host), serde_json::to_value(record).map_err(json)?);
-    let op = Op::Host {
+fn host_op(host: &str, record: Record) -> Result<Op, Diagnostic> {
+    Ok(Op::Host {
         host: host.into(),
-        record,
-    };
-    let (diff, answer, design) = asked(client, named, op, |a| match a {
-        Answer::Edited { diff, host, design } => Ok((diff, host, Some(design))),
-        Answer::Host(answer) => Ok((vec![], answer, None)),
+        record: serde_json::to_value(record).map_err(|e| internal(&e.to_string()))?,
+    })
+}
+
+struct HostEdit {
+    diff: Vec<String>,
+    design: String,
+    edit: String,
+    place: Option<crate::api::EditPlace>,
+}
+
+fn hosted(client: &Client, host: &str, op: Op) -> Result<(Hosted, Option<HostEdit>), Diagnostic> {
+    let (answer, edit) = asked(client, Some(host), op, |a| match a {
+        Answer::Edited {
+            diff,
+            host,
+            design,
+            edit,
+            place,
+        } => Ok((
+            host,
+            Some(HostEdit {
+                diff,
+                design,
+                edit,
+                place,
+            }),
+        )),
+        Answer::Host(answer) => Ok((answer, None)),
         other => Err(other),
     })?;
-    let answer: exact_session_host::Answer = serde_json::from_value(answer).map_err(json)?;
-    Ok((diff, answer.result.map_err(|d| *d)?, design))
+    let answer: exact_session_host::Answer =
+        serde_json::from_value(answer).map_err(|e| internal(&e.to_string()))?;
+    Ok((answer.result.map_err(|d| *d)?, edit))
 }
 
 fn other(answered: Hosted) -> Diagnostic {
@@ -346,13 +365,6 @@ fn find(client: &Client, test_id: &str) -> Result<u32, Diagnostic> {
     match sync(client, Question::Find { test_id })? {
         Answered::Node(Some(node)) => Ok(node),
         _ => Err(explained(ids::SESSION_NO_TARGET, message)),
-    }
-}
-
-fn texts(answered: Answered) -> Result<Vec<String>, Diagnostic> {
-    match answered {
-        Answered::Texts(texts) => Ok(texts),
-        other => Err(internal(&format!("{other:?}"))),
     }
 }
 
@@ -847,25 +859,32 @@ pub fn set_token(request: &Request) -> Outcome {
                 format!("`{name}`: use set-token web to supply a dial range"),
             ));
         }
-        let (diff, applied, design, checkpoint) = match r.host {
-            None => {
-                let diff = texts(sync(client, Question::SetToken { name, value })?)?;
-                let checkpoint = client.checkpoint();
-                let design = ask(client, Op::Design, pick!(Answer::Design,d => d))?;
-                (diff, None, Some(design), checkpoint)
-            }
-            Some(host) => match hosted(client, host, Record::SetToken { name, value, range })? {
-                (diff, Hosted::TokenSet(applied), design) => {
-                    (diff, Some(applied), design, client.checkpoint())
-                }
-                (_, answered, _) => return Err(other(answered)),
+        let (diff, applied, design, edit) = match r.host {
+            None => match ask(client, Op::EditToken { name, value }, Ok)? {
+                Answer::TokenEdited { diff, design, edit } => (diff, None, design, edit),
+                Answer::Verdict(v) => return Err(engine_refused("the question", v)),
+                answer => return Err(internal(&format!("an answer of another kind: {answer:?}"))),
             },
+            Some(host) => {
+                let op = Op::EditHostToken {
+                    host: host.into(),
+                    name,
+                    value,
+                    range,
+                };
+                match hosted(client, host, op)? {
+                    (
+                        Hosted::TokenSet(applied),
+                        Some(HostEdit {
+                            diff, design, edit, ..
+                        }),
+                    ) => (diff, Some(applied), design, edit),
+                    (answered, _) => return Err(other(answered)),
+                }
+            }
         };
         let text = format!("{}\n", diff.join("\n"));
-        let mut result = json!({ "checkpoint": checkpoint, "diff": diff });
-        if let Some(design) = design {
-            result["design"] = json!(design);
-        }
+        let mut result = json!({ "checkpoint": client.checkpoint(), "diff": diff, "design": design, "edit": edit });
         if let Some(applied) = applied {
             result["applied"] = json!(applied);
         }
@@ -889,39 +908,37 @@ pub fn set_style(request: &Request) -> Outcome {
                 ))
             }
         };
-        let (test_id, property) = (target(r).into(), property.into());
-        let (diff, applied) = match r.host {
+        let op = Op::EditStyle {
+            host: r.host.map(String::from),
+            test_id: r.target.clone(),
+            property: property.into(),
+            value,
+            expect: r.string("expect").map(String::from),
+        };
+        let (diff, applied, edit, place) = match r.host {
             None => {
-                let op = Op::SetStyle {
-                    test_id,
-                    property,
-                    value,
-                };
-                let edited = ask(client, op, pick!(Answer::StyleSet, e => e))?;
-                let refused = |e: crate::api::EditRefused| {
-                    let id = [ids::SESSION_REFUSED, ids::SESSION_NO_TARGET][e.target as usize];
-                    explained(id, e.message)
-                };
-                (
-                    edited.map_err(refused)?,
-                    exact_session_host::Applied::Replayed,
-                )
+                let edited = ask(client, op, pick!(Answer::StyleEdited, e => e))?;
+                let crate::api::EditedStyle { diff, edit, place } =
+                    edited.map_err(|diagnostic| *diagnostic)?;
+                (diff, exact_session_host::Applied::Replayed, edit, place)
             }
-            Some(host) => match hosted(
-                client,
-                host,
-                Record::SetStyle {
-                    test_id,
-                    property,
-                    value,
-                },
-            )? {
-                (diff, Hosted::StyleSet(applied), _) => (diff, applied),
-                (_, answered, _) => return Err(other(answered)),
+            Some(host) => match hosted(client, host, op)? {
+                (
+                    Hosted::StyleSet(applied),
+                    Some(HostEdit {
+                        diff,
+                        edit,
+                        place: Some(place),
+                        ..
+                    }),
+                ) => (diff, applied, edit, place),
+                (answered, _) => return Err(other(answered)),
             },
         };
         let text = format!("{}\n", diff.join("\n"));
-        let result = json!({ "checkpoint": client.checkpoint(), "diff": diff, "applied": applied });
+        let result = json!({
+            "checkpoint": client.checkpoint(), "diff": diff, "applied": applied, "edit": edit, "place": place,
+        });
         Ok(Outcome::new(result, text))
     })
 }

@@ -151,6 +151,9 @@ pub enum Seed {
     ExcludedByATrueCondition,
     /// A typed edit refused, on the engine or by a host, writes its edit to the source.
     WritesRefusedEdit,
+    AcceptsRefusedHeldStyle,
+    MovesHeldStyleReceipt,
+    DropsHeldStyleSelection,
     /// Not a mutation: after each reply, until one to a request that runs a turn, a
     /// second client reads what `title` shows, and the carrier keeps it.
     ReadsTitle,
@@ -279,9 +282,12 @@ fn relay(
         }
         let mut memory = memory_of.lock().unwrap();
         let record = &op["host"]["record"];
-        let edit =
-            (op["sync"]["SetToken"]["value"].as_str()).or(record["set_token"]["value"].as_str());
-        if let Some(value) = edit {
+        let token = op
+            .get("edit_token")
+            .or_else(|| op.get("edit_host_token"))
+            .or_else(|| op["sync"].get("SetToken"))
+            .or_else(|| record.get("set_token"));
+        if let Some(value) = token.and_then(|edit| edit["value"].as_str()) {
             memory.edited = Some(value.to_string());
         }
         let asked = op.get("reopen").and_then(Value::as_str).map(String::from);
@@ -305,8 +311,10 @@ fn relay(
             Seed::ClosesSession if op["host"]["record"] == "close" => {
                 request["op"] = json!("close")
             }
-            Seed::EditsTheEngine if op["host"]["record"].get("set_token").is_some() => {
-                let edit = &op["host"]["record"]["set_token"];
+            Seed::EditsTheEngine
+                if record.get("set_token").is_some() || op.get("edit_host_token").is_some() =>
+            {
+                let edit = token.expect("a hosted token edit");
                 let (name, value) = (edit["name"].clone(), edit["value"].clone());
                 request["op"] = json!({"sync": {"SetToken": {"name": name, "value": value}}});
             }
@@ -450,10 +458,7 @@ fn relay(
                     turn["released"].as_array_mut().unwrap().push(ticket);
                 }
             }
-            Seed::EditKeepsCheckpoint
-                if op["sync"].get("SetToken").is_some()
-                    || op["host"]["record"].get("set_token").is_some() =>
-            {
+            Seed::EditKeepsCheckpoint if token.is_some() => {
                 let n = memory.checkpoints.len();
                 reply["checkpoint"] = json!(memory.checkpoints[n.saturating_sub(2)]);
             }
@@ -488,6 +493,7 @@ fn relay(
             }
             Seed::WritesRefusedEdit
                 if reply["result"]["Ok"]["style_set"].get("Err").is_some()
+                    || reply["result"]["Ok"]["style_edited"].get("Err").is_some()
                     || (record.get("set_style").is_some()
                         && reply["result"]["Ok"]["host"]["result"].get("Err").is_some()) =>
             {
@@ -495,6 +501,32 @@ fn relay(
                 let text = std::fs::read_to_string(&source).unwrap();
                 let edited = text.replace("gap=8 testId=", "gap=16 testId=");
                 std::fs::write(source, edited).unwrap();
+            }
+            Seed::AcceptsRefusedHeldStyle
+                if op.get("edit_style").is_some()
+                    && op["edit_style"]["test_id"].is_null()
+                    && reply["result"]["Ok"]["style_edited"]["Err"].is_object() =>
+            {
+                reply["result"]["Ok"]["style_edited"] = json!({"Ok": {
+                    "diff": [],
+                    "edit": "engine-1",
+                    "place": {"file": "app.contract", "start": 0, "end": 0, "was": ""}
+                }});
+            }
+            Seed::MovesHeldStyleReceipt
+                if op.get("edit_style").is_some()
+                    && op["edit_style"]["test_id"].is_null()
+                    && reply["result"]["Ok"]["style_edited"]["Ok"].is_object() =>
+            {
+                let place = &mut reply["result"]["Ok"]["style_edited"]["Ok"]["place"];
+                let value = op["edit_style"]["value"].as_str().unwrap();
+                place["end"] = json!(place["start"].as_u64().unwrap() + value.len() as u64);
+                place["was"] = json!(value);
+            }
+            Seed::DropsHeldStyleSelection if op.get("show").is_some() => {
+                if let Some(shown) = reply["result"]["Ok"]["shown"]["Ok"].as_array_mut() {
+                    shown[1] = json!({"reason": "unselected"});
+                }
             }
             Seed::OmitsWrite | Seed::AcceptsRefused if op.get("record").is_some() => {
                 let turns = reply["result"]["Ok"]["record"].as_array_mut();

@@ -126,6 +126,25 @@ pub struct PresentedNode {
     pub source_revision: String,
 }
 
+impl Selected {
+    pub fn presented_node(&self) -> Result<PresentedNode, String> {
+        Ok(PresentedNode {
+            node: self
+                .node
+                .node
+                .ok_or("The selection has no node number. Select a mounted element.")?,
+            site: self.node.site,
+            keys: self
+                .node
+                .keys
+                .clone()
+                .ok_or("The selection has no row keys. Select a mounted element.")?,
+            presented: self.presented_revision,
+            source_revision: self.source_revision.clone(),
+        })
+    }
+}
+
 impl PresentedNode {
     pub fn matches(&self, node: &Mounted) -> bool {
         node.node == Some(self.node)

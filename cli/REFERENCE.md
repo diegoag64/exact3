@@ -30,7 +30,7 @@ Verbs:
   lookup           List the nodes on screen a source place's declaration made.
   inspect          Print where a node was declared and the tokens its style read.
   set-token        Set a Forma token or dial.
-  set-style        Set or remove an element's authored style literal.
+  set-style        Set or remove an authored style literal on an element.
   reopen           Reopen a checkpoint: a fresh engine replayed to it.
   style            Print the value a style property has on a node.
   close            End the session, or close one of its hosts.
@@ -2259,11 +2259,16 @@ Its result, when it passes:
         "type": "string"
       },
       "type": "array"
+    },
+    "edit": {
+      "description": "The accepted edit's id.",
+      "type": "string"
     }
   },
   "required": [
     "checkpoint",
-    "diff"
+    "diff",
+    "edit"
   ],
   "type": "object"
 }
@@ -2272,26 +2277,29 @@ Its result, when it passes:
 ## `set-style`
 
 ```text
-exact set-style: Set or remove an element's authored style literal.
+exact set-style: Set or remove an authored style literal on an element.
 
-Usage: exact set-style [host] <test-id> --property <string> [--value <string>] [--remove]
+Usage: exact set-style [host] [test-id] --property <string> [--value <string>] [--expect <string>] [--remove]
 
-Use exactly one of --value and --remove. A value replaces a literal or
-appends a property. Removal deletes the whole authored attribute and refuses
-an absent or bound property. Use --remove in place of --value unset.
-Compiles the candidate and prints the changed lines.
+Names the element by a literal test id, or, with no target, edits the held
+selection. Use exactly one of --value and --remove. A value replaces a literal
+or appends a property. --expect refuses the edit unless the literal's present
+spelling is the one given. Removal deletes the whole authored attribute and
+refuses an absent or bound property. Compiles the candidate and prints the
+changed lines.
 
 Hosts: web, ios; or none, for the session's engine.
-Target: <test-id>, required. The test id the element writes.
+Target: <test-id>, optional. The test id the element writes. Omit to edit the held selection.
 Arguments:
   --property <string>  required. A style property, such as gap.
   --value <string>  optional. A literal of its type, such as 16 or 20px.
+  --expect <string>  optional. The literal's present spelling; any other refuses.
 Flags:
   --remove  Delete the authored property.
 Global flags: --json, --strict, --help.
 Side effects: writes-files.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, session.no-target, session.refused, and the parser's.
+Refusals: session.no-app, session.not-running, session.no-target, session.no-selection, session.expectation, session.refused, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -2305,7 +2313,8 @@ Its result, when it passes:
       "description": "How the engine or host took the edit.",
       "enum": [
         "kept",
-        "replayed"
+        "replayed",
+        "reopen"
       ]
     },
     "checkpoint": {
@@ -2317,12 +2326,44 @@ Its result, when it passes:
         "type": "string"
       },
       "type": "array"
+    },
+    "edit": {
+      "description": "The accepted edit's id.",
+      "type": "string"
+    },
+    "place": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "file": {
+          "type": "string"
+        },
+        "start": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "was": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "start",
+        "end",
+        "was"
+      ],
+      "type": "object"
     }
   },
   "required": [
     "checkpoint",
     "diff",
-    "applied"
+    "applied",
+    "edit",
+    "place"
   ],
   "type": "object"
 }
