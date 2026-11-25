@@ -34,6 +34,28 @@ pub enum Constant {
     Bool(bool),
 }
 
+/// One comparison the plan makes with a viewport fact.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Comparison {
+    /// The fact compared (one of [`FIELDS`]).
+    pub fact: &'static str,
+    /// The comparison, the fact on its left.
+    pub op: Opcode,
+    /// What the fact is compared with.
+    pub constant: Constant,
+}
+
+impl Comparison {
+    /// Whether the comparison holds in `viewport`, as the VM compares.
+    pub fn holds(&self, viewport: &Viewport) -> bool {
+        holds(
+            self.op,
+            &viewport.field(self.fact).unwrap_or(Value::Unit),
+            &self.constant,
+        )
+    }
+}
+
 /// What of the viewport a plan reads, fact by fact (in [`FIELDS`]' order).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Reads {
@@ -350,6 +372,29 @@ impl Reads {
         key
     }
 
+    /// Constant comparisons of `fact`, including those without a media query.
+    /// Returns `None` for a whole-value read and an empty vector for an unread fact.
+    pub fn comparisons_for(&self, fact: &str) -> Option<Vec<Comparison>> {
+        let read = FIELDS
+            .iter()
+            .copied()
+            .zip(&self.facts)
+            .find(|(name, _)| *name == fact);
+        match read {
+            Some((fact, Some(Read::Compared(all)))) => Some(
+                all.iter()
+                    .map(|(op, constant)| Comparison {
+                        fact,
+                        op: *op,
+                        constant: constant.clone(),
+                    })
+                    .collect(),
+            ),
+            Some((_, Some(Read::Whole))) => None,
+            _ => Some(Vec::new()),
+        }
+    }
+
     /// Constant comparisons of one fact, or None when its whole value is read.
     pub fn media_for(&self, fact: &str) -> Option<Vec<Media>> {
         let mut one = self.clone();
@@ -524,7 +569,112 @@ fn holds(op: Opcode, value: &Value, constant: &Constant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exact_plan::{asm::Asm, builder::PlanBuilder};
+    use crate::viewport::Posture;
+    use exact_kernel::{NodeType, PropId};
+    use exact_plan::{asm::Asm, builder::PlanBuilder, BindingKind, BindingsRow, Stdlib};
+
+    fn displayed_fact(
+        fact: &str,
+        kind: TypeKind,
+        expression: impl FnOnce(&mut PlanBuilder, &mut Asm),
+    ) -> Reads {
+        let mut b = PlanBuilder::new(exact_kernel::SCHEMA_DIGEST, 1);
+        let ty = b.primitive(kind);
+        let viewport = b.record("Viewport", &[(fact, ty)]);
+        let resource = b.resource("viewport", SOURCE, &[], viewport, None);
+        let mut a = Asm::default();
+        a.load_resource(resource).field(0);
+        expression(&mut b, &mut a);
+        a.call(Stdlib::ToString);
+        let expr = b.code(a);
+        b.node(
+            NodeType::Text as u8,
+            None,
+            None,
+            0,
+            &[BindingsRow {
+                kind: BindingKind::Prop,
+                id: PropId::Text as u16,
+                expr,
+                written: true,
+            }],
+            &[],
+            None,
+        );
+        Reads::of(&b.finish().unwrap())
+    }
+
+    #[test]
+    fn posture_comparison_holds_without_media() {
+        let fact = "devicePosture";
+        let reads = displayed_fact(fact, TypeKind::String, |b, a| {
+            a.str(b.str("folded")).op(Opcode::Eq, &[]);
+        });
+        assert!(reads.media_for(fact).is_none());
+        let comparisons = reads.comparisons_for(fact).unwrap();
+        assert_eq!(comparisons.len(), 1);
+        let comparison = &comparisons[0];
+        assert_eq!(comparison.fact, fact);
+        assert_eq!(comparison.op, Opcode::Eq);
+        assert_eq!(comparison.constant, Constant::Str("folded".into()));
+
+        let flat = Viewport::sized(800.0, 600.0);
+        let mut folded = flat;
+        folded.fold.posture = Posture::Folded;
+        assert!(comparison.holds(&folded));
+        assert!(!comparison.holds(&flat));
+    }
+
+    #[test]
+    fn segment_comparison_changes_at_its_boundary() {
+        let fact = "horizontalViewportSegments";
+        let reads = displayed_fact(fact, TypeKind::Number, |_, a| {
+            a.number(3.0).op(Opcode::Lt, &[]);
+        });
+        assert!(reads.media_for(fact).is_none());
+        let comparisons = reads.comparisons_for(fact).unwrap();
+        assert_eq!(comparisons.len(), 1);
+        let comparison = &comparisons[0];
+        assert_eq!(comparison.fact, fact);
+        assert_eq!(comparison.op, Opcode::Lt);
+        assert_eq!(comparison.constant, Constant::Number(3.0));
+
+        for (cols, expected) in [(1, true), (2, true), (3, false)] {
+            let mut viewport = Viewport::sized(800.0, 600.0);
+            viewport.fold.cols = cols;
+            assert_eq!(comparison.holds(&viewport), expected, "{cols} columns");
+        }
+    }
+
+    #[test]
+    fn displayed_segment_count_reads_the_whole_fact() {
+        let fact = "horizontalViewportSegments";
+        let reads = displayed_fact(fact, TypeKind::Number, |_, _| {});
+        assert!(reads.reads(fact));
+        assert!(reads.comparisons_for(fact).is_none());
+    }
+
+    #[test]
+    fn unread_fact_has_an_empty_comparison_list() {
+        let reads = displayed_fact("width", TypeKind::Number, |_, _| {});
+        assert_eq!(reads.comparisons_for("height"), Some(vec![]));
+        assert_eq!(Reads::default().comparisons_for("height"), Some(vec![]));
+    }
+
+    #[test]
+    fn width_comparison_agrees_with_media() {
+        let reads = displayed_fact("width", TypeKind::Number, |_, a| {
+            a.number(640.0).op(Opcode::Ge, &[]);
+        });
+        let media = reads.media_for("width").unwrap();
+        assert_eq!(media.len(), 1);
+        assert_eq!(media[0].query, "(width >= 640px)");
+        let comparisons = reads.comparisons_for("width").unwrap();
+        assert_eq!(comparisons.len(), 1);
+        assert_eq!(comparisons[0].fact, media[0].fact);
+        assert_eq!(comparisons[0].op, media[0].op);
+        assert_eq!(comparisons[0].constant, media[0].constant);
+    }
 
     #[test]
     fn selected_handler_ids_preserve_shared_action_argument_ownership() {
