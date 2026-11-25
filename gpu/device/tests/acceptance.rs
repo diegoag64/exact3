@@ -81,6 +81,18 @@ fn malformed_wire_never_panics() {
         assert!(std::panic::catch_unwind(|| decode(&bytes)).is_ok());
     }
 }
+/// A frame of the version before texture layers: one `CreateTexture` and an arena of
+/// four zero bytes, which read in the later layout would be a texture of four layers
+/// and an empty arena. The ring's reader is held to the same file.
+#[test]
+fn a_frame_of_version_3_is_refused_as_a_version() {
+    let hex = include_str!("../../ring/tests/frame-v3.hex").trim();
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+        .collect();
+    assert_eq!(decode(&bytes), Err(DecodeError("magic or version")));
+}
 fn texture_frame(format: Format) -> Frame {
     let texture = Handle::new(0, 1);
     let view = Handle::new(0, 1);
@@ -96,6 +108,7 @@ fn texture_frame(format: Format) -> Frame {
                     format,
                     usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING,
                     samples: SampleCount::One,
+                    layers: 0,
                 },
             ),
             Command::CreateTextureView(view, texture),

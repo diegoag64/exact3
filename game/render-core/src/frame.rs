@@ -470,6 +470,9 @@ impl Renderer {
             &mut self.slots,
             self.pixel.as_deref_mut(),
         );
+        if let Some(write) = self.gpu.layer_write {
+            write(self, &mut w);
+        }
         if let Some(pixel) = &mut self.pixel {
             pixel.prepare_frame(id, &mut self.gpu, &mut w, &math, passes);
         }
@@ -695,7 +698,8 @@ impl Renderer {
     }
 
     /// True when a frame now would differ from the last one drawn for this view:
-    /// the view was never drawn, a sync changed what it shows since, or something
+    /// the view was never drawn, a sync changed what it shows since, rows of layers
+    /// wait to be written, or something
     /// was between two ticks and the frame drawn was before the later one. A view
     /// is known by its id, whatever else it shares with another.
     ///
@@ -706,7 +710,7 @@ impl Renderer {
         if self.fault(RenderFault::PostAlwaysWantsFrame) && !seat.schedule.is_empty() {
             return true;
         }
-        if seat.rig_moving {
+        if seat.rig_moving || self.writing() {
             return true;
         }
         let same = |drawn: &Stamp| drawn.settled && drawn.epochs == (self.epoch, seat.epoch);

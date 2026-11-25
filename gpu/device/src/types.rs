@@ -135,7 +135,7 @@ variants!(BlendOp { Add=0, Subtract=1, ReverseSubtract=2, Min=3, Max=4 });
 variants!(AddressMode { ClampToEdge=0, Repeat=1, MirrorRepeat=2 });
 variants!(Filter { Nearest=0, Linear=1 });
 variants!(Stages { Vertex=0, Fragment=1, VertexFragment=2 });
-variants!(BindingKind { Uniform=0, StorageRead=1, Texture=2, Sampler=3, DepthTexture=4, ComparisonSampler=5 });
+variants!(BindingKind { Uniform=0, StorageRead=1, Texture=2, Sampler=3, DepthTexture=4, ComparisonSampler=5, TextureArray=6 });
 variants!(ColorLoad { Load=0, Clear(value: [Scalar;4])=1 });
 variants!(DepthLoad { Load=0, Clear(value: Scalar)=1 });
 variants!(Store { Store=0, Discard=1 });
@@ -157,11 +157,13 @@ record!(BufferDesc {
     size: u64,
     usage: BufferUsage
 });
+// `layers`: zero is a plain texture; `n` an array of `n` layers, every view of it an array view.
 record!(TextureDesc {
     size: Size,
     format: Format,
     usage: TextureUsage,
-    samples: SampleCount
+    samples: SampleCount,
+    layers: u32
 });
 record!(SamplerDesc { address:AddressMode, mag:Filter, min:Filter, mipmap:Filter, compare:Option<Compare> });
 record!(VertexAttribute {
@@ -282,7 +284,7 @@ variants!(Command {
     CreateRenderPipeline(handle:Handle<RenderPipeline>, desc:PipelineDesc)=8,
     Destroy(kind:Kind, handle:Handle<()>)=9,
     WriteBuffer {buffer:Handle<Buffer>, offset:u64, bytes:ByteRange}=10,
-    WriteTexture(texture:Handle<Texture>, region:Rect, bytes:ByteRange, bytes_per_row:u32)=11,
+    WriteTexture(texture:Handle<Texture>, region:Rect, bytes:ByteRange, bytes_per_row:u32, layer:u32)=11,
     BeginRenderPass(desc:PassDesc)=12, SetPipeline(handle:Handle<RenderPipeline>)=13,
     SetBindGroup(index:u32, handle:Handle<BindGroup>)=14,
     SetVertexBuffer(slot:u32, buffer:Handle<Buffer>, offset:u64, size:u64)=15,

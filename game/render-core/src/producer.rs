@@ -62,6 +62,14 @@ pub trait Producer: 'static {
     fn draw(&self, role: Role, pass: &mut Pass<'_>);
     /// For the look report: where each of its records lands on the view.
     fn report(&self, view: &ViewMath, out: &mut Reported<'_>);
+    /// The pixels it keeps of a layer of an array it registered
+    /// ([`Registrar::array`]): four bytes a pixel, row by row from the top, the
+    /// whole layer. The core copies a write into them, copies rows from them to the
+    /// device, and after a rebuilt device writes every layer again from them; it
+    /// keeps no copy. A producer that registers no array is never asked.
+    fn layer(&mut self, _binding: u32, _layer: u32) -> &mut [u8] {
+        &mut []
+    }
 }
 
 /// What a pass is for. A producer takes part in the roles it has a pipeline for.
@@ -249,12 +257,22 @@ pub(crate) struct Registered {
     /// Each texture: its binding, its size, and its pixels as RGBA bytes.
     pub textures: Vec<(u32, [u32; 2], Vec<u8>)>,
     pub samplers: Vec<(u32, Filter)>,
+    pub arrays: Vec<Array>,
+    pub layers: Option<&'static crate::layers::LayerHooks>,
     pub geometry: Vec<Geometry>,
     pub pipelines: Vec<Pipeline>,
     /// The passes it named; empty when it named none.
     pub passes: Vec<&'static str>,
     pub pixel: Option<(PixelInit, PixelConfig)>,
     pub post: Option<&'static crate::post::PostHooks>,
+}
+
+/// An array texture a producer registered.
+pub(crate) struct Array {
+    pub binding: u32,
+    pub name: &'static str,
+    pub size: [u32; 2],
+    pub layers: u32,
 }
 
 impl Registered {
@@ -345,6 +363,30 @@ impl Registrar<'_> {
     /// pixels, four bytes each, row by row from the top.
     pub fn texture(&mut self, binding: u32, size: [u32; 2], rgba: Vec<u8>) {
         self.registered.textures.push((binding, size, rgba));
+    }
+
+    /// An array texture of `layers` layers of `size` pixels at a binding of the
+    /// producer's group, sampled as `texture_2d_array<f32>`, its layers
+    /// transparent until written. A host writes a rectangle of a layer by the
+    /// array's name, before or after the first sync ([`crate::Renderer::write_layer`]);
+    /// the producer keeps the pixels ([`Producer::layer`]). The core takes any
+    /// count of layers the device allows; a bound the producer's own records need
+    /// (a layer named in a byte) is the producer's to keep.
+    ///
+    /// # Panics
+    /// When `layers` or a side of `size` is zero; and, when the producer is added,
+    /// when an array of it or of a producer added before has the same name.
+    pub fn array(&mut self, binding: u32, name: &'static str, size: [u32; 2], layers: u32) {
+        if layers == 0 || size.contains(&0) {
+            crate::refusal::layer_array(name, layers, size[0], size[1]);
+        }
+        self.registered.layers = Some(&crate::layers::LAYERS);
+        self.registered.arrays.push(Array {
+            binding,
+            name,
+            size,
+            layers,
+        });
     }
 
     /// A sampler at a binding of the producer's group.

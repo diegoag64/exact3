@@ -12,7 +12,7 @@ A target is an HTMLCanvasElement or OffscreenCanvas. Each present names a
 SurfaceId and a texture matching that canvas's current dimensions, with RGBA8
 format and COPY_SRC usage. The native executor retains offscreen textures.
 Recovery retains attachments; clients rebuild resources in the new generation.
-Frame wire version 3 carries the surface id; older frame versions are refused.
+Frame wire version 4 carries the surface id and texture layers; older frame versions are refused.
 
 `submit(bigintId, encodedFrame)` decodes and validates a frame. `poll()` drains
 encoded replies and advances staged creation scopes. `pending()` tells the host

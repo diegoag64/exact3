@@ -37,6 +37,8 @@ try {
     throw Error('seed was not refused');
   }
   await run(['bun', 'game/web/tests/wire.mjs']);
+  // The layered example: a page's frames are a window's, and the ring draws them (LLP 1183.006 lane 0).
+  await run(['bun', 'game/2d/tests/layered.mjs']);
   await run(['bun', 'game/web/build.mjs', '--game', 'drift', '--development', '--check']);
   let browser = await steps.launch(selected.executable, 'development');
   const development = await steps.group('development.acceptance', () => acceptance(browser, origin, '', 'development', directory, served));

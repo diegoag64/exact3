@@ -325,6 +325,7 @@ fn target_frame() -> Frame {
                 format: TARGET_FORMAT,
                 usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SRC,
                 samples: exact_gpu_device::SampleCount::One,
+                layers: 0,
             },
         )],
         bytes: Vec::new(),

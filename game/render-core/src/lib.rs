@@ -57,6 +57,7 @@
 
 mod frame;
 mod gpu;
+mod layers;
 mod looks;
 mod mirror;
 mod order;

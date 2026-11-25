@@ -32,6 +32,15 @@ impl WgpuDevice {
                 Command::CreateBuffer(_, d) => d.size <= limits.max_buffer_size,
                 Command::CreateTexture(h, d) => {
                     textures.insert(h.index, d);
+                    let limit = limits.max_texture_array_layers;
+                    if d.layers > limit {
+                        return Err(Refusal {
+                            command_index: index as u32,
+                            reason: format!(
+                                "texture array layers exceed the device's {limit}; fix: ask for at most {limit} layers"
+                            ),
+                        });
+                    }
                     #[cfg(test)]
                     if self.limit_create_by_readback
                         && (u64::from(d.size.width) * u64::from(d.format.bytes_per_pixel()))

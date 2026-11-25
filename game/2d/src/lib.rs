@@ -48,6 +48,7 @@ macro_rules! setters {
 }
 
 mod font;
+mod layers;
 mod numbers;
 mod pixel;
 pub mod refusal;
@@ -58,6 +59,7 @@ mod sort;
 mod text;
 
 pub use font::{builtin_glyph, builtin_glyph_bitmap, glyph_bitmap, FONT_ATLAS_SIZE, GLYPH_SIZE};
+pub use layers::{write, MAX_LAYERS};
 pub use numbers::Number;
 pub use pixel::PixelArt;
 pub use report::{
@@ -119,6 +121,13 @@ pub enum Region {
         width: u32,
         height: u32,
     },
+    /// A rectangle `[x, y, width, height]` in pixels of a layer of the array sampled
+    /// by `filter` (`Sprites::layers`).
+    Layer {
+        filter: Filter,
+        layer: u32,
+        rect: [u32; 4],
+    },
 }
 
 /// A textured quad drawn at its owner's pose.
@@ -160,6 +169,19 @@ impl Sprite {
                 y,
                 width,
                 height,
+            },
+            ..Sprite::cell(0, size)
+        }
+    }
+
+    /// An opaque, centered, unflipped sprite showing a rectangle `[x, y, width,
+    /// height]` of a layer of the array sampled by `filter`, in layer pixels.
+    pub fn in_layer(filter: Filter, layer: u32, rect: [u32; 4], size: Vec2) -> Sprite {
+        Sprite {
+            region: Region::Layer {
+                filter,
+                layer,
+                rect,
             },
             ..Sprite::cell(0, size)
         }
@@ -222,6 +244,8 @@ pub enum Fault2d {
     ParallaxZ,
     TakeExtras,
     PayloadIndexedText,
+    /// Sprites are drawn binding by binding, as one batch a binding would draw them.
+    BatchPerBinding,
 }
 
 /// The layer's depth broken on purpose, for an acceptance check to refuse.
@@ -331,17 +355,25 @@ impl Atlas {
                 }
                 (x, y, width, height)
             }
+            // Sprites that asked for no layers have no picture for it.
+            Region::Layer { rect, .. } => refusal::region(rect[0], rect[1], rect[2], rect[3], 0, 0),
         };
-        let (mut u0, mut u1) = (x as f32 / aw as f32, (x + w) as f32 / aw as f32);
-        let (mut v0, mut v1) = (y as f32 / ah as f32, (y + h) as f32 / ah as f32);
-        if flip[0] {
-            std::mem::swap(&mut u0, &mut u1);
-        }
-        if flip[1] {
-            std::mem::swap(&mut v0, &mut v1);
-        }
-        ([u0, v0, u1, v1], self.pixel(x, y))
+        (uv([x, y, w, h], self.size, flip), self.pixel(x, y))
     }
+}
+
+/// The texture coordinates of a pixel rectangle of a picture of `size` pixels.
+#[inline(always)]
+fn uv([x, y, w, h]: [u32; 4], [aw, ah]: [u32; 2], flip: [bool; 2]) -> [f32; 4] {
+    let (mut u0, mut u1) = (x as f32 / aw as f32, (x + w) as f32 / aw as f32);
+    let (mut v0, mut v1) = (y as f32 / ah as f32, (y + h) as f32 / ah as f32);
+    if flip[0] {
+        std::mem::swap(&mut u0, &mut u1);
+    }
+    if flip[1] {
+        std::mem::swap(&mut v0, &mut v1);
+    }
+    [u0, v0, u1, v1]
 }
 
 const PAYLOAD: usize = 48;
@@ -425,6 +457,7 @@ struct DebugState {
 }
 struct SyncState<'a> {
     atlas: &'a Atlas,
+    layers: Option<&'a dyn layers::Pictures>,
     faults: u32,
     #[allow(dead_code)]
     debug: &'a mut DebugState,
@@ -458,7 +491,7 @@ pub(crate) trait Kind2d: 'static {
     fn parallax(&self, _: i16, _: u32) -> f32 {
         0.0
     }
-    fn report(&self, _: &ViewMath, _: &mut Reported<'_>) -> bool {
+    fn report(&self, _: &ViewMath, _: &mut Reported<'_>, _: Option<&dyn layers::Pictures>) -> bool {
         false
     }
     fn activate_text(&mut self) {}
@@ -476,7 +509,12 @@ trait Extras: 'static {
     fn patch_shader(&self, wgsl: String, faults: u32) -> String;
     fn sync(&mut self, sprites: &mut SyncState<'_>, changes: &Changes<'_>, out: &mut Records<'_>);
     fn parallax(&self, layer: i16, faults: u32) -> f32;
-    fn report(&self, view: &ViewMath, out: &mut Reported<'_>) -> bool;
+    fn report(
+        &self,
+        view: &ViewMath,
+        out: &mut Reported<'_>,
+        layers: Option<&dyn layers::Pictures>,
+    ) -> bool;
     fn ensure(&mut self, tag: KindTag, make: fn() -> Box<dyn Kind2d>) -> &mut dyn Kind2d;
     fn set_pixel(&mut self, kind: Box<dyn Kind2d>) -> bool;
     #[cfg(debug_assertions)]
@@ -515,10 +553,15 @@ impl Extras for KindList {
             .map_or(0.0, |k| k.parallax(layer, faults))
     }
 
-    fn report(&self, view: &ViewMath, out: &mut Reported<'_>) -> bool {
+    fn report(
+        &self,
+        view: &ViewMath,
+        out: &mut Reported<'_>,
+        layers: Option<&dyn layers::Pictures>,
+    ) -> bool {
         self.0[KindTag::Pixel as usize]
             .as_deref()
-            .is_some_and(|k| k.report(view, out))
+            .is_some_and(|k| k.report(view, out, layers))
     }
 
     fn ensure(&mut self, tag: KindTag, make: fn() -> Box<dyn Kind2d>) -> &mut dyn Kind2d {
@@ -624,6 +667,7 @@ pub(crate) fn has_fault(faults: u32, fault: Fault2d) -> bool {
 /// The producer that draws [`Sprite`], [`Shape`] and [`Number`] looks.
 pub struct Sprites {
     atlas: Atlas,
+    layers: Option<Box<dyn layers::Pictures>>,
     drawn: Option<([PipelineId; 3], GeometryId)>,
     extras: Option<Box<dyn Extras>>,
     debug: DebugState,
@@ -654,6 +698,7 @@ impl Sprites {
     pub fn new(atlas: Atlas) -> Sprites {
         let producer = Sprites {
             atlas,
+            layers: None,
             drawn: None,
             extras: None,
             debug: DebugState::default(),
@@ -682,6 +727,20 @@ impl Sprites {
 
     fn ensure_kind(&mut self, tag: KindTag, make: fn() -> Box<dyn Kind2d>) -> &mut dyn Kind2d {
         self.extras_mut().ensure(tag, make)
+    }
+
+    /// Asks for `count` layers of `size` pixels sampled by `filter`, for pictures a
+    /// host writes after start ([`write`]) and sprites show ([`Sprite::in_layer`]).
+    /// A producer that asks for none binds no array; asking again replaces the ask.
+    ///
+    /// # Panics
+    /// When `count` is zero or past [`MAX_LAYERS`], or a side of `size` is zero.
+    pub fn layers(mut self, filter: Filter, count: u32, size: [u32; 2]) -> Self {
+        let arrays = self
+            .layers
+            .get_or_insert_with(|| Box::new(layers::Arrays([None, None])));
+        arrays.ask(filter, layers::Layers::new(count, size));
+        self
     }
 
     /// Adds the shape looks and distance shader to this ordered stream.
@@ -982,7 +1041,14 @@ impl SyncState<'_> {
         } else {
             (s.region, s.pivot, s.flip)
         };
-        let (uv, sample) = self.atlas.region_uv_and_colour(region, flip);
+        // A layer's sprite adds its kind and its layer to the record's word.
+        let (uv, sample, picture) = match (region, self.layers) {
+            (Region::Layer { .. }, Some(layers)) => layers.place(region, flip),
+            _ => {
+                let (uv, sample) = self.atlas.region_uv_and_colour(region, flip);
+                (uv, sample, 0)
+            }
+        };
         let extra_word = if extra != 0 {
             extra
         } else if let Some(extras) = extras {
@@ -999,10 +1065,13 @@ impl SyncState<'_> {
         );
         let held = out.record(owner, part).and_then(|r| r.payload);
         let payload = Self::upsert(out, held, &bytes);
-        let sort = self.sort_key(s.blend, s.layer, s.order, y);
+        let mut sort = self.sort_key(s.blend, s.layer, s.order, y);
+        if self.fault(Fault2d::BatchPerBinding) {
+            sort |= u64::from((picture & 0xF).saturating_sub(10)) << 46;
+        }
         let words = [
             u32::from_le_bytes(s.tint),
-            pack_word1(KIND_SPRITE, s.blend, s.order, 0, s.layer),
+            pack_word1(KIND_SPRITE, s.blend, s.order, 0, s.layer) | picture,
         ];
         self.set_part(out, owner, part, sort, payload, words);
         self.note_y(s.order, owner);
@@ -1096,6 +1165,7 @@ impl Sprites {
         let faults = self.faults();
         SyncState {
             atlas: &self.atlas,
+            layers: self.layers.as_deref(),
             faults,
             debug: &mut self.debug,
         }
@@ -1151,6 +1221,9 @@ impl Sprites {
         if let Some(extras) = &self.extras {
             wgsl = extras.patch_shader(wgsl, faults);
         }
+        if let Some(layers) = &self.layers {
+            wgsl = layers.register(r, wgsl);
+        }
         if CUTOUT && self.atlas.rgba.chunks_exact(4).any(|p| p[3] != 255) {
             wgsl = wgsl.replace(
                 "return select(s, vec4f(s.rgb, 1.0), blend == 0u);",
@@ -1172,6 +1245,7 @@ impl Sprites {
                 Filter::Nearest
             },
         );
+
         let layout = [VertexFormat::Float32x2];
         let mut quad = Vec::with_capacity(QUAD.len() * 8);
         for [x, y] in QUAD {
@@ -1195,8 +1269,10 @@ impl Sprites {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_parts(
     atlas: &Atlas,
+    layers: Option<&dyn layers::Pictures>,
     debug: &mut DebugState,
     extras: &mut Option<Box<dyn Extras>>,
     faults: u32,
@@ -1206,6 +1282,7 @@ fn sync_parts(
 ) {
     let mut state = SyncState {
         atlas,
+        layers,
         faults,
         debug,
     };
@@ -1252,6 +1329,7 @@ impl Producer for Sprites {
             let mut extras = self.extras.take();
             sync_parts(
                 &self.atlas,
+                self.layers.as_deref(),
                 &mut self.debug,
                 &mut extras,
                 faults,
@@ -1264,6 +1342,7 @@ impl Producer for Sprites {
         }
         sync_parts(
             &self.atlas,
+            self.layers.as_deref(),
             &mut self.debug,
             &mut self.extras,
             faults,
@@ -1294,15 +1373,26 @@ impl Producer for Sprites {
         pass.draw(Batch::new(add, quad).keys(sort::ADD_KEYS));
     }
 
+    fn layer(&mut self, binding: u32, layer: u32) -> &mut [u8] {
+        match &mut self.layers {
+            Some(layers) => layers.pixels(binding, layer),
+            None => &mut [],
+        }
+    }
+
     fn report(&self, view: &ViewMath, out: &mut Reported<'_>) {
+        let layers = self.layers.as_deref();
         if self
             .extras
             .as_deref()
-            .is_some_and(|extras| extras.report(view, out))
+            .is_some_and(|extras| extras.report(view, out, layers))
         {
             return;
         }
-        report::place(view, out);
+        match layers {
+            Some(layers) => layers.report(view, out, false),
+            None => report::place(view, out, &()),
+        }
     }
 }
 

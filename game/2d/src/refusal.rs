@@ -65,6 +65,8 @@ refusals! {
     glyph_set_builtin() = "E0296": "glyph set id 0 is the built-in set: give the game's set a nonzero id";
     glyph_image_limit(id: u16, w: u32, h: u32, limit: u32) = "E0297": "glyph set {id}'s {w} by {h} image exceeds the device's {limit}-pixel texture limit: use a smaller image";
     glyph_atlas_limit(limit: u32) = "E0298": "the combined glyph atlas exceeds the device's {limit}-pixel texture limit: use smaller glyph images";
+    layers(count: u32, most: u32, width: u32, height: u32) = "E0299": "sprites asked for {count} layers of {width} by {height} pixels: ask for 1 to {most} layers of a positive size";
+    layer(layer: u32, count: u32, width: u32, height: u32) = "E0279": "a sprite shows layer {layer} of {count} layers of {width} by {height} pixels, or a rectangle outside it: ask for layers of its kind (`Sprites::layers`), and name a layer below their count and a non-empty rectangle inside it";
 }
 
 #[cfg(all(test, exact_2d_delivery_refusals))]

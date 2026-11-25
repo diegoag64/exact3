@@ -2,50 +2,58 @@
   "nightly": {
     "total": 157802,
     "grow": [
-      {"bytes": 688, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
+      {"bytes": 688, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"},
+      {"bytes": 882, "for": "array textures in the device and the render core"}
     ]
   },
   "stable": {
     "total": 178849,
     "grow": [
-      {"bytes": 1084, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
+      {"bytes": 1084, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"},
+      {"bytes": 909, "for": "array textures in the device and the render core"}
     ]
   },
   "lantern-field": {
     "total": 219886,
     "grow": [
-      {"bytes": 724, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
+      {"bytes": 724, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"},
+      {"bytes": 591, "for": "array textures in the device and the render core"}
     ]
   },
   "lantern-field-stable": {
     "total": 257506,
     "grow": [
-      {"bytes": 1281, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
+      {"bytes": 1281, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"},
+      {"bytes": 887, "for": "array textures in the device and the render core"}
     ]
   },
   "sounding-nightly": {
     "total": 203826,
     "grow": [
-      {"bytes": 832, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
+      {"bytes": 832, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"},
+      {"bytes": 648, "for": "array textures in the device and the render core"}
     ]
   },
   "sounding-stable": {
     "total": 234973,
     "grow": [
-      {"bytes": 1081, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
+      {"bytes": 1081, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"},
+      {"bytes": 924, "for": "array textures in the device and the render core"}
     ]
   },
   "belfry-nightly": {
     "total": 290447,
     "grow": [
-      {"bytes": 1403, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
+      {"bytes": 1403, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"},
+      {"bytes": 651, "for": "array textures in the device and the render core"}
     ]
   },
   "belfry-stable": {
     "total": 330716,
     "grow": [
       {"bytes": 679, "for": "tile cutouts and one placement for text and numbers, from the 2D lane merged after this page was first recorded"},
-      {"bytes": 1328, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"}
+      {"bytes": 1328, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"},
+      {"bytes": 1049, "for": "array textures in the device and the render core"}
     ]
   }
 }

@@ -90,6 +90,14 @@ impl std::ops::Deref for TableView<'_> {
     }
 }
 impl TableView<'_> {
+    /// A layer's bound; the seeded validator skips it as it skips buffer bounds.
+    fn layer(&self, yes: bool, reason: &str) -> Result<(), String> {
+        #[cfg(test)]
+        if self.skip_bounds {
+            return Ok(());
+        }
+        require(yes, reason)
+    }
     fn visit(&self) {
         #[cfg(debug_assertions)]
         self.changes.visited.set(self.changes.visited.get() + 1);
@@ -325,6 +333,15 @@ impl Validator<'_> {
                     d.size.width > 0 && d.size.height > 0 && d.usage.0 != 0 && d.usage.0 & !31 == 0,
                     "invalid texture descriptor; fix: supply size and supported usages",
                 )?;
+                if d.layers > 0 {
+                    require(
+                        d.samples == SampleCount::One
+                            && d.format != Format::Depth32Float
+                            && !d.usage.contains(TextureUsage::RENDER_ATTACHMENT)
+                            && !d.usage.contains(TextureUsage::TRANSIENT),
+                        "array texture; fix: make an array a sampled single-sample colour texture",
+                    )?;
+                }
                 if d.usage.contains(TextureUsage::TRANSIENT) {
                     require(
                         self.table
@@ -392,13 +409,19 @@ impl Validator<'_> {
                         )?,
                         (
                             BindingResource::Texture(v),
-                            BindingKind::Texture | BindingKind::DepthTexture,
+                            BindingKind::Texture
+                            | BindingKind::DepthTexture
+                            | BindingKind::TextureArray,
                         ) => {
                             let t = self.table.view(v)?;
                             let d = self.table.texture(&t)?;
                             require(
                                 d.usage.contains(TextureUsage::TEXTURE_BINDING),
                                 "texture binding usage; fix: declare TEXTURE_BINDING",
+                            )?;
+                            self.table.layer(
+                                (d.layers > 0) == (*kind == BindingKind::TextureArray),
+                                "texture dimension; fix: bind an array view where the layout declares TextureArray and a plain view elsewhere",
                             )?;
                         }
                         (
@@ -473,9 +496,13 @@ impl Validator<'_> {
                 self.table
                     .buffer(h, BufferUsage::COPY_DST, *offset, data.len() as u64)?;
             }
-            WriteTexture(h, region, bytes, pitch) => {
+            WriteTexture(h, region, bytes, pitch, layer) => {
                 let data = arena(self.frame, *bytes)?;
                 let d = self.table.texture(h)?;
+                self.table.layer(
+                    *layer < d.layers.max(1),
+                    "texture write layer; fix: write a layer below the texture's count",
+                )?;
                 require(
                     d.usage.contains(TextureUsage::COPY_DST)
                         && d.samples == SampleCount::One
@@ -661,8 +688,10 @@ impl Validator<'_> {
             } => {
                 let d = self.table.texture(h)?;
                 require(
-                    d.usage.contains(TextureUsage::COPY_SRC) && d.samples == SampleCount::One,
-                    "readback usage; fix: use a single sample COPY_SRC texture",
+                    d.usage.contains(TextureUsage::COPY_SRC)
+                        && d.samples == SampleCount::One
+                        && d.layers == 0,
+                    "readback usage; fix: use a single sample COPY_SRC texture that is no array",
                 )?;
             }
             Present { target } => {
@@ -674,8 +703,10 @@ impl Validator<'_> {
                 };
                 let d = self.table.texture(h)?;
                 require(
-                    d.format != Format::Depth32Float && d.samples == SampleCount::One,
-                    "present format; fix: present a single sample color texture",
+                    d.format != Format::Depth32Float
+                        && d.samples == SampleCount::One
+                        && d.layers == 0,
+                    "present format; fix: present a single sample color texture that is no array",
                 )?;
                 match target {
                     PresentTarget::Surface { surface, .. } => {

@@ -527,6 +527,7 @@ fn shared(n: u32) -> (PresentTarget, Frame, Frame) {
         format: TARGET_FORMAT,
         usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING,
         samples: SampleCount::One,
+        layers: 0,
     };
     let frame = |command| Frame {
         commands: vec![command],

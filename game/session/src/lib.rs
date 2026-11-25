@@ -542,6 +542,7 @@ impl Session {
             format: TARGET_FORMAT,
             samples: SampleCount::One,
             usage,
+            layers: 0,
         };
         let handle = Handle::new(index, self.generation);
         self.pending.push(Command::CreateTexture(handle, desc));

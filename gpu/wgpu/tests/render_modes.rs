@@ -45,6 +45,7 @@ fn frame(samples: SampleCount, depth_only: bool, strip: bool) -> Frame {
             } else {
                 TextureUsage(0)
             },
+        layers: 0,
     };
     let mut commands = vec![
         Command::CreateTexture(Handle::new(0, 1), desc(Format::Rgba8Unorm, samples)),

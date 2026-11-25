@@ -28,7 +28,7 @@ fn drift() -> Sim {
 // 1. A frame is a function of the drive.
 
 /// The encoded frame of the fixture after 60 ticks at phase 1, each tick drawn.
-const PINNED: u64 = 0x39d8_361b_b0b2_0d61;
+const PINNED: u64 = 0xef15_0329_07a9_d734;
 
 /// Drives the fixture `ticks` ticks, drawing each at two phases. Returns every
 /// frame, encoded, having checked that a device accepts each.

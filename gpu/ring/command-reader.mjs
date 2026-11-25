@@ -5,7 +5,7 @@ function read1(r){return {size:r.u64(),usage:r.u32()};}
 function read3(r){return {width:r.u32(),height:r.u32()};}
 function read4(r){switch(r.u32()){case 0:return {tag:0,name:'Rgba8Unorm'};case 1:return {tag:1,name:'Rgba8UnormSrgb'};case 2:return {tag:2,name:'Bgra8Unorm'};case 3:return {tag:3,name:'Bgra8UnormSrgb'};case 4:return {tag:4,name:'Depth32Float'};case 5:return {tag:5,name:'R8Unorm'};case 6:return {tag:6,name:'Rgba16Float'};default:r.fail('unknown wire tag');}}
 function read5(r){switch(r.u32()){case 1:return {tag:1,name:'One'};case 4:return {tag:4,name:'Four'};default:r.fail('unknown wire tag');}}
-function read2(r){return {size:read3(r),format:read4(r),usage:r.u32(),samples:read5(r)};}
+function read2(r){return {size:read3(r),format:read4(r),usage:r.u32(),samples:read5(r),layers:r.u32()};}
 function read7(r){switch(r.u32()){case 0:return {tag:0,name:'ClampToEdge'};case 1:return {tag:1,name:'Repeat'};case 2:return {tag:2,name:'MirrorRepeat'};default:r.fail('unknown wire tag');}}
 function read8(r){switch(r.u32()){case 0:return {tag:0,name:'Nearest'};case 1:return {tag:1,name:'Linear'};default:r.fail('unknown wire tag');}}
 function read10(r){switch(r.u32()){case 0:return {tag:0,name:'Never'};case 1:return {tag:1,name:'Less'};case 2:return {tag:2,name:'Equal'};case 3:return {tag:3,name:'LessEqual'};case 4:return {tag:4,name:'Greater'};case 5:return {tag:5,name:'NotEqual'};case 6:return {tag:6,name:'GreaterEqual'};case 7:return {tag:7,name:'Always'};default:r.fail('unknown wire tag');}}
@@ -13,7 +13,7 @@ function read9(r){return r.bool()?read10(r):null;}
 function read6(r){return {address:read7(r),mag:read8(r),min:read8(r),mipmap:read8(r),compare:read9(r)};}
 function read11(r){return {offset:r.u32(),length:r.u32()};}
 function read14(r){switch(r.u32()){case 0:return {tag:0,name:'Vertex'};case 1:return {tag:1,name:'Fragment'};case 2:return {tag:2,name:'VertexFragment'};default:r.fail('unknown wire tag');}}
-function read15(r){switch(r.u32()){case 0:return {tag:0,name:'Uniform'};case 1:return {tag:1,name:'StorageRead'};case 2:return {tag:2,name:'Texture'};case 3:return {tag:3,name:'Sampler'};case 4:return {tag:4,name:'DepthTexture'};case 5:return {tag:5,name:'ComparisonSampler'};default:r.fail('unknown wire tag');}}
+function read15(r){switch(r.u32()){case 0:return {tag:0,name:'Uniform'};case 1:return {tag:1,name:'StorageRead'};case 2:return {tag:2,name:'Texture'};case 3:return {tag:3,name:'Sampler'};case 4:return {tag:4,name:'DepthTexture'};case 5:return {tag:5,name:'ComparisonSampler'};case 6:return {tag:6,name:'TextureArray'};default:r.fail('unknown wire tag');}}
 function read13(r){return {binding:r.u32(),visibility:read14(r),kind:read15(r)};}
 function read12(r){const n=r.length(),out=[];for(let i=0;i<n;i++)out.push(read13(r));return out;}
 function read18(r){switch(r.u32()){case 0:return {tag:0,name:'Buffer',handle:read0(r),offset:r.u64(),size:r.u64()};case 1:return {tag:1,name:'Texture',view:read0(r)};case 2:return {tag:2,name:'Sampler',handle:read0(r)};default:r.fail('unknown wire tag');}}
@@ -117,7 +117,7 @@ function WriteBuffer(r,s){
 }
 function WriteTexture(r,s){
   if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
-  const c={tag:11,name:'WriteTexture',texture:read0(r),region:read46(r),bytes:read11(r),bytes_per_row:r.u32()};
+  const c={tag:11,name:'WriteTexture',texture:read0(r),region:read46(r),bytes:read11(r),bytes_per_row:r.u32(),layer:r.u32()};
   s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
 }
 function BeginRenderPass(r,s){
@@ -249,4 +249,4 @@ commandReaders[24]=ReadTexture;
 commandReaders[25]=Present;
 Object.freeze(commandReaders);
 export function readCommand(tag,r,s){const read=commandReaders[tag];if(!read)r.fail('unknown wire tag');return read(r,s); }
-export const frameMagic="EGPU",frameVersion=3;
+export const frameMagic="EGPU",frameVersion=4;

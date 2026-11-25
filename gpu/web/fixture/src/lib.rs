@@ -84,6 +84,7 @@ struct Out { @builtin(position) position: vec4f, @location(0) color: vec4f }
                 format: Format::Rgba8Unorm,
                 usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SRC,
                 samples: SampleCount::One,
+                layers: 0,
             },
         ),
         Command::CreateTexture(
@@ -93,6 +94,7 @@ struct Out { @builtin(position) position: vec4f, @location(0) color: vec4f }
                 format: Format::Depth32Float,
                 usage: TextureUsage::RENDER_ATTACHMENT,
                 samples: SampleCount::One,
+                layers: 0,
             },
         ),
         Command::CreateTextureView(view, texture),

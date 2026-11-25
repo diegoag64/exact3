@@ -65,6 +65,8 @@ pub struct RenderCounters {
     pub named_targets_released: u64,
     /// Named targets examined while retiring a view, in development builds.
     pub named_targets_visited: u64,
+    /// Bytes frames wrote into array layers, in development builds.
+    pub layer_bytes: u64,
 }
 
 /// A behaviour broken on purpose, for a check to refuse (LLP 1177.010 W1). A fault
@@ -186,6 +188,18 @@ pub enum RenderFault {
     PoseDenseAllPresent,
     /// A cached entity owner resolves without checking its generation.
     StaleOwnerGeneration,
+    /// A layer write is sent whole in one frame, whatever the bound.
+    LayerWriteWhole,
+    /// A rebuild asks no producer to write its layers again.
+    RebuildAsksNobody,
+    /// A frame that writes layer bytes leaves the epoch, so other views do not redraw.
+    LayerEpochStill,
+    /// Every row of a layer write is taken from the rectangle's first row.
+    LayerRowFirst,
+    /// The queue of layer writes gives back its room as it drains.
+    LayerQueueShrinks,
+    /// A rebuild writes each layer in whole rows, whatever the bound.
+    RebuildWholeRows,
 }
 
 /// One producer, what it registered and its records.
@@ -256,6 +270,8 @@ pub struct Renderer {
     faults: u128,
     pub(crate) pixel: Option<Box<dyn PixelHook>>,
     pub(crate) retired_post_views: Vec<u32>,
+    /// What a producer that registered an array installed.
+    layers: Option<&'static crate::layers::LayerHooks>,
 }
 
 impl Renderer {
@@ -288,6 +304,7 @@ impl Renderer {
             faults: 0,
             pixel: None,
             retired_post_views: Vec::new(),
+            layers: None,
         }
     }
 
@@ -354,6 +371,10 @@ impl Renderer {
         }
         if !registered.payload.is_multiple_of(4) {
             crate::refusal::producer_payload_align(name, registered.payload);
+        }
+        if let Some(hooks) = registered.layers {
+            (hooks.admit)(&self.slots, &registered);
+            self.layers = Some(hooks);
         }
         if let Some((init, cfg)) = registered.pixel {
             init(registered.owner as usize, cfg, &mut self.pixel);
@@ -1123,8 +1144,21 @@ impl Renderer {
         if self.fault(RenderFault::RebuildKeepsHandles) {
             return;
         }
+        let bound = self.gpu.bound;
+        #[cfg(debug_assertions)]
+        {
+            self.counters.layer_bytes += self.gpu.layer_bytes;
+        }
         self.gpu = Gpu::new(generation);
-        self.gpu.faults = self.faults;
+        (self.gpu.faults, self.gpu.bound) = (self.faults, bound);
+        // The producers keep what was written: every layer is written again, in
+        // rectangles whose rows fit the bound.
+        if let Some(hooks) = self
+            .layers
+            .filter(|_| !self.fault(RenderFault::RebuildAsksNobody))
+        {
+            (hooks.rebuild)(&mut self.gpu, &self.slots);
+        }
         if let Some(pixel) = &mut self.pixel {
             pixel.rebuild();
         }
@@ -1136,6 +1170,10 @@ impl Renderer {
     pub fn counters(&self) -> RenderCounters {
         #[allow(unused_mut)]
         let mut counters = self.counters;
+        #[cfg(debug_assertions)]
+        {
+            counters.layer_bytes += self.gpu.layer_bytes;
+        }
         #[cfg(debug_assertions)]
         {
             counters.record_key_comparisons =

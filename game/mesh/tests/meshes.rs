@@ -415,6 +415,7 @@ fn submit(frame: &Frame) -> Check {
         format: TARGET_FORMAT,
         usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SRC,
         samples: SampleCount::One,
+        layers: 0,
     };
     let mut whole = frame.clone();
     whole

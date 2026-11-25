@@ -20,7 +20,7 @@ used only by tests. Both crates forbid unsafe code and declare no Cargo features
   cannot be reused in that generation. Recovery advances the generation.
 - A frame owns its commands and byte arena. All commands are recordable, including
   resource creation, writes, draws, readbacks and presentation.
-- Wire version 3 starts with `EGPU` and a little-endian u32 version. Enum tags are
+- Wire version 4 starts with `EGPU` and a little-endian u32 version. Enum tags are
   u32, collection lengths u64, and fields follow declaration order. An FNV-1a u64
   checksum follows the payload. It detects accidental corruption; it is not an
   authentication mechanism. Unknown tags, lengths beyond the input and trailing
@@ -41,6 +41,10 @@ used only by tests. Both crates forbid unsafe code and declare no Cargo features
 - An execution error after shared validation is a `Fault`, with its command index
   when known. It identifies a gap to fix in shared validation, not a transactional
   refusal. Readback mapping errors are faults too.
+- A texture with a nonzero `layers` is an array of that many layers: every view of it is an array view, bound
+  only where a layout declares `TextureArray`, and a write names its layer. An array
+  is sampled, single-sample colour, never an attachment, a readback or a present.
+  Both executors refuse more layers than the adapter allows, naming its limit.
 - Passes declare sampled textures, including those referenced by bind groups.
   Attachments cannot also be sampled. Depth uses a zero clear and GreaterEqual
   comparison, with larger depths nearer the viewer. The only depth format is

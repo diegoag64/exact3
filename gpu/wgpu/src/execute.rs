@@ -22,7 +22,7 @@ impl WgpuDevice {
                     size: wgpu::Extent3d {
                         width: d.size.width,
                         height: d.size.height,
-                        depth_or_array_layers: 1,
+                        depth_or_array_layers: d.layers.max(1),
                     },
                     mip_level_count: 1,
                     sample_count: cv::samples(d.samples),
@@ -34,12 +34,16 @@ impl WgpuDevice {
                 self.resources.textures.insert(h.index, (t, d.clone()));
             }
             CreateTextureView(h, t) => {
-                self.resources.views.insert(
-                    h.index,
-                    self.resources.textures[&t.index]
-                        .0
-                        .create_view(&wgpu::TextureViewDescriptor::default()),
-                );
+                let (texture, d) = &self.resources.textures[&t.index];
+                // A view of an array is an array view, whatever its layer count.
+                let dimension = (d.layers > 0).then_some(wgpu::TextureViewDimension::D2Array);
+                #[cfg(debug_assertions)]
+                let dimension = dimension.filter(|_| self.seed_layers != 2);
+                let view = texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension,
+                    ..Default::default()
+                });
+                self.resources.views.insert(h.index, view);
             }
             CreateSampler(h, d) => {
                 self.resources.samplers.insert(
@@ -130,7 +134,9 @@ impl WgpuDevice {
             }
             Destroy(kind, h) => self.resources.remove(*kind, h.index),
             WriteBuffer { .. } => unreachable!("buffer writes are batched together"),
-            WriteTexture(h, r, bytes, pitch) => {
+            WriteTexture(h, r, bytes, pitch, layer) => {
+                #[cfg(debug_assertions)]
+                let layer = if self.seed_layers == 1 { &0 } else { layer };
                 let (texture, d) = &self.resources.textures[&h.index];
                 self.queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
@@ -139,7 +145,7 @@ impl WgpuDevice {
                         origin: wgpu::Origin3d {
                             x: r.x,
                             y: r.y,
-                            z: 0,
+                            z: *layer,
                         },
                         aspect: wgpu::TextureAspect::All,
                     },

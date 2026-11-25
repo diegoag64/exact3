@@ -34,6 +34,9 @@ export async function readerCheck(seed='') {
     }
     cases++;
   }
+  // A frame of the version before texture layers is refused as a version, not read as one of four layers.
+  const before=Buffer.from((await readFile('gpu/ring/tests/frame-v3.hex','utf8')).trim(),'hex');
+  assert.throws(()=>new FrameReader(before),/wire version/,'a frame of version 3 is refused as a version');
   assert(cases>=100);console.log(JSON.stringify({generatedHotCases:cases,generatedDescriptorCases:descriptors}));return {hot:cases,descriptors};
 }
 if(import.meta.main)await readerCheck(process.argv[2]);

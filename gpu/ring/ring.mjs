@@ -221,6 +221,7 @@ export class RingDevice {
       if(c.name==='CreateTexture') {
         textureUsage(c.desc.usage,globalThis.GPUTextureUsage);textures.set(c.handle.index,c.desc);
         if(c.desc.size.width>limits.maxTextureDimension2D||c.desc.size.height>limits.maxTextureDimension2D)fail('texture exceeds device limit');
+        const most=limits.maxTextureArrayLayers;if(c.desc.layers>most)fail(`texture array layers exceed the device's ${most}; fix: ask for at most ${most} layers`);
       }
       if(c.name==='ReadTexture') {
         const d=texture(c.texture),bpp=d.format.name==='R8Unorm'?1:d.format.name==='Rgba16Float'?8:4;
@@ -308,15 +309,15 @@ export class RingDevice {
     const text=r=>new TextDecoder('utf-8',{fatal:true}).decode(this.#arena(frame,r));
     switch(c.name) {
       case 'CreateBuffer':return this.#raw.createBuffer({size:number(d.size),usage:((d.usage&3)<<2)|((d.usage&124)<<2)});
-      case 'CreateTexture':return this.#raw.createTexture({size:d.size,format:format(d.format),sampleCount:d.samples.tag,usage:textureUsage(d.usage,globalThis.GPUTextureUsage)});
-      case 'CreateTextureView':return get('Texture',c.texture).createView();
+      case 'CreateTexture':return this.#raw.createTexture({size:{...d.size,depthOrArrayLayers:d.layers||1},format:format(d.format),sampleCount:d.samples.tag,usage:textureUsage(d.usage,globalThis.GPUTextureUsage)});
+      case 'CreateTextureView':{const t=this.#lookup('Texture',c.texture,staged);return t.value.createView(t.desc.layers?{dimension:'2d-array'}:undefined);}
       case 'CreateSampler':return this.#raw.createSampler({addressModeU:choice(d.address),addressModeV:choice(d.address),addressModeW:choice(d.address),magFilter:choice(d.mag),minFilter:choice(d.min),mipmapFilter:choice(d.mipmap),compare:d.compare?choice(d.compare):undefined});
       case 'CreateShaderModule':return this.#raw.createShaderModule({code:text(c.source)});
       case 'CreateBindGroupLayout':return this.#raw.createBindGroupLayout({entries:c.entries.map(e=>{
         const b={binding:e.binding,visibility:e.visibility.name==='VertexFragment'?3:e.visibility.name==='Vertex'?1:2};
         switch(e.kind.name){
           case 'Uniform':b.buffer={type:'uniform'};break;case 'StorageRead':b.buffer={type:'read-only-storage'};break;
-          case 'Texture':b.texture={sampleType:'float'};break;case 'DepthTexture':b.texture={sampleType:'depth'};break;
+          case 'Texture':b.texture={sampleType:'float'};break;case 'DepthTexture':b.texture={sampleType:'depth'};break;case 'TextureArray':b.texture={sampleType:'float',viewDimension:'2d-array'};break;
           case 'Sampler':b.sampler={type:'filtering'};break;case 'ComparisonSampler':b.sampler={type:'comparison'};break;
           default:fail('binding kind');
         }return b;
@@ -350,7 +351,7 @@ export class RingDevice {
           flush();const entry=this.#lookup(c.kind.name,c.handle,staged);entry.value?.destroy?.();entry.value=null;entry.retired=true;break;
         }
         case 'WriteBuffer':flush();this.#raw.queue.writeBuffer(get('Buffer',c.buffer),number(c.offset),this.#arena(frame,c.bytes));work.written=(work.written??0)+c.bytes.length;break;
-        case 'WriteTexture':flush();this.#raw.queue.writeTexture({texture:get('Texture',c.texture),origin:{x:c.region.x,y:c.region.y}},this.#arena(frame,c.bytes),{bytesPerRow:c.bytes_per_row},{width:c.region.width,height:c.region.height});work.written=(work.written??0)+c.bytes.length;break;
+        case 'WriteTexture':flush();this.#raw.queue.writeTexture({texture:get('Texture',c.texture),origin:{x:c.region.x,y:c.region.y,z:c.layer}},this.#arena(frame,c.bytes),{bytesPerRow:c.bytes_per_row},{width:c.region.width,height:c.region.height});work.written=(work.written??0)+c.bytes.length;break;
         case 'BeginRenderPass':{
           const d=c.desc;passId=d.pass;
           s.pass=commandEncoder().beginRenderPass({colorAttachments:d.colors.map(a=>({view:get('TextureView',a.view),resolveTarget:a.resolve?get('TextureView',a.resolve):undefined,loadOp:choice(a.load),storeOp:choice(a.store),clearValue:a.load.value?.map(scalar)})),depthStencilAttachment:d.depth?{view:get('TextureView',d.depth.view),depthLoadOp:choice(d.depth.load),depthStoreOp:choice(d.depth.store),depthClearValue:d.depth.load.value===undefined?undefined:scalar(d.depth.load.value)}:undefined});

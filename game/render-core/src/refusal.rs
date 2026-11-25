@@ -127,4 +127,6 @@ refusals! {
     pixel_missing() = "E0274": "pixel-art options were attached without a registered pixel-art producer: add the producer's pixel-art path first";
     post_unlisted(name: &'static str) = "E0275": "post effect `{name}` is not listed in this renderer; add `.effect::<{name}>()` to its Post registration";
     post_shadowed(effect: &'static str, name: &'static str) = "E0276": "effect `{effect}` declares `{name}` in a function, and its module declares `{name}`: rename one, since a module declaration's references are namespaced by name";
+    layer_array(name: &'static str, layers: u32, width: u32, height: u32) = "E0277": "array `{name}` of {layers} layers of {width} by {height} pixels: give it a layer or more of a positive size, one array a name, and keep four bytes a pixel of each layer (`Producer::layer`)";
+    layer_write(name: &'static str, layer: u32, x: u32, y: u32, width: u32, height: u32, bytes: usize) = "E0278": "a write of {bytes} bytes into ({x}, {y}, {width}x{height}) of layer {layer} of array `{name}`: name an array a producer registered, a layer below its count and a rectangle inside it, give four bytes a pixel, and keep a row within the renderer's bound (`Renderer::layer_bound`)";
 }

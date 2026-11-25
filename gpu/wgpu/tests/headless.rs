@@ -194,6 +194,7 @@ fn clear_readback_thin_slice() {
                     format: Format::Rgba8Unorm,
                     usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SRC,
                     samples: SampleCount::One,
+                    layers: 0,
                 },
             ),
             Command::CreateTextureView(view, h),

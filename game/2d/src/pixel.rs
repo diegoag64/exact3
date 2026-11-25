@@ -133,15 +133,27 @@ impl Kind2d for PixelState {
             .map_or(1.0, |(_, factor)| *factor)
     }
 
-    fn report(&self, view: &ViewMath, out: &mut Reported<'_>) -> bool {
-        report(view, out);
+    fn report(
+        &self,
+        view: &ViewMath,
+        out: &mut Reported<'_>,
+        layers: Option<&dyn crate::layers::Pictures>,
+    ) -> bool {
+        match layers {
+            Some(layers) => layers.report(view, out, true),
+            None => report(view, out, &()),
+        }
         true
     }
 }
 
-pub(crate) fn report(view: &ViewMath, out: &mut Reported<'_>) {
+pub(crate) fn report<S: crate::report::Sample>(
+    view: &ViewMath,
+    out: &mut Reported<'_>,
+    source: &S,
+) {
     out.each(|posed| {
-        let ([x0, y0, x1, y1], layer, tint, factor) = local_bounds(posed)?;
+        let ([x0, y0, x1, y1], layer, tint, factor) = local_bounds(posed, source)?;
         let anchor = posed.pose.transform(Vec3::ZERO);
         let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for [lx, ly] in [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] {

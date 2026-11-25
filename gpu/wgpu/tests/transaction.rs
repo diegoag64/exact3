@@ -158,6 +158,7 @@ fn backend_refusal_preserves_texture_pass_and_present_until_repair() {
         format: Format::Rgba8Unorm,
         usage: TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::RENDER_ATTACHMENT,
         samples: SampleCount::One,
+        layers: 0,
     };
     device.submit(
         SubmissionId(10),
@@ -179,6 +180,7 @@ fn backend_refusal_preserves_texture_pass_and_present_until_repair() {
                         length: 4,
                     },
                     4,
+                    0,
                 ),
                 Command::Present {
                     target: PresentTarget::Surface {
@@ -212,6 +214,7 @@ fn backend_refusal_preserves_texture_pass_and_present_until_repair() {
                     length: 4,
                 },
                 4,
+                0,
             ),
             Command::BeginRenderPass(PassDesc {
                 colors: vec![ColorAttachment {

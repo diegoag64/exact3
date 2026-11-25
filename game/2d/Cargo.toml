@@ -23,3 +23,7 @@ name = "text_layout_hash"
 [[example]]
 name = "text_layout_hash_wasm"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "layered_wasm"
+crate-type = ["cdylib"]

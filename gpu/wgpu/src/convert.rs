@@ -92,13 +92,19 @@ pub(crate) fn binding(b: &d::BindingLayout) -> wgpu::BindGroupLayoutEntry {
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
-            d::BindingKind::Texture | d::BindingKind::DepthTexture => wgpu::BindingType::Texture {
-                sample_type: if b.kind == d::BindingKind::Texture {
-                    wgpu::TextureSampleType::Float { filterable: true }
-                } else {
+            d::BindingKind::Texture
+            | d::BindingKind::DepthTexture
+            | d::BindingKind::TextureArray => wgpu::BindingType::Texture {
+                sample_type: if b.kind == d::BindingKind::DepthTexture {
                     wgpu::TextureSampleType::Depth
+                } else {
+                    wgpu::TextureSampleType::Float { filterable: true }
                 },
-                view_dimension: wgpu::TextureViewDimension::D2,
+                view_dimension: if b.kind == d::BindingKind::TextureArray {
+                    wgpu::TextureViewDimension::D2Array
+                } else {
+                    wgpu::TextureViewDimension::D2
+                },
                 multisampled: false,
             },
             d::BindingKind::Sampler => {

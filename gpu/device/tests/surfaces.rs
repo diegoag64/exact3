@@ -14,6 +14,7 @@ fn unattached_and_detached_present_seeds_name_the_surface() {
                     format: Format::Rgba8Unorm,
                     usage: TextureUsage::RENDER_ATTACHMENT,
                     samples: SampleCount::One,
+                    layers: 0,
                 },
             ),
             Command::Present {

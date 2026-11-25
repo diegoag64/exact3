@@ -76,13 +76,14 @@ fn texture(width: u32, height: u32) -> TextureDesc {
         format: TARGET_FORMAT,
         usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SRC,
         samples: SampleCount::One,
+        layers: 0,
     }
 }
 
 /// The bytes a frame writes into buffers and textures.
 pub fn written(frame: &Frame) -> u64 {
     let each = frame.commands.iter().map(|command| match command {
-        Command::WriteBuffer { bytes, .. } | Command::WriteTexture(_, _, bytes, _) => {
+        Command::WriteBuffer { bytes, .. } | Command::WriteTexture(_, _, bytes, _, _) => {
             bytes.length as u64
         }
         _ => 0,

@@ -488,6 +488,7 @@ impl WgpuDevice {
                 format: [Format::Rgba8Unorm, Format::Bgra8Unorm][usize::from(bgra)],
                 samples: SampleCount::One,
                 usage: TextureUsage::COPY_SRC,
+                layers: 0,
             };
             self.copy_out(&current.texture, &desc, into, 0);
         }

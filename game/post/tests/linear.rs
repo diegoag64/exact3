@@ -301,6 +301,7 @@ fn open_device(test: &str) -> Option<WgpuDevice> {
         format: TARGET_FORMAT,
         usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SRC,
         samples: exact_gpu_device::SampleCount::One,
+        layers: 0,
     };
     submit(
         &mut device,

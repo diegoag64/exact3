@@ -1,6 +1,6 @@
 use crate::*;
 pub(crate) const FRAME_MAGIC: &[u8; 4] = b"EGPU";
-pub(crate) const FRAME_VERSION: u32 = 3;
+pub(crate) const FRAME_VERSION: u32 = 4;
 
 /// A malformed wire record; the context names the field type to repair.
 #[derive(Clone, Debug, PartialEq, Eq)]

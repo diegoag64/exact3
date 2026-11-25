@@ -37,6 +37,7 @@ fn uploads_and_readbacks_preserve_all_color_formats_and_row_padding() {
                             | TextureUsage::COPY_DST
                             | TextureUsage::TEXTURE_BINDING,
                         samples: SampleCount::One,
+                        layers: 0,
                     },
                 ),
                 Command::CreateTextureView(view, h),
@@ -92,6 +93,7 @@ fn uploads_and_readbacks_preserve_all_color_formats_and_row_padding() {
                         length: row * 2,
                     },
                     row,
+                    0,
                 ),
                 Command::ReadTexture {
                     texture: h,
@@ -175,6 +177,7 @@ fn seeded_oversized_texture_is_refused_before_backend_arithmetic() {
                         format: Format::Rgba16Float,
                         usage: TextureUsage::COPY_SRC,
                         samples: SampleCount::One,
+                        layers: 0,
                     },
                 ),
                 Command::ReadTexture {

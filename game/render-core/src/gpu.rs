@@ -2,6 +2,7 @@
 //! fill them. Nothing here calls a GPU library: every effect is a command appended
 //! to a frame.
 
+use crate::layers::{LayerWrite, LAYER_BYTES};
 use crate::mirror::{capacity, Mirror};
 use crate::pixel::PixelHook;
 use crate::poses::{Poses, POSE_BYTES};
@@ -101,6 +102,7 @@ struct Made {
     /// Each pipeline, and the layout of its input group when it samples a pass.
     pipelines: Vec<(Handle<RenderPipeline>, Option<Handle<BindGroupLayout>>)>,
     textures: Vec<(u32, Handle<Texture>, Handle<TextureView>)>,
+    arrays: Vec<Handle<Texture>>,
     samplers: Vec<(u32, Handle<Sampler>)>,
     /// Each geometry's vertex buffer, and its index buffer when it has one, with
     /// their sizes in bytes.
@@ -145,6 +147,15 @@ struct Named {
 
 pub(crate) struct Gpu {
     generation: u32,
+    /// Layer writes asked for and not yet written whole, in the order asked.
+    pub writes: Vec<LayerWrite>,
+    /// Writes rows of layers into a frame, once a producer's array is made.
+    pub layer_write: Option<fn(&mut crate::Renderer, &mut Writer)>,
+    /// The bytes a frame writes into layers, at most.
+    pub bound: u32,
+    /// Bytes frames of this generation wrote into layers, in development builds.
+    #[cfg(debug_assertions)]
+    pub layer_bytes: u64,
     next: u32,
     /// The seeded faults a pipeline is made with.
     pub faults: u128,
@@ -179,7 +190,7 @@ pub(crate) fn whole(binding: u32, buffer: Handle<Buffer>, bytes: u64) -> Binding
     }
 }
 
-fn extent([width, height]: [u32; 2]) -> Size {
+pub(crate) fn extent([width, height]: [u32; 2]) -> Size {
     Size { width, height }
 }
 
@@ -187,6 +198,11 @@ impl Gpu {
     pub fn new(generation: u32) -> Gpu {
         Gpu {
             generation,
+            writes: Vec::new(),
+            layer_write: None,
+            bound: LAYER_BYTES,
+            #[cfg(debug_assertions)]
+            layer_bytes: 0,
             next: HANDLE_BASE,
             faults: 0,
             base: None,
@@ -203,8 +219,13 @@ impl Gpu {
         }
     }
 
-    fn fault(&self, fault: RenderFault) -> bool {
+    pub(crate) fn fault(&self, fault: RenderFault) -> bool {
         cfg!(debug_assertions) && self.faults & (1 << fault as u32) != 0
+    }
+
+    /// The texture made for a producer's array.
+    pub(crate) fn array(&self, slot: u32, array: u32) -> Handle<Texture> {
+        self.made[slot as usize].arrays[array as usize]
     }
 
     pub(crate) fn handle<K>(&mut self) -> Handle<K> {
@@ -240,6 +261,7 @@ impl Gpu {
             format,
             usage,
             samples: SampleCount::One,
+            layers: 0,
         };
         w.push(Command::CreateTexture(texture, desc));
         w.push(Command::CreateTextureView(view, texture));
@@ -499,7 +521,13 @@ impl Gpu {
             };
             let bytes = w.arena(rgba);
             w.written += rgba.len() as u64;
-            w.push(Command::WriteTexture(texture, region, bytes, size[0] * 4));
+            w.push(Command::WriteTexture(
+                texture,
+                region,
+                bytes,
+                size[0] * 4,
+                0,
+            ));
             entries.push(BindingLayout {
                 binding: *binding,
                 visibility: Stages::Fragment,
@@ -507,6 +535,10 @@ impl Gpu {
             });
             textures.push((*binding, texture, view));
         }
+        let arrays = match registered.layers {
+            Some(hooks) => (hooks.make)(self, w, registered, &mut entries, &mut textures),
+            None => Vec::new(),
+        };
         let mut samplers = Vec::new();
         for (binding, filter) in &registered.samplers {
             let sampler = self.handle();
@@ -575,6 +607,7 @@ impl Gpu {
             layout,
             pipelines,
             textures,
+            arrays,
             samplers,
             geometry,
             buffers: [None; 3],

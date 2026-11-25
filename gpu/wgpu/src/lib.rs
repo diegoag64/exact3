@@ -69,6 +69,9 @@ pub struct WgpuDevice {
     readbacks: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(debug_assertions)]
     reverse_queue: bool,
+    /// Seeded: 1 writes every layer into layer zero; 2 views an array as a plain texture.
+    #[cfg(debug_assertions)]
+    seed_layers: u8,
     #[cfg(debug_assertions)]
     fail_recovery: bool,
     lost: bool,
@@ -139,6 +142,8 @@ impl WgpuDevice {
             readbacks: Arc::default(),
             #[cfg(debug_assertions)]
             reverse_queue: false,
+            #[cfg(debug_assertions)]
+            seed_layers: 0,
             #[cfg(debug_assertions)]
             fail_recovery: false,
             lost: false,
@@ -260,6 +265,10 @@ impl WgpuDevice {
     #[cfg(debug_assertions)]
     pub fn seed_keep_upload_belt(&mut self, enabled: bool) {
         self.uploads.stats.keep_all = enabled;
+    }
+    #[cfg(debug_assertions)]
+    pub fn seed_layers(&mut self, seed: u8) {
+        self.seed_layers = seed;
     }
     #[cfg(debug_assertions)]
     pub fn seed_queue_order(&mut self) {
