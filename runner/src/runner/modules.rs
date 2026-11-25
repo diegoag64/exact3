@@ -1393,7 +1393,9 @@ impl<D: DataSource> Runner<D> {
         self.dispose_dropped();
         self.cancel_let_go();
         self.let_go_data_calls();
-        self.presence_let_go();
+        if let Some(retire) = self.extensions.presence.retirement {
+            retire(self);
+        }
         self.prune_origins();
         self.sheets_let_go();
         let gone: Vec<(u64, u64)> = (self.extensions.held.iter())

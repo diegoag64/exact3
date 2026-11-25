@@ -93,6 +93,38 @@ fn the_link_check_refuses_a_selected_guard_reader() {
     assert_eq!(absent(reader), Err(vec!["enabled_back_guard"]));
 }
 
+fn linked_presence(symbols: &str) -> Vec<&str> {
+    symbols
+        .lines()
+        .filter(|line| {
+            line.split_once("exact_runner8presence")
+                .is_some_and(|(_, rest)| rest.contains("7Backend"))
+                || (line.contains("exact_runner")
+                    && (line.contains("pump_presence") || line.contains("presence_let_go")))
+                || (line.contains("5btree")
+                    && (line.contains("exact_runner8presence5Entry")
+                        || line.contains("exact_runner8presence3Job")
+                        || line.contains("7modules8presence4Call")))
+        })
+        .collect()
+}
+
+#[test]
+fn the_link_check_refuses_presence_code_and_btrees_over_presence_records() {
+    for symbol in [
+        "t _RNvMs_NtNtC1_12exact_runner8presence7Backend4step",
+        "t _RNvMs2_NtCs5g0ZmxbKB4Y_12exact_runner8presenceNtB5_7Backend4step",
+        "t _RNvMs_NtNtC1_12exact_runner6runner13pump_presence",
+        "t _RNvMs_NtNtC1_12exact_runner6runner15presence_let_go",
+        "t _RINvNtNtNtC1_5alloc11collections5btree6searchNtNtCs_12exact_runner8presence5EntryE",
+        "t _RINvNtNtNtC1_5alloc11collections5btree6searchNtNtCs_12exact_runner8presence3JobE",
+        "t _RINvNtNtNtC1_5alloc11collections5btree6searchNtNtNtNtCs_12exact_runner6runner7modules8presence4CallE",
+    ] {
+        assert_eq!(linked_presence(symbol), [symbol]);
+    }
+    assert!(linked_presence("t exact_runner8presence9Occupancy4word").is_empty());
+}
+
 fn stripped_bytes(binary: &Path, into: &Path) -> u64 {
     std::fs::copy(binary, into).unwrap();
     let mut strip = if cfg!(target_os = "macos") {
@@ -257,6 +289,11 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
                 "an awaited symbol is gone: move it to ABSENT"
             );
             assert_eq!(absent(&seen), Ok(()));
+            let presence = linked_presence(&seen);
+            assert!(
+                presence.is_empty(),
+                "core-host links presence: {presence:?}"
+            );
             core = Some(stripped);
         } else {
             assert!(
@@ -418,7 +455,8 @@ fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
     let list = &programs["opaque-list"];
     let list_bindings = linked(list, BINDINGS);
     let list_sections = section_bytes(list);
-    let core_has_url_check = symbols(core).contains("canonical_url");
+    let core_symbols = symbols(core);
+    let core_has_url_check = core_symbols.contains("canonical_url");
     let main_sections = section_bytes(main_core);
     let core_sections = section_bytes(core);
     let delta = core_sections as i64 - main_sections as i64;
@@ -465,6 +503,10 @@ fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
         errors.push(format!(
             "opaque core links binding maintenance: {core_bindings:?}"
         ));
+    }
+    let presence = linked_presence(&core_symbols);
+    if !presence.is_empty() {
+        errors.push(format!("opaque core links presence: {presence:?}"));
     }
     let router_guards = linked(router, BACK_GUARD);
     if !router_guards.is_empty() {

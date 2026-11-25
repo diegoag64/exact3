@@ -29,16 +29,17 @@ use std::sync::Arc;
 /// The session's presence state.
 #[derive(Default)]
 pub(in crate::runner) struct Presence {
-    backend: Option<Backend>,
+    // Drop the installed records through their carrier, so core links neither tree.
+    installed: Option<Box<dyn Installed>>,
+    /// Installing a backend supplies this hook. The base product leaves it empty
+    /// so module retirement does not link the presence backend.
+    pub(super) retirement: Option<fn(&mut dyn PresenceHost)>,
     /// The host keeps locked secrets: its boot snapshot said so.
     capable: bool,
     /// The data source is ready: a pending move may run (D4).
     moves: bool,
     /// Data code's presence requests not yet dispatched: ticket and body.
     requests: Vec<(u64, Vec<u8>)>,
-    /// Calls the backend runs, by id.
-    calls: BTreeMap<u64, Call>,
-    next: u64,
     /// The agent's tickets for checks: hold, call, and whether it is the
     /// permission's.
     holds: Vec<(u64, u64, bool)>,
@@ -112,6 +113,42 @@ struct Call {
     reason: String,
 }
 
+struct Records {
+    backend: Backend,
+    /// Calls the backend runs, by id.
+    calls: BTreeMap<u64, Call>,
+    next: u64,
+}
+
+trait Installed: Send {
+    fn records(&self) -> &Records;
+    fn records_mut(&mut self) -> &mut Records;
+}
+
+impl Installed for Records {
+    fn records(&self) -> &Records {
+        self
+    }
+
+    fn records_mut(&mut self) -> &mut Records {
+        self
+    }
+}
+
+impl Presence {
+    fn records(&self) -> Option<&Records> {
+        self.installed.as_deref().map(Installed::records)
+    }
+
+    fn records_mut(&mut self) -> Option<&mut Records> {
+        self.installed.as_deref_mut().map(Installed::records_mut)
+    }
+
+    fn call(&self, id: u64) -> Option<&Call> {
+        self.records()?.calls.get(&id)
+    }
+}
+
 fn answer(done: &Done) -> Json {
     match done {
         Done::Value(value) => {
@@ -133,7 +170,16 @@ impl<D: DataSource> Runner<D> {
         p.keystore = keystore;
         p.capable = self.store.presence_capable();
         p.moves = self.data.ready();
-        p.backend = Some(backend);
+        if let Some(records) = p.records_mut() {
+            records.backend = backend;
+        } else {
+            p.installed = Some(Box::new(Records {
+                backend,
+                calls: BTreeMap::new(),
+                next: 0,
+            }));
+        }
+        p.retirement = Some(|host| host.presence_let_go());
         self.pump_presence();
     }
 
@@ -141,7 +187,7 @@ impl<D: DataSource> Runner<D> {
     /// them (`localAuthStatus().presenceSecrets`, D7).
     pub(in crate::runner) fn presence_secrets(&self) -> bool {
         let p = &self.extensions.presence;
-        p.backend.is_some() && p.capable
+        p.installed.is_some() && p.capable
     }
 
     /// The local-auth module's status source: the store's checks read its
@@ -206,7 +252,7 @@ impl<D: DataSource> Runner<D> {
             return;
         }
         for id in std::mem::take(&mut self.extensions.presence.waiting) {
-            let Some(call) = self.extensions.presence.calls.get(&id) else {
+            let Some(call) = self.extensions.presence.call(id) else {
                 continue;
             };
             let (name, op) = (call.name.clone(), call.op);
@@ -268,8 +314,9 @@ impl<D: DataSource> Runner<D> {
     /// ticket: no clock waits on it, as on any hold.
     pub(in crate::runner) fn presence_holds(&self, ticket: u64) -> bool {
         let p = &self.extensions.presence;
-        (p.calls.values()).any(|c| c.ticket == Some(ticket))
-            && p.backend.as_ref().is_some_and(Backend::checking)
+        p.records().is_some_and(|records| {
+            records.calls.values().any(|c| c.ticket == Some(ticket)) && records.backend.checking()
+        })
     }
 
     /// A long native call that is a store's presence call: answered here.
@@ -295,24 +342,23 @@ impl<D: DataSource> Runner<D> {
             ));
             return now(fail("PERMISSION_DENIED", "person-required".into()));
         }
-        if self.extensions.presence.backend.is_none() {
+        let Some(records) = self.extensions.presence.records_mut() else {
             return now(fail(
                 "NotSupportedError",
                 "this device keeps no locked secret".into(),
             ));
-        }
-        let id = self.extensions.presence.next;
-        self.extensions.presence.next += 1;
+        };
+        let id = records.next;
+        records.next += 1;
         let op_kind = match op {
             "unlock" => Op::Unlock,
             "protect" => Op::Protect,
             _ => Op::Unprotect,
         };
-        let backend = self.extensions.presence.backend.as_mut()?;
-        backend.enqueue(&name, op_kind, Some(id));
+        records.backend.enqueue(&name, op_kind, Some(id));
         let slot = (self.request_parts().pending)();
         self.log(format!("store {op} {name} ({})", presence.policy.word()));
-        self.extensions.presence.calls.insert(
+        self.extensions.presence.records_mut()?.calls.insert(
             id,
             Call {
                 slot: slot.clone(),
@@ -335,14 +381,16 @@ impl<D: DataSource> Runner<D> {
         &mut self,
         writes: Vec<StoreWrite>,
     ) -> Vec<StoreWrite> {
-        let Some(backend) = self.extensions.presence.backend.as_mut() else {
+        let Some(records) = self.extensions.presence.records_mut() else {
             return writes;
         };
         let mut rest = Vec::with_capacity(writes.len());
         let mut queued = false;
         for write in writes {
             if self.store.presence_of(&write.name).is_some() {
-                backend.enqueue(&write.name, Op::Write(write.value), None);
+                records
+                    .backend
+                    .enqueue(&write.name, Op::Write(write.value), None);
                 queued = true;
             } else {
                 rest.push(write);
@@ -365,11 +413,7 @@ impl<D: DataSource> Runner<D> {
     /// Presence retries use the host's existing deadline, even on an idle
     /// screen with no authored timers.
     pub(in crate::runner) fn presence_due_ms(&self) -> Option<f64> {
-        self.extensions
-            .presence
-            .backend
-            .as_ref()
-            .and_then(Backend::retry_due_ms)
+        self.extensions.presence.records()?.backend.retry_due_ms()
     }
 
     /// Retry at the clock the advance reached, coalescing missed attempts.
@@ -380,8 +424,8 @@ impl<D: DataSource> Runner<D> {
         self.pump_presence();
         let mut changed = false;
         let mut recovered_plain = false;
-        if let Some(backend) = self.extensions.presence.backend.as_ref() {
-            for (name, occupancy) in backend.occupancies() {
+        if let Some(records) = self.extensions.presence.records() {
+            for (name, occupancy) in records.backend.occupancies() {
                 let before = self.store.occupancy(&name);
                 changed |= before != Some(occupancy);
                 recovered_plain |=
@@ -402,26 +446,126 @@ impl<D: DataSource> Runner<D> {
 
     /// Run what the backend can run now, and act on what it asks.
     pub(in crate::runner) fn pump_presence(&mut self) {
+        (self as &mut dyn PresenceHost).pump_presence();
+    }
+
+    fn presence_check(
+        &mut self,
+        id: u64,
+        name: &str,
+        presence: &exact_grants::Presence,
+        op: &'static str,
+    ) {
+        (self as &mut dyn PresenceHost).presence_check(id, name, presence, op);
+    }
+
+    fn presence_checked(&mut self, id: u64, checked: Checked) {
+        (self as &mut dyn PresenceHost).presence_checked(id, checked);
+    }
+}
+
+/// The installed hook borrows the session without depending on its data source.
+pub(super) trait PresenceHost {
+    fn presence(&self) -> &Presence;
+    fn presence_mut(&mut self) -> &mut Presence;
+    fn pump_context(&mut self) -> (&mut Presence, &super::super::faults::Faults, f64);
+    fn holds(&self, ticket: u64) -> bool;
+    fn retire_hold(&mut self, ticket: u64);
+    fn log(&mut self, line: String);
+    fn can_lock(&self) -> bool;
+    fn presence_bound(&self) -> bool;
+    fn local_auth_status(&self) -> Json;
+    fn auth_substitute(&self) -> Option<Arc<Json>>;
+    fn permission_state(&self, name: &str) -> String;
+    fn strings_text(&self, key: &str) -> String;
+    fn store_check(&self) -> Json;
+    fn named_hold(&mut self, kind: &str, name: &str, args: &str, choices: &[&str]) -> u64;
+}
+
+impl<D: DataSource> PresenceHost for Runner<D> {
+    fn presence(&self) -> &Presence {
+        &self.extensions.presence
+    }
+
+    fn presence_mut(&mut self) -> &mut Presence {
+        &mut self.extensions.presence
+    }
+
+    fn pump_context(&mut self) -> (&mut Presence, &super::super::faults::Faults, f64) {
+        (&mut self.extensions.presence, &self.faults, self.now_ms)
+    }
+
+    fn holds(&self, ticket: u64) -> bool {
+        self.holds(ticket)
+    }
+
+    fn retire_hold(&mut self, ticket: u64) {
+        self.retire_hold(ticket);
+    }
+
+    fn log(&mut self, line: String) {
+        self.log(line);
+    }
+
+    fn can_lock(&self) -> bool {
+        self.can_lock()
+    }
+
+    fn presence_bound(&self) -> bool {
+        self.presence_bound()
+    }
+
+    fn local_auth_status(&self) -> Json {
+        self.local_auth_status()
+    }
+
+    fn auth_substitute(&self) -> Option<Arc<Json>> {
+        self.local_auth().map(|row| self.substitute(&row))
+    }
+
+    fn permission_state(&self, name: &str) -> String {
+        self.permission_state(name)
+    }
+
+    fn strings_text(&self, key: &str) -> String {
+        self.strings_text(key)
+    }
+
+    fn store_check(&self) -> Json {
+        self.store_check()
+    }
+
+    fn named_hold(&mut self, kind: &str, name: &str, args: &str, choices: &[&str]) -> u64 {
+        let ticket = self.hold(kind, None, args, choices, false);
+        if let Some(hold) = self.device_holds.iter_mut().find(|h| h.ticket == ticket) {
+            hold.name = format!("store.{name}");
+        }
+        ticket
+    }
+}
+
+impl dyn PresenceHost + '_ {
+    /// Run what the backend can run now, and act on what it asks.
+    fn pump_presence(&mut self) {
         let can_lock = self.can_lock();
-        let now_ms = self.now_ms;
         let (events, lines) = {
-            let faults = &self.faults;
-            let p = &mut self.extensions.presence;
-            let Some(backend) = p.backend.as_mut() else {
+            let (p, faults, now_ms) = self.pump_context();
+            let moves = p.moves;
+            let Some(records) = p.records_mut() else {
                 return;
             };
             let fail = |point: &str| faults.take(point);
             let hold = |point: &str| faults.holds(point);
-            let events = backend.pump(&Env {
+            let events = records.backend.pump(&Env {
                 can_lock,
-                moves: p.moves,
+                moves,
                 now_ms,
                 faults: Faults {
                     fail: &fail,
                     hold: &hold,
                 },
             });
-            (events, backend.take_log())
+            (events, records.backend.take_log())
         };
         for line in lines {
             self.log(line);
@@ -440,7 +584,11 @@ impl<D: DataSource> Runner<D> {
     }
 
     fn presence_done(&mut self, id: u64, done: Done) {
-        let Some(call) = self.extensions.presence.calls.remove(&id) else {
+        let Some(call) = self
+            .presence_mut()
+            .records_mut()
+            .and_then(|r| r.calls.remove(&id))
+        else {
             return;
         };
         let outcome = match &done {
@@ -450,7 +598,7 @@ impl<D: DataSource> Runner<D> {
             Done::Failed(code, _) => code.clone(),
         };
         self.log(format!("store {} {}: {outcome}", call.op, call.name));
-        self.extensions.presence.holds.retain(|(_, c, _)| *c != id);
+        self.presence_mut().holds.retain(|(_, c, _)| *c != id);
         call.slot.complete(response(&answer(&done)));
     }
 
@@ -459,14 +607,19 @@ impl<D: DataSource> Runner<D> {
     /// or a later bind would make is withdrawn and ends as cancelled, so the
     /// name is not held for an answer no one will give; one the platform is
     /// making ends when the platform answers.
-    pub(in crate::runner) fn presence_let_go(&mut self) {
-        let gone: Vec<u64> = (self.extensions.presence.calls.iter())
+    fn presence_let_go(&mut self) {
+        let Some(records) = self.presence().records() else {
+            return;
+        };
+        let gone: Vec<u64> = records
+            .calls
+            .iter()
             .filter(|(_, c)| c.ticket.is_some_and(|t| !self.holds(t)))
             .map(|(id, _)| *id)
             .collect();
         for &id in &gone {
-            let p = &mut self.extensions.presence;
-            let Some(call) = p.calls.remove(&id) else {
+            let p = self.presence_mut();
+            let Some(call) = p.records_mut().and_then(|r| r.calls.remove(&id)) else {
                 continue;
             };
             let holds: Vec<u64> = (p.holds.iter())
@@ -477,11 +630,13 @@ impl<D: DataSource> Runner<D> {
             let unasked = p.asks.iter().any(|a| a.id == id) || p.waiting.contains(&id);
             p.asks.retain(|a| a.id != id);
             p.waiting.retain(|w| *w != id);
-            if let Some(backend) = p.backend.as_mut() {
-                backend.cancel(id);
+            if let Some(records) = p.records_mut() {
+                records.backend.cancel(id);
                 if unasked || !holds.is_empty() {
                     let why = "the call was let go".to_owned();
-                    backend.checked(id, Checked::Failed("SYSTEM_CANCEL".into(), why));
+                    records
+                        .backend
+                        .checked(id, Checked::Failed("SYSTEM_CANCEL".into(), why));
                 }
             }
             for hold in holds {
@@ -504,7 +659,7 @@ impl<D: DataSource> Runner<D> {
         presence: &exact_grants::Presence,
         op: &'static str,
     ) {
-        let Some(call) = self.extensions.presence.calls.get(&id) else {
+        let Some(call) = self.presence().call(id) else {
             return;
         };
         let (origin, reason) = (call.origin, call.reason.clone());
@@ -512,18 +667,18 @@ impl<D: DataSource> Runner<D> {
             let checked = Checked::Failed("PERMISSION_DENIED".into(), "person-required".into());
             return self.presence_checked(id, checked);
         }
-        if self.extensions.presence.keystore.is_some() && !self.presence_bound() {
+        if self.presence().keystore.is_some() && !self.presence_bound() {
             self.log(format!(
                 "store {op} {name}: waits for the local-auth module"
             ));
-            self.extensions.presence.waiting.push(id);
+            self.presence_mut().waiting.push(id);
             return;
         }
         // The platform's own sheet: its permission and its refusals are the
         // platform's, and the host reads the item (D6, D13).
         if self.presence_bound() {
-            let p = &self.extensions.presence;
-            let generation = p.backend.as_ref().map_or(0, |b| b.generation(name));
+            let p = self.presence();
+            let generation = p.records().map_or(0, |r| r.backend.generation(name));
             let ask = PresenceAsk {
                 id,
                 name: name.to_owned(),
@@ -534,7 +689,7 @@ impl<D: DataSource> Runner<D> {
                 keystore: p.keystore.clone(),
             };
             self.log(format!("store {op} {name}: the platform's check"));
-            self.extensions.presence.asks.push(ask);
+            self.presence_mut().asks.push(ask);
             return;
         }
         let status = self.local_auth_status();
@@ -545,8 +700,7 @@ impl<D: DataSource> Runner<D> {
             );
             return self.presence_checked(id, checked);
         }
-        let permission = self.local_auth().and_then(|row| {
-            let sub = self.substitute(&row);
+        let permission = self.auth_substitute().and_then(|sub| {
             let name = sub["permission"]["name"].as_str()?.to_owned();
             let asks = sub["permission"]["asks"].as_object().cloned();
             Some((name, asks))
@@ -566,15 +720,13 @@ impl<D: DataSource> Runner<D> {
                 "policy": presence.line_words(), "reason": reason, "origin": origin.word() })
         };
         if state == "prompt" && asks {
-            let hold = self.hold(
+            let hold = self.named_hold(
                 "permission",
-                None,
+                name,
                 &args("local-auth").to_string(),
                 &["allow", "deny"],
-                false,
             );
-            self.name_hold(hold, name);
-            self.extensions.presence.holds.push((hold, id, true));
+            self.presence_mut().holds.push((hold, id, true));
             return;
         }
         if state == "denied" && biometric_only {
@@ -593,24 +745,19 @@ impl<D: DataSource> Runner<D> {
             }
         }
         let ticket = check["ticket"].as_str().unwrap_or("presence");
-        let hold = self.hold(ticket, None, &args(ticket).to_string(), &choices, false);
-        self.name_hold(hold, name);
-        self.extensions.presence.holds.push((hold, id, false));
-    }
-
-    fn name_hold(&mut self, hold: u64, name: &str) {
-        if let Some(h) = self.device_holds.iter_mut().find(|h| h.ticket == hold) {
-            h.name = format!("store.{name}");
-        }
+        let hold = self.named_hold(ticket, name, &args(ticket).to_string(), &choices);
+        self.presence_mut().holds.push((hold, id, false));
     }
 
     fn presence_checked(&mut self, id: u64, checked: Checked) {
-        if let Some(backend) = self.extensions.presence.backend.as_mut() {
-            backend.checked(id, checked);
+        if let Some(records) = self.presence_mut().records_mut() {
+            records.backend.checked(id, checked);
         }
         self.pump_presence();
     }
+}
 
+impl<D: DataSource> Runner<D> {
     /// The agent answered hold `hold`, already spent: a presence check's
     /// permission or the check itself.
     pub(in crate::runner) fn presence_answered(&mut self, hold: u64, answer: &HoldAnswer) {
@@ -640,7 +787,7 @@ impl<D: DataSource> Runner<D> {
                 }
             }
             // Asked again under the state the answer set.
-            let Some(call) = self.extensions.presence.calls.get(&id) else {
+            let Some(call) = self.extensions.presence.call(id) else {
                 return;
             };
             let name = call.name.clone();
@@ -684,12 +831,12 @@ impl<D: DataSource> Runner<D> {
     /// again where `has` or `locked` changed.
     pub(in crate::runner) fn adopt_presence(&mut self) {
         let can_lock = self.can_lock();
-        let Some(backend) = self.extensions.presence.backend.as_ref() else {
+        let Some(records) = self.extensions.presence.records() else {
             return;
         };
-        for (name, occupancy) in backend.occupancies() {
+        for (name, occupancy) in records.backend.occupancies() {
             self.store
-                .adopt_occupancy(&name, occupancy, || backend.plain_value(&name));
+                .adopt_occupancy(&name, occupancy, || records.backend.plain_value(&name));
         }
         self.store.set_presence_capable(can_lock);
     }
