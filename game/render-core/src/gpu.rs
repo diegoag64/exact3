@@ -678,6 +678,8 @@ impl Gpu {
                 false => Compare::GreaterEqual,
             },
             stencil: StencilState::default(),
+            bias_constant: 0,
+            bias_slope: Scalar::new(0.0),
         };
         let (mut attributes, mut offset) = (Vec::new(), 0);
         for (location, format) in pipeline.layout.iter().enumerate() {
@@ -707,7 +709,11 @@ impl Gpu {
             topology: Topology::TriangleList,
             strip_index: None,
             samples: SampleCount::One,
-            cull: Cull::None,
+            cull: if pipeline.cull_back {
+                Cull::Back
+            } else {
+                Cull::None
+            },
             front: FrontFace::Ccw,
         }
     }

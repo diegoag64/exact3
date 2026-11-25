@@ -273,7 +273,11 @@ impl WgpuDevice {
                         read_mask: s.stencil.read_mask,
                         write_mask: s.stencil.write_mask,
                     },
-                    bias: Default::default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: self.bias_constant(s),
+                        slope_scale: self.bias_slope(s),
+                        clamp: 0.0,
+                    },
                 }),
                 multisample: wgpu::MultisampleState {
                     count: cv::samples(d.samples),
@@ -498,5 +502,22 @@ impl crate::Resources {
                 self.pipelines.remove(&index);
             }
         }
+    }
+}
+
+impl WgpuDevice {
+    fn bias_constant(&self, state: &DepthState) -> i32 {
+        #[cfg(debug_assertions)]
+        if self.seed_bias {
+            return 0;
+        }
+        state.bias_constant
+    }
+    fn bias_slope(&self, state: &DepthState) -> f32 {
+        #[cfg(debug_assertions)]
+        if self.seed_bias {
+            return 0.0;
+        }
+        state.bias_slope.value()
     }
 }

@@ -40,6 +40,8 @@ pub trait Producer: 'static {
     /// records name them: writes wake those views, or every view for world records.
     /// Geometry is tracked by the scopes whose validated batches draw it.
     fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>);
+    /// Configures the scene before this view's looks are synchronized.
+    fn scene(&mut self, _view: ViewId, _linear: bool) {}
     #[doc(hidden)]
     fn schedule(
         &mut self,
@@ -135,6 +137,8 @@ pub struct Pipeline {
     /// Whether it draws into a [`crate::LINEAR_FORMAT`] target rather than one of
     /// [`crate::TARGET_FORMAT`].
     pub linear: bool,
+    /// Whether back-facing triangles are discarded.
+    pub cull_back: bool,
 }
 
 impl Pipeline {
@@ -154,6 +158,7 @@ impl Pipeline {
             depth_write: true,
             samples: Vec::new(),
             linear: false,
+            cull_back: false,
         }
     }
 
@@ -161,6 +166,12 @@ impl Pipeline {
     /// [`crate::PassTarget::Linear`].
     pub fn linear(mut self) -> Pipeline {
         self.linear = true;
+        self
+    }
+
+    /// Discards back faces, with counter-clockwise fronts.
+    pub fn cull_back(mut self) -> Self {
+        self.cull_back = true;
         self
     }
 
@@ -261,6 +272,7 @@ pub(crate) struct Registered {
     pub layers: Option<&'static crate::layers::LayerHooks>,
     pub geometry: Vec<Geometry>,
     pub pipelines: Vec<Pipeline>,
+    pub variants: Vec<(u32, u32)>,
     /// The passes it named; empty when it named none.
     pub passes: Vec<&'static str>,
     pub pixel: Option<(PixelInit, PixelConfig)>,
@@ -438,11 +450,36 @@ impl Registrar<'_> {
         PipelineId(self.registered.pipelines.len() as u32 - 1)
     }
 
+    /// Registers a pipeline for a declared target; refuses a colour format mismatch.
+    pub fn pipeline_for(&mut self, pipeline: Pipeline, target: crate::PassTarget) -> PipelineId {
+        if pipeline.role == Role::Color
+            && pipeline.linear != matches!(target, crate::PassTarget::Linear(..))
+        {
+            crate::refusal::pipeline_target(self.registered.name);
+        }
+        self.pipeline(pipeline)
+    }
+
+    /// Registers encoded and linear variants of one scene pipeline. The encoded
+    /// variant draws ordinary views; the linear variant draws lit scenes only.
+    pub fn scene_pipeline(&mut self, mut pipeline: Pipeline) -> PipelineId {
+        pipeline.linear = false;
+        let encoded = self.pipeline(pipeline.clone());
+        let linear = self.pipeline(pipeline.linear());
+        self.registered.variants.push((encoded.0, linear.0));
+        encoded
+    }
+
     /// The passes the producer is drawn in, by the names a schedule gives them
     /// ([`ScheduledPass::named`]). A producer that names none is drawn in every
     /// pass of a role it has a pipeline for.
     pub fn passes(&mut self, names: &[&'static str]) {
         self.registered.passes.extend(names);
+    }
+
+    /// Enables linear scenes and their encoded pass for this post producer.
+    pub fn lit(&mut self) {
+        self.registered.post = Some(&crate::post::LIT);
     }
 
     /// Declares that this producer's view-local records compose the frame's post
@@ -734,6 +771,10 @@ impl Records<'_> {
         let (payload, marked) = self.store.payloads.take(bytes, self.owner, self.renderer);
         self.counters.bytes_uploaded += marked;
         self.counters.payloads_written += 1;
+        #[cfg(debug_assertions)]
+        {
+            self.counters.payloads_live += 1;
+        }
         payload
     }
 
@@ -764,7 +805,13 @@ impl Records<'_> {
                 crate::refusal::live_payload(self.producer, payload.index, named);
             }
         }
+        #[cfg(debug_assertions)]
+        let live = self.store.payloads.named(payload).is_some();
         self.store.payloads.give(payload);
+        #[cfg(debug_assertions)]
+        {
+            self.counters.payloads_live -= u64::from(live);
+        }
     }
 
     /// The record of `part` of `owner`, if it has one.
@@ -929,6 +976,8 @@ impl Batch {
     }
 }
 
+pub(crate) type TargetFilter = fn(&Registered, u32, &ScheduledPass) -> Option<u32>;
+
 pub(crate) struct CheckedBatch {
     pub pipeline: u32,
     pub geometry: u32,
@@ -944,6 +993,7 @@ pub(crate) struct CheckedBatch {
 /// device command is reachable through it, and the core checks each batch against
 /// what the producer registered before it writes a command.
 pub struct Pass<'a> {
+    pub(crate) filter: Option<TargetFilter>,
     pub(crate) collected: Option<&'a mut Vec<CheckedBatch>>,
     pub(crate) store: &'a Store,
     pub(crate) scope: Scope,
@@ -996,7 +1046,7 @@ impl Pass<'_> {
     /// pipeline's layout, the range or the base vertex reaches past the geometry,
     /// or the pipeline samples a texture the pass does not declare it reads.
     /// Reporting counts draws without validating texture bindings.
-    pub fn draw(&mut self, batch: Batch) {
+    pub fn draw(&mut self, mut batch: Batch) {
         let (name, pass) = (self.registered.name, self.pass.name);
         if !self.unchecked && batch.geometry.2 != self.registered.renderer {
             crate::refusal::batch_renderer(name, pass);
@@ -1007,9 +1057,16 @@ impl Pass<'_> {
             .geometry
             .get(batch.geometry.0 as usize)
             .filter(|_| batch.geometry.1 == self.registered.owner);
-        let (Some(pipeline), Some(geometry)) = (pipeline, geometry) else {
+        let (Some(_), Some(geometry)) = (pipeline, geometry) else {
             crate::refusal::batch_unregistered(name, pass);
         };
+        if let Some(filter) = self.filter {
+            let Some(pipeline) = filter(self.registered, batch.pipeline.0, self.pass) else {
+                return;
+            };
+            batch.pipeline = PipelineId(pipeline);
+        }
+        let pipeline = &self.registered.pipelines[batch.pipeline.0 as usize];
         if pipeline.role != self.pass.role {
             crate::refusal::batch_role(
                 name,

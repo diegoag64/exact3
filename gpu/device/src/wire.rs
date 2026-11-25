@@ -1,6 +1,6 @@
 use crate::*;
 pub(crate) const FRAME_MAGIC: &[u8; 4] = b"EGPU";
-pub(crate) const FRAME_VERSION: u32 = 4;
+pub(crate) const FRAME_VERSION: u32 = 5;
 
 /// A malformed wire record; the context names the field type to repair.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,7 +214,7 @@ macro_rules! variants {
 pub(crate) use {named_cases, variant_cases};
 pub(crate) use {record, variants};
 
-/// Encodes every bit, including floating point payloads; schema version is three.
+/// Encodes every bit, including floating point payloads; schema version is five.
 pub fn encode(frame: &Frame) -> Vec<u8> {
     encode_inner(
         frame,

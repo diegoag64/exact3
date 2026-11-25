@@ -17,7 +17,8 @@
     "total": 219886,
     "grow": [
       {"bytes": 724, "for": "the pose sync copies a changed page's present runs as runs: 64,000 changed poses sync in about 0.42 of the time"},
-      {"bytes": 591, "for": "array textures in the device and the render core"}
+      {"bytes": 591, "for": "array textures in the device and the render core"},
+      {"bytes": 578, "for": "a view may ask for the scene in linear light; depth bias in the device and the frame wire at version 5"}
     ]
   },
   "lantern-field-stable": {
@@ -49,6 +50,8 @@
   },
   "belfry-stable": {
     "total": 321801,
-    "grow": []
+    "grow": [
+      {"bytes": 566, "for": "a view may ask for the scene in linear light; depth bias in the device and the frame wire at version 5"}
+    ]
   }
 }

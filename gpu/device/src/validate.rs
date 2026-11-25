@@ -470,6 +470,10 @@ impl Validator<'_> {
                 )?;
                 if let Some(depth) = &d.depth {
                     require(
+                        depth.bias_slope.value().is_finite(),
+                        "nonfinite depth bias; fix: supply a finite slope bias",
+                    )?;
+                    require(
                         depth.format == Format::Depth32Float
                             && depth.stencil == StencilState::default(),
                         "invalid depth/stencil format; fix: use Depth32Float with stencil disabled",

@@ -753,6 +753,7 @@ dependencies = [
  "exact-game-data",
  "exact-game-derive",
  "exact-game-drift",
+ "exact-game-mesh",
  "exact-game-render-core",
  "exact-gpu-device",
  "exact-gpu-wgpu",

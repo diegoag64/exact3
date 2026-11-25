@@ -327,6 +327,7 @@ pub struct ViewId(pub u32);
 /// camera. A test builds one by hand.
 #[derive(Default)]
 pub struct View {
+    linear_scene: Option<SceneCheck>,
     id: ViewId,
     size: Size,
     scale: f32,
@@ -342,7 +343,32 @@ pub struct View {
     fault: Option<tests::Fault>,
 }
 
+type SceneCheck = fn(bool, fn() -> !);
+
 impl View {
+    /// Requests a linear float scene, encoded by a registered post producer.
+    pub fn lit(mut self) -> Self {
+        self.linear_scene = Some(|supported, refuse| {
+            if !supported {
+                refuse();
+            }
+        });
+        self
+    }
+
+    /// Whether this view requests a linear float scene.
+    pub fn linear_scene(&self) -> bool {
+        self.linear_scene.is_some()
+    }
+
+    /// Checks an optional scene provider before the renderer consumes uploads.
+    #[doc(hidden)]
+    pub fn check_scene(&self, supported: bool, refuse: fn() -> !) {
+        if let Some(check) = self.linear_scene {
+            check(supported, refuse);
+        }
+    }
+
     /// The view `id`, of a size in points, at a number of pixels a point.
     pub fn new(id: ViewId, size: Size, scale: f32) -> View {
         View {

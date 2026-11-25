@@ -7,8 +7,8 @@
 
 #![forbid(unsafe_code)]
 
-use exact_game_core::data::Data;
-use exact_game_core::{components, Look, Owner, Tick, ViewTick};
+use exact_game_core::data::{Data, KeyMap};
+use exact_game_core::{components, Component, Look, Owner, Tick, ViewTick};
 use exact_game_derive::Data;
 use exact_game_render_core::{
     validate_shader, Batch, Changes, Draw, EffectReport, GeometryId, OrderedChange, Pass,
@@ -34,6 +34,12 @@ pub enum PostSeed {
     /// Every declaration, at any depth, is namespaced wherever its name is
     /// spelled, members and fields included.
     Unscoped,
+    /// Structural effect changes keep the cached schedule.
+    DepthRequirementIgnored,
+    /// Every view uses the producer's depth-sampling choice.
+    ProducerChoosesDepth,
+    /// Teardown removes records without returning their payloads.
+    PayloadFreeSkipped,
 }
 
 /// The values an effect function reads. Calls append fields in the record's
@@ -74,6 +80,8 @@ impl Parameters {
 /// registration (E0276): rename one.
 pub trait Effect: Look + Data {
     const NAME: &'static str;
+    /// Whether this effect reads scene depth.
+    const DEPTH: bool = false;
     const WGSL: &'static str;
     const FIELDS: &'static [SnippetField];
     fn parameters(&self, out: &mut Parameters);
@@ -300,6 +308,7 @@ impl Effect for ToneMap {
 }
 
 impl Effect for Outline {
+    const DEPTH: bool = true;
     const NAME: &'static str = "outline";
     const WGSL: &'static str = r#"fn effect(colour: vec4f, depth: vec4f, size: vec2f, point: vec2f, p: array<vec4f, 8>) -> vec4f {
     let edge = select(0.0, 1.0, depth.w > p[2].x && p[0].x > 0.0);
@@ -327,9 +336,11 @@ impl Effect for Outline {
 }
 
 struct Entry {
+    depth: bool,
     id: u64,
     name: &'static str,
     pipelines: Option<[PipelineId; 6]>,
+    scene_pipelines: Option<[PipelineId; 6]>,
     snippet: ShaderSnippet,
     look: fn(&mut Registrar<'_>),
     encode: fn(&ShaderSnippet, &OrderedChange<'_>, bool) -> Option<Vec<u8>>,
@@ -338,9 +349,11 @@ struct Entry {
 impl Entry {
     fn new<E: Effect>() -> Self {
         Self {
+            depth: E::DEPTH,
             id: E::ID,
             name: E::NAME,
             pipelines: None,
+            scene_pipelines: None,
             snippet: ShaderSnippet::new::<E>(E::NAME, E::WGSL, E::FIELDS),
             look: |r| r.look::<E>(),
             encode: |snippet, change, starts_over| {
@@ -388,29 +401,12 @@ impl Entry {
             true => self.snippet.assemble_seeded(format!("post_{number}")),
             _ => self.snippet.assemble(format!("post_{number}")),
         });
-        source.push_str(&shader_stage(number, &function));
-        // One pipeline for each source and each target format: an even index
-        // draws into the view, an odd one into a linear target.
-        self.pipelines = Some(std::array::from_fn(|n| {
-            let pipeline = Pipeline::new(Role::Color, "post_vertex", &[VertexFormat::Float32])
-                .fragment(format!("post_fragment_{number}"))
-                .depth_write(false)
-                .samples(0, SOURCES[n / 2], Sampled::Color)
-                .samples(1, "post.depth", Sampled::Depth);
-            r.pipeline(if n % 2 == 1 {
-                pipeline.linear()
-            } else {
-                pipeline
-            })
-        }));
+        source.push_str(&shader_stage::<true>(number, &function));
+        self.pipelines = Some(effect_pipelines::<true>(r, number));
     }
 
     fn bytes(&self, change: &OrderedChange<'_>, starts_over: bool) -> Option<Vec<u8>> {
         (self.encode)(&self.snippet, change, starts_over)
-    }
-
-    fn pipelines(&self) -> [PipelineId; 6] {
-        self.pipelines.expect("an effect registered")
     }
 
     fn report(&self, bytes: &[u8], phase: f32) -> EffectReport {
@@ -421,7 +417,39 @@ impl Entry {
     }
 }
 
-fn shader_stage(number: usize, function: &str) -> String {
+fn effect_pipelines<const DEPTH: bool>(r: &mut Registrar<'_>, number: usize) -> [PipelineId; 6] {
+    // Each source has an encoded target followed by a linear target.
+    std::array::from_fn(|n| {
+        let pipeline = Pipeline::new(Role::Color, "post_vertex", &[VertexFormat::Float32])
+            .fragment(format!("post_fragment_{number}"))
+            .depth_write(false)
+            .samples(0, SOURCES[n / 2], Sampled::Color);
+        let pipeline = if DEPTH {
+            pipeline.samples(1, "post.depth", Sampled::Depth)
+        } else {
+            pipeline
+        };
+        r.pipeline(if n % 2 == 1 {
+            pipeline.linear()
+        } else {
+            pipeline
+        })
+    })
+}
+
+fn shader_stage<const DEPTH: bool>(number: usize, function: &str) -> String {
+    let depth = if DEPTH {
+        r#"    let limit = vec2i(exact_globals.viewport) - vec2i(1);
+    let centre = textureLoad(post_depth, clamp(pixel, vec2i(0), limit), 0);
+    let left = textureLoad(post_depth, clamp(pixel - vec2i(i32(max(values[0].x, 1.0)), 0), vec2i(0), limit), 0);
+    let right = textureLoad(post_depth, clamp(pixel + vec2i(i32(max(values[0].x, 1.0)), 0), vec2i(0), limit), 0);
+    let up = textureLoad(post_depth, clamp(pixel - vec2i(0, i32(max(values[0].x, 1.0))), vec2i(0), limit), 0);
+    let down = textureLoad(post_depth, clamp(pixel + vec2i(0, i32(max(values[0].x, 1.0))), vec2i(0), limit), 0);
+    let edge = max(max(abs(centre - left), abs(centre - right)), max(abs(centre - up), abs(centre - down)));
+"#
+    } else {
+        "let centre = 0.0; let left = 0.0; let right = 0.0; let edge = 0.0;"
+    };
     format!(
         r#"
 @fragment fn post_fragment_{number}(in: PostVertex) -> @location(0) vec4f {{
@@ -433,14 +461,7 @@ fn shader_stage(number: usize, function: &str) -> String {
         values[i] = select(mix(raw.before[i], raw.now[i], exact_globals.phase), raw.before[i], step && exact_globals.phase < 1.0);
     }}
     let pixel = vec2i(at.xy);
-    let limit = vec2i(exact_globals.viewport) - vec2i(1);
-    let centre = textureLoad(post_depth, clamp(pixel, vec2i(0), limit), 0);
-    let left = textureLoad(post_depth, clamp(pixel - vec2i(i32(max(values[0].x, 1.0)), 0), vec2i(0), limit), 0);
-    let right = textureLoad(post_depth, clamp(pixel + vec2i(i32(max(values[0].x, 1.0)), 0), vec2i(0), limit), 0);
-    let up = textureLoad(post_depth, clamp(pixel - vec2i(0, i32(max(values[0].x, 1.0))), vec2i(0), limit), 0);
-    let down = textureLoad(post_depth, clamp(pixel + vec2i(0, i32(max(values[0].x, 1.0))), vec2i(0), limit), 0);
-    let edge = max(max(abs(centre - left), abs(centre - right)), max(abs(centre - up), abs(centre - down)));
-    let sampled = textureLoad(post_colour, pixel, 0);
+{depth}    let sampled = textureLoad(post_colour, pixel, 0);
     let linear = select(sampled, vec4f(post_srgb_to_linear(sampled.rgb), sampled.a), raw.stepped.y != 0u);
     let effected = {function}(linear, vec4f(centre, left, right, edge), exact_globals.viewport, at.xy / exact_globals.viewport, values);
     return select(effected, vec4f(post_linear_to_srgb(effected.rgb), effected.a), raw.stepped.z != 0u);
@@ -457,8 +478,10 @@ struct Active {
     transitioning: bool,
 }
 
+#[derive(Default)]
 struct ViewState {
-    id: exact_game_core::ViewId,
+    linear: bool,
+    retiring: bool,
     tick: Tick,
     active: Vec<Active>,
     scheduled: Option<(usize, [u32; 2], bool, bool)>,
@@ -467,8 +490,9 @@ struct ViewState {
 /// A producer containing the effects a game permits. `builtins` contains the four
 /// effects shipped by this crate; `effect` adds a game's own public effect type.
 pub struct Post {
+    lit: Option<&'static LitHooks>,
     entries: Vec<Entry>,
-    views: Vec<ViewState>,
+    views: KeyMap<u32, ViewState>,
     geometry: Option<GeometryId>,
     seed: Option<PostSeed>,
 }
@@ -476,11 +500,21 @@ pub struct Post {
 impl Post {
     pub fn new() -> Self {
         Self {
+            lit: None,
             entries: Vec::new(),
-            views: Vec::new(),
+            views: KeyMap::new(),
             geometry: None,
             seed: None,
         }
+    }
+
+    /// Enables float scenes for views that request them.
+    pub fn lit(mut self) -> Self {
+        self.lit = Some(&LIT);
+        if !self.entries.iter().any(|entry| entry.id == ToneMap::ID) {
+            self = self.effect::<ToneMap>();
+        }
+        self
     }
 
     /// Breaks one behaviour, for a check to refuse.
@@ -493,6 +527,13 @@ impl Post {
 
     fn seeded_with(&self, seed: PostSeed) -> bool {
         cfg!(debug_assertions) && self.seed == Some(seed)
+    }
+
+    fn state(&mut self, view: exact_game_core::ViewId) -> &mut ViewState {
+        if !self.views.contains_key(view.0) {
+            self.views.insert(view.0, ViewState::default());
+        }
+        self.views.get_mut(view.0).unwrap()
     }
 
     pub fn builtins() -> Self {
@@ -521,6 +562,12 @@ impl Default for Post {
 }
 
 impl Producer for Post {
+    fn scene(&mut self, view: exact_game_core::ViewId, linear: bool) {
+        if let Some(hooks) = self.lit {
+            (hooks.scene)(self, view, linear);
+        }
+    }
+
     fn register(&mut self, r: &mut Registrar<'_>) {
         r.name("post");
         r.post();
@@ -554,6 +601,9 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
         for (number, entry) in self.entries.iter_mut().enumerate() {
             entry.register(r, number, &mut source, seed);
         }
+        if let Some(hooks) = self.lit {
+            (hooks.register)(&mut self.entries, r, &mut source);
+        }
         validate_shader("post", &source);
         r.shader(source);
     }
@@ -562,18 +612,20 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
         let Some(view) = out.view() else {
             return;
         };
+        if self.views.get(view.0).is_some_and(|state| state.retiring) {
+            let state = self.views.remove(view.0).unwrap();
+            for active in state.active {
+                out.remove(&active.owner, active.entry as u32);
+                if !self.seeded_with(PostSeed::PayloadFreeSkipped) {
+                    out.free_payload(active.payload);
+                }
+            }
+            return;
+        }
+        let invalidate = !self.seeded_with(PostSeed::DepthRequirementIgnored);
         let transfers_kept = !self.seeded_with(PostSeed::TransfersDropped);
-        let state_at = self.views.iter().position(|state| state.id == view);
-        let state_at = state_at.unwrap_or_else(|| {
-            self.views.push(ViewState {
-                id: view,
-                tick: changes.tick(),
-                active: Vec::new(),
-                scheduled: None,
-            });
-            self.views.len() - 1
-        });
-        let state = &mut self.views[state_at];
+        self.state(view);
+        let state = self.views.get_mut(view.0).unwrap();
         if state.tick != changes.tick() {
             state.tick = changes.tick();
             for active in state
@@ -586,7 +638,7 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
                 active.transitioning = false;
             }
         }
-        let mut structural = false;
+        let mut structural = state.scheduled.is_none();
         for change in changes.ordered() {
             let (owner, look) = change.key();
             let Some(entry) = self.entries.iter().position(|entry| entry.id == look) else {
@@ -630,6 +682,12 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
             }
         }
         if structural {
+            if invalidate {
+                state.scheduled = None;
+            }
+            if let Some(hooks) = self.lit {
+                (hooks.sync)(state, &self.entries, out);
+            }
             exact_game_core::data::shared_sort_by_key(&mut state.active, |active| {
                 active
                     .owner
@@ -638,7 +696,10 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
             });
             let active_len = state.active.len();
             for (order, active) in state.active.iter_mut().enumerate() {
-                let flags = [u32::from(order == 0), u32::from(order + 1 == active_len)];
+                let flags = [
+                    u32::from(order == 0 && !state.linear),
+                    u32::from(order + 1 == active_len),
+                ];
                 for (offset, flag) in [4usize, 8].into_iter().zip(flags) {
                     active.bytes[offset + SLOTS * 32..offset + SLOTS * 32 + 4]
                         .copy_from_slice(&flag.to_le_bytes());
@@ -663,31 +724,36 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
         skipped: bool,
     ) -> Option<Vec<ScheduledPass>> {
         let narrow = self.seeded_with(PostSeed::NarrowTargets);
-        let state = self.views.iter_mut().find(|state| state.id == view)?;
+        let producer_depth = self.seeded_with(PostSeed::ProducerChoosesDepth);
+        let state = self.views.get_mut(view.0)?;
         let next = (state.active.len(), pixels, reversed, skipped);
         if state.scheduled == Some(next) {
             return None;
         }
         state.scheduled = Some(next);
-        Some(post_schedule(
-            state.active.len() as u32,
-            pixels,
-            reversed,
-            skipped,
-            narrow,
-        ))
+        Some(match self.lit {
+            Some(hooks) => (hooks.schedule)(state, &self.entries, narrow, producer_depth),
+            None => post_schedule::<false>(
+                state.active.len() as u32,
+                pixels,
+                reversed,
+                skipped,
+                narrow,
+                false,
+                true,
+            ),
+        })
     }
 
     fn view_moving(&self, view: exact_game_core::ViewId) -> bool {
         self.views
-            .iter()
-            .find(|state| state.id == view)
+            .get(view.0)
             .is_some_and(|state| state.active.iter().any(|active| active.transitioning))
     }
 
     fn forget_view(&mut self, view: exact_game_core::ViewId) {
-        if let Some(at) = self.views.iter().position(|state| state.id == view) {
-            self.views.remove(at);
+        if let Some(state) = self.views.get_mut(view.0) {
+            state.retiring = true;
         }
     }
 
@@ -695,17 +761,21 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
         let (Some(view), Some(order)) = (pass.view(), pass.post()) else {
             return;
         };
-        let Some(active) = self
-            .views
-            .iter()
-            .find(|state| state.id == view)
-            .and_then(|state| state.active.get(order as usize))
-        else {
+        let Some(state) = self.views.get(view.0) else {
+            return;
+        };
+        let Some(active) = state.active.get(order as usize) else {
             return;
         };
         let source = SOURCES.iter().position(|name| pass.reads(name));
         let linear = matches!(pass.target(), PassTarget::Linear(..));
-        let pipeline = self.entries[active.entry].pipelines()
+        let entry = &self.entries[active.entry];
+        let pipelines = if state.linear || self.seeded_with(PostSeed::ProducerChoosesDepth) {
+            entry.scene_pipelines.or(entry.pipelines)
+        } else {
+            entry.pipelines
+        };
+        let pipeline = pipelines.unwrap()
             [source.expect("an effect reads a post target") * 2 + usize::from(linear)];
         pass.draw(
             Batch::new(pipeline, self.geometry.expect("registered post geometry"))
@@ -721,12 +791,14 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
     }
 }
 
-fn post_schedule(
+fn post_schedule<const LIT: bool>(
     count: u32,
     pixels: [u32; 2],
     reversed: bool,
     skipped: bool,
     narrow: bool,
+    linear: bool,
+    depth: bool,
 ) -> Vec<ScheduledPass> {
     const READS: [&[&str]; 3] = [
         &["post.scene", "post.depth"],
@@ -737,16 +809,19 @@ fn post_schedule(
         return Vec::new();
     }
     let mut passes = Vec::with_capacity(count as usize + 2);
-    passes.push(
-        ScheduledPass::depth_only()
-            .named("post.depth")
-            .target(PassTarget::Depth("post.depth", pixels)),
-    );
-    passes.push(
-        ScheduledPass::color()
-            .named("post.scene")
-            .target(PassTarget::Color("post.scene", pixels)),
-    );
+    if !LIT || depth {
+        passes.push(
+            ScheduledPass::depth_only()
+                .named("post.depth")
+                .target(PassTarget::Depth("post.depth", pixels)),
+        );
+    }
+    let scene = if LIT && linear {
+        PassTarget::Linear("post.scene", pixels)
+    } else {
+        PassTarget::Color("post.scene", pixels)
+    };
+    passes.push(ScheduledPass::color().named("post.scene").target(scene));
     for n in 0..count as usize {
         // Effect n reads what effect n - 1 wrote, and writes `post.a` or `post.b`
         // in turn; the last writes the view.
@@ -759,7 +834,12 @@ fn post_schedule(
                 false => PassTarget::Linear(into, pixels),
             })
             .clear(None, true)
-            .reads(READS[if n == 0 { 0 } else { 1 + (n - 1) % 2 }])
+            .reads(if !LIT || depth {
+                READS[if n == 0 { 0 } else { 1 + (n - 1) % 2 }]
+            } else {
+                [&["post.scene"][..], &["post.a"], &["post.b"]]
+                    [if n == 0 { 0 } else { 1 + (n - 1) % 2 }]
+            })
             .effect(if reversed {
                 count - n as u32 - 1
             } else {
@@ -767,8 +847,85 @@ fn post_schedule(
             });
         passes.push(pass);
     }
+    if LIT && linear {
+        passes.push(
+            ScheduledPass::color()
+                .named("post.encoded")
+                .encoded_only()
+                .clear(None, false)
+                .depth_from(scene),
+        );
+    }
     passes
 }
+
+struct LitHooks {
+    register: fn(&mut [Entry], &mut Registrar<'_>, &mut String),
+    scene: fn(&mut Post, exact_game_core::ViewId, bool),
+    sync: fn(&mut ViewState, &[Entry], &mut Records<'_>),
+    schedule: fn(&ViewState, &[Entry], bool, bool) -> Vec<ScheduledPass>,
+}
+const LIT: LitHooks = LitHooks {
+    register: |entries, r, source| {
+        r.lit();
+        let count = entries.len();
+        for (number, entry) in entries.iter_mut().enumerate().filter(|(_, e)| !e.depth) {
+            let function = format!("post_{number}_effect");
+            let variant = count + number;
+            source.push_str(&shader_stage::<false>(variant, &function));
+            entry.scene_pipelines = Some(effect_pipelines::<false>(r, variant));
+        }
+    },
+    scene: |post, view, linear| {
+        let state = post.state(view);
+        if state.linear != linear {
+            state.linear = linear;
+            state.scheduled = None;
+        }
+    },
+    sync: |state, entries, out| {
+        let automatic = state
+            .active
+            .iter()
+            .position(|a| a.owner.ordered_ordinal("exact.post") == Some(u32::MAX));
+        if let Some(at) = automatic.filter(|_| !state.linear || state.active.len() > 1) {
+            let active = state.active.remove(at);
+            out.remove(&active.owner, active.entry as u32);
+            out.free_payload(active.payload);
+        }
+        if state.linear && state.active.is_empty() {
+            let entry = entries.iter().position(|e| e.id == ToneMap::ID).unwrap();
+            let bytes = encoded(
+                &entries[entry].snippet,
+                &ToneMap::default(),
+                &ToneMap::default(),
+            );
+            state.active.push(Active {
+                owner: Owner::Instance {
+                    scope: (u32::MAX, u32::MAX),
+                    key: b"\x0a\0\0\0exact.post\xff\xff\xff\xff".as_slice().into(),
+                },
+                entry,
+                payload: out.payload(&bytes),
+                bytes,
+                transitioning: false,
+            });
+        }
+    },
+    schedule: |state, entries, narrow, producer_depth| {
+        let (_, pixels, reversed, skipped) = state.scheduled.unwrap();
+        post_schedule::<true>(
+            state.active.len() as u32,
+            pixels,
+            reversed,
+            skipped,
+            narrow,
+            state.linear,
+            !(state.linear || producer_depth)
+                || state.active.iter().any(|a| entries[a.entry].depth),
+        )
+    },
+};
 
 #[cfg(test)]
 mod tests {

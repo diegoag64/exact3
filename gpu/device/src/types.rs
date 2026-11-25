@@ -215,7 +215,9 @@ record!(DepthState {
     format: Format,
     write: bool,
     compare: Compare,
-    stencil: StencilState
+    stencil: StencilState,
+    bias_constant: i32,
+    bias_slope: Scalar
 });
 record!(BindingLayout {
     binding: u32,

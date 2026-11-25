@@ -37,7 +37,7 @@ function read28(r){const n=r.length(),out=[];for(let i=0;i<n;i++)out.push(read29
 function read39(r){switch(r.u32()){case 0:return {tag:0,name:'Keep'};case 1:return {tag:1,name:'Zero'};case 2:return {tag:2,name:'Replace'};case 3:return {tag:3,name:'Invert'};case 4:return {tag:4,name:'IncrementClamp'};case 5:return {tag:5,name:'DecrementClamp'};case 6:return {tag:6,name:'IncrementWrap'};case 7:return {tag:7,name:'DecrementWrap'};default:r.fail('unknown wire tag');}}
 function read38(r){return {compare:read10(r),fail:read39(r),depth_fail:read39(r),pass:read39(r)};}
 function read37(r){return {front:read38(r),back:read38(r),read_mask:r.u32(),write_mask:r.u32()};}
-function read36(r){return {format:read4(r),write:r.bool(),compare:read10(r),stencil:read37(r)};}
+function read36(r){return {format:read4(r),write:r.bool(),compare:read10(r),stencil:read37(r),bias_constant:r.i32(),bias_slope:r.u32()};}
 function read35(r){return r.bool()?read36(r):null;}
 function read40(r){switch(r.u32()){case 0:return {tag:0,name:'PointList'};case 1:return {tag:1,name:'LineList'};case 2:return {tag:2,name:'LineStrip'};case 3:return {tag:3,name:'TriangleList'};case 4:return {tag:4,name:'TriangleStrip'};default:r.fail('unknown wire tag');}}
 function read42(r){switch(r.u32()){case 0:return {tag:0,name:'Uint16'};case 1:return {tag:1,name:'Uint32'};default:r.fail('unknown wire tag');}}
@@ -249,4 +249,4 @@ commandReaders[24]=ReadTexture;
 commandReaders[25]=Present;
 Object.freeze(commandReaders);
 export function readCommand(tag,r,s){const read=commandReaders[tag];if(!read)r.fail('unknown wire tag');return read(r,s); }
-export const frameMagic="EGPU",frameVersion=4;
+export const frameMagic="EGPU",frameVersion=5;

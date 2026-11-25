@@ -272,3 +272,21 @@ fn lifecycle_rest_retains_resize_and_recovery_state() {
         }
     );
 }
+
+#[test]
+fn a_pipeline_recording_of_version_four_is_refused() {
+    let digits: String = include_str!("../../ring/tests/frame-v4.hex")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let bytes: Vec<_> = (0..digits.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&digits[at..at + 2], 16).unwrap())
+        .collect();
+    let end = bytes[8..]
+        .windows(8)
+        .position(|w| w == &bytes[..8])
+        .unwrap()
+        + 8;
+    assert_eq!(decode(&bytes[..end]), Err(DecodeError("magic or version")));
+}

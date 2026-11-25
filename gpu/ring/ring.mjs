@@ -330,7 +330,7 @@ export class RingDevice {
         layout:get('PipelineLayout',d.layout),
         vertex:{module:get('ShaderModule',d.shader),entryPoint:text(d.vertex_entry),buffers:d.vertices.map(v=>({arrayStride:number(v.stride),stepMode:choice(v.step),attributes:v.attributes.map(a=>({format:a.format.name.toLowerCase(),offset:number(a.offset),shaderLocation:a.location}))}))},
         fragment:d.fragment_entry?{module:get('ShaderModule',d.shader),entryPoint:text(d.fragment_entry),targets:d.targets.map(t=>({format:format(t.format),writeMask:t.write_mask,blend:t.blend?{color:blend(t.blend.color),alpha:blend(t.blend.alpha)}:undefined}))}:undefined,
-        depthStencil:d.depth?{format:format(d.depth.format),depthWriteEnabled:d.depth.write,depthCompare:choice(d.depth.compare),stencilFront:stencil(d.depth.stencil.front),stencilBack:stencil(d.depth.stencil.back),stencilReadMask:d.depth.stencil.read_mask,stencilWriteMask:d.depth.stencil.write_mask}:undefined,
+        depthStencil:d.depth?{format:format(d.depth.format),depthWriteEnabled:d.depth.write,depthCompare:choice(d.depth.compare),depthBias:d.depth.bias_constant,depthBiasSlopeScale:scalar(d.depth.bias_slope),stencilFront:stencil(d.depth.stencil.front),stencilBack:stencil(d.depth.stencil.back),stencilReadMask:d.depth.stencil.read_mask,stencilWriteMask:d.depth.stencil.write_mask}:undefined,
         primitive:{topology:choice(d.topology),stripIndexFormat:d.strip_index?choice(d.strip_index):undefined,cullMode:choice(d.cull),frontFace:choice(d.front)},multisample:{count:d.samples.tag},
       });
       default:fail('creation command');

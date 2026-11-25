@@ -8,7 +8,9 @@ use exact_game_core::{Sim, View, ViewId};
 use exact_gpu_device::{Frame, PresentTarget};
 
 pub(crate) struct PostHooks {
-    pub check: fn(&Renderer, &Sim, &View, &mut Seat) -> (bool, bool),
+    pub draw: fn(&mut Renderer, &Sim, &View, f32, PresentTarget, &[ScheduledPass]) -> Frame,
+    pub filter: Option<crate::producer::TargetFilter>,
+    pub check: fn(&mut Renderer, &Sim, &View, &mut Seat) -> (bool, bool),
     pub schedule: fn(&mut Renderer, ViewId, &mut Seat),
     pub frame: fn(&mut Renderer, &Sim, &View, f32, PresentTarget) -> Frame,
     pub prepare: fn(&mut Renderer, &mut Writer, ViewId, &[ScheduledPass]),
@@ -16,6 +18,8 @@ pub(crate) struct PostHooks {
 }
 
 pub(crate) const HOOKS: PostHooks = PostHooks {
+    draw: Renderer::frame_with::<false>,
+    filter: None,
     check,
     schedule,
     frame,
@@ -23,7 +27,47 @@ pub(crate) const HOOKS: PostHooks = PostHooks {
     forget,
 };
 
-fn check(renderer: &Renderer, sim: &Sim, view: &View, seat: &mut Seat) -> (bool, bool) {
+pub(crate) const LIT: PostHooks = PostHooks {
+    draw: Renderer::frame_with::<true>,
+    filter: Some(matches_target),
+    check: |renderer, sim, view, seat| {
+        let configured = seat.linear_scene != Some(view.linear_scene());
+        if configured {
+            let post = renderer.post.unwrap().0;
+            renderer.slots[post]
+                .producer
+                .scene(view.id(), view.linear_scene());
+            seat.linear_scene = Some(view.linear_scene());
+        }
+        let (reset, changed) = check(renderer, sim, view, seat);
+        (reset || configured, changed || configured)
+    },
+    ..HOOKS
+};
+fn matches_target(
+    registered: &crate::producer::Registered,
+    mut id: u32,
+    pass: &ScheduledPass,
+) -> Option<u32> {
+    if let Some((_, linear)) = registered
+        .variants
+        .iter()
+        .find(|(encoded, _)| *encoded == id)
+    {
+        if pass.encoded_only {
+            return None;
+        }
+        if matches!(pass.target, crate::PassTarget::Linear(..)) {
+            id = *linear;
+        }
+    }
+    let pipeline = registered.pipelines.get(id as usize)?;
+    (pipeline.role == crate::Role::DepthOnly
+        || pipeline.linear == matches!(pass.target, crate::PassTarget::Linear(..)))
+    .then_some(id)
+}
+
+fn check(renderer: &mut Renderer, sim: &Sim, view: &View, seat: &mut Seat) -> (bool, bool) {
     let looks = view.looks();
     let reset = seat.presentation.as_ref() != view.presentation_generation();
     let changed = seat
@@ -74,7 +118,7 @@ fn frame(
     } else {
         &schedule
     };
-    let frame = renderer.frame_scheduled(sim, view, phase, target, passes);
+    let frame = (renderer.post.unwrap().1.draw)(renderer, sim, view, phase, target, passes);
     renderer.seats.get_mut(ViewKey(id)).unwrap().schedule = schedule;
     frame
 }

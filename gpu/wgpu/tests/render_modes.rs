@@ -69,6 +69,8 @@ fn frame(samples: SampleCount, depth_only: bool, strip: bool) -> Frame {
             write: true,
             compare: Compare::GreaterEqual,
             stencil: StencilState::default(),
+            bias_constant: 0,
+            bias_slope: Scalar::new(0.0),
         }),
         topology: if strip {
             Topology::TriangleStrip
@@ -188,7 +190,14 @@ fn frame(samples: SampleCount, depth_only: bool, strip: bool) -> Frame {
     Frame { commands, bytes }
 }
 fn read(frame: &Frame) -> Vec<u8> {
+    read_seeded(frame, false)
+}
+fn read_seeded(frame: &Frame, _seed: bool) -> Vec<u8> {
     let mut device = pollster::block_on(WgpuDevice::new(Capabilities::default())).unwrap();
+    #[cfg(debug_assertions)]
+    if _seed {
+        device.seed_depth_bias();
+    }
     device.submit(SubmissionId(11), frame);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
@@ -315,4 +324,63 @@ fn seeded_nonindexed_draw_declares_strip_index() {
             .reason
             .contains("strip index")
     );
+}
+
+fn biased(constant: i32, slope: f32) -> Frame {
+    let mut f = frame(SampleCount::One, true, false);
+    let shader = String::from_utf8(f.bytes.clone()).unwrap();
+    let at = shader.find("return vec4f(p[i], 0.25, 1);").unwrap();
+    // The same-length expression gives dz/dx = 1/4 in an eight-pixel target.
+    f.bytes[at..at + 28].copy_from_slice(b"return vec4f(p[i],p[i].x,1);");
+    for command in &mut f.commands {
+        if let Command::CreateRenderPipeline(h, d) = command
+            && h.index == 0
+        {
+            set_bias(d.depth.as_mut().unwrap(), constant, slope);
+        }
+    }
+    f
+}
+fn set_bias(depth: &mut DepthState, constant: i32, slope: f32) {
+    depth.bias_constant = constant;
+    depth.bias_slope = Scalar::new(slope);
+}
+#[test]
+fn depth_bias_moves_a_sloped_surface_through_the_depth_test() {
+    if let Ok(path) = std::env::var("BIAS_RECORD") {
+        let frames = [(0, 0.0), (0, 1.0), (16_777_216, 0.0)]
+            .map(|(constant, slope)| {
+                encode(&biased(constant, slope))
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            })
+            .join("\n");
+        std::fs::write(path, frames).unwrap();
+    }
+    assert_eq!(&read(&biased(0, 1.0))[24..28], &[255, 0, 0, 255]);
+    assert_eq!(&read(&biased(16_777_216, 0.0))[24..28], &[255, 0, 0, 255]);
+    assert_eq!(&read(&biased(0, 0.0))[24..28], &[0, 0, 255, 255]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_executor_dropping_depth_bias_is_refused() {
+    for (constant, slope) in [(0, 1.0), (16_777_216, 0.0)] {
+        assert_ne!(
+            &read_seeded(&biased(constant, slope), true)[24..28],
+            &[255, 0, 0, 255]
+        );
+    }
+}
+#[test]
+fn hostile_depth_bias_is_refused_before_execution() {
+    for slope in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let refusal = validate(
+            &biased(0, slope),
+            &ResourceTable::new(1, Capabilities::default()),
+        )
+        .unwrap_err();
+        assert!(refusal.reason.contains("nonfinite depth bias"));
+    }
 }

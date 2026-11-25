@@ -70,6 +70,9 @@ macro_rules! refusals {
 }
 
 refusals! {
+    pipeline_target(name: &'static str) = "E0214": "producer `{name}` declares a pipeline for the wrong target: match Pipeline::linear to the target format";
+    shared_depth(name: &'static str) = "E0215": "pass `{name}` cannot load its shared depth: declare an earlier source of the same size and preserve its depth until this pass";
+    lit_missing() = "E0216": "a lit view has no capable post producer: register Post::lit before drawing the view";
     pose_rule() = "E0220": "pose ordering requires a rule; fix: call Registrar::pose_order before setting a subscribed record";
     pose_key() = "E0221": "pose ordering returned u64::MAX; fix: return a lower sort key";
     geometry_vertices(name: &'static str, bytes: usize, stride: usize) = "E0222": "`{name}` registered geometry of {bytes} bytes of vertices of {stride} bytes each: pass whole vertices of the layout, and at least one";

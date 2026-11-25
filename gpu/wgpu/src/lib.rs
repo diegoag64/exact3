@@ -73,6 +73,8 @@ pub struct WgpuDevice {
     #[cfg(debug_assertions)]
     seed_layers: u8,
     #[cfg(debug_assertions)]
+    seed_bias: bool,
+    #[cfg(debug_assertions)]
     fail_recovery: bool,
     lost: bool,
     simulated: bool,
@@ -144,6 +146,8 @@ impl WgpuDevice {
             reverse_queue: false,
             #[cfg(debug_assertions)]
             seed_layers: 0,
+            #[cfg(debug_assertions)]
+            seed_bias: false,
             #[cfg(debug_assertions)]
             fail_recovery: false,
             lost: false,
@@ -269,6 +273,10 @@ impl WgpuDevice {
     #[cfg(debug_assertions)]
     pub fn seed_layers(&mut self, seed: u8) {
         self.seed_layers = seed;
+    }
+    #[cfg(debug_assertions)]
+    pub fn seed_depth_bias(&mut self) {
+        self.seed_bias = true;
     }
     #[cfg(debug_assertions)]
     pub fn seed_queue_order(&mut self) {

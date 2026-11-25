@@ -181,6 +181,8 @@ struct Out { @builtin(position) position: vec4f, @location(0) color: vec4f }
                     write: true,
                     compare: Compare::GreaterEqual,
                     stencil: StencilState::default(),
+                    bias_constant: 0,
+                    bias_slope: Scalar::new(0.0),
                 }),
                 topology: Topology::TriangleList,
                 strip_index: None,

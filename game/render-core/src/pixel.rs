@@ -190,6 +190,8 @@ impl PixelRuntime {
                     write: false,
                     compare: Compare::Always,
                     stencil: StencilState::default(),
+                    bias_constant: 0,
+                    bias_slope: Scalar::new(0.0),
                 }),
                 topology: Topology::TriangleList,
                 strip_index: None,

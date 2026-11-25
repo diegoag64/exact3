@@ -12,8 +12,13 @@ exact-game-derive.workspace = true
 exact-game-render-core.workspace = true
 
 [dev-dependencies]
+exact-game-mesh.workspace = true
 exact-game-2d.workspace = true
 exact-game-drift.workspace = true
 exact-gpu-device.workspace = true
 exact-gpu-wgpu.workspace = true
 pollster.workspace = true
+
+[[example]]
+name = "lit_wasm"
+crate-type = ["cdylib"]

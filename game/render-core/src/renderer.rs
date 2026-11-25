@@ -53,6 +53,9 @@ pub struct RenderCounters {
     pub records_removed: u64,
     /// Payload records producers allocated or rewrote.
     pub payloads_written: u64,
+    /// Payload allocations still held by producers, in development builds.
+    #[cfg(debug_assertions)]
+    pub payloads_live: u64,
     /// Bytes frames wrote to buffers and textures: what syncs marked, what a frame
     /// that makes or grows a buffer writes whole, and each pass's uniforms.
     pub frame_bytes: u64,
@@ -233,6 +236,7 @@ pub(crate) struct Seat {
     /// The bytes the view's last frame wrote, reserved for its next.
     pub arena: usize,
     pub schedule: Vec<crate::ScheduledPass>,
+    pub linear_scene: Option<bool>,
 }
 
 /// Turns one world's changed poses and looks into frames of device commands. It is

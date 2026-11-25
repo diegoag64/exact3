@@ -28,7 +28,7 @@ fn drift() -> Sim {
 // 1. A frame is a function of the drive.
 
 /// The encoded frame of the fixture after 60 ticks at phase 1, each tick drawn.
-const PINNED: u64 = 0xef15_0329_07a9_d734;
+const PINNED: u64 = 0xcef3_79d6_01f7_dc53;
 
 /// Drives the fixture `ticks` ticks, drawing each at two phases. Returns every
 /// frame, encoded, having checked that a device accepts each.
@@ -68,6 +68,15 @@ fn a_frame_is_a_function_of_the_drive(fault: Option<RenderFault>) -> Check {
         "ENCODED FRAME BYTES AT TICK 60: {} at phase 0.5, {} at phase 1",
         first.len(),
         last.len()
+    );
+    let mut previous = last.clone();
+    previous[4..8].copy_from_slice(&4u32.to_le_bytes());
+    let end = previous.len() - 8;
+    let checksum = digest(&previous[..end]);
+    previous[end..].copy_from_slice(&checksum.to_le_bytes());
+    ensure!(
+        digest(&previous) == 0xef15_0329_07a9_d734,
+        "version normalization changed the previous pin"
     );
     let last = digest(last);
     ensure!(

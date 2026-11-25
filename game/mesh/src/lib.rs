@@ -143,6 +143,7 @@ struct Held {
 /// The producer that draws [`Mesh`] looks.
 #[derive(Default)]
 pub struct Meshes {
+    linear: bool,
     models: Vec<Held>,
     /// What it registered: the colour pipeline, the depth-only one, and every
     /// model's geometry.
@@ -179,6 +180,12 @@ impl Meshes {
     /// A producer with no model.
     pub fn new() -> Meshes {
         Meshes::default()
+    }
+
+    /// Interprets mesh colours as linear light and draws into float scene targets.
+    pub fn linear(mut self) -> Self {
+        self.linear = true;
+        self
     }
 
     /// Gives the producer a model, before it is added to a renderer. Models are
@@ -301,8 +308,13 @@ impl Producer for Meshes {
         );
         let geometry = r.geometry(&VERTEX, vertices, Some(indices));
         let colour = Pipeline::new(Role::Color, "mesh_vertex", &VERTEX).fragment("mesh_fragment");
+        let colour = if self.linear {
+            r.scene_pipeline(colour)
+        } else {
+            r.pipeline(colour)
+        };
         let depth = Pipeline::new(Role::DepthOnly, "mesh_vertex", &VERTEX);
-        self.drawn = Some(([r.pipeline(colour), r.pipeline(depth)], geometry));
+        self.drawn = Some(([colour, r.pipeline(depth)], geometry));
     }
 
     fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
