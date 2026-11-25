@@ -3,8 +3,8 @@
 # Input-free construction excludes the scroll and clock roots.
 # The shared list-maximum code in 03bfc8d0 fits inside both recorded totals.
 [images]
-executable_bytes = 4383896 # why: kernel layout, keyed admission, the posted record, the focus orders, dialog commands and the timer index since these rows were last recorded
-bundle_bytes = 4388999 # why: kernel layout, keyed admission, the posted record, the focus orders, dialog commands and the timer index since these rows were last recorded
+executable_bytes = 4334744 # why: Installing a presence backend supplies the clock pump and the retirement as function pointers, so a product that installs none links no backend: Notes, Images and List are three 16 KB pages smaller (about 45 KB of presence code each), Hello and Navigation one page smaller. Small per-crate movements under 150 B follow the changed inlining.
+bundle_bytes = 4339847 # why: Installing a presence backend supplies the clock pump and the retirement as function pointers, so a product that installs none links no backend: Notes, Images and List are three 16 KB pages smaller (about 45 KB of presence code each), Hello and Navigation one page smaller. Small per-crate movements under 150 B follow the changed inlining.
 [images-control]
-executable_bytes = 4176184 # why: kernel layout, keyed admission, the posted record, the focus orders, dialog commands and the timer index since these rows were last recorded
-bundle_bytes = 4179892 # why: kernel layout, keyed admission, the posted record, the focus orders, dialog commands and the timer index since these rows were last recorded
+executable_bytes = 4127032 # why: Installing a presence backend supplies the clock pump and the retirement as function pointers, so a product that installs none links no backend: Notes, Images and List are three 16 KB pages smaller (about 45 KB of presence code each), Hello and Navigation one page smaller. Small per-crate movements under 150 B follow the changed inlining.
+bundle_bytes = 4130740 # why: Installing a presence backend supplies the clock pump and the retirement as function pointers, so a product that installs none links no backend: Notes, Images and List are three 16 KB pages smaller (about 45 KB of presence code each), Hello and Navigation one page smaller. Small per-crate movements under 150 B follow the changed inlining.

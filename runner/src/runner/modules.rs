@@ -1393,7 +1393,7 @@ impl<D: DataSource> Runner<D> {
         self.dispose_dropped();
         self.cancel_let_go();
         self.let_go_data_calls();
-        if let Some(retire) = self.extensions.presence.retirement {
+        if let Some(retire) = self.presence_retirement {
             retire(self);
         }
         self.prune_origins();

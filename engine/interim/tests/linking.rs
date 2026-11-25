@@ -5,7 +5,24 @@ use std::{
     process::{Command, Stdio},
 };
 fn symbols(path: &Path) -> String {
-    let out = Command::new("nm").arg(path).output().unwrap();
+    symbol_output(Command::new("nm").arg(path))
+}
+
+fn demangled_symbols(path: &Path) -> String {
+    let mut nm = if std::env::consts::OS == "macos" {
+        let mut nm = Command::new("xcrun");
+        nm.args(["llvm-nm", "--demangle"]);
+        nm
+    } else {
+        let mut nm = Command::new("nm");
+        nm.arg("--demangle=rust");
+        nm
+    };
+    symbol_output(nm.arg(path))
+}
+
+fn symbol_output(command: &mut Command) -> String {
+    let out = command.output().unwrap();
     assert!(
         out.status.success(),
         "{}",
@@ -125,6 +142,51 @@ fn the_link_check_refuses_presence_code_and_btrees_over_presence_records() {
     assert!(linked_presence("t exact_runner8presence9Occupancy4word").is_empty());
 }
 
+const PRESENCE_STATE: &[&str] = &[
+    // The store reads the presence policy off each secret.keep declaration at boot.
+    "exact_grants::presence::line_presence",
+    // The grant reader checks the words of a declared policy.
+    "exact_grants::presence::presence_words",
+    // The grant reader maps a policy word to the stored policy value.
+    "<exact_grants::presence::Policy>::from_word",
+    // The grant reader names valid policy words in a refusal.
+    "<exact_grants::presence::Policy>::word",
+    // The store drops the parsed grant policies with the other store metadata.
+    "<alloc::vec::Vec<(alloc::string::String, exact_grants::presence::Presence)> as core::ops::drop::Drop>::drop",
+];
+
+fn presence_symbols(symbols: &str) -> Vec<&str> {
+    symbols
+        .lines()
+        .filter_map(|line| {
+            let (first, rest) = line.trim_start().split_once(char::is_whitespace)?;
+            let rest = rest.trim_start();
+            let name = if first.len() == 1 {
+                rest
+            } else {
+                rest.split_once(char::is_whitespace)?.1.trim_start()
+            };
+            let name = name.rsplit_once("::h").map_or(name, |(base, hash)| {
+                if hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    base
+                } else {
+                    name
+                }
+            });
+            ((name.contains("presence") || name.contains("Presence"))
+                && !PRESENCE_STATE.contains(&name))
+            .then_some(name)
+        })
+        .collect()
+}
+
+#[test]
+fn the_core_presence_check_refuses_adapter_methods() {
+    let adapter = "<exact_runner::runner::Runner<D> as exact_runner::runner::modules::presence::PresenceHost>::store_check";
+    let sample = format!("1234 t {adapter}\n1235 T exact_runner::runner::Runner::slot");
+    assert_eq!(presence_symbols(&sample), [adapter]);
+}
+
 fn stripped_bytes(binary: &Path, into: &Path) -> u64 {
     std::fs::copy(binary, into).unwrap();
     let mut strip = if cfg!(target_os = "macos") {
@@ -151,6 +213,104 @@ fn cargo_at(root: &Path, target: &Path, canvas: bool) -> Command {
         .env_remove("RUSTFLAGS")
         .env("CARGO_ENCODED_RUSTFLAGS", flags);
     cargo
+}
+
+#[test]
+#[ignore = "builds and measures optimized presence and clock products"]
+fn presence_links_only_when_a_backend_is_installed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let target = scratch_parent(&root);
+    let mut cargo = cargo_at(&root, &target, false);
+    cargo.args([
+        "build",
+        "-p",
+        "exact-engine-interim",
+        "--release",
+        "--config",
+        "profile.release.lto=\"fat\"",
+        "--config",
+        "profile.release.opt-level=\"z\"",
+        "--config",
+        "profile.release.strip=false",
+    ]);
+    for package in ["exact-kernel", "exact-runner", "taffy"] {
+        cargo.args([
+            "--config",
+            &format!("profile.release.package.{package}.opt-level=3"),
+        ]);
+    }
+    let plans = [
+        (
+            "core-host",
+            contract::compile_path_mapped(&root.join("apps/hello/app.contract"))
+                .unwrap()
+                .0,
+        ),
+        (
+            "opaque-core",
+            contract::compile(include_str!("fixtures/opaque_core.contract")).unwrap(),
+        ),
+        (
+            "clock-host",
+            contract::compile(
+                "component App\n  state count = 0\n  action add\n    count = count + 1\n  task tick mount\n    after(10, add)\n  view\n    text `${count}`\n",
+            )
+            .unwrap(),
+        ),
+        (
+            "presence-host",
+            contract::compile(
+                "component App\n  state count = 0\n  action add\n    count = count + 1\n  view\n    button \"Add\" press=add testId=\"add\"\n",
+            )
+            .unwrap(),
+        ),
+    ];
+    for (name, _) in &plans {
+        cargo.args(["--example", name]);
+    }
+    let binaries = tools::artifacts(&mut cargo);
+    let output = tempfile::tempdir().unwrap();
+    let mut errors = Vec::new();
+    for (name, plan) in plans {
+        let binary = &binaries[name];
+        let delivered = output.path().join(format!("{name}.plan"));
+        std::fs::write(&delivered, plan.encode()).unwrap();
+        let result = Command::new(binary).arg(delivered).output().unwrap();
+        if !result.status.success() {
+            errors.push(format!(
+                "{name} failed its plan: {}",
+                String::from_utf8_lossy(&result.stderr)
+            ));
+        }
+        let stripped = stripped_bytes(binary, &output.path().join(name));
+        let text = text_bytes(binary);
+        println!("{name}: {stripped} stripped bytes, {text} .text bytes");
+        let seen = demangled_symbols(binary);
+        match name {
+            "presence-host" => {
+                if !seen.contains("<exact_runner::presence::Backend>::step") {
+                    errors.push(format!("{name} did not link the selected backend"));
+                }
+            }
+            "clock-host" => {
+                let mangled = symbols(binary);
+                let linked = linked_presence(&mangled);
+                if !linked.is_empty() {
+                    errors.push(format!("{name} links presence backend code: {linked:?}"));
+                }
+            }
+            _ => {
+                let linked = presence_symbols(&seen);
+                if !linked.is_empty() {
+                    errors.push(format!("{name} links presence symbols: {linked:?}"));
+                }
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
 /// The hourly tier refuses a nested build whose output directory is outside the row's own.
@@ -343,7 +503,7 @@ const BINDINGS: &[&str] = &[
     "LiveCoverage7permits",
 ];
 
-fn section_bytes(binary: &Path) -> u64 {
+fn sections(binary: &Path) -> Vec<(String, u64)> {
     let mac = std::env::consts::OS == "macos";
     let mut dump = if mac {
         let mut dump = Command::new("xcrun");
@@ -360,18 +520,29 @@ fn section_bytes(binary: &Path) -> u64 {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let total = String::from_utf8(output.stdout)
+    String::from_utf8(output.stdout)
         .unwrap()
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
             fields.next()?.parse::<usize>().ok()?;
-            fields.next()?;
-            u64::from_str_radix(fields.next()?, 16).ok()
+            let name = fields.next()?.to_owned();
+            Some((name, u64::from_str_radix(fields.next()?, 16).ok()?))
         })
-        .sum();
+        .collect()
+}
+
+fn section_bytes(binary: &Path) -> u64 {
+    let total = sections(binary).into_iter().map(|(_, bytes)| bytes).sum();
     assert!(total > 0, "no section sizes for {}", binary.display());
     total
+}
+
+fn text_bytes(binary: &Path) -> u64 {
+    sections(binary)
+        .into_iter()
+        .find_map(|(name, bytes)| matches!(name.as_str(), ".text" | "__text").then_some(bytes))
+        .expect("the linked program has a text section")
 }
 
 #[test]

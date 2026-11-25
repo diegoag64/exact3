@@ -31,9 +31,6 @@ use std::sync::Arc;
 pub(in crate::runner) struct Presence {
     // Drop the installed records through their carrier, so core links neither tree.
     installed: Option<Box<dyn Installed>>,
-    /// Installing a backend supplies this hook. The base product leaves it empty
-    /// so module retirement does not link the presence backend.
-    pub(super) retirement: Option<fn(&mut dyn PresenceHost)>,
     /// The host keeps locked secrets: its boot snapshot said so.
     capable: bool,
     /// The data source is ready: a pending move may run (D4).
@@ -43,8 +40,6 @@ pub(in crate::runner) struct Presence {
     /// The agent's tickets for checks: hold, call, and whether it is the
     /// permission's.
     holds: Vec<(u64, u64, bool)>,
-    /// Checks the host's platform makes, for the host to take.
-    asks: Vec<PresenceAsk>,
     /// Where the platform's keystore keeps the items (Apple: the keychain
     /// service), when the vault is it rather than the agent's store: the
     /// host reads an item itself after its check.
@@ -117,6 +112,8 @@ struct Records {
     backend: Backend,
     /// Calls the backend runs, by id.
     calls: BTreeMap<u64, Call>,
+    /// Checks the host's platform makes, for the host to take.
+    asks: Vec<PresenceAsk>,
     next: u64,
 }
 
@@ -176,10 +173,12 @@ impl<D: DataSource> Runner<D> {
             p.installed = Some(Box::new(Records {
                 backend,
                 calls: BTreeMap::new(),
+                asks: Vec::new(),
                 next: 0,
             }));
         }
-        p.retirement = Some(|host| host.presence_let_go());
+        self.presence_clock = Some(Self::advance_presence);
+        self.presence_retirement = Some(Self::presence_let_go);
         self.pump_presence();
     }
 
@@ -264,7 +263,10 @@ impl<D: DataSource> Runner<D> {
 
     /// The checks the host's platform makes, since the last take.
     pub fn take_presence_asks(&mut self) -> Vec<PresenceAsk> {
-        std::mem::take(&mut self.extensions.presence.asks)
+        self.extensions
+            .presence
+            .records_mut()
+            .map_or_else(Vec::new, |records| std::mem::take(&mut records.asks))
     }
 
     /// How a check the host made ended. A call let go meanwhile is dropped.
@@ -416,12 +418,13 @@ impl<D: DataSource> Runner<D> {
         self.extensions.presence.records()?.backend.retry_due_ms()
     }
 
-    /// Retry at the clock the advance reached, coalescing missed attempts.
-    /// Recovery without a waiting call still publishes the new occupancy.
-    pub(in crate::runner) fn tick_presence(
-        &mut self,
-    ) -> Result<Option<CommitReceipt>, RunnerError> {
+    /// Pump before timers fire. After the clock lands, coalesce missed retries
+    /// and publish recovered occupancy even when no call is waiting.
+    fn advance_presence(&mut self, publish: bool) -> Result<Option<CommitReceipt>, RunnerError> {
         self.pump_presence();
+        if !publish {
+            return Ok(None);
+        }
         let mut changed = false;
         let mut recovered_plain = false;
         if let Some(records) = self.extensions.presence.records() {
@@ -444,97 +447,6 @@ impl<D: DataSource> Runner<D> {
         }
     }
 
-    /// Run what the backend can run now, and act on what it asks.
-    pub(in crate::runner) fn pump_presence(&mut self) {
-        (self as &mut dyn PresenceHost).pump_presence();
-    }
-
-    fn presence_check(
-        &mut self,
-        id: u64,
-        name: &str,
-        presence: &exact_grants::Presence,
-        op: &'static str,
-    ) {
-        (self as &mut dyn PresenceHost).presence_check(id, name, presence, op);
-    }
-
-    fn presence_checked(&mut self, id: u64, checked: Checked) {
-        (self as &mut dyn PresenceHost).presence_checked(id, checked);
-    }
-}
-
-/// The installed hook borrows the session without depending on its data source.
-pub(super) trait PresenceHost {
-    fn presence(&self) -> &Presence;
-    fn presence_mut(&mut self) -> &mut Presence;
-    fn pump_context(&mut self) -> (&mut Presence, &super::super::faults::Faults, f64);
-    fn holds(&self, ticket: u64) -> bool;
-    fn retire_hold(&mut self, ticket: u64);
-    fn log(&mut self, line: String);
-    fn can_lock(&self) -> bool;
-    fn presence_bound(&self) -> bool;
-    fn local_auth_status(&self) -> Json;
-    fn auth_substitute(&self) -> Option<Arc<Json>>;
-    fn permission_state(&self, name: &str) -> String;
-    fn strings_text(&self, key: &str) -> String;
-    fn store_check(&self) -> Json;
-    fn named_hold(&mut self, kind: &str, name: &str, args: &str, choices: &[&str]) -> u64;
-}
-
-impl<D: DataSource> PresenceHost for Runner<D> {
-    fn presence(&self) -> &Presence {
-        &self.extensions.presence
-    }
-
-    fn presence_mut(&mut self) -> &mut Presence {
-        &mut self.extensions.presence
-    }
-
-    fn pump_context(&mut self) -> (&mut Presence, &super::super::faults::Faults, f64) {
-        (&mut self.extensions.presence, &self.faults, self.now_ms)
-    }
-
-    fn holds(&self, ticket: u64) -> bool {
-        self.holds(ticket)
-    }
-
-    fn retire_hold(&mut self, ticket: u64) {
-        self.retire_hold(ticket);
-    }
-
-    fn log(&mut self, line: String) {
-        self.log(line);
-    }
-
-    fn can_lock(&self) -> bool {
-        self.can_lock()
-    }
-
-    fn presence_bound(&self) -> bool {
-        self.presence_bound()
-    }
-
-    fn local_auth_status(&self) -> Json {
-        self.local_auth_status()
-    }
-
-    fn auth_substitute(&self) -> Option<Arc<Json>> {
-        self.local_auth().map(|row| self.substitute(&row))
-    }
-
-    fn permission_state(&self, name: &str) -> String {
-        self.permission_state(name)
-    }
-
-    fn strings_text(&self, key: &str) -> String {
-        self.strings_text(key)
-    }
-
-    fn store_check(&self) -> Json {
-        self.store_check()
-    }
-
     fn named_hold(&mut self, kind: &str, name: &str, args: &str, choices: &[&str]) -> u64 {
         let ticket = self.hold(kind, None, args, choices, false);
         if let Some(hold) = self.device_holds.iter_mut().find(|h| h.ticket == ticket) {
@@ -542,14 +454,13 @@ impl<D: DataSource> PresenceHost for Runner<D> {
         }
         ticket
     }
-}
 
-impl dyn PresenceHost + '_ {
     /// Run what the backend can run now, and act on what it asks.
-    fn pump_presence(&mut self) {
+    pub(in crate::runner) fn pump_presence(&mut self) {
         let can_lock = self.can_lock();
         let (events, lines) = {
-            let (p, faults, now_ms) = self.pump_context();
+            let p = &mut self.extensions.presence;
+            let faults = &self.faults;
             let moves = p.moves;
             let Some(records) = p.records_mut() else {
                 return;
@@ -559,7 +470,7 @@ impl dyn PresenceHost + '_ {
             let events = records.backend.pump(&Env {
                 can_lock,
                 moves,
-                now_ms,
+                now_ms: self.now_ms,
                 faults: Faults {
                     fail: &fail,
                     hold: &hold,
@@ -585,7 +496,8 @@ impl dyn PresenceHost + '_ {
 
     fn presence_done(&mut self, id: u64, done: Done) {
         let Some(call) = self
-            .presence_mut()
+            .extensions
+            .presence
             .records_mut()
             .and_then(|r| r.calls.remove(&id))
         else {
@@ -598,7 +510,7 @@ impl dyn PresenceHost + '_ {
             Done::Failed(code, _) => code.clone(),
         };
         self.log(format!("store {} {}: {outcome}", call.op, call.name));
-        self.presence_mut().holds.retain(|(_, c, _)| *c != id);
+        self.extensions.presence.holds.retain(|(_, c, _)| *c != id);
         call.slot.complete(response(&answer(&done)));
     }
 
@@ -608,7 +520,7 @@ impl dyn PresenceHost + '_ {
     /// name is not held for an answer no one will give; one the platform is
     /// making ends when the platform answers.
     fn presence_let_go(&mut self) {
-        let Some(records) = self.presence().records() else {
+        let Some(records) = self.extensions.presence.records() else {
             return;
         };
         let gone: Vec<u64> = records
@@ -618,7 +530,7 @@ impl dyn PresenceHost + '_ {
             .map(|(id, _)| *id)
             .collect();
         for &id in &gone {
-            let p = self.presence_mut();
+            let p = &mut self.extensions.presence;
             let Some(call) = p.records_mut().and_then(|r| r.calls.remove(&id)) else {
                 continue;
             };
@@ -627,10 +539,11 @@ impl dyn PresenceHost + '_ {
                 .map(|(h, _, _)| *h)
                 .collect();
             p.holds.retain(|(_, c, _)| *c != id);
-            let unasked = p.asks.iter().any(|a| a.id == id) || p.waiting.contains(&id);
-            p.asks.retain(|a| a.id != id);
+            let waiting = p.waiting.contains(&id);
             p.waiting.retain(|w| *w != id);
             if let Some(records) = p.records_mut() {
+                let unasked = waiting || records.asks.iter().any(|a| a.id == id);
+                records.asks.retain(|a| a.id != id);
                 records.backend.cancel(id);
                 if unasked || !holds.is_empty() {
                     let why = "the call was let go".to_owned();
@@ -659,7 +572,7 @@ impl dyn PresenceHost + '_ {
         presence: &exact_grants::Presence,
         op: &'static str,
     ) {
-        let Some(call) = self.presence().call(id) else {
+        let Some(call) = self.extensions.presence.call(id) else {
             return;
         };
         let (origin, reason) = (call.origin, call.reason.clone());
@@ -667,17 +580,17 @@ impl dyn PresenceHost + '_ {
             let checked = Checked::Failed("PERMISSION_DENIED".into(), "person-required".into());
             return self.presence_checked(id, checked);
         }
-        if self.presence().keystore.is_some() && !self.presence_bound() {
+        if self.extensions.presence.keystore.is_some() && !self.presence_bound() {
             self.log(format!(
                 "store {op} {name}: waits for the local-auth module"
             ));
-            self.presence_mut().waiting.push(id);
+            self.extensions.presence.waiting.push(id);
             return;
         }
         // The platform's own sheet: its permission and its refusals are the
         // platform's, and the host reads the item (D6, D13).
         if self.presence_bound() {
-            let p = self.presence();
+            let p = &self.extensions.presence;
             let generation = p.records().map_or(0, |r| r.backend.generation(name));
             let ask = PresenceAsk {
                 id,
@@ -689,7 +602,12 @@ impl dyn PresenceHost + '_ {
                 keystore: p.keystore.clone(),
             };
             self.log(format!("store {op} {name}: the platform's check"));
-            self.presence_mut().asks.push(ask);
+            self.extensions
+                .presence
+                .records_mut()
+                .expect("the call belongs to an installed backend")
+                .asks
+                .push(ask);
             return;
         }
         let status = self.local_auth_status();
@@ -700,7 +618,8 @@ impl dyn PresenceHost + '_ {
             );
             return self.presence_checked(id, checked);
         }
-        let permission = self.auth_substitute().and_then(|sub| {
+        let permission = self.local_auth().and_then(|row| {
+            let sub = self.substitute(&row);
             let name = sub["permission"]["name"].as_str()?.to_owned();
             let asks = sub["permission"]["asks"].as_object().cloned();
             Some((name, asks))
@@ -726,7 +645,7 @@ impl dyn PresenceHost + '_ {
                 &args("local-auth").to_string(),
                 &["allow", "deny"],
             );
-            self.presence_mut().holds.push((hold, id, true));
+            self.extensions.presence.holds.push((hold, id, true));
             return;
         }
         if state == "denied" && biometric_only {
@@ -746,18 +665,16 @@ impl dyn PresenceHost + '_ {
         }
         let ticket = check["ticket"].as_str().unwrap_or("presence");
         let hold = self.named_hold(ticket, name, &args(ticket).to_string(), &choices);
-        self.presence_mut().holds.push((hold, id, false));
+        self.extensions.presence.holds.push((hold, id, false));
     }
 
     fn presence_checked(&mut self, id: u64, checked: Checked) {
-        if let Some(records) = self.presence_mut().records_mut() {
+        if let Some(records) = self.extensions.presence.records_mut() {
             records.backend.checked(id, checked);
         }
         self.pump_presence();
     }
-}
 
-impl<D: DataSource> Runner<D> {
     /// The agent answered hold `hold`, already spent: a presence check's
     /// permission or the check itself.
     pub(in crate::runner) fn presence_answered(&mut self, hold: u64, answer: &HoldAnswer) {

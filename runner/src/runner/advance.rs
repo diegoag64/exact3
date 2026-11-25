@@ -526,7 +526,11 @@ impl<D: DataSource> Runner<D> {
         self.module_deadlines(now_ms);
         // A listed entry now due, and an app's list another session changed.
         self.listed_due(now_ms);
-        self.pump_presence();
+        if let Some(pump) = self.presence_clock {
+            if let Err(error) = pump(self, false) {
+                return stopped_advance(self.now_ms, receipts, Some(error));
+            }
+        }
         if before.is_some() && before != self.trace_configuration() {
             self.clock.untraced_change = true;
         }
@@ -806,9 +810,9 @@ impl<D: DataSource> Runner<D> {
                 Err(error) => return stopped_advance(self.now_ms, receipts, Some(error)),
             }
         }
-        if !stopped_on_request {
+        if let Some(pump) = self.presence_clock.filter(|_| !stopped_on_request) {
             let ticket = self.next_ticket;
-            match self.tick_presence() {
+            match pump(self, true) {
                 Ok(receipt) => receipts.extend(receipt.map(|receipt| Timed {
                     at_ms: self.now_ms,
                     receipt,

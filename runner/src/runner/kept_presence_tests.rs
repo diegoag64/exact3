@@ -263,6 +263,48 @@ fn run(r: &mut Runner<Source>, request: &Request) -> Outcome {
     }
 }
 
+#[test]
+fn a_declared_presence_secret_without_a_backend_is_refused_before_a_check() {
+    let plan = contract::compile(UNLOCKS).unwrap();
+    let mut r = Runner::boot_stored(
+        plan,
+        Unlocks::default(),
+        Kernel::with_monospace(),
+        Vec::new(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    assert!(r.store.presence_of("token").is_some());
+    for (at_ms, button) in [(0., "one"), (10., "two")] {
+        assert!(r.advance(at_ms).unwrap().is_empty());
+        let kernel = r.kernel();
+        let key = kernel.find_first_by_test_id(button).unwrap();
+        let view = kernel.node_by_key(key).unwrap().id;
+        r.dispatch(view, crate::Event::Press).unwrap();
+        let requests = r.take_requests();
+        let [unlock] = requests.as_slice() else {
+            panic!("the press must issue one unlock");
+        };
+        let Dispatch::Run(Work::Now(work)) = r.native_work(&unlock.request) else {
+            panic!("an unlock without a backend must answer immediately");
+        };
+        let outcome = work();
+        let response: serde_json::Value = serde_json::from_str(&body(&outcome)).unwrap();
+        assert_eq!(
+            response,
+            serde_json::json!({
+                "error": "NotSupportedError",
+                "message": "this device keeps no locked secret"
+            })
+        );
+        assert!(r.device_holds().is_empty());
+        assert!(r.take_presence_asks().is_empty());
+        assert!(!r.store.locked("token"));
+        r.fulfill(unlock.ticket, outcome).unwrap();
+    }
+}
+
 fn body(outcome: &Outcome) -> String {
     match outcome {
         Outcome::Response(r) => String::from_utf8_lossy(&r.body).into_owned(),

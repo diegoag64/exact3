@@ -157,6 +157,7 @@ pub use modules::{AppState, CallHow, CallOrigin, PresenceAnswer, PresenceAsk, Wa
 mod abort_tests;
 mod canvas_performance;
 mod split;
+mod store_access;
 mod surface_record;
 mod text_axes;
 mod time;
@@ -175,7 +176,7 @@ pub use writes::refresh_blocked;
 
 use crate::instance::{Ids, InstanceError, InstanceStep, SurfaceUpdate, Tree, Update};
 use crate::request::{Answer, Dispatch, Outcome, Request, RequestClass, RequestOut};
-use crate::store::{Store, StoreWrite};
+use crate::store::Store;
 use crate::vm::{self, Env, Frame, RowSlots};
 use exact_kernel::{CommitReceipt, Kernel, ViewId};
 use exact_plan::{ActionsId, Code, EventKind, MutationMode, MutationsId, NodesId, Plan, Value};
@@ -369,6 +370,7 @@ impl PendingReq {
 }
 
 type FocusPath = Vec<(ViewId, NodesId, Vec<Frame>)>;
+type PresenceClock<D> = fn(&mut Runner<D>, bool) -> Result<Option<CommitReceipt>, RunnerError>;
 
 /// A send made before the data source was ready: its target, source and
 /// arguments, and the origin and invocation of the commit that made it,
@@ -543,6 +545,10 @@ pub struct Runner<D: DataSource> {
     churn: query::Churn,
     /// The agent's preferred answers of native modules' sources (LLP 1124 D7).
     extensions: modules::Extensions,
+    /// The installed backend's pump. The flag asks it to publish clock recovery.
+    presence_clock: Option<PresenceClock<D>>,
+    /// The installed backend's cleanup after module requests are retired.
+    presence_retirement: Option<fn(&mut Self)>,
     /// Evaluate every site on every update (the incremental update's
     /// reference; `set_full_evaluation`).
     full: bool,
@@ -974,6 +980,8 @@ impl<D: DataSource> Runner<D> {
             churn: Default::default(),
             activities: activities::Activities::default(),
             extensions: Default::default(),
+            presence_clock: None,
+            presence_retirement: None,
             delivery,
             viewport,
             viewport_geometry,
@@ -1415,37 +1423,6 @@ impl<D: DataSource> Runner<D> {
     pub fn take_commands(&mut self) -> Vec<Command> {
         self.fragment_command();
         std::mem::take(&mut self.commands)
-    }
-
-    /// The store's writes since the last take, in order, for the host to
-    /// persist (LLP 1018 D1) — only from commits that applied.
-    pub fn take_store_writes(&mut self) -> Vec<StoreWrite> {
-        let writes = self.store.take_writes();
-        self.presence_writes(writes)
-    }
-
-    /// The names the store holds a value for — never the values (LLP 1018
-    /// D5: a token is not the agent's to see).
-    /// A presence name is listed with its occupancy, `token: locked,
-    /// user-presence`, `pending`, `plain` or `absent` (LLP 1133.010 §7).
-    pub fn store_names(&self) -> Vec<String> {
-        let presence = self.presence_list();
-        let mut names: Vec<String> = (self.store.names().into_iter())
-            .filter(|n| !n.starts_with(Store::PRESENCE) && !presence.iter().any(|(p, _)| p == n))
-            .map(str::to_string)
-            .collect();
-        names.extend(
-            presence
-                .into_iter()
-                .map(|(name, said)| format!("{name}: {said}")),
-        );
-        names.sort();
-        names
-    }
-
-    /// The store, for a test that reads what an action kept.
-    pub fn store(&self) -> &Store {
-        &self.store
     }
 
     /// Whether resource `name` observed device state (secrets, filesystem,
