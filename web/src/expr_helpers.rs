@@ -1,0 +1,115 @@
+//! JavaScript helpers selected by the expressions that reach them.
+use super::{Checked, Plan, Stdlib};
+
+#[derive(Clone, Copy)]
+pub(crate) enum Helper {
+    Equal,
+    Slice,
+    Number,
+    Parsed,
+    Fixed,
+    Range,
+    Time,
+    Sort,
+    StringExtent,
+}
+
+impl Helper {
+    pub(crate) fn require(self, plan: &Plan) {
+        let bits = &plan.facts.expr_helpers;
+        bits.set(bits.get().with(self));
+    }
+
+    pub(crate) fn needed(self, plan: &Plan) -> bool {
+        plan.facts.expr_helpers.get().has(self)
+    }
+
+    pub(crate) fn source(self) -> &'static str {
+        match self {
+            Self::Equal => "const equal=(a,b)=>a===b||(Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>equal(v,b[i])));",
+            Self::Slice => "const $slice=(v,a,b)=>typeof v=='string'?v.slice(a,b).toWellFormed():v.slice(a,b);",
+            Self::Number => "const $num=s=>{s=s.trim();if(!/^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?$/.test(s))return null;const n=+s;return isFinite(n)&&(n||!/[1-9]/.test(s.split(/e/i)[0]))?n:null};",
+            Self::Parsed => include_str!("number-rows.js"),
+            Self::Fixed => "const $fixed=(n,d)=>isFinite(n)?n.toFixed(d):'';",
+            Self::Range => "const $range=n=>{if(!(n>=0&&n%1===0))throw Error('RangeCount');return Array.from({length:n},(_,i)=>i)};",
+            Self::Time => "const $time=(t,o,s)=>{const w=Math.trunc(t)+o*6e4;if(!isFinite(w)||Math.abs(o)>1080||w<-621355968e5||w>2534023007999.99e2)return'';const m=Math.floor((w%864e5+864e5)%864e5/6e4),h=m/60|0,d=h%12||12;return(s=='2-digit'&&d<10?'0':'')+d+':'+String(m%60).padStart(2,'0')+(h<12?' AM':' PM')};",
+            Self::Sort => "const $sort=(a,k,d)=>{const c=(x,y)=>(x=x!==x?0:x,y=y!==y?0:y,x<y?-1:x>y?1:0);return a.map((_,i)=>i).sort((i,j)=>d?c(k[j],k[i]):c(k[i],k[j])).map(i=>a[i])};",
+            Self::StringExtent => concat_limit(),
+        }
+    }
+}
+
+pub(crate) fn function_helper(f: Stdlib) -> Option<Helper> {
+    match f {
+        Stdlib::Slice => Some(Helper::Slice),
+        Stdlib::ParseNumber => Some(Helper::Number),
+        Stdlib::ToFixed => Some(Helper::Fixed),
+        Stdlib::Range => Some(Helper::Range),
+        Stdlib::FormatTime => Some(Helper::Time),
+        Stdlib::SortBy => Some(Helper::Sort),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Helpers(u16);
+
+impl Helpers {
+    pub(crate) fn with(self, helper: Helper) -> Self {
+        Self(self.0 | 1 << helper as u8)
+    }
+
+    fn has(self, helper: Helper) -> bool {
+        self.0 & (1 << helper as u8) != 0
+    }
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub(crate) fn definitions(self, development: bool, has_equality: bool) -> Checked<String> {
+        use Helper::*;
+        let selected = if self.has(Parsed) {
+            self.with(Number)
+        } else {
+            self
+        };
+        let mut definitions = String::new();
+        for helper in [
+            Equal,
+            Slice,
+            Number,
+            Parsed,
+            Fixed,
+            Range,
+            Time,
+            Sort,
+            StringExtent,
+        ] {
+            if !selected.has(helper) {
+                continue;
+            }
+            match helper {
+                Equal if has_equality => (),
+                Number if development => {
+                    definitions.push_str(&crate::turn_work::number(Number.source())?)
+                }
+                _ => definitions.push_str(helper.source()),
+            }
+        }
+        Ok(definitions)
+    }
+}
+
+fn concat_limit() -> &'static str {
+    concat!(
+        "const $fits=(a,b,limit)=>{const length=a.length+b.length;",
+        "if(length*3<=limit)return true;if(length>limit)return false;",
+        "let bytes=0;for(const s of [a,b])for(const c of s){const n=c.codePointAt(0);",
+        "bytes+=n<128?1:n<2048?2:n<65536?3:4;if(bytes>limit)return false}return true};",
+    )
+}
+
+pub(crate) fn concat_fits(left: &str, right: &str) -> String {
+    format!("$fits({left},{right},{})", exact_plan::strings::MAX_STRING)
+}

@@ -1,0 +1,15 @@
+{
+  "apps/web-fixture/form": {
+    "files": {
+      "404.html": {
+        "raw": 286,
+        "sha256": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265"
+      },
+      "index.html": {
+        "raw": 7058,
+        "sha256": "247ab5ea58d9726029565b3641cc858cc3ec656745762e230cd03535f2f2ed7e"
+      }
+    },
+    "inputs_sha256": "494876e0aeed958dce0c518e713c56813d1b8489e576f27ca582499738e3b19e"
+  }
+}

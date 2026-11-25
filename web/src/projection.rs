@@ -401,7 +401,10 @@ pub(crate) fn project(
             }
         }
     } else if literal_mode.is_none() {
-        page.activation = page.active.script(plan, context.census);
+        page.activation = page
+            .active
+            .script(plan, context.census)
+            .map_err(unsupported)?;
     }
     if !page.shape_data.is_empty() {
         page.html.push_str(&page.shape_data);
@@ -963,16 +966,14 @@ fn emit_checked(
         census.record("handler 0".into(), "script");
     } else if !*live
         && !census.native
-        && page
-            .active
-            .node(
-                plan,
-                site,
-                tag == "a",
-                node.props.str(PropId::Text) == Some(""),
-                census,
-            )
-            .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?
+        && page.active.node(
+            plan,
+            site,
+            tag == "a",
+            node.props.str(PropId::Text) == Some(""),
+            crate::active::form(plan),
+            census,
+        )
     {
         attrs.push_str(&format!(" data-x=\"{}\"", site.0));
     }

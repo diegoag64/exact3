@@ -1,0 +1,416 @@
+use exact_static_web::{build, Build};
+use std::path::{Path, PathBuf};
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/form")
+}
+
+fn options(app: &Path, out: &Path, development: bool) -> Build {
+    Build {
+        app: app.into(),
+        out: out.into(),
+        development,
+        fragment: None,
+    }
+}
+
+#[test]
+#[ignore = "reports the same fixture with and without the routed session"]
+fn form_publication_reading() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let source = std::fs::read_to_string(fixture().join("app.contract")).unwrap();
+    let routed = root.join("routed");
+    std::fs::create_dir(&routed).unwrap();
+    std::fs::copy(fixture().join("app.json"), routed.join("app.json")).unwrap();
+    let mut routed_source =
+        String::from("routes nav\n  home \"/\" render=build\n  other \"/other\" render=build\n\n");
+    routed_source.push_str(
+        &source
+            .replace(
+                "  view\n",
+                "  action follow(url: string)\n    nav = go(nav, url)\n\n  view\n",
+            )
+            .replace(
+                "    main\n",
+                "    main navigationKey=`${top(nav).id}` navigate=follow\n",
+            ),
+    );
+    std::fs::write(routed.join("app.contract"), routed_source).unwrap();
+    let press_only = root.join("press-only");
+    std::fs::create_dir(&press_only).unwrap();
+    std::fs::copy(fixture().join("app.json"), press_only.join("app.json")).unwrap();
+    std::fs::write(
+        press_only.join("app.contract"),
+        source.replace(" submit=submit", ""),
+    )
+    .unwrap();
+    for (name, app) in [
+        ("standalone", fixture()),
+        ("static items", fixture().join("items")),
+        ("press-only", press_only),
+        ("routed", routed),
+    ] {
+        let out = root.join("published").join(name);
+        let result = build(&options(&app, &out, false));
+        println!("{name}: exit {}", result.exit_code);
+        for finding in result.findings {
+            println!(
+                "  {} ({:?}): {}",
+                finding.id, finding.range, finding.message
+            );
+        }
+        if result.exit_code == 0 {
+            let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+            let js = inline_script(&html);
+            let mut compressed = Vec::new();
+            brotli::BrotliCompress(
+                &mut js.as_bytes(),
+                &mut compressed,
+                &brotli::enc::BrotliEncoderParams {
+                    quality: 11,
+                    size_hint: js.len(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            println!("  script raw={} brotli={}", js.len(), compressed.len());
+        }
+    }
+}
+
+fn inline_script(html: &str) -> String {
+    html.split("<script>")
+        .skip(1)
+        .map(|piece| piece.split_once("</script>").unwrap().0)
+        .collect()
+}
+
+#[test]
+#[ignore = "Chrome compares contact form turns with the runner in the hourly events unit."]
+fn form_uses_the_runner_answers_in_chromium() {
+    let output = std::process::Command::new("bun")
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
+        .args(["test", "web/tests/form-browser.test.mjs"])
+        .env("EXACT_FORM_TEST_BINARY", std::env::current_exe().unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    print!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+use exact_kernel::{Kernel, PropId, ViewId};
+use exact_runner::{Event, Runner};
+use serde_json::{json, Value};
+
+fn node(runner: &Runner<()>, id: &str) -> ViewId {
+    let key = runner.kernel().find_first_by_test_id(id).unwrap();
+    runner.kernel().node_by_key(key).unwrap().id
+}
+
+fn read(runner: &Runner<()>, test_id: &str, prop: PropId) -> String {
+    let node = runner.kernel().node(node(runner, test_id)).unwrap();
+    if let Some(value) = node.props.str(prop) {
+        value.into()
+    } else if let Some(value) = node.props.bool(prop) {
+        value.to_string()
+    } else {
+        panic!("missing {prop:?} on {test_id}")
+    }
+}
+
+const FIELDS: [&str; 3] = ["name", "address", "message"];
+
+fn form_state(runner: &Runner<()>) -> Value {
+    json!({
+        "values": FIELDS.map(|id| read(runner, id, PropId::Value)),
+        "invalid": FIELDS.map(|id| read(runner, id, PropId::AccessibilityInvalid)),
+        "errors": FIELDS.map(|id| read(runner, &format!("{id}-error"), PropId::Text)),
+        "describedBy": FIELDS.map(|id| read(runner, id, PropId::AccessibilityDescribedBy)),
+        "status": read(runner, "status", PropId::Text)
+    })
+}
+
+fn boot(app: &Path) -> Runner<()> {
+    Runner::boot(
+        contract::compile_path(&app.join("app.contract")).unwrap(),
+        (),
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap()
+}
+
+fn published(app: &Path, out: &Path, development: bool) -> String {
+    let result = build(&options(app, out, development));
+    assert_eq!(result.exit_code, 0, "{:#?}", result.findings);
+    std::fs::read_to_string(out.join("index.html")).unwrap()
+}
+
+fn derived_fixture(root: &Path, name: &str, source: &str) -> PathBuf {
+    let app = root.join(name);
+    std::fs::create_dir(&app).unwrap();
+    std::fs::copy(fixture().join("app.json"), app.join("app.json")).unwrap();
+    std::fs::write(app.join("app.contract"), source).unwrap();
+    app
+}
+
+const FORM_SOURCE: &str = include_str!("../../apps/web-fixture/form/app.contract");
+
+fn without_slice(source: &str) -> String {
+    let (before, after) = source
+        .split_once("address.slice(at + 1, address.length).includes")
+        .unwrap();
+    format!("{before}address.includes{after}")
+}
+
+fn cold_source(state: &Value) -> String {
+    let mut values = std::collections::BTreeMap::new();
+    for (index, field) in FIELDS.into_iter().enumerate() {
+        values.insert(field.to_owned(), state["values"][index].to_string());
+        values.insert(
+            format!("{field}Invalid"),
+            state["invalid"][index].as_str().unwrap().to_owned(),
+        );
+    }
+    values.insert("status".into(), state["status"].to_string());
+    FORM_SOURCE
+        .lines()
+        .map(|line| {
+            let field = line
+                .strip_prefix("  state ")
+                .and_then(|s| s.split_once(" = "));
+            match field.and_then(|(name, _)| values.get(name).map(|v| (name, v))) {
+                Some((name, value)) => format!("  state {name} = {value}\n"),
+                None => format!("{line}\n"),
+            }
+        })
+        .collect()
+}
+
+fn retained_source(size: usize) -> String {
+    let rest = FORM_SOURCE.strip_prefix("component App\n").unwrap();
+    let mut source = format!(
+        r#"component App
+  state retained = "Kept"
+  action updateRetained
+    retained = "Changed"
+{rest}      button press=updateRetained
+        text "Update retained values"
+"#
+    );
+    for id in 0..size {
+        source.push_str(&format!("      text retained testId=\"retained-{id}\"\n"));
+    }
+    source
+}
+
+#[test]
+#[ignore = "Chrome reads both publications and compares their settled pages to the runner"]
+fn form_cases_for_chrome() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let boundary = root.join("boundary");
+    std::fs::create_dir(&boundary).unwrap();
+    std::fs::copy(fixture().join("app.json"), boundary.join("app.json")).unwrap();
+    std::fs::write(
+        boundary.join("app.contract"),
+        include_str!("form-boundaries.contract"),
+    )
+    .unwrap();
+
+    let mut publications = serde_json::Map::new();
+    for (mode, development) in [("release", false), ("development", true)] {
+        let html = published(&fixture(), &root.join(mode), development);
+        if !development {
+            let script = inline_script(&html);
+            assert!(
+                script.len() <= 8000,
+                "standalone form ships {} bytes, above 8,000",
+                script.len()
+            );
+        }
+        publications.insert(mode.into(), json!({
+            "form": html,
+            "boundary": published(&boundary, &root.join(format!("{mode}-boundary")), development)
+        }));
+    }
+    let mut runner = boot(&fixture());
+    let initial = form_state(&runner);
+    let mut cases = vec![];
+    for (name, values, enter) in [
+        ("blank", ["", "", ""], false),
+        ("malformed", ["Name", "name.example@test", "Message"], false),
+        ("valid", ["Name", "name@test.example", "Message"], false),
+        ("enter", ["Name", "name@test.example", "Message"], true),
+        ("whitespace", ["  ", "name@test.example", "Message"], false),
+    ] {
+        for (id, value) in FIELDS.into_iter().zip(values) {
+            runner
+                .dispatch(node(&runner, id), Event::Input(value.into()))
+                .unwrap();
+        }
+        let event = if enter { Event::Submit } else { Event::Press };
+        let target = if enter { "address" } else { "submit" };
+        runner.dispatch(node(&runner, target), event).unwrap();
+        cases.push(json!({
+            "name": name, "values": values, "enter": enter, "state": form_state(&runner)
+        }));
+    }
+    let mut runner = boot(&boundary);
+    let ids = [
+        "empty-eq",
+        "empty-ne",
+        "text-lt",
+        "text-ge",
+        "signed-zero-eq",
+        "nan-eq",
+        "nan-ne",
+        "number-lt",
+        "number-le",
+        "number-gt",
+        "number-ge",
+        "boolean",
+        "boolean-eq",
+        "option-eq",
+        "option-ne",
+        "option-zero",
+        "option-nan",
+        "trim",
+        "slice",
+        "index",
+        "includes-empty",
+        "length",
+        "authored-markers",
+    ];
+    let boundary_state = |runner: &Runner<()>| ids.map(|id| read(runner, id, PropId::Text));
+    let boundary_initial = boundary_state(&runner);
+    let boundary_cases = ["", "\u{e000}", "  𐀀@. "].map(|word| {
+        runner
+            .dispatch(node(&runner, "word"), Event::Input(word.into()))
+            .unwrap();
+        json!({"word": word, "state": boundary_state(&runner)})
+    });
+    let before_refusal = boundary_state(&runner);
+    let value_before_refusal = read(&runner, "word", PropId::Value);
+    let refused = runner.dispatch(node(&runner, "refuse"), Event::Press);
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(boundary_state(&runner), before_refusal);
+    assert_eq!(read(&runner, "word", PropId::Value), value_before_refusal);
+    let mut cold = vec![];
+    for step in &cases {
+        let name = step["name"].as_str().unwrap();
+        let app = derived_fixture(root, name, &cold_source(&step["state"]));
+        cold.push(json!({
+            "release": published(&app, &root.join(format!("cold-{name}-release")), false),
+            "development": published(&app, &root.join(format!("cold-{name}-development")), true)
+        }));
+    }
+    let mut work = vec![];
+    for (helper, use_slice) in [("slice", true), ("no slice", false)] {
+        for size in [8, 64] {
+            let source = retained_source(size);
+            let source = if use_slice {
+                source
+            } else {
+                without_slice(&source)
+            };
+            let app = derived_fixture(root, &format!("retained-{use_slice}-{size}"), &source);
+            work.push(json!({
+                "size": size,
+                "helper": helper,
+                "html": published(&app, &root.join(format!("work-{use_slice}-{size}")), false)
+            }));
+        }
+    }
+    let output =
+        std::env::var_os("EXACT_FORM_CASES").expect("the Chrome test supplies the destination");
+    std::fs::write(
+        output,
+        serde_json::to_vec(&json!({
+            "publications": publications,
+            "initial": initial,
+            "cases": cases,
+            "cold": cold,
+            "work": work,
+            "boundary": {"ids": ids, "initial": boundary_initial, "cases": boundary_cases}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn standalone_form_and_static_items_keep_their_script_bounds() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let html = published(&fixture(), &root.join("form"), false);
+    let script = inline_script(&html);
+    assert!(
+        script.len() <= 8000,
+        "standalone form ships {} bytes, above 8,000",
+        script.len()
+    );
+    assert_eq!(script.matches("const $slice=").count(), 1);
+
+    let items = published(&fixture().join("items"), &root.join("items"), false);
+    assert!(inline_script(&items).is_empty());
+    assert!(items.contains(">Orders<") && items.contains(">Returns<"));
+
+    let control = without_slice(FORM_SOURCE).replace(
+        "\"Message accepted.\"",
+        "\"Message accepted. const $slice=\".slice(0, 100)",
+    );
+    let app = derived_fixture(root, "without-slice", &control);
+    let html = published(&app, &root.join("without-slice-site"), false);
+    let script = inline_script(&html);
+    assert!(script.contains(".includes("));
+    assert!(script.contains("const $slice="));
+    assert!(!script.contains("const $slice=(v,a,b)=>"));
+}
+
+#[test]
+fn the_small_emitter_names_every_refused_operation_on_the_same_node() {
+    let scratch = tempfile::tempdir().unwrap();
+    let app = scratch.path();
+    std::fs::copy(fixture().join("app.json"), app.join("app.json")).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        r#"component App
+  state n = 1
+  action change
+    n = cos(n)
+  view
+    button press=change aria-label=(sin(n).toString())
+      text "Change"
+"#,
+    )
+    .unwrap();
+    let out = app.join("web");
+    let result = build(&options(app, &out, false));
+    assert_eq!(result.exit_code, 1, "{:#?}", result.findings);
+    let reasons: Vec<_> = result.findings.iter().map(|d| d.message.as_str()).collect();
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.contains("Call lowering (Sin)")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.contains("Call lowering (Cos)")),
+        "{reasons:?}"
+    );
+    assert!(!out.exists());
+}

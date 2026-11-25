@@ -20,6 +20,46 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
 
 #[test]
+fn lexical_concat_checks_at_most_one_pass_over_the_operands() {
+    let helper = super::expr::Helper::StringExtent.source();
+    let script = r#"
+const check = (validate, size) => {
+    const item = 'é'.repeat(size);
+    const original = String.prototype.codePointAt;
+    let visits = 0;
+    const start = performance.now();
+    String.prototype.codePointAt = function(...args) {
+        visits++;
+        return original.apply(this, args);
+    };
+    try {
+        if (!validate(item, item, 4 * size)) throw Error('a value at the limit was refused');
+    } finally {
+        String.prototype.codePointAt = original;
+    }
+    console.log(`concat size=${size} visits=${visits} elapsed_ms=${performance.now() - start}`);
+    if (visits > 2 * size) throw Error(`concat work ${visits} exceeds ${2 * size}`);
+    if (visits === 0) throw Error('the UTF-8 path was not exercised');
+};
+for (const size of [32, 256]) check($fits, size);
+let refusal;
+try {
+    check((...args) => $fits(...args) && $fits(...args), 256);
+} catch (error) {
+    refusal = error.message;
+}
+if (refusal !== 'concat work 1024 exceeds 512') throw Error(`wrong seed verdict: ${refusal}`);
+console.log(`seed refused: ${refusal}`);
+if (!$fits('🙂', 'é', 6) || $fits('🙂', 'é', 5)) throw Error('UTF-8 boundary');
+"#;
+    let status = std::process::Command::new("bun")
+        .args(["-e", &format!("{helper}{script}")])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
 fn interpolated_lengths_check_each_reachable_string_once() {
     fn examined(parts: usize, shared: bool, equal: bool) -> Vec<String> {
         use std::fmt::Write;

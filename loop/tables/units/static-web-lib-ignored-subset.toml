@@ -5,7 +5,7 @@ trap 'rm -rf "$out"' EXIT
 export EXACT_WEB_BAKE="$PWD/target/debug/exact-web-bake"
 export EXACT_APP_DATA_TRIAL="$out/control" EXACT_APP_DATA_PRODUCT="$out/typescript"
 status=0
-cargo test -p exact-static-web --lib --bins -- --ignored --skip cases_for_the_browser --skip nodes_cases_for_browser --skip constant_style_census --skip route_shell_builds_one_document_per_pattern --skip rust_app_data_exports_browser_publications || status=$?
+cargo test -p exact-static-web --lib --bins -- --ignored --skip cases_for_the_browser --skip nodes_cases_for_browser --skip constant_style_census --skip route_shell_builds_one_document_per_pattern --skip rust_app_data_exports_browser_publications --skip standalone_action_ --skip generated_standalone_handlers_match_the_runner || status=$?
 EXACT_APP_DATA_PRODUCT="$out/rust" cargo test -p exact-static-web --lib -- --ignored --exact app_data::tests::publication::rust_app_data_exports_browser_publications || status=$?
 exit "$status"
 '''

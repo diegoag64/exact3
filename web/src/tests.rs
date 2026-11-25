@@ -149,3 +149,6 @@ fn literal_static_routes_have_their_own_documents() {
     );
     assert!(request.out.join("404.html").is_file());
 }
+
+#[path = "../tests/support/standalone-actions.rs"]
+mod standalone_actions;

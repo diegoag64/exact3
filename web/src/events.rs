@@ -230,6 +230,9 @@ pub(crate) fn form(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
 pub(crate) fn multiple(plan: &Plan) -> bool {
     plan.nodes.iter().any(|n| n.handlers.len > 1)
 }
+pub(crate) fn extended_events(plan: &Plan) -> bool {
+    multiple(plan) || plan.handlers.iter().any(|h| h.event == EventKind::Submit)
+}
 pub(crate) fn kinds(plan: &Plan) -> Vec<EventKind> {
     plan.handlers.iter().map(|h| h.event).collect()
 }
@@ -238,6 +241,16 @@ pub(crate) fn hover(plan: &Plan) -> bool {
 }
 pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
     runtime_for_plan(plan, multiple(plan), input)
+}
+pub(crate) fn direct_form_runtime() -> String {
+    runtime_for(
+        &[EventKind::Submit],
+        false,
+        false,
+        false,
+        false,
+        &crate::control_emission::RowHooks::default(),
+    )
 }
 fn runtime_for_plan(plan: &Plan, multi: bool, input: bool) -> String {
     runtime_for(

@@ -50,6 +50,12 @@ pub(crate) fn binding_changed(node: u32, value: &str) -> String {
     format!("if(!n{node}.composing&&n{node}.{VALUE}!=={value})n{node}.{VALUE}={value};")
 }
 
+pub(crate) fn restore_direct_edit(turn: &str) -> String {
+    format!(
+        "if({turn}==='CommitRefused'){{const n=e.target;if(n.model!==undefined&&!n.composing&&!n._eventComposing&&n.{VALUE}!==n.model)n.{VALUE}=n.model;}}"
+    )
+}
+
 pub(crate) fn event_ended() -> Cow<'static, str> {
     owned(
         "function repair(node){if(node.model!==undefined&&!node.composing&&!node._eventComposing&&node.value!==node.model)node.value=node.model;}",
@@ -179,10 +185,24 @@ pub(crate) fn row_runtime() -> String {
             .unwrap()
 }
 
-pub(crate) fn activate_direct(node: Option<u32>) -> Cow<'static, str> {
+pub(crate) fn activate_direct(node: Option<u32>, settle_cancel: bool) -> String {
+    let field = node.map_or_else(|| "n".to_owned(), |id| format!("n{id}"));
+    let before = if settle_cancel {
+        format!("{field}.beforeComposition={field}.{VALUE};")
+    } else {
+        String::new()
+    };
+    let deliver = if settle_cancel {
+        format!("try{{{field}.oninput(e)}}finally{{delete {field}.beforeComposition;{field}.ending=true}}")
+    } else {
+        format!("{field}.oninput(e);{field}.ending=true")
+    };
+    let listeners = format!(
+        "{field}.onbeforeinput=()=>{{{field}.ending=false}};{field}.addEventListener('compositionstart',()=>{{{before}{field}.ending=false;{field}.composing=true}});{field}.addEventListener('compositionend',e=>{{{field}.composing=false;{deliver}}});{field}.oninput=e=>{{if(e.isComposing||{field}.composing)return;e.stopPropagation();"
+    );
     match node {
-        Some(node) => format!("n{node}.onbeforeinput=()=>{{n{node}.ending=false}};n{node}.addEventListener('compositionstart',()=>{{n{node}.ending=false;n{node}.composing=true}});n{node}.addEventListener('compositionend',e=>{{n{node}.composing=false;n{node}.oninput(e);n{node}.ending=true}});n{node}.oninput=e=>{{if(e.isComposing||n{node}.composing)return;e.stopPropagation();").into(),
-        None => "function input(n,run){n.onbeforeinput=()=>{n.ending=false};n.addEventListener('compositionstart',()=>{n.ending=false;n.composing=true});n.addEventListener('compositionend',e=>{n.composing=false;n.oninput(e);n.ending=true});n.oninput=e=>{if(e.isComposing||n.composing)return;e.stopPropagation();run(e)}}".into(),
+        Some(_) => listeners,
+        None => format!("function input(n,run){{{listeners}run(e)}}}}"),
     }
 }
 

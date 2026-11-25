@@ -20,7 +20,10 @@ mod printer;
 mod scripts;
 use analysis::{hint_values, reused, Navigation};
 pub(crate) use analysis::{indexed, navigation_hints};
-use printer::{call, literal, optional_result, print};
+use printer::{call, literal, optional_result};
+pub(crate) use printer::{
+    conditional, event_argument, fold_function, primitive, primitive_arity, print,
+};
 pub(crate) use scripts::{finite_helper, script, SCRIPT_START};
 
 /// What the web does with one operation or function.
@@ -137,81 +140,9 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Helper {
-    Equal,
-    Slice,
-    Number,
-    Parsed,
-    Fixed,
-    Range,
-    Time,
-    Sort,
-}
-
-impl Helper {
-    pub(crate) fn require(self, plan: &Plan) {
-        let bits = &plan.facts.expr_helpers;
-        bits.set(bits.get().with(self));
-    }
-
-    pub(crate) fn needed(self, plan: &Plan) -> bool {
-        plan.facts.expr_helpers.get().has(self)
-    }
-
-    pub(crate) fn source(self) -> &'static str {
-        match self {
-            Self::Equal => "const equal=(a,b)=>a===b||(Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>equal(v,b[i])));",
-            Self::Slice => "const $slice=(v,a,b)=>typeof v=='string'?v.slice(a,b).toWellFormed():v.slice(a,b);",
-            Self::Number => "const $num=s=>{s=s.trim();if(!/^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?$/.test(s))return null;const n=+s;return isFinite(n)&&(n||!/[1-9]/.test(s.split(/e/i)[0]))?n:null};",
-            Self::Parsed => include_str!("number-rows.js"),
-            Self::Fixed => "const $fixed=(n,d)=>isFinite(n)?n.toFixed(d):'';",
-            Self::Range => "const $range=n=>{if(!(n>=0&&n%1===0))throw Error('RangeCount');return Array.from({length:n},(_,i)=>i)};",
-            Self::Time => "const $time=(t,o,s)=>{const w=Math.trunc(t)+o*6e4;if(!isFinite(w)||Math.abs(o)>1080||w<-621355968e5||w>2534023007999.99e2)return'';const m=Math.floor((w%864e5+864e5)%864e5/6e4),h=m/60|0,d=h%12||12;return(s=='2-digit'&&d<10?'0':'')+d+':'+String(m%60).padStart(2,'0')+(h<12?' AM':' PM')};",
-            Self::Sort => "const $sort=(a,k,d)=>{const c=(x,y)=>(x=x!==x?0:x,y=y!==y?0:y,x<y?-1:x>y?1:0);return a.map((_,i)=>i).sort((i,j)=>d?c(k[j],k[i]):c(k[i],k[j])).map(i=>a[i])};",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Helpers(u8);
-
-impl Helpers {
-    fn with(self, helper: Helper) -> Self {
-        Self(self.0 | 1 << helper as u8)
-    }
-
-    fn has(self, helper: Helper) -> bool {
-        self.0 & (1 << helper as u8) != 0
-    }
-
-    pub(crate) fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    pub(crate) fn definitions(self, development: bool, has_equality: bool) -> Checked<String> {
-        use Helper::*;
-        let selected = if self.has(Parsed) {
-            self.with(Number)
-        } else {
-            self
-        };
-        let mut definitions = String::new();
-        for helper in [Equal, Slice, Number, Parsed, Fixed, Range, Time, Sort] {
-            if !selected.has(helper) {
-                continue;
-            }
-            match helper {
-                Equal if has_equality => (),
-                Number if development => {
-                    definitions.push_str(&crate::turn_work::number(Number.source())?)
-                }
-                _ => definitions.push_str(helper.source()),
-            }
-        }
-        Ok(definitions)
-    }
-}
+#[path = "expr_helpers.rs"]
+mod helpers;
+pub(crate) use helpers::{concat_fits, function_helper, Helper, Helpers};
 
 /// The names the rows and arms around an expression bind, outermost first,
 /// one frame a row or arm, as the runner pushes them (LoadItem, LoadIndex and
@@ -401,6 +332,7 @@ struct Entry {
     choice: Option<Box<(String, Entry, Entry)>>,
     negates: Option<String>,
     binding: Option<(String, usize)>,
+    extent: Option<String>,
     projection: Option<(String, u32)>,
     slot: Option<u32>,
     carried: bool,
@@ -424,6 +356,49 @@ fn entry(js: String, scalar: bool) -> Entry {
     }
 }
 
+fn extent_checks(checks: impl Iterator<Item = String>) -> Option<String> {
+    let joined = checks.collect::<Vec<_>>().join("&&");
+    (!joined.is_empty()).then_some(joined)
+}
+
+fn branch_extent(test: &Entry, yes: &Entry, no: &Entry) -> Option<String> {
+    let check = (yes.extent.is_some() || no.extent.is_some()).then(|| {
+        conditional(
+            &test.js,
+            yes.extent.as_deref().unwrap_or("true"),
+            no.extent.as_deref().unwrap_or("true"),
+        )
+    });
+    extent_checks(test.extent.clone().into_iter().chain(check))
+}
+
+fn merge_entries(no: &mut [Entry], yes: Vec<Entry>, test: &Entry) -> Checked<()> {
+    if no.len() != yes.len() {
+        return Err("resource conditional arms need equal stack and local shapes".into());
+    }
+    for (no, yes) in no.iter_mut().zip(yes) {
+        let yes_js = yes
+            .binding
+            .as_ref()
+            .map_or(yes.js.as_str(), |(value, _)| value);
+        let no_js = no
+            .binding
+            .as_ref()
+            .map_or(no.js.as_str(), |(value, _)| value);
+        if yes_js != no_js {
+            *no = Entry {
+                option: yes.option || no.option,
+                extent: branch_extent(test, &yes, no),
+                ..entry(
+                    conditional(&test.js, yes_js, no_js),
+                    yes.scalar && no.scalar,
+                )
+            };
+        }
+    }
+    Ok(())
+}
+
 /// A value the build knows, printed as its literal.
 fn known(v: Value) -> Option<Entry> {
     let (scalar, option) = (
@@ -439,6 +414,12 @@ fn known(v: Value) -> Option<Entry> {
         value: Some(v),
         ..Entry::default()
     })
+}
+
+impl AsRef<str> for Entry {
+    fn as_ref(&self) -> &str {
+        &self.js
+    }
 }
 
 fn concat_dimension(left: &Entry, right: &Entry) -> Option<Entry> {
@@ -619,8 +600,16 @@ fn lower_checked(
 ) -> Checked<Entry> {
     let (mut stack, mut locals, mut choices) = (Vec::<Entry>::new(), Vec::<Entry>::new(), vec![]);
     let mut statements = String::new();
-    // Conditionals awaiting their join, innermost last, with the callbacks open at each.
-    type Join = (usize, usize, Entry, Option<Entry>, String, usize, usize);
+    struct Join {
+        end: usize,
+        callbacks: usize,
+        test: Entry,
+        value: Option<Entry>,
+        statements: String,
+        prefix: usize,
+        stack: Vec<Entry>,
+        locals: Vec<Entry>,
+    }
     let mut joins: Vec<Join> = vec![];
     // Open callbacks remember the caller's stack and the start of their statements.
     let mut callbacks: Vec<(usize, Vec<Entry>, String, bool, usize)> = vec![];
@@ -630,6 +619,11 @@ fn lower_checked(
     let ops = instructions(plan.code(code))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("{e:?}"))?;
+    let strict_locals = transactional
+        && !scope.alternatives
+        && ops.iter().any(|i| i.op == Opcode::BindLocal)
+        && ops.iter().any(|i| i.op == Opcode::Concat)
+        && plan.actions.iter().any(|a| a.body == code);
     let prove_id_text = scope.prove_id_text
         || ops.iter().any(|i| {
             i.op == Opcode::Command && plan.str(exact_plan::StrId(i.args[0] as u32)) == "showModal"
@@ -638,12 +632,15 @@ fn lower_checked(
         loop {
             if joins
                 .last()
-                .is_some_and(|j| j.0 == i.pc && j.1 == callbacks.len())
+                .is_some_and(|j| j.end == i.pc && j.callbacks == callbacks.len())
             {
-                let (_, _, test, yes, yes_statements, prefix, base) = joins.pop().unwrap();
-                let condition = test.js;
-                let no_statements = statements.split_off(prefix);
-                match yes {
+                let join = joins.pop().unwrap();
+                let base = join.stack.len();
+                let test = join.test;
+                let condition = &test.js;
+                let no_statements = statements.split_off(join.prefix);
+                let yes_statements = join.statements;
+                match join.value {
                     Some(yes) => {
                         if stack.len() != base + 1 {
                             return Err("resource branch result shape".into());
@@ -651,7 +648,7 @@ fn lower_checked(
                         let no = pop(&mut stack)?;
                         let pure = yes_statements.is_empty() && no_statements.is_empty();
                         let js = if pure {
-                            format!("({condition}?{}:{})", yes.js, no.js)
+                            conditional(condition, &yes.js, &no.js)
                         } else {
                             format!("(()=>{{if({condition}){{{yes_statements}return {};}}else{{{no_statements}return {};}}}})()",yes.js,no.js)
                         };
@@ -659,20 +656,23 @@ fn lower_checked(
                         result.startup_record = yes.startup_record.or(no.startup_record);
                         result.carried = yes.carried && no.carried;
                         result.forwards = yes.forwards && no.forwards;
+                        result.extent = branch_extent(&test, &yes, &no);
                         if pure {
-                            result =
-                                match (scope.finite_items || scope.dimension_strings, test.value) {
-                                    (true, Some(Value::Bool(true))) => yes,
-                                    (true, Some(Value::Bool(false))) => no,
-                                    _ => {
-                                        let choice = match test.negates {
-                                            Some(positive) => (positive, no, yes),
-                                            None => (condition, yes, no),
-                                        };
-                                        result.choice = Some(Box::new(choice));
-                                        result
-                                    }
-                                };
+                            result = match (
+                                scope.finite_items || scope.dimension_strings,
+                                test.value.as_ref(),
+                            ) {
+                                (true, Some(Value::Bool(true))) => yes,
+                                (true, Some(Value::Bool(false))) => no,
+                                _ => {
+                                    let choice = match test.negates.clone() {
+                                        Some(positive) => (positive, no, yes),
+                                        None => (test.js.clone(), yes, no),
+                                    };
+                                    result.choice = Some(Box::new(choice));
+                                    result
+                                }
+                            };
                         }
                         stack.push(result);
                     }
@@ -685,6 +685,8 @@ fn lower_checked(
                         ));
                     }
                 }
+                merge_entries(&mut stack[..base], join.stack, &test)?;
+                merge_entries(&mut locals, join.locals, &test)?;
             } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
                 let (_, caller, list, filter, start) = callbacks.pop().unwrap();
                 let body = pop(&mut stack)?;
@@ -727,6 +729,14 @@ fn lower_checked(
                 Opcode::Unit => Some(entry("undefined".into(), true)),
                 Opcode::BindLocal => {
                     let mut value = pop(&mut stack)?;
+                    if strict_locals {
+                        if let Some(check) = value.extent.take() {
+                            Helper::StringExtent.require(plan);
+                            *traps = true;
+                            statements
+                                .push_str(&format!("if(!({check}))throw Error('StringTooLong');"));
+                        }
+                    }
                     if !scope.alternatives
                         && value.value.is_none()
                         && !value
@@ -802,16 +812,16 @@ fn lower_checked(
                         _ => return Err("resource branch stack shape".into()),
                     };
                     let yes_statements = statements.split_off(prefix);
-                    joins.push((
-                        id as usize,
-                        callbacks.len(),
-                        condition,
-                        yes,
-                        yes_statements,
+                    joins.push(Join {
+                        end: id as usize,
+                        callbacks: callbacks.len(),
+                        test: condition,
+                        value: yes,
+                        statements: yes_statements,
                         prefix,
-                        base,
-                    ));
-                    (locals, stack) = (saved, saved_stack);
+                        stack: std::mem::replace(&mut stack, saved_stack),
+                        locals: std::mem::replace(&mut locals, saved),
+                    });
                     None
                 }
                 Opcode::Map | Opcode::Filter => {
@@ -1004,17 +1014,15 @@ fn lower_checked(
                     if [a.startup_record, b.startup_record].contains(&Some(StartupRecord::Router)) {
                         return Err("Startup reads use the router only through top".into());
                     }
-                    let not = if i.op == Opcode::Ne { "!" } else { "" };
-                    Some(entry(
-                        if plan.mutations.is_empty() && (a.scalar || b.scalar) {
-                            let op = if i.op == Opcode::Ne { "!==" } else { "===" };
-                            format!("({}{op}{})", a.js, b.js)
-                        } else {
-                            Helper::Equal.require(plan);
-                            format!("({not}equal({},{}))", a.js, b.js)
-                        },
-                        true,
-                    ))
+                    let scalar = plan.mutations.is_empty() && (a.scalar || b.scalar);
+                    if !scalar {
+                        Helper::Equal.require(plan);
+                    }
+                    let args = [a, b];
+                    Some(Entry {
+                        extent: extent_checks(args.iter().filter_map(|arg| arg.extent.clone())),
+                        ..entry(primitive(i.op, &args, scalar), true)
+                    })
                 }
                 Opcode::Add
                 | Opcode::Concat
@@ -1028,36 +1036,39 @@ fn lower_checked(
                 | Opcode::Ge
                 | Opcode::Neg
                 | Opcode::Not => {
-                    let Disposition::Lowered(form) = opcode(i.op) else {
-                        unreachable!()
-                    };
-                    let n = if matches!(i.op, Opcode::Neg | Opcode::Not) {
-                        1
-                    } else {
-                        2
-                    };
+                    let n = primitive_arity(i.op).expect("a primitive expression");
                     let mut args = stack.split_off(stack.len().checked_sub(n).ok_or("operands")?);
                     let dimension = scope.dimension_strings && i.op == Opcode::Concat;
-                    Some(if dimension {
+                    let mut value = if dimension {
                         concat_dimension(&args[0], &args[1])
-                            .unwrap_or_else(|| entry(print(form, &args), true))
+                            .unwrap_or_else(|| entry(primitive(i.op, &args, true), true))
                     } else if scope.dimension_strings && i.op == Opcode::Not {
                         match &args[0].negates {
                             Some(positive) => entry(positive.clone(), true),
                             None => Entry {
                                 negates: Some(args[0].js.clone()),
-                                ..entry(print(form, &args), true)
+                                ..entry(primitive(i.op, &args, true), true)
                             },
                         }
                     } else {
-                        let mut value = entry(print(form, &args), true);
+                        let mut value = entry(primitive(i.op, &args, true), true);
                         if prove_id_text && i.op == Opcode::Concat {
                             let right = args[1].id_text();
                             value.id_text =
                                 Some(Box::new(IdText::concat(args[0].id_text(), right)));
                         }
                         value
-                    })
+                    };
+                    if strict_locals {
+                        let concat =
+                            (i.op == Opcode::Concat).then(|| concat_fits(&args[0].js, &args[1].js));
+                        value.extent = extent_checks(
+                            args.iter()
+                                .filter_map(|arg| arg.extent.clone())
+                                .chain(concat),
+                        );
+                    }
+                    Some(value)
                 }
                 Opcode::Field => {
                     let record = pop(&mut stack)?;

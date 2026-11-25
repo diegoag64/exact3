@@ -1,4 +1,5 @@
 //! The asynchronous slice is held to Engine::deliver until LLP 1172.011 step 3a.
+use crate::active::events::extended_events;
 pub(crate) use crate::expr::expr;
 use crate::expr::{lower, Scope};
 use crate::mode;
@@ -21,16 +22,18 @@ pub(crate) fn link_color(plan: &Plan, b: &exact_plan::BindingsRow, tag: &str) ->
         )
 }
 pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
-    !snapshot && (crate::window_mode::enabled(plan) || ordinary_live(plan))
+    !snapshot
+        && (crate::window_mode::enabled(plan)
+            || independent_live(plan)
+            || extended_events(plan) && !active::form(plan))
 }
-fn turns(plan: &Plan) -> bool {
+fn independent_turns(plan: &Plan) -> bool {
     crate::list_window::enabled(plan)
         || crate::mode::changing(plan)
         || props::live(plan)
         || crate::projection::nodes::controlled(plan)
         || crate::commands::enabled(plan)
         || plan.facts.drawings.enabled()
-        || crate::active::events::multiple(plan)
         || crate::active::events::hover(plan)
         || crate::admission::clock::enabled(plan)
         || !plan.mutations.is_empty()
@@ -38,13 +41,15 @@ fn turns(plan: &Plan) -> bool {
             && crate::active::writable(plan)
                 .iter()
                 .any(|&id| crate::list_maximum::contains(plan, plan.slots[id as usize].ty))
-        || plan
-            .handlers
-            .iter()
-            .any(|h| h.event == exact_plan::EventKind::Submit)
+}
+fn turns(plan: &Plan) -> bool {
+    independent_turns(plan) || extended_events(plan)
 }
 pub(crate) fn ordinary_live(plan: &Plan) -> bool {
-    turns(plan)
+    independent_live(plan) || extended_events(plan)
+}
+fn independent_live(plan: &Plan) -> bool {
+    independent_turns(plan)
         || !plan.resources.is_empty()
         || crate::routes::enabled(plan)
         || crate::active::events::reach::enabled(plan)
@@ -107,10 +112,11 @@ fn arithmetic(plan: &Plan, root: Option<Code>) -> bool {
                     .iter()
                     .map(|b| b.expr)
                     .chain(plan.regions.iter().flat_map(|r| [r.subject, r.key]))
-                    .chain(plan.handlers.iter().flat_map(|h| {
-                        std::iter::once(plan.action(h.action).body)
-                            .chain(h.args.iter().map(|a| plan.arg(a).expr))
-                    }))
+                    .chain(
+                        plan.handlers
+                            .iter()
+                            .flat_map(|h| active::handler_codes(plan, h)),
+                    )
                     .chain(
                         plan.mutations
                             .iter()
@@ -658,11 +664,12 @@ fn nested(
                 continue;
             }
             let site = format!("handler:{}", id.0);
+            let action = plan.action(h.action);
             let command_scope = (h.args.len != 0 && crate::commands::browser(plan))
                 .then(|| scope.with_command_args(h.args));
             let mut body = census.expression(
                 plan,
-                plan.action(h.action).body,
+                action.body,
                 command_scope.as_ref().unwrap_or(scope),
                 &site,
             );
@@ -722,20 +729,31 @@ fn nested(
                 mounted_action = Some(shapes.action(h, &body, mode_arg));
                 "shapeDoor".into()
             } else {
-                let args: Vec<_> = h.args.iter().collect();
-                for (index, arg) in args.iter().enumerate().rev() {
-                    body = format!(
-                        "((p{index})=>{{{body}}})({});",
-                        census.expression(plan, plan.arg(*arg).expr, scope, &site)
-                    );
+                let args: Vec<_> = h.args.iter().zip(action.params.iter()).collect();
+                for (index, (arg, param)) in args.into_iter().enumerate().rev() {
+                    let code = plan.arg(arg).expr;
+                    let value = census.expression(plan, code, scope, &site);
+                    let value = crate::expr::event_argument(plan, &plan.param(param), code, value);
+                    body = format!("((p{index})=>{{{body}}})({value});");
                 }
+                let settle_refused_edit = h.event == exact_plan::EventKind::Input
+                    && node.node_type == NodeType::TextInput as u8
+                    && crate::projection::nodes::bound_value(plan, &node)
+                    && guarded(plan, Some(action.body))
+                    && crate::lowering::extended(plan, action.body);
                 if !(census.development || transactional(plan)) {
                     if guarded(plan, None)
                         || crate::routes::visit_state(plan)
                         || scope.instances
                             && crate::routes::wrap_direct_handlers(plan, census.development)
                     {
-                        format!("e=>{{e.stopPropagation();turn(({mode_arg})=>{{{body}}})}}")
+                        let turn = format!("turn(({mode_arg})=>{{{body}}})");
+                        if settle_refused_edit {
+                            let settle = crate::control_emission::restore_direct_edit(&turn);
+                            format!("e=>{{e.stopPropagation();{settle}}}")
+                        } else {
+                            format!("e=>{{e.stopPropagation();{turn}}}")
+                        }
                     } else {
                         format!("e=>{{e.stopPropagation();{}gates();render()}}", body)
                     }
@@ -749,8 +767,14 @@ fn nested(
                     } else {
                         body
                     };
+                    let turn = format!("turn(({mode_arg})=>{{{body}}})");
+                    let turn = if settle_refused_edit {
+                        crate::control_emission::restore_direct_edit(&turn)
+                    } else {
+                        turn
+                    };
                     format!(
-                        "e=>{{e.stopPropagation();{}turn(({mode_arg})=>{{{body}}})}}",
+                        "e=>{{e.stopPropagation();{}{turn}}}",
                         if matches!(
                             h.event,
                             exact_plan::EventKind::Reachstart
@@ -1149,64 +1173,8 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a [u32] {
     if let Some(cold) = &plan.facts.cold_region {
         &cold.slots
     } else {
-        plan.facts.slots.get_or_init(|| reached(plan))
+        plan.facts.slots.get_or_init(|| active::reached(plan))
     }
-}
-fn reached(plan: &Plan) -> Vec<u32> {
-    let mut reached = active::writable(plan).clone();
-    reached.extend(plan.mutations.iter().map(|m| m.slot.0));
-    let mut codes = plan
-        .bindings
-        .iter()
-        .filter(|b| !props::native_focus_hint(b))
-        .map(|b| b.expr)
-        .collect::<Vec<_>>();
-    codes.extend(plan.regions.iter().flat_map(|r| [r.subject, r.key]));
-    codes.extend(
-        plan.nodes
-            .iter()
-            .flat_map(|n| crate::drawing::codes(plan, &n)),
-    );
-    codes.extend(
-        plan.derives
-            .iter()
-            .filter(|d| d.owner.is_none())
-            .map(|d| d.body),
-    );
-    for r in &plan.resources {
-        codes.extend(active::resource_inputs(plan, r));
-    }
-    codes.extend(plan.handlers.iter().map(|h| plan.action(h.action).body));
-    reached.extend(
-        plan.timers
-            .iter()
-            .flat_map(|t| active::access(plan, plan.action(t.action).body, Opcode::StoreSlot)),
-    );
-    codes.extend(
-        plan.timers
-            .iter()
-            .flat_map(|t| [t.gate, t.key, plan.action(t.action).body]),
-    );
-    for code in codes {
-        reached.extend(active::access(plan, code, Opcode::LoadSlot));
-    }
-    loop {
-        let before = reached.len();
-        for id in reached.clone() {
-            reached.extend(active::access(
-                plan,
-                plan.slots[id as usize].init,
-                Opcode::LoadSlot,
-            ));
-        }
-        if reached.len() == before {
-            break;
-        }
-    }
-    reached
-        .into_iter()
-        .filter(|id| plan.router != Some(exact_plan::SlotsId(*id)))
-        .collect()
 }
 pub(crate) const RUNTIME: &str = include_str!("resource.js");
 pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<String> {
