@@ -32,7 +32,7 @@ fn target_check(seed: bool) {
         let e = Entry(
             Player(0),
             name.into(),
-            EntryKind::Action(Control::Key("Space".into())),
+            EntryKind::Action(super::control::key_number("Space").unwrap()),
         );
         assert!(
             b.insert_checked(e, !seed).is_err(),

@@ -142,10 +142,10 @@ pub(super) fn check(held: &[Held]) -> Result<(), Refusal> {
             (Held::Pad(i, _), _) => joined.push(*i),
             (_, Some(i)) if !joined.contains(&i) => return Err(pad_absent(i)),
             (Held::PadAxis(i, a, v), _) if !v.is_finite() || *v == 0.0 => {
-                return Err(axis_unheld(*i, a.as_str().into()))
+                return Err(axis_unheld(*i, a.as_str()))
             }
             (Held::PadAxis(i, a, _), _) if before.iter().any(|h| h.same(held_now)) => {
-                return Err(axis_twice(*i, a.as_str().into()))
+                return Err(axis_twice(*i, a.as_str()))
             }
             (Held::Contact(_), _) if before.iter().any(|h| matches!(h, Held::Contact(_))) => {
                 return Err(contacts_two())

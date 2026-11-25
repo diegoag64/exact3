@@ -1,13 +1,14 @@
 //! Host-side input hub: connections, player assignments, ordered lifecycle
 //! changes, raw event translation, axis shaping/quantization and prompt lookup.
 use crate::bindings::{AxisConfig, BindingError, Bindings, EntryKind};
+use crate::control::{channel, key_number, AXIS_BASE, BUTTON_BASE, POINTER_BASE};
 use crate::control::{
     AxisSource, ConnectionId, Control, Device, DeviceKind, GamepadAxis, Prompt, RawEvent,
 };
-use exact_game_core::data::{OrderedMap, OrderedSet, SortedMap};
+use crate::index::Index;
 use exact_game_core::math::{round, sqrt};
 use exact_game_core::{InputEvent, InputKind, Player, Pointer, PointerPhase, Tick};
-use std::{cmp::Reverse, fmt};
+use std::fmt;
 /// The quantization step applied to every emitted axis component (`1 / 256`).
 pub const AXIS_STEP: f32 = 1.0 / 256.0;
 /// Quantizes an axis component to [`AXIS_STEP`] using software rounding.
@@ -35,23 +36,12 @@ pub enum HubError {
 impl fmt::Display for HubError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::DuplicateConnection(id) => write!(
-                f,
-                "connection {} already joined; leave it before joining again",
-                id.0
-            ),
-            Self::UnknownConnection(id) => {
-                write!(f, "connection {} is not joined; join it first", id.0)
-            }
-            Self::OutOfOrder(at, last) => write!(
-                f,
-                "hub tick {} precedes {}; use a tick at or after {}",
-                at.0, last.0, last.0
-            ),
-            Self::Bindings(e) => e.fmt(f),
+            Self::Bindings(error) => error.fmt(f),
+            _ => crate::errors::display(self.clone().into_fragment(), f),
         }
     }
 }
+
 impl std::error::Error for HubError {}
 
 #[doc(hidden)]
@@ -71,132 +61,69 @@ pub enum HubFault {
     ScanAll,
     RebindKeepsKind,
     ShareContact,
+    DropLatch,
 }
 
-type AxisMap = Vec<(GamepadAxis, f32)>;
-type AxisVals = Vec<(String, [f32; 2])>;
-type Target = OrderedSet<(Reverse<u32>, usize)>;
-
+// A false down flag suppresses repeats until the physical up removes the entry.
 #[derive(Clone, Debug)]
 struct Conn(
     ConnectionId,
     Device,
     Option<Player>,
-    Vec<(Control, bool)>,
-    AxisMap,
+    Vec<(u16, bool)>,
+    [f32; GamepadAxis::ALL.len()],
+    Vec<(String, bool)>,
 );
 
 impl Conn {
-    fn down(&self, c: &Control) -> bool {
-        self.3.iter().any(|(x, on)| x == c && *on)
+    fn latch(&mut self, changed: impl Fn(u16) -> bool, discard: bool) {
+        self.3.retain_mut(|(control, down)| {
+            if changed(channel(*control)) {
+                *down = false;
+                !discard
+            } else {
+                true
+            }
+        });
     }
-    fn axis(&self, a: GamepadAxis) -> f32 {
-        self.4.iter().find(|(k, _)| *k == a).map_or(0.0, |x| x.1)
-    }
-    fn release_all(&mut self) {
-        self.3.iter_mut().for_each(|x| x.1 = false);
-        self.4.clear();
+    fn release_all(&mut self, discard: bool) {
+        self.latch(|_| true, discard);
+        self.4.fill(0.0);
+        self.5.retain_mut(|(_, down)| {
+            *down = false;
+            !discard
+        });
     }
 }
 
 #[derive(Clone, Debug)]
-struct PlayerState(Vec<String>, AxisVals, Option<DeviceKind>);
+struct PlayerState(Vec<usize>, Vec<usize>, Option<DeviceKind>);
+type Contact = ((ConnectionId, u32), (Player, Pointer, bool));
 
 /// Host-side bridge from raw device connections to player-scoped `InputEvent`s.
 /// Each player/view has one logical pointer from down through up or cancel.
 /// Competing contacts are suppressed until they end, even after the owner ends.
 /// Simultaneous pointers require future logical slots; device ids never enter a world.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Hub {
     bindings: Bindings,
     conns: Vec<Conn>,
-    players: SortedMap<Player, PlayerState>,
-    contacts: SortedMap<(ConnectionId, u32), (Player, Pointer, bool)>,
+    players: Vec<(Player, PlayerState)>,
+    contacts: Vec<Contact>,
     last_tick: Option<Tick>,
     #[cfg(debug_assertions)]
     fault: Option<HubFault>,
-    index: OrderedMap<(Player, String), Vec<usize>>,
-    targets: OrderedMap<(Player, String), Target>,
-    values: Vec<[f32; 2]>,
+    index: Index,
     #[cfg(debug_assertions)]
     visits: std::cell::Cell<usize>,
 }
 
-fn clone_sorted<K: Copy + Ord, V: Clone>(m: &SortedMap<K, V>) -> SortedMap<K, V> {
-    let mut out = SortedMap::new();
-    for (&k, v) in m.iter() {
-        out.insert(k, v.clone());
-    }
-    out
-}
-
-impl Clone for Hub {
-    fn clone(&self) -> Self {
-        let mut index = OrderedMap::new();
-        for (k, v) in self.index.iter() {
-            index.insert(k.clone(), v.clone());
-        }
-        let mut targets = OrderedMap::new();
-        for (k, v) in self.targets.iter() {
-            let mut set = Target::new();
-            for &e in v.iter() {
-                set.insert(e);
-            }
-            targets.insert(k.clone(), set);
-        }
-        Self {
-            bindings: self.bindings.clone(),
-            conns: self.conns.clone(),
-            players: clone_sorted(&self.players),
-            contacts: clone_sorted(&self.contacts),
-            last_tick: self.last_tick,
-            #[cfg(debug_assertions)]
-            fault: self.fault,
-            index,
-            targets,
-            values: self.values.clone(),
-            #[cfg(debug_assertions)]
-            visits: std::cell::Cell::new(self.visits.get()),
-        }
-    }
-}
-
-impl fmt::Debug for Hub {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Hub")
-            .field("bindings", &self.bindings)
-            .field("conns", &self.conns)
-            .field("last_tick", &self.last_tick)
-            .finish_non_exhaustive()
-    }
-}
-
 impl Hub {
     pub fn new(bindings: Bindings) -> Self {
-        let mut hub = Self {
+        Self {
+            index: Index::new(&bindings),
             bindings,
             ..Default::default()
-        };
-        hub.index();
-        hub
-    }
-    fn index(&mut self) {
-        self.index.clear();
-        self.targets.clear();
-        self.values = vec![[0.0; 2]; self.bindings.entries.len()];
-        for (i, e) in self.bindings.entries.iter().enumerate() {
-            for ch in e.2.channels() {
-                let key = (e.0, ch);
-                if let Some(list) = self.index.get_mut(&key) {
-                    list.push(i);
-                } else {
-                    self.index.insert(key, vec![i]);
-                }
-            }
-            let key = (e.0, e.1.clone());
-            if !self.targets.contains_key(&key) {
-                self.targets.insert(key, Target::new());
-            }
         }
     }
     #[cfg(debug_assertions)]
@@ -239,11 +166,15 @@ impl Hub {
         i.ok_or(HubError::UnknownConnection(id))
     }
     fn state_mut(&mut self, player: Player) -> &mut PlayerState {
-        if !self.players.contains_key(&player) {
-            self.players
-                .insert(player, PlayerState(vec![], vec![], None));
-        }
-        self.players.get_mut(&player).expect("inserted player")
+        let at = self
+            .players
+            .binary_search_by_key(&player, |e| e.0)
+            .unwrap_or_else(|at| {
+                self.players
+                    .insert(at, (player, PlayerState(vec![], vec![], None)));
+                at
+            });
+        &mut self.players[at].1
     }
     /// Joins a connection at `at` and assigns it to `player` or to none.
     pub fn join(
@@ -259,7 +190,14 @@ impl Hub {
         }
         self.last_tick = Some(at);
         let kind = device.kind;
-        self.conns.push(Conn(id, device, player, vec![], vec![]));
+        self.conns.push(Conn(
+            id,
+            device,
+            player,
+            vec![],
+            [0.0; GamepadAxis::ALL.len()],
+            vec![],
+        ));
         if let Some(p) = player {
             self.state_mut(p).2 = Some(kind);
         }
@@ -278,7 +216,8 @@ impl Hub {
         let (old, kind) = (self.conns[idx].2, self.conns[idx].1.kind);
         let skip = self.has_fault(HubFault::SwapKeepsHeld);
         if !skip {
-            self.conns[idx].release_all();
+            let discard = self.has_fault(HubFault::DropLatch);
+            self.conns[idx].release_all(discard);
         }
         self.conns[idx].2 = player;
         if let Some(p) = player {
@@ -310,8 +249,10 @@ impl Hub {
         if self.bindings == bindings && !rebind_all {
             return Ok(vec![]);
         }
+        let discard = self.has_fault(HubFault::DropLatch);
         for c in &mut self.conns {
-            let changed = |channel: &str| {
+            let player = c.2;
+            let changed = |number| {
                 rebind_all
                     || self
                         .bindings
@@ -319,57 +260,48 @@ impl Hub {
                         .iter()
                         .chain(&bindings.entries)
                         .any(|e| {
-                            Some(e.0) == c.2
-                                && e.2.channels().iter().any(|s| s == channel)
+                            Some(e.0) == player
+                                && e.2.channels().any(|s| s == number)
                                 && !(self.bindings.entries.contains(e)
                                     && bindings.entries.contains(e))
                         })
             };
-            for (ctrl, on) in &mut c.3 {
-                if changed(ctrl.channel()) {
-                    *on = false;
+            c.latch(changed, discard);
+            for axis in GamepadAxis::ALL {
+                if changed(AXIS_BASE + *axis as u16) {
+                    c.4[*axis as usize] = 0.0;
                 }
             }
-            c.4.retain(|(axis, _)| !changed(axis.as_str()));
         }
         let mut out = Vec::new();
-        if !self.has_fault(HubFault::RebindKeepsKind) {
-            self.players.retain(|&player, st| {
-                let keeps = |name: &str, action| {
-                    bindings.entries.iter().any(|e| {
-                        e.0 == player
-                            && e.1 == name
-                            && matches!(e.2, EntryKind::Action(_)) == action
-                    })
-                };
-                st.0.retain(|n| {
-                    if keeps(n, true) {
+        let keeps_kind = self.has_fault(HubFault::RebindKeepsKind);
+        let old = std::mem::replace(&mut self.index, Index::new(&bindings));
+        for (player, st) in &mut self.players {
+            let player = *player;
+            for (ids, action) in [(&mut st.0, true), (&mut st.1, false)] {
+                ids.retain_mut(|i| {
+                    let target = &old.targets[*i];
+                    if let Some(next) = self
+                        .index
+                        .target(player, &target.name)
+                        .filter(|&n| keeps_kind || self.index.targets[n].action == action)
+                    {
+                        self.index.targets[next].value = target.value;
+                        *i = next;
                         return true;
                     }
-                    out.push(InputEvent {
-                        at,
-                        player,
-                        kind: InputKind::Released(n.clone()),
-                    });
+                    let kind = if action {
+                        InputKind::Released(target.name.clone())
+                    } else {
+                        InputKind::Axis(target.name.clone(), [0.0; 2])
+                    };
+                    out.push(InputEvent { at, player, kind });
                     false
                 });
-                st.1.retain(|(n, _)| {
-                    if keeps(n, false) {
-                        return true;
-                    }
-                    out.push(InputEvent {
-                        at,
-                        player,
-                        kind: InputKind::Axis(n.clone(), [0.0; 2]),
-                    });
-                    false
-                });
-                true
-            });
+            }
         }
         self.bindings = bindings;
-        self.index();
-        let ps: Vec<_> = self.players.keys().copied().collect();
+        let ps: Vec<_> = self.players.iter().map(|e| e.0).collect();
         out.extend(ps.into_iter().flat_map(|p| self.sync(p, at)));
         Ok(out)
     }
@@ -388,7 +320,7 @@ impl Hub {
         at: Tick,
         out: &mut Vec<InputEvent>,
     ) {
-        use {Control as C, DeviceKind as K, RawEvent as R};
+        use {DeviceKind as K, RawEvent as R};
         if let Err(HubError::OutOfOrder(at, last)) = self.order(at) {
             crate::refusal::raw_out_of_order(at.0, last.0);
         }
@@ -402,67 +334,82 @@ impl Hub {
             self.state_mut(player).2 = Some(kind);
             return self.contact(id, player, *ptr, at, out);
         }
-        let channel = match &event {
-            R::Key { code, .. } => code.clone(),
-            R::GamepadButton { button, .. } => C::GamepadButton(*button).channel().into(),
-            R::GamepadAxis { axis, .. } => axis.as_str().into(),
-            R::PointerButton { button, .. } => button.as_str().into(),
-            R::Pointer(_) => String::new(),
-        };
         let c = &mut self.conns[idx];
-        let ctrl = match (kind, event) {
-            (K::Keyboard, R::Key { code, down }) => Some((C::Key(code), down)),
-            (K::Gamepad, R::GamepadButton { button: b, down }) => Some((C::GamepadButton(b), down)),
-            (K::Pointer, R::PointerButton { button: b, down }) => Some((C::PointerButton(b), down)),
-            (K::Gamepad, R::GamepadAxis { axis, value }) => {
-                let v = match value {
-                    x if x.is_finite() => clamp_f32(x, -1.0, 1.0),
-                    _ => 0.0,
+        let (number, digital) = match (kind, event) {
+            (K::Keyboard, R::Key { code, down }) => {
+                let Some(number) = key_number(&code) else {
+                    if !down {
+                        c.5.retain(|(name, _)| name != &code);
+                    } else if !c.5.iter().any(|(name, _)| name == &code) {
+                        c.5.push((code, true));
+                    }
+                    if let Some(p) = player {
+                        self.state_mut(p).2 = Some(kind);
+                    }
+                    return;
                 };
-                match c.4.iter_mut().find(|(a, _)| *a == axis) {
-                    Some(s) => s.1 = v,
-                    None => c.4.push((axis, v)),
-                }
-                None
+                (number, Some(down))
+            }
+            (K::Gamepad, R::GamepadButton { button, down }) => {
+                (BUTTON_BASE + button as u16, Some(down))
+            }
+            (K::Pointer, R::PointerButton { button, down }) => {
+                (POINTER_BASE + button as u16, Some(down))
+            }
+            (K::Gamepad, R::GamepadAxis { axis, value }) => {
+                c.4[axis as usize] = if value.is_finite() {
+                    clamp_f32(value, -1.0, 1.0)
+                } else {
+                    0.0
+                };
+                (AXIS_BASE + axis as u16, None)
             }
             _ => return,
         };
-        if let Some((x, down)) = ctrl {
+        if let Some(down) = digital {
             if !down {
-                c.3.retain(|(k, _)| k != &x);
-            } else if !c.3.iter().any(|(k, _)| k == &x) {
-                c.3.push((x, true));
+                c.3.retain(|&(n, _)| n != number);
+            } else if !c.3.iter().any(|&(n, _)| n == number) {
+                c.3.push((number, true));
             }
         }
+        let binding = player.and_then(|p| self.index.binding(p, channel(number)));
         let Some(player) = player else { return };
         self.state_mut(player).2 = Some(kind);
-        let ids = self
-            .index
-            .get(&(player, channel))
-            .cloned()
-            .unwrap_or_default();
-        #[cfg_attr(not(debug_assertions), allow(unused_mut))]
-        let mut made = self.sync_ids(player, at, &ids);
+        let start = out.len();
+        if let Some(binding) = binding {
+            let target = self.update(binding);
+            self.emit(target, at, out);
+        }
         #[cfg(debug_assertions)]
         if self.has_fault(HubFault::TagActionWithDevice) {
-            for e in &mut made {
+            for e in &mut out[start..] {
                 if let InputKind::Pressed(n) = &mut e.kind {
                     *n = format!("{}:{n}", self.conns[idx].1.name);
                 }
             }
         }
         #[cfg(debug_assertions)]
-        self.dup_fault(&mut made, HubFault::LeakToOtherPlayer);
-        out.extend(made);
+        self.dup_fault(out, HubFault::LeakToOtherPlayer);
+        let _ = start;
     }
     /// Whether connection `id` holds `control` down, as the hub last read it.
     pub fn down(&self, id: ConnectionId, control: &Control) -> bool {
-        self.conns.iter().any(|c| c.0 == id && c.down(control))
+        self.conns.iter().any(|c| {
+            c.0 == id
+                && match control.number() {
+                    Some(number) => c.3.contains(&(number, true)),
+                    None => {
+                        c.5.iter()
+                            .any(|(name, down)| *down && name == control.as_str())
+                    }
+                }
+        })
     }
     /// Connection `id`'s `axis`, as the hub last read it: zero when it has none.
     pub fn axis(&self, id: ConnectionId, axis: GamepadAxis) -> f32 {
         let conn = self.conns.iter().find(|c| c.0 == id);
-        conn.map_or(0.0, |c| c.axis(axis))
+        conn.map_or(0.0, |c| c.4[axis as usize])
     }
     /// What the hub holds, as the events that make it, stamped `at`: each player's
     /// actions down (`Pressed`) and axes away from zero (`Axis`), then each contact
@@ -470,15 +417,20 @@ impl Hub {
     pub fn holding(&self, at: Tick) -> Vec<InputEvent> {
         let mut out = vec![];
         let mut push = |player, kind| out.push(InputEvent { at, player, kind });
-        for (&player, PlayerState(actions, axes, _)) in self.players.iter() {
+        for &(player, ref state) in &self.players {
+            let PlayerState(actions, axes, _) = state;
             for action in actions {
-                push(player, InputKind::Pressed(action.clone()));
+                push(
+                    player,
+                    InputKind::Pressed(self.index.targets[*action].name.clone()),
+                );
             }
-            for (name, value) in axes {
-                push(player, InputKind::Axis(name.clone(), *value));
+            for &id in axes {
+                let target = &self.index.targets[id];
+                push(player, InputKind::Axis(target.name.clone(), target.value));
             }
         }
-        for &(player, pointer, owned) in self.contacts.values() {
+        for &(_, (player, pointer, owned)) in &self.contacts {
             if owned {
                 push(player, InputKind::Pointer(pointer));
             }
@@ -491,15 +443,14 @@ impl Hub {
     pub fn let_go(&mut self, player: Player, name: &str) {
         let entries = &self.bindings.entries;
         let target = |e: &&crate::bindings::Entry| e.0 == player && e.1 == name;
-        let channels: Vec<String> = entries
+        let channels: Vec<u16> = entries
             .iter()
             .filter(target)
             .flat_map(|e| e.2.channels())
             .collect();
+        let discard = self.has_fault(HubFault::DropLatch);
         for conn in self.conns.iter_mut().filter(|c| c.2 == Some(player)) {
-            for (control, on) in &mut conn.3 {
-                *on &= !channels.iter().any(|c| c == control.channel());
-            }
+            conn.latch(|control| channels.contains(&control), discard);
         }
         drop(self.sync(player, self.last_tick.unwrap_or_default()));
     }
@@ -532,30 +483,36 @@ impl Hub {
         out: &mut Vec<InputEvent>,
     ) {
         let key = (id, ptr.view);
-        if ptr.phase == PointerPhase::Down && !self.contacts.contains_key(&key) {
-            let owned = self.has_fault(HubFault::ShareContact)
-                || !self
-                    .contacts
-                    .values()
-                    .any(|(p, pointer, owned)| *p == player && pointer.view == ptr.view && *owned);
-            self.contacts.insert(key, (player, ptr, owned));
-        }
-        let Some((player, last, owned)) = self.contacts.get_mut(&key) else {
-            return;
+        let at_key = self.contacts.binary_search_by_key(&key, |e| e.0);
+        let at_key = match at_key {
+            Ok(at) => at,
+            Err(at) if ptr.phase == PointerPhase::Down => {
+                let owned = self.has_fault(HubFault::ShareContact)
+                    || !self.contacts.iter().any(|(_, (p, pointer, owned))| {
+                        *p == player && pointer.view == ptr.view && *owned
+                    });
+                self.contacts.insert(at, (key, (player, ptr, owned)));
+                at
+            }
+            _ => return,
         };
+        let (player, last, owned) = &mut self.contacts[at_key].1;
         *last = ptr;
         if *owned {
-            let (player, kind) = (*player, InputKind::Pointer(ptr));
-            out.push(InputEvent { at, player, kind });
+            out.push(InputEvent {
+                at,
+                player: *player,
+                kind: InputKind::Pointer(ptr),
+            });
         }
         if matches!(ptr.phase, PointerPhase::Up | PointerPhase::Cancel) {
-            self.contacts.remove(&key);
+            self.contacts.remove(at_key);
         }
     }
     fn end_contacts(&mut self, id: ConnectionId, at: Tick) -> Vec<InputEvent> {
         let mut out = Vec::new();
         self.contacts
-            .retain(|(connection, _), (player, pointer, owned)| {
+            .retain_mut(|((connection, _), (player, pointer, owned))| {
                 if *connection != id {
                     return true;
                 }
@@ -596,8 +553,9 @@ impl Hub {
         };
         let last = self
             .players
-            .get(&player)
-            .and_then(|s| s.2)
+            .iter()
+            .find(|e| e.0 == player)
+            .and_then(|e| e.1 .2)
             .filter(|k| connected(*k));
         let e = self
             .bindings
@@ -616,72 +574,59 @@ impl Hub {
         })
     }
     fn sync(&mut self, player: Player, at: Tick) -> Vec<InputEvent> {
-        let entries = &self.bindings.entries;
-        let ids: Vec<_> = (0..entries.len())
-            .filter(|&i| entries[i].0 == player)
-            .collect();
-        self.sync_ids(player, at, &ids)
-    }
-    fn sync_ids(&mut self, player: Player, at: Tick, ids: &[usize]) -> Vec<InputEvent> {
-        #[cfg(debug_assertions)]
-        if self.fault == Some(HubFault::ScanAll) {
-            for _ in &self.bindings.entries {
-                self.visits.set(self.visits.get() + 1);
+        for i in 0..self.bindings.entries.len() {
+            if self.bindings.entries[i].0 == player {
+                self.update(i);
             }
         }
-        let mut names = OrderedMap::new();
-        for &i in ids {
-            #[cfg(debug_assertions)]
-            self.visits.set(self.visits.get() + 1);
-            let e = &self.bindings.entries[i];
-            let value = self.value(player, &e.2);
-            let target = self
-                .targets
-                .get_mut(&(player, e.1.clone()))
-                .expect("indexed target");
-            target.remove(&(Reverse(magnitude(self.values[i])), i));
-            target.insert((Reverse(magnitude(value)), i));
-            self.values[i] = value;
-            names.insert(e.1.clone(), matches!(e.2, EntryKind::Action(_)));
-        }
         let mut out = vec![];
-        for (name, &action) in names.iter() {
-            let val = self
-                .targets
-                .get(&(player, name.clone()))
-                .and_then(|v| v.iter().next())
-                .map_or([0.0; 2], |(_, i)| self.values[*i]);
-            let st = self.state_mut(player);
-            let kind = if action {
-                let was = st.0.contains(name);
-                let now = val[0] != 0.0;
-                if was == now {
-                    continue;
-                }
-                if now {
-                    st.0.push(name.clone());
-                    InputKind::Pressed(name.clone())
-                } else {
-                    st.0.retain(|n| n != name);
-                    InputKind::Released(name.clone())
-                }
-            } else {
-                let prev =
-                    st.1.iter()
-                        .find(|(n, _)| n == name)
-                        .map_or([0.0; 2], |x| x.1);
-                if [prev[0].to_bits(), prev[1].to_bits()] == [val[0].to_bits(), val[1].to_bits()] {
-                    continue;
-                }
-                st.1.retain(|(n, _)| n != name);
-                if val != [0.0; 2] {
-                    st.1.push((name.clone(), val));
-                }
-                InputKind::Axis(name.clone(), val)
-            };
-            out.push(InputEvent { at, player, kind });
+        for id in 0..self.index.targets.len() {
+            if self.index.targets[id].player == player {
+                self.emit(id, at, &mut out);
+            }
         }
         out
+    }
+    fn update(&mut self, binding: usize) -> usize {
+        #[cfg(debug_assertions)]
+        {
+            if self.fault == Some(HubFault::ScanAll) {
+                for _ in &self.bindings.entries {
+                    self.visits.set(self.visits.get() + 1);
+                }
+            }
+            self.visits.set(self.visits.get() + 1);
+        }
+        let e = &self.bindings.entries[binding];
+        let value = self.value(e.0, &e.2);
+        self.index.update(binding, value)
+    }
+    fn emit(&mut self, id: usize, at: Tick, out: &mut Vec<InputEvent>) {
+        let val = self.index.value(id);
+        let target = &mut self.index.targets[id];
+        let (player, action, prev) = (target.player, target.action, target.value);
+        target.value = val;
+        if prev.map(f32::to_bits) == val.map(f32::to_bits) {
+            return;
+        }
+        let name = target.name.clone();
+        let st = self.state_mut(player);
+        let kind = if action {
+            if val[0] != 0.0 {
+                st.0.push(id);
+                InputKind::Pressed(name)
+            } else {
+                st.0.retain(|&n| n != id);
+                InputKind::Released(name)
+            }
+        } else {
+            st.1.retain(|&n| n != id);
+            if val != [0.0; 2] {
+                st.1.push(id);
+            }
+            InputKind::Axis(name, val)
+        };
+        out.push(InputEvent { at, player, kind });
     }
     fn value(&self, player: Player, kind: &EntryKind) -> [f32; 2] {
         let (no_dz, p) = (self.has_fault(HubFault::SkipDeadZone), Some(player));
@@ -710,14 +655,19 @@ impl Hub {
             }
             EntryKind::Composite(k, cfg) => {
                 let dn = |i: usize| {
-                    let c = Control::Key(k[i].clone());
-                    self.conns.iter().any(|x| x.2 == p && x.down(&c)) as i32
+                    self.conns
+                        .iter()
+                        .any(|c| c.2 == p && c.3.contains(&(k[i], true))) as i32
                 };
                 pick((dn(3) - dn(2)) as f32, (dn(0) - dn(1)) as f32, *cfg);
             }
             EntryKind::Action(ctrl) => {
                 return [
-                    f32::from(self.conns.iter().any(|c| c.2 == p && c.down(ctrl))),
+                    f32::from(
+                        self.conns
+                            .iter()
+                            .any(|c| c.2 == p && c.3.contains(&(*ctrl, true))),
+                    ),
                     0.0,
                 ]
             }
@@ -741,16 +691,12 @@ use exact_game_core::data::refusal::clamp_f32;
 
 fn raw_gamepad(c: &Conn, src: AxisSource) -> (f32, f32) {
     use GamepadAxis as G;
-    let c01 = |a| clamp_f32(c.axis(a), 0.0, 1.0);
+    let c01 = |a| clamp_f32(c.4[a as usize], 0.0, 1.0);
     match src.axes() {
         [G::LeftTrigger, G::RightTrigger] => (c01(G::RightTrigger) - c01(G::LeftTrigger), 0.0),
         [a @ (G::LeftTrigger | G::RightTrigger)] => (c01(*a), 0.0),
-        [a, b] => (c.axis(*a), c.axis(*b)),
-        [a] => (c.axis(*a), 0.0),
+        [a, b] => (c.4[*a as usize], c.4[*b as usize]),
+        [a] => (c.4[*a as usize], 0.0),
         _ => (0.0, 0.0),
     }
-}
-
-fn magnitude(v: [f32; 2]) -> u32 {
-    (v[0] * v[0] + v[1] * v[1]).to_bits()
 }

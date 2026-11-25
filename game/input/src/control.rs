@@ -39,7 +39,8 @@ macro_rules! named_enum {
         pub enum $ty { $($v),+ }
         impl $ty {
             pub fn as_str(self) -> &'static str { match self { $(Self::$v => $s),+ } }
-            pub fn parse(s: &str) -> Option<Self> { match s { $($s => Some(Self::$v),)+ _ => None } }
+            pub const ALL: &'static [Self] = &[$(Self::$v),+];
+            pub fn parse(s: &str) -> Option<Self> { Self::ALL.iter().copied().find(|v| v.as_str() == s) }
         }
     };
     ($(#[$m:meta])* pub enum $ty:ident : $ax:ident { $($v:ident = $s:literal => [$($a:ident),+]),+ $(,)? }) => {
@@ -102,17 +103,10 @@ macro_rules! controls {
                     .or_else(|| is_known_key_code(name).then(|| Self::Key(name.into())))
                     .ok_or_else(|| BindingError::UnknownControl(name.into()))
             }
-            pub(crate) fn channel(&self) -> &str {
-                match self {
-                    Self::GamepadButton(GamepadButton::L2) => GamepadAxis::LeftTrigger.as_str(),
-                    Self::GamepadButton(GamepadButton::R2) => GamepadAxis::RightTrigger.as_str(),
-                    _ => self.as_str(),
-                }
-            }
+
         }
-        pub(crate) fn is_known_key_code(name: &str) -> bool {
-            matches!(name, $($key)|+)
-        }
+        pub(crate) const KEYS: &[&str] = &[$($key),+];
+        pub(crate) fn is_known_key_code(name: &str) -> bool { key_number(name).is_some() }
         #[cfg(test)]
         pub(crate) fn is_known_control(name: &str) -> bool {
             is_known_key_code(name) || GamepadButton::parse(name).is_some()
@@ -204,4 +198,47 @@ pub enum RawEvent {
 pub struct Prompt {
     pub kind: DeviceKind,
     pub control: String,
+}
+
+pub(crate) const BUTTON_BASE: u16 = KEYS.len() as u16;
+pub(crate) const POINTER_BASE: u16 = BUTTON_BASE + GamepadButton::ALL.len() as u16;
+pub(crate) const AXIS_BASE: u16 = POINTER_BASE + PointerButton::ALL.len() as u16;
+pub(crate) fn key_number(name: &str) -> Option<u16> {
+    KEYS.iter().position(|&key| key == name).map(|i| i as u16)
+}
+pub(crate) fn channel(number: u16) -> u16 {
+    if number == BUTTON_BASE + GamepadButton::L2 as u16 {
+        return AXIS_BASE + GamepadAxis::LeftTrigger as u16;
+    }
+    if number == BUTTON_BASE + GamepadButton::R2 as u16 {
+        return AXIS_BASE + GamepadAxis::RightTrigger as u16;
+    }
+    number
+}
+pub(crate) fn control_kind(number: u16) -> DeviceKind {
+    if number < BUTTON_BASE {
+        DeviceKind::Keyboard
+    } else if number < POINTER_BASE {
+        DeviceKind::Gamepad
+    } else {
+        DeviceKind::Pointer
+    }
+}
+pub(crate) fn control_name(number: u16) -> &'static str {
+    if number < BUTTON_BASE {
+        KEYS[number as usize]
+    } else if number < POINTER_BASE {
+        GamepadButton::ALL[(number - BUTTON_BASE) as usize].as_str()
+    } else {
+        PointerButton::ALL[(number - POINTER_BASE) as usize].as_str()
+    }
+}
+impl Control {
+    pub(crate) fn number(&self) -> Option<u16> {
+        Some(match self {
+            Self::Key(code) => return key_number(code),
+            Self::GamepadButton(button) => BUTTON_BASE + *button as u16,
+            Self::PointerButton(button) => POINTER_BASE + *button as u16,
+        })
+    }
 }

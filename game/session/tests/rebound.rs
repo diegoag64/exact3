@@ -182,3 +182,34 @@ fn seeded_resume_data_checked_after_the_rules_start_over_is_refused() {
     let error = contradictory(Some(Seed::ResumeChecksLate)).expect_err("not refused");
     assert!(error.contains("refused resume data left"), "{error}");
 }
+
+#[cfg(debug_assertions)]
+fn binding_refusal(seed: bool) {
+    let mut session = session(None, script::bindings()).unwrap();
+    let table = Bindings::parse_seeded(
+        "p0 action jump Space\np0 action fire Space",
+        exact_game_input::BindingsFault::AcceptAmbiguous,
+    )
+    .unwrap();
+    let result = if seed {
+        session.rebind_seeded_refusal(table)
+    } else {
+        session.rebind(table)
+    };
+    let error = result.unwrap_err();
+    assert_eq!(error.code(), "E0183");
+    let sentence = error.to_string();
+    assert_eq!(sentence, "ambiguous binding for p0: `Space` (`fire`) vs `Space` (`jump`); remove one overlapping binding");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn binding_refusal_keeps_its_exact_sentence_through_the_session() {
+    binding_refusal(false);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_changed_session_binding_refusal_is_refused() {
+    assert!(std::panic::catch_unwind(|| binding_refusal(true)).is_err());
+}

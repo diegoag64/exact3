@@ -86,7 +86,7 @@ impl Devices {
         let world = world.into_iter().filter(|e| e.at <= at);
         let mut all: Vec<_> = world.map(|e| (false, e)).collect();
         all.extend(self.hub.holding(at).into_iter().map(|e| (true, e)));
-        all.sort_by(|a, b| stream(&a.1).0.cmp(&stream(&b.1).0));
+        exact_game_core::data::shared_sort_by(&mut all, |a, b| stream(&a.1).0.cmp(&stream(&b.1).0));
         use Seed::{ReconcilePresses as Presses, ReconcileSkipsAxes as Axes};
         let [presses, axes] = [Presses, Axes].map(|seed| self.seeded(seed));
         let contacts = self.seeded(Seed::ReconcileSkipsContacts);
@@ -281,15 +281,15 @@ crate::refusal::refusals! { pub(crate),
     no_devices() = "E0180": "the session takes no device input; fix: install the game's bindings with `devices` first";
     pad_joined(index: u32) = "E0181": "gamepad {index} is joined; fix: leave it before it joins again";
     pad_absent(index: u32) = "E0182": "gamepad {index} is not joined; fix: join it first";
-    bindings_refused(error: String) = "E0183": "{error}";
-    axis_twice(index: u32, axis: String) = "E0185": "resume data holds gamepad {index}'s axis {axis} at two values; fix: keep its last value alone";
-    axis_unheld(index: u32, axis: String) = "E0186": "resume data holds gamepad {index}'s axis {axis} at zero or at no number; fix: list an axis only while it is away from zero";
+    bindings_refused(error: exact_game_core::data::refusal::Fragment) = "E0183": "{error}";
+    axis_twice(index: u32, axis: &'static str) = "E0185": "resume data holds gamepad {index}'s axis {axis} at two values; fix: keep its last value alone";
+    axis_unheld(index: u32, axis: &'static str) = "E0186": "resume data holds gamepad {index}'s axis {axis} at zero or at no number; fix: list an axis only while it is away from zero";
     contacts_two() = "E0187": "resume data holds two contacts; fix: keep the last, since the rules keep one";
     named_late() = "E0188": "resume data names its bindings after what they held, or twice; fix: name them once, first";
 }
 
 fn hub_refused(error: HubError) -> Refusal {
-    bindings_refused(error.to_string())
+    bindings_refused(error.into_fragment())
 }
 
 impl Session {
@@ -403,13 +403,33 @@ impl Session {
         })
     }
 
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn rebind_seeded_refusal(&mut self, bindings: Bindings) -> Result<(), Refusal> {
+        self.rebind_with(bindings, true)
+    }
     /// Replaces the bindings at the next tick, admitting there the releases of what
     /// they no longer bind as it was. Refuses bindings that overlap.
     pub fn rebind(&mut self, bindings: Bindings) -> Result<(), Refusal> {
+        self.rebind_with(bindings, false)
+    }
+    fn rebind_with(&mut self, bindings: Bindings, _fault: bool) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
             let (at, rules) = (s.stamp(), s.rules()?);
-            let released = rules.hub.rebind(bindings, at).map_err(hub_refused)?;
+            let released = rules.hub.rebind(bindings, at).map_err(|error| {
+                #[cfg(debug_assertions)]
+                if _fault {
+                    use exact_game_core::data::refusal::Fragment;
+                    let error = error.into_fragment();
+                    return bindings_refused(Fragment::new(
+                        format!("refused: {error}"),
+                        error.data.code,
+                        error.data.arguments,
+                    ));
+                }
+                hub_refused(error)
+            })?;
             rules.digest = data::digest(rules.hub.bindings());
             rules.held[0] = Held::Bindings(rules.digest);
             let dropped = rules.seeded(Seed::RebindDropsReleases);

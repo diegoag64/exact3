@@ -1,5 +1,7 @@
 //! Plain-data bindings table by player, with validation and a canonical text form.
-use crate::control::{is_known_key_code, AxisSource, CompositeKeys, Control, DeviceKind};
+use crate::control::{
+    channel, control_kind, control_name, key_number, AxisSource, Control, DeviceKind, AXIS_BASE,
+};
 #[cfg(not(any(
     exact_delivery_refusals,
     exact_input_delivery_refusals,
@@ -34,14 +36,10 @@ impl AxisConfig {
     pub(crate) fn validate_limit(&self, limit: f32) -> Result<(), BindingError> {
         let (dz, sc) = (self.dead_zone, self.scale);
         if !dz.is_finite() || !(0.0..1.0).contains(&dz) {
-            return Err(BindingError::InvalidAxis(format!(
-                "dead_zone {dz}; use a finite value in [0, 1)"
-            )));
+            return Err(BindingError::InvalidAxis(true, dz.to_bits()));
         }
         if !sc.is_finite() || sc == 0.0 || sc.abs() > limit {
-            return Err(BindingError::InvalidAxis(format!(
-                "scale {sc}; use a nonzero finite scale in [-1024, 1024]"
-            )));
+            return Err(BindingError::InvalidAxis(false, sc.to_bits()));
         }
         Ok(())
     }
@@ -50,8 +48,8 @@ impl AxisConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BindingError {
     UnknownControl(String),
-    Ambiguous(Player, String, String),
-    InvalidAxis(String),
+    Ambiguous(Player, String, String, String, String),
+    InvalidAxis(bool, u32),
     InvalidTarget(String),
     Parse(usize, String),
 }
@@ -59,13 +57,11 @@ impl fmt::Display for BindingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownControl(c) => format_unknown_control(f, c, false),
-            Self::Ambiguous(p, a, b) => write!(f, "ambiguous binding for p{}: {a} vs {b}; remove one overlapping binding", p.0),
-            Self::InvalidAxis(why) => write!(f, "invalid axis: {why}"),
-            Self::InvalidTarget(t) => write!(f, "invalid target `{t}`; use nonempty ASCII graphic characters except #, with no spaces or newlines"),
-            Self::Parse(line, why) => write!(f, "bindings line {line}: {why}"),
+            _ => crate::errors::display(self.clone().into_fragment(), f),
         }
     }
 }
+
 impl std::error::Error for BindingError {}
 
 #[cfg(all(test, debug_assertions))]
@@ -140,40 +136,41 @@ pub enum BindingsFault {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum EntryKind {
-    Action(Control),
+    Action(u16),
     Axis(AxisSource, AxisConfig),
-    Composite(CompositeKeys, AxisConfig),
+    Composite([u16; 4], AxisConfig),
 }
 impl EntryKind {
-    pub(crate) fn channels(&self) -> Vec<String> {
+    pub(crate) fn channels(&self) -> impl Iterator<Item = u16> {
+        let mut numbers = [u16::MAX; 4];
         match self {
-            Self::Action(c) => vec![c.channel().into()],
-            Self::Axis(s, _) => s.axes().iter().map(|a| a.as_str().into()).collect(),
-            Self::Composite(k, _) => k.to_vec(),
+            Self::Action(c) => numbers[0] = channel(*c),
+            Self::Axis(s, _) => {
+                for (slot, a) in numbers.iter_mut().zip(s.axes()) {
+                    *slot = AXIS_BASE + *a as u16;
+                }
+            }
+            Self::Composite(k, _) => numbers = *k,
         }
+        numbers.into_iter().take_while(|&n| n != u16::MAX)
     }
     pub(crate) fn device_kind(&self) -> DeviceKind {
         match self {
-            Self::Action(c) => c.kind(),
+            Self::Action(c) => control_kind(*c),
             Self::Axis(..) => DeviceKind::Gamepad,
             Self::Composite(..) => DeviceKind::Keyboard,
         }
     }
     pub(crate) fn label(&self) -> String {
         match self {
-            Self::Action(c) => c.as_str().into(),
+            Self::Action(c) => control_name(*c).into(),
             Self::Axis(s, _) => s.as_str().into(),
-            Self::Composite(k, _) => k.join("/"),
+            Self::Composite(k, _) => k.map(control_name).join("/"),
         }
     }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Entry(pub Player, pub String, pub EntryKind);
-impl Entry {
-    fn desc(&self) -> String {
-        format!("`{}` (`{}`)", self.2.label(), self.1)
-    }
-}
 /// Plain-data table of physical-control bindings scoped by player.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Bindings {
@@ -185,16 +182,14 @@ pub(crate) fn check_target(s: &str) -> Result<(), BindingError> {
     }
     Ok(())
 }
-fn parse_keys(keys: [&str; 4], loose: bool) -> Result<CompositeKeys, BindingError> {
-    if let Some(bad) = keys.into_iter().find(|k| !loose && !is_known_key_code(k)) {
-        return Err(BindingError::UnknownControl(bad.into()));
+fn parse_keys(keys: [&str; 4], loose: bool) -> Result<[u16; 4], BindingError> {
+    let mut numbers = [0; 4];
+    for (at, name) in keys.into_iter().enumerate() {
+        numbers[at] = key_number(name)
+            .or(loose.then_some(0))
+            .ok_or_else(|| BindingError::UnknownControl(name.into()))?;
     }
-    Ok([
-        keys[0].to_owned(),
-        keys[1].to_owned(),
-        keys[2].to_owned(),
-        keys[3].to_owned(),
-    ])
+    Ok(numbers)
 }
 fn parse_opts(tokens: &[&str], line: usize) -> Result<AxisConfig, BindingError> {
     let pe = |m: String| BindingError::Parse(line, m);
@@ -245,7 +240,8 @@ impl Bindings {
             let kind = match t[1] {
                 "action" if t.len() == 4 => EntryKind::Action(
                     Control::parse(t[3])
-                        .or_else(|e| loose.then(|| Control::Key(t[3].into())).ok_or(e))?,
+                        .map(|c| c.number().unwrap())
+                        .or_else(|e| loose.then_some(0).ok_or(e))?,
                 ),
                 "axis" => {
                     let src = AxisSource::parse(t[3]).or(loose.then_some(AxisSource::LeftStick));
@@ -260,7 +256,7 @@ impl Bindings {
             };
             out.entries.push(Entry(player, t[2].into(), kind));
         }
-        out.sort();
+        shared_sort_by(&mut out.entries, compare);
         #[cfg(debug_assertions)]
         let check = _fault != Some(BindingsFault::AcceptAmbiguous);
         #[cfg(not(debug_assertions))]
@@ -269,18 +265,6 @@ impl Bindings {
             out.validate()?;
         }
         Ok(out)
-    }
-    fn sort(&mut self) {
-        let rank = |k: &EntryKind| {
-            u8::from(!matches!(k, EntryKind::Action(_)))
-                + u8::from(matches!(k, EntryKind::Composite(..)))
-        };
-        shared_sort_by(&mut self.entries, |a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| rank(&a.2).cmp(&rank(&b.2)))
-                .then_with(|| a.2.label().cmp(&b.2.label()))
-                .then_with(|| a.1.cmp(&b.1))
-        });
     }
     fn insert(&mut self, e: Entry) -> Result<&mut Self, BindingError> {
         self.insert_checked(e, true)
@@ -293,11 +277,12 @@ impl Bindings {
         if check {
             check_target(&e.1)?;
         }
-        let mut next = self.clone();
-        next.entries.push(e);
-        next.sort();
-        next.validate()?;
-        *self = next;
+        let at = self.entries.partition_point(|old| compare(old, &e).is_lt());
+        self.entries.insert(at, e);
+        if let Err(error) = self.validate() {
+            self.entries.remove(at);
+            return Err(error);
+        }
         Ok(self)
     }
     /// Serializes to the canonical text form accepted by [`Bindings::parse`].
@@ -305,9 +290,11 @@ impl Bindings {
         let mut out = String::new();
         for Entry(p, n, kind) in &self.entries {
             let (tag, rhs, cfg) = match kind {
-                EntryKind::Action(c) => ("action", c.as_str().into(), None),
+                EntryKind::Action(c) => ("action", control_name(*c).into(), None),
                 EntryKind::Axis(s, c) => ("axis", s.as_str().into(), Some(*c)),
-                EntryKind::Composite(k, c) => ("composite", k.join(" "), Some(*c)),
+                EntryKind::Composite(k, c) => {
+                    ("composite", k.map(control_name).join(" "), Some(*c))
+                }
             };
             let _ = write!(out, "p{} {tag} {n} {rhs}", p.0);
             if let Some(c) = cfg {
@@ -328,16 +315,18 @@ impl Bindings {
     pub fn each(&self, mut f: impl FnMut(Player, &str, &[&str], Option<AxisConfig>)) {
         for Entry(player, target, kind) in &self.entries {
             match kind {
-                EntryKind::Action(c) => f(*player, target, &[c.as_str()], None),
+                EntryKind::Action(c) => f(*player, target, &[control_name(*c)], None),
                 EntryKind::Axis(s, c) => f(*player, target, &[s.as_str()], Some(*c)),
-                EntryKind::Composite(k, c) => {
-                    f(*player, target, &[&k[0], &k[1], &k[2], &k[3]], Some(*c))
-                }
+                EntryKind::Composite(k, c) => f(*player, target, &k.map(control_name), Some(*c)),
             }
         }
     }
     pub fn bind_action(&mut self, p: Player, a: &str, c: &str) -> Result<&mut Self, BindingError> {
-        self.insert(Entry(p, a.into(), EntryKind::Action(Control::parse(c)?)))
+        self.insert(Entry(
+            p,
+            a.into(),
+            EntryKind::Action(Control::parse(c)?.number().unwrap()),
+        ))
     }
     pub fn bind_axis(
         &mut self,
@@ -365,35 +354,27 @@ impl Bindings {
     /// Refuses overlapping physical channels or action/axis name collisions per player.
     pub fn validate(&self) -> Result<(), BindingError> {
         for rows in self.entries.chunk_by(|a, b| a.0 == b.0) {
-            let (p, mut seen) = (rows[0].0, Vec::<(&str, String)>::new());
-            let mut claim = |ch, d: String| -> Result<(), BindingError> {
-                if let Some((_, a)) = seen.iter().find(|(c, _)| *c == ch) {
-                    return Err(BindingError::Ambiguous(p, a.clone(), d));
+            let (p, mut seen) = (rows[0].0, Vec::<(u16, &Entry, Option<&str>)>::new());
+            let mut claim = |ch, e, key| -> Result<(), BindingError> {
+                if let Some((_, a, first)) = seen.iter().find(|(c, _, _)| *c == ch) {
+                    return Err(overlap(p, a, *first, e, key));
                 }
-                seen.push((ch, d));
+                seen.push((ch, e, key));
                 Ok(())
             };
             for e in rows {
-                match &e.2 {
-                    EntryKind::Action(c) => claim(c.channel(), e.desc())?,
-                    EntryKind::Axis(s, c) => {
-                        c.validate()?;
-                        for a in s.axes() {
-                            claim(a.as_str(), e.desc())?;
-                        }
-                    }
-                    EntryKind::Composite(k, c) => {
-                        c.validate()?;
-                        for x in k {
-                            claim(x, format!("`{x}` (`{}`)", e.1))?;
-                        }
-                    }
+                if let EntryKind::Axis(_, c) | EntryKind::Composite(_, c) = e.2 {
+                    c.validate()?;
+                }
+                for ch in e.2.channels() {
+                    let key = matches!(e.2, EntryKind::Composite(..)).then(|| control_name(ch));
+                    claim(ch, e, key)?;
                 }
             }
             let is_act = |e: &Entry| matches!(e.2, EntryKind::Action(_));
             for a in rows {
                 if let Some(x) = rows.iter().find(|e| is_act(a) && !is_act(e) && e.1 == a.1) {
-                    return Err(BindingError::Ambiguous(p, a.desc(), x.desc()));
+                    return Err(overlap(p, a, None, x, None));
                 }
             }
         }
@@ -404,4 +385,31 @@ impl fmt::Display for Bindings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.to_text())
     }
+}
+
+fn overlap(
+    p: Player,
+    a: &Entry,
+    first: Option<&str>,
+    b: &Entry,
+    second: Option<&str>,
+) -> BindingError {
+    let label =
+        |entry: &Entry, key: Option<&str>| key.map_or_else(|| entry.2.label(), str::to_owned);
+    BindingError::Ambiguous(
+        p,
+        label(a, first),
+        a.1.clone(),
+        label(b, second),
+        b.1.clone(),
+    )
+}
+
+fn compare(a: &Entry, b: &Entry) -> std::cmp::Ordering {
+    let key = |e: &Entry| match &e.2 {
+        EntryKind::Action(c) => (0, [control_name(*c), "", "", ""]),
+        EntryKind::Axis(s, _) => (1, [s.as_str(), "", "", ""]),
+        EntryKind::Composite(keys, _) => (2, keys.map(control_name)),
+    };
+    (a.0, key(a), &a.1).cmp(&(b.0, key(b), &b.1))
 }

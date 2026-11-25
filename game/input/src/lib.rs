@@ -9,7 +9,9 @@
 
 mod bindings;
 mod control;
+mod errors;
 mod hub;
+mod index;
 mod refusal;
 
 pub use bindings::{AxisConfig, BindingError, Bindings, BindingsFault};
@@ -17,6 +19,7 @@ pub use control::{
     AxisSource, CompositeKeys, ConnectionId, Control, Device, DeviceKind, GamepadAxis,
     GamepadButton, PointerButton, Prompt, RawEvent,
 };
+pub use errors::RefusalFault;
 pub use hub::{quantize, Hub, HubError, HubFault, AXIS_STEP};
 #[cfg(test)]
 mod validation_tests;
