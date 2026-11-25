@@ -28,7 +28,12 @@ fn cost(y_order: bool, y_motion: bool, seed: bool) -> Check {
         let movers = u64::from(n / 100);
         eprintln!("N={n} y_order={y_order} y_motion={y_motion}: visits={visits} probes={probes} key_comparisons={comparisons} writes={writes} payloads={payloads} bytes={bytes}");
         ensure!(
-            (visits, probes) == if y_order { (movers, movers) } else { (0, 0) },
+            (visits, probes)
+                == if y_order && y_motion {
+                    (movers, movers)
+                } else {
+                    (0, 0)
+                },
             "subscription work"
         );
         ensure!(comparisons == 0, "record key lookup");
@@ -61,5 +66,5 @@ fn seeded_owner_subscription_is_refused() {
 }
 #[test]
 fn seeded_unchanged_order_lookup_is_refused() {
-    refused(cost(true, false, true), "record key lookup");
+    refused(cost(true, false, true), "subscription work");
 }

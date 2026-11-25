@@ -60,3 +60,7 @@ ordinary paired readings for the frame bars.
 `bun test game/trials/compare/browser/pass.test.mjs` holds pass descriptors to
 one per retained command plan at eight and sixty-four submissions, and refuses
 the mutation that builds them again on every submission.
+
+The trial's development tests count whole-page derivation, order evaluations and
+mirror copies for the cube and the sprite scenes turning, sliding along x and
+sliding along y.

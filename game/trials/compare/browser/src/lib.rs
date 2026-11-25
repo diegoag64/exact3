@@ -320,6 +320,9 @@ impl WebGame for Drawn {
 
 exact_game_web::export!(Drawn);
 
+#[cfg(all(test, debug_assertions))]
+mod dense;
+
 #[cfg(test)]
 mod tests {
     use super::*;

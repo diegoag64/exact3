@@ -32,6 +32,10 @@ pub struct RenderCounters {
     pub producer_pose_visits: u64,
     /// Ownership probes for pose notifications, in development builds.
     pub producer_pose_probes: u64,
+    /// Pose-order keys evaluated, in development builds.
+    pub order_keys_evaluated: u64,
+    /// Order-buffer entries rewritten by pose ordering, in development builds.
+    pub order_entries_written: u64,
     /// Comparisons in the record key index, in development builds.
     pub record_key_comparisons: u64,
     /// Uses of payloads and pose runs counted again, in development builds.
@@ -183,6 +187,8 @@ pub enum RenderFault {
     PosePresencePerRow,
     /// Dense sync asks the allocator about each row.
     PoseAllocatorPerRow,
+    /// A y-only order rule is evaluated for changes to other pose fields.
+    PoseOrderEveryMove,
     /// Dense absence visits are not counted.
     UncountedPoseAbsences,
     /// Latest-generation pending membership reads are not counted.
@@ -886,6 +892,10 @@ impl Renderer {
             let (bytes, writes) = slot.store.reorder(scope, |pose| state.get(pose), to_end);
             self.counters.bytes_uploaded += bytes;
             self.counters.records_written += writes;
+            #[cfg(debug_assertions)]
+            {
+                self.counters.order_entries_written += bytes / 4;
+            }
         }
     }
 
@@ -1211,6 +1221,11 @@ impl Renderer {
         }
         #[cfg(debug_assertions)]
         {
+            counters.order_keys_evaluated = self
+                .slots
+                .iter()
+                .map(|s| s.store.order_keys_evaluated)
+                .sum();
             counters.record_key_comparisons =
                 self.slots.iter().map(|s| s.store.key_comparisons()).sum();
             let uses = self.slots.iter().map(|s| s.store.uses_counted.get());
@@ -1329,6 +1344,12 @@ impl PoseMap {
             has(RenderFault::EvaluatePoseBeforeLook),
         );
         let fire = |s: &mut [Slot], c: &mut RenderCounters, p: usize, sc: Scope, r: u32| {
+            if s[p].registered.pose_order_y
+                && self.get(slot).translation.y == pose.translation.y
+                && !has(RenderFault::PoseOrderEveryMove)
+            {
+                return;
+            }
             if cfg!(debug_assertions) {
                 c.producer_pose_probes += 1;
                 c.producer_pose_visits += 1 + u64::from(scan) * s[p].store.drawn(sc).count() as u64;

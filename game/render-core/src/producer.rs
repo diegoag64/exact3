@@ -265,6 +265,7 @@ pub(crate) struct Registered {
     pub payload: usize,
     pub wants_poses: bool,
     pub pose_order: Option<fn(u64, &Pose) -> u64>,
+    pub pose_order_y: bool,
     /// Each texture: its binding, its size, and its pixels as RGBA bytes.
     pub textures: Vec<(u32, [u32; 2], Vec<u8>)>,
     pub samplers: Vec<(u32, Filter)>,
@@ -335,6 +336,14 @@ impl Registrar<'_> {
     /// Only those records observe moves; an unchanged key writes nothing.
     pub fn pose_order(&mut self, order: fn(u64, &Pose) -> u64) {
         self.registered.pose_order = Some(order);
+        self.registered.pose_order_y = false;
+    }
+
+    /// Gives an order rule that depends only on world y. Subscribed records
+    /// evaluate it only when y changes; a look change still sets its own key.
+    pub fn pose_order_y(&mut self, order: fn(u64, &Pose) -> u64) {
+        self.pose_order(order);
+        self.registered.pose_order_y = true;
     }
 
     /// Enables per-view pixel-art grids for this renderer, with an optional per-view uniform.

@@ -74,8 +74,8 @@ fn as_given(local: &Pose) -> bool {
 
 /// Whether `Frame::child` of the world's gives back `local` with its
 /// translation plus zero: a finite transform whose rotation `Quat::unit` keeps
-/// and which has no zero component, so each product with the identity's zeros
-/// adds a zero to a value that is not one.
+/// and which has no negative-zero component. Multiplying by the identity keeps
+/// a positive zero; a negative zero can change sign in its sums.
 #[inline]
 fn kept(local: &Pose) -> bool {
     let (t, r, s) = (local.translation, local.rotation, local.scale);
@@ -84,13 +84,12 @@ fn kept(local: &Pose) -> bool {
         | !t.z.is_finite()
         | !s.x.is_finite()
         | !s.y.is_finite()
-        | !s.z.is_finite()
-        | !r.x.is_finite()
-        | !r.y.is_finite()
-        | !r.z.is_finite()
-        | !r.w.is_finite();
-    let zero = (r.x == 0.0) | (r.y == 0.0) | (r.z == 0.0) | (r.w == 0.0);
-    !(infinite | zero | ((r.dot(r) - 1.0).abs() > 1e-5))
+        | !s.z.is_finite();
+    let zero = (r.x.to_bits() == 0x8000_0000)
+        | (r.y.to_bits() == 0x8000_0000)
+        | (r.z.to_bits() == 0x8000_0000)
+        | (r.w.to_bits() == 0x8000_0000);
+    !(infinite | zero) & ((r.dot(r) - 1.0).abs() <= 1e-5)
 }
 
 /// The world pose of an entity in no relation: `Frame::child` of the world's, bit
@@ -132,4 +131,51 @@ pub(crate) fn union(a: &[u32], b: &[u32], out: &mut Vec<u32>) -> u64 {
     out.extend_from_slice(&a[i..]);
     out.extend_from_slice(&b[j..]);
     compared
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::Quat;
+
+    #[test]
+    fn accepted_roots_equal_composition_for_signed_zero_and_planar_rotations() {
+        let hier = Hier::default();
+        let values = [0.0, -0.0, 0.5, -0.5, 1.0, -1.0, 1e-40, -1e-40];
+        for x in values {
+            for y in values {
+                for z in values {
+                    for w in values {
+                        let local = Pose {
+                            translation: Vec3::new(x, y, z),
+                            rotation: Quat { x, y, z, w }.unit(),
+                            scale: Vec3::new(z, w, x),
+                        };
+                        let expected = ROOT.child(Some(local), &hier).pose;
+                        let bytes = crate::data::encode(&expected);
+                        assert_eq!(crate::data::encode(&rooted(local, &hier)), bytes);
+                        if as_given(&local) {
+                            assert_eq!(crate::data::encode(&local), bytes);
+                        }
+                    }
+                }
+            }
+        }
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            for step in 0..256 {
+                let local = Pose {
+                    rotation: Quat::from_axis_angle(axis, step as f32 * 0.04),
+                    ..Pose::IDENTITY
+                };
+                let expected = ROOT.child(Some(local), &hier).pose;
+                assert_eq!(
+                    crate::data::encode(&rooted(local, &hier)),
+                    crate::data::encode(&expected)
+                );
+                if as_given(&local) {
+                    assert_eq!(crate::data::encode(&local), crate::data::encode(&expected));
+                }
+            }
+        }
+    }
 }

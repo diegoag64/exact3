@@ -236,6 +236,8 @@ pub(crate) struct Store {
     pub track_poses: bool,
     pub owner_changes: Vec<(Scope, Owner, u32, Option<u32>, bool)>,
     pub pose_order: Option<fn(u64, &Pose) -> u64>,
+    #[cfg(debug_assertions)]
+    pub order_keys_evaluated: u64,
     serial: u64,
     /// Reusable world-scope pose-move queue; avoids map lookups on the hot path.
     pending_world: Vec<(u32, Pose)>,
@@ -271,6 +273,8 @@ impl Store {
             track_poses: false,
             owner_changes: Vec::new(),
             pose_order: None,
+            #[cfg(debug_assertions)]
+            order_keys_evaluated: 0,
             serial: 1,
             pending_world: Vec::new(),
             pending: KeyMap::new(),
@@ -602,6 +606,10 @@ impl Store {
                 if row.born == serial || !row.ordered_by_pose {
                     continue;
                 }
+                #[cfg(debug_assertions)]
+                {
+                    self.order_keys_evaluated += 1;
+                }
                 let sort = pose_order(row.record.sort, &current);
                 if sort == u64::MAX {
                     crate::refusal::pose_key();
@@ -641,6 +649,10 @@ impl Store {
                 continue;
             }
             let current = pose(row.record.pose);
+            #[cfg(debug_assertions)]
+            {
+                self.order_keys_evaluated += 1;
+            }
             let sort = pose_order(row.record.sort, &current);
             if sort == u64::MAX {
                 crate::refusal::pose_key();

@@ -1294,7 +1294,7 @@ impl Sprites {
         } else if self.fault(Fault2d::OrderByEntityIndex) {
             r.pose_order(|sort, _| sort);
         } else {
-            r.pose_order(|sort, pose| sort::rekey_y(sort, pose.translation.y));
+            r.pose_order_y(|sort, pose| sort::rekey_y(sort, pose.translation.y));
         }
         let mut parts = shader::Parts::default();
         let faults = self.faults();
