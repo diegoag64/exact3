@@ -289,7 +289,7 @@ pub(crate) fn project(
     census.unreachable_destructive.clear();
     census.mounted_shadows.clear();
     if crate::resource::sources::platforms(plan) {
-        page.viewport_reads = Some(painted_viewport_reads(plan, runner));
+        page.viewport_reads = Some(painted_viewport_reads(plan, runner).map_err(unsupported)?);
     }
     let literal_mode = if !live && census.fragment.is_none() {
         crate::window_mode::bare(plan)
@@ -415,7 +415,7 @@ pub(crate) fn project(
 fn painted_viewport_reads(
     plan: &crate::plan::Plan,
     runner: &Runner<()>,
-) -> exact_runner::viewport_reads::Reads {
+) -> Result<exact_runner::viewport_reads::Reads, String> {
     use exact_runner::instance::InstanceStep;
     use std::collections::BTreeSet;
 
@@ -423,16 +423,14 @@ fn painted_viewport_reads(
     let mut arms = BTreeSet::new();
     for (_, site, path) in runner.sites_all() {
         sites.insert(site);
-        for step in path {
-            let arm = match step {
-                InstanceStep::Row { region, .. } => plan.region(region).arms.iter().next(),
-                InstanceStep::Arm { region, arm } => {
-                    arm.and_then(|index| plan.region(region).arms.iter().nth(index))
-                }
-            };
-            arms.extend(arm);
-        }
+        arms.extend(path.into_iter().filter_map(|step| match step {
+            InstanceStep::Row { region, .. } => plan.region(region).arms.iter().next(),
+            InstanceStep::Arm { region, arm } => {
+                arm.and_then(|index| plan.region(region).arms.iter().nth(index))
+            }
+        }));
     }
+    viewport_empty_arms(plan, runner, &sites, &mut arms)?;
     let mut codes = Vec::new();
     let mut handlers = Vec::new();
     for site in &sites {
@@ -456,25 +454,111 @@ fn painted_viewport_reads(
             }
         }
     }
-    if plan.resources.iter().any(|row| !row.gate.is_empty()) {
-        let reached = crate::active::walk(plan, codes.clone())
-            .into_iter()
-            .flat_map(|i| {
-                i.op.operands()
-                    .iter()
-                    .zip(i.args)
-                    .filter_map(|(operand, id)| {
-                        (*operand == exact_plan::Operand::Idx("resources")).then_some(id as usize)
-                    })
-            })
-            .collect::<BTreeSet<_>>();
-        codes.extend(
-            reached
-                .into_iter()
-                .flat_map(|id| plan.resources[id].gate.iter().map(|a| plan.arg(a).expr)),
-        );
+    viewport_inputs(plan, &mut codes);
+    Ok(exact_runner::viewport_reads::Reads::of_codes(
+        plan, &codes, &handlers,
+    ))
+}
+
+fn viewport_inputs(plan: &crate::plan::Plan, codes: &mut Vec<exact_plan::Code>) {
+    use exact_plan::{Opcode, Operand};
+    use std::collections::BTreeSet;
+
+    let mut slots = BTreeSet::new();
+    let mut resources = BTreeSet::new();
+    let mut start = 0;
+    while start < codes.len() {
+        let reached = crate::active::walk(plan, codes[start..].to_vec());
+        start = codes.len();
+        for i in reached {
+            if i.op == Opcode::LoadSlot && slots.insert(i.args[0]) {
+                codes.push(plan.slots[i.args[0] as usize].init);
+            }
+            for (operand, id) in i.op.operands().iter().zip(i.args) {
+                if *operand == Operand::Idx("resources") && resources.insert(id) {
+                    codes.extend(
+                        plan.resources[id as usize]
+                            .gate
+                            .iter()
+                            .map(|a| plan.arg(a).expr),
+                    );
+                }
+            }
+        }
     }
-    exact_runner::viewport_reads::Reads::of_codes(plan, &codes, &handlers)
+}
+
+fn viewport_empty_arms(
+    plan: &crate::plan::Plan,
+    runner: &Runner<()>,
+    sites: &std::collections::BTreeSet<NodesId>,
+    active: &mut std::collections::BTreeSet<ArmsId>,
+) -> Result<(), String> {
+    use exact_plan::NodesRow;
+    use exact_runner::viewport::FIELDS;
+    use exact_runner::viewport_reads::Reads;
+    use std::collections::BTreeSet;
+
+    let reads_viewport = |code| {
+        let mut codes = vec![code];
+        viewport_inputs(plan, &mut codes);
+        let reads = Reads::of_codes(plan, &codes, &[]);
+        FIELDS.iter().any(|name| reads.reads(name))
+    };
+    let mut missing = BTreeSet::new();
+    for region in &plan.regions {
+        if region.parent.is_some_and(|site| !sites.contains(&site)) {
+            continue;
+        }
+        if let Some(arm) = region.arm.filter(|arm| !active.contains(arm)) {
+            if reads_viewport(region.subject) || reads_viewport(region.key) {
+                missing.insert(arm);
+            }
+        }
+        if region.kind == exact_plan::RegionKind::Each && reads_viewport(region.key) {
+            missing.extend(region.arms.iter().filter(|arm| !active.contains(arm)));
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+
+    // A settled arm can contain only regions, leaving no view whose path names it.
+    // Give each such arm a site in a detached copy, using the runner's own scopes.
+    let mut probe = exact_plan::Plan::clone(plan);
+    let first = probe.nodes.len();
+    for &arm in &missing {
+        probe.nodes.to_mut().push(NodesRow {
+            node_type: NodeType::Text as u8,
+            parent: None,
+            arm: Some(arm),
+            order: u32::MAX,
+            bindings: Default::default(),
+            handlers: Default::default(),
+            surface: None,
+        });
+    }
+    let carried = runner.carry();
+    let location = carried
+        .router
+        .as_ref()
+        .and_then(|(_, router)| exact_route::top(router))
+        .map_or_else(|| "/".to_owned(), |entry| entry.location());
+    let probe = Runner::boot_carrying(
+        probe,
+        (),
+        Kernel::detached(),
+        &carried,
+        runner.viewport(),
+        &location,
+    )
+    .map_err(|error| format!("Cannot settle viewport membership for first paint: {error:?}"))?;
+    active.extend(probe.sites_all().into_iter().filter_map(|(_, site, _)| {
+        (site.0 as usize >= first)
+            .then(|| probe.plan().node(site).arm)
+            .flatten()
+    }));
+    Ok(())
 }
 
 fn mounted_live_shadow(node: NodeRef<'_>, runner: &Runner<()>, plan: &crate::plan::Plan) -> bool {

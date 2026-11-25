@@ -182,6 +182,22 @@ fn viewport_copy_publications() {
         }
     }
     for size in [1, 8, 64] {
+        let mut unchanged =
+            String::from("shape Facts\n  width: number\n  devicePosture: string\ncomponent App\n");
+        for i in 0..size {
+            writeln!(
+                unchanged,
+                "  resource viewport{i} = exactViewport() as shape Facts"
+            )
+            .unwrap();
+        }
+        unchanged.push_str(
+            "  view\n    column testId=\"copies\"\n      text \"Ready\" testId=\"ready\"\n",
+        );
+        for i in 0..size {
+            writeln!(unchanged, "      text `${{viewport{i}.width}}:${{viewport{i}.devicePosture}}` testId=\"sample:{i}\"").unwrap();
+        }
+        publish(&format!("unchanged-{size}"), unchanged);
         let rows: Vec<_> = (0..size).collect();
         publish(
             &format!("disjoint-{size}"),
@@ -245,6 +261,84 @@ fn viewport_copy_publications() {
                 "component App\n  resource viewport = exactViewport() as shape RightFacts\n",
             ),
     );
+    let nested = r#"shape Facts
+  devicePosture: string
+component App
+  state enabled = true
+  resource viewport = exactViewport() as shape Facts
+  view
+    column testId="copies"
+      text "Ready" testId="ready"
+      if enabled
+        if viewport.devicePosture == "folded"
+          text "Folded" testId="folded"
+"#;
+    publish("paint-nested", nested.into());
+    publish(
+        "paint-dormant",
+        nested.replace("enabled = true", "enabled = false"),
+    );
+    let initializer = r#"shape Facts
+  pointer: string
+component App
+  resource viewport = exactViewport() as shape Facts
+  view
+    column testId="copies"
+      text "Ready" testId="ready"
+      Snapshot(pointer=viewport.pointer)
+component Snapshot
+  props
+    pointer: string
+  state initial = pointer
+  state snapshot = initial
+  view
+    text snapshot testId="snapshot"
+"#;
+    publish("paint-initial", initializer.into());
+    publish(
+        "paint-initial-keyed",
+        initializer.replace(
+            "      Snapshot(pointer=viewport.pointer)",
+            "      for i in [0, 1] key=i\n        Snapshot(pointer=viewport.pointer)",
+        ),
+    );
+    let refresh = r#"shape Facts
+  width: number
+  devicePosture: string
+component App
+  resource viewport = exactViewport() as shape Facts
+  action update
+    refresh viewport
+  view
+    column testId="copies"
+      text "Ready" testId="ready"
+      text `${viewport.width}` testId="window"
+      text viewport.devicePosture testId="posture"
+      button press=update testId="refresh"
+        text "Refresh"
+"#;
+    publish("explicit-refresh", refresh.into());
+    let refresh_copies = refresh
+        .replace(
+            "  action update\n",
+            "  resource other = exactViewport() as shape Facts\n  action update\n",
+        )
+        .replace(
+            "      button press=update",
+            "      text \x60${other.width}\x60 testId=\"other\"\n      button press=update",
+        );
+    publish("explicit-refresh-copies", refresh_copies.clone());
+    publish(
+        "explicit-refresh-refused",
+        refresh_copies
+            .replace("  view\n", "  state invalid = false\n  derive witness = 100 / (invalid ? 0 : 1)\n  action refuse\n    refresh viewport\n    invalid = true\n  view\n")
+            + "      text \x60${witness}\x60 testId=\"witness\"\n      button press=refuse testId=\"refuse\"\n        text \"Refuse\"\n",
+    );
+    publish(
+        "width-with-height",
+        source_with_shape("keyed", &[0], &[0], &[], false, Some(&[0, 1])),
+    );
+    publish("unchanged-width", source("once", &[], &[0], &[], false));
     for topology in [false, true] {
         for enabled in [false, true] {
             publish(
@@ -270,6 +364,6 @@ fn viewport_copy_publications() {
         accepted,
         failures.join("\n")
     );
-    assert_eq!(accepted, 170, "generated publication floor");
+    assert_eq!(accepted, 194, "generated publication floor");
     println!("{accepted} viewport copy publications accepted");
 }

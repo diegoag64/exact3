@@ -108,7 +108,7 @@ impl<'a> Inputs<'a> {
                     && !row.keep
                     && !row.reader
                     && row.initial.len == 0
-                    && row.placeholder.is_none()
+                    && !crate::resource::sources::viewport_placeholder(row)
                 {
                     field(plan, row)
                 } else {

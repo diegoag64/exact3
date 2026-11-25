@@ -68,12 +68,14 @@ async function setFacts(send, [type, columns, rows]) {
 }
 const frames = e => e('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
 const marks = (e, names = fields) => e(`${JSON.stringify(names)}.map(id => document.querySelector('[data-testid="'+id+'"]')?.textContent)`);
+const rowMarks = (e, names, retained) => retained ? e(`Array.from(document.querySelectorAll('[data-testid="row"]'),
+  row => ${JSON.stringify(names)}.map(id => row.querySelector('[data-testid="'+id+'"]')?.textContent ?? null))`) : marks(e, names);
 const oracle = e => e(`[readNativePosture(), ...['horizontal','vertical'].map(axis =>
   String([1,2,3].find(n => nativeMedia('('+axis+'-viewport-segments: '+n+')').matches)))]`);
 const visibility = e => e('getComputedStyle(document.querySelector(\'[data-testid="marker"]\')).visibility');
 
 const probe = `
-globalThis.readings = {turns:0, deliveries:0, samples:0, rowVisits:0, bindings:0, writes:[], errors:[], listeners:[], pageShows:new Set(), postureReads:0, segmentReads:0};
+globalThis.readings = {turns:0, deliveries:0, frames:0, samples:0, rowVisits:0, bindings:0, writes:[], errors:[], listeners:[], pageShows:new Set(), postureReads:0, segmentReads:0};
 const posture = navigator.devicePosture, postureProto = Object.getPrototypeOf(posture);
 const postureType = Object.getOwnPropertyDescriptor(postureProto, 'type');
 globalThis.readNativePosture = () => nativeMedia('(device-posture: folded)').matches ? 'folded' : 'continuous';
@@ -132,8 +134,7 @@ globalThis.cancelAnimationFrame = id => id < 0 ? held?.delete(id) : cancel(id);
 function count(html, caseName) {
   if (caseName.startsWith('comparison-')) {
     html = activationSeed(html, 'function platformDeliver(entry,reply){',
-      'function platformDeliver(entry,reply){readings.deliveredRows+=reply.values.length;');
-    html = once(html, 'function platformSample(first=false){', 'function platformSample(first=false){readings.frames++;');
+      'function platformDeliver(entry,reply){readings.deliveredRows+=reply.values.length;readings.recipients.push(...reply.values.map(([row])=>platformRows.indexOf(row)));');
     if (caseName.includes('-mixed-')) {
       html = once(html, 'function kept(id,key,inputs,compute,site){',
         "function kept(id,key,inputs,compute,site){const evaluate=compute;compute=(...args)=>{if(String(id).startsWith('binding:'))readings.bindings++;return evaluate(...args);};");
@@ -144,6 +145,7 @@ function count(html, caseName) {
     }
   }
   html = once(html, 'function turn(body){', 'function turn(body){readings.turns++;');
+  html = once(html, 'function platformSample(first=false){', 'function platformSample(first=false){readings.frames++;');
   html = once(html, 'function platformDeliver(entry,reply){', 'function platformDeliver(entry,reply){readings.deliveries++;');
   html = once(html, 'function platformRead(row){', 'function platformRead(row){readings.samples++;');
   if (caseName.startsWith('fold-')) {
@@ -171,7 +173,7 @@ async function page(caseName, check, options = {}) {
     try {
       await send('Page.enable');
       const comparisonProbe = caseName.startsWith('comparison-')
-        ? 'Object.assign(readings,{deliveredRows:0,frames:0});' : '';
+        ? 'Object.assign(readings,{deliveredRows:0,recipients:[]});' : '';
       await send('Page.addScriptToEvaluateOnNewDocument', {source: probe + comparisonProbe + inject});
       await metrics(send);
       if (cold) await setFacts(send, cold);
@@ -233,7 +235,7 @@ async function selected(caseName, options) {
   }, options);
 }
 
-const getWork = e => e('({...readings,writes:readings.writes.length,listeners:undefined,pageShows:undefined,errors:undefined})');
+const getWork = e => e('({...readings,writes:readings.writes.length,listeners:undefined,pageShows:undefined,errors:undefined,recipients:undefined})');
 const delta = (before, after) => Object.fromEntries(Object.keys(after).map(key => [key, after[key] - before[key]]));
 async function cost(options) {
   for (const [caseName, rows] of [['fold-eight', 8], ['fold-sixty-four', 64]]) {
@@ -251,6 +253,7 @@ async function cost(options) {
         if (work.turns !== Number(axes.length > 0)) throw Error(label + ': unexpected turn count ' + work.turns);
         expect(work.deliveries).toBe(Number(axes.length > 0));
         const maxSamples = label === 'scroll' || label === 'idle' ? 0 : 1;
+        if (work.frames > maxSamples) throw Error(label + ': unexpected platform frame count ' + work.frames);
         if (work.samples > maxSamples) throw Error(label + ': unexpected platform sample count ' + work.samples);
         expect(work.rowVisits).toBe(0);
         expect(work.bindings).toBe(axes.length);
@@ -258,7 +261,9 @@ async function cost(options) {
           expect(work.postureReads).toBe(0);
           expect(work.segmentReads).toBe(0);
         } else {
-          expect(work.postureReads).toBeLessThanOrEqual(label === 'coalesced' ? 3 : 1);
+          if (work.postureReads !== Number(axes.includes(0))) {
+            throw Error(label + ': expected one posture read per dirty frame or none, got ' + work.postureReads);
+          }
           expect(work.segmentReads).toBeLessThanOrEqual(axes.filter(i => i !== 0).length);
         }
         expect(writes.sort()).toEqual(axes.map(i => fields[i]).sort());
@@ -291,10 +296,18 @@ test('observes the browser separately for each used fact', async () => {
 
 test('topology turns touch only changed texts at 8 and 64 rows', () => cost(), 60_000);
 
+test('posture sampling refuses a native read on every notification', async () => {
+  const changed = 'const update = () => { dirty = true; changed(); };';
+  const seed = html => activationSeed(html, changed, 'const update = () => { refresh(); changed(); };');
+  for (const mode of ['release', 'dev']) {
+    await expect(cost({seed, modes: [mode]})).rejects.toThrow(/coalesced: expected one posture read per dirty frame or none, got [2-9]/);
+  }
+}, 20_000);
+
 test('scroll sampling is refused by the zero-work assertion', async () => {
   const seed = html => once(html, "addEventListener('resize',platformChanged);",
     "addEventListener('resize',platformChanged);addEventListener('scroll',platformChanged);");
-  const reason = 'scroll: unexpected platform sample count 1';
+  const reason = 'scroll: unexpected platform frame count 1';
   for (const mode of ['release', 'dev']) {
     await expect(cost({seed, modes: [mode]})).rejects.toThrow(reason);
     console.info('TOPOLOGY_SEED_REFUSED=' + JSON.stringify({mode, reason}));
@@ -317,10 +330,11 @@ test('missing posture delivery, wrong axis, unselected listener and redundant re
       await expect(selected(item, {seed, modes})).rejects.toThrow(reason);
       console.info('TOPOLOGY_SEED_REFUSED=' + JSON.stringify({mode, reason}));
     }
-    const seed = html => once(
-      once(html, 'if(first||values.length)complete(', 'if(true)complete('),
-      'if(!reply.values.length&&!reply.first)return', 'if(false)return',
-    );
+    const seed = html => {
+      html = once(html, 'if(!first&&equal(facts,platformFacts))return;', '');
+      html = once(html, 'if(first||values.length)complete(', 'if(true)complete(');
+      return once(html, 'if(!reply.values.length&&!reply.first)return', 'if(false)return');
+    };
     const reason = 'unchanged resize: unexpected turn count';
     await expect(cost({seed, modes})).rejects.toThrow(reason);
     console.info('TOPOLOGY_SEED_REFUSED=' + JSON.stringify({mode, reason}));
@@ -483,55 +497,63 @@ async function compareTopology(entry, options = {}) {
   ]);
   const baked = values(before, flat[axis]), next = values(after, changed[axis]);
   const changedRows = whole.filter(raw => raw || before !== after).length;
-  const renders = whole.reduce((sum, raw) => sum + (raw ? 2 : Number(before !== after)), 0);
-  const writes = ids.filter((_, i) => baked[i] !== next[i]).length;
+  const recipients = whole.flatMap((raw, index) => raw || before !== after ? [index] : []);
+  const copies = retained || 1;
+  const rowsOf = values => retained ? Array.from({length: retained}, () => values) : values;
+  const renders = copies * whole.reduce((sum, raw) => sum + (raw ? 2 : Number(before !== after)), 0);
+  const writes = copies * ids.filter((_, i) => baked[i] !== next[i]).length;
   const drive = async (e, send, facts) => {
     await setFacts(send, facts);
     await frames(e);
     expect(await oracle(e)).toEqual(facts);
   };
   await page(name, async ({evaluate: e, send, mode}) => {
-    expect(await marks(e, ids)).toEqual(baked);
+    expect(await rowMarks(e, ids, retained), `${name} each retained component must bind its viewport answers`).toEqual(rowsOf(baked));
     expect(await e('document.querySelectorAll(\'[data-testid="row"]\').length')).toBe(retained);
     const sweep = async (facts, expected) => {
       const start = await getWork(e), at = performance.now();
+      await e('readings.recipients.length=0');
       await drive(e, send, facts);
       const work = delta(start, await getWork(e));
       if (work.turns !== Number(changedRows > 0) || work.deliveries !== Number(changedRows > 0) ||
           work.deliveredRows !== changedRows) {
         throw Error(`${name} delivered ${work.deliveredRows} rows in ${work.turns} turns, expected ${changedRows} rows`);
       }
+      expect(await e('readings.recipients'), `${name} declaration recipients`).toEqual(recipients);
       expect(work.frames).toBe(1);
       expect(work.samples).toBe(whole.length);
-      expect(work.rowVisits).toBe(0);
+      expect(work.rowVisits).toBe(changedRows ? retained : 0);
       expect(work.postureReads).toBe(Number(axis === 0));
       expect(work.segmentReads).toBe(Number(axis !== 0));
       if (work.bindings !== renders) {
         throw Error(`${name} evaluated ${work.bindings} bindings, expected ${renders}`);
       }
       expect(work.writes).toBe(writes);
-      expect(await marks(e, ids)).toEqual(expected);
-      if (retained) console.info('TOPOLOGY_COMPARISON_WORK=' + JSON.stringify({name, mode, retained, ...work, ms:performance.now()-at}));
+      expect(await rowMarks(e, ids, retained)).toEqual(rowsOf(expected));
+      if (retained) console.info('TOPOLOGY_COMPARISON_WORK=' + JSON.stringify({name, mode, retained, recipients, ...work, ms:performance.now()-at}));
     };
     await sweep(changed, next);
     if (retained) await sweep(flat, baked);
   }, {...options, beforeActivate: async (e, send, initial) => {
-    expect(await marks(e, ids)).toEqual(baked);
+    const answers = await rowMarks(e, ids, retained);
+    if (JSON.stringify(answers) !== JSON.stringify(rowsOf(baked))) {
+      throw Error(`${name} each retained component must bind its viewport answers`);
+    }
     await drive(e, send, changed);
     const visible = await visibility(e) === 'visible';
     if (visible !== (changedRows === 0)) throw Error(`${name} guard disagrees with the comparison answers`);
-    if (visible) expect(await marks(e, ids)).toEqual(next);
+    if (visible) expect(await rowMarks(e, ids, retained)).toEqual(rowsOf(next));
     await drive(e, send, flat);
     expect(await visibility(e)).toBe('visible');
     return initial;
   }});
   if (!options.seed && (retained || name === 'comparison-1-Lt-3-one')) {
     await page(name, async ({evaluate: e}) => {
-      expect(await marks(e, ids)).toEqual(next);
+      expect(await rowMarks(e, ids, retained)).toEqual(rowsOf(next));
     }, {...options, cold: changed, paint: changedRows ? 'hidden' : 'visible',
       beforeActivate: async (e, _send, initial) => {
         expect(await oracle(e)).toEqual(changed);
-        expect(await marks(e, ids)).toEqual(baked);
+        expect(await rowMarks(e, ids, retained)).toEqual(rowsOf(baked));
         return initial;
       },
     });
@@ -554,7 +576,7 @@ for (const [axis, field] of fields.entries()) {
   }, 120_000);
 }
 
-test('four declarations deliver only changed keys beside 8 and 64 retained rows', async () => {
+test('four declarations deliver only changed keys in 8 and 64 retained components', async () => {
   const cases = comparisonCases().filter(c => c.retained);
   expect(cases.length).toBe(4);
   for (const entry of cases) await compareTopology(entry);
@@ -572,7 +594,7 @@ test('topology comparison checks refuse wrong keys and unrelated binding work in
       ['3-whole', key('v[0]', 'v[0]<3'), 'delivered 0 rows in 0 turns, expected 1 rows'],
       ['3-mixed-eight', html => activationSeed(html, 'continue;if(first||row.platform.key(value)',
         'continue;platformLatest.set(index,value);if(first||row.platform.key(value)'),
-      'evaluated 6 bindings, expected 4'],
+      'evaluated 48 bindings, expected 32'],
     ]) {
       const entry = cases.find(c => c.name === `comparison-1-Lt-${suffix}`);
       await expect(compareTopology(entry, {seed, modes: [mode]})).rejects.toThrow(reason);
@@ -584,7 +606,7 @@ test('topology comparison checks refuse wrong keys and unrelated binding work in
 const folded = ['folded', '1', '1'];
 async function gatedPaint(name, coldStart, options = {}) {
   await page(name, async ({evaluate: e}) => {
-    expect(await marks(e, ['width', 'measured'])).toEqual(['390', '390']);
+    expect(await marks(e, ['width', 'measured']), name).toEqual(['390', '390']);
     expect(await visibility(e)).toBe('visible');
   }, {...options, cold: coldStart ? folded : undefined, paint: false, beforeActivate: async (e, send, baked) => {
     expect(await marks(e, ['width', 'measured'])).toEqual(['390', '0']);
@@ -653,7 +675,7 @@ async function restoreAcceptance(options = {}) {
       const work = delta(before, await getWork(e));
       const writes = reads.filter(i => facts[i] !== flat[i]).length;
       const postureReads = Number(reads.includes(0));
-      expect(work).toEqual({turns:1, deliveries:1, samples:1, rowVisits:0,
+      expect(work).toEqual({turns:1, deliveries:1, frames:1, samples:1, rowVisits:0,
         bindings: caseName.startsWith('fold-') ? writes : 0, writes, postureReads, segmentReads: reads.length - postureReads});
       console.info('TOPOLOGY_RESTORE_WORK=' + JSON.stringify({name, ...work, ms:performance.now()-at}));
     }, {...options, two, cache: true, host});

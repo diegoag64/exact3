@@ -24,8 +24,12 @@ const probe = `
 const nativeMedia = matchMedia.bind(window);
 const nativeSize = Object.getOwnPropertyDescriptor(window, 'innerWidth');
 const width = nativeSize.get.bind(window);
+const nativeHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+const height = nativeHeight.get.bind(window);
+const nativeFrame = requestAnimationFrame.bind(window);
 const zero = () => ({samples:0,width:0,delivered:0,recipients:[],bindings:0,writes:0});
 let reading = zero(), retired = [], errors = [], listeners = [];
+const retiredKeys = new Set(), evaluated = new Map();
 let useBaked = false, retireOnTurn = false;
 let retained = new Map();
 const fold = navigator.devicePosture;
@@ -48,8 +52,9 @@ EventTarget.prototype.removeEventListener = function(type, fn, ...args) {
 };
 addEventListener('error', event => errors.push(event.message));
 Object.defineProperty(window, 'innerWidth', {...nativeSize,get() {reading.width++;return width();}});
+Object.defineProperty(window, 'innerHeight', {...nativeHeight,get() {reading.height=(reading.height??0)+1;return height();}});
 const facts = () => [
-  width(), innerHeight,
+  width(), height(),
   ['fine','coarse','none'].find(p => nativeMedia('(pointer: '+p+')').matches),
   fold.type,
   ...['horizontal','vertical'].map(axis => [1,2].find(n => nativeMedia('('+axis+'-viewport-segments: '+n+')').matches)),
@@ -92,12 +97,17 @@ const measures = html => {
     'reading.delivered++;reading.recipients.push(...reply.values.map(([i])=>platformRows.indexOf(i)));');
   return html;
 };
-function bindingProbe(html) {
+function bindingProbe(html, observe = '') {
   const head = html.match(/function kept\(id,key,inputs,compute(?:,site)?\)\{/g);
   expect(head?.length).toBe(1);
   return once(html, head[0], head[0] +
-    "const computeBinding=compute;compute=(...args)=>{if(id.startsWith('binding:'))reading.bindings++;return computeBinding(...args);};");
+    `const computeBinding=compute;compute=(...args)=>{const value=computeBinding(...args);if(id.startsWith('binding:')){reading.bindings++;${observe}}return value;};`);
 }
+
+const retirementProbe = html => bindingProbe(measures(html), `
+  (reading.bindingKeys??=[]).push(key);
+  if(!evaluated.has(key))evaluated.set(key,new Map());
+  evaluated.get(key).set(id,{value,run:()=>compute(...args)});`);
 
 beforeAll(async () => {
   out = mkdtempSync(join(tmpdir(), 'exact-vp-copies-'));
@@ -264,6 +274,124 @@ test('coalesced width changes work only on the copies that read width', async ()
   }
 });
 
+function rowWork(html, declarations, single = false) {
+  const read = 'function platformRead(row){';
+  const key = /key:v=>([^\n]+?),valid:v=>/g;
+  expect([...html.matchAll(key)].length).toBe(declarations);
+  const observed = single ? html : once(html, read, read + 'reading.projections=(reading.projections??0)+1;');
+  return measures(observed.replace(key, 'key:v=>(reading.keys=(reading.keys??0)+1,$1),valid:v=>'));
+}
+
+async function unchangedResize(e, size) {
+  const started = performance.now();
+  await e(`reading=zero();dispatchEvent(new Event('resize'));dispatchEvent(new Event('resize'));null`);
+  await frames(e);
+  const work = await e('reading');
+  console.info('VIEWPORT UNCHANGED RESIZE', size, JSON.stringify(work), (performance.now()-started).toFixed(2), 'ms');
+  expect(work.samples).toBe(1);
+  expect(work.width).toBe(1);
+  expect([work.projections ?? 0, work.keys ?? 0], 'unchanged resize projected rows or evaluated row keys').toEqual([0, 0]);
+  expect(work.delivered).toBe(0);
+}
+
+test('unchanged resize projects no viewport rows and evaluates no keys', async () => {
+  const failures = [];
+  for (const mode of modes) for (const size of sizes) {
+    try {
+      await page(`unchanged-${size}-${mode}`, e => unchangedResize(e, size), {transform: html => rowWork(html, size)});
+    } catch (error) {
+      failures.push(`${mode} ${size}: ${error.message}`);
+    }
+  }
+  expect(failures).toEqual([]);
+});
+
+test('a lone size sample skips validation and key evaluation when unchanged', async () => {
+  for (const mode of modes) {
+    const before = 'if(!first&&equal(value,platformLatest.get(index)))return;';
+    const transform = html => once(rowWork(html, 1, true), before,
+      before + 'reading.projections=(reading.projections??0)+1;');
+    await page(`unchanged-width-${mode}`, e => unchangedResize(e, 1), {transform});
+  }
+});
+
+test('unchanged resize rejects projections even if the delivered values stay equal', async () => {
+  for (const mode of modes) {
+    const earlyReturn = 'if(!first&&equal(facts,platformFacts))return;';
+    const seeAllRows = html => rowWork(once(html, earlyReturn, ''), 8);
+    await expect(page(`unchanged-8-${mode}`, e => unchangedResize(e, 8), {transform: seeAllRows}))
+      .rejects.toThrow('unchanged resize projected rows or evaluated row keys');
+  }
+});
+
+async function widthDimension(mode, transform) {
+  await page(`width-with-height-${mode}`, async (e, send) => {
+    await oracle(e, 1);
+    expect(await e('reading.height??0'), 'initial sample read the unused height').toBe(0);
+    await e('reading=zero();null');
+    await facts(send, 'continuous', undefined, 470, 910);
+    await frames(e);
+    await oracle(e, 1);
+    expect(await e('[reading.width,reading.height??0]'), 'resize sample must read only width').toEqual([1,0]);
+  }, {transform});
+}
+
+test('a lone keyed declaration reads only the displayed viewport dimension', async () => {
+  for (const mode of modes) await widthDimension(mode);
+});
+
+test('an unread height getter is rejected even when its value is discarded', async () => {
+  for (const mode of modes) {
+    const seed = html => once(html, 'read:()=>[Math.round(innerWidth),844.0]',
+      'read:()=>[Math.round(innerWidth),(innerHeight,844.0)]');
+    await expect(widthDimension(mode, seed)).rejects.toThrow('initial sample read the unused height');
+  }
+});
+
+async function explicitRefresh(mode, multiple, transform) {
+  await page(`explicit-refresh${multiple ? '-copies' : ''}-${mode}`, async (e, send) => {
+    const shown = () => e('document.querySelector(\'[data-testid="window"]\').textContent');
+    await e('globalThis.pending=[];requestAnimationFrame=run=>pending.push(run);null');
+    await facts(send, 'continuous', undefined, 470);
+    await click(e, 'refresh');
+    expect(await shown()).toBe('470');
+    await facts(send);
+    await e('nativeFrame(()=>{for(const run of pending.splice(0))run()});null');
+    await e('new Promise(resolve=>nativeFrame(()=>nativeFrame(resolve)))');
+    expect(await shown(), 'width stayed stale after explicit refresh and resize round trip').toBe('390');
+    expect(await e('errors')).toEqual([]);
+  }, {transform});
+}
+
+test('explicit viewport refresh keeps the next frame current after a width round trip', async () => {
+  for (const mode of modes) for (const multiple of [false, true]) await explicitRefresh(mode, multiple);
+});
+
+test('the viewport refresh round trip refuses a key left behind by an explicit refresh', async () => {
+  for (const mode of modes) {
+    const oldKey = '(row.platform.gateFrom===platformLatest.get(index)?row.platform.gateKey:platformAttempted.get(index))';
+    const seed = html => once(html, oldKey, 'platformAttempted.get(index)');
+    await expect(explicitRefresh(mode, false, seed)).rejects.toThrow('width stayed stale after explicit refresh');
+  }
+});
+
+test('a refused viewport refresh leaves the displayed values and the next equal frame intact', async () => {
+  for (const mode of modes) await page(`explicit-refresh-refused-${mode}`, async (e, send) => {
+    const values = () => e(`['window','other','witness'].map(id=>document.querySelector('[data-testid="'+id+'"]').textContent)`);
+    await e('globalThis.pending=[];requestAnimationFrame=run=>pending.push(run);null');
+    await facts(send, 'continuous', undefined, 470);
+    await click(e, 'refuse');
+    expect(await e('document.body.refreshVerdict()')).toBe('CommitRefused');
+    expect(await values()).toEqual(['390','390','100']);
+    await facts(send);
+    await e('reading=zero();nativeFrame(()=>{for(const run of pending.splice(0))run()});null');
+    await e('new Promise(resolve=>nativeFrame(()=>nativeFrame(resolve)))');
+    expect(await e('reading.projections??0'), 'a refused refresh cannot dirty an unchanged frame').toBe(0);
+    expect(await values()).toEqual(['390','390','100']);
+    expect(await e('errors')).toEqual([]);
+  }, {transform: html => once(rowWork(html, 2), 'platformFirst();', 'platformFirst();r.refreshVerdict=()=>verdict;')});
+});
+
 test('single-route and tabbed scrolling documents retain the same work bound', async () => {
   for (const mode of modes) for (const size of [8,64]) for (const layout of ['one-route','tabs-scroll']) {
     await page(`${layout}-${size}-${mode}`, async (e, send) => {
@@ -345,6 +473,7 @@ async function membership(e, send, size, seed, compare = async () => {}) {
   for (const [step, id] of [...new Set([0, Math.floor(size / 2), size - 1])].entries()) {
     await e(`retired.push(...[...document.querySelectorAll('[data-testid^="fact:"]')]
       .filter(node=>node.dataset.testid.endsWith(':'+${id})));null`);
+    await e(String.raw`for(const node of retired)retiredKeys.add(node.dataset.k.replace(/^n\d+/,''));null`);
     if (seed === 'close') await e('retireOnTurn=true;null');
     await remember();
     await click(e, 'drop:' + id);
@@ -356,7 +485,10 @@ async function membership(e, send, size, seed, compare = async () => {}) {
   await e('reading=zero();null');
   await facts(send, 'folded', 'vertical', 480);
   await frames(e);
+  expect(await e('errors')).toEqual([]);
   expect(await e('reading.retired ?? 0'), 'retired copies receive no writes').toBe(0);
+  expect(await e('(reading.bindingKeys??[]).filter(key=>retiredKeys.has(key))'),
+    'a retired instance evaluated a viewport binding').toEqual([]);
   await oracle(e, 2 * ids.size);
   await click(e, 'clear');
   await oracle(e, 0);
@@ -389,7 +521,7 @@ async function compareMembership(mode, size, seed) {
         return e('shape()');
       }, {cold, transform: seed?.name === name ? seed.transform : undefined});
       expect(await live('shape()'), `${name} membership must match its cold document`).toBe(shape);
-    }), {transform: measures});
+    }), {transform: retirementProbe});
 }
 
 test('each keyed removal and addition matches its cold document and retains surviving keys', async () => {
@@ -400,6 +532,64 @@ test('each keyed removal and addition matches its cold document and retains surv
 
 const visibleProbe = 'getComputedStyle(document.querySelector(\'[data-testid="ready"]\')).visibility';
 const visible = e => e(visibleProbe);
+
+async function guardedPaint(fixture, mode, options = {}) {
+  const nested = fixture === 'paint-nested';
+  const id = nested ? 'folded' : 'snapshot';
+  const label = nested ? 'nested viewport membership' : 'mounted viewport initializer';
+  const copies = fixture.endsWith('-keyed') ? 2 : 1;
+  const text = e => e(`Array.from(document.querySelectorAll('[data-testid="${id}"]'), node=>node.textContent)`);
+  await page(`${fixture}-${mode}`, async (e, send) => {
+    expect(await visible(e)).toBe('visible');
+    expect(await text(e), `${label} settled text`).toEqual(Array(copies).fill(nested ? 'Folded' : 'coarse'));
+    if (!nested) {
+      await send('Emulation.setTouchEmulationEnabled', {enabled:false});
+      await frames(e);
+      expect(await text(e), 'a mounted state keeps its initial pointer').toEqual(Array(copies).fill('coarse'));
+    }
+    expect(await e('errors')).toEqual([]);
+  }, {...options, cold: nested ? ['folded'] : undefined, touch: !nested, pause: async e => {
+    expect(await text(e)).toEqual(nested ? [] : Array(copies).fill('fine'));
+    expect(await visible(e), `${label} exposed the baked snapshot before activation`).toBe('hidden');
+  }});
+}
+
+test('paused first paint guards empty nested membership and mounted state initialization', async () => {
+  const failures = [];
+  for (const mode of modes) for (const name of ['paint-nested', 'paint-initial', 'paint-initial-keyed']) {
+    try {
+      await guardedPaint(name, mode);
+    } catch (error) {
+      failures.push(`${name} ${mode}: ${error.message}`);
+    }
+  }
+  expect(failures).toEqual([]);
+});
+
+test('paused paint rejects omission of the guard on a hidden membership or initializer read', async () => {
+  for (const mode of modes) for (const [name, reason] of [
+    ['paint-nested', 'nested viewport membership exposed the baked snapshot'],
+    ['paint-initial', 'mounted viewport initializer exposed the baked snapshot'],
+  ]) {
+    const transform = html => once(html, 'document.head.append(guard)', 'guard.remove()');
+    await expect(guardedPaint(name, mode, {transform})).rejects.toThrow(reason);
+  }
+});
+
+test('viewport state initializes from the first accepted observation', async () => {
+  for (const mode of modes) {
+    for (const [name, rollback] of [['paint-initial', 'putBack(platformBeforeAdoption);'], ['paint-initial-keyed','viewportRegions.clear();']]) {
+      const transform = html => once(html, rollback, '');
+      await expect(guardedPaint(name, mode, {transform})).rejects.toThrow('mounted viewport initializer settled text');
+    }
+  }
+});
+
+test('a dormant nested viewport region leaves first paint visible', async () => {
+  for (const mode of modes) await page(`paint-dormant-${mode}`, async e => {
+    expect(await e('document.querySelector(\'[data-testid="folded"]\')')).toBeNull();
+  }, {cold:['folded'], pause: async e => expect(await visible(e)).toBe('visible')});
+});
 
 async function emptyPaint(name, count, paint, transform) {
   await page(name, e => oracle(e, count), {
@@ -545,7 +735,7 @@ test('a refused turn keeps every copy and document retirement cancels pending de
   }, {transform: measures});
 });
 
-test('viewport copy checks refuse six independently seeded regressions', async () => {
+test('viewport copy checks refuse five independently seeded regressions', async () => {
   const replay = 'if(row.enabled)row.value=row.platform.observed;';
   const deliver = 'function platformDeliver(entry,reply){';
   const changed = 'function platformTopologyChanged(){platformChanged();}';
@@ -561,8 +751,6 @@ test('viewport copy checks refuse six independently seeded regressions', async (
     })).rejects.toThrow('one listener for posture');
     await expect(seeded(replay, "if(useBaked&&row.platform.observed[0]==='folded')row.platform.observed=['continuous'];"+replay,
       (e, send) => membership(e, send, 8, 'baked'))).rejects.toThrow('new copy reads the current viewport');
-    await expect(seeded(deliver, deliver + "for(const node of retired)node.textContent='delivered';",
-      (e, send) => membership(e, send, 8))).rejects.toThrow('retired copies receive no writes');
     await expect(seeded(replay, replay + 'if(retireOnTurn)platformDevicePosture.close();',
       (e, send) => membership(e, send, 8, 'close'))).rejects.toThrow('other copies still need the posture reader');
     await expect(seeded(deliver, deliver +
@@ -571,6 +759,21 @@ test('viewport copy checks refuse six independently seeded regressions', async (
     await expect(seeded(sample, sample +
       'for(const node of document.querySelectorAll(\'[data-testid*=":width:"]\'))void innerWidth;',
       (e, send) => widthWork(e, send, 8))).rejects.toThrow('one width read per frame');
+  }
+});
+
+test('retirement refuses evaluation of a retired binding whose text stays equal', async () => {
+  const deliver = 'function platformDeliver(entry,reply){';
+  for (const mode of modes) {
+    const seed = html => retirementProbe(once(html, deliver, deliver + `
+      for(const key of retiredKeys){
+        const texts=retired.filter(node=>node.dataset.k.replace(/^n[0-9]+/,'')===key).map(node=>node.textContent);
+        const binding=[...(evaluated.get(key)?.values()??[])].find(entry=>texts.includes(entry.value));
+        if(!binding)throw Error('the retired text binding was never evaluated');
+        binding.run();
+      }`));
+    await expect(page(`disjoint-8-${mode}`, (e, send) => membership(e, send, 8), {transform: seed}))
+      .rejects.toThrow('a retired instance evaluated a viewport binding');
   }
 });
 

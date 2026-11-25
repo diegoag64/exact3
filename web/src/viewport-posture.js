@@ -1,15 +1,12 @@
 function watchViewportPosture(changed) {
     const posture = navigator.devicePosture;
     const target = posture ?? matchMedia('(device-posture: folded)');
-    const sample = () => posture?.type ?? (target.matches ? 'folded' : 'continuous');
-    let current = sample();
+    let current, dirty = true;
     const refresh = () => {
-        const next = sample();
-        if (current === next) return false;
-        current = next;
-        return true;
+        current = posture?.type ?? (target.matches ? 'folded' : 'continuous');
+        dirty = false;
     };
-    const update = () => { if (refresh()) changed(); };
+    const update = () => { dirty = true; changed(); };
     target.addEventListener('change', update);
-    return {read: () => current, refresh, close: () => target.removeEventListener('change', update)};
+    return {read: () => { if (dirty) refresh(); return current; }, refresh, close: () => target.removeEventListener('change', update)};
 }

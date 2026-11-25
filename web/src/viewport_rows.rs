@@ -1,6 +1,9 @@
 //! Document viewport declarations and their shape projections.
 
-use super::{platform, topology, value, viewport_size, Checked, Plan};
+use super::{
+    keyed, platform, platforms, topology, value, viewport_placeholder, viewport_size, Checked,
+    Plan, VIEWPORT_PLACEHOLDER_REFUSAL,
+};
 use exact_plan::TypeKind;
 use exact_runner::viewport_reads::Reads;
 
@@ -29,7 +32,7 @@ pub(crate) fn preserve_viewport_rows<T, E>(
     Ok(result)
 }
 
-pub(super) fn shared_viewport(plan: &Plan) -> bool {
+fn shared_viewport(plan: &Plan) -> bool {
     plan.resources
         .iter()
         .filter(|row| platform(plan, row))
@@ -37,7 +40,18 @@ pub(super) fn shared_viewport(plan: &Plan) -> bool {
         .is_some()
 }
 
-pub(super) fn viewport_sample(name: &str) -> Option<String> {
+fn projected_viewport(plan: &Plan, reads: &Reads, gated: bool) -> bool {
+    shared_viewport(plan) || !topology::Watches::new(reads).is_empty() || gated
+}
+
+fn sampled_fields(reads: &Reads) -> impl Iterator<Item = &'static str> + '_ {
+    exact_runner::viewport::FIELDS
+        .iter()
+        .copied()
+        .filter(|name| reads.reads(name))
+}
+
+fn viewport_sample(name: &str) -> Option<String> {
     if let Some(field) = topology::Field::named(name) {
         Some(field.read())
     } else if name == "pointer" {
@@ -68,7 +82,7 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
         (row.keep, "exactViewport cannot use keep. Remove keep to read the current document"),
         (row.reader, "exactViewport cannot use a store reader. Declare a resource answered by exactViewport()"),
         (row.initial.len != 0, "exactViewport cannot use an initial value. Remove it to let the document answer"),
-        (row.placeholder.is_some() || row.placeholder_value.len != 0, "exactViewport cannot use a placeholder. Remove the else clause"),
+        (viewport_placeholder(row), VIEWPORT_PLACEHOLDER_REFUSAL),
         (!row.each.is_empty(), "exactViewport cannot be a request family. Declare it inside the component mounted by the keyed view"),
     ] {
         if invalid {
@@ -81,11 +95,10 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     let mut values = Vec::new();
     let mut names = Vec::new();
     let shared = shared_viewport(plan);
-    let reads = if shared {
-        declaration_reads(plan, row)
-    } else {
-        Reads::of(plan)
-    };
+    let all = Reads::of(plan);
+    let projected = projected_viewport(plan, &all, !shared && gated_viewport(plan));
+    let isolated = shared.then(|| declaration_reads(plan, row));
+    let reads = isolated.as_ref().unwrap_or(&all);
     let baked = exact_runner::viewport::Viewport::default();
     for f in plan.type_(row.ty).fields.iter() {
         let name = plan.str(plan.field(f).name);
@@ -93,11 +106,12 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
             format!("viewport.{name} is not provided on the web yet; use width, height or pointer")
         })?;
         let default = || value(&baked.field(name).expect("admitted viewport fact"));
-        let read = if shared && reads.reads(name) {
-            format!("platformFacts?platformFacts.{name}:{}", default()?)
-        } else if !shared && name == "pointer" && !reads.reads(name) {
-            "'fine'".into()
-        } else if !reads.reads(name) && (shared || viewport_size(name).is_none()) {
+        let read = if projected && reads.reads(name) {
+            let index = sampled_fields(&all)
+                .position(|field| field == name)
+                .expect("selected viewport fact");
+            format!("facts?facts[{index}]:{}", default()?)
+        } else if !reads.reads(name) {
             default()?
         } else {
             sample
@@ -178,10 +192,360 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
         "Array.isArray(v)&&v.length==={}&&{value_valid}",
         names.len()
     );
+    let inputs = if projected {
+        "(facts=platformFacts)"
+    } else {
+        "()"
+    };
     Ok(format!(
-        "{{platform:{{read:()=>[{body}],key:v=>{key},valid:v=>{validation}}},value:{initial},enabled:{enabled},pending:false,failed:false,failure:null,active:null,gate:()=>{gate}}}"
+        "{{platform:{{read:{inputs}=>[{body}],key:v=>{key},valid:v=>{validation}}},value:{initial},enabled:{enabled},pending:false,failed:false,failure:null,active:null,gate:()=>{gate}}}"
     ))
 }
+
+pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String> {
+    if !platforms(plan) {
+        return Ok(runtime);
+    }
+    let read_fields = Reads::of(plan);
+    let topology = topology::Watches::new(&read_fields);
+    let gated = gated_viewport(plan);
+    let projected = projected_viewport(plan, &read_fields, gated);
+    let transactional_sample = projected && gated;
+    let replace = crate::active::events::replace_once;
+    runtime = replace(
+        &runtime,
+        "resources:resources.map(r=>({...r}))",
+        "resources:resources.map(r=>({...r,...(r.platform?{platform:{...r.platform}}:{})}))",
+    )?;
+    runtime = replace(
+        &runtime,
+        "if(hidden)return 'OwnerGone';if(entry.status!==",
+        "if(entry.platform)return platformDeliver(entry,reply);if(hidden)return 'OwnerGone';if(entry.status!==",
+    )?;
+    runtime = replace(
+        &runtime,
+        "function gates(){",
+        "function gates(){platformReplay();",
+    )?;
+    if keyed(plan) {
+        runtime = replace(
+            &runtime,
+            "do{changed=false;",
+            "do{changed=false;for(const i of platformRows){const row=resources[i],before=row.enabled;platformGate(row,forced.has(i));if(row.enabled!==before)changed=true;}",
+        )?;
+    } else {
+        runtime = replace(
+            &runtime,
+            "r.enabled=enabled;r.pending=enabled;",
+            "if(r.platform){platformGate(r,false);changed=true;continue;}r.enabled=enabled;r.pending=enabled;",
+        )?;
+        runtime = replace(
+            &runtime,
+            "resources.forEach((r,index)=>{if(!r.enabled)",
+            "resources.forEach((r,index)=>{if(r.platform){platformGate(r,forced.has(index));return;}if(!r.enabled)",
+        )?;
+    }
+    if transactional_sample {
+        runtime = replace(
+            &runtime,
+            "const saved=snapshot();",
+            "const saved=snapshot();const savedProjection=platformNeedsProjection;",
+        )?;
+        runtime = replace(
+            &runtime,
+            "commitView();",
+            "commitView();platformTurnFacts=undefined;",
+        )?;
+        runtime = replace(
+                &runtime,
+                "putBack(saved);forced.clear();",
+                "platformTurnFacts=undefined;platformNeedsProjection=savedProjection;putBack(saved);forced.clear();",
+            )?;
+        runtime.push_str(
+            "let platformNeedsProjection=false,platformSampling=false,platformTurnFacts;\n",
+        );
+    }
+    let pointer = crate::viewport_pointer::subscriber(plan);
+    let resize = if projected {
+        read_fields.reads("width") || read_fields.reads("height")
+    } else {
+        pointer.as_ref().is_none_or(|pointer| pointer.resize)
+    };
+    let scalar_resize = resize && !projected && !gated;
+    runtime.push_str(&platform_helpers(
+        PLATFORM_RUNTIME,
+        plan.facts.development,
+        projected,
+        gated,
+        scalar_resize,
+    )?);
+    let initializers = plan.slots.iter().map(|slot| slot.init).collect::<Vec<_>>();
+    if sampled_fields(&Reads::of_codes(plan, &initializers, &[]))
+        .next()
+        .is_some()
+    {
+        // Adoption names the baked DOM. Initialize live state during the
+        // first platform turn, against that turn's accepted observation.
+        let snapshot = if plan.facts.development {
+            "globalThis.exactSessionCold?null:snapshot()"
+        } else {
+            "snapshot()"
+        };
+        let ranges = if crate::viewport_list::enabled(plan) {
+            "viewportRegions.clear();"
+        } else {
+            ""
+        };
+        let cached = if plan.facts.covered_regions.get() {
+            "bindingCache.clear();regionCache.clear();if(typeof deriveCache!=='undefined')deriveCache.clear();"
+        } else {
+            ""
+        };
+        use std::fmt::Write;
+        writeln!(runtime, "let platformBeforeAdoption={snapshot};function platformFirst(){{putBack(platformBeforeAdoption);platformBeforeAdoption=null;{ranges}{cached}platformSample(true);}}").unwrap();
+    } else {
+        runtime.push_str("function platformFirst(){platformSample(true);}\n");
+    }
+    if projected {
+        runtime.push_str("let platformFacts;\n");
+        let values = sampled_fields(&read_fields)
+            .filter_map(viewport_sample)
+            .collect::<Vec<_>>()
+            .join(",");
+        use std::fmt::Write;
+        writeln!(runtime, "function platformMeasure(){{return [{values}];}}").unwrap();
+    }
+    runtime.push_str(PLATFORM_SAMPLE_START);
+    if projected {
+        if plan.facts.development {
+            runtime.push_str(PLATFORM_SAMPLE_COUNT);
+        }
+        runtime.push_str("const facts=platformMeasure();if(!first&&equal(facts,platformFacts)");
+        if gated {
+            runtime.push_str("&&!platformNeedsProjection");
+        }
+        runtime.push_str(")return;platformFacts=facts;");
+        if gated {
+            runtime.push_str("platformNeedsProjection=false;");
+        }
+    }
+    runtime.push_str(if scalar_resize {
+        PLATFORM_SAMPLE_SINGLE
+    } else {
+        PLATFORM_SAMPLE_ROWS
+    });
+    // A shared carrier publishes a new value only when that row's key changes.
+    // Replaying equal comparisons would dirty the row on a sibling's turn.
+    if !projected && !gated {
+        runtime.push_str("platformLatest.set(index,value);");
+    }
+    runtime.push_str("if(first||row.platform.key(value)!==");
+    if gated {
+        runtime.push_str("(row.platform.gateFrom===platformLatest.get(index)?row.platform.gateKey:platformAttempted.get(index))");
+    } else {
+        runtime.push_str("platformAttempted.get(index)");
+    }
+    runtime.push_str(")values.push([index,value]);}if(first||values.length)");
+    if projected && gated {
+        runtime.push_str("{platformSampling=true;try{");
+    }
+    runtime.push_str(
+        "complete(platformCapability,{first,kind:'Platform',sequence:++platformSequence,values});",
+    );
+    if projected && gated {
+        runtime.push_str("}finally{platformSampling=false;}}");
+    }
+    runtime.push_str("}\n");
+    if topology.is_empty() {
+        runtime.push_str(PLATFORM_CHANGED);
+    } else {
+        // On restore the browser can update its facts after the pageshow task.
+        runtime.push_str("function platformChanged(restore){if(!r.isConnected)platformRetire();if(hidden)return;if(restore===true&&platformFrame!==null){cancelAnimationFrame(platformFrame);platformFrame=null;}if(platformFrame===null)platformFrame=requestAnimationFrame(()=>{if(restore===true&&r.isConnected){");
+        topology.refresh(&mut runtime);
+        runtime.push_str("}platformSample();});}\n");
+    }
+    runtime.push_str("r._viewportReveal?.();");
+    if resize {
+        runtime.push_str("addEventListener('resize',platformChanged);");
+    }
+    if let Some(pointer) = &pointer {
+        runtime.push_str(&pointer.install);
+    }
+    topology.install(&mut runtime, "platformTopologyChanged");
+    if !topology.is_empty() {
+        runtime.push_str("function platformTopologyChanged(){platformChanged();}");
+    }
+    runtime.push_str(PLATFORM_RETIRE);
+    if plan.facts.development {
+        runtime.push_str("hostRetireStyles?.();");
+    }
+    if resize {
+        runtime.push_str("removeEventListener('resize',platformChanged);");
+    }
+    if pointer.is_some() {
+        runtime.push_str("for(const [,list]of platformPointer)list.removeEventListener('change',platformChanged);");
+    }
+    topology.close(&mut runtime);
+    runtime.push_str(PLATFORM_LIFETIME);
+    if !topology.is_empty() {
+        runtime.push_str("true");
+    }
+    runtime.push_str(PLATFORM_LIFETIME_END);
+    runtime = replace(
+        &runtime,
+        "putBack(saved);forced.clear();",
+        "putBack(saved);prepared=view();commitView();forced.clear();",
+    )?;
+    Ok(runtime)
+}
+const PLATFORM_SAMPLE_COUNT: &str = "$work.viewportSamples=($work.viewportSamples||0)+1;";
+
+fn gated_viewport(plan: &Plan) -> bool {
+    plan.resources
+        .iter()
+        .any(|row| platform(plan, row) && !row.gate.is_empty())
+        || plan
+            .mutation_refreshes
+            .iter()
+            .any(|refresh| platform(plan, &plan.resources[refresh.resource.0 as usize]))
+        || viewport_refresh_action(plan)
+}
+
+fn viewport_refresh_action(plan: &Plan) -> bool {
+    let actions = plan
+        .handlers
+        .iter()
+        .map(|h| h.action)
+        .chain(plan.timers.iter().map(|timer| timer.action))
+        .chain(plan.mutations.iter().filter_map(|mutation| mutation.then));
+    actions.into_iter().any(|id| {
+        exact_runner::vm::instructions(plan.code(plan.action(id).body))
+            .flatten()
+            .any(|i| {
+                i.op == exact_plan::Opcode::Refresh
+                    && platform(plan, &plan.resources[i.args[0] as usize])
+            })
+    })
+}
+
+fn platform_helpers(
+    source: &str,
+    development: bool,
+    projected: bool,
+    gated: bool,
+    scalar_resize: bool,
+) -> Checked<String> {
+    let mut source = source.to_owned();
+    for (anchor, hook) in [
+        (
+            "/*platform.sample*/",
+            if development && !projected {
+                PLATFORM_SAMPLE_COUNT
+            } else {
+                ""
+            },
+        ),
+        (
+            "/*platform.turn-facts*/",
+            if projected && gated {
+                "platformTurnFacts=platformSampling?platformFacts:undefined;"
+            } else {
+                ""
+            },
+        ),
+        (
+            "/*platform.gate-read*/",
+            if projected && gated {
+                "const facts=platformTurnFacts??=platformMeasure(),value=row.platform.read(facts);"
+            } else {
+                "const value=platformRead(row);"
+            },
+        ),
+        (
+            "/*platform.gate-dirty*/",
+            if projected && gated {
+                "platformNeedsProjection||=!equal(facts,platformFacts);"
+            } else {
+                ""
+            },
+        ),
+        (
+            "/*platform.capability*/",
+            if development {
+                "capabilities.push(platformCapability);"
+            } else {
+                ""
+            },
+        ),
+        (
+            "/*platform.indices*/",
+            if scalar_resize {
+                ""
+            } else {
+                ",platformIndices=new Set(platformRows)"
+            },
+        ),
+        (
+            "/*platform.index-invalid*/",
+            if scalar_resize {
+                "v[0]!==platformRows[0]"
+            } else {
+                "!platformIndices.has(v[0])"
+            },
+        ),
+        (
+            "/*platform.replay*/",
+            if gated {
+                "const latest=platformLatest.get(i);if(row.platform.gateFrom!==latest){row.platform.observed=latest;delete row.platform.gateFrom;delete row.platform.gateKey;}"
+            } else {
+                "row.platform.observed=platformLatest.get(i);"
+            },
+        ),
+        (
+            "/*platform.gate*/",
+            if gated {
+                "row.platform.gateFrom=platformLatest.get(resources.indexOf(row));row.platform.gateKey=row.platform.key(value);"
+            } else {
+                "platformLatest.set(resources.indexOf(row),value);"
+            },
+        ),
+    ] {
+        source = crate::active::events::replace_once(&source, anchor, hook)?;
+    }
+    Ok(source)
+}
+// The latest validated platform observation survives a refused publication.
+// Ordinary turns settle it; repeated resize pixels retry only a changed class.
+// W10: E event frames sample the document at most E times. Only K changed
+// classes deliver, at most K turns. A changed fact read by C mounted bindings
+// causes at most C evaluations and C writes.
+// Binding and region inputs exclude every unrelated binding from evaluation.
+// A gate stages its value and key in the row's transaction snapshot. A later
+// delivery supersedes that sample by replacing the row's carrier observation.
+const PLATFORM_RUNTIME: &str = r#"
+
+let platformFrame=null,platformSequence=0;
+
+function platformRead(row){/*platform.sample*/return row.platform.read();}
+function platformReplay(){/*platform.turn-facts*/for(const i of platformRows){const row=resources[i];/*platform.replay*/row.platform.sequence=platformSequence;if(row.enabled)row.value=row.platform.observed;}}
+function platformGate(row,force){const enabled=row.gate();if(enabled&&(!row.enabled||force)){/*platform.gate-read*/if(row.platform.valid(value)){/*platform.gate*//*platform.gate-dirty*/row.platform.observed=value;}}if(enabled)row.value=row.platform.observed;row.enabled=enabled;row.pending=false;row.active=null;}
+
+const platformRows=resources.map((row,index)=>({row,index})).filter(({row})=>row.platform).map(({index})=>index)/*platform.indices*/,platformLatest=new Map(),platformAttempted=new Map();
+for(const i of platformRows){const row=resources[i];row.platform.observed=row.value;row.platform.sequence=0;platformLatest.set(i,row.value);platformAttempted.set(i,row.platform.key(row.value));}
+const platformCapability=Object.freeze({session,generation,owner,ticket:++ticket,kind:'Subscription'}),platformEntry={platform:true,capability:platformCapability,status:'Subscribed',get sequence(){return resources[platformRows[0]].platform.sequence;}};book.set(platformCapability,platformEntry);/*platform.capability*/
+function platformDeliver(entry,reply){if(!r.isConnected)platformRetire();if(hidden||entry.status!=='Subscribed')return 'OwnerGone';if(!Number.isSafeInteger(reply.sequence)||reply.sequence<=entry.sequence)return 'StaleSequence';if(!Array.isArray(reply.values)||reply.values.some(v=>!Array.isArray(v)||v.length!==2||/*platform.index-invalid*/))return 'WrongResource';if(reply.values.some(([i,v])=>!resources[i].platform.valid(v)))return 'Shape';if(!reply.values.length&&!reply.first)return 'Accepted';platformSequence=Math.max(platformSequence,reply.sequence);for(const [i,value]of reply.values){platformLatest.set(i,value.slice());platformAttempted.set(i,resources[i].platform.key(value));}return turn(()=>{});}
+"#;
+const PLATFORM_SAMPLE_START: &str = "function platformSample(first=false){platformFrame=null;if(!r.isConnected)platformRetire();if(hidden)return;";
+const PLATFORM_SAMPLE_ROWS: &str = "const values=[];for(const index of platformRows){const row=resources[index];if(!row.enabled&&!first)continue;const value=platformRead(row);if(!row.platform.valid(value))continue;";
+const PLATFORM_SAMPLE_SINGLE: &str = "const [index]=platformRows,row=resources[index],value=platformRead(row),values=[];if(!first&&equal(value,platformLatest.get(index)))return;if(row.platform.valid(value)){";
+const PLATFORM_CHANGED: &str = "function platformChanged(){if(!r.isConnected)platformRetire();if(!hidden&&platformFrame===null)platformFrame=requestAnimationFrame(()=>platformSample());}\n";
+const PLATFORM_RETIRE: &str = "
+function platformRetire(){if(platformEntry.status==='OwnerGone')return;hidden=true;platformEntry.status='OwnerGone';if(platformFrame!==null)cancelAnimationFrame(platformFrame);platformFrame=null;";
+const PLATFORM_LIFETIME: &str = r#"removeEventListener('pagehide',platformPageHide);removeEventListener('pageshow',platformPageShow);r.removeEventListener('exact-retire',platformRetire);if(wake!==null)clearTimeout(wake);wake=null;for(const entry of book.values())if(entry.status==='Pending'){entry.status='OwnerGone';entry.controller.abort();}}
+const platformPageHide=event=>{if(!event.persisted)platformRetire();},platformPageShow=event=>{if(event.persisted)platformChanged("#;
+const PLATFORM_LIFETIME_END: &str = r#");};
+addEventListener('pagehide',platformPageHide);addEventListener('pageshow',platformPageShow);r.addEventListener('exact-retire',platformRetire);
+"#;
 
 #[cfg(test)]
 mod tests {
@@ -192,6 +556,52 @@ mod tests {
         contract::compile("shape Viewport\n  width: number\ncomponent App\n  resource viewport = exactViewport() as shape Viewport\n  view\n    text `${viewport.width}`\n").unwrap()
     }
 
+    #[test]
+    fn seeded_transactional_sample_requires_commit_and_rollback_hooks() {
+        let plan =
+            contract::compile(include_str!("../tests/fixtures/viewport/gated.contract")).unwrap();
+        let plan = Plan::new(&plan);
+        let runtime = crate::mutation::full_transaction();
+        assert!(platform_wire(&plan, runtime.clone()).is_ok());
+        for anchor in [
+            "const saved=snapshot();",
+            "commitView();",
+            "putBack(saved);forced.clear();",
+        ] {
+            for replacement in [String::new(), anchor.repeat(2)] {
+                assert!(platform_wire(&plan, runtime.replace(anchor, &replacement))
+                    .unwrap_err()
+                    .contains(anchor));
+            }
+        }
+    }
+
+    #[test]
+    fn seeded_platform_counter_hooks_require_one_anchor() {
+        assert!(platform_helpers(PLATFORM_RUNTIME, true, false, true, false).is_ok());
+        for anchor in [
+            "/*platform.sample*/",
+            "/*platform.capability*/",
+            "/*platform.indices*/",
+            "/*platform.index-invalid*/",
+            "/*platform.turn-facts*/",
+            "/*platform.gate-read*/",
+            "/*platform.gate-dirty*/",
+            "/*platform.replay*/",
+            "/*platform.gate*/",
+        ] {
+            for replacement in [String::new(), anchor.repeat(2)] {
+                assert!(platform_helpers(
+                    &PLATFORM_RUNTIME.replace(anchor, &replacement),
+                    true,
+                    false,
+                    true,
+                    false,
+                )
+                .is_err());
+            }
+        }
+    }
     #[test]
     fn viewport_refusals_name_the_condition_and_its_fix() {
         let compiled = compiled();

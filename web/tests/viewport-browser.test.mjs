@@ -288,8 +288,8 @@ test('discarding retained ranges on refusal fails the same attempted-publication
  await refuses(refusedCostAcceptance,s=>once(s,'function viewportRollback(){','function viewportRollback(){viewportRegions.clear();'));
 },60000);
 test('gated viewport resources settle after size and real request inputs',async()=>{
- for(const name of ['gated','gated-dev','keyed-gate','keyed-gate-dev'])await page(name,800,async(e,send)=>{
-  await fixtureReady({evaluate:e},name,`document.querySelector('[data-testid=measured]').textContent==='800'||viewportErrors.length>0`);
+ for(const name of ['gated','gated-dev','keyed-gate','keyed-gate-dev'])await page(name,800,async(e,send,variant)=>{
+  await fixtureReady({evaluate:e},variant,`document.querySelector('[data-testid=measured]').textContent==='800'||viewportErrors.length>0`);
   expect(await e('viewportErrors')).toEqual([]);
   expect(await e(`document.querySelector('[data-testid=measured]').textContent`)).toBe('800');
   await send('Emulation.setDeviceMetricsOverride',{width:960,height:600,deviceScaleFactor:1,mobile:false});await frames(e);
@@ -373,7 +373,8 @@ async function integerAcceptance(seed=s=>s){
 }
 test('fractional dimensions activate as integers and invalid samples never enter replay',async()=>{await integerAcceptance();},60000);
 test('unrounded and unvalidated samples fail the same integer and replay acceptance',async()=>{
- for(const seed of [s=>once(s,'read:()=>[Math.round(innerWidth),Math.round(innerHeight)]','read:()=>[innerWidth,Math.round(innerHeight)]'),s=>once(s,'if(!row.platform.valid(value))continue;','')])await refuses(integerAcceptance,seed);
+ const sample='if(!first&&equal(value,platformLatest.get(index)))return;';
+ for(const seed of [s=>once(s,'read:()=>[Math.round(innerWidth),Math.round(innerHeight)]','read:()=>[innerWidth,Math.round(innerHeight)]'),s=>once(s,sample+'if(row.platform.valid(value)){',sample+'{')])await refuses(integerAcceptance,seed);
 },60000);
 
 async function fieldPaintAcceptance(seed=s=>s,kinds=['fields','document','derive','local','param'],width=480){

@@ -215,14 +215,15 @@ fn viewport_bytes_and_seeded_growth() {
 }
 
 #[test]
-#[ignore = "requires a control publisher for the same width-only source"]
-fn width_only_publication_matches_control_in_both_modes() {
+#[ignore = "requires a control publisher for the same viewport-free source"]
+fn viewport_free_publication_matches_control_in_both_modes() {
+    let source = "component App\n  state count = 0\n  action add\n    count = count + 1\n  view\n    button press=add\n      text \x60\x24{count}\x60\n";
     let control = PathBuf::from(
         std::env::var_os("EXACT_VIEWPORT_CONTROL")
             .expect("set EXACT_VIEWPORT_CONTROL to the control publisher"),
     );
     for (mode, development) in [("release", false), ("dev", true)] {
-        let (temp, result) = publish(mode, WIDTH_ONLY, false, development);
+        let (temp, result) = publish(mode, source, false, development);
         assert_eq!(result.exit_code, 0);
         let expected = temp.path().join("control");
         let mut publish = std::process::Command::new(&control);
@@ -246,7 +247,7 @@ fn width_only_publication_matches_control_in_both_modes() {
             let mut bytes = std::fs::read(temp.path().join(mode).join(file)).unwrap();
             assert_eq!(same(&bytes), Ok(()));
             println!(
-                "WIDTH_ONLY_CONTROL {mode}/{file} {} identical bytes",
+                "VIEWPORT_FREE_CONTROL {mode}/{file} {} identical bytes",
                 bytes.len()
             );
             bytes[0] ^= 1;
@@ -504,6 +505,26 @@ fn pointer_style_with_topology() -> String {
 }
 
 #[test]
+fn viewport_pointer_css_refuses_an_empty_placeholder() {
+    let source = POINTER_STYLE.replace("as shape Window", "as shape Window else empty()");
+    for development in [false, true] {
+        let (_, result) = publish("pointer-style", &source, false, development);
+        assert_ne!(
+            result.exit_code, 0,
+            "pointer CSS accepted an empty viewport placeholder"
+        );
+        assert!(
+            result.findings.iter().any(|finding| finding
+                .message
+                .contains("exactViewport cannot use a placeholder. Remove the else clause")
+                && finding.range.is_some()),
+            "{:?}",
+            result.findings
+        );
+    }
+}
+
+#[test]
 fn viewport_pointer_css_ignores_unread_topology() {
     for fields in ["  devicePosture: string\n", TOPOLOGY_DECLARATIONS] {
         let topology = POINTER_STYLE.replace(
@@ -621,7 +642,21 @@ fn viewport_gate_without_facts_keeps_the_guard_bytes() {
             assert_eq!(guards.len(), 1);
             guards[0].to_owned()
         });
-        assert_eq!(guards[0], guards[1]);
+        use sha2::{Digest, Sha256};
+        const BASE: &str = "a6869702cb78c9d3145751d51da6a66872f869e98c56eb6410ca5576fa90d522";
+        let digest = |guard: &str| format!("{:x}", Sha256::digest(guard.as_bytes()));
+        for guard in guards {
+            assert_eq!(
+                digest(&guard),
+                BASE,
+                "viewport first-paint guard differs from the base publisher"
+            );
+            assert_ne!(
+                digest(&(guard + "\n")),
+                BASE,
+                "a changed guard must differ from the base publisher"
+            );
+        }
     }
 }
 
@@ -682,15 +717,20 @@ fn viewport_topology_comparisons() {
                         continue;
                     }
                     let name = format!("{name}-{kind}");
-                    let mut source = format!("shape Window\n  {field}: {ty}\ncomponent App\n  state retained = \"Row\"\n");
+                    let mut source = format!("shape Window\n  {field}: {ty}\ncomponent App\n");
+                    if retained != 0 {
+                        source.push_str(&format!("  view\n    column\n      text \"Comparison\" testId=\"marker\"\n      for i in range({retained}) key=i\n        Retained()\ncomponent Retained\n"));
+                    }
                     for i in 0..declarations.len() {
                         source.push_str(&format!(
                             "  resource viewport{i} = exactViewport() as shape Window\n"
                         ));
                     }
-                    source.push_str(
-                        "  view\n    column\n      text \"Comparison\" testId=\"marker\"\n",
-                    );
+                    source.push_str(if retained == 0 {
+                        "  view\n    column\n      text \"Comparison\" testId=\"marker\"\n"
+                    } else {
+                        "  view\n    column testId=\"row\"\n"
+                    });
                     for (i, whole) in declarations.iter().enumerate() {
                         source.push_str(&format!("      text (viewport{i}.{field} {symbol} {literal} ? \"yes\" : \"no\") testId=\"answer{i}\"\n"));
                         if *whole {
@@ -698,9 +738,6 @@ fn viewport_topology_comparisons() {
                                 "      text `${{viewport{i}.{field}}}` testId=\"whole{i}\"\n"
                             ));
                         }
-                    }
-                    if retained != 0 {
-                        source.push_str(&format!("      for i in range({retained}) key=i\n        text retained testId=\"row\"\n"));
                     }
                     cases.push(serde_json::json!({
                         "name": name, "axis": axis, "before": before, "after": after,
