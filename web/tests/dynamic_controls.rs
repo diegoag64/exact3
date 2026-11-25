@@ -30,29 +30,40 @@ fn unbounded_control_targets_are_refused_by_name() {
         include_str!("../../apps/web-fixture/dynamic-controls/app.json"),
     )
     .unwrap();
-    let source = include_str!("../../apps/web-fixture/dynamic-controls/app.contract")
-        .replace(
-            "  state south = false",
-            "  state south = false\n  state target = \"pane-north\"",
+    let original = include_str!("../../apps/web-fixture/dynamic-controls/app.contract");
+    let state = "  state south = false";
+    let view = "\n  view\n    column\n";
+    let reference = "aria-controls=(south ? \"pane-south\" : \"pane-north\")";
+    for anchor in [state, view, reference] {
+        assert_eq!(original.matches(anchor).count(), 1);
+    }
+    let source = original
+        .replacen(state, "  state south = false\n  state target = \"pane-north\"", 1)
+        .replacen(
+            view,
+            "\n  action aim(value: string)\n    target = value\n  view\n    column\n      input aria-label=\"Target ID\" input=aim\n",
+            1,
         )
-        .replace(
-            "aria-controls=(south ? \"pane-south\" : \"pane-north\")",
-            "aria-controls=target",
-        );
+        .replacen(reference, "aria-controls=target", 1);
     std::fs::write(temp.path().join("app.contract"), source).unwrap();
-    let result = build(&Build {
-        app: temp.path().into(),
-        out: temp.path().join("site"),
-        development: false,
-        fragment: None,
-    });
-    assert!(
-        result
-            .findings
-            .iter()
-            .any(|d| d.message.contains("id references need finite targets")),
-        "{:?}",
-        result.findings
-    );
-    assert!(!temp.path().join("site").exists());
+    for development in [false, true] {
+        let out = temp
+            .path()
+            .join(if development { "dev" } else { "release" });
+        let result = build(&Build {
+            app: temp.path().into(),
+            out: out.clone(),
+            development,
+            fragment: None,
+        });
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|d| d.message.contains("id reference is not constant")),
+            "{:?}",
+            result.findings
+        );
+        assert!(!out.exists());
+    }
 }

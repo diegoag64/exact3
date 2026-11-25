@@ -9,6 +9,7 @@ use std::{
 
 pub(crate) struct Plan<'p> {
     plan: &'p exact_plan::Plan,
+    pub(crate) idref_sources: Option<&'p contract::SourceMap>,
     pub(crate) facts: Facts,
 }
 
@@ -19,6 +20,7 @@ type ChildrenIndex = BTreeMap<(Option<u32>, Option<u32>), Children>;
 pub(crate) struct Facts {
     pub(crate) drawings: crate::drawing::Drawings,
     pub(crate) development: bool,
+    pub(crate) id_declarations: OnceCell<crate::projection::props::idref::Declarations>,
     pub(crate) authored_tab_keys: BTreeSet<u32>,
     pub(crate) viewport_bake: BTreeMap<u32, (exact_plan::Value, bool)>,
     pub(crate) derive_cache: Cell<bool>,
@@ -92,6 +94,7 @@ impl<'p> Plan<'p> {
     pub(crate) fn new(plan: &'p exact_plan::Plan) -> Self {
         Plan {
             plan,
+            idref_sources: None,
             facts: Facts::default(),
         }
     }

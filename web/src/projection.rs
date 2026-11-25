@@ -51,6 +51,7 @@ pub(crate) struct Page {
     pub split_style: String,
     pub grouped_style: String,
     pub paired_paint: bool,
+    pub destructive_ink: bool,
     pub head: exact_runner::head::Head,
     pub elements: BTreeMap<String, Range>,
     pub region_links: Vec<String>,
@@ -238,6 +239,7 @@ pub(crate) fn project(
     style_candidate: bool,
 ) -> Result<Page, Box<Diagnostic>> {
     let mut plan = crate::plan::Plan::new(runner.plan());
+    plan.idref_sources = Some(map);
     plan.facts.development = census.development;
     plan.facts.drawings = census.drawings.clone();
     plan.facts
@@ -284,6 +286,7 @@ pub(crate) fn project(
     census.root_height = false;
     census.local_insets = false;
     census.paired_paint = false;
+    census.unreachable_destructive.clear();
     census.mounted_shadows.clear();
     if crate::resource::sources::platforms(plan) {
         page.viewport_reads = Some(painted_viewport_reads(plan, runner));
@@ -363,6 +366,9 @@ pub(crate) fn project(
         )?;
     }
     if live {
+        let (ink, unreachable) = props::destructive::live(plan, runner);
+        page.destructive_ink |= ink;
+        context.census.unreachable_destructive = unreachable;
         if context.census.route_launch {
             page.request_head =
                 crate::routes::requests::document(plan, runner).map_err(unsupported)?;
@@ -635,6 +641,13 @@ fn emit_checked(
     let markup = crate::markup::content(plan, site.0 as usize).map_err(unsupported)?;
     let heading = heading_tag(node.props).map_err(|e| unsupported(e).range(range.clone()))?;
     let tag = heading.as_deref().unwrap_or(tag);
+    page.destructive_ink |= tag == "button"
+        && node
+            .props
+            .get(PropId::Destructive)
+            .and_then(|value| value.as_bool())
+            == Some(true)
+        && props::destructive::uses_ink(plan, site.0 as usize);
     let pressable = node.node_type == NodeType::Pressable && tag == "button";
     let reset = if pressable { RESET } else { "" };
     let css = styles(

@@ -20,21 +20,9 @@ development = 2
 
 [[refusal]]
 id = "web.static-required"
-mechanism = "id reference"
-release = 8
-development = 8
-
-[[refusal]]
-id = "web.static-required"
 mechanism = "property dataset"
 release = 5
 development = 5
-
-[[refusal]]
-id = "web.static-required"
-mechanism = "property destructive"
-release = 4
-development = 4
 
 [[refusal]]
 id = "web.static-required"

@@ -146,10 +146,6 @@
    "reason": "swipeTrailing needs a swipe-action presenter and gesture ownership; use explicit buttons"
   },
   {
-   "property": "destructive",
-   "reason": "destructive needs menu or grouped-action styling; use an authored button color"
-  },
-  {
    "property": "navigationSource",
    "reason": "this property needs host behaviour beyond an HTML attribute"
   },
@@ -1440,6 +1436,18 @@
   "generated": "<div id=\"target\"><input spellcheck=\"a &amp; &lt; b\"></div>",
   "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'input',key:'n1'+k,attrs:{spellcheck:\"a & \\u003c b\"},children:[],press:null}],press:null}]",
   "reference": "<div id=\"target\"><input spellcheck=\"a &amp; &lt; b\"></div>",
+  "same": true
+ },
+ "destructive=true": {
+  "generated": "<div id=\"target\"><button type=\"button\" data-destructive=\"true\"></button></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'button',key:'n1'+k,attrs:{'data-destructive':true,type:\"button\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><button data-destructive=\"true\" type=\"button\"></button></div>",
+  "same": true
+ },
+ "destructive=false": {
+  "generated": "<div id=\"target\"><button type=\"button\" data-destructive=\"false\"></button></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'button',key:'n1'+k,attrs:{'data-destructive':false,type:\"button\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><button data-destructive=\"false\" type=\"button\"></button></div>",
   "same": true
  },
  "commandfor=\"target\"": {

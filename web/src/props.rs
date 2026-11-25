@@ -4,6 +4,13 @@ use crate::expr::{lower, Scope};
 use crate::plan::Plan;
 use exact_kernel::{PropId, PropValue};
 
+#[path = "destructive.rs"]
+pub(crate) mod destructive;
+#[path = "idref.rs"]
+pub(crate) mod idref;
+use idref::{instance_id, repeated_site};
+pub(crate) use idref::{site_scope, target_site};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Printer {
     String,
@@ -25,6 +32,7 @@ pub(crate) enum Target {
     Field,
     Value,
     Button,
+    HtmlButton,
     Dialog,
     TableHeader,
     Image,
@@ -199,7 +207,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::EstimatedItemHeight => List("data-exact-estimate", Printer::Number),
         P::ReachMargin => List("data-exact-margin", Printer::String),
         P::ButtonStyle => Behaviour("buttonStyle needs platform button-style projection; use a native button with authored CSS"),
-        P::Destructive => Behaviour("destructive needs menu or grouped-action styling; use an authored button color"),
+        P::Destructive => Attribute("data-destructive", Printer::Boolean, Target::HtmlButton),
         P::GroupedRowSeparator => AtSite(crate::grouped::ROW, SiteValue::GroupedSeparator),
         P::ListStyle => Attribute(crate::grouped::LIST, Printer::String, Target::Any),
         P::GroupedAction => Inert("the compiler's sheet places and colours the action as a button row"),
@@ -297,6 +305,7 @@ pub(crate) fn accepts(target: Target, tag: &str, namespace: &str) -> bool {
         Target::Field => matches!(tag, "input" | "textarea" | "select"),
         Target::Value => matches!(tag, "input" | "textarea" | "select" | "option" | "progress"),
         Target::Button => matches!(tag, "button" | "input"),
+        Target::HtmlButton => tag == "button" && namespace == super::nodes::HTML,
         Target::Dialog => tag == "dialog",
         Target::TableHeader => tag == "th" && namespace == super::nodes::HTML,
         Target::Image => tag == "img",
@@ -512,172 +521,6 @@ pub(crate) fn literal(plan: &Plan, site: usize, id: PropId) -> Option<String> {
 pub(crate) fn has_prop(plan: &Plan, site: usize, id: PropId) -> bool {
     binding(plan, site, id).is_some()
 }
-fn parent_arms(
-    plan: &Plan,
-    parent: Option<exact_plan::NodesId>,
-    arm: Option<exact_plan::ArmsId>,
-) -> Vec<exact_plan::ArmsId> {
-    fn collect(
-        plan: &crate::plan::Plan,
-        parent: Option<exact_plan::NodesId>,
-        arm: Option<exact_plan::ArmsId>,
-        out: &mut Vec<exact_plan::ArmsId>,
-    ) {
-        if let Some(p) = parent {
-            let n = plan.node(p);
-            collect(plan, n.parent, n.arm, out);
-        } else if let Some(a) = arm {
-            let r = &plan.regions[plan.arms[a.0 as usize].region.0 as usize];
-            collect(plan, r.parent, r.arm, out);
-            out.push(a);
-        }
-    }
-    let mut out = vec![];
-    collect(plan, parent, arm, &mut out);
-    out
-}
-fn arms(plan: &Plan, site: usize) -> Vec<exact_plan::ArmsId> {
-    let n = plan.node(exact_plan::NodesId(site as u32));
-    parent_arms(plan, n.parent, n.arm)
-}
-pub(crate) fn site_scope(
-    plan: &Plan,
-    parent: Option<exact_plan::NodesId>,
-    arm: Option<exact_plan::ArmsId>,
-) -> Scope {
-    parent_arms(plan, parent, arm)
-        .last()
-        .map(|a| Scope::at_arm(plan, *a))
-        .unwrap_or_default()
-}
-fn repeated_site(plan: &crate::plan::Plan, site: usize) -> bool {
-    let n = plan.node(exact_plan::NodesId(site as u32));
-    crate::admission::repeated(plan, n.parent, n.arm)
-}
-fn instance_id(plan: &crate::plan::Plan, site: usize, name: &str) -> String {
-    let depth = arms(plan, site)
-        .iter()
-        .filter(|a| {
-            plan.regions[plan.arms[a.0 as usize].region.0 as usize].kind
-                == exact_plan::RegionKind::Each
-        })
-        .count();
-    format!(
-        "{}+encodeURIComponent(JSON.stringify($ids.slice(0,{depth})))",
-        crate::resource::quote(&format!("{name}@{site}:"))
-    )
-}
-fn route_owner(plan: &crate::plan::Plan, site: usize) -> Option<usize> {
-    let n = plan.node(exact_plan::NodesId(site as u32));
-    if literal(plan, site, PropId::NavigationKey).is_some() {
-        return Some(site);
-    }
-    let mut parent = n.parent;
-    let mut arm = n.arm;
-    while parent.is_none() {
-        let a = arm?;
-        let r = &plan.regions[plan.arms[a.0 as usize].region.0 as usize];
-        parent = r.parent;
-        arm = r.arm;
-    }
-    route_owner(plan, parent?.0 as usize)
-}
-fn id_binding(plan: &crate::plan::Plan, site: usize) -> Option<exact_plan::BindingsRow> {
-    plan.node(exact_plan::NodesId(site as u32))
-        .bindings
-        .iter()
-        .map(|b| plan.binding(b))
-        .find(|b| b.kind == exact_plan::BindingKind::Prop && b.id == PropId::Id as u16)
-}
-fn id_scope(plan: &crate::plan::Plan, site: usize) -> crate::expr::Scope {
-    let n = plan.node(exact_plan::NodesId(site as u32));
-    site_scope(plan, n.parent, n.arm)
-}
-// An injective template of the list key names one possible row. Other data
-// expressions cannot prove a unique target and retain the named refusal.
-fn keyed_template(plan: &crate::plan::Plan, site: usize) -> Option<(String, String)> {
-    let binding = id_binding(plan, site)?;
-    let context = arms(plan, site);
-    let region = plan.region(plan.arm(*context.last()?).region);
-    if region.kind != exact_plan::RegionKind::Each {
-        return None;
-    }
-    let scope = id_scope(plan, site);
-    let value = crate::expr::lower(plan, binding.expr, &scope).ok()?;
-    let key = crate::expr::lower(plan, region.key, &scope).ok()?;
-    let literals: Vec<_> = exact_runner::vm::instructions(plan.code(binding.expr))
-        .filter_map(|i| i.ok())
-        .filter(|i| i.op == exact_plan::Opcode::Str)
-        .map(|i| plan.str(exact_plan::StrId(i.args[0] as u32)).to_string())
-        .chain(std::iter::once(String::new()))
-        .collect();
-    for key_value in [&key, &format!("String({key})")] {
-        for prefix in &literals {
-            for suffix in &literals {
-                let mut expected = key_value.to_string();
-                if !prefix.is_empty() {
-                    expected = format!("({}+{expected})", crate::resource::quote(prefix));
-                }
-                if !suffix.is_empty() {
-                    expected = format!("({expected}+{})", crate::resource::quote(suffix));
-                }
-                if value == expected {
-                    return Some((prefix.clone(), suffix.clone()));
-                }
-            }
-        }
-    }
-    None
-}
-fn possible_id(plan: &crate::plan::Plan, site: usize, name: &str) -> bool {
-    if literal(plan, site, PropId::Id).as_deref() == Some(name) {
-        return true;
-    }
-    if let Some((prefix, suffix)) = keyed_template(plan, site) {
-        return name
-            .strip_prefix(&prefix)
-            .and_then(|s| s.strip_suffix(&suffix))
-            .is_some();
-    }
-    let Some(binding) = id_binding(plan, site) else {
-        return false;
-    };
-    let mut found = false;
-    crate::expr::finite(plan, binding.expr, &id_scope(plan, site), &mut |v| {
-        found |= v.text() == name;
-        Ok(crate::resource::quote(v.text()))
-    })
-    .is_ok()
-        && found
-}
-pub(crate) fn target_site(
-    plan: &crate::plan::Plan,
-    from: Option<usize>,
-    name: &str,
-) -> Result<usize, String> {
-    let candidates: Vec<_> = (0..plan.nodes.len())
-        .filter(|&i| possible_id(plan, i, name))
-        .collect();
-    let context = from.map(|i| arms(plan, i)).unwrap_or_default();
-    let visible: Vec<_> = candidates
-        .iter()
-        .copied()
-        .filter(|&i| {
-            let target = arms(plan, i);
-            (target.is_empty()
-                || keyed_template(plan, i).is_some()
-                || (from.is_some() && context.starts_with(&target)))
-                && from.is_none_or(|source| {
-                    route_owner(plan, i).is_none()
-                        || route_owner(plan, i) == route_owner(plan, source)
-                })
-        })
-        .collect();
-    if visible.len() != 1 {
-        return Err(format!("id reference {name:?} from site {from:?} matches target sites {candidates:?}; give exactly one target in the same row or one unconditional target"));
-    }
-    Ok(visible[0])
-}
 /// Per-site attributes share the same declaration and value printer. References
 /// select a lifetime before emission; a repeated target follows its row's key.
 #[allow(clippy::too_many_arguments, reason = "Grouping adds a one-use type.")]
@@ -697,6 +540,9 @@ pub(crate) fn expression_scoped(
             .present(plan, site, value.parse().ok())?
             .map(|text| Ok(format!("'{name}':{}", crate::resource::quote(&text))))
             .unwrap_or_else(|| Err(format!("property {} has no site value", id.name())));
+    }
+    if id == PropId::Destructive && tag == "button" && !destructive::uses_ink(plan, site) {
+        return Ok("...{}".into());
     }
     if id == PropId::Type
         && plan.router.is_some()
@@ -730,74 +576,12 @@ pub(crate) fn expression_scoped(
             }
         }
     }
-    let printer = match disposition(id) {
-        Disposition::Attribute(_, p, _) => Some(p),
-        _ => None,
-    };
-    if matches!(printer, Some(Printer::Reference | Printer::References)) {
-        let (name, _) = row(id, tag, ns)?;
-        let resolve = |text: &str| -> Result<String, String> {
-            if printer == Some(Printer::Reference) && text.split_ascii_whitespace().count() > 1 {
-                return Err(format!("property {} needs one id", id.name()));
-            }
-            let values = text
-                .split_ascii_whitespace()
-                .map(|name| {
-                    let target = target_site(plan, Some(site), name)?;
-                    Ok(
-                        if repeated_site(plan, target)
-                            && literal(plan, target, PropId::Id).is_some()
-                        {
-                            instance_id(plan, target, name)
-                        } else {
-                            crate::resource::quote(name)
-                        },
-                    )
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            Ok(if values.is_empty() {
-                "\"\"".into()
-            } else {
-                values.join("+' '+")
-            })
-        };
-        let lowered = if let Ok(text) = serde_json::from_str::<String>(value) {
-            resolve(&text)?
-        } else {
-            let binding = plan
-                .node(exact_plan::NodesId(site as u32))
-                .bindings
-                .iter()
-                .map(|b| plan.binding(b))
-                .find(|b| b.kind == exact_plan::BindingKind::Prop && b.id == id as u16)
-                .ok_or("reference binding is absent")?;
-            let reference = crate::expr::lower(plan, binding.expr, scope)?;
-            match crate::expr::finite(plan, binding.expr, scope, &mut |v| resolve(v.text())) {
-                Ok((value, _)) => value,
-                Err(_) => {
-                    let matches = (0..plan.nodes.len())
-                        .filter(|&target| {
-                            keyed_template(plan, target).is_some()
-                                && arms(plan, target) == arms(plan, site)
-                                && id_binding(plan, target).is_some_and(|b| {
-                                    crate::expr::lower(plan, b.expr, scope).as_deref()
-                                        == Ok(reference.as_str())
-                                })
-                        })
-                        .count();
-                    if matches != 1 {
-                        return Err("id references need finite targets or one matching keyed-row id; replace the unbounded target with literal alternatives".into());
-                    }
-                    retained()?
-                }
-            }
-        };
-        let name = if name.contains('-') {
-            format!("'{name}'")
-        } else {
-            name.into()
-        };
-        return Ok(format!("{name}:{lowered}"));
+    if matches!(
+        disposition(id),
+        Disposition::Attribute(_, Printer::Reference | Printer::References, _)
+    ) {
+        let (name, printer) = row(id, tag, ns)?;
+        return idref::expression(plan, site, id, value, name, printer, scope, retained);
     }
     if id == PropId::Id && repeated_site(plan, site) {
         if let Some(name) = literal(plan, site, id) {
@@ -810,8 +594,7 @@ pub(crate) fn expression_scoped(
         if part == "actions" {
             return Ok("...{}".into());
         }
-        let name =
-            literal(plan, site, PropId::Id).unwrap_or_else(|| format!("_exact_alert_{site}"));
+        let name = idref::alert_id(plan, site)?;
         return Ok(if repeated_site(plan, site) {
             format!("id:{}", instance_id(plan, site, &name))
         } else {
@@ -835,8 +618,7 @@ pub(crate) fn expression_scoped(
     let mut out = expression(plan, code, id, value, tag, ns)?;
     if id == PropId::AccessibilityRole && value == "\"alertdialog\"" {
         for (attr, target) in alert_targets(plan, site)? {
-            let name = literal(plan, target, PropId::Id)
-                .unwrap_or_else(|| format!("_exact_alert_{target}"));
+            let name = idref::alert_id(plan, target)?;
             out.push_str(&format!(
                 ",'{attr}':{}",
                 if repeated_site(plan, target) {
@@ -979,6 +761,9 @@ pub(crate) fn attribute_at(
             .map(|text| format!(" {name}=\"{}\"", super::escape(&text)))
             .unwrap_or_default());
     }
+    if id == PropId::Destructive && tag == "button" && !destructive::uses_ink(plan, site) {
+        return Ok(String::new());
+    }
     if id == PropId::ImageSource
         && node.style.mask.has(exact_kernel::StyleId::TintColor)
         && !value.as_str().is_some_and(|s| s.starts_with("symbol:"))
@@ -1054,7 +839,7 @@ pub(crate) fn attribute_at(
         }
         let resolved = text
             .split_ascii_whitespace()
-            .map(|name| target_id(target_site(plan, Some(site), name)?, name))
+            .map(|name| target_id(idref::reference_target(plan, site, id, name)?, name))
             .collect::<Result<Vec<_>, _>>()?;
         return Ok(format!(
             " {name}=\"{}\"",
@@ -1088,8 +873,7 @@ pub(crate) fn attribute_at(
     let mut out = attribute(id, value, tag, ns, ids)?;
     if id == PropId::AccessibilityRole && value.as_str() == Some("alertdialog") {
         for (attr, target) in alert_targets(plan, site)? {
-            let name = literal(plan, target, PropId::Id)
-                .unwrap_or_else(|| format!("_exact_alert_{target}"));
+            let name = idref::alert_id(plan, target)?;
             out.push_str(&format!(
                 " {attr}=\"{}\"",
                 super::escape(&target_id(target, &name)?)

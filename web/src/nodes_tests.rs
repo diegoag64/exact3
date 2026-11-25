@@ -238,7 +238,7 @@ fn cases() -> Value {
                     "path" => (N::SvgPath, "path"),
                     _ => panic!("SVG scope needs a literal reference"),
                 },
-                props::Target::Button => (N::Control, "button"),
+                props::Target::Button | props::Target::HtmlButton => (N::Control, "button"),
                 props::Target::Dialog => (N::View, "dialog"),
                 props::Target::TableHeader => (N::View, "th"),
                 props::Target::Link => (N::SvgUse, "use"),
@@ -670,7 +670,6 @@ fn seeded_email_selection_hook_refuses_missing_and_duplicate_anchors() {
 fn chrome_properties_without_a_presenter_refuse_with_the_mechanism_and_fix() {
     for id in [
         P::ButtonStyle,
-        P::Destructive,
         P::ContextPopover,
         P::ContextPreview,
         P::ContextTarget,

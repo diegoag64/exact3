@@ -1,0 +1,477 @@
+//! IDs and native references are proved from the expanded plan.
+use super::{binding, literal, Printer};
+use crate::{expr::Scope, plan::Plan, resource::quote};
+use exact_kernel::PropId;
+use exact_plan::{Code, NodesId, RegionKind};
+use std::collections::BTreeMap;
+
+fn parent_arms(
+    plan: &Plan,
+    parent: Option<exact_plan::NodesId>,
+    arm: Option<exact_plan::ArmsId>,
+) -> Vec<exact_plan::ArmsId> {
+    fn collect(
+        plan: &crate::plan::Plan,
+        parent: Option<exact_plan::NodesId>,
+        arm: Option<exact_plan::ArmsId>,
+        out: &mut Vec<exact_plan::ArmsId>,
+    ) {
+        if let Some(p) = parent {
+            let n = plan.node(p);
+            collect(plan, n.parent, n.arm, out);
+        } else if let Some(a) = arm {
+            let r = &plan.regions[plan.arms[a.0 as usize].region.0 as usize];
+            collect(plan, r.parent, r.arm, out);
+            out.push(a);
+        }
+    }
+    let mut out = vec![];
+    collect(plan, parent, arm, &mut out);
+    out
+}
+fn arms(plan: &Plan, site: usize) -> Vec<exact_plan::ArmsId> {
+    let n = plan.node(exact_plan::NodesId(site as u32));
+    parent_arms(plan, n.parent, n.arm)
+}
+pub(crate) fn site_scope(
+    plan: &Plan,
+    parent: Option<exact_plan::NodesId>,
+    arm: Option<exact_plan::ArmsId>,
+) -> Scope {
+    parent_arms(plan, parent, arm)
+        .last()
+        .map(|a| Scope::at_arm(plan, *a))
+        .unwrap_or_default()
+}
+pub(super) fn repeated_site(plan: &crate::plan::Plan, site: usize) -> bool {
+    let n = plan.node(exact_plan::NodesId(site as u32));
+    crate::admission::repeated(plan, n.parent, n.arm)
+}
+pub(super) fn instance_id(plan: &crate::plan::Plan, site: usize, name: &str) -> String {
+    let depth = arms(plan, site)
+        .iter()
+        .filter(|a| {
+            plan.regions[plan.arms[a.0 as usize].region.0 as usize].kind
+                == exact_plan::RegionKind::Each
+        })
+        .count();
+    format!(
+        "{}+encodeURIComponent(JSON.stringify($ids.slice(0,{depth})))",
+        crate::resource::quote(&format!("{name}@{site}:"))
+    )
+}
+fn route_owner(plan: &crate::plan::Plan, site: usize) -> Option<usize> {
+    let n = plan.node(exact_plan::NodesId(site as u32));
+    if literal(plan, site, PropId::NavigationKey).is_some() {
+        return Some(site);
+    }
+    let mut parent = n.parent;
+    let mut arm = n.arm;
+    while parent.is_none() {
+        let a = arm?;
+        let r = &plan.regions[plan.arms[a.0 as usize].region.0 as usize];
+        parent = r.parent;
+        arm = r.arm;
+    }
+    route_owner(plan, parent?.0 as usize)
+}
+fn id_binding(plan: &crate::plan::Plan, site: usize) -> Option<exact_plan::BindingsRow> {
+    plan.node(exact_plan::NodesId(site as u32))
+        .bindings
+        .iter()
+        .map(|b| plan.binding(b))
+        .find(|b| b.kind == exact_plan::BindingKind::Prop && b.id == PropId::Id as u16)
+}
+fn id_scope(plan: &crate::plan::Plan, site: usize) -> crate::expr::Scope {
+    let n = plan.node(exact_plan::NodesId(site as u32));
+    site_scope(plan, n.parent, n.arm)
+}
+// An injective template of the list key names one possible row. Other data
+// expressions cannot prove a unique target and retain the named refusal.
+fn keyed_template(plan: &crate::plan::Plan, site: usize) -> Option<(String, String)> {
+    let binding = id_binding(plan, site)?;
+    let context = arms(plan, site);
+    let region = plan.region(plan.arm(*context.last()?).region);
+    if region.kind != exact_plan::RegionKind::Each {
+        return None;
+    }
+    let scope = id_scope(plan, site);
+    let value = crate::expr::lower(plan, binding.expr, &scope).ok()?;
+    let key = crate::expr::lower(plan, region.key, &scope).ok()?;
+    let literals: Vec<_> = exact_runner::vm::instructions(plan.code(binding.expr))
+        .filter_map(|i| i.ok())
+        .filter(|i| i.op == exact_plan::Opcode::Str)
+        .map(|i| plan.str(exact_plan::StrId(i.args[0] as u32)).to_string())
+        .chain(std::iter::once(String::new()))
+        .collect();
+    for key_value in [&key, &format!("String({key})")] {
+        for prefix in &literals {
+            for suffix in &literals {
+                let mut expected = key_value.to_string();
+                if !prefix.is_empty() {
+                    expected = format!("({}+{expected})", crate::resource::quote(prefix));
+                }
+                if !suffix.is_empty() {
+                    expected = format!("({expected}+{})", crate::resource::quote(suffix));
+                }
+                if value == expected {
+                    return Some((prefix.clone(), suffix.clone()));
+                }
+            }
+        }
+    }
+    None
+}
+fn possible_id(plan: &crate::plan::Plan, site: usize, name: &str) -> bool {
+    if literal(plan, site, PropId::Id).as_deref() == Some(name) {
+        return true;
+    }
+    if let Some((prefix, suffix)) = keyed_template(plan, site) {
+        return name
+            .strip_prefix(&prefix)
+            .and_then(|s| s.strip_suffix(&suffix))
+            .is_some();
+    }
+    let Some(binding) = id_binding(plan, site) else {
+        return false;
+    };
+    let mut found = false;
+    crate::expr::finite(plan, binding.expr, &id_scope(plan, site), &mut |v| {
+        found |= v.text() == name;
+        Ok(crate::resource::quote(v.text()))
+    })
+    .is_ok()
+        && found
+}
+fn existing_target(
+    plan: &crate::plan::Plan,
+    from: Option<usize>,
+    name: &str,
+) -> Result<usize, String> {
+    let candidates: Vec<_> = declarations(plan)
+        .sites
+        .iter()
+        .copied()
+        .filter(|&i| possible_id(plan, i, name))
+        .collect();
+    let context = from.map(|i| arms(plan, i)).unwrap_or_default();
+    let visible: Vec<_> = candidates
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let target = arms(plan, i);
+            (target.is_empty()
+                || keyed_template(plan, i).is_some()
+                || (from.is_some() && context.starts_with(&target)))
+                && from.is_none_or(|source| {
+                    route_owner(plan, i).is_none()
+                        || route_owner(plan, i) == route_owner(plan, source)
+                })
+        })
+        .collect();
+    match visible.as_slice() {
+        [only] => Ok(*only),
+        [] if candidates.iter().any(|&site| conditional(plan, site)) => Err(conditional_target(name)),
+        [] => Err(format!("id reference {name:?} from site {from:?} matches target sites {candidates:?}; give exactly one target in the same row or one unconditional target")),
+        matches => Err(duplicate(plan, name, matches)),
+    }
+}
+
+/// A constant expansion, or the literal edges of a text template. An
+/// unproved expression may name any ID consistent with those edges.
+#[derive(Clone)]
+pub(crate) enum IdText {
+    Constant(String),
+    Edges { prefix: String, suffix: String },
+}
+
+impl IdText {
+    pub(crate) fn concat(left: Option<Self>, right: Option<Self>) -> Self {
+        if let (Some(Self::Constant(left)), Some(Self::Constant(right))) = (&left, &right) {
+            return Self::Constant(format!("{left}{right}"));
+        }
+        let prefix = match left {
+            Some(Self::Constant(prefix) | Self::Edges { prefix, .. }) => prefix,
+            None => String::new(),
+        };
+        let suffix = match right {
+            Some(Self::Constant(suffix) | Self::Edges { suffix, .. }) => suffix,
+            None => String::new(),
+        };
+        Self::Edges { prefix, suffix }
+    }
+
+    fn could_be(&self, name: &str) -> bool {
+        match self {
+            Self::Constant(value) => value == name,
+            Self::Edges { prefix, suffix } => name.starts_with(prefix) && name.ends_with(suffix),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Declarations {
+    sites: Vec<usize>,
+    constants: BTreeMap<String, Vec<usize>>,
+    open: Vec<IdText>,
+}
+
+fn declarations<'a>(plan: &'a Plan) -> &'a Declarations {
+    plan.facts.id_declarations.get_or_init(|| {
+        let proof = Plan::new(plan);
+        let mut declarations = Declarations::default();
+        for site in 0..plan.nodes.len() {
+            let Some(id) = id_binding(plan, site) else {
+                continue;
+            };
+            declarations.sites.push(site);
+            match crate::expr::id_text(&proof, id.expr, &id_scope(&proof, site)) {
+                Some(IdText::Constant(text)) => {
+                    declarations.constants.entry(text).or_default().push(site);
+                }
+                proof => declarations.open.push(proof.unwrap_or(IdText::Edges {
+                    prefix: String::new(),
+                    suffix: String::new(),
+                })),
+            }
+        }
+        declarations
+    })
+}
+
+fn conditional(plan: &Plan, site: usize) -> bool {
+    arms(plan, site)
+        .iter()
+        .any(|&arm| plan.region(plan.arm(arm).region).kind != RegionKind::Each)
+}
+
+fn conditional_target(name: &str) -> String {
+    format!("id reference {name:?} target is conditional; place the target outside the conditional")
+}
+
+fn duplicate(plan: &Plan, name: &str, sites: &[usize]) -> String {
+    if let Some(map) = plan.idref_sources {
+        if let Some(origin) = map.node(sites[0]) {
+            if sites.iter().all(|&site| map.node(site) == Some(origin)) {
+                return repeated_target(name);
+            }
+        }
+    }
+    format!("id reference {name:?} constant id is declared more than once at sites {sites:?}; give every target a distinct id")
+}
+
+fn repeated_target(name: &str) -> String {
+    format!("id reference {name:?} target repeats with the same id in several copies; pass each copy a different constant prefix")
+}
+
+fn unique_constant(plan: &Plan, name: &str) -> Result<usize, String> {
+    let declarations = declarations(plan);
+    let sites = declarations
+        .constants
+        .get(name)
+        .map_or(&[][..], Vec::as_slice);
+    let site = match sites {
+        [site] => *site,
+        [] => {
+            return Err(format!(
+            "id reference {name:?} has no constant target; declare a target with that constant id"
+        ))
+        }
+        _ => return Err(duplicate(plan, name, sites)),
+    };
+    if declarations.open.iter().any(|text| text.could_be(name)) {
+        return Err(format!("id reference {name:?} non-constant id could take the same value; use a constant id or distinct literal prefix or suffix"));
+    }
+    Ok(site)
+}
+
+fn parent(plan: &Plan, site: usize) -> Option<usize> {
+    let node = plan.node(NodesId(site as u32));
+    let (mut parent, mut arm) = (node.parent, node.arm);
+    while parent.is_none() {
+        let region = plan.region(plan.arm(arm?).region);
+        parent = region.parent;
+        arm = region.arm;
+    }
+    parent.map(|parent| parent.0 as usize)
+}
+
+fn dialog_copy(plan: &Plan, source: usize, target: usize, name: &str) -> Result<(), String> {
+    let context = arms(plan, target);
+    if context != arms(plan, source) {
+        return Err(conditional_target(name));
+    }
+    // A routed component can mount inside its visit's guard. Its own
+    // declaration and button must be unconditional inside that visit.
+    let rows: Vec<_> = context
+        .iter()
+        .filter_map(|&arm| {
+            let region = plan.arm(arm).region;
+            (plan.region(region).kind == RegionKind::Each).then_some(region)
+        })
+        .collect();
+    let router_stack = match rows.as_slice() {
+        [tabs, entries] => crate::route_scroll::entry_tabs(plan, *entries) == Some(Some(*tabs)),
+        [_] | [] | [_, _, _, ..] => false,
+    };
+    let visit_root = router_stack
+        && std::iter::successors(parent(plan, target), |&site| parent(plan, site)).any(|site| {
+            arms(plan, site) == context
+                && binding(plan, site, PropId::NavigationKey).is_some_and(|key| {
+                    !crate::active::access(plan, key.expr, exact_plan::Opcode::LoadItem).is_empty()
+                })
+        });
+    if !visit_root {
+        if conditional(plan, target) {
+            return Err(conditional_target(name));
+        }
+        if repeated_site(plan, target) {
+            return Err(repeated_target(name));
+        }
+    }
+    let owner =
+        std::iter::successors(parent(plan, source), |&site| parent(plan, site)).find(|&site| {
+            let node = plan.node(NodesId(site as u32));
+            crate::projection::nodes::plan_element(plan, &node)
+                .is_ok_and(|(tag, _)| tag == "dialog")
+        });
+    if owner != Some(target) {
+        return Err(format!("id reference {name:?} is outside its dialog copy; put the command button inside the dialog whose id it names"));
+    }
+    Ok(())
+}
+
+fn text_constant(plan: &Plan, site: usize, code: Code) -> Option<String> {
+    let proof = Plan::new(plan);
+    match crate::expr::id_text(&proof, code, &id_scope(&proof, site))? {
+        IdText::Constant(text) => Some(text),
+        IdText::Edges { .. } => None,
+    }
+}
+
+pub(crate) fn target_site(plan: &Plan, from: Option<usize>, name: &str) -> Result<usize, String> {
+    let existing = existing_target(plan, from, name);
+    if existing.is_ok() || from.is_some() || !declarations(plan).constants.contains_key(name) {
+        return existing;
+    }
+    let site = unique_constant(plan, name)?;
+    if conditional(plan, site) {
+        return Err(conditional_target(name));
+    }
+    Ok(site)
+}
+
+pub(super) fn reference_target(
+    plan: &Plan,
+    site: usize,
+    id: PropId,
+    name: &str,
+) -> Result<usize, String> {
+    if id == PropId::Commandfor && literal(plan, site, id).is_none() {
+        let binding = binding(plan, site, id).ok_or("reference binding is absent")?;
+        if text_constant(plan, site, binding.expr).is_some() {
+            let target = unique_constant(plan, name)?;
+            dialog_copy(plan, site, target, name)?;
+            return Ok(target);
+        }
+    }
+    existing_target(plan, Some(site), name)
+}
+
+pub(super) fn alert_id(plan: &Plan, site: usize) -> Result<String, String> {
+    if let Some(text) = literal(plan, site, PropId::Id) {
+        return Ok(text);
+    }
+    let Some(id) = id_binding(plan, site) else {
+        return Ok(format!("_exact_alert_{site}"));
+    };
+    let name = text_constant(plan, site, id.expr)
+        .ok_or("alert title id is not constant; give the title a constant id")?;
+    unique_constant(plan, &name)?;
+    if repeated_site(plan, site) {
+        return Err(repeated_target(&name));
+    }
+    Ok(name)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Shares the property printer's inputs."
+)]
+pub(super) fn expression(
+    plan: &Plan,
+    site: usize,
+    id: PropId,
+    value: &str,
+    name: &str,
+    printer: Printer,
+    scope: &Scope,
+    retained: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    let resolve = |text: &str| -> Result<String, String> {
+        if printer == Printer::Reference && text.split_ascii_whitespace().count() > 1 {
+            return Err(format!("property {} needs one id", id.name()));
+        }
+        let mut values = Vec::new();
+        for name in text.split_ascii_whitespace() {
+            let target = reference_target(plan, site, id, name)?;
+            values.push(
+                if repeated_site(plan, target) && literal(plan, target, PropId::Id).is_some() {
+                    instance_id(plan, target, name)
+                } else {
+                    quote(name)
+                },
+            );
+        }
+        Ok(if values.is_empty() {
+            "\"\"".into()
+        } else {
+            values.join("+' '+")
+        })
+    };
+
+    let lowered = if let Ok(text) = serde_json::from_str::<String>(value) {
+        resolve(&text)?
+    } else {
+        let binding = binding(plan, site, id).ok_or("reference binding is absent")?;
+        if let Some(text) = (id == PropId::Commandfor)
+            .then(|| text_constant(plan, site, binding.expr))
+            .flatten()
+        {
+            resolve(&text)?
+        } else {
+            let reference = crate::expr::lower(plan, binding.expr, scope)?;
+            match crate::expr::finite(plan, binding.expr, scope, &mut |v| resolve(v.text())) {
+                Ok((value, _)) => value,
+                Err(why) if why.starts_with("id reference ") || why.starts_with("property ") => {
+                    return Err(why);
+                }
+                Err(_) => {
+                    let matches = declarations(plan)
+                        .sites
+                        .iter()
+                        .copied()
+                        .filter(|&target| {
+                            keyed_template(plan, target).is_some()
+                                && arms(plan, target) == arms(plan, site)
+                                && id_binding(plan, target).is_some_and(|b| {
+                                    crate::expr::lower(plan, b.expr, scope).as_deref()
+                                        == Ok(reference.as_str())
+                                })
+                        })
+                        .count();
+                    if matches != 1 {
+                        return Err("id reference is not constant; use a literal id or the matching id of a target in the same keyed row".into());
+                    }
+                    retained()?
+                }
+            }
+        }
+    };
+    let name = if name.contains('-') {
+        format!("'{name}'")
+    } else {
+        name.into()
+    };
+    Ok(format!("{name}:{lowered}"))
+}

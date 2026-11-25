@@ -38,6 +38,7 @@ pub(crate) struct Census {
     pub root_height: bool,
     pub local_insets: bool,
     pub paired_paint: bool,
+    pub(crate) unreachable_destructive: BTreeSet<exact_plan::NodesId>,
     pub mounted_shadows: BTreeSet<usize>,
     pub literal_window: Option<u32>,
     pub(crate) pointer: crate::viewport_pointer::Sheet,

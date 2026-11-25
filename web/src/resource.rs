@@ -438,7 +438,12 @@ fn nested(
                     style_site.binding(plan, id, &b, census, &mut style_parts)?;
                 } else if b.kind == BindingKind::Prop {
                     let prop = PropId::from_wire(b.id).ok_or("unknown property")?;
-                    if split && crate::routes::split::owns_property(plan, node_site, prop) {
+                    if (prop == PropId::Destructive
+                        && census
+                            .unreachable_destructive
+                            .contains(&NodesId(node_site as u32)))
+                        || split && crate::routes::split::owns_property(plan, node_site, prop)
+                    {
                         return Ok(());
                     }
                     let head = (node.node_type == NodeType::Head as u8)
@@ -653,7 +658,14 @@ fn nested(
                 continue;
             }
             let site = format!("handler:{}", id.0);
-            let mut body = census.expression(plan, plan.action(h.action).body, scope, &site);
+            let command_scope = (h.args.len != 0 && crate::commands::browser(plan))
+                .then(|| scope.with_command_args(h.args));
+            let mut body = census.expression(
+                plan,
+                plan.action(h.action).body,
+                command_scope.as_ref().unwrap_or(scope),
+                &site,
+            );
             use exact_plan::EventKind::{Intersect, Reachstart};
             let in_window = match h.event {
                 Reachstart => crate::list_window::pitch(plan, node_site).is_some(),

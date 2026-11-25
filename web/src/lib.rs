@@ -1023,6 +1023,11 @@ fn prepare_inner(
             + html_css(&mode_css, HtmlCss::StyleElement).as_ref()
             + html_css(&census.pointer.css, HtmlCss::StyleElement).as_ref()
             + html_css(&page.grouped_style, HtmlCss::StyleElement).as_ref();
+        if page.destructive_ink {
+            let button_scheme =
+                (scheme.is_none() && census.scheme_cookie.is_none()).then_some(census.edit_scheme);
+            layout_css.push_str(&projection::props::destructive::stylesheet(button_scheme));
+        }
         if census.local_insets
             || pointer_local_insets
             || projection::styles::reads_local_inset(&page.grouped_style)

@@ -113,6 +113,21 @@ a separator receives `groupedListReplacedRow`. Wrap the image in a row.
 `groupedListSeparatorPadding` asks for a fixed bottom inset when a separator
 would need to follow a changing or percentage bottom inset.
 
+## Element references
+
+The publisher resolves ARIA and native button ID references against the plan.
+A reference can name one unconditional target or a target in its own keyed row.
+Each constant result of an admitted finite reference must name a target.
+A button inside its own dialog may also use the same constant string template
+as the dialog's ID. The compiler expands the component's arguments at each
+call. Give each copy its own constant ID, free of collisions with other
+declarations. The browser receives the authored ID and handles the command.
+An alert's implicit label uses the ID of its own title.
+
+Outside grouped lists, a button's `destructive=true` selects the system-red
+role from the kernel's neutral column. The document selects the rule for
+buttons that can use it. An authored button color supplies its own ink.
+
 ## Refusals
 
 | Id | What must change |

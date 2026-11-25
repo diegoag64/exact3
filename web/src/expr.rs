@@ -6,6 +6,7 @@
 //! the runner and the browser's recorded results (`web/tests/expr-chrome.json`).
 
 use crate::plan::Plan;
+use crate::projection::props::idref::IdText;
 use crate::resource::{guarded, quote, slots, transactional};
 use exact_plan::{Code, Opcode, Stdlib, TypeKind, TypesId, Value};
 use exact_runner::vm::instructions;
@@ -271,12 +272,20 @@ pub(crate) struct Scope {
     pub(crate) dimension_strings: bool,
     pub(crate) finite_items: bool,
     startup: bool,
+    prove_id_text: bool,
+    command_args: Option<exact_plan::ArgsRange>,
     frames: Vec<Frame>,
     // The innermost frames still exist where an owner's expression runs.
     shift: u32,
 }
 
 impl Scope {
+    pub(crate) fn with_command_args(&self, args: exact_plan::ArgsRange) -> Self {
+        Self {
+            command_args: Some(args),
+            ..self.clone()
+        }
+    }
     /// The name the next frame binds its item or match value to.
     pub fn next(&self, joined: bool) -> String {
         match self.visible_frames().len() {
@@ -430,6 +439,7 @@ struct Entry {
     failure: bool,
     startup_record: Option<StartupRecord>,
     value: Option<Value>,
+    id_text: Option<Box<IdText>>,
     choice: Option<Box<(String, Entry, Entry)>>,
     negates: Option<String>,
     binding: Option<(String, usize)>,
@@ -437,6 +447,15 @@ struct Entry {
     slot: Option<u32>,
     carried: bool,
     forwards: bool,
+}
+
+impl Entry {
+    fn id_text(&mut self) -> Option<IdText> {
+        self.id_text
+            .take()
+            .map(|proof| *proof)
+            .or_else(|| Some(IdText::Constant(self.value.as_ref()?.as_str()?.into())))
+    }
 }
 
 fn entry(js: String, scalar: bool) -> Entry {
@@ -589,6 +608,17 @@ pub(crate) fn constant(plan: &Plan, code: Code, scope: &Scope) -> Option<Value> 
     scope.finite_items = true;
     let lowered = lower_checked(plan, code, &scope, None, &mut false, None).ok()?;
     lowered.value
+}
+
+pub(crate) fn id_text(plan: &Plan, code: Code, scope: &Scope) -> Option<IdText> {
+    let mut scope = scope.clone();
+    scope.alternatives = true;
+    scope.prove_id_text = true;
+    scope.dimension_strings = false;
+    scope.finite_items = false;
+    lower_checked(plan, code, &scope, None, &mut false, None)
+        .ok()?
+        .id_text()
 }
 
 fn item_alternatives(plan: &Plan, scope: &Scope, depth: u64, item: &Entry) -> Option<Entry> {
@@ -754,6 +784,10 @@ fn lower_checked(
     let ops = instructions(plan.code(code))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("{e:?}"))?;
+    let prove_id_text = scope.prove_id_text
+        || ops.iter().any(|i| {
+            i.op == Opcode::Command && plan.str(exact_plan::StrId(i.args[0] as u32)) == "showModal"
+        });
     for (at, i) in ops.iter().enumerate() {
         loop {
             if joins
@@ -1091,6 +1125,13 @@ fn lower_checked(
                 )),
                 Opcode::LoadParam => Some(Entry {
                     carried: navigation.as_ref().is_some_and(|nav| nav.carried == id),
+                    id_text: prove_id_text
+                        .then(|| {
+                            let arg = scope.command_args?.iter().nth(id as usize)?;
+                            let proof = Plan::new(plan);
+                            id_text(&proof, plan.arg(arg).expr, scope).map(Box::new)
+                        })
+                        .flatten(),
                     ..entry(format!("p{id}"), false)
                 }),
                 Opcode::LoadBound if id == 0 && frame.is_none() && !plan.mutations.is_empty() => {
@@ -1149,7 +1190,7 @@ fn lower_checked(
                     } else {
                         2
                     };
-                    let args = stack.split_off(stack.len().checked_sub(n).ok_or("operands")?);
+                    let mut args = stack.split_off(stack.len().checked_sub(n).ok_or("operands")?);
                     let dimension = scope.dimension_strings && i.op == Opcode::Concat;
                     Some(if dimension {
                         concat_dimension(&args[0], &args[1])
@@ -1163,7 +1204,13 @@ fn lower_checked(
                             },
                         }
                     } else {
-                        entry(print(form, &args), true)
+                        let mut value = entry(print(form, &args), true);
+                        if prove_id_text && i.op == Opcode::Concat {
+                            let right = args[1].id_text();
+                            value.id_text =
+                                Some(Box::new(IdText::concat(args[0].id_text(), right)));
+                        }
+                        value
                     })
                 }
                 Opcode::Field => {
@@ -1275,16 +1322,22 @@ fn lower_checked(
                 Opcode::Return => None,
                 Opcode::Command => {
                     let count = i.args[1] as usize;
+                    let command = plan.str(exact_plan::StrId(id));
                     let args = stack
                         .split_off(stack.len().checked_sub(count).ok_or("command arguments")?)
                         .into_iter()
-                        .map(|v| v.js)
+                        .map(|mut value| {
+                            if command == "showModal" {
+                                if let Some(IdText::Constant(text)) =
+                                    value.id_text.take().map(|proof| *proof)
+                                {
+                                    return quote(&text);
+                                }
+                            }
+                            value.js
+                        })
                         .collect::<Vec<_>>();
-                    statements.push_str(&crate::commands::lower(
-                        plan,
-                        plan.str(exact_plan::StrId(id)),
-                        &args,
-                    )?);
+                    statements.push_str(&crate::commands::lower(plan, command, &args)?);
                     None
                 }
                 Opcode::NativeProps if errors.is_some() => {
