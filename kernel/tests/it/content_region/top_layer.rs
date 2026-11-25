@@ -271,3 +271,86 @@ fn an_inline_popover_run_stays_in_its_paragraph() {
     let paragraph = r.current_frame(key(&k, 8)).expect("its paragraph");
     assert!(paragraph.width > 0. && paragraph.height > 0.);
 }
+
+/// A region pass publishes its layout as an ordinary one does, its shell's
+/// blocks included, and only a pass that succeeds counts its stand-in chrome.
+#[test]
+fn a_region_pass_publishes_and_counts_only_when_it_succeeds() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    struct Cold(Rc<Cell<bool>>);
+    impl TextMeasurer for Cold {
+        fn measure(&mut self, r: &TextMeasureRequest<'_>) -> TextMetrics {
+            if self.0.get() && r.runs.iter().any(|r| r.text.starts_with("Popped")) {
+                TextMetrics {
+                    width: f32::NAN,
+                    ..Default::default()
+                }
+            } else {
+                MonospaceMeasurer::default().measure(r)
+            }
+        }
+        fn field_chrome(&mut self, _: &FieldChromeRequest) -> FieldChrome {
+            FieldChrome {
+                minimum_height: 34.0,
+                provisional: self.0.get(),
+                ..Default::default()
+            }
+        }
+    }
+    let cold = Rc::new(Cell::new(true));
+    let mut k = fixture_with(Box::new(Cold(cold.clone())));
+    let view = |id, node_type| Op::CreateView { id, node_type };
+    k.apply(
+        0,
+        0,
+        &[
+            view(7, NodeType::TextInput),
+            view(8, NodeType::View),
+            view(9, NodeType::Text),
+            Op::SetProp {
+                id: 8,
+                prop: PropId::Popover,
+                value: "manual".into(),
+            },
+            Op::SetProp {
+                id: 9,
+                prop: PropId::Text,
+                value: "Popped".into(),
+            },
+            Op::SetChildren {
+                id: 8,
+                children: vec![9],
+            },
+            Op::SetChildren {
+                id: 3,
+                children: vec![4, 7],
+            },
+            Op::SetChildren {
+                id: 1,
+                children: vec![2, 6, 8],
+            },
+        ],
+    )
+    .unwrap();
+    register(&mut k);
+    let inputs = RegionInputs {
+        catalog: 1,
+        consumer_revision: 1,
+    };
+    let failed = k.compute_region_layout(1, Offer::definite(400., 300.), inputs);
+    assert!(
+        failed.is_err(),
+        "the popover's bad measurement fails the pass"
+    );
+    assert_eq!(k.provisional_layouts(), 0, "a failed pass counts nothing");
+    assert_eq!(k.publication_serial(), 0, "and publishes nothing");
+
+    cold.set(false);
+    pass(&mut k, 400., 1);
+    assert_eq!(k.publication_serial(), 1);
+    let published: Vec<_> = k.layouts_since(0).unwrap().collect();
+    for id in [2, 9] {
+        assert!(published.contains(&key(&k, id)), "{id}");
+    }
+}

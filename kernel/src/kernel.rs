@@ -601,17 +601,15 @@ impl Kernel {
             // the shell too. No failed derived cache is reused on recovery.
             self.layout = Some(Box::new(LayoutTree::rebuild(&mut self.arena)));
         }
-        let counted = result.is_ok() && region.provisional_chrome;
-        if counted {
-            self.provisional_layouts += 1;
-        }
+        let provisional = region.provisional_chrome;
         let mut result = result?;
         // Top-layer subtrees are independent of the region's publication.
         if let Err(e) = self.lay_out_blocks(slot, &mut result.shell) {
             self.layout = Some(Box::new(LayoutTree::rebuild(&mut self.arena)));
             return Err(e.into());
         }
-        if !counted && engine(&mut self.layout).provisional_chrome() {
+        self.publication.record(&result.shell);
+        if provisional || engine(&mut self.layout).provisional_chrome() {
             self.provisional_layouts += 1;
         }
         Ok(result)
@@ -1110,9 +1108,12 @@ impl Kernel {
             (!self.on_demand).then(|| Box::new(LayoutTree::new()) as Box<dyn LayoutMirror>);
         self.selectors.clear();
         self.receipts.clear();
+        self.awaiting.clear();
         self.publication = Default::default();
         self.incarnation += 1;
         self.epoch += 1;
+        // No receipt says what the reset destroyed: older cursors have expired.
+        self.publication.commit_floor = self.epoch;
         self.wide_changed();
     }
 
@@ -1128,7 +1129,7 @@ impl Kernel {
         for slot in arena.iter_live() {
             selectors.index(slot, arena.props(slot));
         }
-        Kernel {
+        let mut kernel = Kernel {
             arena,
             layout,
             measurer,
@@ -1146,8 +1147,10 @@ impl Kernel {
             awaiting: Default::default(),
             symbol_revision: None,
             wide: Default::default(),
-        }
-        .published()
+        };
+        // The copy holds no receipts: only a cursor at this epoch reads on.
+        kernel.publication.commit_floor = self.epoch;
+        kernel.published()
     }
 }
 

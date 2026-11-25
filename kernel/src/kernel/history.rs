@@ -226,4 +226,29 @@ mod tests {
         kernel.reset();
         assert_eq!(kernel.receipts().count(), 0);
     }
+
+    /// A reader whose cursor predates a reset or a rehydration has lost
+    /// history it cannot read, and is told so after later commits too.
+    #[test]
+    fn a_cursor_before_a_reset_or_a_rehydration_has_expired() {
+        let create = |id| Op::CreateView {
+            id,
+            node_type: NodeType::View,
+        };
+        let mut kernel = Kernel::with_monospace();
+        kernel.apply(3, 1, &[create(1)]).unwrap();
+        let before = kernel.epoch();
+        kernel.reset();
+        kernel.apply(3, 2, &[create(2)]).unwrap();
+        assert!(kernel.receipts_since(before).is_none(), "after a reset");
+        assert_eq!(kernel.receipts_since(before + 1).unwrap().count(), 1);
+
+        let before = kernel.epoch();
+        kernel.apply(3, 3, &[create(3)]).unwrap();
+        let at = kernel.epoch();
+        let mut copy = kernel.rehydrate(Box::new(crate::MonospaceMeasurer::default()));
+        copy.apply(3, 4, &[create(4)]).unwrap();
+        assert!(copy.receipts_since(before).is_none(), "after a rehydration");
+        assert_eq!(copy.receipts_since(at).unwrap().count(), 1);
+    }
 }
