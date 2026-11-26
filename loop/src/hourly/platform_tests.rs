@@ -2,7 +2,7 @@ use super::{commands_for, Command, Platform, Units};
 
 const MAIN_WORKSPACE: [&str; 3] = [
     "cargo test --workspace --no-fail-fast",
-    "cargo clippy --workspace --all-targets --keep-going -- -D warnings",
+    "CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --keep-going",
     "cargo fmt --all -- --check",
 ];
 
