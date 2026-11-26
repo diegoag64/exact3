@@ -680,6 +680,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-fx"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-math",
+ "exact-game-render-core",
+]
+
+[[package]]
 name = "exact-game-guide"
 version = "0.1.0"
 dependencies = [

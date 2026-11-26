@@ -14,6 +14,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent as On};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowId};
 
 /// What the main thread holds of a world: where to send events, the world's
@@ -165,11 +166,56 @@ fn code(key: KeyCode) -> String {
 }
 
 /// The time between frames of the display the window is on.
-fn period(window: &Window) -> Option<Duration> {
-    let millihertz = window.current_monitor()?.refresh_rate_millihertz()?;
-    Some(Duration::from_nanos(
-        1_000_000_000_000 / u64::from(millihertz.max(1)),
-    ))
+fn period(monitor: &MonitorHandle) -> Option<Duration> {
+    period_from_millihertz(monitor.refresh_rate_millihertz())
+}
+
+fn period_from_millihertz(refresh: Option<u32>) -> Option<Duration> {
+    let refresh = refresh.filter(|refresh| *refresh != 0)?;
+    Some(Duration::from_nanos(1_000_000_000_000 / u64::from(refresh)))
+}
+
+struct MonitorState<I> {
+    identity: Option<I>,
+    period: Option<Duration>,
+}
+
+impl<I> Default for MonitorState<I> {
+    fn default() -> Self {
+        Self {
+            identity: None,
+            period: None,
+        }
+    }
+}
+
+impl<I: Clone + Eq> MonitorState<I> {
+    fn refresh(
+        &mut self,
+        identity: Option<I>,
+        read: impl FnOnce(&I) -> Option<Duration>,
+        mut forward: impl FnMut(Duration),
+    ) {
+        self.identity = identity.clone();
+        let Some(now) = identity.as_ref().and_then(read) else {
+            return;
+        };
+        if self.period != Some(now) {
+            self.period = Some(now);
+            forward(now);
+        }
+    }
+
+    fn about_to_wait(
+        &mut self,
+        identity: Option<I>,
+        read: impl FnOnce(&I) -> Option<Duration>,
+        forward: impl FnMut(Duration),
+    ) {
+        if self.identity != identity {
+            self.refresh(identity, read, forward);
+        }
+    }
 }
 
 struct App<G: Game> {
@@ -178,8 +224,9 @@ struct App<G: Game> {
     proxy: EventLoopProxy<Note>,
     windows: Windows,
     side: Option<Side<Arc<Window>>>,
-    /// The cursor, the scale and the display's period.
-    at: ([f64; 2], f64, Option<Duration>),
+    /// The cursor and scale last delivered to the world.
+    at: ([f64; 2], f64),
+    monitor: MonitorState<MonitorHandle>,
     ended: Option<Result<Note, String>>,
 }
 
@@ -224,7 +271,7 @@ impl<G: Game<Args: Send>> App<G> {
         let world = spawn(options, &command, display, rx, wake, tell)?;
         self.side = Some(Side::new(events, Some(world), surfaces, window));
         self.at.1 = scale;
-        self.follow_monitor();
+        self.follow_monitor(true);
         if let Some(seconds) = self.command.seconds {
             let deadline = Instant::now() + Duration::from_secs_f64(seconds);
             el.set_control_flow(ControlFlow::WaitUntil(deadline));
@@ -232,15 +279,18 @@ impl<G: Game<Args: Send>> App<G> {
         Ok(())
     }
 
-    /// Tells the world the display's period, when the window is on a new display.
-    fn follow_monitor(&mut self) {
+    /// Tells the world a newly learned display period. An ordinary wake compares
+    /// only monitor identity; events that can alter display facts request a read.
+    fn follow_monitor(&mut self, refresh: bool) {
         let Some(side) = &mut self.side else {
             return;
         };
-        let now = period(side.window());
-        if let Some(period) = now.filter(|_| now != self.at.2) {
-            self.at.2 = now;
-            side.forward(Event::Period(period));
+        let identity = side.window().current_monitor();
+        let forward = |period| side.forward(Event::Period(period));
+        if refresh {
+            self.monitor.refresh(identity, period, forward);
+        } else {
+            self.monitor.about_to_wait(identity, period, forward);
         }
     }
 
@@ -286,7 +336,10 @@ impl<G: Game<Args: Send>> ApplicationHandler<Note> for App<G> {
             return;
         };
         let (cursor, scale) = (&mut self.at.0, &mut self.at.1);
-        let moved = matches!(event, On::Moved(_) | On::ScaleFactorChanged { .. });
+        let display_fact = matches!(
+            event,
+            On::Moved(_) | On::Resized(_) | On::ScaleFactorChanged { .. } | On::Occluded(_)
+        );
         let size = |window: &Window| [window.inner_size().width, window.inner_size().height];
         match event {
             On::ScaleFactorChanged { scale_factor, .. } => {
@@ -313,8 +366,8 @@ impl<G: Game<Args: Send>> ApplicationHandler<Note> for App<G> {
             On::RedrawRequested => side.forward(Event::Redraw),
             _ => {}
         }
-        if moved {
-            self.follow_monitor();
+        if display_fact {
+            self.follow_monitor(true);
         }
     }
 
@@ -338,6 +391,10 @@ impl<G: Game<Args: Send>> ApplicationHandler<Note> for App<G> {
             el.exit();
         }
     }
+
+    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        self.follow_monitor(false);
+    }
 }
 
 /// Opens the window, runs until it is closed (or `--seconds` pass), and reports.
@@ -355,7 +412,8 @@ pub(crate) fn main<G: Game<Args: Send>>(
         proxy: event_loop.create_proxy(),
         windows: Windows::new(),
         side: None,
-        at: ([0.0; 2], 1.0, None),
+        at: ([0.0; 2], 1.0),
+        monitor: MonitorState::default(),
         ended: None,
     };
     let run = event_loop.run_app(&mut app);
@@ -363,4 +421,112 @@ pub(crate) fn main<G: Game<Args: Send>>(
     run.map_err(|e| format!("event loop: {e}"))?;
     let unstarted = "the window closed before the world started";
     report(app.ended.unwrap_or(Err(unstarted.into()))?, started)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{period_from_millihertz, MonitorState};
+    use std::cell::{Cell, RefCell};
+    use std::time::Duration;
+
+    fn accepts_refresh(convert: impl Fn(Option<u32>) -> Option<Duration>) {
+        assert_eq!(convert(None), None);
+        assert_eq!(convert(Some(0)), None);
+        assert_eq!(
+            convert(Some(60_000)),
+            Some(Duration::from_nanos(16_666_666))
+        );
+    }
+
+    #[test]
+    fn a_zero_refresh_is_unavailable() {
+        accepts_refresh(period_from_millihertz);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn seeded_zero_refresh_clamped_to_one_millihertz_is_refused() {
+        let seeded = |refresh: Option<u32>| {
+            refresh
+                .map(|refresh| Duration::from_nanos(1_000_000_000_000 / u64::from(refresh.max(1))))
+        };
+        assert!(std::panic::catch_unwind(|| accepts_refresh(seeded)).is_err());
+    }
+
+    struct Monitor {
+        identity: Cell<u8>,
+        period: Cell<Duration>,
+        reads: Cell<usize>,
+        forwarded: RefCell<Vec<Duration>>,
+    }
+
+    fn wake(state: &mut MonitorState<u8>, monitor: &Monitor, refresh: bool) {
+        let identity = Some(monitor.identity.get());
+        if refresh {
+            state.refresh(
+                identity,
+                |_| {
+                    monitor.reads.set(monitor.reads.get() + 1);
+                    Some(monitor.period.get())
+                },
+                |period| monitor.forwarded.borrow_mut().push(period),
+            );
+        } else {
+            state.about_to_wait(
+                identity,
+                |_| {
+                    monitor.reads.set(monitor.reads.get() + 1);
+                    Some(monitor.period.get())
+                },
+                |period| monitor.forwarded.borrow_mut().push(period),
+            );
+        }
+    }
+
+    fn accepts_monitor(query_every_wake: bool) {
+        let (fast, slow) = (
+            Duration::from_nanos(8_333_333),
+            Duration::from_nanos(16_666_666),
+        );
+        for wakes in [8, 64] {
+            let monitor = Monitor {
+                identity: Cell::new(1),
+                period: Cell::new(fast),
+                reads: Cell::new(0),
+                forwarded: RefCell::new(vec![]),
+            };
+            let mut state = MonitorState::default();
+            wake(&mut state, &monitor, true);
+            monitor.reads.set(0);
+            monitor.forwarded.borrow_mut().clear();
+            for _ in 0..wakes {
+                wake(&mut state, &monitor, query_every_wake);
+            }
+            assert_eq!(monitor.reads.get(), 0, "{wakes} unchanged wakes");
+            monitor.identity.set(2);
+            monitor.period.set(slow);
+            wake(&mut state, &monitor, query_every_wake);
+            assert_eq!(monitor.reads.get(), 1, "identity change after {wakes}");
+            assert_eq!(monitor.forwarded.borrow().as_slice(), [slow]);
+        }
+    }
+
+    #[test]
+    fn unchanged_wakes_read_no_period_and_an_identity_change_reaches_pacing() {
+        accepts_monitor(false);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn seeded_monitor_period_queried_on_every_wake_is_refused() {
+        assert!(std::panic::catch_unwind(|| accepts_monitor(true)).is_err());
+    }
+
+    #[test]
+    fn the_event_loop_wake_calls_the_counted_monitor_path() {
+        let source = include_str!("window.rs");
+        assert!(source.contains(
+            "fn about_to_wait(&mut self, _: &ActiveEventLoop) {\n        self.follow_monitor(false);"
+        ));
+    }
 }

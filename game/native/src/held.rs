@@ -93,7 +93,8 @@ pub fn script(text: &str) -> Result<Vec<(u64, Line)>, String> {
     Ok(out)
 }
 
-/// Where a save's resume data is: beside it, with `.devices` added to its name.
+/// Where an older bare save's resume data is: beside it, with `.devices` added
+/// to its name. New path saves keep the save and resume data in one envelope.
 /// Its first line, `resume <digest> <tick> <count>`, names the save it was written
 /// with and how many lines follow; then one line each, `bindings <digest>` (of the
 /// bindings it was held under, first), `key <Code>`,
@@ -332,14 +333,30 @@ pub fn run_on<G: Game>(
     }
     let held = match &command.load {
         Some(path) => {
-            let bytes = read(path)?;
+            let stored = read(path)?;
+            let (bytes, kept_resume) = match stored.starts_with(KEPT) {
+                true => {
+                    let (save, _, resume) = kept_parts(&stored)?;
+                    (save, Some(resume))
+                }
+                false => (stored.as_slice(), None),
+            };
             match options.start.supplies() && !seeded(Seed::LoadsBare) {
-                true => session.load(&session.with_content(&bytes))?,
-                false => session.load(&bytes)?,
+                true => session.load(&session.with_content(bytes))?,
+                false => session.load(bytes)?,
             }
             let unchecked = seeded(Seed::ResumeUnchecked);
             let tick = session.next_tick().map_or(0, |t| t.0);
-            resume_data(path, &bytes, tick, unchecked)?
+            match kept_resume {
+                Some(resume) => parse_resume(
+                    resume,
+                    bytes,
+                    tick,
+                    unchecked,
+                    "the path save's resume data",
+                )?,
+                None => resume_data(path, bytes, tick, unchecked)?,
+            }
         }
         None => restored.held,
     };
@@ -531,6 +548,20 @@ pub fn png(pixels: &[u8], [width, height]: [u32; 2], flipped: bool) -> Vec<u8> {
 
 /// Writes what a held command asks for; returns what goes to standard output.
 pub fn write(command: &Command, world: &mut World, drawn: &Drawn) -> Result<String, String> {
+    write_with(
+        command,
+        world,
+        drawn,
+        &mut crate::durable::Writer::default(),
+    )
+}
+
+fn write_with(
+    command: &Command,
+    world: &mut World,
+    drawn: &Drawn,
+    writer: &mut crate::durable::Writer,
+) -> Result<String, String> {
     let write = |path: &Path, bytes: &[u8]| {
         std::fs::write(path, bytes)
             .map_err(|e| format!("{}: {e}; fix: name a writable path", path.display()))
@@ -547,11 +578,10 @@ pub fn write(command: &Command, world: &mut World, drawn: &Drawn) -> Result<Stri
     }
     if let Some(path) = &command.save {
         let (save, tick) = (world.session.save()?, world.sim().tick().0);
-        write(path, &save)?;
-        write(
-            &devices(path),
-            resume_text(&save, tick, world.held(), !world.is(Seed::PadsNotWritten)).as_bytes(),
-        )?;
+        let resume = resume_text(&save, tick, world.held(), !world.is(Seed::PadsNotWritten));
+        writer
+            .replace(path, &envelope(&save, &[], &resume), |_| {})
+            .map_err(|error| format!("{}: {error}; fix: name a writable path", path.display()))?;
     }
     world.persist()?;
     Ok(match (command.hash, &drawn.sound) {
@@ -559,6 +589,23 @@ pub fn write(command: &Command, world: &mut World, drawn: &Drawn) -> Result<Stri
         (true, None) => format!("{:016x}\n", drawn.hash),
         (false, _) => String::new(),
     })
+}
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn write_seeded(
+    command: &Command,
+    world: &mut World,
+    drawn: &Drawn,
+    seed: Option<crate::DirectorySeed>,
+    stop: Option<exact_game_durable::Step>,
+) -> Result<String, String> {
+    write_with(
+        command,
+        world,
+        drawn,
+        &mut crate::durable::Writer::seeded(seed, stop),
+    )
 }
 
 #[cfg(test)]

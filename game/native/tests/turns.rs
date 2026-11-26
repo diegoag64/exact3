@@ -305,6 +305,41 @@ fn seeded_a_mailbox_with_no_deadline_is_refused() {
     refused(paced(Some(Seed::MailboxUnpaced)), "on a mailbox window at");
 }
 
+fn late_unpaced() -> Check {
+    let period = Duration::from_nanos(16_666_667);
+    for place in [Place::Mailbox, Place::Offscreen] {
+        let mut time = Simulated::new(Duration::from_millis(150), vec![]);
+        time.overruns.push_back(Duration::from_millis(102));
+        let count = Count {
+            now: Some(time.now.clone()),
+            vsync: (place == Place::Mailbox).then_some(period),
+            mailbox: place == Place::Mailbox,
+            ..Count::default()
+        };
+        time.drawable = Some(count.drawable.clone());
+        let mut world = world_moving(None, &count)?;
+        world.apply(Event::Period(period))?;
+        world.session.advance(1)?;
+        simulate(world, time)?;
+        let at = count.at.lock().unwrap();
+        let periods: Vec<_> = at
+            .iter()
+            .map(|at| at.as_nanos() / period.as_nanos())
+            .collect();
+        ensure!(
+            periods.windows(2).all(|pair| pair[0] != pair[1]),
+            "an overdue deadline at place {} submitted twice in display period {periods:?}",
+            place as usize
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_overdue_unpaced_deadline_skips_expired_submission_slots() {
+    late_unpaced().unwrap();
+}
+
 // A window that presents nothing holds no texture: what a turn acquired and did
 // not present is given back before the loop waits or sleeps. On a paced display,
 // a still world shows its frame and rests through 120 redraws holding nothing

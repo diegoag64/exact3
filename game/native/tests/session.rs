@@ -7,7 +7,7 @@ use both::*;
 use exact_game_core::data::{self, Data, DecodeError, Reader as DataReader, Shape, Writer};
 use exact_game_core::{Game, Input, InputEvent, InputKind, Player, Pointer, PointerPhase};
 use exact_game_core::{Registration, Tick, World as Ticked};
-use exact_game_native::{Event, Note, Options, Start, World, VIEW};
+use exact_game_native::{held, Event, Note, Options, Start, World, VIEW};
 use exact_game_session::{Seed as Shared, MOST};
 use exact_game_web::Session as Shell;
 use exact_game_web::WebGame;
@@ -783,17 +783,29 @@ fn held_once(seed: Option<exact_game_native::Seed>) -> Check {
         matches!(note, Note::Closed(_)),
         "the held run ended with {note:?}"
     );
-    let bytes = std::fs::read(&save).map_err(|e| e.to_string())?;
+    let load = exact_game_native::Command {
+        held: true,
+        load: Some(save.clone()),
+        ..Default::default()
+    };
+    let loaded = held::run(
+        &Options {
+            title: "loaded",
+            start: Start::<Sounding>::new(Sounding::identity(), args(0)).seed(SEED),
+            bindings: None,
+            size: POINTS,
+        },
+        &load,
+    )?
+    .1;
     std::fs::remove_file(&save).map_err(|e| e.to_string())?;
-    std::fs::remove_file(exact_game_native::held::devices(&save)).map_err(|e| e.to_string())?;
-    let loaded = exact_game_core::Sim::load::<Sounding>(&bytes).map_err(|e| e.to_string())?;
     let worlds = witness.load(Ordering::Relaxed);
     ensure!(worlds == 1, "a held window run made {worlds} worlds");
     let mut expected = exact_game_core::Sim::new::<Sounding>(args(0), SEED, Sounding::identity())
         .map_err(|e| e.to_string())?;
     expected.advance(3, &Default::default());
     ensure!(
-        loaded.hash() == expected.hash(),
+        loaded.hash == expected.hash(),
         "the held run did not encode the expected world: {note:?}"
     );
 

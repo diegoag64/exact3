@@ -4,6 +4,10 @@ mod common;
 
 use common::*;
 use exact_game_core::{Identity, PointerPhase, Settings, Sim, Size, View, ViewId};
+#[cfg(debug_assertions)]
+use exact_game_durable::Step;
+#[cfg(debug_assertions)]
+use exact_game_native::DirectorySeed;
 use exact_game_native::{held, Event, Next, Note, Renderer, Seed, Side, Start, World, VIEW};
 use exact_gpu_device::{Capabilities, Handle, PresentTarget, SurfaceId};
 use std::sync::mpsc;
@@ -532,9 +536,10 @@ fn continues_with(seed: Option<Seed>, before: &str, after: &str, forget: bool) -
     let (mut world, drawn) = held::run(&options, &command)?;
     held::write(&command, &mut world, &drawn)?;
     if forget {
-        let text = std::fs::read_to_string(held::devices(&save)).unwrap();
+        let bytes = std::fs::read(&save).unwrap();
+        let (_, text) = path_save_parts(&bytes);
         let head = text.lines().next().unwrap().rsplit_once(' ').unwrap().0;
-        std::fs::write(held::devices(&save), format!("{head} 0\n")).unwrap();
+        replace_path_resume(&save, &format!("{head} 0\n"));
     }
     for end in [45, 60] {
         let command = exact_game_native::Command {
@@ -633,6 +638,26 @@ fn saved(script: &str, ticks: u64, seed: Option<Seed>) -> Result<std::path::Path
     Ok(save)
 }
 
+fn path_save_parts(bytes: &[u8]) -> (&[u8], &str) {
+    assert!(bytes.starts_with(b"EXACT3KP\x02"));
+    let save_len = u64::from_le_bytes(bytes[9..17].try_into().unwrap()) as usize;
+    let settings_len = u64::from_le_bytes(bytes[17..25].try_into().unwrap()) as usize;
+    let save = &bytes[25..25 + save_len];
+    let resume = std::str::from_utf8(&bytes[25 + save_len + settings_len..]).unwrap();
+    (save, resume)
+}
+
+fn replace_path_resume(path: &std::path::Path, resume: &str) {
+    let bytes = std::fs::read(path).unwrap();
+    let (save, _) = path_save_parts(&bytes);
+    let mut replaced = b"EXACT3KP\x02".to_vec();
+    replaced.extend_from_slice(&(save.len() as u64).to_le_bytes());
+    replaced.extend_from_slice(&0u64.to_le_bytes());
+    replaced.extend_from_slice(save);
+    replaced.extend_from_slice(resume.as_bytes());
+    std::fs::write(path, replaced).unwrap();
+}
+
 /// A load refuses resume data that is not its save's: missing, empty or cut short
 /// where the save had controls held, written for an earlier save at the same
 /// path, or another save's.
@@ -646,24 +671,22 @@ fn resume_refusals(seed: Option<Seed>) -> Check {
         held::run(&drift_with_button(), &command).map(|_| ())
     };
     let ours = saved(HELD_BEFORE, 30, seed)?;
-    let devices = held::devices(&ours);
-    let kept = std::fs::read(&devices).unwrap();
+    let kept = std::fs::read(&ours).unwrap();
     load(&ours)?;
-    let text = String::from_utf8(kept.clone()).unwrap();
+    let (_, text) = path_save_parts(&kept);
     let first = text.lines().next().unwrap_or("").to_string();
     let other = saved(MOVED_BEFORE, 30, seed)?;
     let older = saved(HELD_BEFORE, 29, seed)?;
-    let cases: [(&str, Vec<u8>); 4] = [
-        ("is empty", vec![]),
-        ("lists 0 controls held", format!("{first}\n").into_bytes()),
-        ("is stale", std::fs::read(held::devices(&older)).unwrap()),
-        (
-            "is another save's",
-            std::fs::read(held::devices(&other)).unwrap(),
-        ),
+    let older = std::fs::read(older).unwrap();
+    let other = std::fs::read(other).unwrap();
+    let cases: [(&str, String); 4] = [
+        ("is empty", String::new()),
+        ("lists 0 controls held", format!("{first}\n")),
+        ("is stale", path_save_parts(&older).1.to_string()),
+        ("is another save's", path_save_parts(&other).1.to_string()),
     ];
-    for (why, bytes) in cases {
-        std::fs::write(&devices, bytes).unwrap();
+    for (why, resume) in cases {
+        replace_path_resume(&ours, &resume);
         let refusal = load(&ours).err();
         ensure!(
             refusal
@@ -672,7 +695,7 @@ fn resume_refusals(seed: Option<Seed>) -> Check {
             "resume data that {why} was not refused so: {refusal:?}"
         );
     }
-    std::fs::remove_file(&devices).unwrap();
+    replace_path_resume(&ours, "");
     ensure!(load(&ours).is_err(), "a save with no resume data loaded");
     Ok(())
 }
@@ -682,12 +705,13 @@ fn resume_refusals(seed: Option<Seed>) -> Check {
 #[test]
 fn ten_older_resume_data_with_actions_and_axes_reads() {
     let save = saved(HELD_BEFORE, 30, None).unwrap();
-    let text = std::fs::read_to_string(held::devices(&save)).unwrap();
+    let bytes = std::fs::read(&save).unwrap();
+    let (_, text) = path_save_parts(&bytes);
     let (head, rest) = text.split_once('\n').unwrap();
     let (head, count) = head.rsplit_once(' ').unwrap();
     let count = count.parse::<u32>().unwrap() + 2;
     let older = format!("{head} {count}\n{rest}action 0 right\naxis 0 steer\n");
-    std::fs::write(held::devices(&save), older).unwrap();
+    replace_path_resume(&save, &older);
     let command = exact_game_native::Command {
         load: Some(save),
         ..held(1)
@@ -706,6 +730,102 @@ fn seeded_ten_resume_data_taken_unchecked_is_refused() {
     refused(
         resume_refusals(Some(Seed::ResumeUnchecked)),
         "was not refused so",
+    );
+}
+
+#[cfg(debug_assertions)]
+fn interrupted_path_save(seed: Option<DirectorySeed>) -> Check {
+    let options = drift_with_button();
+    for stop in [Step::FileFlush, Step::Rename, Step::DirectoryFlush] {
+        let save = saved("", 30, None)?;
+        let old = held::run(
+            &options,
+            &exact_game_native::Command {
+                load: Some(save.clone()),
+                ..held(0)
+            },
+        )?
+        .1
+        .hash;
+        let command = exact_game_native::Command {
+            save: Some(save.clone()),
+            ..held(31)
+        };
+        let (mut world, drawn) = held::run(&options, &command)?;
+        let new = drawn.hash;
+        let _ = held::write_seeded(&command, &mut world, &drawn, seed, Some(stop));
+        let loaded = held::run(
+            &options,
+            &exact_game_native::Command {
+                load: Some(save),
+                ..held(0)
+            },
+        )?
+        .1
+        .hash;
+        ensure!(
+            loaded == old || loaded == new,
+            "a stop at {stop:?} loaded neither whole generation"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn an_interrupted_path_save_preserves_a_whole_generation_at_each_boundary() {
+    interrupted_path_save(None).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_an_in_place_path_save_is_refused() {
+    refused(
+        interrupted_path_save(Some(DirectorySeed::WriteInPlace)),
+        "path save's resume data",
+    );
+}
+
+#[cfg(debug_assertions)]
+fn committed_path_save(seed: DirectorySeed) -> Check {
+    let options = drift_with_button();
+    let save = saved("", 30, None)?;
+    let command = exact_game_native::Command {
+        save: Some(save.clone()),
+        ..held(31)
+    };
+    let (mut world, drawn) = held::run(&options, &command)?;
+    let expected = drawn.hash;
+    let result = held::write_seeded(&command, &mut world, &drawn, Some(seed), None);
+    ensure!(
+        result.is_ok(),
+        "the directory open failed after rename and the save in place was refused: {result:?}"
+    );
+    let loaded = held::run(
+        &options,
+        &exact_game_native::Command {
+            load: Some(save),
+            ..held(0)
+        },
+    )?
+    .1
+    .hash;
+    ensure!(loaded == expected, "the committed envelope did not load");
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_path_save_committed_before_directory_open_failure_succeeds() {
+    committed_path_save(DirectorySeed::DirectoryOpenFails).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_directory_open_failure_returned_after_rename_is_refused() {
+    refused(
+        committed_path_save(DirectorySeed::DirectoryOpenFailureReturned),
+        "save in place was refused",
     );
 }
 

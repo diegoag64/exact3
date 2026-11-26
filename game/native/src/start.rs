@@ -6,7 +6,7 @@ use exact_game_core::{Game, Identity};
 use exact_game_durable::Store;
 use exact_game_render_core::Renderer;
 use exact_game_session::{NativeProducers, Origin, Session};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub(crate) const SAVE: &str = "whole-save";
@@ -210,13 +210,17 @@ impl<G: Game> Start<G> {
 /// `.local/share/<application>` under the home directory on Linux.
 pub fn default_store(application: &str) -> Result<PathBuf, String> {
     exact_game_durable::valid_name(application).map_err(|e| e.to_string())?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
     #[cfg(target_os = "macos")]
-    let base =
-        std::env::var_os("HOME").map(|home| Path::new(&home).join("Library/Application Support"));
+    let base = absolute("HOME").map(|home| home.join("Library/Application Support"));
     #[cfg(target_os = "linux")]
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")));
+    let base = absolute("XDG_DATA_HOME")
+        .or_else(|| absolute("HOME").map(|home| home.join(".local/share")));
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let base: Option<PathBuf> = None;
     base.map(|path| path.join(application)).ok_or_else(|| {

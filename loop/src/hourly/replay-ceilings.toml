@@ -117,6 +117,7 @@ grow = [
   [1, "The daily power-cut row cross-builds its Linux guest in the shared build directory."],
   [1, "The garden game's rows add writers that each build in their own workspace's build directory."],
   [1, "The Android native store compile check builds in the shared Cargo directory."],
+  [1, "The window host's and the particles crate's rows add writers that each build in their own workspace's build directory."],
 ]
 
 [measured_seconds]

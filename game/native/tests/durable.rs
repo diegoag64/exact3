@@ -212,14 +212,9 @@ fn real_directory_writes_stop_at_each_crash_point_and_refuse_both_seeds() {
 
 #[cfg(debug_assertions)]
 #[test]
-fn a_full_disk_at_each_real_write_step_reports_the_blob_size() {
+fn a_full_disk_before_rename_reports_the_blob_size_and_after_rename_is_committed() {
     let dir = Directory::new("quota");
-    for step in [
-        Step::TemporaryWrite,
-        Step::FileFlush,
-        Step::Rename,
-        Step::DirectoryFlush,
-    ] {
+    for step in [Step::TemporaryWrite, Step::FileFlush, Step::Rename] {
         let mut store =
             DirectoryStore::open_seeded(dir.path(), DirectorySeed::FullAt(step)).unwrap();
         assert_eq!(
@@ -228,6 +223,11 @@ fn a_full_disk_at_each_real_write_step_reports_the_blob_size() {
             "{step:?}"
         );
     }
+    let mut store =
+        DirectoryStore::open_seeded(dir.path(), DirectorySeed::FullAt(Step::DirectoryFlush))
+            .unwrap();
+    store.put("save", &[0; 8193]).unwrap();
+    assert_eq!(store.get("save").unwrap(), Some(vec![0; 8193]));
 }
 
 #[cfg(debug_assertions)]

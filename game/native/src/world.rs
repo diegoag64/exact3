@@ -21,6 +21,31 @@ fn nanos(time: Duration) -> u64 {
         .saturating_add(u64::from(time.subsec_nanos()))
 }
 
+fn from_nanos(nanos: u128) -> Duration {
+    const BILLION: u128 = NANOS_PER_SECOND as u128;
+    let seconds = nanos / BILLION;
+    if seconds > u128::from(u64::MAX) {
+        return Duration::MAX;
+    }
+    Duration::new(seconds as u64, (nanos % BILLION) as u32)
+}
+
+fn next_deadline(previous: Option<Duration>, now: Duration, period: Duration) -> Duration {
+    let Some(previous) = previous else {
+        return now.saturating_add(period);
+    };
+    if previous > now {
+        return previous;
+    }
+    let period = period.as_nanos().max(1);
+    let expired = now.saturating_sub(previous).as_nanos() / period + 1;
+    from_nanos(
+        previous
+            .as_nanos()
+            .saturating_add(period.saturating_mul(expired)),
+    )
+}
+
 /// The one view a native host draws.
 pub const VIEW: ViewId = ViewId(0);
 
@@ -284,6 +309,7 @@ pub struct World {
     /// Whether the game stated bindings, so the session takes device events.
     takes: bool,
     store: Option<DirectoryStore>,
+    losses_without_frame: u8,
     #[doc(hidden)]
     pub seed: Option<Seed>,
 }
@@ -321,6 +347,7 @@ impl World {
             turned: None,
             takes,
             store: None,
+            losses_without_frame: 0,
             seed: None,
         })
     }
@@ -605,6 +632,7 @@ impl World {
             kept.extend(encoded);
         }
         let shown = self.display.show(frame, read)?;
+        self.observe(&shown, true)?;
         if let (Shown::Lost(generation), false) = (&shown, self.is(Seed::RebuildSkipped)) {
             self.session.rebuild(*generation)?;
         }
@@ -635,8 +663,23 @@ impl World {
             return Ok(());
         }
         let shown = self.display.show(frame, false)?;
+        self.observe(&shown, false)?;
         if let (Shown::Lost(generation), false) = (&shown, self.is(Seed::RebuildSkipped)) {
             self.session.rebuild(*generation)?;
+        }
+        Ok(())
+    }
+
+    fn observe(&mut self, shown: &Shown, frame: bool) -> Result<(), String> {
+        match shown {
+            Shown::Lost(_) => {
+                self.losses_without_frame = self.losses_without_frame.saturating_add(1);
+                if self.losses_without_frame >= 5 {
+                    return Err("the device was lost five times with no frame shown between; fix: restart the game".into());
+                }
+            }
+            Shown::Done(_) if frame => self.losses_without_frame = 0,
+            Shown::Done(_) | Shown::Again => {}
         }
         Ok(())
     }
@@ -785,7 +828,9 @@ impl World {
                     Next::Wait => None,
                     Next::Frame if paced => Some(now),
                     Next::Frame => {
-                        Some(*timer.insert(timer.map_or(now + period, |at| (at + period).max(now))))
+                        let deadline = next_deadline(timer, now, period);
+                        timer = Some(deadline);
+                        Some(deadline)
                     }
                     Next::Sleep(wait) => Some(now.saturating_add(wait)),
                 };
@@ -856,5 +901,32 @@ impl World {
             wait = [Duration::ZERO, left(time)][usize::from(keep)];
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_deadline;
+    use std::time::Duration;
+
+    fn accepts_deadline(next: impl Fn(Option<Duration>, Duration, Duration) -> Duration) {
+        let period = Duration::from_nanos(16_666_667);
+        let previous = period;
+        let now = Duration::from_millis(102);
+        assert!(next(Some(previous), now, period) > now);
+    }
+
+    #[test]
+    fn an_overdue_deadline_advances_to_a_future_period() {
+        accepts_deadline(next_deadline);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn seeded_overdue_deadline_clamped_to_now_is_refused() {
+        let seeded = |previous: Option<Duration>, now, period| {
+            previous.map_or(now + period, |at| (at + period).max(now))
+        };
+        assert!(std::panic::catch_unwind(|| accepts_deadline(seeded)).is_err());
     }
 }

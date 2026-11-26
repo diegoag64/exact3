@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-fx"
+measured_ms = 305
+budget_ms = 700
+readings_ms = [290, 288, 289, 293, 305]
+
+gate = true
+
+paths = ["game/fx"]
+
+reason = "An effect's refusals, the slot rule on two words, the motion against its integration, a ring's answers after restores and loads against a plain model, admission by owner, and the generated shader text held to the definition block changes to the one definition of a particle."

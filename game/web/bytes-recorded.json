@@ -56,7 +56,8 @@
       {"bytes": 1432, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
       {"bytes": 1407, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 1833, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
-      {"bytes": 2099, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"}
+      {"bytes": 2099, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
+      {"bytes": 516, "for": "a window host that paces by its monitor and saves whole, and the particles crate"}
     ]
   },
   "belfry-nightly": {
