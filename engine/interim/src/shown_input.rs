@@ -654,7 +654,7 @@ pub trait CompanionInput<S: Answering> {
         kind: exact_scene::NativeEvent,
     ) -> bool;
     fn admits(&self, engine: &Interim<S>, target: Target, required: u32) -> bool;
-    fn displayed(&self, node: Node) -> Option<crate::DisplayedNode<'_>>;
+    fn displayed(&self, node: Node) -> Option<crate::DisplayedNode>;
 }
 
 impl<S: CapturesShown> Interim<S> {
@@ -746,7 +746,7 @@ impl<S: CapturesShown> Interim<S> {
         #[cfg(exact_native)]
         if let (Some(receive), Some(text)) = (self.selected_text(), text) {
             let text = text.clone();
-            return receive(self, input, node, text, private, companion);
+            return receive(self, input, node, text, private);
         }
         #[cfg(exact_native)]
         if self.input_slots.companion_secure {

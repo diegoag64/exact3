@@ -1,5 +1,5 @@
 use super::super::*;
-use exact_kernel::{NodeKey, NodeType};
+use exact_kernel::NodeType;
 use exact_plan::EventKind;
 use exact_scene::{flag, Observed, Phase, Target};
 
@@ -19,38 +19,10 @@ pub(crate) fn completed_value(record: &Observation) -> bool {
 
 /// A node in the companion's applied snapshot and the acknowledgement beside it.
 #[doc(hidden)]
-pub struct DisplayedNode<'a> {
+pub struct DisplayedNode {
     pub stamp: Acknowledgement,
     pub acknowledged: u64,
     pub flags: u32,
-    pub text: &'a str,
-}
-
-/// The companion makes its snapshot available through the ordinary input table.
-pub(super) struct DisplayedChange<'a> {
-    pub stamp: Acknowledgement,
-    pub text: &'a str,
-    pub secure: bool,
-}
-
-#[inline(never)]
-pub(super) fn displayed_change<'a, S: Answering>(
-    image: &'a dyn CompanionInput<S>,
-    node: Node,
-) -> Option<DisplayedChange<'a>> {
-    let shown = image.displayed(node)?;
-    (shown.flags & flag::FIELDCHANGE != 0).then(|| DisplayedChange {
-        stamp: Acknowledgement {
-            revision: if shown.acknowledged == shown.stamp.revision {
-                shown.acknowledged
-            } else {
-                0
-            },
-            ..shown.stamp
-        },
-        text: shown.text,
-        secure: image.secure_field(Target::new(shown.stamp.revision, node, 0)),
-    })
 }
 
 #[inline(never)]
@@ -62,40 +34,9 @@ pub(crate) fn admit_shown_field_observation(
     shown_input::shown_observation_envelope(record, revision, generation)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct FieldAllocation {
-    pub key: NodeKey,
-    pub publication: u32,
-}
-
-struct Edit {
-    allocation: FieldAllocation,
-    value: FieldValue,
-}
-
-enum FieldValue {
-    Open(String),
-    Settled { revision: u64, text: String },
-}
-
-pub(crate) struct Completions {
-    // A recycled arena slot replaces its previous allocation. A generation never reads another.
-    edits: BTreeMap<u32, Edit>,
-    generation: fn(u64) -> Result<u32, String>,
-}
-
-impl Default for Completions {
-    fn default() -> Self {
-        Self {
-            edits: BTreeMap::new(),
-            generation: dialog_presentation::publication_generation,
-        }
-    }
-}
-
 pub(crate) struct Completion<'a, S: Answering> {
     stamp: Acknowledgement,
-    image: Option<(&'a dyn CompanionInput<S>, &'a str)>,
+    image: Option<&'a dyn CompanionInput<S>>,
     pub(crate) secure: bool,
 }
 
@@ -110,7 +51,7 @@ impl<S: Answering> Completion<'_, S> {
         record: Observation,
         value: &[u8],
     ) -> Option<Result<Option<Event>, Verdict>> {
-        let (image, _) = self.image?;
+        let image = self.image?;
         Some(self.admit_image(engine, image, record, value))
     }
 
@@ -133,53 +74,6 @@ impl<S: Answering> Completion<'_, S> {
             node: target.node,
             text: text.to_owned(),
         }))
-    }
-}
-
-impl Completions {
-    fn value(&self, allocation: FieldAllocation) -> Option<&FieldValue> {
-        self.edits
-            .get(&allocation.key.index)
-            .filter(|edit| edit.allocation == allocation)
-            .map(|edit| &edit.value)
-    }
-
-    fn baseline<'a>(value: Option<&'a FieldValue>, shown: u64, text: &'a str) -> &'a str {
-        match value {
-            Some(FieldValue::Open(baseline)) => baseline,
-            Some(FieldValue::Settled { revision, text }) if *revision == shown => text,
-            _ => text,
-        }
-    }
-
-    pub(super) fn begin(
-        &self,
-        allocation: FieldAllocation,
-        shown: u64,
-        text: &str,
-    ) -> Option<String> {
-        let value = self.value(allocation);
-        if matches!(value, Some(FieldValue::Open(_))) {
-            return None;
-        }
-        Some(Self::baseline(value, shown, text).into())
-    }
-
-    pub(super) fn after_edit(&mut self, allocation: FieldAllocation, baseline: String) {
-        self.save(allocation, FieldValue::Open(baseline));
-    }
-
-    fn settle(&mut self, allocation: FieldAllocation, revision: u64, text: String, shown: &str) {
-        if text == shown {
-            self.edits.remove(&allocation.key.index);
-        } else {
-            self.save(allocation, FieldValue::Settled { revision, text });
-        }
-    }
-
-    fn save(&mut self, allocation: FieldAllocation, value: FieldValue) {
-        self.edits
-            .insert(allocation.key.index, Edit { allocation, value });
     }
 }
 
@@ -243,6 +137,21 @@ impl<S: Answering> Interim<S> {
             if superseded {
                 return Verdict::Dropped;
             }
+            let baseline = if completed {
+                let Some((baseline, settled)) =
+                    value.split_at_checked(record.value_offset as usize)
+                else {
+                    return Verdict::Dropped;
+                };
+                if settled.len() != record.value_count as usize
+                    || std::str::from_utf8(baseline).is_err()
+                {
+                    return Verdict::Dropped;
+                }
+                Some(baseline)
+            } else {
+                None
+            };
             let Some(runner) = &engine.runner else {
                 return Verdict::Dropped;
             };
@@ -255,11 +164,11 @@ impl<S: Answering> Interim<S> {
                             .observed(*record, value, runner.kernel(), facts)
                     })
                 });
-            if completed {
+            if let Some(baseline) = baseline {
                 let Ok(Some(Event::Text { text, .. })) = resolved else {
                     return Verdict::Dropped;
                 };
-                engine.commit_completed_value(*record, completion.image.map(|(_, text)| text), text)
+                engine.commit_completed_value(*record, baseline, text)
             } else {
                 match resolved {
                     Ok(edit) => engine.commit_observed_edit(*record, edit),
@@ -279,8 +188,16 @@ impl<S: Answering> Interim<S> {
         companion: Option<&'a dyn CompanionInput<S>>,
     ) -> Option<Completion<'a, S>> {
         let (stamp, secure, image) = if let Some(companion) = companion {
-            let shown = displayed_change(companion, record.node)?;
-            (shown.stamp, shown.secure, Some((companion, shown.text)))
+            let shown = companion.displayed(record.node)?;
+            if shown.flags & flag::FIELDCHANGE == 0 {
+                return None;
+            }
+            let mut stamp = shown.stamp;
+            let secure = companion.secure_field(Target::new(stamp.revision, record.node, 0));
+            if shown.acknowledged != stamp.revision {
+                stamp.revision = 0;
+            }
+            (stamp, secure, Some(companion))
         } else {
             let shown = self.scene.snapshot();
             let node = shown.item(record.node)?.node;
@@ -302,50 +219,35 @@ impl<S: Answering> Interim<S> {
     #[doc(hidden)]
     pub fn field_publication_generation(&self) -> Result<Option<u32>, String> {
         self.input_slots
-            .completions()
-            .map(|fields| (fields.generation)(self.scene.session()))
-            .transpose()
+            .fields
+            .as_deref()
+            .map_or(Ok(None), |fields| {
+                fields.completion_generation(self.scene.session())
+            })
     }
 
     pub(super) fn commit_completed_value(
         &mut self,
         record: Observation,
-        image_text: Option<&str>,
+        baseline: &[u8],
         text: String,
     ) -> Verdict {
         let Some(runner) = &mut self.runner else {
             return Verdict::Dropped;
         };
-        let Some(field) = runner.kernel().node(record.node).filter(|field| {
+        if !runner.kernel().node(record.node).is_some_and(|field| {
             field.key.generation == record.node_generation && field.node_type == NodeType::TextInput
-        }) else {
+        }) {
             return Verdict::Dropped;
-        };
-        let allocation = FieldAllocation {
-            key: field.key,
-            publication: record.generation,
-        };
-        let shown_text =
-            image_text.unwrap_or_else(|| shown_text(self.scene.snapshot(), record.node));
-        let fields = self
-            .input_slots
-            .completions_mut()
-            .expect("selected Change reader");
-        let previous = fields.value(allocation);
-        let open = matches!(previous, Some(FieldValue::Open(_)));
-        let baseline = Completions::baseline(previous, record.revision, shown_text);
-        if baseline == text {
-            if open {
-                fields.settle(allocation, record.revision, text, shown_text);
-            }
+        }
+        if baseline == text.as_bytes() {
             return Verdict::Accepted;
         }
         let verdict = committed(
             &mut self.at.refusal,
-            runner.dispatch(record.node, Raw::Change(ControlValue::Text(text.clone()))),
+            runner.dispatch(record.node, Raw::Change(ControlValue::Text(text))),
         );
         if verdict == Verdict::Accepted {
-            fields.settle(allocation, record.revision, text, shown_text);
             if let Some(progress) = &mut self.input_slots.fields {
                 progress.applied(record.node, record.node_generation);
             }
@@ -354,50 +256,25 @@ impl<S: Answering> Interim<S> {
     }
 
     fn commit_observed_edit(&mut self, record: Observation, edit: Option<Event>) -> Verdict {
+        let Some(edit) = edit else {
+            return Verdict::Accepted;
+        };
+        let Event::Text { node, text } = edit else {
+            unreachable!("a field observation only produces text");
+        };
         let runner = self
             .runner
             .as_mut()
             .expect("an admitted observation has a runner");
-        let Some(key) = runner.kernel().arena().key_of(record.node) else {
-            return Verdict::Dropped;
-        };
-        let allocation = FieldAllocation {
-            key,
-            publication: record.generation,
-        };
-        let fields = self
-            .input_slots
-            .completions_mut()
-            .expect("selected Change reader");
-        let shown = self.scene.snapshot();
-        let baseline = (record.revision == self.scene.acknowledged_observation().revision)
-            .then(|| fields.begin(allocation, record.revision, shown_text(shown, record.node)))
-            .flatten();
-        let delivered_text = edit.is_some();
-        let verdict = match edit {
-            Some(Event::Text { node, text }) => committed(
-                &mut self.at.refusal,
-                runner.dispatch(node, Raw::Input(ControlValue::Text(text))),
-            ),
-            None => Verdict::Accepted,
-            _ => unreachable!("a field observation only produces text"),
-        };
+        let verdict = committed(
+            &mut self.at.refusal,
+            runner.dispatch(node, Raw::Input(ControlValue::Text(text))),
+        );
         if verdict == Verdict::Accepted {
-            if let Some(baseline) = baseline {
-                fields.after_edit(allocation, baseline);
-            }
-            if delivered_text {
-                if let Some(progress) = &mut self.input_slots.fields {
-                    progress.applied(record.node, record.node_generation);
-                }
+            if let Some(progress) = &mut self.input_slots.fields {
+                progress.applied(node, record.node_generation);
             }
         }
         verdict
     }
-}
-
-pub(super) fn shown_text(shown: &exact_scene::Snapshot, node: Node) -> &str {
-    shown
-        .row::<exact_scene::Text>(node)
-        .map_or("", |(_, text)| text.as_str())
 }

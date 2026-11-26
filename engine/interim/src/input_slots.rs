@@ -15,8 +15,7 @@ type Hover<S> = fn(&mut Interim<S>, Target, bool) -> Verdict;
 type Dispatch<S> = fn(&mut Interim<S>, Event, bool) -> Verdict;
 type Admit<S> = fn(&mut Interim<S>, Target) -> Result<(), Verdict>;
 
-pub(super) type FieldText<S> =
-    fn(&mut Interim<S>, Event, Node, String, bool, Option<&dyn CompanionInput<S>>) -> Verdict;
+pub(super) type FieldText<S> = fn(&mut Interim<S>, Event, Node, String, bool) -> Verdict;
 pub(super) type FieldObservation<S> =
     fn(&mut Interim<S>, &Event, bool, Option<&dyn CompanionInput<S>>, &mut u32) -> Option<Verdict>;
 
@@ -140,14 +139,6 @@ fn may_have_secure_fields(plan: &Plan) -> bool {
 }
 
 impl<S: Answering> InputSlots<S> {
-    pub(super) fn completions(&self) -> Option<&field_completion::Completions> {
-        self.fields.as_deref()?.completions()
-    }
-
-    pub(super) fn completions_mut(&mut self) -> Option<&mut field_completion::Completions> {
-        self.fields.as_deref_mut()?.completions_mut()
-    }
-
     pub(super) fn flags<'a>(
         &self,
         runner: &'a Runner<S>,
@@ -200,48 +191,14 @@ impl<S: Answering> Interim<S> {
         node: u32,
         text: String,
         shown_secure: bool,
-        companion: Option<&dyn CompanionInput<S>>,
     ) -> Verdict {
-        let companion_field =
-            companion.and_then(|image| field_completion::displayed_change(image, node));
         let mount = self
             .runner
             .as_ref()
             .and_then(|r| r.kernel().arena().key_of(node));
-        let (change_only, baseline) = self.runner.as_ref().map_or((false, None), |runner| {
+        let change_only = self.runner.as_ref().is_some_and(|runner| {
             let handlers = runner.handlers_of(node);
-            let has_change = handlers.contains(&EventKind::Change);
-            let change_only = has_change && !handlers.contains(&EventKind::Input);
-            let baseline = self.input_slots.completions().and_then(|fields| {
-                let key = mount.filter(|_| has_change)?;
-                let stamp = companion_field.as_ref().map_or_else(
-                    || self.scene.acknowledged_observation(),
-                    |shown| shown.stamp,
-                );
-                let allocation = field_completion::FieldAllocation {
-                    key,
-                    publication: stamp.generation,
-                };
-                let baseline = if change_only {
-                    text.clone()
-                } else {
-                    let shown = self.scene.snapshot();
-                    let shown_text = if let Some(field) = &companion_field {
-                        (stamp.revision != 0).then_some(field.text)
-                    } else if companion.is_none()
-                        && shown
-                            .item(node)
-                            .is_some_and(|item| item.node.generation == key.generation)
-                    {
-                        Some(field_completion::shown_text(shown, node))
-                    } else {
-                        None
-                    };
-                    fields.begin(allocation, stamp.revision, shown_text?)?
-                };
-                Some((allocation, baseline))
-            });
-            (change_only, baseline)
+            handlers.contains(&EventKind::Change) && !handlers.contains(&EventKind::Input)
         });
         let value = ControlValue::Text(text);
         let raw = if change_only {
@@ -260,11 +217,6 @@ impl<S: Answering> Interim<S> {
         } else {
             self.turn(Cause::Event(cause), deliver)
         };
-        if let (Verdict::Accepted, Some((key, baseline)), Some(fields)) =
-            (verdict, baseline, self.input_slots.completions_mut())
-        {
-            fields.after_edit(key, baseline);
-        }
         if let (Verdict::Accepted, Some(mount), Some(fields)) =
             (verdict, mount, &mut self.input_slots.fields)
         {

@@ -195,14 +195,44 @@ impl Door {
     }
 
     fn post(&mut self, record: Observation, value: &str, secure: bool) {
-        assert_eq!(
-            self.core().post_observation(ShownInput::observation(
-                record,
-                value.as_bytes().to_vec(),
-                secure,
-            )),
-            Verdict::Queued
+        self.post_observed(record, value.as_bytes().to_vec(), true, secure);
+    }
+
+    fn post_completion(
+        &mut self,
+        shown: Display,
+        baseline: &str,
+        value: &str,
+        wrapped: bool,
+        secure: bool,
+    ) -> Observation {
+        let record = shown.completion(baseline, value);
+        self.post_observed(
+            record,
+            format!("{baseline}{value}").into_bytes(),
+            wrapped,
+            secure,
         );
+        record
+    }
+
+    fn post_observed(&mut self, record: Observation, bytes: Vec<u8>, wrapped: bool, secure: bool) {
+        let core = self.core();
+        let posted = if wrapped {
+            core.post_observation(ShownInput::observation(record, bytes, secure))
+        } else {
+            assert!(!secure, "raw observations have no capture bit");
+            core.post(Event::Observed {
+                record,
+                value: bytes,
+            })
+        };
+        assert_eq!(posted, Verdict::Queued);
+    }
+
+    fn complete(&mut self, shown: Display, baseline: &str, value: &str) -> Verdict {
+        self.post_completion(shown, baseline, value, true, false);
+        self.run()
     }
 
     fn observe(&mut self, record: Observation, value: &str, secure: bool) -> Verdict {
@@ -237,19 +267,24 @@ impl Display {
             ..Observation::default()
         }
     }
+
+    fn completion(self, baseline: &str, value: &str) -> Observation {
+        Observation {
+            value_offset: baseline.len() as u32,
+            ..self.value(value)
+        }
+    }
 }
 
 #[test]
-fn baseline_change_only_text_and_completion_share_the_accepted_value() {
+fn a_change_only_text_edit_and_a_changed_completion_each_run_change() {
     for image in [false, true] {
         let mut door = Door::new(image, "change=finish", "");
         let shown = door.display();
         assert_eq!(door.text(shown, "B"), Verdict::Accepted);
-        assert_eq!(
-            door.observe(shown.value("B"), "B", false),
-            Verdict::Accepted
-        );
         assert_eq!(door.state()[1..], ["\"B\"", "0", "1"], "image={image}");
+        assert_eq!(door.complete(shown, "start", "B"), Verdict::Accepted);
+        assert_eq!(door.state()[1..], ["\"B\"", "0", "2"], "image={image}");
     }
 }
 
@@ -263,41 +298,29 @@ fn computed_field(image: bool) -> Door {
 }
 
 #[test]
-fn baseline_computed_field_changes_back_to_its_displayed_value() {
+fn a_computed_field_can_change_back_to_its_displayed_value() {
     for image in [false, true] {
         let mut door = computed_field(image);
         let shown = door.display();
-        assert_eq!(
-            door.observe(shown.value("B"), "B", false),
-            Verdict::Accepted
-        );
+        assert_eq!(door.complete(shown, "A", "B"), Verdict::Accepted);
         assert_eq!(door.state(), ["\"A\"", "\"B\"", "0", "1"]);
         assert!(!door.publication_pending());
         assert_eq!(door.text(shown, "A"), Verdict::Accepted);
-        assert_eq!(
-            door.observe(shown.value("A"), "A", false),
-            Verdict::Accepted
-        );
+        assert_eq!(door.complete(shown, "B", "A"), Verdict::Accepted);
         assert_eq!(door.state(), ["\"A\"", "\"A\"", "1", "2"], "image={image}");
     }
 }
 
 #[test]
-fn baseline_computed_field_keeps_an_unchanged_completion_after_text() {
+fn a_computed_field_can_return_to_the_editors_baseline() {
     for image in [false, true] {
         let mut door = computed_field(image);
         let shown = door.display();
-        assert_eq!(
-            door.observe(shown.value("hello"), "hello", false),
-            Verdict::Accepted
-        );
+        assert_eq!(door.complete(shown, "A", "hello"), Verdict::Accepted);
         assert!(!door.publication_pending());
         assert_eq!(door.text(shown, "x"), Verdict::Accepted);
         let shown = door.display();
-        assert_eq!(
-            door.observe(shown.value("hello"), "hello", false),
-            Verdict::Accepted
-        );
+        assert_eq!(door.complete(shown, "hello", "hello"), Verdict::Accepted);
         assert_eq!(
             door.state(),
             ["\"x\"", "\"hello\"", "1", "1"],
@@ -306,7 +329,7 @@ fn baseline_computed_field_keeps_an_unchanged_completion_after_text() {
     }
 }
 
-fn observation_opens_edit(kind: Observed, phase: Phase) {
+fn completion_after_an_observed_edit(kind: Observed, phase: Phase) {
     let mut door = Door::new(false, "input=edit change=finish", "");
     let shown = door.display();
     let record = Observation {
@@ -317,65 +340,63 @@ fn observation_opens_edit(kind: Observed, phase: Phase) {
     assert_eq!(door.observe(record, "B", false), Verdict::Accepted);
     assert_eq!(door.state(), ["\"B\"", "\"\"", "1", "0"]);
     let shown = door.display();
-    assert_eq!(
-        door.observe(shown.value("B"), "B", false),
-        Verdict::Accepted
-    );
+    assert_eq!(door.complete(shown, "start", "B"), Verdict::Accepted);
     assert_eq!(door.state(), ["\"B\"", "\"B\"", "1", "1"]);
 }
 
 #[test]
-fn baseline_completed_composition_preserves_the_display_before_it() {
-    observation_opens_edit(Observed::Composition, Phase::Completed);
+fn completion_after_composition_uses_the_editors_starting_text() {
+    completion_after_an_observed_edit(Observed::Composition, Phase::Completed);
 }
 
 #[test]
-fn baseline_changed_value_observation_preserves_the_display_before_it() {
-    observation_opens_edit(Observed::Value, Phase::Changed);
+fn image_settlement_can_change_back_to_the_published_text_after_composition() {
+    let mut door = Door::new(true, "input=edit change=finish", "");
+    let shown = door.display();
+    let record = Observation {
+        kind: Observed::Composition as u32,
+        ..shown.value("start")
+    };
+    assert_eq!(door.observe(record, "start", false), Verdict::Dropped);
+    assert_eq!(door.complete(shown, "marked", "start"), Verdict::Accepted);
+    assert_eq!(door.state(), ["\"start\"", "\"start\"", "0", "1"]);
 }
 
 #[test]
-fn baseline_change_only_returns_to_the_start_after_an_accepted_text_edit() {
+fn completion_after_an_intermediate_value_uses_the_editors_starting_text() {
+    completion_after_an_observed_edit(Observed::Value, Phase::Changed);
+}
+
+#[test]
+fn a_change_only_field_can_return_to_its_first_value_in_a_later_edit() {
     for image in [false, true] {
         let mut door = Door::new(image, "change=finish", "");
         let shown = door.display();
-        assert_eq!(
-            door.observe(shown.value("hello"), "hello", false),
-            Verdict::Accepted
-        );
+        assert_eq!(door.complete(shown, "start", "hello"), Verdict::Accepted);
         assert_eq!(door.text(shown, "x"), Verdict::Accepted);
         assert_eq!(door.state()[1..], ["\"x\"", "0", "2"]);
-        assert_eq!(
-            door.observe(shown.value("start"), "start", false),
-            Verdict::Accepted
-        );
+        assert_eq!(door.complete(shown, "x", "start"), Verdict::Accepted);
         assert_eq!(door.state()[1..], ["\"start\"", "0", "3"], "image={image}");
     }
 }
 
 #[test]
-fn a_newly_acknowledged_display_replaces_a_settled_editor_value() {
+fn an_unchanged_completion_uses_the_editors_app_supplied_value() {
     for image in [false, true] {
         let mut door = computed_field(image);
         let shown = door.display();
-        assert_eq!(
-            door.observe(shown.value("hello"), "hello", false),
-            Verdict::Accepted
-        );
+        assert_eq!(door.complete(shown, "A", "hello"), Verdict::Accepted);
         door.press("set");
         let shown = door.display();
         assert_eq!(door.text(shown, "x"), Verdict::Accepted);
         let shown = door.display();
-        assert_eq!(
-            door.observe(shown.value("B"), "B", false),
-            Verdict::Accepted
-        );
+        assert_eq!(door.complete(shown, "B", "B"), Verdict::Accepted);
         assert_eq!(door.state(), ["\"x\"", "\"hello\"", "1", "1"]);
     }
 }
 
 #[test]
-fn a_rebuilt_field_opens_from_its_own_display() {
+fn a_rebuilt_field_reports_its_own_unchanged_value() {
     for image in [false, true] {
         let mut door = Door::new(image, "input=edit change=finish", "");
         let old = door.display();
@@ -389,10 +410,7 @@ fn a_rebuilt_field_opens_from_its_own_display() {
             (shown.field.node, shown.field.generation),
             (old.field.node, old.field.generation)
         );
-        assert_eq!(
-            door.observe(shown.value("B"), "B", false),
-            Verdict::Accepted
-        );
+        assert_eq!(door.complete(shown, "B", "B"), Verdict::Accepted);
         assert_eq!(door.state(), ["\"B\"", "\"\"", "1", "0"]);
     }
 }
@@ -405,17 +423,15 @@ fn completed_value_runs_only_the_selected_reader() {
         assert_eq!(door.text(shown, "B"), Verdict::Accepted);
         assert_eq!(door.state(), ["\"B\"", "\"\"", "1", "0"]);
         let shown = door.display();
-        assert_eq!(
-            door.observe(shown.value("B"), "B", false),
-            Verdict::Accepted
-        );
+        let record = door.post_completion(shown, "start", "B", true, false);
+        assert_eq!(door.run(), Verdict::Accepted);
         assert_eq!(door.state(), ["\"B\"", "\"B\"", "1", "1"]);
         let turn = door.core().turns(0).pop().unwrap();
         assert_eq!(
             turn.cause,
             Cause::Event(Event::Observed {
-                record: shown.value("B"),
-                value: b"B".to_vec(),
+                record,
+                value: b"startB".to_vec(),
             })
         );
     }
@@ -430,45 +446,33 @@ fn completed_value_runs_only_the_selected_reader() {
     ] {
         let mut door = Door::new(false, readers, "");
         let shown = door.display();
-        assert_eq!(
-            door.observe(shown.value("B"), "B", false),
-            verdict,
-            "{readers}"
-        );
+        assert_eq!(door.complete(shown, "start", "B"), verdict, "{readers}");
         assert_eq!(door.state(), state, "{readers}");
     }
     for readers in ["input=edit", ""] {
         // A neighbouring field selects Change for this publication.
         let mut door = Door::with_fields(true, readers, "", 1);
         let shown = door.display();
-        assert_eq!(door.observe(shown.value("B"), "B", false), Verdict::Dropped);
+        assert_eq!(door.complete(shown, "start", "B"), Verdict::Dropped);
         assert_eq!(door.state(), ["\"start\"", "\"\"", "0", "0"]);
     }
 }
 
 #[test]
-fn unchanged_value_and_repeated_completion_never_dispatch_change() {
+fn unchanged_edits_and_return_after_blur_add_no_change() {
     for image in [false, true] {
         let mut door = Door::new(image, "input=edit change=finish", "");
         let shown = door.display();
-        assert_eq!(
-            door.observe(shown.value("start"), "start", false),
-            Verdict::Accepted
-        );
+        assert_eq!(door.complete(shown, "start", "start"), Verdict::Accepted);
         assert_eq!(door.state(), ["\"start\"", "\"\"", "0", "0"]);
         assert_eq!(door.text(shown, "B"), Verdict::Accepted);
         assert_eq!(door.text(shown, "start"), Verdict::Accepted);
-        assert_eq!(
-            door.observe(shown.value("start"), "start", false),
-            Verdict::Accepted
-        );
+        assert_eq!(door.complete(shown, "start", "start"), Verdict::Accepted);
         assert_eq!(door.state(), ["\"start\"", "\"\"", "2", "0"]);
         assert_eq!(door.text(shown, "B"), Verdict::Accepted);
         let shown = door.display();
-        let mut record = shown.value("B");
-        assert_eq!(door.observe(record, "B", false), Verdict::Accepted);
-        record.interaction += 1;
-        assert_eq!(door.observe(record, "B", false), Verdict::Accepted);
+        assert_eq!(door.complete(shown, "start", "B"), Verdict::Accepted);
+        assert_eq!(door.complete(shown, "B", "B"), Verdict::Accepted);
         assert_eq!(door.state(), ["\"B\"", "\"B\"", "3", "1"]);
     }
 }
@@ -480,7 +484,7 @@ fn field_completion_refuses_foreign_stale_and_retired_targets() {
         let foreign = other.display();
         let mut door = Door::new(image, "change=finish", "");
         let shown = door.display();
-        let record = shown.value("B");
+        let record = shown.completion("start", "B");
         let stale = Observation {
             generation: record.generation - 1,
             ..record
@@ -489,30 +493,27 @@ fn field_completion_refuses_foreign_stale_and_retired_targets() {
             node_generation: record.node_generation + 1,
             ..record
         };
-        for invalid in [foreign.value("B"), stale, rebound] {
-            assert_eq!(door.observe(invalid, "B", false), Verdict::Dropped);
+        for invalid in [foreign.completion("start", "B"), stale, rebound] {
+            assert_eq!(door.observe(invalid, "startB", false), Verdict::Dropped);
         }
         door.press("hide");
-        assert_eq!(door.observe(record, "B", false), Verdict::Dropped);
+        assert_eq!(door.observe(record, "startB", false), Verdict::Dropped);
         let removal = door.take();
         door.acknowledge(removal);
-        assert_eq!(door.observe(record, "B", false), Verdict::Dropped);
+        assert_eq!(door.observe(record, "startB", false), Verdict::Dropped);
         assert_eq!(door.state(), ["\"start\"", "\"\"", "0", "0"]);
     }
 }
 
 #[test]
-fn field_completion_uses_the_displayed_edit_baseline() {
+fn field_completion_can_use_a_baseline_older_than_the_acknowledged_display() {
     for image in [false, true] {
         let mut door = Door::new(image, "input=edit change=finish", "");
         let shown = door.display();
         door.press("set");
         assert_eq!(door.text(shown, "B"), Verdict::Accepted);
         let shown = door.display();
-        assert_eq!(
-            door.observe(shown.value("B"), "B", false),
-            Verdict::Accepted
-        );
+        assert_eq!(door.complete(shown, "start", "B"), Verdict::Accepted);
         assert_eq!(door.state(), ["\"B\"", "\"B\"", "1", "1"]);
     }
 }
@@ -525,21 +526,21 @@ fn unacknowledged_invalid_and_aborted_completions_leave_the_edit_available() {
         assert_eq!(door.text(shown, "B"), Verdict::Accepted);
         let pending = door.take();
         let shown = door.shown(pending, "field");
-        let record = shown.value("B");
-        assert_eq!(door.observe(record, "B", false), Verdict::Dropped);
+        let record = shown.completion("start", "B");
+        assert_eq!(door.observe(record, "startB", false), Verdict::Dropped);
         door.acknowledge(pending);
         let invalid = Observation {
-            value_offset: 1,
+            value_offset: 6,
             ..record
         };
-        assert_eq!(door.observe(invalid, "B", false), Verdict::Dropped);
+        assert_eq!(door.observe(invalid, "startB", false), Verdict::Dropped);
         let before = door.core().turns(0).len();
-        door.post(record, "B", false);
+        door.post(record, "startB", false);
         drop(door.core().take_posted().unwrap());
         assert_eq!(door.run(), Verdict::Idle);
         assert_eq!(door.core().turns(0).len(), before);
         assert_eq!(door.state(), ["\"B\"", "\"\"", "1", "0"]);
-        assert_eq!(door.observe(record, "B", false), Verdict::Accepted);
+        assert_eq!(door.observe(record, "startB", false), Verdict::Accepted);
         assert_eq!(door.state(), ["\"B\"", "\"B\"", "1", "1"]);
     }
 }
@@ -593,14 +594,9 @@ fn completion_work(seed: bool) {
             }
             let before = door.core().turns(0).len();
             let start = std::time::Instant::now();
-            let record = target.value("B");
-            assert_eq!(door.observe(record, "B", false), Verdict::Accepted);
-            let duplicate = if seed {
-                door.text(target, "B")
-            } else {
-                door.observe(record, "B", false)
-            };
-            assert_eq!(duplicate, Verdict::Accepted);
+            assert_eq!(door.complete(target, "start", "B"), Verdict::Accepted);
+            let baseline = if seed { "start" } else { "B" };
+            assert_eq!(door.complete(target, baseline, "B"), Verdict::Accepted);
             let turns = door.core().turns(before as u64);
             let changes = door.state()[3].parse::<usize>().unwrap() - retained;
             let publications = usize::from(door.publication_pending());
@@ -637,10 +633,9 @@ fn capture_privacy(lose_capture: bool) {
         door.press("reveal");
         let shown = door.display();
         for (value, secure) in [("sample-λ", true), ("public-λ", false)] {
-            assert_eq!(
-                door.observe(shown.value(value), value, secure && !lose_capture),
-                Verdict::Accepted
-            );
+            let baseline = "captured-baseline-π";
+            door.post_completion(shown, baseline, value, true, secure && !lose_capture);
+            assert_eq!(door.run(), Verdict::Accepted);
             let turn = door.core().turns(0).pop().unwrap();
             let Cause::Event(Event::Observed {
                 record,
@@ -649,18 +644,51 @@ fn capture_privacy(lose_capture: bool) {
             else {
                 panic!("expected a recorded observation");
             };
+            let payload = format!("{baseline}{value}");
+            let expected = if secure {
+                (0, 0, &[][..])
+            } else {
+                (
+                    baseline.len() as u32,
+                    value.len() as u32,
+                    payload.as_bytes(),
+                )
+            };
             assert_eq!(
-                bytes,
-                if secure { &[] } else { value.as_bytes() },
+                (record.value_offset, record.value_count, bytes.as_slice()),
+                expected,
                 "completion capture privacy"
-            );
-            assert_eq!(
-                record.value_count,
-                if secure { 0 } else { value.len() as u32 }
             );
             let write = turn.writes.iter().find(|w| w.slot == "saved").unwrap();
             assert_eq!(write.value.contains(value), !secure);
             assert_eq!(door.state()[1], format!("\"{value}\""));
+        }
+    }
+}
+
+#[test]
+fn completed_value_passes_only_its_value_range_to_change() {
+    let baseline = "start";
+    let value = "entry-λ";
+    for image in [false, true] {
+        for wrapped in [false, true] {
+            let mut door = Door::new(image, "change=finish", "");
+            let shown = door.display();
+            let record = door.post_completion(shown, baseline, value, wrapped, false);
+            assert_eq!(
+                door.run(),
+                Verdict::Accepted,
+                "image={image} wrapped={wrapped}"
+            );
+            assert_eq!(door.state()[1..], ["\"entry-λ\"", "0", "1"]);
+            let turn = door.core().turns(0).pop().unwrap();
+            assert_eq!(
+                turn.cause,
+                Cause::Event(Event::Observed {
+                    record,
+                    value: format!("{baseline}{value}").into_bytes(),
+                })
+            );
         }
     }
 }
@@ -713,18 +741,7 @@ fn delivery_privacy(image: bool, wrapped: bool, outcome: Verdict) {
         }
     }
     let sample = "late-value-λ";
-    let record = shown.value(sample);
-    if wrapped {
-        door.post(record, sample, false);
-    } else {
-        assert_eq!(
-            door.core().post(Event::Observed {
-                record,
-                value: sample.as_bytes().to_vec(),
-            }),
-            Verdict::Queued
-        );
-    }
+    door.post_completion(shown, "late-baseline-π", sample, wrapped, false);
     assert_eq!(door.run(), outcome);
     let turn = door.core().turns(0).pop().unwrap();
     assert_eq!(turn.verdict, outcome);
@@ -799,34 +816,27 @@ fn refused_change_does_not_spend_the_completion() {
         let mut door = Door::new(image, "change=finish", "");
         let shown = door.display();
         door.press("deny");
-        let record = shown.value("B");
-        assert_eq!(door.observe(record, "B", false), Verdict::CommitRefused);
+        assert_eq!(door.complete(shown, "start", "B"), Verdict::CommitRefused);
         assert_eq!(door.state(), ["\"start\"", "\"\"", "0", "0"]);
         door.press("allow");
-        assert_eq!(door.observe(record, "B", false), Verdict::Accepted);
+        assert_eq!(door.complete(shown, "start", "B"), Verdict::Accepted);
         assert_eq!(door.state(), ["\"start\"", "\"B\"", "0", "1"]);
     }
 }
 
 #[test]
-fn a_refused_completion_preserves_an_open_edit_after_the_display_changes() {
+fn a_refused_completion_can_retry_after_an_input_updates_the_display() {
     for image in [false, true] {
         let mut door = Door::new(image, "input=edit change=finish", "");
         let shown = door.display();
         assert_eq!(door.text(shown, "B"), Verdict::Accepted);
         let shown = door.display();
         door.press("deny");
-        assert_eq!(
-            door.observe(shown.value("B"), "B", false),
-            Verdict::CommitRefused
-        );
+        assert_eq!(door.complete(shown, "start", "B"), Verdict::CommitRefused);
         assert_eq!(door.state(), ["\"B\"", "\"\"", "1", "0"]);
         assert!(door.core().turns(0).last().unwrap().writes.is_empty());
         door.press("allow");
-        assert_eq!(
-            door.observe(shown.value("B"), "B", false),
-            Verdict::Accepted
-        );
+        assert_eq!(door.complete(shown, "start", "B"), Verdict::Accepted);
         assert_eq!(door.state(), ["\"B\"", "\"B\"", "1", "1"]);
     }
 }
@@ -834,44 +844,44 @@ fn a_refused_completion_preserves_an_open_edit_after_the_display_changes() {
 #[test]
 fn a_superseded_completion_holds_no_value_after_its_field_became_public() {
     for image in [false, true] {
-        let source = SOURCE
-            .replace("READERS", "change=finish")
-            .replace("TYPE", r#"type=(concealed ? "password" : "text")"#);
-        let mut door = Door::from_engine(image, engine(&source, RECEIPTS));
-        let concealed = door.display();
-        let reveal = door.node("reveal");
-        assert_eq!(
-            door.core().post(Event::Press { node: reveal }),
-            Verdict::Queued
-        );
-        let sample = "late-value-λ";
-        assert_eq!(
-            door.core().post(Event::Observed {
-                record: concealed.value(sample),
-                value: sample.as_bytes().to_vec(),
-            }),
-            Verdict::Queued
-        );
-        assert_eq!(door.run(), Verdict::Accepted);
-        let revealed = door.take();
-        door.acknowledge(revealed);
-        assert_eq!(door.run(), Verdict::Dropped, "image={image}");
-        let turn = door.core().turns(0).pop().unwrap();
-        let Cause::Event(Event::Observed { record, value }) = turn.cause else {
-            panic!("expected a recorded completion");
-        };
-        assert_eq!(
-            (record.value_count, value.as_slice()),
-            (0, &[][..]),
-            "image={image}"
-        );
-        assert!(turn.writes.is_empty());
-        assert_eq!(door.state()[1], "\"\"");
+        for wrapped in [false, true] {
+            let mut door = Door::new(
+                image,
+                "change=finish",
+                r#"type=(concealed ? "password" : "text")"#,
+            );
+            let concealed = door.display();
+            let reveal = door.node("reveal");
+            assert_eq!(
+                door.core().post(Event::Press { node: reveal }),
+                Verdict::Queued
+            );
+            door.post_completion(concealed, "late-baseline-π", "late-value-λ", wrapped, false);
+            assert_eq!(door.run(), Verdict::Accepted);
+            let revealed = door.take();
+            door.acknowledge(revealed);
+            assert_eq!(
+                door.run(),
+                Verdict::Dropped,
+                "image={image} wrapped={wrapped}"
+            );
+            let turn = door.core().turns(0).pop().unwrap();
+            let Cause::Event(Event::Observed { record, value }) = turn.cause else {
+                panic!("expected a recorded completion");
+            };
+            assert_eq!(
+                (record.value_offset, record.value_count, value.as_slice()),
+                (0, 0, &[][..]),
+                "image={image} wrapped={wrapped}"
+            );
+            assert!(turn.writes.is_empty());
+            assert_eq!(door.state()[1], "\"\"");
+        }
     }
 }
 
 #[test]
-fn a_text_edit_under_an_unacknowledged_revision_opens_the_edit() {
+fn completion_after_text_during_an_unacknowledged_revision() {
     let source = SOURCE
         .replace("READERS", "input=edit change=finish")
         .replace("TYPE", "")
@@ -886,28 +896,119 @@ fn a_text_edit_under_an_unacknowledged_revision_opens_the_edit() {
     assert_eq!(door.text(shown, "B"), Verdict::Accepted);
     door.acknowledge(unrelated);
     let edited = door.display();
-    assert_eq!(
-        door.observe(edited.value("B"), "B", false),
-        Verdict::Accepted
-    );
+    assert_eq!(door.complete(edited, "start", "B"), Verdict::Accepted);
     assert_eq!(door.state(), ["\"B\"", "\"B\"", "1", "1"]);
 }
 
 #[test]
-#[ignore = "awaits the value at the start of an edit from the host"]
-fn a_refused_first_completion_keeps_the_display_before_it() {
+fn a_refused_first_completion_retries_with_the_editors_baseline() {
     for image in [false, true] {
         let mut door = Door::new(image, "change=finish", "");
         let shown = door.display();
         door.press("deny");
-        assert_eq!(
-            door.observe(shown.value("B"), "B", false),
-            Verdict::CommitRefused
-        );
+        assert_eq!(door.complete(shown, "start", "B"), Verdict::CommitRefused);
         door.press("allow");
         door.press("set");
         let set = door.display();
-        assert_eq!(door.observe(set.value("B"), "B", false), Verdict::Accepted);
+        assert_eq!(door.complete(set, "start", "B"), Verdict::Accepted);
         assert_eq!(door.state(), ["\"B\"", "\"B\"", "0", "1"], "image={image}");
     }
+}
+
+#[test]
+fn app_write_can_replace_the_editors_baseline_without_an_extra_change() {
+    for image in [false, true] {
+        let mut door = Door::new(image, "input=edit change=finish", "");
+        let shown = door.display();
+        assert_eq!(door.text(shown, "scratch"), Verdict::Accepted);
+        door.press("set");
+        let shown = door.display();
+        assert_eq!(door.complete(shown, "B", "B"), Verdict::Accepted);
+        assert_eq!(door.state(), ["\"B\"", "\"\"", "1", "0"], "image={image}");
+    }
+}
+
+#[test]
+fn app_write_can_replace_the_editors_baseline_without_missing_a_change() {
+    for image in [false, true] {
+        let mut door = Door::new(image, "input=edit change=finish", "");
+        let shown = door.display();
+        assert_eq!(door.text(shown, "scratch"), Verdict::Accepted);
+        door.press("set");
+        let shown = door.display();
+        assert_eq!(door.complete(shown, "B", "start"), Verdict::Accepted);
+        assert_eq!(
+            door.state(),
+            ["\"B\"", "\"start\"", "1", "1"],
+            "image={image}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_editor_baseline_differs_from_the_same_value_the_app_published() {
+    for image in [false, true] {
+        let mut door = Door::new(image, "change=finish", "");
+        let shown = door.display();
+        assert_eq!(door.complete(shown, "", "start"), Verdict::Accepted);
+        assert_eq!(door.state()[1..], ["\"start\"", "0", "1"], "image={image}");
+    }
+}
+
+#[test]
+fn canonically_equivalent_editor_values_with_different_bytes_run_change() {
+    for image in [false, true] {
+        let mut door = Door::new(image, "change=finish", "");
+        let shown = door.display();
+        let value = "e\u{301}";
+        assert_eq!(door.complete(shown, "é", value), Verdict::Accepted);
+        assert_eq!(
+            door.state()[1..],
+            [format!("\"{value}\""), "0".into(), "1".into()]
+        );
+    }
+}
+
+fn malformed_completion(offset: u32, count: u32, bytes: &[u8]) {
+    for image in [false, true] {
+        for wrapped in [false, true] {
+            let mut door = Door::new(image, "change=finish", "");
+            let shown = door.display();
+            let record = Observation {
+                value_offset: offset,
+                value_count: count,
+                ..shown.value("")
+            };
+            door.post_observed(record, bytes.to_vec(), wrapped, false);
+            assert_eq!(
+                door.run(),
+                Verdict::Dropped,
+                "image={image} wrapped={wrapped}"
+            );
+            assert!(door.core().turns(0).last().unwrap().writes.is_empty());
+            assert_eq!(door.state()[1..], ["\"\"", "0", "0"]);
+        }
+    }
+}
+
+#[test]
+fn a_completion_with_trailing_bytes_is_dropped() {
+    malformed_completion(1, 1, b"aBc");
+}
+
+#[test]
+fn a_completion_with_a_non_utf8_baseline_is_dropped() {
+    malformed_completion(1, 1, b"\xffB");
+}
+
+#[test]
+fn a_completion_with_a_non_utf8_value_is_dropped() {
+    malformed_completion(1, 1, b"a\xff");
+    malformed_completion(1, 1, "λ".as_bytes());
+}
+
+#[test]
+fn a_completion_with_a_range_outside_its_bytes_is_dropped() {
+    malformed_completion(3, 0, b"aB");
+    malformed_completion(1, 2, b"aB");
 }

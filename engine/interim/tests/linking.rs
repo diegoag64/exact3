@@ -1337,7 +1337,6 @@ fn the_link_check_refuses_the_session_lifecycle_receiver() {
 
 const FIELD_OBSERVATION_CODE: &[&str] = &[
     "::field_completion::",
-    "::displayed_change",
     "::drops_superseded",
     "::dispatch_completed_observation",
     "::commit_completed_value",

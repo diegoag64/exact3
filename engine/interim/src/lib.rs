@@ -958,7 +958,7 @@ impl<S: Answering> Interim<S> {
         #[cfg(exact_native)]
         let event = match (event, self.selected_text()) {
             (Event::Text { node, text }, Some(receive)) => {
-                return receive(self, cause, node, text, shown_secure, companion);
+                return receive(self, cause, node, text, shown_secure);
             }
             (event, _) => event,
         };

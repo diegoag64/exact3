@@ -1257,7 +1257,7 @@ impl<S: Answering> exact_engine_interim::CompanionInput<S> for ImageScene {
             .is_some_and(|item| item.node.flags & required == required)
             && self.reader_target(engine, target)
     }
-    fn displayed(&self, node: Node) -> Option<exact_engine_interim::DisplayedNode<'_>> {
+    fn displayed(&self, node: Node) -> Option<exact_engine_interim::DisplayedNode> {
         let shown = self.producer.snapshot();
         let flags = shown.item(node)?.node.flags;
         let header = shown.header;
@@ -1265,9 +1265,6 @@ impl<S: Answering> exact_engine_interim::CompanionInput<S> for ImageScene {
             stamp: Acknowledgement::new(header.session, header.revision, header.generation),
             acknowledged: self.producer.inner.acknowledged_revision(),
             flags,
-            text: shown
-                .row::<scene::Text>(node)
-                .map_or("", |(_, text)| text.as_str()),
         })
     }
 }
