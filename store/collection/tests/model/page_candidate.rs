@@ -67,7 +67,7 @@ impl<S: Store> Trial<S> {
     fn send(&mut self, edits: impl IntoIterator<Item = Delta>, commit: Commit) -> ApplyReply {
         let seq = self.reference.resume(CHAT).unwrap().head + 1;
         let mut input = batch(seq, edits);
-        if seq % 3 == 0 {
+        if seq.is_multiple_of(3) {
             input.state = SourceState::Advance(Advance {
                 expected: self.reference.resume(CHAT).unwrap().tokens.clone(),
                 next: vec![seq as u8, 0, 255],
@@ -555,7 +555,10 @@ fn opaque_server_position_and_unrelated_stream_traffic_leave_a_ticket_usable() {
             seq,
             (0..1_000).map(|i| put(&format!("outside{seq}-{i}"), f64::from(i))),
         );
-        assert!(matches!(engine.apply(&input), ApplyReply::Accepted(_)));
+        assert!(matches!(
+            engine.source_grant(0).apply(&input),
+            ApplyReply::Accepted(_)
+        ));
         #[cfg(debug_assertions)]
         assert_eq!(engine.page_visits(), (0, 0));
     }
@@ -571,7 +574,7 @@ fn opaque_server_position_and_unrelated_stream_traffic_leave_a_ticket_usable() {
         engine.source_grant(1).apply(&roundtrip(&input)),
         ApplyReply::Accepted(_)
     ));
-    let ApplyReply::Accepted(ack) = engine.apply(&batch(7, [in_flight])) else {
+    let ApplyReply::Accepted(ack) = engine.source_grant(0).apply(&batch(7, [in_flight])) else {
         panic!("the in-flight stream delta must commit");
     };
     assert_eq!(ack.counts.identical, 1);
@@ -602,10 +605,10 @@ fn losing_a_posted_reply_fences_the_handle_before_recovery() {
         Err(Refusal::StaleTicket)
     );
     assert_eq!(
-        trial.engine.apply(&batch(2, [])),
+        trial.engine.source_grant(0).apply(&batch(2, [])),
         ApplyReply::Refused(Refusal::LostAuthority)
     );
-    assert_eq!(trial.engine.resume(CHAT).unwrap().head, 1);
+    assert_eq!(trial.engine.resume(CHAT), Err(Refusal::LostAuthority));
 }
 
 #[test]
@@ -814,4 +817,50 @@ fn candidate_pages_cover_every_generated_descriptor_field() {
             |store| SqliteDirectory.close(store).unwrap(),
         );
     }
+}
+
+#[test]
+fn a_batch_validates_replacements_against_staged_hole_retirement() {
+    for point_between in [false, true] {
+        let mut trial = map_trial();
+        let ticket = trial.capture(MESSAGES, all());
+        assert_eq!(ticket.captured_seq, 0);
+        let mut server = Server::default();
+        server.put("k", 1.0);
+        let page = server.page(ticket);
+        let hole = mark(Cut::Low, Cut::High, Coverage::Hole);
+        let mut edits = vec![hole.clone()];
+        if point_between {
+            edits.push(put("k", 1.0));
+        }
+        edits.push(page.clone());
+        trial.stale(edits);
+        assert_eq!(trial.engine.resume(CHAT).unwrap().head, 0);
+        assert_eq!(trial.engine.lookup(MESSAGES, &key("k")), Ok(None));
+        trial.apply([page, hole]);
+        assert_eq!(trial.engine.resume(CHAT).unwrap().head, 1);
+        assert_eq!(trial.engine.lookup(MESSAGES, &key("k")), Ok(None));
+        assert_eq!(
+            trial
+                .engine
+                .coverage(MESSAGES, &all().prefix, &Cut::Low, false),
+            Ok(Coverage::Hole)
+        );
+        trial.drain();
+    }
+}
+
+#[test]
+fn pages_hidden_by_a_sibling_hole_have_no_insertion_count() {
+    let mut trial = map_trial();
+    let ticket = trial.capture(MESSAGES, all());
+    let mut server = Server::default();
+    server.put("k", 1.0);
+    assert_eq!(
+        trial.apply([
+            server.page(ticket),
+            mark(Cut::Low, Cut::High, Coverage::Hole)
+        ]),
+        Counts::default()
+    );
 }

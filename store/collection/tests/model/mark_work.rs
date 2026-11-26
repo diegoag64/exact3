@@ -48,14 +48,14 @@ fn control(n: u32, fault: Fault) -> Result<(), &'static str> {
     let mut head = 0;
     for base in (0..n).step_by(1_000) {
         head += 1;
-        accepted(engine.apply(&batch(
+        accepted(engine.source_grant(0).apply(&batch(
             head,
             (base..(base + 1_000).min(n)).map(|i| put(&i.to_string(), f64::from(i))),
         )));
     }
     for start in [25, 50, 75] {
         head += 1;
-        accepted(engine.apply(&batch(
+        accepted(engine.source_grant(0).apply(&batch(
             head,
             [mark(
                 cut(&start.to_string(), f64::from(start)),
@@ -69,7 +69,7 @@ fn control(n: u32, fault: Fault) -> Result<(), &'static str> {
         engine.store().fault.set(Fault::WalkHole);
     }
     let start = Instant::now();
-    accepted(engine.apply(&batch(
+    accepted(engine.source_grant(0).apply(&batch(
         head + 1,
         [mark(Cut::Low, Cut::High, Coverage::Hole)],
     )));
@@ -84,15 +84,23 @@ fn control(n: u32, fault: Fault) -> Result<(), &'static str> {
         work.submitted_bytes + 2 * work.submitted + 4
     );
     hole_law(work)?;
-    accepted(engine.apply(&batch(head + 2, [put("0", 0.0)])));
-    accepted(engine.apply(&batch(
+    accepted(
+        engine
+            .source_grant(0)
+            .apply(&batch(head + 2, [put("0", 0.0)])),
+    );
+    accepted(engine.source_grant(0).apply(&batch(
         head + 3,
         [
             mark(Cut::Low, Cut::High, Coverage::Hole),
             mark(cut("10", 10.0), cut("90", 90.0), Coverage::Hole),
         ],
     )));
-    accepted(engine.apply(&batch(head + 4, [put("0", 0.0)])));
+    accepted(
+        engine
+            .source_grant(0)
+            .apply(&batch(head + 4, [put("0", 0.0)])),
+    );
     engine.store().inner().take();
     if matches!(fault, Fault::ReadRetiredPrimary) {
         engine.store().fault.set(fault);
@@ -265,16 +273,20 @@ fn at_allowance(n: u32, cursor_on_every_batch: bool) -> Result<(), &'static str>
     let mut head = 0;
     for base in (0..n).step_by(1_000) {
         head += 1;
-        accepted(engine.apply(&batch(
+        accepted(engine.source_grant(0).apply(&batch(
             head,
             (base..(base + 1_000).min(n)).map(|i| put(&i.to_string(), f64::from(i))),
         )));
     }
-    accepted(engine.apply(&batch(
+    accepted(engine.source_grant(0).apply(&batch(
         head + 1,
         [mark(Cut::Low, cut("256", 256.0), Coverage::Hole)],
     )));
-    accepted(engine.apply(&batch(head + 2, [put("0", 0.0)])));
+    accepted(
+        engine
+            .source_grant(0)
+            .apply(&batch(head + 2, [put("0", 0.0)])),
+    );
     allowance.fixed.set(true);
     engine.store().take();
     let start = Instant::now();
@@ -308,7 +320,7 @@ fn at_allowance(n: u32, cursor_on_every_batch: bool) -> Result<(), &'static str>
     assert_eq!(engine.lookup(MESSAGES, &key("255")).unwrap(), None);
     assert!(!engine.reclaim().unwrap());
     assert_eq!(engine.resume(CHAT).unwrap().head, head + 2);
-    accepted(engine.apply(&batch(
+    accepted(engine.source_grant(0).apply(&batch(
         head + 3,
         [delta(DeltaEdit::Put(message("after", 900.0)))],
     )));
@@ -341,16 +353,24 @@ fn reopen_at_each_cursor<S: Store>(
     let open = || FaultStore::new(Limited(&allowance, open()));
     let mut engine = Engine::new(&SCHEMA, open()).unwrap();
     let ids: Vec<_> = (0..8).map(|i| format!("{i}{}", "x".repeat(950))).collect();
-    accepted(engine.apply(&batch(
+    accepted(engine.source_grant(0).apply(&batch(
         1,
         ids.iter().enumerate().map(|(i, id)| put(id, i as f64)),
     )));
-    accepted(engine.apply(&batch(
+    accepted(engine.source_grant(0).apply(&batch(
         2,
         [mark(cut("interior", 5.5), Cut::High, Coverage::Loaded)],
     )));
-    accepted(engine.apply(&batch(3, [mark(Cut::Low, Cut::High, Coverage::Hole)])));
-    accepted(engine.apply(&batch(4, [put("refill", 4.5)])));
+    accepted(
+        engine
+            .source_grant(0)
+            .apply(&batch(3, [mark(Cut::Low, Cut::High, Coverage::Hole)])),
+    );
+    accepted(
+        engine
+            .source_grant(0)
+            .apply(&batch(4, [put("refill", 4.5)])),
+    );
     allowance.fixed.set(true);
     let mut owed = true;
     for _ in 0..position {

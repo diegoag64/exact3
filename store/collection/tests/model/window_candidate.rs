@@ -216,7 +216,7 @@ impl<S: Store> Trace<S> {
         let input = batch(self.head, edits);
         let expected = self.reference.apply(input.clone());
         assert!(matches!(expected, ApplyReply::Accepted(_)), "{expected:?}");
-        assert_eq!(self.engine.apply(&input), expected);
+        assert_eq!(self.engine.source_grant(0).apply(&input), expected);
     }
 
     fn begin(&mut self, span: Span) -> Ticket {
@@ -401,7 +401,9 @@ fn check_work<S: Store>(
     let at = |index| at_row(work_row(index, n, multiplier));
     let mut engine = Engine::new(&SCHEMA, Counted::new(store)).unwrap();
     assert!(matches!(
-        engine.apply(&batch(1, [mark(all(), Coverage::Loaded)])),
+        engine
+            .source_grant(0)
+            .apply(&batch(1, [mark(all(), Coverage::Loaded)])),
         ApplyReply::Accepted(_)
     ));
     let mut seq = 1;
@@ -412,7 +414,7 @@ fn check_work<S: Store>(
             (start..n.min(start + 2_000))
                 .map(|idx| delta(DeltaEdit::Put(work_row(idx, n, multiplier)))),
         );
-        let ApplyReply::Accepted(ack) = engine.apply(&input) else {
+        let ApplyReply::Accepted(ack) = engine.source_grant(0).apply(&input) else {
             panic!("fixture put was refused");
         };
         assert_eq!(ack.counts.inserted, input.deltas.len() as u32);
@@ -540,7 +542,9 @@ fn check_work<S: Store>(
 
     let far = work_row(n - 1, n, multiplier);
     assert!(matches!(
-        engine.apply(&batch(seq + 1, [delta(DeltaEdit::Put(far))])),
+        engine
+            .source_grant(0)
+            .apply(&batch(seq + 1, [delta(DeltaEdit::Put(far))])),
         ApplyReply::Accepted(_)
     ));
     engine.store().take();
@@ -557,7 +561,9 @@ fn check_work<S: Store>(
     let mut row = work_row(n / 2, n, multiplier);
     row.fields[4] = Value::Text("edit".into());
     assert!(matches!(
-        engine.apply(&batch(seq + 2, [delta(DeltaEdit::Put(row))])),
+        engine
+            .source_grant(0)
+            .apply(&batch(seq + 2, [delta(DeltaEdit::Put(row))])),
         ApplyReply::Accepted(_)
     ));
     engine.store().take();
@@ -883,10 +889,16 @@ fn window_refusal_keeps_interest_and_base() {
     let previous = snapshot(trace.engine.current(trace.lease).unwrap());
 
     let change = [delta(DeltaEdit::Remove(key("0000")))];
-    let refused = trace.engine.apply(&batch(3, change.clone()));
+    let refused = trace
+        .engine
+        .source_grant(0)
+        .apply(&batch(3, change.clone()));
     assert_eq!(refused, ApplyReply::Refused(Refusal::Gap(2)));
     trace.engine.store().store_ref().fault.set(Fault::Busy);
-    let aborted = trace.engine.apply(&batch(2, change.clone()));
+    let aborted = trace
+        .engine
+        .source_grant(0)
+        .apply(&batch(2, change.clone()));
     assert_eq!(aborted, ApplyReply::Refused(Refusal::Busy));
     assert_eq!(
         snapshot(trace.engine.current(trace.lease).unwrap()),

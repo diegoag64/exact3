@@ -1,9 +1,10 @@
 use super::run::{end, Held, Rows};
 use crate::{
     coverage::{at_encoded, cut_prefix, split_version, SpanKeys},
-    definite_refusal, point,
-    storage::{decode_cut, order_prefix, primary_from_position, primary_key, visit_order},
-    Engine,
+    storage::{
+        decode_cut, order_prefix, primary_from_position, primary_key, read_primary, visit_order,
+    },
+    store_refusal, Engine,
 };
 use exact_collection_api::*;
 use exact_store_api::{Bound, Range, Store};
@@ -22,6 +23,8 @@ pub(super) struct Side {
     pub positions: Vec<(Vec<u8>, u64)>,
     pub stop: Option<Edge>,
 }
+
+type LocatedRow = (Vec<u8>, Arc<Held>);
 
 impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
     pub fn new(engine: &'a Engine<'schema, S>, demand: &'a Demand) -> Result<Self, Refusal> {
@@ -51,7 +54,7 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
         })
     }
 
-    pub fn locate(&self, at: &Located) -> Result<Option<(Vec<u8>, Arc<Held>)>, Refusal> {
+    pub fn locate(&self, at: &Located) -> Result<Option<LocatedRow>, Refusal> {
         let key = primary_key(self.collection, &at.identity.key)?;
         let Some(record) = self.engine.lookup_record(self.collection, &key)? else {
             return Ok(None);
@@ -164,15 +167,13 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
                     false
                 },
             )
-            .map_err(definite_refusal)?;
+            .map_err(store_refusal)?;
         Ok(point?.unwrap_or(next))
     }
 
     fn gap(&self, at: &[u8], forward: bool) -> Result<Edge, Refusal> {
-        let loading =
-            self.engine
-                .tickets
-                .covers(self.collection.id, &self.keys.prefix, at, forward);
+        let tickets = self.engine.tickets.borrow();
+        let loading = tickets.covers(self.collection.id, &self.keys.prefix, at, forward);
         Ok(Edge {
             state: if loading {
                 EdgeState::Loading
@@ -199,19 +200,17 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
             let key = primary_from_position(self.collection, &position)?;
             missing.push((position, generation, key));
         }
-        let mut records = point::Rows::new();
-        point::gather(
-            &self.engine.store,
-            &mut records,
-            missing
-                .iter()
-                .map(|(_, _, key)| (key.as_slice(), self.collection)),
-        )?;
-        for (position, generation, key) in missing {
-            let record = records
-                .remove(&key)
-                .flatten()
-                .ok_or(Refusal::DamagedStore)?;
+        if missing.is_empty() {
+            return Ok(rows);
+        }
+        let keys: Vec<_> = missing.iter().map(|(_, _, key)| key.as_slice()).collect();
+        let records = self.engine.store.get_many(&keys).map_err(store_refusal)?;
+        if records.len() != missing.len() {
+            return Err(Refusal::DamagedStore);
+        }
+        for ((position, generation, key), value) in missing.into_iter().zip(records) {
+            let record =
+                read_primary(self.collection, &key, value)?.ok_or(Refusal::DamagedStore)?;
             if record.generation != generation || self.position(&record.position)? != position {
                 return Err(Refusal::DamagedStore);
             }

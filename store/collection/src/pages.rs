@@ -1,15 +1,15 @@
 use crate::{
     coverage::{self, Marks, SpanKeys},
-    point::{self, Point, Rows, Writes},
+    point::{self, Point, PutEffect, Rows, Writes},
     reclaim::Jobs,
     storage::{order_key, order_prefix, primary_from_position, visit_order},
     tickets::{TicketEdits, Tickets},
 };
 use exact_collection_api::{
-    Batch, Collection, Counts, Coverage, DeltaEdit, Descriptor, Page, Refusal,
+    Batch, Collection, Counts, Coverage, DeltaEdit, Descriptor, Page, Position, Refusal, Row,
 };
 use exact_store_api::{Bound, Range, Store};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub(crate) struct Apply<'a, S> {
     store: &'a S,
@@ -19,12 +19,13 @@ pub(crate) struct Apply<'a, S> {
     pub(crate) marks: Marks,
     pub(crate) counts: Counts,
     pub(crate) has_hole: bool,
+    puts: Vec<(&'a Collection<'a>, Position, PutEffect)>,
     rows: Rows,
 }
 
 impl<'a, S: Store> Apply<'a, S> {
     pub(crate) fn stage(
-        schema: &Descriptor<'_>,
+        schema: &'a Descriptor<'a>,
         store: &'a S,
         jobs: &'a Jobs,
         tickets: &'a Tickets,
@@ -32,7 +33,6 @@ impl<'a, S: Store> Apply<'a, S> {
         input: &Batch,
         writes: &mut Writes,
     ) -> Result<Self, Refusal> {
-        let points = point::points(schema, input)?;
         let mut stage = Self {
             store,
             jobs,
@@ -41,44 +41,34 @@ impl<'a, S: Store> Apply<'a, S> {
             marks: Marks::default(),
             counts: Counts::default(),
             has_hole: false,
+            puts: Vec::new(),
             rows: Rows::new(),
         };
-        point::gather(
-            store,
-            &mut stage.rows,
-            points.iter().map(|p| (p.key.as_slice(), p.collection)),
-        )?;
-        if input
-            .deltas
-            .iter()
-            .any(|delta| matches!(delta.edit, DeltaEdit::Replace(_)))
-        {
-            writes.orders = Some(BTreeSet::new());
-        }
-        let mut points = points.into_iter();
         for delta in &input.deltas {
+            writes.visit()?;
+            let collection = schema
+                .bound(input.source, delta.collection)
+                .map_err(|_| Refusal::WrongCollection)?;
             match &delta.edit {
-                DeltaEdit::Put(_) | DeltaEdit::Remove(_) => {
-                    let point = points.next().expect("validated point");
-                    if point.put.is_none() {
-                        stage.ticket_edits.record(
-                            tickets,
-                            delta.collection,
-                            point.key.clone(),
-                            input.seq,
-                        );
-                    }
+                DeltaEdit::Put(row) => {
+                    stage.point(put(collection, row, writes)?, input.seq, writes)?
+                }
+                DeltaEdit::Remove(key) => {
+                    let point = Point::remove(collection, key)?;
+                    stage.ticket_edits.record(
+                        tickets,
+                        delta.collection,
+                        point.key.clone(),
+                        input.seq,
+                    );
                     stage.point(point, input.seq, writes)?;
                 }
                 DeltaEdit::Mark(mark) => {
-                    let collection = schema
-                        .bound(input.source, delta.collection)
-                        .map_err(|_| Refusal::WrongCollection)?;
                     let span = SpanKeys::new(collection, &mark.span)?;
                     let hole = mark.coverage == Coverage::Hole;
                     stage
                         .ticket_edits
-                        .retire(tickets, delta.collection, (!hole).then_some(&span));
+                        .retire(delta.collection, (!hole).then_some(&span));
                     stage.marks.stage(
                         store,
                         jobs,
@@ -86,13 +76,11 @@ impl<'a, S: Store> Apply<'a, S> {
                         span,
                         mark.coverage.clone(),
                         None,
+                        writes,
                     )?;
                     stage.has_hole |= hole;
                 }
                 DeltaEdit::Replace(page) => {
-                    let collection = schema
-                        .bound(input.source, delta.collection)
-                        .map_err(|_| Refusal::WrongCollection)?;
                     if page.ticket.collection != delta.collection
                         || page.ticket.source != input.source
                     {
@@ -103,31 +91,59 @@ impl<'a, S: Store> Apply<'a, S> {
                 }
             }
         }
+        for (collection, position, effect) in stage.puts.drain(..) {
+            if !stage.has_hole || !stage.marks.hides(collection, &position) {
+                effect.add(&mut stage.counts);
+            }
+        }
         Ok(stage)
     }
 
-    fn point(&mut self, point: Point<'_>, stamp: u64, writes: &mut Writes) -> Result<(), Refusal> {
-        point.apply(
+    fn point(
+        &mut self,
+        point: Point<'a, '_>,
+        stamp: u64,
+        writes: &mut Writes,
+    ) -> Result<(), Refusal> {
+        let collection = point.collection;
+        if let Some((position, effect)) = point.apply(
             self.store,
             self.jobs,
             stamp,
             &mut self.rows,
             writes,
             &mut self.counts,
-        )
+        )? {
+            self.puts.push((collection, position, effect));
+        }
+        Ok(())
     }
 
     fn replace(
         &mut self,
-        collection: &Collection<'_>,
+        collection: &'a Collection<'a>,
         page: &Page,
         writes: &mut Writes,
     ) -> Result<(), Refusal> {
         let ticket = &page.ticket;
         let span = SpanKeys::new(collection, &ticket.span)?;
+        self.ticket_edits.retire(collection.id, Some(&span));
+        let hi = span.hi.clone();
+        let prefix = span.prefix.clone();
+        let mut runs = Vec::new();
+        self.marks.stage(
+            self.store,
+            self.jobs,
+            collection,
+            span.clone(),
+            Coverage::Loaded,
+            Some(&mut runs),
+            writes,
+        )?;
         let mut supplied = BTreeSet::new();
-        let mut points = Vec::new();
+        let capture = ticket.captured_seq;
         for row in &page.rows {
+            writes.visit()?;
             let point = Point::put(collection, row)?;
             let (_, position) = point.put.as_ref().expect("page put");
             let at = collection
@@ -140,71 +156,8 @@ impl<'a, S: Store> Apply<'a, S> {
             {
                 return Err(Refusal::WrongPage);
             }
-            points.push(point);
-        }
-        self.ticket_edits
-            .retire(self.tickets, collection.id, Some(&span));
-        let hi = span.hi.clone();
-        let prefix = span.prefix.clone();
-        let mut runs = Vec::new();
-        self.marks.stage(
-            self.store,
-            self.jobs,
-            collection,
-            span,
-            Coverage::Loaded,
-            Some(&mut runs),
-        )?;
-        let mut old = BTreeMap::<_, Vec<_>>::new();
-        for (i, (lo, generation)) in runs.iter().enumerate() {
-            let hi = runs.get(i + 1).map_or(&hi, |(cut, _)| cut);
-            let prefix = order_prefix(collection.id, &prefix, *generation);
-            let lower = [prefix.as_slice(), lo].concat();
-            let upper = [prefix.as_slice(), hi].concat();
-            let bounds = (
-                Bound::Included(lower.as_slice()),
-                Bound::Excluded(upper.as_slice()),
-            );
-            let mut record = |key: &[u8]| {
-                let position = key
-                    .strip_prefix(prefix.as_slice())
-                    .ok_or(Refusal::DamagedStore)?;
-                let key_bytes = primary_from_position(collection, position)?;
-                if !supplied.contains(&key_bytes) {
-                    old.entry(key_bytes).or_default().push(key.to_vec());
-                }
-                Ok::<_, Refusal>(())
-            };
-            visit_order(
-                self.store,
-                Range {
-                    lo: bounds.0,
-                    hi: bounds.1,
-                    limit: usize::MAX,
-                    reverse: false,
-                },
-                &mut record,
-            )?;
-            for key in writes
-                .orders
-                .as_ref()
-                .expect("page order overlay")
-                .range::<[u8], _>(bounds)
-            {
-                record(key)?;
-            }
-        }
-        point::gather(
-            self.store,
-            &mut self.rows,
-            points
-                .iter()
-                .map(|p| (p.key.as_slice(), collection))
-                .chain(old.keys().map(|key| (key.as_slice(), collection))),
-        )?;
-        let capture = ticket.captured_seq;
-        for point in points {
-            let newer_live = match self.rows[&point.key].as_ref() {
+            let old = point::gather(self.store, &mut self.rows, collection, &point.key)?;
+            let newer_live = match old {
                 Some(row) if row.stamp > capture => {
                     coverage::at_row(self.store, self.jobs, collection, &row.position)?
                         == row.generation
@@ -216,28 +169,86 @@ impl<'a, S: Store> Apply<'a, S> {
                     .ticket_edits
                     .protected(self.tickets, collection.id, &point.key, capture)
             {
+                check_payload(row, writes)?;
                 self.point(point, capture, writes)?;
             }
         }
-        for (key, orders) in old {
-            if let Some(row) = &self.rows[&key] {
-                let order = order_key(collection, &row.position, row.generation)
-                    .map_err(|_| Refusal::DamagedStore)?;
-                if row.stamp <= capture && orders.contains(&order) {
-                    self.ticket_edits
-                        .record(self.tickets, collection.id, key.clone(), capture);
-                    self.point(
-                        Point {
-                            collection,
-                            key,
-                            put: None,
-                        },
-                        capture,
-                        writes,
-                    )?;
+        for (i, (lo, generation)) in runs.iter().enumerate() {
+            let hi = runs.get(i + 1).map_or(&hi, |(cut, _)| cut);
+            let prefix = order_prefix(collection.id, &prefix, *generation);
+            let lower = [prefix.as_slice(), lo].concat();
+            let upper = [prefix.as_slice(), hi].concat();
+            let bounds = (
+                Bound::Included(lower.as_slice()),
+                Bound::Excluded(upper.as_slice()),
+            );
+            let staged = writes.orders(bounds);
+            let store = self.store;
+            let mut omit = |order: &[u8]| {
+                writes.visit()?;
+                let position = order
+                    .strip_prefix(prefix.as_slice())
+                    .ok_or(Refusal::DamagedStore)?;
+                let key = primary_from_position(collection, position)?;
+                if supplied.contains(&key) {
+                    return Ok(());
                 }
+                if let Some(row) = point::gather(self.store, &mut self.rows, collection, &key)? {
+                    let current = order_key(collection, &row.position, row.generation)
+                        .map_err(|_| Refusal::DamagedStore)?;
+                    if row.stamp <= capture && order == current {
+                        self.ticket_edits
+                            .record(self.tickets, collection.id, key.clone(), capture);
+                        self.point(
+                            Point {
+                                collection,
+                                key,
+                                put: None,
+                            },
+                            capture,
+                            writes,
+                        )?;
+                    }
+                }
+                Ok(())
+            };
+            visit_order(
+                store,
+                Range {
+                    lo: bounds.0,
+                    hi: bounds.1,
+                    limit: usize::MAX,
+                    reverse: false,
+                },
+                &mut omit,
+            )?;
+            for order in staged {
+                omit(&order)?;
             }
         }
         Ok(())
     }
+}
+
+fn put<'a, 'row>(
+    collection: &'a Collection<'a>,
+    row: &'row Row,
+    writes: &Writes,
+) -> Result<Point<'a, 'row>, Refusal> {
+    check_payload(row, writes)?;
+    Point::put(collection, row)
+}
+
+fn check_payload(row: &Row, writes: &Writes) -> Result<(), Refusal> {
+    use exact_collection_api::Value;
+    writes.payload(
+        row.fields
+            .iter()
+            .map(|field| match field {
+                Value::Bytes(bytes) => bytes.len(),
+                Value::Text(text) => text.len(),
+                _ => 0,
+            })
+            .sum(),
+    )
 }

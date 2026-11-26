@@ -68,12 +68,12 @@ fn compare<S: Store>(
                 };
                 let expected = reference.apply_with(batch.clone(), commit);
                 let actual = match commit {
-                    Commit::Accept => candidate.apply(&batch),
+                    Commit::Accept => candidate.source_grant(0).apply(&batch),
                     // A host that aborts before posting leaves the engine untouched.
                     Commit::Abort => ApplyReply::Refused(Refusal::Aborted),
                     Commit::Busy => {
                         candidate.store().fault.set(Fault::Busy);
-                        candidate.apply(&batch)
+                        candidate.source_grant(0).apply(&batch)
                     }
                     Commit::LoseReply { .. } | Commit::HostFailure { .. } => {
                         unreachable!("point schedule has no lost reply")

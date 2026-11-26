@@ -20,7 +20,10 @@ fn abandoning_a_prepared_successor_preserves_every_record() {
             delta(DeltaEdit::Put(message("move", 0.0))),
         ],
     );
-    assert!(matches!(engine.apply(&initial), ApplyReply::Accepted(_)));
+    assert!(matches!(
+        engine.source_grant(0).apply(&initial),
+        ApplyReply::Accepted(_)
+    ));
     let mut input = batch(
         2,
         [
@@ -53,7 +56,7 @@ fn abandoning_a_prepared_successor_preserves_every_record() {
         entries
     };
     let before = read(engine.store());
-    let Prepared::Commit(staged, _, _, _) = engine.prepare(0, &input).unwrap() else {
+    let Prepared::Commit(staged, _, _, _) = engine.prepare(0, &input, None).unwrap() else {
         panic!("successor was not prepared")
     };
     assert_eq!(staged.entries().count(), 9);
@@ -62,7 +65,10 @@ fn abandoning_a_prepared_successor_preserves_every_record() {
     let mut engine = Engine::new(&SCHEMA, open()).unwrap();
     assert_eq!(read(engine.store()), before);
     input.deltas.clear();
-    assert!(matches!(engine.apply(&input), ApplyReply::Accepted(_)));
+    assert!(matches!(
+        engine.source_grant(0).apply(&input),
+        ApplyReply::Accepted(_)
+    ));
     assert_eq!(
         engine.resume(CHAT).unwrap(),
         Resume {
@@ -82,7 +88,9 @@ fn abandoning_prepared_marks_preserves_coverage_jobs_and_counter() {
     let mut engine = Engine::new(&SCHEMA, open()).unwrap();
     let row = message("existing", 0.0);
     assert!(matches!(
-        engine.apply(&batch(1, [delta(DeltaEdit::Put(row.clone()))])),
+        engine
+            .source_grant(0)
+            .apply(&batch(1, [delta(DeltaEdit::Put(row.clone()))])),
         ApplyReply::Accepted(_)
     ));
     let hole = delta(DeltaEdit::Mark(Mark {
@@ -90,7 +98,7 @@ fn abandoning_prepared_marks_preserves_coverage_jobs_and_counter() {
         coverage: Coverage::Hole,
     }));
     let input = batch(2, [hole.clone(), hole]);
-    let Prepared::Commit(staged, _, jobs, _) = engine.prepare(0, &input).unwrap() else {
+    let Prepared::Commit(staged, _, jobs, _) = engine.prepare(0, &input, None).unwrap() else {
         panic!("mark successor was not prepared");
     };
     assert_eq!(staged.entries().count(), 8);
@@ -110,7 +118,10 @@ fn abandoning_prepared_marks_preserves_coverage_jobs_and_counter() {
         engine.lookup(MESSAGES, &key("existing")).unwrap(),
         Some(row)
     );
-    assert!(matches!(engine.apply(&input), ApplyReply::Accepted(_)));
+    assert!(matches!(
+        engine.source_grant(0).apply(&input),
+        ApplyReply::Accepted(_)
+    ));
     assert_eq!(
         engine.jobs[&MESSAGES].keys().copied().collect::<Vec<_>>(),
         [1, 2]
@@ -129,7 +140,9 @@ fn abandoning_a_prepared_page_preserves_tickets_remove_stamps_and_rows() {
     let ticket = engine.source_grant(1).begin_page(MESSAGES, all()).unwrap();
     let absent = |id| delta(DeltaEdit::Remove(key(id)));
     assert!(matches!(
-        engine.apply(&batch(1, [absent("committed")])),
+        engine
+            .source_grant(0)
+            .apply(&batch(1, [absent("committed")])),
         ApplyReply::Accepted(_)
     ));
     let fill = delta(DeltaEdit::Replace(Page {
@@ -138,7 +151,7 @@ fn abandoning_a_prepared_page_preserves_tickets_remove_stamps_and_rows() {
         rows: vec![message("committed", 0.0), message("aborted", 1.0)],
     }));
     let input = batch(2, [absent("aborted"), fill.clone()]);
-    let prepared = engine.prepare(1, &input).unwrap();
+    let prepared = engine.prepare(1, &input, None).unwrap();
     assert!(matches!(prepared, Prepared::Commit(..)));
     drop(prepared);
     assert_eq!(engine.resume(CHAT).unwrap().head, 1);

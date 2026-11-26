@@ -6,9 +6,8 @@ pub(crate) use job::{load, Job, Jobs};
 
 use crate::{
     coverage::{cut_prefix, split_version, Cover},
-    definite_refusal,
     storage::{order_prefix, primary_from_position},
-    Engine,
+    store_refusal, Engine,
 };
 use exact_collection_api::{Collection, CollectionId, Refusal};
 use exact_store_api::{Batch, Bound, Durability, Operation, Range, Store, ENTRY_HEADER_BYTES};
@@ -22,7 +21,7 @@ const LOG_RECORD_HEADER: usize = 32;
 impl<S: Store> Engine<'_, S> {
     /// Runs one owed slice. True means another slice remains.
     pub fn reclaim(&mut self) -> Result<bool, Refusal> {
-        if self.uncertain {
+        if self.uncertain.get() {
             return Err(Refusal::LostAuthority);
         }
         let Some((generation, id, job)) = self
@@ -37,7 +36,7 @@ impl<S: Store> Engine<'_, S> {
             .schema
             .collection(id)
             .map_err(|_| Refusal::DamagedStore)?;
-        let plan = Slice::plan(&self.store, collection, generation, job)?;
+        let plan = self.fence(Slice::plan(&self.store, collection, generation, job))?;
         let mut next = job.clone();
         next.cursor = plan.cursor;
         let progress = (!plan.complete)
@@ -218,7 +217,7 @@ impl Slice {
                     !blocked
                 },
             )
-            .map_err(definite_refusal)?;
+            .map_err(store_refusal)?;
         Ok(!blocked && self.visits < SLICE_ENTRIES)
     }
 
@@ -334,7 +333,7 @@ impl Slice {
                     error.is_none() && !blocked
                 },
             )
-            .map_err(definite_refusal)?;
+            .map_err(store_refusal)?;
         if let Some(error) = error {
             return Err(error);
         }
@@ -342,11 +341,9 @@ impl Slice {
     }
 }
 
-fn first(
-    store: &impl Store,
-    lo: Bound<&[u8]>,
-    hi: &[u8],
-) -> Result<Option<(Vec<u8>, Vec<u8>)>, Refusal> {
+type Entry = (Vec<u8>, Vec<u8>);
+
+fn first(store: &impl Store, lo: Bound<&[u8]>, hi: &[u8]) -> Result<Option<Entry>, Refusal> {
     let mut found = None;
     store
         .range(
@@ -361,11 +358,10 @@ fn first(
                 false
             },
         )
-        .map_err(definite_refusal)?;
+        .map_err(store_refusal)?;
     Ok(found)
 }
 
 fn deletions(keys: &[Vec<u8>], progress: Option<Operation>) -> Result<Batch, Refusal> {
-    Batch::new(keys.iter().cloned().map(Operation::Delete).chain(progress))
-        .map_err(definite_refusal)
+    Batch::new(keys.iter().cloned().map(Operation::Delete).chain(progress)).map_err(store_refusal)
 }

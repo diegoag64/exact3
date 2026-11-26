@@ -1,4 +1,4 @@
-use crate::coverage::SpanKeys;
+use crate::coverage::{SpanKeys, Spans};
 use exact_collection_api::{CollectionId, Refusal, Ticket};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,6 +19,7 @@ struct Book {
 
 type Live = BTreeMap<u64, (Ticket, SpanKeys)>;
 type Removals = BTreeMap<Vec<u8>, u64>;
+type Stamps = BTreeMap<Vec<u8>, (u64, Option<u64>)>;
 
 impl Book {
     fn prune(&mut self) {
@@ -58,6 +59,13 @@ impl Tickets {
         mut ticket: Ticket,
         keys: SpanKeys,
     ) -> Result<Ticket, Refusal> {
+        if self
+            .books
+            .get(&ticket.collection)
+            .is_some_and(|book| book.live.len() == 64)
+        {
+            return Err(Refusal::TooManyTickets);
+        }
         self.nonce = self.nonce.checked_add(1).ok_or(Refusal::Exhausted)?;
         ticket.nonce = self.nonce;
         self.books
@@ -110,66 +118,59 @@ impl Tickets {
 
 #[derive(Default)]
 pub(crate) struct TicketEdits {
-    live: BTreeMap<CollectionId, Live>,
-    removed: BTreeMap<CollectionId, BTreeMap<Vec<u8>, (u64, Option<u64>)>>,
+    retirements: BTreeMap<CollectionId, Option<Spans>>,
+    removed: BTreeMap<CollectionId, Stamps>,
 }
 
 impl TicketEdits {
-    fn live<'a>(&'a self, tickets: &'a Tickets, id: CollectionId) -> Option<&'a Live> {
-        self.live
-            .get(&id)
-            .or_else(|| tickets.books.get(&id).map(|book| &book.live))
-    }
-
     pub(crate) fn validate(
         &self,
         tickets: &Tickets,
         grant: u64,
         ticket: &Ticket,
     ) -> Result<(), Refusal> {
-        let live = self
-            .live(tickets, ticket.collection)
-            .and_then(|live| live.get(&ticket.nonce))
-            .map(|(ticket, _)| ticket);
-        if ticket.grant != grant || live != Some(ticket) {
+        let live = tickets
+            .books
+            .get(&ticket.collection)
+            .and_then(|book| book.live.get(&ticket.nonce));
+        if ticket.grant != grant
+            || !live.is_some_and(|(live, span)| {
+                live == ticket && !self.retired(ticket.collection, span)
+            })
+        {
             return Err(Refusal::StaleTicket);
         }
         Ok(())
     }
 
-    pub(crate) fn retire(&mut self, tickets: &Tickets, id: CollectionId, span: Option<&SpanKeys>) {
-        let Some(book) = tickets.books.get(&id) else {
-            return;
-        };
-        let keep = |keys: &SpanKeys| {
-            #[cfg(debug_assertions)]
-            tickets
-                .visits
-                .set((tickets.visits.get().0 + 1, tickets.visits.get().1));
-            span.is_some_and(|span| {
-                keys.prefix != span.prefix || keys.lo >= span.hi || span.lo >= keys.hi
-            })
-        };
-        match self.live.entry(id) {
-            std::collections::btree_map::Entry::Occupied(mut staged) => {
-                staged.get_mut().retain(|_, (_, keys)| keep(keys));
+    fn retired(&self, id: CollectionId, span: &SpanKeys) -> bool {
+        self.retirements
+            .get(&id)
+            .is_some_and(|spans| spans.as_ref().is_none_or(|spans| spans.intersects(span)))
+    }
+
+    pub(crate) fn retire(&mut self, id: CollectionId, span: Option<&SpanKeys>) {
+        match span {
+            None => {
+                self.retirements.insert(id, None);
             }
-            std::collections::btree_map::Entry::Vacant(staged) => {
-                staged.insert(
-                    book.live
-                        .iter()
-                        .filter(|(_, (_, keys))| keep(keys))
-                        .map(|(&nonce, live)| (nonce, live.clone()))
-                        .collect(),
-                );
+            Some(span) => {
+                if let Some(spans) = self
+                    .retirements
+                    .entry(id)
+                    .or_insert_with(|| Some(Spans::default()))
+                {
+                    spans.add(span);
+                }
             }
         }
     }
 
     pub(crate) fn record(&mut self, tickets: &Tickets, id: CollectionId, key: Vec<u8>, stamp: u64) {
-        if self
-            .live(tickets, id)
-            .and_then(oldest)
+        if tickets
+            .books
+            .get(&id)
+            .and_then(|book| oldest(&book.live))
             .is_none_or(|capture| stamp <= capture)
         {
             return;
@@ -210,10 +211,18 @@ impl TicketEdits {
     }
 
     pub(crate) fn publish(self, tickets: &mut Tickets) {
-        for (id, live) in self.live {
-            let book = tickets.books.get_mut(&id).expect("staged ticket book");
-            book.live = live;
-            book.prune();
+        for (&id, spans) in &self.retirements {
+            if let Some(book) = tickets.books.get_mut(&id) {
+                #[cfg(debug_assertions)]
+                tickets.visits.set((
+                    tickets.visits.get().0 + book.live.len(),
+                    tickets.visits.get().1,
+                ));
+                book.live.retain(|_, (_, span)| {
+                    spans.as_ref().is_some_and(|spans| !spans.intersects(span))
+                });
+                book.prune();
+            }
         }
         for (id, removes) in self.removed {
             let book = tickets.books.get_mut(&id).expect("staged remove book");

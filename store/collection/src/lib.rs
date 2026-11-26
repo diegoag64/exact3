@@ -12,10 +12,11 @@ mod tickets;
 mod window;
 
 use exact_collection_api::{
-    Ack, Advance, ApplyReply, Batch, CollectionId, Coverage, Cut, DeltaEdit, Descriptor,
-    DescriptorError, Durability, Refusal, Resume, Row, SourceId, SourceState, Span, Ticket, Value,
+    Ack, Advance, ApplyReply, Batch, CollectionId, Coverage, Cut, Descriptor, DescriptorError,
+    Durability, Refusal, Resume, Row, SourceId, SourceState, Span, Ticket, Value,
 };
 use exact_store_api::{Batch as StoreBatch, Refusal as StoreRefusal, Store};
+use std::cell::{Cell, RefCell};
 use storage::{head_key, primary_key, read_head, read_primary, state_key};
 use tickets::Tickets;
 
@@ -24,10 +25,10 @@ pub struct Engine<'a, S> {
     schema: &'a Descriptor<'a>,
     store: S,
     jobs: reclaim::Jobs,
-    tickets: Tickets,
+    tickets: RefCell<Tickets>,
     reclaim_steps: u8,
     maintenance_owed: bool,
-    uncertain: bool,
+    uncertain: Cell<bool>,
     window: window::Window,
 }
 
@@ -39,13 +40,13 @@ pub struct SourceGrant<'engine, 'schema, S> {
 
 impl<S: Store> SourceGrant<'_, '_, S> {
     pub fn begin_page(&mut self, collection: CollectionId, span: Span) -> Result<Ticket, Refusal> {
-        if self.engine.uncertain {
+        if self.engine.uncertain.get() {
             return Err(Refusal::LostAuthority);
         }
         let (descriptor, source) = self.engine.collection_source(collection)?;
         let keys = coverage::SpanKeys::new(descriptor, &span)?;
         let captured_seq = self.engine.head(source)?;
-        let ticket = self.engine.tickets.capture(
+        let ticket = self.engine.tickets.get_mut().capture(
             Ticket {
                 grant: self.grant,
                 source,
@@ -61,7 +62,7 @@ impl<S: Store> SourceGrant<'_, '_, S> {
     }
 
     pub fn cancel_page(&mut self, ticket: &Ticket) -> Result<(), Refusal> {
-        self.engine.tickets.cancel(self.grant, ticket)?;
+        self.engine.tickets.get_mut().cancel(self.grant, ticket)?;
         self.engine.view_notice(ViewNotice::Tickets);
         Ok(())
     }
@@ -72,6 +73,7 @@ impl<S: Store> SourceGrant<'_, '_, S> {
             .unwrap_or_else(ApplyReply::Refused)
     }
 
+    /// Stops when the packet or the work used to classify it exceeds the light budget.
     pub fn fits_packet(&self, input: &Batch, limit: usize) -> Result<bool, Refusal> {
         self.engine.fits_packet_for(self.grant, input, limit)
     }
@@ -101,10 +103,10 @@ impl<'a, S: Store> Engine<'a, S> {
             schema,
             store,
             jobs,
-            tickets: Tickets::default(),
+            tickets: RefCell::default(),
             reclaim_steps: 0,
             maintenance_owed: false,
-            uncertain: false,
+            uncertain: Cell::new(false),
             window: Default::default(),
         })
     }
@@ -127,24 +129,40 @@ impl<'a, S: Store> Engine<'a, S> {
 
     /// The owner stops posting under the ended grant and calls this to retire its tickets.
     pub fn end_grant(&mut self, grant: u64) {
-        self.tickets.end(grant);
+        self.tickets.get_mut().end(grant);
         self.window.end(Some(grant));
         self.view_notice(ViewNotice::Tickets);
     }
 
     /// Fence this handle after losing a posted commit reply.
     pub fn lose_reply(&mut self) {
-        self.uncertain = true;
-        self.tickets.clear();
+        self.retire_partition();
         self.window.end(None);
     }
 
+    fn fence<T>(&self, result: Result<T, Refusal>) -> Result<T, Refusal> {
+        if matches!(result, Err(Refusal::HostFailure)) {
+            self.retire_partition();
+        }
+        result
+    }
+
+    fn retire_partition(&self) {
+        self.uncertain.set(true);
+        self.tickets.borrow_mut().clear();
+    }
+
+    /// Reads the committed head and tokens. If fenced, reopen with a new engine before resuming.
     pub fn resume(&self, source: SourceId) -> Result<Resume, Refusal> {
+        if self.uncertain.get() {
+            return Err(Refusal::LostAuthority);
+        }
         self.check_source(source)?;
-        let records = self
-            .store
-            .get_many(&[&head_key(source), &state_key(source)])
-            .map_err(definite_refusal)?;
+        let records = self.fence(
+            self.store
+                .get_many(&[&head_key(source), &state_key(source)])
+                .map_err(store_refusal),
+        )?;
         let [head, state] = records.try_into().map_err(|_| Refusal::DamagedStore)?;
         if head.is_none() && state.is_some() {
             return Err(Refusal::DamagedStore);
@@ -156,7 +174,7 @@ impl<'a, S: Store> Engine<'a, S> {
     }
 
     pub fn lookup(&self, collection: CollectionId, key: &[Value]) -> Result<Option<Row>, Refusal> {
-        if self.uncertain {
+        if self.uncertain.get() {
             return Err(Refusal::LostAuthority);
         }
         let collection = self
@@ -165,7 +183,7 @@ impl<'a, S: Store> Engine<'a, S> {
             .map_err(|_| Refusal::WrongCollection)?;
         let key = primary_key(collection, key)?;
         Ok(self
-            .lookup_record(collection, &key)?
+            .fence(self.lookup_record(collection, &key))?
             .map(|record| record.body))
     }
 
@@ -174,7 +192,7 @@ impl<'a, S: Store> Engine<'a, S> {
         collection: &exact_collection_api::Collection<'_>,
         key: &[u8],
     ) -> Result<Option<storage::PrimaryRecord>, Refusal> {
-        let value = self.store.get(key).map_err(definite_refusal)?;
+        let value = self.store.get(key).map_err(store_refusal)?;
         let Some(record) = read_primary(collection, key, value)? else {
             return Ok(None);
         };
@@ -190,19 +208,26 @@ impl<'a, S: Store> Engine<'a, S> {
         cut: &Cut,
         before: bool,
     ) -> Result<Coverage, Refusal> {
-        if self.uncertain {
+        if self.uncertain.get() {
             return Err(Refusal::LostAuthority);
         }
         let collection = self
             .schema
             .collection(collection)
             .map_err(|_| Refusal::WrongCollection)?;
-        coverage::at_cut(&self.store, &self.jobs, collection, prefix, cut, before)
+        self.fence(coverage::at_cut(
+            &self.store,
+            &self.jobs,
+            collection,
+            prefix,
+            cut,
+            before,
+        ))
     }
 
     /// Evicts a span without advancing its source.
     pub fn mark_hole(&mut self, collection: CollectionId, span: &Span) -> Result<(), Refusal> {
-        if self.uncertain {
+        if self.uncertain.get() {
             return Err(Refusal::LostAuthority);
         }
         let descriptor = self
@@ -211,35 +236,31 @@ impl<'a, S: Store> Engine<'a, S> {
             .map_err(|_| Refusal::WrongCollection)?;
         let mut marks = coverage::Marks::default();
         let keys = coverage::SpanKeys::new(descriptor, span)?;
-        marks.stage(
+        let mut writes = point::Writes::new(None);
+        self.fence(marks.stage(
             &self.store,
             &self.jobs,
             descriptor,
             keys,
             Coverage::Hole,
             None,
-        )?;
+            &mut writes,
+        ))?;
         let mut tickets = tickets::TicketEdits::default();
-        tickets.retire(&self.tickets, collection, None);
-        let mut writes = point::Writes::default();
-        let jobs = marks.finish(&mut writes)?;
+        tickets.retire(collection, None);
         self.commit_marks(
-            &writes.finish_light()?,
+            &writes.finish(true)?,
             exact_store_api::Durability::Strict,
-            jobs,
+            marks.into_jobs(),
             tickets,
         )?;
         self.view_notice(ViewNotice::Mark(collection, span));
         Ok(())
     }
 
-    pub fn apply(&mut self, input: &Batch) -> ApplyReply {
-        self.source_grant(0).apply(input)
-    }
-
     /// Service debt between applies, including while no further apply is queued.
     pub fn maintain(&mut self) -> Result<(), Refusal> {
-        if self.uncertain {
+        if self.uncertain.get() {
             return Err(Refusal::LostAuthority);
         }
         if self.maintenance_owed {
@@ -249,7 +270,12 @@ impl<'a, S: Store> Engine<'a, S> {
     }
 
     fn drain_store(&mut self) -> Result<(), Refusal> {
-        while self.store.maintain().map_err(definite_refusal)? {}
+        loop {
+            let result = self.store.maintain().map_err(store_refusal);
+            if !self.fence(result)? {
+                break;
+            }
+        }
         self.maintenance_owed = false;
         Ok(())
     }
@@ -281,14 +307,14 @@ impl<'a, S: Store> Engine<'a, S> {
     }
 
     fn head(&self, source: SourceId) -> Result<u64, Refusal> {
-        read_head(
-            self.store
-                .get(&head_key(source))
-                .map_err(definite_refusal)?,
-        )
+        read_head(self.fence(self.store.get(&head_key(source)).map_err(store_refusal))?)
     }
 
-    fn begin(&self, input: &Batch) -> Result<(u64, Option<point::Writes>), Refusal> {
+    fn begin(
+        &self,
+        input: &Batch,
+        limit: Option<usize>,
+    ) -> Result<(u64, Option<point::Writes>), Refusal> {
         self.check_source(input.source)?;
         let head_key = head_key(input.source);
         let head = self.head(input.source)?;
@@ -300,71 +326,57 @@ impl<'a, S: Store> Engine<'a, S> {
             return Err(Refusal::Gap(successor));
         }
 
-        let mut writes = point::Writes::default();
-        writes.put(head_key, successor.to_be_bytes().into());
+        let mut writes = point::Writes::new(limit);
+        writes.put(head_key, successor.to_be_bytes().into())?;
         match &input.state {
             SourceState::Keep => {}
             SourceState::Advance(Advance { expected, next }) => {
                 let key = state_key(input.source);
-                let prior = self.store.get(&key).map_err(definite_refusal)?;
+                let prior = self.store.get(&key).map_err(store_refusal)?;
                 if prior.as_deref().unwrap_or_default() != expected {
                     return Err(Refusal::StatePrecondition);
                 }
-                writes.put(key, next.clone());
+                writes.payload(next.len())?;
+                writes.put(key, next.clone())?;
             }
         }
         Ok((successor, Some(writes)))
     }
 
-    /// Prices point groups up to the light limit. Span edits share the apply preparation.
-    pub fn fits_packet(&self, input: &Batch, limit: usize) -> Result<bool, Refusal> {
-        self.fits_packet_for(0, input, limit)
+    fn fits_packet_for(&self, grant: u64, input: &Batch, limit: usize) -> Result<bool, Refusal> {
+        match self.fence(self.prepare(grant, input, Some(limit))) {
+            Ok(_) => Ok(true),
+            Err(Refusal::OversizeBatch(size)) if size.limit == limit as u64 => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
-    fn fits_packet_for(&self, grant: u64, input: &Batch, limit: usize) -> Result<bool, Refusal> {
-        if self.uncertain {
+    fn prepare(
+        &self,
+        grant: u64,
+        input: &Batch,
+        limit: Option<usize>,
+    ) -> Result<Prepared, Refusal> {
+        if self.uncertain.get() {
             return Err(Refusal::LostAuthority);
         }
-        if input
-            .deltas
-            .iter()
-            .any(|delta| matches!(delta.edit, DeltaEdit::Mark(_) | DeltaEdit::Replace(_)))
-        {
-            return Ok(match self.prepare(grant, input)? {
-                Prepared::Repeated(_) => true,
-                Prepared::Commit(batch, _, _, _) => point::packet_bytes(&batch) <= limit,
-            });
-        }
-        let (_, writes) = self.begin(input)?;
-        let Some(writes) = writes else {
-            return Ok(true);
-        };
-        let bytes = point::packet_bytes(&writes.finish()?);
-        point::fits_packet(self.schema, &self.store, &self.jobs, input, limit, bytes)
-    }
-
-    fn prepare(&self, grant: u64, input: &Batch) -> Result<Prepared, Refusal> {
-        #[cfg(debug_assertions)]
-        self.tickets.visits.set((0, 0));
-        let (successor, writes) = self.begin(input)?;
+        let (successor, writes) = self.begin(input, limit)?;
         let Some(mut writes) = writes else {
             return Ok(Prepared::Repeated(successor));
         };
+        let tickets = self.tickets.borrow();
+        #[cfg(debug_assertions)]
+        tickets.visits.set((0, 0));
         let staged = pages::Apply::stage(
             self.schema,
             &self.store,
             &self.jobs,
-            &self.tickets,
+            &tickets,
             grant,
             input,
             &mut writes,
         )?;
-        let jobs = staged.marks.finish(&mut writes)?;
-        let batch = if staged.has_hole {
-            writes.finish_light()?
-        } else {
-            writes.finish()?
-        };
+        let batch = writes.finish(staged.has_hole)?;
         Ok(Prepared::Commit(
             batch,
             Ack {
@@ -372,7 +384,7 @@ impl<'a, S: Store> Engine<'a, S> {
                 seq: successor,
                 durability: input.durability.clone(),
             },
-            jobs,
+            staged.marks.into_jobs(),
             staged.ticket_edits,
         ))
     }
@@ -380,14 +392,11 @@ impl<'a, S: Store> Engine<'a, S> {
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn page_visits(&self) -> (usize, usize) {
-        self.tickets.visits.get()
+        self.tickets.borrow().visits.get()
     }
 
     fn apply_inner(&mut self, grant: u64, input: &Batch) -> Result<ApplyReply, Refusal> {
-        if self.uncertain {
-            return Err(Refusal::LostAuthority);
-        }
-        let (batch, ack, jobs, tickets) = match self.prepare(grant, input)? {
+        let (batch, ack, jobs, tickets) = match self.fence(self.prepare(grant, input, None))? {
             Prepared::Repeated(head) => return Ok(ApplyReply::Repeated(head)),
             Prepared::Commit(batch, ack, jobs, tickets) => (batch, ack, jobs, tickets),
         };
@@ -409,7 +418,7 @@ impl<'a, S: Store> Engine<'a, S> {
     ) -> Result<(), Refusal> {
         self.maintain()?;
         self.commit(batch, durability)?;
-        tickets.publish(&mut self.tickets);
+        tickets.publish(self.tickets.get_mut());
         for (id, new) in jobs {
             self.jobs.entry(id).or_default().extend(new);
         }
@@ -430,12 +439,12 @@ impl<'a, S: Store> Engine<'a, S> {
                 self.lose_reply();
                 Err(Refusal::HostFailure)
             }
-            Err(error) => Err(definite_refusal(error)),
+            Err(error) => Err(store_refusal(error)),
         }
     }
 }
 
-fn definite_refusal(error: StoreRefusal) -> Refusal {
+fn store_refusal(error: StoreRefusal) -> Refusal {
     match error {
         StoreRefusal::KeyOutOfBounds { .. } | StoreRefusal::ReservedKey => Refusal::WrongKey,
         StoreRefusal::Superseded { .. } => Refusal::LostAuthority,
@@ -444,9 +453,10 @@ fn definite_refusal(error: StoreRefusal) -> Refusal {
         StoreRefusal::NotAByteStore | StoreRefusal::UnsupportedFormat { .. } => {
             Refusal::IncompatibleStore
         }
-        StoreRefusal::BatchOutOfBounds
-        | StoreRefusal::HostFailure(_)
-        | StoreRefusal::CannotRecover(_) => Refusal::DamagedStore,
+        StoreRefusal::HostFailure(_) => Refusal::HostFailure,
+        StoreRefusal::BatchOutOfBounds | StoreRefusal::CannotRecover(_) => {
+            Refusal::IncompatibleStore
+        }
     }
 }
 

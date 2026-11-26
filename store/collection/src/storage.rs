@@ -304,6 +304,6 @@ pub(crate) fn visit_order(
             };
             result.is_ok()
         })
-        .map_err(crate::definite_refusal)?;
+        .map_err(crate::store_refusal)?;
     result
 }

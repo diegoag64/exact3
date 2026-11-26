@@ -39,10 +39,13 @@ fn control(n: u32, peer_count: usize, fault: Fault) -> Result<(), &'static str> 
         seq += 1;
         let end = (base + 1_000).min(n);
         let input = batch(seq, (base..end).map(|i| put(&i.to_string(), f64::from(i))));
-        assert_eq!(accepted(engine.apply(&input)).inserted, end - base);
+        assert_eq!(
+            accepted(engine.source_grant(0).apply(&input)).inserted,
+            end - base
+        );
     }
     seq += 1;
-    accepted(engine.apply(&batch(
+    accepted(engine.source_grant(0).apply(&batch(
         seq,
         [
             mark(cut("lo", 23.5), cut("hi", 25.5), Coverage::Hole),
@@ -72,7 +75,11 @@ fn control(n: u32, peer_count: usize, fault: Fault) -> Result<(), &'static str> 
     engine.store().inner().take();
     let start = Instant::now();
     seq += 1;
-    accepted(engine.apply(&batch(seq, [put("outside", f64::from(n) + 1.0)])));
+    accepted(
+        engine
+            .source_grant(0)
+            .apply(&batch(seq, [put("outside", f64::from(n) + 1.0)])),
+    );
     let point = engine.store().inner().take();
     #[cfg(debug_assertions)]
     assert_eq!(
@@ -164,5 +171,186 @@ fn seeded_replacement_scans_the_retained_prefix() {
         let refusal = control(n, 24, Fault::ScanPagePrefix).unwrap_err();
         assert_eq!(refusal, "replacement returned entries beyond 4+8d+8s+4b");
         println!("{refusal}");
+    }
+}
+
+fn retained(n: u32) -> Engine<'static, Counted<impl exact_store_api::Store>> {
+    let map = Directories::default();
+    let store = map.open(Path::new("probe work"), 1).unwrap();
+    let mut engine = Engine::new(&SCHEMA, Counted::new(store)).unwrap();
+    for (chunk, base) in (0..n).step_by(1_000).enumerate() {
+        let input = batch(
+            chunk as u64 + 1,
+            (base..(base + 1_000).min(n)).map(|i| put(&i.to_string(), f64::from(i))),
+        );
+        accepted(engine.source_grant(1).apply(&input));
+    }
+    engine
+}
+
+fn probe_counts(work: Work) -> Result<(), &'static str> {
+    // At most limit/8 work items. Each item uses at most four seeks or returned entries.
+    if work.seeks > 4 + 4 * (4096 / 8)
+        || work.returned > 4 + 4 * (4096 / 8)
+        || work.order_reads > 1 + 4096 / 8
+    {
+        return Err("light probe exceeded its seek or visit budget");
+    }
+    if work.commits != 0 || work.maintenance != 0 {
+        return Err("light probe wrote or maintained the store");
+    }
+    Ok(())
+}
+
+fn probe_work(n: u32, full: bool) -> Result<[(usize, usize); 3], &'static str> {
+    let mut engine = retained(n);
+    let head = engine.resume(CHAT).unwrap().head;
+    let ticket = engine.source_grant(1).begin_page(MESSAGES, all()).unwrap();
+    let cases = [
+        (
+            "page",
+            batch(
+                head + 1,
+                [delta(DeltaEdit::Replace(Page {
+                    ticket,
+                    served_position: None,
+                    rows: vec![],
+                }))],
+            ),
+        ),
+        (
+            "puts",
+            batch(
+                head + 1,
+                (0..100_000).map(|i| put(&format!("new{i:06}"), f64::from(i))),
+            ),
+        ),
+        (
+            "marks",
+            batch(
+                head + 1,
+                (0..1_000).map(|i| {
+                    mark(
+                        cut("lo", -2.0 - f64::from(i)),
+                        cut("hi", -1.5 - f64::from(i)),
+                        Coverage::Loaded,
+                    )
+                }),
+            ),
+        ),
+    ];
+    let mut counts = [(0, 0); 3];
+    for (i, (name, input)) in cases.into_iter().enumerate() {
+        engine.store().take();
+        let start = Instant::now();
+        let result = engine
+            .source_grant(1)
+            .fits_packet(&input, if full { usize::MAX } else { 4096 });
+        let work = engine.store().take();
+        println!(
+            "{n} retained, {name}: {}/{} seeks/returned, {:?}",
+            work.seeks,
+            work.returned,
+            start.elapsed()
+        );
+        probe_counts(work)?;
+        counts[i] = (work.seeks, work.returned);
+        assert_eq!(result, Ok(false));
+        assert_eq!(engine.resume(CHAT).unwrap().head, head);
+    }
+    Ok(counts)
+}
+
+#[test]
+fn light_pricing_stops_at_its_budget() {
+    assert_eq!(
+        probe_work(1_000, false).unwrap(),
+        probe_work(8_000, false).unwrap()
+    );
+}
+
+#[test]
+fn seeded_light_pricing_prepares_the_whole_page() {
+    for n in [1_000, 8_000] {
+        assert_eq!(
+            probe_work(n, true),
+            Err("light probe exceeded its seek or visit budget")
+        );
+    }
+}
+
+#[test]
+#[ignore = "hourly light pricing over a 512,000-row span"]
+fn large_light_pricing() {
+    assert_eq!(
+        probe_work(8_000, false).unwrap(),
+        probe_work(512_000, false).unwrap()
+    );
+}
+
+#[test]
+fn live_ticket_limit() {
+    for n in [1_000, 8_000] {
+        let mut engine = retained(n);
+        let mut reference = crate::reference::Reference::new(&SCHEMA, 1);
+        let tickets: Vec<_> = (0..64)
+            .map(|_| engine.source_grant(1).begin_page(MESSAGES, all()).unwrap())
+            .collect();
+        for _ in 0..64 {
+            reference.begin(MESSAGES, all()).unwrap();
+        }
+        assert_eq!(
+            engine
+                .source_grant(2)
+                .begin_page(MESSAGES, all())
+                .unwrap_err()
+                .remedy(),
+            "cancel or finish a page first"
+        );
+        assert_eq!(
+            reference.begin(MESSAGES, all()).unwrap_err().remedy(),
+            "cancel or finish a page first"
+        );
+        engine.source_grant(1).cancel_page(&tickets[0]).unwrap();
+        let spare = engine.source_grant(2).begin_page(MESSAGES, all()).unwrap();
+        engine.source_grant(2).cancel_page(&spare).unwrap();
+    }
+}
+
+#[test]
+fn marks_visit_each_live_ticket_once_per_batch() {
+    for n in [1_000, 8_000] {
+        let mut engine = retained(n);
+        let tickets: Vec<_> = (0..64)
+            .map(|_| engine.source_grant(1).begin_page(MESSAGES, all()).unwrap())
+            .collect();
+        let disjoint = Span {
+            prefix: vec![Value::Text("other".into())],
+            ..all()
+        };
+        let head = engine.resume(CHAT).unwrap().head;
+        let start = Instant::now();
+        accepted(engine.source_grant(1).apply(&batch(
+            head + 1,
+            (0..100).map(|_| {
+                delta(DeltaEdit::Mark(Mark {
+                    span: disjoint.clone(),
+                    coverage: Coverage::Loaded,
+                }))
+            }),
+        )));
+        #[cfg(debug_assertions)]
+        {
+            let (visits, _) = engine.page_visits();
+            println!(
+                "{n} retained, 100 marks and 64 live tickets: {visits} visits, {:?}",
+                start.elapsed()
+            );
+            assert_eq!(visits, 64);
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = start;
+
+        engine.source_grant(1).cancel_page(&tickets[0]).unwrap();
     }
 }

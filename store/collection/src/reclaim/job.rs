@@ -2,8 +2,8 @@
 
 use crate::{
     coverage::{number, SpanKeys},
-    definite_refusal,
     storage::family_key,
+    store_refusal,
 };
 use exact_collection_api::{CollectionId, Descriptor, Refusal, Wire};
 use exact_store_api::{Bound, Range, Store};
@@ -114,7 +114,7 @@ pub(crate) fn load(
                     }
                 },
             )
-            .map_err(|error| (id, definite_refusal(error)))?;
+            .map_err(|error| (id, store_refusal(error)))?;
         if let Some(error) = refusal {
             return Err((id, error));
         }

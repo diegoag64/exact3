@@ -91,7 +91,7 @@ impl Data {
     fn body_bytes(&self, position: usize) -> usize {
         match self.shape {
             Shape::Control => 500,
-            Shape::Large if position % 2 == 0 => 100,
+            Shape::Large if position.is_multiple_of(2) => 100,
             Shape::Large => 16 * 1024,
         }
     }
@@ -255,7 +255,7 @@ fn fill(store: impl Store, backend: Backend, data: &Data) {
             (first..end).map(|position| delta(DeltaEdit::Put(data.row(position)))),
         );
         batch.durability = exact_collection_api::Durability::Relaxed;
-        let result = engine.apply(&batch);
+        let result = engine.source_grant(0).apply(&batch);
         let ApplyReply::Accepted(ack) = result else {
             panic!("{backend:?} {} fill at {first}: {result:?}", data.label());
         };
@@ -616,7 +616,10 @@ pub fn reclaim_web() {
         fixture::batch(2, [mark]),
         fixture::batch(3, [delta(DeltaEdit::Put(refill.clone()))]),
     ] {
-        assert!(matches!(engine.apply(&batch), ApplyReply::Accepted(_)));
+        assert!(matches!(
+            engine.source_grant(0).apply(&batch),
+            ApplyReply::Accepted(_)
+        ));
     }
     let mut store = engine.into_store();
     let mut filled = 0;
@@ -686,6 +689,9 @@ pub fn reclaim_web() {
         Some(refill)
     );
     let after = fixture::batch(4, [delta(DeltaEdit::Put(fixture::message("after", 401.0)))]);
-    assert!(matches!(engine.apply(&after), ApplyReply::Accepted(_)));
+    assert!(matches!(
+        engine.source_grant(0).apply(&after),
+        ApplyReply::Accepted(_)
+    ));
     println!("native web allowance {allowance} bytes: {filled} ballast puts, delete-only ack, reopen, job removed and put accepted");
 }

@@ -1,10 +1,13 @@
 //! Flat coverage change points with the open holes overlaid in generation order.
 
+mod spans;
+pub(crate) use spans::Spans;
+
 use crate::{
-    definite_refusal,
     point::Writes,
     reclaim::{Job, Jobs},
     storage::{family_key, read_head},
+    store_refusal,
 };
 use exact_collection_api::{
     Collection, CollectionId, Coverage, Cut, Position, Refusal, Span, Value,
@@ -136,9 +139,11 @@ struct Staged {
     jobs: OpenJobs,
     points: Points,
     retired: BTreeSet<Vec<u8>>,
+    holes: Spans,
 }
 
 impl Marks {
+    #[allow(clippy::too_many_arguments)] // Coverage semantics and the write budget share one traversal.
     pub(crate) fn stage(
         &mut self,
         store: &impl Store,
@@ -147,6 +152,7 @@ impl Marks {
         span: SpanKeys,
         coverage: Coverage,
         runs: Option<&mut Vec<(Vec<u8>, u64)>>,
+        writes: &mut Writes,
     ) -> Result<(), Refusal> {
         let id = collection.id;
         let open = jobs.get(&id);
@@ -156,7 +162,7 @@ impl Marks {
             None => read_head(
                 store
                     .get(&family_key(id, 5, false))
-                    .map_err(definite_refusal)?,
+                    .map_err(store_refusal)?,
             )?,
         };
         let prefix = cut_prefix(id, &span.prefix);
@@ -168,7 +174,7 @@ impl Marks {
         let low = left.cover(id, &span.prefix, &span.lo, false)?;
         let high = left.cover(id, &span.prefix, &span.hi, false)?;
         let version = if coverage == Coverage::Hole {
-            counter.checked_add(1).ok_or(Refusal::Exhausted)?
+            counter.checked_add(1).ok_or(Refusal::GenerationExhausted)?
         } else {
             counter
         };
@@ -180,10 +186,16 @@ impl Marks {
                 generation: version,
                 loaded: false,
             };
+            writes.mark(low_key.clone(), Some(cover.encode()))?;
             staged.points.insert(low_key, cover);
-            staged.jobs.insert(version, Job::new(span, low.generation));
+            staged.holes.add(&span);
+            let job = Job::new(span, low.generation);
+            writes.mark(job.key(id, version), Some(job.encode()?))?;
+            writes.mark(family_key(id, 5, false), Some(version.to_be_bytes().into()))?;
+            staged.jobs.insert(version, job);
         } else {
-            let LoadedEdits { points, retired } = left.loaded_edits(&prefix, &span, version)?;
+            let LoadedEdits { points, retired } =
+                left.loaded_edits(&prefix, &span, version, writes)?;
             if let Some(runs) = runs {
                 runs.push((span.lo.clone(), low.generation));
                 for (key, cover) in &points {
@@ -198,42 +210,48 @@ impl Marks {
             }
             for (key, stored) in retired {
                 staged.points.remove(&key);
-                if stored {
+                if stored || staged.retired.contains(&key) {
+                    writes.mark(key.clone(), None)?;
                     staged.retired.insert(key);
+                } else {
+                    writes.forget_mark(&key);
                 }
             }
-            staged.points.extend(points);
-            staged.points.insert(
-                low_key,
-                Cover {
-                    loaded: true,
-                    ..low
-                },
-            );
+            for (key, cover) in points {
+                writes.mark(key.clone(), Some(cover.encode()))?;
+                staged.points.insert(key, cover);
+            }
+            let loaded = Cover {
+                loaded: true,
+                ..low
+            };
+            writes.mark(low_key.clone(), Some(loaded.encode()))?;
+            staged.points.insert(low_key, loaded);
         }
+        writes.mark(high_key.clone(), Some(high.encode()))?;
         staged.points.insert(high_key, high);
         staged.counter = Some(version);
         Ok(())
     }
 
-    pub(crate) fn finish(self, writes: &mut Writes) -> Result<Jobs, Refusal> {
-        let mut jobs = Jobs::new();
-        for (id, staged) in self.0 {
-            for key in staged.retired {
-                writes.delete(key);
-            }
-            for (key, cover) in staged.points {
-                writes.put(key, cover.encode());
-            }
-            if let Some((&version, _)) = staged.jobs.last_key_value() {
-                writes.put(family_key(id, 5, false), version.to_be_bytes().into());
-                for (&generation, job) in &staged.jobs {
-                    writes.put(job.key(id, generation), job.encode()?);
-                }
-                jobs.insert(id, staged.jobs);
-            }
-        }
-        Ok(jobs)
+    pub(crate) fn hides(&self, collection: &Collection<'_>, position: &Position) -> bool {
+        self.0.get(&collection.id).is_some_and(|staged| {
+            let prefix = collection
+                .prefix_key(&position.order[..collection.prefix_len])
+                .expect("validated prefix");
+            let at = collection
+                .position_key(position)
+                .expect("validated position");
+            staged.holes.contains(&prefix, &at)
+        })
+    }
+
+    pub(crate) fn into_jobs(self) -> Jobs {
+        self.0
+            .into_iter()
+            .filter(|(_, staged)| !staged.jobs.is_empty())
+            .map(|(id, staged)| (id, staged.jobs))
+            .collect()
     }
 }
 
@@ -255,13 +273,19 @@ impl<S: Store> Query<'_, S> {
         cut: &[u8],
         before: bool,
         point: Option<(u64, Cover)>,
-    ) -> Cover {
+    ) -> (Cover, bool) {
         let (version, cover) = point.unwrap_or((0, Cover::INITIAL));
         let covering = self.covering_job(prefix, cut, before, version);
-        covering.map_or(cover, |(&generation, _)| Cover {
-            generation,
-            loaded: false,
-        })
+        match covering {
+            Some((&generation, _)) => (
+                Cover {
+                    generation,
+                    loaded: false,
+                },
+                true,
+            ),
+            None => (cover, false),
+        }
     }
 
     fn covering_job(
@@ -311,7 +335,7 @@ impl<S: Store> Query<'_, S> {
                     false
                 },
             )
-            .map_err(definite_refusal)?;
+            .map_err(store_refusal)?;
         let staged = self.staged.and_then(|marks| {
             marks
                 .points
@@ -325,7 +349,7 @@ impl<S: Store> Query<'_, S> {
             (Some((key, cover)), _) => Some((split_version(&key)?.1, cover?)),
             _ => None,
         };
-        Ok(self.effective(prefix, cut, before, point))
+        Ok(self.effective(prefix, cut, before, point).0)
     }
 
     fn loaded_edits(
@@ -333,6 +357,7 @@ impl<S: Store> Query<'_, S> {
         prefix: &[u8],
         span: &SpanKeys,
         current: u64,
+        writes: &mut Writes,
     ) -> Result<LoadedEdits, Refusal> {
         let lo = [prefix, &span.lo].concat();
         let hi = versioned(&[prefix, &span.hi].concat(), u64::MAX);
@@ -350,7 +375,7 @@ impl<S: Store> Query<'_, S> {
                     limit: usize::MAX,
                     reverse: false,
                 },
-                &mut |key, value| match Cover::decode(value) {
+                &mut |key, value| match writes.visit().and_then(|()| Cover::decode(value)) {
                     Ok(cover) => {
                         by_version.insert(key.to_vec(), (cover, true));
                         true
@@ -361,13 +386,14 @@ impl<S: Store> Query<'_, S> {
                     }
                 },
             )
-            .map_err(definite_refusal)?;
+            .map_err(store_refusal)?;
         if let Some(error) = invalid {
             return Err(error);
         }
         if let Some(staged) = self.staged {
             by_version.retain(|key, _| !staged.retired.contains(key));
             for (key, &cover) in staged.points.range::<[u8], _>(bounds) {
+                writes.visit()?;
                 by_version.entry(key.clone()).or_insert((cover, false)).0 = cover;
             }
         }
@@ -376,18 +402,17 @@ impl<S: Store> Query<'_, S> {
         for (key, (cover, stored)) in by_version {
             let suffix = key.strip_prefix(prefix).ok_or(Refusal::DamagedStore)?;
             let (cut, version) = split_version(suffix)?;
-            let covering = self.covering_job(&span.prefix, cut, false, version);
+            let (cover, covered) = self.effective(&span.prefix, cut, false, Some((version, cover)));
             if span.lo.as_slice() < cut && cut < span.hi.as_slice() {
-                let generation = covering.map_or(cover.generation, |(&generation, _)| generation);
                 effective.insert(
                     versioned(&[prefix, cut].concat(), current),
                     Cover {
-                        generation,
                         loaded: true,
+                        ..cover
                     },
                 );
             }
-            if version < current && covering.is_none() {
+            if version < current && !covered {
                 retired.push((key, stored));
             }
         }

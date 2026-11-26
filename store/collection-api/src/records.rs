@@ -95,7 +95,8 @@ choice! {
         6 WrongSpan, 7 WrongPage, 8 StaleTicket, 9 StatePrecondition, 10 OversizeBatch(Size),
         11 Aborted, 12 Unposted, 13 LostAuthority, 14 Full, 15 Busy, 16 IncompatibleStore,
         17 DamagedStore, 18 Exhausted, 19 LostReply, 20 HostFailure, 21 SchemaChanged,
-        22 OversizeDemand(DemandSize), 23 LeaseExists, 24 AwaitingMarks, 25 AwaitingPages,
+        22 OversizeDemand(DemandSize), 23 LeaseExists,
+        26 GenerationExhausted, 27 TooManyTickets,
     }
 }
 
@@ -120,15 +121,15 @@ impl Refusal {
             Self::Busy => "retry after the store is available",
             Self::IncompatibleStore => "reopen with a compatible store format",
             Self::DamagedStore => "repair and reopen the store",
-            Self::Exhausted => "start a new source stream",
+            Self::Exhausted => "reopen the partition with a fresh grant",
             Self::LostReply | Self::HostFailure => {
                 "fence the old writer and recover the head and tokens before reusing a number"
             }
             Self::SchemaChanged => "refill the replica using the current shape",
             Self::OversizeDemand(_) => "ask for a smaller visible window",
             Self::LeaseExists => "close the current lease before opening another",
-            Self::AwaitingMarks => "send point edits until slice 5 adds marks",
-            Self::AwaitingPages => "send point edits until slice 6 adds pages",
+            Self::GenerationExhausted => "refill the replica into a new collection id",
+            Self::TooManyTickets => "cancel or finish a page first",
         }
     }
 }

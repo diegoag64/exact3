@@ -585,3 +585,4 @@
 {"command":"cargo test --release -p exact-collection --test acceptance window_candidate::window_work_large -- --exact --ignored --nocapture","seconds":94.73,"build_seconds":45.82,"evidence":"measured"}
 {"command":"cargo test --release -p exact-collection --test acceptance window_candidate:: -- --nocapture","seconds":0.576,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --release -p exact-collection -- --skip window_matches_candidate --skip window_candidate::","seconds":1.105,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-collection --test acceptance page_work:: -- --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}

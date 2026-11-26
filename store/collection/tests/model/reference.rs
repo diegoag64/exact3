@@ -110,6 +110,16 @@ impl<'a> Reference<'a> {
         if !valid_span(self.collection(collection)?, &span) {
             return Err(Refusal::WrongSpan);
         }
+        if self
+            .state
+            .tickets
+            .values()
+            .filter(|t| t.collection == collection)
+            .count()
+            == 64
+        {
+            return Err(Refusal::TooManyTickets);
+        }
         self.nonce = self.nonce.checked_add(1).ok_or(Refusal::Exhausted)?;
         let ticket = Ticket {
             grant: self.grant,
@@ -163,7 +173,7 @@ impl<'a> Reference<'a> {
         if batch.seq <= resume.head {
             return Ok(ApplyReply::Repeated(resume.head));
         }
-        let next = resume.head.checked_add(1).ok_or(Refusal::Exhausted)?;
+        let next = resume.head + 1;
         if batch.seq != next {
             return Err(Refusal::Gap(next));
         }
@@ -178,16 +188,32 @@ impl<'a> Reference<'a> {
         let mut counts = Counts::default();
         let mut charge = Charge::new(&batch.state);
         let mut holes = Vec::new();
+        let holes_in_batch: Vec<_> = batch
+            .deltas
+            .iter()
+            .filter_map(|delta| match &delta.edit {
+                DeltaEdit::Mark(Mark {
+                    span,
+                    coverage: Coverage::Hole,
+                }) => Some((delta.collection, span)),
+                _ => None,
+            })
+            .collect();
         for Delta { collection, edit } in &batch.deltas {
             if self.source(*collection)? != batch.source {
                 return Err(Refusal::WrongCollection);
             }
             let c = self.collection(*collection)?;
+            let hidden = |position: &Position| {
+                holes_in_batch.iter().any(|&(id, span)| {
+                    id == *collection && valid_span(c, span) && contains(c, span, position)
+                })
+            };
             let rows = state.collections.get_mut(collection).unwrap();
             match edit {
                 DeltaEdit::Put(row) => {
                     let row = attach(c, row.clone())?;
-                    put(rows, row, next, &mut counts, &mut charge)?;
+                    put(rows, row, next, &mut counts, &mut charge, &hidden)?;
                 }
                 DeltaEdit::Remove(key) => {
                     validate_key(c, key)?;
@@ -217,7 +243,7 @@ impl<'a> Reference<'a> {
                     if state.tickets.get(&t.nonce) != Some(t) || t.grant != self.grant {
                         return Err(Refusal::StaleTicket);
                     }
-                    replace(c, rows, page, &mut counts, &mut charge)?;
+                    replace(c, rows, page, &mut counts, &mut charge, &hidden)?;
                     state.tickets.retain(|_, peer| {
                         peer.collection != *collection || !intersects(c, &t.span, &peer.span)
                     });
@@ -296,6 +322,7 @@ fn put(
     seq: u64,
     counts: &mut Counts,
     charge: &mut Charge,
+    hidden: &impl Fn(&Position) -> bool,
 ) -> Result<(), Refusal> {
     let key = LogicalKey(row.at.identity.key.clone());
     let detached = rows.detached.remove(&key);
@@ -307,7 +334,11 @@ fn put(
         &row,
         old.or_else(|| detached.as_ref().map(|pos| (pos, true))),
     )?;
-    match rows.live.insert(key, (row.clone(), seq)) {
+    let old = rows.live.insert(key, (row.clone(), seq));
+    if hidden(&row.at.position) {
+        return Ok(());
+    }
+    match old {
         None => counts.inserted += 1,
         Some((old, _)) if old.at.position != row.at.position => counts.moved += 1,
         Some((old, _)) if old.row != row.row => counts.edited += 1,
@@ -340,6 +371,7 @@ fn replace(
     page: &Page,
     counts: &mut Counts,
     charge: &mut Charge,
+    hidden: &impl Fn(&Position) -> bool,
 ) -> Result<(), Refusal> {
     let Page {
         ticket,
@@ -363,7 +395,7 @@ fn replace(
         {
             continue;
         }
-        put(rows, row, capture, counts, charge)?;
+        put(rows, row, capture, counts, charge, hidden)?;
     }
     let omitted: Vec<_> = rows
         .live

@@ -21,6 +21,10 @@ pub enum Fault {
     ScanPrimary,
     ScanPagePrefix,
     Unknown(bool),
+    ReadGet,
+    ReadMany,
+    ReadRange,
+    Maintain,
     SkipMaintenance,
     WalkHole,
     ReadRetiredPrimary,
@@ -42,6 +46,15 @@ impl<S> FaultStore<S> {
             fault: Cell::new(Fault::None),
         }
     }
+    fn fail_once(&self, matches: impl FnOnce(&Fault) -> bool) -> Result<(), StoreError> {
+        let fault = self.fault.replace(Fault::None);
+        if matches(&fault) {
+            return Err(StoreError::HostFailure("injected I/O failure".into()));
+        }
+        self.fault.set(fault);
+        Ok(())
+    }
+
     pub fn inner(&self) -> &S {
         &self.inner
     }
@@ -75,10 +88,12 @@ pub fn is_order(key: &[u8]) -> bool {
 
 impl<S: Store> Store for FaultStore<S> {
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+        self.fail_once(|fault| matches!(fault, Fault::ReadGet))?;
         self.inner.get(key)
     }
 
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>, StoreError> {
+        self.fail_once(|fault| matches!(fault, Fault::ReadMany))?;
         let fault = self.fault.replace(Fault::None);
         let scan = matches!(fault, Fault::ScanPrimary);
         self.fault.set(fault);
@@ -102,6 +117,7 @@ impl<S: Store> Store for FaultStore<S> {
         range: Range<'_>,
         visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Result<(), StoreError> {
+        self.fail_once(|fault| matches!(fault, Fault::ReadRange))?;
         let fault = self.fault.replace(Fault::None);
         if matches!(fault, Fault::WalkHole) && range.reverse {
             // The actual predecessor query still runs after the gratuitous span walk.
@@ -134,17 +150,25 @@ impl<S: Store> Store for FaultStore<S> {
     }
 
     fn commit(&mut self, batch: &WriteBatch, durability: Flush) -> Result<(), StoreError> {
-        let select = |keep: &dyn Fn(&[u8], Option<&[u8]>) -> bool| {
-            WriteBatch::new(batch.entries().filter_map(|(key, value)| {
-                keep(key, value).then(|| match value {
-                    Some(value) => Operation::Put(key.to_vec(), value.to_vec()),
-                    None => Operation::Delete(key.to_vec()),
-                })
-            }))
+        type Keep<'a> = dyn Fn(&[u8], Option<&[u8]>) -> bool + 'a;
+        let select = |keep: &Keep<'_>| {
+            WriteBatch::new(
+                batch
+                    .entries()
+                    .filter(|(key, value)| keep(key, *value))
+                    .map(|(key, value)| match value {
+                        Some(value) => Operation::Put(key.to_vec(), value.to_vec()),
+                        None => Operation::Delete(key.to_vec()),
+                    }),
+            )
             .unwrap()
         };
         match self.fault.replace(Fault::None) {
             Fault::None
+            | Fault::ReadGet
+            | Fault::ReadMany
+            | Fault::ReadRange
+            | Fault::Maintain
             | Fault::ScanPrimary
             | Fault::ScanPagePrefix
             | Fault::WalkHole
@@ -251,6 +275,7 @@ impl<S: Store> Store for FaultStore<S> {
     }
 
     fn maintain(&mut self) -> Result<bool, StoreError> {
+        self.fail_once(|fault| matches!(fault, Fault::Maintain))?;
         if matches!(*self.fault.get_mut(), Fault::SkipMaintenance) {
             return Ok(false);
         }
@@ -316,11 +341,12 @@ fn check_atomic(fault: Fault, installed: bool) -> Result<(), &'static str> {
     });
     let uncertain = !matches!(fault, Fault::None);
     engine.store().fault.set(fault);
-    let reply = engine.apply(&input);
+    let reply = engine.source_grant(0).apply(&input);
     if uncertain {
         assert_eq!(reply, ApplyReply::Refused(Refusal::HostFailure));
+        assert_eq!(engine.resume(CHAT), Err(Refusal::LostAuthority));
         assert_eq!(
-            engine.apply(&input),
+            engine.source_grant(0).apply(&input),
             ApplyReply::Refused(Refusal::LostAuthority)
         );
     } else {
@@ -346,10 +372,16 @@ fn check_atomic(fault: Fault, installed: bool) -> Result<(), &'static str> {
     }
     assert_eq!(row, installed.then(|| message("a\0", 1.0)));
     if installed {
-        assert_eq!(engine.apply(&input), ApplyReply::Repeated(1));
+        assert_eq!(
+            engine.source_grant(0).apply(&input),
+            ApplyReply::Repeated(1)
+        );
     } else {
         input.deltas = vec![delta(DeltaEdit::Put(message("corrected", 0.0)))];
-        assert!(matches!(engine.apply(&input), ApplyReply::Accepted(_)));
+        assert!(matches!(
+            engine.source_grant(0).apply(&input),
+            ApplyReply::Accepted(_)
+        ));
     }
     SqliteDirectory.close(engine.into_store()).unwrap();
     Ok(())
@@ -376,7 +408,10 @@ fn check_refused_successor(fault: Fault, refusal: Refusal) -> Result<(), &'stati
     let store = dir.open(std::path::Path::new("refused"), 1).unwrap();
     let mut engine = Engine::new(&SCHEMA, FaultStore::new(store)).unwrap();
     let accepted = batch(1, [delta(DeltaEdit::Put(message("old", 0.0)))]);
-    assert!(matches!(engine.apply(&accepted), ApplyReply::Accepted(_)));
+    assert!(matches!(
+        engine.source_grant(0).apply(&accepted),
+        ApplyReply::Accepted(_)
+    ));
     audit_order(&SCHEMA, engine.store()).unwrap();
     engine.store().fault.set(fault);
     let mut rejected = batch(
@@ -390,7 +425,10 @@ fn check_refused_successor(fault: Fault, refusal: Refusal) -> Result<(), &'stati
         expected: vec![],
         next: vec![1],
     });
-    assert_eq!(engine.apply(&rejected), ApplyReply::Refused(refusal));
+    assert_eq!(
+        engine.source_grant(0).apply(&rejected),
+        ApplyReply::Refused(refusal)
+    );
     audit_order(&SCHEMA, engine.store()).unwrap();
     assert_eq!(
         engine.lookup(MESSAGES, &key("old")).unwrap(),
@@ -399,7 +437,10 @@ fn check_refused_successor(fault: Fault, refusal: Refusal) -> Result<(), &'stati
     assert_eq!(engine.lookup(MESSAGES, &key("refused")).unwrap(), None);
     let unchanged = engine.resume(CHAT).unwrap();
     let corrected = batch(2, [delta(DeltaEdit::Put(message("corrected", 0.0)))]);
-    if !matches!(engine.apply(&corrected), ApplyReply::Accepted(_)) {
+    if !matches!(
+        engine.source_grant(0).apply(&corrected),
+        ApplyReply::Accepted(_)
+    ) {
         return Err("corrected successor did not commit");
     }
     assert_eq!(
@@ -409,7 +450,10 @@ fn check_refused_successor(fault: Fault, refusal: Refusal) -> Result<(), &'stati
             tokens: vec![]
         }
     );
-    assert_eq!(engine.apply(&corrected), ApplyReply::Repeated(2));
+    assert_eq!(
+        engine.source_grant(0).apply(&corrected),
+        ApplyReply::Repeated(2)
+    );
     assert_eq!(
         engine.lookup(MESSAGES, &key("corrected")).unwrap(),
         Some(message("corrected", 0.0))
@@ -437,7 +481,7 @@ fn definite_store_refusals_preserve_the_successor_and_their_remedies() {
         ),
         (
             StoreError::CannotRecover("test damage".into()),
-            Refusal::DamagedStore,
+            Refusal::IncompatibleStore,
         ),
     ] {
         assert!(!refusal.remedy().is_empty());
@@ -458,13 +502,17 @@ fn seeded_move_leaves_old_order_entry() {
     let store = dir.open(std::path::Path::new("moved"), 1).unwrap();
     let mut engine = Engine::new(&SCHEMA, FaultStore::new(store)).unwrap();
     assert!(matches!(
-        engine.apply(&batch(1, [delta(DeltaEdit::Put(message("a", 0.0)))])),
+        engine
+            .source_grant(0)
+            .apply(&batch(1, [delta(DeltaEdit::Put(message("a", 0.0)))])),
         ApplyReply::Accepted(_)
     ));
     audit_order(&SCHEMA, engine.store()).unwrap();
     engine.store().fault.set(Fault::LeaveOrder);
     assert!(matches!(
-        engine.apply(&batch(2, [delta(DeltaEdit::Put(message("a", 1.0)))])),
+        engine
+            .source_grant(0)
+            .apply(&batch(2, [delta(DeltaEdit::Put(message("a", 1.0)))])),
         ApplyReply::Accepted(_)
     ));
     let refusal = audit_order(&SCHEMA, engine.store()).unwrap_err();
@@ -484,7 +532,10 @@ fn a_superseded_map_writer_cannot_change_its_prepared_rows() {
             delta(DeltaEdit::Put(message("remove", 0.0))),
         ],
     );
-    assert!(matches!(old.apply(&original), ApplyReply::Accepted(_)));
+    assert!(matches!(
+        old.source_grant(0).apply(&original),
+        ApplyReply::Accepted(_)
+    ));
     let mut current = Engine::new(&SCHEMA, directory.open(path, 2).unwrap()).unwrap();
     let mut rejected = batch(
         2,
@@ -499,7 +550,7 @@ fn a_superseded_map_writer_cannot_change_its_prepared_rows() {
         next: vec![0, 255],
     });
     assert_eq!(
-        old.apply(&rejected),
+        old.source_grant(0).apply(&rejected),
         ApplyReply::Refused(Refusal::LostAuthority)
     );
     assert_eq!(
@@ -519,6 +570,66 @@ fn a_superseded_map_writer_cannot_change_its_prepared_rows() {
     );
     assert_eq!(current.lookup(MESSAGES, &key("new")).unwrap(), None);
     audit_order(&SCHEMA, current.store()).unwrap();
-    assert!(matches!(current.apply(&rejected), ApplyReply::Accepted(_)));
+    assert!(matches!(
+        current.source_grant(0).apply(&rejected),
+        ApplyReply::Accepted(_)
+    ));
     audit_order(&SCHEMA, current.store()).unwrap();
+}
+
+#[test]
+fn host_failures_from_every_read_and_maintenance_fence_the_partition() {
+    for fault in [
+        Fault::ReadGet,
+        Fault::ReadMany,
+        Fault::ReadRange,
+        Fault::Maintain,
+    ] {
+        let directory = exact_store_memory::Directories::default();
+        let path = std::path::Path::new("host failure");
+        let store = directory.open(path, 1).unwrap();
+        let mut engine = Engine::new(&SCHEMA, FaultStore::new(store)).unwrap();
+        let ticket = engine.source_grant(1).begin_page(MESSAGES, all()).unwrap();
+        let peer = engine.source_grant(2).begin_page(ARCHIVE, all()).unwrap();
+        let input = batch(1, [delta(DeltaEdit::Put(message("kept", 0.0)))]);
+        assert!(matches!(
+            engine.source_grant(1).apply(&input),
+            ApplyReply::Accepted(_)
+        ));
+        let operation: fn(&mut Engine<'_, _>) -> Result<(), Refusal> = match fault {
+            Fault::ReadGet => {
+                |engine: &mut Engine<'_, _>| engine.lookup(MESSAGES, &key("kept")).map(drop)
+            }
+            Fault::ReadMany => |engine: &mut Engine<'_, _>| engine.resume(CHAT).map(drop),
+            Fault::ReadRange => |engine: &mut Engine<'_, _>| {
+                engine
+                    .coverage(MESSAGES, &all().prefix, &Cut::Low, false)
+                    .map(drop)
+            },
+            Fault::Maintain => |engine: &mut Engine<'_, _>| engine.maintain(),
+            _ => unreachable!(),
+        };
+        engine.store().fault.set(fault);
+        assert_eq!(operation(&mut engine), Err(Refusal::HostFailure));
+        assert_eq!(engine.resume(CHAT), Err(Refusal::LostAuthority));
+        assert_eq!(
+            engine.lookup(MESSAGES, &key("kept")),
+            Err(Refusal::LostAuthority)
+        );
+        assert_eq!(
+            engine.source_grant(1).fits_packet(&input, 4096),
+            Err(Refusal::LostAuthority)
+        );
+        assert_eq!(
+            engine.source_grant(1).cancel_page(&ticket),
+            Err(Refusal::StaleTicket)
+        );
+        assert_eq!(
+            engine.source_grant(2).cancel_page(&peer),
+            Err(Refusal::StaleTicket)
+        );
+        directory.close(engine.into_store().into_inner()).unwrap();
+        let reopened = Engine::new(&SCHEMA, directory.open(path, 2).unwrap()).unwrap();
+        assert_eq!(reopened.resume(CHAT).unwrap().head, 1);
+    }
 }

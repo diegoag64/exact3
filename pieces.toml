@@ -2148,7 +2148,9 @@ seeded = "cargo test -p exact-collection seeded_"
 interface = "store/collection-api/src/lib.rs"
 interim = "store/collection/tests/model"
 ceiling = 2400
-grow = []
+grow = [
+  [82, "One bounded packet staging pass, visible put counts, host fencing, and a single retirement pass."],
+]
 
 [[piece]]
 path = "store/collection/src/window"
@@ -2156,7 +2158,9 @@ check = "cargo test --release -p exact-collection --test acceptance window_candi
 seeded = "cargo test -p exact-collection --test acceptance seeded_window"
 interface = "store/collection/src/window/mod.rs"
 ceiling = 950
-grow = []
+grow = [
+  [-2, "Gather the entering records directly and fence if a view read loses the store."],
+]
 
 [[piece]]
 path = "store/collection-host"

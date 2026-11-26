@@ -26,9 +26,15 @@ fn complete_primary_and_order_keys_have_the_store_limit() {
     let last = message(&id, 0.0);
     let wanted = batch(1, [delta(DeltaEdit::Put(last.clone()))]);
     let bad = batch(1, [delta(DeltaEdit::Put(message(&format!("{id}x"), 0.0)))]);
-    assert_eq!(engine.apply(&bad), ApplyReply::Refused(Refusal::WrongKey));
+    assert_eq!(
+        engine.source_grant(0).apply(&bad),
+        ApplyReply::Refused(Refusal::WrongKey)
+    );
     assert_eq!(engine.resume(CHAT).unwrap().head, 0);
-    assert!(matches!(engine.apply(&wanted), ApplyReply::Accepted(_)));
+    assert!(matches!(
+        engine.source_grant(0).apply(&wanted),
+        ApplyReply::Accepted(_)
+    ));
     assert_eq!(engine.lookup(MESSAGES, &key(&id)).unwrap(), Some(last));
     assert_eq!(
         engine.lookup(MESSAGES, &key(&"x".repeat(MAX_KEY_BYTES))),
@@ -39,7 +45,7 @@ fn complete_primary_and_order_keys_have_the_store_limit() {
         [delta(DeltaEdit::Remove(key(&"x".repeat(MAX_KEY_BYTES))))],
     );
     assert_eq!(
-        engine.apply(&remove),
+        engine.source_grant(0).apply(&remove),
         ApplyReply::Refused(Refusal::WrongKey)
     );
     assert_eq!(engine.resume(CHAT).unwrap().head, 1);
@@ -83,7 +89,7 @@ pub fn compare_limit_cases(
                 delta(DeltaEdit::Put(second.clone())),
             ],
         );
-        let actual = engine.apply(&input);
+        let actual = engine.source_grant(0).apply(&input);
         assert_eq!(
             actual,
             reference.apply(input),
@@ -112,7 +118,7 @@ pub fn compare_limit_cases(
         let row = message(&id, 0.0);
         let before = engine.resume(CHAT).unwrap();
         let input = batch(before.head + 1, [delta(DeltaEdit::Put(row.clone()))]);
-        let actual = engine.apply(&input);
+        let actual = engine.source_grant(0).apply(&input);
         assert_eq!(
             actual,
             reference.apply(input),
@@ -162,7 +168,7 @@ fn pages_refuse_without_reserving_the_number() {
     assert_eq!(engine.resume(CHAT).unwrap().head, 0);
     assert_eq!(engine.lookup(MESSAGES, &key("staged")).unwrap(), None);
     assert!(matches!(
-        engine.apply(&batch(1, [])),
+        engine.source_grant(0).apply(&batch(1, [])),
         ApplyReply::Accepted(_)
     ));
     audit_order(&SCHEMA, engine.store()).unwrap();
@@ -180,14 +186,17 @@ fn repeat_at_exhaustion_does_not_wrap_to_a_new_head() {
     store.commit(&start, Flush::Strict).unwrap();
     let mut engine = Engine::new(&SCHEMA, store).unwrap();
     assert!(matches!(
-        engine.apply(&batch(u64::MAX, [])),
+        engine.source_grant(0).apply(&batch(u64::MAX, [])),
         ApplyReply::Accepted(_)
     ));
     assert_eq!(
-        engine.apply(&batch(u64::MAX - 1, [])),
+        engine.source_grant(0).apply(&batch(u64::MAX - 1, [])),
         ApplyReply::Repeated(u64::MAX)
     );
-    assert_eq!(engine.apply(&batch(0, [])), ApplyReply::Repeated(u64::MAX));
+    assert_eq!(
+        engine.source_grant(0).apply(&batch(0, [])),
+        ApplyReply::Repeated(u64::MAX)
+    );
     assert_eq!(
         engine.resume(CHAT).unwrap(),
         Resume {
@@ -247,7 +256,7 @@ fn ordered_bytes_hold_a_second_shape_and_descending_prefix() {
         expected: vec![],
         next: vec![0, 255],
     });
-    assert_eq!(engine.apply(&input), reference.apply(input));
+    assert_eq!(engine.source_grant(0).apply(&input), reference.apply(input));
     audit_order(&schema, engine.store()).unwrap();
     let primary = b"C\x01\0\0\0\x07\x01\x01";
     let order = b"C\x01\0\0\0\x07\x02\0\0\0\x01\xfe\0\0\0\0\0\0\0\0\x01\x01\x01";
@@ -304,19 +313,22 @@ fn an_identical_put_stamps_the_successor_and_a_repeat_preserves_it() {
             .stamp
     };
     assert!(matches!(
-        engine.apply(&input(1, 0.0)),
+        engine.source_grant(0).apply(&input(1, 0.0)),
         ApplyReply::Accepted(_)
     ));
     assert_eq!(stamp(&engine), 1);
     assert!(matches!(
-        engine.apply(&input(2, -0.0)),
+        engine.source_grant(0).apply(&input(2, -0.0)),
         ApplyReply::Accepted(Ack {
             counts: Counts { identical: 1, .. },
             ..
         })
     ));
     assert_eq!(stamp(&engine), 2);
-    assert_eq!(engine.apply(&input(1, 42.0)), ApplyReply::Repeated(2));
+    assert_eq!(
+        engine.source_grant(0).apply(&input(1, 42.0)),
+        ApplyReply::Repeated(2)
+    );
     assert_eq!(stamp(&engine), 2);
     assert_eq!(
         engine.lookup(MESSAGES, &key("same")).unwrap(),
@@ -567,10 +579,14 @@ fn reference_refuses_a_complete_order_key_over_the_limit() {
 fn remove_acknowledgement_reports_the_visible_removal() {
     let mut engine = engine();
     assert!(matches!(
-        engine.apply(&batch(1, [delta(DeltaEdit::Put(message("a", 0.0)))])),
+        engine
+            .source_grant(0)
+            .apply(&batch(1, [delta(DeltaEdit::Put(message("a", 0.0)))])),
         ApplyReply::Accepted(_)
     ));
-    let ApplyReply::Accepted(ack) = engine.apply(&batch(2, [delta(DeltaEdit::Remove(key("a")))]))
+    let ApplyReply::Accepted(ack) = engine
+        .source_grant(0)
+        .apply(&batch(2, [delta(DeltaEdit::Remove(key("a")))]))
     else {
         panic!("visible remove was refused");
     };

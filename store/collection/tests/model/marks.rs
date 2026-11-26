@@ -153,12 +153,12 @@ fn compare<S: Store>(
         if step == 2 {
             engine.store().fault.set(Fault::Busy);
             assert_eq!(
-                engine.apply(&input),
+                engine.source_grant(0).apply(&input),
                 reference.apply_with(input.clone(), Commit::Busy)
             );
             verify(&engine, &reference, &cuts);
         }
-        let actual = engine.apply(&input);
+        let actual = engine.source_grant(0).apply(&input);
         assert_eq!(
             actual,
             reference.apply(input),
@@ -231,7 +231,10 @@ fn reclaim_retires_the_detached_pair_and_the_job() {
         batch(1, [put("hidden", 0.0)]),
         batch(2, [mark(Cut::Low, Cut::High, Coverage::Hole)]),
     ] {
-        assert!(matches!(engine.apply(&input), ApplyReply::Accepted(_)));
+        assert!(matches!(
+            engine.source_grant(0).apply(&input),
+            ApplyReply::Accepted(_)
+        ));
     }
     let primary = primary_key(SCHEMA.collection(MESSAGES).unwrap(), &key("hidden")).unwrap();
     assert!(engine.store().get(&primary).unwrap().is_some());
@@ -284,7 +287,10 @@ fn reclaim_decodes_composite_order_suffixes_in_both_directions() {
         let row = attach(MIXED_SCHEMA.collection(*collection).unwrap(), row.clone()).unwrap();
         let mut input = first.clone();
         input.deltas.truncate(1);
-        assert!(matches!(engine.apply(&input), ApplyReply::Accepted(_)));
+        assert!(matches!(
+            engine.source_grant(0).apply(&input),
+            ApplyReply::Accepted(_)
+        ));
         let span = Span {
             prefix: row.at.position.order[..2].to_vec(),
             lo: Cut::Before(row.at.position.clone()),

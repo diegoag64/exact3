@@ -742,17 +742,38 @@ fn drive_checks_all_six_counts_on_point_page_and_hole_edits() {
                     span: all(),
                     coverage: Coverage::Hole,
                 })),
+                delta(DeltaEdit::Remove(key("b"))),
             ],
         ),
         Step::Counts(Counts {
-            inserted: 1,
+            inserted: 0,
             edited: 0,
             moved: 0,
             identical: 0,
             absent: 0,
-            removed: 0,
+            removed: 1,
         }),
         Step::Lookup(MESSAGES, key("a"), None),
         Step::Lookup(MESSAGES, key("b"), None),
+        Step::Begin(MESSAGES, all()),
+    ]);
+    let page = Page {
+        ticket: run.ticket().clone(),
+        served_position: None,
+        rows: vec![message("page-hidden", 4.0)],
+    };
+    run.run([
+        apply(
+            8,
+            [
+                delta(DeltaEdit::Replace(page)),
+                delta(DeltaEdit::Mark(Mark {
+                    span: all(),
+                    coverage: Coverage::Hole,
+                })),
+            ],
+        ),
+        Step::Counts(Counts::default()),
+        Step::Lookup(MESSAGES, key("page-hidden"), None),
     ]);
 }

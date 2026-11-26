@@ -70,7 +70,7 @@ fn check_work(n: u32, fault: Fault) -> Result<(), &'static str> {
             (base..n.min(base + chunk_size as u32)).map(|i| put(&i.to_string(), f64::from(i))),
         );
         assert_eq!(
-            accepted(engine.apply(&input)).inserted,
+            accepted(engine.source_grant(0).apply(&input)).inserted,
             n.min(base + chunk_size as u32) - base
         );
     }
@@ -99,7 +99,7 @@ fn check_work(n: u32, fault: Fault) -> Result<(), &'static str> {
     let body_edit = fixture::batch(seq + 1, [fixture::delta(Put(body))]);
     engine.store().fault.set(fault);
     let (reply, work) = measure(&mut engine, n, "same-position edit", |engine| {
-        engine.apply(&body_edit)
+        engine.source_grant(0).apply(&body_edit)
     });
     if work.3 != 0 {
         return Err("same-position edit submitted an order entry");
@@ -121,7 +121,9 @@ fn check_work(n: u32, fault: Fault) -> Result<(), &'static str> {
         expected: vec![],
         next: vec![0, 255],
     });
-    let (reply, work) = measure(&mut engine, n, "mixed apply", |engine| engine.apply(&mixed));
+    let (reply, work) = measure(&mut engine, n, "mixed apply", |engine| {
+        engine.source_grant(0).apply(&mixed)
+    });
     check_apply(work, mixed.deltas.len())?;
     assert_eq!(
         accepted(reply),
@@ -196,7 +198,7 @@ fn native_maintenance(fault: Fault, explicit_idle: bool) -> Result<(), &'static 
     let mut row = fixture::message("crossing", 0.0);
     row.fields[4] = port::Value::Text("x".repeat(2 * 1024 * 1024));
     let crossing = fixture::batch(1, [fixture::delta(port::DeltaEdit::Put(row))]);
-    accepted(engine.apply(&crossing));
+    accepted(engine.source_grant(0).apply(&crossing));
 
     let wal = dir.path().join("store.sqlite-wal");
     let physical_size = || std::fs::metadata(&wal).unwrap().len();
@@ -222,7 +224,7 @@ fn native_maintenance(fault: Fault, explicit_idle: bool) -> Result<(), &'static 
     }
     let after_idle = physical_size();
     let tiny = fixture::batch(2, [put("tiny", 1.0)]);
-    accepted(engine.apply(&tiny));
+    accepted(engine.source_grant(0).apply(&tiny));
     assert_eq!(engine.store().inner().counts().maintenance, 1);
     let after = physical_size();
     assert!(after > 0 && after <= limit);

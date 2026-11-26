@@ -366,10 +366,10 @@ fn all_numbering_refusals_and_acknowledgements_round_trip() {
             after: 64,
         }),
         Refusal::LeaseExists,
-        Refusal::AwaitingMarks,
-        Refusal::AwaitingPages,
+        Refusal::GenerationExhausted,
+        Refusal::TooManyTickets,
     ];
-    for (code, refusal) in refusals.into_iter().enumerate() {
+    for refusal in refusals {
         let generated_code = match &refusal {
             Refusal::Gap(_) => 0,
             Refusal::WrongSource => 1,
@@ -406,13 +406,15 @@ fn all_numbering_refusals_and_acknowledgements_round_trip() {
                 after: _,
             }) => 22,
             Refusal::LeaseExists => 23,
-            Refusal::AwaitingMarks => 24,
-            Refusal::AwaitingPages => 25,
+            Refusal::GenerationExhausted => 26,
+            Refusal::TooManyTickets => 27,
         };
         assert_eq!(packet(&refusal)[2], generated_code);
-        assert_eq!(code, generated_code as usize);
         assert!(!refusal.remedy().is_empty());
         packet(&ApplyReply::Refused(refusal));
+    }
+    for retired in [24, 25] {
+        assert_eq!(Refusal::read(&mut [retired].as_slice()), Err(Invalid::Tag));
     }
     let ack = Ack {
         seq: u64::MAX,

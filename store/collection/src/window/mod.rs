@@ -51,7 +51,7 @@ impl<S: Store> Engine<'_, S> {
     }
 
     pub fn open_for(&mut self, grant: u64, demand: Demand) -> Result<Receipt, Refusal> {
-        if self.uncertain {
+        if self.uncertain.get() {
             return Err(Refusal::LostAuthority);
         }
         if self.window.lease.is_some() {
@@ -199,14 +199,14 @@ impl<S: Store> Engine<'_, S> {
         let head = prior
             .and_then(|lease| lease.head)
             .map_or_else(|| self.head(reader.source), Ok)?;
-        let view = run::read(
+        let view = self.fence(run::read(
             &reader,
             demand,
             prior.map(|lease| &lease.view),
             prior.map(|lease| &lease.dirty),
             prior.is_some_and(|lease| lease.coverage),
             head,
-        )?;
+        ))?;
         Ok((view, selection))
     }
 
@@ -215,7 +215,7 @@ impl<S: Store> Engine<'_, S> {
             .lease
             .as_deref()
             .and_then(|lease| (lease as &dyn Any).downcast_ref::<Lease>())
-            .filter(|lease| lease.id == id && !self.uncertain)
+            .filter(|lease| lease.id == id && !self.uncertain.get())
             .ok_or(Refusal::LostAuthority)
     }
 }

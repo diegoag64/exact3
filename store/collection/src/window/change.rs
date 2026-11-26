@@ -19,7 +19,7 @@ impl Window {
 impl<S: Store> Engine<'_, S> {
     pub(crate) fn view_notice(&mut self, input: ViewNotice<'_>) {
         if let Some(lease) = self.window.lease.as_mut() {
-            lease.notice(self.schema, &self.tickets, input);
+            lease.notice(self.schema, self.tickets.get_mut(), input);
         }
     }
 }
