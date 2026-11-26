@@ -907,3 +907,9 @@ fn list_scroll_from_a_replaced_publication_is_refused() {
         ["1"]
     );
 }
+
+#[path = "suspension_carrier_tests.rs"]
+mod suspension_carrier;
+
+#[path = "suspension_wake_tests.rs"]
+mod suspension_wake;

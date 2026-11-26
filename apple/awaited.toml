@@ -58,3 +58,10 @@ guarded_navigation_unwind = "Run current_device_products_stay_within_their_ceili
 
 [guarded_pop]
 retained_transfer_seed_stage_reading = "The outside check refuses the staged retained transfer when the first outlet fails to show its root. Its settlement witness reads zero staged pops. Read the staging decision even when that transfer fails to settle."
+
+[suspension]
+suspension_receiver_follows_in_flight_work = "Select the receiver by link for a clock, a request, an app call or an image, and omit it for Hello and a static two-screen plan."
+transport_keeps_a_suspended_reply_until_resume = "Keep the HTTP reply and its exchange after Suspended, deliver once after Running without a second reply, and report Consumed on a duplicate."
+captured_carrier_keeps_a_suspended_reply_until_resume = "Retain the reply at the captured session's HTTP exchange until the receiver resumes."
+image_companion_keeps_a_suspended_reply_until_resume = "Retain the reply at the HTTP exchange the image companion lends to the captured carrier."
+legacy_wake_refusal_does_not_leave_a_stale_interval = "Refuse a suspended wake without posting its old interval. The first wake after Running uses the new reading and leaves no second clock input queued."

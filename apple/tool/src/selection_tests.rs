@@ -591,3 +591,6 @@ fn check_prompt_fields(select: impl Fn(&exact_plan::Plan) -> bool) {
         true,
     );
 }
+
+#[path = "suspension_selection_tests.rs"]
+mod suspension;
