@@ -14,6 +14,8 @@ use std::{
 mod errors_tests;
 mod images_tests;
 mod masks_tests;
+mod medium_tests;
+pub use medium_tests::{Defect, Medium};
 
 pub const PARTITION: u128 = 7;
 pub type Image = BTreeMap<String, Vec<u8>>;
@@ -235,6 +237,9 @@ impl Roles {
             NativeOp::Mkdir(p) => format!("mkdir {}", role(root, p)),
             NativeOp::Rmdir(p) => format!("rmdir {}", role(root, p)),
             NativeOp::Directory(p) => format!("dirsync {}", role(root, p)),
+            NativeOp::Read(p) => format!("read {}", role(root, p)),
+            NativeOp::Exists(p) => format!("exists {}", role(root, p)),
+            NativeOp::Claim(p) => format!("claim {}", role(root, p)),
         }
     }
 }

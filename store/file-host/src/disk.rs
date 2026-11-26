@@ -20,6 +20,8 @@ struct Volume {
     lease: File,
     numbers: BTreeMap<FileNumber, Numbered>,
     held: u64,
+    /// Format 1's stop record: a refused file request or slice after a commit took effect.
+    stopped: Option<Refusal>,
     #[cfg(any(test, feature = "observe"))]
     io: crate::Io,
     #[cfg(test)]
@@ -77,6 +79,7 @@ impl Legacy {
             lease,
             numbers,
             held,
+            stopped: None,
             #[cfg(any(test, feature = "observe"))]
             io: crate::Io::default(),
             #[cfg(test)]
@@ -473,6 +476,25 @@ impl exact_store_web::native::runs::RunFiles for Disk {
 }
 
 impl Disk {
+    /// A call begins by answering the file layer's stop record.
+    pub fn begin(&self, reading: bool) -> Result<(), Refusal> {
+        match self {
+            Self::One(d) => d.0.borrow().stopped.clone().map_or(Ok(()), Err),
+            Self::Two(v) => v.borrow_mut().begin(reading),
+        }
+    }
+    /// A call ends; a native call that failed at or after its first visible write stops.
+    pub fn settle<T>(&self, reading: bool, result: Result<T, Refusal>) -> Result<T, Refusal> {
+        match self {
+            Self::One(_) => result,
+            Self::Two(v) => v.borrow_mut().settle(reading, result),
+        }
+    }
+    pub fn stop(&self, error: Refusal) {
+        if let Self::One(d) = self {
+            d.0.borrow_mut().stopped.get_or_insert(error);
+        }
+    }
     pub fn head(&self) -> Result<(), Refusal> {
         if let Self::Two(v) = self {
             v.borrow_mut().head().map_err(host_error)?;

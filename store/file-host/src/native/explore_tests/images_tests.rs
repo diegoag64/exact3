@@ -715,6 +715,7 @@ fn interrupted() -> Vec<(String, Image)> {
             .events
             .take()
             .iter()
+            .filter(|op| op.changes())
             .map(Some)
             .chain([None])
             .enumerate()

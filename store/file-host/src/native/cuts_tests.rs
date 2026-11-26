@@ -488,17 +488,7 @@ fn restart(
     image: &BTreeMap<String, Vec<u8>>,
     expected: &[(Vec<u8>, Vec<u8>)],
 ) -> Result<(), String> {
-    let root = tempfile::tempdir().unwrap();
-    for (name, b) in image {
-        let path = root.path().join(name);
-        // The model names a directory with a trailing separator.
-        if name.ends_with('/') {
-            fs::create_dir_all(&path).unwrap();
-            continue;
-        }
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b).unwrap();
-    }
+    let root = super::explore_tests::materialize(image);
     let host = NativeDirectory::new(7, Default::default());
     let mut h = host
         .open(root.path(), 1)
@@ -624,7 +614,7 @@ fn layout_cuts(seed: exact_store_web::native::runs::Seed, sliced: bool) -> Resul
         }
         let n = usize::from(n);
         let mut m = base.model();
-        for op in &ops {
+        for op in ops.iter().filter(|op| op.changes()) {
             images += explore(&m, root.path(), n - 1..=n, &mut seen, key)?;
             m.step(op);
         }

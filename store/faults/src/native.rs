@@ -20,6 +20,18 @@ pub enum NativeOp {
     Mkdir(PathBuf),
     Rmdir(PathBuf),
     Directory(PathBuf),
+    /// A read of a file's bytes or a directory's names, a test of a name, or the lease
+    /// taken: none changes what a cut leaves, and each can fail.
+    Read(PathBuf),
+    Exists(PathBuf),
+    Claim(PathBuf),
+}
+
+impl NativeOp {
+    /// Whether the operation can change what a cut leaves.
+    pub fn changes(&self) -> bool {
+        !matches!(self, Self::Read(_) | Self::Exists(_) | Self::Claim(_))
+    }
 }
 
 /// A directory's entry in `names`.
@@ -105,6 +117,7 @@ impl NativeCut {
                 self.pending.push((name.clone(), None))
             }
             NativeOp::Mkdir(name) => self.pending.push((name.clone(), Some(FOLDER))),
+            NativeOp::Read(_) | NativeOp::Exists(_) | NativeOp::Claim(_) => {}
             NativeOp::Directory(dir) => self.pending.retain(|(path, n)| {
                 if path.parent() != Some(dir) {
                     return true;

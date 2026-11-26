@@ -38,9 +38,6 @@ pub(crate) struct Volume {
     pub(super) files: BTreeMap<u32, Entry>,
     pub(super) names: Names,
     debris: Vec<PathBuf>,
-    /// A test's free space on the volume.
-    #[cfg(test)]
-    pub(super) free: Option<u64>,
 }
 pub(super) fn own_name(name: &str) -> bool {
     let decimal = |n: &str| n.parse::<u64>().is_ok_and(|id| id.to_string() == n);
@@ -82,8 +79,6 @@ impl Volume {
             files: BTreeMap::new(),
             names,
             debris: Vec::new(),
-            #[cfg(test)]
-            free: None,
         })
     }
     pub(super) fn load(
@@ -94,6 +89,7 @@ impl Volume {
     ) -> Result<Self, Refusal> {
         let mut v = Self::blank(dir, selector, lease, names)?;
         let mut bytes = vec![0; 4 * UNIT];
+        v.names.read(&v.dir.join("0")).map_err(host_error)?;
         v.slots.read_exact_at(&mut bytes, 0).map_err(missing)?;
         let mut roots = bytes[..2 * UNIT]
             .chunks_exact(UNIT)
@@ -122,6 +118,7 @@ impl Volume {
             .max()
             .unwrap_or(0);
         let name = v.dir.join(format!("m{}", root.manifest));
+        v.names.read(&name).map_err(host_error)?;
         let mut manifest = fs::read(&name).map_err(missing)?;
         let (generation, runs, logs, first) = manifest_files(&manifest)?;
         // A publication of runs writes the root alone: its logs stand, and the root's commit
@@ -159,6 +156,7 @@ impl Volume {
                 .open(&path)
                 .map_err(missing)?;
             let mut hdr = [0; 16];
+            v.names.read(&path).map_err(host_error)?;
             file.read_exact_at(&mut hdr, 0).map_err(missing)?;
             let contents = match change_header(&mut hdr, 2, 1)? {
                 3 if version == 0 => Contents::Run(hdr),
@@ -181,6 +179,7 @@ impl Volume {
                 },
             );
         }
+        v.names.read(&v.dir).map_err(host_error)?;
         for e in fs::read_dir(&v.dir).map_err(missing)? {
             let e = e.map_err(missing)?;
             let name = e.file_name();
@@ -246,13 +245,64 @@ impl Volume {
         let delta =
             log.stream
                 .reservation(log.logical, log.physical, batch, mode == Durability::Strict);
-        if delta > self.available().map_err(host_error)? {
+        // Two units stay free for the next floor and its copy, owed or a close's.
+        let kept = 2 * UNIT as u64;
+        #[cfg(test)]
+        let kept = match self.names.medium.borrow().defect {
+            super::explore_tests::Defect::SpendsKeptUnits => 0,
+            _ => kept,
+        };
+        if delta.saturating_add(kept) > self.available().map_err(host_error)? {
             return Err(Refusal::Full);
         }
         Ok(())
     }
-    pub fn space(&self, retired: &[u32]) -> Result<Space, Refusal> {
+    /// A call begins by answering the stop record (LLP 1172.026.004.002.001 §4).
+    pub fn begin(&mut self, reading: bool) -> Result<(), Refusal> {
+        if self.serves_stopped(reading) {
+            return Ok(());
+        }
+        self.names.begin()
+    }
+    #[inline(always)]
+    fn serves_stopped(&self, _reading: bool) -> bool {
+        #[cfg(test)]
+        if _reading {
+            let defect = self.names.medium.borrow().defect;
+            return defect == super::explore_tests::Defect::ReadsAfterStop;
+        }
+        false
+    }
+    /// A call ends: a failure at or after its first visible write stops the writer and is
+    /// answered as the stop; one before it unlinks the files the call made.
+    pub fn settle<T>(&mut self, reading: bool, result: Result<T, Refusal>) -> Result<T, Refusal> {
+        if self.serves_stopped(reading) {
+            return result;
+        }
+        // A failure the engine absorbed is the call's answer all the same.
+        let first = self.names.failed();
+        let result = match (result, first) {
+            (Ok(_), Some(first)) => Err(first),
+            (result, _) => result,
+        };
+        if let (Err(e), true) = (&result, self.names.armed()) {
+            self.names.fail(&io::Error::other(e.to_string()));
+        }
+        if let Some(stop) = self.names.stop() {
+            return Err(stop);
+        }
+        if result.is_err() {
+            for path in std::mem::take(&mut self.names.made) {
+                if exact_store_files::NativeNames::unlink(&mut self.names, &path).is_ok() {
+                    self.files.retain(|_, e| e.path != path);
+                }
+            }
+        }
+        result
+    }
+    pub fn space(&mut self, retired: &[u32]) -> Result<Space, Refusal> {
         let mut disk = 64u64;
+        self.names.read(&self.dir).map_err(host_error)?;
         for entry in fs::read_dir(&self.dir).map_err(host_error)? {
             let length = entry
                 .map_err(host_error)?
@@ -277,7 +327,7 @@ impl Volume {
     }
     pub fn available(&self) -> io::Result<u64> {
         #[cfg(test)]
-        if let Some(free) = self.free {
+        if let Some(free) = self.names.medium.borrow().free {
             return Ok(free);
         }
         let s = rustix::fs::fstatvfs(&self.lease)?;
@@ -362,6 +412,7 @@ impl Volume {
         }
         let offset = (root.generation - 1) % 2 * UNIT as u64;
         let slot = layout_slot_bytes(root, false, &self.layout);
+        self.names.arm();
         self.names.put(&self.slots, offset, &slot)?;
         self.names.barrier(&self.slots)?;
         if self.root.manifest != 0 {
@@ -403,6 +454,7 @@ impl Volume {
         }
         let offset = (root.generation - 1) % 2 * UNIT as u64;
         let bytes = layout_slot_bytes(root, false, layout);
+        self.names.arm();
         self.names.put(&self.slots, offset, &bytes)?;
         self.names.barrier(&self.slots)?;
         (self.root, self.layout) = (root, layout.clone());
@@ -455,6 +507,7 @@ impl Volume {
             h.ends[i] = l.physical;
             h.commit = l.last;
         }
+        self.names.arm();
         self.names.put(
             &self.slots,
             (2 + (generation - 1) % 2) * UNIT as u64,
@@ -480,6 +533,9 @@ impl Volume {
         if let Contents::Log(l) = &mut e.contents {
             if l.repair.is_some() {
                 return self.recover(n);
+            }
+            if !e.staged {
+                self.names.arm();
             }
             l.cover(&e.file, &mut self.names)?;
         }
@@ -563,6 +619,7 @@ impl FileLayer for Volume {
             match &e.contents {
                 Contents::Log(l) => l.view(),
                 _ => {
+                    self.names.read(&e.path).map_err(file_error)?;
                     e.file.read_exact_at(out, at as u64).map_err(file_error)?;
                     if let Contents::Run(header) = &e.contents {
                         if at < 16 {
@@ -600,6 +657,9 @@ impl FileLayer for Volume {
             }
             self.names.put(&e.file, 0, &bytes)
         } else if let Contents::Log(l) = &mut e.contents {
+            if !e.staged {
+                self.names.arm();
+            }
             l.append(&e.file, &mut self.names, at, b)
         } else {
             self.names.put(&e.file, at, b)

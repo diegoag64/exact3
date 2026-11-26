@@ -126,6 +126,24 @@ fn histories() -> Vec<History> {
                 Close,
             ],
         ),
+        h(
+            "long",
+            maintained(),
+            vec![
+                Create,
+                Commit(1, Strict, 20),
+                Commit(2, Relaxed, 2_000),
+                Commit(3, Strict, 70_000),
+                Maintain,
+                Commit(4, Relaxed, 20),
+                Commit(5, Strict, 20),
+                Close,
+                Open(1),
+                Commit(6, Strict, 20),
+                Maintain,
+                Close,
+            ],
+        ),
     ]
 }
 
@@ -183,11 +201,19 @@ struct Plan {
 }
 
 fn tree_bytes(root: &Path) -> u64 {
-    Tree::take(root)
-        .files
-        .iter()
-        .map(|f| f.2.len() as u64)
-        .sum()
+    let mut dirs = vec![root.to_owned()];
+    let mut bytes = 0;
+    while let Some(dir) = dirs.pop() {
+        for e in fs::read_dir(&dir).unwrap() {
+            let meta = e.as_ref().unwrap().metadata().unwrap();
+            if meta.is_dir() {
+                dirs.push(e.unwrap().path());
+            } else {
+                bytes += meta.len();
+            }
+        }
+    }
+    bytes
 }
 
 /// The published state a later open reads: the selector, the slots, logs, manifests, runs.
@@ -231,6 +257,8 @@ enum Seed {
 struct Run<'a> {
     history: &'a History,
     fault: Option<Fault>,
+    /// Free units at creation, falling as files grow.
+    space: Option<u64>,
     seed: Option<Seed>,
     root: tempfile::TempDir,
     host: NativeDirectory,
@@ -241,8 +269,12 @@ struct Run<'a> {
     promised: BTreeMap<Vec<u8>, Vec<u8>>,
     refused: BTreeSet<Vec<u8>>,
     submitted: BTreeMap<Vec<u8>, Vec<u8>>,
-    /// The failure the handle answered, after which it must answer only failures.
-    failed: Option<Refusal>,
+    /// The stop: a `HostFailure` the read after it repeated, which every later call answers.
+    stop: Option<Refusal>,
+    /// A definite refusal the last call answered, after which the next call succeeds.
+    definite: Option<Refusal>,
+    /// The class of the failed operation.
+    class: String,
     violations: Vec<(&'static str, String)>,
     fired: Rc<Cell<Option<usize>>>,
     cache: Cache,
@@ -271,6 +303,7 @@ impl<'a> Run<'a> {
         Self {
             history,
             fault,
+            space: None,
             seed: None,
             root,
             host,
@@ -280,7 +313,9 @@ impl<'a> Run<'a> {
             promised: BTreeMap::new(),
             refused: BTreeSet::new(),
             submitted: BTreeMap::new(),
-            failed: None,
+            stop: None,
+            definite: None,
+            class: String::new(),
             violations: Vec::new(),
             fired,
             cache: cache.clone(),
@@ -297,8 +332,13 @@ impl<'a> Run<'a> {
     }
     /// Whether this step is the one during which the fault fired.
     fn during(&mut self, i: usize) -> bool {
-        if self.failed_step.is_none() && self.fired.get().is_some() {
+        let refused = self.host.medium.borrow().refused;
+        if self.failed_step.is_none() && (self.fired.get().is_some() || refused) {
             self.failed_step = Some(i);
+            if self.fault.is_none() {
+                // Out of space: the step, not an operation, is what fired.
+                self.fired.set(Some(i));
+            }
             return true;
         }
         false
@@ -311,23 +351,87 @@ impl<'a> Run<'a> {
                 format!("step {i} {} answered Ok", call(step)),
             );
         }
-        if mutating {
-            if let Some(first) = &self.failed {
-                let same = matches!(answer, Err(e) if std::mem::discriminant(e) == std::mem::discriminant(first));
-                if !same {
-                    let first = first.clone();
+        if !mutating {
+            return;
+        }
+        let what = call(step);
+        if let Some(stop) = self.stop.clone() {
+            if *answer != Err(stop.clone()) {
+                let law = "answer-after-failure";
+                self.violation(
+                    law,
+                    format!("step {i} {what} answered {answer:?} after {stop:?}"),
+                );
+            }
+            return;
+        }
+        if let (Some(first), Err(e)) = (self.definite.take(), answer) {
+            // Out of space, a call may be refused again for want of it.
+            if (&first, e) != (&Refusal::Full, &Refusal::Full) {
+                self.violation(
+                    "answer-after-failure",
+                    format!("step {i} {what} answered {e:?} after the definite {first:?}"),
+                );
+            }
+        }
+    }
+    /// Judges a refused call by LLP 1172.026.004.002.001 §4 through a read on the handle:
+    /// a refusal the read repeats is the stop, a `HostFailure` every later call answers;
+    /// any other is definite and left every file as it was.
+    fn settled(&mut self, i: usize, step: Step, answer: &Result<(), Refusal>, before: &Image) {
+        let (Err(e), None, Some(h)) = (answer, &self.stop, &self.handle) else {
+            return;
+        };
+        let what = call(step);
+        // What an open or a reader relies on: the selector, the slots and every log or
+        // manifest there was. A new name no root names, or a run's bytes past its published
+        // end, is not a visible write.
+        let after = published(self.path());
+        let moved: Vec<&String> = before
+            .iter()
+            .filter(|(name, bytes)| {
+                let leaf = name.rsplit('/').next().unwrap();
+                !leaf.starts_with('r') && after.get(*name).is_some_and(|b| b != *bytes)
+            })
+            .map(|(name, _)| name)
+            .collect();
+        let unchanged = moved.is_empty();
+        match h.get(&[PROBE]) {
+            Err(p) if p == *e => {
+                if !matches!(e, Refusal::HostFailure(_)) {
+                    let law = "stop-not-host-failure";
+                    self.violation(law, format!("step {i} {what} stopped with {e:?}"));
+                }
+                if self.space.is_some() && self.fault.is_none() {
+                    let law = "full-after-write";
+                    self.violation(law, format!("step {i} {what} stopped out of space: {e:?}"));
+                }
+                if unchanged
+                    && ["read ", "exists ", "claim "]
+                        .iter()
+                        .any(|c| self.class.starts_with(c))
+                {
+                    let law = "read-stopped";
+                    self.violation(law, format!("step {i} {what} stopped at a failed read with every file as it was: {e:?}"));
+                }
+                self.stop = Some(e.clone());
+            }
+            Err(p) => {
+                let law = "answer-after-failure";
+                self.violation(
+                    law,
+                    format!("step {i} a read after {what} answered {p:?} after {e:?}"),
+                );
+            }
+            Ok(_) => {
+                if !unchanged {
+                    let law = "refusal-changed";
                     self.violation(
-                        "answer-after-failure",
-                        format!(
-                            "step {i} {} answered {answer:?} after {first:?}",
-                            call(step)
-                        ),
+                        law,
+                        format!("step {i} {what} answered {e:?} and changed {moved:?}"),
                     );
                 }
-            } else if let Err(e) = answer {
-                if during || !definite(e) {
-                    self.failed = Some(e.clone());
-                }
+                self.definite = Some(e.clone());
             }
         }
     }
@@ -354,6 +458,8 @@ impl<'a> Run<'a> {
                     });
                     match again {
                         Ok(h) => self.handle = Some(h),
+                        // A creation with no room refuses again for want of it.
+                        Err(Refusal::Full) if self.space.is_some() => return,
                         Err(again) => {
                             self.violation(
                                 "create-retry-refused",
@@ -366,10 +472,12 @@ impl<'a> Run<'a> {
                 self.created = true;
             }
             Commit(key, mode, size) => {
+                let before = published(self.path());
                 let Some(h) = &mut self.handle else { return };
                 let batch = put(&[key], size);
                 self.submitted.insert(vec![key], value(&[key], size));
                 let mut answer = h.commit(&batch, mode);
+                let fired = self.fired.get().is_some();
                 if self.seed == Some(Seed::FullAfterDurable) && answer.is_ok() && mode == Strict {
                     answer = Err(Refusal::Full);
                 }
@@ -386,12 +494,21 @@ impl<'a> Run<'a> {
                 } else if mode == Strict {
                     self.strict_covers();
                 }
+                if !fired && self.fault.is_some() && self.fired.get().is_some() {
+                    // The fault refused the explorer's own read after the call, not the call.
+                    self.failed_step.get_or_insert(i);
+                }
                 self.answered(i, step, &answer, true);
+                self.settled(i, step, &answer, &before);
             }
             Maintain => {
+                let path = self.path().to_owned();
+                let mut before = published(&path);
                 let Some(h) = &mut self.handle else { return };
                 let mut answer = Ok(());
+                // Each slice is a call: a refused one is judged against the files before it.
                 for _ in 0..200 {
+                    before = published(&path);
                     match h.maintain() {
                         Ok(true) => continue,
                         Ok(false) => break,
@@ -402,6 +519,7 @@ impl<'a> Run<'a> {
                     }
                 }
                 self.answered(i, step, &answer, true);
+                self.settled(i, step, &answer, &before);
             }
             Close => {
                 let Some(h) = self.handle.take() else { return };
@@ -413,18 +531,22 @@ impl<'a> Run<'a> {
                         format!("step {i} close answered Ok"),
                     );
                 }
-                if let (Some(first), Ok(())) = (&self.failed, &answer) {
-                    let first = first.clone();
+                if let Some(stop) = self.stop.take().filter(|s| answer != Err(s.clone())) {
                     self.violation(
                         "answer-after-failure",
-                        format!("step {i} close answered Ok after {first:?}"),
+                        format!("step {i} close answered {answer:?} after {stop:?}"),
                     );
                 }
-                self.failed = None;
+                if let (Some(first), Err(e)) = (self.definite.take(), &answer) {
+                    self.violation(
+                        "answer-after-failure",
+                        format!("step {i} close answered {e:?} after the definite {first:?}"),
+                    );
+                }
             }
             Open(epoch) => {
                 self.handle = None;
-                self.failed = None;
+                (self.stop, self.definite) = (None, None);
                 self.epoch = epoch;
                 let before = published(self.path());
                 let answer = self.host.open(self.path(), epoch).map(|h| {
@@ -466,10 +588,11 @@ impl<'a> Run<'a> {
                                 }
                             }
                         }
-                        Err(e) => self.violation(
+                        Err(e) if self.created => self.violation(
                             "reopen-refused",
                             format!("step {i}: a second open answered {e:?}"),
                         ),
+                        Err(_) => {}
                     }
                 }
             }
@@ -487,11 +610,7 @@ impl<'a> Run<'a> {
                 self.answered(i, step, &answer, false);
             }
             Free(units) => {
-                if let Some(h) = &self.handle {
-                    if let Disk::Two(v) = &h.disk {
-                        v.borrow_mut().free = units.map(|u| u * UNIT as u64);
-                    }
-                }
+                self.host.medium.borrow_mut().free = units.map(|u| u * UNIT as u64);
             }
         }
     }
@@ -499,16 +618,18 @@ impl<'a> Run<'a> {
     /// Runs the history, reopens in the same process, then judges every cut image.
     fn go(mut self, plan_bytes: &[u64], cut: bool) -> (Vec<(&'static str, String)>, Vec<u64>) {
         self.bytes = plan_bytes.to_vec();
+        self.host.medium.borrow_mut().free = self.space.map(|u| u * UNIT as u64);
         let steps = self.history.steps.clone();
         let mut after = Vec::new();
         for (i, &s) in steps.iter().enumerate() {
             self.step(i, s);
             after.push(tree_bytes(self.path()));
         }
-        if self.fault.is_none() {
+        if self.fault.is_none() && self.space.is_none() {
             return (self.violations, after);
         }
         drop(self.handle.take());
+        self.host.medium.borrow_mut().free = None;
         self.reopen();
         if cut {
             self.cut();
@@ -565,7 +686,6 @@ impl<'a> Run<'a> {
 
     /// Every image the cut model allows of the run's operations, opened by both decoders.
     fn cut(&mut self) {
-        let fault = self.fault.unwrap();
         let events = self.host.events.take();
         let mut m = Tree {
             root: self.path().to_owned(),
@@ -574,7 +694,7 @@ impl<'a> Run<'a> {
         }
         .model();
         for (i, op) in events.iter().enumerate() {
-            if i == fault.at {
+            if let Some(fault) = self.fault.filter(|f| f.at == i) {
                 // The failed operation never reached the file system.
                 if let (Kind::Lost, NativeOp::Sync(id)) = (fault.kind, op) {
                     m.lose(*id);
@@ -667,7 +787,12 @@ fn plan(history: &History) -> Plan {
 }
 
 fn kinds(class: &str) -> &'static [Kind] {
-    if class.starts_with("sync") {
+    if ["read ", "exists ", "claim "]
+        .iter()
+        .any(|k| class.starts_with(k))
+    {
+        &[Kind::Io]
+    } else if class.starts_with("sync") {
         &[Kind::Full, Kind::Io, Kind::Lost]
     } else {
         &[Kind::Full, Kind::Io]
@@ -693,6 +818,7 @@ fn explore(
             }
             runs += 1;
             let mut run = Run::new(history, Some(Fault { at, kind }), &cache);
+            run.class.clone_from(class);
             run.writer_every = cut.unwrap_or(1);
             let (violations, _) = run.go(&plan.bytes, cut.is_some());
             let what = call(history.steps[*step]);
@@ -705,6 +831,30 @@ fn explore(
                     detail,
                 });
             }
+        }
+    }
+    // Free space set at creation to every unit count up to what the history holds.
+    let units = plan.bytes.iter().max().unwrap_or(&0).div_ceil(UNIT as u64) + 1;
+    for free in 0..=units {
+        let at = (0, "space".to_string(), free as usize, Kind::Full);
+        if only.is_some_and(|o| !o.contains(&at)) {
+            continue;
+        }
+        runs += 1;
+        let mut run = Run::new(history, None, &cache);
+        run.space = Some(free);
+        run.writer_every = cut.unwrap_or(1);
+        let fired = run.fired.clone();
+        let (violations, _) = run.go(&plan.bytes, cut.is_some());
+        let what = fired.get().map_or("no call", |i| call(history.steps[i]));
+        for (law, detail) in violations {
+            out.push(Violation {
+                instrument: "errors",
+                law,
+                group: format!("{what} out of space"),
+                reproduction: format!("{} 0 space#{free} full", history.name),
+                detail,
+            });
         }
     }
     (out, runs)
@@ -733,9 +883,10 @@ fn parse(reproduction: &str) -> (String, usize, String, usize, Kind) {
 /// The whole exploration: every history, every operation, every kind, with the cut.
 /// A strict commit admitted with `units` free grows the live log, with the seal it owes
 /// and writes at close, by at most that many units.
-fn edge(size: usize, units: u64) -> Option<Violation> {
+fn edge(size: usize, units: u64, defect: Defect) -> Option<Violation> {
     let root = tempfile::tempdir().unwrap();
     let host = NativeDirectory::new(PARTITION, Default::default());
+    host.medium.borrow_mut().defect = defect;
     let mut h = host.create(root.path(), 11, 1).unwrap();
     h.commit(&put(&[1], 20), Strict).unwrap();
     let active = host.active(root.path()).unwrap();
@@ -748,13 +899,11 @@ fn edge(size: usize, units: u64) -> Option<Violation> {
         e.metadata().unwrap().len().next_multiple_of(UNIT as u64)
     };
     let before = log();
-    if let Disk::Two(v) = &h.disk {
-        v.borrow_mut().free = Some(units * UNIT as u64);
-    }
+    host.medium.borrow_mut().free = Some(units * UNIT as u64);
     let answer = h.commit(&put(&[2], size), Strict);
     let closed = host.close(h);
     let grown = (log() - before) / UNIT as u64;
-    (answer.is_ok() && grown > units).then(|| Violation {
+    (answer.is_ok() && (grown > units || closed.is_err())).then(|| Violation {
         instrument: "errors",
         law: "edge-overcommitted",
         group: format!("strict-commit of {size} bytes at the edge of the space"),
@@ -769,7 +918,7 @@ fn edges(only: Option<&[(usize, u64)]>) -> Vec<Violation> {
     for size in [20, 80_000] {
         for units in 0..32 {
             if only.is_none_or(|o| o.contains(&(size, units))) {
-                out.extend(edge(size, units));
+                out.extend(edge(size, units, Defect::None));
             }
         }
     }
@@ -827,6 +976,32 @@ fn hourly_every_failed_operation_keeps_the_api_promises() {
         found.len(),
         t.elapsed()
     );
+    assert!(failures.is_empty(), "{}", report(&found, &failures));
+}
+
+/// The histories the gate explores whole, without the cut; the hourly test explores
+/// every history and cuts each image.
+const IN_GATE: [&str; 3] = ["create", "edge", "relaxed-strict"];
+
+/// Every operation of the gate's histories fails in turn and the history goes on and
+/// reopens in the same process; no law breaks that is not pinned.
+#[test]
+fn failed_operations_of_short_histories_keep_the_answers_in_process() {
+    let t = std::time::Instant::now();
+    let (mut found, mut runs) = (Vec::new(), 0);
+    for h in histories().iter().filter(|h| IN_GATE.contains(&h.name)) {
+        let (v, n) = explore(h, None, None);
+        found.extend(v);
+        runs += n;
+    }
+    let found = grouped(found);
+    let failures = compare("errors", &found, &|_| false);
+    println!(
+        "in process: {runs} failed operations, {} findings in {:?}",
+        found.len(),
+        t.elapsed()
+    );
+    assert!(runs > 300, "{runs} failed operations");
     assert!(failures.is_empty(), "{}", report(&found, &failures));
 }
 
@@ -917,4 +1092,63 @@ fn the_error_explorer_refuses_its_seeds() {
         "seeds: {}: {}; {}: {}",
         refused.0, refused.1, applied.0, applied.1
     );
+}
+
+/// One run of `history` with the operation of class `class` failed, under a seeded defect.
+fn seeded(history: &History, step: usize, class: &str, kind: Kind, defect: Defect) -> Vec<String> {
+    let plan = plan(history);
+    let at = plan
+        .ops
+        .iter()
+        .position(|(s, c, _)| *s == step && c == class)
+        .unwrap_or_else(|| panic!("{} has no {class} at step {step}", history.name));
+    let mut run = Run::new(history, Some(Fault { at, kind }), &Cache::default());
+    run.class = class.into();
+    run.host.medium.borrow_mut().defect = defect;
+    let (violations, _) = run.go(&plan.bytes, false);
+    violations
+        .into_iter()
+        .map(|(law, detail)| format!("{law}: {detail}"))
+        .collect()
+}
+
+/// The stop record's laws (LLP 1172.026.004.002.001 §7, O3 and O4) each refuse a seeded
+/// defect and hold without it: a failed read before the first visible write leaves the
+/// handle usable; reads answer the stop after a failed write; admission keeps two units.
+#[test]
+fn the_stop_record_refuses_its_seeds() {
+    let histories = histories();
+    let named = |name| histories.iter().find(|h| h.name == name).unwrap();
+    let (maintain, create) = (named("maintain"), named("create"));
+    let cases = [
+        (
+            maintain,
+            4,
+            "read run",
+            Kind::Io,
+            Defect::ReadStops,
+            "read-stopped",
+        ),
+        (
+            create,
+            1,
+            "sync log",
+            Kind::Io,
+            Defect::ReadsAfterStop,
+            "refusal-changed",
+        ),
+    ];
+    for (history, step, class, kind, defect, law) in cases {
+        let refused = seeded(history, step, class, kind, defect);
+        let words = refused
+            .iter()
+            .find(|v| v.starts_with(law))
+            .unwrap_or_else(|| panic!("{defect:?} is not refused: {refused:?}"));
+        println!("{defect:?}: {words}");
+        let sound = seeded(history, step, class, kind, Defect::None);
+        assert!(sound.iter().all(|v| !v.starts_with(law)), "{sound:?}");
+    }
+    let spent = edge(80_000, 20, Defect::SpendsKeptUnits).expect("spent units are refused");
+    println!("SpendsKeptUnits: {}: {}", spent.law, spent.detail);
+    assert!(edge(80_000, 20, Defect::None).is_none());
 }

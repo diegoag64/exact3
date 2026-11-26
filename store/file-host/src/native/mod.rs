@@ -39,8 +39,9 @@ fn active_path(path: &Path, s: Selector) -> PathBuf {
     path.join(format!("{:032x}", s.incarnation))
 }
 /// The first header that holds among format 1's two slots and format 2's four.
-fn legacy_version(dir: &Path) -> Result<Option<u32>, Refusal> {
+fn legacy_version(dir: &Path, names: &mut Names) -> Result<Option<u32>, Refusal> {
     for (n, slots) in [("0", 4), ("1", 1)] {
+        names.read(&dir.join(n)).map_err(host_error)?;
         let file = match File::open(dir.join(n)) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
@@ -74,7 +75,7 @@ pub(super) fn legacy_guard(dir: &Path) -> Result<(), Refusal> {
             _ => {}
         }
     }
-    let version = legacy_version(dir)?;
+    let version = legacy_version(dir, &mut Names::default())?;
     if version == Some(2) {
         return Err(Refusal::UnsupportedFormat { version: 2 });
     }
@@ -97,10 +98,11 @@ pub(super) fn legacy_guard(dir: &Path) -> Result<(), Refusal> {
 }
 /// Only the selector names an incarnation; without one, an incarnation that holds no record
 /// is a creation that did not finish.
-fn abandoned(dir: &Path) -> Result<bool, Refusal> {
+fn abandoned(dir: &Path, names: &mut Names) -> Result<bool, Refusal> {
     if !dir.is_dir() {
         return Ok(false);
     }
+    names.read(dir).map_err(host_error)?;
     for e in fs::read_dir(dir).map_err(host_error)? {
         let e = e.map_err(host_error)?;
         let name = e.file_name();
@@ -123,6 +125,8 @@ pub struct NativeDirectory {
     by_name: std::rc::Rc<std::cell::Cell<usize>>,
     #[cfg(test)]
     events: std::rc::Rc<std::cell::RefCell<Vec<exact_store_faults::NativeOp>>>,
+    #[cfg(test)]
+    medium: std::rc::Rc<std::cell::RefCell<explore_tests::Medium>>,
 }
 
 impl NativeDirectory {
@@ -137,6 +141,8 @@ impl NativeDirectory {
             by_name: Default::default(),
             #[cfg(test)]
             events: Default::default(),
+            #[cfg(test)]
+            medium: Default::default(),
         }
     }
     /// The first key of each key family the store's parts keep apart (LLP
@@ -179,13 +185,16 @@ impl NativeDirectory {
             names.fail = self.fault.clone();
             names.by_name = self.by_name.clone();
             names.events = self.events.clone();
+            names.medium = self.medium.clone();
         }
         names
     }
     fn selected(&self, path: &Path) -> Result<Selector, Refusal> {
-        if let Some(version) = legacy_version(path)? {
+        let mut names = self.names();
+        if let Some(version) = legacy_version(path, &mut names)? {
             return Err(Refusal::UnsupportedFormat { version });
         }
+        names.read(&path.join("selector")).map_err(host_error)?;
         let bytes = fs::read(path.join("selector")).map_err(missing)?;
         let s = read_selector(&bytes)?;
         if s.partition != self.partition {
@@ -199,27 +208,29 @@ impl NativeDirectory {
     fn lock(&self, path: &Path) -> Result<File, Refusal> {
         // The partition directory inode stays in place across every incarnation.
         let fd = File::open(path).map_err(missing)?;
-        claim(&fd)?;
+        self.names().claim(&fd, path)?;
         Ok(fd)
     }
     pub fn create(&self, path: &Path, incarnation: u128, epoch: Epoch) -> Result<Handle, Refusal> {
         exact_store_web::native::validate_options::<Locked>(&self.options)?;
-        if let Some(version) = legacy_version(path)? {
+        let mut names = self.names();
+        if let Some(version) = legacy_version(path, &mut names)? {
             return Err(Refusal::UnsupportedFormat { version });
         }
         // The caller supplies an existing parent. Sync it even when retrying a mkdir.
-        if !path.try_exists().map_err(host_error)? {
-            fs::create_dir(path).map_err(host_error)?;
+        if !names.exists(path).map_err(host_error)? {
+            names.mkdir(path).map_err(host_error)?;
         }
         let lease = self.lock(path)?;
         if let Some(parent) = path.parent() {
-            self.names().directory(parent).map_err(host_error)?;
+            names.directory(parent).map_err(host_error)?;
         }
-        let mut names = self.names();
+        names.read(path).map_err(host_error)?;
         for e in fs::read_dir(path).map_err(host_error)? {
             let name = e.map_err(host_error)?.file_name();
             let name = name.to_str().unwrap_or_default();
-            if name != "selector.stage" && !(incarnation_name(name) && abandoned(&path.join(name))?)
+            if name != "selector.stage"
+                && !(incarnation_name(name) && abandoned(&path.join(name), &mut names)?)
             {
                 return Err(damage(
                     "explicit creation requires an empty partition directory",
@@ -227,9 +238,11 @@ impl NativeDirectory {
             }
         }
         // A creation cut before its selector left only an incarnation without a record.
+        names.read(path).map_err(host_error)?;
         for e in fs::read_dir(path).map_err(host_error)? {
             let e = e.map_err(host_error)?.path();
             if e.is_dir() {
+                names.read(&e).map_err(host_error)?;
                 for f in fs::read_dir(&e).map_err(host_error)? {
                     names
                         .retire(&f.map_err(host_error)?.path())
@@ -276,7 +289,10 @@ impl NativeDirectory {
         let mut directory = Directory::with_options(self.options);
         directory.parts = self.parts.clone();
         let h = directory.open_disk(disk, &active, epoch)?;
-        h.disk.head()?;
+        // A failure the engine absorbed refuses the open before its head is written.
+        h.disk.settle(false, Ok(()))?;
+        let head = h.disk.head();
+        h.disk.settle(false, head)?;
         Ok(h)
     }
 }
@@ -302,10 +318,11 @@ impl StoreDirectory for NativeDirectory {
         }
         Ok(handle)
     }
+    /// A stopped writer's close answers the stop, writes nothing and releases the lease.
     fn close(&self, h: Handle) -> Result<(), Refusal> {
-        h.disk.seal()?;
-        drop(h);
-        Ok(())
+        h.disk.begin(false)?;
+        let sealed = h.disk.seal();
+        h.disk.settle(false, sealed)
     }
     fn destroy(&self, path: &Path) -> Result<(), Refusal> {
         let lease = self.lock(path)?;
@@ -319,8 +336,9 @@ impl StoreDirectory for NativeDirectory {
         )?;
         drop(verified);
         let mut incarnation = old.incarnation.checked_add(1).ok_or(Refusal::Full)?;
-        while active_path(path, Selector { incarnation, ..old })
-            .try_exists()
+        let mut names = self.names();
+        while names
+            .exists(&active_path(path, Selector { incarnation, ..old }))
             .map_err(host_error)?
         {
             incarnation = incarnation.checked_add(1).ok_or(Refusal::Full)?;
@@ -334,7 +352,7 @@ impl StoreDirectory for NativeDirectory {
             },
             lease,
         )?;
-        let mut names = self.names();
+        names.read(&active).map_err(host_error)?;
         for e in fs::read_dir(&active).map_err(host_error)? {
             names
                 .retire(&e.map_err(host_error)?.path())
