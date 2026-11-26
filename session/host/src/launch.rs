@@ -7,6 +7,33 @@ pub type BoundLaunch = Box<dyn Fn(&Path) -> Result<Copy, String> + Send>;
 /// Launch on the app's current files, holding resources under the given directory.
 pub type Launch = Arc<dyn Fn(&Path, &Path) -> Result<Copy, String> + Send + Sync>;
 
+/// How a carrier's event belongs in the enclosing session journal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JournalDisposition {
+    /// Use the outer journal's ordinary admission rule.
+    Keep,
+    /// Keep one accepted secure type without its record. The answer can carry an error
+    /// from work that followed acceptance.
+    SecureType,
+    /// Leave this event out of the journal.
+    Omit,
+}
+
+/// The host answer and its in-process journal disposition.
+pub struct JournalReceipt {
+    pub answer: Answer,
+    pub disposition: JournalDisposition,
+}
+
+impl JournalReceipt {
+    pub fn keep(answer: Answer) -> Self {
+        Self {
+            answer,
+            disposition: JournalDisposition::Keep,
+        }
+    }
+}
+
 /// A local carrier can validate its candidate and let the source owner commit before adoption.
 pub trait StagedStyle: Host {
     fn staged_style(
@@ -243,6 +270,16 @@ impl Host for Launched {
             Self::Staged(host) => host.send(record),
             Self::Scoped(host) => host.send(record),
             Self::StagedAt(host) => host.send(record),
+        }
+    }
+
+    fn send_journaled(&mut self, record: Record) -> JournalReceipt {
+        match self {
+            Self::Plain(host) => host.send_journaled(record),
+            Self::InPlace(host) => host.send_journaled(record),
+            Self::Staged(host) => host.send_journaled(record),
+            Self::Scoped(host) => host.send_journaled(record),
+            Self::StagedAt(host) => host.send_journaled(record),
         }
     }
 }

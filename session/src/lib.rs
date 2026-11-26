@@ -389,12 +389,35 @@ pub enum Started {
     Attached,
 }
 
-pub struct Handle(Vec<JoinHandle<()>>);
+pub struct Handle {
+    threads: Vec<JoinHandle<()>>,
+    inbox: mpsc::Sender<Msg>,
+}
 
 impl Handle {
     /// Block until the session has closed.
     pub fn join(self) {
-        (self.0.into_iter()).for_each(|t| t.join().expect("a session thread panicked"));
+        for thread in self.threads {
+            thread.join().expect("a session thread panicked");
+        }
+    }
+
+    /// Answer yes or no about the host journal's retained entries. Never return their contents.
+    #[doc(hidden)]
+    pub fn check_host_journal(&self, host: &str, index: usize, sample: &str) -> Result<(), String> {
+        let (tell, answer) = mpsc::channel();
+        self.inbox
+            .send(Msg::CheckHostJournal(
+                host.into(),
+                index,
+                sample.into(),
+                tell,
+            ))
+            .map_err(|_| "the session ended before checking its host journal")?;
+        answer
+            .recv()
+            .map_err(|_| "the session did not check its host journal")?
+            .map_err(str::to_owned)
     }
 }
 
@@ -631,8 +654,12 @@ fn begin(
     built
         .recv()
         .map_err(|_| "the engine panicked".to_string())??;
+    let handle_inbox = calls.clone();
     let accept = std::thread::spawn(move || accept(listener, calls, closed, paint));
-    Ok(Started::New(Handle(vec![actor, accept])))
+    Ok(Started::New(Handle {
+        threads: vec![actor, accept],
+        inbox: handle_inbox,
+    }))
 }
 
 /// Bind under a name of this call's own, then link the socket's name to it. A link fails
@@ -691,6 +718,12 @@ enum Msg {
     Carried,
     /// A hosted carrier's mailbox is ready. The tag identifies this attachment.
     Hosted(Arc<str>, Arc<()>),
+    CheckHostJournal(
+        String,
+        usize,
+        String,
+        mpsc::Sender<Result<(), &'static str>>,
+    ),
 }
 
 fn accept(
@@ -945,6 +978,9 @@ fn serve<E: Carries + Resolved + Provenance>(
                 }
             }
             Ok(Msg::Hosted(name, key)) => hosts.hear(&name, &key),
+            Ok(Msg::CheckHostJournal(name, index, sample, tell)) => {
+                let _ = tell.send(hosts.check_host_journal(&name, index, &sample));
+            }
             Ok(Msg::Detach(id)) => drop(streams.remove(&id)),
             Ok(Msg::Close(close)) => {
                 closing = Some((close, state.checkpoint()));

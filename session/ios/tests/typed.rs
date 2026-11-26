@@ -36,13 +36,16 @@ impl Host for CheckedHost {
         self.real.about()
     }
     fn send(&mut self, record: Record) -> Answer {
+        self.send_journaled(record).answer
+    }
+    fn send_journaled(&mut self, record: Record) -> exact_session_host::JournalReceipt {
         if self.seed == Seed::LosesOnReopen && matches!(record, Record::SetStyle { .. }) {
-            return Answer {
+            return exact_session_host::JournalReceipt::keep(Answer {
                 at: self.real.send(Record::Revisions).at,
                 result: Ok(Answered::StyleSet(Applied::Replayed)),
-            };
+            });
         }
-        self.real.send(record)
+        self.real.send_journaled(record)
     }
 }
 

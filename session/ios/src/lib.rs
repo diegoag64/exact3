@@ -3,8 +3,8 @@
 use exact_apple_tool::build::resident::{Publication, Resident};
 use exact_diag::{ids, Applicability, Fix};
 use exact_session_host::{
-    About, Answer, Answered, BuildInput, CapabilityInfo, Diagnostic, Host, Record, Revisions,
-    Ticket,
+    About, Answer, Answered, BuildInput, CapabilityInfo, Diagnostic, Host, JournalDisposition,
+    JournalReceipt, Record, Revisions, Ticket,
 };
 use serde_json::Value;
 use std::{
@@ -624,6 +624,11 @@ impl Host for Ios {
         &self.about
     }
     fn send(&mut self, record: Record) -> Answer {
+        self.send_journaled(record).answer
+    }
+
+    fn send_journaled(&mut self, record: Record) -> JournalReceipt {
+        let mut disposition = JournalDisposition::Keep;
         let result = if self.device.is_none() {
             Err(refused("iOS host is closed; launch a new host"))
         } else {
@@ -636,12 +641,18 @@ impl Host for Ios {
                 Record::SetToken { .. } => self.edit_token(record),
                 Record::SetStyle { .. } => self.edit_style(record, None, |_, answer, _| Ok(answer)),
                 Record::Close => self.close().map_err(refused),
-                _ => self.record_with_calls(record),
+                _ => self.record_with_calls(record, &mut disposition),
             }
         };
-        Answer {
-            at: self.at,
-            result,
+        if result.is_err() && disposition != JournalDisposition::SecureType {
+            disposition = JournalDisposition::Omit;
+        }
+        JournalReceipt {
+            answer: Answer {
+                at: self.at,
+                result,
+            },
+            disposition,
         }
     }
 }

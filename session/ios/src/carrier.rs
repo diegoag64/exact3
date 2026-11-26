@@ -490,27 +490,32 @@ impl Ios {
     pub(super) fn record_with_calls(
         &mut self,
         record: Record,
+        disposition: &mut JournalDisposition,
     ) -> Result<Answered, Box<Diagnostic>> {
-        let Some(carrier) = &self.carrier else {
-            return self.record_event(record);
-        };
-        if let Some(failure) = &carrier.failure {
+        let calls = self.carrier.is_some();
+        if let Some(failure) = self
+            .carrier
+            .as_ref()
+            .and_then(|carrier| carrier.failure.as_ref())
+        {
             return Err(refused(failure));
         }
-        let mutating = matches!(
-            record,
-            Record::Open(_)
-                | Record::Press(_)
-                | Record::Type { .. }
-                | Record::Back
-                | Record::Reply { .. }
-                | Record::Scroll { .. }
-                | Record::Clock { .. }
-        );
-        if !mutating {
+        let mutating = calls
+            && matches!(
+                record,
+                Record::Open(_)
+                    | Record::Press(_)
+                    | Record::Type { .. }
+                    | Record::Back
+                    | Record::Reply { .. }
+                    | Record::Scroll { .. }
+                    | Record::Clock { .. }
+            );
+        if calls && !mutating {
             self.settle_calls(Pump::Read)?;
         }
-        let answer = self.record_event(record)?;
+        let (answer, recorded) = self.record_event(record)?;
+        *disposition = recorded;
         let accepted = match &answer {
             Answered::Input { verdict, .. } => *verdict == Verdict::Accepted,
             other => other.admits_event(),

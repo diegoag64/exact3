@@ -937,7 +937,7 @@ fn failed_notice_settles_calls(host: &mut Ios, _scratch: &caltrain::Scratch) {
     })));
     assert!(matches!(
         host.record_event(Record::Open("/".into())),
-        Ok(Answered::Opened(Ok(_)))
+        Ok((Answered::Opened(Ok(_)), JournalDisposition::Keep))
     ));
     host.settle_through_release("greet").unwrap();
     posted.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -1089,7 +1089,13 @@ fn adopt_pending_follow_up(host: &mut Ios, scratch: &caltrain::Scratch) {
     host.carrier = Some(carrier::Carrier::new(starts, scratch.1.clone()));
 
     let open = host.record_event(Record::Open("/".into()));
-    assert!(matches!(open, Ok(Answered::Opened(Ok(_)))), "{open:?}");
+    assert!(
+        matches!(
+            open,
+            Ok((Answered::Opened(Ok(_)), JournalDisposition::Keep))
+        ),
+        "{open:?}"
+    );
     host.settle_through_release("nearest").unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
     while !marker.is_file() {

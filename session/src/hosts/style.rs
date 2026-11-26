@@ -190,6 +190,14 @@ impl Held {
                 }
             }
         } else {
+            self.ensure_replayable(prior).map_err(|why| {
+                Refused::new(
+                    Code::EditRefused,
+                    format!(
+                        "the style edit requires rollback through the accepted checkpoint: {why}"
+                    ),
+                )
+            })?;
             let taken = self.host.send(record.clone());
             if matches!(taken.result, Ok(Answered::StyleSet(_))) {
                 let accepted = Self::observe(&mut self.host).and_then(|observation| {

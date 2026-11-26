@@ -29,8 +29,9 @@ pub use build::BuildPublication;
 pub use build::{splice_range, BuildInput, BuildRecord, BuildStatus, BuildStep};
 pub use launch::{
     edit_token, revision, revision_of, superseded_edit, CheckedStyle, CheckedToken, CompiledStyle,
-    Copy, HostWake, HostedCalls, Hosts, InPlaceStyle, Launch, Launched, Reopened, ReplayCheck,
-    ReplayHost, ReplayPoint, ScopedStyle, SourceSplice, StagedStyle, StagedStyleAt, StyleAccepted,
+    Copy, HostWake, HostedCalls, Hosts, InPlaceStyle, JournalDisposition, JournalReceipt, Launch,
+    Launched, Reopened, ReplayCheck, ReplayHost, ReplayPoint, ScopedStyle, SourceSplice,
+    StagedStyle, StagedStyleAt, StyleAccepted,
 };
 
 /// Compare released requests across worlds whose capabilities are minted separately.
@@ -442,6 +443,10 @@ pub trait Host: Send {
     fn about(&self) -> &About;
     /// Act on one record and answer it.
     fn send(&mut self, record: Record) -> Answer;
+    /// Act on one record and report how the enclosing session should journal it.
+    fn send_journaled(&mut self, record: Record) -> JournalReceipt {
+        JournalReceipt::keep(self.send(record))
+    }
 }
 
 /// A URL no route matched: the router's refusal, its fix as owned text, since the engine

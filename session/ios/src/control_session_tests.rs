@@ -11,6 +11,20 @@ use std::{
     process::{Command, Stdio},
 };
 
+#[path = "control_session_tests/outer_journal_tests.rs"]
+mod outer_journal;
+
+fn launch_isolated(session: &str, app: &Path, out: &Path) -> Result<crate::Ios, String> {
+    crate::Ios::launch_with_device(
+        session,
+        app,
+        out,
+        exact_session::CarrierStarts::default(),
+        || crate::socket_path(session),
+        |holder, identifier, stage| Device::lease_isolated(out, holder, identifier, stage),
+    )
+}
+
 pub(super) fn resident_change_only_field_commits_on_blur() {
     use crate::Ios;
     use exact_session_host::{Answered, Host, Record, Verdict};
@@ -278,7 +292,7 @@ fn secure_platform_reply_cells() {
 "#,
     )
     .unwrap();
-    let mut host = Ios::launch("secure-platform-replies", &app, &out).unwrap();
+    let mut host = launch_isolated("secure-platform-replies", &app, &out).unwrap();
     let mut checked = 0;
     for seed in ["", "queues-reveal-before-capture", "unmasks-captured-field"] {
         let queued = seed == "queues-reveal-before-capture";

@@ -139,7 +139,10 @@ fn remember_calls(available: &mut PendingCalls, batch: AppCallExchange) {
 }
 
 impl Ios {
-    pub(super) fn record_event(&mut self, mut record: Record) -> Result<Answered, Box<Diagnostic>> {
+    pub(super) fn record_event(
+        &mut self,
+        mut record: Record,
+    ) -> Result<(Answered, JournalDisposition), Box<Diagnostic>> {
         if matches!(record, Record::Open(_)) {
             let answer = self.open_event(&record)?;
             if matches!(answer, Answered::Opened(Ok(_))) {
@@ -148,7 +151,7 @@ impl Ios {
                 self.open_reused = Some(self.open_reused.is_some() || already_presented);
             }
             self.remember_event(record, &answer, None);
-            return Ok(answer);
+            return Ok((answer, JournalDisposition::Keep));
         }
         if let Record::Reply { capability, .. } = &mut record {
             if let Some((old, current)) = self.restored_capabilities.get(&capability.ticket) {
@@ -179,29 +182,30 @@ impl Ios {
                 }
             }
         }
-        if matches!(record, Record::Type { .. }) {
-            match (captured, &answer) {
-                (
-                    Some(true),
-                    Answered::Input {
-                        verdict: Verdict::Accepted,
-                        ..
-                    },
-                ) => {
-                    self.journal.push(Entry::SecureType);
-                }
-                (Some(true), _) => {}
-                (Some(false), _) => self.remember_event(record, &answer, request),
-                (None, _) => {
-                    return Err(refused(
-                        "resident type omitted its capture policy; rebuild the development app",
-                    ))
-                }
+        let disposition = match (record, captured, &answer) {
+            (
+                Record::Type { .. },
+                Some(true),
+                Answered::Input {
+                    verdict: Verdict::Accepted,
+                    ..
+                },
+            ) => {
+                self.journal.push(Entry::SecureType);
+                JournalDisposition::SecureType
             }
-        } else {
-            self.remember_event(record, &answer, request);
-        }
-        Ok(answer)
+            (Record::Type { .. }, Some(true), _) => JournalDisposition::Omit,
+            (Record::Type { .. }, None, _) => {
+                return Err(refused(
+                    "resident type omitted its capture policy; rebuild the development app",
+                ))
+            }
+            (record, _, _) => {
+                self.remember_event(record, &answer, request);
+                JournalDisposition::Keep
+            }
+        };
+        Ok((answer, disposition))
     }
 
     fn open_event(&mut self, record: &Record) -> Result<Answered, Box<Diagnostic>> {

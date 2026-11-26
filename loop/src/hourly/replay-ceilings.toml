@@ -54,6 +54,7 @@ grow = [
   [6, "The ring, page host and comparison trial rows extend the cold replay."],
   [35, "The measured collection browser row adds the native page and view schedules to the cold replay."],
   [6, "The core, data, replay, session, save-check and scene crates' rows extend the cold replay."],
+  [91, "The measured UIKit journal shard adds a secure input and app-call settlement refusal to the cold simulator path."],
 ]
 
 [shared_writers]

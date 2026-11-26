@@ -1,6 +1,9 @@
 use super::*;
-use exact_session_host::{About, HostWake, HostedCalls, ScopedStyle, StagedStyle};
+use exact_session_host::{About, Completion, HostWake, HostedCalls, ScopedStyle, StagedStyle};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+#[path = "hosts_tests/secure_journal_tests.rs"]
+mod secure_journal_tests;
 
 struct Staged {
     about: About,

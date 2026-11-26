@@ -16,10 +16,13 @@
 use crate::api::{self, Answer as Said, Code, Refused, Until};
 use crate::edit::WriteError;
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
-use exact_session_host::selection::{Identity, Place, Query, Selection};
+#[cfg(test)]
+use exact_session_host::selection::Place;
+use exact_session_host::selection::{Identity, Query, Selection};
 use exact_session_host::{
-    same_request, Answer, Answered, CapabilityInfo, CheckedStyle, CheckedToken, Completion, Host,
-    Launched, Record, Reopened, ReplayCheck, ReplayPoint, Revisions, StyleAccepted, Ticket, Work,
+    same_request, Answer, Answered, CapabilityInfo, CheckedStyle, CheckedToken, Host,
+    JournalDisposition, JournalReceipt, Launched, Record, Reopened, ReplayCheck, ReplayPoint,
+    Revisions, StyleAccepted, Ticket, Work,
 };
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
@@ -29,49 +32,13 @@ use std::sync::{
     mpsc, Arc,
 };
 
+mod journal;
 mod style;
 mod undo;
+use journal::Sent;
 use undo::{AcceptedEdit, SavedSplice, UndoEdit};
 
 pub use exact_session_host::Hosts;
-
-/// An external event, as a host's journal keeps it.
-#[derive(Clone, Debug)]
-enum Sent {
-    Record(Record),
-    Styled(Record, String, Option<Place>),
-    ReopenedToken(Record, usize),
-    Inverse(Record, usize),
-    /// A completion to the request released `n`th since launch.
-    Reply(usize, Completion),
-    Carrier,
-    Selection(Option<Identity>),
-}
-
-impl Sent {
-    fn is_edit(&self) -> bool {
-        matches!(
-            self,
-            Self::Styled(..)
-                | Self::ReopenedToken(..)
-                | Self::Inverse(..)
-                | Self::Record(Record::SetStyle { .. } | Record::SetToken { .. })
-        )
-    }
-
-    fn admits(&self, answer: &Answered) -> bool {
-        if matches!(self, Self::Inverse(Record::SetToken { .. }, _)) {
-            matches!(answer, Answered::TokenSet(_))
-        } else if matches!(
-            self,
-            Self::Styled(..) | Self::Inverse(..) | Self::Record(Record::SetStyle { .. })
-        ) {
-            matches!(answer, Answered::StyleSet(_))
-        } else {
-            answer.admits_event()
-        }
-    }
-}
 
 /// A host's URL and outstanding requests in release order. Equality ignores capabilities.
 #[derive(Clone, Debug, Default)]
@@ -207,6 +174,8 @@ pub(crate) struct Held {
     at: Revisions,
     /// Each event sent since launch.
     journal: Vec<Sent>,
+    /// Zero-based index of the earliest secure type still in the journal.
+    first_secure_type: Option<usize>,
     /// `points[n]`: the digest of the journal's first `n` events, and what they reached.
     points: Vec<(u64, PointReached)>,
     replay: Option<Box<ReplayScope>>,
@@ -222,6 +191,15 @@ pub(crate) struct Held {
 }
 
 impl Held {
+    fn ready(&mut self) -> Result<(), Refused> {
+        if let Launched::InPlace(carrier) = &mut self.host {
+            carrier
+                .ready()
+                .map_err(|error| Refused::new(Code::Busy, error))?;
+        }
+        Ok(())
+    }
+
     fn available(&self) -> Result<(), Refused> {
         self.unrestored.clone().map_or(Ok(()), Err)
     }
@@ -234,17 +212,24 @@ impl Held {
 
     /// One record; a verb the host stated it refuses is refused by name, unsent.
     fn send(&mut self, record: Record) -> Answer {
+        self.send_journaled(record).answer
+    }
+
+    fn send_journaled(&mut self, record: Record) -> JournalReceipt {
         if let Some(verb) = self.refuses(&record) {
             let (at, result) = (self.at, Err(Box::new(self.host.about().refusal(verb))));
-            return Answer { at, result };
+            return JournalReceipt {
+                answer: Answer { at, result },
+                disposition: JournalDisposition::Omit,
+            };
         }
-        let mut answer = self.host.send(record);
-        self.at = answer.at;
-        if let Ok(Answered::Requests(work)) = &mut answer.result {
+        let mut receipt = self.host.send_journaled(record);
+        self.at = receipt.answer.at;
+        if let Ok(Answered::Requests(work)) = &mut receipt.answer.result {
             self.remember(work);
             self.aliases.publish(work);
         }
-        answer
+        receipt
     }
 
     fn remember(&mut self, work: &[Work<CapabilityInfo>]) {
@@ -339,11 +324,7 @@ impl Held {
             }
             points.push((point, self.released.len()));
         }
-        let input = match &sent {
-            Sent::Selection(change) => format!("selection {change:?}"),
-            Sent::ReopenedToken(record, _) => format!("reopen {record:?}"),
-            other => format!("{other:?}"),
-        };
+        let input = sent.digest_input();
         self.points
             .push((crate::digest(at, input.as_bytes()), reached.into()));
         if sent.is_edit() {
@@ -356,6 +337,9 @@ impl Held {
                 head,
                 previous: self.edits.last().and_then(|edit| edit.head),
             });
+        }
+        if matches!(sent, Sent::SecureType) {
+            self.first_secure_type.get_or_insert(self.journal.len());
         }
         self.journal.push(sent);
     }
@@ -372,6 +356,9 @@ impl Held {
     fn truncate_journal(&mut self, n: usize) {
         self.edits.retain(|edit| edit.point <= n);
         self.journal.truncate(n);
+        if self.first_secure_type.is_some_and(|index| index >= n) {
+            self.first_secure_type = None;
+        }
     }
 
     fn note_answers(&mut self) -> Result<bool, String> {
@@ -423,41 +410,6 @@ impl Held {
                 .expect("scoped replay host")
                 .set_wake(None);
         }
-    }
-
-    fn replay_record(sent: &Sent, released: &[CapabilityInfo]) -> Result<Record, String> {
-        match sent {
-            Sent::Record(record) | Sent::Styled(record, ..) | Sent::Inverse(record, _) => {
-                Ok(record.clone())
-            }
-            Sent::Reply(n, reply) => {
-                let unknown = format!("the host released no request {n}");
-                let capability = released.get(*n).ok_or(unknown)?.clone();
-                Ok(Record::Reply {
-                    capability,
-                    reply: reply.clone(),
-                })
-            }
-            Sent::Selection(_) | Sent::ReopenedToken(..) => {
-                unreachable!("this event has no carrier replay record")
-            }
-            Sent::Carrier => Err("recorded carrier answers need scoped replay".into()),
-        }
-    }
-
-    /// Send an event and, unless it was refused, journal it with what it reached.
-    fn event(&mut self, sent: Sent) -> Result<Answer, String> {
-        let record = Self::replay_record(&sent, &self.released)?;
-        let answer = self.send(record);
-        if answer
-            .result
-            .as_ref()
-            .is_ok_and(|answer| sent.admits(answer))
-        {
-            let reached = self.reached()?;
-            self.publish(sent, reached);
-        }
-        Ok(answer)
     }
 
     fn reopen_in_place(&mut self, n: usize, app: Option<&Path>) -> Result<String, String> {
@@ -582,6 +534,7 @@ impl Held {
     }
 
     fn reopen_by_records(&mut self, n: usize) -> Result<String, String> {
+        self.ensure_replayable(n)?;
         let reached_at = self.reached_at(n);
         let relaunched = self.host.send(Record::Relaunch);
         match relaunched.result {
@@ -971,6 +924,7 @@ impl Running {
     /// The host held by `name`, launched now if it is not yet running.
     pub fn get(&mut self, name: &str) -> Result<&mut Held, Refused> {
         let held = self.carrier(name)?;
+        held.ready()?;
         held.available()?;
         Ok(held)
     }
@@ -1023,6 +977,7 @@ impl Running {
                 host,
                 at,
                 journal,
+                first_secure_type: None,
                 points,
                 replay,
                 released,
@@ -1040,13 +995,7 @@ impl Running {
             held.attach_wake(name, self.owner.as_ref());
             self.held.insert(name.into(), held);
         }
-        let held = self.held.get_mut(name).expect("launched");
-        if let Launched::InPlace(carrier) = &mut held.host {
-            carrier
-                .ready()
-                .map_err(|error| Refused::new(Code::Busy, error))?;
-        }
-        Ok(held)
+        Ok(self.held.get_mut(name).expect("launched"))
     }
 
     /// The named host's checkpoint; empty when it is not running.
@@ -1237,6 +1186,8 @@ impl Running {
             .filter(|&n| n <= held.journal.len() && held.checkpoint(n) == id)
             .ok_or(Refused::new(Code::UnknownCheckpoint, message))?;
         let not = |message: String| Refused::new(Code::NotReproduced, message);
+        held.ensure_replayable(n).map_err(not)?;
+        held.ready()?;
         let reached_at = held.reached_at(n);
         if let Some(scope) = &mut held.replay {
             let replay = held.host.calls().expect("scoped replay host");

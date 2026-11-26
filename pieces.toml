@@ -114,7 +114,7 @@ interface = "web/src/lib.rs"
 # accepted route lines: retained stacks/frames (121), formatting (139), hooks (33).
 # The merged expression and node/property contributions are counted together:
 # 4193 accepted expression/timer lines plus 538 node/property lines = 4731.
-# This lane adds 210 lines, under the proposed +220, for typed source rows,
+# The change adds 210 lines, under the proposed +220, for typed source rows,
 # record refresh, pointers and spent failed turns; 44 apply the formatter.
 # The merge combines main's 5024 accepted lines with those 210 source lines.
 # +246 buys the request carrier table, recursive sorted JSON encoding, constant
@@ -464,7 +464,7 @@ interface = "scene/src/lib.rs"
 # Receipt publication retains sparse rows, tree order and acknowledgement coverage (+600 lines).
 # A host names its publisher, from receipts or by walking, so an app that selects neither links no producer (+4).
 # +83 applies the repository formatter to changed hunks; behaviour unchanged.
-# +94 (scene lane; 1,977 -> 2,071 counted after merging main, 6 of them the formatter) buys a row for every role and
+# +94 (1,977 -> 2,071 counted after merging main, 6 of them the formatter) buys a row for every role and
 # kind the compiler lowers: role columns and kinds read by the kernel's control kind (build.rs); an authored role read by ARIA's fallback
 # (walk.rs); the entry's route; spellings read by position and a host's refusal (lib.rs).
 # +110 (2,071 -> 2,181 counted, formatted) buys accessibility state in the Authored row: the generated state bits,
@@ -512,13 +512,13 @@ interface = "engine/api/src/lib.rs"
 # weight, alignment, inheritance and kernel width are checked separately.
 # +1 refuses the typed edit's record, which the iOS host refuses by name before it is sent.
 # +311 applies the repository formatter to changed hunks; behaviour unchanged.
-# +5 (scene lane): the UIKit session refuses a kind or role the scene table does not mark presented.
+# +5 for the UIKit session, which refuses a kind or role the scene table does not mark presented.
 # 4849 incoming host lines plus 879 image catalogue and observation lines.
 # +1 answers the lookup row's host record on iOS from the interim engine (LLP 1172.025 A4).
 # +318 (main 5,780 -> 6,098 counted, formatted) buys the accessibility presenter, linked only by use:
 # Accessibility.swift and its Applier hooks (157), the build's selection from the plan's role and state bindings
 # and its sources (128), the publisher (33).
-# +4 (wait3): the listener answers the state read and the screen root's texts, and names the observation record.
+# +4 for the listener, which answers the state read and the screen root's texts, and names the observation record.
 grow = [
   [14, "The development host forwards the style reader and reads bundled development ranges without source files"],
   [908, "Optional UIKit field traits, alert and sheet presentation, CSS effects, snapping, links, chrome and viewport fit, including required Rust formatting and host-only admission"],
@@ -706,7 +706,7 @@ interface = "session/api/src/lib.rs"
 # diffed from the scene after it (state.rs); the engine's scene, places and exclusions
 # through `Provenance` (lib.rs).
 # +301 measured lines buy compiler admission, optional committed-state reads, bounded state and presentation waits and screen text.
-# 5,064 is main's 4,763 plus the qualified wait2 lines (+301). +134 (wait3) is the state
+# 5,064 includes 4,763 existing lines plus 301 for state observation and waits. +134 is the state
 # wait's evaluation, moved here from the engine piece (which falls by 122) so no host
 # links it: the root paths an expression reads through its derives, a named refusal of
 # resources and mutations, and the expression over a host's values in the VM.
@@ -762,6 +762,8 @@ grow = [
   [-3, "Project settled captured clock time and subsequent seek intervals in the command answer."],
   [21, "Carry the original observation admission into journal replay."],
   [47, "Replay presentation resets between accepted turns and preserve dropped navigation verdicts."],
+  [59, "Digest the secure type marker, index its first occurrence, and refuse a replay that crosses it."],
+  [85, "Keep an accepted secure barrier across observation errors and let the UIKit test inspect retained entries through the session actor."],
 ]
 # +4 buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -799,7 +801,7 @@ interface = "session/verify/api/src/lib.rs"
 # +3 forwards the seeded engine's mounts, which `Provenance` now asks for.
 # +9 forwards its scene, places and exclusions, which `why` asks for.
 # +6 counted lines forward the new development reads in the verifier seed engine.
-# 1,535 is main's forwarding and the state read's (wait2, wait3) after the merge.
+# 1,535 includes the forwarding and state reads after the merge.
 ceiling = 1535
 grow = [
   [262, "Run authored tap schedules on fresh sessions, compare released HTTP work on replay, and report each assertion with its evidence."],
@@ -845,7 +847,7 @@ interim = "session/host/interim"
 # +68 buys the scroll/clock host records, positions, virtual time and replayed inputs.
 # +6 carries the lookup row's record and answer, and the interim host's arm for it.
 # +13 measured lines carry state observations through the development host records and interim carrier.
-# 795: main's 787 plus the state read record and answer (wait2 13, -5 in wait3 as paths).
+# 795 comes from 787 existing lines, plus 13 for the state read record and answer, less 5.
 ceiling = 795 # +228 measured: machine leases, ownership tokens, explicit liveness errors and named stages.
 grow = [
   [17, "Hosts answer style observations and refuse a source map from a different running plan"],
@@ -875,6 +877,8 @@ grow = [
   [39, "Carry a typed style removal and hash the selected design in each host revision."],
   [16, "Carry the recovery outcome and compare lease ownership without another liveness read."],
   [38, "Replay only applied interim-host replies with current authority and check that the recorded verdict repeats."],
+  [28, "Carry a typed journal disposition beside the staged carrier answer."],
+  [3, "Forward the host journal receipt through each launch form."],
 ]
 # +113: shared launch registry, Send and host-owned design revisions.
 
@@ -908,7 +912,7 @@ interface = "engine/api/src/lib.rs"
 # its commit (engine/interim/src/checked.rs, 103, of which 80 delegate), which the
 # development engine links and a host's registry selects; and an engine built from an app
 # compiled once, so a walk's fork does not compile (build.rs, +40 with the shared lookup).
-# +9 (scene lane): each visit's route passed to the scene by the interim and the shell.
+# +9 passes each visit's route to the scene from the interim and the shell.
 # 5071 incoming engine lines plus 243 image observation and publication lines.
 # +203 buys what `lookup` and `why` ask the engine (LLP 1172.025 A3, A4): `Mounted` (api,
 # +8); each node a plan site made in the current scene with its row keys, a site's or a
@@ -918,7 +922,7 @@ interface = "engine/api/src/lib.rs"
 # +94 measured lines buy optional development observations through the existing VM and the scene reader; no engine dispatch entry is added.
 # +39 over main's 5,532: the development screen read and the state read (root paths in,
 # persisted values out), generic over the engine so an app that never asks links none of
-# it. The evaluator moved to the session (wait3), down from wait2's +94.
+# it. Moving the evaluator to the session reduces the earlier +94 count.
 grow = [
   [273, "Style origins for every style property: the origin types in their own interface crate and the selected reader, development only; the old core style module and owning query are removed"],
   [199, "Optional native activation, cancellable dismissal, Navigate and native header layout, with stable core panic locations"],
@@ -1432,6 +1436,8 @@ grow = [
   [17, "This lane adds 14 lines for native source graph and token lookup. Three native lines meet this change on integration."],
   [2, "Account for the ranged write refusal beside the integrated native declaration lookup."],
   [9, "Select the captured design for token edits, rebuild overlays and receipts."],
+  [24, "Forward the captured secure field disposition with the resident answer while keeping the wire reply."],
+  [-5, "Keep accepted capture across settlement and share the receipt method with the host interface."],
 ]
 # +10: shared launch entry and launched design revision.
 
