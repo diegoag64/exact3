@@ -179,9 +179,21 @@ impl Listener {
                         Verdict::UnknownCapability
                     }));
                 };
-                let verdict = s.engine()?.deliver(&w.capability, reply);
-                if matches!(verdict, Verdict::Accepted | Verdict::CommitRefused) {
+                let engine = s.engine()?;
+                let turn = engine.engine.retained_turn_count() as u64;
+                let verdict = engine.deliver(&w.capability, reply);
+                if verdict.delivered() {
                     self.ended.push(capability.ticket);
+                }
+                if verdict == Verdict::CommitRefused {
+                    #[cfg(test)]
+                    {
+                        self.lookup_visits += 1;
+                    }
+                    if let Some(cause) = engine.engine.detail(turn).and_then(|d| d.refusal.clone())
+                    {
+                        return Ok(Answered::ReplyCommitRefused { cause });
+                    }
                 }
                 Answered::Replied(verdict)
             }

@@ -122,14 +122,18 @@ fn delivery(capability: &CapabilityInfo, text: &str) -> Record {
 }
 
 fn shown(session: &mut Session, expected: &str) {
+    shown_at(session, "message", expected);
+}
+
+fn shown_at(session: &mut Session, test_id: &str, expected: &str) {
     let engine = session.engine().unwrap();
     let Asked::Node(Some(node)) = engine
         .sync(Question::Find {
-            test_id: "message".into(),
+            test_id: test_id.into(),
         })
         .unwrap()
     else {
-        panic!("the message must be mounted");
+        panic!("{test_id} must be mounted");
     };
     assert!(matches!(
         engine.sync(Question::Text { node }),
@@ -380,6 +384,81 @@ fn duplicate_has_the_door_verdict_without_a_second_engine_turn() {
     assert_eq!(turns(&mut session), count);
     assert!(resident.requests(&mut session).is_empty());
     shown(&mut session, "Fresh answer");
+}
+
+fn check_refused_reply(history: usize, rescan: bool) -> Result<(), usize> {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../session/tests/refused-reply.contract");
+    let engine = exact_apple_images::captured::both::E::from_app(&fixture, SESSION).unwrap();
+    let mut session = Session::prepared::<false>(engine).unwrap();
+    let mut resident = Resident::default();
+    let capability = resident.issue(&mut session);
+    let initial = turns(&mut session);
+    for _ in 0..history {
+        let engine = session.engine().unwrap();
+        assert_eq!(
+            engine.post(Event::Clock { by_ms: Some(1.0) }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+    let before = initial + history;
+    assert_eq!(turns(&mut session), before);
+    let reply = Record::Reply {
+        capability: capability.clone(),
+        reply: Reply::Failed {
+            kind: exact_engine_api::FailureKind::Network,
+            message: "network failed".into(),
+        },
+    };
+    shown_at(&mut session, "status", "Loading");
+    resident.listener.seed_rescan = rescan;
+    let start = std::time::Instant::now();
+    let answer = resident.request(&mut session, reply.clone());
+    let elapsed = start.elapsed();
+    let visits = resident.listener.lookup_visits;
+    assert_eq!(resident.listener.ended, [capability.ticket]);
+    assert!(resident.requests(&mut session).is_empty());
+    let engine = &session.engine().unwrap().engine;
+    let landed = engine.turns(before as u64);
+    let [turn] = landed.as_slice() else {
+        panic!("a delivered reply must write exactly one engine turn: {landed:?}");
+    };
+    assert_eq!(turn.cause, Cause::Deliver(capability.ticket));
+    assert_eq!(turn.verdict, Verdict::CommitRefused);
+    let cause = engine
+        .detail(turn.index)
+        .unwrap()
+        .refusal
+        .as_deref()
+        .unwrap();
+    assert!(cause.contains("NonFiniteValue"), "{cause}");
+    assert!(
+        matches!(&answer, Answered::ReplyCommitRefused { cause: reported } if reported == cause),
+        "the delivered refusal must carry its engine cause, got {answer:?}"
+    );
+    assert!(matches!(
+        resident.request(&mut session, reply),
+        Answered::Replied(Verdict::Consumed)
+    ));
+    assert_eq!(resident.listener.ended, [capability.ticket]);
+    assert_eq!(turns(&mut session), before + 1);
+    shown_at(&mut session, "status", "Loading");
+    println!("{history} earlier turns: {visits} visits, bound 2, {elapsed:?}");
+    // One outstanding exchange and one turn detail, regardless of history.
+    if visits > 2 {
+        return Err(visits);
+    }
+    assert_eq!(visits, 2);
+    Ok(())
+}
+
+#[test]
+fn delivered_commit_refusal_spends_the_ticket_and_reports_its_own_cause() {
+    for history in [8, 64] {
+        check_refused_reply(history, false).unwrap();
+        assert_eq!(check_refused_reply(history, true), Err(3));
+    }
 }
 
 #[test]

@@ -643,6 +643,148 @@ fn compile_clock_check_refuses_divergent_flags_and_archives() {
 mod guard_selection;
 
 #[cfg(test)]
+mod field_observation_selection {
+    use super::*;
+
+    const NATIVE: &str = "exact_canvas_post_native";
+    const CANVAS_HEADER: &str = include_str!("../../../include/Canvas.h");
+    const COMMON_HEADER: &str = include_str!("../../../include/Session.h");
+    const NATIVE_SWIFT: &str = include_str!("../../../swift/NativeInput.swift");
+    const FIELD_SWIFT: &str = include_str!("../../../swift/Field.swift");
+
+    fn check_ordinary(header: &str, swift: &str) -> Result<(), &'static str> {
+        // Session.h declares a general native door, not a field observation producer.
+        // Canvas uses its own native door with a focus or blur event kind.
+        if header.contains(NATIVE) || swift.contains(NATIVE) {
+            return Err("an ordinary field selects the Canvas focus entry");
+        }
+        if [header, swift].iter().any(|text| {
+            [
+                "_post_composition",
+                "_report_composition",
+                "_post_focus",
+                "_report_focus",
+            ]
+            .iter()
+            .any(|entry| text.contains(entry))
+        }) {
+            return Err("an ordinary field selects a composition or focus observation entry");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_uikit_fields_do_not_select_composition_or_focus_entries() {
+        use exact_plan::EventKind::{Blur, Focus};
+        let canvas_call = NATIVE_SWIFT
+            .lines()
+            .find(|line| line.contains(NATIVE))
+            .unwrap();
+        assert!(CANVAS_HEADER.contains(&format!(
+            "bool {NATIVE}(void *, const ExactSceneTarget *, const ExactShownIdentity *"
+        )));
+        assert!(canvas_call.contains(&format!("{NATIVE}(")));
+        assert!(FIELD_SWIFT.contains("fieldFocus(field, .focus)"));
+        assert!(FIELD_SWIFT.contains("fieldFocus(field, .blur)"));
+        let plan_source = r#"component App
+  state text = ""
+  action edit(value: string)
+    text = value
+  action focused
+    text = "focus"
+  action blurred
+    text = "blur"
+  view
+    column
+"#;
+        let mut count = 0;
+        for (handlers, focus) in [
+            ("input=edit", false),
+            ("change=edit", false),
+            ("input=edit change=edit", false),
+            ("type=\"password\" input=edit", false),
+            ("input=edit focus=focused blur=blurred", true),
+        ] {
+            for image in [false, true] {
+                let mut source = format!(
+                    "{plan_source}      input value=text {handlers} aria-label=\"Field\"\n"
+                );
+                if image {
+                    source.push_str("      image \"assets/sample.png\" aria-label=\"Picture\"\n");
+                }
+                let plan = contract::compile(&source).unwrap();
+                let field = crate::selection::native(&plan, "Field");
+                let companion = crate::selection::native(&plan, "Image");
+                assert!(field);
+                assert_eq!(companion, image);
+                assert_eq!(crate::selection::field_handles(&plan, Focus), focus);
+                assert_eq!(crate::selection::field_handles(&plan, Blur), focus);
+                assert!(crate::selection::kind_refusals(&plan, false).is_empty());
+                assert!(crate::selection::style_refusals(&plan).is_empty());
+                crate::recorded_canvas::check_plan(&plan).unwrap();
+
+                for development in [false, true] {
+                    let ((mut header, mut swift), _) =
+                        crate::selection::swift_registry(&plan.encode()).unwrap();
+                    header.insert_str(0, COMMON_HEADER);
+                    let selected =
+                        CapturedInputs::for_plan(&plan, false, false, companion, false).unwrap();
+                    selected.emit(
+                        &mut header,
+                        &mut swift,
+                        LinkSelection {
+                            native: crate::selection::native_hints(&plan)
+                                || crate::selection::field_policy(&plan),
+                            reports: false,
+                            development,
+                            inspect: false,
+                            companion,
+                            accessible: false,
+                        },
+                    );
+                    if companion {
+                        let (image_header, image_swift) =
+                            super::super::images::image_api().unwrap();
+                        header += &image_header;
+                        swift += &image_swift;
+                    }
+                    emit_field_entries(
+                        &mut Vec::new(),
+                        &mut header,
+                        &mut swift,
+                        FieldEntries {
+                            canvas: false,
+                            selected: Some(selected),
+                            companion,
+                            submit: false,
+                            image_queue_probe: false,
+                            secure: crate::selection::secure_field_text(&plan),
+                            shown: selected.shown,
+                        },
+                    );
+                    let prefix = if companion {
+                        selected.image_prefix()
+                    } else {
+                        selected.prefix()
+                    };
+                    assert!(header.contains(&format!("{prefix}text(")));
+                    assert!(swift.contains(&format!("let exact_session_text = {prefix}text")));
+                    assert!(swift.contains("func postFieldText"));
+                    check_ordinary(&header, &swift).unwrap_or_else(|reason| {
+                        panic!("{handlers}, image={image}, development={development}: {reason}")
+                    });
+                    count += 1;
+                }
+            }
+        }
+        assert_eq!(count, 20);
+        let refused = Err("an ordinary field selects the Canvas focus entry");
+        assert_eq!(check_ordinary(CANVAS_HEADER, ""), refused);
+        assert_eq!(check_ordinary("", canvas_call), refused);
+    }
+}
+
+#[cfg(test)]
 mod turn_record_selection {
     use super::*;
 
