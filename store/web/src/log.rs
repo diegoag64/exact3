@@ -74,8 +74,8 @@ pub(crate) fn initialize(
     first.extend(number.checked_add(1).ok_or(Refusal::Full)?.to_le_bytes());
     first.extend(checksum(&[&first[16..]]).to_le_bytes());
     first.resize(PAGE, 0);
-    files.write(file, 0, &first).map_err(file_error)?;
-    files.flush(file).map_err(file_error)?;
+    crate::write_span!(Write, first.len(), files.write(file, 0, &first)).map_err(file_error)?;
+    crate::write_span!(Sync, 0, files.flush(file)).map_err(file_error)?;
     Ok(Log {
         end: UNIT,
         record_bytes: 0,

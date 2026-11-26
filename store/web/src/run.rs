@@ -562,9 +562,12 @@ impl Run {
         {
             #[cfg(feature = "observe")]
             let _part = span(Part::File);
-            files
-                .read(self.file.number, child.offset, bytes)
-                .map_err(file_error)?;
+            crate::write_span!(
+                Read,
+                bytes.len(),
+                files.read(self.file.number, child.offset, bytes)
+            )
+            .map_err(file_error)?;
         }
         #[cfg(test)]
         if defect == Defect::PageTwice {
@@ -936,7 +939,8 @@ impl Run {
                 if at < *start || at + bytes.len() as u64 > *start + held.len() as u64 {
                     let length = (self.index_at - at).min((*most).max(bytes.len()) as u64);
                     held.resize(length as usize, 0);
-                    files.read(file, at, held).map_err(file_error)?;
+                    crate::write_span!(Read, held.len(), files.read(file, at, held))
+                        .map_err(file_error)?;
                     *start = at;
                 }
                 let from = (at - *start) as usize;
@@ -947,7 +951,8 @@ impl Run {
             _ => {
                 #[cfg(feature = "observe")]
                 let _part = span(Part::File);
-                files.read(file, at, bytes).map_err(file_error)?;
+                crate::write_span!(Read, bytes.len(), files.read(file, at, bytes))
+                    .map_err(file_error)?;
             }
         }
         let verify = true;

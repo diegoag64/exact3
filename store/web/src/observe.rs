@@ -2,6 +2,8 @@
 
 use std::{cell::Cell, time::Instant};
 
+pub mod write;
+
 #[derive(Clone, Copy)]
 pub(crate) enum Part {
     Other,

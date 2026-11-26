@@ -17,7 +17,7 @@ use exact_store_api::{
     validate_key, Batch, Durability, Epoch, Range, Refusal, Space, Store, StoreDirectory, Value,
 };
 use exact_store_files::{FileInventory, FileLayer, FileNumber, FileRequests};
-use format::{boundary, damage, file_error};
+use format::{boundary, damage, file_error, write_span};
 use maintenance::{upcoming, Job, Rewrite, Slice};
 use manifest::{Manifest, FORMAT_RUNS, MAX_RUNS};
 use rows::Rows;
@@ -623,7 +623,7 @@ fn publish(
     if state.destroyed() && defect == checks::Defect::UnflushedDestroy {
         return Ok(slot);
     }
-    files.flush(slot).map_err(file_error)?;
+    write_span!(Sync, 0, files.flush(slot)).map_err(file_error)?;
     Ok(slot)
 }
 
@@ -782,6 +782,8 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         let live = self.live();
         let files = self.files.get_mut();
         let number = self.log.number.checked_add(1).ok_or(Refusal::Full)?;
+        #[cfg(feature = "observe")]
+        let log = observe::write::span(observe::write::Cause::Log, 0);
         let (bytes, crc, record_bytes) = log::encode(batch, &self.log, number);
         let end = self
             .log
@@ -800,15 +802,16 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
                 self.rows.apply(key, value);
             }
         }
-        files
-            .write(live, self.log.end, &bytes)
+        write_span!(Write, bytes.len(), files.write(live, self.log.end, &bytes))
             .map_err(append_error)?;
         let flush = strict;
         #[cfg(test)]
         let flush = flush && self.defect != checks::Defect::EarlyAck;
         if flush {
-            files.flush(live).map_err(append_error)?;
+            write_span!(Sync, 0, files.flush(live)).map_err(append_error)?;
         }
+        #[cfg(feature = "observe")]
+        log.bytes(record_bytes);
         self.written.0 += next - self.log.end;
         // Saturating: a store may be configured with no bound on what an open replays.
         let (entries, options) = (batch.entries().count() as u64, &self.options);
@@ -821,6 +824,8 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             through,
             previous: crc,
         };
+        #[cfg(feature = "observe")]
+        let _span = observe::write::span(observe::write::Cause::Rows, record_bytes);
         for (key, value) in batch.entries() {
             #[cfg(test)]
             if self.defect == checks::Defect::ReplayPerEntry {

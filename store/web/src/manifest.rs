@@ -132,7 +132,7 @@ fn read(files: &mut impl FileLayer, slot: FileNumber, most: usize) -> Result<Slo
     if bytes.is_empty() {
         return Ok(Slot::Torn);
     }
-    files.read(slot, 0, bytes).map_err(file_error)?;
+    crate::write_span!(Read, bytes.len(), files.read(slot, 0, bytes)).map_err(file_error)?;
     if extent <= MAX_BYTES as u64 && bytes.iter().all(|&byte| byte == 0) {
         return Ok(Slot::Torn);
     }
@@ -206,5 +206,5 @@ pub(crate) fn write(
     bytes.extend(manifest.first.to_le_bytes());
     bytes.extend(checksum(&[&bytes]).to_le_bytes());
     bytes.resize(MAX_BYTES, 0);
-    files.write(slot, 0, &bytes).map_err(file_error)
+    crate::write_span!(Write, bytes.len(), files.write(slot, 0, &bytes)).map_err(file_error)
 }

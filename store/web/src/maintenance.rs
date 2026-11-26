@@ -2,6 +2,8 @@
 use super::checks::Defect;
 use super::format::{boundary, damage, file_error, header, Wide, ENTRY_HEADER, UNIT};
 use super::manifest::FORMAT_RUNS;
+#[cfg(feature = "observe")]
+use super::observe::write::{self as meter, Cause};
 use super::run::{self, BlockBuilder, Cursor, Path, Run, Tree};
 use super::{advance, log, publish, required_writer, Rows, WebStore};
 use exact_store_api::{Bound, Refusal};
@@ -300,6 +302,10 @@ impl Rewrite {
                         #[cfg(test)]
                         let hash = hash.filter(|_| defect != Defect::HashesAtEachWrite);
                         self.block.push(key, value, hash, self.wide.as_deref());
+                        #[cfg(feature = "observe")]
+                        if let Some(value) = value {
+                            meter::row(key, value);
+                        }
                         self.max_key = self.max_key.max(key.len());
                         self.rows = self.rows.checked_add(1).ok_or(Refusal::Full)?;
                         self.deletes += u64::from(value.is_none());
@@ -351,11 +357,12 @@ impl Rewrite {
         #[cfg(test)]
         let pieces = [pieces, run::BLOCK_BYTES][usize::from(defect == Defect::WritesByBlock)];
         for piece in self.out.chunks(pieces) {
-            files.write(self.file, at, piece).map_err(file_error)?;
+            crate::write_span!(Write, piece.len(), files.write(self.file, at, piece))
+                .map_err(file_error)?;
             at += piece.len() as u64;
         }
         if self.offset - self.flushed == flush_bytes as u64 && self.ready().is_none() {
-            files.flush(self.file).map_err(file_error)?;
+            crate::write_span!(Sync, 0, files.flush(self.file)).map_err(file_error)?;
             self.flushed = self.offset;
         }
         Ok(())
@@ -460,6 +467,15 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         if let Some(refusal) = &self.stopped {
             return Err(refusal.clone());
         }
+        #[cfg(feature = "observe")]
+        let _span = meter::span(
+            if force {
+                Cause::InlineSlice
+            } else {
+                Cause::Slice
+            },
+            0,
+        );
         let result = self.step(force);
         self.stopped = result.as_ref().err().cloned();
         #[cfg(test)]
@@ -539,6 +555,8 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
                 return Err(Refusal::Full);
             }
             // A merge freezes nothing: it takes the first file asked for ahead.
+            #[cfg(feature = "observe")]
+            self.observe_job(job, self.pressed);
             self.begin(self.runs[job.from].last, job);
             return Ok(Slice::More);
         }
@@ -592,6 +610,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         let Some(rewrite) = job else {
             return Ok(Slice::Idle);
         };
+        #[cfg(feature = "observe")]
+        let _job = meter::job(rewrite.file);
+        #[cfg(feature = "observe")]
+        let _span = meter::span(Cause::Job, 0);
         let files = self.files.get_mut();
         if let Some(file) = rewrite.ready() {
             self.publish_run(flush, file)?;
@@ -917,6 +939,8 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
     }
 
     fn freeze_step(&mut self, job: Job) -> Result<Slice, Refusal> {
+        #[cfg(feature = "observe")]
+        let _span = meter::span(Cause::Freeze, 0);
         let (file, Some(next)) = (self.ahead, self.ahead.checked_add(2)) else {
             return Err(Refusal::Full);
         };
@@ -971,7 +995,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         let flush_old = flush_old && self.defect != super::checks::Defect::FreezeWithoutOldFlush;
         let end = if flush_old {
             let end = boundary(self.log.end)?;
-            files.flush(old).map_err(file_error)?;
+            crate::write_span!(Sync, 0, files.flush(old)).map_err(file_error)?;
             end
         } else {
             self.log.end
@@ -997,6 +1021,8 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             self.slot
         };
         self.written.1 += UNIT + super::manifest::MAX_BYTES as u64;
+        #[cfg(feature = "observe")]
+        let pressure = self.pressed;
         self.pressed = false;
         self.frozen = std::mem::take(&mut self.rows);
         self.frozen_extent = end;
@@ -1005,6 +1031,8 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         self.slot = slot;
         self.log = log;
         self.ahead = file + 1;
+        #[cfg(feature = "observe")]
+        self.observe_job(job, pressure);
         self.begin(log.number, job);
         Ok(Slice::More)
     }
@@ -1059,7 +1087,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
                 && !(self.defect == super::checks::Defect::PublishUnflushed
                     && files.flush(file.number).is_err());
             if flush {
-                files.flush(file.number).map_err(file_error)?;
+                crate::write_span!(Sync, 0, files.flush(file.number)).map_err(file_error)?;
             }
             rewrite.flushed = file.length;
             return Ok(());
@@ -1071,6 +1099,8 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             #[cfg(test)]
             self.defect,
         )?;
+        #[cfg(feature = "observe")]
+        meter::published(file.number, file.length);
         self.written.1 += super::manifest::MAX_BYTES as u64;
         let Some(rewrite) = slot.take() else {
             return Ok(());
@@ -1137,6 +1167,38 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         self.share_cache();
         self.ask();
         Ok(())
+    }
+    #[cfg(feature = "observe")]
+    fn observe_job(&self, job: Job, pressure: bool) {
+        let inputs = &self.runs[job.from..job.to];
+        let reason = if pressure {
+            "space"
+        } else if job.frozen {
+            if inputs.is_empty() {
+                "memtable"
+            } else if self.runs.len() == self.options.list_runs {
+                "run-limit"
+            } else {
+                "space"
+            }
+        } else if inputs.iter().all(|run| self.level(run) == 0) {
+            if inputs.len() >= JOIN {
+                "join"
+            } else {
+                "deletes"
+            }
+        } else if self.level(&inputs[0]) >= self.level(&inputs[1]) {
+            "level"
+        } else {
+            "deletes"
+        };
+        let frozen = if job.frozen { self.frozen_records } else { 0 };
+        meter::begin(
+            self.ahead,
+            reason,
+            inputs.iter().map(|run| run.file.length),
+            frozen,
+        );
     }
 }
 

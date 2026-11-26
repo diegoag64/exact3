@@ -116,7 +116,7 @@ fn change(shape: Shape, id: u32, revision: u32) -> Operation {
     Operation::Put(id.to_be_bytes().into(), bytes)
 }
 
-fn durability(i: usize) -> Durability {
+pub(super) fn durability(i: usize) -> Durability {
     if (i + 1).is_multiple_of(10) {
         Durability::Strict
     } else {
@@ -133,7 +133,7 @@ fn drain(store: &mut impl Store) {
     panic!("maintenance did not settle");
 }
 
-fn disk(path: &Path) -> (u64, u64) {
+pub(super) fn disk(path: &Path) -> (u64, u64) {
     fs::read_dir(path)
         .unwrap()
         .map(|item| item.unwrap().metadata().unwrap())
@@ -591,14 +591,32 @@ fn byte_work<S: Store>(
         for leg in READS.into_iter().chain(SHORT_READS) {
             probe_read(reading, "settled", &store, meter, leg, None);
         }
+        let profile =
+            reading.backend == "files" && std::env::var_os("EXACT_STORE_WRITE_PROFILE").is_some();
+        if profile {
+            exact_store_web::observe::write::start(|_, _| {});
+        }
         writes(reading, &mut store, meter, path);
+        if profile {
+            exact_store_web::observe::write::driver("reads");
+        }
         for leg in READS.into_iter().chain(SHORT_READS) {
             probe_read(reading, "written", &store, meter, leg, None);
         }
-        store.commit(&Batch::default(), Durability::Strict).unwrap();
+        // The preceding query's second pass counts consulted runs. Its file calls
+        // belong to that query. The empty strict barrier belongs to the drain.
+        meter(&store);
+        if profile {
+            exact_store_web::observe::write::driver("rest");
+        }
         let start = Instant::now();
+        store.commit(&Batch::default(), Durability::Strict).unwrap();
         drain(&mut store);
-        reading.row("edit-rest", start, meter(&store), 0, 0);
+        let io = meter(&store);
+        reading.row("edit-rest", start, io, 0, 0);
+        if profile {
+            super::write::finish_profile(io, Some("rest"));
+        }
         drop(store);
         for leg @ (phase, _, _) in READS.into_iter().chain(SHORT_READS) {
             let Some(snapshot) = super::cache::snapshot(path, phase) else {
@@ -686,6 +704,25 @@ fn drive<S: Store>(
         #[cfg(feature = "profile-reads")]
         "probe-maintenance" => probe_maintenance(reading, open(path), take, path),
         "fill" => fill(reading, &mut open(path), take),
+        mode if mode.starts_with("write-") => {
+            let run = || {
+                super::write::run(
+                    reading.backend,
+                    mode,
+                    reading.shape,
+                    path,
+                    || open(path),
+                    take,
+                )
+            };
+            #[cfg(feature = "profile-reads")]
+            if std::env::var_os("EXACT_STORE_WRITE_MEMORY").is_some() {
+                let ((), count, _) = super::allocations::measured(1, run);
+                println!("ALLOC,{},{},{}", count.calls, count.bytes, count.peak);
+                return;
+            }
+            run();
+        }
         "read" => {
             let store = open(path);
             reads(reading, &store, || take(&store));

@@ -1,3 +1,6 @@
+#[cfg(feature = "profile-reads")]
+#[path = "../../../web/tests/measure/mod.rs"]
+mod allocations;
 #[path = "../../../collection/tests/file_host/reading.rs"]
 mod collection;
 #[path = "../../../collection/tests/model/counted.rs"]
@@ -12,6 +15,8 @@ mod ratios;
 mod vfs;
 #[allow(dead_code)]
 mod workload;
+#[allow(dead_code)]
+mod write;
 
 use exact_store_file_host::Io as FileIo;
 

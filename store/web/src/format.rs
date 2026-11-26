@@ -99,10 +99,20 @@ impl Wide {
             Self::Tables(tables) => tables,
             #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
             Self::Instructions => {
+                #[cfg(feature = "observe")]
+                let _span = crate::observe::write::span(
+                    crate::observe::write::Cause::Checksum,
+                    bytes.len() as u64,
+                );
                 sum.0 = native::crc32c(sum.0, bytes);
                 return;
             }
         };
+        #[cfg(feature = "observe")]
+        let span = crate::observe::write::span(
+            crate::observe::write::Cause::Checksum,
+            (bytes.len() / 16 * 16) as u64,
+        );
         let mut words = bytes.chunks_exact(16);
         for word in &mut words {
             let (low, high) = word.split_at(8);
@@ -114,6 +124,8 @@ impl Wide {
             };
             sum.0 = (0..8).fold(0, step);
         }
+        #[cfg(feature = "observe")]
+        drop(span);
         sum.update(words.remainder());
     }
 }
@@ -128,12 +140,18 @@ impl Default for Checksum {
 
 impl Checksum {
     pub(crate) fn update(&mut self, bytes: &[u8]) {
+        #[cfg(feature = "observe")]
+        let _span =
+            crate::observe::write::span(crate::observe::write::Cause::Checksum, bytes.len() as u64);
         for &byte in bytes {
             self.0 = crc_byte(self.0, byte);
         }
     }
 
     pub(crate) fn extend(&mut self, out: &mut Vec<u8>, bytes: &[u8]) {
+        #[cfg(feature = "observe")]
+        let _span =
+            crate::observe::write::span(crate::observe::write::Cause::Checksum, bytes.len() as u64);
         out.extend(bytes.iter().map(|&byte| {
             self.0 = crc_byte(self.0, byte);
             byte
@@ -178,7 +196,7 @@ pub(crate) fn kind(bytes: &[u8]) -> Result<u8, Refusal> {
         return Err(Refusal::NotAByteStore);
     }
     let head = bytes
-        .get(..12)
+        .first_chunk::<12>()
         .ok_or_else(|| damage("incomplete file header"))?;
     if u32_at(bytes, 12) != Some(checksum(&[head])) {
         return Err(damage("file header checksum failed"));
@@ -225,3 +243,14 @@ pub(crate) fn encode_entry(out: &mut Vec<u8>, key: &[u8], value: Option<&[u8]>) 
     out.extend(key);
     out.extend(value.unwrap_or_default());
 }
+
+macro_rules! write_span {
+    ($cause:ident, $size:expr, $work:expr) => {{
+        #[cfg(feature = "observe")]
+        let _span =
+            $crate::observe::write::span($crate::observe::write::Cause::$cause, $size as u64);
+        $work
+    }};
+}
+
+pub(crate) use write_span;
