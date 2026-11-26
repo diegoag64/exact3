@@ -314,3 +314,8 @@ prose = true
 path = "llp/1172.026.004.000-the-byte-stores-files.spec.md"
 owner = "store"
 prose = true
+
+[[owner]]
+path = "llp/1172.026.005-one-windowed-collection.spec.md"
+owner = "store"
+prose = true
