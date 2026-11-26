@@ -146,4 +146,7 @@ pub enum Seed {
     RefusedMoveDropped,
     /// A taped advance presents each tick.
     PresentEachTick,
+    /// A lit view's statement of an attached view, made while a shelf's or an
+    /// arrival's producers hold the renderer, is not refused.
+    LateLitUnchecked,
 }

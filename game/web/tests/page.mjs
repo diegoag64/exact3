@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium as choose } from '../../../tools/browser/launch.mjs';
 import { selectGame, serve } from '../build.mjs';
 import { Steps, limits } from './steps.mjs';
+import { Owner } from '../../scripts/check-owner.mjs';
+import { ownedDirectory, ownedServer, runCommand, reportCleanup } from '../../scripts/check-resources.mjs';
 
 /** The page builds a browser check runs, by profile. */
 const BUILDS = { development: ['--development'], nightly: [], stable: ['--toolchain', 'stable'] };
@@ -19,40 +20,27 @@ export const pageBuild = (name, profile, seed) => ['bun', 'game/web/build.mjs', 
  */
 export async function checkPage(name, { check, agree = () => {}, summary = () => ({}) }) {
   const argv = process.argv, option = flag => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : '');
-  const seed = option('--seed'), only = option('--toolchain'), steps = new Steps(''), started = performance.now();
-  let server, directory, child;
-  try {
+  const owner = new Owner(), seed = option('--seed'), only = option('--toolchain'), steps = new Steps('', owner), started = performance.now();
+  const result = await owner.run(async () => {
     assert(!only || Object.hasOwn(BUILDS, only), `unknown profile ${only}; fix: pass --toolchain ${Object.keys(BUILDS).join(', --toolchain ')}`);
     const game = await selectGame(['--game', name]);
-    await mkdir(game.dist, { recursive: true });
-    directory = await mkdtemp(resolve(game.dist, 'run-'));
+    const directory = await ownedDirectory(owner, resolve(game.dist, 'run-')).ready;
     const selected = choose({ needs: ['gpu'] });
     assert(!selected.unavailable, selected.unavailable);
-    server = serve(0, directory);
+    const server = await ownedServer(owner, () => serve(0, directory)).ready;
     const origin = `http://127.0.0.1:${server.port}`, results = {};
     for (const profile of only ? [only] : Object.keys(BUILDS)) {
       const args = pageBuild(name, profile, seed);
-      await steps.step(args.join(' '), 'command to exit successfully', limits.build, async () => {
-        child = Bun.spawn(args, { stdout: 'inherit', stderr: 'inherit', env: { ...process.env, GAME_WEB_DIST: directory, CARGO_BUILD_JOBS: '4' } });
-        assert.equal(await child.exited, 0, args.join(' '));
-        child = undefined;
-      });
+      await steps.step(args.join(' '), 'command to exit successfully', limits.build, () => runCommand(owner, args, { GAME_WEB_DIST: directory }));
       const browser = await steps.launch(selected.executable, profile);
       results[profile] = await steps.group(`${profile}.check`, () => check(browser, origin, profile));
       await steps.close(profile);
     }
     agree(results);
     console.log(JSON.stringify({ status: 'PASS', game: name, seed, profiles: Object.keys(results), ...summary(results), elapsedMs: Math.round(performance.now() - started) }));
-  } catch (error) {
-    console.error(JSON.stringify({ status: 'FAIL', game: name, seed, reason: String(error) }));
-    process.exitCode = 1;
-  } finally {
-    if (steps.child || steps.directory) await steps.close('cleanup');
-    if (child) { child.kill('SIGKILL'); await child.exited; }
-    server?.stop(true);
-    if (directory) await rm(directory, { recursive: true, force: true });
-  }
-  process.exit(process.exitCode ?? 0);
+  });
+  reportCleanup(result);
+  process.exit(result.status);
 }
 
 /** The RGBA of a region of a page's canvas as the browser shows it, from a screenshot of the element: what was presented, not what was encoded. */

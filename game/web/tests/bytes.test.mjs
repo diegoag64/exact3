@@ -1,7 +1,8 @@
+import { descriptionGuard, missingRowGuard, recordGuard } from './build-guards.mjs';
 import assert from 'node:assert/strict';
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, win32 } from 'node:path';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { describe, test } from 'bun:test';
 import { assertNoPost } from '../../post/tests/linked.mjs';
@@ -39,15 +40,20 @@ import {
   assertDeliveryPreserved,
   sourceAttribution,
   soundGate,
+  withoutSound,
   protocolOf,
   AUDIO_LIST,
   assertNoCheckOnly,
   startEarly,
   marked,
   assertHeard,
+  assertFreeSpace,
+  freeSpace,
+  servedFile,
   pageSeams,
   games,
 } from '../build.mjs';
+import { pictureCheck } from './inject.mjs';
 
 test('build help spellings print usage without building', async () => {
   for (const args of [['--help'], ['-h'], ['--game', 'missing', '--help'], ['-h', '--check']]) {
@@ -61,6 +67,48 @@ test('build help spellings print usage without building', async () => {
     assert.match(out, /^usage: bun game\/web\/build\.mjs /);
     assert.doesNotMatch(out, /"build":"plain exports"/);
   }
+});
+
+test('page flags change engine branches without rewriting authored names or values', () => {
+  const source = `const keys = { KeyA: 'ASSETS', KeyS: 'SOUND' }; const args = { ASSETS: 'SOUND' }; let pictures = 0, sounds = 0; if (ASSETS) pictures++; if (SOUND) sounds++;`;
+  const gated = soundGate(source, true, true);
+  assert.deepEqual(new Function(`${gated}; return { keys, args, pictures, sounds };`)(), {
+    keys: { KeyA: 'ASSETS', KeyS: 'SOUND' }, args: { ASSETS: 'SOUND' }, pictures: 1, sounds: 1,
+  });
+  assert.deepEqual(new Function(`${soundGate(source, false, false)}; return { pictures, sounds };`)(), { pictures: 0, sounds: 0 });
+});
+
+test('a real description reaches both deletion-equivalence builds and refuses removed guards', descriptionGuard, 120000);
+
+test('pictured startup composes its first frame with registered sound', async () => {
+  const worker = await readFile('game/web/worker.mjs', 'utf8');
+  const line = worker.split('\n').find(value => value.includes('return { ...state()'));
+  const reply = await new Function('state', 'ASSETS', 'SOUND', 'shown', 'startRefusal', 'describe', `return (async () => { ${line} })()`) (
+    () => ({ tick: 0 }), true, true, { digest: 'first', uploads: ['one'] }, null, async () => '',
+  );
+  assert.deepEqual(reply, { tick: 0, first: 'first', uploads: ['one'], sound: true });
+  const seeded = line.replace('...(SOUND ?', '...(!ASSETS && SOUND ?');
+  const broken = await new Function('state', 'ASSETS', 'SOUND', 'shown', 'startRefusal', 'describe', `return (async () => { ${seeded} })()`) (
+    () => ({}), true, true, { digest: 'first', uploads: [] }, null, async () => '',
+  );
+  assert.equal(broken.sound, undefined);
+});
+
+test('check picture glue rebases every asset fetch and refuses an unchanged seed', async () => {
+  const source = await readFile('game/web/assets.mjs', 'utf8');
+  const checked = pictureCheck(source);
+  assert.match(checked, /new URL\(`\.\.\/assets\/\$\{name\}`/);
+  assert.doesNotMatch(checked, /new URL\(`\.\/assets\//);
+  assert.throws(() => pictureCheck(source.replace('`./assets/${name}`', '`../assets/${name}`')), /picture check did not rebase/);
+});
+
+test('stubbed capacity and path.win32 containment report their platform-limited evidence', async () => {
+  assert.doesNotThrow(() => assertFreeSpace(15 * 1024 ** 3));
+  assert.throws(() => assertFreeSpace(15 * 1024 ** 3 - 1), error => error.name === 'DiskCapacityError' && /disk capacity.*15 GiB.*fix: remove/.test(error.message));
+  assert.equal(await freeSpace('C:\\', async path => (assert.equal(path, 'C:\\'), { bavail: 7, bsize: 4096 })), 7 * 4096);
+  await assert.rejects(freeSpace('C:\\', async () => { throw Error('unavailable'); }), error => error.name === 'DiskCapacityError' && /disk capacity could not be read.*fix: make/.test(error.message));
+  assert.equal(servedFile('C:\\Games\\dist', '/', win32), 'C:\\Games\\dist\\index.html');
+  assert.equal(servedFile('C:\\Games\\dist', '/../secret', win32), null);
 });
 
 describe('delivery byte table', () => {
@@ -147,6 +195,7 @@ test('all refusal tables parse every declaration and refuse missing or duplicate
   assert.equal(webTable.E0130.template, '`{name}` and `{other}` have one id; give one a `#[data(name = "…")]` of its own');
   assert.match(combined.E0750.template, /call every scope in every present, in one order/);
   assert.equal(parsed.find(([p]) => p === 'game/core/src/present/scopes.rs')[2], 1);
+  assert.match(combined.E0138.template, /list each earlier identity once, directly under the build identity/);
   assert.match(combined.E0300.template, /scale a collider's chain/);
   assert.match(combined.E0325.template, /raise `Limits::PAIRS`/);
   assert.match(combined.E0344.template, /normalize the rotation before steering/);
@@ -352,6 +401,8 @@ describe('the recorded reading', () => {
     }
     assert.throws(() => recordedRow({ nightly: { total: '1', grow: [] } }, 'nightly', 1), /needs a positive integer total/);
   });
+  test('a real description refuses a missing recorded row and a removed lookup', missingRowGuard, 120000);
+  test('the first record above its tier needs a stated exception before either record is written', recordGuard, 120000);
   test('refuses a seeded record left high, and names the number to write', () => {
     assert.throws(() => assertRecorded(198_975, row, 'stable'), /1025 under its record of 200000; fix: write "total": 198975, "grow": \[\] for stable/);
   });
@@ -808,7 +859,7 @@ describe('delivery JavaScript bundling and minification', () => {
       assert(table.files.some(f => f.file === 'wire.mjs'), 'development ships wire.mjs');
       const sources = { './host.mjs': await readFile('game/web/host.mjs', 'utf8'), './worker.mjs': await readFile('game/web/worker.mjs', 'utf8') };
       pageSeams(sources, await selectGame(['--game', 'drift']));
-      assert.equal(await readFile(join(dev.dir, 'host.mjs'), 'utf8'), marked(soundGate(sources['./host.mjs'], false)));
+      assert.equal(await readFile(join(dev.dir, 'host.mjs'), 'utf8'), marked(soundGate(sources['./host.mjs'].replace(/\bBRIDGE\b/g, 'false').replace('/* BRIDGE_IMPORTS */', ''), false)));
       assert.equal(await readFile(join(dev.dir, 'ring/ring.mjs'), 'utf8'), await readFile('gpu/ring/ring.mjs', 'utf8'));
     } finally {
       await rm(dev.dir, { recursive: true, force: true });

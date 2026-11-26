@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { basename, extname, join, posix, resolve } from 'node:path';
+import { copyFile, mkdir, readFile, rm, statfs, writeFile } from 'node:fs/promises';
+import { basename, extname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { execFileSync } from 'node:child_process';
@@ -11,7 +11,6 @@ import { assertNoPost } from '../post/tests/linked.mjs';
 import { stripNames, ledger, compareLedger, assertNoOrderedMap } from './build-ledger.mjs';
 import { CEILING, games, selectGame, pageSeams, assertTierLinks } from './pages.mjs';
 import { placeStart } from './head.mjs';
-
 /** The web delivery's compiler (LLP 1183 D12): a pinned nightly, std rebuilt for size, panics that abort at once. */
 export const NIGHTLY = 'nightly-2026-08-21';
 export const NIGHTLY_CARGO = ['-Zbuild-std=std,panic_abort', '-Zbuild-std-features=optimize_for_size'];
@@ -34,17 +33,15 @@ export function toolchainEnv(toolchain, env) {
   const { RUSTUP_TOOLCHAIN: _, ...native } = env;
   return { native, wasm: toolchain.nightly ? { ...native, RUSTUP_TOOLCHAIN: toolchain.name } : native };
 }
-/** A seed names a seeded failure the browser check knows. */
 export function assertSeed(seed, known) {
   assert(known.includes(seed), `--seed ${JSON.stringify(seed ?? '')} names no seeded failure; fix: name one of ${known.join(', ')}`);
 }
-/** The three places that name the pinned nightly agree: this build, the Miri unit and the root web build. */
 export function assertToolchainsAgree(miriUnit, cargoCheck) {
   const miri = miriUnit.match(/rustup run (nightly-[\d-]+) /)?.[1], web = cargoCheck.match(/WEB_TOOLCHAIN = '([^']+)'/)?.[1];
   assert.deepEqual({ miri, web }, { miri: NIGHTLY, web: NIGHTLY }, `the pinned nightly differs; fix: name ${NIGHTLY} in all three, or move all three together`);
 }
 const RECORD = 'game/web/bytes-recorded.json';
-/** A toolchain kind's row of the record: refused when absent, naming the command that records it, or malformed. */
+export const recordKindFor = (game, kind) => kind && (game.record?.[kind] || `${game.name}-${kind}`);
 export function recordedRow(records, kind, command) {
   const row = records[kind];
   assert(row, `${RECORD} has no "${kind}" row; fix: run ${command}, which records this reading as its row`);
@@ -52,11 +49,8 @@ export function recordedRow(records, kind, command) {
   for (const g of row.grow) assert(Number.isInteger(g.bytes) && g.bytes > 0 && typeof g.for === 'string' && g.for.trim(), `a ${kind} grow entry needs a positive integer of bytes and a sentence: ${JSON.stringify(g)}`);
   return row;
 }
-/**
- * The total under brotli (the same on every Bun; gzip's is the zlib's, printed and never held) only falls, and is under
- * the ceiling once its record is; a grow entry names what added bytes buy. A build may read up to `SLACK` over its record,
- * as one source builds to bytes about a hundred apart from one checkout directory to the next (symbol hashes take the path).
- */
+/** The brotli total only falls and stays under its reached ceiling; growth says what it buys.
+ * `SLACK` covers checkout-path differences in symbol hashes. */
 export const SLACK = 512;
 export function assertRecorded(bytes, row, kind, ceiling = CEILING, allowance = 0) {
   const limit = row.total + row.grow.reduce((n, g) => n + g.bytes, 0);
@@ -93,21 +87,14 @@ export function assertNothingDescriptive(names, wasm) {
   if (wasm?.includes(DESCRIBED)) found.push('the data of a type\'s notes for tools (its marker)');
   assert.deepEqual(found, [], `a delivery holds the authoring description: ${found.join(', ')}; fix: call \`authoring::describe\` from a native program alone, and walk an \`Authored\` list in a delivery with a \`Listing\` that takes no name or shape`);
 }
-/** A delivery holds none of the names the sidecar owns but those listed, and each listed one until it goes. */
 export function assertNoNames(wasm, names, held) {
   const found = [...new Set(Object.values(names))].filter(name => name.length >= 4 && wasm.includes(Buffer.from(name))).sort();
   assert.deepEqual(found, held, `delivery wasm holds names the sidecar owns: ${found.join(', ')}, against the list ${held.join(', ')}; fix: reach a name through data::shown, or remove one gone from the page's namesHeld`);
 }
-/** The list a game registers to sound (`exact_game_audio::list()`), as its sidecar names it; and the prefix of the post capability's. */
 export const AUDIO_LIST = 'exact-game-audio::exact_game_audio', POST_LISTS = 'exact-game-post::';
-/** The page's sound glue is written under `SOUND`, and its picture glue under `ASSETS`, which the build sets: a silent game's bundles drop the one, and a game with no pictures the other. */
 export const frameMipCommands = names => names.some(name => /(?:Registrar>?::mip_array|Renderer>?::write_layer_mip)/.test(name));
 export const wireMode = (source, reading) => source.replace(/const strict = .+; let offset = 0;/, `const strict = ${reading}, sizing = false, reading = ${reading}; let offset = 0;`).replace('function encode(value, shape, bytes)', reading ? 'function encode(value, shape, bytes)' : 'function encode(value, shape)');
-export const soundGate = (source, sounds, assets = false) => source.replace(/\bBRIDGE\b/g, 'false').replace('/* BRIDGE_IMPORTS */', '').replace(/\bSOUND\b/g, String(sounds)).replace(/\bASSETS\b/g, String(assets));
-/** A page's HTML begins, as it is parsed, its host module's fetch and its worker, which the first `open` takes when it is
- * the worker it would start (`host.mjs`), and which ends at `pagehide` if none took it; an error before then is kept for
- * `open` to report, and the browser's own report of it prevented. The head goes where `placeStart` (head.mjs) is sure of;
- * where it is not, nothing is inserted, `say` is told why once, and the page starts its worker at `open`. */
+export const soundGate = (source, sounds, assets = false) => `const SOUND = ${sounds}, ASSETS = ${assets};\n${source}`;
 export function startEarly(html, say = reason => console.error(`the page's head is not read with confidence (${reason}), so its worker starts at open; fix: end what the head leaves open`), place = placeStart) {
   assert(html.includes('<meta charset="utf-8">'), 'a page\'s HTML has no <meta charset="utf-8">; fix: begin it with one, which the start\'s head follows');
   const { at, unsure } = place(html);
@@ -116,7 +103,6 @@ export function startEarly(html, say = reason => console.error(`the page's head 
 }
 /** The start's timing marks (`MARKS && performance.mark(...)` in `host.mjs` and `worker.mjs`): kept in development and check pages, and defined away in a delivery, which `assertNoCheckOnly` refuses to hold. */
 export const marked = code => code.replace(/\bMARKS\b/g, 'true');
-/** What only check and architecture builds hold. */
 export const CHECK_ONLY = { exports: ['sound_hold', 'sound_rewind', 'sound_confirm', 'exact_scenario_drive_alloc', 'exact_scenario_drive', 'exact_scenario_drive_free_bytes', 'exact_scenario_drive_free_words'], messages: ['rollback'] };
 export function assertNoCheckOnly(exports, code) {
   const found = [...CHECK_ONLY.exports.filter(n => exports.includes(n) || code.includes(n)), ...CHECK_ONLY.messages.filter(m => new RegExp(`['"\`]${m}['"\`]|\\b${m}:`).test(code)), ...(/\bperformance\.mark\b|\bMARKS\b/.test(code) ? ['the start\'s timing marks'] : [])];
@@ -141,14 +127,14 @@ export function assertKindCeilings(kinds, allow = {}) {
 }
 /** The refusal tables a page's refusals.json holds, in its order: the engine's, its own game's (its description's `refusals`) and the audio crate's last. */
 export const refusalSources = game => [
-  ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 73], ['game/2d/src/refusal.rs', 35],
+  ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 74], ['game/2d/src/refusal.rs', 35],
   ['game/render-core/src/refusal.rs', 67], ['game/collide/src/refusal.rs', 18], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 45], ['game/replay/src/refusal.rs', 119],
   ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/core/src/present/scopes.rs', 1], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 18], ['game/input/src/refusal.rs', 3], ['game/input/src/errors.rs', 8], ['game/mesh/src/refusal.rs', 1],
+  ['game/core/src/save/migration.rs', 1], ['game/render-core/src/lit.rs', 2],
   ...(game.store ? [['game/durable/src/refusal.rs', 4]] : []),
   ...(game.refusals ? [[join(game.dir, game.refusals.file), game.refusals.count]] : []), ['game/audio/src/refusal.rs', 33],
 ];
-/** Every engine refusal source, including optional capabilities, for the cross-crate collision check. */
 export const refusalCheckSources = game => refusalSources({ ...game, store: game.store ?? {} });
 export function refusalTable(source, expected = 14) {
   const rows = [...source.matchAll(/(\w+)\(([^)]*)\) = "(E\d{4})": "((?:[^"\\\n]|\\.)+)";/g)];
@@ -159,16 +145,33 @@ export function refusalTable(source, expected = 14) {
     arguments: args.trim() ? args.split(',').map(a => a.trim().split(':')[0].trim()) : [],
   }]));
 }
-/** A game nothing reads the deliveries of links no delivery queue: making a reader installs it. */
 export function assertNoDeliveryQueue(game, names) {
   const found = names.filter(name => name.includes('exact_game_session::deliver::'));
   assert.deepEqual(found, [], `${game} makes no reader and its wasm links the delivery queue (${found.length} functions); fix: reach the queue only from Session::reader`);
 }
-/** A game's page JavaScript with every `SOUND` gate deleted whole, the form a silent game's bundles must equal. */
-export function withoutSound(source) {
-  const out = source.replace(/(?:const|let) \w+ = SOUND\b[^;]*;\s*/g, '').replace(/if \(SOUND\b[^)]*\) [^;]*;\s*/g, '').replace(/\bSOUND && [^;]*;\s?/g, '').replace(/\bSOUND \? \{[^}]*\} : /g, '');
-  assert(!/(?<!`)\bSOUND\b(?!`)/.test(out), 'a SOUND gate is in no form withoutSound deletes; fix: write it as `SOUND && call;`, `if (SOUND …) statement;`, `const x = SOUND …;` or `SOUND ? { … } : value`');
+/** Engine JavaScript with one capability gate deleted whole, before authored seams are inserted. */
+export function withoutGate(source, gate) {
+  const out = source.replace(new RegExp(`(?:const|let) \\w+ = ${gate}\\b[^;]*;\\s*`, 'g'), '').replace(new RegExp(`if \\(${gate}\\b[^)]*\\) [^;]*;\\s*`, 'g'), '').replace(new RegExp(`\\b${gate} && [^;]*;\\s?`, 'g'), '').replace(new RegExp(`\\b${gate} \\? \\{[^}]*\\} : `, 'g'), '');
+  assert(!new RegExp(`(?<!\`)\\b${gate}\\b(?!\`)`).test(out), `an engine ${gate} gate has no deletable form; fix: write it as a guarded call, statement, value or object`);
   return out;
+}
+export const withoutSound = source => withoutGate(source, 'SOUND');
+export function withoutAssets(source) {
+  const out = source.replace(/if \(ASSETS\) ([^;]+);\s*else \{ ([^}]*) \}/g, '$2').replace(/if \(ASSETS\) [^;]+;\s*/g, '').replace(/const assets = ASSETS && [^;]+;\s*/g, '').replace(/const (\w+) = ASSETS \? ([^;]+) : ([^;]+);/g, 'const $1 = $3;').replace(/\bASSETS \? \{[^}]*\} : /g, '');
+  assert(!/(?<!`)\bASSETS\b(?!`)/.test(out), 'an engine ASSETS gate has no deletable form; fix: write it as a guarded statement, value or object');
+  return out;
+}
+/** Inserts capability gates before a page's authored keys and start arguments, retaining each deletion-equivalent variant. */
+export function gateSeams(sources, game, sound, assets) {
+  const bare = { sound: {}, assets: {} }, names = ['./host.mjs', './worker.mjs'];
+  for (const name of names) {
+    bare.sound[name] = soundGate(withoutGate(sources[name], 'SOUND'), false, assets);
+    bare.assets[name] = soundGate(withoutAssets(sources[name]), sound, false);
+    sources[name] = soundGate(sources[name], sound, assets);
+  }
+  for (const variant of [sources, ...Object.values(bare)]) pageSeams(variant, game);
+  for (const kind of Object.keys(bare)) for (const name of names) bare[kind][name] = [sources[name], bare[kind][name]];
+  return bare;
 }
 export function assertOneCallDriver(names) { assert.equal(names.filter(name => name.includes('exact_game_session::Session>::call_driver')).length, 1, 'delivery must have one Session call driver'); }
 export function functionKind(name) {
@@ -246,7 +249,6 @@ export function assertDeliveryPreserved(hostCode, workerCode, messages, hostExpo
     assert.deepEqual(miss, [], `${file} lost message names or fields after minification: ${miss.join(', ')}`);
   }
 }
-/** A file's bytes raw, under gzip and under brotli; and their sums over files. */
 const sizes = body => ({ raw: body.length, gzip: gzipSync(body).length, brotli: brotliCompressSync(body).length });
 const summed = rows => rows.reduce((sum, b) => ({ raw: sum.raw + b.raw, gzip: sum.gzip + b.gzip, brotli: sum.brotli + b.brotli }), { raw: 0, gzip: 0, brotli: 0 });
 /** Pre-minification byte shares of each source module included in each shipped bundle. */
@@ -261,18 +263,15 @@ export async function verifyByteTable(root, table) {
   assert.deepEqual(files, table.files, 'byte table files differ from disk');
   assert.deepEqual(summed(files), table.total, 'byte table total differs from the files on disk');
 }
-/** Each function's demangled name, and the bytes and count of functions of each kind (`functionKind`). */
 function functionsOf(counted) {
   const names = execFileSync('c++filt', { input: counted.functions.map(f => f.name).join('\n') + '\n', encoding: 'utf8' }).trim().split('\n'), kinds = {};
   counted.functions.forEach((f, i) => { const k = functionKind(names[i]); kinds[k] ??= { bytes: 0, functions: 0 }; kinds[k].bytes += f.bytes; kinds[k].functions++; });
   return { names, kinds };
 }
-/** A store entry is reached only by a game that exports it. */
 export function assertStoreLinks(game, exports, names) {
   assert.equal(exports.includes('resume_live'), !!game.store, `resume_live export ${game.store ? 'missing from a store page' : 'linked by a page with no store'}`);
   if (!game.store) assert(!names.some(name => /^<?exact_game_web_store::/.test(name)), 'a page with no store links its module; fix: invoke its export only for a store page');
 }
-/** Origin refusals read compiler names; optimized names attribute only surviving bodies. */
 export function assertCompilerLinks(bytes, { game, kind, sidecar = {}, heard = false, mixer = false }) {
   const accounting = inspectWasm(bytes), { names, kinds } = functionsOf(accounting), links = ledger(bytes, accounting, names);
   assertNoOrderedMap(links.functions);
@@ -290,13 +289,29 @@ const run = async (args, env) => {
   const child = Bun.spawn(args, { stdout: 'pipe', stderr: 'inherit', env: { ...env, CARGO_BUILD_JOBS: '4' } });
   const text = await new Response(child.stdout).text(); assert.equal(await child.exited, 0, args.join(' ')); return text.trim();
 };
-/** Serves a build; `seen` is told each path asked for, so a check can count requests a worker makes, and may answer one itself. */
+/** Resolves one served URL inside its root under the host platform's path rules, or refuses escape. */
+export function servedFile(root, pathname, path = { resolve, relative, isAbsolute, sep }) {
+  const file = path.resolve(root, '.' + (pathname === '/' ? '/index.html' : pathname));
+  const within = path.relative(root, file);
+  return within && within !== '..' && !within.startsWith(`..${path.sep}`) && !path.isAbsolute(within) ? file : null;
+}
+/** Refuses a page build whose filesystem has too little capacity to finish distinctly from a byte failure. */
+export function assertFreeSpace(bytes) {
+  if (bytes >= 15 * 1024 ** 3) return;
+  throw Object.assign(Error(`disk capacity is under 15 GiB; fix: remove this lane’s target directories and stop`), { name: 'DiskCapacityError' });
+}
+/** Reads available filesystem bytes without a platform shell command and names an unavailable reading as disk capacity. */
+export async function freeSpace(path = homedir(), read = statfs) {
+  try { const value = await read(path); return Number(value.bavail) * Number(value.bsize); }
+  catch (cause) { throw Object.assign(Error(`disk capacity could not be read for ${path}; fix: make the filesystem capacity available and repeat the build`, { cause }), { name: 'DiskCapacityError' }); }
+}
+/** Serves a build; `seen` is told each path asked for. */
 export function serve(port, root, seen = () => {}) {
   return Bun.serve({ port, hostname: '127.0.0.1', async fetch(request) {
     const pathname = decodeURIComponent(new URL(request.url).pathname), answered = await seen(pathname);
     if (answered) return answered;
-    const file = resolve(root, '.' + (pathname === '/' ? '/index.html' : pathname));
-    if (!file.startsWith(root + '/')) return new Response('Forbidden', { status: 403 });
+    const file = servedFile(root, pathname);
+    if (!file) return new Response('Forbidden', { status: 403 });
     const body = Bun.file(file); if (!await body.exists()) return new Response('Not found', { status: 404 });
     return new Response(body, { headers: { 'Content-Type': ({ '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html' })[extname(file)] ?? 'application/octet-stream' } });
   } });
@@ -311,8 +326,7 @@ export async function build(argv = process.argv) {
     assertSeed(seed, [...(await import('./tests/browser.mjs')).seeds, ...pageSeeds, ...(game.check?.seeds ?? [])]);
     game = pageSeed(game, seed);
   }
-  const available = execFileSync('df', ['-k', homedir()], { encoding: 'utf8' }).trim().split('\n').at(-1).split(/\s+/)[3];
-  assert(Number(available) >= 15 * 1024 * 1024, 'under 15 GiB free; fix: remove this lane’s target directories and stop');
+  assertFreeSpace(await freeSpace());
   let rustLines = 0, shippedJsLines = 0, buildJsLines = 0;
   for await (const file of new Bun.Glob('**/*.{rs,mjs}').scan('game/web')) {
     if (/^(dist|target)\/|(^|\/)tests\/|^check.mjs$|(^|\/)page\.mjs$/.test(file)) continue;
@@ -326,11 +340,10 @@ export async function build(argv = process.argv) {
   }
   const jsLines = shippedJsLines + buildJsLines;
   // Capability and build ceilings count their source even when a page omits them.
-  // The optional host bridge adds Rust 120, 86 script lines (typed input, callbacks, withdrawals, acknowledged packets, bounded sends, holds reconciled) and this file 11.
-  const ceilings = [946 + 685 + 120 + 120, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86, 511 + 9 + 5 + 4 + 5 + 6];
+  // The optional host bridge adds Rust 120, 86 script lines (typed input, callbacks, withdrawals, acknowledged packets, bounded sends, holds reconciled) and this file 11; a page's record kept with its save, 1.
+  const ceilings = [946 + 685 + 120 + 120, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 1, 511 + 9 + 5 + 4 + 5 + 6];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
-  // Development, tests and native builds stay on the pinned stable compiler.
   const markers = [...deliveryRefusalMarkers, ...(game.refusals?.marker ? [[`${game.name} refusal`, game.refusals.marker]] : [])];
   const toolchain = development ? { name: 'stable', nightly: false, kind: null } : selectToolchain(argv, process.env);
   if (!development) await resolveOptimizer(); // Before anything is compiled: a delivery with no pinned optimizer is refused here.
@@ -351,7 +364,7 @@ export async function build(argv = process.argv) {
   const flags = [...remaps.map(([a, b]) => `--remap-path-prefix=${a}=${b}`), ...(toolchain.nightly ? NIGHTLY_RUSTC : [])];
   const env = { ...base, CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f'), CARGO_TARGET_DIR: resolve(target), CARGO_PROFILE_RELEASE_STRIP: 'debuginfo', CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z' };
   const { soundCfg } = await import('./tests/heard.mjs');
-  const cfg = { 'one-session': 'web_seed_sessions', 'raise-unwritten': 'exact_render_seed_unwritten', 'cap-unwritten': 'exact_cap_seed_unwritten', 'hook-drops-payload': 'web_seed_drop_payload', 'delivery-linked': 'web_seed_linked', 'post-picture': 'exact_post_seed', 'digest-unchecked': 'web_seed_digest_unchecked', 'rebuild-gate-open': 'web_seed_rebuild_gate_open' }[seed] ?? (soundCfg[seed] && `exact_sound_seed="${soundCfg[seed]}"`);
+  const cfg = { 'one-session': 'web_seed_sessions', 'raise-unwritten': 'exact_render_seed_unwritten', 'cap-unwritten': 'exact_cap_seed_unwritten', 'hook-drops-payload': 'web_seed_drop_payload', 'delivery-linked': 'web_seed_linked', 'post-picture': 'exact_post_seed', 'digest-unchecked': 'web_seed_digest_unchecked', 'rebuild-gate-open': 'web_seed_rebuild_gate_open', 'unlit-post': 'plant_life_seed_unlit' }[seed] ?? (soundCfg[seed] && `exact_sound_seed="${soundCfg[seed]}"`);
   if (cfg) env.CARGO_ENCODED_RUSTFLAGS += `\x1f--cfg=${cfg}`;
   const schemaEnv = cfg ? { ...native, CARGO_ENCODED_RUSTFLAGS: `--cfg=${cfg}`, CARGO_TARGET_DIR: resolve('game/target/web-seeded-native') } : native;
   const speed = (process.env.EXACT_GAME_WEB_SPEED ?? '').split(',').filter(Boolean).map(p => p.split(':'));
@@ -382,20 +395,17 @@ export async function build(argv = process.argv) {
   if (!development) assertNoRefusalSentences(wasm, markers);
   await writeFile(`${dist}/fixture.wasm`, wasm);
   assert.deepEqual(WebAssembly.Module.imports(module), [], 'wasm has no imports');
-  // A game with pictures from files (its description's `assets`): the bake, one command, writes its records, catalogue and facts into the page's assets/.
   if (game.assets) {
     const description = resolve(target, `${game.wasm}.description`), from = join(game.dir, game.assets);
     await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', game.package, '--example', 'description', '--quiet', '--', description], native);
     await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-scene-text', '--bin', 'scene-check', '--quiet', '--', description, from, '--assets', from, `${dist}/assets`], native);
   }
-
   if (!development) assertNoNames(wasm, sidecar, game.namesHeld?.[toolchain.kind] ?? []);
   const messages = protocolOf(JSON.parse(await readFile('game/web/messages.json', 'utf8')), [...(heard ? ['sound'] : []), ...(bridge ? ['bridge'] : [])]);
   const protocol = rows => `// Generated from messages.json.\nexport const messages = ${JSON.stringify(rows)};\n`;
   const tables = await Promise.all(refusalSources(game).map(async ([path, n]) => refusalTable(await readFile(path, 'utf8'), n)));
   const refusals = Object.assign({}, ...tables);
   assert.equal(Object.keys(refusals).length, tables.reduce((n, t) => n + Object.keys(t).length, 0), 'refusal codes are unique across crates');
-  // A game that sounds names a sound or a bus in a refusal by its id; the page names it from these.
   if (heard) refusals.names = JSON.parse(await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', game.package, '--example', 'sounds', '--quiet'], schemaEnv));
   await writeFile(`${dist}/refusals.json`, JSON.stringify(refusals));
   const baseSources = {
@@ -407,17 +417,14 @@ export async function build(argv = process.argv) {
     './ring/reply-schema.mjs': await readFile('gpu/ring/reply-schema.mjs', 'utf8'), './ring/shared/replies.mjs': await readFile('gpu/web/shared/replies.mjs', 'utf8'),
   };
   if (game.store) baseSources['./store.mjs'] = await readFile('game/web/store.mjs', 'utf8');
-  // A game that sounds fetches these beside its page; a silent one bundles none (the seed `sound-eager` gives it them).
   // These entry points are kept out of line so the compiler's links name frames that can carry mips.
   const mips = development || frameMipCommands(functionsOf(inspectWasm(compiler)).names);
   baseSources['./ring/command-reader.mjs'] = baseSources['./ring/command-reader.mjs'].replaceAll('EXACT_GPU_MIPS', String(mips));
   const { soundSeed } = await import('./tests/inject.mjs'), soundFiles = ['sound.mjs', 'sound-worker.mjs', 'worklet.mjs'], gated = heard || seed === 'sound-eager';
   if (gated) for (const name of soundFiles) baseSources[`./${name}`] = soundSeed(name, await readFile(`game/web/${name}`, 'utf8'), seed);
   const html = startEarly(await readFile(game.html ? join(game.dir, game.html) : 'game/web/index.html', 'utf8'));
-  // A check module the page imports beside `open` (its description's `check.module`) is bundled into the delivery's host.
   const checkModule = game.check?.module && `./${basename(game.check.module)}`;
   if (checkModule) baseSources[checkModule] = await readFile(join(game.dir, game.check.module), 'utf8');
-  pageSeams(baseSources, game);
   baseSources['./host.mjs'] = baseSources['./host.mjs'].replace('/* BRIDGE_IMPORTS */', bridge ? "import { encode, decode, encodedSize } from './wire.mjs'; import { publications, messagesIn, messagesOut, bridgeWire, actions } from './schema.mjs';" : '');
   if (bridge) {
     baseSources['./worker-wire.mjs'] = wireMode(baseSources['./wire.mjs'], false);
@@ -427,12 +434,9 @@ export async function build(argv = process.argv) {
   baseSources['./worker.mjs'] = baseSources['./worker.mjs'].replace('/* BRIDGE_IMPORTS */', bridge ? "import { decode } from './bridge-read.mjs'; import { messagesIn } from './schema.mjs';" : '');
   for (const id of ['./host.mjs', './worker.mjs', './wire.mjs']) baseSources[id] = baseSources[id].replace(/\bBRIDGE\b/g, String(bridge)).replace('function encode(value, shape, bytes)', bridge ? 'function encode(value, shape, bytes)' : 'function encode(value, shape)');
   // A game with pictures from files fetches its asset glue beside its page; another bundles none of it.
+  const bare = gateSeams(baseSources, game, gated, !!game.assets);
   if (game.assets) baseSources['./assets.mjs'] = await readFile('game/web/assets.mjs', 'utf8');
-  for (const name of ['./host.mjs', './worker.mjs']) baseSources[name] = baseSources[name].replace(/\bASSETS\b/g, String(!!game.assets));
-  const bare = {};
-  for (const name of ['./host.mjs', './worker.mjs']) { const without = withoutSound(baseSources[name]); bare[name] = [baseSources[name] = soundGate(baseSources[name], gated), without]; }
   if (seed) { const { ringSeed } = await import('./tests/inject.mjs'); baseSources['./ring/ring.mjs'] = ringSeed(baseSources['./ring/ring.mjs'], seed); }
-  // The refusal table is fetched at the first refusal, so the first delivery does not count it.
   const files = ['fixture.wasm', 'index.html'];
   let prodSources = baseSources, prodHtml = html, sourceModules;
   if (development) {
@@ -454,24 +458,21 @@ export async function build(argv = process.argv) {
     }
     const minify = !argv.includes('--seed-unminified');
     const hostB = await bundleJs('./host.mjs', prodSources, { minify }), workerB = await bundleJs('./worker.mjs', prodSources, { minify });
-    // The worklet runs on the audio thread, in a scope of its own: a bundle of its own.
     const workletB = heard && await bundleJs('./worklet.mjs', prodSources, { minify });
     await writeFile(`${dist}/index.html`, prodHtml);
     for (const bundle of [hostB, workerB, ...(heard ? [workletB] : [])]) { const emitted = bundle.chunks.map(c => c.file); for (const c of bundle.chunks) { assertMinifiedJs(c.file, c.code, emitted); if (files.includes(c.file)) assert.equal(await readFile(`${dist}/${c.file}`, 'utf8'), c.code, `${c.file} differs between entry bundles`); else { await writeFile(`${dist}/${c.file}`, c.code); files.push(c.file); } } }
     assertWorkerWasmUrl(workerB.main.code, false);
     if (!unpreserved) assertDeliveryPreserved(hostB.chunks.map(c => c.code).join('\n'), workerB.chunks.map(c => c.code).join('\n'), messages, hostExports, ['bindEncoder', 'encodeWire', 'decodeReplies', 'decodeReport', 'encode', 'input', 'argumentsShape', 'seed']);
-    // A silent game's bundles are those of its sources with the sound glue deleted and the sound files absent.
-    if (!heard && !unpreserved) for (const [entry, shipped] of [['./host.mjs', hostB], ['./worker.mjs', workerB]]) {
-      const sources = { ...prodSources }; for (const [name, [gatedText, bareText]] of Object.entries(bare)) { assert(sources[name].includes(gatedText)); sources[name] = sources[name].replace(gatedText, () => bareText); }
-      for (const name of soundFiles) delete sources[`./${name}`];
+    for (const [kind, absent, optional] of [['sound', !heard, soundFiles], ['assets', !game.assets, ['assets.mjs']]]) if (absent && !unpreserved) for (const [entry, shipped] of [['./host.mjs', hostB], ['./worker.mjs', workerB]]) {
+      const sources = { ...prodSources }; for (const [name, [gatedText, bareText]] of Object.entries(bare[kind])) { assert(sources[name].includes(gatedText)); sources[name] = sources[name].replace(gatedText, () => bareText); }
+      for (const name of optional) delete sources[`./${name}`];
       const without = await bundleJs(entry, sources, { minify }), files = b => b.chunks.map(c => [c.file, c.code]);
-      assert(JSON.stringify(files(shipped)) === JSON.stringify(files(without)), `${game.name}'s ${entry.slice(2)} is not what it bundles to with its sound glue deleted and the sound files absent; fix: gate the glue under SOUND in a form withoutSound deletes`);
+      assert(JSON.stringify(files(shipped)) === JSON.stringify(files(without)), `${game.name}'s ${entry.slice(2)} is not what it bundles to with its ${kind} glue deleted and its modules absent; fix: keep authored text outside engine capability gates`);
     }
     sourceModules = sourceAttribution([...hostB.chunks, ...workerB.chunks, ...(heard ? workletB.chunks : [])], prodSources);
     if (!game.store) assert(!Object.values(sourceModules).flat().some(row => row.file === 'store.mjs'), 'a page without store includes its module; fix: keep the store source out of its bundle graph');
     assertNoCheckOnly(WebAssembly.Module.exports(module).map(e => e.name), [hostB, workerB, ...(heard ? [workletB] : [])].flatMap(b => b.chunks.map(c => c.code)).join('\n'));
   }
-  // The mixer module: its own wasm, built by the same compiler with the same flags.
   let mixer;
   if (heard) {
     await wasmBuild([], 'exact-game-audio-web');
@@ -489,20 +490,25 @@ export async function build(argv = process.argv) {
   const bytes = await Promise.all(files.map(async file => ({ file, ...sizes(await readFile(`${dist}/${file}`)) }))), total = summed(bytes);
   const accounting = inspectWasm(named), { names, kinds } = functionsOf(accounting);
   if (!development) assertKindCeilings(kinds, game.allowances?.[toolchain.kind]);
-  const recordKind = toolchain.kind && (game.record?.[toolchain.kind] ?? `${game.name}-${toolchain.kind}`), wasmLedger = ledger(named, accounting, names);
-  const recordCommand = `bun game/web/build.mjs --game ${game.name}${argv.includes('--store') ? ' --check --store' : ''}${toolchain.name === NIGHTLY ? '' : ` --toolchain ${toolchain.name}`} --record`, recording = argv.includes('--record') && recordKind && !seed;
+  const recordKind = recordKindFor(game, toolchain.kind);
+  const ledgerKind = toolchain.kind && (game.record?.[toolchain.kind] ?? `${game.name}-${toolchain.kind}`), wasmLedger = ledger(named, accounting, names);
+  const recordCommand = `bun game/web/build.mjs --game ${game.name}${argv.includes('--store') ? ' --check --store' : ''}${toolchain.name === NIGHTLY ? '' : ` --toolchain ${toolchain.name}`} --record`;
+  const recording = argv.includes('--record') && recordKind && !seed;
+  const records = JSON.parse(await readFile(RECORD, 'utf8'));
+  const exception = argv.includes('--record-exception') ? argv[argv.indexOf('--record-exception') + 1] : undefined;
+  assert(!argv.includes('--record-exception') || typeof exception === 'string' && exception.trim() && !exception.startsWith('--'), '--record-exception needs a reason; fix: supply a nonempty sentence');
+  if (recording && !records[recordKind]) {
+    assert(total.brotli <= game.ceiling || exception, `the first ${recordKind} record is ${total.brotli} bytes, above its ceiling of ${game.ceiling}; fix: remove the bytes, or pass --record-exception "why this baseline exceeds its tier", which is kept in the row`);
+  }
   const ledgers = JSON.parse(await readFile('game/web/bytes-ledger-recorded.json', 'utf8'));
-  if (recording) { const { functions: _f, ...reference } = wasmLedger; ledgers[recordKind] = reference; await writeFile('game/web/bytes-ledger-recorded.json', JSON.stringify(ledgers, null, 2) + '\n'); }
-  const ledgerDelta = compareLedger(wasmLedger, ledgers[recordKind], recordKind, recordCommand);
+  if (recording && ledgerKind) { const { functions: _f, ...reference } = wasmLedger; ledgers[ledgerKind] = reference; await writeFile('game/web/bytes-ledger-recorded.json', JSON.stringify(ledgers, null, 2) + '\n'); }
+  const ledgerDelta = compareLedger(wasmLedger, ledgers[ledgerKind], ledgerKind, recordCommand);
   await writeFile(`${dist}/ledger.json`, JSON.stringify({ ...wasmLedger, delta: ledgerDelta }, null, 2) + '\n');
-  // A seeded build is a mutation the browser check must refuse, not a delivery, and says so.
   const byteTable = { game: game.name, profile, toolchain: { name: toolchain.name, version: toolchain.version }, optimizer: development ? null : OPTIMIZER_VERSION, seed: seed || null, files: bytes, total, onRefusal, ...(sourceModules ? { sourceModules } : {}), ...(mixer ? { mixer } : {}), ceiling: game.ceiling, within: total.brotli <= game.ceiling, shaders: game.shaders, ledger: { file: 'ledger.json', total: wasmLedger.total, rows: wasmLedger.rows, delta: ledgerDelta }, functionBodies: kinds, codeBytes: accounting.codeBodies, dataBytes: accounting.dataBytes, compressor: `Bun ${Bun.version} gzipSync and brotliCompressSync defaults` };
   await verifyByteTable(dist, byteTable);
   await writeFile(`${dist}/bytes.json`, JSON.stringify(byteTable, null, 2) + '\n');
   if (argv.includes('--check') && game.check?.example) {
-    // Its check page: an instrumented copy of the page, which counts and seeds the page's own
-    // work; or the page itself, which loads the probes (`?wasm=`) and a refusal table (`?table=`).
-    const { example, wasm: probe, instrument: instrumented } = game.check, { instrument, probing, soundCheck } = await import('./tests/inject.mjs');
+    const { example, wasm: probe, instrument: instrumented } = game.check, { instrument, probing, pictureCheck, soundCheck } = await import('./tests/inject.mjs');
     await mkdir(`${dist}/check`, { recursive: true });
     await wasmBuild(['--example', example]);
     const probes = stripNames(await optimizeWasm(`${target}/wasm32-unknown-unknown/${profile}/examples/${example}.wasm`, development));
@@ -511,14 +517,12 @@ export async function build(argv = process.argv) {
     const test = instrumented ? instrument(baseSources['./host.mjs'], baseSources['./worker.mjs'], seed, html) : probing(prodSources['./host.mjs'], baseSources['./worker.mjs'], prodHtml, checkModule);
     const checkProtocol = protocol({ ...messages, ...test.messages });
     const shared = ['schema.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', ...(bridge ? ['worker-wire.mjs', 'bridge-read.mjs'] : []), ...(game.store ? ['store.mjs'] : []), ...(checkModule ? [checkModule.slice(2)] : [])];
-    // The check's sound chunks are emitted beside the check page and fetch the page's worklet and mixer.
-    const checkSources = { ...prodSources, './check/host.mjs': test.host, './check/worker.mjs': test.worker, './check/protocol.mjs': checkProtocol, ...Object.fromEntries([...shared.map(name => [name, baseSources[`./${name}`]]), ...Object.entries(gated ? soundCheck(prodSources) : {})].map(([name, code]) => [`./check/${name}`, code])) };
+    const checkSources = { ...prodSources, './check/host.mjs': test.host, './check/worker.mjs': test.worker, './check/protocol.mjs': checkProtocol, ...Object.fromEntries([...shared.map(name => [name, baseSources[`./${name}`]]), ...Object.entries(gated ? soundCheck(prodSources) : {}), ...(game.assets ? [['assets.mjs', pictureCheck(prodSources['./assets.mjs'])]] : [])].map(([name, code]) => [`./check/${name}`, code])) };
     await writeFile(`${dist}/check/index.html`, test.html); await copyFile(`${dist}/refusals.json`, `${dist}/check/refusals.json`); await copyFile(`${dist}/names.json`, `${dist}/check/names.json`);
     if (development) for (const [id, code] of Object.entries(checkSources).filter(([id]) => id.startsWith('./check/'))) await writeFile(`${dist}/${id.slice(2)}`, marked(code));
     else for (const entry of ['./check/host.mjs', './check/worker.mjs']) { const b = await bundleJs(entry, checkSources, { marks: true }), emitted = b.chunks.map(c => c.file); for (const c of b.chunks) { assertMinifiedJs(c.file, c.code, emitted); await writeFile(`${dist}/check/${c.file}`, c.code); } if (entry.endsWith('worker.mjs')) assertWorkerWasmUrl(b.main.code, true); }
   }
-  const records = JSON.parse(await readFile(RECORD, 'utf8'));
-  if (recording && !records[recordKind]) await writeFile(RECORD, JSON.stringify({ ...records, [recordKind]: { total: total.brotli, grow: [] } }, null, 2) + '\n');
+  if (recording && !records[recordKind]) await writeFile(RECORD, JSON.stringify({ ...records, [recordKind]: { total: total.brotli, grow: [], ...(exception ? { exception } : {}) } }, null, 2) + '\n');
   const recorded = recordKind && recordedRow(JSON.parse(await readFile(RECORD, 'utf8')), recordKind, recordCommand);
   if (argv.includes('--check') && recorded && !seed) assertRecorded(total.brotli, recorded, recordKind, game.ceiling);
   const result = { build: 'plain exports', game: game.name, profile, toolchain: `${toolchain.name} (${toolchain.version})`, seed: seed || null, bytes: total, ceiling: game.ceiling, recorded: recorded ? recorded.total + recorded.grow.reduce((n, g) => n + g.bytes, 0) : null, source: { rustLines, jsLines, shippedJsLines, buildJsLines } };
@@ -528,7 +532,7 @@ export async function build(argv = process.argv) {
 }
 
 if (import.meta.main) {
-  if (process.argv.some(arg => arg === '--help' || arg === '-h')) console.log(`usage: bun game/web/build.mjs --game <${Object.keys(games).join(' | ')} | the directory of a page.mjs> [--development] [--toolchain stable|nightly] [--check [--store]] [--bytes] [--record] [--serve]`);
+  if (process.argv.some(arg => arg === '--help' || arg === '-h')) console.log(`usage: bun game/web/build.mjs --game <${Object.keys(games).join(' | ')} | the directory of a page.mjs> [--development] [--toolchain stable|nightly] [--check [--store]] [--bytes] [--record [--record-exception "reason"]] [--serve]`);
   else {
     const { game, dist } = await build();
     if (process.argv.includes('--serve')) console.log(`${game.title}: http://127.0.0.1:${serve(8000, dist).port}`);

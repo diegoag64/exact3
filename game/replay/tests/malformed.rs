@@ -11,6 +11,8 @@ use exact_game_replay::MAX_CAPSULE_BYTES;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+const MALFORMED_CASES: usize = 10;
+
 thread_local! {
     /// Bytes this thread holds, and the most it has held since the last reset.
     static HELD: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
@@ -69,8 +71,16 @@ fn bound(case: &Case) -> usize {
 
 #[test]
 fn each_malformed_capsule_is_refused_with_its_code_in_bounded_memory() {
+    let cases = cases();
+    assert_eq!(
+        cases.len(),
+        MALFORMED_CASES,
+        "malformed capsule case count: found {}, expected {}; update MALFORMED_CASES in game/replay/tests/malformed.rs when adding a case",
+        cases.len(),
+        MALFORMED_CASES
+    );
     let mut refused = vec![];
-    for case in cases() {
+    for case in cases {
         let read = std::panic::catch_unwind(|| peak(|| outcome(&case)));
         match read {
             Ok((code, held)) if code == Some(case.code) && held <= bound(&case) => {}

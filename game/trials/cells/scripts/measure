@@ -26,6 +26,7 @@ while [ "$run" -lt "$runs" ]; do
       native-3) cmd="$target/3/release/examples/measure" ;;
       wasm-3) cmd="bun $target/3/wasm32-wasip1/release/examples/measure.wasm" ;;
     esac
-    $cmd "$ticks" $only | sed "s/^/$build run=$run load=$load /"
+    reading=$($cmd "$ticks" $only)
+    printf '%s\n' "$reading" | sed "s/^/$build run=$run load=$load /"
   done
 done

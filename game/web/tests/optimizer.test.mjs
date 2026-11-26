@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'bun:test';
 import { assertOptimizerVersion, optimizeWasm, OPTIMIZER_VERSION } from '../build.mjs';
-import { installOptimizer, optimizerEnv, resolveOptimizer } from '../../scripts/optimizer.mjs';
+import { installOptimizer, optimizerEnv, publishOptimizer, resolveOptimizer } from '../../scripts/optimizer.mjs';
 import { assertLedger, ledger, stripNames } from '../build-ledger.mjs';
 import * as build from '../build.mjs';
 
@@ -74,6 +74,27 @@ test('the optimizer is the pinned binary by content, not by what it calls itself
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('a delayed optimizer publisher keeps an installation another caller completed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'game-optimizer-publish-'));
+  const home = join(dir, 'home'), winner = join(dir, 'winner'), delayed = join(dir, 'delayed');
+  const installed = dirname(dirname(await resolveOptimizer()));
+  const stage = async (path, marker) => {
+    await mkdir(join(path, 'bin'), { recursive: true });
+    await mkdir(join(path, 'lib'));
+    for (const file of ['bin/wasm-opt', 'lib/libbinaryen.dylib']) await writeFile(join(path, file), await readFile(join(installed, file)), { mode: 0o755 });
+    await writeFile(join(path, marker), marker);
+  };
+  try {
+    await stage(winner, 'winner');
+    await stage(delayed, 'delayed');
+    await publishOptimizer(winner, home);
+    await publishOptimizer(delayed, home);
+    assert(await Bun.file(join(home, 'winner')).exists(), 'the delayed publisher replaced the installation already in use');
+    assert(!await Bun.file(join(home, 'delayed')).exists());
+    await resolveOptimizer(home);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test('the helper refuses changed output exports, including their kinds', async () => {

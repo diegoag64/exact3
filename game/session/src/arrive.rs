@@ -13,6 +13,7 @@
 use crate::panicked;
 use crate::{refusal, Refusal, Session};
 use exact_game_asset::{Arrival, Missed, Shelf};
+use exact_game_core::View;
 use exact_game_render_core::Renderer;
 use exact_gpu_device::Frame;
 use std::any::Any;
@@ -58,6 +59,7 @@ pub(crate) fn step(s: &mut Session) -> Result<(), Refusal> {
     let a = a.expect("arriving while shelved");
     if !a.written {
         a.written = (a.arrive)(renderer, &mut a.arrival).map_err(missed)?;
+        stated(renderer, &s.views, s.seed)?;
     }
     s.clock.stop();
     if a.written && (!renderer.writing() || copied) {
@@ -100,6 +102,7 @@ impl Session {
                 }
             }
             add(renderer, &shelf);
+            stated(renderer, &s.views, s.seed)?;
             let written = false;
             let arriving = Arriving {
                 arrival,
@@ -196,4 +199,26 @@ impl Session {
             Ok(())
         })
     }
+}
+
+/// Refuses a lit view's statement a game's producers made while they were handed
+/// the renderer: one the renderer refuses, or one of a view attached unlit.
+fn stated(
+    renderer: &mut Renderer,
+    views: &[View],
+    _seed: Option<crate::Seed>,
+) -> Result<(), Refusal> {
+    renderer.unlit().map_err(refusal::content_error)?;
+    #[cfg(debug_assertions)]
+    if _seed == Some(crate::Seed::LateLitUnchecked) {
+        return Ok(());
+    }
+    let late = views
+        .iter()
+        .find(|v| !v.linear_scene() && renderer.lit(v.id()));
+    let late = late.map(View::id);
+    late.map_or(Ok(()), |id| {
+        renderer.unlight(id);
+        Err(refusal::lit_late(id.0))
+    })
 }

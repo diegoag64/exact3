@@ -47,6 +47,25 @@ export async function resolveOptimizer(home = optimizerHome(), platform = HOST) 
   assertOptimizerVersion(execFileSync(path, ['--version'], { encoding: 'utf8', env: optimizerEnv() }));
   return path;
 }
+async function installLock(home) {
+  const path = `${home}.installing`;
+  for (let attempt = 0; attempt < 600; attempt++) {
+    try { await mkdir(path); return path; }
+    catch (error) { if (error.code !== 'EEXIST') throw error; await Bun.sleep(100); }
+  }
+  throw Error(`${path} stayed locked for 60 seconds; fix: confirm no installer is running, remove the lock, and repeat`);
+}
+/** Publishes one verified staging tree without replacing a verified installation. */
+export async function publishOptimizer(staging, home, platform = HOST) {
+  const lock = await installLock(home);
+  try {
+    const held = await resolveOptimizer(home, platform).catch(() => null);
+    if (held) return held;
+    await rename(home, `${staging}.replaced`).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    await rename(staging, home);
+    return await resolveOptimizer(home, platform);
+  } finally { await rm(lock, { recursive: true, force: true }); }
+}
 /** Fetches the release's archive, holds it to its hash before anything is unpacked, and puts the optimizer in place whole. */
 export async function installOptimizer(home = optimizerHome(), platform = HOST, fetched = fetch) {
   const { archive: [name, hash] } = pinned(platform);
@@ -64,10 +83,7 @@ export async function installOptimizer(home = optimizerHome(), platform = HOST, 
     execFileSync('tar', ['-xzf', name, '--strip-components', '1'], { cwd: staging });
     await rm(join(staging, name));
     await resolveOptimizer(staging, platform);
-    // What stands at `home` does not hold (it was checked above): it is moved aside, never deleted in place, and the
-    // rename puts the new one there whole. Another install that got there first is kept, and this one's copy dropped.
-    await rename(home, `${staging}.replaced`).catch(() => {});
-    await rename(staging, home).catch(() => {});
+    await publishOptimizer(staging, home, platform);
   } finally {
     await rm(staging, { recursive: true, force: true });
     await rm(`${staging}.replaced`, { recursive: true, force: true });

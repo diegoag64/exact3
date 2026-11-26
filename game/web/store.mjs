@@ -99,11 +99,12 @@ export async function page(keys, config, supplied) {
     controls({ request, release, held, contacts, stop }) {
       return {
         storage: () => storage.status,
-        keep: (name = config.save) => enqueue(async () => {
+        keep: (name = config.save, record, text = JSON.stringify(record ?? null), page = record === undefined ? undefined : JSON.parse(text)) => enqueue(async () => { // the record as it is when asked: a later change to the caller's object stores nothing
           if (name === config.settings) {
             throw Error('save and settings names are distinct; fix: rename one');
           }
-          const resume = snapshot(held, contacts);
+          if (text.length > 256) throw Error('record over 256 characters; fix: keep less');
+          const resume = { ...snapshot(held, contacts), page };
           const save = Uint8Array.from(await request('save'));
           await write({ save, resume }, settings(), name);
         }),

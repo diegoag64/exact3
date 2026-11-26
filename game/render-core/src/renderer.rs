@@ -166,6 +166,8 @@ pub struct Renderer {
     /// What draws a pass with its blended phase, and the phase, once a
     /// producer declares it.
     pub(crate) blended: Option<(crate::phases::Phase, Box<dyn crate::phases::Blended>)>,
+    /// The views a game asked to be lit, and those attached.
+    pub(crate) lit: crate::lit::Lit,
 }
 
 impl Renderer {
@@ -204,12 +206,29 @@ impl Renderer {
             depth: None,
             merged: None,
             blended: None,
+            lit: Default::default(),
         }
     }
 
     /// The device capabilities the renderer was made for.
     pub fn capabilities(&self) -> Capabilities {
         self.capabilities
+    }
+
+    /// Asks that the view a host attaches as `view` be lit, with a linear scene a
+    /// lit post producer added before encodes; a host attaches every other view
+    /// unlit. An id of 64 or more, or no lit post yet, changes nothing, and the
+    /// host refuses it where it was made ([`Renderer::unlit`]).
+    pub fn light(&mut self, view: ViewId) {
+        let posted = self.post.is_some_and(|(_, hooks)| hooks.filter.is_some());
+        let dropped = [RenderFault::UnlitDropped, RenderFault::LitPostUnchecked];
+        let dropped = dropped.map(|fault| self.fault(fault));
+        self.lit.state(view, posted, dropped);
+    }
+
+    /// Whether a game asked that `view` be lit ([`Renderer::light`]).
+    pub fn lit(&self, view: ViewId) -> bool {
+        self.lit.asked(view)
     }
 
     /// Attaches one virtual pixel grid to one view.
@@ -1320,36 +1339,8 @@ fn break_search(breaks: &[u32], index: u32, linear: bool) -> (bool, u64) {
 }
 
 #[cfg(all(test, debug_assertions))]
-mod counted_membership {
-    use super::break_search;
-
-    fn law(linear: bool) -> Result<Vec<(usize, u64, u64)>, String> {
-        [1_000usize, 64_000]
-            .into_iter()
-            .map(|n| {
-                let breaks = (0..n as u32).collect::<Vec<_>>();
-                let comparisons = (0..n as u32)
-                    .map(|index| break_search(&breaks, index, linear).1)
-                    .sum();
-                let bound = n as u64 * (usize::BITS - n.leading_zeros()) as u64;
-                if comparisons > bound {
-                    return Err(format!("N = {n}: {comparisons} comparisons exceed {bound}"));
-                }
-                Ok((n, comparisons, bound))
-            })
-            .collect()
-    }
-
-    #[test]
-    fn break_membership_is_logarithmic_at_both_sizes() {
-        let readings = law(false).unwrap();
-        eprintln!("break membership: {readings:?}");
-    }
-    #[test]
-    fn seeded_linear_break_membership_is_refused() {
-        assert!(law(true).unwrap_err().contains("comparisons exceed"));
-    }
-}
+#[path = "../tests/unit/counted_membership.rs"]
+mod counted_membership;
 
 type PoseUser = (usize, Scope, Owner, PoseUse, u32);
 /// Logical poses and subscriptions kept separate from upload-buffer rotation.

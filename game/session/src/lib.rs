@@ -422,6 +422,14 @@ impl Session {
             }
             let dropped = s.seeded(Seed::IdentityDropped);
             let identity = [origin.identity, Identity::default()][usize::from(dropped)];
+            let mut renderer = Renderer::new(Capabilities::default(), s.generation, s.lifetime);
+            #[cfg(not(target_arch = "wasm32"))]
+            match origin.native_producers.take() {
+                Some(producers) => stated(|r| producers(r), &mut renderer)?,
+                None => stated(origin.producers, &mut renderer)?,
+            }
+            #[cfg(target_arch = "wasm32")]
+            stated(origin.producers, &mut renderer)?;
             #[cfg(not(target_arch = "wasm32"))]
             let sim = match origin.typed.take() {
                 Some(args) => origin.typed_new.take().expect("typed with its constructor")(
@@ -434,14 +442,6 @@ impl Session {
             #[cfg(target_arch = "wasm32")]
             let sim = (origin.new)(&origin.args, origin.seed, identity)?;
             origin.accepts = sim.identity_acceptance();
-            let mut renderer = Renderer::new(Capabilities::default(), s.generation, s.lifetime);
-            #[cfg(not(target_arch = "wasm32"))]
-            match origin.native_producers.take() {
-                Some(producers) => producers(&mut renderer),
-                None => (origin.producers)(&mut renderer),
-            }
-            #[cfg(target_arch = "wasm32")]
-            (origin.producers)(&mut renderer);
             #[cfg(web_seed_devices)]
             {
                 s.devices = Some(devices::installed(Bindings::new(), &sim));
@@ -583,6 +583,9 @@ impl Session {
             s.ready()?;
             let size = s.size(points, scale)?;
             let view = View::new(id, size, scale);
+            // A view is lit when its game asked, on the renderer it gave producers.
+            let lit = s.renderer.as_ref().is_some_and(|r| r.lit(id));
+            let view = if lit { view.lit() } else { view };
             let pixels = within(s.sides(&view, size, scale))?;
             if s.at(id).is_ok() {
                 return Err(refusal::view_attached());
@@ -1362,4 +1365,12 @@ fn wall_phase() -> f32 {
 #[cfg(not(debug_assertions))]
 fn wall_phase() -> f32 {
     0.0
+}
+
+/// Hands the renderer to a game's producers, and refuses a lit view's statement
+/// they made that it refuses.
+#[inline]
+fn stated(producers: impl FnOnce(&mut Renderer), renderer: &mut Renderer) -> Result<(), Refusal> {
+    producers(renderer);
+    renderer.unlit().map_err(refusal::content_error)
 }

@@ -1,6 +1,6 @@
 #!/bin/sh
 # One fixed 600-pass digest on this machine and wasm32 under Bun.
-set -u
+set -eu
 cd "$(dirname "$0")/.."
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 target=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
@@ -8,6 +8,8 @@ cargo build -q --release -p exact-game-cells-trial --example cells_digest
 cargo build -q --release -p exact-game-cells-trial --example cells_digest_wasm --target wasm32-unknown-unknown
 native=$($target/release/examples/cells_digest)
 wasm=$(bun scripts/digest-wasm.mjs "$target/wasm32-unknown-unknown/release/examples/cells_digest_wasm.wasm")
+[ -n "$native" ] || { echo 'native digest did not run or was empty' >&2; exit 1; }
+[ -n "$wasm" ] || { echo 'wasm32 digest did not run or was empty' >&2; exit 1; }
 printf '%-25s %s\n' "$(rustc -vV | sed -n 's/^host: //p')" "$native"
 printf '%-25s %s\n' wasm32-unknown-unknown "$wasm"
 [ "$native" = "$wasm" ]

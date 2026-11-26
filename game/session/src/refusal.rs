@@ -241,3 +241,8 @@ pub(crate) fn content_error(error: exact_game_core::data::refusal::Fragment) -> 
         data: error.data,
     }
 }
+
+// A lit view's statement of an attached view, which only the session can know.
+refusals! { pub(crate),
+    lit_late(view: u32) = "E0178": "view {view} is asked lit while it is attached; fix: ask before attaching it, or detach it and attach it again";
+}

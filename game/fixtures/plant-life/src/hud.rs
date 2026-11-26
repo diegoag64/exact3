@@ -175,7 +175,7 @@ impl Note {
 
 /// What E does on the gardener's plot, or the way back to the plots. Times are
 /// garden ticks, to be read against the clock's look.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Data)]
 pub enum Prompt {
     /// Plant the held seed; `count` left.
     Plant { kind: u8, count: u32 },
@@ -192,7 +192,7 @@ pub enum Prompt {
 }
 
 /// Where a held seed can go when the gardener's plot is taken.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Data)]
 pub enum Planting {
     /// Nothing to say: no seed in hand, or this plot is free, or off the plots.
     Quiet,
@@ -205,7 +205,7 @@ pub enum Planting {
 }
 
 /// A plot's state as its outline shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Data)]
 pub enum Tended {
     Empty,
     Growing,
@@ -230,7 +230,7 @@ pub struct Care {
 }
 
 /// The market's next step toward its current request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Data)]
 pub enum Hint {
     /// Every request is filled.
     Explore,

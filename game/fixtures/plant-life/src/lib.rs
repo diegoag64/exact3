@@ -10,19 +10,27 @@
 #![forbid(unsafe_code)]
 
 pub mod balance;
+pub mod drawn;
 pub mod farm;
 pub mod garden;
 pub mod gardener;
+pub mod host;
 pub mod hud;
+pub mod look;
 mod paged;
+pub mod picture;
 pub mod play;
 pub mod present;
+pub mod published;
 pub mod schedule;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod window;
 
 use exact_game_core::math::Vec3;
 use exact_game_core::*;
 use exact_game_input::{AxisConfig, Bindings, Composite};
 
+pub use drawn::{Drawn, Shown, PAGE};
 pub use farm::{Farm, Plots, Shop, MAX_AWAY};
 pub use garden::{Bagged, Census, Fruit, Plant, Sky, Weather};
 pub use gardener::{Gardener, Gesture};
@@ -31,6 +39,9 @@ pub use present::{
     BagRow, Clock, FruitLook, GardenerLook, PlantLook, PlotHud, ShopRow, Status, Timers,
 };
 pub use schedule::{GardenClock, Schedule};
+
+/// The seed a page and a window begin a garden with, as the played session does.
+pub const SEED: u64 = 7;
 
 /// The topic of a [`Command`] sent into the world.
 pub const COMMAND: &str = "plant-life.command";

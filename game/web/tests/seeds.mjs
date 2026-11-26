@@ -93,7 +93,7 @@ export const expectations = {
 };
 /** Refuses a declared seed with no expectation, and an expectation that names no declared seed. */
 export function assertSeedsExpected(declared = [...seeds, ...pageSeeds], expected = expectations) {
-  const missing = declared.filter(seed => !(seed in expected)), unknown = Object.keys(expected).filter(seed => !declared.includes(seed));
+  const missing = declared.filter(seed => !Object.hasOwn(expected, seed)), unknown = Object.keys(expected).filter(seed => !declared.includes(seed));
   assert.deepEqual({ missing, unknown }, { missing: [], unknown: [] }, 'every declared seed has one expectation, and every expectation a declared seed; fix: register it in game/web/tests/seeds.mjs');
 }
 
@@ -108,6 +108,8 @@ if (import.meta.main) {
   assertSeedsExpected();
   // Seeds named on the command line run alone; with none, every one runs.
   const only = process.argv.slice(2), results = [];
+  const unknown = only.filter(seed => !Object.hasOwn(expectations, seed));
+  assert.deepEqual(unknown, [], `unknown seed selector ${unknown.join(', ')}; fix: name one of ${Object.keys(expectations).join(', ')}`);
   for (const [seed, expected] of Object.entries(expectations).filter(([seed]) => !only.length || only.includes(seed))) {
     const child = Bun.spawn(['bun', expected.check ?? 'game/web/check.mjs', '--seed', seed], { stdout: 'pipe', stderr: 'pipe' });
     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);

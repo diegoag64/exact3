@@ -39,3 +39,21 @@ test('architecture comparisons require both wasm legs and refuse either changed 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('the architecture status self-check refuses helpers changed to accept everything', async () => {
+  const original = await readFile('game/scripts/architectures', 'utf8');
+  const run = async source => {
+    const dir = await mkdtemp(join(tmpdir(), 'game-architecture-status-'));
+    const script = join(dir, 'architectures');
+    try {
+      await writeFile(script, source, { mode: 0o755 });
+      return await Bun.spawn(['sh', script, '--status-test'], { stdout: 'pipe', stderr: 'pipe' }).exited;
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  };
+  assert.equal(await run(original), 0);
+  for (const helper of ['status_valid', 'x86_ran']) {
+    const seeded = original.replace(new RegExp(`${helper}\\(\\) \\{[\\s\\S]*?\\n\\}`), `${helper}() { return 0;\n}`);
+    assert.notEqual(seeded, original, `${helper} seed changes the helper`);
+    assert.notEqual(await run(seeded), 0, `${helper} accepting everything passed its self-check`);
+  }
+});

@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, writeFile, rm, copyFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { parseAst } from 'rolldown/parseAst';
+
+// Mutate the executed module, never the working tree. Imports still resolve to this tree,
+// and every compiler, optimizer, bundle and guard runs through the real build function.
+function importsAt(source, file) {
+  const edits = [];
+  const walk = node => {
+    if (!node || typeof node !== 'object') return;
+    if (['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration', 'ImportExpression'].includes(node.type) && typeof node.source?.value === 'string') {
+      const spec = node.source.value;
+      const target = spec.startsWith('.') ? resolve(dirname(file), spec) : import.meta.resolve(spec);
+      edits.push([node.source.start, node.source.end, JSON.stringify(target)]);
+    }
+    for (const value of Object.values(node)) if (Array.isArray(value)) value.forEach(walk); else if (value && typeof value === 'object') walk(value);
+  };
+  walk(parseAst(source));
+  for (const [start, end, text] of edits.sort((a, b) => b[0] - a[0])) source = source.slice(0, start) + text + source.slice(end);
+  return source;
+}
+function change(source, from, to) {
+  assert(source.includes(from), `build mutation has no target: ${from}`);
+  return source.replace(from, to);
+}
+async function buildCase({ fault, removedGuard, record, reason } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'game-build-guard-'));
+  try {
+    const records = JSON.parse(await readFile('game/web/bytes-recorded.json', 'utf8'));
+    const key = record ? 'guard-stable' : 'nightly';
+    if (fault === 'missing-row') delete records[key];
+    const recordsFile = join(dir, 'records.json'), ledgerFile = join(dir, 'ledger.json');
+    await writeFile(recordsFile, JSON.stringify(records));
+    await copyFile('game/web/bytes-ledger-recorded.json', ledgerFile);
+    const beforeLedger = await readFile(ledgerFile, 'utf8');
+    await copyFile('game/web/fixture/Cargo.toml', join(dir, 'Cargo.toml'));
+    const page = (await readFile('game/web/fixture/page.mjs', 'utf8'))
+      .replace("name: 'drift'", "name: 'guard-page'")
+      .replace("record: { nightly: 'nightly', stable: 'stable' }", `record: { nightly: 'nightly', stable: '${key}' }`)
+      .replace("keys: { ArrowRight: 'right', KeyD: 'right', ArrowLeft: 'left', KeyA: 'left', Space: 'gust' }", "keys: { KeyS: 'SOUND', KeyA: 'ASSETS' }")
+      .replace('!!options.rest', '!!options.SOUND');
+    await writeFile(join(dir, 'page.mjs'), page);
+    let source = await readFile('game/web/build.mjs', 'utf8');
+    source = source.replaceAll("'game/web/bytes-recorded.json'", JSON.stringify(recordsFile))
+      .replaceAll("'game/web/bytes-ledger-recorded.json'", JSON.stringify(ledgerFile));
+    if (['sound', 'assets'].includes(fault)) source = change(source,
+      'const without = await bundleJs(entry, sources, { minify })',
+      `if (kind === '${fault}') sources[entry] += '\\nglobalThis.__equivalenceFault = 1;';\n      const without = await bundleJs(entry, sources, { minify })`);
+    if (removedGuard === 'equivalence') source = change(source, source.split('\n').find(line => line.includes('assert(JSON.stringify(files(shipped))')), '');
+    if (removedGuard === 'row') source = change(source, source.split('\n').find(line => line.includes('const recorded = recordKind && recordedRow')), '  const recorded = null;');
+    if (removedGuard === 'ceiling') source = change(source, source.split('\n').find(line => line.includes('assert(total.brotli <= game.ceiling || exception')), '');
+    const module = join(dir, 'build.mjs');
+    await writeFile(module, importsAt(source, resolve('game/web/build.mjs')));
+    const args = ['bun', module, '--game', dir, ...(record ? ['--record', '--toolchain', 'stable'] : ['--check']), ...(reason ? ['--record-exception', reason] : [])];
+    const child = Bun.spawn(args, { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, GAME_WEB_DIST: join(dir, 'dist'), CARGO_BUILD_JOBS: '4', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' } });
+    const watchdog = setTimeout(() => child.kill('SIGKILL'), 60000);
+    const [status, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    clearTimeout(watchdog);
+    const after = JSON.parse(await readFile(recordsFile, 'utf8'));
+    const afterLedger = await readFile(ledgerFile, 'utf8');
+    const host = await Bun.file(join(dir, 'dist/host.mjs')).exists() ? await readFile(join(dir, 'dist/host.mjs'), 'utf8') : '';
+    return { status, out, err, records: after, key, host, beforeLedger, afterLedger };
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+export async function descriptionGuard() {
+  const clean = await buildCase();
+  assert.equal(clean.status, 0, clean.err);
+  for (const name of ['SOUND', 'ASSETS']) assert(clean.host.includes(name), `authored ${name} reaches the emitted host`);
+  for (const fault of ['sound', 'assets']) {
+    const accept = async removedGuard => {
+      const result = await buildCase({ fault, removedGuard });
+      assert.notEqual(result.status, 0, `${fault}: expected the build's deletion-equivalence refusal`);
+      assert.match(result.err, new RegExp(`not what it bundles to with its ${fault} glue deleted`));
+    };
+    await accept();
+    await assert.rejects(accept('equivalence'), /expected the build's deletion-equivalence refusal/);
+    console.log(JSON.stringify({ guard: `${fault} deletion equivalence`, removed: 'REFUSED' }));
+  }
+}
+export async function missingRowGuard() {
+  const accept = async removedGuard => {
+    const result = await buildCase({ fault: 'missing-row', removedGuard });
+    assert.notEqual(result.status, 0, 'expected the build to refuse a missing recorded row');
+    assert.match(result.err, /has no "nightly" row; fix: run .*--record/);
+  };
+  await accept();
+  await assert.rejects(accept('row'), /expected the build to refuse a missing recorded row/);
+  console.log(JSON.stringify({ guard: 'recorded row lookup', removed: 'REFUSED' }));
+}
+export async function recordGuard() {
+  const accept = async removedGuard => {
+    const result = await buildCase({ record: true, removedGuard });
+    assert.notEqual(result.status, 0, 'expected the first over-ceiling record to be refused');
+    assert.match(result.err, /above.*ceiling.*--record-exception/);
+    assert(!Object.hasOwn(result.records, result.key), 'a refusal writes no byte row');
+    assert.equal(result.afterLedger, result.beforeLedger, 'a refusal writes no ledger row');
+  };
+  await accept();
+  const reason = 'The selected stable compiler retains its panic support.';
+  const allowed = await buildCase({ record: true, reason });
+  assert.equal(allowed.status, 0, allowed.err);
+  assert.equal(allowed.records[allowed.key].exception, reason);
+  await assert.rejects(accept('ceiling'), /expected the first over-ceiling record to be refused/);
+  console.log(JSON.stringify({ guard: 'initial record ceiling', removed: 'REFUSED', exception: 'retained in row' }));
+}

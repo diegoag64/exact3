@@ -29,6 +29,12 @@ describe('the seed table', () => {
     assert(refusedAsExpected(expectations['sound-rollback'], reason, 'AssertionError: a delivery holds what a check build alone may: sound_hold, sound_rewind'));
     assert(!refusedAsExpected(expectations['sound-rollback'], reason, 'AssertionError: something else'));
   });
+  test('the runner refuses every unknown selector before starting a browser check', async () => {
+    const child = Bun.spawn(['bun', 'game/web/tests/seeds.mjs', 'sound-drpo'], { stdout: 'pipe', stderr: 'pipe' });
+    const [code, output] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    assert.notEqual(code, 0);
+    assert.match(output, /unknown seed selector.*sound-drpo.*fix: name one of/);
+  });
 });
 
 describe('the protocol and its owners', () => {
@@ -99,6 +105,6 @@ describe('a silent game links none of a reader', () => {
       const glue = /heard\??\.|heard = |sound\?\.|sound-worker|sound\.mjs/;
       assert(!glue.test(bare.replace(/\/\/.*$/gm, '')), `${name} keeps sound glue: ${bare.match(new RegExp(`.*(${glue.source}).*`))?.[0]}`);
     }
-    assert.throws(() => withoutSound('const x = 1; while (SOUND) go();'), /a SOUND gate is in no form withoutSound deletes/);
+    assert.throws(() => withoutSound('const x = 1; while (SOUND) go();'), /an engine SOUND gate has no deletable form/);
   });
 });

@@ -53,6 +53,18 @@ const seeds = {
     files: { 'plain/src/lib.rs': `${plain}#[macro_export]\nmacro_rules! peek_out {\n    ($x:expr) => {\n        unsafe { core::ptr::read($x) }\n    };\n}\n` },
     step: ['plain/src/lib.rs:14: macro `peek_out` expands to `unsafe`'],
   },
+  "unsafe in a conditionally exported macro's definition": {
+    files: { 'plain/src/lib.rs': `${plain}#[cfg_attr(all(), macro_export)]\nmacro_rules! peek_out {\n    ($x:expr) => {\n        unsafe { core::ptr::read($x) }\n    };\n}\n` },
+    step: ['plain/src/lib.rs:14: macro `peek_out` expands to `unsafe`'],
+  },
+  "unsafe in a conditionally exported raw identifier macro's definition": {
+    files: { 'plain/src/lib.rs': `${plain}#[cfg_attr(all(), macro_export)]\nmacro_rules! r#peek {\n    ($x:expr) => {\n        unsafe { core::ptr::read($x) }\n    };\n}\n` },
+    step: ['plain/src/lib.rs:14: macro `r#peek` expands to `unsafe`'],
+  },
+  "unsafe in a spaced exported macro's definition": {
+    files: { 'plain/src/lib.rs': `${plain}# [macro_export]\nmacro_rules! peek_out {\n    ($x:expr) => {\n        unsafe { core::ptr::read($x) }\n    };\n}\n` },
+    step: ['plain/src/lib.rs:14: macro `peek_out` expands to `unsafe`'],
+  },
   'unsafe in a crate that is a glob member': {
     files: { 'crates/late/Cargo.toml': manifest('fixture-late'), 'crates/late/src/lib.rs': read },
     step: ['crates/late/src/lib.rs: the lib target `fixture_late`'],

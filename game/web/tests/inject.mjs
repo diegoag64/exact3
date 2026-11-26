@@ -101,7 +101,7 @@ const nativeAdvance = advance;
   if (seed === 'live-capture') replace(capture, '(counts.frame = output().slice())');
   // The clock is the session's: a seed is a worker that ticks or draws by its own reckoning.
   if (seed === 'rest-wake') replace("invoke('live', now);", "advance(1); invoke('live', now);");
-  if (seed === 'held-recovery') replace('if (!held) await draw(1, false); watchLoss();', 'await draw(1, false); watchLoss();');
+  if (seed === 'held-recovery') replace("invoke('rebuild', device.generation()); if (!held) await draw(1, false);", "invoke('rebuild', device.generation()); await draw(1, false);");
   if (seed === 'clock-picture') replace('async function draw(phase, inspect = true) {', 'async function draw(phase, inspect = true) { phase = (performance.now() % 1000) / 1000;');
   if (seed === 'input') replace("invoke('input');", '/* dropped admission */');
   if (seed === 'rest') { replace('if (turned.draw) await draw(', 'if (true) await draw('); replace('if (!turned.rest) schedule();', 'schedule();'); }
@@ -152,6 +152,13 @@ export function soundCheck(sources) {
     'sound.mjs': sources['./sound.mjs'].replaceAll("new URL('./", "new URL('../"),
     'sound-worker.mjs': worker.replace(seam, 'if (value.raw) port.postMessage({ end: Number(wasm.next_tick(session)), paused, bytes: Uint8Array.from(value.raw) });'),
   };
+}
+
+/** The check worker is one directory deeper than the page assets it fetches. */
+export function pictureCheck(source) {
+  const checked = source.replaceAll('`./assets/${name}`', '`../assets/${name}`');
+  if (checked === source || checked.includes('`./assets/${name}`')) throw Error('picture check did not rebase every asset URL');
+  return checked;
 }
 
 /** The sounding page's seeded files: what a seed breaks in the worklet or the page's part. */

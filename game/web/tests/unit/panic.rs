@@ -105,26 +105,14 @@ fn f64_argument_encodes_exact_bits_with_tag_7() {
 }
 
 #[test]
-fn seeded_hook_dropping_unknown_payload_falls_back_to_e0001() {
-    fn handle_payload(payload: &dyn std::any::Any, drop_refusal: bool) -> Vec<u8> {
-        let mut receipt = Receipt::new();
-        if !drop_refusal {
-            if let Some(refused) = payload.downcast_ref::<Refusal>() {
-                receipt.write_refusal(refused);
-                return receipt.bytes[..receipt.len].to_vec();
-            }
-        }
-        let _ = receipt.write_str("E0001");
-        receipt.bytes[..receipt.len].to_vec()
-    }
+fn panic_hook_keeps_shared_refusal_payload() {
     let refusal = Refusal {
         code: "E0340",
         arguments: vec![Argument::Unsigned(0)],
     };
-    let kept = handle_payload(&refusal, false);
-    assert_eq!(&kept[..6], b"\0E0340");
-    // Seed 1: hook drops Refusal (simulates broken hook on stable).
-    assert_eq!(handle_payload(&refusal, true), b"E0001");
-    // Seed 2: crate raises Vec<u8> instead of shared Refusal.
-    assert_eq!(handle_payload(&kept, false), b"E0001");
+    assert!(claim());
+    let _ = std::panic::catch_unwind(|| std::panic::panic_any(refusal));
+    let got = RECEIPT.lock().unwrap().bytes[..6].to_vec();
+    let _ = std::panic::take_hook();
+    assert_eq!(got, b"\0E0340");
 }

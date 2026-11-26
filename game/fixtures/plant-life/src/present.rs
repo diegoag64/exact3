@@ -20,7 +20,7 @@ use crate::hud::{self, Care, Hint, Planting, Prompt};
 use crate::schedule::GardenClock;
 use crate::{Rules, Seeded};
 use exact_game_core::math::sqrt;
-use exact_game_core::{Present, Read, Settings, Tick, Transform};
+use exact_game_core::{Data, Present, Read, Settings, Tick, Transform};
 
 /// A plant as a picture draws it. `since` and `until` are the garden ticks its
 /// growth spans, so a picture can grow it smoothly against the clock's look.
@@ -107,7 +107,7 @@ pub struct Status {
 }
 
 /// The weather and the shop's restock, as garden ticks.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Data)]
 pub struct Timers {
     pub sky: Sky,
     pub sky_until: u64,
@@ -116,7 +116,7 @@ pub struct Timers {
 }
 
 /// One seed's row in the shop.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Data)]
 pub struct ShopRow {
     pub kind: u8,
     pub price: u64,
@@ -137,6 +137,12 @@ pub struct Clock {
 
 /// Every look, in presentation order.
 pub fn present(read: &Read, present: &mut Present, _: &Settings) {
+    backpack(read, present);
+    garden(read, present);
+}
+
+/// One look a backpack fruit.
+pub fn backpack(read: &Read, present: &mut Present) {
     let seeded = read.resource::<Rules>().seeded;
     if seeded == Seeded::PublishEveryRow {
         present.each_always::<Bagged>(read, |_, item, out| {
@@ -147,6 +153,11 @@ pub fn present(read: &Read, present: &mut Present, _: &Settings) {
             out.look(bag_row(item));
         });
     }
+}
+
+/// Every look but the backpack's: the plants, the fruit, the gardener and the
+/// world's instances.
+pub fn garden(read: &Read, present: &mut Present) {
     present.each::<Plant>(read, |_, p, out| {
         out.look(PlantLook {
             kind: p.kind,

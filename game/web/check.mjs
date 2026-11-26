@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 import { chromium as choose } from '../../tools/browser/launch.mjs';
 import { lifecycle } from './tests/lifecycle.mjs';
@@ -11,22 +11,21 @@ import { Steps, limits, deadlineSeeds } from './tests/steps.mjs';
 import { serve } from './build.mjs';
 import { heardChecks } from './tests/heard.mjs';
 import { startChecks, startServed } from './tests/start.mjs';
+import { Owner } from '../scripts/check-owner.mjs';
+import { ownedDirectory, ownedServer, runCommand, reportCleanup } from '../scripts/check-resources.mjs';
 
 const seed = process.argv.includes('--seed') ? process.argv[process.argv.indexOf('--seed') + 1] : '';
 assert(!seed || [...seeds, ...deadlineSeeds].includes(seed), 'unknown seeded failure');
-const steps = new Steps(seed), started = performance.now();
-let server, directory, report, child;
-const run = (args, dist = directory) => steps.step(args.join(' '), 'command to exit successfully', limits.build, async () => {
-  child = Bun.spawn(args, { stdout: 'inherit', stderr: 'inherit', env: { ...process.env, GAME_WEB_DIST: dist, CARGO_BUILD_JOBS: '4' } });
-  assert.equal(await child.exited, 0, args.join(' ')); child = undefined;
-});
-try {
-  await mkdir('game/web/dist', { recursive: true });
-  directory = await mkdtemp(resolve('game/web/dist/run-'));
+const owner = new Owner(), steps = new Steps(seed, owner), started = performance.now();
+let server, directory, report;
+const run = (args, dist = directory) => steps.step(args.join(' '), 'command to exit successfully', limits.build,
+  () => runCommand(owner, args, { GAME_WEB_DIST: dist }));
+const outcome = await owner.run(async () => {
+  directory = await ownedDirectory(owner, resolve('game/web/dist/run-')).ready;
   const selected = choose({ needs: ['gpu'] });
   assert(!selected.unavailable, selected.unavailable);
   const served = [], faults = tableFaults(directory), policed = startServed(directory);
-  server = serve(0, directory, async path => { served.push(path); return await faults(path) ?? await policed(path); });
+  server = await ownedServer(owner, () => serve(0, directory, async path => { served.push(path); return await faults(path) ?? await policed(path); })).ready;
   const origin = `http://127.0.0.1:${server.port}`;
   console.error(JSON.stringify({ step: 'server', port: server.port, directory: basename(directory) }));
   if (deadlineSeeds.includes(seed)) {
@@ -115,23 +114,8 @@ try {
   assertDeliveryReportComplete(report);
   if (process.argv.includes('--record')) await writeFile('game/web/measurements.json', JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report));
-  if (report.status !== 'PASS') process.exitCode = 1;
-} catch (error) {
-  console.error(JSON.stringify({ status: 'FAIL', seed, reason: String(error) }));
-  process.exitCode = 1;
-} finally {
-  const cleanup = [
-    () => steps.lifecycleCleanup?.(),
-    () => (steps.child || steps.directory) && steps.close('cleanup'),
-    () => child && steps.step('cleanup.command', 'owned command to exit', limits.cleanup, async () => { child.kill('SIGKILL'); await child.exited; }, true),
-    () => steps.step('cleanup.server', 'HTTP connections to close', limits.cleanup, () => server?.stop(true), true),
-    () => steps.step('cleanup.files', 'run directory removal', limits.cleanup, () => directory && rm(directory, { recursive: true, force: true }), true),
-  ];
-  let clean = true;
-  for (const release of cleanup) try { await release(); } catch (error) {
-    console.error(JSON.stringify({ status: 'FAIL', cleanup: 'FAIL', reason: String(error) }));
-    process.exitCode = 1; clean = false;
-  }
-  console.log(JSON.stringify({ status: process.exitCode ? 'FAIL' : 'PASS', cleanup: clean ? 'PASS' : 'FAIL', elapsedMs: Math.round(performance.now() - started) }));
-}
-process.exit(process.exitCode ?? 0);
+  assert.equal(report.status, 'PASS', 'game browser acceptance');
+});
+reportCleanup(outcome);
+console.log(JSON.stringify({ elapsedMs: Math.round(performance.now() - started) }));
+process.exit(outcome.status);

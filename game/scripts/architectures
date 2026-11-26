@@ -26,10 +26,12 @@ if [ "${1:-}" = --status-test ]; then
   complete=$(status_line x86_64 yes)
   [ "$omitted" = 'architecture-status ran-and-agreed=arm64,wasm32,wasm32-optimized did-not-run=x86_64' ]
   [ "$complete" = 'architecture-status ran-and-agreed=x86_64,wasm32,wasm32-optimized did-not-run=none' ]
-  status_valid "$omitted" && status_valid "$complete"
-  ! x86_ran "$omitted" && x86_ran "$complete"
-  ! status_valid 'architecture-status ran-and-agreed=arm64 did-not-run=x86_64'
-  ! status_valid 'architecture-status ran-and-agreed=arm64,wasm32 did-not-run=x86_64'
+  status_valid "$omitted" || exit 1
+  status_valid "$complete" || exit 1
+  if x86_ran "$omitted"; then exit 1; fi
+  x86_ran "$complete" || exit 1
+  if status_valid 'architecture-status ran-and-agreed=arm64 did-not-run=x86_64'; then exit 1; fi
+  if status_valid 'architecture-status ran-and-agreed=arm64,wasm32 did-not-run=x86_64'; then exit 1; fi
   echo 'architecture-status-test passed; seeded missing wasm32 leg was refused'
   exit 0
 fi

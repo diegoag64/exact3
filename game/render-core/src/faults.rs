@@ -160,4 +160,9 @@ pub enum RenderFault {
     OverlayKeepsHistory,
     /// Rebuilt buffers upload retired mirror tails.
     RetainedMirrorTails,
+    /// A lit view's statement the renderer cannot keep is dropped, not refused.
+    UnlitDropped,
+    /// A view asked lit on a renderer with no lit post producer is not refused,
+    /// and its frame is.
+    LitPostUnchecked,
 }

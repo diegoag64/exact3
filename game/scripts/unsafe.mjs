@@ -201,10 +201,10 @@ export function checkUnsafe(root, given = rules) {
         if (deny && attribute === '#[allow(unsafe_code)]' && allowed.has(item)) { seenAllowed.add(item); continue; }
         errors.push(`${rel(file)}:${lineOf(code, m.index)}: ${attribute} is not a listed allowance of ${pkg.name}: ${item}`);
       }
-      for (const m of code.matchAll(/\bmacro_rules\s*!\s*([A-Za-z_]\w*)\s*[({[]/g)) {
+      for (const m of code.matchAll(/\bmacro_rules\s*!\s*((?:r#)?[_\p{XID_Start}][_\p{XID_Continue}]*)\s*[({[]/gu)) {
         const body = code.slice(m.index, close(code, m.index + m[0].length - 1));
         const name = `${rel(file)}: ${m[1]}`;
-        if (!itemAt(code, m.index).includes('#[macro_export]') || !UNSAFE.test(body)) continue;
+        if (!/\bmacro_export\b/.test(itemAt(code, m.index)) || !UNSAFE.test(body)) continue;
         if (macros.has(name)) { seenMacros.add(name); continue; }
         errors.push(`${rel(file)}:${lineOf(code, m.index)}: macro \`${m[1]}\` expands to \`${UNSAFE.exec(body)[0]}\`, which the compiler does not lint where another crate expands it; write it in the crate's own code, or list the macro`);
       }

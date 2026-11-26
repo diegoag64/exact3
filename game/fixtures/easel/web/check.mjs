@@ -11,13 +11,16 @@
 // `bun game/fixtures/easel/web/check.mjs [--toolchain nightly|stable|development]`.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium as choose } from '../../../../tools/browser/launch.mjs';
 import { serve } from '../../../web/build.mjs';
 import { call } from '../../../web/tests/browser.mjs';
 import { Steps, limits } from '../../../web/tests/steps.mjs';
+import { Owner } from '../../../scripts/check-owner.mjs';
+import { ownedDirectory, ownedProcess, ownedServer, reportCleanup } from '../../../scripts/check-resources.mjs';
+const owner = new Owner();
 
 const TICKS = 24, sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const BUILDS = { nightly: [], stable: ['--toolchain', 'stable'], development: ['--development'] };
@@ -47,33 +50,40 @@ x.frame=(p,v,f)=>{frames++;if(spec.always||spec.draws?.includes(frames))lose();i
 return{exports:x};};}\n`;
 const argv = process.argv, profile = argv.includes('--toolchain') ? argv[argv.indexOf('--toolchain') + 1] : 'nightly';
 async function run(args, env = {}) {
-  const child = Bun.spawn(args, { stdout: 'pipe', stderr: 'inherit', env: { ...process.env, CARGO_BUILD_JOBS: '4', ...env } });
-  const out = await new Response(child.stdout).text();
+  const entry = ownedProcess(owner, args, { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, CARGO_BUILD_JOBS: '4', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0', ...env } });
+  const child = await entry.ready;
+  let out = '';
+  for await (const chunk of child.stdout) out += chunk;
   assert.equal(await child.exited, 0, args.join(' '));
+  await owner.release(entry);
   return out;
 }
 /** The window's frames, whole and encoded, for the page's script: each upload of `start`, the first shown, and one at phase 1 after `TICKS`. */
 async function windowFrames(baked, [width, height], ratio, seed) {
-  const dir = await mkdtemp(join(tmpdir(), 'easel-window-')), script = join(dir, 'script'), frames = join(dir, 'frames');
+  const directory = ownedDirectory(owner, join(tmpdir(), 'easel-window-'));
+  const dir = await directory.ready, script = join(dir, 'script'), frames = join(dir, 'frames');
   await writeFile(script, '0 draw 1\n');
   const hash = await run(['cargo', 'run', '-q', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-easel', '--', '--held', '--input', script, '--ticks', String(TICKS),
     '--size', `${width}x${height}`, '--scale', String(ratio), '--frames', frames, '--hash', ...(seed ? ['--seed', seed] : [])], { EASEL_BAKED: baked });
   const bytes = await readFile(frames), found = [];
   for (let at = 0; at < bytes.length;) { const n = bytes.readUInt32LE(at); found.push(sha(bytes.subarray(at + 4, at + 4 + n))); at += 4 + n; }
-  await rm(dir, { recursive: true, force: true });
+  await owner.release(directory);
   return { frames: found, hash: hash.trim() };
 }
-const steps = new Steps(''), started = performance.now();
-await mkdir('game/fixtures/easel/web/dist', { recursive: true });
-const dist = await mkdtemp(resolve('game/fixtures/easel/web/dist/run-')), cases = join(dist, 'cases');
+const steps = new Steps('', owner), started = performance.now();
+let dist, cases;
 let server, seeded, answer = null, loses = null;
 /** Serves `root`: a case's records and catalogue from its directory, the worker after `LOSES` when asked. */
-const served = root => serve(0, root, async path => {
-  if (loses && path === '/worker.mjs') return new Response(LOSES(loses) + await Bun.file(join(root, 'worker.mjs')).text(), { headers: { 'Content-Type': 'text/javascript' } });
-  if (!answer || !path.startsWith('/assets/')) return null;
-  const file = Bun.file(join(cases, answer, path.slice('/assets/'.length)));
-  return await file.exists() ? new Response(file) : new Response('Not found', { status: 404 });
-});
+const served = async root => {
+  const ticket = ownedServer(owner, () => serve(0, root, async path => {
+    if (loses && path === '/worker.mjs') return new Response(LOSES(loses) + await Bun.file(join(root, 'worker.mjs')).text(), { headers: { 'Content-Type': 'text/javascript' } });
+    if (!answer || !path.startsWith('/assets/')) return null;
+    const file = Bun.file(join(cases, answer, path.slice('/assets/'.length)));
+    return await file.exists() ? new Response(file) : new Response('Not found', { status: 404 });
+  }));
+  const server = await ticket.ready;
+  return { port: server.port, stop: () => owner.release(ticket) };
+};
 // The bound a development page writes `start` by, a quarter of the keeper's sheet;
 // and the losses around arrival's end, given the steps an unlost start takes.
 const BOUND = { bound: 1024 };
@@ -140,14 +150,16 @@ async function starts(browser, origin) {
   answer = null;
   return came;
 }
-try {
+const outcome = await owner.run(async () => {
+  dist = await ownedDirectory(owner, resolve('game/fixtures/easel/web/dist/run-')).ready;
+  cases = join(dist, 'cases');
   assert(Object.hasOwn(BUILDS, profile), `unknown profile ${profile}; fix: pass --toolchain ${Object.keys(BUILDS).join(', --toolchain ')}`);
   await steps.step('build', 'the page and its bake', limits.build * 3, () => run(['bun', 'game/web/build.mjs', '--game', 'easel', ...BUILDS[profile]], { GAME_WEB_DIST: dist }));
   await run(['cargo', 'run', '-q', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-easel', '--example', 'hostile', '--', join(dist, 'assets'), cases]);
   // The seed of the losses, in a development page: a rebuild that leaves the gate open.
   const open = join(dist, 'open');
   if (profile === 'development') await steps.step('build', 'the seeded page', limits.build * 3, () => run(['bun', 'game/web/build.mjs', '--game', 'easel', '--development', '--seed', 'rebuild-gate-open'], { GAME_WEB_DIST: open }));
-  server = served(dist);
+  server = await served(dist);
   const origin = `http://127.0.0.1:${server.port}`, selected = choose({ needs: ['gpu'] });
   assert(!selected.unavailable, selected.unavailable);
   const browser = await steps.launch(selected.executable, profile);
@@ -198,7 +210,7 @@ try {
     if (profile === 'development') {
       const dir = join(dist, 'seeded');
       await run(['bun', 'game/web/build.mjs', '--game', 'easel', '--development', '--seed', 'digest-unchecked'], { GAME_WEB_DIST: dir });
-      seeded = served(dir);
+      seeded = await served(dir);
       caught = (await starts(browser, `http://127.0.0.1:${seeded.port}`)).digest;
       assert.equal(caught, 'started', `${profile}: the seed DigestUnchecked did not start the page on another record's bytes, so the digest check is not what refuses it: ${caught}`);
     }
@@ -260,8 +272,8 @@ try {
     assert.deepEqual(differ, [], `${profile}: a device lost around arrival's end shows another first frame: ${JSON.stringify(differ)}`);
     let gate = 'not run: the seed is planted in a development page';
     if (profile === 'development') {
-      const opened = served(open), seen = await presented(browser, `http://127.0.0.1:${opened.port}`, AROUND(reference.steps).before);
-      opened.stop(true);
+      const opened = await served(open), seen = await presented(browser, `http://127.0.0.1:${opened.port}`, AROUND(reference.steps).before);
+      await opened.stop();
       assert.notEqual(seen.shown, reference.shown, `${profile}: the seed RebuildLeavesGateOpen shows start whole, so the losses check nothing: ${JSON.stringify(seen)}`);
       gate = 'refused';
     }
@@ -269,12 +281,6 @@ try {
   });
   await steps.close(profile);
   console.log(JSON.stringify({ status: 'PASS', game: 'easel', profile, ...result, shrunk, losses, elapsedMs: Math.round(performance.now() - started) }));
-} catch (error) {
-  console.error(JSON.stringify({ status: 'FAIL', game: 'easel', profile, reason: String(error) }));
-  process.exitCode = 1;
-} finally {
-  if (steps.child || steps.directory) await steps.close('cleanup');
-  server?.stop(true); seeded?.stop(true);
-  await rm(dist, { recursive: true, force: true });
-}
-process.exit(process.exitCode ?? 0);
+});
+reportCleanup(outcome);
+process.exit(outcome.status);

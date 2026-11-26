@@ -1,9 +1,12 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { readFile, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { chromium } from '../../../tools/browser/launch.mjs';
+import { launchBrowser as launchGpuBrowser } from '../../../gpu/web/check.mjs';
+import { Owner } from '../../scripts/check-owner.mjs';
+import { rawBrowser, ownedServer } from '../../scripts/check-resources.mjs';
 
 const hostSource = await readFile('game/web/host.mjs', 'utf8');
 const worker = `
@@ -25,74 +28,74 @@ onmessage = async ({data}) => {
   postMessage({type:'reply',id:data.id,result:{mapped:buffers.filter(b=>b.mapState==='mapped').length}});
 };`;
 
-async function hiddenStart(inFlight, seed = false) {
+export async function hiddenStart(inFlight, seed = false, { choose = chromium, temporary = tmpdir(), acquired = () => {} } = {}) {
   let reached, release;
   const waiting = new Promise(resolve => { reached = resolve; });
   let host = hostSource.replace('PAGE_KEYS_SETUP', 'const keys = {};');
   if (seed) host = host.replace("if (document.hidden) await request('suspend', { value: true });", '');
   host = 'const SOUND = false, ASSETS = false, MARKS = false, BRIDGE = false;\n' + host;
-  const server = Bun.serve({ port: 0, fetch: async request => {
-    const path = new URL(request.url).pathname;
-    if (path === '/gate') { reached(); return new Promise(resolve => { release = () => resolve(new Response('ready')); }); }
-    const body = path === '/' ? '<!doctype html><canvas style="width:32px;height:32px"></canvas>'
-      : path === '/host.mjs' ? host : path === '/worker.mjs' ? worker
-      : path === '/record.mjs' ? 'export const record = (type, data) => ({ type, ...data });'
-      : path.startsWith('/gpu/') ? Bun.file(resolve('.' + path)) : '';
-    return new Response(body, { headers: { 'Content-Type': path.endsWith('.mjs') ? 'text/javascript' : 'text/html' } });
-  } });
-  const profile = await mkdtemp(`${tmpdir()}/hidden-start-`);
-  const selected = chromium({ needs: ['gpu'] }); assert(!selected.unavailable, selected.unavailable);
-  const child = Bun.spawn([selected.executable, '--headless', '--enable-unsafe-webgpu', '--no-first-run',
-    '--remote-debugging-port=0', `--user-data-dir=${profile}`], { stdout: 'ignore', stderr: 'ignore' });
-  console.log(JSON.stringify({ browserPid: child.pid }));
-  let socket;
-  try {
-    let address;
-    for (let i = 0; i < 2400 && !address; i++) {
-      try { const [port, path] = (await readFile(`${profile}/DevToolsActivePort`, 'utf8')).trim().split('\n'); address = `ws://127.0.0.1:${port}${path}`; }
-      catch { await Bun.sleep(25); }
+  const owner = new Owner();
+  const result = await owner.run(async () => {
+    const server = await ownedServer(owner, () => Bun.serve({ port: 0, fetch: async request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/gate') { reached(); return new Promise(resolve => { release = () => resolve(new Response('ready')); }); }
+      const body = path === '/' ? '<!doctype html><canvas style="width:32px;height:32px"></canvas>'
+        : path === '/host.mjs' ? host : path === '/worker.mjs' ? worker
+        : path === '/record.mjs' ? 'export const record = (type, data) => ({ type, ...data });'
+        : path.startsWith('/gpu/') ? Bun.file(resolve('.' + path)) : '';
+      return new Response(body, { headers: { 'Content-Type': path.endsWith('.mjs') ? 'text/javascript' : 'text/html' } });
+    } })).ready;
+    acquired({ port: server.port });
+    const selected = choose({ needs: ['gpu'] }); assert(!selected.unavailable, selected.unavailable);
+    const raw = await rawBrowser(owner, selected.executable, { temporary, name: 'hidden-start', args: ['--enable-unsafe-webgpu'], acquired: value => acquired({ port: server.port, ...value }) });
+    const send = raw.send;
+    try {
+      const other = await send('Target.createTarget', { url: 'about:blank' });
+      const page = await send('Target.createTarget', { url: 'about:blank', background: true });
+      const { sessionId } = await send('Target.attachToTarget', { targetId: page.targetId, flatten: true });
+      const evaluate = async expression => {
+        const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
+        assert(!result.exceptionDetails, JSON.stringify(result.exceptionDetails)); return result.result.value;
+      };
+      await send('Page.navigate', { url: `http://127.0.0.1:${server.port}/` }, sessionId);
+      for (let i = 0; i < 2400 && !await evaluate('!!document.querySelector("canvas")'); i++) await Bun.sleep(25);
+      await send('Target.activateTarget', { targetId: inFlight ? page.targetId : other.targetId });
+      await evaluate('window.opened = import("./host.mjs").then(m => m.open(document.querySelector("canvas"))); void 0');
+      await waiting;
+      await send('Target.activateTarget', { targetId: other.targetId });
+      assert.equal(await evaluate('document.hidden'), true, 'native page visibility is hidden');
+      release();
+      const state = await evaluate('(async () => (await window.opened).state())()');
+      assert.equal(state.mapped, 0, 'hidden start keeps nothing mapped');
+      await send('Target.activateTarget', { targetId: page.targetId });
+      await evaluate('(async () => { const game = await window.opened; await game.barrier(); await game.close(); })()');
+      await send('Browser.close');
+      await raw.child.exited;
+    } finally {
+      release?.();
+      await raw.close();
     }
-    assert(address, 'browser starts');
-    socket = new WebSocket(address);
-    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
-    const pending = new Map(); let sequence = 0;
-    socket.onmessage = ({ data }) => {
-      const message = JSON.parse(data), waiter = pending.get(message.id);
-      if (!waiter) return;
-      pending.delete(message.id);
-      if (message.error) waiter.reject(Error(JSON.stringify(message.error))); else waiter.resolve(message.result);
-    };
-    const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
-      const id = ++sequence; pending.set(id, { resolve, reject }); socket.send(JSON.stringify({ id, method, params, sessionId }));
-    });
-    const other = await send('Target.createTarget', { url: 'about:blank' });
-    const page = await send('Target.createTarget', { url: 'about:blank', background: true });
-    const { sessionId } = await send('Target.attachToTarget', { targetId: page.targetId, flatten: true });
-    const evaluate = async expression => {
-      const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
-      assert(!result.exceptionDetails, JSON.stringify(result.exceptionDetails)); return result.result.value;
-    };
-    await send('Page.navigate', { url: `http://127.0.0.1:${server.port}/` }, sessionId);
-    for (let i = 0; i < 2400 && !await evaluate('!!document.querySelector("canvas")'); i++) await Bun.sleep(25);
-    await send('Target.activateTarget', { targetId: inFlight ? page.targetId : other.targetId });
-    await evaluate('window.opened = import("./host.mjs").then(m => m.open(document.querySelector("canvas"))); void 0');
-    await waiting;
-    await send('Target.activateTarget', { targetId: other.targetId });
-    assert.equal(await evaluate('document.hidden'), true, 'native page visibility is hidden');
-    release();
-    const state = await evaluate('(async () => (await window.opened).state())()');
-    assert.equal(state.mapped, 0, 'hidden start keeps nothing mapped');
-    await send('Target.activateTarget', { targetId: page.targetId });
-    await evaluate('(async () => { const game = await window.opened; await game.barrier(); await game.close(); })()');
-    await send('Browser.close');
-    await child.exited;
-  } finally {
-    release?.(); socket?.close();
-    if (child.exitCode === null) child.kill('SIGKILL');
-    await child.exited; await rm(profile, { recursive: true, force: true }); server.stop(true);
-  }
+  });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, JSON.stringify(result.unreleased));
 }
 for (const inFlight of [false, true]) test(`page starts hidden, start in flight=${inFlight}`, () => hiddenStart(inFlight), 60000);
 test('a listener without its initial state read is refused', async () => {
   await assert.rejects(hiddenStart(false, true), /hidden start keeps nothing mapped/);
 }, 60000);
+test('an unavailable browser releases the server and starts no profile acquisition', async () => {
+  const temporary = await mkdtemp(`${tmpdir()}/hidden-start-refusal-`); let owned = {};
+  try {
+    await assert.rejects(hiddenStart(false, false, { temporary, choose: () => ({ unavailable: 'no eligible browser' }), acquired: value => { owned = value; } }), /no eligible browser/);
+    await assert.rejects(fetch(`http://127.0.0.1:${owned.port}`, { signal: AbortSignal.timeout(1000) }), 'server stopped');
+    assert.deepEqual(await readdir(temporary), [], 'browser profile removed');
+  } finally { await rm(temporary, { recursive: true, force: true }); }
+});
+test('a GPU browser spawn failure removes its acquired profile', async () => {
+  const temporary = await mkdtemp(`${tmpdir()}/gpu-start-refusal-`); let owned = {};
+  try {
+    await assert.rejects(launchGpuBrowser('/no/eligible/browser', [], { temporary, acquired: value => { owned = value; } }));
+    assert(owned.profile, 'the profile existed before launch');
+    assert.deepEqual(await readdir(temporary), [], 'GPU browser profile removed');
+  } finally { await rm(temporary, { recursive: true, force: true }); }
+});

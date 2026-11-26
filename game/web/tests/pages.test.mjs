@@ -19,9 +19,9 @@ describe('the build reads every game from its description', () => {
     const source = await readFile('game/web/build.mjs', 'utf8');
     assert.deepEqual(gamesNamed(source), []);
     // The seed: one of the branches the build held before each game had a description.
-    const seeded = source.replace('  pageSeams(baseSources, game);', "  if (game.name === 'lantern-field') html = await readFile('game/fixtures/lantern-field/web/index.html', 'utf8');\n  pageSeams(baseSources, game);");
+    const seeded = source.replace('  const bare = gateSeams(baseSources, game, gated, !!game.assets);', "  if (game.name === 'lantern-field') html = await readFile('game/fixtures/lantern-field/web/index.html', 'utf8');\n  const bare = gateSeams(baseSources, game, gated, !!game.assets);");
     assert.deepEqual(gamesNamed(seeded), ['game.name ===', 'lantern-field']);
-    assert.deepEqual(gamesNamed(source.replace('// The mixer module', '// Drift\'s mixer module')), ['drift']);
+    assert.deepEqual(gamesNamed(source.replace('// These entry points', '// Drift\'s entry points')), ['drift']);
   });
 
   test('each description is at most 60 lines, and names a package of the workspace', async () => {
@@ -190,13 +190,21 @@ test('a page\'s refusal table is the engine\'s rows and its own game\'s, and no 
   for (const name of ['drift', 'sounding', 'lantern-field']) assert(!files(games[name]).includes(own), name);
 });
 
-test('ordinary check pages keep their descriptions; only --check --store selects a store page', async () => {
+test('a check page is its description\'s page, with a store only where the description declares one; only --check --store selects a store page', async () => {
+  // A check page keeps what its description states of a store: the description's own, and the durable table with it.
+  const own = (name, candidate) => {
+    assert.deepEqual(candidate.store, games[name].store, name);
+    assert.equal(refusalSources(candidate).some(([path]) => path === 'game/durable/src/refusal.rs'), games[name].store !== undefined, name);
+  };
+  const stored = Object.keys(games).filter(name => games[name].store);
+  assert(stored.includes('plant-life') && stored.length < Object.keys(games).length, 'a game that keeps its world declares a store, and the others none');
   for (const name of Object.keys(games)) {
     const shipped = await selectGame(['--game', name]);
     const ordinary = await selectGame(['--game', name, '--check']);
     assert.deepEqual(ordinary, shipped);
-    assert.equal(ordinary.store, undefined, name);
-    assert(!refusalSources(ordinary).some(([path]) => path === 'game/durable/src/refusal.rs'));
+    own(name, ordinary);
+    // Seeds: a check page given a store its description does not declare, or one that drops the store it declares.
+    assert.throws(() => own(name, { ...ordinary, store: ordinary.store ? undefined : { save: 'whole-save', settings: 'player-settings', persist: true } }));
     if (!ordinary.check?.instrument) {
       await assert.rejects(selectGame(['--game', name, '--check', '--store']), /--store needs --check and an instrumented game/);
       continue;

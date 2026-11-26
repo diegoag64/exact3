@@ -62,6 +62,7 @@ mod faults;
 mod frame;
 mod gpu;
 mod layers;
+mod lit;
 mod looks;
 mod mirror;
 mod order;

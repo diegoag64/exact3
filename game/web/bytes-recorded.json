@@ -63,7 +63,8 @@
       {"bytes": 1833, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
       {"bytes": 2099, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
       {"bytes": 516, "for": "a window host that paces by its monitor and saves whole, and the particles crate"},
-      {"bytes": 786, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
+      {"bytes": 786, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"},
+      {"bytes": 759, "for": "a session asks a lit renderer for lit views, and a present tells world scopes from one place apart (checkout-dependent; within about 500 of noise)"}
     ]
   },
   "belfry-nightly": {
@@ -81,6 +82,18 @@
       {"bytes": 1572, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
       {"bytes": 786, "for": "where a sound is heard and on which clock, and a heightfield that states its version"},
       {"bytes": 936, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
+    ]
+  },
+  "easel-nightly": {
+    "total": 181085,
+    "grow": [
+      {"bytes": 1138, "for": "Plant Life's page, and the pages as they read with a lit view's statement and the keeper's record"}
+    ]
+  },
+  "easel-stable": {
+    "total": 205301,
+    "grow": [
+      {"bytes": 1278, "for": "Plant Life's page, and the pages as they read with a lit view's statement and the keeper's record"}
     ]
   },
   "drift-kept-nightly": {
@@ -110,7 +123,8 @@
       {"bytes": 1131, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 1900, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
       {"bytes": 2075, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
-      {"bytes": 1354, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
+      {"bytes": 1354, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"},
+      {"bytes": 858, "for": "a session asks a lit renderer for lit views, and a present tells world scopes from one place apart (checkout-dependent; within about 500 of noise)"}
     ]
   },
   "sounding-kept-stable": {
@@ -120,7 +134,8 @@
       {"bytes": 1492, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 1956, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
       {"bytes": 2119, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
-      {"bytes": 1116, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
+      {"bytes": 1116, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"},
+      {"bytes": 641, "for": "a session asks a lit renderer for lit views, and a present tells world scopes from one place apart (checkout-dependent; within about 500 of noise)"}
     ]
   },
   "host-count-nightly": {
@@ -135,6 +150,18 @@
     "grow": [
       {"bytes": 5536, "for": "a world's publications and a page's controls"},
       {"bytes": 550, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
+    ]
+  },
+  "plant-life-nightly": {
+    "total": 268603,
+    "grow": [
+      {"bytes": 1075, "for": "the bridge and the render core's seams as they land: a world's publications and a page's controls"}
+    ]
+  },
+  "plant-life-stable": {
+    "total": 317055,
+    "grow": [
+      {"bytes": 1445, "for": "the bridge and the render core's seams as they land: a world's publications and a page's controls"}
     ]
   }
 }
