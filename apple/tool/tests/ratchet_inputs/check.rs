@@ -116,6 +116,18 @@ fn no_inputs(symbols: &str) -> std::result::Result<(), Vec<&'static str>> {
         Err(reached)
     }
 }
+
+fn no_reorder_cleanup(symbols: &str) -> Result<(), &str> {
+    match symbols.lines().find(|symbol| {
+        symbol.contains("::reconcile_active_reorder")
+            || symbol.contains("::reconcile_reorder::{closure")
+            || routine_path(symbol).ends_with("::reconcile_group")
+    }) {
+        Some(symbol) => Err(symbol),
+        None => Ok(()),
+    }
+}
+
 fn image_runner_matches(symbols: &str, clock: bool) -> bool {
     let source = if clock {
         "CapturedInputs<true, true>"
@@ -132,6 +144,17 @@ fn image_runner_matches(symbols: &str, clock: bool) -> bool {
 
 pub fn check() {
     let [core, used, images] = input_symbols(["input-core", "input-used", "image-used"]);
+    for seed in [
+        "<exact_runner::runner::Runner<Data>>::reconcile_active_reorder",
+        "exact_runner::instance::collection::traversal::edit_walk::<(), <exact_runner::runner::Runner<Data>>::reconcile_reorder::{closure#0}>",
+    ] {
+        assert_eq!(no_reorder_cleanup(seed), Err(seed));
+    }
+    assert_eq!(
+        no_reorder_cleanup(&core),
+        Ok(()),
+        "Hello links reorder cleanup; select it when a reorder session begins"
+    );
     let paid_inputs = input_roots(&images);
     assert!(
         paid_inputs.is_empty(),

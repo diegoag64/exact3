@@ -413,7 +413,7 @@ pub struct Runner<D: DataSource> {
     /// Its role overrides, its own (LLP 1121 stage 5; [`Runner::roles`]).
     roles: exact_kernel::style::roles::Installed,
     /// The session the owner's token names (LLP 1094 D4).
-    reorder_session: Option<Box<reorder_group::Session>>,
+    reorder_session: Option<Box<reorder_group::Session<D>>>,
     /// A grouped drop's source while its `reorderdrop` runs (D2).
     dropping_from: Option<exact_kernel::NodeKey>,
     ids: Ids,

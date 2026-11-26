@@ -15,7 +15,9 @@ use exact_kernel::{NodeKey, NodeType, Op, PropId};
 /// One gesture's session; `group` is `None` for a list without one, whose
 /// reorder stays within it (LLP 1041 §8.5).
 #[derive(Debug)]
-pub(crate) struct Session {
+pub(crate) struct Session<D: DataSource> {
+    /// Selected by the reorder entry point when a gesture starts.
+    pub(super) reconcile: fn(&mut Runner<D>) -> Result<Vec<Op>, RunnerError>,
     pub(super) token: ReorderToken,
     /// The list a drop lands in, the source's own at first.
     pub(super) target: NodeKey,
@@ -39,7 +41,7 @@ pub(crate) struct Session {
     pub(super) warned: bool,
 }
 
-impl Session {
+impl<D: DataSource> Session<D> {
     fn touch(&mut self, list: NodeKey) {
         if !self.touched.contains(&list) {
             self.touched.push(list);
@@ -99,7 +101,7 @@ impl<D: DataSource> Runner<D> {
     }
 
     /// The active grouped session `token` names.
-    fn grouped(&self, token: ReorderToken) -> Option<&Session> {
+    fn grouped(&self, token: ReorderToken) -> Option<&Session<D>> {
         self.reorder_session
             .as_deref()
             .filter(|s| s.token == token && s.group.is_some())
@@ -335,7 +337,7 @@ impl<D: DataSource> Runner<D> {
     /// Where a hold stands (D8): landed (where it was dropped, or where
     /// the action put it), gone from every grouped list, or still waiting
     /// where it was at the drop.
-    fn hold_outcome(&self, s: &Session) -> Option<ReorderEnding> {
+    fn hold_outcome(&self, s: &Session<D>) -> Option<ReorderEnding> {
         if let Some((_, after)) = self
             .reorder_collection(s.target)
             .and_then(|c| c.place_of(&s.item))

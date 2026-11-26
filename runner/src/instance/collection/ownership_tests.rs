@@ -377,3 +377,31 @@ fn a_trapping_scroll_restoration_is_refused_like_every_binding() {
         "{error:?}"
     );
 }
+
+#[test]
+fn an_edge_wake_can_exhaust_either_u64_counter() {
+    fn collection(tree: &mut Tree) -> &mut Collection {
+        let Child::Node(root) = &mut tree.children[0] else {
+            panic!("list root")
+        };
+        root.collection_mut().unwrap()
+    }
+    let mut h = Harness::new(1, false, false);
+    let view = h.snapshot().view;
+    for revision in [false, true] {
+        let c = collection(&mut h.tree);
+        assert_eq!(std::mem::size_of_val(&c.next_epoch), 8);
+        assert_eq!(std::mem::size_of_val(&c.revision), 8);
+        c.next_epoch = if revision { 0 } else { u64::MAX - 1 };
+        c.revision = if revision { u64::MAX - 1 } else { 0 };
+        h.tree.wake_collection_edge(view).unwrap();
+        let at_limit = if revision {
+            collection(&mut h.tree).revision
+        } else {
+            collection(&mut h.tree).next_epoch
+        };
+        assert_eq!(at_limit, u64::MAX);
+        let error = h.tree.wake_collection_edge(view).unwrap_err();
+        assert_eq!(error, invalid("collection generation exhausted"));
+    }
+}

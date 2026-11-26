@@ -1,0 +1,7 @@
+# Pins: ordinary_turn_wakes_each_edge_tail_once_per_collection and an_edge_wake_can_exhaust_either_u64_counter.
+window/deferred_edge	side_channels
+window/held_edge	kernel_bytes
+window/held_edge	live_membership
+window/held_edge	live_times
+window/held_edge	protocol_and_receipts
+window/held_edge	side_channels

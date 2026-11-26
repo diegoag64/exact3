@@ -6,40 +6,49 @@ impl<D: DataSource> Runner<D> {
         mut ops: Vec<exact_kernel::Op>,
     ) -> Result<CommitReceipt, RunnerError> {
         let _roles = self.bind_roles(); // Its own (LLP 1121 stage 5).
-                                        // The queued patches' colours stay kept until this commit marks them.
-        let (mut prefix, _queued) = self.take_reorder_ops();
-        if !prefix.is_empty() {
-            prefix.append(&mut ops);
-            ops = prefix;
-        }
         let change = self.router_change()?;
+        // Keep the queued colours in the runner until this batch marks them.
+        let prefix_len = self.reorder_ops.len();
+        if prefix_len != 0 {
+            self.reorder_ops.append(&mut ops);
+            ops = std::mem::take(&mut self.reorder_ops);
+        }
         #[cfg(exact_native)]
-        self.check_dialog_commands(&ops, false)?;
+        if let Err(error) = self.check_dialog_commands(&ops, false) {
+            self.restore_reorder_prefix(ops, prefix_len);
+            return Err(error);
+        }
         let live_undo = self.prepare_live_times(&mut ops);
         let axes = self.prepare_text_axes(&ops);
-        self.batch += 1;
+        let batch = self.batch + 1;
         let (language, direction) = self.document_facts();
+        // A refused batch drops the reveals its own turn queued.
         let shown = std::mem::take(&mut self.shown);
-        let restore_live = |runner: &mut Self| {
+        let restore = |runner: &mut Self, ops| {
             live_undo.restore(&mut runner.live_times);
             runner.notes.clear();
+            runner.restore_reorder_prefix(ops, prefix_len);
         };
         #[cfg(test)]
         if let Err(error) = self.refusal_checkpoint("apply") {
-            restore_live(self);
+            restore(self, ops);
             return Err(error);
         }
         let mut receipt =
             match self
                 .kernel
-                .apply_document(0, self.batch, &ops, Some((&language, direction)))
+                .apply_document(0, batch, &ops, Some((&language, direction)))
             {
                 Ok(receipt) => receipt,
                 Err(e) => {
-                    restore_live(self);
+                    restore(self, ops);
                     return Err(e.into());
                 }
             };
+        self.batch = batch;
+        if prefix_len != 0 {
+            self.reorder_kept = Default::default();
+        }
         let renewed = self.settle_shown(shown, &mut receipt);
         self.tally(&ops, &receipt.touched);
         for note in std::mem::take(&mut self.notes) {
@@ -71,6 +80,14 @@ impl<D: DataSource> Runner<D> {
         self.commit_router(change);
         self.retire_holds();
         Ok(receipt)
+    }
+
+    #[cold]
+    fn restore_reorder_prefix(&mut self, mut ops: Vec<exact_kernel::Op>, prefix_len: usize) {
+        if prefix_len != 0 {
+            ops.truncate(prefix_len);
+            self.reorder_ops = ops;
+        }
     }
 }
 

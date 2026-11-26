@@ -1,12 +1,5 @@
 # Each entry must fail until its cause is repaired; a listed pass refuses acceptance.
-# Cause: refusals in the tails of an apply (held and deferred collection edges, live times) and in a document commit's later phase; the kernel's applied batch and these channels are not yet put back.
-window/apply	side_channels
-window/deferred_edge	side_channels
-window/held_edge	kernel_bytes
-window/held_edge	live_membership
-window/held_edge	live_times
-window/held_edge	protocol_and_receipts
-window/held_edge	side_channels
+# Each needs the kernel to end a document after an applied phase and restore what the phase wrote.
 window/into_view	next_ordinary_apply
 window/into_view	protocol_and_receipts
 window/into_view	retained_tree

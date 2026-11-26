@@ -1,5 +1,5 @@
 # Each entry must fail until its cause is repaired; a listed pass refuses acceptance.
-# Cause: a refusal after the first phase of a document commit (into_view). The kernel keeps no rollback for the phases it applied, so its commit stays open and the next turn is refused as well.
+# Each needs the kernel to end a document after an applied phase and restore what the phase wrote.
 phase/nested	following_read
 phase/nested	kernel_bytes
 phase/nested	live_membership

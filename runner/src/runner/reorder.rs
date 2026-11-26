@@ -132,6 +132,7 @@ impl<D: DataSource> Runner<D> {
         };
         self.reorder_owner = Some(binding.list);
         self.reorder_session = Some(Box::new(Session {
+            reconcile: Self::reconcile_active_reorder,
             token,
             target: binding.list,
             group,
@@ -388,6 +389,17 @@ impl<D: DataSource> Runner<D> {
         }
     }
     pub(super) fn reconcile_reorder(&mut self) -> Result<Vec<Op>, RunnerError> {
+        let Some(reconcile) = self
+            .reorder_session
+            .as_ref()
+            .map(|session| session.reconcile)
+        else {
+            return Ok(Vec::new());
+        };
+        reconcile(self)
+    }
+
+    fn reconcile_active_reorder(&mut self) -> Result<Vec<Op>, RunnerError> {
         let Some(owner) = self.reorder_owner else {
             return Ok(Vec::new());
         };

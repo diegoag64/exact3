@@ -542,3 +542,77 @@ pub(super) fn scroll_margin(kernel: &exact_kernel::Kernel, view: ViewId) -> [f64
     ];
     std::array::from_fn(|i| f64::from(on_grid(env, sides[i].at_basis(env, 0.0), CELLS[i])))
 }
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    #[test]
+    pub(in crate::runner) fn ordinary_turn_wakes_each_edge_tail_once_per_collection() {
+        let plan = contract::compile(
+            r#"component App
+  state pulse = 0
+  action tick
+    pulse = pulse + 1
+  view
+    column
+      text `${pulse}`
+      list virtualized=true height=64 estimated-item-height=32
+        for row in range(1) key=row
+          text `${row}`
+      list virtualized=true height=64 estimated-item-height=32
+        for row in range(8) key=row
+          text `${row}`
+"#,
+        )
+        .unwrap();
+        for (held, deferred) in [(true, false), (false, true), (true, true)] {
+            let mut runner = Runner::boot(
+                plan.clone(),
+                (),
+                Kernel::with_monospace(),
+                Default::default(),
+                "/",
+            )
+            .unwrap();
+            let before = runner.collections();
+            assert_eq!(before.len(), 2);
+            for list in &before {
+                if held {
+                    runner.held_edges.push(list.view);
+                }
+                if deferred {
+                    runner.deferred_edges.push((list.view, Vec::new()));
+                }
+            }
+            let wakes = u64::from(held) + u64::from(deferred);
+            runner.act("tick", vec![]).unwrap();
+            let after = runner.collections();
+            assert_eq!(after.len(), 2);
+            runner.act("tick", vec![]).unwrap();
+            assert_eq!(runner.collections(), after);
+            for (old, rows) in before.iter().zip([1_u64, 8]) {
+                assert_eq!(old.rows.len() as u64, rows);
+                let within_bound = |snapshot: &CollectionSnapshot| {
+                    snapshot.rows.len() as u64 == rows
+                        && snapshot.revision - old.revision == wakes
+                        && snapshot.rows.iter().zip(&old.rows).all(|(row, previous)| {
+                            row.view == previous.view && row.epoch - previous.epoch == wakes * rows
+                        })
+                };
+                let settled = runner.collection(old.view).unwrap();
+                assert!(
+                    within_bound(&settled),
+                    "{rows} rows, held {held}, deferred {deferred}: {settled:?}"
+                );
+                runner
+                    .tree
+                    .as_mut()
+                    .unwrap()
+                    .wake_collection_edge(old.view)
+                    .unwrap();
+                assert!(!within_bound(&runner.collection(old.view).unwrap()));
+            }
+        }
+    }
+}

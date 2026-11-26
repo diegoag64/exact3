@@ -92,13 +92,9 @@ fn window_pins_reuse_apply_and_edge_tails() {
     let plan = contract::compile(&faults::fixture()).unwrap();
     let mut failures = BTreeSet::new();
     for point in ["rebind", "apply", "deferred_edge", "held_edge", "into_view"] {
-        let setup = || {
-            let mut r = boot(&plan, false);
-            r.set_row_reuse(true);
-            measured_rows(&mut r);
-            r
-        };
-        let mut r = setup();
+        let mut r = boot(&plan, false);
+        r.set_row_reuse(true);
+        measured_rows(&mut r);
         let c = r.collections()[0].clone();
         let pin = c.rows[0].view;
         feedback(&mut r, 800.0, Some(pin));
@@ -136,15 +132,12 @@ fn window_pins_reuse_apply_and_edge_tails() {
             })
             .and_then(|a| a.error.map_or(Ok(()), Err))
         } else {
-            r.act(
-                if point == "into_view" {
-                    "seekOther"
-                } else {
-                    "edit"
-                },
-                vec![],
-            )
-            .map(|_| ())
+            let action = if point == "into_view" {
+                "seekOther"
+            } else {
+                "edit"
+            };
+            r.act(action, vec![]).map(|_| ())
         };
         assert!(result.is_err(), "{point} must refuse");
         assert!(f.borrow().hits > 0, "{point} checkpoint not reached");
@@ -158,14 +151,23 @@ fn window_pins_reuse_apply_and_edge_tails() {
             r.act("read", vec![]).is_ok(),
         );
     }
+    collection::tests::ordinary_turn_wakes_each_edge_tail_once_per_collection();
+    for observation in include_str!("window-not-reachable.tsv")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+    {
+        assert!(failures.remove(observation), "{observation}");
+    }
     qualify(failures, include_str!("window-awaited.tsv"));
     let mut r = boot_measured(&plan, false);
     let live = r.live_times.refusal_bytes();
+    let batch = r.batch;
     r.reorder_ops
         .push(exact_kernel::Op::DestroyView { id: u32::MAX });
     let error = r.act("edit", vec![]).unwrap_err();
     assert!(format!("{error:?}").contains("UnknownView"));
     assert_eq!(r.live_times.refusal_bytes(), live);
+    assert_eq!(r.batch, batch);
 }
 #[test]
 fn absorbed_trap_then_structural_refusal_keeps_retry_and_queued_request() {
