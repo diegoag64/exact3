@@ -114,7 +114,6 @@ fn present(engine: &mut impl Engine) {
 }
 
 #[test]
-#[ignore = "awaits retention and redelivery of a suspended loader exchange"]
 fn transport_keeps_a_suspended_reply_until_resume() {
     let bytes = request(false);
     let engine = Interim::from_plan_inputs::<false>(
@@ -129,7 +128,6 @@ fn transport_keeps_a_suspended_reply_until_resume() {
 }
 
 #[test]
-#[ignore = "awaits retention and redelivery of a suspended loader exchange"]
 fn captured_carrier_keeps_a_suspended_reply_until_resume() {
     let bytes = request(false);
     let engine = captured::both::E::from_plan_inputs::<false>(

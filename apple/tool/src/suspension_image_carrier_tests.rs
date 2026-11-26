@@ -67,7 +67,6 @@ fn image_companion_refuses_a_foreign_ticket_without_spending_the_owners_ticket()
 }
 
 #[test]
-#[ignore = "awaits retention and redelivery through the image companion carrier"]
 fn image_companion_keeps_a_suspended_reply_until_resume() {
     let bytes = request(true);
     let core = E::from_plan_inputs::<false>(
