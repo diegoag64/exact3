@@ -18,6 +18,9 @@ mod open_law;
 mod owed;
 mod parts;
 pub(crate) use parts::{compared, span, summed, Part};
+mod read_buffers;
+mod read_checksum;
+mod read_merge;
 mod reads;
 mod replay_law;
 mod reserved;
@@ -74,8 +77,12 @@ pub(super) enum Defect {
     UnboundedCache,
     LevelInOneCall,
     ExtraPointBlock,
+    ReadByteAtATime,
     PerKeyBlock,
     ExtraRangeBlock,
+    ScanEveryRun,
+    CompareRangeTwice,
+    AllocateBlockPerStep,
     RewriteTooSoon,
     InventoryReadiness,
     PrematureEpoch,

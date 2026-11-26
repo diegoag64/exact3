@@ -906,12 +906,13 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             .map(|run| run.file.length)
             .sum::<u64>()
             .max(1);
+        let budget = self.options.index_cache_bytes - self.read_checksum_bytes();
         for run in &self.runs {
             #[cfg(test)]
             let whole = self.defect == super::checks::Defect::CachePerRun;
             #[cfg(test)]
             let total = if whole { run.file.length } else { total };
-            run.keep((self.options.index_cache_bytes as u64 * run.file.length / total) as usize);
+            run.keep((budget as u64 * run.file.length / total) as usize);
         }
     }
 

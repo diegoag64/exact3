@@ -21,6 +21,14 @@ pub(super) struct Reading<'a> {
 impl Reading<'_> {
     pub fn row(self, phase: &str, start: Instant, io: FileIo, a: u64, b: u64) {
         let ms = super::milliseconds(start);
+        #[cfg(feature = "profile-reads")]
+        if self.backend == "files" && matches!(phase, "gets" | "gathers" | "forward" | "reverse") {
+            let reading = exact_store_web::observe::finish();
+            println!(
+                "PROFILE,{},{phase},{},{},{:?},{:?}",
+                self.shape, reading.runs, reading.merged_runs, reading.nanos, reading.spans
+            );
+        }
         println!(
             "ROW,{},{},{},{phase},{ms:.6},{},{},{},{},{},{a},{b}",
             self.backend,
@@ -43,8 +51,8 @@ struct Shape {
 
 fn shape(label: &str) -> Shape {
     match label {
-        "mixed" => Shape {
-            rows: 24_000,
+        "mixed" | "mixed-64000" => Shape {
+            rows: if label == "mixed" { 24_000 } else { 64_000 },
             mixed: true,
         },
         _ => Shape {
@@ -138,13 +146,16 @@ fn memory(reading: Reading<'_>, label: &str) {
 fn cold<S: Store>(reading: Reading<'_>, open: impl FnOnce() -> S, take: impl FnOnce(&S) -> FileIo) {
     let start = Instant::now();
     let store = open();
+    let opened = start.elapsed();
+    memory(reading, "rss-open");
+    let start = Instant::now();
     let id = shape(reading.shape).rows / 2;
     assert_eq!(
         store.get(&id.to_be_bytes()).unwrap(),
         Some(value(shape(reading.shape), id))
     );
-    reading.row("open-first", start, take(&store), 0, 0);
-    memory(reading, "rss-open");
+    let elapsed = opened + start.elapsed();
+    elapsed_sum(reading, "open-first", elapsed, take(&store), 0);
 }
 
 fn fill<S: Store>(reading: Reading<'_>, store: &mut S, take: impl FnOnce(&S) -> FileIo) {
@@ -159,7 +170,7 @@ fn fill<S: Store>(reading: Reading<'_>, store: &mut S, take: impl FnOnce(&S) -> 
     store.commit(&Batch::default(), Durability::Strict).unwrap();
     drain(store);
     let payload = if shape.mixed {
-        12_000 * (100 + 16 * 1024 + 8)
+        u64::from(shape.rows / 2) * (100 + 16 * 1024 + 8)
     } else {
         204 * u64::from(shape.rows)
     };
@@ -167,18 +178,26 @@ fn fill<S: Store>(reading: Reading<'_>, store: &mut S, take: impl FnOnce(&S) -> 
     memory(reading, "rss-fill");
 }
 
+fn start_read(_reading: Reading<'_>, take: impl Fn() -> FileIo) -> Instant {
+    take();
+    #[cfg(feature = "profile-reads")]
+    if _reading.backend == "files" {
+        exact_store_web::observe::start();
+    }
+    Instant::now()
+}
+
 fn reads(reading: Reading<'_>, store: &impl Store, take: impl Fn() -> FileIo) {
     let shape = shape(reading.shape);
     let id = |n: u32| n.wrapping_mul(2_654_435_761) % shape.rows;
-    take();
-    let start = Instant::now();
+    let start = start_read(reading, &take);
     for key in (0..10_000).map(id) {
         let found = store.get(&key.to_be_bytes()).unwrap().unwrap();
         assert_eq!(found[0], (key % 251) as u8);
         black_box(found);
     }
     reading.row("gets", start, take(), 10_000, 0);
-    let start = Instant::now();
+    let start = start_read(reading, &take);
     for set in 0..100 {
         let keys: Vec<_> = (0..64).map(|i| id(set * 64 + i).to_be_bytes()).collect();
         let keys: Vec<_> = keys.iter().map(|key| key.as_slice()).collect();
@@ -189,7 +208,7 @@ fn reads(reading: Reading<'_>, store: &impl Store, take: impl Fn() -> FileIo) {
     }
     reading.row("gathers", start, take(), 6_400, 0);
     for reverse in [false, true] {
-        let start = Instant::now();
+        let start = start_read(reading, &take);
         for n in 0..100 {
             let first = id(n).min(shape.rows - 1_000);
             let last = first + 999;
@@ -341,12 +360,21 @@ fn byte_work<S: Store>(
         String::from_utf8_lossy(&output.stderr)
     );
     print!("{}", String::from_utf8(output.stdout).unwrap());
+    let (allocated, apparent) = disk(path);
+    reading.row(
+        "disk-fill",
+        Instant::now(),
+        FileIo::default(),
+        allocated,
+        apparent,
+    );
     let mut store = open();
     reads(reading, &store, || meter(&store));
+    memory(reading, "rss-reads");
     writes(reading, &mut store, meter, path);
 }
 
-fn child(exe: &Path, mode: &str, backend: &str, shape: &str, run: usize, path: &Path) {
+pub(super) fn child(exe: &Path, mode: &str, backend: &str, shape: &str, run: usize, path: &Path) {
     let status = Command::new(exe)
         .args([mode, backend, shape, &run.to_string()])
         .arg(path)
@@ -369,7 +397,8 @@ fn copy_store(source: &Path, destination: &Path) {
 pub fn run() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [mode, backend, shape, run, path] => {
+        [mode] if mode == "read-law" => super::ratios::run(),
+        [mode, backend, shape, run, path] if mode != "compare" => {
             let reading = Reading {
                 backend,
                 shape,
@@ -382,6 +411,12 @@ pub fn run() {
                 match mode.as_str() {
                     "open" => cold(reading, open, Handle::take_io),
                     "byte" => byte_work(reading, open, Handle::take_io, path),
+                    "fill" => fill(reading, &mut open(), Handle::take_io),
+                    "read" => {
+                        let store = open();
+                        reads(reading, &store, || store.take_io());
+                        memory(reading, "rss-reads");
+                    }
                     "collection" => collection::run(reading, open, Handle::take_io),
                     "collection-fill" => collection::prepare(open()),
                     _ => panic!("unknown comparison phase {mode}"),
@@ -393,6 +428,12 @@ pub fn run() {
                 match mode.as_str() {
                     "open" => cold(reading, open, |_| vfs.take()),
                     "byte" => byte_work(reading, open, |_| vfs.take(), path),
+                    "fill" => fill(reading, &mut open(), |_| vfs.take()),
+                    "read" => {
+                        let store = open();
+                        reads(reading, &store, || vfs.take());
+                        memory(reading, "rss-reads");
+                    }
                     "collection" => collection::run(reading, open, |_| vfs.take()),
                     "collection-fill" => collection::prepare(open()),
                     _ => panic!("unknown comparison phase {mode}"),
@@ -436,6 +477,6 @@ pub fn run() {
             if options
                 .iter()
                 .all(|arg| arg == "--nocapture" || arg.starts_with("--test-threads=")) => {}
-        _ => panic!("usage: compare <runs> <1000|64000|512000|mixed|collections>..."),
+        _ => panic!("usage: compare <runs> <1000|64000|512000|mixed|mixed-64000|collections>... or read-law"),
     }
 }

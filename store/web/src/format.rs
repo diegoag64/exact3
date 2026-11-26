@@ -55,7 +55,16 @@ fn crc_byte(crc: u32, byte: u8) -> u32 {
 /// Sixteen tables that take a checksum sixteen bytes a step. A replay builds them from
 /// the one table at its first record and a job when it begins, so they cost a store that
 /// ships no byte, and an open whose log holds no record no time.
-pub(crate) struct Wide(pub(crate) Box<[[u32; 256]; 16]>);
+pub(crate) enum Wide {
+    Tables(Box<[[u32; 256]; 16]>),
+    #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
+    Instructions,
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
+mod native;
+
+pub(crate) const WIDE_BYTES: usize = std::mem::size_of::<[[u32; 256]; 16]>();
 
 impl Wide {
     pub(crate) fn new() -> Self {
@@ -66,18 +75,42 @@ impl Wide {
                 tables[table][index] = (prior >> 8) ^ TABLE[prior as u8 as usize];
             }
         }
-        Self(tables)
+        Self::Tables(tables)
+    }
+
+    pub(crate) fn for_reads() -> Self {
+        #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
+        return Self::Instructions;
+        #[cfg(not(all(target_arch = "aarch64", target_feature = "crc")))]
+        Self::new()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn corrupt(&mut self, table: usize, index: usize) {
+        match self {
+            Self::Tables(tables) => tables[table][index] ^= 1,
+            #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
+            Self::Instructions => unreachable!("no table in the processor"),
+        }
     }
 
     pub(crate) fn update(&self, sum: &mut Checksum, bytes: &[u8]) {
+        let tables = match self {
+            Self::Tables(tables) => tables,
+            #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
+            Self::Instructions => {
+                sum.0 = native::crc32c(sum.0, bytes);
+                return;
+            }
+        };
         let mut words = bytes.chunks_exact(16);
         for word in &mut words {
             let (low, high) = word.split_at(8);
             let low = u64::from_le_bytes(low.try_into().unwrap()) ^ sum.0 as u64;
             let high = u64::from_le_bytes(high.try_into().unwrap());
             let step = |crc, byte: usize| {
-                crc ^ self.0[15 - byte][(low >> (8 * byte)) as u8 as usize]
-                    ^ self.0[7 - byte][(high >> (8 * byte)) as u8 as usize]
+                crc ^ tables[15 - byte][(low >> (8 * byte)) as u8 as usize]
+                    ^ tables[7 - byte][(high >> (8 * byte)) as u8 as usize]
             };
             sum.0 = (0..8).fold(0, step);
         }

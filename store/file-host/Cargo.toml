@@ -9,6 +9,7 @@ autoexamples = false
 
 [features]
 observe = []
+profile-reads = ["observe", "exact-store-web/observe"]
 size-probe = []
 file-size = ["size-probe"]
 sqlite-size = ["size-probe", "dep:exact-store-sqlite"]

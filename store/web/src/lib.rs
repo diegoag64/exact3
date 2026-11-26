@@ -1,12 +1,13 @@
 //! The log and memtable of LLP 1172.026.004 and LLP 1172.026.004.000.
 
 #![deny(unsafe_code)]
-#![cfg_attr(not(test), forbid(unsafe_code))]
 
 mod format;
 mod log;
 mod maintenance;
 mod manifest;
+#[cfg(feature = "observe")]
+pub mod observe;
 mod reads;
 mod rows;
 mod run;
@@ -199,6 +200,7 @@ pub struct WebStore<F> {
     rows: Rows,
     /// The runs the manifest lists, newest first.
     runs: Vec<run::Run>,
+    read_checksums: std::cell::OnceCell<Rc<format::Wide>>,
     frozen: Rows,
     frozen_extent: u64,
     /// The frozen log's bytes of records.
@@ -554,6 +556,7 @@ impl<H: Host> WebDirectory<H> {
             log,
             rows,
             runs,
+            read_checksums: std::cell::OnceCell::new(),
             frozen,
             frozen_extent,
             frozen_records,

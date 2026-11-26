@@ -2,6 +2,8 @@ use crate::format::{
     checksum, checksum_by, damage, decode_entry, encode_entry, file_error, kind, u32_at, u64_at,
     word, Wide, ENTRY_HEADER,
 };
+#[cfg(feature = "observe")]
+use crate::observe::{span, Part};
 use exact_store_api::{validate_key, Bound, Refusal, MAX_BATCH_BYTES, MAX_KEY_BYTES};
 use exact_store_files::{FileLayer, FileNumber};
 use std::cell::{Cell, RefCell};
@@ -99,6 +101,8 @@ fn mark(filter: &mut [u8; FILTER], hash: u32) {
 pub(crate) fn order(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     #[cfg(test)]
     crate::checks::compared();
+    #[cfg(feature = "observe")]
+    let _part = span(Part::Compare);
     a.cmp(b)
 }
 
@@ -213,6 +217,8 @@ enum Seek<'a> {
 }
 
 fn find(page: &Page, seek: Seek<'_>) -> Option<usize> {
+    #[cfg(feature = "observe")]
+    let _part = span(Part::Index);
     let (mut at, mut found) = (0, None);
     while let Some((child, after)) = entry(&page.entries, at, page.level) {
         if matches!(seek, Seek::Key(key) if child.first > key) {
@@ -229,6 +235,8 @@ fn find(page: &Page, seek: Seek<'_>) -> Option<usize> {
 
 /// The entry beside the one at `at`.
 fn beside(page: &Page, at: usize, reverse: bool) -> Option<usize> {
+    #[cfg(feature = "observe")]
+    let _part = span(Part::Index);
     if !reverse {
         let after = entry(&page.entries, at, page.level)?.1;
         return Some(after).filter(|&after| after < page.entries.len());
@@ -539,6 +547,8 @@ impl Run {
         (cached, wide): (bool, Option<&Wide>),
         #[cfg(test)] defect: Defect,
     ) -> Result<Page, Refusal> {
+        #[cfg(feature = "observe")]
+        let _part = span(Part::Index);
         if cached {
             if let Some(page) = self.cache.borrow_mut().get(child.offset) {
                 return Ok(page);
@@ -549,9 +559,13 @@ impl Run {
         let bytes = buffer
             .get_mut(..child.length as usize)
             .ok_or_else(invalid)?;
-        files
-            .read(self.file.number, child.offset, bytes)
-            .map_err(file_error)?;
+        {
+            #[cfg(feature = "observe")]
+            let _part = span(Part::File);
+            files
+                .read(self.file.number, child.offset, bytes)
+                .map_err(file_error)?;
+        }
         #[cfg(test)]
         if defect == Defect::PageTwice {
             files
@@ -726,9 +740,13 @@ impl Run {
         files: &mut impl FileLayer,
         mut requests: &mut [(&[u8], usize)],
         answers: &mut [Option<Vec<u8>>],
+        wide: Option<Rc<Wide>>,
         #[cfg(test)] defect: Defect,
     ) -> Result<(), Refusal> {
-        let mut path = Path::default();
+        let mut path = Path {
+            wide,
+            ..Path::default()
+        };
         while let Some(&(key, _)) = requests.first() {
             let mut count = 1;
             if self.seek(
@@ -765,7 +783,7 @@ impl Run {
                     self.read_points(
                         files,
                         &block,
-                        next,
+                        (next, path.wide.as_deref(), None),
                         group,
                         answers,
                         #[cfg(test)]
@@ -778,27 +796,44 @@ impl Run {
         Ok(())
     }
 
-    pub(crate) fn read_block(
+    fn read_block(
         &self,
         files: &mut impl FileLayer,
         block: &Entry<'_>,
         source: Source<'_>,
+        data: &mut DataBlock,
+        cached: bool,
         #[cfg(test)] defect: Defect,
-    ) -> Result<DataBlock, Refusal> {
-        let mut bytes = vec![0; block.length as usize];
-        let mut entries = Vec::new();
+    ) -> Result<(), Refusal> {
+        let length = block.length as usize;
+        let DataBlock { bytes, entries } = data;
+        if length > bytes.len() {
+            #[cfg(feature = "observe")]
+            let _part = span(Part::Buffer);
+            let size = if cached {
+                length.max(BLOCK_BYTES)
+            } else {
+                length
+            };
+            // A growing block can reach the format's maximum, but its buffer never
+            // doubles past it when it grows.
+            bytes.reserve_exact(size - bytes.len());
+            bytes.resize(size, 0);
+        }
+        entries.clear();
         self.read_entries(
             files,
             block,
             source,
-            &mut bytes,
+            &mut bytes[..length],
             &mut |at, key, value, hash| {
+                #[cfg(feature = "observe")]
+                let _part = span(Part::Buffer);
                 entries.push((at, key.len(), value.map(<[u8]>::len), hash));
             },
             #[cfg(test)]
             defect,
-        )?;
-        Ok(DataBlock { bytes, entries })
+        )
     }
 
     /// Answers the requests of one block, in key order, and marks those it holds.
@@ -806,7 +841,7 @@ impl Run {
         &self,
         files: &mut impl FileLayer,
         block: &Entry<'_>,
-        next: Option<&[u8]>,
+        source: Source<'_>,
         group: &mut [(&[u8], usize)],
         answers: &mut [Option<Vec<u8>>],
         #[cfg(test)] defect: Defect,
@@ -824,7 +859,7 @@ impl Run {
         self.read_entries(
             files,
             block,
-            (next, None, None),
+            source,
             bytes,
             &mut |at, candidate, value, _| {
                 while let Some((key, position)) = group.get_mut(asked) {
@@ -845,7 +880,11 @@ impl Run {
                             let start = at + candidate.len();
                             whole = Some(start..start + value.len());
                         }
-                        Some(value) => answers[*position] = Some(value.to_vec()),
+                        Some(value) => {
+                            #[cfg(feature = "observe")]
+                            let _part = span(Part::Buffer);
+                            answers[*position] = Some(value.to_vec());
+                        }
                         None => {}
                     }
                     if held && length <= BLOCK_BYTES {
@@ -859,6 +898,8 @@ impl Run {
         // A block above 4,096 bytes has one entry, so every query names it and the
         // block's buffer becomes one of the answers.
         if let (Some(range), Some(((_, last), others))) = (whole, group.split_last_mut()) {
+            #[cfg(feature = "observe")]
+            let _part = span(Part::Buffer);
             let size = range.len();
             large.copy_within(range, 0);
             large.truncate(size);
@@ -903,13 +944,19 @@ impl Run {
                 (trusted = from != 0 && defect == Defect::ReadAheadTrusted);
                 bytes.copy_from_slice(&held[from..from + bytes.len()]);
             }
-            _ => files.read(file, at, bytes).map_err(file_error)?,
+            _ => {
+                #[cfg(feature = "observe")]
+                let _part = span(Part::File);
+                files.read(file, at, bytes).map_err(file_error)?;
+            }
         }
         let verify = true;
         #[cfg(test)]
         let verify = verify && defect != Defect::UncheckedRunBlock && !trusted;
         let mut left =
             payload(bytes, verify, wide).ok_or_else(|| damage("run block checksum failed"))?;
+        #[cfg(feature = "observe")]
+        let _part = span(Part::Decode);
         let (mut previous, mut filter) = (None, [0; FILTER]);
         let bounds = || damage("run block entries are out of bounds");
         while !left.is_empty() {
@@ -996,6 +1043,8 @@ impl Run {
 fn payload<'a>(bytes: &'a [u8], verify: bool, wide: Option<&Wide>) -> Option<&'a [u8]> {
     #[cfg(test)]
     let _part = crate::checks::span(crate::checks::Part::Checksum);
+    #[cfg(feature = "observe")]
+    let _part = span(Part::Checksum);
     let end = bytes.len().checked_sub(CHECKSUM)?;
     let (data, _) = bytes.split_at(end);
     (!verify || checksum_by(wide, data) == u32_at(bytes, end)?).then_some(data)
@@ -1162,6 +1211,7 @@ pub(crate) fn index_bound(blocks: u64, key: u64) -> u64 {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct DataBlock {
     bytes: Vec<u8>,
     /// Where each key begins, its length, its value's length or none for a delete, and
@@ -1250,8 +1300,11 @@ pub(crate) struct Cursor {
     /// What a job has read ahead of its run's blocks, a slice at most.
     ahead: Ahead,
     started: bool,
+    #[cfg(feature = "observe")]
+    participated: bool,
     done: bool,
-    current: Option<(DataBlock, usize)>,
+    data: DataBlock,
+    index: Option<usize>,
 }
 
 impl Cursor {
@@ -1267,8 +1320,11 @@ impl Cursor {
             wide,
             ahead: Ahead(0, Vec::new(), most),
             started: false,
+            #[cfg(feature = "observe")]
+            participated: false,
             done: false,
-            current: None,
+            data: DataBlock::default(),
+            index: None,
         }
     }
 
@@ -1282,7 +1338,7 @@ impl Cursor {
         (lo, hi): (Bound<&[u8]>, Bound<&[u8]>),
         #[cfg(test)] defect: Defect,
     ) -> Result<(), Refusal> {
-        if self.current.is_some() || self.done {
+        if !self.lacks() {
             return Ok(());
         }
         #[cfg(test)]
@@ -1291,6 +1347,19 @@ impl Cursor {
             Bound::Included(key) | Bound::Excluded(key) => Some(key),
             Bound::Unbounded => None,
         };
+        let prune = !self.started && self.cached;
+        #[cfg(test)]
+        let prune = prune && defect != Defect::ScanEveryRun;
+        if prune
+            && entry(&run.root.entries, 0, run.root.level).is_none_or(|(first, _)| match hi {
+                Bound::Included(key) => first.first > key,
+                Bound::Excluded(key) => first.first >= key,
+                Bound::Unbounded => false,
+            })
+        {
+            self.done = true;
+            return Ok(());
+        }
         let (reverse, cached) = (self.reverse, self.cached);
         let mut seek = |path: &mut Path, seek| {
             run.seek(
@@ -1325,6 +1394,10 @@ impl Cursor {
                 defect,
             )?);
         }
+        #[cfg(feature = "observe")]
+        if !self.started {
+            crate::observe::run();
+        }
         self.started = true;
         let within = |first: &[u8]| match hi {
             Bound::Included(key) => first <= key,
@@ -1343,18 +1416,35 @@ impl Cursor {
         self.done = reverse && key(lo).is_some_and(|key| block.first <= key);
         #[cfg(test)]
         if defect == Defect::ExtraRangeBlock {
-            run.read_block(files, &block, (next, None, None), defect)?;
+            run.read_block(
+                files,
+                &block,
+                (next, None, None),
+                &mut DataBlock::default(),
+                false,
+                defect,
+            )?;
+        }
+        #[cfg(test)]
+        if self.cached && defect == Defect::AllocateBlockPerStep {
+            self.data = DataBlock::default();
+        }
+        #[cfg(feature = "observe")]
+        if !self.participated && self.cached {
+            crate::observe::merged_run();
+            self.participated = true;
         }
         let ahead = Some(&mut self.ahead).filter(|ahead| ahead.2 > 0);
-        let data = run.read_block(
+        run.read_block(
             files,
             &block,
             (next, self.wide.as_deref(), ahead),
+            &mut self.data,
+            cached,
             #[cfg(test)]
             defect,
         )?;
-        let at = if reverse { data.len() - 1 } else { 0 };
-        self.current = Some((data, at));
+        self.index = Some(if reverse { self.data.len() - 1 } else { 0 });
         Ok(())
     }
 
@@ -1368,33 +1458,27 @@ impl Cursor {
     /// it calls `load`, which it would otherwise call for each key of each input.
     #[inline]
     pub(crate) fn lacks(&self) -> bool {
-        self.current.is_none() && !self.done
+        self.index.is_none() && !self.done
     }
 
     pub(crate) fn entry(&self) -> Option<(&[u8], Option<&[u8]>)> {
-        self.current
-            .as_ref()
-            .map(|(block, index)| block.entry(*index))
+        self.index.map(|index| self.data.entry(index))
     }
 
     /// The checksum of the key the cursor is on.
     pub(crate) fn hash(&self) -> Option<u32> {
-        let (block, index) = self.current.as_ref()?;
-        Some(block.entries[*index].3)
+        self.index.map(|index| self.data.entries[index].3)
     }
 
     pub(crate) fn advance(&mut self) {
-        if let Some((block, index)) = &mut self.current {
-            let next = if self.reverse {
-                index.checked_sub(1)
-            } else {
-                Some(*index + 1).filter(|&next| next < block.len())
-            };
-            if let Some(next) = next {
-                *index = next;
-            } else {
-                self.current = None;
-            }
+        let Some(index) = self.index else { return };
+        self.index = if self.reverse {
+            index.checked_sub(1)
+        } else {
+            Some(index + 1).filter(|&next| next < self.data.len())
+        };
+        if self.index.is_none() && !self.cached {
+            self.data = DataBlock::default();
         }
     }
 }

@@ -1,12 +1,35 @@
+use crate::format::{Wide, WIDE_BYTES};
 use crate::manifest::FORMAT_RUNS;
+#[cfg(feature = "observe")]
+use crate::observe::{span, Part};
 use crate::rows::Rows;
-use crate::run::{Cursor, HELD};
+use crate::run::{order, Cursor, HELD};
 use crate::WebStore;
 use exact_store_api::{validate_key, Range, Refusal, Value};
 use exact_store_files::FileLayer;
-use std::ops::RangeBounds;
+use std::{cmp::Ordering, ops::RangeBounds, rc::Rc};
 
 impl<F: FileLayer> WebStore<F> {
+    pub(crate) fn read_checksum_bytes(&self) -> usize {
+        if self.options.index_cache_bytes / 8 >= WIDE_BYTES {
+            WIDE_BYTES
+        } else {
+            0
+        }
+    }
+
+    fn read_checksums(&self) -> Option<Rc<Wide>> {
+        #[cfg(test)]
+        if self.defect == crate::checks::Defect::ReadByteAtATime {
+            return None;
+        }
+        (!self.runs.is_empty() && self.read_checksum_bytes() != 0).then(|| {
+            self.read_checksums
+                .get_or_init(|| Rc::new(Wide::for_reads()))
+                .clone()
+        })
+    }
+
     fn memory_row(&self, key: &[u8]) -> Option<Option<&[u8]>> {
         if let Some(value) = self.rows.get(key) {
             return Some(value);
@@ -38,16 +61,23 @@ impl<F: FileLayer> WebStore<F> {
         requests: &mut [(&[u8], usize)],
         answers: &mut [Option<Value>],
     ) -> Result<(), Refusal> {
+        if requests.is_empty() {
+            return Ok(());
+        }
+        let wide = self.read_checksums();
         let mut left = requests.len();
         for run in &self.runs {
             if left == 0 {
                 break;
             }
+            #[cfg(feature = "observe")]
+            crate::observe::run();
             let mut files = self.files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
             run.points(
                 &mut *files,
                 &mut requests[..left],
                 answers,
+                wide.clone(),
                 #[cfg(test)]
                 self.defect,
             )?;
@@ -100,8 +130,10 @@ impl<F: FileLayer> WebStore<F> {
         }
         let mut live = edits(&self.rows, range).peekable();
         let mut frozen = edits(&self.frozen, range).peekable();
-        let mut cursors: [Cursor; FORMAT_RUNS] =
-            std::array::from_fn(|_| Cursor::new(range.reverse, true, [None, None], 0));
+        let wide = self.read_checksums();
+        let mut cursors: [Cursor; FORMAT_RUNS] = std::array::from_fn(|_| {
+            Cursor::new(range.reverse, true, [wide.clone(), wide.clone()], 0)
+        });
         let disk = &mut cursors[..self.runs.len().min(FORMAT_RUNS)];
         let bounds = (range.lo, range.hi);
         // The deletes of each run passed since the last row returned.
@@ -109,7 +141,7 @@ impl<F: FileLayer> WebStore<F> {
         while range.limit > 0 {
             for (run, cursor) in self.runs.iter().zip(disk.iter_mut()) {
                 loop {
-                    {
+                    if cursor.lacks() {
                         let mut files = self.files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
                         cursor.load(
                             run,
@@ -128,35 +160,52 @@ impl<F: FileLayer> WebStore<F> {
                     cursor.advance();
                 }
             }
+            #[cfg(feature = "observe")]
+            let _part = span(Part::Merge);
             // Sources are in precedence order: the memtables, then the runs newest first.
             let mut entries = [None; 2 + FORMAT_RUNS];
             (entries[0], entries[1]) = (live.peek().copied(), frozen.peek().copied());
             for (entry, cursor) in entries[2..].iter_mut().zip(disk.iter()) {
                 *entry = cursor.entry();
             }
-            let keys = entries.map(|entry| entry.map(|(key, _)| key));
-            let key = if range.reverse {
-                keys.into_iter().flatten().max()
-            } else {
-                keys.into_iter().flatten().min()
-            };
-            let Some(key) = key else { break };
-            let matches = keys.map(|found| found == Some(key));
+            let (mut winner, mut same): (Option<Entry<'_>>, usize) = (None, 0);
+            for (at, entry) in entries.into_iter().enumerate() {
+                let Some((key, _)) = entry else { continue };
+                let ordering = winner.map_or(Ordering::Less, |(selected, _)| {
+                    if range.reverse {
+                        compare_keys!(self, selected, key)
+                    } else {
+                        compare_keys!(self, key, selected)
+                    }
+                });
+                match ordering {
+                    Ordering::Less => (winner, same) = (entry, 1 << at),
+                    Ordering::Equal => same |= 1 << at,
+                    Ordering::Greater => {}
+                }
+            }
+            let Some((key, _)) = winner else { break };
             // The first source that holds the key decides, and a delete there hides the rest.
-            let held = |skip: bool| {
-                let mut found = entries.into_iter().flatten();
-                found.find(|(found, value)| *found == key && (value.is_some() || !skip))
-            };
-            #[cfg(not(test))]
-            let winner = held(false);
             #[cfg(test)]
-            let winner = held(self.defect == crate::checks::Defect::RangePastDelete);
+            let winner = if self.defect == crate::checks::Defect::RangePastDelete {
+                entries
+                    .into_iter()
+                    .flatten()
+                    .find(|(found, value)| *found == key && value.is_some())
+            } else {
+                winner
+            };
             // A delete under a returned row is in no gap: neither side counts it.
             let returned = matches!(winner, Some((_, Some(_))));
             #[cfg(test)]
             let returned = returned && self.defect != crate::checks::Defect::GapCountsItsRow;
             if let Some((_, Some(value))) = winner {
-                if !visit(key, value) {
+                let continued = {
+                    #[cfg(feature = "observe")]
+                    let _part = span(Part::Visitor);
+                    visit(key, value)
+                };
+                if !continued {
                     break;
                 }
                 range.limit -= 1;
@@ -164,25 +213,26 @@ impl<F: FileLayer> WebStore<F> {
             }
             #[cfg(test)]
             self.stepped
-                .set(self.stepped.get() + matches.iter().filter(|held| **held).count());
-            if matches[0] {
+                .set(self.stepped.get() + same.count_ones() as usize);
+            if same & 1 != 0 {
                 live.next();
             }
-            if matches[1] {
+            if same & 2 != 0 {
                 frozen.next();
             }
-            let runs = self.runs.iter().zip(&mut passed);
-            for ((cursor, matched), (run, passed)) in disk.iter_mut().zip(&matches[2..]).zip(runs) {
-                if *matched {
+            for ((cursor, run), passed) in disk.iter_mut().zip(&self.runs).zip(&mut passed) {
+                if same & 4 != 0 {
                     // A run whose deletes a range passes in a stretch owes its merge down.
-                    let delete = cursor.entry().is_some_and(|entry| entry.1.is_none());
-                    *passed += u64::from(!returned && delete);
-                    #[cfg(test)]
-                    let passed = &[*passed, 0]
-                        [usize::from(self.defect == crate::checks::Defect::RangeMarksNoRun)];
-                    run.adjacent.set(run.adjacent.get().max(*passed));
+                    if !returned && cursor.entry().is_some_and(|entry| entry.1.is_none()) {
+                        *passed += 1;
+                        #[cfg(test)]
+                        let passed = &[*passed, 0]
+                            [usize::from(self.defect == crate::checks::Defect::RangeMarksNoRun)];
+                        run.adjacent.set(run.adjacent.get().max(*passed));
+                    }
                     cursor.advance();
                 }
+                same >>= 1;
             }
         }
         Ok(())
@@ -223,3 +273,21 @@ fn edits<'a>(rows: &'a Rows, range: Range<'a>) -> impl Iterator<Item = Entry<'a>
         }
     })
 }
+
+#[cfg(not(test))]
+macro_rules! compare_keys {
+    ($store:expr, $left:expr, $right:expr) => {
+        order($left, $right)
+    };
+}
+
+#[cfg(test)]
+macro_rules! compare_keys {
+    ($store:expr, $left:expr, $right:expr) => {{
+        if $store.defect == crate::checks::Defect::CompareRangeTwice {
+            let _ = order($left, $right);
+        }
+        order($left, $right)
+    }};
+}
+use compare_keys;

@@ -170,8 +170,9 @@ fn law(rows: u32, mut files: TestFiles, seed: Seed) -> Result<usize, &'static st
     files.seed = seed;
     let directory = WebDirectory::new(files);
     let (store, open, open_time) = measured(0, || directory.open(Path::new(""), 1).unwrap());
-    // A get that loads a page allocates the page and, as the cache's table grows, the
-    // table. A get that finds its pages in the cache allocates its answer and no more.
+    // The first disk read initializes the shared checksum state: a handle, and the
+    // tables on targets that need them. A cold page can allocate itself and grow
+    // the index cache. A warm get still allocates only its nonempty answer.
     let mut points = Vec::new();
     for warm in [false, true] {
         for (number, wanted) in [
@@ -184,7 +185,16 @@ fn law(rows: u32, mut files: TestFiles, seed: Seed) -> Result<usize, &'static st
             assert_eq!(answer, wanted.map(|(byte, size)| vec![byte; size]));
             let loads = if warm { 0 } else { 2 };
             let answer = usize::from(wanted.is_some());
-            points.push((allocation.calls, answer..=answer + loads, time));
+            let checksum = if !warm && number == 0 {
+                if cfg!(all(target_arch = "aarch64", target_feature = "crc")) {
+                    1
+                } else {
+                    2
+                }
+            } else {
+                0
+            };
+            points.push((allocation.calls, answer..=answer + loads + checksum, time));
         }
     }
     let opening = open.calls;

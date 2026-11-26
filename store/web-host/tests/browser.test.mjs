@@ -690,7 +690,7 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // module, which raises the share to 59 KiB (LLP 1172.026.004 §5). A reply held behind
   // the calls its commit owes and a light commit that does not wait cost 346 more, inside
   // it: 103 in the module and 243 in the worker (LLP 1172.026.004 §5).
-  const workingBudget = 59268;
+  const workingBudget = 59255;
   const lean = ({wasmBrotli, jsBrotli}) => {
     if (wasmBrotli + jsBrotli > workingBudget) throw Error(`store publication exceeds ${workingBudget} Brotli bytes`);
   };

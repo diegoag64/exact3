@@ -561,7 +561,7 @@ fn replay_checksum_agrees_with_the_definition() {
 fn seeded_replay_checksum_table_is_refused() {
     for table in 0..16 {
         let mut wide = format::Wide::new();
-        wide.0[table][0x5a] ^= 1;
+        wide.corrupt(table, 0x5a);
         let refusal = wide_agrees(&wide).unwrap_err();
         println!("sixteen-table checksum, table {table} seeded: {refusal}");
     }

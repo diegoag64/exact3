@@ -12,6 +12,8 @@ mod counted;
 #[allow(dead_code)]
 mod fixture;
 #[cfg(unix)]
+mod ratios;
+#[cfg(unix)]
 #[allow(dead_code)]
 mod vfs;
 #[cfg(unix)]
