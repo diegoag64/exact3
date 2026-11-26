@@ -1,4 +1,5 @@
 use super::*;
+use std::time::{Duration, Instant};
 
 type Open = fn(&Path, Epoch) -> Result<Sqlite, Refusal>;
 type Maintain = fn(&mut Sqlite) -> Result<bool, Refusal>;
@@ -34,8 +35,23 @@ fn check_incompatible(
     assert_eq!(SqliteDirectory.destroy(dir), Err(Refusal::Busy));
     assert_eq!(read_epoch(&writer.db).unwrap().0, 1);
     release(writer);
-    SqliteDirectory.close(second(dir, 1).unwrap()).unwrap();
-    Ok(())
+    // A concurrently spawned test process can briefly inherit the descriptor.
+    // A genuinely retained lease stays busy through the deadline.
+    let deadline = Instant::now() + Duration::from_millis(250);
+    loop {
+        match second(dir, 1) {
+            Ok(store) => {
+                return SqliteDirectory
+                    .close(store)
+                    .map_err(|error| error.to_string())
+            }
+            Err(Refusal::Busy) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(Refusal::Busy) => return Err("lease remained busy after release".into()),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
 }
 
 #[test]
@@ -49,6 +65,16 @@ fn exclusive_opens_are_busy_in_either_order_until_close_or_drop() {
         check_incompatible(first, second, |store| SqliteDirectory.close(store).unwrap()).unwrap();
         check_incompatible(first, second, drop).unwrap();
     }
+}
+
+#[test]
+fn seeded_held_lease_is_refused_after_reopen_retries() {
+    let mut held = None;
+    let open = SqliteDirectory::open_exclusive;
+    let refusal = check_incompatible(open, open, |store| held = Some(store)).unwrap_err();
+    assert_eq!(refusal, "lease remained busy after release");
+    println!("{refusal}");
+    SqliteDirectory.close(held.unwrap()).unwrap();
 }
 
 #[test]

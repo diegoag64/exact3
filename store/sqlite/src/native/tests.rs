@@ -2,6 +2,7 @@ use super::*;
 use exact_store_api::Operation;
 
 mod exclusive;
+mod format;
 
 fn put(key: u8, value: Vec<u8>) -> Operation {
     Operation::Put(vec![key], value)
@@ -44,16 +45,16 @@ fn seeded_foreign_and_future_formats_are_refused() {
     let store = SqliteDirectory.open(dir, 1).unwrap();
     SqliteDirectory.close(store).unwrap();
     let db = Connection::open(&path).unwrap();
-    db.pragma_update(None, "user_version", 2).unwrap();
+    db.pragma_update(None, "user_version", 3).unwrap();
     db.close().unwrap();
     let before = fs::read(&path).unwrap();
     assert_eq!(
         SqliteDirectory.open(dir, 1).err(),
-        Some(Refusal::UnsupportedFormat { version: 2 })
+        Some(Refusal::UnsupportedFormat { version: 3 })
     );
     assert_eq!(
         SqliteDirectory.destroy(dir),
-        Err(Refusal::UnsupportedFormat { version: 2 })
+        Err(Refusal::UnsupportedFormat { version: 3 })
     );
     assert_eq!(fs::read(&path).unwrap(), before);
     assert!(SIDECARS.into_iter().all(|name| !dir.join(name).exists()));
@@ -111,8 +112,8 @@ fn seeded_full_store_refuses_the_whole_batch() {
     let temp = tempfile::tempdir().unwrap();
     let mut store = SqliteDirectory.open(temp.path(), 1).unwrap();
     assert_eq!(
-        scalar::<i64>(&store.db, "PRAGMA max_page_count=2").unwrap(),
-        2
+        scalar::<i64>(&store.db, "PRAGMA max_page_count=3").unwrap(),
+        3
     );
     let batch = Batch::new([put(1, vec![11]), put(2, vec![22; 512 * 1024])]).unwrap();
     assert_eq!(
@@ -120,6 +121,7 @@ fn seeded_full_store_refuses_the_whole_batch() {
         Err(Refusal::Full)
     );
     assert_eq!(store.get_many(&[&[1], &[2]]).unwrap(), [None, None]);
+    format::check_links(&store.db, 0);
     store
         .commit(
             &Batch::new([put(1, vec![11])]).unwrap(),
@@ -161,12 +163,12 @@ fn a_range_keeps_one_committed_state_across_a_real_write() {
     let mut reader = SqliteDirectory.open(dir, 1).unwrap();
     reader
         .commit(
-            &Batch::new([put(1, vec![11]), put(2, vec![22])]).unwrap(),
+            &Batch::new([put(1, vec![11]), put(2, vec![22; 2048])]).unwrap(),
             Durability::Relaxed,
         )
         .unwrap();
     let mut writer = SqliteDirectory.open(dir, 2).unwrap();
-    let changes = Batch::new([Operation::Delete(vec![2]), put(3, vec![33])]).unwrap();
+    let changes = Batch::new([Operation::Delete(vec![2]), put(3, vec![33; 2048])]).unwrap();
     let mut snapshot = Vec::new();
     reader
         .range(
@@ -179,10 +181,10 @@ fn a_range_keeps_one_committed_state_across_a_real_write() {
             &mut |key, _| {
                 if snapshot.is_empty() {
                     writer.commit(&changes, Durability::Strict).unwrap();
-                    assert_eq!(reader.get(&[2]), Ok(Some(vec![22])));
+                    assert_eq!(reader.get(&[2]), Ok(Some(vec![22; 2048])));
                     assert_eq!(
                         reader.get_many(&[&[2], &[3]]),
-                        Ok(vec![Some(vec![22]), None])
+                        Ok(vec![Some(vec![22; 2048]), None])
                     );
                     let mut nested = Vec::new();
                     reader
@@ -210,20 +212,20 @@ fn a_range_keeps_one_committed_state_across_a_real_write() {
     assert_eq!(snapshot, [vec![1], vec![2]]);
     assert_eq!(
         reader.get_many(&[&[1], &[2], &[3]]).unwrap(),
-        [Some(vec![11]), None, Some(vec![33])]
+        [Some(vec![11]), None, Some(vec![33; 2048])]
     );
 }
 
 #[cfg(debug_assertions)]
 #[test]
 fn seeded_sqlite_work_follows_requests_and_rows_visited() {
-    use rusqlite::StatementStatus::VmStep;
+    use rusqlite::StatementStatus::{Sort, VmStep};
     use std::time::Instant;
 
-    // A point lookup takes at most 20 VM steps. One range seek takes at most
-    // 60, including the two metadata rows and exhaustion, plus 20 per row
-    // visited. A commit executes BEGIN, the epoch read and COMMIT, plus one
-    // statement per entry, one stamp if strict and one PRAGMA on a mode change.
+    // A joined point lookup takes at most 40 VM steps. One range seek takes
+    // at most 80, including the epoch row and exhaustion, plus 40 per row
+    // visited. A small-only commit executes BEGIN, the epoch read and COMMIT,
+    // plus one statement per entry, one stamp if strict and one PRAGMA on a mode change.
     // A single WAL checkpoint may precede BEGIN when the log passes its bound.
     // Every statement the connection runs is counted, so a PRAGMA set through
     // rusqlite's checked call, which looks the name up first in the build these
@@ -249,13 +251,13 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
         let started = Instant::now();
         assert_eq!(store.get(&key).unwrap(), Some(vec![1]));
         let get = steps(&store.db, GET);
-        assert!(get <= 20);
+        assert!(get <= 40, "joined point read took {get} VM steps");
         assert_eq!(
             store.get_many(&[&other, &key, &key]).unwrap(),
             [Some(vec![1]), Some(vec![1]), Some(vec![1])]
         );
         let many = steps(&store.db, GET);
-        assert!(many <= 20 * 3);
+        assert!(many <= 40 * 3, "joined gather took {many} VM steps");
 
         let mut ranges = Vec::new();
         let upper = retained.to_be_bytes();
@@ -289,7 +291,8 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
                             .unwrap();
                         let work = steps(&store.db, sql);
                         assert_eq!(delivered, stop);
-                        assert!(work <= 60 + 20 * delivered);
+                        assert!(work <= 80 + 40 * delivered, "range took {work} VM steps");
+                        assert_eq!(store.db.prepare_cached(sql).unwrap().get_status(Sort), 0);
                         ranges.push(work);
                     }
                 }
@@ -316,7 +319,7 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
         let scan = steps(&store.db, SCAN);
         assert_eq!(delivered, 3);
         assert!(
-            scan > 60 + 20 * delivered,
+            scan > 80 + 40 * delivered,
             "the range law accepted {scan} VM steps"
         );
 
@@ -364,7 +367,7 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
                         + batch.entries().count()
                         + usize::from(mode == Durability::Strict)
                         + changed;
-                    for sql in [GET, PUT, DELETE] {
+                    for sql in [KEY_GET, PUT, PUT_INLINE, DELETE] {
                         steps(&store.db, sql);
                     }
                     statements.store(0, Ordering::Relaxed);
@@ -376,12 +379,12 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
                     let looked = lookups.load(Ordering::Relaxed);
                     let synchronous: i64 = scalar(&store.db, "PRAGMA synchronous").unwrap();
                     assert_eq!(synchronous, 1 + i64::from(mode == Durability::Strict));
-                    let row_steps: i32 = [GET, PUT, DELETE]
+                    let row_steps: i32 = [KEY_GET, PUT, PUT_INLINE, DELETE]
                         .into_iter()
                         .map(|sql| steps(&store.db, sql))
                         .sum();
                     let row_bound = if mode == Durability::Strict { 80 } else { 40 };
-                    assert!(row_steps <= row_bound + 40 * batch.entries().count() as i32);
+                    assert!(row_steps <= row_bound + 70 * batch.entries().count() as i32);
                     commits.push((count, bound, looked, changed, row_steps, elapsed));
                 }
             }
@@ -570,7 +573,7 @@ fn seeded_identity_is_in_the_first_hundred_bytes() {
     SqliteDirectory.close(store).unwrap();
     let bytes = fs::read(temp.path().join(FILE)).unwrap();
     assert_eq!(&bytes[68..72], b"EXST");
-    assert_eq!(&bytes[60..64], &1_u32.to_be_bytes());
+    assert_eq!(&bytes[60..64], &2_u32.to_be_bytes());
 }
 
 #[test]
@@ -597,6 +600,7 @@ fn seeded_destroy_refuses_a_live_handle() {
 
 #[test]
 fn killed_writer_keeps_the_acknowledged_batches() {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
@@ -616,12 +620,32 @@ fn killed_writer_keeps_the_acknowledged_batches() {
                     .unwrap();
             }
         }
-        let batch = Batch::new([put(3, vec![33]), put(4, vec![])]).unwrap();
+        let batch = Batch::new([put(3, vec![33; 16 * 1024]), put(4, vec![])]).unwrap();
         store.commit(&batch, Durability::Strict).unwrap();
         println!("store-acknowledged");
         io::stdout().flush().unwrap();
-        let mut byte = [0];
-        io::stdin().read_exact(&mut byte).unwrap();
+        store.db.execute_batch("PRAGMA cache_size=8").unwrap();
+        store
+            .db
+            .trace_v2(
+                TraceEventCodes::SQLITE_TRACE_STMT,
+                Some(|event: TraceEvent<'_>| {
+                    if matches!(event, TraceEvent::Stmt(_, "COMMIT")) {
+                        println!("store-before-commit");
+                        io::stdout().flush().unwrap();
+                        let mut byte = [0];
+                        io::stdin().read_exact(&mut byte).unwrap();
+                    }
+                }),
+            )
+            .unwrap();
+        let pending = Batch::new([
+            put(3, vec![3]),
+            put(4, vec![44; 16 * 1024]),
+            put(5, vec![55; 512 * 1024]),
+        ])
+        .unwrap();
+        store.commit(&pending, Durability::Strict).unwrap();
         panic!("writer was not killed");
     }
     for (relaxed, exclusive) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -642,12 +666,18 @@ fn killed_writer_keeps_the_acknowledged_batches() {
             .unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let acknowledged = lines.any(|line| line.unwrap() == "store-acknowledged");
+        let interrupted = lines.any(|line| line.unwrap() == "store-before-commit");
+        let wal_length = file_bytes(dir, WAL).unwrap();
         let refused = SqliteDirectory.destroy(dir);
         let exclusive_open = exclusive::open_mode(true, dir, 1).map(drop);
         let shared_open = exclusive.then(|| exclusive::open_mode(false, dir, 1).map(drop));
         let killed = child.kill();
         let status = child.wait().unwrap();
-        assert!(acknowledged);
+        assert!(acknowledged && interrupted);
+        assert!(
+            wal_length > 16 * (4096 + FRAME_HEADER),
+            "uncommitted side pages reached the WAL"
+        );
         assert_eq!(refused, Err(Refusal::Busy));
         assert_eq!(
             exclusive_open,
@@ -671,14 +701,16 @@ fn killed_writer_keeps_the_acknowledged_batches() {
         assert!(file_bytes(dir, WAL).unwrap() > WAL_HEADER);
         let store = exclusive::open_mode(true, dir, 1).unwrap();
         assert_eq!(
-            store.get_many(&[&[1], &[2], &[3], &[4]]).unwrap(),
+            store.get_many(&[&[1], &[2], &[3], &[4], &[5]]).unwrap(),
             [
                 relaxed.then(|| vec![1]),
                 relaxed.then(|| vec![2]),
-                Some(vec![33]),
-                Some(vec![])
+                Some(vec![33; 16 * 1024]),
+                Some(vec![]),
+                None,
             ]
         );
+        format::check_links(&store.db, 1);
         SqliteDirectory.close(store).unwrap();
         SqliteDirectory.destroy(dir).unwrap();
     }
@@ -761,11 +793,11 @@ fn statement_counts(db: &mut Connection) -> [std::sync::Arc<std::sync::atomic::A
 
 #[cfg(debug_assertions)]
 #[test]
-fn seeded_creation_sends_six_statements_and_looks_no_name_up() {
+fn seeded_creation_sends_seven_statements_and_looks_no_name_up() {
     use std::sync::atomic::Ordering;
 
-    // BEGIN, the table, the application's identity, the format, the epoch and COMMIT.
-    const BOUND: usize = 6;
+    // BEGIN, two tables, the application's identity, the format, the epoch and COMMIT.
+    const BOUND: usize = 7;
     let counted = |prepare: fn(&Connection)| {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
@@ -773,7 +805,7 @@ fn seeded_creation_sends_six_statements_and_looks_no_name_up() {
         let [statements, lookups] = statement_counts(&mut db);
         prepare(&db);
         create(db, dir, 1, |_| {}).unwrap();
-        assert_eq!(store_exists(&dir.join(FILE)), Ok(true));
+        assert_eq!(store_version(&dir.join(FILE)), Ok(Some(FORMAT)));
         (
             statements.load(Ordering::Relaxed),
             lookups.load(Ordering::Relaxed),

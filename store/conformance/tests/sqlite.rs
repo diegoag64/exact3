@@ -40,3 +40,20 @@ fn sqlite_seeds(seeds: u64) {
         seeds * 4
     );
 }
+
+#[path = "sqlite/side_values.rs"]
+mod side_values;
+
+#[test]
+fn sqlite_side_values_against_reference() {
+    let temp = tempfile::tempdir().unwrap();
+    for exclusive in [false, true] {
+        for seed in [0, 1] {
+            side_values::drive(
+                &temp.path().join(format!("{exclusive}-{seed}")),
+                seed,
+                exclusive,
+            );
+        }
+    }
+}

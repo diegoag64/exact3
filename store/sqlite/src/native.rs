@@ -8,7 +8,8 @@ use exact_store_api::{
 };
 use rusqlite::TransactionBehavior::Immediate;
 use rusqlite::{
-    params, Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Transaction, TransactionState,
+    params, Connection, ErrorCode, FileControl, OpenFlags, OptionalExtension, Params, Row,
+    Statement, Transaction, TransactionState,
 };
 
 const FILE: &str = "store.sqlite";
@@ -24,12 +25,20 @@ const STAGED: [&str; 4] = [
 const WAL: &str = "store.sqlite-wal";
 const SIDECARS: [&str; 3] = [WAL, "store.sqlite-shm", "store.sqlite-journal"];
 const RW: OpenFlags = OpenFlags::SQLITE_OPEN_READ_WRITE;
-const CREATE: &str = "CREATE TABLE kv (k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID";
-const GET: &str = "SELECT v FROM kv WHERE k = ?1";
+const CREATE_KEYS: &str = "CREATE TABLE kv (k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID";
+const CREATE_BODIES: &str = "CREATE TABLE bodies (id INTEGER PRIMARY KEY, v BLOB NOT NULL)";
+const KEY_GET: &str = "SELECT v FROM kv WHERE k = ?1";
 const PUT: &str = "INSERT OR REPLACE INTO kv (k,v) VALUES (?1,?2)";
-const DELETE: &str = "DELETE FROM kv WHERE k = ?1";
+const PUT_INLINE: &str = "INSERT INTO kv (k,v) VALUES (?1,?2)
+    ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE typeof(kv.v)='blob'";
+const OLD_ID: &str = "SELECT CASE WHEN typeof(v)='blob' THEN NULL ELSE v END FROM kv WHERE k=?1";
+const DELETE: &str =
+    "DELETE FROM kv WHERE k=?1 RETURNING CASE WHEN typeof(v)='blob' THEN NULL ELSE v END";
+const BODY_INSERT: &str = "INSERT INTO bodies (v) VALUES (?1)";
+const BODY_UPDATE: &str = "UPDATE bodies SET v=?2 WHERE id=?1";
+const BODY_DELETE: &str = "DELETE FROM bodies WHERE id=?1";
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"EXST");
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 const MAX_WAL_PAGES: u64 = 256;
 const WAL_HEADER: u64 = 32;
 const FRAME_HEADER: u64 = 24;
@@ -44,6 +53,7 @@ pub struct Sqlite {
     durability: Durability,
     failure: Option<Refusal>,
     wal_limit: u64,
+    local_payload: usize,
     dir: PathBuf,
     exclusive: bool,
     lease: File,
@@ -81,9 +91,11 @@ impl StoreDirectory for SqliteDirectory {
         let outcome = (|| {
             let path = dir.join(FILE);
             validate_staging(dir)?;
-            match store_exists(&path)
-                .and_then(|exists| if exists { leave_wal(&path) } else { Ok(()) })
-            {
+            match store_version(&path).and_then(|version| match version {
+                None => Ok(()),
+                Some(1 | FORMAT) => leave_wal(&path),
+                Some(version) => Err(Refusal::UnsupportedFormat { version }),
+            }) {
                 Ok(()) | Err(Refusal::CannotRecover(_)) => {}
                 Err(error) => return Err(error),
             }
@@ -110,7 +122,11 @@ fn open(
     let path = dir.join(FILE);
     let lease = open_lease(dir).map_err(io_refusal)?;
     let prepare = || {
-        let exists = store_exists(&path)?;
+        let version = store_version(&path)?;
+        if let Some(version) = version {
+            check_format(APPLICATION_ID, version)?;
+        }
+        let exists = version.is_some();
         if !exists {
             for name in SIDECARS {
                 if dir.join(name).try_exists().map_err(io_refusal)? {
@@ -153,12 +169,22 @@ fn open(
     let application = scalar::<i32>(&db, "PRAGMA application_id")? as u32;
     let version = scalar::<i32>(&db, "PRAGMA user_version")? as u32;
     check_format(application, version)?;
-    const SCHEMA: &str = "SELECT sql FROM sqlite_schema WHERE type='table' AND name='kv' AND (SELECT count(*) FROM sqlite_schema)=1";
-    if scalar::<String>(&db, SCHEMA)? != CREATE {
+    const SCHEMA: &str = "SELECT count(*)=2 AND count(CASE WHEN type='table' AND
+        ((name='kv' AND sql=?1) OR (name='bodies' AND sql=?2)) THEN 1 END)=2 FROM sqlite_schema";
+    let valid: bool = db
+        .query_row(SCHEMA, [CREATE_KEYS, CREATE_BODIES], |row| row.get(0))
+        .refusal()?;
+    if !valid {
         return Err(damaged("store schema is missing or damaged"));
     }
     let page_size = u64::from(scalar::<u32>(&db, "PRAGMA page_size")?);
     let wal_limit = WAL_HEADER + MAX_WAL_PAGES * (FRAME_HEADER + page_size);
+    let mut reserved = -1;
+    db.file_control(Some("main"), FileControl::ReserveBytes(&mut reserved))
+        .refusal()?;
+    let usable = page_size as usize - reserved as usize;
+    // SQLite database file format §1.6, index b-tree leaf and interior cells.
+    let local_payload = (usable - 12) * 64 / 255 - 23;
     let (recorded, _) = read_epoch(&db)?;
     let advance = advancing(epoch, recorded)?;
     set_journal(&db, "PRAGMA journal_mode=WAL", "wal")?;
@@ -176,6 +202,7 @@ fn open(
         durability: Durability::Strict,
         failure: None,
         wal_limit,
+        local_payload,
         dir: dir.to_owned(),
         exclusive,
         lease,
@@ -194,7 +221,8 @@ fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, Refusal> {
 fn create(db: Connection, dir: &Path, epoch: Epoch, stage: impl Fn(&str)) -> Result<(), Refusal> {
     stage("created");
     let tx = db.unchecked_transaction().refusal()?;
-    tx.execute_batch(CREATE).refusal()?;
+    tx.execute_batch(CREATE_KEYS).refusal()?;
+    tx.execute_batch(CREATE_BODIES).refusal()?;
     // Not `pragma_update`: rusqlite first looks the name up, in two statements more,
     // wherever any crate of the build turns its `extra_check` feature on.
     let identity = format!("PRAGMA application_id={APPLICATION_ID}");
@@ -279,9 +307,9 @@ fn identified(bytes: &[u8]) -> bool {
     bytes.get(68..72) == Some(&APPLICATION_ID.to_be_bytes())
 }
 
-fn store_exists(path: &Path) -> Result<bool, Refusal> {
+fn store_version(path: &Path) -> Result<Option<u32>, Refusal> {
     let Some(bytes) = header(path)? else {
-        return Ok(false);
+        return Ok(None);
     };
     if !identified(&bytes) {
         return Err(Refusal::NotAByteStore);
@@ -290,7 +318,7 @@ fn store_exists(path: &Path) -> Result<bool, Refusal> {
         return Err(damaged("invalid SQLite store header"));
     }
     let version = u32::from_be_bytes([bytes[60], bytes[61], bytes[62], bytes[63]]);
-    check_format(APPLICATION_ID, version).map(|()| true)
+    Ok(Some(version))
 }
 
 fn validate_staging(dir: &Path) -> Result<(), Refusal> {
@@ -398,13 +426,30 @@ impl Sqlite {
             });
         }
         {
-            let mut put = tx.prepare_cached(PUT).refusal()?;
+            let mut inline = tx.prepare_cached(PUT_INLINE).refusal()?;
             let mut delete = tx.prepare_cached(DELETE).refusal()?;
             for (key, value) in batch.entries() {
-                if let Some(value) = value {
-                    put.execute(params![key, value]).refusal()?;
-                } else {
-                    delete.execute([key]).refusal()?;
+                match value {
+                    // A long key may spill even with a reference. Empty values stay inline.
+                    Some(value)
+                        if value.is_empty()
+                            || record_bytes(key.len(), value.len()) <= self.local_payload =>
+                    {
+                        // Check the old cell under the write lock, including writes
+                        // from other handles at the same epoch.
+                        if inline.execute(params![key, value]).refusal()? == 0 {
+                            let id = old_id(&tx, key)?
+                                .ok_or_else(|| damaged("expected a body reference"))?;
+                            execute(&tx, PUT, params![key, value])?;
+                            retire_body(&tx, id)?;
+                        }
+                    }
+                    Some(value) => write_body(&tx, key, value)?,
+                    None => {
+                        if let Some(id) = delete_key(&mut delete, key)? {
+                            retire_body(&tx, id)?;
+                        }
+                    }
                 }
             }
         }
@@ -413,6 +458,62 @@ impl Sqlite {
         }
         tx.commit().refusal()
     }
+}
+
+fn write_body(tx: &Transaction<'_>, key: &[u8], value: &[u8]) -> Result<(), Refusal> {
+    if let Some(id) = old_id(tx, key)? {
+        return body_changed(execute(tx, BODY_UPDATE, params![id, value])?);
+    }
+    execute(tx, BODY_INSERT, [value])?;
+    execute(tx, PUT, params![key, tx.last_insert_rowid()])?;
+    Ok(())
+}
+
+fn delete_key(delete: &mut Statement<'_>, key: &[u8]) -> Result<Option<i64>, Refusal> {
+    let mut rows = delete.query([key]).refusal()?;
+    let id = rows
+        .next()
+        .refusal()?
+        .map(|row| row.get(0))
+        .transpose()
+        .refusal()?
+        .flatten();
+    // Finish the statement so a failure after RETURNING also refuses the batch.
+    rows.next().refusal()?;
+    Ok(id)
+}
+
+fn retire_body(tx: &Transaction<'_>, id: i64) -> Result<(), Refusal> {
+    body_changed(execute(tx, BODY_DELETE, [id])?)
+}
+
+fn execute(db: &Connection, sql: &str, bindings: impl Params) -> Result<usize, Refusal> {
+    db.prepare_cached(sql)
+        .refusal()?
+        .execute(bindings)
+        .refusal()
+}
+
+fn record_bytes(key: usize, value: usize) -> usize {
+    // SQLite database file format §2.1. The header size fits in one byte;
+    // each BLOB's serial type is a varint of 12 + twice its length.
+    let serial_bytes = |length: usize| (12 + 2 * length).ilog2() as usize / 7 + 1;
+    1 + serial_bytes(key) + serial_bytes(value) + key + value
+}
+
+fn old_id(db: &Connection, key: &[u8]) -> Result<Option<i64>, Refusal> {
+    db.prepare_cached(OLD_ID)
+        .refusal()?
+        .query_row([key], |row| row.get(0))
+        .optional()
+        .refusal()
+        .map(Option::flatten)
+}
+
+fn body_changed(changed: usize) -> Result<(), Refusal> {
+    (changed == 1)
+        .then_some(())
+        .ok_or_else(|| damaged("referenced body is missing"))
 }
 
 fn admitted<'a>(
@@ -457,13 +558,27 @@ fn bound<'a>(bound: Bound<&'a [u8]>, open: &'a [u8]) -> (&'a [u8], bool) {
     }
 }
 
+macro_rules! value_query {
+    ($columns:literal, $($tail:literal),+) => {
+        concat!(
+            "SELECT ", $columns,
+            "CASE WHEN typeof(kv.v)='integer' THEN bodies.v ELSE kv.v END",
+            " FROM kv LEFT JOIN bodies ON bodies.id=CASE WHEN typeof(kv.v)='integer' THEN kv.v END",
+            $($tail),+
+        )
+    };
+}
+
+const GET: &str = value_query!("", " WHERE k = ?1");
+
 macro_rules! range_query {
     ($order:literal) => {
-        concat!(
-            "SELECT k,v FROM kv WHERE k BETWEEN ?1 AND ?2 AND k <> ?3 ",
+        value_query!(
+            "k,",
+            " WHERE k BETWEEN ?1 AND ?2 AND k <> ?3 ",
             "AND (?4 OR k <> ?1) AND (?5 OR k <> ?2) ORDER BY ",
             $order,
-            " LIMIT ?6",
+            " LIMIT ?6"
         )
     };
 }
@@ -511,7 +626,12 @@ fn read_many(db: &Connection, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refu
 }
 
 fn read_epoch(db: &Connection) -> Result<(Epoch, u8), Refusal> {
-    if let Some([bytes @ .., stamp @ (0 | 1)]) = read(db, EPOCH_KEY)?.as_deref() {
+    let mut get = db.prepare_cached(KEY_GET).refusal()?;
+    let value: Option<Value> = get
+        .query_row([EPOCH_KEY], |row| row.get(0))
+        .optional()
+        .refusal()?;
+    if let Some([bytes @ .., stamp @ (0 | 1)]) = value.as_deref() {
         if let Ok(bytes) = bytes.try_into() {
             return Ok((Epoch::from_be_bytes(bytes), *stamp));
         }

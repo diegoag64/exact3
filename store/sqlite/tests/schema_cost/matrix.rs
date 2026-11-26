@@ -16,7 +16,7 @@ use super::{
 const CREATE_A: &str = "CREATE TABLE kv (k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID";
 const CREATE_B: &str = "CREATE TABLE kv (k BLOB NOT NULL UNIQUE, v BLOB NOT NULL)";
 const SETTINGS: &str = "PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON; PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=0";
-const GET: &str = "SELECT v FROM kv WHERE k = ?1";
+pub(super) const GET: &str = "SELECT v FROM kv WHERE k = ?1";
 const PUT: &str = "INSERT OR REPLACE INTO kv (k,v) VALUES (?1,?2)";
 const DELETE: &str = "DELETE FROM kv WHERE k = ?1";
 const RANGE_FILTER: &str = " WHERE k BETWEEN ?1 AND ?2 AND k <> ?3 AND (?4 OR k <> ?1) AND (?5 OR k <> ?2) ORDER BY k ASC LIMIT ?6";
@@ -25,7 +25,7 @@ const WAL_LIMIT: u64 = 32 + 256 * (PAGE_SIZE + 24);
 const MAX_FILE_BYTES: u64 = 1_000_000_000;
 
 #[derive(Clone, Copy, Debug)]
-enum Shape {
+pub(super) enum Shape {
     Bytes100,
     Bytes500,
     Bytes2048,
@@ -34,7 +34,7 @@ enum Shape {
 }
 
 impl Shape {
-    fn len(self, row: usize) -> usize {
+    pub(super) fn len(self, row: usize) -> usize {
         match self {
             Self::Bytes100 => SMALL,
             Self::Bytes500 => 500,
@@ -45,7 +45,7 @@ impl Shape {
         }
     }
 
-    fn sizes(self) -> &'static [usize] {
+    pub(super) fn sizes(self) -> &'static [usize] {
         match self {
             Self::Alternating => &[1_000, 8_000, 24_000, 64_000],
             Self::Bytes65536 => &[1_000, 8_000],
@@ -53,7 +53,7 @@ impl Shape {
         }
     }
 
-    fn rows_per_fill_commit(self) -> usize {
+    pub(super) fn rows_per_fill_commit(self) -> usize {
         match self {
             Self::Bytes65536 => 32,
             Self::Alternating => 256,
@@ -67,14 +67,14 @@ impl Shape {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Schema {
+pub(super) enum Schema {
     A,
     B,
     C(Threshold),
 }
 
 impl Schema {
-    fn create(self) -> &'static str {
+    pub(super) fn create(self) -> &'static str {
         match self {
             Self::A => CREATE_A,
             Self::B => CREATE_B,
@@ -82,7 +82,7 @@ impl Schema {
         }
     }
 
-    fn read(self, db: &Connection, key: &[u8], joined: bool) -> Option<Vec<u8>> {
+    pub(super) fn read(self, db: &Connection, key: &[u8], joined: bool) -> Option<Vec<u8>> {
         match self {
             Self::C(_) if joined => read_sql(db, &sidecar::joined_get(), key),
             Self::C(_) => sidecar::read(db, key),
@@ -103,7 +103,7 @@ impl Schema {
     }
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     shape: Shape,
     order: Order,
     ranks: Vec<usize>,
@@ -111,7 +111,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(shape: Shape, order: Order, rows: usize) -> Self {
+    pub(super) fn new(shape: Shape, order: Order, rows: usize) -> Self {
         let ranks = key_order(rows, order);
         let mut positions = vec![0; rows];
         for (position, &rank) in ranks.iter().enumerate() {
@@ -125,11 +125,11 @@ impl Fixture {
         }
     }
 
-    fn rows(&self) -> usize {
+    pub(super) fn rows(&self) -> usize {
         self.ranks.len()
     }
 
-    fn entry(&self, position: usize) -> Entry {
+    pub(super) fn entry(&self, position: usize) -> Entry {
         Entry {
             key: body_key(self.ranks[position]),
             length: self.shape.len(position),
@@ -137,11 +137,11 @@ impl Fixture {
         }
     }
 
-    fn entry_by_rank(&self, rank: usize) -> Entry {
+    pub(super) fn entry_by_rank(&self, rank: usize) -> Entry {
         self.entry(self.positions[rank])
     }
 
-    fn thin(&self, index: usize) -> Entry {
+    pub(super) fn thin(&self, index: usize) -> Entry {
         Entry {
             key: key((self.rows() / 2 - 1) * 256 + 1 + index),
             length: 0,
@@ -149,7 +149,7 @@ impl Fixture {
         }
     }
 
-    fn inserted(&self, index: usize, count: usize, length: usize) -> Entry {
+    pub(super) fn inserted(&self, index: usize, count: usize, length: usize) -> Entry {
         let anchor = (2 * index + 1) * self.rows() / (2 * count);
         Entry {
             key: key(anchor * 256 + 128),
@@ -177,14 +177,14 @@ impl Fixture {
 }
 
 #[derive(Clone, Copy)]
-struct Entry {
-    key: Key,
+pub(super) struct Entry {
+    pub(super) key: Key,
     length: usize,
     pattern: usize,
 }
 
 impl Entry {
-    fn bytes(self) -> Vec<u8> {
+    pub(super) fn bytes(self) -> Vec<u8> {
         value(self.length, self.pattern)
     }
 
@@ -228,7 +228,7 @@ fn compare_store_schemas() {
     });
 }
 
-fn connect(path: &Path) -> Connection {
+pub(super) fn connect(path: &Path) -> Connection {
     let db = Connection::open(path).unwrap();
     db.busy_timeout(std::time::Duration::ZERO).unwrap();
     db.execute_batch(SETTINGS).unwrap();
@@ -239,7 +239,7 @@ fn scalar<T: rusqlite::types::FromSql>(db: &Connection, sql: &str) -> T {
     db.query_row(sql, [], |row| row.get(0)).unwrap()
 }
 
-fn settle(db: &Connection) {
+pub(super) fn settle(db: &Connection) {
     let (busy, frames, checkpointed): (i64, i64, i64) = db
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -252,7 +252,7 @@ fn close(db: Connection) {
     db.close().unwrap();
 }
 
-fn create(path: &Path, schema: Schema) -> Connection {
+pub(super) fn create(path: &Path, schema: Schema) -> Connection {
     let db = connect(path);
     assert_eq!(scalar::<i64>(&db, "PRAGMA page_size"), PAGE_SIZE as i64);
     assert_eq!(scalar::<i64>(&db, "PRAGMA auto_vacuum"), 0);
@@ -286,6 +286,7 @@ fn verify_production_schema() {
     let db = connect(&dir.path().join("store.sqlite"));
     let sql: String = scalar(&db, "SELECT sql FROM sqlite_schema WHERE name='kv'");
     assert_eq!(sql, CREATE_A);
+    assert_eq!(scalar::<i64>(&db, "PRAGMA user_version"), 2);
     assert_eq!(scalar::<i64>(&db, "PRAGMA page_size"), PAGE_SIZE as i64);
     close(db);
 }
@@ -447,7 +448,7 @@ fn fill(path: &Path, schema: Schema, fixture: &Fixture) -> u64 {
     size
 }
 
-fn bound_wal(db: &Connection, path: &Path) {
+pub(super) fn bound_wal(db: &Connection, path: &Path) {
     let name = path.file_name().unwrap().to_str().unwrap();
     if fs::metadata(path.with_file_name(format!("{name}-wal")))
         .unwrap()
@@ -458,7 +459,7 @@ fn bound_wal(db: &Connection, path: &Path) {
     }
 }
 
-fn read_sql(db: &Connection, sql: &str, key: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn read_sql(db: &Connection, sql: &str, key: &[u8]) -> Option<Vec<u8>> {
     db.prepare_cached(sql)
         .unwrap()
         .query_row([key], |row| row.get(0))

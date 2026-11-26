@@ -6,4 +6,4 @@ paths = ["store/collection/tests/reading/sqlite.rs"]
 
 package = "exact-store-sqlite"
 
-reason = "Cold point and scattered reads stay within a page budget over three retained sizes, and the same budget refuses a scan."
+reason = "Production cold reads stay within the side-table page budgets and refuse a discarded overflow chain. Small writes match format 1 page counts and stay within its elapsed-time guard."

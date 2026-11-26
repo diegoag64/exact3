@@ -59,16 +59,6 @@ fn key_order(rows: usize, order: Order) -> Vec<usize> {
     ids
 }
 
-fn scattered(rows: usize) -> Vec<usize> {
-    (0..WINDOW)
-        .map(|i| {
-            // One position in each equal-width stratum, half with large bodies.
-            let stratum = (2 * i + 1) * rows / (2 * WINDOW);
-            (stratum & !1) + (i % 2)
-        })
-        .collect()
-}
-
 // The shared read meter's collection entry points use this output record.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Default)]
