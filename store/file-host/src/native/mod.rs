@@ -312,6 +312,8 @@ impl StoreDirectory for NativeDirectory {
 #[cfg(test)]
 mod cuts_tests;
 #[cfg(test)]
+mod explore_tests;
+#[cfg(test)]
 mod fence_tests;
 #[cfg(test)]
 mod names_tests;

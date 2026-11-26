@@ -97,7 +97,11 @@ impl Base {
                 for (name, b) in &image {
                     let path = root.path().join(name);
                     fs::create_dir_all(path.parent().unwrap()).unwrap();
-                    fs::write(path, b).unwrap();
+                    if name.ends_with('/') {
+                        fs::create_dir_all(path).unwrap();
+                    } else {
+                        fs::write(path, b).unwrap();
+                    }
                 }
                 let h = NativeDirectory::new(7, Default::default())
                     .open(root.path(), 1)
@@ -346,7 +350,11 @@ fn after_cut(image: &BTreeMap<String, Vec<u8>>, kept: Option<u128>) -> Result<()
     for (name, b) in image {
         let path = root.path().join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b).unwrap();
+        if name.ends_with('/') {
+            fs::create_dir_all(path).unwrap();
+        } else {
+            fs::write(path, b).unwrap();
+        }
     }
     let host = NativeDirectory::new(7, Default::default());
     let Some((selector, files)) = selected(image) else {

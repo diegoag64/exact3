@@ -1624,6 +1624,7 @@ grow = [
   [12, "Record the item-level lint reasons for the explorer's inline finding, preserving the public result and replay without a new allocation."],
   [129, "Keep file barriers separate from directory barriers and explore short writes, sector tears and returning names."],
   [69, "Explore file creation, truncation, directory creation and removal, reused inode numbers, an earlier owner's bytes in newly allocated units, and torn writes beside other pending writes."],
+  [74, "Keep durable empty directories in restart images, lose a file's unsynced writes when its sync fails, and explore per-sector masks on the first unit of a pending write."],
 ]
 
 [[piece]]
@@ -2300,4 +2301,4 @@ check = "cargo test -p exact-store-file-host --lib cut_preserves_promised_prefix
 seeded = "cargo test -p exact-store-file-host --lib cut_preserves_promised_prefix"
 interface = "store/files/src/lib.rs"
 ceiling = 500
-grow = [[427, "Bind logical log offsets to fresh native files, refuse a missing selector over an incarnation, publish under exclusion, maintain four slots and account for the copies."], [225, "Stop the writer after a failed file operation, rebuild a rejected tail aside, resume an unfinished creation, reserve an owed seal, sync staged files through their writing descriptor, and record directory and truncate operations for the cut model."]]
+grow = [[427, "Bind logical log offsets to fresh native files, refuse a missing selector over an incarnation, publish under exclusion, maintain four slots and account for the copies."], [225, "Stop the writer after a failed file operation, rebuild a rejected tail aside, resume an unfinished creation, reserve an owed seal, sync staged files through their writing descriptor, and record directory and truncate operations for the cut model."], [2, "Declare the native instruments' test module."]]
