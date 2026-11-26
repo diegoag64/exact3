@@ -1,12 +1,12 @@
 check = "cargo test -p exact-static-web --lib --bins"
-measured_ms = 1760
-budget_ms = 3600
-readings_ms = [1760, 1465, 1632, 1550, 1549]
+measured_ms = 14760
+budget_ms = 29600
+readings_ms = [14442, 14558, 14419, 14416, 14760]
 
-gate = true
+gate = false
 
 package = "exact-static-web"
 
 paths = ["web", "apps", "contract/corpus", "contract/reference/docs/recipes/corner-overlay.md", "engine", "model", "runner"]
 
-reason = "Small web refusals, retained defect seeds, binding work checks and fixture byte ratchets block; corpus and publication matrices run hourly."
+reason = "The whole library suite runs hourly: thirty of its tests take most of its processor time, and its blocking subset runs the rest."
