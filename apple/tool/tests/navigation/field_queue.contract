@@ -25,6 +25,8 @@ component App
     if v != "ignored"
       value = v
       order = order == "" ? "Edit" : order + ", edit"
+  action quiet
+    order = order
   action cancel
     value = "CANCEL"
     order = order == "" ? "Clock" : order + ", clock"
@@ -32,8 +34,10 @@ component App
     liveClock = false
   task interrupt when ticking
     after(30000, cancel)
+  task quietWake when liveClock
+    after(80, quiet)
   task realWake when liveClock
-    after(250, cancel)
+    after(350, cancel)
   view
     main display="flex" navigationKey=`${top(nav).id}` width="100%" height="100%"
       for t in nav.tabs key=t.name

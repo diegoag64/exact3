@@ -1,9 +1,11 @@
 use crate::{captured, entries::arm};
-use captured::both::{exact_session_free, exact_session_run, fire, read_deadline, E};
+use captured::both::{
+    exact_session_acknowledge, exact_session_free, exact_session_run, fire, read_deadline, E,
+};
 use exact_apple_session::captured_session::Session;
 use exact_engine_api::*;
 use exact_engine_interim::Interim;
-use exact_scene::Metrics;
+use exact_scene::{Metrics, Target};
 use std::{cell::Cell, ffi::c_void, rc::Rc};
 type SelectedSession = Session<E>;
 struct Measured;
@@ -35,7 +37,15 @@ fn list() -> (*mut c_void, Rc<Cell<f64>>) {
     )
     .unwrap();
     let mut session = Session::prepared::<true>(engine).unwrap();
-    let clock = Rc::new(Cell::new(10_000.));
+    let clock = fixture_clock(&mut session, 10_000.);
+    (Box::into_raw(Box::new(session)).cast(), clock)
+}
+fn fixture_clock(session: &mut SelectedSession, start: f64) -> Rc<Cell<f64>> {
+    let clock = Rc::new(Cell::new(start));
+    lend_fixture_clock(session, &clock);
+    clock
+}
+fn lend_fixture_clock(session: &mut SelectedSession, clock: &Rc<Cell<f64>>) {
     let now = clock.clone();
     assert_eq!(
         session
@@ -45,7 +55,6 @@ fn list() -> (*mut c_void, Rc<Cell<f64>>) {
             .live_clock(Box::new(move || now.get())),
         Verdict::Accepted,
     );
-    (Box::into_raw(Box::new(session)).cast(), clock)
 }
 fn typed(raw: *mut c_void, text: &str) -> Vec<String> {
     let s = unsafe { &mut *raw.cast::<SelectedSession>() };
@@ -77,6 +86,231 @@ fn deadline(raw: *mut c_void, now: f64) -> Option<(ArmedDeadline, f64)> {
     assert_eq!(at, deadline.time.at_ms);
     unsafe { captured::exact_armed_deadline_release(arm) };
     Some((deadline, leeway))
+}
+
+extern "C" {
+    fn exact_clock_shown_shown_identity(raw: *mut c_void) -> *mut c_void;
+    fn exact_clock_shown_press(
+        raw: *mut c_void,
+        target: *const Target,
+        shown: *const c_void,
+        queued: *mut bool,
+    ) -> bool;
+    fn exact_clock_shown_run_shown(raw: *mut c_void, ran: *mut bool) -> bool;
+}
+
+#[derive(Debug, PartialEq)]
+enum RecordedInput {
+    Timer(f64),
+    Press(f64),
+}
+
+#[derive(Clone, Copy)]
+enum Dispatch {
+    Press,
+    Wake,
+    AbortedWake,
+    RetiredWake,
+}
+
+fn captured_order(dispatch: Dispatch, presses: usize) -> (Vec<RecordedInput>, Option<f64>) {
+    let abort = matches!(dispatch, Dispatch::AbortedWake);
+    let fault = if abort {
+        "    divisor = 1 / (divisor - divisor)\n"
+    } else {
+        ""
+    };
+    let plan = contract::compile(&format!(
+        r#"component App
+  state count = 0
+  state divisor = 1
+  action add
+    count = count + 1
+  action press
+    count = count + 1
+{fault}  task first mount
+    after(5, add)
+  task second mount
+    after(9, add)
+  view
+    button "Add" press=press testId="add"
+"#,
+    ))
+    .unwrap()
+    .encode();
+    let engine = E::from_plan_inputs::<false>(
+        &plan,
+        3,
+        Box::new(Measured),
+        exact_engine_interim::DEFAULT_VIEWPORT,
+        Interim::required_links(&plan).unwrap(),
+    )
+    .unwrap();
+    let mut session = Session::prepared::<true>(engine).unwrap();
+    let clock = fixture_clock(&mut session, 0.);
+    let frame = session.take().unwrap();
+    let h = frame.header;
+    let engine = session.engine().unwrap();
+    let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
+        test_id: "add".into(),
+    }) else {
+        panic!("the press target was not shown");
+    };
+    let generation = frame
+        .nodes
+        .iter()
+        .find(|n| n.node == node)
+        .unwrap()
+        .generation;
+    let before = engine.turns(0).len();
+    let raw = (&mut session as *mut SelectedSession).cast();
+    let mut queued = false;
+    let mut ran = false;
+    unsafe {
+        assert!(exact_session_acknowledge(
+            raw,
+            &Acknowledgement::new(h.session, h.revision, h.generation),
+        ));
+    }
+    let arm = (!matches!(dispatch, Dispatch::Press)).then(|| deadline(raw, clock.get()).unwrap().0);
+    if matches!(dispatch, Dispatch::RetiredWake) {
+        lend_fixture_clock(&mut session, &clock);
+    }
+    unsafe {
+        let shown = exact_clock_shown_shown_identity(raw);
+        assert!(!shown.is_null());
+        clock.set(8.);
+        let target = Target::new(h.revision, node, generation);
+        let accepted = (0..presses)
+            .all(|_| exact_clock_shown_press(raw, &target, shown, &mut queued) && queued);
+        captured::exact_shown_identity_release(shown.cast());
+        assert!(accepted, "every shown press must queue");
+    }
+    assert_eq!(session.engine().unwrap().turns(0).len(), before);
+    clock.set(10.);
+    let accepted = unsafe {
+        match arm {
+            Some(arm) => {
+                assert_eq!(arm.time.at_ms, 5.);
+                fire(raw, &arm, clock.get(), &mut ran)
+            }
+            None => exact_clock_shown_run_shown(raw, &mut ran),
+        }
+    };
+    if abort {
+        assert!(!accepted && ran, "the captured press must abort");
+        assert_eq!(
+            session.error_output(),
+            b"turn CommitRefused; inspect the engine record"
+        );
+        assert!(unsafe { exact_clock_shown_run_shown(raw, &mut ran) });
+        assert!(!ran, "the aborted drain must not leave a queued wake");
+    } else {
+        assert!(
+            accepted && ran,
+            "{}",
+            String::from_utf8_lossy(session.error_output())
+        );
+    }
+    let recorded = |turns: Vec<Turn>| {
+        turns[before..]
+            .iter()
+            .map(|turn| match &turn.cause {
+                Cause::ClockFired(firing) => {
+                    assert_eq!(turn.verdict, Verdict::Accepted, "{turn:?}");
+                    RecordedInput::Timer(
+                        firing
+                            .step
+                            .expect("the wake records its step")
+                            .scheduled_ms
+                            .expect("the wake records its scheduled time"),
+                    )
+                }
+                Cause::Event(Event::Shown { input, .. }) if **input == (Event::Press { node }) => {
+                    if abort {
+                        assert_eq!(turn.verdict, Verdict::CommitRefused);
+                        assert!(turn.writes.is_empty());
+                    } else {
+                        assert_eq!(turn.verdict, Verdict::Accepted, "{turn:?}");
+                    }
+                    RecordedInput::Press(turn.arrival.unwrap().ms())
+                }
+                other => panic!("unexpected recorded cause {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = recorded(session.engine().unwrap().turns(0));
+    let next = deadline(raw, clock.get()).map(|(arm, _)| arm);
+    if !matches!(dispatch, Dispatch::Wake) {
+        return (first, next.map(|arm| arm.time.at_ms));
+    }
+    let mut expected = vec![RecordedInput::Timer(5.)];
+    expected.extend((0..presses).map(|_| RecordedInput::Press(8.)));
+    assert_eq!(
+        first, expected,
+        "the first wake runs the earlier timer and presses only"
+    );
+    let next =
+        next.expect("the captured deadline export must report the second arm after the first wake");
+    assert_eq!(next.time.at_ms, 9.);
+    assert!(
+        next.time.at_ms <= clock.get(),
+        "the second arm is already due"
+    );
+    ran = false;
+    assert!(unsafe { fire(raw, &next, clock.get(), &mut ran) } && ran);
+    (
+        recorded(session.engine().unwrap().turns(0)),
+        deadline(raw, clock.get()).map(|(arm, _)| arm.time.at_ms),
+    )
+}
+
+#[test]
+fn the_captured_wake_orders_timers_around_the_posted_press() {
+    use RecordedInput::*;
+    for presses in [1, 16] {
+        let start = std::time::Instant::now();
+        let mut expected = vec![Timer(5.)];
+        expected.extend((0..presses).map(|_| Press(8.)));
+        expected.push(Timer(9.));
+        let observed = captured_order(Dispatch::Wake, presses);
+        assert_eq!(
+            observed,
+            (expected, None),
+            "the second wake must run the later timer and leave no deadline"
+        );
+        eprintln!("{presses} presses: {observed:?} in {:?}", start.elapsed());
+    }
+}
+
+#[test]
+fn the_captured_press_runs_earlier_due_work_without_a_wake() {
+    use RecordedInput::*;
+    assert_eq!(
+        captured_order(Dispatch::Press, 1),
+        (vec![Timer(5.), Press(8.)], Some(9.)),
+        "the press runs earlier work and leaves later work to the wake"
+    );
+}
+
+#[test]
+fn a_retired_wake_does_not_acquire_the_later_timer() {
+    use RecordedInput::*;
+    assert_eq!(
+        captured_order(Dispatch::RetiredWake, 1),
+        (vec![Timer(5.), Press(8.)], Some(9.)),
+        "a retired arm must leave the later timer to a fresh wake"
+    );
+}
+
+#[test]
+fn a_press_aborted_in_the_wake_drain_leaves_no_queued_wake() {
+    use RecordedInput::*;
+    assert_eq!(
+        captured_order(Dispatch::AbortedWake, 1),
+        (vec![Timer(5.), Press(8.)], Some(9.)),
+        "a refused drain must leave the later timer to a new wake"
+    );
 }
 
 #[test]

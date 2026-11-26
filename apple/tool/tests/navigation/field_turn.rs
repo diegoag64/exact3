@@ -1,6 +1,8 @@
 use super::*;
 #[path = "field_lifetime.rs"]
 mod field_lifetime;
+#[path = "wake_pair.rs"]
+mod wake_pair;
 #[path = "../fields/xctest.rs"]
 mod xctest;
 use xctest::run_field_xctest;
@@ -652,7 +654,7 @@ fn field_queue_settles_editor() -> Result<()> {
                 ),
                 (
                     "real-clock",
-                    vec![json!({"press":"Arm live clock", "wait-for-clock":"yes"})],
+                    vec![json!({"press":"Arm live clock", "observe-wake-pair":"yes"})],
                     "CANCEL",
                 ),
                 (
@@ -691,7 +693,10 @@ fn field_queue_settles_editor() -> Result<()> {
                             && shown_label(prior, "Order: Edit")
                             && shown_label(state, "Order: Edit, clock")
                     }
-                    "real-clock" => shown_label(state, "Order: Clock"),
+                    "real-clock" => {
+                        wake_pair::check_wake_pair(&record, &mut findings);
+                        shown_label(state, "Order: Clock")
+                    }
                     "f" => {
                         prior["editsDuringBar"].as_u64().unwrap_or(0) > 0
                             && prior["barRefusal"].is_null()

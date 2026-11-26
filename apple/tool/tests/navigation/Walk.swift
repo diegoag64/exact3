@@ -108,6 +108,23 @@ extension FrameObserver {
       {
         return true
       }
+      #if CLOCK
+        if walkNext > 0, steps[walkNext - 1]["observe-wake-pair"] != nil,
+          let before = walk[walkNext - 1]["clockWakes"] as? Int
+        {
+          let checkpoint = walkNext - 1
+          let wakes = h.wake.wakes - before
+          if wakes == 1 && walk[checkpoint]["quietWakeRevision"] == nil,
+            let snapshot = h.snapshot
+          {
+            walk[checkpoint]["quietWakeRevision"] = snapshot.header.revision
+            walk[checkpoint]["quietWakeMilliseconds"] = (CACurrentMediaTime() - walkStart) * 1000
+          }
+          if (wakes < 2 || h.acknowledgement != nil) && CACurrentMediaTime() - walkStart < 4 {
+            return true
+          }
+        }
+      #endif
       #if REPORTS
         if walk.count > 0, steps[walk.count - 1]["scroll-batch"] != nil {
           let checkpoint = walk.count - 1
@@ -199,6 +216,12 @@ extension FrameObserver {
         "labels": labels, "refusal": h.failure?.text ?? "",
         "milliseconds": (CACurrentMediaTime() - walkStart) * 1000,
       ]
+      #if CLOCK
+        if steps.contains(where: { $0["observe-wake-pair"] != nil }), let snapshot = h.snapshot {
+          reading["clockWakes"] = h.wake.wakes
+          reading["clockRevision"] = snapshot.header.revision
+        }
+      #endif
       if argument("--viewport-cover-work") != nil { reading["outlets"] = h.navigation.count }
       #if ALERTS
         reading["modal"] = controller.presentedViewController != nil
