@@ -52,7 +52,7 @@ impl Stops {
         let mut stores: BTreeMap<_, Vec<_>> = plan
             .bindings
             .iter()
-            .filter(|binding| super::length(binding))
+            .filter(super::length)
             .filter_map(|binding| match direct_read(plan, binding.expr)? {
                 (Opcode::LoadSlot, id) if !super::fixed_slot(plan, id) => Some(SlotsId(id)),
                 _ => None,

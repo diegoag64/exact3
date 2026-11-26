@@ -1,6 +1,6 @@
-use exact_runner;
+use exact_runner as runner_crate;
 
-fn verify_timer_index(_: &exact_runner::Runner<cases::ClockSource>) -> Result<(), String> {
+fn verify_timer_index(_: &runner_crate::Runner<cases::ClockSource>) -> Result<(), String> {
     Ok(())
 }
 

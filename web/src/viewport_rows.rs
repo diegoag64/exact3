@@ -604,8 +604,10 @@ mod tests {
     }
     #[test]
     fn viewport_refusals_name_the_condition_and_its_fix() {
+        type RefusalCase = (fn(&mut ResourcesRow), &'static str, &'static str);
+
         let compiled = compiled();
-        let cases: [(fn(&mut ResourcesRow), &str, &str); 7] = [
+        let cases: [RefusalCase; 7] = [
             (|r| r.args.len = 1, "arguments", "Call exactViewport()"),
             (|r| r.keep = true, "keep", "Remove keep"),
             (

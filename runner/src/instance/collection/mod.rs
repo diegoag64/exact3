@@ -68,6 +68,8 @@ fn inputs_changed(u: &Update<'_>, reads: &Reads, shift: u32, frames: &[Frame]) -
 }
 
 /// A collection's data update, through [`super::LISTS`] (LLP 1047.000 §9).
+// Keep the copied runner's explicit update inputs at this boundary.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn update_collection(
     c: &mut Collection,
     u: &mut Update<'_>,

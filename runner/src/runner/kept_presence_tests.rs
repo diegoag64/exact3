@@ -621,10 +621,11 @@ const UNLOCKS: &str = r#"component App
 "#;
 
 type Slot = Arc<Mutex<Option<Outcome>>>;
+type UnlockSession = (Runner<Unlocks>, Arc<Mutex<Vec<u64>>>, [(u64, Slot); 2]);
 
 /// A session whose `token` is locked, and its two unlocks pressed and
 /// dispatched in order: each one's ticket and reply slot.
-fn two_unlocks() -> (Runner<Unlocks>, Arc<Mutex<Vec<u64>>>, [(u64, Slot); 2]) {
+fn two_unlocks() -> UnlockSession {
     let vault = MemoryVault::default();
     vault.clone().put_plain("token", Some(b"id001")).unwrap();
     let policy = crate::grants::parse(GRANTS)

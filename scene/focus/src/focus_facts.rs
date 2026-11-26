@@ -201,12 +201,12 @@ impl FocusFacts {
             let value = InputValue::new(&node, flags);
             let attributes = prior.is_none_or(|old| old.value != value);
             let moved = prior.is_some_and(|old| old.parent != node.parent);
-            let edges = if whole || prior.is_none() {
-                Some(item.children.as_slice())
-            } else if scene_rows.contains(&id) {
-                edited_children(&prior.expect("retained row").children, &item.children, &mut work)
-            } else {
-                None
+            let edges = match prior {
+                None => Some(item.children.as_slice()),
+                Some(old) if scene_rows.contains(&id) => {
+                    edited_children(&old.children, &item.children, &mut work)
+                }
+                Some(_) => None,
             };
             if let Some(edges) = edges {
                 branches.extend(edges);

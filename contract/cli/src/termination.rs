@@ -219,7 +219,7 @@ pub(super) fn compile_file_warned(
         profile,
         Some(out),
     );
-    if result.is_ok() {
+    if let Ok(_compiled) = &result {
         let root = file.components.first().map(|root| root.span);
         let termination = |warning: &CompileError| warning.id == "lower-termination-bound";
         let needs_map = out[first..]
@@ -243,7 +243,7 @@ pub(super) fn compile_file_warned(
                         0,
                         "the termination retry constructed an arm program"
                     );
-                    assert_eq!(mapped_plan.encode(), result.as_ref().unwrap().0.encode());
+                    assert_eq!(mapped_plan.encode(), _compiled.0.encode());
                 }
                 #[cfg(not(test))]
                 let _ = mapped_plan;
@@ -271,7 +271,7 @@ mod tests {
     column gap=(flag ? 1 : 2)
       text `${range(n).map(i => range(n).map(j => i + j).length).length}`
 "#;
-        let file = contract_syntax::parse(&source).unwrap();
+        let file = contract_syntax::parse(source).unwrap();
         let mut initial = Vec::new();
         crate::compile_file_once(
             &file,
@@ -286,7 +286,7 @@ mod tests {
             .iter()
             .any(|warning| warning.id == "lower-termination-bound"
                 && warning.span == file.components[0].span));
-        let (plan, warnings) = crate::compile_warned(&source);
+        let (plan, warnings) = crate::compile_warned(source);
         plan.unwrap();
         let warning = warnings
             .iter()

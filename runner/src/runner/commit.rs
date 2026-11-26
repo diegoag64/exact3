@@ -1369,18 +1369,6 @@ impl<D: DataSource> Runner<D> {
 }
 
 #[cfg(test)]
-mod shared_rule_tests {
-    use super::*;
-    #[test]
-    fn failed_or_refused_answers_never_arm_then() {
-        let action = Some(ActionsId(0));
-        assert_eq!(mutation_then(true, true, action), action);
-        assert_eq!(mutation_then(true, false, action), None);
-        assert_eq!(mutation_then(false, true, action), None);
-    }
-}
-
-#[cfg(test)]
 impl<D: DataSource> Runner<D> {
     #[cfg(all(exact_canvas_draw, exact_native))]
     pub(crate) fn has_unpublished_row_writes(&self) -> bool {
@@ -1389,5 +1377,17 @@ impl<D: DataSource> Runner<D> {
 
     pub(crate) fn instance_for_test(&self) -> &crate::instance::Tree {
         self.tree.as_ref().expect("booted")
+    }
+}
+
+#[cfg(test)]
+mod shared_rule_tests {
+    use super::*;
+    #[test]
+    fn failed_or_refused_answers_never_arm_then() {
+        let action = Some(ActionsId(0));
+        assert_eq!(mutation_then(true, true, action), action);
+        assert_eq!(mutation_then(true, false, action), None);
+        assert_eq!(mutation_then(false, true, action), None);
     }
 }

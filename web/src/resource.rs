@@ -756,7 +756,7 @@ fn nested(
                 for (index, (arg, param)) in args.into_iter().enumerate().rev() {
                     let code = plan.arg(arg).expr;
                     let value = census.expression(plan, code, scope, &site);
-                    let value = crate::expr::event_argument(plan, &plan.param(param), code, value);
+                    let value = crate::expr::event_argument(plan, plan.param(param), code, value);
                     body = format!("((p{index})=>{{{body}}})({value});");
                 }
                 let settle_refused_edit = h.event == exact_plan::EventKind::Input

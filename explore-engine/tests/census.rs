@@ -49,7 +49,7 @@ fn sources(dir: &Path, methods: &mut Methods, added_method: bool) {
                 panic!("parse {}: {error}", path.display());
             });
             if added_method && path.file_name().unwrap() == "lib.rs" {
-                let engines: Vec<_> = file
+                let mut engines: Vec<_> = file
                     .items
                     .iter_mut()
                     .filter_map(|item| match item {
@@ -57,7 +57,9 @@ fn sources(dir: &Path, methods: &mut Methods, added_method: bool) {
                         _ => None,
                     })
                     .collect();
-                let [engine] = engines.try_into().ok().expect("one Engine declaration");
+                let [engine] = engines.as_mut_slice() else {
+                    panic!("one Engine declaration");
+                };
                 engine.items.push(syn::parse_quote!(
                     fn unmapped_for_census(&mut self);
                 ));

@@ -818,6 +818,15 @@ impl TextMeasurer for StyledMeasure {
     }
 }
 
+/// A visit's binding, and the navigation coverage read from the same entries.
+pub type GuardNavigation = (
+    Option<(u32, u32)>,
+    (
+        std::collections::BTreeSet<u32>,
+        std::collections::BTreeSet<u32>,
+    ),
+);
+
 impl Host {
     /// Follow an unchanged scene with a revision that orders a presentation effect.
     #[doc(hidden)]
@@ -864,13 +873,7 @@ impl Host {
         visit: u64,
         kernel: &Kernel,
         facts: &Facts,
-    ) -> Option<(
-        Option<(u32, u32)>,
-        (
-            std::collections::BTreeSet<u32>,
-            std::collections::BTreeSet<u32>,
-        ),
-    )> {
+    ) -> Option<GuardNavigation> {
         self.with_navigation_bindings(kernel, facts, |bindings| {
             (
                 bindings.visit_binding(visit),

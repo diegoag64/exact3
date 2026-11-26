@@ -153,10 +153,12 @@ fn ordering_schedules_match_their_recorded_traces() {
 
 #[test]
 fn probes_match_the_recorded_engine_behavior() {
+    type OrderingProbe = (&'static str, fn() -> Trace);
+
     let table = findings();
     let mut rows = rows(&table, "ordering_probe");
     let mut failures = Vec::new();
-    let probes: [(&str, fn() -> Trace); 2] = [
+    let probes: [OrderingProbe; 2] = [
         ("resize-while-ack-is-held", engine::resize_while_ack_is_held),
         (
             "reply-after-retiring-press-is-posted",

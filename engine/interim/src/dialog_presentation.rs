@@ -151,6 +151,8 @@ pub(super) trait DialogCarrier<S: Answering> {
 mod carrier;
 #[cfg(exact_native)]
 use carrier::SelectedDialogs;
+/// Runs an authored Back guard's action for a native Back.
+pub(super) type BackGuard<S> = fn(&mut Interim<S>, Publisher) -> Option<Verdict>;
 
 pub(super) struct DialogHooks<S: Answering> {
     #[cfg(exact_native)]
@@ -159,7 +161,7 @@ pub(super) struct DialogHooks<S: Answering> {
     #[cfg(exact_native)]
     popover_reader: PopoverReader,
     pub(super) back_projection: Option<GuardProjection<S>>,
-    pub(super) back: Option<fn(&mut Interim<S>, Publisher) -> Option<Verdict>>,
+    pub(super) back: Option<BackGuard<S>>,
     image_guard: Option<ImageGuard<S>>,
     published_guard: Option<PublishedGuard<S>>,
     #[cfg(exact_native)]

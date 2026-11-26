@@ -19,7 +19,10 @@ fn check_history(materialized: &[usize]) {
     assert_eq!(materialized, [0; 3], "a refusal needs only the turn count");
 }
 
-mod history_allocations {
+// The host's included copy uses this name to access the same allocator.
+use self::turn_allocations as history_allocations;
+
+mod turn_allocations {
     use super::Turn;
     use std::{
         alloc::{GlobalAlloc, Layout, System},

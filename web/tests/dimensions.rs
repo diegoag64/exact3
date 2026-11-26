@@ -1025,11 +1025,8 @@ fn generated_length_contexts() {
                 Some(result.exit_code == 0);
             if result.exit_code == 0 {
                 let document = html(dir.path());
-                if diagnostic.is_some() {
-                    failures.push(format!(
-                        "{name}: published instead of naming {}",
-                        diagnostic.unwrap()
-                    ));
+                if let Some(diagnostic) = diagnostic {
+                    failures.push(format!("{name}: published instead of naming {diagnostic}"));
                 } else {
                     accepted += 1;
                 }

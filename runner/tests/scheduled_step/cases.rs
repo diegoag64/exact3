@@ -1,4 +1,4 @@
-use super::exact_runner;
+use super::runner_crate as exact_runner;
 use super::verify_timer_index;
 use exact_kernel::{CommitReceipt, Kernel};
 use exact_plan::{builder::PlanBuilder, generated::SourcesId, Plan, Value};
@@ -52,7 +52,9 @@ fn index(runner: &Runner<ClockSource>, operation: &str) -> Result<(), String> {
     verify_timer_index(runner).map_err(|error| format!("after {operation}: {error}"))
 }
 
-fn state(r: &Runner<ClockSource>) -> (f64, Vec<(String, Option<f64>)>, Vec<Value>, u64) {
+type ScheduledState = (f64, Vec<(String, Option<f64>)>, Vec<Value>, u64);
+
+fn state(r: &Runner<ClockSource>) -> ScheduledState {
     (
         r.now_ms(),
         r.tasks(),
@@ -435,7 +437,7 @@ fn generated_on_time_horizons_match_advance() {
                 let samples = live.then(|| {
                     script(
                         &mut a,
-                        &[f64::from(deadline), f64::from(deadline), horizon, horizon],
+                        [f64::from(deadline), f64::from(deadline), horizon, horizon],
                     )
                 });
                 if live {
@@ -1130,10 +1132,13 @@ fn an_observed_wait_enters_before_its_cap_in_row_order() {
     assert_eq!(r.slot("trace"), Some(&Value::Number(122.0)));
 }
 
-fn script(runner: &mut Runner<ClockSource>, samples: &[f64]) -> Rc<RefCell<Vec<f64>>> {
+fn script<const N: usize>(
+    runner: &mut Runner<ClockSource>,
+    samples: [f64; N],
+) -> Rc<RefCell<Vec<f64>>> {
     let reads = Rc::new(RefCell::new(Vec::new()));
     let recorded = reads.clone();
-    let mut samples = samples.to_vec().into_iter();
+    let mut samples = samples.into_iter();
     runner.set_live_clock(Some(Box::new(move || {
         let sample = samples.next().expect("unexpected live clock read");
         recorded.borrow_mut().push(sample);
@@ -1159,7 +1164,7 @@ pub(super) fn live_rekey(
         "  action tick\n    revision = revision + 1\n    seen = performanceNow()",
         "${revision}",
     ));
-    let reads = script(&mut runner, &[start, end]);
+    let reads = script(&mut runner, [start, end]);
     setup(&mut runner);
     let fired = runner.advance_one_timed(cutoff);
     assert!(fired.error.is_none(), "{:?}", fired.error);
@@ -1238,7 +1243,7 @@ fn a_refused_keyed_repeat_keeps_its_next_beat() {
         "  state valid = 1\n  action bad\n    revision = revision + 1\n    valid = 0",
         "    column\n      for item in range(1 / valid) key=item\n        text `valid`",
     ));
-    let reads = script(&mut runner, &[15.0, 20.0]);
+    let reads = script(&mut runner, [15.0, 20.0]);
     let fired = runner.advance_one_timed(20.0);
     assert!(fired.error.is_some());
     assert!(fired.receipts.is_empty());
@@ -1279,7 +1284,7 @@ fn presented_frames_and_native_fires_update_their_rows() {
         .unwrap();
     index(&runner, "rejecting a stale native fire").unwrap();
     assert!(stale.receipts.is_empty());
-    assert_eq!(runner.native_timers(), [timer.clone()]);
+    assert_eq!(runner.native_timers(), std::slice::from_ref(&timer));
     let fired = runner
         .fire_native_timer(&scope, timer.index, timer.generation, 10.0)
         .unwrap();

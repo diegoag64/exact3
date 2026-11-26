@@ -272,6 +272,8 @@ impl<S: Answering> Interim<S> {
     ///     let _ = engine.restore_posted(events);
     /// }
     /// ```
+    // A refused transfer is handed back whole, by value, so refusal allocates nothing.
+    #[allow(clippy::result_large_err, clippy::type_complexity)]
     pub fn restore_posted(
         &mut self,
         mut transfer: PostedTransfer<Stamp<S>, Shown<S>>,

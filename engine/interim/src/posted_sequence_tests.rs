@@ -90,10 +90,13 @@ enum ResultOf {
     Done,
 }
 
+type ArmDeadline<S> = fn(&mut Interim<S>) -> Option<ArmedDeadline>;
+type WakeDeadline<S> = fn(&mut Interim<S>, ArmedDeadline, f64) -> Verdict;
+
 struct Endpoints<S: Answering> {
     capture: Option<fn(&mut Interim<S>) -> ShownIdentity>,
-    arm: Option<fn(&mut Interim<S>) -> Option<ArmedDeadline>>,
-    wake: Option<fn(&mut Interim<S>, ArmedDeadline, f64) -> Verdict>,
+    arm: Option<ArmDeadline<S>>,
+    wake: Option<WakeDeadline<S>>,
 }
 
 impl<S: Answering> Default for Endpoints<S> {
@@ -115,6 +118,8 @@ struct Admission {
     wake: bool,
 }
 
+type HeldTransfer<S> = (PostedTransfer<Stamp<S>, Shown<S>>, VecDeque<Admission>);
+
 struct Case<S: Answering> {
     engine: Interim<S>,
     app: std::rc::Rc<Compiled>,
@@ -125,7 +130,7 @@ struct Case<S: Answering> {
     field_policy: fn(&mut Interim<S>),
     native: bool,
     expected: VecDeque<Admission>,
-    held: Option<(PostedTransfer<Stamp<S>, Shown<S>>, VecDeque<Admission>)>,
+    held: Option<HeldTransfer<S>>,
     legacy: Option<VecDeque<Event>>,
     // The legacy deque changed length and the next typed operation must restamp it.
     legacy_stamps: Option<Vec<Option<f64>>>,
@@ -481,7 +486,7 @@ where
             Empty => result = ResultOf::Yes(self.engine.posted_is_empty()),
             Field => {
                 let mut target = self.targets[1];
-                if self.at as u64 % 2 == 0 {
+                if (self.at as u64).is_multiple_of(2) {
                     target.generation += 1;
                 }
                 result = ResultOf::Yes(self.engine.posted_field_edit(target));

@@ -31,11 +31,7 @@ enum Flight {
 
 impl Flight {
     fn taken(self) -> bool {
-        match self {
-            Self::PlainTaken => true,
-            Self::CompanionTaken => true,
-            _ => false,
-        }
+        matches!(self, Self::PlainTaken | Self::CompanionTaken)
     }
 
     fn settled(self) -> Self {

@@ -82,6 +82,8 @@ impl Snapshot {
         )
     }
 
+    // The comparison counter a native test passes shares the rows' lifetime.
+    #[cfg_attr(not(all(test, exact_native)), allow(clippy::needless_lifetimes))]
     fn ordered_entries<'a>(
         &'a self,
         #[cfg(all(test, exact_native))] (comparisons, seed_heap): (

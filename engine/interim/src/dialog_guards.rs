@@ -54,9 +54,12 @@ pub(super) fn next_with_back_guard<S: Answering>(
     )
 }
 
+/// Whether one node covers another, read from the settled entries.
+type Covers<'a> = &'a dyn Fn(u32, u32) -> bool;
+
 pub(super) fn project_image_guard<S: Answering>(
     engine: &Interim<S>,
-    publish: &mut dyn FnMut(Option<&dyn Fn(u32, u32) -> bool>),
+    publish: &mut dyn FnMut(Option<Covers<'_>>),
 ) {
     let runner = engine
         .runner

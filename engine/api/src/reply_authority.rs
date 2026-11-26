@@ -118,6 +118,18 @@ impl ReplyEpoch {
     }
 }
 
+impl ReplyStamp {
+    /// A construction identity in the scene wire's generation range. One is
+    /// reserved for scene producers that have no construction-scoped effects.
+    #[doc(hidden)]
+    pub fn scene_generation(self) -> Result<u32, String> {
+        u32::try_from(self.0.get())
+            .ok()
+            .and_then(|serial| serial.checked_add(1))
+            .ok_or_else(|| "scene construction generations exhausted; restart the process".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,17 +257,5 @@ mod tests {
             assert!(within_bound(check(current, false)));
             assert!(!within_bound(check(current, true)));
         }
-    }
-}
-
-impl ReplyStamp {
-    /// A construction identity in the scene wire's generation range. One is
-    /// reserved for scene producers that have no construction-scoped effects.
-    #[doc(hidden)]
-    pub fn scene_generation(self) -> Result<u32, String> {
-        u32::try_from(self.0.get())
-            .ok()
-            .and_then(|serial| serial.checked_add(1))
-            .ok_or_else(|| "scene construction generations exhausted; restart the process".into())
     }
 }

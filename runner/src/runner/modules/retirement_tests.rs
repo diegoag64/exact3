@@ -97,7 +97,7 @@ pub fn run() {
     assert!(runner.device_holds().is_empty());
 
     runner.act("scan", vec![]).unwrap();
-    let [first] = runner.take_requests().try_into().ok().expect("one request");
+    let [first] = runner.take_requests().try_into().expect("one request");
     let Dispatch::Run(Work::Later(work)) = runner.native_work(&first.request) else {
         panic!("the declared send waits for a value");
     };
@@ -123,11 +123,7 @@ pub fn run() {
     assert!(events.lock().unwrap().is_empty());
 
     runner.act("scan", vec![]).unwrap();
-    let [replacement] = runner
-        .take_requests()
-        .try_into()
-        .ok()
-        .expect("one replacement");
+    let [replacement] = runner.take_requests().try_into().expect("one replacement");
     assert_ne!(first.ticket, replacement.ticket);
     assert!(!runner.holds(first.ticket));
     assert!(runner.holds(replacement.ticket));
