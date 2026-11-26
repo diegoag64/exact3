@@ -21,7 +21,7 @@ pub mod schedule;
 
 use exact_game_core::math::Vec3;
 use exact_game_core::*;
-use exact_game_input::{AxisConfig, Bindings};
+use exact_game_input::{AxisConfig, Bindings, Composite};
 
 pub use farm::{Farm, Plots, Shop, MAX_AWAY};
 pub use garden::{Bagged, Census, Fruit, Plant, Sky, Weather};
@@ -149,7 +149,7 @@ pub fn bindings() -> Bindings {
     let mut bindings = Bindings::new();
     let axis = AxisConfig::new(0.0, 1.0).expect("the unit axis is valid");
     bindings
-        .bind_composite(Player(0), "move", ["KeyW", "KeyS", "KeyA", "KeyD"], axis)
+        .bind_composite(Player(0), "move", Composite::wasd(), axis)
         .expect("the walking keys are distinct");
     for (action, key) in [
         ("act", "KeyE"),

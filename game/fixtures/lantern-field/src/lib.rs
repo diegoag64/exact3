@@ -10,7 +10,7 @@ use exact_game_camera::{Bounds, Follow};
 use exact_game_collide::{self as collide, Collider, Shape as ColliderShape};
 use exact_game_core::math::{Pose, Vec2, Vec3};
 use exact_game_core::*;
-use exact_game_input::{AxisConfig, Bindings};
+use exact_game_input::{AxisConfig, Bindings, Composite};
 use exact_game_physics_kinematic::{self as kinematic, touching, Character};
 use exact_game_post::{Post, ViewPost, Vignette};
 use exact_game_render_core::Place;
@@ -189,7 +189,7 @@ pub fn bindings() -> Bindings {
     let mut bindings = Bindings::new();
     let axis = AxisConfig::new(0.0, 1.0).expect("the documented unit axis is valid");
     bindings
-        .bind_composite(Player(0), "move", ["KeyA", "KeyD", "KeyS", "KeyW"], axis)
+        .bind_composite(Player(0), "move", Composite::wasd(), axis)
         .expect("keyboard move controls are distinct");
     bindings
         .bind_action(Player(0), "ring", "Space")

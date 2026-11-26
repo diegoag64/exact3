@@ -1,6 +1,7 @@
 use exact_game_core::{data, InputEvent, InputKind, Player, Tick, Transform};
 #[cfg(debug_assertions)]
 use exact_game_core::{Settings, Size, View, ViewId};
+use exact_game_input::{ConnectionId, Device, Hub, RawEvent};
 #[cfg(debug_assertions)]
 use exact_game_lantern_field::sprites;
 #[cfg(debug_assertions)]
@@ -43,10 +44,40 @@ fn acceptance_scenarios_pass_and_each_seed_is_refused() {
 }
 
 #[test]
-fn bindings_cover_keyboard_move_and_pointer_ring() {
-    let table = bindings();
-    assert!(table.to_text().contains("move"));
-    assert!(table.to_text().contains("ring"));
+fn physical_wasd_axes_move_the_keeper_in_their_named_directions() {
+    for (code, axis) in [
+        ("KeyW", [0.0, 1.0]),
+        ("KeyA", [-1.0, 0.0]),
+        ("KeyS", [0.0, -1.0]),
+        ("KeyD", [1.0, 0.0]),
+    ] {
+        let mut hub = Hub::new(bindings());
+        let keyboard = ConnectionId(1);
+        hub.join(keyboard, Device::keyboard("test"), Some(Player(0)), Tick(0))
+            .unwrap();
+        let [event] = hub
+            .raw(
+                keyboard,
+                RawEvent::Key {
+                    code: code.into(),
+                    down: true,
+                },
+                Tick(0),
+            )
+            .try_into()
+            .unwrap();
+        assert_eq!(event.kind, InputKind::Axis("move".into(), axis));
+        let mut sim = start(Args::default(), 64);
+        sim.input(event).unwrap();
+        sim.step(1);
+        let world = sim.world();
+        let keeper = world.query::<&Keeper>().iter().next().unwrap().0;
+        let point = world.require::<Transform>(keeper).0.translation;
+        assert!(
+            point.x * axis[0] + point.y * axis[1] > 0.0,
+            "{code} moved to {point:?}"
+        );
+    }
 }
 
 #[test]

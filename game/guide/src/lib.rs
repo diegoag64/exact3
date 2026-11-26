@@ -216,13 +216,13 @@ fn guide_tick(world: &mut World, input: &Input, args: &GuideArgs) {
 // guide:determinism:end
 
 // guide:input
-use exact_game_input::{AxisConfig, Bindings};
+use exact_game_input::{AxisConfig, Bindings, Composite};
 
 pub fn bindings() -> Bindings {
     let mut bindings = Bindings::new();
     let axis = AxisConfig::new(0.0, 1.0).unwrap();
     bindings
-        .bind_composite(Player(0), "move", ["KeyA", "KeyD", "KeyS", "KeyW"], axis)
+        .bind_composite(Player(0), "move", Composite::wasd(), axis)
         .unwrap();
     bindings.bind_action(Player(0), "chime", "Space").unwrap();
     bindings
@@ -831,8 +831,9 @@ mod tests {
     };
     use exact_game_core::{
         data, Delivery, Identity, InputEvent, InputKind, Player, Pointer, PointerPhase, Policy,
-        Settings, Sim, Size, Tick, View, ViewId,
+        Settings, Sim, Size, Tick, Transform, View, ViewId,
     };
+    use exact_game_input::{ConnectionId, Device, Hub, RawEvent};
 
     const GUIDE: &str = include_str!("../../GUIDE.md");
     const SOURCE: &str = include_str!("lib.rs");
@@ -867,7 +868,41 @@ mod tests {
 
     #[test]
     fn guide_game_runs_end_to_end() {
-        assert!(bindings().to_text().contains("chime"));
+        for (code, axis) in [
+            ("KeyW", [0.0, 1.0]),
+            ("KeyA", [-1.0, 0.0]),
+            ("KeyS", [0.0, -1.0]),
+            ("KeyD", [1.0, 0.0]),
+        ] {
+            let mut hub = Hub::new(bindings());
+            let keyboard = ConnectionId(1);
+            hub.join(keyboard, Device::keyboard("test"), Some(Player(0)), Tick(0))
+                .unwrap();
+            let [event] = hub
+                .raw(
+                    keyboard,
+                    RawEvent::Key {
+                        code: code.into(),
+                        down: true,
+                    },
+                    Tick(0),
+                )
+                .try_into()
+                .unwrap();
+            assert_eq!(event.kind, InputKind::Axis("move".into(), axis));
+            let mut moved =
+                Sim::new::<super::GuideGame>(GuideArgs::default(), 11, Identity::default())
+                    .unwrap();
+            moved.input(event).unwrap();
+            moved.step(1);
+            let world = moved.world();
+            let entity = world.query::<&super::Actor>().iter().next().unwrap().0;
+            let point = world.require::<Transform>(entity).0.translation;
+            assert!(
+                point.x * axis[0] + point.y * axis[1] > 0.0,
+                "{code} moved to {point:?}"
+            );
+        }
         exercise_state_boundaries();
         scenario().run::<super::GuideGame>().assert();
         #[cfg(debug_assertions)]

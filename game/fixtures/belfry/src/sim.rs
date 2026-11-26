@@ -8,7 +8,7 @@ use exact_game_clips::{self as clips, Clip, Key, Kind, Library, Mode, Playing};
 use exact_game_collide::{self as collide, Collider, Shape as ColliderShape};
 use exact_game_core::math::{sqrt, Pose, Vec2, Vec3};
 use exact_game_core::*;
-use exact_game_input::{AxisConfig, Bindings};
+use exact_game_input::{AxisConfig, Bindings, Composite};
 use exact_game_physics_kinematic::{self as kinematic, touching, Character};
 use exact_game_spatial::Grid;
 use exact_game_tiles::{self as tiles, Obstacles};
@@ -183,7 +183,7 @@ pub fn at(x: f32, y: f32) -> Pose {
 pub fn bindings() -> Bindings {
     let mut b = Bindings::new();
     let axis = AxisConfig::new(0.0, 1.0).expect("valid axis config");
-    b.bind_composite(Player(0), "move", ["KeyA", "KeyD", "KeyS", "KeyW"], axis)
+    b.bind_composite(Player(0), "move", Composite::wasd(), axis)
         .expect("move keys");
     b.bind_action(Player(0), "left", "ArrowLeft").expect("left");
     b.bind_action(Player(0), "right", "ArrowRight")

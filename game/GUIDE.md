@@ -258,13 +258,13 @@ Read raw contacts beside actions and axes with `input.player(player).pointers()`
 `.pause("paused")` names a boolean field of `Args`. While true, ticks do not run; held releases still land, output waits, and no tick backlog accumulates.
 
 ```rust
-use exact_game_input::{AxisConfig, Bindings};
+use exact_game_input::{AxisConfig, Bindings, Composite};
 
 pub fn bindings() -> Bindings {
     let mut bindings = Bindings::new();
     let axis = AxisConfig::new(0.0, 1.0).unwrap();
     bindings
-        .bind_composite(Player(0), "move", ["KeyA", "KeyD", "KeyS", "KeyW"], axis)
+        .bind_composite(Player(0), "move", Composite::wasd(), axis)
         .unwrap();
     bindings.bind_action(Player(0), "chime", "Space").unwrap();
     bindings

@@ -1,6 +1,49 @@
-use exact_game_belfry::{add_producers, Belfry, BelfryArgs, Climber, PhaseState, RunState};
+use exact_game_belfry::{
+    add_producers, bindings, Belfry, BelfryArgs, Climber, PhaseState, RunState,
+};
 use exact_game_core::*;
+use exact_game_input::{ConnectionId, Device, Hub, RawEvent};
 use exact_game_render_core::Renderer;
+
+#[test]
+fn physical_wasd_axes_move_the_climber_in_their_named_directions() {
+    for (code, axis) in [
+        ("KeyW", [0.0, 1.0]),
+        ("KeyA", [-1.0, 0.0]),
+        ("KeyS", [0.0, -1.0]),
+        ("KeyD", [1.0, 0.0]),
+    ] {
+        let mut sim = Sim::new::<Belfry>(BelfryArgs::default(), 11, Identity::default()).unwrap();
+        if code != "KeyS" {
+            sim.step(30);
+        }
+        let mut hub = Hub::new(bindings());
+        let keyboard = ConnectionId(1);
+        hub.join(keyboard, Device::keyboard("test"), Some(Player(0)), Tick(0))
+            .unwrap();
+        let [event] = hub
+            .raw(
+                keyboard,
+                RawEvent::Key {
+                    code: code.into(),
+                    down: true,
+                },
+                sim.tick(),
+            )
+            .try_into()
+            .unwrap();
+        assert_eq!(event.kind, InputKind::Axis("move".into(), axis));
+        let entity = sim.world().query::<&Climber>().iter().next().unwrap().0;
+        let before = sim.world().require::<Transform>(entity).0.translation;
+        sim.input(event).unwrap();
+        sim.step(1);
+        let after = sim.world().require::<Transform>(entity).0.translation;
+        assert!(
+            (after.x - before.x) * axis[0] + (after.y - before.y) * axis[1] > 0.0,
+            "{code}: {before:?} -> {after:?}"
+        );
+    }
+}
 
 #[test]
 fn first_tick_and_picture() {

@@ -4,6 +4,8 @@
 
 mod support;
 
+use exact_game_core::{InputKind, Player, Tick};
+use exact_game_input::{ConnectionId, Device, Hub, RawEvent};
 use exact_game_plant_life::*;
 use support::*;
 
@@ -56,6 +58,41 @@ fn a_walk_from_rest_speeds_up_and_brakes_as_the_rule_states() {
         assert!(
             (stopped - expected).abs() < 1e-4,
             "released after {n} ticks the gardener stops {stopped} m east, not {expected}"
+        );
+    }
+}
+
+#[test]
+fn physical_wasd_axes_move_the_gardener_in_their_named_directions() {
+    for (code, axis) in [
+        ("KeyW", [0.0, 1.0]),
+        ("KeyA", [-1.0, 0.0]),
+        ("KeyS", [0.0, -1.0]),
+        ("KeyD", [1.0, 0.0]),
+    ] {
+        let mut hub = Hub::new(bindings());
+        let keyboard = ConnectionId(1);
+        hub.join(keyboard, Device::keyboard("test"), Some(Player(0)), Tick(0))
+            .unwrap();
+        let [event] = hub
+            .raw(
+                keyboard,
+                RawEvent::Key {
+                    code: code.into(),
+                    down: true,
+                },
+                Tick(0),
+            )
+            .try_into()
+            .unwrap();
+        assert_eq!(event.kind, InputKind::Axis("move".into(), axis));
+        let mut garden = Garden::new(7);
+        garden.sim.input(event).unwrap();
+        garden.step(1);
+        let point = garden.position();
+        assert!(
+            point.x * axis[0] - point.z * axis[1] > 0.0,
+            "{code}: {point:?}"
         );
     }
 }

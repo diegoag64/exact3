@@ -14,7 +14,7 @@ mod hub;
 mod index;
 mod refusal;
 
-pub use bindings::{AxisConfig, BindingError, Bindings, BindingsFault};
+pub use bindings::{AxisConfig, BindingError, Bindings, BindingsFault, Composite};
 pub use control::{
     AxisSource, CompositeKeys, ConnectionId, Control, Device, DeviceKind, GamepadAxis,
     GamepadButton, PointerButton, Prompt, RawEvent,

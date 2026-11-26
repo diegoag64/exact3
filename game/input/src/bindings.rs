@@ -18,6 +18,14 @@ pub struct AxisConfig {
     /// Nonzero, finite, in [-1024, 1024].
     pub scale: f32,
 }
+/// Named four-key composite layouts in `[up, down, left, right]` order.
+pub struct Composite;
+impl Composite {
+    /// The conventional W, S, A and D directional keys.
+    pub const fn wasd() -> [&'static str; 4] {
+        ["KeyW", "KeyS", "KeyA", "KeyD"]
+    }
+}
 impl Default for AxisConfig {
     fn default() -> Self {
         Self::new(0.0, 1.0).expect("default axis config is valid")
@@ -338,6 +346,7 @@ impl Bindings {
         let src = AxisSource::parse(s).ok_or_else(|| BindingError::UnknownControl(s.into()))?;
         self.insert(Entry(p, a.into(), EntryKind::Axis(src, cfg)))
     }
+    /// Binds four digital keys in `[up, down, left, right]` order to a two-dimensional axis.
     pub fn bind_composite(
         &mut self,
         p: Player,
