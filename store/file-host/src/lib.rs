@@ -99,7 +99,7 @@ impl Directory {
         let engine = self.engine(&disk)?;
         disk.create(0)?;
         disk.create(1)?;
-        let manifests = exact_store_web::native::runs::opening(engine.read_manifests(dir)?, &disk);
+        let manifests = exact_store_web::native::runs::opening(engine.read_manifests(dir)?, &disk)?;
         if let Some(first) = manifests.first_log() {
             disk.create(first)?;
         }

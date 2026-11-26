@@ -9,6 +9,7 @@ use crate::rows::Rows;
 use crate::run::{Cursor, Run as Image, HELD};
 use exact_store_api::{Bound, Range, Refusal, Value};
 use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::ops::RangeBounds;
 use std::rc::Rc;
@@ -264,7 +265,7 @@ impl Parts {
 
     pub(crate) fn range(
         &self,
-        files: &mut (impl FileLayer + super::RunFiles),
+        files: &RefCell<impl FileLayer + super::RunFiles>,
         memory: [&Rows; 2],
         mut range: Range<'_>,
         visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
@@ -273,16 +274,23 @@ impl Parts {
             return Ok(());
         }
         let bounds = (range.lo, range.hi);
-        let mut sources = Vec::with_capacity(self.list.len());
-        for at in 0..self.list.len() {
-            let parts = self.load(files, at)?;
-            sources.push(Chain::new(parts, bounds, range.reverse, true, 0));
-        }
+        let mut sources = {
+            let mut files = files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
+            let mut sources = Vec::with_capacity(self.list.len());
+            for at in 0..self.list.len() {
+                let parts = self.load(&mut *files, at)?;
+                sources.push(Chain::new(parts, bounds, range.reverse, true, 0));
+            }
+            sources
+        };
         let mut live = edits(memory[0], range).peekable();
         let mut frozen = edits(memory[1], range).peekable();
         while range.limit > 0 {
-            for chain in &mut sources {
-                chain.fill(self, files, bounds)?;
+            {
+                let mut files = files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
+                for chain in &mut sources {
+                    chain.fill(self, &mut *files, bounds)?;
+                }
             }
             let mut entries = vec![live.peek().copied(), frozen.peek().copied()];
             entries.extend(sources.iter().map(Chain::entry));

@@ -58,13 +58,20 @@ pub struct Layout {
 
 /// The manifests an open reads, with the first commit its logs hold taken from the root
 /// slot where the host gives a layout, so the open checks each log against it.
-pub fn opening(mut manifests: crate::Manifests, files: &impl RunFiles) -> crate::Manifests {
+pub fn opening(
+    mut manifests: crate::Manifests,
+    files: &impl RunFiles,
+) -> Result<crate::Manifests, Refusal> {
     if let (Some(layout), Some((_, state))) = (files.layout(), &mut manifests.0) {
+        let first = layout
+            .commit
+            .checked_add(1)
+            .ok_or_else(|| damage("native root commit is at maximum"))?;
         if state.runs().next().is_none() {
-            state.first = layout.commit + 1;
+            state.first = first;
         }
     }
-    manifests
+    Ok(manifests)
 }
 
 /// What the native host gives the part layout beside its files.
@@ -426,13 +433,8 @@ impl<F: FileLayer + FileInventory + RunFiles> Store for Native<F> {
         let Some(parts) = &self.parts else {
             return self.store.range(range, visit);
         };
-        let mut files = self
-            .store
-            .files
-            .try_borrow_mut()
-            .map_err(|_| Refusal::Busy)?;
         let memory = [&self.store.rows, &self.store.frozen];
-        parts.range(&mut *files, memory, range, visit)
+        parts.range(&self.store.files, memory, range, visit)
     }
 
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {

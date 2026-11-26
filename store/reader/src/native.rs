@@ -69,6 +69,9 @@ fn decode(partition: u128, selector: &[u8], files: &Image) -> Result<Outcome, Ou
     if roots.last().is_some_and(|b| b[32..40] == root[32..40]) || root[16..32] != selector[32..48] {
         return refuse(Rule::Manifest);
     }
+    if u64_at(root, 88) == Some(u64::MAX) {
+        return refuse(Rule::Sequence);
+    }
     let manifest = common(
         file(&format!("m{}", u64_at(root, 40).unwrap()))?.clone(),
         MANIFEST,
@@ -590,9 +593,12 @@ fn parted(root: &[u8], selector: &[u8], m: &Manifest, files: &Image) -> Result<O
     for (index, n) in logs.iter().enumerate() {
         let bytes = &virtual_files[n];
         check_header(bytes, LOG)?;
+        let first = last_commit
+            .checked_add(1)
+            .ok_or(Outcome::CannotRecover(Rule::Sequence))?;
         let (log_epoch, last) = log(
             bytes,
-            last_commit + 1,
+            first,
             false,
             index + 1 < logs.len(),
             &mut rows,
