@@ -601,3 +601,5 @@
 {"command":"cargo test --release -p exact-store-file-host --features observe --test comparison -- compare 1 1000","seconds":5.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --release -p exact-store-file-host --features observe --test comparison -- read-law","seconds":180.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-plant-life -- --skip a_played_garden_grows_from_empty_to_expanded --skip seeded_stride_outside_the_save_is_refused","seconds":0.904,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-store-file-host --features observe --test collection -- sync_reading::first_sync_hourly --exact --ignored --nocapture","seconds":499.58,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-store-file-host --test collection first_sync -- --nocapture","seconds":1.152,"build_seconds":0.0,"evidence":"apportioned"}
