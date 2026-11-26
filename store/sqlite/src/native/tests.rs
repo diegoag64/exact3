@@ -1,6 +1,8 @@
 use super::*;
 use exact_store_api::Operation;
 
+mod exclusive;
+
 fn put(key: u8, value: Vec<u8>) -> Operation {
     Operation::Put(vec![key], value)
 }
@@ -490,8 +492,10 @@ fn seeded_refusals_preserve_retry_and_host_failure() {
 fn seeded_interrupted_open_discards_staging_file() {
     const DIRECTORY: &str = "EXACT_STORE_INTERRUPTED_DIR";
     const STAGE: &str = "EXACT_STORE_INTERRUPTED_STAGE";
+    const EXCLUSIVE: &str = "EXACT_STORE_INTERRUPTED_EXCLUSIVE";
     if let (Some(dir), Ok(stop)) = (std::env::var_os(DIRECTORY), std::env::var(STAGE)) {
-        let _ = open(Path::new(&dir), 9, |stage| {
+        let exclusive = std::env::var_os(EXCLUSIVE).unwrap() == "yes";
+        let _ = open(Path::new(&dir), 9, exclusive, |stage| {
             if stage == stop {
                 std::process::exit(42);
             }
@@ -499,7 +503,11 @@ fn seeded_interrupted_open_discards_staging_file() {
         panic!("open did not reach the requested stop {stop}");
     }
 
-    for stage in ["created", "uncommitted", "committed", "closed", "renamed"] {
+    let stages = ["created", "uncommitted", "committed", "closed", "renamed"];
+    for (exclusive, stage) in [false, true]
+        .into_iter()
+        .flat_map(|exclusive| stages.map(|stage| (exclusive, stage)))
+    {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
@@ -509,6 +517,7 @@ fn seeded_interrupted_open_discards_staging_file() {
             ])
             .env(DIRECTORY, dir)
             .env(STAGE, stage)
+            .env(EXCLUSIVE, if exclusive { "yes" } else { "no" })
             .output()
             .unwrap();
         assert_eq!(status.status.code(), Some(42), "{stage}: {status:?}");
@@ -517,7 +526,7 @@ fn seeded_interrupted_open_discards_staging_file() {
             assert!(!dir.join(sidecar).exists(), "{stage}: {sidecar}");
         }
         let epoch = if stage == "renamed" { 9 } else { 1 };
-        let store = SqliteDirectory.open(dir, epoch).unwrap();
+        let store = exclusive::open_mode(exclusive, dir, epoch).unwrap();
         assert_eq!(store.get(&[1]), Ok(None));
         SqliteDirectory.close(store).unwrap();
         for name in STAGED {
@@ -539,7 +548,7 @@ fn seeded_interrupted_open_discards_staging_file() {
 fn seeded_concurrent_creation_is_busy_before_publication() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let store = open(dir, 1, |stage| {
+    let store = open(dir, 1, false, |stage| {
         assert_eq!(
             SqliteDirectory.open(dir, 2).err(),
             Some(Refusal::Busy),
@@ -593,8 +602,10 @@ fn killed_writer_keeps_the_acknowledged_batches() {
 
     const DIRECTORY: &str = "EXACT_STORE_CHILD_DIR";
     const RELAXED: &str = "EXACT_STORE_CHILD_RELAXED";
+    const EXCLUSIVE: &str = "EXACT_STORE_CHILD_EXCLUSIVE";
     if let Some(dir) = std::env::var_os(DIRECTORY) {
-        let mut store = SqliteDirectory.open(Path::new(&dir), 1).unwrap();
+        let exclusive = std::env::var_os(EXCLUSIVE).unwrap() == "yes";
+        let mut store = exclusive::open_mode(exclusive, Path::new(&dir), 1).unwrap();
         if std::env::var_os(RELAXED).unwrap() == "yes" {
             for key in [1, 2] {
                 store
@@ -613,7 +624,7 @@ fn killed_writer_keeps_the_acknowledged_batches() {
         io::stdin().read_exact(&mut byte).unwrap();
         panic!("writer was not killed");
     }
-    for relaxed in [false, true] {
+    for (relaxed, exclusive) in [(false, false), (true, false), (false, true), (true, true)] {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let mut child = Command::new(std::env::current_exe().unwrap())
@@ -624,6 +635,7 @@ fn killed_writer_keeps_the_acknowledged_batches() {
             ])
             .env(DIRECTORY, dir)
             .env(RELAXED, if relaxed { "yes" } else { "no" })
+            .env(EXCLUSIVE, if exclusive { "yes" } else { "no" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -631,10 +643,24 @@ fn killed_writer_keeps_the_acknowledged_batches() {
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let acknowledged = lines.any(|line| line.unwrap() == "store-acknowledged");
         let refused = SqliteDirectory.destroy(dir);
+        let exclusive_open = exclusive::open_mode(true, dir, 1).map(drop);
+        let shared_open = exclusive.then(|| exclusive::open_mode(false, dir, 1).map(drop));
         let killed = child.kill();
         let status = child.wait().unwrap();
         assert!(acknowledged);
         assert_eq!(refused, Err(Refusal::Busy));
+        assert_eq!(
+            exclusive_open,
+            Err(Refusal::Busy),
+            "exclusive contender opened beside a child writer"
+        );
+        if let Some(shared_open) = shared_open {
+            assert_eq!(
+                shared_open,
+                Err(Refusal::Busy),
+                "shared contender opened beside an exclusive child writer"
+            );
+        }
         killed.unwrap();
         assert!(!status.success());
         #[cfg(unix)]
@@ -643,7 +669,7 @@ fn killed_writer_keeps_the_acknowledged_batches() {
             assert_eq!(status.signal(), Some(9));
         }
         assert!(file_bytes(dir, WAL).unwrap() > WAL_HEADER);
-        let store = SqliteDirectory.open(dir, 1).unwrap();
+        let store = exclusive::open_mode(true, dir, 1).unwrap();
         assert_eq!(
             store.get_many(&[&[1], &[2], &[3], &[4]]).unwrap(),
             [
@@ -1007,7 +1033,7 @@ fn seeded_destroy_during_staged_open_is_busy() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let destroyed = std::cell::Cell::new(None);
-    let mut store = open(dir, 1, |stage| {
+    let mut store = open(dir, 1, false, |stage| {
         if stage == "committed" {
             // This callback runs after the staged commit and before the rename.
             destroyed.set(Some(SqliteDirectory.destroy(dir)));
@@ -1129,7 +1155,7 @@ fn seeded_nested_open_syncs_each_new_directory_into_its_parent() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("outer/inner/store");
     let syncs = std::cell::Cell::new(0);
-    let mut store = open(&dir, 1, |stage| {
+    let mut store = open(&dir, 1, false, |stage| {
         if stage == "parent synced" {
             syncs.set(syncs.get() + 1);
         }

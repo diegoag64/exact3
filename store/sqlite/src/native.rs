@@ -38,22 +38,32 @@ const PASSIVE: &str = "PRAGMA wal_checkpoint(PASSIVE)";
 const TRUNCATE: &str = "PRAGMA wal_checkpoint(TRUNCATE)";
 
 pub struct Sqlite {
+    // Drop the database before releasing the directory lease.
     db: Connection,
     epoch: Epoch,
     durability: Durability,
     failure: Option<Refusal>,
     wal_limit: u64,
     dir: PathBuf,
+    exclusive: bool,
     lease: File,
 }
 
 pub struct SqliteDirectory;
 
+impl SqliteDirectory {
+    /// Opens a store as the sole handle to its directory.
+    /// Returns Busy while any other handle holds the directory lease.
+    pub fn open_exclusive(dir: &Path, epoch: Epoch) -> Result<Sqlite, Refusal> {
+        open(dir, epoch, true, |_| {})
+    }
+}
+
 impl StoreDirectory for SqliteDirectory {
     type Handle = Sqlite;
 
     fn open(&self, dir: &Path, epoch: Epoch) -> Result<Sqlite, Refusal> {
-        open(dir, epoch, |_| {})
+        open(dir, epoch, false, |_| {})
     }
 
     fn close(&self, store: Sqlite) -> Result<(), Refusal> {
@@ -90,7 +100,12 @@ fn leave_wal(path: &Path) -> Result<(), Refusal> {
     set_journal(&db, "PRAGMA journal_mode=DELETE", "delete").and_then(|()| close(db))
 }
 
-fn open(dir: &Path, epoch: Epoch, stage: impl Fn(&str)) -> Result<Sqlite, Refusal> {
+fn open(
+    dir: &Path,
+    epoch: Epoch,
+    exclusive: bool,
+    stage: impl Fn(&str),
+) -> Result<Sqlite, Refusal> {
     fs::create_dir_all(dir).map_err(io_refusal)?;
     let path = dir.join(FILE);
     let lease = open_lease(dir).map_err(io_refusal)?;
@@ -117,13 +132,19 @@ fn open(dir: &Path, epoch: Epoch, stage: impl Fn(&str)) -> Result<Sqlite, Refusa
         }
         sync_directory(dir)
     };
-    match lease.try_lock() {
-        Ok(()) => prepare().and(lease.unlock().map_err(io_refusal))?,
-        Err(TryLockError::WouldBlock) => {}
-        Err(TryLockError::Error(error)) => return Err(io_refusal(error)),
+    if exclusive {
+        lease.try_lock().map_err(|error| io_refusal(error.into()))?;
+        prepare()?;
+    } else {
+        match lease.try_lock() {
+            Ok(()) => prepare().and(lease.unlock().map_err(io_refusal))?,
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(error)) => return Err(io_refusal(error)),
+        }
+        lease
+            .try_lock_shared()
+            .map_err(|error| io_refusal(error.into()))?;
     }
-    let sharing = lease.try_lock_shared();
-    sharing.map_err(|error| io_refusal(error.into()))?;
     if !path.try_exists().map_err(io_refusal)? {
         return Err(Refusal::Busy);
     }
@@ -156,6 +177,7 @@ fn open(dir: &Path, epoch: Epoch, stage: impl Fn(&str)) -> Result<Sqlite, Refusa
         failure: None,
         wal_limit,
         dir: dir.to_owned(),
+        exclusive,
         lease,
     })
 }
@@ -334,6 +356,10 @@ impl Store for Sqlite {
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
+        if self.exclusive && file_bytes(&self.dir, WAL)? > self.wal_limit {
+            // The exclusive lease keeps other handles from reading while the log is reset.
+            return checkpoint(&self.db, TRUNCATE);
+        }
         Ok(checkpoint(&self.db, WAL_STATE)? && checkpoint(&self.db, PASSIVE)?)
     }
 
