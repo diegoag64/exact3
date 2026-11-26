@@ -2207,7 +2207,7 @@ grow = [[162, "Forward page capture and coverage, schedule view reads, and deliv
 [[piece]]
 path = "store/file-host"
 exception = "trial"
-reason = "Test-only comparison of the web store on numbered native files with the native SQLite store."
+reason = "Test-only measurement of durability barriers and the byte store on numbered native files alongside the native SQLite store."
 
 [[piece]]
 path = "store/conformance/tests/file_host"

@@ -3,7 +3,7 @@ use exact_store_files::{FileInventory, FileLayer, FileNumber, FileRequests, Refu
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    fs::{self, File, OpenOptions, TryLockError},
+    fs::{self, File, OpenOptions},
     io,
     os::unix::fs::FileExt,
     path::{Path, PathBuf},
@@ -40,11 +40,7 @@ impl Disk {
             .truncate(false)
             .open(dir.join(".writer"))
             .map_err(host_error)?;
-        match lease.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(Refusal::Busy),
-            Err(TryLockError::Error(error)) => return Err(host_error(error)),
-        }
+        claim(&lease)?;
         let mut numbers = BTreeMap::new();
         let mut held = 0;
         for entry in fs::read_dir(dir).map_err(host_error)? {
@@ -300,6 +296,30 @@ impl FileLayer for Disk {
             volume.io.sync_calls += 1;
         }
         volume.file(file)?.sync_all().map_err(file_error)
+    }
+}
+
+#[cfg(target_os = "android")]
+fn claim(lease: &File) -> Result<(), Refusal> {
+    use rustix::{
+        fs::{flock, FlockOperation},
+        io::Errno,
+    };
+
+    // The standard library's File::try_lock rejects Android.
+    match flock(lease, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(()),
+        Err(Errno::WOULDBLOCK) => Err(Refusal::Busy),
+        Err(error) => Err(host_error(error.into())),
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn claim(lease: &File) -> Result<(), Refusal> {
+    match lease.try_lock() {
+        Ok(()) => Ok(()),
+        Err(fs::TryLockError::WouldBlock) => Err(Refusal::Busy),
+        Err(fs::TryLockError::Error(error)) => Err(host_error(error)),
     }
 }
 

@@ -16,11 +16,16 @@ pub(super) struct Reading<'a> {
     pub backend: &'a str,
     pub shape: &'a str,
     run: usize,
+    json: bool,
 }
 
 impl Reading<'_> {
     pub fn row(self, phase: &str, start: Instant, io: FileIo, a: u64, b: u64) {
         let ms = super::milliseconds(start);
+        if self.json {
+            self.samples(phase, &[super::nanos(start)], io, a, b);
+            return;
+        }
         #[cfg(feature = "profile-reads")]
         if self.backend == "files" && matches!(phase, "gets" | "gathers" | "forward" | "reverse") {
             let reading = exact_store_web::observe::finish();
@@ -51,8 +56,12 @@ struct Shape {
 
 fn shape(label: &str) -> Shape {
     match label {
-        "mixed" | "mixed-64000" => Shape {
-            rows: if label == "mixed" { 24_000 } else { 64_000 },
+        "mixed" => Shape {
+            rows: 24_000,
+            mixed: true,
+        },
+        label if label.starts_with("mixed-") => Shape {
+            rows: label["mixed-".len()..].parse().unwrap(),
             mixed: true,
         },
         _ => Shape {
@@ -175,7 +184,9 @@ fn fill<S: Store>(reading: Reading<'_>, store: &mut S, take: impl FnOnce(&S) -> 
         204 * u64::from(shape.rows)
     };
     reading.row("fill", start, take(store), payload, shape.rows as u64);
-    memory(reading, "rss-fill");
+    if !reading.json {
+        memory(reading, "rss-fill");
+    }
 }
 
 fn start_read(_reading: Reading<'_>, take: impl Fn() -> FileIo) -> Instant {
@@ -187,38 +198,50 @@ fn start_read(_reading: Reading<'_>, take: impl Fn() -> FileIo) -> Instant {
     Instant::now()
 }
 
-fn reads(reading: Reading<'_>, store: &impl Store, take: impl Fn() -> FileIo) {
-    let shape = shape(reading.shape);
+const READS: [(&str, u32, usize); 7] = [
+    ("gets", 10_000, 1),
+    ("gathers", 100, 64),
+    ("forward", 100, 1_000),
+    ("reverse", 100, 1_000),
+    ("reverse-one", 100, 1),
+    ("first-50", 1, 50),
+    ("absent", 10_000, 1),
+];
+
+fn query(store: &impl Store, shape: Shape, phase: &str, n: u32, limit: usize) {
     let id = |n: u32| n.wrapping_mul(2_654_435_761) % shape.rows;
-    let start = start_read(reading, &take);
-    for key in (0..10_000).map(id) {
-        let found = store.get(&key.to_be_bytes()).unwrap().unwrap();
-        assert_eq!(found[0], (key % 251) as u8);
-        black_box(found);
-    }
-    reading.row("gets", start, take(), 10_000, 0);
-    let start = start_read(reading, &take);
-    for set in 0..100 {
-        let keys: Vec<_> = (0..64).map(|i| id(set * 64 + i).to_be_bytes()).collect();
-        let keys: Vec<_> = keys.iter().map(|key| key.as_slice()).collect();
-        let found = store.get_many(&keys).unwrap();
-        assert_eq!(found.len(), 64);
-        assert!(found.iter().all(Option::is_some));
-        black_box(found);
-    }
-    reading.row("gathers", start, take(), 6_400, 0);
-    for reverse in [false, true] {
-        let start = start_read(reading, &take);
-        for n in 0..100 {
+    match phase {
+        "gets" => {
+            let key = id(n);
+            let found = store.get(&key.to_be_bytes()).unwrap().unwrap();
+            assert_eq!(found[0], (key % 251) as u8);
+            black_box(found);
+        }
+        "absent" => assert!(store
+            .get(&(shape.rows + id(n)).to_be_bytes())
+            .unwrap()
+            .is_none()),
+        "gathers" => {
+            let keys: Vec<_> = (0..limit as u32)
+                .map(|i| id(n * limit as u32 + i).to_be_bytes())
+                .collect();
+            let keys: Vec<_> = keys.iter().map(|key| key.as_slice()).collect();
+            let found = store.get_many(&keys).unwrap();
+            assert_eq!(found.len(), limit);
+            assert!(found.iter().all(Option::is_some));
+            black_box(found);
+        }
+        "forward" | "reverse" | "reverse-one" | "first-50" => {
             let first = id(n).min(shape.rows - 1_000);
             let last = first + 999;
+            let reverse = phase.starts_with("reverse");
             let mut rows = 0;
             store
                 .range(
                     Range {
                         lo: Bound::Included(&first.to_be_bytes()),
                         hi: Bound::Included(&last.to_be_bytes()),
-                        limit: 1_000,
+                        limit,
                         reverse,
                     },
                     &mut |key, bytes| {
@@ -231,15 +254,55 @@ fn reads(reading: Reading<'_>, store: &impl Store, take: impl Fn() -> FileIo) {
                     },
                 )
                 .unwrap();
-            assert_eq!(rows, 1_000);
+            assert_eq!(rows as usize, limit);
         }
-        reading.row(
-            if reverse { "reverse" } else { "forward" },
-            start,
-            take(),
-            100_000,
-            0,
-        );
+        _ => unreachable!("unknown read phase: {phase}"),
+    }
+}
+
+#[cfg(feature = "profile-reads")]
+fn probe_read<S: Store>(
+    reading: Reading<'_>,
+    state: &str,
+    store: &S,
+    take: impl Fn(&S) -> FileIo,
+    (phase, count, limit): (&str, u32, usize),
+    opened: Option<Instant>,
+) {
+    let shape = shape(reading.shape);
+    let query = |n| query(store, shape, phase, n, limit);
+    if state == "settled" {
+        (0..count).for_each(query);
+    }
+    if opened.is_none() {
+        take(store);
+    }
+    let times: Vec<_> = (0..count)
+        .map(|n| {
+            let start = opened.unwrap_or_else(Instant::now);
+            query(n);
+            super::nanos(start)
+        })
+        .collect();
+    let io = take(store);
+    let runs = if reading.backend == "files" {
+        exact_store_web::observe::start();
+        (0..count).for_each(query);
+        exact_store_web::observe::finish().runs
+    } else {
+        0
+    };
+    reading.samples(&format!("{state}-{phase}"), &times, io, runs, limit as u64);
+}
+
+fn reads(reading: Reading<'_>, store: &impl Store, take: impl Fn() -> FileIo) {
+    for (phase, count, limit) in READS.into_iter().take(4) {
+        let start = start_read(reading, &take);
+        let shape = shape(reading.shape);
+        for n in 0..count {
+            query(store, shape, phase, n, limit);
+        }
+        reading.row(phase, start, take(), count as u64 * limit as u64, 0);
     }
 }
 
@@ -255,22 +318,38 @@ fn elapsed_sum(
 
 fn writes<S: Store>(reading: Reading<'_>, store: &mut S, take: impl Fn(&S) -> FileIo, path: &Path) {
     let shape = shape(reading.shape);
-    for (phase, mode, n, revision) in [
-        ("strict", Durability::Strict, 200, 1),
-        ("relaxed", Durability::Relaxed, 2_000, 10_001),
+    for (phase, mode, width, n, first) in [
+        ("strict", Durability::Strict, 1, 200, 0),
+        ("relaxed", Durability::Relaxed, 1, 2_000, 10_000),
+        ("strict-100", Durability::Strict, 100, 100, 0),
     ] {
-        take(store);
-        let mut elapsed = std::time::Duration::ZERO;
-        for i in 0..n {
-            let edits =
-                Batch::new([change(shape, (i * 7_919) % shape.rows, revision + i)]).unwrap();
-            let start = Instant::now();
-            store.commit(&edits, mode).unwrap();
-            elapsed += start.elapsed();
+        if width > 1 && !reading.json {
+            break;
         }
-        elapsed_sum(reading, phase, elapsed, take(store), n as u64);
-        store.commit(&Batch::default(), Durability::Strict).unwrap();
-        drain(store);
+        take(store);
+        let times: Vec<_> = (0..n)
+            .map(|n| {
+                let batch =
+                    Batch::new((0..width).map(|i| {
+                        change(shape, ((n * width + i) * 7_919) % shape.rows, first + n + 1)
+                    }))
+                    .unwrap();
+                let start = Instant::now();
+                store.commit(&batch, mode).unwrap();
+                super::nanos(start)
+            })
+            .collect();
+        if reading.json {
+            reading.samples(phase, &times, take(store), width.into(), 0);
+        } else {
+            let elapsed = std::time::Duration::from_nanos(times.into_iter().sum());
+            elapsed_sum(reading, phase, elapsed, take(store), n as u64);
+            store.commit(&Batch::default(), Durability::Strict).unwrap();
+            drain(store);
+        }
+    }
+    if reading.json {
+        return;
     }
 
     let step = if shape.mixed { 2 } else { 1 };
@@ -341,8 +420,56 @@ fn byte_work<S: Store>(
 ) {
     let mut store = open();
     meter(&store);
-    // The measured fresh process opens only after this writer closes.
+    if reading.shape == "collections" {
+        collection::prepare(store);
+        collection::run(
+            reading,
+            || {
+                let store = open();
+                meter(&store);
+                store
+            },
+            meter,
+        );
+        return;
+    }
     fill(reading, &mut store, meter);
+    #[cfg(feature = "profile-reads")]
+    if reading.json {
+        let (allocated, apparent) = disk(path);
+        reading.samples("disk-rest", &[], FileIo::default(), allocated, apparent);
+        for leg in READS {
+            probe_read(reading, "settled", &store, meter, leg, None);
+        }
+        writes(reading, &mut store, meter, path);
+        for leg in READS {
+            probe_read(reading, "written", &store, meter, leg, None);
+        }
+        store.commit(&Batch::default(), Durability::Strict).unwrap();
+        let start = Instant::now();
+        drain(&mut store);
+        reading.row("edit-rest", start, meter(&store), 0, 0);
+        drop(store);
+        for leg @ (phase, _, _) in READS {
+            if !super::cache::evict(path) {
+                let unverified = format!("cold-unverified-{phase}");
+                reading.samples(&unverified, &[], FileIo::default(), 0, 0);
+                continue;
+            }
+            let start = Instant::now();
+            let store = open();
+            probe_read(
+                reading,
+                "cold-start",
+                &store,
+                meter,
+                leg,
+                (phase == "first-50").then_some(start),
+            );
+        }
+        return;
+    }
+    // The measured fresh process opens only after this writer closes.
     drop(store);
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
@@ -394,52 +521,65 @@ fn copy_store(source: &Path, destination: &Path) {
     }
 }
 
+fn drive<S: Store>(
+    mode: &str,
+    reading: Reading<'_>,
+    path: &Path,
+    open: impl Fn() -> S,
+    take: impl Fn(&S) -> FileIo + Copy,
+) {
+    match mode {
+        "open" => cold(reading, open, take),
+        "byte" => byte_work(reading, open, take, path),
+        #[cfg(feature = "profile-reads")]
+        "probe" => byte_work(reading, open, take, path),
+        "fill" => fill(reading, &mut open(), take),
+        "read" => {
+            let store = open();
+            reads(reading, &store, || take(&store));
+            memory(reading, "rss-reads");
+        }
+        "collection" => collection::run(reading, open, take),
+        "collection-fill" => collection::prepare(open()),
+        _ => panic!("unknown comparison phase {mode}"),
+    }
+}
+
+pub(super) fn dispatch(mode: &str, backend: &str, shape: &str, run: usize, path: &Path) {
+    let reading = Reading {
+        backend,
+        shape,
+        run,
+        json: mode == "probe",
+    };
+    if backend == "files" {
+        let directory = Directory::default();
+        drive(
+            mode,
+            reading,
+            path,
+            || directory.open(path, 1).unwrap(),
+            Handle::take_io,
+        );
+    } else {
+        assert_eq!(backend, "sqlite");
+        let vfs = vfs::Meter::new();
+        drive(
+            mode,
+            reading,
+            path,
+            || SqliteDirectory::open_exclusive(path, 1).unwrap(),
+            |_| vfs.take(),
+        );
+    }
+}
+
 pub fn run() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [mode] if mode == "read-law" => super::ratios::run(),
-        [mode, backend, shape, run, path] if mode != "compare" => {
-            let reading = Reading {
-                backend,
-                shape,
-                run: run.parse().unwrap(),
-            };
-            let path = Path::new(path);
-            let file_directory = Directory::default();
-            if backend == "files" {
-                let open = || file_directory.open(path, 1).unwrap();
-                match mode.as_str() {
-                    "open" => cold(reading, open, Handle::take_io),
-                    "byte" => byte_work(reading, open, Handle::take_io, path),
-                    "fill" => fill(reading, &mut open(), Handle::take_io),
-                    "read" => {
-                        let store = open();
-                        reads(reading, &store, || store.take_io());
-                        memory(reading, "rss-reads");
-                    }
-                    "collection" => collection::run(reading, open, Handle::take_io),
-                    "collection-fill" => collection::prepare(open()),
-                    _ => panic!("unknown comparison phase {mode}"),
-                }
-            } else {
-                assert_eq!(backend, "sqlite");
-                let vfs = vfs::Meter::new();
-                let open = || SqliteDirectory::open_exclusive(path, 1).unwrap();
-                match mode.as_str() {
-                    "open" => cold(reading, open, |_| vfs.take()),
-                    "byte" => byte_work(reading, open, |_| vfs.take(), path),
-                    "fill" => fill(reading, &mut open(), |_| vfs.take()),
-                    "read" => {
-                        let store = open();
-                        reads(reading, &store, || vfs.take());
-                        memory(reading, "rss-reads");
-                    }
-                    "collection" => collection::run(reading, open, |_| vfs.take()),
-                    "collection-fill" => collection::prepare(open()),
-                    _ => panic!("unknown comparison phase {mode}"),
-                }
-            }
-        }
+        [mode, backend, shape, run, path] if mode != "compare" =>
+            dispatch(mode, backend, shape, run.parse().unwrap(), Path::new(path)),
         [command, runs, shapes @ ..] if command == "compare" => {
             let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
             let root = tempfile::tempdir_in(target).unwrap();
@@ -478,5 +618,21 @@ pub fn run() {
                 .iter()
                 .all(|arg| arg == "--nocapture" || arg.starts_with("--test-threads=")) => {}
         _ => panic!("usage: compare <runs> <1000|64000|512000|mixed|mixed-64000|collections>... or read-law"),
+    }
+}
+
+impl Reading<'_> {
+    fn samples(self, phase: &str, times: &[u64], io: FileIo, a: u64, b: u64) {
+        let (backend, shape, run) = (self.backend, self.shape, self.run);
+        let io = [
+            io.read_calls,
+            io.read_bytes,
+            io.write_calls,
+            io.write_bytes,
+            io.sync_calls,
+        ];
+        println!(
+            r#"{{"kind":"store","backend":"{backend}","shape":"{shape}","session":{run},"phase":"{phase}","ns":{times:?},"io":{io:?},"a":{a},"b":{b}}}"#
+        );
     }
 }

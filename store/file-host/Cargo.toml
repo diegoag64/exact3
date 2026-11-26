@@ -9,7 +9,7 @@ autoexamples = false
 
 [features]
 observe = []
-profile-reads = ["observe", "exact-store-web/observe"]
+profile-reads = ["observe", "exact-store-web/observe", "rustix/mm", "rustix/param"]
 size-probe = []
 file-size = ["size-probe"]
 sqlite-size = ["size-probe", "dep:exact-store-sqlite"]
@@ -62,3 +62,8 @@ path = "examples/size.rs"
 required-features = ["size-probe"]
 test = false
 bench = false
+
+[[example]]
+name = "store-probe"
+path = "examples/store_probe.rs"
+required-features = ["profile-reads"]

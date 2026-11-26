@@ -1,0 +1,34 @@
+#[path = "../../../collection/tests/file_host/reading.rs"]
+mod collection;
+#[path = "../../../collection/tests/model/counted.rs"]
+#[allow(dead_code)]
+mod counted;
+#[path = "../../../collection/tests/model/fixture.rs"]
+#[allow(dead_code)]
+mod fixture;
+#[allow(dead_code)]
+mod ratios;
+#[allow(dead_code)]
+mod vfs;
+#[allow(dead_code)]
+mod workload;
+
+use exact_store_file_host::Io as FileIo;
+
+// The shared SQLite meter is also used by the collection storage reading.
+#[allow(dead_code)]
+#[derive(Default, Clone, Copy)]
+struct Io {
+    calls: u64,
+    bytes: u64,
+    wal_calls: u64,
+    wal_bytes: u64,
+}
+
+fn milliseconds(start: std::time::Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1_000.0
+}
+
+fn nanos(start: std::time::Instant) -> u64 {
+    start.elapsed().as_nanos().try_into().unwrap()
+}
