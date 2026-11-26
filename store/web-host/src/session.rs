@@ -94,8 +94,21 @@ fn closed() -> Refusal {
     Refusal::HostFailure("open the byte store first".into())
 }
 
-#[no_mangle]
-pub extern "C" fn session_new() -> Box<Session> {
+fn emit(key: &[u8], value: Option<&[u8]>) -> bool {
+    let (ptr, len) = value.map_or((std::ptr::null(), 0), |value| (value.as_ptr(), value.len()));
+    // The import consumes these borrowed views synchronously and never reenters Wasm.
+    unsafe { visit(key.as_ptr(), key.len(), ptr, len) != 0 }
+}
+
+// Preserve one ABI declaration per function across both session modules.
+macro_rules! session_exports {
+    ($($selection:ident $function:item)*) => {
+        $(session_export!($selection $function);)*
+    };
+}
+
+session_exports! {
+local pub extern "C" fn session_new() -> Box<Session> {
     let pool = Pool::new(WorkerFiles, PIECE);
     Box::new(Session {
         dir: Directory::new(pool.clone()),
@@ -111,11 +124,9 @@ pub extern "C" fn session_new() -> Box<Session> {
     })
 }
 
-#[no_mangle]
-pub extern "C" fn session_drop(_: Box<Session>) {}
+store_only pub extern "C" fn session_drop(_: Box<Session>) {}
 
-#[no_mangle]
-pub extern "C" fn input(session: &mut Session, length: usize) -> *mut u8 {
+shared pub extern "C" fn input(session: &mut Session, length: usize) -> *mut u8 {
     session.answers.clear();
     session.input.clear();
     if length > MAX_INPUT || session.input.try_reserve_exact(length).is_err() {
@@ -125,13 +136,11 @@ pub extern "C" fn input(session: &mut Session, length: usize) -> *mut u8 {
     session.input.as_mut_ptr()
 }
 
-#[no_mangle]
-pub extern "C" fn details(session: &Session) -> *const u64 {
+shared pub extern "C" fn details(session: &Session) -> *const u64 {
     session.fields.as_ptr()
 }
 
-#[no_mangle]
-pub extern "C" fn options(
+shared pub extern "C" fn options(
     session: &mut Session,
     slice_bytes: usize,
     freeze_bytes: u64,
@@ -157,21 +166,18 @@ pub extern "C" fn options(
     session.status(result)
 }
 
-/// The pool files a worker makes at a first open.
-#[no_mangle]
-pub extern "C" fn pool() -> usize {
+// The pool files a worker makes at a first open.
+shared pub extern "C" fn pool() -> usize {
     FILES
 }
 
-/// Reports how serving the file requests went in the last accepted call.
-#[no_mangle]
-pub extern "C" fn served(session: &mut Session) -> u32 {
+// Reports how serving the file requests went in the last accepted call.
+shared pub extern "C" fn served(session: &mut Session) -> u32 {
     let result = std::mem::replace(&mut session.served, Ok(false));
     session.status(result.map(drop))
 }
 
-#[no_mangle]
-pub extern "C" fn open(session: &mut Session, epoch: u64) -> u32 {
+local pub extern "C" fn open(session: &mut Session, epoch: u64) -> u32 {
     if session.store.is_some() {
         return session.status(Err(Refusal::Busy));
     }
@@ -194,14 +200,7 @@ pub extern "C" fn open(session: &mut Session, epoch: u64) -> u32 {
     }
 }
 
-fn emit(key: &[u8], value: Option<&[u8]>) -> bool {
-    let (ptr, len) = value.map_or((std::ptr::null(), 0), |value| (value.as_ptr(), value.len()));
-    // The import consumes these borrowed views synchronously and never reenters Wasm.
-    unsafe { visit(key.as_ptr(), key.len(), ptr, len) != 0 }
-}
-
-#[no_mangle]
-pub extern "C" fn get(session: &mut Session) -> u32 {
+store_only pub extern "C" fn get(session: &mut Session) -> u32 {
     let result = session
         .store()
         .and_then(|store| store.get(&session.input))
@@ -211,8 +210,7 @@ pub extern "C" fn get(session: &mut Session) -> u32 {
     session.status(result)
 }
 
-#[no_mangle]
-pub extern "C" fn get_many(session: &mut Session) -> u32 {
+store_only pub extern "C" fn get_many(session: &mut Session) -> u32 {
     let result = (|| {
         let keys = Packet::new(&session.input).keys()?;
         let answers = session.store()?.get_many(&keys)?;
@@ -240,8 +238,7 @@ pub extern "C" fn get_many(session: &mut Session) -> u32 {
     session.report(result)
 }
 
-#[no_mangle]
-pub extern "C" fn range(session: &mut Session, reverse: u32) -> u32 {
+store_only pub extern "C" fn range(session: &mut Session, reverse: u32) -> u32 {
     let result = (|| {
         let range = Packet::new(&session.input).range(reverse != 0)?;
         let store = session.store.as_ref().ok_or_else(closed)?;
@@ -255,8 +252,7 @@ pub extern "C" fn range(session: &mut Session, reverse: u32) -> u32 {
     session.status(result)
 }
 
-#[no_mangle]
-pub extern "C" fn commit(session: &mut Session, strict: u32) -> u32 {
+store_only pub extern "C" fn commit(session: &mut Session, strict: u32) -> u32 {
     let result = (|| {
         let batch = Packet::new(&session.input).batch()?;
         let store = session.store.as_mut().ok_or_else(closed)?;
@@ -280,8 +276,7 @@ pub extern "C" fn commit(session: &mut Session, strict: u32) -> u32 {
     session.status(result)
 }
 
-#[no_mangle]
-pub extern "C" fn maintain(session: &mut Session) -> u32 {
+local pub extern "C" fn maintain(session: &mut Session) -> u32 {
     let result = session
         .store
         .as_mut()
@@ -300,30 +295,28 @@ pub extern "C" fn maintain(session: &mut Session) -> u32 {
     session.report(more.map(|more| [more.into(), 0, 0]))
 }
 
-/// What the session owes for its commits, asked for a commit of `bytes` request bytes,
-/// or with none for one that is not light. At 1 that commit waits: the worker makes
-/// maintenance calls of its own before it posts the reply of a commit it applied, and
-/// before it serves a commit posted behind that reply or one the store refused as busy.
-/// At 2 work is in flight that a threshold owes: the worker makes one call when no
-/// request waits, and any request goes ahead of the next.
-#[no_mangle]
-pub extern "C" fn debt(session: &Session, bytes: usize) -> u32 {
+// What the session owes for its commits, asked for a commit of `bytes` request bytes,
+// or with none for one that is not light. At 1 that commit waits: the worker makes
+// maintenance calls of its own before it posts the reply of a commit it applied, and
+// before it serves a commit posted behind that reply or one the store refused as busy.
+// At 2 work is in flight that a threshold owes: the worker makes one call when no
+// request waits, and any request goes ahead of the next.
+shared pub extern "C" fn debt(session: &Session, bytes: usize) -> u32 {
     match session.store {
         Some(_) => session.debt.state(bytes),
         None => 0,
     }
 }
 
-/// The charge for a byte in a store whose files hold `size` bytes, for the checks of a
-/// development build. A release has no such export.
+// The charge for a byte in a store whose files hold `size` bytes, for the checks of a
+// development build. A release has no such export.
+store_only
 #[cfg(debug_assertions)]
-#[no_mangle]
 pub extern "C" fn rate(size: u64) -> u64 {
     crate::debt::rate(size)
 }
 
-#[no_mangle]
-pub extern "C" fn space(session: &mut Session) -> u32 {
+store_only pub extern "C" fn space(session: &mut Session) -> u32 {
     let result = session.store().and_then(Store::space).map(|space| {
         [
             space.disk,
@@ -334,16 +327,14 @@ pub extern "C" fn space(session: &mut Session) -> u32 {
     session.report(result)
 }
 
-#[no_mangle]
-pub extern "C" fn backpressure_count(session: &mut Session) -> u32 {
+store_only pub extern "C" fn backpressure_count(session: &mut Session) -> u32 {
     let result = session
         .store()
         .map(|store| [store.backpressure_count(), 0, 0]);
     session.report(result)
 }
 
-#[no_mangle]
-pub extern "C" fn close(session: &mut Session) -> u32 {
+shared pub extern "C" fn close(session: &mut Session) -> u32 {
     let result = session
         .store
         .take()
@@ -352,8 +343,7 @@ pub extern "C" fn close(session: &mut Session) -> u32 {
     session.status(result)
 }
 
-#[no_mangle]
-pub extern "C" fn destroy(session: &mut Session) -> u32 {
+shared pub extern "C" fn destroy(session: &mut Session) -> u32 {
     let result = if session.store.is_some() {
         Err(Refusal::Busy)
     } else {
@@ -363,4 +353,5 @@ pub extern "C" fn destroy(session: &mut Session) -> u32 {
             .map(|served| session.served = served)
     };
     session.status(result)
+}
 }

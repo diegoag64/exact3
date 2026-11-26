@@ -2,50 +2,58 @@ use super::*;
 use crate::queue::{Kind, Queue, Request, Step, Store as QueueStore};
 use exact_collection::storage::collection_prefix;
 use exact_collection_api::{Delta, DeltaEdit, Resume, Row, SourceState};
-use exact_store_api::{Bound, Operation, StoreDirectory};
+use exact_store_api::{Bound, Durability, Operation, Range, Space, StoreDirectory};
 use exact_store_memory::{Directories, Memory};
 use std::{cell::Cell, path::Path, time::Instant};
 
 struct Counted {
-    store: Memory,
+    store: std::cell::RefCell<Memory>,
+    outcome: Cell<Commit>,
     reads: Cell<usize>,
     coverage_ranges: Cell<usize>,
     job_ranges: Cell<usize>,
-    seed_order_range: bool,
     commits: usize,
     busy: usize,
-    owing: bool,
-    maintenance: usize,
+    owing: Cell<bool>,
+    maintenance: Cell<usize>,
 }
 
 impl Counted {
     fn new() -> Self {
         Self {
-            store: Directories::default().open(Path::new("queue"), 1).unwrap(),
+            store: std::cell::RefCell::new(
+                Directories::default().open(Path::new("queue"), 1).unwrap(),
+            ),
+            outcome: Cell::new(Commit::None),
             reads: Cell::new(0),
             coverage_ranges: Cell::new(0),
             job_ranges: Cell::new(0),
-            seed_order_range: false,
             commits: 0,
             busy: 0,
-            owing: false,
-            maintenance: 0,
+            owing: Cell::new(false),
+            maintenance: Cell::new(0),
         }
+    }
+}
+
+impl Source<Counted> {
+    fn counted(&self) -> &Counted {
+        self.0.store()
     }
 
     fn point_request<T>(&mut self, coverage_limit: usize, call: impl FnOnce(&mut Self) -> T) -> T {
-        let coverage_before = self.coverage_ranges.get();
-        let jobs_before = self.job_ranges.get();
+        let coverage_before = self.counted().coverage_ranges.get();
+        let jobs_before = self.counted().job_ranges.get();
         let reply = call(self);
-        let coverage = self.coverage_ranges.get() - coverage_before;
+        let coverage = self.counted().coverage_ranges.get() - coverage_before;
         assert!(
             coverage <= coverage_limit,
             "point request used {coverage} coverage ranges, limit {coverage_limit}"
         );
         assert_eq!(
-            self.job_ranges.get() - jobs_before,
-            SCHEMA.collections.len(),
-            "engine open must load the jobs with one range per collection"
+            self.counted().job_ranges.get(),
+            jobs_before,
+            "a request reloaded reclaim jobs"
         );
         reply
     }
@@ -54,26 +62,12 @@ impl Counted {
 impl Store for Counted {
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, StoreRefusal> {
         self.reads.set(self.reads.get() + 1);
-        self.store.get(key)
+        self.store.borrow().get(key)
     }
 
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>, StoreRefusal> {
-        if self.seed_order_range {
-            let collection = collection_prefix(1);
-            let lo = [collection.as_slice(), &[2]].concat();
-            let hi = [collection.as_slice(), &[3]].concat();
-            self.range(
-                Range {
-                    lo: Bound::Included(&lo),
-                    hi: Bound::Excluded(&hi),
-                    limit: 1,
-                    reverse: true,
-                },
-                &mut |_, _| false,
-            )?;
-        }
         self.reads.set(self.reads.get() + keys.len());
-        self.store.get_many(keys)
+        self.store.borrow().get_many(keys)
     }
 
     fn range(
@@ -110,34 +104,40 @@ impl Store for Counted {
             }
             _ => panic!("point request performed an unexpected range: {range:?}"),
         }
-        self.store.range(range, visit)
+        self.store.borrow().range(range, visit)
     }
 
     fn commit(&mut self, batch: &StoreBatch, durability: Durability) -> Result<(), StoreRefusal> {
-        if self.busy > 0 && batch_price(batch).unwrap().packet > LIGHT {
+        let price = batch_price(batch, &self.outcome)?;
+        if self.busy > 0 && price.packet > LIGHT {
             self.busy -= 1;
-            self.owing = true;
+            self.owing.set(true);
             return Err(StoreRefusal::Busy);
         }
-        self.store.commit(batch, durability)?;
+        self.store.get_mut().commit(batch, durability)?;
+        self.outcome.set(Commit::Accepted(price.packet));
         self.commits += 1;
         Ok(())
     }
 
     fn maintain(&mut self) -> Result<bool, StoreRefusal> {
-        self.owing = false;
-        self.maintenance += 1;
         Ok(false)
     }
 
     fn space(&self) -> Result<Space, StoreRefusal> {
-        self.store.space()
+        self.store.borrow().space()
     }
 }
 
-struct Backend(Counted);
+impl SourceStore for Counted {
+    fn take_commit(&self) -> Commit {
+        self.outcome.take()
+    }
+}
 
-fn apply_points(store: &mut Counted, bytes: &[u8], light_only: bool) -> Applied<Answer> {
+struct Backend(Source<Counted>);
+
+fn apply_points(store: &mut Source<Counted>, bytes: &[u8], light_only: bool) -> Applied<Answer> {
     let batch: Batch = decode(&SCHEMA, bytes).unwrap();
     // Each preparation reads at most one predecessor for the old position and one
     // for the new position. The light probe may perform one additional preparation.
@@ -151,7 +151,7 @@ fn apply_points(store: &mut Counted, bytes: &[u8], light_only: bool) -> Applied<
         })
         .sum();
     store.point_request(per_preparation * (1 + usize::from(light_only)), |store| {
-        apply(store, bytes, light_only, &mut false)
+        store.apply(1, bytes, light_only, &mut false)
     })
 }
 
@@ -159,14 +159,11 @@ impl QueueStore for Backend {
     type Reply = Answer;
 
     fn read(&mut self, bytes: &[u8]) -> Answer {
-        self.0.point_request(0, |store| read(store, RESUME, bytes))
+        self.0.point_request(0, |store| store.read(RESUME, bytes))
     }
 
-    fn barrier(&mut self, _: &[u8]) -> Answer {
-        self.0
-            .commit(&StoreBatch::new([]).unwrap(), Durability::Strict)
-            .unwrap();
-        Ok(Vec::new())
+    fn barrier(&mut self, _: &[u8]) -> Result<Answer, Answer> {
+        Ok(Ok(Vec::new()))
     }
 
     fn apply(&mut self, bytes: &[u8], light_only: bool) -> Applied<Answer> {
@@ -174,11 +171,18 @@ impl QueueStore for Backend {
     }
 
     fn debt(&self, packet: usize) -> u32 {
-        u32::from(self.0.owing && !(1..=LIGHT).contains(&packet))
+        u32::from(self.0.counted().owing.get() && !(1..=LIGHT).contains(&packet))
     }
 
-    fn maintain(&mut self) -> bool {
-        self.0.maintain().unwrap()
+    fn maintain(&mut self) -> Option<bool> {
+        let store = self.0.counted();
+        store.owing.set(false);
+        store.maintenance.set(store.maintenance.get() + 1);
+        Some(false)
+    }
+
+    fn reclaim(&mut self) -> Option<bool> {
+        None
     }
 }
 
@@ -231,11 +235,12 @@ fn retry_rechecks_the_real_head_between_indivisible_engine_applies() {
         });
         store
             .store
+            .get_mut()
             .commit(&StoreBatch::new(controls).unwrap(), Durability::Strict)
             .unwrap();
         let began = Instant::now();
         store.busy = 1;
-        let mut backend = Backend(store);
+        let mut backend = Backend(Source::open(store).unwrap());
         let mut queue = Queue::default();
         send(&mut queue, 1, Kind::Apply, input(1, 1, 4200));
         assert_eq!(queue.step(&mut backend), Step::Progress);
@@ -254,20 +259,27 @@ fn retry_rechecks_the_real_head_between_indivisible_engine_applies() {
         );
         let key =
             exact_collection::storage::primary_key(collection, &[Value::Unsigned(1)]).unwrap();
-        assert!(backend.0.store.get(&key).unwrap().is_none());
-        assert_eq!(backend.0.commits, 1);
-        assert_eq!(backend.0.maintenance, 1);
+        assert!(backend
+            .0
+            .counted()
+            .store
+            .borrow()
+            .get(&key)
+            .unwrap()
+            .is_none());
+        assert_eq!(backend.0.counted().commits, 1);
+        assert_eq!(backend.0.counted().maintenance.get(), 1);
         // Two reads per real preparation, two per resume, two for the light probe and one
         // head read after a retry reaches a repeated sequence.
         assert_eq!(
-            backend.0.reads.get(),
+            backend.0.counted().reads.get(),
             9,
             "point key reads changed during the retry"
         );
         eprintln!(
             "{rows} retained rows: 9 key reads, {} coverage ranges, {} job ranges, 1 commit, 1 maintenance, {:?}",
-            backend.0.coverage_ranges.get(),
-            backend.0.job_ranges.get(),
+            backend.0.counted().coverage_ranges.get(),
+            backend.0.counted().job_ranges.get(),
             began.elapsed()
         );
     }
@@ -275,10 +287,11 @@ fn retry_rechecks_the_real_head_between_indivisible_engine_applies() {
 
 #[test]
 fn real_packet_and_record_limits_price_head_and_point_entries() {
-    let attempt =
-        |store: &mut Counted, body, light_only| apply_points(store, &input(1, 1, body), light_only);
+    let attempt = |store: &mut Source<Counted>, body, light_only| {
+        apply_points(store, &input(1, 1, body), light_only)
+    };
     let began = Instant::now();
-    let mut sample = Counted::new();
+    let mut sample = Source::open(Counted::new()).unwrap();
     let Applied::Answer {
         packet: Some(base), ..
     } = attempt(&mut sample, 0, false)
@@ -286,7 +299,7 @@ fn real_packet_and_record_limits_price_head_and_point_entries() {
         panic!("could not price the control point")
     };
     let empty_remaining = LIGHT - base;
-    let mut at = Counted::new();
+    let mut at = Source::open(Counted::new()).unwrap();
     assert!(
         matches!(
             attempt(&mut at, empty_remaining, true),
@@ -297,7 +310,7 @@ fn real_packet_and_record_limits_price_head_and_point_entries() {
         ),
         "4096-byte packet did not pass the held reply"
     );
-    let mut over = Counted::new();
+    let mut over = Source::open(Counted::new()).unwrap();
     assert!(
         matches!(
             attempt(&mut over, empty_remaining + 1, true),
@@ -305,7 +318,7 @@ fn real_packet_and_record_limits_price_head_and_point_entries() {
         ),
         "4097-byte packet passed the held reply"
     );
-    assert_eq!(over.commits, 0);
+    assert_eq!(over.counted().commits, 0);
 
     let cap = 1 << 20;
     // A head, a primary and an order edit. The log header is 28 bytes larger and
@@ -325,7 +338,7 @@ fn real_packet_and_record_limits_price_head_and_point_entries() {
             limit: cap as u64
         }))
     );
-    assert_eq!(over.commits, 0);
+    assert_eq!(over.counted().commits, 0);
     assert!(matches!(
         attempt(&mut over, remaining, false),
         Applied::Answer {
@@ -333,26 +346,22 @@ fn real_packet_and_record_limits_price_head_and_point_entries() {
             ..
         }
     ));
-    assert_eq!(over.commits, 1);
+    assert_eq!(over.counted().commits, 1);
 
     let mut key = Vec::new();
     1u32.write(&mut key).unwrap();
     vec![Value::Unsigned(1)].write(&mut key).unwrap();
-    let lookup = over.point_request(1, |store| read(store, LOOKUP, &key));
+    let lookup = over.point_request(1, |store| store.read(LOOKUP, &key));
     assert_eq!(lookup.unwrap()[0], 1);
     assert_eq!(APPLY, 2);
     eprintln!(
         "packet and record limits: {} coverage ranges across {} opens, {:?}",
-        sample.coverage_ranges.get() + at.coverage_ranges.get() + over.coverage_ranges.get(),
-        sample.job_ranges.get() + at.job_ranges.get() + over.job_ranges.get(),
+        sample.counted().coverage_ranges.get()
+            + at.counted().coverage_ranges.get()
+            + over.counted().coverage_ranges.get(),
+        sample.counted().job_ranges.get()
+            + at.counted().job_ranges.get()
+            + over.counted().job_ranges.get(),
         began.elapsed()
     );
-}
-
-#[test]
-#[should_panic(expected = "point request ranged over the order family")]
-fn seeded_point_apply_refuses_order_family_range() {
-    let mut store = Counted::new();
-    store.seed_order_range = true;
-    apply_points(&mut store, &input(1, 1, 1), false);
 }

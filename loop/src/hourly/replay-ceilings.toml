@@ -102,6 +102,7 @@ grow = [
   [4, "The four joined browser rows prepare in the shared build directory."],
   [1, "The durable store, session, window host and page host rows add writers that each build in their own workspace's build directory."],
   [1, "The collection host browser row builds the collection and store Wasm publications in the shared build directory."],
+  [1, "The blocking collection host Wasm check compiles the combined worker in the shared build directory."],
 ]
 
 [measured_seconds]

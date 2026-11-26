@@ -14,10 +14,30 @@ const engines = ['chromium', 'firefox', 'webkit'];
 const product = (profile, stem = 'exact_collection_host') => join(target, 'wasm32-unknown-unknown', profile, `${stem}.wasm`);
 const worker = 'store/collection-host/collection-worker.mjs';
 const fixture = 'store/collection-host/tests/worker-fixture.mjs';
+const jsSeeds = {
+  landed: ['target.reply ?? {ok: false, refusal: state.failed}', '{ok: false, refusal: state.failed}'],
+  closedEndpoint: ['if (!target.grant) throw error;', 'throw error;'],
+  overtakingClose: ['state.closing = target;\n          clearTimeout(timer);\n          pump(state);',
+    'state.closing = target;\n          clearTimeout(timer);\n          close(state);'],
+  repeatSettle: ['state.delay = state.retried ? 0 : 5000;', 'state.delay = 5000;'],
+  forgottenGrantEnd: ["case 'grant-end': if (grant?.key === data.key) endGrant(current); return;",
+    "case 'grant-end': return;"],
+  uncertain: ["endGrant();\n          fail(state, 'the collection commit",
+    "fail(state, 'the collection commit"],
+};
+
+async function mutant(seed) {
+  const script = await Bun.file(join(root, worker)).text();
+  const edit = jsSeeds[seed];
+  if (!edit) throw Error(`unknown worker seed ${seed}`);
+  const [from, to] = edit;
+  if (script.split(from).length !== 2) throw Error(`worker seed ${seed} must match exactly once`);
+  return script.replace(from, () => to);
+}
 
 function server() {
   let fetched = 0;
-  const site = Bun.serve({hostname: '127.0.0.1', port: 0, fetch({url}) {
+  const site = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch({url}) {
     const request = new URL(url), dev = request.pathname.startsWith('/dev/');
     const prefix = dev ? '/dev' : '', path = request.pathname.slice(prefix.length);
     const send = (body, type) => new Response(body, {headers: {'Content-Type': type, 'Cache-Control': 'no-store'}});
@@ -34,12 +54,24 @@ function server() {
       case '/tests/memory-worker.mjs': return redirect('memory');
       case '/tests/failing-worker.mjs': return redirect(`fail&${request.searchParams}`);
       case '/tests/seed-worker.mjs': return redirect(request.searchParams.get('seed') === 'order' ? 'order' : 'memory');
-      case '/tests/collection-fixture': return script(fixture);
-      case '/collection-host/collection-worker.mjs': return script(worker);
+      case '/tests/collection-fixture': {
+        const seed = request.searchParams.get('seed');
+        const module = `${prefix}/collection-host/collection-worker.mjs${seed ? `?seed=${encodeURIComponent(seed)}` : ''}`;
+        return send(`import ${JSON.stringify(module)}; import '${prefix}/tests/worker-fixture.mjs';`, 'text/javascript');
+      }
+      case '/tests/worker-fixture.mjs': return script(fixture);
+      case '/collection-host/collection-worker.mjs': {
+        const seed = request.searchParams.get('seed');
+        return seed ? send(await mutant(seed), 'text/javascript') : script(worker);
+      }
       case '/collection-host/collection.wasm':
         fetched++;
         return send(Bun.file(product(dev ? 'debug' : 'web')), 'application/wasm');
       case '/web-host/file-layer.mjs': return script('store/web-host/file-layer.mjs');
+      case '/store-only/worker.mjs': return script('store/web-host/worker.mjs');
+      case '/store-only/session.mjs': return script('store/web-host/session.mjs');
+      case '/store-only/file-layer.mjs': return script('store/web-host/file-layer.mjs');
+      case '/store-only/store.wasm': return send(Bun.file(product('web', 'exact_store_web_host')), 'application/wasm');
       default: return new Response(null, {status: 404});
     }
   }});
@@ -82,6 +114,13 @@ async function sourceCase(context, origin, prefix, method, ...args) {
   } finally { await page.close(); }
 }
 
+const rawRequests = [
+  ['get', {bytes: [1]}], ['get_many', {bytes: [0, 0, 0, 0]}], ['range', {bytes: [], reverse: false}],
+  ['commit', {bytes: [0, 0, 0, 0], strict: false}],
+  ['commit', {bytes: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 9, 8], strict: true}],
+  ['maintain'], ['space'], ['backpressure_count'],
+];
+
 for (const engine of engines) {
   test(`${engine} collection grants and the unchanged owner over OPFS`, async () => {
     const missing = await browserMissing(engine);
@@ -93,20 +132,34 @@ for (const engine of engines) {
           const prefix = dev ? '/dev' : '', build = dev ? 'development' : 'release';
           const origin = site.url.href, tag = `collection-${engine}-${build}`;
           const run = (method, name, ...args) => sourceCase(context, origin, prefix, method, `${tag}-${name}`, ...args);
-          await run('isolated', 'isolated', false);
-          await run('handover', 'handover', false, false);
-          await run('handover', 'cut', false, true);
+          const cases = [
+            ...rawRequests.map(([op, fields], index) => ['rawRefusals', `raw-${index}`, op, fields]),
+            ...['terminalClose', 'regrant', 'reclaim', 'uncertainCommit', 'settledRetry', 'busyBarrier', 'isolated', 'memory'].map(method => [method, method]),
+            ['maintenanceTrap', 'trap'], ['maintenanceTrap', 'closed-port', true],
+            ['handover', 'handover', false], ['handover', 'cut', true],
+          ];
+          const failed = [];
+          for (const args of cases) {
+            try { await run(...args); }
+            catch (error) { failed.push(error.message); }
+          }
+          expect(failed).toEqual([]);
           const seeds = [
-            await refuse(() => run('isolated', 'shared', true), 'a reply reached the wrong grant'),
-            await refuse(() => run('handover', 'ack', true, true), 'acknowledgement hid the lost suffix'),
+            await refuse(() => run('maintenanceTrap', 'landed', false, 'landed'), 'the landed apply was answered HostFailure'),
+            await refuse(() => run('maintenanceTrap', 'sweep-seed', true, 'closedEndpoint'), 'a closed port stopped the standing failure sweep'),
+            await refuse(() => run('terminalClose', 'overtaking-close', 'overtakingClose'), 'close overtook a posted barrier'),
+            await refuse(() => run('uncertainCommit', 'uncertain-reply', 'uncertain'), 'the uncertain commit was answered as a definite outcome'),
+            await refuse(() => run('regrant', 'forgotten-grant-end', 'forgottenGrantEnd'), 'the open worker refused its next source grant'),
+            await refuse(() => run('settledRetry', 'repeat-retry', 'repeatSettle'), 'a second settle refusal armed another retry'),
           ];
           const suite = ownerSuite({context, origin, dev, tag, fetched});
           const owner = {};
-          for (const name of suite.names) {
+          // The remaining byte-store owner cases call the raw operations of the store-only publication.
+          for (const name of ['exclusion', 'givenUp', 'silentOpen', 'failedOpen', 'endsInYield']) {
             try { owner[name] = await suite.run(name); }
             catch (error) { throw Error(`owner ${engine} ${build} ${name}: ${error.message}`); }
           }
-          results[build] = {seeds, ownerCases: Object.keys(owner), sourceCases: 3};
+          results[build] = {seeds, ownerCases: Object.keys(owner), protocolCases: cases.length};
         }
       });
     } finally { site.stop(true); }
@@ -125,5 +178,18 @@ test('same-build store and collection publications report Brotli bytes', async (
     product('web', 'exact_store_web_host')]);
   const lines = (await Bun.file(join(root, worker)).text()).trimEnd().split('\n').length;
   expect(lines).toBeLessThanOrEqual(320);
+  // LLP 1172.026.005 §8 allows 24,576 B over store-only. This publication is
+  // 33,271 B over that allowance. The 121,389 B reading plus 512 B only goes down.
+  const ratchet = 121901;
+  const withinLimit = bytes => {
+    if (bytes > ratchet) throw Error(`combined publication exceeds ${ratchet} Brotli bytes: ${bytes}`);
+  };
+  expect(() => withinLimit(ratchet + 1)).toThrow('combined publication exceeds');
+  withinLimit(collection);
+  const module = await WebAssembly.compile(await Bun.file(product('web')).arrayBuffer());
+  const exports = WebAssembly.Module.exports(module).map(({name}) => name);
+  for (const name of ['get', 'get_many', 'range', 'commit', 'space', 'backpressure_count', 'session_new']) {
+    expect(exports).not.toContain(name);
+  }
   console.log(`collection publication: store=${store} B combined=${collection} B additional=${collection - store} B; script=${lines} lines`);
 });

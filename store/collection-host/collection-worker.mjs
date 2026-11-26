@@ -2,10 +2,8 @@ import {fileImports, fileSystem, refusal, refuse} from '../web-host/file-layer.m
 
 const kinds = [null, 'KeyOutOfBounds', 'ReservedKey', 'BatchOutOfBounds', 'Superseded', 'Busy',
   'Full', 'HostFailure', 'NotAByteStore', 'UnsupportedFormat', 'CannotRecover'];
-const max = 0xffffffffffffffffn;
-
 function uint(value) {
-  if (typeof value !== 'bigint' || value < 0n || value > max) throw TypeError('expected an unsigned store integer');
+  if (typeof value !== 'bigint' || value < 0n || value > 0xffffffffffffffffn) throw TypeError('expected an unsigned store integer');
   return value;
 }
 
@@ -18,23 +16,13 @@ function record(id, suffix = new Uint8Array()) {
   return bytes;
 }
 
-function request(data, source) {
-  if (source) {
-    switch (data.op) {
-      case 'resume': return [0, record(data.source)];
-      case 'lookup': return [1, record(data.collection, data.key)];
-      case 'apply': return [2, data.bytes];
-    }
-  } else {
-    switch (data.op) {
-      case 'get': return [3, data.bytes];
-      case 'commit':
-        if (typeof data.strict !== 'boolean') throw TypeError('commit needs a durability');
-        if (data.strict && data.bytes?.length === 4 && data.bytes.every(byte => byte === 0)) return [6, data.bytes];
-        return [data.strict ? 4 : 5, data.bytes];
-    }
+function sourceRequest(data) {
+  switch (data.op) {
+    case 'resume': return [0, record(data.source)];
+    case 'lookup': return [1, record(data.collection, data.key)];
+    case 'apply': return [2, data.bytes];
+    default: throw TypeError(`unknown source operation ${data.op}`);
   }
-  throw TypeError('unknown collection worker operation');
 }
 
 export function serve(scope) {
@@ -46,19 +34,18 @@ export function serve(scope) {
     turn.port2.postMessage(null);
   });
 
-  function endGrant() {
+  function endGrant(state) {
     if (!grant) return;
     const ended = grant;
     grant = undefined;
-    ended.port.postMessage({ended: true});
+    try { ended.port.postMessage({ended: true}); } catch {}
     ended.port.close();
     for (const [ticket, target] of pending) if (target.grant === ended) pending.delete(ticket);
+    if (state && !state.failed) state.wasm.collection_control(state.handle, 2, 0n);
   }
 
   function release(state) {
     clearTimeout(timer);
-    endGrant();
-    pending.clear();
     current = undefined;
     if (state.handle && !state.failed) state.wasm.collection_drop(state.handle);
     state.files?.release();
@@ -92,7 +79,7 @@ export function serve(scope) {
   }
 
   async function ready(state, options) {
-    const host = {...fileImports(() => state.files, (ptr, length) => view(state, ptr, length)), visit: () => 0};
+    const host = fileImports(() => state.files, (ptr, length) => view(state, ptr, length));
     const response = await fetch(new URL('./collection.wasm', import.meta.url));
     if (!response.ok) throw Error(`could not load collection module (${response.status})`);
     const {instance} = await WebAssembly.instantiateStreaming(response, {host});
@@ -108,8 +95,9 @@ export function serve(scope) {
   }
 
   async function open({name, epoch, options}, destroy) {
+    if (current?.failed) throw current.failed;
     if (current || opening) refuse('Busy', destroy ? {} : {duringRepair: false});
-    const state = {read: performance.now()};
+    const state = {read: performance.now(), delay: 250};
     opening = true;
     let module;
     try {
@@ -121,14 +109,10 @@ export function serve(scope) {
       await (state.files ? state.files.load(module).finally(() => module) : module);
       if (state.files) {
         const {wasm, raw} = state;
-        check(state, destroy ? wasm.destroy(raw) : wasm.open(raw, epoch), !destroy);
+        check(state, destroy ? wasm.destroy(raw) : wasm.collection_open(state.handle, epoch), !destroy);
         state.files.info.fresh = fields(state)[0] !== 0n;
-        const step = preparation(state, wasm.served(raw));
-        if (!destroy) {
-          current = state;
-          return {value: state.files.info, preparation: step};
-        }
-        return {value: null, preparation: step};
+        if (!destroy) current = state;
+        return {value: destroy ? null : state.files.info, preparation: preparation(state, wasm.served(raw))};
       }
       return {value: null};
     } catch (error) {
@@ -143,59 +127,86 @@ export function serve(scope) {
   }
 
   function send(target, reply) {
-    if (target.grant && target.grant !== grant) return;
     const value = reply.value;
-    target.port.postMessage({id: target.id, ...reply}, value instanceof Uint8Array ? [value.buffer] : []);
+    try {
+      target.port.postMessage({id: target.id, ...reply}, value instanceof Uint8Array ? [value.buffer] : []);
+    } catch (error) {
+      if (!target.grant) throw error;
+    }
   }
 
-  function deliver(state, closing = false) {
+  function result(state, target) {
     const {wasm, handle} = state;
-    const ticket = wasm.collection_ticket(handle) >>> 0, target = pending.get(ticket);
-    pending.delete(ticket);
-    if (!target || (closing && target.grant)) return;
-    let reply;
     try {
       check(state, wasm.collection_result(handle));
       const [ptr, length] = fields(state), value = ptr ? view(state, ptr, length).slice() : null;
       const step = preparation(state, wasm.collection_preparation(handle));
-      reply = {ok: true, value, ...(step && {preparation: step})};
       if (target.resume) target.grant.resumed = true;
-    } catch (error) { reply = {ok: false, refusal: refusal(error)}; }
-    send(target, reply);
+      return {ok: true, value, ...(step && {preparation: step})};
+    } catch (error) { return {ok: false, refusal: refusal(error)}; }
   }
 
-  async function refresh(state) {
-    await state.files.refresh().catch(() => {});
-    state.read = performance.now();
+  function fail(state, reason) {
+    state.failed = {kind: 'HostFailure', reason};
+    for (const target of pending.values()) send(target, target.reply ?? {ok: false, refusal: state.failed});
+    pending.clear();
+  }
+
+  function close(state) {
+    let reply = {ok: true, value: null};
+    endGrant();
+    try {
+      if (!state.failed) check(state, state.wasm.close(state.raw));
+    } catch (error) { reply = {ok: false, refusal: refusal(error)}; }
+    finally { release(state); }
+    send(state.closing, reply);
   }
 
   async function pump(state) {
     if (state.running) return;
     state.running = true;
     try {
-      while (current === state) {
+      while (!state.failed) {
         const step = state.wasm.collection_step(state.handle);
         if (!step) break;
-        if (step === 2) deliver(state);
-        if (step === 3 || performance.now() - state.read >= 1000) await refresh(state);
+        if (step === 2 || step === 4) {
+          const ticket = state.wasm.collection_ticket(state.handle) >>> 0, target = pending.get(ticket);
+          if (step === 4) target.reply = result(state, target);
+          else {
+            pending.delete(ticket);
+            send(target, target.reply ?? result(state, target));
+          }
+        }
+        if (step === 5) {
+          state.delay = state.retried ? 0 : 5000;
+          state.retried = true;
+        }
+        if (step === 6) {
+          endGrant();
+          fail(state, 'the collection commit did not establish its outcome; close the store and open it again');
+          break;
+        }
+        if (step === 3 || step === 5 || performance.now() - state.read >= 1000) {
+          await state.files.refresh().catch(() => {});
+          state.read = performance.now();
+        }
         await arrivals();
       }
-      if (current === state && !state.resting) timer = setTimeout(() => {
-        state.resting = true;
-        state.wasm.collection_settle(state.handle);
-        pump(state);
-      }, 250);
     } catch (error) {
-      state.failed = refusal(error);
-      for (const target of pending.values()) send(target, {ok: false, refusal: state.failed});
-      pending.clear();
+      fail(state, `the worker's own maintenance call did not return (${error}): close the store and open it again`);
     } finally { state.running = false; }
+    if (state.closing) close(state);
+    else if (!state.failed && state.delay) timer = setTimeout(() => {
+      state.delay = 0;
+      state.wasm.collection_control(state.handle, 0, 0n);
+      pump(state);
+    }, state.delay);
   }
 
-  function enqueue(state, data, target) {
+  function enqueue(state, [op, bytes], target) {
     if (!state) refuse('HostFailure', {reason: 'open the byte store first'});
     if (state.failed) throw state.failed;
-    const [op, bytes] = request(data, target.grant);
+    if (state.closing) refuse('HostFailure', {reason: 'wait for close and open the store again'});
     if (!(bytes instanceof Uint8Array)) throw TypeError('expected request bytes');
     const {wasm, raw, handle} = state;
     const ptr = wasm.input(raw, bytes.length + 1);
@@ -209,23 +220,25 @@ export function serve(scope) {
     check(state, wasm.collection_push(handle, ticket));
     pending.set(ticket, target);
     clearTimeout(timer);
-    state.resting = false;
+    state.delay = 250;
+    state.retried = false;
     pump(state);
   }
 
-  function connect(port) {
-    if (!current || grant) {
+  function connect({port, key}) {
+    if (!current || current.failed || current.closing || grant) {
       port.postMessage({ended: true});
       port.close();
       return;
     }
-    const bound = grant = {port, resumed: false};
+    current.wasm.collection_control(current.handle, 3, key);
+    const bound = grant = {port, key, resumed: false};
     port.onmessage = ({data}) => {
-      if (grant !== bound) return;
+      if (grant !== bound || current.closing) return;
       const resume = data?.op === 'resume', target = {port, grant: bound, id: data?.id, resume};
       try {
         if (!resume && !bound.resumed) refuse('HostFailure', {reason: 'resume the source at the start of its grant'});
-        enqueue(current, data, target);
+        enqueue(current, sourceRequest(data), target);
       } catch (error) { send(target, {ok: false, refusal: refusal(error)}); }
     };
   }
@@ -234,7 +247,8 @@ export function serve(scope) {
     const target = {id: data?.id, port: scope};
     try {
       switch (data?.op) {
-        case 'grant': connect(data.port); return;
+        case 'grant': connect(data); return;
+        case 'grant-end': if (grant?.key === data.key) endGrant(current); return;
         case 'open':
         case 'destroy': {
           const {value, preparation} = await open(data, data.op === 'destroy');
@@ -244,45 +258,52 @@ export function serve(scope) {
         }
         case 'close': {
           const state = current;
-          if (!state) refuse('HostFailure', {reason: 'open the byte store first'});
-          try {
-            if (!state.failed) {
-              if (state.wasm.collection_closing(state.handle)) deliver(state, true);
-              check(state, state.wasm.close(state.raw));
-            }
-          }
-          finally { release(state); }
-          send(target, {ok: true, value: null});
+          if (!state || state.closing) refuse('HostFailure', {reason: 'open the byte store before closing it'});
+          if (!state.failed) state.wasm.collection_control(state.handle, 1, 0n);
+          state.closing = target;
+          clearTimeout(timer);
+          pump(state);
           return;
         }
-        default: enqueue(current, data, target);
+        case 'commit':
+          if (data.strict === true && data.bytes instanceof Uint8Array &&
+              data.bytes.length === 4 && data.bytes.every(byte => byte === 0)) {
+            enqueue(current, [3, data.bytes], target);
+            return;
+          }
       }
+      refuse('HostFailure', {reason: `${data?.op}: this worker serves a collection; use the source port`});
     } catch (error) { send(target, {ok: false, refusal: refusal(error)}); }
   };
 }
 
-// The caller ends this endpoint when its owner loses the grant or retires its worker.
 export function sourceGrant(worker) {
   const {port1, port2} = new MessageChannel(), pending = new Map();
+  const key = crypto.getRandomValues(new BigUint64Array(1))[0], terminate = worker.terminate;
   let ended = false, id = 0;
-  const end = () => {
+  const end = (notify = false) => {
+    if (ended) return;
     ended = true;
+    if (notify) try { worker.postMessage({op: 'grant-end', key}); } catch {}
+    if (worker.terminate === stop) worker.terminate = terminate;
     port1.close();
-    worker.removeEventListener('error', end);
+    worker.removeEventListener('error', lost);
     for (const resolve of pending.values()) resolve({unknown: true});
     pending.clear();
   };
+  const lost = () => end(), stop = () => { end(); terminate.call(worker); };
+  worker.terminate = stop;
   port1.onmessage = ({data}) => {
     if (data.ended) return end();
     const resolve = pending.get(data.id);
     pending.delete(data.id);
     resolve?.(data);
   };
-  worker.addEventListener('error', end);
-  try { worker.postMessage({op: 'grant', port: port2}, [port2]); }
+  worker.addEventListener('error', lost);
+  try { worker.postMessage({op: 'grant', key, port: port2}, [port2]); }
   catch { port2.close(); end(); }
   return {
-    end,
+    end: () => end(true),
     call(op, fields, transfer = []) {
       if (ended) return Promise.resolve({unknown: true});
       const ticket = ++id;

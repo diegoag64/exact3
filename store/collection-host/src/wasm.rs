@@ -1,15 +1,27 @@
+macro_rules! session_export {
+    (store_only $function:item) => {};
+    (local $function:item) => {
+        $function
+    };
+    (shared $function:item) => {
+        #[no_mangle]
+        $function
+    };
+}
+
 include!("../../web-host/src/session.rs");
 
 use crate::{
-    queue::{Applied, Kind, Queue, Request, Step, LIGHT},
-    source::{self, APPLY, LOOKUP, RESUME},
+    queue::{Applied, Kind, Queue, Request, Step},
+    source::{self, Commit, Source, SourceStore, APPLY, LOOKUP, RESUME},
 };
 use exact_store_api::{Batch, Range, Space};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
-const RAW_GET: u8 = 3;
-const RAW_STRICT: u8 = 4;
-const RAW_RELAXED: u8 = 5;
-const BARRIER: u8 = 6;
+const BARRIER: u8 = 3;
 
 #[derive(Default)]
 struct Reply {
@@ -35,62 +47,53 @@ impl Reply {
 }
 
 struct Backend {
-    raw: Box<Session>,
+    raw: Carrier,
+    source: Option<Source<Carrier>>,
+    grant: u64,
     uncertain: bool,
-    refresh: bool,
+    reclaim_due: bool,
     preparation: Option<Refusal>,
 }
 
 impl Backend {
-    fn commit_batch(
-        &mut self,
-        batch: &Batch,
-        durability: Durability,
-        bytes: usize,
-    ) -> Result<(), Refusal> {
-        let store = self.raw.store.as_mut().ok_or_else(closed)?;
-        let outcome = store.commit(batch, durability);
-        match outcome {
-            Ok(()) => {
-                self.raw
-                    .debt
-                    .charge(store.written(), self.raw.pool.held(), bytes);
-                self.raw.serve(true, |_| Ok(()));
-                self.record_step();
-            }
-            Err(Refusal::Busy) => self.raw.debt.refuse(
-                store.written(),
-                self.raw.pool.held(),
-                share(batch, &self.raw.options),
-            ),
-            Err(_) => {}
-        }
-        self.refresh |= outcome.is_err();
-        outcome
-    }
-
     fn record_step(&mut self) {
-        if let Err(error) = std::mem::replace(&mut self.raw.served, Ok(false)) {
+        let result = std::mem::replace(&mut self.raw.0.session.borrow_mut().served, Ok(false));
+        if let Err(error) = result {
             self.preparation = Some(error);
-            self.refresh = true;
+            self.raw.0.refresh.set(true);
         }
     }
 
     fn finish(&mut self, mut reply: Reply) -> Reply {
-        reply.preparation = self.preparation.take();
+        if matches!(reply.result, Some(Ok(_))) {
+            reply.preparation = self.preparation.take();
+        }
         reply
     }
 }
 
-struct Carrier<'a>(&'a mut Backend);
+#[derive(Clone)]
+struct Carrier(Rc<Shared>);
 
-impl Store for Carrier<'_> {
+struct Shared {
+    session: RefCell<Session>,
+    refresh: Cell<bool>,
+    commit: Cell<Commit>,
+}
+
+impl SourceStore for Carrier {
+    fn take_commit(&self) -> Commit {
+        self.0.commit.take()
+    }
+}
+
+impl Store for Carrier {
     fn get(&self, key: &[u8]) -> Result<Option<Value>, Refusal> {
-        self.0.raw.store()?.get(key)
+        self.0.session.borrow().store()?.get(key)
     }
 
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
-        self.0.raw.store()?.get_many(keys)
+        self.0.session.borrow().store()?.get_many(keys)
     }
 
     fn range(
@@ -98,20 +101,40 @@ impl Store for Carrier<'_> {
         range: Range<'_>,
         visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Result<(), Refusal> {
-        self.0.raw.store()?.range(range, visit)
+        self.0.session.borrow().store()?.range(range, visit)
     }
 
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
-        let priced = source::batch_price(batch).map_err(|_| Refusal::BatchOutOfBounds)?;
-        self.0.commit_batch(batch, durability, priced.packet)
+        let priced = source::batch_price(batch, &self.0.commit)?;
+        let mut session = self.0.session.borrow_mut();
+        let store = session.store.as_mut().ok_or_else(closed)?;
+        let outcome = store.commit(batch, durability);
+        let pace = store.written();
+        let size = session.pool.held();
+        match outcome {
+            Ok(()) => {
+                self.0.commit.set(Commit::Accepted(priced.packet));
+                session.debt.charge(pace, size, priced.packet);
+                session.serve(true, |_| Ok(()));
+            }
+            Err(Refusal::Busy) => {
+                let share = share(batch, &session.options);
+                session.debt.refuse(pace, size, share);
+            }
+            Err(_) => {}
+        }
+        if outcome.is_err() {
+            self.0.refresh.set(true);
+        }
+        outcome
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
-        unreachable!("the queue serves maintenance")
+        Ok(false)
     }
 
     fn space(&self) -> Result<Space, Refusal> {
-        self.0.raw.store()?.space()
+        self.0.session.borrow().store()?.space()
     }
 }
 
@@ -119,73 +142,81 @@ impl crate::queue::Store for Backend {
     type Reply = Reply;
 
     fn read(&mut self, request: &[u8]) -> Reply {
-        let (op, bytes) = request.split_first().expect("request opcode");
-        let reply = if *op == RAW_GET {
-            Reply::new(self.raw.store().and_then(|store| store.get(bytes)))
-        } else {
-            Reply::source(source::read(&mut Carrier(self), *op, bytes))
-        };
-        self.finish(reply)
+        let mut response = Err("open the collection store first");
+        if let (Some(source), Some((op, bytes))) = (&self.source, request.split_first()) {
+            response = source.read(*op, bytes);
+        }
+        self.finish(Reply::source(response))
     }
 
-    fn barrier(&mut self, bytes: &[u8]) -> Reply {
-        let (op, packet) = bytes.split_first().expect("barrier opcode");
-        let result = if *op == BARRIER && packet == [0; 4] {
-            let batch = Batch::new([]).expect("empty batch");
-            self.commit_batch(&batch, Durability::Strict, packet.len())
+    fn barrier(&mut self, _: &[u8]) -> Result<Reply, Reply> {
+        let result = self.raw.commit(&Batch::default(), Durability::Strict);
+        self.raw.take_commit();
+        let busy = result == Err(Refusal::Busy);
+        self.record_step();
+        let reply = self.finish(Reply::new(result.map(|()| None)));
+        if busy {
+            Err(reply)
         } else {
-            Err(invalid())
-        };
-        self.finish(Reply::new(result.map(|()| None)))
+            Ok(reply)
+        }
     }
 
     fn apply(&mut self, request: &[u8], light_only: bool) -> Applied<Reply> {
-        let (op, bytes) = request.split_first().expect("apply opcode");
-        if *op == APPLY {
-            let mut uncertain = self.uncertain;
-            let result = source::apply(&mut Carrier(self), bytes, light_only, &mut uncertain);
-            self.uncertain = uncertain;
-            return match result {
-                Applied::Deferred => Applied::Deferred,
-                Applied::Busy(reply) => Applied::Busy(Reply::source(reply)),
-                Applied::Answer { reply, packet } => Applied::Answer {
+        let Some(source) = &mut self.source else {
+            return Applied::Answer {
+                reply: Reply::new(Err(closed())),
+                packet: None,
+            };
+        };
+        match source.apply(self.grant, &request[1..], light_only, &mut self.uncertain) {
+            Applied::Deferred => Applied::Deferred,
+            Applied::Busy(reply) => Applied::Busy(Reply::source(reply)),
+            Applied::Answer { reply, packet } => {
+                if packet.is_some() {
+                    self.reclaim_due = true;
+                    self.record_step();
+                }
+                Applied::Answer {
                     reply: self.finish(Reply::source(reply)),
                     packet,
-                },
-            };
-        }
-
-        if light_only && bytes.len() > LIGHT {
-            return Applied::Deferred;
-        }
-        let durability = if *op == RAW_STRICT {
-            Durability::Strict
-        } else {
-            Durability::Relaxed
-        };
-        let result = Packet::new(bytes)
-            .batch()
-            .and_then(|batch| self.commit_batch(&batch, durability, bytes.len()));
-        let busy = result == Err(Refusal::Busy);
-        let packet = result.is_ok().then_some(bytes.len());
-        let reply = self.finish(Reply::new(result.map(|()| None)));
-        if busy {
-            Applied::Busy(reply)
-        } else {
-            Applied::Answer { reply, packet }
+                }
+            }
         }
     }
 
     fn debt(&self, bytes: usize) -> u32 {
-        self.raw.debt.state(bytes)
+        self.raw.0.session.borrow().debt.state(bytes)
     }
 
-    fn maintain(&mut self) -> bool {
-        let status = maintain(&mut self.raw);
-        let more = self.raw.fields[0] != 0;
-        self.record_step();
-        self.refresh |= status != 0;
-        status == 0 && more && self.preparation.is_none()
+    fn maintain(&mut self) -> Option<bool> {
+        let (status, more) = {
+            let mut raw = self.raw.0.session.borrow_mut();
+            (maintain(&mut raw), raw.fields[0] != 0)
+        };
+        if status == 0 {
+            self.preparation = None;
+            self.record_step();
+        }
+        (status == 0 && self.preparation.is_none()).then_some(more)
+    }
+
+    fn reclaim(&mut self) -> Option<bool> {
+        let source = self.source.as_mut().filter(|_| self.reclaim_due)?;
+        let (more, committed) = source.reclaim();
+        if committed {
+            self.preparation = None;
+            self.record_step();
+        }
+        if more == Err(exact_collection_api::Refusal::HostFailure) {
+            self.uncertain = true;
+        }
+        self.reclaim_due = more != Ok(false);
+        match more {
+            Ok(more) if committed || more => Some(self.preparation.is_none()),
+            Err(_) => Some(false),
+            _ => None,
+        }
     }
 }
 
@@ -200,9 +231,15 @@ pub struct Combined {
 pub extern "C" fn collection_new() -> Box<Combined> {
     Box::new(Combined {
         backend: Backend {
-            raw: session_new(),
+            raw: Carrier(Rc::new(Shared {
+                session: RefCell::new(*session_new()),
+                refresh: Cell::new(false),
+                commit: Cell::new(Commit::None),
+            })),
+            source: None,
+            grant: 0,
             uncertain: false,
-            refresh: false,
+            reclaim_due: false,
             preparation: None,
         },
         queue: Queue::default(),
@@ -215,17 +252,38 @@ pub extern "C" fn collection_new() -> Box<Combined> {
 pub extern "C" fn collection_drop(_: Box<Combined>) {}
 
 #[no_mangle]
-pub extern "C" fn collection_raw(session: &mut Combined) -> &mut Session {
-    &mut session.backend.raw
+pub extern "C" fn collection_raw(session: &mut Combined) -> *mut Session {
+    // The worker uses this address only between calls into the combined queue.
+    session.backend.raw.0.session.as_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn collection_open(session: &mut Combined, epoch: u64) -> u32 {
+    let backend = &mut session.backend;
+    let status = open(&mut backend.raw.0.session.borrow_mut(), epoch);
+    if status != 0 {
+        return status;
+    }
+    match Source::open(backend.raw.clone()) {
+        Ok(source) => {
+            backend.source = Some(source);
+            backend.reclaim_due = true;
+            0
+        }
+        Err(reason) => {
+            let mut raw = backend.raw.0.session.borrow_mut();
+            raw.status(Err(Refusal::HostFailure(reason.into())))
+        }
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn collection_push(session: &mut Combined, ticket: u32) -> u32 {
-    let raw = &mut session.backend.raw;
+    let mut raw = session.backend.raw.0.session.borrow_mut();
     let kind = match raw.input.first().copied() {
-        Some(RESUME | LOOKUP | RAW_GET) => Kind::Read,
-        Some(APPLY | RAW_STRICT | RAW_RELAXED) => Kind::Apply,
-        Some(BARRIER) => Kind::Barrier,
+        Some(RESUME | LOOKUP) => Kind::Read,
+        Some(APPLY) => Kind::Apply,
+        Some(BARRIER) if raw.input[1..] == [0; 4] => Kind::Barrier,
         _ => return raw.status(Err(invalid())),
     };
     session.queue.push(Request {
@@ -237,18 +295,45 @@ pub extern "C" fn collection_push(session: &mut Combined, ticket: u32) -> u32 {
 }
 
 #[no_mangle]
-pub extern "C" fn collection_settle(session: &mut Combined) {
-    session.queue.settle();
+pub extern "C" fn collection_control(session: &mut Combined, op: u32, grant: u64) {
+    match op {
+        0 => session.queue.settle(),
+        1 => session.queue.close(),
+        2 => {
+            session.queue.end_source();
+            if let Some(source) = &mut session.backend.source {
+                source.end_grant(session.backend.grant);
+            }
+        }
+        _ => session.backend.grant = grant,
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn collection_step(session: &mut Combined) -> u32 {
-    if std::mem::take(&mut session.backend.refresh) {
+    if session.backend.raw.0.refresh.replace(false) {
         return 3;
     }
-    match session.queue.step(&mut session.backend) {
+    let step = session.queue.step(&mut session.backend);
+    if session.backend.uncertain {
+        return 6;
+    }
+    match step {
         Step::Idle => 0,
-        Step::Progress => 1,
+        Step::Progress => {
+            if let Some((ticket, reply)) = session.queue.held_mut() {
+                if reply.result.is_some() {
+                    session.ticket = *ticket;
+                    session.reply = std::mem::take(reply);
+                    return 4;
+                }
+            }
+            1
+        }
+        Step::MaintenanceRefused => {
+            session.backend.raw.0.refresh.set(false);
+            5
+        }
         Step::Reply(ticket, reply) => {
             session.reply = reply;
             session.ticket = ticket;
@@ -258,36 +343,28 @@ pub extern "C" fn collection_step(session: &mut Combined) -> u32 {
 }
 
 #[no_mangle]
-pub extern "C" fn collection_closing(session: &mut Combined) -> u32 {
-    let Some((ticket, reply)) = session.queue.finish_held() else {
-        return 0;
-    };
-    session.reply = reply;
-    session.ticket = ticket;
-    1
-}
-
-#[no_mangle]
 pub extern "C" fn collection_ticket(session: &Combined) -> u32 {
     session.ticket
 }
 
 #[no_mangle]
 pub extern "C" fn collection_result(session: &mut Combined) -> u32 {
-    let result = session.reply.result.as_ref().expect("queued reply");
-    match result {
-        Ok(value) => {
-            let (ptr, len) = value
+    let mut raw = session.backend.raw.0.session.borrow_mut();
+    match &session.reply.result {
+        Some(Ok(value)) => {
+            let [ptr, len] = value
                 .as_ref()
-                .map_or((0, 0), |bytes| (bytes.as_ptr() as u64, bytes.len() as u64));
-            session.backend.raw.report(Ok([ptr, len, 0]))
+                .map_or([0, 0], |bytes| [bytes.as_ptr() as u64, bytes.len() as u64]);
+            raw.report(Ok([ptr, len, 0]))
         }
-        Err(error) => session.backend.raw.status(Err(error.clone())),
+        Some(Err(error)) => raw.status(Err(error.clone())),
+        None => raw.status(Err(invalid())),
     }
 }
 
 #[no_mangle]
 pub extern "C" fn collection_preparation(session: &mut Combined) -> u32 {
     let result = session.reply.preparation.take().map_or(Ok(()), Err);
-    session.backend.raw.status(result)
+    let mut raw = session.backend.raw.0.session.borrow_mut();
+    raw.status(result)
 }

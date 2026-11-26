@@ -3,8 +3,7 @@ use std::{fs, process::Command};
 struct Seed {
     name: &'static str,
     test: &'static str,
-    from: &'static str,
-    to: &'static str,
+    edits: &'static [(&'static str, &'static str)],
     words: &'static str,
 }
 
@@ -12,59 +11,79 @@ const SEEDS: &[Seed] = &[
     Seed {
         name: "one_queue",
         test: "read_passes_waiting_write_and_held_reply",
-        from: "if let Some(request) = self.reads.pop_front()",
-        to: "if let Some(request) = self.writes.is_empty().then(|| self.reads.pop_front()).flatten()",
+        edits: &[
+            ("if self.closing || !waiting", "if self.writes.is_empty() && (self.closing || !waiting"),
+            ("self.read_run < READS_BEFORE_SERVICE {", "self.read_run < READS_BEFORE_SERVICE) {"),
+        ],
         words: "read waited behind a heavy write",
     },
     Seed {
         name: "stale",
         test: "busy_retry_reads_the_head_again",
-        from: "if !light_only && self.retry && self.head > 0",
-        to: "if !light_only && self.retry && 0 > self.head",
-        words: "retry accepted stale prepared bytes",
+        edits: &[
+            ("retries: VecDeque<Request>", "retries: VecDeque<(Request, R)>"),
+            ("let request = self\n                    .retries", "let (request, stale) = self\n                    .retries"),
+            ("let attempt = store.apply(&request.bytes, false);", "let attempt = Applied::Busy(stale);"),
+            ("Applied::Busy(_) if !retried", "Applied::Busy(stale) if !retried"),
+            ("self.retries.push_back(request);", "self.retries.push_back((request, stale));"),
+        ],
+        words: "retry reused the first attempt",
     },
     Seed {
         name: "light",
         test: "light_passes_bulk_at_the_exact_packet_bound",
-        from: "if light_only && bytes.len() > 4096",
-        to: "if light_only && bytes.len() > 4097",
+        edits: &[("pub const LIGHT: usize = 4096;", "pub const LIGHT: usize = 4097;")],
         words: "4097-byte packet passed the held reply",
     },
     Seed {
         name: "queued_barrier",
         test: "barrier_passes_above_the_share",
-        from: "if let Some(request) = self.reads.pop_front()",
-        to: "if let Some(request) = (!self.reads.front().is_some_and(|next| next.kind == Kind::Barrier && !self.writes.is_empty())).then(|| self.reads.pop_front()).flatten()",
+        edits: &[("if let Some(request) = self.barriers.pop_front()",
+            "if let Some(request) = self.writes.is_empty().then(|| self.barriers.pop_front()).flatten()")],
         words: "strict barrier waited above five sixths",
+    },
+    Seed {
+        name: "first_busy",
+        test: "busy_barrier_gets_one_maintenance_and_one_retry",
+        edits: &[("Err(_) if store.debt(0) == 1", "Err(_) if false")],
+        words: "barrier returned its first Busy",
+    },
+    Seed {
+        name: "unbounded_reads",
+        test: "sustained_reads_leave_room_for_debt",
+        edits: &[("const READS_BEFORE_SERVICE: u8 = 8;", "const READS_BEFORE_SERVICE: u8 = 255;")],
+        words: "reads starved debt past eight replies",
     },
     Seed {
         name: "over_cap",
         test: "cap_prices_distinct_log_entries_before_commit",
-        from: "if record > CAP",
-        to: "if record > CAP + 1",
+        edits: &[("if record > CAP", "if record > CAP + 1")],
         words: "1,048,577 log bytes accepted",
     },
     Seed {
         name: "scan",
         test: "blocked_requests_are_not_visited_by_a_read",
-        from: "Kind::Read => store.read(&request.bytes),",
-        to: "Kind::Read => { for _ in &self.writes { store.read(&request.bytes); } store.read(&request.bytes) },",
+        edits: &[("if self.closing || !waiting", "for _ in &self.writes { store.read(&[]); } if self.closing || !waiting")],
         words: "a read visited retained requests",
+    },
+    Seed {
+        name: "reclaim_first",
+        test: "reclaim_runs_between_reads_and_never_ahead_of_one_waiting",
+        edits: &[("if self.closing || !waiting", "if store.reclaim().is_some() { return Step::Progress; } if self.closing || !waiting")],
+        words: "reclaim overtook a waiting read",
     },
 ];
 
-fn mutate(text: &str, seed: &Seed) -> String {
-    assert_eq!(
-        text.matches(seed.from).count(),
-        1,
-        "{} seed anchor",
-        seed.name
-    );
-    text.replace(seed.from, seed.to)
+fn mutate(original: &str, seed: &Seed) -> String {
+    let mut text = original.to_owned();
+    for (from, to) in seed.edits {
+        assert_eq!(text.matches(from).count(), 1, "{} seed anchor", seed.name);
+        text = text.replace(from, to);
+    }
+    text
 }
 
 #[test]
-#[ignore = "compiles out-of-band mutants"]
 fn seeded_native_checks_refuse_each_named_fault() {
     let path = std::env::temp_dir().join(format!("exact-collection-seeds-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
@@ -79,14 +98,10 @@ fn seeded_native_checks_refuse_each_named_fault() {
     let tests = include_str!("queue.rs").replace("exact_collection_host::queue", "self::queue");
     let mut harness = String::new();
     for seed in SEEDS {
-        let (queue, test) = if seed.name == "stale" || seed.name == "light" {
-            (original.into(), mutate(&tests, seed))
-        } else {
-            (mutate(original, seed), tests.clone())
-        };
+        let queue = mutate(original, seed);
         harness.push_str(&format!(
             "mod {} {{ mod queue {{ {} }} {} }}\n",
-            seed.name, queue, test
+            seed.name, queue, tests
         ));
     }
     fs::write(path.join("seeded.rs"), harness).unwrap();

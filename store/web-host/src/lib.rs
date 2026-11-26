@@ -10,6 +10,14 @@ mod pool;
 #[cfg(target_arch = "wasm32")]
 mod files;
 #[cfg(target_arch = "wasm32")]
+macro_rules! session_export {
+    ($selection:ident $function:item) => {
+        #[no_mangle]
+        $function
+    };
+}
+
+#[cfg(target_arch = "wasm32")]
 mod session;
 
 #[cfg(test)]

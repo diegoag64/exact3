@@ -1,4 +1,4 @@
-use exact_collection_host::queue::{Applied, Kind, Queue, Request, Step, Store};
+use exact_collection_host::queue::{Applied, Kind, Queue, Request, Step, Store, LIGHT};
 
 #[derive(Default)]
 struct Trace {
@@ -8,6 +8,10 @@ struct Trace {
     busy: u32,
     retry: bool,
     reads: usize,
+    barrier_busy: usize,
+    barriers: usize,
+    maintenance: usize,
+    reclaim_due: usize,
 }
 
 impl Store for Trace {
@@ -18,12 +22,19 @@ impl Store for Trace {
         self.head
     }
 
-    fn barrier(&mut self, _: &[u8]) -> u32 {
-        self.head
+    fn barrier(&mut self, _: &[u8]) -> Result<u32, u32> {
+        self.barriers += 1;
+        if self.barrier_busy == 0 {
+            Ok(self.head)
+        } else {
+            self.barrier_busy -= 1;
+            self.owing = true;
+            Err(u32::MAX)
+        }
     }
 
     fn apply(&mut self, bytes: &[u8], light_only: bool) -> Applied<u32> {
-        if light_only && bytes.len() > 4096 {
+        if light_only && bytes.len() > LIGHT {
             return Applied::Deferred;
         }
         if !light_only && self.busy > 0 {
@@ -47,12 +58,76 @@ impl Store for Trace {
     }
 
     fn debt(&self, packet: usize) -> u32 {
-        u32::from(self.owing && (self.above_share || !(1..=4096).contains(&packet)))
+        u32::from(self.owing && (self.above_share || !(1..=LIGHT).contains(&packet)))
     }
 
-    fn maintain(&mut self) -> bool {
+    fn maintain(&mut self) -> Option<bool> {
+        self.maintenance += 1;
         self.owing = false;
-        false
+        Some(false)
+    }
+
+    fn reclaim(&mut self) -> Option<bool> {
+        self.reclaim_due = self.reclaim_due.checked_sub(1)?;
+        Some(true)
+    }
+}
+
+#[test]
+fn busy_barrier_gets_one_maintenance_and_one_retry() {
+    for busy in [1, 2] {
+        let mut queue = Queue::default();
+        let mut store = Trace {
+            barrier_busy: busy,
+            owing: true,
+            ..Trace::default()
+        };
+        post(&mut queue, 1, Kind::Barrier, 4);
+        assert_eq!(
+            queue.step(&mut store),
+            Step::Progress,
+            "barrier returned its first Busy"
+        );
+        assert_eq!((store.barriers, store.maintenance), (1, 0));
+        assert_eq!(queue.step(&mut store), Step::Progress);
+        assert_eq!((store.barriers, store.maintenance), (1, 1));
+        assert_eq!(
+            queue.step(&mut store),
+            Step::Reply(1, if busy == 1 { 0 } else { u32::MAX })
+        );
+        assert_eq!((store.barriers, store.maintenance), (2, 1));
+    }
+}
+
+#[test]
+fn sustained_reads_leave_room_for_debt() {
+    for reads in [16, 128] {
+        let mut queue = Queue::default();
+        let mut store = Trace::default();
+        post(&mut queue, 1, Kind::Apply, 4097);
+        assert_eq!(queue.step(&mut store), Step::Progress);
+        for ticket in 2..2 + reads {
+            post(&mut queue, ticket, Kind::Read, 0);
+        }
+        let began = std::time::Instant::now();
+        for ticket in 2..10 {
+            assert_eq!(queue.step(&mut store), Step::Reply(ticket, 1));
+        }
+        assert_eq!(
+            queue.step(&mut store),
+            Step::Progress,
+            "reads starved debt past eight replies"
+        );
+        assert_eq!((store.reads, store.maintenance), (8, 1));
+        assert_eq!(queue.step(&mut store), Step::Reply(1, 1));
+        for ticket in 10..2 + reads {
+            assert_eq!(queue.step(&mut store), Step::Reply(ticket, 1));
+        }
+        assert_eq!(store.reads, reads as usize);
+        eprintln!(
+            "{reads} reads, 1 maintenance, 1 held reply, {:?}",
+            began.elapsed()
+        );
     }
 }
 
@@ -93,8 +168,12 @@ fn read_passes_waiting_write_and_held_reply() {
 fn light_passes_bulk_at_the_exact_packet_bound() {
     let mut queue = Queue::default();
     let mut store = Trace::default();
-    post(&mut queue, 1, Kind::Apply, 4097);
-    assert_eq!(queue.step(&mut store), Step::Progress);
+    post(&mut queue, 1, Kind::Apply, 4098);
+    assert_eq!(
+        queue.step(&mut store),
+        Step::Progress,
+        "4097-byte packet passed the held reply"
+    );
     post(&mut queue, 2, Kind::Apply, 4096);
     assert_eq!(
         queue.step(&mut store),
@@ -145,7 +224,7 @@ fn busy_retry_reads_the_head_again() {
     assert_eq!(
         queue.step(&mut store),
         Step::Reply(1, 0),
-        "retry accepted stale prepared bytes"
+        "retry reused the first attempt"
     );
     assert_eq!(store.head, 1);
 }
@@ -189,5 +268,29 @@ fn blocked_requests_are_not_visited_by_a_read() {
         assert_eq!(queue.step(&mut store), Step::Reply(waiting, 0));
         assert_eq!(store.reads, 1, "a read visited retained requests");
         eprintln!("{waiting} queued: 1 read, {:?}", began.elapsed());
+    }
+}
+
+#[test]
+fn reclaim_runs_between_reads_and_never_ahead_of_one_waiting() {
+    for slices in [2, 16] {
+        let mut queue = Queue::default();
+        let mut store = Trace {
+            reclaim_due: slices,
+            ..Trace::default()
+        };
+        let began = std::time::Instant::now();
+        for count in 0..slices {
+            post(&mut queue, count as u32, Kind::Read, 0);
+            assert_eq!(
+                queue.step(&mut store),
+                Step::Reply(count as u32, 0),
+                "reclaim overtook a waiting read"
+            );
+            assert_eq!(queue.step(&mut store), Step::Progress);
+        }
+        assert_eq!(queue.step(&mut store), Step::Idle);
+        assert_eq!((store.reclaim_due, store.reads), (0, slices));
+        eprintln!("{slices} reclaim slices and reads, {:?}", began.elapsed());
     }
 }
