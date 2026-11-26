@@ -16,12 +16,19 @@ function run(row) {
   values.set(row.inputNode, field);
   const root = {querySelector: selector => values.get(+selector.match(/"([0-9]+)"/)[1])};
   const document = {currentScript: {parentElement: root}};
-  new Function('document', match[1])(document);
+  const reasons = [];
+  const observeError = message => {
+    const finite = /^NonFiniteValue \{ name: (".*") \}$/.exec(message);
+    reasons.push(finite ? {reason: 'NonFiniteValue', name: JSON.parse(finite[1])} : {reason: message});
+    return new Error(message);
+  };
+  new Function('document', 'Error', match[1])(document, observeError);
   field.value = row.input ?? 'a'.repeat(row.inputLen);
   field.oninput({target: field, stopPropagation() {}});
   return {
     values: row.probes.map(id => normalize(values.get(id).firstChild.data)),
-    field: row.fieldWant === null ? null : field.value
+    field: row.fieldWant === null ? null : field.value,
+    reasons
   };
 }
 
@@ -38,7 +45,8 @@ for (const row of rows) {
   } catch (error) {
     found = {exception: String(error)};
   }
-  if (isDeepStrictEqual(found.values, row.want) && found.field === row.fieldWant) continue;
+  if (isDeepStrictEqual(found.values, row.want) && found.field === row.fieldWant
+      && isDeepStrictEqual(found.reasons, row.reason ? [row.reason] : [])) continue;
   differences++;
   const previous = smallest.get(row.kind);
   if (!previous || row.code.length < previous.code.length) {

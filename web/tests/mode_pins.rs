@@ -554,22 +554,28 @@ fn changing_modes_publish_engine_readings() {
     let original = std::fs::read_to_string(originals.join("selection.contract")).unwrap();
     let design = std::fs::read_to_string(originals.join("selection.forma")).unwrap();
     assert_eq!(original.matches(PIN).count(), 1);
-    fixture(
-        &app,
-        &original.replacen(PIN, "-exact-mode=\"density=compact\"", 1),
-    );
+    let compact_source = original.replacen(PIN, "-exact-mode=\"density=compact\"", 1);
+    fixture(&app, &compact_source);
     std::fs::write(app.join("app.forma"), &design).unwrap();
+    let compact_out = out.join("compact-refusal");
     let compact = exact_static_web::build(&exact_static_web::Build {
         app: app.clone(),
-        out: out.join("compact-refusal"),
+        out: compact_out.clone(),
         development: false,
         fragment: None,
     });
     assert_ne!(compact.exit_code, 0);
+    assert!(!compact_out.exists());
     assert!(
-        compact.findings.iter().any(|finding| finding
-            .message
-            .contains("non-scalar or persisted active state")),
+        compact.findings.iter().any(|finding| {
+            finding.id == "web.static-required"
+                && finding.message.starts_with("active binding beyond text")
+                && finding.range.as_ref().is_some_and(|range| {
+                    compact_source
+                        .get(range.start..range.end)
+                        .is_some_and(|site| site.contains("disabled=on"))
+                })
+        }),
         "{:?}",
         compact.findings
     );

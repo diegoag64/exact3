@@ -34,6 +34,6 @@ const regionDoor=event=>{
     }
     activate=install(controller);
     /*}else{*/activate=eval(kernel)(r,regionState,url.pathname+url.search,initial,event.signal);/*}redirect*/
-    /*literal{*/if(typeof activate!=='function')throw Error('Region response needs a callable activation');/*}else{*//*}literal*/
+    /*literal{*/if(typeof activate!=='function')throw Error('Region activation must be callable');/*}else{*//*}literal*/
     navigation.removeEventListener('navigate',regionDoor);
     /*literal{*/}catch(error){regionFallback(event,error);}/*}else{*//*}literal*/

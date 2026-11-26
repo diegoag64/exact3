@@ -368,11 +368,12 @@ pub(crate) fn script(
                 .join(",")
         ));
     }
-    let derive_validation = if plan.facts.derive_cache.get() {
+    let (range_validation, derive_validation, boot_validation) = if plan.facts.derive_cache.get() {
         crate::derive::validation(plan)?
     } else {
-        String::new()
+        Default::default()
     };
+    js.push_str(&range_validation);
     let runtime = if plan.facts.cold_region.is_some() {
         include_str!("region-turn.js").to_owned()
     } else {
@@ -582,7 +583,11 @@ pub(crate) fn script(
         ""
     };
     let remove_tree = format!("{retire_window}{retire_row}");
-    let mut row_hooks = controls.rows(&remove_tree);
+    let conditional = plan.regions.iter().any(|region| {
+        region.kind == exact_plan::RegionKind::When
+            && crate::active::reads_state(plan, region.subject)
+    });
+    let mut row_hooks = controls.rows(&remove_tree, conditional);
     if focus {
         row_hooks.record.push_str("rememberFocusRow(node,row);");
     }
@@ -658,6 +663,32 @@ pub(crate) fn script(
     row_hooks
         .attrs
         .insert_str(0, crate::bindings::data_attr_step(plan));
+    row_hooks.settle_cancelled_input = !routed;
+    row_hooks.input_editor = authored
+        .unwrap_or(plan)
+        .handlers
+        .iter()
+        .any(|handler| handler.event == exact_plan::EventKind::Input);
+    row_hooks.unbound_input = plan.view_nodes().any(|(_, node)| {
+        node.node_type == exact_kernel::NodeType::TextInput as u8
+            && (node.handlers.len == 0
+                || !multi
+                    && !node
+                        .handlers
+                        .iter()
+                        .any(|id| events::extended(plan.handler(id).event)))
+            && !crate::projection::nodes::supplies_value(plan, &node)
+    });
+    row_hooks.unbound_multi_input = !routed
+        && multi
+        && plan.view_nodes().any(|(_, node)| {
+            node.node_type == exact_kernel::NodeType::TextInput as u8
+                && node
+                    .handlers
+                    .iter()
+                    .any(|id| plan.handler(id).event == exact_plan::EventKind::Input)
+                && !crate::projection::nodes::supplies_value(plan, &node)
+        });
     let (mut event_helpers, dom) = events::row_wire(
         &kinds,
         cold,
@@ -694,7 +725,7 @@ pub(crate) fn script(
     }
     let dom = event_helpers + &dom;
     let dom = if plan.facts.binding_graph.get() || mode_sheet {
-        crate::bindings::dom(&dom, mode_sheet, pins, count_scans)?
+        crate::bindings::dom(&dom, mode_sheet, pins, count_scans, row_hooks.placement())?
     } else {
         dom
     };
@@ -902,6 +933,11 @@ pub(crate) fn script(
             restore_controls,
         );
     } else {
+        if !boot_validation.is_empty() {
+            js.push_str(&format!(
+                "try{{{boot_validation}}}catch(error){{verdict='CommitRefused';turn.error=error;return;}}"
+            ));
+        }
         js.push_str("adopt(r,view());");
         if development {
             js.push_str("if(!globalThis.exactSessionCold)");

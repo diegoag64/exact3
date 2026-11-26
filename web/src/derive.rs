@@ -2,7 +2,7 @@
 use crate::{expr::Scope, plan::Plan, resource::slots};
 use exact_plan::{Code, Opcode};
 use exact_runner::vm::instructions;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
@@ -54,7 +54,9 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     id,
                     slots(plan).binary_search(&id).map_err(|_| "derive slot")?,
                 ),
-                Opcode::LoadDerive if !conditional => call(plan, id, scope)?,
+                Opcode::LoadDerive if !conditional && !lazy_input(plan, id) => {
+                    call(plan, id, scope)?
+                }
                 Opcode::LoadDerive => {
                     pending.push(plan.derives[id as usize].body);
                     continue;
@@ -77,6 +79,62 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
         inputs.extend(scope.values(plan));
     }
     Ok(inputs.into_iter().collect())
+}
+
+// A refusing input stays at the body read. Its declared dependencies still
+// determine when the parent's cached value can be reused.
+fn lazy_input(plan: &Plan, id: u32) -> bool {
+    let derive = &plan.derives[id as usize];
+    crate::expr::capture_thunk(plan, derive) || read_may_refuse(plan, id)
+}
+
+pub(crate) fn read_may_refuse(plan: &Plan, id: u32) -> bool {
+    let derive = &plan.derives[id as usize];
+    let body = derive.body;
+    let ops = crate::active::walk(plan, vec![body]);
+    // Publication has already settled literal root values. They have no input
+    // that could change their evaluation on the page.
+    if derive.owner.is_none()
+        && !derive.unsettled
+        && ops.iter().all(|op| {
+            matches!(
+                op.op,
+                Opcode::LoadDerive
+                    | Opcode::Str
+                    | Opcode::Number
+                    | Opcode::Bool
+                    | Opcode::List
+                    | Opcode::Record
+                    | Opcode::None
+                    | Opcode::Some
+                    | Opcode::Return
+            )
+        })
+    {
+        return false;
+    }
+    let scalar = std::cell::OnceCell::new();
+    let lower_scalar = || {
+        scalar
+            .get_or_init(|| crate::lowering::lower(plan, body))
+            .as_ref()
+    };
+    string_checks(plan, body)
+        || ops.iter().any(|i| match i.op {
+            Opcode::Call => exact_plan::Stdlib::from_wire(i.args[0] as u8).is_some_and(|f| {
+                match crate::expr::call_check(f) {
+                    crate::expr::CallCheck::Total => false,
+                    crate::expr::CallCheck::ListWork => lower_scalar().is_err(),
+                    _ => true,
+                }
+            }),
+            Opcode::Unwrap => true,
+            Opcode::List => i.args[0] > 1,
+            _ => false,
+        })
+        || crate::active::numeric(plan, derive.ty)
+            && crate::resource::guarded(plan, Some(body))
+            && lower_scalar().map_or(true, |lowered| !lowered.value.finite_by_construction())
 }
 
 // A direct projection carries exactly the value read. Aliases and dynamic
@@ -119,8 +177,12 @@ pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String
     if !plan.facts.derive_functions.borrow().contains_key(&id) {
         let mut declared = d.owner.map(|a| Scope::at_arm(plan, a)).unwrap_or_default();
         declared.turns = true;
+        declared.ordered = string_checks(plan, d.body)
+            || instructions(plan.code(d.body)).any(|i| {
+                i.is_ok_and(|i| i.op == Opcode::LoadDerive && lazy_input(plan, i.args[0] as u32))
+            });
         let body = crate::expr::lower(plan, d.body, &declared)?;
-        let body = if crate::resource::guarded(plan, None) {
+        let body = if !crate::expr::capture_thunk(plan, d) && crate::resource::guarded(plan, None) {
             format!(
                 "finite({body},{})",
                 crate::resource::quote(plan.str(d.name))
@@ -172,26 +234,140 @@ pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String
 }
 // The copied runner settles root derives even when no binding reads them.
 // Preserve its refusal boundary for code which can trap; pure unread work stays absent.
-pub(crate) fn validation(plan: &Plan) -> Result<String, String> {
-    let mut checks = String::new();
-    for (id, _) in plan
-        .derives
-        .iter()
-        .enumerate()
-        .filter(|(_, d)| d.owner.is_none())
-    {
-        if validates(plan, id as u32) {
-            checks.push_str(&format!("{};", call(plan, id as u32, &Scope::default())?));
+pub(crate) fn validation(plan: &Plan) -> Result<(String, String, String), String> {
+    let mut eager = Vec::new();
+    let mut boot = String::new();
+    let mut boot_ranges = false;
+    let mut ranges = BTreeMap::<usize, Vec<usize>>::new();
+    for (id, derive) in plan.derives.iter().enumerate() {
+        if derive.owner.is_some() || derive.unsettled {
+            continue;
+        }
+        if indexed_range(plan, derive) {
+            let initial = range_may_refuse(plan, derive.body, std::iter::empty());
+            let deps = dependencies(plan, derive.body);
+            let mut edits = deps.intersection(crate::active::writable(plan)).peekable();
+            if initial || edits.peek().is_some() {
+                crate::expr::Helper::RangeLimit.require(plan);
+                let invoke = call(plan, id as u32, &Scope::default())?;
+                if initial {
+                    boot_ranges = true;
+                    boot.push_str(&format!("{invoke};"));
+                }
+                for slot in edits {
+                    let index = slots(plan).binary_search(slot).map_err(|_| "derive slot")?;
+                    ranges.entry(index).or_default().push(id);
+                }
+            }
+        } else if validates(plan, id as u32) {
+            if standalone(plan) && range_may_refuse(plan, derive.body, action_bodies(plan)) {
+                crate::expr::Helper::RangeLimit.require(plan);
+            }
+            let invoke = call(plan, id as u32, &Scope::default())?;
+            boot.push_str(&format!("{invoke};"));
+            eager.push(id);
         }
     }
-    Ok(checks)
+    if !boot_ranges {
+        boot.clear();
+    }
+    if ranges.is_empty() {
+        let checks = eager.iter().map(|id| format!("d{id}('');")).collect();
+        return Ok((String::new(), checks, boot));
+    }
+    let row = ranges
+        .iter()
+        .map(|(i, derives)| format!("{i}:{}", indices(derives.iter().copied())))
+        .collect::<Vec<_>>()
+        .join(",");
+    let functions = ranges
+        .values()
+        .flatten()
+        .copied()
+        .chain(eager.iter().copied())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|id| format!("{id}:d{id}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let edge = if plan.facts.development {
+        "$work.rangeEdges=($work.rangeEdges||0)+1;"
+    } else {
+        ""
+    };
+    let visit = if plan.facts.development {
+        "$work.rangeChecks=($work.rangeChecks||0)+1;"
+    } else {
+        ""
+    };
+    let order = if plan.facts.development {
+        "(a,b)=>{$work.rangeOrder=($work.rangeOrder||0)+1;return a-b}"
+    } else {
+        "(a,b)=>a-b"
+    };
+    let eager = indices(eager.into_iter());
+    let lookup = format!(
+        "const ranges={{{row}}},validators={{{functions}}};function validateRanges(){{const checks=new Set({eager});for(const i of new Set(edits.map(e=>e[0])))for(const d of ranges[i]??[]){{{edge}checks.add(d);}}for(const d of [...checks].sort({order})){{{visit}validators[d]('');}}}}"
+    );
+    Ok((lookup, "validateRanges();".into(), boot))
 }
+
+fn indices(values: impl Iterator<Item = usize>) -> String {
+    format!(
+        "[{}]",
+        values.map(|i| i.to_string()).collect::<Vec<_>>().join(",")
+    )
+}
+
+pub(crate) fn dependencies(plan: &Plan, body: Code) -> BTreeSet<u32> {
+    crate::active::access(plan, body, Opcode::LoadSlot)
+}
+
+fn standalone(plan: &Plan) -> bool {
+    plan.router.is_none()
+        && plan.facts.route_arms.is_none()
+        && plan.facts.cold_region.is_none()
+        && plan.resources.is_empty()
+        && plan.mutations.is_empty()
+        && plan.timers.is_empty()
+}
+
+pub(crate) fn needs_transaction(plan: &Plan) -> bool {
+    standalone(plan)
+        && *plan.facts.derive_transaction.get_or_init(|| {
+            plan.derives.iter().any(|d| {
+                d.owner.is_none()
+                    && !d.unsettled
+                    && (crate::active::depends(plan, d.body)
+                        || range_may_refuse(plan, d.body, std::iter::empty()))
+                    && (crate::active::numeric(plan, d.ty)
+                        && crate::resource::guarded(plan, Some(d.body))
+                        || string_checks(plan, d.body)
+                        || range_may_refuse(plan, d.body, action_bodies(plan)))
+                    && crate::lowering::lower(plan, d.body).is_err()
+            })
+        })
+}
+
+fn action_bodies<'a>(plan: &'a Plan) -> impl Iterator<Item = Code> + 'a {
+    plan.view_handlers().map(|h| plan.action(h.action).body)
+}
+
+fn indexed_range(plan: &Plan, d: &exact_plan::DerivesRow) -> bool {
+    standalone(plan)
+        && !crate::resource::guarded(plan, Some(d.body))
+        && range_may_refuse(plan, d.body, action_bodies(plan))
+}
+
 // Root refusal checks have run before view preparation, so their equal values
 // can cut off an enclosing subtree without entering its retained instances.
 pub(crate) fn validates(plan: &Plan, id: u32) -> bool {
     let d = &plan.derives[id as usize];
-    if d.owner.is_some() {
+    if d.owner.is_some() || d.unsettled {
         return false;
+    }
+    if indexed_range(plan, d) {
+        return crate::active::depends(plan, d.body);
     }
     if plan.facts.route_arms.is_some() {
         let writes = plan.facts.validation_writes.get_or_init(|| {
@@ -208,8 +384,16 @@ pub(crate) fn validates(plan: &Plan, id: u32) -> bool {
     validation_candidate(plan, d.body)
 }
 
+pub(crate) fn string_checks(plan: &Plan, body: Code) -> bool {
+    crate::active::walk(plan, vec![body])
+        .iter()
+        .any(|i| i.op == Opcode::Concat)
+        && crate::lowering::lower(plan, body).map_or(true, |body| !body.checks.is_empty())
+}
+
 pub(crate) fn validation_candidate(plan: &Plan, body: Code) -> bool {
-    crate::resource::guarded(plan, Some(body))
+    string_checks(plan, body)
+        || crate::resource::guarded(plan, Some(body))
         || crate::active::walk(plan, vec![body]).iter().any(|i| {
             i.op == Opcode::Call
                 && matches!(
@@ -224,9 +408,10 @@ pub(crate) fn scalar_may_refuse(
     body: Code,
     actions: impl Iterator<Item = Code>,
 ) -> bool {
-    if crate::resource::guarded(plan, Some(body)) {
-        return true;
-    }
+    crate::resource::guarded(plan, Some(body)) || range_may_refuse(plan, body, actions)
+}
+
+fn range_may_refuse(plan: &Plan, body: Code, actions: impl Iterator<Item = Code>) -> bool {
     // Contract bounds toFixed's digits at admission. A range count can still
     // trap unless its operand and every possible writer stay within the VM bound.
     let ops = crate::active::walk(plan, vec![body]);
@@ -240,6 +425,7 @@ pub(crate) fn scalar_may_refuse(
     if ranges.next().is_some()
         || ops.iter().any(|op| {
             !is_range(op)
+                && !(op.op == Opcode::Call && op.args[0] == exact_plan::Stdlib::Length as u64)
                 && !matches!(
                     op.op,
                     Opcode::Number
@@ -259,8 +445,12 @@ pub(crate) fn scalar_may_refuse(
         return !range_literal(count);
     }
     let slot = count.args[0];
-    let initial = instructions(plan.code(plan.slots[slot as usize].init)).next();
-    !initial.is_some_and(|op| op.is_ok_and(|op| range_literal(&op)))
+    let mut initial = instructions(plan.code(plan.slots[slot as usize].init));
+    let known = initial
+        .next()
+        .is_some_and(|op| op.is_ok_and(|op| range_literal(&op)))
+        && initial.all(|op| op.is_ok_and(|op| op.op == Opcode::Return));
+    !known
         || actions
             .into_iter()
             .any(|action| !bounded_range_writes(plan, action, slot))

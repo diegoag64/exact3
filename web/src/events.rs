@@ -267,11 +267,14 @@ fn runtime_for_plan(plan: &Plan, multi: bool, input: bool) -> String {
         false,
         &crate::control_emission::RowHooks {
             retired_events: hover(plan),
+            settle_cancelled_input: plan.router.is_none(),
             ..Default::default()
         },
     )
 }
-const INPUT_RUNTIME: &str = "if(row.event[0]==='input'){n.onbeforeinput=()=>{n._eventEnding=false};n.addEventListener('compositionstart',()=>{n._eventEnding=false;n._eventComposing=true});n.addEventListener('compositionend',e=>{n._eventComposing=false;run(e);n._eventEnding=true});n.addEventListener('input',e=>{if(e.isComposing||n._eventComposing)return;if(n._eventEnding){n._eventEnding=false;return}run(e)});return;}";
+const INPUT_START: &str = "if(row.event[0]==='input'){n.onbeforeinput=()=>{n._eventEnding=false};n.addEventListener('compositionstart',()=>{n._eventEnding=false;n._eventComposing=true";
+const INPUT_COMMIT: &str = "});n.addEventListener('compositionend',e=>{n._eventComposing=false;";
+const INPUT_END: &str = "});n.addEventListener('input',e=>{if(e.isComposing||n._eventComposing)return;if(n._eventEnding){n._eventEnding=false;return}run(e)});return;}";
 fn runtime_for(
     kinds: &[EventKind],
     multi: bool,
@@ -397,7 +400,26 @@ fn runtime_for(
     if controls.is_some() {
         out.push_str("if(n._control&&(row.event[0]==='input'||row.event[0]==='change'))return;");
     } else if (input || multi) && kinds.contains(&EventKind::Input) {
-        out.push_str(INPUT_RUNTIME);
+        let selection_edit = hooks.settle_cancelled_input && multi;
+        out.push_str(INPUT_START);
+        if selection_edit && hooks.unbound_multi_input {
+            out.push_str(&crate::control_emission::owned(";n._eventBefore=n.value"));
+        }
+        out.push_str(INPUT_COMMIT);
+        if selection_edit {
+            out.push_str(&crate::control_emission::owned(if hooks.unbound_multi_input {
+                "n._eventEnding=true;const prior=n._eventBefore;delete n._eventBefore;if(e.data!==''||n.value!==(n.model??prior))run(e)"
+            } else {
+                "n._eventEnding=true;if(e.data!==''||n.value!==n.model)run(e)"
+            }));
+        } else if hooks.settle_cancelled_input {
+            out.push_str(&crate::control_emission::owned(
+                "n._eventEnding=true;if(e.data!=='')run(e);else if(n.model!=null&&n.value!==n.model)n.value=n.model",
+            ));
+        } else {
+            out.push_str("run(e);n._eventEnding=true");
+        }
+        out.push_str(INPUT_END);
     }
     if rows.iter().any(|r| r.attachment == Attachment::Frame) {
         out.push_str("if(row.event[1]==='Frame'){");
@@ -506,14 +528,9 @@ pub(crate) fn row_wire(
         (String::new(), String::new())
     } else {
         let call = if input { "input(node);" } else { "" };
-        let input_only = !routed
-            && !cold
-            && !multi
-            && !kinds.is_empty()
-            && kinds.iter().all(|kind| *kind == EventKind::Input);
         (
             if input {
-                crate::control_emission::platform_ended(input_only)?
+                crate::control_emission::platform_ended(rows.unbound_input, rows.input_editor)?
             } else {
                 String::new()
             },

@@ -74,6 +74,7 @@ pub(crate) struct Facts {
     pub(crate) commands: OnceCell<crate::commands::Selection>,
     pub(crate) controlled: OnceCell<bool>,
     pub(crate) direct_form: OnceCell<bool>,
+    pub(crate) derive_transaction: OnceCell<bool>,
     pub(crate) dynamic_setter: Cell<bool>,
     pub(crate) changing_mode: OnceCell<bool>,
     pub(crate) window_pins: OnceCell<bool>,

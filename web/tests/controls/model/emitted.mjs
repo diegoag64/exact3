@@ -171,12 +171,25 @@ const writers = (script) => Object.entries(WRITERS).filter(([, mark]) => script.
 // ---- The driver: one event as the browser's input, or as a dispatched event over a set value.
 // The driver's own reads of a control are not the page's: `controlWork.own` says whose they are.
 const PROBE = `globalThis.pageErrors=[];globalThis.pageEvents=[];addEventListener('error',e=>pageErrors.push(e.message));
-  globalThis.controlWork={touches:0,reads:0,writes:0,scans:0,own:0};
+  globalThis.compositionTarget=null;
+  addEventListener('compositionstart',e=>{compositionTarget=e.target},true);
+  addEventListener('compositionend',e=>{if(compositionTarget===e.target)compositionTarget=null},true);
+  globalThis.controlWork={touches:0,reads:0,writes:0,scans:0,moves:0,focusReads:0,own:0};
+  const focus=Object.getOwnPropertyDescriptor(Document.prototype,'activeElement');
+  Object.defineProperty(Document.prototype,'activeElement',{...focus,get(){
+    if(!controlWork.own)controlWork.focusReads++;
+    return focus.get.call(this);
+  }});
+  const insert=Element.prototype.insertBefore;
+  Element.prototype.insertBefore=function(node,before){
+    if(!controlWork.own&&node.isConnected&&node.parentNode===this)controlWork.moves++;
+    return insert.call(this,node,before);
+  };
   const query=Element.prototype.querySelectorAll;
   Element.prototype.querySelectorAll=function(selector){if(!controlWork.own&&/^(?:input|select)(?:, *(?:input|select))*$/.test(selector))controlWork.scans++;return query.call(this,selector);};
   for(const [type,name] of [[HTMLSelectElement,'selectedIndex'],[HTMLSelectElement,'value'],[HTMLInputElement,'checked'],[HTMLInputElement,'value']]){
     const d=Object.getOwnPropertyDescriptor(type.prototype,name);Object.defineProperty(type.prototype,name,{...d,get(){if(!controlWork.own){controlWork.touches++;controlWork.reads++;}return d.get.call(this)},set(v){if(!controlWork.own){controlWork.touches++;controlWork.writes++;}return d.set.call(this,v)}})}`;
-const READ = `(() => { controlWork.own++; try { const out = { host: {}, slots: {}, ran: {}, errors: globalThis.pageErrors, touches: controlWork.touches, reads: controlWork.reads, writes: controlWork.writes, scans:controlWork.scans, visits: document.body.turnWork?.controlVisits ?? globalThis.controlWork.visits ?? 0 };
+const READ = `(() => { controlWork.own++; try { const out = { host: {}, slots: {}, ran: {}, errors: globalThis.pageErrors, touches: controlWork.touches, reads: controlWork.reads, writes: controlWork.writes, scans:controlWork.scans, moves:controlWork.moves, focusReads:controlWork.focusReads, visits: document.body.turnWork?.controlVisits ?? globalThis.controlWork.visits ?? 0 };
   for (const n of document.querySelectorAll('[data-testid]')) { const id = n.dataset.testid;
     if (id.startsWith('slot-')) out.slots[id.slice(5)] = n.textContent;
     else if (id.startsWith('ran-')) out.ran[id.slice(4)] = n.textContent;
@@ -195,11 +208,18 @@ async function drive(browser, server, q, development, ballast, walkModel) {
     script = once(script, 'function turn(body){', "function turn(body){for(const n of r.querySelectorAll('input'))void n.value;");
   }
   if (tokenSeed && q.id === 'end-token') script = once(script, '&&n._edit===edit', '');
+  const derivedSeed = !development && !ballast && q.id === 'turn-derived-draft' && process.argv.includes('--seed-control-derived');
+  if (derivedSeed) script = once(script, 'if(n1.model!==next)', 'if(true)');
+  const placementSeed = !ballast && q.id.startsWith('work-removal-') && process.argv.includes('--seed-control-placement');
+  if (placementSeed) {
+    const cached = 'if(node&&node._row===row){if(node===cursor';
+    script = once(script, cached + '||!fresh&&node.contains(focus===undefined?focus=document.activeElement:focus)', cached);
+  }
   // The page activates itself as it loads unless the sequence acts before activation.
   const self = q.events[0]?.[0] === 'activate';
   const seed = ballast && controlSeeds.find(([flag, id]) => id === q.id && process.argv.includes(flag));
   if (seed) script = once(script, seed[2], seed[3]);
-  const seeded = seed || (workSeed || scanSeed) && workCases.includes(q) || tokenSeed && q.id === 'end-token';
+  const seeded = seed || derivedSeed || placementSeed || (workSeed || scanSeed) && workCases.includes(q) || tokenSeed && q.id === 'end-token';
   server.html = self ? seeded ? cold + '<script>' + script + '</script>' + tail : page.html : cold + tail;
   const { targetId, sessionId } = await browser.page(), send = (m, p = {}) => browser.cdp.send(m, p, sessionId);
   const evaluate = async (expression) => {
@@ -222,7 +242,7 @@ async function drive(browser, server, q, development, ballast, walkModel) {
   const loaded = async () => { for (let i = 0; i < 400 && !(await e("document.readyState==='complete'").catch(() => false)); i++) await new Promise((r) => setTimeout(r, 10)); };
   const mouse = async (type, name, value) => send('Input.dispatchMouseEvent', { type, ...(last = value === undefined ? last : await at(name, value)), button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
   let last = null;
-  let typing = 'lands', previous = { touches: 0, reads: 0, writes: 0, visits: 0, scans: 0 };
+  let typing = 'lands', previous = { touches: 0, reads: 0, writes: 0, visits: 0, scans: 0, moves: 0, focusReads: 0 };
   let started;
   const steps = [];
   // The page's text as the world's values.
@@ -266,6 +286,11 @@ async function drive(browser, server, q, development, ballast, walkModel) {
       else if (kind === 'focus') await act(`${el(name)}?.focus()`);
       else if (kind === 'blur') await act(`${el(name)}?.blur()`);
       else if (['type', 'paste', 'undo', 'redo', 'spellcheck', 'speech', 'datalist'].includes(kind)) {
+        // Finish a marked range before selecting the whole field for an ordinary edit.
+        if (composing[name] && await e(`compositionTarget===${el(name)} && document.activeElement===compositionTarget`)) {
+          await send('Input.insertText', { text: composing[name] });
+          composing[name] = null;
+        }
         if (!(await e(`document.activeElement === ${el(name)} && (${el(name)}.select(), true)`))) { await settle(); continue; }
         await e("globalThis.typingCancelled = false; addEventListener('beforeinput', (b) => { globalThis.typingCancelled = b.defaultPrevented; }, { once: true })");
         if (a === '') await key('Backspace', 'Backspace', 8); else await send('Input.insertText', { text: a });
@@ -338,12 +363,14 @@ async function drive(browser, server, q, development, ballast, walkModel) {
         last = null;
       } else if (kind === 'return') {
         // A real return through history: the browser makes the document again and restores its controls.
+        const document = await e('performance.timeOrigin');
         await send('Page.navigate', { url: server.url.href + 'other' });
         await new Promise((r) => setTimeout(r, 150));
         const h = await send('Page.getNavigationHistory');
         await send('Page.navigateToHistoryEntry', { entryId: h.entries[h.currentIndex - 1].id });
         await new Promise((r) => setTimeout(r, 200));
         await loaded();
+        if (await e('performance.timeOrigin') === document) throw Error('the history return kept the old document');
         for (const key of Object.keys(previous)) previous[key] = 0;
       }
       else if (kind !== 'task') throw Error('no driven form of ' + kind);
@@ -395,19 +422,26 @@ export function against(q, model, seen, through = q.events.length) {
       ?? (ran ? `${ran} ran ${JSON.stringify(p.ran[ran] ?? { n: 0 })}, the model ${JSON.stringify(m.ran[ran] ?? { n: 0 })}` : null);
     if (miss) return { miss: at + miss, quiet, touched };
   }
-  const idle = q.model.work && q.model.work.reads === 0 && q.model.work.writes === 0 && (seen.steps.at(-1).touches || seen.steps.at(-1).visits || seen.steps.at(-1).scans);
-  return { miss: seen.typing === 'cancelled' ? 'the page cancels typing' : idle ? `the last event touched controls ${idle} times, the model none` : null, quiet, touched };
+  const last = seen.steps.at(-1), work = q.model.work;
+  const excess = work?.reads === 0 && work.writes === 0 &&
+    (last.touches || last.scans || Math.max(0, last.visits - (work.visits ?? 0)));
+  return { miss: seen.typing === 'cancelled' ? 'the page cancels typing' : excess ? `the last event exceeded the control work bound by ${excess}` : null, quiet, touched };
 }
 
 if (import.meta.main) {
   const start = performance.now(), only = process.env.EXACT_CONTROL_ONLY?.split(',');
   const words = process.env.EXACT_CONTROL_RULE, rule = words ? rules(Object.fromEntries(words.split(',').map((w) => w.split('=')))) : RULE;
+  // The driver introduces its own form association. Its native reset changes
+  // the browser's defaults without offering a turn to the published app.
+  const walkRule = words ? rule : rules({ reset: 'leave' });
   if (words && !candidate) throw Error('another answer to a decision is compared with a candidate only');
   const server = Bun.serve({ port: 0, fetch: (r) => new Response(new URL(r.url).pathname === '/other' ? '<!doctype html><title>other</title>' : server.html, { headers: { 'content-type': 'text/html' } }) });
-  const browser = await cdpBrowser();
+  const browser = await cdpBrowser({ args: ['--disable-back-forward-cache'] });
   const ratchet = join(here, 'agree.json'), listed = new Set(existsSync(ratchet) ? JSON.parse(readFileSync(ratchet, 'utf8')).pairs : []);
   const record = [], failures = [], agreeing = [], driven = [];
-  const walks = only && !only.includes('walks') ? [] : Array.from({ length: Number(process.env.EXACT_CONTROL_WALKS ?? 4) }, (_, seed) => pageWalk(seed));
+  const walks = only && !only.includes('walks')
+    ? only.filter(id => /^walk-\d+$/.test(id)).map(id => pageWalk(Number(id.slice(5))))
+    : Array.from({ length: Number(process.env.EXACT_CONTROL_WALKS ?? 4) }, (_, seed) => pageWalk(seed));
   let ran = 0, skipped = 0, cancelled = 0, pages = 0, emulated = 0, quiet = 0, touched = 0, walkPairs = 0, walkAgree = 0;
   try {
     for (const q of [...sequences, ...(sliceTwo ? [inputOnly] : []), ...walks]) {
@@ -416,7 +450,8 @@ if (import.meta.main) {
       const work = sliceTwo && workCases.includes(q);
       const extra = sliceTwo && extraCases.includes(q.id);
       if (typeof q.emitted === 'string' && !work && !extra) { skipped++; record.push({ id: q.id, skipped: q.emitted }); continue; }
-      const model = outcome(q, rule, rule === RULE), row = { id: q.id, name: q.name, model: pick(model), events: q.events };
+      const model = outcome(q, walk ? walkRule : rule, rule === RULE);
+      const row = { id: q.id, name: q.name, model: pick(model), events: q.events };
       if (!walk) { ran++; if (q.events.some(([kind]) => EMULATED.includes(kind))) { emulated++; row.emulated = true; } }
       for (const [page, development, ballast] of walk ? PAGES.slice(0, 2) : work || extra ? PAGES.slice(2) : PAGES) {
         const seen = await drive(browser, server, q, development, q === inputOnly ? 'select' : ballast, walk ? model : undefined);
@@ -427,9 +462,18 @@ if (import.meta.main) {
         const pageModel = q.legacy && !hooks ? outcome(q, rules({...rule,...q.legacy}), false) : model;
         const verdict = against(q, pageModel, seen), pair = `${q.id}@${page}`;
         row[page].model = verdict.miss ?? 'agrees';
-        if (work) {
+        if (work || q.id.startsWith('work-derived-')) {
           const { reads, writes, visits, scans, ms } = seen.steps.at(-1);
           console.info('CONTROL_WORK ' + JSON.stringify({ id: q.id, page, reads, writes, visits, scans, ms }));
+        }
+        if (q.id.startsWith('work-derived-') && page === 'release' && !seen.writer.split('+').includes('direct')) {
+          failures.push({ id: q.id, page, problem: 'the retained-control fixture must select the direct writer' });
+        }
+        if (q.id.startsWith('work-removal-')) {
+          const {moves, focusReads, ms} = seen.steps[q.events.findIndex(([event]) => event === 'remove')];
+          console.info('CONTROL_WORK ' + JSON.stringify({ id: q.id, page, moves, focusReads, ms }));
+          if (moves !== 0) failures.push({ id: q.id, page, problem: `a sibling removal moved ${moves} retained nodes` });
+          if (focusReads > 1) failures.push({ id: q.id, page, problem: `a sibling removal read focus ${focusReads} times` });
         }
         quiet += verdict.quiet ?? 0; touched += verdict.touched ?? 0;
         driven.push(pair);

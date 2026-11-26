@@ -1,3 +1,4 @@
 [events_input]
-raw = 635
-brotli = 237
+# The input door distinguishes cancellation from committed composition.
+raw = 707
+brotli = 270

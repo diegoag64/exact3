@@ -23,7 +23,10 @@ pub(crate) enum Expr {
     Option(Option<Rc<Expr>>),
     All(Args),
     Fits(Args),
-    Finite(Rc<Expr>),
+    CheckedConcat(Args),
+    Temporary(usize, Rc<Expr>),
+    List(Args),
+    Parameter(Rc<Expr>, bool),
     Input,
     Unit,
 }
@@ -32,7 +35,12 @@ impl Expr {
     fn visit(&self, visit: &mut impl FnMut(&Self)) {
         visit(self);
         match self {
-            Self::Op(_, args) | Self::Function(_, args) | Self::All(args) | Self::Fits(args) => {
+            Self::Op(_, args)
+            | Self::Function(_, args)
+            | Self::All(args)
+            | Self::Fits(args)
+            | Self::CheckedConcat(args)
+            | Self::List(args) => {
                 args.iter().for_each(|arg| arg.visit(visit));
             }
             Self::Choose(test, yes, no) => {
@@ -40,7 +48,7 @@ impl Expr {
                 yes.visit(visit);
                 no.visit(visit);
             }
-            Self::Option(Some(value)) | Self::Finite(value) => value.visit(visit),
+            Self::Option(Some(value)) => value.visit(visit),
             _ => {}
         }
     }
@@ -55,8 +63,10 @@ impl Expr {
 
     pub fn helpers(&self, into: &mut Helpers) {
         self.visit(&mut |expr| {
-            if matches!(expr, Self::Fits(_)) {
-                *into = into.with(expr::Helper::StringExtent);
+            match expr {
+                Self::Fits(_) => *into = into.with(expr::Helper::StringExtent),
+                Self::CheckedConcat(_) => *into = into.with(expr::Helper::CheckedConcat),
+                _ => {}
             }
             if let Self::Function(f, _) = expr {
                 if let Some(helper) = expr::function_helper(*f) {
@@ -73,7 +83,38 @@ impl Expr {
             }
             Self::Op(_, args) | Self::Function(_, args) => args.iter().any(|arg| arg.arithmetic()),
             Self::Choose(_, yes, no) => yes.arithmetic() || no.arithmetic(),
-            Self::Option(Some(value)) => value.arithmetic(),
+            Self::Option(Some(value))
+            | Self::Temporary(_, value)
+            | Self::Parameter(value, false) => value.arithmetic(),
+            _ => false,
+        }
+    }
+
+    pub fn finite_by_construction(&self) -> bool {
+        // These bounds apply to every finite operand, including f64::MAX.
+        let bounded =
+            |value: &Expr, limit: f64| matches!(value, Self::Number(n) if n.abs() <= limit);
+        match self {
+            Self::Number(_) | Self::Slot(_) | Self::Option(None) | Self::Parameter(_, true) => true,
+            Self::Temporary(_, value)
+            | Self::Parameter(value, false)
+            | Self::Option(Some(value)) => value.finite_by_construction(),
+            Self::Choose(_, a, b) => a.finite_by_construction() && b.finite_by_construction(),
+            Self::Op(Opcode::Neg, args) => args[0].finite_by_construction(),
+            Self::Op(Opcode::Div | Opcode::Rem, args) => {
+                matches!(&*args[1], Self::Number(n) if n.abs() >= 1.)
+                    && args[0].finite_by_construction()
+            }
+            Self::Op(op @ (Opcode::Add | Opcode::Sub | Opcode::Mul), args) => {
+                let limit = if *op == Opcode::Mul {
+                    1.
+                } else {
+                    f64::from(u32::MAX)
+                };
+                args.iter().any(|v| bounded(v, limit))
+                    && args.iter().all(|v| v.finite_by_construction())
+            }
+            Self::Function(Stdlib::Length | Stdlib::IndexOf, _) => true,
             _ => false,
         }
     }
@@ -100,9 +141,22 @@ impl Expr {
         }
     }
 
+    fn text_bound(&self) -> Option<usize> {
+        match self {
+            Self::Text(value) => Some(value.len()),
+            Self::Temporary(_, value) => value.text_bound(),
+            Self::Choose(_, yes, no) => Some(yes.text_bound()?.max(no.text_bound()?)),
+            Self::Op(Opcode::Concat, args) => {
+                args[0].text_bound()?.checked_add(args[1].text_bound()?)
+            }
+            _ => None,
+        }
+    }
+
     fn option(&self) -> bool {
         match self {
             Self::Option(_) => true,
+            Self::Temporary(_, value) | Self::Parameter(value, _) => value.option(),
             Self::Choose(_, yes, no) => yes.option() || no.option(),
             _ => false,
         }
@@ -144,7 +198,10 @@ impl Expr {
                 format!("({})", checks.iter().map(js).collect::<Vec<_>>().join("&&"))
             }
             Self::Fits(args) => expr::concat_fits(&js(&args[0]), &js(&args[1])),
-            Self::Finite(value) => format!("isFinite({})", js(value)),
+            Self::CheckedConcat(args) => expr::checked_concat(&js(&args[0]), &js(&args[1])),
+            Self::Temporary(pc, _) => format!("c{pc}"),
+            Self::List(args) => format!("[{}]", args.iter().map(js).collect::<Vec<_>>().join(",")),
+            Self::Parameter(..) => "p0".into(),
             Self::Op(op, args) => {
                 let mut operands = args.iter().map(js).collect::<Vec<_>>();
                 if matches!(op, Opcode::Neg | Opcode::Sub)
@@ -198,18 +255,85 @@ fn branch_check(test: &Rc<Expr>, yes: Option<Rc<Expr>>, no: Option<Rc<Expr>>) ->
     )))
 }
 
+// Materialize a value that can refuse or has effects once, at its bytecode
+// instruction, in a turn-scoped temporary. Fold only pure, total, single-use
+// values into consumers. Each arm assigns the same temporary for a merged local.
+#[derive(Clone)]
+pub(crate) enum Stage {
+    Value(usize, Expr),
+    Write(usize),
+    Branch(Rc<Expr>, Vec<Self>, Vec<Self>),
+}
+
+impl Stage {
+    pub(crate) fn dependencies(&self, slots: &mut BTreeSet<u32>) {
+        match self {
+            Self::Value(_, value) => value.slots(slots),
+            Self::Write(_) => {}
+            Self::Branch(test, yes, no) => {
+                test.slots(slots);
+                for stage in yes.iter().chain(no) {
+                    stage.dependencies(slots);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn emit(
+        &self,
+        out: &mut String,
+        helpers: &mut Helpers,
+        writes: &[(u32, Expr)],
+        temps: &[String],
+        proposed: &BTreeSet<u32>,
+    ) {
+        match self {
+            Self::Value(pc, value) => {
+                value.helpers(helpers);
+                out.push_str(&format!("var c{pc}={};", value.js_at(proposed)));
+            }
+            Self::Write(index) => {
+                out.push_str(&format!("var {}={};", temps[*index], writes[*index].1.js()));
+            }
+            Self::Branch(test, yes, no) => {
+                test.helpers(helpers);
+                out.push_str(&format!("if({}){{", test.js_at(proposed)));
+                for stage in yes {
+                    stage.emit(out, helpers, writes, temps, proposed);
+                }
+                if !no.is_empty() {
+                    out.push_str("}else{");
+                    for stage in no {
+                        stage.emit(out, helpers, writes, temps, proposed);
+                    }
+                }
+                out.push('}');
+            }
+        }
+    }
+}
+
 pub(crate) struct Body {
     pub value: Expr,
     pub writes: Vec<(u32, Expr)>,
     pub checks: Args,
+    pub staging: Vec<Stage>,
+    pub temporaries: Vec<usize>,
 }
 
 pub(crate) fn lower(plan: &Plan, code: Code) -> Checked<Body> {
-    parameters(plan, code, &[])
+    lower_at(plan, code, &[], 0, false, &mut BTreeSet::new())
 }
 
 pub(crate) fn parameters(plan: &Plan, code: Code, args: &[Expr]) -> Checked<Body> {
-    lower_at(plan, code, args, 0)
+    lower_at(
+        plan,
+        code,
+        args,
+        0,
+        plan.router.is_none(),
+        &mut BTreeSet::new(),
+    )
 }
 
 fn scalar_slot(plan: &Plan, id: u32) -> bool {
@@ -301,6 +425,7 @@ struct Frame {
     stack: Args,
     locals: Args,
     checks: Args,
+    staging: Vec<Stage>,
 }
 
 struct Choice {
@@ -309,24 +434,56 @@ struct Choice {
     start: Frame,
 }
 
+fn temporary(used: &mut BTreeSet<usize>, mut pc: usize) -> usize {
+    while !used.insert(pc) {
+        pc += 1;
+    }
+    pc
+}
+
 impl Frame {
-    fn merge(&mut self, test: &Rc<Expr>, mut yes: Frame, prefix: usize) -> Checked<()> {
-        fn merge_values(no: &mut Args, yes: Args, test: &Rc<Expr>) -> Checked<()> {
-            if no.len() != yes.len() {
+    fn merge(
+        &mut self,
+        test: &Rc<Expr>,
+        mut yes: Frame,
+        prefix: (usize, usize),
+        pc: usize,
+        used: &mut BTreeSet<usize>,
+    ) -> Checked<()> {
+        let no_checks = all(self.checks.split_off(prefix.0));
+        self.checks.extend(branch_check(
+            test,
+            all(yes.checks.split_off(prefix.0)),
+            no_checks,
+        ));
+        let (mut yes_stages, mut no_stages) = (
+            yes.staging.split_off(prefix.1),
+            self.staging.split_off(prefix.1),
+        );
+        let staged = !yes_stages.is_empty() || !no_stages.is_empty();
+        for (no_arm, yes_arm) in [(&mut self.stack, yes.stack), (&mut self.locals, yes.locals)] {
+            if no_arm.len() != yes_arm.len() {
                 return Err("conditional arms need equal stack and local shapes".into());
             }
-            for (no, yes) in no.iter_mut().zip(yes) {
-                if !Rc::ptr_eq(no, &yes) {
-                    *no = Rc::new(Expr::Choose(test.clone(), yes, no.clone()));
+            for (no, yes) in no_arm.iter_mut().zip(yes_arm) {
+                if Rc::ptr_eq(no, &yes) {
+                    continue;
                 }
+                let choice = Rc::new(Expr::Choose(test.clone(), yes.clone(), no.clone()));
+                *no = if staged {
+                    let id = temporary(used, pc);
+                    yes_stages.push(Stage::Value(id, (*yes).clone()));
+                    no_stages.push(Stage::Value(id, (**no).clone()));
+                    Rc::new(Expr::Temporary(id, choice))
+                } else {
+                    choice
+                };
             }
-            Ok(())
         }
-        merge_values(&mut self.stack, yes.stack, test)?;
-        merge_values(&mut self.locals, yes.locals, test)?;
-        let no = all(self.checks.split_off(prefix));
-        self.checks
-            .extend(branch_check(test, all(yes.checks.split_off(prefix)), no));
+        if staged {
+            self.staging
+                .push(Stage::Branch(test.clone(), yes_stages, no_stages));
+        }
         Ok(())
     }
 }
@@ -362,13 +519,20 @@ fn call(plan: &Plan, f: Stdlib, args: Args) -> Expr {
     Expr::Function(f, args)
 }
 
-fn lower_at(plan: &Plan, code: Code, args: &[Expr], depth: usize) -> Checked<Body> {
+fn lower_at(
+    plan: &Plan,
+    code: Code,
+    args: &[Expr],
+    depth: usize,
+    checked: bool,
+    used: &mut BTreeSet<usize>,
+) -> Checked<Body> {
     if depth > 32 {
         return Err("derive depth above 32".into());
     }
     let mut frame = Frame::default();
     let mut choices = Vec::<Choice>::new();
-    let mut joins = Vec::<(usize, Rc<Expr>, Frame, usize)>::new();
+    let mut joins = Vec::<(usize, Rc<Expr>, Frame, (usize, usize))>::new();
     let mut writes = Vec::new();
     let ops = exact_runner::vm::instructions(plan.code(code))
         .collect::<Result<Vec<_>, _>>()
@@ -377,10 +541,19 @@ fn lower_at(plan: &Plan, code: Code, args: &[Expr], depth: usize) -> Checked<Bod
     for (index, i) in ops.iter().enumerate() {
         while joins.last().is_some_and(|(end, ..)| *end == i.pc) {
             let (_, test, yes, prefix) = joins.pop().unwrap();
-            frame.merge(&test, yes, prefix)?;
+            frame.merge(&test, yes, prefix, i.pc, used)?;
         }
-        if let Some(why) = known_refusal(plan, i) {
-            return Err(why);
+        // The scalar writer can consume a singleton list directly through length.
+        let list_length = checked
+            && i.op == Opcode::List
+            && i.args[0] == 1
+            && ops.get(index + 1).is_some_and(|next| {
+                next.op == Opcode::Call && next.args[0] == Stdlib::Length as u64
+            });
+        if !list_length {
+            if let Some(why) = known_refusal(plan, i) {
+                return Err(why);
+            }
         }
         let id = i.args[0] as u32;
         let value = match i.op {
@@ -403,11 +576,12 @@ fn lower_at(plan: &Plan, code: Code, args: &[Expr], depth: usize) -> Checked<Bod
                 .ok_or("unbound action parameter")?,
             Opcode::LoadDerive => {
                 let derive = &plan.derives[id as usize];
-                let body = lower_at(plan, derive.body, args, depth + 1)?;
+                let body = lower_at(plan, derive.body, args, depth + 1, checked, used)?;
                 if !body.writes.is_empty() {
                     return Err("derive writes state".into());
                 }
                 frame.checks.extend(body.checks);
+                frame.staging.extend(body.staging);
                 body.value
             }
             Opcode::BindLocal => {
@@ -450,16 +624,25 @@ fn lower_at(plan: &Plan, code: Code, args: &[Expr], depth: usize) -> Checked<Bod
                     return Err("Jump lowering (conditional arms must join forward)".into());
                 }
                 let yes = std::mem::replace(&mut frame, choice.start);
-                joins.push((id as usize, choice.test, yes, frame.checks.len()));
+                joins.push((
+                    id as usize,
+                    choice.test,
+                    yes,
+                    (frame.checks.len(), frame.staging.len()),
+                ));
                 continue;
             }
             Opcode::Call => {
                 let f = Stdlib::from_wire(id as u8).ok_or("unknown standard function")?;
                 call(plan, f, operands(&mut frame.stack, f.arity())?)
             }
+            Opcode::List => Expr::List(operands(&mut frame.stack, id as usize)?),
             Opcode::StoreSlot => {
                 if !choices.is_empty() || !joins.is_empty() {
                     return Err("StoreSlot lowering (write inside a conditional arm)".into());
+                }
+                if checked {
+                    frame.staging.push(Stage::Write(writes.len()));
                 }
                 writes.push((id, (*pop(&mut frame.stack)?).clone()));
                 continue;
@@ -468,10 +651,30 @@ fn lower_at(plan: &Plan, code: Code, args: &[Expr], depth: usize) -> Checked<Bod
             op => {
                 let arity = expr::primitive_arity(op).ok_or_else(|| format!("{op:?} lowering"))?;
                 let args = operands(&mut frame.stack, arity)?;
-                if !routed && op == Opcode::Concat {
-                    frame.checks.push(Rc::new(Expr::Fits(args.clone())));
+                let bounded = op == Opcode::Concat && {
+                    args[0]
+                        .text_bound()
+                        .zip(args[1].text_bound())
+                        .and_then(|(a, b)| a.checked_add(b))
+                        .is_some_and(|bytes| bytes <= exact_plan::strings::MAX_STRING)
+                };
+                let value = if op == Opcode::Concat && checked && !bounded {
+                    Expr::CheckedConcat(args)
+                } else {
+                    if op == Opcode::Concat && !routed && !checked && !bounded {
+                        frame.checks.push(Rc::new(Expr::Fits(args.clone())));
+                    }
+                    Expr::Op(op, args)
+                };
+                if matches!(value, Expr::CheckedConcat(_))
+                    || checked && matches!(op, Opcode::Div | Opcode::Rem)
+                {
+                    let id = temporary(used, i.pc);
+                    frame.staging.push(Stage::Value(id, value.clone()));
+                    Expr::Temporary(id, Rc::new(value))
+                } else {
+                    value
                 }
-                Expr::Op(op, args)
             }
         };
         frame.stack.push(Rc::new(value));
@@ -487,5 +690,7 @@ fn lower_at(plan: &Plan, code: Code, args: &[Expr], depth: usize) -> Checked<Bod
         value: (*stack.pop().unwrap()).clone(),
         writes,
         checks: frame.checks,
+        staging: frame.staging,
+        temporaries: used.iter().copied().collect(),
     })
 }

@@ -1,6 +1,16 @@
 //! JavaScript helpers selected by the expressions that reach them.
 use super::{Checked, Plan, Stdlib};
 
+macro_rules! range_source {
+    ($limit:literal) => {
+        concat!(
+            "const $range=n=>{if(!(n>=0&&n%1===0))throw Error('RangeCount');",
+            $limit,
+            "return Array.from({length:n},(_,i)=>i)};",
+        )
+    };
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Helper {
     Equal,
@@ -9,23 +19,35 @@ pub(crate) enum Helper {
     Parsed,
     Fixed,
     Range,
+    RangeLimit,
     Time,
     Sort,
     StringExtent,
+    CheckedConcat,
+    CheckedText,
+    CheckedJoin,
+    CheckedList,
+    Finite,
     Data,
 }
 
 impl Helper {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::Equal,
         Self::Slice,
         Self::Number,
         Self::Parsed,
         Self::Fixed,
         Self::Range,
+        Self::RangeLimit,
         Self::Time,
         Self::Sort,
         Self::StringExtent,
+        Self::CheckedConcat,
+        Self::CheckedText,
+        Self::CheckedJoin,
+        Self::CheckedList,
+        Self::Finite,
         Self::Data,
     ];
 
@@ -45,10 +67,32 @@ impl Helper {
             Self::Number => "const $num=s=>{s=s.trim();if(!/^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?$/.test(s))return null;const n=+s;return isFinite(n)&&(n||!/[1-9]/.test(s.split(/e/i)[0]))?n:null};",
             Self::Parsed => include_str!("number-rows.js"),
             Self::Fixed => "const $fixed=(n,d)=>isFinite(n)?n.toFixed(d):'';",
-            Self::Range => "const $range=n=>{if(!(n>=0&&n%1===0))throw Error('RangeCount');return Array.from({length:n},(_,i)=>i)};",
+            Self::Range => range_source!(""),
+            Self::RangeLimit => range_source!("if(n>$rangeLimit)throw Error('IterationLimit');"),
+
             Self::Time => "const $time=(t,o,s)=>{const w=Math.trunc(t)+o*6e4;if(!isFinite(w)||Math.abs(o)>1080||w<-621355968e5||w>2534023007999.99e2)return'';const m=Math.floor((w%864e5+864e5)%864e5/6e4),h=m/60|0,d=h%12||12;return(s=='2-digit'&&d<10?'0':'')+d+':'+String(m%60).padStart(2,'0')+(h<12?' AM':' PM')};",
             Self::Sort => "const $sort=(a,k,d)=>{const c=(x,y)=>(x=x!==x?0:x,y=y!==y?0:y,x<y?-1:x>y?1:0);return a.map((_,i)=>i).sort((i,j)=>d?c(k[j],k[i]):c(k[i],k[j])).map(i=>a[i])};",
             Self::StringExtent => concat_limit(),
+            Self::CheckedConcat => "const $concat=(a,b,limit)=>{if(!$fits(a,b,limit))throw Error('StringTooLong');return a+b};",
+            Self::CheckedText => "const $checkedText=(v,limit)=>{if(!$fits(v,'',limit))throw Error('StringTooLong');return v};",
+            Self::CheckedJoin => concat!(
+                "function $checkedJoin(items,sep,limit){if(!items.length)return '';",
+                "const gaps=items.length-1,size=s=>{let n=0;for(const c of s){const v=c.codePointAt(0);n+=v<128?1:v<2048?2:v<65536?3:4}return n};",
+                "let n=gaps*sep.length;for(const s of items)n+=String(s).length;",
+                "if(n*3>limit){if(n>limit)throw Error('StringTooLong');n=gaps*size(sep);",
+                "for(const s of items){n+=size(String(s));if(n>limit)throw Error('StringTooLong')}}return items.join(sep)};"
+            ),
+            Self::CheckedList => concat!(
+                "function $checkedList(value,maxBytes,maxNodes,maxDepth){let bytes=0,nodes=0;",
+                "function measure(v,depth){if(depth>maxDepth)throw Error('ValueTooDeep');",
+                "if(++nodes>maxNodes)throw Error('ValueTooLarge');",
+                "if(Array.isArray(v)){for(const part of v)measure(part,depth+1);return}",
+                "if(typeof v!=='string')return;if(bytes+v.length>maxBytes)throw Error('ValueTooLarge');",
+                "if(/^[\\x00-\\x7f]*$/.test(v))bytes+=v.length;",
+                "else for(const c of v){const n=c.codePointAt(0);bytes+=n<128?1:n<2048?2:n<65536?3:4;",
+                "if(bytes>maxBytes)throw Error('ValueTooLarge')}}measure(value,0);return value};"
+            ),
+            Self::Finite => include_str!("finite.js"),
             Self::Data => include_str!("dataset.js"),
         }
     }
@@ -89,6 +133,11 @@ impl Helpers {
         } else {
             self
         };
+        let selected = if selected.has(CheckedConcat) || selected.has(CheckedText) {
+            selected.with(StringExtent)
+        } else {
+            selected
+        };
         let mut definitions = String::new();
         for helper in Helper::ALL {
             if !selected.has(helper) {
@@ -96,6 +145,12 @@ impl Helpers {
             }
             match helper {
                 Data => definitions.push_str(&super::dataset::definitions()),
+                Range if selected.has(RangeLimit) => definitions.push_str(&format!(
+                    "const $rangeLimit={};{}",
+                    exact_runner::vm::MAX_LIST_STEPS,
+                    RangeLimit.source(),
+                )),
+                RangeLimit => (),
                 Equal if has_equality => (),
                 Number if development => {
                     definitions.push_str(&crate::turn_work::number(Number.source())?)
@@ -118,4 +173,11 @@ fn concat_limit() -> &'static str {
 
 pub(crate) fn concat_fits(left: &str, right: &str) -> String {
     format!("$fits({left},{right},{})", exact_plan::strings::MAX_STRING)
+}
+
+pub(crate) fn checked_concat(left: &str, right: &str) -> String {
+    format!(
+        "$concat({left},{right},{})",
+        exact_plan::strings::MAX_STRING
+    )
 }

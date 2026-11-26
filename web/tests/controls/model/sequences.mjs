@@ -40,7 +40,7 @@ export const sequences = [
   // ---- Moment 2: the end of the control's own turn.
   { id: 'own-refused', name: 'a refused text edit shows the accepted value again',
     world: text({ input: 'refuse' }), events: [['activate'], ...typed(B)],
-    model: { host: { t: A }, slots: { t: A }, told: [['t', 'input', B]] }, main: { hooks: 'same', release: { host: { t: 'B' } }, development: { host: { t: 'B' } } }, differs: 'defect' },
+    model: { host: { t: A }, slots: { t: A }, told: [['t', 'input', B]] }, main: 'same' },
   { id: 'own-accepted', name: 'an accepted edit stays, with one read and no write',
     world: text({ input: 'accept' }), events: [['activate'], ...typed(B)],
     model: { host: { t: B }, slots: { t: B }, work: { writes: 0 } }, main: 'same' },
@@ -144,11 +144,13 @@ export const sequences = [
   { id: 'turn-derived-equal', name: 'a dependency that changes under an equal derived value is not a change, and a changed one is',
     world: { slots: { n: 7 }, controls: { t: { derive: ['cap', 'n', 5], on: { change: 'keep' } } } },
     events: [['activate'], ...typed('5x'), ['turn', { n: 9 }], ['turn', { n: 3 }]],
-    model: { host: { t: '3' } }, main: { hooks: 'same', during: 'the turn that leaves the derived value equal writes over the draft' }, differs: 'decision D3' },
+    model: { host: { t: '3' } }, main: { hooks: 'same', release: 'same', development: { during: 'the equal turn rewrites the draft' } }, differs: 'decision D3' },
   { id: 'turn-derived-draft', name: 'a draft over a derived value survives a turn that leaves the value equal (D3)',
     world: { slots: { n: 7 }, controls: { t: { derive: ['cap', 'n', 5], on: { change: 'keep' } } } },
     events: [['activate'], ...typed('5x'), ['turn', { n: 9 }]],
-    model: { host: { t: '5x' } }, words: { 'equal=write': { host: { t: '5' } } }, main: { hooks: 'same', host: { t: '5' } }, differs: 'decision D3' },
+    model: { host: { t: '5x' }, work: { reads: 0, writes: 0, visits: 1 } },
+    words: { 'equal=write': { host: { t: '5' } } },
+    main: { hooks: 'same', release: 'same', development: { host: { t: '5' } } }, differs: 'decision D3' },
   { id: 'turn-range-bounds', name: 'a range takes its bound value again when its bounds change',
     world: { slots: { r: 8 }, controls: { r: { kind: 'range', min: 0, max: 5, step: 1, on: { input: 'accept' } } } },
     events: [['activate'], ['bounds', 'r', { max: 10 }]],
@@ -322,7 +324,7 @@ export const sequences = [
     model: { host: { t: 'Aか' }, slots: { t: A }, told: [['t', 'input', 'Aか']], work: { writes: 0 } }, main: 'same' },
   { id: 'ime-refused-end', name: 'a composition whose every update was refused ends showing the accepted value',
     world: text({ input: 'refuse' }), events: [['activate'], ['focus', 't'], ['compose', 't', 'か'], ['commit', 't']],
-    model: { host: { t: A }, slots: { t: A }, told: [['t', 'input', 'Aか']] }, main: { hooks: 'same', release: { host: { t: 'Aか' } }, development: { host: { t: 'Aか' } } }, differs: 'defect' },
+    model: { host: { t: A }, slots: { t: A }, told: [['t', 'input', 'Aか']] }, main: 'same' },
   { id: 'ime-cancel-heard', name: 'a cancelled composition tells an input reader the text is back',
     world: text({ input: 'accept' }), events: [['activate'], ['focus', 't'], ['compose', 't', 'か'], ['abandon', 't']],
     model: { host: { t: A }, slots: { t: A }, told: [['t', 'input', 'Aか'], ['t', 'input', A]] }, main: { hooks: 'same', during: 'the reader hears nothing until the composition ends' }, differs: 'defect' },
@@ -348,7 +350,7 @@ export const sequences = [
   { id: 'ime-cancel-selection', name: 'cancelling a composition that replaced a selection is an edit: the reader hears what the platform left',
     world: { slots: { t: 'ABCD' }, controls: { t: { on: { input: 'accept' } } } }, events: [['activate'], ['focus', 't'], ['compose', 't', 'x', 'BC'], ['abandon', 't']],
     model: { host: { t: 'AD' }, slots: { t: 'AD' }, told: [['t', 'input', 'AxD'], ['t', 'input', 'AD']] },
-    main: { hooks: 'same', development: { host: { t: 'ABCD' }, slots: { t: 'ABCD' } }, beside: { host: { t: 'ABCD' }, slots: { t: 'ABCD' } } }, differs: 'defect' },
+    main: { hooks: 'same', during: 'the text-only paths hear the deletion when composition ends' }, differs: 'defect' },
   { id: 'ime-blur-commits', name: 'a blur commits marked text and delivers it',
     world: text({ input: 'accept' }), events: [['activate'], ['focus', 't'], ['compose', 't', 'か'], ['blur', 't']],
     model: { host: { t: 'Aか' }, slots: { t: 'Aか' } }, main: { hooks: 'same', during: 'the reader hears nothing until the composition ends' }, differs: 'defect' },
@@ -487,3 +489,25 @@ export const sequences = [
   { id: 'work-unread-512', name: 'one unread edit costs one repair whatever the page holds',
     world: many(512), events: [['activate'], ['click', 'k5']], model: { host: { k5: false }, work: { writes: 1, visits: 1 } }, main: 'same', emitted: 'a page of 512 controls is not published here; the same sequence is driven at 8' },
 ];
+
+const derivedDraft = sequences.find(q => q.id === 'turn-derived-draft');
+for (const size of [8, 64]) {
+  const slots = { ...derivedDraft.world.slots }, controls = { ...derivedDraft.world.controls };
+  for (let index = 1; index < size; index++) {
+    const name = 'other' + index;
+    slots[name] = A;
+    controls[name] = { on: { input: 'accept' } };
+  }
+  sequences.push({ ...derivedDraft, id: 'work-derived-' + size,
+    name: 'an equal computed value keeps its draft among ' + size + ' controls', world: { slots, controls } });
+
+  const retained = Object.entries(controls).slice(1);
+  const removal = {
+    slots: { gone: A, t: A, ...Object.fromEntries(retained.map(([name]) => [name, A])), c: false },
+    controls: { gone: { on: { input: 'accept' } }, t: { on: { change: 'accept' } },
+      ...Object.fromEntries(retained), c: { kind: 'checkbox', on: { input: 'accept' } } },
+  };
+  sequences.push({ id: 'work-removal-' + size, name: 'a sibling removal keeps focus among ' + size + ' controls',
+    world: removal, events: [['activate'], ...typed(B), ['remove', 'gone'], ['type', 't', 'C'], ['blur', 't']],
+    model: { host: { t: 'C' }, slots: { t: 'C' }, told: [['t','change','C']] }, main: 'same' });
+}

@@ -1,10 +1,7 @@
-use super::{
-    entry, extent_checks, function, function_helper, known, opcode, Checked, Disposition, Entry,
-    Helper,
-};
+use super::{entry, function, function_helper, known, opcode, Checked, Disposition, Entry, Helper};
 use crate::plan::Plan;
 use crate::resource::{guarded, quote};
-use exact_plan::{Code, Opcode, Stdlib, TypeKind, Value};
+use exact_plan::{Opcode, Stdlib, Value};
 
 /// `form` with `{0}`, `{1}` and `{2}` replaced by the arguments, in one pass.
 pub(crate) fn print(form: &str, args: &[impl AsRef<str>]) -> String {
@@ -69,6 +66,42 @@ pub(crate) fn primitive(op: Opcode, args: &[impl AsRef<str>], scalar: bool) -> S
     }
 }
 
+pub(super) fn merge_entries(
+    no: &mut [Entry],
+    yes: Vec<Entry>,
+    test: &Entry,
+    mut arms: Option<(&mut String, &mut String, String)>,
+) -> Checked<()> {
+    if no.len() != yes.len() {
+        return Err("resource conditional arms need equal stack and local shapes".into());
+    }
+    for (index, (no, yes)) in no.iter_mut().zip(yes).enumerate() {
+        let source = |value: &Entry| {
+            value
+                .binding
+                .as_ref()
+                .map(|(js, _)| js.clone())
+                .unwrap_or_else(|| value.js.clone())
+        };
+        let (yes_js, no_js) = (source(&yes), source(no));
+        if yes_js != no_js {
+            let js = if let Some((yes, no, prefix)) = arms.as_mut() {
+                let name = format!("{prefix}{index}");
+                yes.push_str(&format!("var {name}={yes_js};"));
+                no.push_str(&format!("var {name}={no_js};"));
+                name
+            } else {
+                conditional(&test.js, &yes_js, &no_js)
+            };
+            *no = Entry {
+                option: yes.option || no.option,
+                ..entry(js, yes.scalar && no.scalar)
+            };
+        }
+    }
+    Ok(())
+}
+
 /// A constant as script, where it has one.
 pub(super) fn literal(v: &Value) -> Option<String> {
     match v {
@@ -100,24 +133,89 @@ pub(crate) fn fold_function(plan: &Plan, f: Stdlib, args: &[Value]) -> Option<Va
     exact_runner::stdlib::call(f, args, 0., plan, None, None, None).ok()
 }
 
-pub(crate) fn event_argument(
+pub(crate) fn event_arguments(
     plan: &Plan,
-    param: &exact_plan::ParamsRow,
-    code: Code,
-    value: String,
+    census: &mut crate::census::Census,
+    scope: &super::Scope,
+    handler: &exact_plan::HandlersRow,
+    site: &str,
+    body: String,
 ) -> String {
-    let ty = plan.type_(param.ty);
-    if !plan.str(param.name).starts_with('@')
-        && ty.kind == TypeKind::Option
-        && ty
-            .elem
-            .is_some_and(|id| plan.type_(id).kind == TypeKind::Number)
-        && guarded(plan, Some(code))
-    {
-        plan.facts.expr_finite.set(true);
-        format!("finite({value},{})", quote(plan.str(param.name)))
-    } else {
-        value
+    let authored = handler.args.len as usize;
+    if authored == 0 {
+        return body;
+    }
+    let action = plan.action(handler.action);
+    let mut scope = scope.clone();
+    scope.ordered = true;
+    let mut parameters = Vec::with_capacity(authored);
+    let mut values = Vec::with_capacity(authored);
+    let mut checks = String::new();
+    for (index, (arg, param)) in handler.args.iter().zip(action.params.iter()).enumerate() {
+        let code = plan.arg(arg).expr;
+        let param = plan.param(param);
+        let name = plan.str(param.name);
+        let mut value = census.expression(plan, code, &scope, site);
+        let local = format!("p{index}");
+        if !name.starts_with('@')
+            && crate::active::numeric(plan, param.ty)
+            && guarded(plan, Some(code))
+        {
+            plan.facts.expr_finite.set(true);
+            let name = quote(name);
+            if authored == 1 {
+                value = format!("finite({value},{name})");
+            } else {
+                checks.push_str(&format!("finite({local},{name});"));
+            }
+        }
+        parameters.push(local);
+        values.push(value);
+    }
+    if checks.is_empty() {
+        return parameters
+            .into_iter()
+            .zip(values)
+            .rev()
+            .fold(body, |body, (local, value)| {
+                format!("(({local})=>{{{body}}})({value});")
+            });
+    }
+    format!(
+        "(({})=>{{{checks}{body}}})({});",
+        parameters.join(","),
+        values.join(",")
+    )
+}
+
+pub(super) fn joins_strings(instruction: &exact_runner::vm::Instruction) -> bool {
+    instruction.op == Opcode::Call && instruction.args[0] == Stdlib::Join as u64
+}
+
+pub(super) fn check_list(plan: &Plan, value: &mut Entry) {
+    use exact_runner::vm::{MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES};
+    Helper::CheckedList.require(plan);
+    value.js = format!(
+        "$checkedList({},{MAX_VALUE_BYTES},{MAX_VALUE_NODES},{MAX_VALUE_DEPTH})",
+        value.js
+    );
+}
+
+pub(super) fn ordered_instruction(
+    plan: &Plan,
+    instruction: &exact_runner::vm::Instruction,
+) -> bool {
+    matches!(instruction.op, Opcode::Div | Opcode::Rem) || can_refuse(plan, instruction)
+}
+
+pub(super) fn can_refuse(plan: &Plan, instruction: &exact_runner::vm::Instruction) -> bool {
+    let id = instruction.args[0] as usize;
+    match instruction.op {
+        Opcode::Concat | Opcode::Unwrap => true,
+        Opcode::List => id > 1,
+        Opcode::Call => Stdlib::from_wire(id as u8).is_some_and(super::call_can_refuse),
+        Opcode::LoadDerive => crate::derive::read_may_refuse(plan, id as u32),
+        _ => false,
     }
 }
 
@@ -127,6 +225,7 @@ pub(super) fn call(
     stack: &mut Vec<Entry>,
     id: u32,
     traps: &mut bool,
+    ordered: bool,
     analysed: Option<&Entry>,
 ) -> Checked<Entry> {
     let f = Stdlib::from_wire(id as u8).ok_or("resource standard function")?;
@@ -140,6 +239,22 @@ pub(super) fn call(
     };
     if let Some(folded) = folded.and_then(known) {
         return Ok(folded);
+    }
+    if ordered && f == Stdlib::Join {
+        Helper::CheckedJoin.require(plan);
+        *traps = true;
+        return Ok(entry(
+            format!(
+                "$checkedJoin({},{},{})",
+                args[0].js,
+                args[1].js,
+                exact_plan::strings::MAX_STRING
+            ),
+            true,
+        ));
+    }
+    if ordered && f == Stdlib::Range {
+        Helper::RangeLimit.require(plan);
     }
     if f == Stdlib::ParseNumber {
         if let Some((row, index)) = &args[0].projection {
@@ -166,7 +281,7 @@ pub(super) fn call(
         Stdlib::Range,
         Stdlib::SortBy,
     ];
-    match function(f) {
+    let mut value = match function(f) {
         Disposition::Lowered(_) if f == Stdlib::ToString && (args[0].js == "v" || scalarless) => {
             Err("resource text needs a scalar projection".into())
         }
@@ -178,7 +293,6 @@ pub(super) fn call(
             let option = optional_result(f);
             Ok(Entry {
                 option,
-                extent: extent_checks(args.iter().filter_map(|arg| arg.extent.clone())),
                 ..entry(print(form, &args), !option && !lists.contains(&f))
             })
         }
@@ -187,5 +301,15 @@ pub(super) fn call(
             Ok(entry(crate::routes::call(plan, f, &mut args)?, false))
         }
         _ => Err(format!("resource standard function:{f:?}")),
+    }?;
+    if ordered && super::calls::check(f) == super::calls::CallCheck::StringExtent {
+        Helper::CheckedText.require(plan);
+        *traps = true;
+        value.js = format!(
+            "$checkedText({},{})",
+            value.js,
+            exact_plan::strings::MAX_STRING
+        );
     }
+    Ok(value)
 }

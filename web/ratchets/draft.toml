@@ -2,7 +2,9 @@
 # Finite write preflight across input and press buys atomic refusal: +156 raw/+37 Brotli document, +156/+39 script.
 # The beforeinput guard uses a block body to preserve the browser's edit.
 [draft]
-raw = 2854
-brotli = 738
-script = 1746
-script_brotli = 456
+# Input listeners recognise cancellation and repair the bound field after refusal.
+# Staged concat and finite checks refuse before any draft slot is written.
+raw = 4168
+brotli = 1065
+script = 3060
+script_brotli = 787

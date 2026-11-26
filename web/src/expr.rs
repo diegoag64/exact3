@@ -16,15 +16,18 @@ use std::collections::BTreeMap;
 mod alternatives;
 #[path = "expr_analysis.rs"]
 mod analysis;
+#[path = "expr_calls.rs"]
+mod calls;
 #[path = "expr_print.rs"]
 mod printer;
 #[path = "expr_script.rs"]
 mod scripts;
 use analysis::{hint_values, reused, Navigation};
 pub(crate) use analysis::{indexed, navigation_hints};
-use printer::{call, literal, optional_result};
+pub(crate) use calls::{can_refuse as call_can_refuse, check as call_check, CallCheck};
+use printer::{call, literal, merge_entries, optional_result};
 pub(crate) use printer::{
-    conditional, event_argument, fold_function, primitive, primitive_arity, print,
+    conditional, event_arguments, fold_function, primitive, primitive_arity, print,
 };
 pub(crate) use scripts::{finite_helper, script, SCRIPT_START};
 
@@ -147,7 +150,7 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
 
 #[path = "expr_helpers.rs"]
 mod helpers;
-pub(crate) use helpers::{concat_fits, function_helper, Helper, Helpers};
+pub(crate) use helpers::{checked_concat, concat_fits, function_helper, Helper, Helpers};
 
 /// The names the rows and arms around an expression bind, outermost first,
 /// one frame a row or arm, as the runner pushes them (LoadItem, LoadIndex and
@@ -157,6 +160,7 @@ type Frame = (Option<String>, Option<String>, bool, Option<u32>);
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     pub turns: bool,
+    pub(crate) ordered: bool,
     pub(crate) timer_clock: bool,
     pub(crate) root_background: bool,
     pub(crate) flat: bool,
@@ -350,7 +354,6 @@ struct Entry {
     choice: Option<Box<(Condition, Entry, Entry)>>,
     negates: Option<Condition>,
     binding: Option<(String, usize)>,
-    extent: Option<String>,
     projection: Option<(String, u32)>,
     slot: Option<u32>,
     carried: bool,
@@ -406,55 +409,6 @@ fn entry(js: String, scalar: bool) -> Entry {
         scalar,
         ..Entry::default()
     }
-}
-
-fn extent_checks(checks: impl Iterator<Item = String>) -> Option<String> {
-    let joined = checks.collect::<Vec<_>>().join("&&");
-    (!joined.is_empty()).then_some(joined)
-}
-
-fn extent_guard(plan: &Plan, traps: &mut bool, check: &str, statements: &mut String) {
-    Helper::StringExtent.require(plan);
-    *traps = true;
-    statements.push_str(&format!("if(!({check}))throw Error('StringTooLong');"));
-}
-
-fn branch_extent(test: &Entry, yes: &Entry, no: &Entry) -> Option<String> {
-    let check = (yes.extent.is_some() || no.extent.is_some()).then(|| {
-        conditional(
-            &test.js,
-            yes.extent.as_deref().unwrap_or("true"),
-            no.extent.as_deref().unwrap_or("true"),
-        )
-    });
-    extent_checks(test.extent.clone().into_iter().chain(check))
-}
-
-fn merge_entries(no: &mut [Entry], yes: Vec<Entry>, test: &Entry) -> Checked<()> {
-    if no.len() != yes.len() {
-        return Err("resource conditional arms need equal stack and local shapes".into());
-    }
-    for (no, yes) in no.iter_mut().zip(yes) {
-        let yes_js = yes
-            .binding
-            .as_ref()
-            .map_or(yes.js.as_str(), |(value, _)| value);
-        let no_js = no
-            .binding
-            .as_ref()
-            .map_or(no.js.as_str(), |(value, _)| value);
-        if yes_js != no_js {
-            *no = Entry {
-                option: yes.option || no.option,
-                extent: branch_extent(test, &yes, no),
-                ..entry(
-                    conditional(&test.js, yes_js, no_js),
-                    yes.scalar && no.scalar,
-                )
-            };
-        }
-    }
-    Ok(())
 }
 
 /// A value the build knows, printed as its literal.
@@ -552,9 +506,7 @@ pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
 }
 
 pub(crate) fn capture_thunk(plan: &Plan, derive: &exact_plan::DerivesRow) -> bool {
-    plan.router.is_none()
-        && derive.owner.is_none()
-        && derive.unsettled
+    derive.unsettled
         && crate::active::numeric(plan, derive.ty)
         && plan.str(derive.name).starts_with("@argument:")
 }
@@ -710,15 +662,24 @@ fn lower_checked(
     let ops = instructions(plan.code(code))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("{e:?}"))?;
-    let standalone = plan.router.is_none()
-        && plan.resources.is_empty()
-        && plan.mutations.is_empty()
-        && plan.timers.is_empty();
-    let check_extent = transactional
+    let action = plan.actions.iter().any(|a| a.body == code);
+    let ordered = transactional
         && !scope.alternatives
-        && ops.iter().any(|i| i.op == Opcode::Concat)
-        && (standalone || ops.iter().any(|i| i.op == Opcode::BindLocal))
-        && plan.actions.iter().any(|a| a.body == code);
+        && (scope.ordered || action)
+        && ops.iter().any(|i| printer::ordered_instruction(plan, i));
+    let join_lists = ordered && ops.iter().any(printer::joins_strings);
+    let defer_writes = ordered
+        && action
+        && guarded(plan, None)
+        && ops.iter().any(|i| {
+            i.op == Opcode::StoreSlot
+                && crate::active::numeric(plan, plan.slots[i.args[0] as usize].ty)
+        })
+        && ops.iter().any(|i| printer::can_refuse(plan, i));
+    let materialize = |name: String, value: &mut Entry, out: &mut String| {
+        out.push_str(&format!("var {name}={};", value.js));
+        value.js = name;
+    };
     let prove_id_text =
         scope.prove_id_text || ops.iter().any(|i| crate::commands::show_modal(plan, i));
     for (at, i) in ops.iter().enumerate() {
@@ -731,25 +692,50 @@ fn lower_checked(
                 let base = join.stack.len();
                 let test = join.test;
                 let condition = &test.js;
-                let no_statements = statements.split_off(join.prefix);
-                let yes_statements = join.statements;
+                let mut no_statements = statements.split_off(join.prefix);
+                let mut yes_statements = join.statements;
+                let staged = ordered && (!yes_statements.is_empty() || !no_statements.is_empty());
+                let local_arms = staged.then(|| {
+                    (
+                        &mut yes_statements,
+                        &mut no_statements,
+                        format!("l{}_", i.pc),
+                    )
+                });
+                merge_entries(&mut locals, join.locals, &test, local_arms)?;
+                let stack_arms = staged.then(|| {
+                    (
+                        &mut yes_statements,
+                        &mut no_statements,
+                        format!("b{}_", i.pc),
+                    )
+                });
+                merge_entries(&mut stack[..base], join.stack, &test, stack_arms)?;
+                let statement_branch = join.value.is_none();
                 match join.value {
-                    Some(yes) => {
+                    Some(mut yes) => {
                         if stack.len() != base + 1 {
                             return Err("resource branch result shape".into());
                         }
-                        let no = pop(&mut stack)?;
+                        let mut no = pop(&mut stack)?;
                         let pure = yes_statements.is_empty() && no_statements.is_empty();
-                        let js = if pure {
+                        let js = if staged {
+                            let name = format!("b{}", i.pc);
+                            materialize(name.clone(), &mut yes, &mut yes_statements);
+                            materialize(name.clone(), &mut no, &mut no_statements);
+                            name
+                        } else if pure {
                             Condition::select(condition, test.condition_taken, &yes.js, &no.js)
                         } else {
                             format!("(()=>{{if({condition}){{{yes_statements}return {};}}else{{{no_statements}return {};}}}})()",yes.js,no.js)
                         };
                         let mut result = entry(js, yes.scalar && no.scalar);
+                        if staged {
+                            result.option = yes.option || no.option;
+                        }
                         result.startup_record = yes.startup_record.or(no.startup_record);
                         result.carried = yes.carried && no.carried;
                         result.forwards = yes.forwards && no.forwards;
-                        result.extent = branch_extent(&test, &yes, &no);
                         if pure {
                             result = match (
                                 scope.finite_items || scope.dimension_strings,
@@ -772,17 +758,14 @@ fn lower_checked(
                         }
                         stack.push(result);
                     }
-                    None => {
-                        if stack.len() != base {
-                            return Err("resource statement branch leaves a value".into());
-                        }
-                        statements.push_str(&format!(
-                            "if({condition}){{{yes_statements}}}else{{{no_statements}}}"
-                        ));
-                    }
+                    None if stack.len() == base => (),
+                    None => return Err("resource statement branch leaves a value".into()),
                 }
-                merge_entries(&mut stack[..base], join.stack, &test)?;
-                merge_entries(&mut locals, join.locals, &test)?;
+                if staged || statement_branch {
+                    statements.push_str(&format!(
+                        "if({condition}){{{yes_statements}}}else{{{no_statements}}}"
+                    ));
+                }
             } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
                 let (_, caller, list, filter, start) = callbacks.pop().unwrap();
                 let body = pop(&mut stack)?;
@@ -800,7 +783,7 @@ fn lower_checked(
                     let result = format!("callback{}", i.pc);
                     // An effectful callback runs once even if its result is discarded.
                     statements.push_str(&format!(
-                        "const {result}={list}.{method}((a{at},a{})=>{{{effects}return {};}});",
+                        "var {result}={list}.{method}((a{at},a{})=>{{{effects}return {};}});",
                         at + 1,
                         body.js
                     ));
@@ -833,11 +816,6 @@ fn lower_checked(
                 Opcode::Unit => Some(entry("undefined".into(), true)),
                 Opcode::BindLocal => {
                     let mut value = pop(&mut stack)?;
-                    if check_extent {
-                        if let Some(check) = value.extent.take() {
-                            extent_guard(plan, traps, &check, &mut statements);
-                        }
-                    }
                     if !scope.alternatives
                         && value.value.is_none()
                         && !value
@@ -846,9 +824,13 @@ fn lower_checked(
                             .all(|c| c.is_ascii_alphanumeric() || "_.[]".contains(c))
                         && reused(&ops[at + 1..], locals.len())
                     {
-                        let name = format!("l{}", locals.len());
-                        value.binding = Some((value.js, statements.len()));
-                        value.js = name;
+                        if ordered {
+                            materialize(format!("l{}", i.pc), &mut value, &mut statements);
+                        } else {
+                            let name = format!("l{}", locals.len());
+                            value.binding = Some((value.js, statements.len()));
+                            value.js = name;
+                        }
                     }
                     locals.push(value);
                     None
@@ -857,21 +839,7 @@ fn lower_checked(
                     let local = locals.pop().ok_or("resource local")?;
                     if let Some((argument, start)) = local.binding {
                         if let Some(body) = stack.last_mut() {
-                            if body.extent.is_some() || check_extent && statements.len() > start {
-                                let mut scoped = statements.split_off(start);
-                                if let Some(check) = body.extent.take() {
-                                    extent_guard(plan, traps, &check, &mut scoped);
-                                }
-                                // The argument and its check share the same lexical scope.
-                                let result = format!("local{}", i.pc);
-                                statements.push_str(&format!(
-                                    "const {result}=(({})=>{{{scoped}return {};}})({argument});",
-                                    local.js, body.js
-                                ));
-                                body.js = result;
-                            } else {
-                                body.js = format!("(({})=>{})({argument})", local.js, body.js);
-                            }
+                            body.js = format!("(({})=>{})({argument})", local.js, body.js);
                         } else {
                             let body = statements.split_off(start);
                             statements
@@ -930,6 +898,17 @@ fn lower_checked(
                         }
                         _ => None,
                     };
+                    if ordered
+                        && !at
+                            .checked_sub(1)
+                            .is_some_and(|prior| ops[prior].op == Opcode::JumpIfNone)
+                    {
+                        materialize(format!("$v{}", i.pc), &mut value, &mut statements);
+                        statements.push_str(&format!(
+                            "if({}===null)throw Error('UnwrapNone');",
+                            value.js
+                        ));
+                    }
                     Some(value)
                 }
                 Opcode::Pop => pop(&mut stack).map(|_| None)?,
@@ -1068,6 +1047,14 @@ fn lower_checked(
                     }
                     let items: Vec<_> = values.iter().map(|v| v.js.as_str()).collect();
                     let mut list = entry(format!("[{}]", items.join(",")), false);
+                    if ordered
+                        && i.op == Opcode::List
+                        && values.len() > 1
+                        && (join_lists || values.iter().any(|item| item.value.is_none()))
+                    {
+                        printer::check_list(plan, &mut list);
+                        materialize(format!("$v{}", i.pc), &mut list, &mut statements);
+                    }
                     if scope.credential_alternatives.is_some()
                         || scope.finite_items && i.op == Opcode::List
                     {
@@ -1177,7 +1164,6 @@ fn lower_checked(
                             let condition_args = args.each_ref().map(Entry::condition_identity);
                             primitive(i.op, &condition_args, scalar)
                         }),
-                        extent: extent_checks(args.iter().filter_map(|arg| arg.extent.clone())),
                         ..entry(primitive(i.op, &args, scalar), true)
                     })
                 }
@@ -1223,14 +1209,13 @@ fn lower_checked(
                         value =
                             alternatives::attach(value, alternatives::concat(&args[0], &args[1]));
                     }
-                    if check_extent {
-                        let concat =
-                            (i.op == Opcode::Concat).then(|| concat_fits(&args[0].js, &args[1].js));
-                        value.extent = extent_checks(
-                            args.iter()
-                                .filter_map(|arg| arg.extent.clone())
-                                .chain(concat),
-                        );
+                    if ordered && i.op == Opcode::Concat {
+                        Helper::CheckedConcat.require(plan);
+                        *traps = true;
+                        value.js = checked_concat(&args[0].js, &args[1].js);
+                        materialize(format!("c{}", i.pc), &mut value, &mut statements);
+                    } else if ordered && matches!(i.op, Opcode::Div | Opcode::Rem) {
+                        materialize(format!("$v{}", i.pc), &mut value, &mut statements);
                     }
                     Some(value)
                 }
@@ -1292,10 +1277,13 @@ fn lower_checked(
                         .is_some()
                         .then(|| alternatives::call(plan, id, &stack))
                         .flatten();
-                    let printed = Entry {
+                    let mut printed = Entry {
                         forwards,
-                        ..call(plan, &mut stack, id, traps, known.as_ref())?
+                        ..call(plan, &mut stack, id, traps, ordered, known.as_ref())?
                     };
+                    if ordered && printer::can_refuse(plan, i) && printed.value.is_none() {
+                        materialize(format!("$v{}", i.pc), &mut printed, &mut statements);
+                    }
                     Some(if let Some(known) = known {
                         alternatives::attach(printed, known)
                     } else {
@@ -1331,32 +1319,34 @@ fn lower_checked(
                 }
                 Opcode::StoreSlot => {
                     let slot = &plan.slots[id as usize];
-                    let value = pop(&mut stack)?;
-                    if standalone && check_extent {
-                        if let Some(check) = value.extent {
-                            extent_guard(plan, traps, &check, &mut statements);
-                        }
+                    let mut value = pop(&mut stack)?;
+                    if defer_writes {
+                        materialize(format!("$s{}", i.pc), &mut value, &mut statements);
                     }
                     let value =
                         crate::list_maximum::write(plan, slot.ty, value.js, plan.str(slot.name));
                     let value = match guarded(plan, None) {
                         true => {
                             plan.facts.expr_finite.set(true);
-                            let name = plan.str(plan.slots[id as usize].name);
-                            format!("finite({value},{})", quote(name))
+                            format!("finite({value},{})", quote(plan.str(slot.name)))
                         }
                         false => value,
                     };
                     if !transactional && !statements.is_empty() {
                         return Err("resource action has several writes".into());
                     }
-                    statements.push_str(&match transactional {
-                        _ if scope.instances && plan.slots[id as usize].owner.is_some() => {
+                    let store = match transactional {
+                        _ if scope.instances && slot.owner.is_some() => {
                             format!("routeWrite({},k,{value});", state()?)
                         }
                         false => format!("s{}={value};", state()?),
                         true => format!("write({},{value});", state()?),
-                    });
+                    };
+                    if defer_writes {
+                        statements.push_str(&format!("$stores.push(()=>{{{store}}});"));
+                    } else {
+                        statements.push_str(&store);
+                    }
                     None
                 }
                 Opcode::Return => None,
@@ -1433,7 +1423,10 @@ fn lower_checked(
                 }
             },
         };
-        if let Some(next) = next {
+        if let Some(mut next) = next {
+            if ordered && i.op == Opcode::LoadDerive && crate::derive::read_may_refuse(plan, id) {
+                materialize(format!("$v{}", i.pc), &mut next, &mut statements);
+            }
             stack.push(next);
         } else if matches!(i.op, Opcode::Str | Opcode::Number | Opcode::Bool) {
             return Err(unlowered());
@@ -1462,7 +1455,16 @@ fn lower_checked(
             Ok(entry(String::new(), false))
         }
         (true, 1) => Ok(stack.pop().unwrap()),
+        (false, 0) if defer_writes => Ok(entry(
+            format!("const $stores=[];{statements}for(const $store of $stores)$store();"),
+            false,
+        )),
         (false, 0) => Ok(entry(statements, false)),
+        (false, 1) if ordered => {
+            let mut result = stack.pop().unwrap();
+            result.js = format!("(()=>{{{statements}return {};}})()", result.js);
+            Ok(result)
+        }
         _ => Err("resource expression result".into()),
     }
 }

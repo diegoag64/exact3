@@ -12,7 +12,9 @@
 # A failed resource preparation restores the prior view and keeps the failed mark.
 # Direct failure recovery clears speculative view caches without a snapshot.
 # The shorter script saves 81 raw bytes and costs 19 Brotli bytes.
-raw = 33375
-brotli = 7664
-script = 32198
-script_brotli = 7423
+# Native cancellation delivers a selection edit. Page and script each add 37 raw bytes.
+# The native editor remembers its starting field and binding to retain a newer commit on cancellation.
+raw = 33518
+brotli = 7702
+script = 32341
+script_brotli = 7459

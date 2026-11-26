@@ -10,4 +10,5 @@ raw = 88
 # Synchronous mounted item updates change the fixture's compression of the same history guard.
 # Synchronous band placement and retirement change that compressed delta.
 # The measured reset changes the compression of the same history guard.
-brotli = 20
+# Staged values change compression around the unchanged history guard.
+brotli = 30

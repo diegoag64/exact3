@@ -225,6 +225,13 @@ pub(crate) fn needs_control(
             ))
 }
 
+pub(crate) fn supplies_value(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
+    node.bindings.iter().any(|id| {
+        let binding = plan.binding(id);
+        binding.kind == exact_plan::BindingKind::Prop && binding.id == PropId::Value as u16
+    })
+}
+
 pub(crate) fn bound_value(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
     node.bindings.iter().any(|id| {
         let binding = plan.binding(id);

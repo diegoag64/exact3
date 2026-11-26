@@ -41,7 +41,7 @@ const door=e=>{
     }
     controller.addHandler(install(controller));
     /*}else{*//*literal{*/const activate=eval(kernel)(r,regionState,url.pathname+url.search,initial,e.signal);
-    if(typeof activate!=='function')throw Error('Region response needs a callable activation');
+    if(typeof activate!=='function')throw Error('Region activation must be callable');
     c.addHandler(()=>{try{activate();}catch(error){regionFallback(e,error);}});/*}else{*/c.addHandler(eval(kernel)(r,regionState,url.pathname+url.search,initial,e.signal));/*}literal*//*}redirect*/
     press('removeEventListener');/*redirect{*/rows=[]/*}else{*/rows.length=0/*}redirect*/
     /*literal{*/}catch(error){regionFallback(e,error);}/*}else{*//*}literal*/

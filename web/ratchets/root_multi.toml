@@ -1,4 +1,5 @@
 # Multiple event doors retain composition and independently current closures.
 [root_multi]
-raw = 825
-brotli = 332
+# The composition door settles a cancelled edit without delivering it.
+raw = 897
+brotli = 362

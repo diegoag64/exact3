@@ -185,7 +185,11 @@ fn program(builder: &mut PlanBuilder, i: usize, random: &mut Random) -> (&'stati
             } else {
                 condition(&mut body, random, 1);
             }
-            body.jump_if_false(no).str(yes).bind_local();
+            body.jump_if_false(no).str(yes);
+            if i % 16 == 9 {
+                body.load_param(0).simple(Opcode::Concat);
+            }
+            body.bind_local();
             if i == 1 || random.take(2) == 0 {
                 body.str(empty);
             } else {
@@ -291,6 +295,16 @@ fn program(builder: &mut PlanBuilder, i: usize, random: &mut Random) -> (&'stati
     (kind, input_len, body)
 }
 
+fn reason(error: &exact_runner::RunnerError) -> Json {
+    use exact_runner::{vm::Trap, RunnerError};
+    match error {
+        RunnerError::NonFiniteValue { name } => json!({"reason":"NonFiniteValue","name":name}),
+        RunnerError::Trap(Trap::StringTooLong { .. }) => json!({"reason":"StringTooLong"}),
+        RunnerError::Evaluation { error, .. } => reason(error),
+        other => json!({"reason":format!("{other:?}")}),
+    }
+}
+
 fn values(runner: &Runner<()>) -> Vec<Json> {
     ["n", "word", "flag", "mark"]
         .iter()
@@ -341,7 +355,9 @@ fn outside_body(builder: &mut PlanBuilder, i: usize, bound: bool) -> (&'static s
 #[ignore = "Compares generated emitted JavaScript turns with the runner in Bun."]
 fn generated_standalone_handlers_match_the_runner() {
     let started = std::time::Instant::now();
-    println!("standalone handler seed {SEED:#018x}, {COUNT} bodies and {OUTSIDE_CASES} dependent derive cases");
+    println!(
+        "standalone handler seed {SEED:#018x}, {COUNT} bodies and {OUTSIDE_CASES} dependent derive cases"
+    );
     let compiled = contract::compile(PAGE).unwrap();
     let bound_page =
         contract::compile(&PAGE.replace("input input=run", "input value=word input=run")).unwrap();
@@ -422,7 +438,7 @@ fn generated_standalone_handlers_match_the_runner() {
         };
         rows.push(json!({
             "i":i,"kind":kind,"code":code,"inputLen":input_len,"inputNode":input_node,"probes":probes,
-            "before":before,"want":want,"runnerRefusal":verdict.err().map(|e|format!("{e:?}")),
+            "before":before,"want":want,"reason":verdict.as_ref().err().map(reason),"runnerRefusal":verdict.err().map(|e|format!("{e:?}")),
             "script":script,"input":input,
             "fieldBefore":bound.then(|| before[1][1].clone()),
             "fieldWant":bound.then(|| want[1][1].clone()),

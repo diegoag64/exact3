@@ -232,7 +232,14 @@ mod tests {
         let compiled = contained_plan();
         let plan = Plan::new(&compiled);
         let runtime = crate::control_emission::row_runtime();
-        let source = crate::bindings::dom(&runtime, false, "", false).unwrap();
+        let source = crate::bindings::dom(
+            &runtime,
+            false,
+            "",
+            false,
+            crate::control_emission::ROW_PLACEMENT,
+        )
+        .unwrap();
         assert!(dom(&plan, source.clone(), "").is_ok());
         for &(anchor, _) in DOM_HOOKS {
             for value in [String::new(), anchor.repeat(2)] {

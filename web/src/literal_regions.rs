@@ -1,6 +1,6 @@
 //! Admission for a literal document and its deferred route templates.
 use super::{codes_for, projection, selection, Files};
-use crate::{active, census::Census, lowering::Expr, plan::Plan};
+use crate::{active, census::Census, expr, plan::Plan};
 use exact_kernel::{NodeType, PropId, StyleId};
 use exact_plan::{
     ActivatePolicy, BindingKind, Code, EventKind, Opcode as Op, PaintPolicy, RegionKind,
@@ -210,14 +210,15 @@ pub(crate) fn admitted(
             _ => false,
         }
     };
+    let scope = expr::Scope::default();
     let binding = |b: exact_plan::BindingsRow| {
         if literal(b.expr) {
             return b.kind != BindingKind::Prop
                 || b.id != PropId::NavigationKey as u16
                     && (b.id != PropId::Text as u16
-                        || crate::lowering::lower(plan, b.expr).is_ok_and(
-                            |e| !matches!(e.value, Expr::Text(text) if text.contains('\r')),
-                        ));
+                        || expr::constant(plan, b.expr, &scope).is_some_and(|value| {
+                            value.as_str().is_none_or(|s| !s.contains('\r'))
+                        }));
         }
         let ops = code(plan, b.expr);
         if b.kind == BindingKind::Style {

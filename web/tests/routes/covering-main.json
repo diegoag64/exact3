@@ -21,14 +21,14 @@
       }
     },
     "script": [
-      52911,
-      13916
+      53590,
+      14135
     ],
-    "reason": "+630 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 52 Brotli bytes. Native scroller selection changes the script by -77 raw bytes and -5 Brotli bytes. The first rewrite keeps the browser fragment (+16 raw, -12 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip."
+    "reason": "+630 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 52 Brotli bytes. Native scroller selection changes the script by -77 raw bytes and -5 Brotli bytes. The first rewrite keeps the browser fragment (+16 raw, -12 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked text concatenation, ordered temporary writes and lazy visit-label reads add 679 raw and 219 Brotli bytes."
   },
   "stack-0 release /": {
-    "digest": "4cf05c61660ae48e262259eab282fb218a1de4b934240ff0ef35cf2b0e707e6c",
-    "reason": "The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip."
+    "digest": "03775beab73f3d296ce9b84dc6fb0134f791a66c103482e821247d063c994047",
+    "reason": "The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked concatenation and ordered staging move refusing visit labels into the turn that reads them."
   },
   "stack-2 release /detail/a/more": {
     "style": {
@@ -58,10 +58,10 @@
       }
     },
     "script": [
-      56645,
-      14612
+      57324,
+      14811
     ],
-    "reason": "+708 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 33 Brotli bytes. Native scroller selection changes the script by -630 raw bytes and -120 Brotli bytes. The compact child lookup saves 10 raw bytes and changes Brotli by +8 bytes. The first rewrite keeps the browser fragment (+16 raw, +6 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip."
+    "reason": "+708 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 33 Brotli bytes. Native scroller selection changes the script by -630 raw bytes and -120 Brotli bytes. The compact child lookup saves 10 raw bytes and changes Brotli by +8 bytes. The first rewrite keeps the browser fragment (+16 raw, +6 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked text concatenation, ordered temporary writes and lazy visit-label reads add 679 raw and 199 Brotli bytes."
   },
   "stack-0 development /detail/a/more": {
     "style": {
@@ -85,14 +85,14 @@
       }
     },
     "script": [
-      57299,
-      15029
+      57978,
+      15225
     ],
-    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 13 Brotli bytes. Native scroller selection changes the script by -77 raw bytes and +8 Brotli bytes. The first rewrite keeps the browser fragment (+16 raw, +5 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip."
+    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 13 Brotli bytes. Native scroller selection changes the script by -77 raw bytes and +8 Brotli bytes. The first rewrite keeps the browser fragment (+16 raw, +5 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked text concatenation, ordered temporary writes and lazy visit-label reads add 679 raw and 196 Brotli bytes."
   },
   "stack-0 development /": {
-    "digest": "2c83f483df5ce9943817e46f1dfff5c1bbb405f3f725c4fc46a03a5fb4832906",
-    "reason": "The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip."
+    "digest": "3548b6c3898dd25e26b8b8efc83ff233b3de0f61ebe237270d1598f080510509",
+    "reason": "The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked concatenation and ordered staging move refusing visit labels into the turn that reads them."
   },
   "stack-2 development /detail/a/more": {
     "style": {
@@ -122,18 +122,18 @@
       }
     },
     "script": [
-      60859,
-      15681
+      61538,
+      15882
     ],
-    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 35 Brotli bytes. Native scroller selection changes the script by -630 raw bytes and -86 Brotli bytes. The compact child lookup saves 10 raw bytes and changes Brotli by -19 bytes. The first rewrite keeps the browser fragment (+16 raw, +12 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip."
+    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 35 Brotli bytes. Native scroller selection changes the script by -630 raw bytes and -86 Brotli bytes. The compact child lookup saves 10 raw bytes and changes Brotli by -19 bytes. The first rewrite keeps the browser fragment (+16 raw, +12 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip. Checked text concatenation, ordered temporary writes and lazy visit-label reads add 679 raw and 201 Brotli bytes."
   },
   "literal release /detail": "1581701c4e4dd0a0a710e7408b5d6e68f71085da3c59293d404e121a2e844b87",
   "literal release /missing": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
   "navigate release /detail": "ace6284c01e09cdc7df8957ec7f471c3133fc03b276a0b887be35c5b2d1f03af",
   "empty release /detail": "28cd9a5b6945b1ef864f9bea8b44f2ad52dfcab068c7f07ae93eab67eda89293",
-  "scalar release /detail": "4e673bcbf50a2672af47ec8454281a5cbed9f75a88a2e3be03340104f876500f",
-  "literal development /detail": "ab89d7272160b1a01446aa8bcf8eb2a789b2381a57abd204167d1e09105b1ed9",
-  "navigate development /detail": "51258ce53dbb1adaf8b7fdb1b10a5e443a431c241add346737a26e467cd4228c",
+  "scalar release /detail": "622aca0e92df8996f2c4f3399c41b46add2ecb01fbae4933a0892067a89b7dc9",
+  "literal development /detail": "4a36f00231d0581b1fa3efab9c08f21cf4906789c4dff9ebfd954a70c481a00a",
+  "navigate development /detail": "e92fd214a6721a3cbd809f4a30c346fb6acfe3633287706688f754452427fbe4",
   "awaited release /detail/a/more": {
     "cold": {
       "inert": true,

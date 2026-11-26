@@ -586,14 +586,14 @@ fn covered_members_fixture_publishes() {
         }
         // Brotli document ceilings for each selected route runtime.
         for (name, source, release, dev) in [
-            ("member-shared", shared, 12566, 20450),
-            ("member-shared-window", &shared_window, 14531, 22713),
-            ("member-shared-scroller", &shared_scroller, 13572, 21433), // Task placement adds 12 Brotli bytes.
-            ("member-shared-equal", &shared_equal, 12546, 20484),
+            ("member-shared", shared, 12584, 20450),
+            ("member-shared-window", &shared_window, 14533, 22713),
+            ("member-shared-scroller", &shared_scroller, 13581, 21433), // Task placement adds 12 Brotli bytes.
+            ("member-shared-equal", &shared_equal, 12564, 20484),
             (
                 "member-routed",
                 include_str!("fixtures/covered-routed.contract"),
-                12658, // Visit slots retain their accepted values and roll back edited cells.
+                12678, // Visit slots retain their accepted values and roll back edited cells.
                 20598,
             ),
             ("member-selector-3", &small_selector, 10367, 17753),

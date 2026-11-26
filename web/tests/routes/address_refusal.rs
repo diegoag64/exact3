@@ -335,11 +335,12 @@ fn publication_digest(root: &Path, path: &Path, hash: &mut Sha256) {
 
 #[test]
 fn ordinary_addresses_publish() {
+    // These admitted publications include the selected editor settlement and path refusal code.
     let constant = r#"    nav = push(nav, "/items/ordinary")"#;
     let cases = [
         (
             "comparison",
-            ["f06d46fec5115bd8d0609b2f7fe584f7c22fee74da1220520e5cbdb10f170748", "92d9e063fbdd765da20a6e44bb1bd049ccb2a46531ee36fcf20c33e05663e61e"],
+            ["e169854afa97dce1ff6142943d8313babd70e661983771bf3c901eec39f3facc", "0e97fa9da765694b46e80d5410a87e123445cb9e093381d02a09eb15431e1d3d"],
             route(
                 "  state confirm = \"\"\n",
                 "    draft = value",
@@ -349,7 +350,7 @@ fn ordinary_addresses_publish() {
         ),
         (
             "count",
-            ["bb4999f135001c2a087504a04762f030bf35f07fa3b465e3c87b49d5b9c20cf8", "e53eab1fb9de0872c02e7c48c938f9dba52b73cc57e4fd7ef1c1125f8879fa36"],
+            ["e588ed0c2e0034206bd12dcb2a0681fd4f8ee1599a51ba7ac017c97f894c4d01", "a503782ae2bcb900fb16e91a6a4a5e489639df3774e70712852f3489972d5a67"],
             route(
                 "  derive valid = draft.length >= 8\n",
                 "    draft = value",
@@ -358,14 +359,14 @@ fn ordinary_addresses_publish() {
             ),
         ),
         ("body",
-            ["0f08cdb719eb4d5a130defd7fb35e052d4d8d8911efbe6c3c704114e7d8cedfa", "b9830d9a456ba7dbf54ae2d2ae5ed03883e6d1a163edb76e0e5943e751acb852"], mutation("https://requests.example/write")),
+            ["54e968ef0382eb1a5439d830d1c19742c131e56927311c347ac4a1aff1cb387c", "89275cc3bcd2e4d398d88fb2e84d81a01447c4066be06d9d8ff2881192c8fd0b"], mutation("https://requests.example/write")),
         ("off",
-            ["32eedd1ea37c95e8821ed27c8eb3a4915828456572867e21bdbff71662444948", "3b192755994ab42d056b2f59066b5d3f2ba85be5979517f45d232b8aaf93e417"], field(QUERY, r#"autocomplete="off""#)),
+            ["1c9f6e3b844d8f70dfa02d87ce1e143ca3a5a700cd0976987479f3839dc30937", "4f9dab581067c38c18ae7a702553737d57d0f6ad210b26ab9e7088349ecbc7cd"], field(QUERY, r#"autocomplete="off""#)),
         ("amount",
-            ["e3e5021cc9035d458240fb9e02e7d6570169baaefbc7cbf0241c1c73f430ca00", "65da582b394bbfa64dc1163e190c145b71ab00487188144d66605de805266e8b"], field(QUERY, r#"autocomplete="transaction-amount""#)),
+            ["3b67e4ed98079d62357ecccd5ab2d607a24d9bfc006efed5fae958e3cc3989c3", "ae2d357e110076fc03e10b35f0d34c3e5457e4c28965b6bacf1eb9033777b6c6"], field(QUERY, r#"autocomplete="transaction-amount""#)),
         (
             "unknown-autocomplete",
-            ["7d4fe2292a674b83cbaa281b57711d69db45fd06f04a16c212146d38ec8c0f55", "df4bea9bf558b438ebdd4023dd685d9060a44ace610794ea46a230f2569b147e"],
+            ["18f67ae9c143fc9599fdb7f16abff1d591f8e39092ddf36af8b941266ac6c9e2", "2d51dfbcdd914685d5bfb911cd3a03e744a0ea215fb27b86c60cca6cc0ca4637"],
             route(
                 "  state kind = \"name\"\n  action toggle\n    kind = kind == \"name\" ? \"email\" : \"name\"\n",
                 "    draft = value",
@@ -377,7 +378,7 @@ fn ordinary_addresses_publish() {
             ),
         ),
         ("separate-fields",
-            ["a366fdc8a02759b70b6590ee2b70d215f499add4a5cdcd4f2595ef4ee8c97b44", "b57b7719e1163dc75a5fcceebda05e79d564c1a87aa10ac367ca4b9d344f95f9"], form(false)),
+            ["e0bfed216280b255ce175213489d3634d10b2a150254fb61cbe0012de00d753e", "c8e19257cb9e311868d091cae8bdcf33f0b976c8115ef233745ec0254faee1f6"], form(false)),
     ];
     for (name, expected, source) in cases {
         publication(&source, |built, out, development| {

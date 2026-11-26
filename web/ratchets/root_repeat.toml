@@ -1,4 +1,5 @@
 # Repeating pages select phase advancement; one-shot pages retain their exact helper.
 [root_repeat]
-raw = 918
-brotli = 436
+# The repeating actions stage checked appends before their writes.
+raw = 1002
+brotli = 459

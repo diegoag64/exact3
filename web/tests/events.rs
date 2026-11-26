@@ -102,6 +102,15 @@ fn seeded_missing_or_duplicate_event_hook_is_refused() {
         events::replace_once("hook", "hook", "attached").unwrap(),
         "attached"
     );
+    let input = include_str!("../src/control/row-input.js");
+    for name in ["before", "end"] {
+        let marker = format!("/*control.{name}*/");
+        assert!(control_emission::parts(input, &[(name, "")]).is_ok());
+        for replacement in [String::new(), marker.repeat(2)] {
+            let seeded = events::replace_once(input, &marker, &replacement).unwrap();
+            assert!(control_emission::parts(&seeded, &[(name, "")]).is_err());
+        }
+    }
     let plan =
         contract::compile_path(&root().join("apps/web-fixture/events/app.contract")).unwrap();
     let runtime = include_str!("../src/resource.js");

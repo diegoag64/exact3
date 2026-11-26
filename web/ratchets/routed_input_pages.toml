@@ -9,5 +9,6 @@
 # The route templates omit helpers and branches the plan cannot use.
 # The first rewrite keeps the browser fragment (+16 raw, +9 Brotli at the ceiling).
 # The fragment-aware entry comparison changes the Brotli ceiling by one byte.
-raw = 32528
-brotli = 9357
+# The selected editor settles against its starting binding and path refusals carry their code.
+raw = 32586
+brotli = 9360

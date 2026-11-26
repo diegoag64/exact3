@@ -15,10 +15,13 @@
 # The route templates omit helpers and branches the plan cannot use.
 # The first rewrite keeps the browser fragment (+16 raw, +7 Brotli).
 # Back compares entry path and query (+14 raw, +3 Brotli).
-raw = 24171
+# A cancelled composition delivers a changed native field in the routed clock fixture.
+# The editor retains the starting control and binding values to settle cancellation
+# after a turn changes the binding (+143 raw and +45 Brotli against main).
+raw = 24314
 # The routed deadline fixture releases failed traversal requests and consumes superseded receipts.
 # A guarded corrective receipt carries pending arrival work through one shared entry. +46 Brotli bytes.
-brotli = 7689
+brotli = 7734
 helper_lines = 4
 helper_raw = 595
 helper_brotli = 352

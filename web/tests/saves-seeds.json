@@ -408,8 +408,9 @@
     "fixture": "composition-cancel",
     "edits": [
       {
-        "to": "if(false)",
-        "from": "if(e.data==='')"
+        "to": "if(true)",
+        "from": "if(e.data!==''||node._press&&node.value!==node.model)",
+        "count": 1
       }
     ]
   },

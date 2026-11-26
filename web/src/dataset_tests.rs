@@ -30,7 +30,13 @@ fn name(helper: Helper) -> Option<&'static str> {
         Helper::Time => "$time",
         Helper::Sort => "$sort",
         Helper::Data => "$dataValue",
-        Helper::StringExtent => return None,
+        Helper::StringExtent
+        | Helper::CheckedConcat
+        | Helper::CheckedText
+        | Helper::CheckedJoin
+        | Helper::CheckedList
+        | Helper::RangeLimit
+        | Helper::Finite => return None,
     })
 }
 
@@ -49,7 +55,13 @@ fn generated_dataset_expressions_carry_their_helpers() {
                 Helper::Time => r#"formatTime(count, 60, "short")"#,
                 Helper::Sort => "sortBy([count, 1], x => x).length",
                 Helper::Data => "slug",
-                Helper::StringExtent => return None,
+                Helper::StringExtent
+                | Helper::CheckedConcat
+                | Helper::CheckedText
+                | Helper::CheckedJoin
+                | Helper::CheckedList
+                | Helper::RangeLimit
+                | Helper::Finite => return None,
             })
         })
         .collect::<Vec<_>>();

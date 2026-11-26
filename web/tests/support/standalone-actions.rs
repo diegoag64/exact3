@@ -3,7 +3,11 @@ use exact_kernel::{Dimension, Kernel, NodeType, PropId};
 use exact_plan::{asm::Asm, builder::PlanBuilder, Opcode, SlotsId};
 use exact_runner::{Event, Runner};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command};
+
+#[path = "standalone-apps.rs"]
+mod generated_apps;
 
 struct Case<'a> {
     name: &'a str,
@@ -27,6 +31,13 @@ fn press<'a>(name: &'a str, source: &'a str, reads: &'a [&'a str]) -> Case<'a> {
     }
 }
 
+fn observe_text(text: &str) -> Value {
+    if text.len() <= 256 {
+        return json!(text);
+    }
+    json!({"bytes":text.len(), "sha256":format!("{:x}", Sha256::digest(text))})
+}
+
 fn observe(runner: &Runner<()>, ids: &[&str]) -> Value {
     json!(ids
         .iter()
@@ -37,7 +48,7 @@ fn observe(runner: &Runner<()>, ids: &[&str]) -> Value {
                 .str(PropId::Value)
                 .or_else(|| node.props.str(PropId::Text))
                 .or_else(|| (node.node_type == NodeType::TextInput).then_some(""))
-                .map(str::to_owned)
+                .map(observe_text)
         })
         .collect::<Vec<_>>())
 }
@@ -89,10 +100,15 @@ fn read_case_with(
             Default::default(),
             "/",
         )
-        .unwrap()
     };
-    let mut runner = boot();
-    let before = observe(&runner, case.reads);
+    let boot_result = boot();
+    let boot_error = boot_result.as_ref().err().map(refusal);
+    let boot_diagnostic = boot_result
+        .as_ref()
+        .err()
+        .map(|error| format!("Static settlement failed: {error:?}"));
+    let mut runner = boot_result.ok();
+    let before = runner.as_ref().map(|runner| observe(runner, case.reads));
     let width = |runner: &Runner<()>| {
         case.browser_event["width"].as_str().map(|id| {
             let kernel = runner.kernel();
@@ -104,50 +120,111 @@ fn read_case_with(
             format!("{points}px")
         })
     };
-    let before_width = width(&runner);
+    let before_width = runner.as_ref().and_then(width);
     let trusted = (case.browser_event["kind"] == "longEdit").then(|| {
-        let mut runner = boot();
+        let mut runner = boot().unwrap();
         runner
             .dispatch(view(&runner, case.control), Event::Input("a".into()))
             .unwrap();
-        observe(&runner, case.reads)
+        let mut values = observe(&runner, case.reads);
+        if !case.browser_event["native"].is_null() {
+            let index = case
+                .reads
+                .iter()
+                .position(|id| *id == case.control)
+                .unwrap();
+            values[index] = json!("a");
+        }
+        values
     });
-    let dispatch = case.event.map_or_else(
-        || "no committed input".into(),
-        |event| match runner.dispatch(view(&runner, case.control), event) {
-            Ok(_) => "accepted".into(),
-            Err(error) => format!("{error:?}"),
-        },
-    );
-    let after = observe(&runner, case.reads);
-    let followup = case.browser_event["edits"].as_array().map(|edits| {
+    if let Some(at) = case.browser_event["timer"].as_f64() {
+        let receipts = runner.as_mut().unwrap().advance(at).unwrap();
+        assert_eq!(receipts.len(), 1, "one timer turn");
+    }
+    let mut turn_refusal = Value::Null;
+    let dispatch = case
+        .event
+        .and_then(|event| runner.as_mut().map(|runner| (event, runner)))
+        .map_or_else(
+            || "no committed input".into(),
+            |(event, runner)| match runner.dispatch(view(runner, case.control), event) {
+                Ok(_) => "accepted".into(),
+                Err(error) => {
+                    turn_refusal = refusal(&error);
+                    format!("{error:?}")
+                }
+            },
+        );
+    let after = runner
+        .as_ref()
+        .map(|runner| observe(runner, case.reads))
+        .unwrap_or(Value::Null);
+    let presentation = case.browser_event["checkPresentation"].as_bool().map(|_| {
+        let runner = runner.as_ref().unwrap();
+        let control = runner.kernel().node(view(runner, case.control)).unwrap();
+        json!({
+            "ariaInvalid":control.props.str(PropId::AccessibilityInvalid),
+            "title":runner.head().title,
+            "focused":true,
+            "selection":case.browser_event["settledSelection"],
+        })
+    });
+    let mut shown = after.clone();
+    if !case.browser_event["native"].is_null() {
+        let index = case
+            .reads
+            .iter()
+            .position(|id| *id == case.control)
+            .unwrap();
+        shown[index] = case.browser_event["native"].clone();
+    }
+    let mut followup = None;
+    let mut followup_turns = Vec::new();
+    if let (Some(runner), Some(edits)) = (&mut runner, case.browser_event["edits"].as_array()) {
         for text in edits {
             runner
                 .dispatch(
-                    view(&runner, case.control),
+                    view(runner, case.control),
                     Event::Input(text.as_str().unwrap().into()),
                 )
                 .unwrap();
+            let mut values = observe(runner, case.reads);
+            followup = Some(values.clone());
+            if !case.browser_event["native"].is_null() {
+                let index = case
+                    .reads
+                    .iter()
+                    .position(|id| *id == case.control)
+                    .unwrap();
+                values[index] = text.clone();
+            }
+            followup_turns.push(values);
         }
-        observe(&runner, case.reads)
-    });
+    }
     let width = before_width.map(|before| {
-        json!({"child":case.browser_event["width"], "before":before, "after":width(&runner)})
+        json!({"child":case.browser_event["width"], "before":before, "after":runner.as_ref().and_then(width)})
     });
-    let publish = |rebuild| {
+    let inputs = |rebuild| {
         [false, true].map(|development| {
             let (plan, map) = checked(development);
             let plan = if rebuild {
                 let mut builder = PlanBuilder::from_plan(plan.clone());
                 for (index, slot) in plan.slots.iter().enumerate() {
                     use exact_plan::Value as Data;
-                    let Some(value) = runner.slot(plan.str(slot.name)) else {
+                    if plan.router == Some(SlotsId(index as u32)) {
+                        continue;
+                    }
+                    let runner = runner.as_ref().unwrap();
+                    let value = runner.slot(plan.str(slot.name)).cloned().or_else(|| {
+                        local_scalar(runner, case.browser_event["localRead"].as_str()?, index)
+                    });
+                    let Some(value) = value else {
                         continue;
                     };
                     let mut init = Asm::new();
                     match value {
-                        Data::Number(number) => init.number(*number),
-                        Data::Bool(flag) => init.bool(*flag),
+                        Data::Number(number) => init.number(number),
+                        Data::Bool(flag) => init.bool(flag),
                         value => init.str(builder.str(value.as_str().expect("scalar fixture"))),
                     };
                     let init = builder.code(init);
@@ -157,11 +234,38 @@ fn read_case_with(
             } else {
                 plan
             };
+            (plan, map)
+        })
+    };
+    let publications = inputs(false);
+    let rebuilt = before
+        .as_ref()
+        .is_some_and(|before| followup.as_ref().unwrap_or(&after) != before)
+        .then(|| inputs(true));
+    let mut checkbox_after = None;
+    let mut checkbox_slots = None;
+    if let Some(id) = case.browser_event["checkbox"].as_str() {
+        let runner = runner.as_mut().unwrap();
+        assert_eq!(after, json!(["false"]));
+        runner
+            .dispatch(
+                view(runner, id),
+                Event::Change(exact_runner::ControlValue::Checked(true)),
+            )
+            .unwrap();
+        checkbox_after = Some(true);
+        checkbox_slots = Some(observe(runner, case.reads));
+    }
+    drop(runner);
+    let publish = |inputs: [(exact_plan::Plan, _); 2]| {
+        inputs.into_iter().enumerate().map(|(mode, input)| {
+            let development = mode == 1;
             let out = app.join(if development {
                 "development"
             } else {
                 "release"
             });
+            let mut census = Census::default();
             let result = prepare_checked(
                 &Build {
                     app: app.clone(),
@@ -169,26 +273,117 @@ fn read_case_with(
                     development,
                     fragment: None,
                 },
-                &mut Census::default(),
-                Some(&(plan, map)),
+                &mut census,
+                Some(&input),
             );
             match result {
                 Ok(page) => {
-                    json!({"html":std::str::from_utf8(&page.files["index.html"]).unwrap()})
+                    json!({
+                        "html": std::str::from_utf8(&page.files["index.html"]).unwrap(),
+                        "writer": if census.emitted_live { "general" } else { "small" },
+                    })
                 }
                 Err(errors) => {
-                    json!({"refusal":errors.iter().map(|d| &d.message).collect::<Vec<_>>()})
+                    let diagnostics = errors.iter().map(|d| d.message.as_str()).collect::<Vec<_>>();
+                    if !case.browser_event["directBoot"].is_boolean() {
+                        return json!({"refusal":diagnostics});
+                    }
+                    assert_eq!(diagnostics, [boot_diagnostic.as_ref().unwrap().as_str()]);
+                    let mut plan = crate::plan::Plan::new(&input.0);
+                    plan.facts.development = development;
+                    let mut page = crate::projection::Page::default();
+                    let mut census = Census::default();
+                    census.development = development;
+                    crate::mutation::script(&plan, &mut page, &mut census, development, None).unwrap();
+                    assert!(census.refusals.is_empty());
+                    let extra = if case.browser_event["extraBootButton"] == true { "<button>Set</button>" } else { "" };
+                    json!({
+                        "html":format!(r#"<!doctype html><div><main><button data-testid="run">Run</button><div data-testid="out">1</div>{extra}</main>{}</div>"#, page.activation),
+                        "writer":"general"
+                    })
                 }
             }
-        })
+        }).collect::<Vec<_>>()
     };
-    let publications = publish(false);
-    let rebuilt = (followup.as_ref().unwrap_or(&after) != &before).then(|| publish(true));
+    let publications = publish(publications);
+    let rebuilt = rebuilt.map(publish);
+    let derives = plan
+        .derives
+        .iter()
+        .map(|d| plan.str(d.name))
+        .collect::<Vec<_>>();
     json!({
         "name":case.name, "control":case.control, "event":case.browser_event, "reads":case.reads,
-        "before":before, "after":after, "trusted":trusted, "runner":dispatch, "publications":publications,
-        "followup":followup, "width":width, "rebuilt":rebuilt,
+        "before":before, "after":shown, "trusted":trusted, "runner":dispatch, "turnRefusal":turn_refusal, "bootRefusal":boot_error, "derives":derives, "publications":publications,
+        "followup":followup_turns.last(), "followupTurns":followup_turns, "width":width,
+        "presentation":presentation,
+        "rebuilt":rebuilt, "rebuiltWant":followup.as_ref().unwrap_or(&after), "checkboxAfter":checkbox_after, "checkboxSlots":checkbox_slots,
     })
+}
+
+fn local_scalar(runner: &Runner<()>, id: &str, slot: usize) -> Option<exact_plan::Value> {
+    let view = view(runner, id);
+    let (site, _) = runner.site_of(view)?;
+    let plan = runner.plan();
+    let binding = plan
+        .node(site)
+        .bindings
+        .iter()
+        .map(|id| plan.binding(id))
+        .find(|binding| {
+            binding.kind == exact_plan::BindingKind::Prop && binding.id == PropId::Text as u16
+        })?;
+    let reads = exact_runner::vm::instructions(plan.code(binding.expr))
+        .map(Result::unwrap)
+        .filter(|op| op.op == Opcode::LoadSlot)
+        .map(|op| op.args[0] as usize)
+        .collect::<Vec<_>>();
+    assert_eq!(reads.len(), 1);
+    (reads[0] == slot).then(|| {
+        let text = runner
+            .kernel()
+            .node(view)
+            .unwrap()
+            .props
+            .str(PropId::Text)
+            .unwrap();
+        exact_plan::Value::str(text)
+    })
+}
+
+fn refusal(error: &exact_runner::RunnerError) -> Value {
+    use exact_runner::{vm::Trap, RunnerError};
+    fn trap(value: &Trap) -> Value {
+        match value {
+            Trap::PathParameter { .. } => json!({"reason":"PathParameter"}),
+            Trap::RangeCount { .. } => json!({"reason":"RangeCount"}),
+            Trap::StringTooLong { .. } => json!({"reason":"StringTooLong"}),
+            Trap::UnwrapNone { .. } => json!({"reason":"UnwrapNone"}),
+            Trap::IterationLimit { .. } => json!({"reason":"IterationLimit"}),
+            Trap::ValueTooLarge { .. } => json!({"reason":"ValueTooLarge"}),
+            Trap::ValueTooDeep { .. } => json!({"reason":"ValueTooDeep"}),
+            other => json!({"reason":format!("{other:?}")}),
+        }
+    }
+    match error {
+        RunnerError::NonFiniteValue { name } => json!({"reason":"NonFiniteValue","name":name}),
+        RunnerError::StringTooLong { name } => json!({"reason":"StringTooLong","name":name}),
+        RunnerError::Trap(value) => trap(value),
+        RunnerError::HandlerArguments { error, .. } => refusal(error),
+        RunnerError::Evaluation { error, evaluation } => {
+            let mut result = refusal(error);
+            if let Some(name) = evaluation.strip_prefix("derive ") {
+                let name = serde_json::Deserializer::from_str(name)
+                    .into_iter::<String>()
+                    .next()
+                    .unwrap()
+                    .unwrap();
+                result["name"] = json!(name);
+            }
+            result
+        }
+        other => json!({"reason":format!("{other:?}")}),
+    }
 }
 
 fn compare_in_browser(case: Case<'_>) {
@@ -198,14 +393,20 @@ fn compare_in_browser(case: Case<'_>) {
 }
 
 fn compare_records(scratch: &Path, records: &[Value]) {
+    drive_browser(scratch, &json!(records));
+}
+
+fn browser_command(scratch: &Path, records: &Value) -> Command {
     let input = scratch.join("cases.json");
     fs::write(&input, serde_json::to_vec(records).unwrap()).unwrap();
     let browser = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/standalone-actions.mjs");
-    let status = Command::new("bun")
-        .arg(browser)
-        .arg(input)
-        .status()
-        .unwrap();
+    let mut command = Command::new("bun");
+    command.arg(browser).arg(input);
+    command
+}
+
+fn drive_browser(scratch: &Path, records: &Value) {
+    let status = browser_command(scratch, records).status().unwrap();
     assert!(status.success(), "standalone action comparison failed");
 }
 
@@ -670,6 +871,7 @@ fn unbound_input_cancel() -> Case<'static> {
       input input=edit aria-label="Draft" testId="run"
       text count.toString() testId="out"
 "#,
+        browser_event: json!({"kind":"cancel","edits":["a",""],"native":""}),
         ..input_only_cancel()
     }
 }
@@ -992,7 +1194,7 @@ fn standalone_action_keeps_the_existing_numeric_argument_script() {
 
 const FOLDED_NEGATIVE: &str = "((s0>=0)?(s0-(-1)):0)";
 const OPERAND_JOIN: &str = "((false?(-2):2)+(false?0:0))";
-const OPTION_CHECK: &str = "if(!isFinite((s0/s0)))return;s1=((s0/s0)!==(s0/s0));";
+const OPTION_CHECK: &str = r#"finite(p0,"p");"#;
 
 #[test]
 fn standalone_actions_match_recorded_turns() {
@@ -1019,32 +1221,32 @@ fn standalone_actions_match_recorded_turns() {
         ),
         (
             branch_local, accepted, json!([""]), json!(["yes"]),
-            r#"((true?"":"")+(true?"yes":"no"))"#, r#"((true?"":"")+(true?"yes":"no"))"#,
+            r#"((true?"":"")+(true?"yes":"no"))"#, r#"$concat((true?"":""),(true?"yes":"no"),67108864)"#,
         ),
         (
             option_argument, r#"NonFiniteValue { name: "p" }"#, json!(["false"]), json!(["false"]),
             OPTION_CHECK,
-            r#"((p0)=>{write(1,finite((!equal(p0,p0)),"flag"));})(finite((s0/s0),"p"));"#,
+            r#"write(1,finite((!equal(p0,p0)),"flag"));"#,
         ),
         (
             unused_local, r#"Trap(StringTooLong { pc: 6 }) in action "edit": past the 64 MiB a string may hold"#,
             json!(["false"]), json!(["false"]),
-            "if(!$fits(e.target.value,e.target.value,67108864))return;s0=true;",
-            "if(!($fits(p0,p0,67108864)))throw Error('StringTooLong');write(0,true);",
+            "var p0=e.target.value;var c6=$concat(p0,p0,67108864);var v0=true;s0=v0;",
+            "var c6=$concat(p0,p0,67108864);write(0,true);",
         ),
         (
             refused_edit, r#"NonFiniteValue { name: "n" }"#, json!(["","","1"]), json!(["","","1"]),
-            "if(!isFinite(v1)){n1.ending=false;if(!n1.composing&&n1.value!==s0)n1.value=s0;return;}s0=v0;s1=v1;",
+            r#"finite(v1,"n");s0=v0;s1=v1;"#,
             "})==='CommitRefused'){const n=e.target;if(n.model!==undefined&&!n.composing&&!n._eventComposing&&n.value!==n.model)n.value=n.model;",
         ),
         (
             option_derive, r#"NonFiniteValue { name: "ratio" }"#, json!(["true","1"]), json!(["true","1"]),
-            "if(!isFinite((1/v0)))return;s0=v0;",
+            "}d0();s0=v0;",
             r#"finite((1/s0),"ratio")"#,
         ),
         (
             derive_guard, accepted, json!(["0"]), json!(["1"]),
-            "const v0=1;if(!isFinite((v0*s1.length)))return;s0=v0;",
+            "finite((v0*s1.length),",
             "derived(0,k,[s0,s1],",
         ),
         (
@@ -1058,7 +1260,7 @@ fn standalone_actions_match_recorded_turns() {
         (
             composition_cancel, "no committed input", json!(["","0","false"]), json!(["","0","false"]),
             "if(e.type==='compositionend'&&e.data===''&&n1.value===n1.beforeComposition){if(!n1.composing&&n1.value!==s0)n1.value=s0;return;}",
-            "if(e.data===''){node.value=node.model;}else node._door(e);",
+            "const edited=node.model===model&&node.value!==before;before=model=null;if(e.data!==''||node._press&&edited)node._door(e);",
         ),
     ] {
         let record = read_case(scratch.path(), fixture());
@@ -1095,12 +1297,7 @@ fn seeded_standalone_emission_regressions_break_the_recorded_text() {
             "false?(-2):2",
             "false?(-2):(-2)",
         ),
-        (
-            option_argument,
-            OPTION_CHECK,
-            "if(!isFinite((s0/s0)))return;",
-            "",
-        ),
+        (option_argument, OPTION_CHECK, r#"finite(p0,"p");"#, ""),
     ] {
         let record = read_case(scratch.path(), fixture());
         let script = emitted_script(&record["publications"][0]);

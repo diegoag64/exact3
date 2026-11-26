@@ -79,6 +79,7 @@ pub(super) fn script(
     }
     if plan.derives.iter().any(|derive| {
         derive.owner.is_none()
+            && !derive.unsettled
             && !active::access(plan, derive.body, Opcode::LoadSlot).is_disjoint(&written)
             && crate::derive::scalar_may_refuse(
                 plan,
@@ -132,6 +133,9 @@ pub(super) fn script(
     {
         return Ok(None);
     }
+    let mut scope = crate::expr::Scope::default();
+    scope.turns = literal_build;
+    scope.ordered = literal_build;
     let mut js = String::new();
     let mut urls = Vec::new();
     for view in visible {
@@ -153,9 +157,7 @@ pub(super) fn script(
                 {
                     return Ok(None);
                 }
-                let Ok(value) =
-                    crate::expr::lower(plan, binding.expr, &crate::expr::Scope::default())
-                else {
+                let Ok(value) = crate::expr::lower(plan, binding.expr, &scope) else {
                     return Ok(None);
                 };
                 if crate::routes::fragment_link(plan, binding.expr) {
@@ -202,7 +204,6 @@ pub(super) fn script(
             site.0, site.0
         ));
     }
-    let scope = crate::expr::Scope::default();
     let values = locals
         .iter()
         .map(|(i, _)| format!("s{i}"))
@@ -226,8 +227,6 @@ pub(super) fn script(
     }
     js.push('}');
     for (site, action) in handlers {
-        let mut scope = scope.clone();
-        scope.turns = literal_build && action.writes.len > 1;
         let body = crate::expr::lower(plan, action.body, &scope)
             .map_err(|why| format!("Cannot lower action {} ({why})", plan.str(action.name)))?;
         js.push_str(&format!("r.querySelector('[data-k=\"n{}\"]').onclick=e=>{{e.stopPropagation();turn(()=>{{{body}}});}};",site.0));

@@ -451,7 +451,7 @@ impl Hooks {
     }
 
     #[rustfmt::skip]
-    pub(crate) fn rows(&self, retire: &str) -> RowHooks {
+    pub(crate) fn rows(&self, retire: &str, conditional: bool) -> RowHooks {
         let retire = format!("{}{retire}", pick(self.change, "controlDrop(node);"));
         let mut hooks = RowHooks { retire, retired_events: self.retired_events, control_dispatch: self.event_dispatch(), ..RowHooks::default() };
         let textarea = pick(self.textarea, "if(name==='value'&&row.tag==='textarea'){if(fresh)node.defaultValue=value;continue;}");
@@ -461,6 +461,8 @@ impl Hooks {
         }
         hooks.press = if hooks.control_dispatch == Some(true) { "controlRun(node,e,e=>node._press(e))" } else { "node._press(e)" };
         hooks.click = "if(!row.control||row.event?.[0]==='click')";
+        // Leave the focused subtree in place. Later rows can move around it.
+        hooks.stable_focus = self.text_rows && conditional && !self.routed;
 
         let choices = pick(self.select, "if(node.localName==='select'&&node._options!==row.children){node._options=row.children;node._choices=null;node._bounds=true;}");
         let shape = if self.select || self.range { "node._bounds" } else { "false" };

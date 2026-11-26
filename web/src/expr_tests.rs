@@ -21,7 +21,11 @@ use std::{collections::BTreeMap, path::Path};
 
 #[test]
 fn lexical_concat_checks_at_most_one_pass_over_the_operands() {
-    let helper = super::expr::Helper::StringExtent.source();
+    use super::expr::{Helper, Helpers};
+    let helper = Helpers::default()
+        .with(Helper::CheckedConcat)
+        .definitions(false, false)
+        .unwrap();
     let script = r#"
 const check = (validate, size) => {
     const item = 'é'.repeat(size);
@@ -33,7 +37,7 @@ const check = (validate, size) => {
         return original.apply(this, args);
     };
     try {
-        if (!validate(item, item, 4 * size)) throw Error('a value at the limit was refused');
+        if (validate(item, item, 4 * size) !== item + item) throw Error('a value at the limit was changed');
     } finally {
         String.prototype.codePointAt = original;
     }
@@ -41,16 +45,19 @@ const check = (validate, size) => {
     if (visits > 2 * size) throw Error(`concat work ${visits} exceeds ${2 * size}`);
     if (visits === 0) throw Error('the UTF-8 path was not exercised');
 };
-for (const size of [32, 256]) check($fits, size);
+for (const size of [32, 256]) check($concat, size);
 let refusal;
 try {
-    check((...args) => $fits(...args) && $fits(...args), 256);
+    check((...args) => { $concat(...args); return $concat(...args); }, 256);
 } catch (error) {
     refusal = error.message;
 }
 if (refusal !== 'concat work 1024 exceeds 512') throw Error(`wrong seed verdict: ${refusal}`);
 console.log(`seed refused: ${refusal}`);
-if (!$fits('🙂', 'é', 6) || $fits('🙂', 'é', 5)) throw Error('UTF-8 boundary');
+if ($concat('🙂', 'é', 6) !== '🙂é') throw Error('UTF-8 boundary');
+let overflow;
+try { $concat('🙂', 'é', 5); } catch (error) { overflow = error.message; }
+if (overflow !== 'StringTooLong') throw Error(`wrong overflow verdict: ${overflow}`);
 "#;
     let status = std::process::Command::new("bun")
         .args(["-e", &format!("{helper}{script}")])

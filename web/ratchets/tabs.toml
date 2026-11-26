@@ -21,5 +21,6 @@
 # The first rewrite keeps the browser fragment (+16 raw, +15 Brotli).
 # Authored Back matches the fragment entry (+14 raw, -16 Brotli).
 # The scoped pane reuses its authored router input and omits the unread tab.
-script = 40526
-script_brotli = 11227
+# The selected editor settles against its starting binding and path refusals carry their code.
+script = 40669
+script_brotli = 11269

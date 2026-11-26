@@ -9,9 +9,11 @@
 # Refused continuations rearm queued sends: +23 raw/+14 Brotli document, +23 raw script.
 # Named view functions reduce repeated source traversal during activation.
 [saves]
+# Checked concatenations stage their values inside the selected match arm.
 # Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
 # Resource and mutation recovery restore the prepared state on refusal.
-raw = 30326
-brotli = 6902
-script = 27225
-script_brotli = 6461
+# The match stages checked values before write validation. The input door delivers native selection edits.
+raw = 31054
+brotli = 7193
+script = 27953
+script_brotli = 6729

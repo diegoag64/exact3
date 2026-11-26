@@ -22,4 +22,5 @@
 raw = 68384
 # The entry writer removes retired value fields on departure. The shorter script adds 3 Brotli bytes.
 # The route templates omit helpers and branches the plan cannot use.
-brotli = 14247
+# The selected editor settles against its starting binding and path refusals carry their code.
+brotli = 14280

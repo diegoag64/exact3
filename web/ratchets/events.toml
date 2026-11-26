@@ -1,5 +1,6 @@
 [events]
+# Composition cancellation skips the action and repairs only its field.
 # +384 raw, +92 Brotli: each of the fixture's nine fields is named (LLP 1172.024 V11).
 # +39 raw, +5 Brotli: a resource reply whose update and failure are both refused settles failed.
-raw = 10743
-brotli = 3069
+raw = 10815
+brotli = 3102

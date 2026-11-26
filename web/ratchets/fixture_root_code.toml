@@ -1,5 +1,6 @@
 # The live continuation schedules the landing after the browser processes autofocus.
 [fixture_root_code]
+# The continuation keeps the editor start value. Encoded links name a path refusal.
 # The continuation rewrites unrecorded arrivals and clears a superseded scroll wait.
 # The continuation resolves unrecorded traversal addresses as external URLs.
 # The continuation resumes from the current path and query.
@@ -14,7 +15,8 @@
 # visit ID reservation and Forward restoration (01304884) and entry cleanup (049ceb3e).
 # Omit route instance and frame code that the plan cannot reach.
 # The continuation carries timer deadlines and waits for each template before committing the entry.
-"@continuation" = { raw = 30172, brotli = 9342 }
+# The shared continuation adds cancelled composition settlement for the contact form.
+"@continuation" = { raw = 30315, brotli = 9384 }
 "counter" = { raw = 8531, brotli = 1673 }
 "docs" = { raw = 49320, brotli = 11262 }
 "form" = { raw = 9344, brotli = 1884 }
@@ -22,4 +24,4 @@
 "marketing" = { raw = 9015, brotli = 1795 }
 "notfound" = { raw = 8470, brotli = 1634 }
 "product" = { raw = 7562, brotli = 1559 }
-"products" = { raw = 7707, brotli = 1404 }
+"products" = { raw = 7737, brotli = 1412 }

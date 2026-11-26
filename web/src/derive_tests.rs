@@ -88,7 +88,7 @@ fn unread_root_refusals_keep_the_copied_runners_turn_boundary() {
     assert_eq!(runner.slot("zero").unwrap().as_number(), Some(1.));
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
-    let checks = validation(&plan).unwrap();
+    let (_, checks, _) = validation(&plan).unwrap();
     let definitions = plan
         .facts
         .derive_functions

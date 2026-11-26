@@ -8,7 +8,7 @@ fn seeded_control_hooks_require_each_anchor_exactly_once() {
     )
     .unwrap();
     let hooks = Hooks::for_plan(&Plan::new(&plan), false);
-    let rows = hooks.rows("dropPins(node);");
+    let rows = hooks.rows("dropPins(node);", false);
     assert!(rows
         .remove()
         .contains("controlDrop(node);dropPins(node);node.remove();"));

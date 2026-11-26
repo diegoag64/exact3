@@ -34,6 +34,7 @@ fn extended_events(plan: &Plan) -> bool {
 }
 fn independent_turns(plan: &Plan) -> bool {
     crate::list_window::enabled(plan)
+        || crate::derive::needs_transaction(plan)
         || crate::mode::changing(plan)
         || props::live(plan)
         || crate::projection::nodes::controlled(plan)
@@ -103,15 +104,7 @@ fn transactional_fact(plan: &Plan) -> bool {
 // Only reachable arithmetic can make a finite input non-finite.
 pub(crate) fn guarded(plan: &Plan, root: Option<Code>) -> bool {
     match root {
-        // Component arguments are expressions evaluated at their read site.
-        // The runner does not settle these compiler thunks as root derives.
-        Some(code) => {
-            !plan
-                .derives
-                .iter()
-                .any(|d| d.body == code && crate::expr::capture_thunk(plan, d))
-                && arithmetic(plan, root)
-        }
+        Some(code) => arithmetic(plan, Some(code)),
         None => *plan.facts.guarded.get_or_init(|| arithmetic(plan, None)),
     }
 }
@@ -174,6 +167,21 @@ pub(crate) fn key_expr(plan: &Plan, code: Code, scope: &Scope) -> Checked<String
         format!("finite({value},'key')")
     } else {
         value
+    })
+}
+fn edit_may_refuse(plan: &Plan, body: Code) -> bool {
+    if guarded(plan, Some(body))
+        || active::walk(plan, vec![body]).iter().any(|op| {
+            op.op == Opcode::Concat
+                || op.op == Opcode::Call && op.args[0] == exact_plan::Stdlib::Range as u64
+        })
+    {
+        return true;
+    }
+    let written = active::access(plan, body, Opcode::StoreSlot);
+    plan.derives.iter().enumerate().any(|(id, derive)| {
+        crate::derive::validates(plan, id as u32)
+            && !crate::derive::dependencies(plan, derive.body).is_disjoint(&written)
     })
 }
 pub(crate) fn children(
@@ -752,18 +760,16 @@ fn nested(
                 mounted_action = Some(shapes.action(h, &body, mode_arg));
                 "shapeDoor".into()
             } else {
-                let args: Vec<_> = h.args.iter().zip(action.params.iter()).collect();
-                for (index, (arg, param)) in args.into_iter().enumerate().rev() {
-                    let code = plan.arg(arg).expr;
-                    let value = census.expression(plan, code, scope, &site);
-                    let value = crate::expr::event_argument(plan, plan.param(param), code, value);
-                    body = format!("((p{index})=>{{{body}}})({value});");
-                }
+                body = crate::expr::event_arguments(plan, census, scope, h, &site, body);
                 let settle_refused_edit = h.event == exact_plan::EventKind::Input
                     && node.node_type == NodeType::TextInput as u8
                     && crate::projection::nodes::bound_value(plan, &node)
-                    && guarded(plan, Some(action.body))
-                    && crate::lowering::extended(plan, action.body);
+                    && if plan.router.is_none() {
+                        edit_may_refuse(plan, action.body)
+                    } else {
+                        guarded(plan, Some(action.body))
+                            && crate::lowering::extended(plan, action.body)
+                    };
                 if !(census.development || transactional(plan)) {
                     if scope.guarded_resource
                         || guarded(plan, None)

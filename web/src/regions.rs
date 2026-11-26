@@ -341,11 +341,14 @@ fn needs_router(plan: &Plan, timers: &[usize], stack_views: &BTreeSet<usize>) ->
         return true;
     }
     let writes = written_slots(&ops);
-    plan.derives.iter().filter(|d| d.owner.is_none()).any(|d| {
-        crate::derive::validation_candidate(plan, d.body)
-            && !active::access(plan, d.body, Opcode::LoadSlot).is_disjoint(&writes)
-            && uses_router_value(plan, &active::walk(plan, vec![d.body]))
-    })
+    plan.derives
+        .iter()
+        .filter(|d| d.owner.is_none() && !d.unsettled)
+        .any(|d| {
+            crate::derive::validation_candidate(plan, d.body)
+                && !active::access(plan, d.body, Opcode::LoadSlot).is_disjoint(&writes)
+                && uses_router_value(plan, &active::walk(plan, vec![d.body]))
+        })
 }
 
 fn uses_router_value(plan: &Plan, ops: &[vm::Instruction]) -> bool {
@@ -1222,14 +1225,11 @@ fn dynamic(
     lowered.extend(resource::outlet_key(&cold_plan));
     // Validation can run an unread derive after a visible action writes one of its inputs.
     if crate::bindings::selection(&cold_plan).0 {
-        lowered.extend(
-            cold_plan
-                .derives
-                .iter()
-                .enumerate()
-                .filter(|(id, _)| crate::derive::validates(&cold_plan, *id as u32))
-                .map(|(_, derive)| derive.body),
-        );
+        for (id, derive) in cold_plan.derives.iter().enumerate() {
+            if crate::derive::validates(&cold_plan, id as u32) {
+                lowered.push(derive.body);
+            }
+        }
     }
     let reached = active::walk(&cold_plan, lowered)
         .into_iter()

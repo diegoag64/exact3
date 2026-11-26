@@ -1,7 +1,7 @@
 //! Only live text dependencies and admitted action bodies enter the activation closure.
 #[path = "events.rs"]
 pub(crate) mod events;
-use crate::lowering::{lower, parameters, Expr};
+use crate::lowering::{lower, parameters, Expr, Stage};
 use crate::plan::Plan;
 use exact_kernel::{NodeType, PropId};
 use exact_plan::{BindingKind, EventKind, HandlersId, NodesId, Opcode, TypeKind, TypesId};
@@ -16,9 +16,24 @@ struct Handler {
     event: EventKind,
     writes: Writes,
     checks: Vec<Rc<Expr>>,
+    argument: Option<Argument>,
+    staging: Vec<Stage>,
+    temporaries: Vec<usize>,
     derives: Vec<usize>,
-    settle_refusal: bool,
-    extended_input: bool,
+}
+
+struct Argument {
+    value: Expr,
+    staging: Vec<Stage>,
+    name: Option<String>,
+}
+
+struct DeriveGuard {
+    id: usize,
+    value: Expr,
+    staging: Vec<Stage>,
+    reads: BTreeSet<u32>,
+    numeric: bool,
 }
 
 impl Handler {
@@ -33,7 +48,7 @@ pub(crate) struct Active {
     handlers: BTreeMap<(u32, u32), Handler>,
     slots: BTreeMap<u32, Expr>,
     empty_text: BTreeSet<u32>,
-    derive_guards: Option<Vec<(Expr, BTreeSet<u32>)>>,
+    derive_guards: Option<Vec<DeriveGuard>>,
 }
 
 pub(crate) fn numeric(plan: &Plan, ty: TypesId) -> bool {
@@ -69,13 +84,7 @@ pub(crate) fn form(plan: &Plan) -> bool {
                 .regions
                 .iter()
                 .any(|r| [r.subject, r.key].into_iter().any(|c| reads_state(plan, c)))
-            || plan.derives.iter().any(|d| {
-                d.owner.is_none()
-                    && numeric(plan, d.ty)
-                    && !d.unsettled
-                    && depends(plan, d.body)
-                    && lower(plan, d.body).is_err()
-            })
+            || crate::derive::needs_transaction(plan)
         {
             return false;
         }
@@ -204,7 +213,13 @@ impl Active {
         let event = events::admit(handler.event)?;
         let action = plan.action(handler.action);
         let mut checks = Vec::new();
-        let mut numeric_argument = false;
+        let mut argument = None;
+        let uses = || {
+            crate::active::walk(plan, vec![action.body])
+                .iter()
+                .filter(|i| i.op == Opcode::LoadParam && i.args[0] == 0)
+                .count()
+        };
         let args = match (
             handler.args.len,
             action.params.len,
@@ -213,7 +228,7 @@ impl Active {
             (0, 0, false) => vec![],
             (1, 1, false) => {
                 let code = plan.arg(handler.args.iter().next().unwrap()).expr;
-                let body = lower(plan, code).map_err(|why| {
+                let body = parameters(plan, code, &[]).map_err(|why| {
                     format!(
                         "an event handler argument: {}",
                         crate::lowering::refusals(plan, code, why)
@@ -224,10 +239,24 @@ impl Active {
                 }
                 checks.extend(body.checks);
                 let param = plan.param(action.params.iter().next().unwrap());
-                numeric_argument = !plan.str(param.name).starts_with('@')
+                let name = plan.str(param.name);
+                let name = (!name.starts_with('@')
                     && numeric(plan, param.ty)
-                    && body.value.arithmetic();
-                vec![body.value]
+                    && body.value.arithmetic()
+                    && !body.value.finite_by_construction())
+                .then(|| name.to_owned());
+                if !body.staging.is_empty() || name.is_some() || uses() > 1 {
+                    let value = body.value;
+                    let captured = Expr::Parameter(Rc::new(value.clone()), name.is_some());
+                    argument = Some(Argument {
+                        value,
+                        staging: body.staging,
+                        name,
+                    });
+                    vec![captured]
+                } else {
+                    vec![body.value]
+                }
             }
             (0, 1, _)
                 if matches!(
@@ -238,7 +267,16 @@ impl Active {
                     .kind
                     == exact_plan::TypeKind::String =>
             {
-                vec![Expr::Input]
+                if uses() > 1 {
+                    argument = Some(Argument {
+                        value: Expr::Input,
+                        staging: Vec::new(),
+                        name: None,
+                    });
+                    vec![Expr::Parameter(Rc::new(Expr::Input), false)]
+                } else {
+                    vec![Expr::Input]
+                }
             }
             _ => return Err("an event handler beyond one scalar parameter".into()),
         };
@@ -251,59 +289,68 @@ impl Active {
         if !matches!(body.value, Expr::Unit) || body.writes.is_empty() {
             return Err("an event handler needs state assignments".into());
         }
-        // An unchanged argument stored in a numeric slot is checked with the
-        // staged write. Checking it here would also evaluate it twice.
-        if numeric_argument
-            && !body.writes.iter().any(|(id, value)| {
-                *value == args[0]
-                    && plan.type_(plan.slots[*id as usize].ty).kind == TypeKind::Number
-            })
-        {
-            checks.push(Rc::new(Expr::Finite(Rc::new(args[0].clone()))));
-        }
         let mut slots = BTreeSet::new();
         for (id, expr) in &body.writes {
             slots.insert(*id);
             expr.slots(&mut slots);
         }
         checks.extend(body.checks);
+        if let Some(argument) = &argument {
+            argument.value.slots(&mut slots);
+            for stage in &argument.staging {
+                stage.dependencies(&mut slots);
+            }
+        }
+        for stage in &body.staging {
+            stage.dependencies(&mut slots);
+        }
         for check in &checks {
             check.slots(&mut slots);
         }
         let guards = self.derive_guards.get_or_insert_with(|| {
             plan.derives
                 .iter()
-                .filter(|d| d.owner.is_none() && !d.unsettled && numeric(plan, d.ty))
-                .filter_map(|d| lower(plan, d.body).ok())
-                .map(|body| body.value)
-                .filter(|value| value.arithmetic())
-                .map(|value| {
+                .enumerate()
+                .filter(|(_, d)| d.owner.is_none() && !d.unsettled)
+                .filter_map(|(id, d)| {
+                    let body = parameters(plan, d.body, &[]).ok()?;
+                    let numeric = numeric(plan, d.ty) && body.value.arithmetic();
+                    if !numeric && body.temporaries.is_empty() {
+                        return None;
+                    }
                     let mut reads = BTreeSet::new();
-                    value.slots(&mut reads);
-                    (value, reads)
+                    body.value.slots(&mut reads);
+                    for stage in &body.staging {
+                        stage.dependencies(&mut reads);
+                    }
+                    Some(DeriveGuard {
+                        id,
+                        value: body.value,
+                        staging: body.staging,
+                        reads,
+                        numeric,
+                    })
                 })
                 .collect()
         });
         let derives: Vec<_> = guards
             .iter()
             .enumerate()
-            .filter(|(_, (_, reads))| body.writes.iter().any(|(id, _)| reads.contains(id)))
-            .map(|(id, (_, reads))| {
-                slots.extend(reads);
+            .filter(|(_, guard)| body.writes.iter().any(|(id, _)| guard.reads.contains(id)))
+            .map(|(id, guard)| {
+                slots.extend(&guard.reads);
                 id
             })
             .collect();
         self.keep(plan, &slots)?;
-        let extended_input =
-            handler.event == EventKind::Input && crate::lowering::extended(plan, action.body);
         Ok(Handler {
             event: handler.event,
             writes: body.writes,
-            settle_refusal: handler.event == EventKind::Input
-                && (!checks.is_empty() || !derives.is_empty() || extended_input),
             checks,
+            argument,
+            staging: body.staging,
+            temporaries: body.temporaries,
             derives,
-            extended_input,
         })
     }
 
@@ -351,17 +398,37 @@ impl Active {
                 !reads.is_disjoint(&written) || (*prop == PropId::Value && inputs.contains(node))
             })
             .collect();
+        let computed_changes: BTreeSet<_> = self
+            .handlers
+            .iter()
+            .filter_map(|((site, _), handler)| {
+                let value = bindings.get(&(*site, PropId::Value))?;
+                (handler.event == EventKind::Change
+                    && plan.node(NodesId(*site)).node_type == NodeType::TextInput as u8
+                    && !matches!(value, Expr::Slot(_)))
+                .then_some(*site)
+            })
+            .collect();
         let mut reached = BTreeSet::new();
         for (id, value) in self.handlers.values().flat_map(|handler| &handler.writes) {
             reached.insert(*id);
             value.slots(&mut reached);
         }
         for handler in self.handlers.values() {
+            if let Some(argument) = &handler.argument {
+                argument.value.slots(&mut reached);
+                for stage in &argument.staging {
+                    stage.dependencies(&mut reached);
+                }
+            }
             for check in &handler.checks {
                 check.slots(&mut reached);
             }
+            for stage in &handler.staging {
+                stage.dependencies(&mut reached);
+            }
             for id in &handler.derives {
-                reached.extend(&guards[*id].1);
+                reached.extend(&guards[*id].reads);
             }
         }
         for value in bindings.values() {
@@ -393,16 +460,14 @@ impl Active {
             if self.empty_text.contains(id) {
                 js.push_str(&format!("n{id}.append(document.createTextNode(''));"));
             }
+            if computed_changes.contains(id) {
+                js.push_str(&format!("n{id}.model=n{id}.defaultValue;"));
+            }
         }
         let shared_input = inputs.len() > 1;
         let compact_form = form(plan);
-        let settle_cancel =
-            compact_form || self.handlers.values().any(|handler| handler.extended_input);
         if shared_input {
-            js.push_str(&crate::control_emission::activate_direct(
-                None,
-                settle_cancel,
-            ));
+            js.push_str(&crate::control_emission::activate_direct(None));
         }
         if compact_form {
             js.push_str(&events::direct_form_runtime());
@@ -431,10 +496,7 @@ impl Active {
             } else if input && shared_input {
                 js.push_str(&format!("input(n{node},e=>{{"));
             } else if input {
-                js.push_str(&crate::control_emission::activate_direct(
-                    Some(*node),
-                    settle_cancel,
-                ));
+                js.push_str(&crate::control_emission::activate_direct(Some(*node)));
             } else {
                 js.push_str(&format!("n{node}.onclick=e=>{{e.stopPropagation();"));
             }
@@ -442,7 +504,7 @@ impl Active {
                 .then(|| bindings.get(&(*node, PropId::Value)))
                 .flatten()
                 .map(|value| crate::control_emission::binding_changed(*node, &value.js()));
-            if input && settle_cancel {
+            if input {
                 let value = crate::control_emission::VALUE;
                 let repair = repair.as_deref().unwrap_or_default();
                 js.push_str(&format!(
@@ -452,7 +514,8 @@ impl Active {
             if input {
                 js.push_str(&format!("if(!n{node}.ending){{"));
             }
-            let derives = || handler.derives.iter().map(|id| &guards[*id].0);
+            let derives = || handler.derives.iter().map(|id| &guards[*id]);
+            let proposed = writes.iter().map(|(id, _)| *id).collect();
             let temps: Vec<_> = writes
                 .iter()
                 .enumerate()
@@ -464,14 +527,16 @@ impl Active {
                     }
                 })
                 .collect();
-            let mut values: Vec<_> = writes
-                .iter()
-                .enumerate()
-                .filter(|(_, (id, e))| matches!(self.slots[id], Expr::Number(_)) && e.arithmetic())
-                .map(|(i, _)| temps[i].clone())
-                .collect();
-            values.extend(derives().map(|e| e.js_at(&writes.iter().map(|(id, _)| *id).collect())));
-            let checked = !values.is_empty();
+            let finite_writes = writes.iter().zip(&temps).filter(|((id, value), _)| {
+                matches!(self.slots[id], Expr::Number(_)) && value.arithmetic()
+            });
+            let guarded = finite_writes.clone().next().is_some() || !handler.derives.is_empty();
+            let named_checks = finite_writes
+                .clone()
+                .any(|((_, value), _)| !value.finite_by_construction())
+                || derives().any(|guard| {
+                    !guard.staging.is_empty() || !guard.value.finite_by_construction()
+                });
             let mut earlier = BTreeSet::new();
             let needs_snapshot = writes.iter().any(|(id, value)| {
                 let mut reads = BTreeSet::new();
@@ -482,8 +547,18 @@ impl Active {
                 }
                 depends
             });
-            let staged = checked || needs_snapshot;
-            for value in writes.iter().map(|(_, value)| value).chain(derives()) {
+            let trapping = named_checks
+                || !handler.temporaries.is_empty()
+                || handler
+                    .argument
+                    .as_ref()
+                    .is_some_and(|arg| arg.name.is_some() || !arg.staging.is_empty());
+            let staged = needs_snapshot || trapping || guarded;
+            for value in writes
+                .iter()
+                .map(|(_, value)| value)
+                .chain(derives().map(|guard| &guard.value))
+            {
                 value.helpers(&mut helpers);
             }
             let refusal = || {
@@ -492,7 +567,7 @@ impl Active {
                 } else {
                     ""
                 };
-                if let Some(repair) = repair.as_ref().filter(|_| handler.settle_refusal) {
+                if let Some(repair) = repair.as_ref() {
                     format!("{{n{node}.ending=false;{repair}return{verdict};}}")
                 } else {
                     format!("return{verdict};")
@@ -502,26 +577,84 @@ impl Active {
                 check.helpers(&mut helpers);
                 js.push_str(&format!("if(!{}){}", check.js(), refusal()));
             }
-            if staged {
+            if trapping {
+                js.push_str("try{");
+            }
+            let finite = |helpers: &mut crate::expr::Helpers, value: &str, name: &str| {
+                *helpers = helpers.with(crate::expr::Helper::Finite);
+                format!("finite({value},{});", crate::resource::quote(name))
+            };
+            if let Some(argument) = &handler.argument {
+                for stage in &argument.staging {
+                    stage.emit(&mut js, &mut helpers, &[], &[], &BTreeSet::new());
+                }
+                argument.value.helpers(&mut helpers);
+                js.push_str(&format!("var p0={};", argument.value.js()));
+                if let Some(name) = &argument.name {
+                    js.push_str(&finite(&mut helpers, "p0", name));
+                }
+            }
+            if trapping && !handler.staging.is_empty() {
+                for stage in &handler.staging {
+                    stage.emit(&mut js, &mut helpers, writes, &temps, &BTreeSet::new());
+                }
+            } else if staged {
                 for ((_, value), temp) in writes.iter().zip(&temps) {
                     js.push_str(&format!("const {temp}={};", value.js()));
                 }
             }
-            if checked {
+            if guarded && !trapping {
+                let values = finite_writes
+                    .map(|(_, temp)| temp.clone())
+                    .chain(derives().map(|guard| guard.value.js_at(&proposed)))
+                    .collect::<Vec<_>>();
                 let check = if values.len() == 1 {
                     format!("isFinite({})", values[0])
                 } else {
                     format!("[{}].every(isFinite)", values.join(","))
                 };
                 js.push_str(&format!("if(!{check}){}", refusal()));
-                if census.development {
-                    js.push_str("r.exact.verdict='Accepted';");
+            } else if trapping {
+                for ((id, _), temp) in finite_writes {
+                    js.push_str(&finite(
+                        &mut helpers,
+                        temp,
+                        plan.str(plan.slots[*id as usize].name),
+                    ));
                 }
+                for guard in derives() {
+                    let id = guard.id;
+                    if !guard.staging.is_empty() {
+                        js.push_str(&format!("function d{id}(){{"));
+                        for stage in &guard.staging {
+                            stage.emit(&mut js, &mut helpers, &[], &[], &proposed);
+                        }
+                    }
+                    if guard.numeric {
+                        js.push_str(&finite(
+                            &mut helpers,
+                            &guard.value.js_at(&proposed),
+                            plan.str(plan.derives[id].name),
+                        ));
+                    }
+                    if !guard.staging.is_empty() {
+                        js.push_str(&format!("}}d{id}();"));
+                    }
+                }
+            }
+            if trapping && census.development {
+                js.push_str("r.exact.verdict='Accepted';");
             }
             for (id, value) in writes {
                 js.push_str(&format!(
                     "s{id}={};",
                     if staged { format!("v{id}") } else { value.js() }
+                ));
+            }
+            if trapping {
+                js.push_str(&format!(
+                    "}}catch(error){{if(error.message!=='StringTooLong'&&!error.message.startsWith('NonFiniteValue '))throw error;{}}}",
+                    refusal()
                 ));
             }
             if input {
@@ -536,10 +669,17 @@ impl Active {
                 {
                     value.helpers(&mut helpers);
                     if *prop == PropId::Value {
-                        js.push_str(&crate::control_emission::binding_changed(
-                            *node,
-                            &value.js(),
-                        ));
+                        let value = value.js();
+                        let write = if computed_changes.contains(node) {
+                            crate::control_emission::computed_change_binding(
+                                *node,
+                                &value,
+                                node == target && handler.event == EventKind::Change,
+                            )
+                        } else {
+                            crate::control_emission::binding_changed(*node, &value)
+                        };
+                        js.push_str(&write);
                     } else if *prop == PropId::ImageSource {
                         js.push_str(&format!(
                             "if(n{node}.getAttribute('src')!=={})n{node}.setAttribute('src',$image({}));",
