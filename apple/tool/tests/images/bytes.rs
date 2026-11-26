@@ -92,7 +92,7 @@ fn feature_bytes_follow_the_image_plan() -> Result<()> {
     assert!(replaced >= 5, "the control must remove every image kind");
     fs::write(source.join("app.contract"), control).unwrap();
     let limits: std::collections::BTreeMap<String, Limit> =
-        toml::from_str(include_str!("../../../images/ratchets.toml")).unwrap();
+        toml::from_str(include_str!("ratchets.toml")).unwrap();
     let recorded: std::collections::BTreeMap<String, Ledger> =
         toml::from_str(include_str!("../../../ledger.toml")).unwrap();
     let mut errors = vec![];

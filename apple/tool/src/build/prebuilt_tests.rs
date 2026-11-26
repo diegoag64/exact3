@@ -691,6 +691,49 @@ fn catalogue_read_law(seed: bool) -> std::result::Result<(), String> {
 }
 
 #[test]
+fn recording_rows_do_not_change_the_image_source_stamp() {
+    let workspace = root();
+    let files = run(
+        "git",
+        &strings(&[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            "apple/images",
+        ]),
+    )
+    .unwrap();
+    let stamp = |edit: Option<&Path>| {
+        let mut hash = Sha256::new();
+        hash_files(&mut hash, &workspace, &files, |file| {
+            let mut bytes = fs::read(file)?;
+            if edit == Some(file) {
+                bytes.push(b'\n');
+            }
+            Ok(bytes)
+        })
+        .unwrap();
+        hash.finalize()
+    };
+    let original = stamp(None);
+    for row in [
+        "apple/ledger.toml",
+        "apple/ratchets.toml",
+        "apple/tool/tests/images/main-products.json",
+        "apple/tool/tests/images/ratchets.toml",
+    ] {
+        let path = workspace.join(row);
+        assert!(path.is_file(), "missing recording destination {row}");
+        assert_eq!(stamp(Some(&path)), original, "{row} changes the stamp");
+    }
+    let source = workspace.join("apple/images/src/lib.rs");
+    assert_ne!(stamp(Some(&source)), original, "image source is not hashed");
+}
+
+#[test]
 fn build_record_reads_each_catalogue_input_once_per_identity_pass() {
     catalogue_read_law(false).unwrap();
     assert_eq!(

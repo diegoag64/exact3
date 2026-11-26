@@ -12,7 +12,7 @@ impl Scratch {
             std::process::id(),
         ));
         fs::create_dir(&path).unwrap();
-        fs::create_dir_all(path.join("apple/images")).unwrap();
+        fs::create_dir_all(path.join(IMAGE_LIMITS).parent().unwrap()).unwrap();
         Self(path)
     }
 }

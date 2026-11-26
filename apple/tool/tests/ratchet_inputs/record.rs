@@ -66,7 +66,7 @@ impl Mode {
 }
 
 pub(super) const DEVICE_LIMITS: &str = "apple/ratchets.toml";
-pub(super) const IMAGE_LIMITS: &str = "apple/images/ratchets.toml";
+pub(super) const IMAGE_LIMITS: &str = "apple/tool/tests/images/ratchets.toml";
 const LEDGER: &str = "apple/ledger.toml";
 
 pub(super) struct Change {
