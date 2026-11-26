@@ -45,7 +45,6 @@ export async function open(canvas, options = {}) {
     postInput({ name: 'Pointer', 0: pointer });
   });
   const size = () => { const box = canvas.getBoundingClientRect(); return { width: box.width, height: box.height, ratio: devicePixelRatio }; };
-  const resize = value => request('resize', { facts: value });
   facts = size(); const offscreen = canvas.transferControlToOffscreen();
   const { onError: _, ...workerOptions } = options;
   /* PAGE_STORE_OPTIONS */
@@ -63,6 +62,7 @@ export async function open(canvas, options = {}) {
     media.addEventListener('change', ratioChanged); resized();
   }; ratioChanged();
   listen(document, 'visibilitychange', () => { if (document.hidden) release(); request('suspend', { value: document.hidden }).catch(failure); });
+  if (document.hidden) await request('suspend', { value: true });
   return {
     firstFrame: performance.now(),
     advance: n => request('advance', { n }), draw: phase => request('draw', { phase }),

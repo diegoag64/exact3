@@ -61,6 +61,43 @@ ordinary paired readings for the frame bars.
 one per retained command plan at eight and sixty-four submissions, and refuses
 the mutation that builds them again on every submission.
 
+`bun game/trials/compare/browser/upload-check.mjs --output <readings.json>`
+compares direct writes from non-shared Wasm memory and reused ordinary buffers,
+byte and float views, explicit ranges and subarrays, split writes, three mapped
+staging buffers and buffers mapped at creation. It runs five fresh browsers,
+including main-thread controls. Every variant changes a sentinel and reads all
+its destination bytes back. `--seed skip-write --runs 1` refuses the missing
+upload. Pool timing separates copying, unmapping, encoding, submission, asking
+for a map and asynchronous remap completion. Exhaustion uses a verified direct
+write. The pool's iterations are paced by animation frames; direct-write
+iterations await queue completion outside the measured call.
+
+`check.mjs --uploads --cell 0` and `--cell 3` count actual GPU buffer creations
+and large direct-write fallbacks over 120 frames after 60 warm frames. Both
+counts must be zero. The last frame's upload ranges and bytes are compared
+with its recorded commands and GPU readback. Only this diagnostic adds the
+copy-source usage needed to read the destination; ordinary timing does not.
+`bun test gpu/ring/tests/uploads.test.mjs` checks the same allocation and fallback
+bounds at 8,000 and 64,000 poses, pool exhaustion, holding, loss and range refusal.
+
+The upload oracle records the handle-to-buffer association from each creation,
+compares observed write destinations, and reads the expected destination. Its
+retained wrong-destination seed uses two equally sized buffers. The diagnostic
+`--uploads` build also instruments ring-owned allocations: a warmed moving frame
+has eleven explicit allocations during submission at both instance counts.
+Its remap allocates one ring-owned byte view asynchronously per large upload. The
+browser also allocates a mapped ArrayBuffer and mapAsync Promise. The single-upload
+law includes that remap and reads eight. `--seed ring-allocation --uploads`
+adds one allocation in the submission path and must fail the same bound.
+
+`upload-check.mjs --middle` checks a 1 MiB write at offset 4 MiB in a 10 MiB
+destination, including every unchanged byte outside the range. Direct and pooled
+variants use the same device and payload; their timings remain diagnostic.
+
+`upload-check.mjs --sprite-poses` reads 20-, 24- and 40-byte payloads at 8,000
+and 64,000 instances, plus the unchanged camera pose. It measures bytes and
+upload time only: no pose format and no shader changes.
+
 The trial's development tests count whole-page derivation, order evaluations and
 mirror copies for the cube and the sprite scenes turning, sliding along x and
 sliding along y.

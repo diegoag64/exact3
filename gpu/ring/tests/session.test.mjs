@@ -8,7 +8,7 @@ globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, REN
 let source = await readFile(new URL('../ring.mjs', import.meta.url), 'utf8');
 const seeds = {
   privacy: ['#staged', 'staged'],
-  publish: ['      if(work.resume)work.resume();', '      for(const [kind,entries] of work.objects)for(const [index,entry] of entries)this.#insert(this.#objects,kind,index,entry);\n      if(work.resume)work.resume();'],
+  publish: ['      if(work.resume)work.resume(work.frame.bytes,work.id,work);', '      for(const [kind,entries] of work.objects)for(const [index,entry] of entries)this.#insert(this.#objects,kind,index,entry);\n      if(work.resume)work.resume(work.frame.bytes,work.id,work);'],
   surfaces: ['if(this.#staged||this.#waiting.length)throw', 'if(false)throw'],
   recoveryFree: ['this.#live();if(this.#recovery!==attempt)', 'if(false)'],
   recoveryOverlap: ['if(this.#recovery)throw', 'if(false)throw'],
@@ -18,7 +18,7 @@ const seeds = {
   transient: ['globalThis.GPUTextureUsage', '{...globalThis.GPUTextureUsage,TRANSIENT_ATTACHMENT:32}'],
   transientMapping: ['usage:textureUsage(d.usage,globalThis.GPUTextureUsage)', 'usage:textureUsage(d.usage,globalThis.GPUTextureUsage)&~32', 'transient'],
   abandon: ['abandon();throw e;', 'throw e;', 'publish'],
-  appliedWrites: ['work.written=(work.written??0)+c.bytes.length', 'work.written=0', 'publish'],
+  appliedWrites: ['work.written=(work.written??0)+bytes.length', 'work.written=0', 'publish'],
 };
 if (process.argv.includes('--seeds')) {
   const refusals = [];
@@ -68,7 +68,7 @@ const canvas = () => ({ width: 4, height: 4, getContext: () => ({ configure() {}
 const checks = {
   async privacy() {
     const g = gpu(), d = new ReleaseDevice(g.raw);
-    const allowed = ['constructor', 'encode_fixture', 'submit_encoded', 'submit_bytes', 'submit', 'generation', 'adapter', 'lost', 'pending', 'poll', 'attach', 'resize', 'detach', 'recover', 'free'].sort();
+    const allowed = ['constructor', 'encode_fixture', 'submit_encoded', 'submit_bytes', 'submit', 'generation', 'adapter', 'lost', 'pending', 'poll', 'attach', 'resize', 'detach', 'recover', 'hold', 'free'].sort();
     assert.deepEqual([...Reflect.ownKeys(d), ...Reflect.ownKeys(Object.getPrototypeOf(d))].sort(), allowed, 'session public surface');
     assert(!/testAccess|mutate_encoded/.test(source), 'release has no test access'); d.free();
   },

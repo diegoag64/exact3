@@ -13,8 +13,8 @@ const { RingDevice, testAccess } = await import(new URL('ring.mjs', built).href)
 async function retainedPlans(seed = false) {
   let instrumented = source;
   if (seed) {
-    expect(instrumented.split('work.previous=null;')).toHaveLength(2);
-    instrumented = instrumented.replace('work.previous=null;', '');
+    expect(instrumented.split('        work.previous=null;')).toHaveLength(2);
+    instrumented = instrumented.replace('        work.previous=null;', '        frame.previous=work.previous;');
   }
   instrumented = 'const captures = new WeakMap(); export { captures };\n' + instrumented
     .replace('return (bytes=frame.bytes,next=id,nextWork=work)=>{', 'const replay = (bytes=frame.bytes,next=id,nextWork=work)=>{')
@@ -24,7 +24,7 @@ async function retainedPlans(seed = false) {
   const module = await import(new URL(name, built).href);
   const { d, access } = device(module);
   const reachable = () => {
-    const seen = new Set(), pending = [access.plan, access.previous, access.staged, access.waiting];
+    const seen = new Set(), pending = [access.plan, access.previous, access.staged, access.waiting, access.available];
     let plans = 0;
     while (pending.length) {
       const value = pending.pop();

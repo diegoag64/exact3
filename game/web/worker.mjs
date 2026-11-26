@@ -116,6 +116,7 @@ async function dispatch(data) {
       const module = await WebAssembly.compileStreaming(fetch(new URL('./fixture.wasm', import.meta.url)));
       const binding = bindEncoder(await request(), module, { request });
       ({ wasm, pointer, device, draw: submitFrame } = binding);
+      device.hold(true);
       const args = encode(PAGE_START, argumentsShape);
       const bytes = new Uint8Array(args.length + 8); bytes.set(args); new DataView(bytes.buffer).setBigUint64(args.length, seed, true);
       const assets = ASSETS && await import('./assets.mjs');
@@ -125,7 +126,7 @@ async function dispatch(data) {
       invoke('attach', 0, facts.width, facts.height, facts.ratio); [canvas.width, canvas.height] = pixels();
       // A page shows no frame before the device holds its pictures of `start` (LLP 1183.006 B7).
       const arrived = ASSETS ? await assets.arrive(() => device.attach(0, canvas), () => draw(1)) : await device.attach(0, canvas);
-      held = options.held ?? false; const shown = ASSETS ? arrived : await draw(1, false); watchLoss(); wake();
+      held = options.held ?? false; device.hold(held); const shown = ASSETS ? arrived : await draw(1, false); watchLoss(); wake();
       return { ...state(), ...(ASSETS ? { first: shown.digest, uploads: shown.uploads } : {}), ...(startRefusal ? { storeError: String(await describe(startRefusal)) } : {}), ...(SOUND ? { sound: true } : {}) };
     }
     case 'input':
@@ -142,9 +143,8 @@ async function dispatch(data) {
       if (!held) { await draw(1, false); wake(); } return;
     }
     case 'clock':
-      if (!['held', 'live'].includes(data.value)) throw Error('unknown clock; fix: choose held or live');
-      stopCallback(); held = data.value === 'held'; invoke('clock', 3); schedule(); return state();
-    case 'suspend': stopCallback(); suspended = data.value; invoke('clock', 3); if (!suspended) schedule(); return state();
+      stopCallback(); held = data.value === 'held'; device.hold(held || suspended); invoke('clock', 3); schedule(); return state();
+    case 'suspend': stopCallback(); suspended = data.value; device.hold(held || suspended); invoke('clock', 3); if (!suspended) schedule(); return state();
     case 'state': return state();
     case 'save': invoke('save'); return [...output()];
     case 'load': put(Uint8Array.from(data.bytes)); invoke('load'); SOUND && heard?.take(); wake(); return state();

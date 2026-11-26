@@ -2,13 +2,15 @@
   "nightly": {
     "total": 151992,
     "grow": [
-      {"bytes": 1010, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+      {"bytes": 1010, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
+      {"bytes": 1246, "for": "a frame's hand-off to the device: pooled uploads"}
     ]
   },
   "stable": {
     "total": 173771,
     "grow": [
-      {"bytes": 1125, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+      {"bytes": 1125, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
+      {"bytes": 1362, "for": "a frame's hand-off to the device: pooled uploads"}
     ]
   },
   "lantern-field": {
@@ -16,7 +18,8 @@
     "grow": [
       {"bytes": 646, "for": "a live frame's wire and the ring's kept plans"},
       {"bytes": 3339, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"},
-      {"bytes": 980, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+      {"bytes": 980, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
+      {"bytes": 1671, "for": "a frame's hand-off to the device: pooled uploads"}
     ]
   },
   "lantern-field-stable": {
@@ -25,19 +28,22 @@
       {"bytes": 611, "for": "a live frame's wire and the ring's kept plans"},
       {"bytes": 3651, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"},
       {"bytes": 1341, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
-      {"bytes": 567, "for": "the sun's shadows and blended panes: a record store's revision and a forgotten view heard by every producer"}
+      {"bytes": 567, "for": "the sun's shadows and blended panes: a record store's revision and a forgotten view heard by every producer"},
+      {"bytes": 989, "for": "a frame's hand-off to the device: pooled uploads"}
     ]
   },
   "sounding-nightly": {
     "total": 194580,
     "grow": [
-      {"bytes": 1143, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+      {"bytes": 1143, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
+      {"bytes": 1168, "for": "a frame's hand-off to the device: pooled uploads"}
     ]
   },
   "sounding-stable": {
     "total": 227280,
     "grow": [
-      {"bytes": 1432, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+      {"bytes": 1432, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
+      {"bytes": 1407, "for": "a frame's hand-off to the device: pooled uploads"}
     ]
   },
   "belfry-nightly": {
@@ -46,7 +52,8 @@
       {"bytes": 618, "for": "a live frame's wire and the ring's kept plans"},
       {"bytes": 4781, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"},
       {"bytes": 1167, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
-      {"bytes": 610, "for": "the sun's shadows and blended panes: a record store's revision and a forgotten view heard by every producer"}
+      {"bytes": 610, "for": "the sun's shadows and blended panes: a record store's revision and a forgotten view heard by every producer"},
+      {"bytes": 774, "for": "a frame's hand-off to the device: pooled uploads"}
     ]
   },
   "belfry-stable": {
@@ -54,31 +61,36 @@
     "grow": [
       {"bytes": 779, "for": "a live frame's wire and the ring's kept plans"},
       {"bytes": 5094, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"},
-      {"bytes": 1112, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+      {"bytes": 1112, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
+      {"bytes": 1557, "for": "a frame's hand-off to the device: pooled uploads"}
     ]
   },
   "drift-kept-nightly": {
     "total": 154712,
     "grow": [
-      {"bytes": 1236, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+      {"bytes": 1236, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
+      {"bytes": 1201, "for": "a frame's hand-off to the device: pooled uploads"}
     ]
   },
   "drift-kept-stable": {
     "total": 176611,
     "grow": [
-      {"bytes": 1317, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+      {"bytes": 1317, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
+      {"bytes": 1229, "for": "a frame's hand-off to the device: pooled uploads"}
     ]
   },
   "sounding-kept-nightly": {
     "total": 197468,
     "grow": [
-      {"bytes": 1231, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+      {"bytes": 1231, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
+      {"bytes": 1131, "for": "a frame's hand-off to the device: pooled uploads"}
     ]
   },
   "sounding-kept-stable": {
     "total": 230324,
     "grow": [
-      {"bytes": 1228, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+      {"bytes": 1228, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
+      {"bytes": 1492, "for": "a frame's hand-off to the device: pooled uploads"}
     ]
   }
 }

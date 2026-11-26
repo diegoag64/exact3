@@ -158,3 +158,34 @@ fixture's token entry and the checked external bytes entry keep their contracts.
 Immediate game frames read in place, staged frames copy their arena once, and
 queued game frames copy commands and arena once. A queued frame that later stages
 reuses that owned copy. Loss invalidates tokens and refuses staged and queued work.
+
+Large buffer writes reuse three private staging buffers per destination, with
+at most four destinations and 32 MiB across the device. Their capacity rounds up
+to four bytes; the destination keeps its exact size. Optional allocation scopes
+and partial-pool cleanup leave destination creation intact. New slots become
+eligible only after all three allocation scopes confirm success; pending writes
+go directly to the destination. An allocation error destroys only that pool.
+A rejected mapping makes that slot unavailable; it sends no page fault.
+Exhaustion writes directly.
+An abandoned encoder returns every slot it took, including a copy that throws.
+Retirement, loss and release invalidate mapping callbacks before destroying slots;
+holding unmaps completed ranges and resumed mapping never takes an encoded slot.
+For destinations of at least 8 MiB, the first write in the measured slow band
+reserves staging at that write's size. A later write exceeding that capacity uses
+the direct path, within the same pool bounds.
+
+`bun test gpu/ring/tests/upload-confirmation.test.mjs` delays the first or second
+staging allocation's out-of-memory answer for ordinary and large destinations.
+It checks direct writes, frame bytes, pool cleanup and later frames, and refuses
+a seed that makes unconfirmed slots eligible.
+
+`bun test gpu/ring/tests/upload-fixes.test.mjs` keeps allocation, abandonment,
+late-completion and middle-write schedules and their mutations. The allocation
+check instruments only a test copy. After warming, one upload submission plus
+its remap allocates eight ring-owned values at both 8,000 and 64,000 poses: two
+reply objects, two callbacks, three Promise continuations and one mapped byte
+view. Zero is not reached. Submission records and their staging maps are reused
+only after asynchronous error scopes finish; upload views follow the arena's
+backing memory. WebGPU also returns a new mapped ArrayBuffer and a mapAsync
+Promise, outside the ring's count. Reply serialization and platform-internal
+allocation are outside the submission law.

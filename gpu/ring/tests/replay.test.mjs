@@ -93,3 +93,21 @@ test('retaining an old payload or reply identity is refused by the replay accept
     s.d.free();
   }
 });
+
+test('kept layouts read no fields again at eightfold draw counts', async () => {
+  const { FrameReader } = await import(new URL('ring.mjs', built).href);
+  const take = FrameReader.prototype.take;
+  let reads = 0;
+  FrameReader.prototype.take = function(n) { reads++; return take.call(this, n); };
+  try {
+    for (const n of [8, 64]) {
+      const s = setup(); await s.submit(1n, fixture(n, 1)); reads = 0;
+      await s.submit(2n, fixture(n, 9));
+      assert.equal(reads, 0, 'kept layouts read no fields');
+      s.access.plan = null; reads = 0;
+      await s.submit(3n, fixture(n, 9));
+      expect(() => assert.equal(reads, 0, 'kept layouts read no fields')).toThrow('kept layouts read no fields');
+      s.d.free();
+    }
+  } finally { FrameReader.prototype.take = take; }
+});

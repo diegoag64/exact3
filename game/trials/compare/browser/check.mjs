@@ -7,6 +7,7 @@ import { Steps } from '../../../web/tests/steps.mjs';
 import { NIGHTLY, NIGHTLY_CARGO, NIGHTLY_RUSTC, optimizeWasm, serve } from '../../../web/build.mjs';
 import { stripNames } from '../../../web/build-ledger.mjs';
 import { ordinaryWorker, stationaryAcceptance } from './ordinary.mjs';
+import { countAllocations } from '../../../../gpu/ring/tests/allocations.mjs';
 
 const root = 'game/trials/compare/browser';
 const option = (name, fallback) => { const at = process.argv.indexOf(name); return at < 0 ? fallback : process.argv[at + 1]; };
@@ -15,7 +16,8 @@ const runs = Number(option('--runs', 5)), frames = Number(option('--frames', 120
 assert([runs, frames, warm].every(n => Number.isInteger(n) && n > 0));
 const idle = process.argv.includes('--idle');
 const floor = process.argv.includes('--floor');
-const seed = option('--seed', ''); assert(['', 'skip-advance', 'force-draw', 'skip-floor'].includes(seed));
+const uploads = process.argv.includes('--uploads');
+const seed = option('--seed', ''); assert(['', 'skip-advance', 'force-draw', 'skip-floor', 'ring-allocation'].includes(seed));
 assert(seed !== 'skip-floor' || floor, 'skip-floor needs --floor');
 const env = { ...process.env, CARGO_BUILD_JOBS: '4', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' };
 const run = async (args, environment = env) => {
@@ -40,10 +42,16 @@ let ring = await readFile('gpu/ring/ring.mjs', 'utf8');
 const needle = "if(frame(pointer,view,phase)!==0)fail('encoder refused frame; read its message');";
 assert.equal(ring.split(needle).length, 2, 'one measured frame call');
 ring = ring.replace(needle, `const t=performance.now();${needle}globalThis.frameMicros=(performance.now()-t)*1000;`);
+if (seed === 'ring-allocation') ring = ring.replace('staged=work.objects;', 'staged=work.objects;void [];');
+if (uploads) ring = countAllocations(ring);
 await writeFile(`${dist}/ring/ring.mjs`, ring);
 for (const name of ['command-reader.mjs', 'reply-schema.mjs']) await copyFile(`gpu/ring/${name}`, `${dist}/ring/${name}`);
 await copyFile('gpu/web/shared/replies.mjs', `${dist}/ring/shared/replies.mjs`);
 await copyFile(`${root}/worker.mjs`, `${dist}/worker.mjs`);
+await copyFile(`${root}/upload-law.mjs`, `${dist}/upload-law.mjs`);
+await mkdir(`${dist}/ring/tests`, { recursive: true });
+await copyFile('gpu/ring/tests/frame-codec.mjs', `${dist}/ring/tests/frame-codec.mjs`);
+await copyFile('gpu/ring/frame-schema.mjs', `${dist}/ring/frame-schema.mjs`);
 await writeFile(`${dist}/ordinary.mjs`, ordinaryWorker(await readFile('game/web/worker.mjs', 'utf8'), seed));
 await writeFile(`${dist}/index.html`, '<!doctype html><canvas width="1280" height="720"></canvas>');
 }
@@ -64,14 +72,14 @@ try {
       if (cell >= available.get(variant)) continue;
       const page = await steps.browser.newPage(); await page.goto(`http://127.0.0.1:${server.port}/${variant}/index.html`);
       const load = loadavg()[0];
-      const result = await page.evaluate(({ args, frames, warm, seed, idle, stationary, floor }) => new Promise((resolve, reject) => {
+      const result = await page.evaluate(({ args, frames, warm, seed, idle, stationary, floor, uploads }) => new Promise((resolve, reject) => {
         const worker = new Worker('./worker.mjs', { type: 'module' });
         const timer = setTimeout(() => { worker.terminate(); reject(Error('frame watchdog')); }, 60000);
         worker.onmessage = ({ data }) => { clearTimeout(timer); worker.terminate(); data.error ? reject(Error(data.error)) : resolve(data); };
         worker.onerror = event => { clearTimeout(timer); worker.terminate(); reject(Error(event.message)); };
         const canvas = document.querySelector('canvas').transferControlToOffscreen();
-        worker.postMessage({ canvas, args, frames, warm, seed, idle, stationary, floor }, [canvas]);
-      }), { args: argumentsRows[cell], frames, warm, seed, idle, stationary: cell >= 12, floor });
+        worker.postMessage({ canvas, args, frames, warm, seed, idle, stationary, floor, uploads }, [canvas]);
+      }), { args: argumentsRows[cell], frames, warm, seed, idle, stationary: cell >= 12, floor, uploads });
       if (cell >= 12) stationaryAcceptance({ frames, ...result });
       readings.push({ variant, run, cell, load, ...result });
       console.error(JSON.stringify({ variant, run, cell, load, medians: [0, 1, 2, 3].map(i => median(result.rows.map(row => row[i]))) }));

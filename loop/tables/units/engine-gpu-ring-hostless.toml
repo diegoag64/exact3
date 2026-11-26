@@ -1,10 +1,10 @@
-check = "bun test gpu/ring/tests/blocks.test.mjs gpu/ring/tests/session.test.mjs gpu/ring/tests/bytes.test.mjs"
-measured_ms = 130
-budget_ms = 300
-readings_ms = [130, 128, 130, 122, 122]
+check = "bun test gpu/ring/tests/blocks.test.mjs gpu/ring/tests/session.test.mjs gpu/ring/tests/bytes.test.mjs gpu/ring/tests/uploads.test.mjs gpu/ring/tests/upload-fixes.test.mjs gpu/ring/tests/upload-confirmation.test.mjs gpu/ring/tests/upload-allocations.test.mjs gpu/ring/tests/presentation.test.mjs gpu/ring/tests/replay.test.mjs"
+measured_ms = 5622
+budget_ms = 11300
+readings_ms = [5130, 5622, 5408, 4234, 4125]
 
 gate = true
 
 paths = ["gpu/ring"]
 
-reason = "The ring's hostless byte accounting, session law and measurement-record refusals block without a browser build."
+reason = "The ring's hostless byte accounting, session law and measurement-record refusals, and its pooled uploads' bounds, slot lifetimes, confirmation before use, presentation reuse and counted allocations block without a browser build."

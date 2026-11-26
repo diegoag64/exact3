@@ -4,7 +4,7 @@ import { readCommand,frameMagic,frameVersion,textureUsage } from './command-read
 const visitCommand=readCommand;
 const fail = why => { throw Error(`${why}; fix: validate a complete frame in the current generation`); };
 const number = value => { const n=Number(value); if(!Number.isSafeInteger(n)) fail('integer exceeds JavaScript range'); return n; };
-const bytesOf = input => ArrayBuffer.isView(input) ? new Uint8Array(input.buffer,input.byteOffset,input.byteLength) : new Uint8Array(input);
+const bytesOf = input => input instanceof Uint8Array ? input : ArrayBuffer.isView(input) ? new Uint8Array(input.buffer,input.byteOffset,input.byteLength) : new Uint8Array(input);
 const equal = (a,b) => { if(a.length!==b.length)return false;for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false;return true; };
 export function hash(bytes) {
   let lo=0x84222325, hi=0xcbf29ce4;
@@ -99,7 +99,9 @@ export class RingDevice {
   #raw;#epoch;#validator;#request;#objects;#surfaces;#replies;#waiting;#staged;#tasks;#dead;#closed;#loss;#recovery;
   #encoded=new WeakMap();
   #plan;#previous;
+  #available=[];
   #module;
+  #uploads=new Map();#uploadBytes=0;#held=false;
   // Test seam.
   /** Builds a local fixture token. No bytes or encoder memory are exposed to its caller. */
   async encode_fixture(g,kind,k) {
@@ -148,7 +150,7 @@ export class RingDevice {
       const pending=[...(this.#staged?[this.#staged]:[]),...this.#waiting];
       this.#staged=null;this.#waiting=[];this.#validator?.finish(false);
       for(const p of pending)this.#reply(p.id,{name:'Refused',refusal:{command_index:0,reason:'device lost before commit; fix: recover and resubmit'}});
-      this.#objects.clear();this.#reply(0n,{name:'DeviceLost',generation:this.#epoch});
+      this.#dropUploads();this.#objects.clear();this.#reply(0n,{name:'DeviceLost',generation:this.#epoch});
     });
   }
   #live(){if(this.#closed)throw Error('session released; fix: open a new session');}
@@ -161,7 +163,11 @@ export class RingDevice {
   #enqueue(id,input,encoded){this.#live();
     if(typeof id!=='bigint'||id<0n||id>0xffffffffffffffffn)fail('submission identity must be u64 bigint');
     if(this.#dead){this.#reply(id,{name:'Refused',refusal:{command_index:0,reason:'device lost; fix: recover and rebuild resources'}});return;}
-    const work={id,bytes:bytesOf(input),encoded};
+    const work=this.#available.pop()??{objects:new Map()};
+    work.id=id;work.bytes=bytesOf(input);work.encoded=encoded;
+    work.owned=false;work.ready=false;work.committed=false;work.done=false;
+    work.frame=work.resume=work.previous=work.refusal=null;
+    work.written=work.submitted=work.readers=0;
     if(this.#staged){
       if(encoded){work.bytes=work.bytes.slice();work.owned=true;}
       this.#waiting.push(work);
@@ -190,6 +196,18 @@ export class RingDevice {
     frame.bytes=r.blob(r.length());if(r.at!==r.end)fail('trailing bytes');return frame;
   }
   #encodedFrame(work) {
+    if(!work.encoded.staging)for(let slot=0;slot<2;slot++) {
+      const plan=slot===0?this.#plan:this.#previous;
+      if(!plan||work.bytes.length!==plan.header.length+work.encoded.arenaLength+8)continue;
+      let same=true;
+      for(let i=0;i<plan.header.length;i++)if(work.bytes[i]!==plan.header[i]){same=false;break;}
+      if(!same)continue;
+      for(let i=0;i<8;i++)if(work.bytes[work.bytes.length-8+i]!==plan.footer[i]){same=false;break;}
+      if(!same)continue;
+      const frame=plan.frame,at=work.bytes.byteOffset+plan.header.length;
+      if(frame.bytes.buffer!==work.bytes.buffer||frame.bytes.byteOffset!==at)frame.bytes=new Uint8Array(work.bytes.buffer,at,work.encoded.arenaLength);
+      frame.plan=plan;return frame;
+    }
     const r=new FrameReader(work.bytes,true),count=r.length(),end=r.end-work.encoded.arenaLength-8;
     if(end<r.at||count>(end-r.at)/4)fail('encoder frame bounds');
     r.at=end;const length=r.length();
@@ -208,7 +226,7 @@ export class RingDevice {
     if(kind) {
       if(s.pass)fail('creation inside render pass');
       if(c.handle.generation!==this.#epoch)fail('stale generation');
-      if(overlay.get(kind)?.has(c.handle.index)||this.#objects.get(kind)?.has(c.handle.index))fail('occupied handle');
+      if(overlay.get(kind)?.has(c.handle.index)||(this.#objects.get(kind)?.has(c.handle.index)&&!this.#objects.get(kind).get(c.handle.index).retired))fail('occupied handle');
     }
     switch(c.name) {
       case 'CreateTextureView':get('Texture',c.texture);break;
@@ -256,14 +274,14 @@ export class RingDevice {
       }
   }
   #start(work) {
-    const {id,bytes}=work;let index=0,staged=new Map();
+    const {id,bytes}=work;let index=0,staged=work.objects;
     try {
       const refusal=this.#validator?.prepare(bytes,id);
-      if(refusal){this.#reply(id,{name:'Refused',refusal});return;}
+      if(refusal){this.#reply(id,{name:'Refused',refusal});work.done=true;this.#recycle(work);return;}
       work.objects=staged;work.ready=false;
       if(work.encoded){
         const frame=work.frame=this.#encodedFrame(work);
-        if(frame.plan)work.resume=()=>frame.plan.run(frame.bytes,id,work);
+        if(frame.plan)work.resume=frame.plan.run;
         work.previous=frame.plan===this.#plan?this.#previous:this.#plan;
         this.#plan=this.#previous=null;this.#finish(work);return;
       }
@@ -279,9 +297,10 @@ export class RingDevice {
       }
       if(scopes.length)this.#waitScopes(work,scopes);else this.#finish(work);
     } catch(e) {
-      for(const entries of staged.values())for(const entry of entries.values())entry.value?.destroy?.();
+      for(const entries of staged.values())for(const entry of entries.values()){this.#dropUploads(entry.value);entry.value?.destroy?.();}
       this.#validator?.finish(false);
       this.#reply(id,{name:'Refused',refusal:{command_index:index,reason:String(e)}});
+      work.done=true;this.#recycle(work);
     }
   }
   #stage(c,frame,staged,scopes,index) {
@@ -304,8 +323,8 @@ export class RingDevice {
   }
   #finish(work) {
     if(work.refusal) {
-      for(const entries of work.objects.values())for(const entry of entries.values())entry.value?.destroy?.();
-      this.#validator?.finish(false);this.#reply(work.id,{name:'Refused',refusal:work.refusal});return;
+      for(const entries of work.objects.values())for(const entry of entries.values()){this.#dropUploads(entry.value);entry.value?.destroy?.();}
+      this.#validator?.finish(false);this.#reply(work.id,{name:'Refused',refusal:work.refusal});work.done=true;this.#recycle(work);return;
     }
     this.#raw.pushErrorScope('validation');
     try {
@@ -313,39 +332,120 @@ export class RingDevice {
         const scopes=[];work.resume=this.#execute(work.frame,work.id,work.objects,scopes,work);
         if(scopes.length){this.#waitScopes(work,scopes);return;}
       }
-      if(work.resume)work.resume();else this.#execute(work.frame,work.id,work.objects,[],work);
+      if(work.resume)work.resume(work.frame.bytes,work.id,work);else this.#execute(work.frame,work.id,work.objects,[],work);
       for(const [kind,entries] of work.objects)for(const [index,entry] of entries) {
         this.#insert(this.#objects,kind,index,entry);
         if(kind==='RenderPipeline')this.#reply(work.id,{name:'PipelineReady',handle:{index,generation:entry.generation}});
       }
       this.#validator?.finish(true);work.committed=true;this.#reply(work.id,{name:'Committed'});
+      work.done=true;
       const frame=work.frame;
       // Only an uninterrupted local stream retains resolved handles. A byte-for-byte
       // header match includes the arena length; payload bytes remain this turn's.
       // Two layouts cover alternating upload ranges without an unbounded cache.
-      if(frame.reader.live&&!frame.staging&&!frame.commands.some(c=>c&&['Destroy','ReadTexture'].includes(c.name))){
-        this.#plan=frame.plan??{header:frame.header.slice(),checksum:frame.checksum,run:work.resume};
+      if(frame.reader.live&&!frame.staging&&(frame.keep??=!frame.commands.some(c=>c&&['Destroy','ReadTexture'].includes(c.name)))){
+        this.#plan=frame.plan??{header:frame.header.slice(),checksum:frame.checksum,footer:work.bytes.slice(-8),frame,run:work.resume};
         this.#previous=work.previous;
         work.previous=null;
       }
     } catch(e) {
-      for(const entries of work.objects.values())for(const entry of entries.values())entry.value?.destroy?.();
+      for(const entries of work.objects.values())for(const entry of entries.values()){this.#dropUploads(entry.value);entry.value?.destroy?.();}
       this.#validator?.finish(false);this.#reply(work.id,{name:'Fault',command_index:null,reason:`${e}; frame may have run part-way; applied ${work.written??0} write bytes and ${work.submitted??0} command buffers; creations unpublished; fix: repair the frame before resubmitting`});
+      work.done=true;
     } finally {
       const raw=this.#raw,epoch=this.#epoch;
-      this.#track(raw.popErrorScope().then(error=>{if(error&&raw===this.#raw&&!this.#dead)this.#reply(work.id,{name:'Fault',command_index:null,reason:`${error.message}; frame may have run part-way; applied ${work.written??0} write bytes and ${work.submitted??0} command buffers; creations ${work.committed?'published':'unpublished'}; fix: repair the validated frame in generation ${epoch}`});}));
+      this.#track(raw.popErrorScope().then(error=>{if(error&&raw===this.#raw&&!this.#dead)this.#reply(work.id,{name:'Fault',command_index:null,reason:`${error.message}; frame may have run part-way; applied ${work.written??0} write bytes and ${work.submitted??0} command buffers; creations ${work.committed?'published':'unpublished'}; fix: repair the validated frame in generation ${epoch}`});}),work);
     }
   }
-  #track(promise) {
-    this.#tasks.add(promise);
-    promise.finally(()=>this.#tasks.delete(promise));
+  #recycle(work) {
+    if(!work.done||work.readers||this.#dead||this.#closed)return;
+    work.objects.clear();
+    work.bytes=work.encoded=work.frame=work.resume=work.previous=null;
+    this.#available.push(work);
   }
-  #arena(frame,r) {if(r.offset>frame.bytes.length||r.length>frame.bytes.length-r.offset)fail('arena range');return frame.bytes.subarray(r.offset,r.offset+r.length);}
+  #track(promise,work) {
+    if(work)work.readers++;
+    this.#tasks.add(promise);
+    promise.finally(()=>{
+      this.#tasks.delete(promise);
+      if(work){work.readers--;this.#recycle(work);}
+    });
+  }
+  #arena(frame,r) {
+    if(r.offset>frame.bytes.length||r.length>frame.bytes.length-r.offset)fail('arena range');
+    const at=frame.bytes.byteOffset+r.offset;
+    if(!r.view||r.view.buffer!==frame.bytes.buffer||r.view.byteOffset!==at)
+      r.view=new Uint8Array(frame.bytes.buffer,at,r.length);
+    return r.view;
+  }
+  // Three buffers cover in-flight frames. The pool is capped across the device,
+  // and exhaustion uses writeBuffer without waiting or changing the frame.
+  #uploadPool(target,size) {
+    size=Math.ceil(size/4)*4;
+    if(size<262144||size>=8388608||this.#uploads.size>=4||this.#uploadBytes+size*3>33554432)return;
+    const slots=[];
+    this.#uploads.set(target,slots);
+    this.#raw.pushErrorScope('out-of-memory');this.#raw.pushErrorScope('internal');this.#raw.pushErrorScope('validation');
+    try {
+      for(let i=0;i<3;i++) {
+        const buffer=this.#raw.createBuffer({size,usage:6,mappedAtCreation:!this.#held});
+        const slot={buffer,mapped:null,pending:false,used:false,dead:false,unavailable:false,confirmed:false};
+        slots.push(slot);this.#uploadBytes+=size;
+        slot.failed=()=>{
+          slot.pending=false;
+          if(slot.dead)return;
+          slot.unavailable=true;
+        };
+        slot.ready=()=>{
+          slot.pending=false;
+          if(slot.dead)return;
+          if(this.#held)buffer.unmap();
+          else try{slot.mapped=new Uint8Array(buffer.getMappedRange());}catch{slot.failed();}
+        };
+        if(!this.#held)slot.mapped=new Uint8Array(buffer.getMappedRange());
+      }
+    }catch{this.#dropUploads(target);}
+    finally {
+      // Even an invalid allocation can expose a mapping; only its scopes confirm it.
+      let pending=3;
+      const checked=error=>{
+        if(this.#uploads.get(target)!==slots)return;
+        if(error)this.#dropUploads(target);
+        else if(--pending===0)for(const slot of slots)slot.confirmed=true;
+      };
+      for(let i=0;i<3;i++)this.#track(this.#raw.popErrorScope().then(checked,()=>checked(true)));
+    }
+  }
+  #mapUpload(slot) {
+    if(slot.dead||slot.unavailable||slot.used||slot.pending||slot.mapped||this.#held)return;
+    slot.pending=true;
+    try{slot.buffer.mapAsync(2).then(slot.ready,slot.failed);}catch{slot.failed();}
+  }
+  #dropUploads(target) {
+    for(const [buffer,slots] of this.#uploads)if(!target||buffer===target) {
+      for(const slot of slots){slot.dead=true;slot.mapped=null;slot.buffer.destroy();this.#uploadBytes-=slot.buffer.size;}
+      this.#uploads.delete(buffer);
+    }
+  }
+  /** Releases mapped upload ranges while the page is held or hidden. */
+  hold(held) {
+    this.#live();this.#held=held;
+    for(const slots of this.#uploads.values())for(const slot of slots) {
+      if(held&&slot.mapped){slot.buffer.unmap();slot.mapped=null;}
+      if(!held)this.#mapUpload(slot);
+    }
+  }
   #create(c,frame,staged) {
     const d=c.desc,get=(kind,h)=>this.#lookup(kind,h,staged).value;
     const text=r=>new TextDecoder('utf-8',{fatal:true}).decode(this.#arena(frame,r));
     switch(c.name) {
-      case 'CreateBuffer':return this.#raw.createBuffer({size:number(d.size),usage:((d.usage&3)<<2)|((d.usage&124)<<2)});
+      case 'CreateBuffer':{
+        const size=number(d.size);let buffer;
+        try{buffer=this.#raw.createBuffer({size,usage:((d.usage&3)<<2)|((d.usage&124)<<2)});}
+        catch(error){fail(`buffer allocation failed: ${error}; reduce the allocation or rebuild the device`);}
+        if(d.usage&2)this.#uploadPool(buffer,size);
+        return buffer;
+      }
       case 'CreateTexture':return this.#raw.createTexture({size:{...d.size,depthOrArrayLayers:d.layers||1},format:format(d.format),sampleCount:d.samples.tag,usage:textureUsage(d.usage,globalThis.GPUTextureUsage)});
       case 'CreateTextureView':{const t=this.#lookup('Texture',c.texture,staged);return t.value.createView(t.desc.layers?{dimension:'2d-array'}:undefined);}
       case 'CreateSampler':return this.#raw.createSampler({addressModeU:choice(d.address),addressModeV:choice(d.address),addressModeW:choice(d.address),magFilter:choice(d.mag),minFilter:choice(d.min),mipmapFilter:choice(d.mipmap),compare:d.compare?choice(d.compare):undefined});
@@ -378,16 +478,30 @@ export class RingDevice {
     const overlay=frame.direct?new Map():staged;
     const s={frame,index:0,run:true,pass:null,direct:frame.direct,defer:frame.direct?[]:null,ref:(kind,index,g)=>this.#reference(kind,index,g,overlay)};
     const textures=new Map();
-    const flush=()=>{if(encoder){this.#raw.queue.submit([encoder.finish()]);work.submitted=(work.submitted??0)+1;encoder=undefined;}};
-    const abandon=()=>{if(s.pass&&typeof s.pass.end==='function')try{s.pass.end();}catch{}s.pass=null;encoder=undefined;};
+    const submitted=[null],uploads=[];
+    const flush=()=>{if(encoder){submitted[0]=encoder.finish();this.#raw.queue.submit(submitted);work.submitted=(work.submitted??0)+1;encoder=undefined;for(const slot of uploads){slot.used=false;this.#mapUpload(slot);}uploads.length=0;}};
+    const abandon=()=>{if(s.pass&&typeof s.pass.end==='function')try{s.pass.end();}catch{}s.pass=null;encoder=undefined;for(const slot of uploads){slot.used=false;this.#mapUpload(slot);}uploads.length=0;};
     const commandEncoder=()=>encoder??=this.#raw.createCommandEncoder();
     const command=c=>{
       if(createKind(c))return;
       switch(c.name) {
         case 'Destroy':{
-          flush();const entry=this.#lookup(c.kind.name,c.handle,staged);entry.value?.destroy?.();entry.value=null;entry.retired=true;break;
+          flush();const entry=this.#lookup(c.kind.name,c.handle,staged);this.#dropUploads(entry.value);entry.value?.destroy?.();entry.value=null;entry.retired=true;break;
         }
-        case 'WriteBuffer':flush();this.#raw.queue.writeBuffer(get('Buffer',c.buffer),number(c.offset),this.#arena(frame,c.bytes));work.written=(work.written??0)+c.bytes.length;break;
+        case 'WriteBuffer':{
+          // Queue writes precede submitted copies; preserve command order at each write.
+          flush();const target=c.resolved??=get('Buffer',c.buffer),offset=number(c.offset),bytes=this.#arena(frame,c.bytes);
+          if(offset%4||bytes.length%4||offset>target.size||bytes.length>target.size-offset)fail('buffer range');
+          let slots=bytes.length>=262144&&bytes.length<8388608?this.#uploads.get(target):null;
+          if(!slots&&target.size>=8388608&&bytes.length>=262144&&bytes.length<8388608){
+            this.#uploadPool(target,bytes.length);slots=this.#uploads.get(target);
+          }
+          let slot;
+          if(slots)for(let i=0;i<slots.length;i++)if(slots[i].confirmed&&slots[i].mapped&&!slots[i].used&&slots[i].buffer.size>=bytes.length){slot=slots[i];break;}
+          if(slot){slot.mapped.set(bytes);slot.buffer.unmap();slot.mapped=null;slot.used=true;uploads.push(slot);commandEncoder().copyBufferToBuffer(slot.buffer,0,target,offset,bytes.length);}
+          else this.#raw.queue.writeBuffer(target,offset,bytes);
+          work.written=(work.written??0)+bytes.length;break;
+        }
         case 'WriteTexture':flush();this.#raw.queue.writeTexture({texture:get('Texture',c.texture),origin:{x:c.region.x,y:c.region.y,z:c.layer}},this.#arena(frame,c.bytes),{bytesPerRow:c.bytes_per_row},{width:c.region.width,height:c.region.height});work.written=(work.written??0)+c.bytes.length;break;
         case 'BeginRenderPass':{
           const d=c.desc;passId=d.pass;
@@ -398,11 +512,14 @@ export class RingDevice {
         case 'ReadTexture':flush();this.#readback(c,id,staged);work.submitted=(work.submitted??0)+1;break;
         case 'Present':{
           if(c.target.name==='Surface') {
-            const s=this.#surfaces.get(c.target.surface),t=this.#lookup('Texture',c.target.texture,staged);
-            if(!s)fail(`surface ${c.target.surface} absent; attach it`);
-            const {width,height}=t.desc.size;
-            if(width!==s.canvas.width||height!==s.canvas.height||t.desc.format.name!=='Rgba8Unorm')fail('canvas copy contract');
-            commandEncoder().copyTextureToTexture({texture:t.value},{texture:s.context.getCurrentTexture()},{width,height});
+            const p=c.presentation??=(()=>{
+              const s=this.#surfaces.get(c.target.surface),t=this.#lookup('Texture',c.target.texture,staged);
+              if(!s)fail(`surface ${c.target.surface} absent; attach it`);
+              return {surface:s,source:{texture:t.value},target:{texture:null},size:t.desc.size,format:t.desc.format.name};
+            })();
+            if(p.size.width!==p.surface.canvas.width||p.size.height!==p.surface.canvas.height||p.format!=='Rgba8Unorm')fail('canvas copy contract');
+            p.target.texture=p.surface.context.getCurrentTexture();
+            commandEncoder().copyTextureToTexture(p.source,p.target,p.size);
           }break;
         }
         default:fail('unimplemented command');
@@ -451,7 +568,7 @@ export class RingDevice {
     const context=canvas.getContext('webgpu');if(!context)fail('canvas context');
     canvas.width=width;canvas.height=height;context.configure({device:raw,format:'rgba8unorm',usage:18,alphaMode:'opaque'});return {canvas,context};
   }
-  #surfaceEdit(){this.#live();if(this.#staged||this.#waiting.length)throw Error('surface busy; fix: poll staged submissions before changing attachments');}
+  #surfaceEdit(){this.#live();if(this.#staged||this.#waiting.length)throw Error('surface busy; fix: poll staged submissions before changing attachments');this.#plan=this.#previous=null;}
   async attach(id,canvas) {this.#surfaceEdit();if(this.#dead)fail('device lost');if(this.#surfaces.has(id))fail('surface already attached');const s=this.#configure(this.#raw,canvas);this.#surfaces.set(id,s);this.#validator?.surface(id,true);}
   async resize(id,width,height) {this.#surfaceEdit();const s=this.#surfaces.get(id);if(!s)fail(`surface ${id} missing; attach it`);this.#configure(this.#raw,s.canvas,width,height);}
   detach(id) {this.#surfaceEdit();const s=this.#surfaces.get(id);if(!s)fail(`surface ${id} missing; attach it`);s.context.unconfigure();this.#surfaces.delete(id);this.#validator?.surface(id,false);}
@@ -471,5 +588,5 @@ export class RingDevice {
     }catch(e){raw?.destroy();throw e;}
     finally{if(this.#recovery===attempt)this.#recovery=null;}
   }
-  free(){if(this.#closed)return;this.#closed=true;this.#recovery=null;this.#plan=this.#previous=null;this.#encoded=new WeakMap();this.#raw.destroy();this.#validator?.free();this.#validator=null;this.#objects.clear();this.#waiting=[];this.#staged=null;}
+  free(){if(this.#closed)return;this.#closed=true;this.#recovery=null;this.#plan=this.#previous=null;this.#encoded=new WeakMap();this.#dropUploads();this.#raw.destroy();this.#validator?.free();this.#validator=null;this.#objects.clear();this.#waiting=[];this.#staged=null;}
 }

@@ -1,13 +1,18 @@
 import { bindEncoder } from './ring/ring.mjs';
 import { decodeReplies } from './ring/shared/replies.mjs';
 import { ordinary } from './ordinary.mjs';
+import { uploadLaw } from './upload-law.mjs';
 
-onmessage = async ({ data: { canvas, args, warm, frames, seed, idle, stationary, floor } }) => {
+onmessage = async ({ data: { canvas, args, warm, frames, seed, idle, stationary, floor, uploads: countUploads } }) => {
   let device, wasm, pointer;
   try {
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter || adapter.info.isFallbackAdapter) throw Error('hardware adapter required');
     const raw = await adapter.requestDevice();
+    const law = countUploads && uploadLaw(raw);
+    let ringAllocations = 0;
+    const allocationFrames = [];
+    const countAllocation = () => { ringAllocations++; };
     const write = raw.queue.writeBuffer.bind(raw.queue);
     const floorBuffer = floor && raw.createBuffer({ size: 8 * 1024 * 1024, usage: 12 });
     let writes, writeUs, largest;
@@ -40,6 +45,7 @@ onmessage = async ({ data: { canvas, args, warm, frames, seed, idle, stationary,
       }
     };
     bound.draw(1n, 0, 1); await drain();
+    if (law) law.created(new Uint8Array(wasm.memory.buffer, wasm.output(pointer), wasm.output_len(pointer)), wasm.output_arena_len(pointer));
     if (stationary) {
       const output = () => new Uint8Array(wasm.memory.buffer, wasm.output(pointer), wasm.output_len(pointer));
       const camera = () => { invoke('state'); return JSON.parse(new TextDecoder().decode(output())).game.camera; };
@@ -59,6 +65,7 @@ onmessage = async ({ data: { canvas, args, warm, frames, seed, idle, stationary,
     for (let i = 0; i < warm + frames; i++) {
       await new Promise(resolve => requestAnimationFrame(resolve));
       if (floor) { writes = []; writeUs = 0; largest = null; }
+      if (law && i >= warm) { law.begin(); ringAllocations = 0; globalThis.ringAllocation = countAllocation; }
       const t0 = performance.now();
       if (seed !== 'skip-advance') {
         if (idle && i >= warm) invoke('live', 0); else invoke('advance', 1n);
@@ -66,6 +73,10 @@ onmessage = async ({ data: { canvas, args, warm, frames, seed, idle, stationary,
       const t1 = performance.now();
       bound.draw(BigInt(i + 2), 0, 1);
       const t2 = performance.now(), frame = globalThis.frameMicros;
+      if (law && i >= warm) {
+        globalThis.ringAllocation = null; law.end(); allocationFrames.push(ringAllocations);
+        if (ringAllocations > 11) throw Error(`ring-owned submission allocations: ${ringAllocations}, bound 11`);
+      }
       if (i >= warm) rows.push([(t1 - t0) * 1000, frame, (t2 - t1) * 1000 - frame, (t2 - t0) * 1000]);
       if (floor) {
         if (!largest || largest.byteLength > floorBuffer.size) throw Error('upload floor needs one bounded upload');
@@ -89,7 +100,8 @@ onmessage = async ({ data: { canvas, args, warm, frames, seed, idle, stationary,
       if (!actual.every((byte, i) => byte === largest[i])) throw Error('upload floor bytes differ');
       readback.unmap(); readback.destroy();
     }
-    postMessage({ rows, ...(floor ? { uploads } : {}), adapter: adapter.info.description });
+    const counted = law && await law.check(new Uint8Array(wasm.memory.buffer, wasm.output(pointer), wasm.output_len(pointer)), wasm.output_arena_len(pointer));
+    postMessage({ rows, ...(counted ? { counted: { ...counted, ringAllocations: allocationFrames } } : {}), ...(floor ? { uploads } : {}), adapter: adapter.info.description });
   } catch (error) { postMessage({ error: String(error) }); }
   finally { device?.free(); if (wasm && pointer) wasm.session_free(pointer); }
 };
