@@ -79,6 +79,27 @@ const COVERAGE: &[(&str, &str, usize)] = &[
         "legacy_accessor_refuses_replacing_a_captured_press_with_password_text",
         1,
     ),
+    ("engine/interim/src/input_privacy_held_tests.rs", "run", 3),
+    (
+        "engine/interim/src/input_privacy_held_tests.rs",
+        "a_legacy_edit_is_classified_before_a_new_publication",
+        1,
+    ),
+    (
+        "engine/interim/src/input_privacy_sequence_tests.rs",
+        "legacy_deque_before_dispatch",
+        2,
+    ),
+    (
+        "engine/interim/src/input_privacy_sequence_tests.rs",
+        "read_only_legacy_borrow",
+        3,
+    ),
+    (
+        "engine/interim/src/input_privacy_sequence_tests.rs",
+        "d_fieldless_ordinary_queue_never_reads_stamp_entries",
+        1,
+    ),
 ];
 
 #[test]

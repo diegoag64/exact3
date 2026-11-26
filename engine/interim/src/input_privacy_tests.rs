@@ -2,7 +2,7 @@ use super::*;
 
 use exact_scene::{Observed, Phase};
 
-const SECRET: &str = "sample-private-value";
+const SECRET: &str = "q7Z";
 
 #[derive(Clone, Copy, Debug)]
 enum Input {
@@ -250,15 +250,31 @@ fn turn_cells<S: Answering>(engine: &Interim<S>, start: usize) -> Vec<(u64, Surf
 }
 
 fn leaks(surface: Surface, reply: &str) -> bool {
-    reply.contains(SECRET)
+    fn has_pair(bytes: &[u8]) -> bool {
+        bytes
+            .windows(2)
+            .any(|pair| SECRET.as_bytes().windows(2).any(|sample| sample == pair))
+    }
+
+    fn observation_bytes(event: &Event) -> &[u8] {
+        match event {
+            Event::Observed { value, .. } => value,
+            Event::Shown { input, .. } => observation_bytes(input),
+            _ => &[],
+        }
+    }
+
+    has_pair(reply.as_bytes())
         || (surface == Surface::Cause
-            && reply.contains(&serde_json::to_string(SECRET.as_bytes()).unwrap()))
+            && serde_json::from_str::<Event>(reply)
+                .is_ok_and(|event| has_pair(observation_bytes(&event))))
 }
 
 #[test]
 fn secure_value_privacy_matrix() {
     let mut failures = Vec::new();
     let mut cells = 0;
+    let mut rows = 0;
     let observations = Observed::SPELLINGS
         .split_whitespace()
         .map(|name| Observed::named(name).expect("generated observation spelling"))
@@ -293,6 +309,7 @@ fn secure_value_privacy_matrix() {
             Timing::RevealQueued,
             Timing::RevealPublished,
         ] {
+            rows += 1;
             for (turn, surface, reply) in sample(input, timing, false) {
                 let cell = format!("{input:?}/{timing:?}/{turn}/{surface:?}");
                 let leaked = leaks(surface, &reply);
@@ -304,7 +321,20 @@ fn secure_value_privacy_matrix() {
             }
         }
     }
-    println!("{}/{} engine capture cells leak", failures.len(), cells);
+    for &input in held::REPORTS {
+        rows += 1;
+        for (turn, surface, reply) in held::run(input, held::Mutation::None, 0, true) {
+            cells += 1;
+            if leaks(surface, &reply) {
+                failures.push(format!("{input:?}/{turn}/{surface:?}"));
+            }
+        }
+    }
+    println!(
+        "{rows} rows, {}/{} engine capture cells leak",
+        failures.len(),
+        cells
+    );
     assert!(
         failures.is_empty(),
         "{}/{} cells leak: {}",
@@ -322,13 +352,29 @@ fn secure_value_privacy_matrix() {
 
 #[test]
 fn privacy_matrix_recognizes_text_and_observation_seeds() {
-    let text = serde_json::to_string(SECRET).unwrap();
-    let bytes = serde_json::to_string(SECRET.as_bytes()).unwrap();
-    for surface in [Surface::Cause, Surface::Old, Surface::New, Surface::Refusal] {
-        assert!(!leaks(surface, "\"•••\""));
-        assert!(leaks(surface, &text), "{surface:?}");
+    for pair in SECRET.as_bytes().windows(2) {
+        let text = serde_json::to_string(std::str::from_utf8(pair).unwrap()).unwrap();
+        for surface in [Surface::Cause, Surface::Old, Surface::New, Surface::Refusal] {
+            assert!(!leaks(surface, "\"•••\""));
+            assert!(leaks(surface, &text), "{surface:?}");
+        }
+        let record = Observation::new(
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            Observed::Value as u32,
+            Phase::Completed as u32,
+        );
+        let cause = serde_json::to_string(&Event::Observed {
+            record,
+            value: pair.into(),
+        })
+        .unwrap();
+        assert!(leaks(Surface::Cause, &cause));
     }
-    assert!(leaks(Surface::Cause, &bytes));
 }
 
 #[test]
@@ -512,7 +558,7 @@ fn stale_node_observation(seed: Seed, rows: usize, field_policy: bool) {
         "dropped observation exposed {exposed:?}"
     );
     for (kind, cause, counts) in causes {
-        assert_eq!(counts, [1 + usize::from(field_policy), 0, 0]);
+        assert_eq!(counts, [2, 0, 0]);
         let Cause::Event(Event::Observed { record, value }) = cause else {
             panic!("a dropped observation still records its kind");
         };
@@ -778,7 +824,7 @@ fn legacy_posted_refuses_a_secure_edit_without_changing_it() {
         );
         assert_eq!(engine.run(), Verdict::Accepted);
         let turn = serde_json::to_string(&engine.turns(1)).unwrap();
-        assert_eq!(turn.contains(SECRET), forget);
+        assert!(!turn.contains(SECRET));
         assert_eq!(
             engine.state(&["saved".into()]).unwrap(),
             [format!("\"{SECRET}\"")]
@@ -887,3 +933,6 @@ fn transfer_across_field_policy_installation_preserves_a_secure_edit() {
         .iter()
         .all(|(_, surface, record)| !leaks(*surface, record)));
 }
+
+#[path = "input_privacy_held_tests.rs"]
+mod held;

@@ -424,11 +424,34 @@ pub struct ShownInput {
 
 impl ShownInput {
     /// Keep the editor's capture-time privacy policy with delayed native text.
-    /// The engine also protects text when the displayed field is secure at posting.
+    /// The engine also checks the field at posting and at delivery.
     #[cfg(exact_native)]
     pub fn text(node: Node, text: String, secure_at_capture: bool) -> Self {
         Self {
             event: Event::Text { node, text },
+            secure_at_capture,
+        }
+    }
+
+    /// Keep the capture-time privacy policy with a delayed native key record.
+    #[cfg(exact_native)]
+    pub fn key(target: exact_scene::Target, value: String, secure_at_capture: bool) -> Self {
+        Self {
+            event: Event::Native {
+                target,
+                kind: exact_scene::NativeEvent::Key,
+                request: 0,
+                value,
+            },
+            secure_at_capture,
+        }
+    }
+
+    /// Keep the capture-time privacy policy with a value or composition observation.
+    #[cfg(exact_native)]
+    pub fn observation(record: Observation, value: Vec<u8>, secure_at_capture: bool) -> Self {
+        Self {
+            event: Event::Observed { record, value },
             secure_at_capture,
         }
     }

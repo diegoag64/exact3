@@ -810,6 +810,7 @@ impl<S: Answering> Interim<S> {
         }))
     }
 
+    #[cfg_attr(exact_native, inline(never))]
     fn dispatch_posted(
         &mut self,
         event: Event,
@@ -820,6 +821,8 @@ impl<S: Answering> Interim<S> {
         if matches!(event, Event::Clock { .. } | Event::Scroll { .. }) {
             return input(self, event, false);
         }
+        #[cfg(exact_native)]
+        let shown_secure = shown_secure || self.delivery_is_private(&event);
         #[cfg(exact_native)]
         if matches!(&event, Event::Native { kind, .. } if input_slots::reader(*kind)) {
             return self.run_reader(event, shown_secure);
@@ -853,11 +856,13 @@ impl<S: Answering> Interim<S> {
             (event, _) => event,
         };
         #[cfg(exact_native)]
-        let cause = if shown_secure || self.lost_field_observation(&cause) {
-            record::mask_capture(cause)
-        } else {
-            cause
-        };
+        let mut cause = cause;
+        #[cfg(exact_native)]
+        if shown_secure {
+            self.mask_private_record(record::PrivateRecord::Cause(&mut cause));
+        } else if let Event::Observed { record, value } = &mut cause {
+            self.mask_lost_field_observation(record, value);
+        }
         #[cfg(exact_native)]
         let mut edited = None;
         let verdict = self.turn(Cause::Event(cause), |me| {
@@ -942,7 +947,7 @@ impl<S: Answering> Interim<S> {
         });
         #[cfg(exact_native)]
         if shown_secure {
-            self.mask_capture_writes();
+            self.mask_private_record(record::PrivateRecord::Writes);
         }
         #[cfg(exact_native)]
         if let (Verdict::Accepted, Some((node, generation)), Some(fields)) =
@@ -994,6 +999,7 @@ impl<S: Answering> Interim<S> {
         if self.scene.in_flight() {
             return Ok(None);
         }
+        self.stamp_borrowed_posted();
         self.publication_layout()?;
         let revision = if let Some(carrier) = &self.dialogs {
             (carrier.hooks().publish)(self, publisher)

@@ -193,6 +193,8 @@ fn seeded_marked_text_is_dispatched_as_an_authored_write() {
 #[test]
 fn observations_validate_identity_value_and_record_refusals() {
     let mut e = engine(FIELD);
+    #[cfg(exact_native)]
+    e.install_field_policy();
     e.open("/").unwrap();
     let n = find(&mut e, "field");
     let r = e.take_revision().unwrap().unwrap();
@@ -554,5 +556,117 @@ fn readme_describes_the_delivered_table_and_current_link_check() {
         "Core passes the absence check",
     ] {
         assert!(readme.contains(fact), "README omits {fact}");
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn image_publication_at_posting() {
+    use exact_engine_images::Imaged;
+    use exact_engine_interim::CapturedInputs;
+    use exact_scene::Target;
+    use exact_scene_images::FieldHints;
+
+    const SAMPLE: &str = "q7Z";
+    let plan = contract::compile(
+        r#"component App
+  state saved = "old"
+  state concealed = false
+  action save(value: string)
+    saved = value
+  action toggle
+    concealed = !concealed
+  view
+    column
+      input type=(concealed ? "password" : "text") value=saved input=save key=save testId="editor" aria-label="Editor"
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    )
+    .unwrap()
+    .encode();
+
+    for key_input in [false, true] {
+        let mut engine = Interim::<CapturedInputs<false, true>>::from_captured_plan::<false>(
+            &plan,
+            7,
+            Box::new(Fixed),
+            DEFAULT_VIEWPORT,
+            Links::ALL,
+        )
+        .unwrap();
+        engine.install_field_policy();
+        engine.install_key_receiver();
+        engine.open("/").unwrap();
+        let mut image = Imaged::new(engine, 7).unwrap();
+        let publish = |image: &mut Imaged<_>| {
+            let revision = image.take_revision().unwrap().unwrap();
+            let h = revision.header;
+            assert_eq!(
+                image.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+                Verdict::Accepted
+            );
+        };
+        publish(&mut image);
+        let find = |image: &mut Imaged<_>, id| {
+            let Answered::Node(Some(node)) = image.sync(Question::Find { test_id: id }).unwrap()
+            else {
+                panic!("mounted target");
+            };
+            node
+        };
+        let editor = find(&mut image, "editor".into());
+        let toggle = find(&mut image, "toggle".into());
+        let initial = image.scene.producer.snapshot();
+        let target = Target::new(
+            initial.header.revision,
+            editor,
+            initial.item(editor).unwrap().node.generation,
+        );
+        let shown = image.shown_identity();
+        let press = Event::Press { node: toggle };
+        assert_eq!(image.post(press.clone()), Verdict::Queued);
+        assert_eq!(image.run(), Verdict::Accepted);
+        publish(&mut image);
+        assert_ne!(
+            image
+                .scene
+                .producer
+                .snapshot()
+                .row::<FieldHints>(editor)
+                .unwrap()
+                .0
+                .secure,
+            0
+        );
+        assert_eq!(image.post(press), Verdict::Queued);
+        let input = if key_input {
+            ShownInput::key(target, format!("{SAMPLE}\nKeyA\nfalse\nfalse"), false)
+        } else {
+            ShownInput::text(editor, SAMPLE.into(), false)
+        };
+        assert_eq!(
+            image.post_shown(shown, target.revision, target.generation, input),
+            Verdict::Queued
+        );
+        assert_eq!(image.run(), Verdict::Accepted);
+        publish(&mut image);
+        assert_eq!(
+            image
+                .scene
+                .producer
+                .snapshot()
+                .row::<FieldHints>(editor)
+                .unwrap()
+                .0
+                .secure,
+            0
+        );
+        assert_eq!(image.run(), Verdict::Accepted);
+        let turn = image.turns(0).pop().unwrap();
+        assert_eq!(turn.writes[0].value, "\"q7Z\"");
+        assert_eq!(
+            serde_json::to_string(&turn.cause).unwrap().contains(SAMPLE),
+            !key_input
+        );
     }
 }

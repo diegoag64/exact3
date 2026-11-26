@@ -870,3 +870,28 @@ fn generated_field_policy_sequences() {
         true,
     );
 }
+
+#[cfg(exact_native)]
+#[test]
+fn stamp_privacy_is_independent_of_publisher() {
+    let publishers = [
+        Publisher::Ordinary,
+        Publisher::Image(0),
+        Publisher::Image(1),
+        Publisher::Image(u32::MAX),
+        #[cfg(exact_canvas_draw)]
+        Publisher::Canvas,
+    ];
+    for publisher in publishers {
+        let mut scope = posted::InputScope::new(publisher, false);
+        assert!(!scope.secure());
+        scope.mark_private();
+        assert!(scope.secure());
+        for other in publishers {
+            assert_eq!(scope.issued_by(other), publisher == other);
+        }
+        scope.forget_privacy();
+        assert!(!scope.secure());
+        assert!(scope.issued_by(publisher));
+    }
+}

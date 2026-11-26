@@ -13,7 +13,22 @@ type Hover<S> = fn(&mut Interim<S>, Target, bool) -> Verdict;
 type Dispatch<S> = fn(&mut Interim<S>, Event, bool) -> Verdict;
 type Admit<S> = fn(&mut Interim<S>, Target) -> Result<(), Verdict>;
 type Text<S> = fn(&mut Interim<S>, Event, u32, String, bool) -> Verdict;
-type Capture<S> = fn(&mut Interim<S>, &Event) -> bool;
+type Capture<S> = fn(&mut Interim<S>, &Event, PrivacyCheck) -> bool;
+
+#[derive(Clone, Copy)]
+pub(super) enum PrivacyCheck {
+    Posting,
+    Delivery,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum FieldStamps {
+    #[default]
+    None,
+    Selected,
+    Carried,
+}
+
 type HoverPolicy<S> = fn(&Runner<S>, u32) -> bool;
 pub type KeyBound = fn(NativeEvent, usize) -> Result<(), &'static str>;
 
@@ -37,6 +52,11 @@ pub(super) struct InputSlots<S: Answering> {
     pub(super) submit: Option<field_submit::Receive<S>>,
     pub(super) fields: Option<Box<dyn field_edit_queue::FieldProgress>>,
     pub(super) capture: Option<Capture<S>>,
+    pub(super) capture_live_type: bool,
+    pub(super) field_stamps: FieldStamps,
+    pub(super) legacy_privacy: Option<posted::LegacyPrivacy<S>>,
+    pub(super) mask: Option<record::RecordMask<S>>,
+    pub(super) legacy_before: Option<Box<[Event]>>,
     pub(super) companion_secure: bool,
     #[cfg(test)]
     pub(super) reader_fallback: [usize; 2],
@@ -44,6 +64,10 @@ pub(super) struct InputSlots<S: Answering> {
     pub(super) live_reads: std::cell::Cell<[usize; 3]>,
     #[cfg(test)]
     pub(super) capture_reads: [usize; 3],
+    #[cfg(test)]
+    pub(super) legacy_edit_visits: [std::cell::Cell<usize>; 2],
+    #[cfg(test)]
+    pub(super) stamp_count_reads: std::cell::Cell<usize>,
     #[cfg(test)]
     pub(super) allow_blocked_hover: bool,
 }
@@ -61,6 +85,11 @@ impl<S: Answering> Default for InputSlots<S> {
             submit: None,
             fields: None,
             capture: None,
+            capture_live_type: false,
+            field_stamps: FieldStamps::None,
+            legacy_privacy: None,
+            mask: None,
+            legacy_before: None,
             companion_secure: false,
             #[cfg(test)]
             reader_fallback: [0; 2],
@@ -69,9 +98,38 @@ impl<S: Answering> Default for InputSlots<S> {
             #[cfg(test)]
             capture_reads: [0; 3],
             #[cfg(test)]
+            legacy_edit_visits: Default::default(),
+            #[cfg(test)]
+            stamp_count_reads: Default::default(),
+            #[cfg(test)]
             allow_blocked_hover: false,
         }
     }
+}
+
+/// A computed field type can change during delivery. An absent type or a
+/// literal plain type cannot acquire secure entry through a view update.
+fn may_have_secure_fields(plan: &Plan) -> bool {
+    use exact_plan::{Opcode, StrId};
+
+    plan.nodes
+        .iter()
+        .filter(|node| node.node_type == NodeType::TextInput as u8)
+        .flat_map(|node| node.bindings.iter())
+        .map(|id| plan.binding(id))
+        .filter(|binding| binding.kind == BindingKind::Prop && binding.id == PropId::Type as u16)
+        .any(|binding| {
+            let (code, _) = plan.read_code(plan.code(binding.expr));
+            match code {
+                [op, a, b, c, d, ret]
+                    if *op == Opcode::Str as u8 && *ret == Opcode::Return as u8 =>
+                {
+                    let id = StrId(u32::from_le_bytes([*a, *b, *c, *d]));
+                    plan.str(id).eq_ignore_ascii_case("password")
+                }
+                _ => true,
+            }
+        })
 }
 
 impl<S: Answering> InputSlots<S> {
@@ -104,7 +162,7 @@ impl<S: Answering> Interim<S> {
     pub fn install_field_policy(&mut self) {
         self.input_slots.field = Some(field_policy);
         self.input_slots.text = Some(Self::run_selected_text);
-        self.input_slots.capture = Some(Self::captures_secure_field);
+        self.install_field_privacy();
         self.input_slots
             .fields
             .get_or_insert_with(|| Box::<field_edit_queue::BoundFields>::default());
@@ -156,7 +214,21 @@ impl<S: Answering> Interim<S> {
 
     pub fn install_key_receiver(&mut self) {
         self.readers().key = Some(Self::key);
+        self.install_field_privacy();
+    }
+
+    pub(super) fn install_field_privacy(&mut self) {
+        if self.input_slots.capture.is_some() {
+            return;
+        }
+        let may_be_secure = may_have_secure_fields(&self.plan);
         self.input_slots.capture = Some(Self::captures_secure_field);
+        self.input_slots.capture_live_type = may_be_secure;
+        self.input_slots.field_stamps = FieldStamps::Selected;
+        if may_be_secure {
+            self.input_slots.legacy_privacy = Some(Self::classify_legacy_posted);
+        }
+        self.install_record_mask();
     }
 
     #[doc(hidden)]

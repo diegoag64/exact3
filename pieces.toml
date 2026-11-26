@@ -996,6 +996,8 @@ grow = [
   [55, "Carry trusted text privacy in the shown-input stamp and protect stale field observations and secure key writes."],
   [17, "Return the committed secure-field fact alongside the typing target in one read-only query."],
   [29, "Dispatch resident typing through the eligible field once and remove the separate policy query."],
+  [220, "Classify held field input at capture, posting and delivery, including observations, key-only receivers and legacy queue edits."],
+  [217, "Clear retired observations, compare edits from legacy queue borrows and select field stamp and delivery work only where needed."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.

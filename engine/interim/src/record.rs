@@ -90,15 +90,44 @@ fn clear_capture(event: &mut Event) {
     match event {
         Event::Text { text, .. } => *text = String::new(),
         Event::Native { value, .. } => *value = String::new(),
-        Event::Observed { record, value } => {
-            record.value_offset = 0;
-            record.value_count = 0;
-            *value = Vec::new();
-        }
+        Event::Observed { record, value } => clear_observation(record, value),
         Event::Shown { input, .. } => clear_capture(input),
         Event::Press { .. } | Event::Back | Event::Scroll { .. } | Event::Clock { .. } => {}
         #[cfg(exact_native)]
         Event::Submit { .. } => {}
+    }
+}
+
+#[cfg(exact_native)]
+pub(super) fn clear_observation(record: &mut Observation, value: &mut Vec<u8>) {
+    record.value_offset = 0;
+    record.value_count = 0;
+    *value = Vec::new();
+}
+
+#[cfg(exact_native)]
+pub(super) enum PrivateRecord<'a> {
+    Cause(&'a mut Event),
+    Writes,
+}
+
+#[cfg(exact_native)]
+pub(super) type RecordMask<S> = fn(&mut Interim<S>, PrivateRecord<'_>);
+
+#[cfg(exact_native)]
+impl<S: Answering> Interim<S> {
+    pub(super) fn install_record_mask(&mut self) {
+        self.input_slots.mask = Some(|engine, part| match part {
+            PrivateRecord::Cause(cause) => clear_capture(cause),
+            PrivateRecord::Writes => engine.mask_capture_writes(),
+        });
+    }
+
+    #[inline(never)]
+    pub(super) fn mask_private_record(&mut self, part: PrivateRecord<'_>) {
+        self.input_slots
+            .mask
+            .expect("private input selects its record mask")(self, part);
     }
 }
 
@@ -117,7 +146,7 @@ impl<S: Answering> Interim<S> {
     }
 
     #[cfg(exact_native)]
-    pub(super) fn mask_capture_writes(&mut self) {
+    fn mask_capture_writes(&mut self) {
         const MASK: &str = "\"•••\"";
         for write in &mut self
             .turns

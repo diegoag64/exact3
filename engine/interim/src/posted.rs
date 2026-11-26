@@ -1,8 +1,86 @@
 use super::*;
+#[cfg(exact_native)]
+use input_slots::FieldStamps;
 
 pub(super) type Stamp<S> = <<S as Answering>::Clock as ClockStorage>::Arrival;
 pub(super) type Shown<S> = <<S as Answering>::Clock as ClockStorage>::Shown;
 pub(super) type RetainedTurn<S> = Turn<Firing<S>, <Stamp<S> as ArrivalStamp>::Record>;
+
+#[cfg(exact_native)]
+pub(super) type LegacyPrivacy<S> =
+    fn(&mut Interim<S>, Option<&mut PostedTransfer<Stamp<S>, Shown<S>>>);
+
+/// The field events contain no floating-point values. Match by value across a
+/// deque edit so an insertion or removal cannot recapture a retained edit.
+#[cfg(exact_native)]
+#[derive(PartialEq)]
+struct LegacyEdit<'a>(&'a Event);
+
+#[cfg(exact_native)]
+impl Eq for LegacyEdit<'_> {}
+
+#[cfg(exact_native)]
+impl std::hash::Hash for LegacyEdit<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let event = match self.0 {
+            Event::Shown {
+                revision,
+                generation,
+                input,
+            } => {
+                (revision, generation).hash(state);
+                input.as_ref()
+            }
+            event => event,
+        };
+        std::mem::discriminant(event).hash(state);
+        match event {
+            Event::Text { node, text } => (node, text).hash(state),
+            Event::Native {
+                target,
+                request,
+                value,
+                ..
+            } => (
+                target.revision,
+                target.generation,
+                target.node,
+                request,
+                value,
+            )
+                .hash(state),
+            Event::Observed { record, value } => {
+                let Observation {
+                    session,
+                    revision,
+                    generation,
+                    node,
+                    node_generation,
+                    interaction,
+                    kind,
+                    phase,
+                    value_offset,
+                    value_count,
+                } = *record;
+                (
+                    session,
+                    revision,
+                    generation,
+                    node,
+                    node_generation,
+                    interaction,
+                    kind,
+                    phase,
+                    value_offset,
+                    value_count,
+                    value,
+                )
+                    .hash(state);
+            }
+            _ => unreachable!("only field edits have legacy keys"),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum InputTime {
@@ -66,50 +144,39 @@ impl ShownStamp for Option<ShownIdentity> {
 
 #[cfg(exact_native)]
 #[derive(Clone, Copy)]
-pub(super) enum InputScope {
-    Plain,
-    Secure,
-    Image(u32),
-    SecureImage(u32),
-    #[cfg(exact_canvas_draw)]
-    Canvas,
-    #[cfg(exact_canvas_draw)]
-    SecureCanvas,
-}
+pub(super) struct InputScope(u64);
 
 #[cfg(exact_native)]
 impl InputScope {
+    const PRIVATE: u64 = 1;
+
     pub(super) fn new(publisher: Publisher, secure: bool) -> Self {
-        match (publisher, secure) {
-            (Publisher::Ordinary, false) => Self::Plain,
-            (Publisher::Ordinary, true) => Self::Secure,
-            (Publisher::Image(generation), false) => Self::Image(generation),
-            (Publisher::Image(generation), true) => Self::SecureImage(generation),
+        // Zero denotes the ordinary publisher. Image generations start above
+        // the tag bits so they cannot collide with Canvas or the private bit.
+        let owner = match publisher {
+            Publisher::Ordinary => 0,
+            Publisher::Image(generation) => (u64::from(generation) + 1) << 2,
             #[cfg(exact_canvas_draw)]
-            (Publisher::Canvas, false) => Self::Canvas,
-            #[cfg(exact_canvas_draw)]
-            (Publisher::Canvas, true) => Self::SecureCanvas,
-        }
+            Publisher::Canvas => 2,
+        };
+        Self(owner | u64::from(secure))
     }
 
-    pub(super) fn publisher(self) -> Publisher {
-        match self {
-            Self::Plain | Self::Secure => Publisher::Ordinary,
-            Self::Image(generation) | Self::SecureImage(generation) => Publisher::Image(generation),
-            #[cfg(exact_canvas_draw)]
-            Self::Canvas | Self::SecureCanvas => Publisher::Canvas,
-        }
+    pub(super) fn issued_by(self, publisher: Publisher) -> bool {
+        self.0 & !Self::PRIVATE == Self::new(publisher, false).0
     }
 
     pub(super) fn secure(self) -> bool {
-        match self {
-            Self::Plain | Self::Image(_) => false,
-            Self::Secure | Self::SecureImage(_) => true,
-            #[cfg(exact_canvas_draw)]
-            Self::Canvas => false,
-            #[cfg(exact_canvas_draw)]
-            Self::SecureCanvas => true,
-        }
+        self.0 & Self::PRIVATE != 0
+    }
+
+    pub(super) fn mark_private(&mut self) {
+        self.0 |= Self::PRIVATE;
+    }
+
+    #[cfg(test)]
+    pub(super) fn forget_privacy(&mut self) {
+        self.0 &= !Self::PRIVATE;
     }
 }
 
@@ -217,6 +284,8 @@ impl<A, I> PostedTransfer<A, I> {
 }
 
 impl<S: Answering> Interim<S> {
+    pub(super) const STATIC_POSTED_STAMPS: bool = S::Clock::SELECTED || S::CAPTURES_SHOWN;
+
     pub fn posted_len(&self) -> usize {
         self.at.queue.len()
     }
@@ -253,6 +322,10 @@ impl<S: Answering> Interim<S> {
             .shown_mut()
             .and_then(|queue| queue.queued.as_mut())
             .map_or(0, std::mem::take);
+        #[cfg(exact_native)]
+        if !Self::STATIC_POSTED_STAMPS && self.input_slots.field_stamps == FieldStamps::Carried {
+            self.input_slots.field_stamps = FieldStamps::None;
+        }
         Ok(PostedTransfer {
             events: std::mem::take(&mut self.at.queue),
             stamps: std::mem::take(&mut book.posted_stamps),
@@ -305,6 +378,18 @@ impl<S: Answering> Interim<S> {
                 .stamps
                 .entries
                 .resize(transfer.len(), Default::default());
+            #[cfg(exact_native)]
+            if let Some(classify) = self.input_slots.legacy_privacy {
+                classify(self, Some(&mut transfer));
+            }
+        }
+        #[cfg(exact_native)]
+        if !transfer.stamps.entries.is_empty()
+            && !self.uses_posted_stamps()
+            && !self.at.queue.is_empty()
+        {
+            // An attested observation can give an otherwise ordinary queue stamps.
+            self.restamp_posted(self.at.queue.len());
         }
         self.sync_posted_stamps();
         let book = self
@@ -335,6 +420,13 @@ impl<S: Answering> Interim<S> {
                 .queued
                 .as_mut()
                 .expect("the carrier came from this shown queue") += transfer.shown;
+        }
+        #[cfg(exact_native)]
+        if !Self::STATIC_POSTED_STAMPS
+            && self.input_slots.field_stamps == FieldStamps::None
+            && !transfer.stamps.entries.is_empty()
+        {
+            self.input_slots.field_stamps = FieldStamps::Carried;
         }
         transfer.stamps.append(&mut book.posted_stamps);
         book.posted_stamps = transfer.stamps;
@@ -371,17 +463,18 @@ impl<S: Answering> Interim<S> {
                 .is_some_and(ClockArm::has_wakes)
     }
 
-    /// Borrow the event deque for compatibility. A length change restamps on typed access.
+    /// Borrow the ordinary event deque. Before dispatch or publication, any newly
+    /// introduced field edits are classified against the current presentation.
     pub fn posted(&mut self) -> &mut VecDeque<Event> {
         assert!(
             !self.has_posted_wake(),
             "run captured deadline inputs before moving the host queue"
         );
         #[cfg(exact_native)]
-        let fields = self.selected_text().is_some();
+        let fields = self.input_slots.capture.is_some();
         #[cfg(not(exact_native))]
         let fields = false;
-        if S::CAPTURES_SHOWN || fields {
+        if S::CAPTURES_SHOWN || fields || self.has_private_posted() {
             let clear = self.replies.as_ref().is_none_or(|book| {
                 let clear = book
                     .clock
@@ -398,37 +491,159 @@ impl<S: Answering> Interim<S> {
                 "run captured shown inputs before moving the host queue"
             );
         }
+        #[cfg(exact_native)]
+        if self.input_slots.legacy_privacy.is_some() && self.input_slots.legacy_before.is_none() {
+            let events = self.at.queue.iter();
+            #[cfg(test)]
+            let events = events.inspect(|_| {
+                self.input_slots.legacy_edit_visits[0].update(|n| n + 1);
+            });
+            self.input_slots.legacy_before = Some(
+                events
+                    .filter(|event| shown_input::captured_field(event).is_some())
+                    .cloned()
+                    .collect(),
+            );
+        }
         &mut self.at.queue
+    }
+
+    #[inline(always)]
+    pub(super) fn stamp_borrowed_posted(&mut self) {
+        #[cfg(exact_native)]
+        if self.input_slots.legacy_before.is_some() {
+            self.sync_posted_stamps();
+        }
+    }
+
+    #[inline(always)]
+    fn has_private_posted(&self) -> bool {
+        #[cfg(exact_native)]
+        return (Self::STATIC_POSTED_STAMPS || self.input_slots.field_stamps != FieldStamps::None)
+            && self
+                .replies
+                .as_ref()
+                .is_some_and(|book| book.posted_stamps.secure != 0);
+        #[cfg(not(exact_native))]
+        false
     }
 
     #[inline(always)]
     pub(super) fn uses_posted_stamps(&self) -> bool {
         #[cfg(exact_native)]
-        let captures_secure = self.selected_text().is_some() || self.publication.is_some();
+        let captures_secure =
+            self.input_slots.field_stamps != FieldStamps::None || self.publication.is_some();
         #[cfg(not(exact_native))]
         let captures_secure = false;
-        S::Clock::SELECTED || S::CAPTURES_SHOWN || captures_secure
+        Self::STATIC_POSTED_STAMPS || captures_secure
+    }
+
+    #[inline(always)]
+    fn posted_stamp_count(&self) -> usize {
+        #[cfg(all(test, exact_native))]
+        self.input_slots.stamp_count_reads.update(|n| n + 1);
+        self.replies
+            .as_ref()
+            .map_or(0, |book| book.posted_stamps.entries.len())
     }
 
     #[inline(always)]
     pub(super) fn sync_posted_stamps(&mut self) {
         if self.uses_posted_stamps() {
             let len = self.at.queue.len();
-            let same = self
-                .replies
-                .as_ref()
-                .map_or(0, |book| book.posted_stamps.entries.len())
-                == len;
+            let same = self.posted_stamp_count() == len;
             #[cfg(test)]
             let same = same && !self.seed_legacy_rescan;
             if !same {
                 self.restamp_posted(len);
             }
+            #[cfg(exact_native)]
+            if self.input_slots.legacy_before.is_some() || !same {
+                if let Some(classify) = self.input_slots.legacy_privacy {
+                    classify(self, None);
+                }
+            }
         }
     }
 
+    #[cfg(exact_native)]
+    pub(super) fn classify_legacy_posted(
+        &mut self,
+        transfer: Option<&mut PostedTransfer<Stamp<S>, Shown<S>>>,
+    ) {
+        let original = if transfer.is_none() {
+            self.input_slots.legacy_before.take()
+        } else {
+            None
+        };
+        #[cfg(test)]
+        if self.native_seed() == crate::native_tests::Seed::ForgetLegacyPrivacy {
+            return;
+        }
+        if let Some(transfer) = transfer {
+            self.classify_legacy_events(&transfer.events, &mut transfer.stamps, &[]);
+            return;
+        }
+        let queue = std::mem::take(&mut self.at.queue);
+        if let Some(book) = &mut self.replies {
+            let mut stamps = std::mem::take(&mut book.posted_stamps);
+            self.classify_legacy_events(&queue, &mut stamps, original.as_deref().unwrap_or(&[]));
+            self.replies
+                .as_mut()
+                .expect("restamped queue")
+                .posted_stamps = stamps;
+        }
+        self.at.queue = queue;
+    }
+
+    #[cfg(exact_native)]
+    fn classify_legacy_events(
+        &mut self,
+        events: &VecDeque<Event>,
+        stamps: &mut QueueStamps<Stamp<S>, Shown<S>>,
+        original: &[Event],
+    ) {
+        assert_eq!(
+            events.len(),
+            stamps.entries.len(),
+            "a stamp for each legacy event"
+        );
+        #[cfg(test)]
+        let examined = std::cell::Cell::new(0);
+        let edits = || {
+            let events = events.iter().enumerate();
+            #[cfg(test)]
+            let events = events.inspect(|_| examined.update(|n| n + 1));
+            events.filter(|(_, event)| shown_input::captured_field(event).is_some())
+        };
+        if edits().map(|(_, event)| event).eq(original) {
+            #[cfg(test)]
+            self.input_slots.legacy_edit_visits[1].update(|n| n + examined.get());
+            return;
+        }
+        let mut retained = std::collections::HashMap::with_capacity(original.len());
+        for event in original {
+            *retained.entry(LegacyEdit(event)).or_insert(0usize) += 1;
+        }
+        for (index, event) in edits() {
+            if let Some(count) = retained.get_mut(&LegacyEdit(event)) {
+                if *count > 0 {
+                    *count -= 1;
+                    continue;
+                }
+            }
+            let stamp = &mut stamps.entries[index];
+            if !stamp.scope.secure() && self.posting_is_private(event) {
+                stamp.scope.mark_private();
+                stamps.secure += 1;
+            }
+        }
+        #[cfg(test)]
+        self.input_slots.legacy_edit_visits[1].update(|n| n + examined.get() + original.len());
+    }
+
     #[cold]
-    fn restamp_posted(&mut self, len: usize) {
+    pub(super) fn restamp_posted(&mut self, len: usize) {
         let arrival = self
             .admit_arrival(None)
             .expect("an existing clock reading is valid");
@@ -520,6 +735,23 @@ impl<S: Answering> Interim<S> {
     /// Post a new event with the host's reading on the selected session clock.
     pub fn post_at(&mut self, event: Event, at_ms: f64) -> Verdict {
         self.post_input(event, InputTime::Host(Some(at_ms)))
+    }
+
+    /// Post a field observation with the host's capture-time privacy policy.
+    #[cfg(exact_native)]
+    pub fn post_observation(&mut self, input: ShownInput) -> Verdict {
+        let (event, secure) = input.into_parts();
+        if !matches!(
+            &event,
+            Event::Observed { record, .. } if shown_input::field_observation(record)
+        ) {
+            return Verdict::AppRefused;
+        }
+        let verdict = self.enqueue_input(event, None, InputTime::Host(None), secure);
+        if secure && verdict == Verdict::Queued {
+            self.install_record_mask();
+        }
+        verdict
     }
 
     /// Post a shown input with the host's reading on the selected session clock.

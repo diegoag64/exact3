@@ -650,12 +650,19 @@ impl<S: Answering> Engine for Drawing<S> {
                     Ok((Event::Shown { .. }, _)) => Verdict::Dropped,
                     Ok((event, arrival)) => self.core.with_posted_arrival(arrival, |engine| {
                         #[cfg(exact_native)]
-                        if secure || engine.lost_field_observation(&event) {
-                            return engine
-                                .private_turn(Cause::Event(record::mask_capture(event)), |_| {
-                                    Verdict::Dropped
-                                });
-                        }
+                        let event = {
+                            let mut event = event;
+                            if secure || engine.delivery_is_private(&event) {
+                                return engine.private_turn(
+                                    Cause::Event(record::mask_capture(event)),
+                                    |_| Verdict::Dropped,
+                                );
+                            }
+                            if let Event::Observed { record, value } = &mut event {
+                                engine.mask_lost_field_observation(record, value);
+                            }
+                            event
+                        };
                         engine.turn(Cause::Event(event), |_| Verdict::Dropped)
                     }),
                     Err(verdict) => verdict,

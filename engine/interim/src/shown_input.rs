@@ -1,6 +1,8 @@
 use super::*;
 #[cfg(exact_native)]
-use exact_scene::Target;
+use input_slots::FieldStamps;
+#[cfg(exact_native)]
+use {exact_scene::Target, input_slots::PrivacyCheck};
 
 // Capturing the construction retires the legacy shown receiver.
 #[doc(hidden)]
@@ -109,13 +111,14 @@ impl<S: Answering> Interim<S> {
         #[cfg(not(exact_native))]
         let secure = false;
         #[cfg(exact_native)]
-        let secure = _secure_at_capture
-            || self
-                .input_slots
-                .capture
-                .is_some_and(|capture| capture(self, &event));
-        if self.uses_posted_stamps() {
-            self.sync_posted_stamps();
+        let secure = _secure_at_capture || self.posting_is_private(&event);
+        let stamped = self.uses_posted_stamps();
+        if stamped || secure {
+            if stamped {
+                self.sync_posted_stamps();
+            } else if !self.at.queue.is_empty() {
+                self.restamp_posted(self.at.queue.len());
+            }
             #[cfg(exact_native)]
             let scope = posted::InputScope::new(self.publication_owner(), secure);
             let book = self.replies.get_or_insert_with(Default::default);
@@ -123,6 +126,12 @@ impl<S: Answering> Interim<S> {
             let stamp = posted::InputStamp::new(arrival, Shown::<S>::from_shown(shown), secure);
             #[cfg(exact_native)]
             let stamp = {
+                if !Self::STATIC_POSTED_STAMPS
+                    && secure
+                    && self.input_slots.field_stamps == FieldStamps::None
+                {
+                    self.input_slots.field_stamps = FieldStamps::Carried;
+                }
                 stamps.secure += usize::from(secure);
                 posted::InputStamp { scope, ..stamp }
             };
@@ -153,10 +162,12 @@ impl<S: Answering> Interim<S> {
         }
         let (input, secure_at_capture) = input.into_parts();
         #[cfg(exact_native)]
-        if self.input_slots.submit.is_none() && matches!(&input, Event::Submit { .. }) {
+        if matches!(&input, Event::Observed { .. })
+            || self.input_slots.submit.is_none() && matches!(&input, Event::Submit { .. })
+        {
             return Verdict::AppRefused;
         }
-        self.enqueue_input(
+        let verdict = self.enqueue_input(
             Event::Shown {
                 revision,
                 generation,
@@ -165,7 +176,12 @@ impl<S: Answering> Interim<S> {
             Some(identity),
             InputTime::Host(at_ms),
             secure_at_capture,
-        )
+        );
+        #[cfg(exact_native)]
+        if secure_at_capture && verdict == Verdict::Queued {
+            self.install_record_mask();
+        }
+        verdict
     }
 
     #[inline(always)]
@@ -190,6 +206,12 @@ impl<S: Answering> Interim<S> {
             #[cfg(exact_native)]
             {
                 stamps.secure -= usize::from(stamp.scope.secure());
+                if !Self::STATIC_POSTED_STAMPS
+                    && self.input_slots.field_stamps == FieldStamps::Carried
+                    && stamps.entries.is_empty()
+                {
+                    self.input_slots.field_stamps = FieldStamps::None;
+                }
             }
             if stamp.shown.identity().is_some() {
                 *book
@@ -208,7 +230,7 @@ impl<S: Answering> Interim<S> {
         {
             *shown_secure = stamp.scope.secure();
             if let Some(owner) = publisher {
-                if stamp.scope.publisher() != owner
+                if !stamp.scope.issued_by(owner)
                     && scoped_input(&event)
                     && !self.dialog_publisher_seeded("queued owner")
                 {
@@ -287,10 +309,16 @@ shown_inputs!(impl<S: CapturesShown> ShownInputs for Calling<S>);
 shown_inputs!(impl<S: CapturesShown> ShownInputs for Drawing<S>);
 
 #[cfg(exact_native)]
-fn captured_field(event: &Event, fields: bool) -> Option<(Node, Option<u32>)> {
-    use exact_scene::{NativeEvent, Observed};
-    match event {
-        Event::Text { node, .. } => fields.then_some((*node, None)),
+pub(super) fn captured_field(event: &Event) -> Option<(Node, Option<u32>)> {
+    use exact_scene::NativeEvent;
+    let (event, shown) = match event {
+        Event::Shown {
+            generation, input, ..
+        } => (input.as_ref(), Some(*generation)),
+        event => (event, None),
+    };
+    let (node, generation) = match event {
+        Event::Text { node, .. } => Some((*node, None)),
         Event::Native { target, kind, .. } => match kind {
             NativeEvent::Key => Some((target.node, Some(target.generation))),
             NativeEvent::Activate
@@ -302,36 +330,107 @@ fn captured_field(event: &Event, fields: bool) -> Option<(Node, Option<u32>)> {
             #[cfg(exact_canvas_field_events)]
             NativeEvent::Focus | NativeEvent::Blur => None,
         },
-        Event::Observed { record, .. } => match Observed::of(record.kind)? {
-            Observed::Value | Observed::Composition => {
-                fields.then_some((record.node, Some(record.node_generation)))
-            }
-            Observed::Scroll | Observed::Navigation | Observed::Focus => None,
-            #[cfg(exact_canvas_images)]
-            Observed::NaturalSize => None,
-        },
-        Event::Shown {
-            generation, input, ..
-        } => {
-            let (node, inner_generation) = captured_field(input, fields)?;
-            Some((node, inner_generation.or(Some(*generation))))
+        Event::Observed { record, .. } => {
+            field_observation(record).then_some((record.node, Some(record.node_generation)))
         }
-        Event::Press { .. } | Event::Back | Event::Scroll { .. } | Event::Clock { .. } => None,
+        Event::Press { .. }
+        | Event::Back
+        | Event::Scroll { .. }
+        | Event::Clock { .. }
+        | Event::Shown { .. } => None,
         #[cfg(exact_native)]
         Event::Submit { .. } => None,
-    }
+    }?;
+    Some((node, generation.or(shown)))
 }
+
+#[cfg(exact_native)]
+pub(super) fn field_observation(record: &Observation) -> bool {
+    use exact_scene::Observed;
+    matches!(
+        Observed::of(record.kind),
+        Some(Observed::Value | Observed::Composition)
+    )
+}
+
 impl<S: Answering> Interim<S> {
     #[cfg(exact_native)]
-    pub(super) fn captures_secure_field(&mut self, event: &Event) -> bool {
-        let Some((node, generation)) = captured_field(event, self.selected_text().is_some()) else {
+    pub(super) fn posting_is_private(&mut self, event: &Event) -> bool {
+        self.input_slots
+            .capture
+            .is_some_and(|capture| capture(self, event, PrivacyCheck::Posting))
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn delivery_is_private(&mut self, event: &Event) -> bool {
+        self.input_slots.capture_live_type
+            && self
+                .input_slots
+                .capture
+                .is_some_and(|capture| capture(self, event, PrivacyCheck::Delivery))
+    }
+
+    #[cfg(exact_native)]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn mask_lost_field_observation(
+        &mut self,
+        record: &mut Observation,
+        value: &mut Vec<u8>,
+    ) {
+        if !field_observation(record) || self.input_slots.capture_live_type {
+            return;
+        }
+        let node = record.node;
+        let generation = Some(record.node_generation);
+        if self.lost_published_field(node, generation)
+            || self.runner.as_ref().is_some_and(|runner| {
+                #[cfg(test)]
+                {
+                    self.input_slots.capture_reads[2] += 1;
+                }
+                runner
+                    .kernel()
+                    .arena()
+                    .key_of(node)
+                    .map(|key| key.generation)
+                    != generation
+            })
+        {
+            record::clear_observation(record, value);
+        }
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn captures_secure_field(&mut self, event: &Event, at: PrivacyCheck) -> bool {
+        let Some((node, generation)) = captured_field(event) else {
             return false;
         };
-        #[cfg(test)]
-        if self.native_seed() == crate::native_tests::Seed::CaptureAgain {
-            self.read_secure_field(node, generation);
+        match at {
+            PrivacyCheck::Posting => {
+                #[cfg(test)]
+                {
+                    use crate::native_tests::Seed;
+                    if self.native_seed() == Seed::CaptureAgain {
+                        self.read_secure_field(node, generation);
+                    }
+                    if self.native_seed() == Seed::CaptureRequiresText
+                        && self.selected_text().is_none()
+                        && !matches!(event, Event::Native { .. })
+                    {
+                        return false;
+                    }
+                }
+                self.read_secure_field(node, generation)
+            }
+            PrivacyCheck::Delivery => {
+                #[cfg(test)]
+                if self.native_seed() == crate::native_tests::Seed::ForgetDeliveryPrivacy {
+                    return false;
+                }
+                self.read_live_field(node, generation, matches!(event, Event::Observed { .. }))
+            }
         }
-        self.read_secure_field(node, generation)
     }
 
     #[cfg(exact_native)]
@@ -354,6 +453,50 @@ impl<S: Answering> Interim<S> {
         shown
             .row::<exact_scene::FieldHints>(node)
             .is_some_and(|(field, _)| field.secure != 0)
+    }
+
+    #[cfg(exact_native)]
+    fn read_live_field(&mut self, node: Node, generation: Option<u32>, observed: bool) -> bool {
+        use exact_kernel::{NodeType, PropId};
+        #[cfg(test)]
+        let observed =
+            observed && self.native_seed() != crate::native_tests::Seed::LiveObservationOnly;
+        if observed && self.lost_published_field(node, generation) {
+            return true;
+        }
+        let Some(runner) = &self.runner else {
+            return false;
+        };
+        #[cfg(test)]
+        {
+            self.input_slots.capture_reads[2] += 1;
+        }
+        match runner
+            .kernel()
+            .node(node)
+            .filter(|live| generation.is_none_or(|generation| live.key.generation == generation))
+        {
+            Some(live) => {
+                live.node_type == NodeType::TextInput
+                    && live
+                        .props
+                        .str(PropId::Type)
+                        .is_some_and(|ty| ty.eq_ignore_ascii_case("password"))
+            }
+            None => observed,
+        }
+    }
+
+    #[cfg(exact_native)]
+    fn lost_published_field(&mut self, node: Node, generation: Option<u32>) -> bool {
+        #[cfg(test)]
+        {
+            self.input_slots.capture_reads[0] += 1;
+        }
+        self.scene
+            .snapshot()
+            .item(node)
+            .is_none_or(|item| generation != Some(item.node.generation))
     }
 
     #[inline(always)]
@@ -484,9 +627,11 @@ impl<S: CapturesShown> Interim<S> {
             return Verdict::Dropped;
         }
         #[cfg(exact_native)]
+        let private = self.input_slots.companion_secure || self.delivery_is_private(&input);
+        #[cfg(exact_native)]
         if let (Some(receive), Some(text)) = (self.selected_text(), text) {
             let text = text.clone();
-            return receive(self, input, node, text, self.input_slots.companion_secure);
+            return receive(self, input, node, text, private);
         }
         #[cfg(exact_native)]
         if self.input_slots.companion_secure {
@@ -495,53 +640,21 @@ impl<S: CapturesShown> Interim<S> {
         let raw = text.map_or(Raw::Press, |text| {
             Raw::Input(ControlValue::Text(text.clone()))
         });
-        // Replay reads the admitted action, without reconstructing the platform publisher.
-        self.turn(Cause::Event(input), |me| {
+        let deliver = |me: &mut Self| {
             let runner = me.runner.as_mut().expect("a resolved target has a runner");
             committed(&mut me.at.refusal, runner.dispatch(target.node, raw))
-        })
+        };
+        #[cfg(exact_native)]
+        if private {
+            return self.private_turn(Cause::Event(record::mask_capture(input)), deliver);
+        }
+        // Replay reads the admitted action, without reconstructing the platform publisher.
+        self.turn(Cause::Event(input), deliver)
     }
 }
 
 #[cfg(exact_native)]
 impl<S: Answering> Interim<S> {
-    pub(super) fn lost_field_observation(&mut self, event: &Event) -> bool {
-        use exact_scene::Observed;
-        let Event::Observed { record, .. } = event else {
-            return false;
-        };
-        if !matches!(
-            Observed::of(record.kind),
-            Some(Observed::Value | Observed::Composition)
-        ) {
-            return false;
-        }
-        #[cfg(test)]
-        if self.native_seed() == crate::native_tests::Seed::LiveObservationOnly {
-            return false;
-        }
-        let generation = record.node_generation;
-        #[cfg(test)]
-        {
-            self.input_slots.capture_reads[0] += 1;
-        }
-        self.scene
-            .snapshot()
-            .item(record.node)
-            .is_none_or(|item| item.node.generation != generation)
-            || self.runner.as_ref().is_some_and(|runner| {
-                #[cfg(test)]
-                {
-                    self.input_slots.capture_reads[2] += 1;
-                }
-                runner
-                    .kernel()
-                    .arena()
-                    .key_of(record.node)
-                    .is_none_or(|key| key.generation != generation)
-            })
-    }
-
     pub(super) fn host_back(&mut self) -> Verdict {
         let Some(runner) = &mut self.runner else {
             return Verdict::Ended;
@@ -691,15 +804,14 @@ impl<S: Answering> Interim<S> {
             if native != target || !resolve(self, target) {
                 return Verdict::Dropped;
             }
-            return self.run_reader(
-                Event::Native {
-                    target,
-                    kind,
-                    request,
-                    value,
-                },
-                self.input_slots.companion_secure,
-            );
+            let event = Event::Native {
+                target,
+                kind,
+                request,
+                value,
+            };
+            let private = self.input_slots.companion_secure || self.delivery_is_private(&event);
+            return self.run_reader(event, private);
         }
         if native != target || !self.native_target(target, kind) || !resolve(self, target) {
             return Verdict::Dropped;
@@ -798,7 +910,7 @@ impl<S: Answering> Interim<S> {
     pub(super) fn forget_shown_privacy(&mut self) {
         let stamps = &mut self.replies.as_mut().unwrap().posted_stamps;
         for stamp in &mut stamps.entries {
-            stamp.scope = posted::InputScope::new(stamp.scope.publisher(), false);
+            stamp.scope.forget_privacy();
         }
         stamps.secure = 0;
     }
