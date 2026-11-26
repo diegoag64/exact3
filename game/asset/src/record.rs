@@ -212,6 +212,28 @@ pub enum ReadSeed {
     WrittenWhole,
     /// A record's data checked again at each step of its arrival.
     CheckedEachStep,
+    /// A grid's frame found past its last row.
+    FrameUnchecked,
+    /// A picture a producer keeps as its own written nowhere.
+    OwnSkipped,
+    /// A producer registering the array another producer on its shelf keeps.
+    SecondRegistration,
+    /// A picture kept by several producers written into the first alone.
+    FirstOwnerOnly,
+    /// A picture a producer keeps found as though it were in an array.
+    OwnAsArray,
+    /// Every picture drawn about its rectangle's pivot: a grid's cell and a
+    /// whole picture too.
+    PivotEveryPicture,
+    /// A glyph picture found from each vertex's own place, not its cell's left
+    /// edge.
+    GlyphIndexEachVertex,
+    /// The placeholder sampled as a sprite of the producer's atlas is.
+    PlaceholderSampled,
+    /// A picture kept by more producers than its catalogue row says.
+    KeepersUnchecked,
+    /// A frame warned of before its picture has arrived.
+    WarnUnarrived,
 }
 
 /// The seed a read runs with: none, outside a development build.

@@ -61,6 +61,10 @@ fn assets(tag: &str, repaint: bool, cut: &str) -> PathBuf {
     );
     std::fs::create_dir_all(dir.join("art")).expect("art/");
     std::fs::copy(from.join("manifest"), dir.join("manifest")).expect("the manifest");
+    for file in std::fs::read_dir(from.join("art")).expect("art/") {
+        let name = file.expect("a file").file_name();
+        std::fs::copy(from.join("art").join(&name), dir.join("art").join(&name)).expect("a file");
+    }
     let pixels: Vec<u8> = (0..64 * 16 * 4)
         .map(|i| [i as u8, 255][(i % 4 == 3) as usize])
         .collect();
@@ -155,7 +159,9 @@ fn each_hostile_record_is_refused_with_its_code_and_the_game_does_not_start() {
     for (case, code) in hostile::CASES {
         let refused = run(cases.join(case), 8, None).expect_err(case);
         assert!(refused.contains(code), "{case}: {refused}");
-        let named = !cfg!(debug_assertions) || refused.contains("assets/art/keeper.png");
+        // A record's refusal names its file; a catalogue's names none.
+        let record = !["rect", "place"].contains(&case);
+        let named = !cfg!(debug_assertions) || !record || refused.contains("assets/art/keeper.png");
         assert!(named, "{case} names its file: {refused}");
     }
 }
@@ -171,44 +177,67 @@ fn seeded_a_digest_not_checked_starts_the_game_on_another_records_bytes() {
     assert!(run(cases.join("digest"), 8, Some(Seed::DigestUnchecked)).is_ok());
 }
 
-/// The bytes of the keeper's rows (a row is 256 bytes) a frame writes into its
-/// layer; the atlas's own texture is written with rows of 16.
-fn written(frame: &exact_gpu_device::Frame) -> u32 {
-    let bytes = |c: &Gpu| match c {
-        Gpu::WriteTexture(_, _, bytes, 256, _) => bytes.length,
-        _ => 0,
-    };
-    frame.commands.iter().map(bytes).sum()
+/// The arrays a host's device holds: each created with layers, and its bytes.
+#[derive(Default)]
+struct Arrays(Vec<(exact_gpu_device::Handle<exact_gpu_device::Texture>, u32)>);
+
+impl Arrays {
+    /// The bytes of rows a frame writes into arrays (pictures of `start` and
+    /// what the producers keep), noting each array it makes.
+    fn written(&mut self, frame: &exact_gpu_device::Frame) -> u32 {
+        let mut written = 0;
+        for c in &frame.commands {
+            match c {
+                Gpu::CreateTexture(h, d) if d.layers > 0 => {
+                    let bytes = d.size.width * d.size.height * 4 * d.layers;
+                    self.0.push((*h, bytes));
+                }
+                Gpu::WriteTexture(h, _, bytes, _, _) if self.0.iter().any(|a| a.0 == *h) => {
+                    written += bytes.length;
+                }
+                _ => {}
+            }
+        }
+        written
+    }
 }
 
-/// Arrival under a bound of a quarter of the picture: each step writes the
-/// bound into the producer and its upload the bound to the device, no frame is
-/// drawn meanwhile, and the step after the last upload ends arrival. The first
-/// frame writes no row of the keeper: the device holds them all. A steady view
-/// wants nothing.
+/// The bytes of every picture of `start` a bake placed, as the catalogue says.
+fn start_bytes(out: &Path) -> u32 {
+    let bytes = std::fs::read(out.join("catalogue")).expect("a catalogue");
+    let c = exact_game_asset::Catalogue::read(&bytes).expect("it reads");
+    let entries = (0..c.len()).filter_map(|i| c.entry(i));
+    entries.map(|e| e.size[0] * e.size[1] * 4).sum()
+}
+
+/// Arrival under a bound of a quarter of the keeper's sheet: no upload writes
+/// more than the bound, together they write every picture of `start`, no frame
+/// is drawn meanwhile, and the step after the last upload ends arrival. The
+/// first frame writes no row: the device holds them all. A steady view wants
+/// nothing.
 #[test]
 fn arrival_is_bounded_a_step_and_an_upload_and_the_first_frame_writes_no_row() {
     let out = baked("bounded", false, "grid 4 1\n", Seeds::default());
+    let whole = start_bytes(&out);
     let mut session = window(out).start.session(None).expect("a session");
     session.attach(VIEW, [64.0, 64.0], 1.0).expect("a view");
     session.layer_bound(1024).expect("a bound");
-    let mut uploads = vec![];
+    let (mut uploads, mut arrays) = (vec![], Arrays::default());
     while !session.arrived() {
         let refused = session.frame(VIEW, 1.0).expect_err("no frame before start");
         assert_eq!(refused.code(), "E0171");
         session.advance(0).expect("a step");
-        uploads.push(written(&session.upload().expect("an upload")));
+        uploads.push(arrays.written(&session.upload().expect("an upload")));
     }
-    assert_eq!(
-        uploads,
-        [1024, 1024, 1024, 1024, 0],
-        "an upload writes the bound"
-    );
+    assert!(uploads.iter().all(|u| *u <= 1024), "{uploads:?}");
+    assert_eq!(uploads.iter().sum::<u32>(), whole, "{uploads:?}");
+    assert_eq!(uploads.last(), Some(&0), "the step after the last ends it");
+    assert!(uploads.len() as u32 > whole / 1024, "{uploads:?}");
     let mut frames = vec![];
     for _ in 0..4 {
-        frames.push(written(&session.frame(VIEW, 1.0).expect("a frame").0));
+        frames.push(arrays.written(&session.frame(VIEW, 1.0).expect("a frame").0));
     }
-    assert_eq!(frames, [0; 4], "the device holds the keeper before a frame");
+    assert_eq!(frames, [0; 4], "the device holds start before a frame");
     assert!(
         !session.wants_frame(VIEW).expect("a view"),
         "a steady view wants nothing"
@@ -331,7 +360,7 @@ fn first_shown(seed: Option<Seed>) -> (bool, bool) {
     let report = session.report(VIEW, 1.0).expect("a report");
     let tints: Vec<_> = report.seen.iter().map(|s| s.placed.tint).collect();
     let magenta = tints.iter().any(|t| t[..3] == [255, 0, 255]);
-    (tints.len() == 1 && !magenta, magenta)
+    (!tints.is_empty() && !magenta, magenta)
 }
 
 #[test]
@@ -346,9 +375,10 @@ fn seeded_a_frame_shown_before_start_has_arrived_keeps_the_placeholder() {
 }
 
 /// A device rebuilt once `start` has arrived, under a bound of a quarter of the
-/// keeper's sheet: whether the session arrives again, and the bytes of rows each
-/// upload writes until it has; no frame is drawn meanwhile.
-fn rearrived(seed: Option<Seed>) -> (bool, Vec<u32>) {
+/// keeper's sheet: whether the session arrives again, the bytes of rows each
+/// upload writes into arrays until it has, and the bytes of the arrays the
+/// rebuilt device holds; no frame is drawn meanwhile.
+fn rearrived(seed: Option<Seed>) -> (bool, Vec<u32>, u32) {
     let out = baked(
         &format!("rearrived-{seed:?}"),
         false,
@@ -362,25 +392,28 @@ fn rearrived(seed: Option<Seed>) -> (bool, Vec<u32>) {
     session.frame(VIEW, 1.0).expect("a frame");
     session.rebuild(2).expect("a rebuild");
     let closed = !session.arrived();
-    let mut uploads = vec![];
-    while !session.arrived() && uploads.len() < 64 {
+    let (mut uploads, mut arrays) = (vec![], Arrays::default());
+    while !session.arrived() && uploads.len() < 256 {
         let refused = session
             .frame(VIEW, 1.0)
             .expect_err("no frame while it arrives");
         assert_eq!(refused.code(), "E0171");
         session.advance(0).expect("a step");
-        uploads.push(written(&session.upload().expect("an upload")));
+        uploads.push(arrays.written(&session.upload().expect("an upload")));
     }
-    (closed, uploads)
+    (closed, uploads, arrays.0.iter().map(|a| a.1).sum())
 }
 
 #[test]
 fn a_rebuild_once_start_has_arrived_closes_the_gate_until_the_replay_is_written() {
-    let (closed, uploads) = rearrived(None);
+    let (closed, uploads, held) = rearrived(None);
     assert!(closed, "the rebuild leaves the gate open");
-    // The replay writes the keeper's whole layer, 64 by 64, a bound an upload; the
-    // step after the last opens the gate and its upload writes nothing.
-    assert_eq!(uploads, [vec![1024; 16], vec![0]].concat());
+    // The replay writes every array whole, each layer of the two arrays and
+    // what the producers keep, at most a bound an upload; the step after the
+    // last opens the gate and its upload writes nothing.
+    assert!(uploads.iter().all(|u| *u <= 1024), "{uploads:?}");
+    assert_eq!(uploads.iter().sum::<u32>(), held, "{uploads:?}");
+    assert_eq!(uploads.last(), Some(&0), "the step after the last opens it");
 }
 
 #[test]
@@ -388,6 +421,6 @@ fn a_rebuild_once_start_has_arrived_closes_the_gate_until_the_replay_is_written(
 fn seeded_a_rebuild_that_leaves_the_gate_open_draws_the_replay_unwritten() {
     assert_eq!(
         rearrived(Some(Seed::RebuildLeavesGateOpen)),
-        (false, vec![])
+        (false, vec![], 0)
     );
 }

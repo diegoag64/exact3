@@ -33,6 +33,8 @@ struct Board {
     /// What the next acquires come to; a device lost there is lost.
     acquires: VecDeque<Presented>,
     pictures: Vec<Vec<u8>>,
+    /// The frame, counted from one, that showed the first picture.
+    first: Option<usize>,
 }
 
 /// The GPU display, every frame that presents read back.
@@ -59,7 +61,9 @@ impl Display for Lossy {
         }
         match shown {
             Shown::Done(Some(picture)) => {
-                self.board.lock().unwrap().pictures.push(picture);
+                let mut board = self.board.lock().unwrap();
+                board.first = board.first.or(Some(board.shows));
+                board.pictures.push(picture);
                 Ok(Shown::Done(None))
             }
             shown => Ok(shown),
@@ -109,9 +113,10 @@ fn world(tag: &str, seed: Option<Seed>, bound: u32) -> Result<(World, Arc<Mutex<
     Ok((world, board))
 }
 
-/// Turns until the world rests.
+/// Turns until the world rests: enough for `start` and a replay of every array
+/// a bound a turn.
 fn settle(world: &mut World, now: &mut Duration) -> Result<(), String> {
-    for _ in 0..60 {
+    for _ in 0..400 {
         *now += Duration::from_nanos(16_666_667);
         if world.turn(*now)? == Next::Wait {
             return Ok(());
@@ -304,16 +309,32 @@ fn seeded_a_device_rebuilt_without_its_layers_replayed_loses_the_keeper() {
 
 /// The pictures a window shows when the device is lost before the frames
 /// `before` are shown and after the frames `after` are, under a quarter of the
-/// keeper's sheet a frame: frames 1 to 4 are `start`'s uploads, 5 the first draw.
-fn losing(seed: Option<Seed>, before: &[usize], after: &[usize]) -> Vec<Vec<u8>> {
-    let tag = format!("losing-{seed:?}-{before:?}-{after:?}");
+/// keeper's sheet a frame, and the frame that showed the first.
+fn losing_at(seed: Option<Seed>, before: &[usize], after: &[usize]) -> (Vec<Vec<u8>>, usize) {
+    // Tests run at once: each bakes into a directory of its own.
+    let test = std::thread::current()
+        .name()
+        .unwrap_or("")
+        .replace("::", "-");
+    let tag = format!("losing-{seed:?}-{before:?}-{after:?}-{test}");
     let (mut world, board) = world(&tag, seed, 1024).unwrap();
     {
         let mut board = board.lock().unwrap();
         (board.before, board.after) = (before.to_vec(), after.to_vec());
     }
     settle(&mut world, &mut { Duration::ZERO }).unwrap();
-    pictures(&board)
+    let first = board.lock().unwrap().first.unwrap_or(0);
+    (pictures(&board), first)
+}
+
+fn losing(seed: Option<Seed>, before: &[usize], after: &[usize]) -> Vec<Vec<u8>> {
+    losing_at(seed, before, after).0
+}
+
+/// The uploads of `start` under a quarter of the keeper's sheet a frame: the
+/// first draw is the frame after them.
+fn uploads() -> usize {
+    losing_at(None, &[], &[]).1 - 1
 }
 
 /// The first picture shown after losses is the settled one, the keeper whole.
@@ -333,7 +354,7 @@ fn whole_after(before: &[usize], after: &[usize]) {
 #[test]
 fn a_device_lost_by_the_upload_that_ends_start_is_written_whole_again() {
     if adapter("a_device_lost_by_the_upload_that_ends_start_is_written_whole_again") {
-        whole_after(&[4], &[]);
+        whole_after(&[uploads()], &[]);
     }
 }
 
@@ -342,15 +363,16 @@ fn a_device_lost_once_start_is_written_and_before_its_first_frame_is_written_who
     if adapter(
         "a_device_lost_once_start_is_written_and_before_its_first_frame_is_written_whole_again",
     ) {
-        whole_after(&[], &[4]);
+        whole_after(&[], &[uploads()]);
     }
 }
 
 #[test]
 fn a_device_lost_on_the_first_draw_is_written_whole_before_a_frame_is_shown() {
     if adapter("a_device_lost_on_the_first_draw_is_written_whole_before_a_frame_is_shown") {
-        whole_after(&[5], &[]);
-        whole_after(&[5, 6], &[]);
+        let draw = uploads() + 1;
+        whole_after(&[draw], &[]);
+        whole_after(&[draw, draw + 1], &[]);
     }
 }
 
@@ -360,7 +382,7 @@ fn a_device_lost_on_the_first_draw_is_written_whole_before_a_frame_is_shown() {
 #[cfg(debug_assertions)]
 fn seeded_a_rebuild_that_leaves_the_gate_open_shows_part_of_start() {
     if adapter("seeded_a_rebuild_that_leaves_the_gate_open_shows_part_of_start") {
-        let shown = losing(Some(Seed::RebuildLeavesGateOpen), &[5], &[]);
+        let shown = losing(Some(Seed::RebuildLeavesGateOpen), &[uploads() + 1], &[]);
         assert!(
             shown.first() != shown.last(),
             "the seed's first frame is whole"

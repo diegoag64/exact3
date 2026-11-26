@@ -115,6 +115,10 @@ pub fn plan(
                 Vec::new(),
             )
         }
+        Err(rects) if seeds.has(Seed::BorderAroundFile) => {
+            let corners = rects.iter().map(|r| [u64::from(r.x), u64::from(r.y)]);
+            ([pad(size[0]), pad(size[1])], corners.collect())
+        }
         Err(rects) => shelves(rects.iter().map(|r| [pad(r.w), pad(r.h)]), layer.into()),
     };
     let [ew, eh] = extent;
@@ -285,7 +289,19 @@ pub fn lay(img: Image, plan: &Plan, seeds: Seeds) -> Result<Laid, Fault> {
             .iter()
             .for_each(|r| bleed(&mut sheet, sw, r, held.as_deref()));
     }
-    for r in &placed {
+    let around_file = seeds.has(Seed::BorderAroundFile) && plan.grid.is_none();
+    let file = Rect {
+        x: b,
+        y: b,
+        w: plan.file[0],
+        h: plan.file[1],
+        ..Rect::default()
+    };
+    let rings = match around_file {
+        true => std::slice::from_ref(&file),
+        false => &placed[..],
+    };
+    for r in rings {
         for dy in 0..r.h + 2 * b {
             for dx in 0..r.w + 2 * b {
                 let ring = dx < b || dy < b || dx >= r.w + b || dy >= r.h + b;

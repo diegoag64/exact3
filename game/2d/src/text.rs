@@ -431,6 +431,15 @@ impl CustomSets for CustomSetsState {
     }
 }
 
+/// The state computed custom sets keep, holding `set`, for a state that
+/// holds them beside sets of its own.
+pub(crate) fn computed_sets(set: GlyphSet) -> Box<dyn CustomSets> {
+    Box::new(CustomSetsState {
+        sets: vec![set],
+        prepared: Vec::new(),
+    })
+}
+
 pub(crate) fn push_custom_set(slot: &mut Option<Box<dyn CustomSets>>, set: GlyphSet) {
     slot.get_or_insert_with(|| Box::new(CustomSetsState::default()))
         .push(set);

@@ -54,6 +54,7 @@ fn pictures(n: u32) -> (Vec<u8>, Vec<(u64, Vec<u8>)>) {
                 origin: [0, 0],
                 size: [SIDE; 2],
                 cells: Cells::Grid([1, 1]),
+                keepers: 0,
             }
         })
         .collect();
@@ -69,6 +70,13 @@ fn facts(tag: &str) -> Vec<u8> {
     let done = bake_dir(&assets, &dir, d.assets, vec![], d.hz, Seeds::default());
     done.unwrap_or_else(|e| panic!("{e:?}"));
     std::fs::read(dir.join("facts")).expect("the facts")
+}
+
+/// Sprites that draw the pictures of the arrays alone: the synthetic catalogue
+/// holds no tile atlas or glyph set for Easel's other producers.
+fn sprites(renderer: &mut exact_game_render_core::Renderer, shelf: &exact_game_asset::Shelf) {
+    let atlas = exact_game_2d::Atlas::flat(4, 1, &[[255; 4]]);
+    renderer.add(exact_game_2d::Sprites::new(atlas).pictures(shelf));
 }
 
 /// Arrives `n` pictures under a bound of one row: the rows decoded, the visits of
@@ -90,9 +98,7 @@ fn work(n: u32, seed: Option<Seed>) -> (u64, u64, usize) {
     session.make(origin).expect("a world");
     let (catalogue, records) = pictures(n);
     let arrive = exact_game_2d::arrive;
-    session
-        .shelve(catalogue, exact_game_easel::pictures, arrive)
-        .expect("shelved");
+    session.shelve(catalogue, sprites, arrive).expect("shelved");
     for (digest, bytes) in records {
         session.record(digest, bytes).expect("a record");
     }

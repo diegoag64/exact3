@@ -1,9 +1,11 @@
 //! Paged tile layers with atlas pictures derived from changed chunks (LLP 1183.000 C1).
 #![forbid(unsafe_code)]
+mod kept;
 mod picture;
 mod query;
 use exact_game_core::{components, Data, PagedMap, PagedResource};
-pub use picture::{chunk_report, ChunkReport, ReportIndex, TileLayer, Tiles};
+pub use kept::PictureTiles;
+pub use picture::{chunk_report, ChunkReport, ReportIndex, TileLayer, TileLook, Tiles};
 pub use query::{Obstacles, TileHit};
 
 pub const SOLID: u8 = 1;

@@ -74,6 +74,7 @@ pub fn entries() -> (Vec<Entry>, Vec<Rect>) {
         origin,
         size: [32, 16],
         cells,
+        keepers: u32::from(place == Place::Own),
     };
     let rects = vec![
         Rect {

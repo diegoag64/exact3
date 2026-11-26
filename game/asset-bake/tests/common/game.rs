@@ -58,7 +58,9 @@ pub fn game(n: usize, changed: Option<usize>) -> Inputs {
         };
         files.push((format!("{path}.import"), settings.into_bytes()));
         let facts: &[&str] = if i % 5 == 0 { &["frames", "size"] } else { &[] };
-        assets.push(declared(&path, 1, facts, 10 + i as u32));
+        // A picture kept whole is its producer's own texture, declared so.
+        let kind = [1, 4][usize::from(i % 4 == 3)];
+        assets.push(declared(&path, kind, facts, 10 + i as u32));
         if i % 10 == 0 {
             let path = format!("sfx/s{i:04}.wav");
             let data: Vec<u8> = (0..64).map(|j| (i + j) as u8).collect();

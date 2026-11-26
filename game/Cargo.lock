@@ -672,6 +672,7 @@ dependencies = [
  "exact-game-render-core",
  "exact-game-replay",
  "exact-game-session",
+ "exact-game-tiles",
  "exact-game-web",
  "exact-game-web-pictures",
  "exact-gpu-device",
@@ -953,6 +954,7 @@ name = "exact-game-tiles"
 version = "0.1.0"
 dependencies = [
  "exact-game-2d",
+ "exact-game-asset",
  "exact-game-collide",
  "exact-game-core",
  "exact-game-physics-kinematic",

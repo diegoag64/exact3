@@ -123,7 +123,127 @@ fn cases() -> Vec<(&'static str, Inputs, Said)> {
             ),
             ("A-fact", "src/assets.rs", 8, Some("frames")),
         ),
+        (
+            "a rectangle's name",
+            inputs(
+                vec![sign(), ("art/sign.png.import", SIGN.to_vec())],
+                vec![declared("art/sign.png#bord", 3, &[], 11)],
+                vec![],
+            ),
+            ("A-rect", "src/assets.rs", 11, Some("board")),
+        ),
+        (
+            "a rectangle of a picture cut by a grid",
+            inputs(
+                vec![sign(), ("art/sign.png.import", b"grid 2 1\n".to_vec())],
+                vec![declared("art/sign.png#board", 3, &[], 12)],
+                vec![],
+            ),
+            ("A-rect", "src/assets.rs", 12, None),
+        ),
+        (
+            "a rectangle's picture",
+            inputs(
+                vec![sign(), ("art/sign.png.import", SIGN.to_vec())],
+                vec![declared("art/sigh.png#board", 3, &[], 13)],
+                vec![],
+            ),
+            ("A-missing", "src/assets.rs", 13, Some("art/sign.png")),
+        ),
+        (
+            "a sprite's picture its producer keeps whole",
+            inputs(
+                vec![
+                    ground(),
+                    ("art/ground.png.import", b"tiles\ngrid 2 1\n".to_vec()),
+                ],
+                vec![declared("art/ground.png", 1, &[], 14)],
+                vec![],
+            ),
+            ("A-kind", "src/assets.rs", 14, None),
+        ),
+        (
+            "a scene's picture its producer keeps whole",
+            inputs(
+                vec![ground(), ("art/ground.png.import", b"glyphs\n".to_vec())],
+                vec![declared("art/ground.png", 4, &[], 15)],
+                vec![scene("art/ground.png", Kind::Picture)],
+            ),
+            ("A-kind", "content/camp.scene", 12, None),
+        ),
+        (
+            "a texture not kept whole",
+            inputs(
+                vec![ground()],
+                vec![declared("art/ground.png", 4, &[], 16)],
+                vec![],
+            ),
+            ("A-kind", "src/assets.rs", 16, None),
+        ),
+        (
+            "a scene's rectangle renamed",
+            inputs(
+                vec![sign(), ("art/sign.png.import", SIGN.to_vec())],
+                vec![],
+                vec![scene("art/sign.png#bord", Kind::Rectangle)],
+            ),
+            ("A-rect", "content/camp.scene", 12, Some("board")),
+        ),
     ]
+}
+
+/// A tile atlas of two cells.
+fn ground() -> (&'static str, Vec<u8>) {
+    ("art/ground.png", picture(8, 4, 4))
+}
+
+/// A sign cut into two named rectangles.
+const SIGN: &[u8] = b"rect \"board\" 0 0 8 4 pivot 4 4\nrect \"post\" 3 4 2 4 pivot 1 4\n";
+
+fn sign() -> (&'static str, Vec<u8>) {
+    ("art/sign.png", picture(8, 8, 3))
+}
+
+#[test]
+fn a_rectangle_declared_by_its_name_bakes_and_its_key_finds_it() {
+    let i = inputs(
+        vec![sign(), ("art/sign.png.import", SIGN.to_vec())],
+        vec![
+            declared("art/sign.png#board", 3, &[], 11),
+            declared("art/sign.png#post", 3, &[], 12),
+        ],
+        vec![],
+    );
+    let baked = bake(&i, &Memo::default(), Seeds::default()).expect("baked");
+    let c = exact_game_asset::Catalogue::read(&baked.catalogue).expect("a catalogue");
+    let post = exact_game_asset::Rectangle::named("art/sign.png#post");
+    let e = c.find(post.picture.0).expect("the sign is baked");
+    let r = c
+        .frame(&e, post.frame())
+        .expect("the post is found by its key");
+    assert_eq!((r.w, r.h, r.pivot), (2, 4, [1, 4]), "{r:?}");
+}
+
+/// A texture declared for a picture its producer keeps whole bakes, as a
+/// picture's row, kept as its producer's own.
+#[test]
+fn a_texture_declared_for_a_picture_kept_whole_bakes() {
+    let i = inputs(
+        vec![
+            ground(),
+            ("art/ground.png.import", b"tiles\ngrid 2 1\n".to_vec()),
+        ],
+        vec![declared("art/ground.png", 4, &[], 14)],
+        vec![],
+    );
+    let baked = bake(&i, &Memo::default(), Seeds::default()).expect("baked");
+    let c = exact_game_asset::Catalogue::read(&baked.catalogue).expect("a catalogue");
+    let ground = exact_game_asset::Texture::named("art/ground.png");
+    let e = c.find(ground.0).expect("the ground is baked");
+    assert_eq!(
+        (e.kind, e.place),
+        (Kind::Picture, exact_game_asset::Place::Own)
+    );
 }
 
 #[test]
@@ -178,6 +298,13 @@ fn seeded_each_name_check_broken_is_refused() {
         Seed::CodeSoundsIgnored,
         Seed::NearestNone,
         Seed::NearestNone,
+        Seed::RectUnchecked,
+        Seed::RectUnchecked,
+        Seed::MissingUnchecked,
+        Seed::WholeUnchecked,
+        Seed::WholeUnchecked,
+        Seed::WholeUnchecked,
+        Seed::RectUnchecked,
     ];
     for ((name, i, (id, file, line, nearest)), seed) in cases().into_iter().zip(seeds) {
         let r = std::panic::catch_unwind(|| refusals(&i, Seeds::seeded(seed))).unwrap_or_default();

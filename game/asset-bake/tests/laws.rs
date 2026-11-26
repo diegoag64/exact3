@@ -173,7 +173,7 @@ fn seeded_a_directory_in_a_record_is_refused() {
 #[test]
 fn law_3_the_outputs_are_pinned_for_another_architecture() {
     let baked = bake(&game(40, None), &Memo::default(), Seeds::default()).expect("baked");
-    assert_eq!(outputs(&baked), 0x0779_02ec_89bd_bab8);
+    assert_eq!(outputs(&baked), 0x05d8_5cc3_e4f3_9da5);
 }
 
 /// Bakes `n` files, repaints one, and bakes again with the first bake's memo:

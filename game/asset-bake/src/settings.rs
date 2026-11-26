@@ -16,10 +16,15 @@ pub struct Settings {
     pub filter: Option<Sampling>,
     /// `tiles` or `glyphs`: the picture is its producer's own texture.
     pub whole: Option<&'static str>,
+    /// `keepers N`: the producers that keep a picture kept whole, each in an
+    /// array of its own; one unless stated.
+    pub keepers: Option<u32>,
     pub group: Option<String>,
 }
 
-pub const SETTINGS: [&str; 6] = ["grid", "rect", "filter", "tiles", "glyphs", "group"];
+pub const SETTINGS: [&str; 7] = [
+    "grid", "rect", "filter", "tiles", "glyphs", "keepers", "group",
+];
 
 /// The game's manifest: a layer's size, the default sampling, the layers each
 /// array holds (by default, every group's at once), the most layers any target
@@ -156,6 +161,7 @@ fn filter(line: &[Tok]) -> Result<Sampling, Fault> {
 pub fn settings(text: &str) -> Result<Settings, Vec<(u32, Fault)>> {
     let mut s = Settings::default();
     let mut faults = Vec::new();
+    let mut keepers = 0;
     for (n, line) in lines(text).map_err(|f| vec![f])? {
         let got = match (&line[0], &line[1..]) {
             (Tok::Word(w), rest) if w == "grid" => {
@@ -189,8 +195,24 @@ pub fn settings(text: &str) -> Result<Settings, Vec<(u32, Fault)>> {
                 s.group = Some(g.clone());
                 Ok(())
             }
+            (Tok::Word(w), rest) if w == "keepers" => args(rest, "keepers N", &[1]).and_then(|a| {
+                let most = exact_game_asset::KEPT.len() as i64;
+                if !(1..=most).contains(&a[0]) {
+                    let fix = format!(
+                        "write a count from 1 to {most}: the arrays a renderer keeps pictures in"
+                    );
+                    return Err(Fault::new(
+                        "A-setting",
+                        format!("`keepers {}` is out of range", a[0]),
+                        &fix,
+                    ));
+                }
+                s.keepers = Some(a[0] as u32);
+                keepers = n;
+                Ok(())
+            }),
             (Tok::Word(w), _) if SETTINGS.contains(&w.as_str()) => {
-                let fix = "see the settings' forms: `grid 4 2`, `rect \"idle\" 0 0 32 48 pivot 16 44`, `filter linear`, `tiles`, `glyphs`, `group \"camp\"`";
+                let fix = "see the settings' forms: `grid 4 2`, `rect \"idle\" 0 0 32 48 pivot 16 44`, `filter linear`, `tiles`, `glyphs`, `keepers 2`, `group \"camp\"`";
                 Err(Fault::new(
                     "A-setting",
                     format!("`{w}` is not written as its form"),
@@ -203,6 +225,12 @@ pub fn settings(text: &str) -> Result<Settings, Vec<(u32, Fault)>> {
         if let Err(f) = got {
             faults.push((n, f));
         }
+    }
+    if s.keepers.is_some() && s.whole.is_none() {
+        let fix = "write `tiles` or `glyphs` beside it, or no `keepers`: a picture in an array is kept once whoever draws it";
+        let message =
+            "`keepers` counts the producers that keep a picture whole, and this one is not".into();
+        faults.push((keepers, Fault::new("A-setting", message, fix)));
     }
     match faults.is_empty() {
         true => Ok(s),

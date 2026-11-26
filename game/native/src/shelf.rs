@@ -5,9 +5,9 @@
 //! development build its file.
 
 use crate::{Seed, Start};
-use exact_game_asset::{Arrival, Facts, Missed, Sampling, Shelf};
+use exact_game_asset::{Arrival, Facts, Missed, Shelf};
 use exact_game_core::{data, Component, Game};
-use exact_game_render_core::{Filter, Renderer};
+use exact_game_render_core::Renderer;
 use exact_game_session::{Origin, Refusal, Session};
 use std::path::Path;
 
@@ -64,12 +64,11 @@ fn named(baked: &Path, refused: String) -> String {
 /// A host that hands the device pixels a platform decoder made of the file,
 /// alpha multiplied in, not the record's: the seed law 2 refuses.
 fn decodes_itself(renderer: &mut Renderer, arrival: &mut Arrival) -> Result<bool, Missed> {
-    arrival.step(&mut |sampling, layer, rect, rows| {
+    arrival.step(&mut |target, rect, rows| {
         let mut rows = rows.to_vec();
         for p in rows.chunks_exact_mut(4) {
             (0..3).for_each(|c| p[c] = (u16::from(p[c]) * u16::from(p[3]) / 255) as u8);
         }
-        let filter = [Filter::Nearest, Filter::Linear][usize::from(sampling == Sampling::Linear)];
-        exact_game_2d::write(renderer, filter, layer, rect, &rows);
+        exact_game_2d::write_rows(renderer, target, rect, &rows);
     })
 }

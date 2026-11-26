@@ -18,7 +18,8 @@
 //! | 30 | 1 | sampling: 0 nearest, 1 linear |
 //! | 31 | 1 | rectangles: 0 a grid, 1 named |
 //! | 32 | 1 | border |
-//! | 33 | 3 | zero |
+//! | 33 | 1 | keepers: the producers that keep it as their own texture, each an array (from 1 to [`KEPT`](crate::KEPT)'s count); zero for any other place |
+//! | 34 | 2 | zero |
 //! | 36 | 4 | layer, among its group's in its array, from zero (`u32::MAX` for its own texture) |
 //! | 40 | 8 | origin in the layer, x and y |
 //! | 48 | 8 | width and height; a sound's samples and channels |
@@ -32,7 +33,7 @@ use crate::record::{ReadSeed, Rect, Refused, Sampling, Seeded, RECT};
 use crate::Kind;
 
 pub const MAGIC: [u8; 4] = *b"EXAC";
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 pub const HEADER: usize = 28;
 pub const ROW: usize = 64;
 
@@ -74,6 +75,9 @@ pub struct Entry {
     /// A picture's width and height; a sound's samples and channels.
     pub size: [u32; 2],
     pub cells: Cells,
+    /// For a picture kept as its producer's own texture, the producers that
+    /// keep it, each in an array of its own; zero for any other.
+    pub keepers: u32,
 }
 
 /// A catalogue, checked whole when read. A picture's layer is its group's own,
@@ -147,6 +151,7 @@ impl<'a> Catalogue<'a> {
             place: place[(row[29] & 3) as usize],
             sampling,
             border: row[32].into(),
+            keepers: row[33].into(),
             layer: words(36),
             origin: [words(40), words(44)],
             size: [words(48), words(52)],
@@ -202,6 +207,43 @@ impl<'a> Catalogue<'a> {
                 }
             }
             _ => None,
+        }
+    }
+
+    /// An entry's rectangle `frame`: by index, or by its name's key where the
+    /// frame carries [`NAMED`](crate::NAMED). None past its last, or for a key
+    /// no rectangle of the entry has.
+    pub fn frame(&self, e: &Entry, frame: u32) -> Option<Rect> {
+        if frame & crate::NAMED == 0 {
+            return self.rect(e, frame);
+        }
+        let Cells::Rects { count, .. } = e.cells else {
+            return None;
+        };
+        let key = frame & !crate::NAMED;
+        (0..count)
+            .filter_map(|i| self.rect(e, i))
+            .find(|r| crate::key(r.name) == key)
+    }
+
+    /// [`frame`](Self::frame) with a grid's last row not compared: the seed
+    /// of the check that a frame past its sheet draws the placeholder.
+    pub(crate) fn unchecked(&self, e: &Entry, frame: u32) -> Option<Rect> {
+        match e.cells {
+            Cells::Grid([cols, rows]) => {
+                let tall = [
+                    e.size[0],
+                    e.size[1] / rows.max(1) * (frame / cols.max(1) + 1),
+                ];
+                cell(
+                    tall,
+                    [cols, frame / cols.max(1) + 1],
+                    e.border,
+                    e.origin,
+                    frame,
+                )
+            }
+            _ => self.frame(e, frame),
         }
     }
 
@@ -267,11 +309,18 @@ fn read(bytes: &[u8], seeds: Seeded) -> Result<Catalogue<'_>, Refused> {
 /// Checks a row, and returns the first rectangle the next row's may start at.
 fn check_row(c: &Catalogue, row: &[u8], next: u64, seeds: Seeded) -> Result<u64, Refused> {
     let w = |at: usize| u32_at(row, at);
-    let (kind, place, sampling, form, border) = (row[28], row[29], row[30], row[31], w(32));
+    let (kind, place, sampling, form) = (row[28], row[29], row[30], row[31]);
+    let (border, keepers) = (row[32], row[33]);
+    if row[34..36] != [0; 2] {
+        return Err(Refused::Field);
+    }
     let ([x, y], [width, height], [a, b]) = ([w(40), w(44)], [w(48), w(52)], [w(56), w(60)]);
     let fields = match kind {
-        1 => place <= 2 && sampling <= 1 && form <= 1 && border <= 255,
-        2 => [place, sampling, form] == [3, 0, 0] && [border, w(36), x, y, b] == [0; 5],
+        1 => place <= 2 && sampling <= 1 && form <= 1,
+        2 => {
+            [place, sampling, form, border, keepers] == [3, 0, 0, 0, 0]
+                && [w(36), x, y, b] == [0; 4]
+        }
         _ => return Err(Refused::Kind),
     };
     if !fields {
@@ -289,18 +338,24 @@ fn check_row(c: &Catalogue, row: &[u8], next: u64, seeds: Seeded) -> Result<u64,
     }
     let unchecked = seeds.has(ReadSeed::PlaceUnchecked);
     let within = |at: u32, n: u32, of: u32| u64::from(at) + u64::from(n) <= u64::from(of);
+    let most = crate::KEPT.len() as u8;
     let placed = match place {
-        2 => [w(36), x, y, border] == [u32::MAX, 0, 0, 0],
+        2 => [w(36), x, y] == [u32::MAX, 0, 0] && border == 0 && (1..=most).contains(&keepers),
         p => {
             let pool = c.pools[p as usize];
-            p == sampling && w(36) < pool && within(x, width, c.layer) && within(y, height, c.layer)
+            p == sampling
+                && keepers == 0
+                && w(36) < pool
+                && within(x, width, c.layer)
+                && within(y, height, c.layer)
         }
     };
     if !placed && !unchecked {
         return Err(Refused::Place);
     }
     if form == 0 {
-        let fits = |n: u32, cells: u32| n.is_multiple_of(cells) && n / cells > 2 * border;
+        let fits =
+            |n: u32, cells: u32| n.is_multiple_of(cells) && n / cells > 2 * u32::from(border);
         return match a > 0 && b > 0 && fits(width, a) && fits(height, b) {
             true => Ok(next),
             false => Err(Refused::Grid),
@@ -350,7 +405,7 @@ pub fn write(layer: u32, pools: [u32; 2], entries: &[Entry], rects: &[Rect]) -> 
             Cells::Sound { rate } => (0, rate, 0),
         };
         out.extend([e.kind as u8, e.place as u8, e.sampling as u8, form]);
-        out.extend([e.border as u8, 0, 0, 0]);
+        out.extend([e.border as u8, e.keepers as u8, 0, 0]);
         let words = [
             e.layer,
             e.origin[0],

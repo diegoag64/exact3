@@ -89,7 +89,13 @@ fn kind_of(path: &str) -> Option<Kind> {
 }
 
 fn kind_name(kind: Kind) -> &'static str {
-    ["", "a picture (`Picture`)", "a sound (`Sound`)"][kind as usize]
+    [
+        "",
+        "a picture (`Picture`)",
+        "a sound (`Sound`)",
+        "a picture's rectangle (`Rectangle`)",
+        "a picture its producer keeps whole (`Texture`)",
+    ][kind as usize]
 }
 
 fn hash(bytes: &[u8]) -> u64 {
@@ -192,7 +198,10 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
             Ok(Ok(s)) => drop(set.insert(target, (s, p.clone()))),
         }
     }
-    let kind = |k: u8| [Kind::Picture, Kind::Sound][(k == 2) as usize];
+    let kind = |k: u8| {
+        let kinds = [Kind::Picture, Kind::Sound, Kind::Rectangle, Kind::Texture];
+        kinds[usize::from(k.clamp(1, 4)) - 1]
+    };
     let names: Vec<Name> = (inputs.declared.iter())
         .map(|a| Name {
             text: &a.path,
@@ -212,7 +221,8 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
     for a in &inputs.declared {
         for f in &a.facts {
             let bit = FACT_NAMES.iter().position(|n| n == f);
-            let fits = |b: usize| (b == 2) == (kind(a.kind) == Kind::Sound) && !a.code;
+            let k = kind(a.kind);
+            let fits = |b: usize| (b == 2) == (k == Kind::Sound) && !a.code && k != Kind::Rectangle;
             let message = match bit {
                 None => format!("`facts({f})` is not a fact"),
                 Some(b) if !fits(b) => {
@@ -227,6 +237,10 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
         }
     }
     for n in names.iter().filter(|n| !n.code) {
+        if n.kind == Kind::Rectangle {
+            refused.extend(rectangle(n, root, &assets, &set, near, seeds));
+            continue;
+        }
         match assets.get(n.text) {
             None if !seeds.has(Seed::MissingUnchecked) => {
                 let message = format!("names `{}`, and there is no such file in {root}", n.text);
@@ -241,7 +255,11 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
                         .at(n.file, n.line),
                 );
             }
-            Some((k, _)) if *k != n.kind && !seeds.has(Seed::KindUnchecked) => {
+            Some((k, _))
+                if *k != n.kind
+                    && !(*k == Kind::Picture && n.kind == Kind::Texture)
+                    && !seeds.has(Seed::KindUnchecked) =>
+            {
                 let message = format!(
                     "declares `{}` {}, and the file is {}",
                     n.text,
@@ -255,6 +273,12 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
                 );
                 refused.push(fault.at(n.file, n.line));
             }
+            Some(_) if !seeds.has(Seed::WholeUnchecked) => {
+                let whole = set.get(n.text).and_then(|(s, _)| s.whole);
+                if let Some(fault) = kept(n, whole) {
+                    refused.push(fault.at(n.file, n.line));
+                }
+            }
             _ => {}
         }
     }
@@ -267,7 +291,12 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
     });
     let mut by_hash: BTreeMap<u64, (&str, String, u32, bool)> = BTreeMap::new();
     let mut pairs = BTreeSet::new();
-    for n in names.iter().map(|n| Name { ..*n }).chain(files) {
+    for n in names
+        .iter()
+        .filter(|n| n.kind != Kind::Rectangle)
+        .map(|n| Name { ..*n })
+        .chain(files)
+    {
         if (n.code && seeds.has(Seed::CodeSoundsIgnored)) || seeds.has(Seed::IdsUnchecked) {
             continue;
         }
@@ -301,7 +330,12 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
     if !refused.is_empty() {
         return Err(refused);
     }
-    let named: BTreeSet<&str> = names.iter().filter(|n| !n.code).map(|n| n.text).collect();
+    let named: BTreeSet<&str> = (names.iter().filter(|n| !n.code))
+        .map(|n| match n.kind {
+            Kind::Rectangle => n.text.rsplit_once('#').map_or(n.text, |(p, _)| p),
+            _ => n.text,
+        })
+        .collect();
     let mut notes: Vec<String> = (assets.keys())
         .filter(|p| !named.contains(*p))
         .map(|p| format!("{}: nothing names this file; it is not written", at(p)))
@@ -451,6 +485,7 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
                 origin: [0, 0],
                 size: [r.len() as u32, r.channels],
                 cells: Cells::Sound { rate: r.rate },
+                keepers: 0,
             },
             (Kind::Picture, Ok(r), _) => {
                 let (place, layer, origin) = match s.whole {
@@ -499,6 +534,10 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
                     origin,
                     size: [r.width, r.height],
                     cells,
+                    keepers: match place {
+                        Place::Own => s.keepers.unwrap_or(1),
+                        _ => 0,
+                    },
                 }
             }
             _ => unreachable!("a record the bake made reads back"),
@@ -558,6 +597,74 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
     })
 }
 
+/// The refusals of a rectangle's declaration, `<picture>#<name>`: a picture
+/// that is not there or not a picture, a name that is no rectangle of it (with
+/// the nearest), and two names of it with one key.
+/// A picture its settings keep whole (`tiles`, `glyphs`) is its producer's own
+/// texture (B4): named by a `Texture`, never by a `Picture` a sprite draws;
+/// and a `Texture` names no other.
+fn kept(n: &Name, whole: Option<&str>) -> Option<Fault> {
+    let (message, fix) = match (n.kind, whole) {
+        (Kind::Picture, Some(w)) => (
+            format!("names `{}` as a picture a sprite draws, and its settings keep it whole (`{w}`) as its producer's own texture", n.text),
+            format!("declare it `Texture` and draw it with `Tiles::of` or `Sprites::glyph_picture`, or take `{w}` out of `{}.import`", n.text),
+        ),
+        (Kind::Texture, None) => (
+            format!("declares `{}` a texture its producer keeps whole, and its settings do not keep it whole", n.text),
+            format!("write `tiles` or `glyphs` in `{}.import`, or declare it `Picture`", n.text),
+        ),
+        _ => return None,
+    };
+    Some(Fault::new("A-kind", message, &fix))
+}
+
+fn rectangle(
+    n: &Name,
+    root: &str,
+    assets: &BTreeMap<&str, (Kind, &[u8])>,
+    set: &BTreeMap<&str, (Settings, String)>,
+    near: impl Fn(&str, &mut dyn Iterator<Item = &str>) -> Option<String>,
+    seeds: Seeds,
+) -> Option<Refusal> {
+    let (path, name) = n.text.rsplit_once('#')?;
+    let fault = match assets.get(path) {
+        None if !seeds.has(Seed::MissingUnchecked) => {
+            let message = format!("names `{path}`, and there is no such file in {root}");
+            Fault::new(
+                "A-missing",
+                message,
+                "add the file, or name one that is there",
+            )
+            .nearest(near(path, &mut assets.keys().copied()))
+        }
+        Some((k, _)) if *k != Kind::Picture && !seeds.has(Seed::KindUnchecked) => {
+            let message = format!("names a rectangle of `{path}`, which is {}", kind_name(*k));
+            Fault::new("A-kind", message, "name a rectangle of a picture")
+        }
+        _ => {
+            let (s, file) = set.get(path).cloned().unwrap_or_default();
+            let names: Vec<&str> = s.rects.iter().map(|r| r.0.as_str()).collect();
+            let key = |t: &str| exact_game_asset::key(fnv1a(t.as_bytes()));
+            let clash = (names.iter()).find(|a| names.iter().any(|b| a != &b && key(a) == key(b)));
+            if let Some(a) = clash.filter(|_| !seeds.has(Seed::IdsUnchecked)) {
+                let message = format!("names `{a}` and another rectangle with one key");
+                let fault = Fault::new("A-collision", message, "rename one of them");
+                return Some(fault.at(file, 0));
+            }
+            if names.contains(&name) || seeds.has(Seed::RectUnchecked) {
+                return None;
+            }
+            let message = match names.is_empty() {
+                true => format!("names the rectangle `{name}` of `{path}`, which names none (its settings beside it cut it by `grid`, or not at all)"),
+                false => format!("names the rectangle `{name}` of `{path}`, which has none of that name"),
+            };
+            let fix = "name one of its `rect` settings, or add `rect \"NAME\" X Y W H` beside it";
+            Fault::new("A-rect", message, fix).nearest(near(name, &mut names.iter().copied()))
+        }
+    };
+    Some(fault.at(n.file, n.line))
+}
+
 /// Decodes one file and makes its record, and gives its file's size.
 fn make(
     kind: Kind,
@@ -575,7 +682,7 @@ fn make(
         )
     };
     match kind {
-        Kind::Sound => {
+        Kind::Sound | Kind::Rectangle | Kind::Texture => {
             let w = wav::decode(bytes).map_err(decode)?;
             Ok((record::write_sound(w.rate, w.channels, &w.samples), [0, 0]))
         }
@@ -678,9 +785,14 @@ fn ledger(
             .expect("an entry");
         let cpu = match kind {
             Kind::Picture => u64::from(e.size[0]) * u64::from(e.size[1]) * 4,
-            Kind::Sound => u64::from(e.size[0]) * 2,
+            Kind::Sound | Kind::Rectangle | Kind::Texture => u64::from(e.size[0]) * 2,
         };
-        let gpu = if e.place == Place::Own { cpu } else { 0 };
+        // A picture kept whole is an array of each producer that keeps it.
+        let keepers = match seeds.has(Seed::KeepersOnce) {
+            true => e.keepers.min(1),
+            false => e.keepers,
+        };
+        let gpu = cpu * u64::from(keepers);
         let group = s.group.clone().unwrap_or("start".into());
         for key in [
             (

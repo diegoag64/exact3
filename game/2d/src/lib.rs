@@ -50,6 +50,7 @@ macro_rules! setters {
 mod font;
 mod layers;
 mod numbers;
+mod pictures;
 mod pixel;
 pub mod refusal;
 mod report;
@@ -60,8 +61,9 @@ mod text;
 
 pub use exact_game_asset::Picture;
 pub use font::{builtin_glyph, builtin_glyph_bitmap, glyph_bitmap, FONT_ATLAS_SIZE, GLYPH_SIZE};
-pub use layers::{arrive, write, MAX_LAYERS};
+pub use layers::{arrive, write, write_rows, MAX_LAYERS};
 pub use numbers::Number;
+pub use pictures::Shown;
 pub use pixel::PixelArt;
 pub use report::{
     describe, describe_text, text_layout_digest, DrawnKind, Reported2d, ReportedText,
@@ -129,9 +131,14 @@ pub enum Region {
         layer: u32,
         rect: [u32; 4],
     },
-    /// Rectangle `frame` of a picture from a file ([`Sprite::of`]), drawn from
-    /// where it arrived (`Sprites::pictures`): until it has, nothing, and in a
-    /// development build the atlas's first cell in magenta.
+    /// Rectangle `frame` of a picture from a file ([`Sprite::of`]): its index,
+    /// or a named rectangle's key ([`Rectangle::frame`](exact_game_asset::Rectangle::frame)).
+    /// It is drawn from where it arrived (`Sprites::pictures`): a named
+    /// rectangle about its own pivot, a grid's cell or a whole picture about
+    /// `Sprite::pivot`. Until it has arrived, for a frame past its picture's
+    /// last, and for a picture a producer keeps as its own texture, it draws
+    /// its placeholder: nothing, and in a development build a rectangle of
+    /// magenta.
     Picture { picture: Picture, frame: u32 },
 }
 
@@ -179,11 +186,14 @@ impl Sprite {
         }
     }
 
-    /// An opaque, centered, unflipped sprite showing a picture from a file:
-    /// its whole picture, or the first cell of its grid ([`Sprite::frame`]).
-    pub fn of(picture: Picture) -> Sprite {
+    /// An opaque, centered, unflipped sprite showing a picture from a file: its
+    /// first rectangle (its whole, or the first cell of its grid:
+    /// [`Sprite::frame`]), or a named rectangle
+    /// ([`Rectangle`](exact_game_asset::Rectangle)) about the pivot it states.
+    pub fn of(shown: impl Shown) -> Sprite {
+        let (picture, frame) = shown.shown();
         Sprite {
-            region: Region::Picture { picture, frame: 0 },
+            region: Region::Picture { picture, frame },
             ..Sprite::cell(0, Vec2::ONE)
         }
     }
@@ -758,39 +768,6 @@ impl Sprites {
         self.extras_mut().ensure(tag, make)
     }
 
-    /// Asks for `count` layers of `size` pixels sampled by `filter`, for pictures a
-    /// host writes after start ([`write`]) and sprites show ([`Sprite::in_layer`]).
-    /// A producer that asks for none binds no array; asking again replaces the ask.
-    ///
-    /// # Panics
-    /// When `count` is zero or past [`MAX_LAYERS`], or a side of `size` is zero.
-    pub fn layers(mut self, filter: Filter, count: u32, size: [u32; 2]) -> Self {
-        let arrays = self
-            .layers
-            .get_or_insert_with(|| Box::new(layers::Arrays([None, None], None)));
-        arrays.ask(filter, layers::Layers::new(count, size));
-        self
-    }
-
-    /// Draws pictures from files by handle ([`Sprite::of`]) from where `shelf`
-    /// places them: asks for the layers its catalogue states, and resolves each
-    /// picture's rectangle through it. A sprite of a picture that has not
-    /// arrived draws nothing (a development build, the atlas's first cell in
-    /// magenta). A game that names no picture calls none of it.
-    pub fn pictures(mut self, shelf: &exact_game_asset::Shelf) -> Self {
-        let (side, pools) = shelf.arrays().unwrap_or((0, [0, 0]));
-        for (filter, count) in [(Filter::Nearest, pools[0]), (Filter::Linear, pools[1])] {
-            if count > 0 {
-                self = self.layers(filter, count, [side, side]);
-            }
-        }
-        let arrays = self
-            .layers
-            .get_or_insert_with(|| Box::new(layers::Arrays([None, None], None)));
-        arrays.shelve(shelf.clone());
-        self
-    }
-
     /// Adds the shape looks and distance shader to this ordered stream.
     pub fn shapes(mut self) -> Self {
         self.ensure_kind(KindTag::Shapes, || Box::new(shapes::ShapesState));
@@ -1084,7 +1061,7 @@ impl SyncState<'_> {
         if !self.fault(Fault2d::SkipRefusals) {
             opaque_alpha("Sprite tint", s.blend, s.tint[3]);
         }
-        let (region, pivot, flip) = if self.fault(Fault2d::IgnoreFlipPivotRegion) {
+        let (region, mut pivot, flip) = if self.fault(Fault2d::IgnoreFlipPivotRegion) {
             (Region::Cell(0), Vec2::new(0.5, 0.5), [false, false])
         } else {
             (s.region, s.pivot, s.flip)
@@ -1093,7 +1070,7 @@ impl SyncState<'_> {
         // picture's is placed where it arrived, and draws nothing until it has.
         let (uv, sample, picture) = match (region, self.layers) {
             (Region::Layer { .. } | Region::Picture { .. }, Some(layers)) => {
-                match layers.place(region, flip) {
+                match layers.place(region, flip, &mut pivot) {
                     Some(placed) => placed,
                     #[cfg(debug_assertions)]
                     None => return self.unarrived(out, owner, part, s, offset, y, extra, extras),
@@ -1138,8 +1115,8 @@ impl SyncState<'_> {
         Some(payload)
     }
 
-    /// A sprite of a picture that has not arrived, in a development build: the
-    /// atlas's first cell in magenta.
+    /// A sprite of a picture that has not arrived, in a development build: a
+    /// rectangle of magenta, whatever texture the producer samples.
     #[allow(clippy::too_many_arguments)]
     #[cfg(debug_assertions)]
     #[cold]
@@ -1155,7 +1132,7 @@ impl SyncState<'_> {
         extras: Option<&dyn Extras>,
     ) -> Option<PayloadId> {
         let marked = Sprite {
-            region: Region::Cell(0),
+            region: layers::PLACEHOLDER,
             tint: [255, 0, 255, s.tint[3]],
             ..s.clone()
         };

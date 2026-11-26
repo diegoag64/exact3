@@ -4,7 +4,10 @@
 // own decode of the picture is refused; a save loaded after ticks gives the window's
 // hash; a device lost while a record is on its way is recovered before the first
 // frame; each record a host must refuse stops the page's start with its code, and a
-// development page that takes a record whatever its digest (the seed) is caught.
+// development page that takes a record whatever its digest (the seed) is caught; and
+// a bake whose tile atlas lost cells starts and draws the ground's other tiles as the
+// placeholder, as a development window does, and draws it, read from the canvas's
+// pixels, once a save made with the whole bake is loaded.
 // `bun game/fixtures/easel/web/check.mjs [--toolchain nightly|stable|development]`.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -18,7 +21,7 @@ import { Steps, limits } from '../../../web/tests/steps.mjs';
 
 const TICKS = 24, sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const BUILDS = { nightly: [], stable: ['--toolchain', 'stable'], development: ['--development'] };
-const CASES = { digest: 'E0835', truncated: 'E0835', absent: 'E0837', version: 'E0823', bytes: 'E0836', border: 'E0836', grid: 'E0836' };
+const CASES = { digest: 'E0835', truncated: 'E0835', absent: 'E0837', version: 'E0823', bytes: 'E0836', border: 'E0836', grid: 'E0836', rect: 'E0829', place: 'E0832' };
 // Served before the worker: it loses the device as `spec` says. `fetch`: as the
 // first record is fetched, answering that fetch late, so the loss lands while the
 // record is on its way. `bound`: arrival's bytes a step, where the page can set it
@@ -96,6 +99,28 @@ async function redraw(page) {
     try { return await call(page, 'draw', 1); } catch (error) { if (tries === 20 || !/device lost/.test(error)) throw error; }
   }
 }
+/**
+ * The canvas's pixels, as shown: for each of the ground's eight tiles (a unit
+ * each, from four units left of the middle, the row six units down in a view
+ * fourteen units tall), the nine about its middle; and one where nothing is drawn.
+ */
+async function groundPixels(page) {
+  const png = await page.locator('canvas').screenshot();
+  return page.evaluate(async b64 => {
+    const blob = await (await fetch(`data:image/png;base64,${b64}`)).blob();
+    const bitmap = await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+    const { width, height } = bitmap, canvas = new OffscreenCanvas(width, height), g = canvas.getContext('2d');
+    g.drawImage(bitmap, 0, 0);
+    const at = (x, y) => [...g.getImageData(Math.floor(x), Math.floor(y), 1, 1).data];
+    const unit = height / 14, cells = [];
+    for (let x = -4; x < 4; x++) {
+      const [cx, cy] = [width / 2 + (x + 0.5) * unit, height / 2 + 5.5 * unit], nine = [];
+      for (const dy of [-1, 0, 1]) for (const dx of [-1, 0, 1]) nine.push(at(cx + dx, cy + dy));
+      cells.push(nine);
+    }
+    return { cells, empty: at(width - 3, height - 3) };
+  }, png.toString('base64'));
+}
 /** Each case started on the page served at `origin`: what its start came to. */
 async function starts(browser, origin) {
   const came = {};
@@ -171,7 +196,47 @@ try {
       caught = (await starts(browser, `http://127.0.0.1:${seeded.port}`)).digest;
       assert.equal(caught, 'started', `${profile}: the seed DigestUnchecked did not start the page on another record's bytes, so the digest check is not what refuses it: ${caught}`);
     }
-    return { frames: shown, hash: world.hash, loaded: loaded.hash, recovered, refused, seed: caught };
+    return { frames: shown, hash: world.hash, loaded: loaded.hash, recovered, refused, seed: caught, size, first };
+  });
+  const shrunk = await steps.group(`${profile}.shrunk`, async () => {
+    const { size, first } = result;
+    // A save made with the whole bake, for the shrunk one to load.
+    const whole = await browser.newPage();
+    await whole.goto(`${origin}/index.html?held`);
+    await whole.evaluate(() => window.game);
+    await call(whole, 'advance', 3);
+    const save = await call(whole, 'save');
+    await whole.close();
+    // A tile past a sheet baked again smaller (law 9): the page starts and draws the
+    // placeholder, its uploads and first frame the window's for the same bake; and
+    // once the save is loaded, the canvas holds the placeholder where those tiles are.
+    answer = 'shrunk';
+    const small = await browser.newPage();
+    await small.goto(`${origin}/index.html?held`);
+    const smallStart = await small.evaluate(() => window.game.then(() => 'started', e => String(e)));
+    const smallShown = smallStart === 'started' ? await small.evaluate(() => ['uploads', 'first'].map(k => document.querySelector('canvas').dataset[k])) : ['', ''];
+    let tiles = null;
+    if (smallStart === 'started') {
+      await call(small, 'load', save);
+      await call(small, 'draw', 1);
+      tiles = await groundPixels(small);
+    }
+    await small.close();
+    answer = null;
+    assert.equal(smallStart, 'started', `${profile}: a tile past a sheet baked again smaller stopped the page: ${smallStart}`);
+    // The ground's tiles 1 to 4, twice: the shrunk sheet has cells for 1 and 2. A
+    // development page draws the others magenta; a delivery, nothing.
+    const marked = profile === 'development' ? [255, 0, 255, 255] : tiles.empty;
+    const past = tiles.cells.filter((_, x) => x % 4 >= 2), within = tiles.cells.filter((_, x) => x % 4 < 2);
+    assert(past.flat().every(p => p.join() === marked.join()), `${profile}: a loaded tile past the sheet is not the placeholder: ${JSON.stringify({ past, marked })}`);
+    assert(within.flat().every(p => p.join() !== marked.join() && p.join() !== tiles.empty.join()), `${profile}: a loaded tile within the sheet is not drawn: ${JSON.stringify(within)}`);
+    // The window is a development build, whose placeholder is marked: its frames are a
+    // development page's, and a delivery's uploads.
+    const smallWindow = await windowFrames(join(cases, 'shrunk'), size.size, size.ratio), smallFrames = [...smallShown[0].split(','), smallShown[1]];
+    const compared = profile === 'development' ? smallFrames.length : smallFrames.length - 1;
+    assert.deepEqual(smallWindow.frames.slice(0, compared), smallFrames.slice(0, compared), `${profile}: the shrunk bake draws otherwise on the page than in the window`);
+    assert.notDeepEqual(smallFrames.at(-1), first, `${profile}: the shrunk bake draws what the whole one does`);
+    return smallFrames.at(-1);
   });
   const losses = await steps.group(`${profile}.losses`, async () => {
     // Losses around the moment `start` is whole, each page's first frame shown read
@@ -197,7 +262,7 @@ try {
     return { around: Object.keys(around), steps: reference.steps, gate };
   });
   await steps.close(profile);
-  console.log(JSON.stringify({ status: 'PASS', game: 'easel', profile, ...result, losses, elapsedMs: Math.round(performance.now() - started) }));
+  console.log(JSON.stringify({ status: 'PASS', game: 'easel', profile, ...result, shrunk, losses, elapsedMs: Math.round(performance.now() - started) }));
 } catch (error) {
   console.error(JSON.stringify({ status: 'FAIL', game: 'easel', profile, reason: String(error) }));
   process.exitCode = 1;

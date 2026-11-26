@@ -5,7 +5,7 @@
 
 use exact_game_asset::catalogue::{self, Cells, Entry, Place};
 use exact_game_asset::record::{self, Cut, ReadSeed, Rect, Sampling};
-use exact_game_asset::{Arrival, Kind, Placed, Refused, Shelf, START};
+use exact_game_asset::{Arrival, Kind, Placed, Refused, Shelf, Target, START};
 use exact_game_core::data::Hasher;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -75,6 +75,7 @@ fn pictures(n: u32) -> (Vec<u8>, Vec<(u64, Vec<u8>)>) {
                 origin: [0, 0],
                 size: [SIDE; 2],
                 cells: Cells::Grid([2, 2]),
+                keepers: 0,
             }
         })
         .collect();
@@ -87,7 +88,10 @@ fn pictures(n: u32) -> (Vec<u8>, Vec<(u64, Vec<u8>)>) {
 struct Layers(Vec<Vec<u8>>, Vec<usize>);
 
 impl Layers {
-    fn write(&mut self, _: Sampling, layer: u32, [x, y, w, h]: [u32; 4], rows: &[u8]) {
+    fn write(&mut self, target: Target, [x, y, w, h]: [u32; 4], rows: &[u8]) {
+        let Target::Array(_, layer) = target else {
+            panic!("a picture of an array written as a producer's own")
+        };
         let pitch = w as usize * 4;
         for (r, from) in rows.chunks_exact(pitch).enumerate().take(h as usize) {
             let at = ((y as usize + r) * SIDE as usize + x as usize) * 4;
@@ -102,7 +106,7 @@ fn arrive(arrival: &mut Arrival, layers: &mut Layers) -> Result<(), Refused> {
     for _ in 0..10_000 {
         layers.1.push(0);
         if arrival
-            .step(&mut |s, l, r, b| layers.write(s, l, r, b))
+            .step(&mut |t, r, b| layers.write(t, r, b))
             .map_err(|e| e.0)?
         {
             return Ok(());
@@ -209,7 +213,7 @@ fn arrival_work_is_its_rows_and_a_steady_step_does_none() {
         );
         layers.1.reserve(10_000);
         arrival
-            .step(&mut |s, l, r, b| layers.write(s, l, r, b))
+            .step(&mut |t, r, b| layers.write(t, r, b))
             .expect("a step");
         let before = ALLOCATED.with(Cell::get);
         arrive(&mut arrival, &mut layers).expect("arrives");
@@ -219,7 +223,7 @@ fn arrival_work_is_its_rows_and_a_steady_step_does_none() {
         let rows = arrival.rows;
         for _ in 0..8 {
             assert!(arrival
-                .step(&mut |_, _, _, _| panic!("a write"))
+                .step(&mut |_, _, _| panic!("a write"))
                 .expect("steady"));
         }
         assert_eq!(arrival.rows, rows, "a steady step decodes nothing");
@@ -312,7 +316,7 @@ fn a_record_that_does_not_arrive_is_named_and_nothing_arrives() {
     let (digest, bytes) = records[1].clone();
     arrival.record(digest, bytes).expect("the second record");
     let mut layers = Layers(vec![vec![0; (SIDE * SIDE * 4) as usize]; 3], vec![0]);
-    let done = arrival.step(&mut |s, l, r, b| layers.write(s, l, r, b));
+    let done = arrival.step(&mut |t, r, b| layers.write(t, r, b));
     assert_eq!(done, Ok(false), "the first record has not come");
     assert_eq!((arrival.missing(), layers.1[0]), (Some(1000), 0));
     assert!(shelf.find(1001, 0).is_none());
@@ -349,6 +353,7 @@ fn shared(
         origin: [0, 0],
         size: [SIDE; 2],
         cells: Cells::Rects { first: 0, count: 2 },
+        keepers: 0,
     };
     let moved = named.map(|r| Rect { x: r.x + 24, ..r });
     let at = Entry {

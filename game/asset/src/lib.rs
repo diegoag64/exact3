@@ -23,7 +23,7 @@ pub mod catalogue;
 mod facts;
 pub mod record;
 
-pub use arrival::{Arrival, Found, Missed, Placed, Shelf, START};
+pub use arrival::{Arrival, Found, Missed, Owned, Placed, Shelf, Target, KEPT, START};
 pub use catalogue::{Catalogue, Cells, Entry, Place};
 pub use facts::{resolve, Fact, Facts, FACT_NAMES};
 pub use record::{Rect, Refused, Sampling};
@@ -71,6 +71,80 @@ impl Picture {
     }
 }
 
+/// A picture its producer keeps whole as its own texture (LLP 1183.006 B4): a
+/// tile atlas or a glyph set's image, baked with `tiles` or `glyphs` beside it.
+/// A sprite does not draw it: the bake refuses a [`Picture`] that names such a
+/// file, and a `Texture` that names any other, each with its file and line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Texture(pub u64);
+
+impl Texture {
+    pub const fn named(path: &str) -> Texture {
+        Texture(fnv1a(path.as_bytes()))
+    }
+}
+
+/// A named rectangle of a picture (LLP 1183.006 B3), declared in `assets!` as
+/// its picture's path, `#` and its name:
+///
+/// ```ignore
+/// assets! {
+///     pub SIGN_BOARD: Rectangle = "art/sign.png#board";
+/// }
+/// ```
+///
+/// The bake refuses a name that is no rectangle of its picture, naming the
+/// nearest. At run time it is its picture's handle and its name's key, never a
+/// string; a producer finds the rectangle by the key in the catalogue.
+///
+/// It is data a game's Rust holds: a component or a table's row may hold one,
+/// and a save keeps the picture's handle and the key. Scene and table text do
+/// not name one as `path#name`: a handle written there is a picture's or a
+/// sound's. A rectangle renamed is a missing one: the bake refuses a
+/// declaration that names the old name, and a saved one draws its
+/// placeholder, with a development warning naming its picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Data)]
+#[data(name = "exact.asset.rectangle")]
+pub struct Rectangle {
+    pub picture: Picture,
+    pub key: u32,
+}
+
+/// The bit a frame that names a rectangle by its key carries ([`Rectangle::frame`]).
+pub const NAMED: u32 = 1 << 31;
+
+/// A rectangle name's key: the low 31 bits of its hash. The bake refuses two
+/// names of one picture with one key.
+pub const fn key(name: u64) -> u32 {
+    name as u32 & !NAMED
+}
+
+impl Rectangle {
+    /// The rectangle `path` names, `<picture path>#<name>`.
+    ///
+    /// # Panics
+    /// Where `path` has no `#` (at compile time, in `assets!`).
+    pub const fn named(path: &str) -> Rectangle {
+        let bytes = path.as_bytes();
+        let mut at = bytes.len();
+        while at > 0 && bytes[at - 1] != b'#' {
+            at -= 1;
+        }
+        assert!(at > 0, "a rectangle is written `<picture path>#<name>`");
+        let (picture, name) = bytes.split_at(at);
+        let (picture, _) = picture.split_at(at - 1);
+        Rectangle {
+            picture: Picture(fnv1a(picture)),
+            key: key(fnv1a(name)),
+        }
+    }
+
+    /// The frame a sprite shows it by: its key, with [`NAMED`] set.
+    pub const fn frame(self) -> u32 {
+        NAMED | self.key
+    }
+}
+
 impl Sound {
     pub const fn named(path: &str) -> Sound {
         Sound(fnv1a(path.as_bytes()))
@@ -99,6 +173,11 @@ impl RollKey for Sound {
 pub enum Kind {
     Picture = 1,
     Sound = 2,
+    /// A named rectangle of a picture: a declaration's kind, never a row's.
+    Rectangle = 3,
+    /// A picture a producer keeps as its own texture: a declaration's kind,
+    /// never a row's (its row is a picture's).
+    Texture = 4,
 }
 
 /// A handle type `assets!` accepts.
@@ -112,6 +191,14 @@ impl Asset for Picture {
 
 impl Asset for Sound {
     const KIND: Kind = Kind::Sound;
+}
+
+impl Asset for Rectangle {
+    const KIND: Kind = Kind::Rectangle;
+}
+
+impl Asset for Texture {
+    const KIND: Kind = Kind::Texture;
 }
 
 /// Adds this crate's list and the supplied [`Facts`] to a registration: a world

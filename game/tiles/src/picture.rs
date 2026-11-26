@@ -1,11 +1,128 @@
 //! One retained snapshot per layer; only differing chunks rebuild atlas records.
-use crate::{Layer, CHUNK, FLIP_X, FLIP_Y};
+use crate::Layer;
 use exact_game_2d::{Atlas, Blend, Order, Sprite, Sprites};
 use exact_game_core::{data::OrderedMap, math::Vec2, Owner};
 use exact_game_render_core::{
     Changes, Pass, Producer, Records, Registrar, Reported, Role, Seen, ViewMath,
 };
 
+/// The body of a tile producer's sync: the layers of look `$look` (mapped by
+/// `$tiles` to their [`TileLayer`]) drawn by `$s`, each tile's sprite `$sprite`
+/// of its cell `$tile`. Written once and expanded in each producer, so the
+/// computed atlas's tiles compile as they did.
+macro_rules! sync_layers {
+    ($s:expr, $changes:ident, $out:ident, $look:ty, $tile:ident => $sprite:expr $(, $tiles:path)?) => {
+        for (owner, layer) in $changes.of::<$look>() {
+            $(let layer = layer.map($tiles);)?
+            let before = $s.layers.remove(owner);
+            let Some(layer) = layer else {
+                if let Some(before) = before {
+                    for base in before.slots.values() {
+                        for part in *base..*base + 64 {
+                            if let Some(payload) = $out.record(owner, part).and_then(|r| r.payload) {
+                                $s.reports.0.borrow_mut().remove(&payload);
+                            }
+                            $s.sprites
+                                .sprite_part($out, owner, part, None, exact_game_core::math::Vec2::ZERO, 0.0, 0);
+                        }
+                    }
+                }
+                continue;
+            };
+            let mut changed = Vec::new();
+            let rebuild = before.as_ref().is_none_or(|b| {
+                b.look.layer != layer.layer
+                    || b.look.order != layer.order
+                    || b.look.blend != layer.blend
+            });
+            #[cfg(debug_assertions)]
+            let rebuild = rebuild || $s.rebuild_all;
+            if rebuild {
+                changed.extend(layer.cells.chunks.iter().map(|(key, _)| *key));
+                #[cfg(debug_assertions)]
+                let forget = $s.forget_removed;
+                #[cfg(not(debug_assertions))]
+                let forget = false;
+                if let Some(old) = before.as_ref().filter(|_| !forget) {
+                    changed.extend(
+                        old.slots
+                            .keys()
+                            .filter(|key| layer.cells.chunks.get(key).is_none())
+                            .copied(),
+                    );
+                }
+            } else {
+                layer
+                    .cells
+                    .chunks
+                    .changes(&before.as_ref().unwrap().look.cells.chunks, |key| {
+                        changed.push(key)
+                    });
+            }
+            let mut cache = before.unwrap_or_else(|| $crate::picture::Cached {
+                look: layer.clone(),
+                slots: exact_game_core::data::OrderedMap::new(),
+                next: 0,
+            });
+            for key in changed {
+                let base = match cache.slots.get(&key) {
+                    Some(base) => *base,
+                    None => {
+                        let base = cache.next;
+                        cache.next = base.checked_add(64).expect("E0406");
+                        cache.slots.insert(key, base);
+                        base
+                    }
+                };
+                #[cfg(debug_assertions)]
+                $s.work.set($s.work.get() + 1);
+                let cells = layer.cells.chunks.get(&key);
+                for i in 0..64 {
+                    let cell = cells.map_or($crate::Cell::EMPTY, |cells| cells[i]);
+                    let blend = layer.blend;
+                    #[cfg(debug_assertions)]
+                    let blend = if $s.ignore_blend {
+                        exact_game_2d::Blend::Opaque
+                    } else {
+                        blend
+                    };
+                    let sprite = (cell.tile != 0).then(|| {
+                        let $tile = cell.tile - 1;
+                        $sprite
+                            .layer(layer.layer)
+                            .order(layer.order)
+                            .blend(blend)
+                            .flip([cell.flags & $crate::FLIP_X != 0, cell.flags & $crate::FLIP_Y != 0])
+                    });
+                    let offset = exact_game_core::math::Vec2::new(
+                        (key[0] * $crate::CHUNK) as f32 + (i % 8) as f32 + 0.5,
+                        (key[1] * $crate::CHUNK) as f32 + (i / 8) as f32 + 0.5,
+                    );
+                    if let Some(payload) =
+                        $out.record(owner, base + i as u32).and_then(|r| r.payload)
+                    {
+                        $s.reports.0.borrow_mut().remove(&payload);
+                    }
+                    let payload = $s.sprites.sprite_part(
+                        $out,
+                        owner,
+                        base + i as u32,
+                        sprite.as_ref(),
+                        offset,
+                        $changes.pose(owner).translation.y,
+                        0,
+                    );
+                    if let Some(payload) = payload {
+                        $s.reports.0.borrow_mut().insert(payload, key);
+                    }
+                }
+            }
+            cache.look = layer.clone();
+            $s.layers.insert(owner.clone(), cache);
+        }
+        };
+}
+pub(crate) use sync_layers;
 /// A saved layer's picture. Atlas ids are one-based; zero draws nothing.
 /// Opaque layers discard atlas alpha below one half and write depth elsewhere.
 #[derive(Clone, PartialEq)]
@@ -29,31 +146,31 @@ impl TileLayer {
         }
     }
 }
-struct Cached {
-    look: TileLayer,
-    slots: OrderedMap<[i32; 2], u32>,
-    next: u32,
+pub(crate) struct Cached {
+    pub(crate) look: TileLayer,
+    pub(crate) slots: OrderedMap<[i32; 2], u32>,
+    pub(crate) next: u32,
 }
 /// Draws changed chunks through the 2D atlas producer. An unused game links none of it.
 /// Retained association between drawn payloads and chunk coordinates.
 #[derive(Clone, Default)]
-pub struct ReportIndex(
-    std::rc::Rc<std::cell::RefCell<OrderedMap<exact_game_render_core::PayloadId, [i32; 2]>>>,
-);
+pub struct ReportIndex(pub(crate) Chunks);
+type Chunks =
+    std::rc::Rc<std::cell::RefCell<OrderedMap<exact_game_render_core::PayloadId, [i32; 2]>>>;
 pub struct Tiles {
-    sprites: Sprites,
-    reports: ReportIndex,
-    layers: OrderedMap<Owner, Cached>,
+    pub(crate) sprites: Sprites,
+    pub(crate) reports: ReportIndex,
+    pub(crate) layers: OrderedMap<Owner, Cached>,
     #[cfg(debug_assertions)]
-    work: std::rc::Rc<std::cell::Cell<u64>>,
+    pub(crate) work: std::rc::Rc<std::cell::Cell<u64>>,
     #[cfg(debug_assertions)]
-    rebuild_all: bool,
+    pub(crate) rebuild_all: bool,
     #[cfg(debug_assertions)]
-    forget_removed: bool,
+    pub(crate) forget_removed: bool,
     #[cfg(debug_assertions)]
-    ignore_alpha: bool,
+    pub(crate) ignore_alpha: bool,
     #[cfg(debug_assertions)]
-    ignore_blend: bool,
+    pub(crate) ignore_blend: bool,
 }
 impl Tiles {
     pub fn new(atlas: Atlas) -> Self {
@@ -113,118 +230,34 @@ impl Producer for Tiles {
         self.sprites.register_cutout_for::<TileLayer>(out, "tiles");
     }
     fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
-        for (owner, layer) in changes.of::<TileLayer>() {
-            let before = self.layers.remove(owner);
-            let Some(layer) = layer else {
-                if let Some(before) = before {
-                    for base in before.slots.values() {
-                        for part in *base..*base + 64 {
-                            if let Some(payload) = out.record(owner, part).and_then(|r| r.payload) {
-                                self.reports.0.borrow_mut().remove(&payload);
-                            }
-                            self.sprites
-                                .sprite_part(out, owner, part, None, Vec2::ZERO, 0.0, 0);
-                        }
-                    }
-                }
-                continue;
-            };
-            let mut changed = Vec::new();
-            let rebuild = before.as_ref().is_none_or(|b| {
-                b.look.layer != layer.layer
-                    || b.look.order != layer.order
-                    || b.look.blend != layer.blend
-            });
-            #[cfg(debug_assertions)]
-            let rebuild = rebuild || self.rebuild_all;
-            if rebuild {
-                changed.extend(layer.cells.chunks.iter().map(|(key, _)| *key));
-                #[cfg(debug_assertions)]
-                let forget = self.forget_removed;
-                #[cfg(not(debug_assertions))]
-                let forget = false;
-                if let Some(old) = before.as_ref().filter(|_| !forget) {
-                    changed.extend(
-                        old.slots
-                            .keys()
-                            .filter(|key| layer.cells.chunks.get(key).is_none())
-                            .copied(),
-                    );
-                }
-            } else {
-                layer
-                    .cells
-                    .chunks
-                    .changes(&before.as_ref().unwrap().look.cells.chunks, |key| {
-                        changed.push(key)
-                    });
-            }
-            let mut cache = before.unwrap_or_else(|| Cached {
-                look: layer.clone(),
-                slots: OrderedMap::new(),
-                next: 0,
-            });
-            for key in changed {
-                let base = match cache.slots.get(&key) {
-                    Some(base) => *base,
-                    None => {
-                        let base = cache.next;
-                        cache.next = base.checked_add(64).expect("E0406");
-                        cache.slots.insert(key, base);
-                        base
-                    }
-                };
-                #[cfg(debug_assertions)]
-                self.work.set(self.work.get() + 1);
-                let cells = layer.cells.chunks.get(&key);
-                for i in 0..64 {
-                    let cell = cells.map_or(crate::Cell::EMPTY, |cells| cells[i]);
-                    let blend = layer.blend;
-                    #[cfg(debug_assertions)]
-                    let blend = if self.ignore_blend {
-                        Blend::Opaque
-                    } else {
-                        blend
-                    };
-                    let sprite = (cell.tile != 0).then(|| {
-                        Sprite::cell(cell.tile - 1, Vec2::splat(1.0))
-                            .layer(layer.layer)
-                            .order(layer.order)
-                            .blend(blend)
-                            .flip([cell.flags & FLIP_X != 0, cell.flags & FLIP_Y != 0])
-                    });
-                    let offset = Vec2::new(
-                        (key[0] * CHUNK) as f32 + (i % 8) as f32 + 0.5,
-                        (key[1] * CHUNK) as f32 + (i / 8) as f32 + 0.5,
-                    );
-                    if let Some(payload) =
-                        out.record(owner, base + i as u32).and_then(|r| r.payload)
-                    {
-                        self.reports.0.borrow_mut().remove(&payload);
-                    }
-                    let payload = self.sprites.sprite_part(
-                        out,
-                        owner,
-                        base + i as u32,
-                        sprite.as_ref(),
-                        offset,
-                        changes.pose(owner).translation.y,
-                        0,
-                    );
-                    if let Some(payload) = payload {
-                        self.reports.0.borrow_mut().insert(payload, key);
-                    }
-                }
-            }
-            cache.look = layer.clone();
-            self.layers.insert(owner.clone(), cache);
-        }
+        sync_layers!(self, changes, out, TileLayer, tile => Sprite::cell(tile, Vec2::splat(1.0)));
     }
     fn draw(&self, role: Role, pass: &mut Pass<'_>) {
         self.sprites.draw(role, pass);
     }
     fn report(&self, view: &ViewMath, out: &mut Reported<'_>) {
         self.sprites.report(view, out);
+    }
+}
+/// A look a tiles producer draws: a [`TileLayer`], or a game's own look that
+/// holds one, so a second atlas has a look of its own (one producer draws a look).
+pub trait TileLook: exact_game_core::Look {
+    fn tiles(&self) -> &TileLayer;
+}
+impl TileLook for TileLayer {
+    fn tiles(&self) -> &TileLayer {
+        self
+    }
+}
+impl Tiles {
+    /// Registers the shared atlas pipeline for the looks `L`.
+    pub(crate) fn register_look<L: TileLook>(&mut self, out: &mut Registrar<'_>) {
+        #[cfg(debug_assertions)]
+        if self.ignore_alpha {
+            self.sprites.register_for::<L>(out, "tiles");
+            return;
+        }
+        self.sprites.register_cutout_for::<L>(out, "tiles");
     }
 }
 /// A visible chunk's screen rectangle and tile count, grouped from the renderer's look report.

@@ -28,7 +28,7 @@ use std::fmt;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fault {
     /// `A-missing`, `A-kind`, `A-collision`, `A-setting`, `A-fact`, `A-decode`,
-    /// `A-layout`, `A-budget`, `A-syntax`.
+    /// `A-layout`, `A-budget`, `A-syntax`, `A-rect`.
     pub id: &'static str,
     pub message: String,
     pub nearest: Option<String>,
@@ -175,6 +175,15 @@ pub enum Seed {
     Unlocked,
     /// A temporary file a killed bake left kept.
     LeftoversKept,
+    /// A rectangle's name not looked for among its picture's.
+    RectUnchecked,
+    /// A linear picture's border set around the file alone, its rectangles
+    /// side by side within it.
+    BorderAroundFile,
+    /// A handle's kind not compared with whether its picture is kept whole.
+    WholeUnchecked,
+    /// A picture kept whole charged to the ledger once, whatever its keepers.
+    KeepersOnce,
 }
 
 /// The seed a bake runs with: none, outside a development build.

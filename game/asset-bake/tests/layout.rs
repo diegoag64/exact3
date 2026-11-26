@@ -154,7 +154,7 @@ fn grouped() -> Inputs {
     let declared = vec![
         declared("art/a.png", 1, &[], 1),
         declared("art/b.png", 1, &[], 2),
-        declared("art/tiles.png", 1, &["frames"], 3),
+        declared("art/tiles.png", 4, &["frames"], 3),
         declared("sfx/thud.wav", 2, &["ticks"], 4),
     ];
     inputs(&files, declared)

@@ -38,6 +38,8 @@ pub fn describe(seen: &Seen) -> Option<Reported2d> {
     let meta = seen.record.words[1];
     let kind = match meta & 0xF {
         KIND_SPRITE | layers::KIND_NEAREST | layers::KIND_LINEAR => DrawnKind::Sprite,
+        #[cfg(debug_assertions)]
+        layers::KIND_PLACEHOLDER => DrawnKind::Sprite,
         KIND_DIGIT => DrawnKind::Glyph(font::glyph_char(((meta >> 8) & 0xFF) as u8)?),
         KIND_TEXT => DrawnKind::TextGlyph,
         KIND_CIRCLE | KIND_CIRCLE_AS_BOX => DrawnKind::Circle,
@@ -181,8 +183,13 @@ pub(crate) fn local_bounds<S: Sample>(
         kind,
         KIND_SPRITE | layers::KIND_NEAREST | layers::KIND_LINEAR
     );
+    // A development build's placeholder has a sprite's geometry and no texels.
+    #[cfg(debug_assertions)]
+    let placed = kind == layers::KIND_PLACEHOLDER;
+    #[cfg(not(debug_assertions))]
+    let placed = false;
     let (x0, y0, x1, y1, tint) =
-        if sprite || kind == KIND_DIGIT || kind == KIND_TEXT || kind == KIND_TEXT_META {
+        if sprite || placed || kind == KIND_DIGIT || kind == KIND_TEXT || kind == KIND_TEXT_META {
             let mut tint = colour;
             if sprite {
                 let sample = source.sample(word1, [p[40], p[41], p[42], p[43]]);

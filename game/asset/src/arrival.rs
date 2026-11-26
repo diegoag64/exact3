@@ -1,13 +1,16 @@
 //! Pictures as a host holds them (LLP 1183.006 B6 to B8).
 //!
-//! - **The shelf** ([`Shelf`]): the catalogue and whether the `start` group has
-//!   arrived, shared by the producer that draws pictures by handle and the host
-//!   that writes them. It holds no pixel: the producer keeps a layer's.
+//! - **The shelf** ([`Shelf`]): the catalogue, whether the `start` group has
+//!   arrived, and where each picture kept as its producer's own texture is
+//!   written ([`Owned`]), shared by the producers that draw pictures by handle
+//!   and the host that writes them. It holds no pixel: the producer keeps a
+//!   layer's.
 //! - **Arrival** ([`Arrival`]): each record of the `start` group, given by its
 //!   digest, is checked against it and opened with the reader; then its rows are
 //!   decoded in the catalogue's order, a row at a time, into one staging buffer
-//!   and written into its layer, at most a bound of bytes a step. A record is
-//!   dropped once its rows are written.
+//!   and written into its layer, or into the texture a producer keeps it in, at
+//!   most a bound of bytes a step. A record is dropped once its rows are
+//!   written.
 //!
 //! Where a step's writes are split depends on the records and the bound alone,
 //! never on when a record came: what a host draws first is the same on every host.
@@ -21,9 +24,35 @@ use std::rc::Rc;
 /// The `start` group's hash: a handle is in it unless its settings say otherwise.
 pub const START: u64 = fnv1a(b"start");
 
-/// The catalogue, checked, and whether `start` has arrived; cloned, it is shared.
+/// The catalogue, checked, whether `start` has arrived, and the pictures
+/// producers keep as their own; cloned, it is shared.
 #[derive(Clone, Default)]
-pub struct Shelf(Rc<RefCell<(Vec<u8>, bool)>>);
+pub struct Shelf(Rc<RefCell<Shelved>>);
+
+#[derive(Default)]
+struct Shelved {
+    catalogue: Vec<u8>,
+    arrived: bool,
+    owned: Vec<Owned>,
+    seeds: Seeded,
+}
+
+/// A picture kept as its producer's own texture (a tile atlas, a glyph set):
+/// the array of one layer of `size` pixels its producer registered as `name`,
+/// which the picture fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Owned {
+    pub handle: u64,
+    pub name: &'static str,
+    pub size: [u32; 2],
+}
+
+/// The names of the arrays pictures are kept in, one an array, in the order
+/// producers ask for them ([`Shelf::keep`]): a renderer's arrays have one name
+/// each, and every producer of a renderer shares its shelf.
+pub const KEPT: [&str; 8] = [
+    "kept.0", "kept.1", "kept.2", "kept.3", "kept.4", "kept.5", "kept.6", "kept.7",
+];
 
 /// A picture's rectangle as the catalogue places it: where (an array, or its
 /// producer's own texture), how it is sampled, its layer, and the rectangle in
@@ -44,19 +73,92 @@ impl Shelf {
     /// A layer's side and the nearest and the linear array's layers, once a
     /// catalogue is shelved.
     pub fn arrays(&self) -> Option<(u32, [u32; 2])> {
-        let c = Catalogue::checked(&self.0.borrow().0).map(|c| (c.layer, c.pools));
+        let c = Catalogue::checked(&self.0.borrow().catalogue).map(|c| (c.layer, c.pools));
         c
     }
 
+    /// The catalogue's row of `picture`, whether or not it has arrived: what a
+    /// producer that keeps a picture as its own texture is made from.
+    pub fn entry(&self, picture: u64) -> Option<Entry> {
+        let s = self.0.borrow();
+        Catalogue::checked(&s.catalogue)?.find(picture)
+    }
+
+    /// Names the array a producer keeps `handle`, of `size` pixels, in as its
+    /// own texture: the picture is written into it as it arrives, and into
+    /// every other array a producer keeps it in. A producer asks as it is
+    /// added to a renderer, once for each picture it keeps.
+    ///
+    /// # Panics
+    /// Past [`KEPT`]'s arrays on one shelf; and, in a development build, past
+    /// the keepers the picture's catalogue row states, which the bake's ledger
+    /// counts.
+    pub fn keep(&self, handle: u64, size: [u32; 2]) -> &'static str {
+        let mut s = self.0.borrow_mut();
+        let Some(&name) = KEPT.get(s.owned.len()) else {
+            panic!("more pictures are kept as producers' own textures than there are arrays for them (8): bake tiles drawn together into one atlas, and glyph sets into one picture");
+        };
+        // The producers a game adds are its code, the same in every build: a
+        // development build refuses a keeper the settings do not state.
+        #[cfg(debug_assertions)]
+        {
+            let keepers = Catalogue::checked(&s.catalogue)
+                .and_then(|c| c.find(handle))
+                .map_or(0, |e| e.keepers);
+            let kept = s.owned.iter().filter(|o| o.handle == handle).count() as u32;
+            if kept >= keepers && !s.seeds.has(ReadSeed::KeepersUnchecked) {
+                panic!("the picture {handle:#018x} is kept by more producers than its settings state ({keepers}), each an array the bake's ledger counts: write `keepers {}` beside its `tiles` or `glyphs`", kept + 1);
+            }
+        }
+        s.owned.push(Owned { handle, name, size });
+        name
+    }
+
+    /// Every array a picture is kept in, in the order they were named.
+    pub fn kept(&self) -> Vec<Owned> {
+        self.0.borrow().owned.clone()
+    }
+
+    /// The arrays `handle` is kept in, in the order they were named.
+    pub fn owners(&self, handle: u64) -> Vec<Owned> {
+        let s = self.0.borrow();
+        s.owned
+            .iter()
+            .filter(|o| o.handle == handle)
+            .copied()
+            .collect()
+    }
+
+    /// Whether `seed` is planted: never, outside a development build.
+    #[doc(hidden)]
+    pub fn seeded(&self, seed: ReadSeed) -> bool {
+        self.0.borrow().seeds.has(seed)
+    }
+
+    /// Finding with a check broken.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn seed(&self, seed: ReadSeed) {
+        self.0.borrow_mut().seeds = Seeded(Some(seed));
+    }
+
     /// Rectangle `frame` of `picture` as the catalogue places it, once every
-    /// record of `start` has arrived and been written; none for a picture not
-    /// arrived or not in the catalogue, or a frame past its last.
+    /// record of `start` has arrived and been written: by index, or by a name's
+    /// key ([`Rectangle::frame`](crate::Rectangle::frame)). None for a picture
+    /// not arrived or not in the catalogue, a frame past its last, or a key no
+    /// rectangle of it has: the look then draws its placeholder.
     pub fn find(&self, picture: u64, frame: u32) -> Option<Found> {
         let s = self.0.borrow();
-        let c = Catalogue::checked(&s.0)?;
-        let e = c.find(picture).filter(|e| s.1 && e.group == START)?;
-        let rect = c.rect(&e, frame)?;
-        let (place, sampling, layer) = (e.place, e.sampling, e.layer);
+        let c = Catalogue::checked(&s.catalogue)?;
+        let e = c.find(picture).filter(|e| s.arrived && e.group == START)?;
+        let rect = match s.seeds.has(ReadSeed::FrameUnchecked) {
+            true => c.unchecked(&e, frame),
+            false => c.frame(&e, frame),
+        }?;
+        let (mut place, sampling, layer) = (e.place, e.sampling, e.layer);
+        if s.seeds.has(ReadSeed::OwnAsArray) {
+            place = Place::Nearest;
+        }
         Some(Found {
             place,
             sampling,
@@ -82,9 +184,17 @@ struct Wanted {
     bytes: Option<Vec<u8>>,
 }
 
-/// Where a step writes rows: a picture's sampling, its layer, the rectangle and
-/// its rows.
-pub type Write<'a> = &'a mut dyn FnMut(Sampling, u32, [u32; 4], &[u8]);
+/// Where a step writes rows: a layer of the array a picture's sampling names, or
+/// the array a producer keeps a picture in as its own ([`Owned`]), by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Array(Sampling, u32),
+    Own(&'static str),
+}
+
+/// Where a step writes rows: the target, the rectangle in its pixels, and the
+/// rows.
+pub type Write<'a> = &'a mut dyn FnMut(Target, [u32; 4], &[u8]);
 
 /// A refusal of arrival: why, and the handle whose record it was.
 pub type Missed = (Refused, u64);
@@ -145,12 +255,14 @@ impl Arrival {
         let c = Catalogue::read(&catalogue)?;
         let entries = (0..c.len()).filter_map(|i| c.entry(i));
         let wanted: Vec<Wanted> = entries
-            .filter(|e| e.group == START && e.place <= Place::Linear)
+            .filter(|e| e.group == START && e.place <= Place::Own)
             .map(|entry| Wanted { entry, bytes: None })
             .collect();
         let widest = wanted.iter().map(|w| pitch(&w.entry)).max().unwrap_or(0);
         let staging = staging(&wanted, bound);
-        *shelf.0.borrow_mut() = (catalogue, false);
+        let mut s = shelf.0.borrow_mut();
+        (s.catalogue, s.arrived) = (catalogue, false);
+        drop(s);
         Ok(Arrival {
             shelf: shelf.clone(),
             wanted,
@@ -207,7 +319,7 @@ impl Arrival {
         let p = record::opened(&bytes, Seeded::default()).map_err(refused)?;
         let mut visits = p.data(Seeded::default()).map_err(refused)?;
         let shelf = self.shelf.0.borrow();
-        let c = Catalogue::checked(&shelf.0).ok_or(refused(Refused::Unlike))?;
+        let c = Catalogue::checked(&shelf.catalogue).ok_or(refused(Refused::Unlike))?;
         for &i in &rows {
             let e = &self.wanted[i].entry;
             visits += alike(&c, e, &p, bytes.len()).ok_or((Refused::Unlike, e.handle))?;
@@ -228,9 +340,9 @@ impl Arrival {
     }
 
     /// Writes rows of the records given, in order, until `bound` bytes are
-    /// written or the next record has not come: `write` takes a picture's
-    /// sampling, its layer, the rectangle and its rows. True once every record
-    /// of `start` is written; the shelf then says so.
+    /// written or the next record has not come: `write` takes where they go,
+    /// the rectangle there and its rows. True once every record of `start` is
+    /// written; the shelf then says so.
     pub fn step(&mut self, write: Write<'_>) -> Result<bool, Missed> {
         let whole = self.seeds.has(ReadSeed::WrittenWhole);
         let mut room = [self.bound as usize, usize::MAX][usize::from(whole)];
@@ -242,6 +354,20 @@ impl Arrival {
             if self.seeds.has(ReadSeed::CheckedEachStep) {
                 self.visits += record.data(Seeded::default()).map_err(refused)?;
             }
+            // A picture its producers keep is written into each of their
+            // arrays, and each write counts against the bound.
+            let mut owners = vec![];
+            if e.place == Place::Own {
+                let shelf = self.shelf.0.borrow();
+                owners.extend(shelf.owned.iter().filter(|o| o.handle == e.handle).copied());
+                if shelf.seeds.has(ReadSeed::FirstOwnerOnly) {
+                    owners.truncate(1);
+                }
+                if shelf.seeds.has(ReadSeed::OwnSkipped) {
+                    owners.clear();
+                }
+            }
+            let n = n * owners.len().max(1);
             let rows = (room / n).min((e.size[1] - self.row) as usize) as u32;
             if rows == 0 {
                 if room == self.bound as usize || whole {
@@ -249,8 +375,8 @@ impl Arrival {
                 }
                 break;
             }
-            let staging = &mut self.staging[..rows as usize * n];
-            for (i, out) in staging.chunks_exact_mut(n).enumerate() {
+            let staging = &mut self.staging[..rows as usize * pitch(&e)];
+            for (i, out) in staging.chunks_exact_mut(pitch(&e)).enumerate() {
                 let y = self.row + i as u32;
                 let above = (y > 0).then_some(&self.above[..]);
                 record.row_into(y, above, out).map_err(refused)?;
@@ -259,14 +385,20 @@ impl Arrival {
             }
             self.rows += u64::from(rows);
             let rect = [e.origin[0], e.origin[1] + self.row, e.size[0], rows];
-            write(e.sampling, e.layer, rect, staging);
+            match e.place {
+                // A picture no producer keeps is written nowhere.
+                Place::Own => owners
+                    .iter()
+                    .for_each(|o| write(Target::Own(o.name), rect, staging)),
+                _ => write(Target::Array(e.sampling, e.layer), rect, staging),
+            }
             (room, self.row) = (room - rows as usize * n, self.row + rows);
             if self.row == e.size[1] {
                 (self.wanted[self.at].bytes, self.at, self.row) = (None, self.at + 1, 0);
             }
         }
         let done = self.at == self.wanted.len();
-        self.shelf.0.borrow_mut().1 = done;
+        self.shelf.0.borrow_mut().arrived = done;
         Ok(done)
     }
 }
