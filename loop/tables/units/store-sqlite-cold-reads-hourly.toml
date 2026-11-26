@@ -1,0 +1,9 @@
+check = "cargo test -p exact-store-sqlite --test schema_cost law:: -- --ignored --nocapture --test-threads=1"
+
+gate = false
+
+paths = ["store/collection/tests/reading/sqlite.rs"]
+
+package = "exact-store-sqlite"
+
+reason = "Cold point and scattered reads stay within a page budget over three retained sizes, and the same budget refuses a scan."
