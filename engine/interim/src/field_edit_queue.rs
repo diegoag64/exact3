@@ -1,24 +1,50 @@
 use super::*;
 use exact_scene::{Observed, Phase, Target};
+#[cfg(exact_native)]
+use input_slots::{field_completion, field_completion::Completions, FieldObservation};
 
 #[cfg(exact_native)]
-pub(super) trait FieldProgress {
+pub(super) trait FieldProgress<S: Answering> {
     fn contains(&self, node: u32, generation: u32) -> bool;
     fn applied(&mut self, node: u32, generation: u32);
     fn published(&mut self);
     fn refused(&mut self, revision: u64);
     fn was_refused(&self, revision: u64) -> bool;
+    fn completions(&self) -> Option<&Completions>;
+    fn completions_mut(&mut self) -> Option<&mut Completions>;
+    fn observation(&self) -> Option<FieldObservation<S>>;
+    fn admit_shown(&self, record: Observation, revision: u64, generation: u32) -> Verdict;
+    fn drops_superseded(&self, engine: &Interim<S>, event: &Event) -> bool;
 }
 
 #[cfg(exact_native)]
-#[derive(Default)]
 pub(super) struct BoundFields {
     edits: Vec<u64>,
     refused: Vec<u64>,
+    completions: Option<Box<Completions>>,
 }
 
 #[cfg(exact_native)]
-impl FieldProgress for BoundFields {
+impl BoundFields {
+    pub(super) fn new(completes: bool) -> Self {
+        Self {
+            edits: Vec::new(),
+            refused: Vec::new(),
+            completions: completes.then(Box::default),
+        }
+    }
+}
+
+#[cfg(exact_native)]
+impl<S: Answering> FieldProgress<S> for BoundFields {
+    fn completions(&self) -> Option<&Completions> {
+        self.completions.as_deref()
+    }
+
+    fn completions_mut(&mut self) -> Option<&mut Completions> {
+        self.completions.as_deref_mut()
+    }
+
     fn contains(&self, node: u32, generation: u32) -> bool {
         contains_edit(self.edits.iter(), mount(node, generation))
     }
@@ -41,6 +67,29 @@ impl FieldProgress for BoundFields {
 
     fn was_refused(&self, revision: u64) -> bool {
         self.refused.binary_search(&revision).is_ok()
+    }
+
+    fn observation(&self) -> Option<FieldObservation<S>> {
+        self.completions.as_ref()?;
+        Some(Interim::dispatch_completed_observation)
+    }
+
+    fn admit_shown(&self, record: Observation, revision: u64, generation: u32) -> Verdict {
+        field_completion::admit_shown_field_observation(record, revision, generation)
+    }
+
+    fn drops_superseded(&self, engine: &Interim<S>, event: &Event) -> bool {
+        let Event::Observed { record, .. } = event else {
+            return false;
+        };
+        self.completions.is_some()
+            && field_completion::completed_value(record)
+            && engine.raw_field_generation(record.node) == Some(record.node_generation)
+            && engine.runner.as_ref().is_some_and(|runner| {
+                runner
+                    .handlers_of(record.node)
+                    .contains(&exact_plan::EventKind::Change)
+            })
     }
 }
 
@@ -183,11 +232,14 @@ mod tests {
     }
     #[cfg(exact_native)]
     fn count_applied<const RESCAN: bool>() {
+        fn progress(fields: &mut BoundFields) -> &mut dyn FieldProgress<Declared> {
+            fields
+        }
         for edited in [8, 64] {
-            let mut fields = BoundFields::default();
+            let mut fields = BoundFields::new(false);
             for node in 1..=edited {
-                fields.applied(node, 2);
-                fields.applied(node, 2);
+                progress(&mut fields).applied(node, 2);
+                progress(&mut fields).applied(node, 2);
             }
             assert_eq!(fields.edits.len(), edited as usize);
             let reads = Cell::new(0);
@@ -208,10 +260,10 @@ mod tests {
                 start.elapsed()
             );
             assert_eq!(reads.get(), edited, "one lookup visit per stored edit");
-            assert!(fields.contains(edited, 2));
-            assert!(!fields.contains(edited, 1));
-            fields.published();
-            assert!(!fields.contains(edited, 2));
+            assert!(progress(&mut fields).contains(edited, 2));
+            assert!(!progress(&mut fields).contains(edited, 1));
+            progress(&mut fields).published();
+            assert!(!progress(&mut fields).contains(edited, 2));
         }
     }
 

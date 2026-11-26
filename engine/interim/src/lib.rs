@@ -847,6 +847,8 @@ impl<S: Answering> Interim<S> {
                 input,
                 #[cfg(exact_native)]
                 shown_secure,
+                #[cfg(exact_native)]
+                None,
                 publisher,
             )
         })
@@ -858,10 +860,32 @@ impl<S: Answering> Interim<S> {
         event: Event,
         input: impl FnOnce(&mut Self, Event, bool) -> Verdict,
         #[cfg(exact_native)] shown_secure: bool,
+        #[cfg(exact_native)] companion: Option<&dyn CompanionInput<S>>,
         publisher: Publisher,
     ) -> Verdict {
         if matches!(event, Event::Clock { .. } | Event::Scroll { .. }) {
             return input(self, event, false);
+        }
+        #[cfg(exact_native)]
+        let mut legacy_generation = 0;
+        #[cfg(exact_native)]
+        if matches!(event, Event::Observed { .. }) {
+            if let Some(observe) = self
+                .input_slots
+                .fields
+                .as_ref()
+                .and_then(|fields| fields.observation())
+            {
+                if let Some(verdict) = observe(
+                    self,
+                    &event,
+                    shown_secure,
+                    companion,
+                    &mut legacy_generation,
+                ) {
+                    return verdict;
+                }
+            }
         }
         #[cfg(exact_native)]
         let shown_secure = shown_secure || self.delivery_is_private(&event);
@@ -893,7 +917,7 @@ impl<S: Answering> Interim<S> {
         #[cfg(exact_native)]
         let event = match (event, self.selected_text()) {
             (Event::Text { node, text }, Some(receive)) => {
-                return receive(self, cause, node, text, shown_secure);
+                return receive(self, cause, node, text, shown_secure, companion);
             }
             (event, _) => event,
         };
@@ -907,7 +931,7 @@ impl<S: Answering> Interim<S> {
         }
         #[cfg(exact_native)]
         let mut edited = None;
-        let verdict = self.turn(Cause::Event(cause), |me| {
+        let verdict = self.posted_turn(Cause::Event(cause), |me| {
             let event = match event {
                 Event::Observed { record, value } => {
                     #[cfg(exact_native)]
@@ -922,6 +946,15 @@ impl<S: Answering> Interim<S> {
                     }
                     let Some(runner) = &me.runner else {
                         return Verdict::Dropped;
+                    };
+                    #[cfg(exact_native)]
+                    let record = if legacy_generation == 0 {
+                        record
+                    } else {
+                        Observation {
+                            generation: legacy_generation,
+                            ..record
+                        }
                     };
                     match layout::with_input_facts(runner, me.at.scene_facts(), |facts| {
                         me.scene.observed(record, &value, runner.kernel(), facts)
@@ -1338,6 +1371,9 @@ mod shown_input;
 pub use input::{CapturedInputs, CapturesShown};
 #[doc(hidden)]
 pub use input::{ClockAndShown, ClockArm, ClockRecord, ClockStorage, Clockless};
+#[cfg(exact_native)]
+#[doc(hidden)]
+pub use input_slots::field_completion::DisplayedNode;
 #[cfg(exact_native)]
 #[doc(hidden)]
 pub use shown_input::CompanionInput;
