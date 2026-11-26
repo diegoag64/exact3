@@ -1,9 +1,69 @@
-//! Rehydrate or fork the layout engine tree from arena columns.
+//! Allocate layout handles and rebuild trees from arena columns.
 
 use super::*;
 use std::collections::HashMap;
 
 impl LayoutTree {
+    /// Allocate a leaf; `measured` leaves carry their slot for the measure closure.
+    pub fn new_leaf(&mut self, style: taffy::style::Style, slot: u32, measured: bool) -> NodeId {
+        // The raw constructor has no arena. The first layout classifies this slot.
+        self.alloc_leaf(style, slot, measured, true)
+    }
+
+    pub(crate) fn new_leaf_for(
+        &mut self,
+        arena: &NodeArena,
+        style: taffy::Style,
+        slot: u32,
+        measured: bool,
+    ) -> NodeId {
+        self.alloc_leaf(style, slot, measured, arena.is_native_text_control(slot))
+    }
+
+    pub(super) fn alloc_leaf(
+        &mut self,
+        style: taffy::Style,
+        slot: u32,
+        measured: bool,
+        field_candidate: bool,
+    ) -> NodeId {
+        let boundary = replayable(&style);
+        let absolute = style.position == taffy::Position::Absolute;
+        let style = self.share(style);
+        let result = if measured {
+            self.taffy.new_leaf_with_context(
+                style,
+                MeasureContext {
+                    slot,
+                    ..Default::default()
+                },
+            )
+        } else {
+            self.taffy.new_leaf(style)
+        };
+        match result {
+            Ok(node) => {
+                self.slots.insert(node, slot);
+                if field_candidate {
+                    self.field_chrome.insert(node, None);
+                }
+                self.made(node);
+                self.taffy.track_layout_input(node, boundary);
+                if absolute {
+                    self.absolutes.insert(node);
+                    self.hoists_stale = true;
+                }
+                node
+            }
+            Err(e) => {
+                // Unreachable: leaf allocation cannot fail. Record it and hand back a
+                // placeholder that every later call reports as a fault.
+                self.fault.get_or_insert_with(|| format!("new_leaf: {e:?}"));
+                NodeId::from(usize::MAX)
+            }
+        }
+    }
+
     /// Reconstruct the whole engine tree from the arena's columns, writing the
     /// new handles back. This is rehydration: columns plus rebuild.
     pub fn rebuild(arena: &mut NodeArena) -> LayoutTree {
@@ -57,7 +117,8 @@ impl LayoutTree {
         let nodes: HashMap<u32, NodeId> = slots
             .iter()
             .map(|&slot| {
-                let node = tree.new_leaf(
+                let node = tree.new_leaf_for(
+                    arena,
                     taffy_style(arena, slot),
                     slot,
                     arena.node_type(slot).is_measured_leaf(),

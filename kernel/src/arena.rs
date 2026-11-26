@@ -2,8 +2,8 @@
 //!
 //! Every node is a slot; every attribute is a column indexed by slot. Topology
 //! is index-based (`parents`, `children`), identity is generation-checked
-//! ([`NodeKey`]), and destroyed slots go on a free list. Nothing here hashes on
-//! the read path except the wire-id lookup a producer's op needs once.
+//! ([`NodeKey`]), and destroyed slots go on a free list. Sparse facts are
+//! keyed by slot, and producers resolve wire ids through the id lookup.
 //!
 //! Rehydration rebuilds frames and Taffy handles from authored columns.
 
@@ -13,6 +13,8 @@ use crate::sorted::SlotSet;
 use std::rc::Rc;
 pub(crate) mod alert;
 pub(crate) mod button;
+mod child_lists;
+pub use child_lists::ChildListRevision;
 pub(crate) mod control_text;
 pub(crate) mod defaults;
 mod inline_image;
@@ -40,6 +42,8 @@ pub struct NodeArena {
     parents: Vec<Option<u32>>,
     children: Vec<Vec<u32>>,
     child_indices: Vec<usize>,
+    child_lists: child_lists::ChildLists,
+    transition_children: IdMap<u32, u32>,
     // Sources whose pass flags need consuming. Geometry flags expire by pass,
     // so a small edit after a large layout never clears N prior changed nodes.
     pub(crate) layout_dirty: SlotSet,
@@ -170,6 +174,8 @@ impl Clone for NodeArena {
             parents: self.parents.clone(),
             children: self.children.clone(),
             child_indices: self.child_indices.clone(),
+            child_lists: Default::default(),
+            transition_children: self.transition_children.clone(),
             layout_dirty: self.layout_dirty.clone(),
             styles: self.styles.clone(),
             shared: self.shared.clone(),
@@ -273,6 +279,8 @@ impl NodeArena {
     pub(crate) fn reset(&mut self) {
         self.renew_text_namespace();
         self.field_content.clear();
+        self.transition_children.clear();
+        self.child_lists = Default::default();
         self.layout_dirty.clear();
         self.button_bases.clear();
         self.looks.clear();
@@ -409,6 +417,12 @@ impl NodeArena {
     /// Ordered child slots.
     pub fn children(&self, slot: u32) -> &[u32] {
         &self.children[slot as usize]
+    }
+
+    /// Observe this allocation's child list. Unwatched lists own no revision record.
+    pub(crate) fn watch_child_list(&self, slot: u32) -> ChildListRevision {
+        debug_assert!(self.is_live(slot));
+        self.child_lists.watch(slot)
     }
 
     /// Style rows.
@@ -923,6 +937,13 @@ impl NodeArena {
     }
 
     pub(crate) fn free_slot(&mut self, slot: u32) {
+        self.child_lists.forget(slot);
+        self.transition_children.remove(&slot);
+        if self.style(slot).mask.has(StyleId::LayoutTransition) {
+            if let Some(parent) = self.parent(slot).filter(|&p| self.is_live(p)) {
+                self.change_transition_children(parent, false);
+            }
+        }
         self.bar_symbols.retain(|(s, _)| *s != slot);
         self.field_content.remove(&slot);
         self.mark_reports.remove(&slot);
@@ -974,16 +995,26 @@ impl NodeArena {
             self.flags[slot as usize].insert(NodeFlags::ATTACHED);
         }
         if self.parents[slot as usize] != parent {
+            if self.style(slot).mask.has(StyleId::LayoutTransition) {
+                if let Some(old) = self.parents[slot as usize] {
+                    self.change_transition_children(old, false);
+                }
+                if let Some(new) = parent {
+                    self.change_transition_children(new, true);
+                }
+            }
             self.relative.invalidate(slot);
         }
         self.parents[slot as usize] = parent;
     }
 
     pub(crate) fn set_children(&mut self, slot: u32, children: Vec<u32>) {
+        let list = &mut self.children[slot as usize];
+        self.child_lists.keep_before(slot, || std::mem::take(list));
         for (index, &child) in children.iter().enumerate() {
             self.child_indices[child as usize] = index;
         }
-        self.children[slot as usize] = children;
+        *list = children;
     }
 
     /// Drop every listed child of `parent` that no longer names it as its
@@ -992,10 +1023,15 @@ impl NodeArena {
     pub(crate) fn prune_children(&mut self, parent: u32) {
         let parents = &self.parents;
         let list = &mut self.children[parent as usize];
+        self.child_lists.keep_before(parent, || list.clone());
         list.retain(|&c| parents[c as usize] == Some(parent));
         for (index, &child) in list.iter().enumerate() {
             self.child_indices[child as usize] = index;
         }
+    }
+
+    pub(crate) fn publish_child_lists(&mut self) {
+        self.child_lists.commit(&self.children);
     }
 
     pub(crate) fn child_index(&self, slot: u32) -> usize {
@@ -1068,6 +1104,12 @@ impl NodeArena {
     }
 
     fn set_shared_style(&mut self, slot: u32, style: Rc<StyleProps>) {
+        let transitions = style.mask.has(StyleId::LayoutTransition);
+        if transitions != self.style(slot).mask.has(StyleId::LayoutTransition) {
+            if let Some(parent) = self.parent(slot) {
+                self.change_transition_children(parent, transitions);
+            }
+        }
         self.relative.update(slot, !style.relative.is_empty());
         if crate::fragment::is_multicol(&style) {
             self.frag.containers.insert(slot);
@@ -1076,6 +1118,26 @@ impl NodeArena {
         }
         self.styles[slot as usize] = style;
         self.refresh_sticky(slot);
+    }
+
+    /// Number of listed children whose style declares a layout transition.
+    pub(crate) fn transition_children(&self, slot: u32) -> u32 {
+        self.transition_children.get(&slot).copied().unwrap_or(0)
+    }
+
+    fn change_transition_children(&mut self, slot: u32, added: bool) {
+        if added {
+            *self.transition_children.entry(slot).or_default() += 1;
+        } else {
+            let count = self
+                .transition_children
+                .get_mut(&slot)
+                .expect("listed transition child");
+            *count -= 1;
+            if *count == 0 {
+                self.transition_children.remove(&slot);
+            }
+        }
     }
 
     /// Distinct styles the arena holds for its nodes, beyond the initial one.
@@ -1260,206 +1322,7 @@ impl NodeArena {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keys_fail_closed_after_reuse() {
-        let mut arena = NodeArena::new();
-        let a = arena.alloc(1, NodeType::View).unwrap();
-        let key_a = arena.key(a);
-        assert_eq!(arena.resolve(key_a), Some(a));
-        arena.free_slot(a);
-        assert_eq!(arena.resolve(key_a), None);
-        let b = arena.alloc(1, NodeType::Text).unwrap();
-        assert_eq!(b, a, "the freed slot is reused");
-        assert_ne!(arena.key(b), key_a, "with a new generation");
-        assert_eq!(
-            arena.resolve(key_a),
-            None,
-            "the stale key never aliases the new node"
-        );
-        assert_eq!(arena.slot_of(1), Some(b));
-        assert_eq!(arena.node_type(b), NodeType::Text);
-        assert_eq!(arena.live_count(), 1);
-    }
-
-    #[test]
-    fn generation_zero_is_never_minted() {
-        let mut arena = NodeArena::new();
-        let a = arena.alloc(1, NodeType::View).unwrap();
-        assert_eq!(arena.key(a).generation, 1);
-    }
-
-    #[test]
-    fn subtree_and_ancestry() {
-        let mut arena = NodeArena::new();
-        let root = arena.alloc(1, NodeType::View).unwrap();
-        let a = arena.alloc(2, NodeType::View).unwrap();
-        let b = arena.alloc(3, NodeType::View).unwrap();
-        let c = arena.alloc(4, NodeType::Text).unwrap();
-        arena.set_children(root, vec![a, b]);
-        arena.set_parent(a, Some(root));
-        arena.set_parent(b, Some(root));
-        arena.set_children(a, vec![c]);
-        arena.set_parent(c, Some(a));
-        assert_eq!(arena.subtree(root), vec![root, a, c, b]);
-        assert!(arena.is_ancestor(root, c));
-        assert!(!arena.is_ancestor(b, c));
-        assert_eq!(arena.depth(c), 2);
-        assert_eq!(arena.measure_owner(c), c);
-    }
-
-    #[test]
-    fn compact_inheritance_matches_full_styles_through_overrides_and_detach() {
-        use crate::style::StyleValue;
-        let number = StyleValue::Number;
-        let text = |s: &'static str| StyleValue::Text(s.into());
-        let samples = [
-            (StyleId::Direction, text("rtl")),
-            (StyleId::CaretColor, text("light-dark(#ffffff, #112233)")),
-            (StyleId::AccentColor, text("light-dark(#ff9500, #0a84ff)")),
-            (StyleId::FontSize, number(24.0)),
-            (StyleId::FontWeight, number(700.0)),
-            (StyleId::FontStyle, text("italic")),
-            (StyleId::FontStretch, text("75%")),
-            (StyleId::FontVariationSettings, text(r#""GRAD" 150"#)),
-            (StyleId::FontOpticalSizing, text("none")),
-            (StyleId::FontFamily, number(3.0)),
-            (StyleId::Cursor, text("grab")),
-            (StyleId::TextAlign, text("right")),
-            (StyleId::LineHeight, number(1.5)),
-            (StyleId::LetterSpacing, number(2.0)),
-            (StyleId::FontVariantNumeric, text("tabular-nums")),
-            (StyleId::FontVariantLigatures, text("none")),
-            (StyleId::FontFeatureSettings, text(r#""cv05", "tnum""#)),
-            (StyleId::TextColor, text("light-dark(#112233, #ffffff)")),
-            (StyleId::WhiteSpace, text("pre-wrap")),
-            (StyleId::DynamicRangeLimit, text("constrained")),
-            (StyleId::ImageRendering, text("pixelated")),
-            (StyleId::ColorScheme, text("dark")),
-            // LLP 1121 D5: the app tuple, plus one.
-            (StyleId::Mode, number(2.0)),
-            (StyleId::OverflowWrap, text("anywhere")),
-            (StyleId::InterpolateSize, text("allow-keywords")),
-            (StyleId::TextTransform, text("uppercase")),
-            (StyleId::TextIndent, number(24.0)),
-            (StyleId::Hyphens, text("auto")),
-            // LLP 1093 D4.
-            (StyleId::Widows, number(4.0)),
-            (StyleId::Orphans, number(3.0)),
-            (StyleId::TextShadow, text("1px 2px 3px #000")),
-            (StyleId::TextStrokeWidth, number(2.0)),
-            (StyleId::TextStrokeColor, text("#ff0000")),
-            (StyleId::SymbolRendering, text("palette")),
-            (StyleId::SymbolPalette, text("#ff0000 #0000ff")),
-            // SVG 2 presentation properties (LLP 1055 D2).
-            (StyleId::Fill, text("#16a34a")),
-            (StyleId::Stroke, text("currentcolor")),
-            (StyleId::StrokeWidth, number(1.5)),
-            (StyleId::StrokeLinecap, text("round")),
-            (StyleId::StrokeLinejoin, text("round")),
-            (StyleId::StrokeMiterlimit, number(2.0)),
-            (StyleId::StrokeDasharray, text("1 2")),
-            (StyleId::StrokeDashoffset, number(1.0)),
-            (StyleId::FillOpacity, number(0.5)),
-            (StyleId::StrokeOpacity, number(0.5)),
-            (StyleId::FillRule, text("evenodd")),
-            (StyleId::Visibility, text("hidden")),
-            (StyleId::PaintOrder, text("stroke")),
-            (StyleId::ClipRule, text("evenodd")),
-            (StyleId::TextAnchor, text("middle")),
-            (StyleId::DominantBaseline, text("central")),
-            (StyleId::PointerEvents, text("stroke")),
-            (StyleId::Cursor, text("crosshair")),
-            (StyleId::MarkerStart, text("url(#a)")),
-            (StyleId::MarkerMid, text("url(#a)")),
-            (StyleId::MarkerEnd, text("url(#a)")),
-            (StyleId::ColorInterpolationFilters, text("sRGB")),
-            (StyleId::TextBoxEdge, text("cap-alphabetic")),
-            (StyleId::TextWrapStyle, text("balance")),
-            (StyleId::FontSmoothing, text("antialiased")),
-        ];
-        let mut covered = StyleMask::EMPTY;
-        let insets = crate::kernel::owner::OVERRIDES.map(|id| (id, number(8.0)));
-        for (id, value) in samples.into_iter().chain(insets) {
-            covered.set(id);
-            let mut arena = NodeArena::new();
-            let root = arena.alloc(1, NodeType::View).unwrap();
-            let parent = arena.alloc(2, NodeType::View).unwrap();
-            let leaf = arena.alloc(3, NodeType::Text).unwrap();
-            arena.set_parent(parent, Some(root));
-            arena.set_parent(leaf, Some(parent));
-            let mut full = arena.computed_style(leaf, StyleMask::INHERITED);
-            let mut compact = arena.computed_inherited(leaf);
-            for step in 0..5 {
-                match step {
-                    0 => arena.style_mut(root).set_dynamic(id, &value).unwrap(),
-                    // Explicit initial values must override the ancestor.
-                    1 => arena.style_mut(parent).mask.set(id),
-                    2 => arena.style_mut(parent).clear(StyleMask::of(id)),
-                    3 => arena.set_parent(leaf, None),
-                    _ => arena
-                        .style_mut(leaf)
-                        .set_dynamic(StyleId::Width, &number(75.0))
-                        .unwrap(),
-                }
-                let next_full = arena.computed_style(leaf, StyleMask::INHERITED);
-                let next_compact = arena.computed_inherited(leaf);
-                let mut full_changed = StyleMask::EMPTY;
-                for row in StyleMask::INHERITED.iter() {
-                    if full.get(row) != next_full.get(row) {
-                        full_changed.set(row);
-                    }
-                }
-                let expected = if step == 4 {
-                    StyleMask::EMPTY
-                } else {
-                    StyleMask::of(id)
-                };
-                assert_eq!(full_changed, expected, "{id:?}, step {step}");
-                assert_eq!(compact.changed_mask(&next_compact), full_changed);
-                full = next_full;
-                compact = next_compact;
-            }
-            assert_eq!(full.width, crate::style::Dimension::Points(75.0));
-        }
-        assert_eq!(covered, StyleMask::INHERITED);
-        println!(
-            "inheritance snapshot: {} bytes; full style: {} bytes",
-            std::mem::size_of::<InheritedStyle>(),
-            std::mem::size_of::<StyleProps>()
-        );
-    }
-
-    #[test]
-    fn text_runs_flatten_inline_children() {
-        let mut arena = NodeArena::new();
-        let p = arena.alloc(1, NodeType::Text).unwrap();
-        let r1 = arena.alloc(2, NodeType::Text).unwrap();
-        let r2 = arena.alloc(3, NodeType::Text).unwrap();
-        arena.set_children(p, vec![r1, r2]);
-        arena.set_parent(r1, Some(p));
-        arena.set_parent(r2, Some(p));
-        arena.set_prop(r1, PropId::Text, "Hello ".into());
-        arena.set_prop(r2, PropId::Text, "world".into());
-        arena.style_mut(r2).font_size = 20.0;
-        let mut runs = Vec::new();
-        arena.text_runs(p, &mut runs);
-        assert_eq!(runs.len(), 2);
-        assert_eq!(runs[0].text, "Hello ");
-        assert_eq!(runs[1].text, "world");
-        assert_eq!(runs[1].style.font_size, 20.0);
-        assert!(arena.is_inline_run(r1));
-        assert_eq!(arena.measure_owner(r2), p);
-        // An own `text` prop suppresses the children.
-        arena.set_prop(p, PropId::Text, "override".into());
-        let mut runs = Vec::new();
-        arena.text_runs(p, &mut runs);
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].text, "override");
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod paragraph_stamp_tests;

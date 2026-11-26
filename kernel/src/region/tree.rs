@@ -35,14 +35,13 @@ impl Derived {
                 return Err(LayoutError::ContentRegion("mounted node limit"));
             }
             slots.push(s);
-            nodes.insert(
+            let node = tree.new_leaf_for(
+                arena,
+                taffy_style(arena, s),
                 s,
-                tree.new_leaf(
-                    taffy_style(arena, s),
-                    s,
-                    arena.node_type(s).is_measured_leaf(),
-                ),
+                arena.node_type(s).is_measured_leaf(),
             );
+            nodes.insert(s, node);
             if Some(s) == cut {
                 if let Some(b) = branch {
                     stack.push(b)

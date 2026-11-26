@@ -2,7 +2,15 @@
 //! advances. Refusal preserves the retained rows and forces a whole revision. Expired
 //! history rebuilds the rows; a failed record never advances coverage.
 use crate::*;
-use exact_kernel::{paint_order as po, Kernel, NodeKey, PropId};
+use exact_kernel::id::IdMap;
+use exact_kernel::{paint_order as po, Kernel, PropId};
+#[path = "receipts/slots.rs"]
+mod slots;
+use slots::Slots;
+
+#[cfg(test)]
+#[path = "receipts/tests.rs"]
+mod tests;
 
 #[derive(Debug)]
 pub(crate) struct Receipts {
@@ -14,11 +22,9 @@ pub(crate) struct Receipts {
     acknowledged: u64,
     flight: bool,
     whole: bool,
-    keys: BTreeMap<NodeKey, u32>,
-    allocations: BTreeMap<u32, NodeKey>,
-    positions: BTreeMap<u32, usize>,
-    paint: BTreeMap<u32, (po::Own, bool, bool, usize)>,
-    potentials: BTreeMap<u32, po::Potentials>,
+    slots: Slots,
+    #[cfg(test)]
+    probe: tests::OrdinalProbe,
     navigation: BTreeMap<u32, (u64, u32, Presentation)>,
     composing: BTreeMap<u32, (u32, u32, String)>,
     sites: bool,
@@ -34,11 +40,9 @@ impl Receipts {
             acknowledged: 0,
             flight: false,
             whole: true,
-            keys: BTreeMap::new(),
-            allocations: BTreeMap::new(),
-            positions: BTreeMap::new(),
-            paint: BTreeMap::new(),
-            potentials: BTreeMap::new(),
+            slots: Slots::default(),
+            #[cfg(test)]
+            probe: tests::OrdinalProbe::default(),
             navigation: BTreeMap::new(),
             composing: BTreeMap::new(),
             sites: false,
@@ -76,9 +80,9 @@ impl Receipts {
         let stamp = (kernel.incarnation(), kernel.epoch(), kernel.publication_serial());
         let fresh = self.stamp.is_none_or(|s| s.0 != stamp.0 || s.1 > stamp.1 || s.2 > stamp.2);
         let (mut dirty, mut gone) = (Ids::new(), Ids::new());
-        let mut rebuild = fresh;
+        let mut rebuild = fresh || self.whole;
         let mut invalid = Ids::new();
-        if let Some(s) = self.stamp.filter(|_| !fresh) {
+        if let Some(s) = self.stamp.filter(|_| !rebuild) {
             match (kernel.receipts_since(s.1), kernel.layouts_since(s.2)) {
                 (Some(commits), Some(layouts)) => {
                     for r in commits {
@@ -88,8 +92,8 @@ impl Receipts {
                             }
                         }
                         for key in r.destroyed {
-                            if let Some(&id) = self.keys.get(&key) {
-                                gone.insert(id);
+                            if let Some(row) = self.slots.by_key(key) {
+                                gone.insert(row.id);
                             }
                         }
                         for key in r.created.into_iter().chain(r.touched) {
@@ -136,9 +140,7 @@ impl Receipts {
                 }
                 Some(n) => {
                     for child in n.children() {
-                        if kernel
-                            .node(child)
-                            .is_some_and(|c| c.parent != self.snapshot.parents.get(&child).copied())
+                        if kernel.node(child).is_some_and(|c| c.parent != self.parent(child))
                             && dirty.insert(child)
                         {
                             todo.push(child);
@@ -214,38 +216,49 @@ impl Receipts {
             let id = item.node.node;
             let n = kernel.node(id).unwrap();
             let signature = paint_signature(kernel, id);
-            if self.paint.get(&id) != Some(&signature)
+            if self.slots.get(id).and_then(|row| row.paint) != Some(signature)
                 || self.snapshot.items.get(&id).is_none_or(|i| {
                     i.children != item.children || i.node.generation != item.node.generation
                 })
             {
                 ancestors(kernel, id, &mut invalid);
-                if let Some(p) = self.snapshot.parents.get(&id) {
-                    ancestors(kernel, *p, &mut invalid);
+                if let Some(p) = self.parent(id) {
+                    ancestors(kernel, p, &mut invalid);
                 }
             }
             // A changed parent frame can alter a child's relative origin without an
             // authored write. Layout's updated candidates include those children.
-            if n.parent != self.snapshot.parents.get(&id).copied() {
+            if n.parent != self.parent(id) {
                 if let Some(p) = n.parent {
                     ancestors(kernel, p, &mut invalid);
                 }
             }
         }
         for id in &gone {
-            if let Some(p) = self.snapshot.parents.get(id) {
-                ancestors(kernel, *p, &mut invalid);
+            if let Some(p) = self.parent(*id) {
+                ancestors(kernel, p, &mut invalid);
             }
         }
         let mut paint_updates = Vec::new();
         if rebuild || !invalid.is_empty() {
+            #[cfg(test)]
+            let mut entered = delta.roots.len();
             paint_updates = kernel.paint_order_reusing(&mut |id| {
-                if rebuild || invalid.contains(&id) {
+                let known = if rebuild || invalid.contains(&id) {
                     None
                 } else {
-                    self.potentials.get(&id).copied()
+                    kernel.arena().key_of(id).and_then(|key| self.slots.potentials(id, key))
+                };
+                #[cfg(test)]
+                if known.is_none() {
+                    entered += 1;
                 }
+                known
             });
+            #[cfg(test)]
+            {
+                self.probe.paint_entered += entered;
+            }
             for &(id, p, _) in &paint_updates {
                 let n = kernel.node(id).unwrap();
                 if !n.is_root && !n.is_inline_run() && (p.rank != 0 || p.isolated || p.policy) {
@@ -275,9 +288,7 @@ impl Receipts {
         let path = |mut id| {
             let mut out = Vec::new();
             loop {
-                out.push(
-                    positions.get(&id).or_else(|| self.positions.get(&id)).copied().unwrap_or(0),
-                );
+                out.push(positions.get(&id).copied().unwrap_or_else(|| self.ordinal(id)));
                 let Some(p) = kernel.node(id).and_then(|n| n.parent) else { break };
                 id = p;
             }
@@ -354,8 +365,7 @@ impl Receipts {
             .iter()
             .filter(|i| {
                 self.snapshot.items.get(&i.node.node) != Some(i)
-                    || self.snapshot.parents.get(&i.node.node).copied()
-                        != kernel.node(i.node.node).and_then(|n| n.parent)
+                    || self.parent(i.node.node) != kernel.node(i.node.node).and_then(|n| n.parent)
             })
             .collect();
         sort_item_paths(&mut changed, &path);
@@ -382,51 +392,55 @@ impl Receipts {
             ..Header::default()
         });
         // Encoding can refuse before any retained state or cursor changes.
-        let mut revision = match header.filter(|h| h.whole == 0) {
+        let revision = match header {
+            Some(h) if h.whole != 0 => Some(whole_revision(h, &delta)?),
             Some(h) => Some(encode(h, &delta.roots, &changed, &diff.rows, diff.removals)?),
             None => None,
         };
         // Trusted kernel rows update the producer's snapshot without a second validation or copy.
         for &id in &wiped {
             if let Some(i) = self.snapshot.remove_item(&id) {
-                if let Some(key) = self.allocations.remove(&id) {
-                    self.keys.remove(&key);
-                }
                 for c in i.children {
-                    self.snapshot.parents.remove(&c);
+                    self.set_parent(c, None);
                 }
             }
-            self.snapshot.parents.remove(&id);
+            self.set_parent(id, None);
             self.navigation.remove(&id);
-            self.paint.remove(&id);
-            self.potentials.remove(&id);
-            self.positions.remove(&id);
+            self.slots.remove(id);
+            #[cfg(test)]
+            self.probe.remove(id);
         }
-        for i in delta.items {
-            let id = i.node.node;
-            let n = kernel.node(id).unwrap();
-            self.keys.insert(n.key, id);
-            self.allocations.insert(id, n.key);
-            self.paint.insert(id, paint_signature(kernel, id));
+        if rebuild {
+            self.slots = Slots::default();
+        }
+        for item in &delta.items {
+            let id = item.node.node;
+            let key = kernel.arena().key_of(id).unwrap();
+            self.slots.put(id, key).paint = Some(paint_signature(kernel, id));
+        }
+        for item in delta.items {
+            let id = item.node.node;
             if let Some(previous) = self.snapshot.items.get(&id) {
-                for c in &previous.children {
-                    if self.snapshot.parents.get(c) == Some(&id) {
-                        self.snapshot.parents.remove(c);
+                for &child in &previous.children {
+                    if positions.contains_key(&child) {
+                        continue;
+                    }
+                    if let Some(row) =
+                        self.slots.get_mut(child).filter(|row| row.parent == Some(id))
+                    {
+                        row.parent = None;
+                        self.snapshot.parents.remove(&child);
                     }
                 }
             }
-            for (at, &c) in i.children.iter().enumerate() {
-                self.snapshot.parents.insert(c, id);
-                self.positions.insert(c, at);
+            for (ordinal, &child) in item.children.iter().enumerate() {
+                self.set_parent(child, Some(id));
+                self.set_ordinal(child, ordinal);
             }
-            self.snapshot.put_item(i);
+            self.snapshot.put_item(item);
         }
         for &id in &dirty {
-            if let Some(p) = kernel.node(id).and_then(|n| n.parent) {
-                self.snapshot.parents.insert(id, p);
-            } else {
-                self.snapshot.parents.remove(&id);
-            }
+            self.set_parent(id, kernel.node(id).and_then(|n| n.parent));
         }
         each_side(&mut Install {
             held: &mut self.snapshot.sides,
@@ -434,27 +448,29 @@ impl Receipts {
             ids: &candidates,
             paint: &paint_ids,
         });
-        self.snapshot.roots = delta.roots;
-        for (at, id) in self.snapshot.roots.iter().enumerate() {
-            self.snapshot.parents.remove(id);
-            self.positions.insert(*id, at);
+        for (ordinal, &id) in delta.roots.iter().enumerate() {
+            self.set_parent(id, None);
+            self.set_ordinal(id, ordinal);
         }
+        self.snapshot.roots = delta.roots;
         self.navigation = navigation;
-        for (id, _, p) in paint_updates {
-            self.potentials.insert(id, p);
+        for id in invalid {
+            if let Some(row) = self.slots.get_mut(id) {
+                row.potentials = None;
+            }
+        }
+        for (id, _, potentials) in paint_updates {
+            #[cfg(test)]
+            if self.probe.discard_inline_paint && self.slots.get(id).is_none() {
+                continue;
+            }
+            let row = match self.slots.get_mut(id) {
+                Some(row) => row,
+                None => self.slots.put(id, kernel.arena().key_of(id).unwrap()),
+            };
+            row.potentials = Some(potentials);
         }
         if let Some(h) = header {
-            if h.whole != 0 {
-                let mut todo: Vec<_> = self.snapshot.roots.iter().rev().copied().collect();
-                let mut items = Vec::new();
-                while let Some(id) = todo.pop() {
-                    let item = &self.snapshot.items[&id];
-                    todo.extend(item.children.iter().rev().copied());
-                    items.push(item);
-                }
-                revision =
-                    Some(encode(h, &self.snapshot.roots, &items, &self.snapshot.sides, vec![])?);
-            }
             self.snapshot.header = h;
             self.sequence = h.revision;
             self.flight = true;
@@ -466,17 +482,64 @@ impl Receipts {
         self.sites = facts.site.is_some();
         Ok(revision)
     }
+    fn parent(&self, id: u32) -> Option<u32> {
+        self.slots.get(id)?.parent
+    }
+
+    fn ordinal(&self, id: u32) -> usize {
+        #[cfg(test)]
+        if let Some(ordinal) = self.probe.ordinal(id) {
+            return ordinal;
+        }
+        self.slots.get(id).map_or(0, |row| row.ordinal)
+    }
+
+    fn set_parent(&mut self, id: u32, parent: Option<u32>) {
+        if let Some(row) = self.slots.get_mut(id) {
+            if parent.is_some() && row.parent == parent {
+                return;
+            }
+            row.parent = parent;
+        }
+        if let Some(parent) = parent {
+            self.snapshot.parents.insert(id, parent);
+        } else {
+            self.snapshot.parents.remove(&id);
+        }
+    }
+
+    fn set_ordinal(&mut self, id: u32, ordinal: usize) {
+        if let Some(row) = self.slots.get_mut(id) {
+            row.ordinal = ordinal;
+        }
+        #[cfg(test)]
+        self.probe.put(id, ordinal);
+    }
+
     fn path(&self, mut id: u32) -> Vec<usize> {
         let mut path = Vec::new();
         loop {
-            path.push(self.positions.get(&id).copied().unwrap_or(0));
-            let Some(&p) = self.snapshot.parents.get(&id) else { break };
+            path.push(self.ordinal(id));
+            let Some(p) = self.parent(id) else { break };
             id = p;
         }
         path.reverse();
         path
     }
 }
+fn whole_revision(header: Header, rows: &Tables) -> Refused<Revision> {
+    let by_id: IdMap<_, _> = rows.items.iter().map(|item| (item.node.node, item)).collect();
+    let mut todo: Vec<_> = rows.roots.iter().rev().copied().collect();
+    let mut items = Vec::with_capacity(rows.items.len());
+    while let Some(id) = todo.pop() {
+        let item =
+            by_id.get(&id).ok_or("whole publication has an unlisted node; rebuild the scene")?;
+        todo.extend(item.children.iter().rev().copied());
+        items.push(*item);
+    }
+    encode(header, &rows.roots, &items, &rows.sides, vec![])
+}
+
 #[inline(never)]
 fn sort_item_paths(items: &mut [&Item], path: &dyn Fn(u32) -> Vec<usize>) {
     items.sort_by_cached_key(|item| path(item.node.node));

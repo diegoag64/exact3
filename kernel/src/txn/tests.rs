@@ -145,7 +145,7 @@ fn continuation_reserves_each_phases_creations_and_keeps_receipt_order() {
     )
     .unwrap();
     assert_eq!(commit.created.capacity(), before);
-    assert_eq!(super::finish_document(&arena, commit).created, expected);
+    assert_eq!(super::finish_document(&mut arena, commit).created, expected);
 }
 
 fn children(id: u32, children: &[u32]) -> Op {

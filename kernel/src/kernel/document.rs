@@ -147,7 +147,7 @@ impl Kernel {
         if let Some(language) = commit.language.take() {
             self.publish_language(language.into());
         }
-        let mut receipt = txn::finish_document(&self.arena, *commit);
+        let mut receipt = txn::finish_document(&mut self.arena, *commit);
         if self.detached {
             receipt.epoch = self.epoch;
             return Ok(receipt);

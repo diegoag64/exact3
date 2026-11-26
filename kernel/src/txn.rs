@@ -1051,7 +1051,7 @@ pub(crate) fn continue_document(
 }
 
 /// Final lifecycle facts use the final tree and every phase's raw leavers.
-pub(crate) fn finish_document(arena: &NodeArena, commit: DocumentCommit) -> CommitReceipt {
+pub(crate) fn finish_document(arena: &mut NodeArena, commit: DocumentCommit) -> CommitReceipt {
     let DocumentCommit {
         mut receipt,
         touched,
@@ -1095,6 +1095,7 @@ pub(crate) fn finish_document(arena: &NodeArena, commit: DocumentCommit) -> Comm
             .display_changed
             .retain(|key| arena.resolve(*key).is_some());
     }
+    arena.publish_child_lists();
     receipt
 }
 

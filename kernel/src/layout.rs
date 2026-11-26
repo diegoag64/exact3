@@ -118,7 +118,8 @@ pub struct LayoutTree {
     taffy: TaffyTree<MeasureContext>,
     pass: u64,
     fault: Option<String>,
-    field_chrome: IdMap<NodeId, crate::FieldChrome>,
+    // Native fields, plus former fields whose chrome must still be removed.
+    field_chrome: IdMap<NodeId, Option<crate::FieldChrome>>,
     field_minima: IdMap<NodeId, f32>,
     button_work: Option<Box<buttons::ButtonWork>>,
     provisional_chrome: bool,
@@ -136,6 +137,8 @@ pub struct LayoutTree {
     pub(super) displacements: IdMap<u32, (f32, f32)>,
     #[cfg(test)]
     pub(crate) publication_visits: usize,
+    #[cfg(test)]
+    field_visits: std::cell::Cell<usize>,
     /// Since the tree was made: nodes publication visited, and leaves the
     /// engine laid out (not answered from its cache).
     #[cfg(test)]
@@ -237,21 +240,18 @@ pub trait LayoutMirror {
 
 impl LayoutMirror for LayoutTree {
     fn new_leaf(&mut self, arena: &NodeArena, slot: u32, measured: bool) -> Option<NodeId> {
-        let node = LayoutTree::new_leaf(self, taffy_style(arena, slot), slot, measured);
+        let node = self.new_leaf_for(arena, taffy_style(arena, slot), slot, measured);
         self.observe_button_kind(arena, slot, node);
         Some(node)
     }
 
     fn new_leaf_unstyled(&mut self, slot: u32, measured: bool) -> Option<NodeId> {
-        Some(LayoutTree::new_leaf(
-            self,
-            taffy::Style::default(),
-            slot,
-            measured,
-        ))
+        // The same batch classifies measured leaves when it restyles them.
+        Some(self.alloc_leaf(taffy::Style::default(), slot, measured, measured))
     }
 
     fn restyle(&mut self, arena: &NodeArena, slot: u32, node: NodeId) {
+        self.index_field(arena, slot, node);
         self.observe_button_kind(arena, slot, node);
         self.observe_button_edit(arena, slot);
         self.restyle_with(arena, slot, node);
@@ -389,6 +389,8 @@ impl LayoutTree {
             #[cfg(test)]
             publication_visits: 0,
             #[cfg(test)]
+            field_visits: Default::default(),
+            #[cfg(test)]
             work: (0, 0),
             #[cfg(test)]
             boundary_replays: 0,
@@ -455,42 +457,6 @@ impl LayoutTree {
     /// Engine nodes.
     pub fn node_count(&self) -> usize {
         self.taffy.total_node_count()
-    }
-
-    /// Allocate a leaf; `measured` leaves carry their slot for the measure closure.
-    pub fn new_leaf(&mut self, style: taffy::style::Style, slot: u32, measured: bool) -> NodeId {
-        let boundary = replayable(&style);
-        let absolute = style.position == taffy::Position::Absolute;
-        let style = self.share(style);
-        let result = if measured {
-            self.taffy.new_leaf_with_context(
-                style,
-                MeasureContext {
-                    slot,
-                    ..Default::default()
-                },
-            )
-        } else {
-            self.taffy.new_leaf(style)
-        };
-        match result {
-            Ok(node) => {
-                self.slots.insert(node, slot);
-                self.made(node);
-                self.taffy.track_layout_input(node, boundary);
-                if absolute {
-                    self.absolutes.insert(node);
-                    self.hoists_stale = true;
-                }
-                node
-            }
-            Err(e) => {
-                // Unreachable: leaf allocation cannot fail. Record it and hand back a
-                // placeholder that every later call reports as a fault.
-                self.fault.get_or_insert_with(|| format!("new_leaf: {e:?}"));
-                NodeId::from(usize::MAX)
-            }
-        }
     }
 
     /// Remove a node.
@@ -1038,7 +1004,7 @@ impl LayoutTree {
                     slot,
                     inputs,
                     style,
-                    chrome.get(&node).copied().unwrap_or_default(),
+                    chrome.get(&node).copied().flatten().unwrap_or_default(),
                 )
             }) {
                 minima.insert(node, minimum);

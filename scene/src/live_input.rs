@@ -236,7 +236,7 @@ struct Candidate {
 #[derive(Debug)]
 struct Dependency {
     candidates: BTreeSet<NodeKey>,
-    children: Vec<u32>,
+    children: exact_kernel::arena::ChildListRevision,
     placement: Placement,
     visit: Option<u64>,
     #[cfg(exact_native)]
@@ -265,10 +265,10 @@ impl Placement {
 }
 
 impl Dependency {
-    fn new(kernel: &Kernel, n: &NodeRef<'_>) -> Self {
+    fn new(n: &NodeRef<'_>) -> Self {
         Self {
             candidates: BTreeSet::new(),
-            children: kernel.arena().children(n.key.index).to_vec(),
+            children: n.watch_child_list(),
             placement: Placement::of(n),
             visit: visit(n),
             #[cfg(exact_native)]
@@ -278,21 +278,14 @@ impl Dependency {
         }
     }
 
-    fn changed(&mut self, kernel: &Kernel, n: &NodeRef<'_>, _facts: &Facts, layout: bool) -> bool {
+    fn changed(&mut self, _kernel: &Kernel, n: &NodeRef<'_>, _facts: &Facts, layout: bool) -> bool {
         let placement = Placement::of(n);
         let mut changed = placement != self.placement;
         self.placement = placement;
-        if layout {
-            let children = kernel.arena().children(n.key.index);
-            if self.children != children {
-                self.children.clear();
-                self.children.extend_from_slice(children);
-                changed = true;
-            }
-        }
+        changed |= layout && self.children.changed();
         #[cfg(exact_native)]
         if let Some(header) = self.header.as_mut() {
-            changed |= header.update(kernel, n, _facts);
+            changed |= header.update(_kernel, n, _facts);
         }
         changed
     }
@@ -553,10 +546,7 @@ impl InputBindings {
         }
         for &dependency in &next.dependencies {
             let Some(node) = kernel.node_by_key(dependency) else { continue };
-            let row = self
-                .dependencies
-                .entry(dependency)
-                .or_insert_with(|| Dependency::new(kernel, &node));
+            let row = self.dependencies.entry(dependency).or_insert_with(|| Dependency::new(&node));
             row.candidates.insert(key);
             #[cfg(exact_native)]
             if row.header.is_none() && next.header_nodes.contains(&dependency) {
@@ -579,6 +569,11 @@ impl LiveCoverage for InputBindings {
         since: Option<u64>,
         check: AdmissionCheck,
     ) -> bool {
+        let since = since.filter(|_| {
+            self.dependencies
+                .first_key_value()
+                .is_none_or(|(_, dependency)| dependency.children.belongs_to(kernel.arena()))
+        });
         let (records_publish, publishable) = match check {
             AdmissionCheck::Mounted => {
                 self.refresh_bindings(kernel, facts, since);
@@ -1157,4 +1152,114 @@ fn attached(
         }
         slot = parent;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn dependency_capture_copies_no_retained_children() {
+    use exact_kernel::{NodeType, Op};
+    for seed in [false, true] {
+        let counts = [10, 1_000, 10_000].map(|rows| {
+            let mut k = Kernel::with_monospace();
+            let mut ops: Vec<_> =
+                (1..=rows + 1).map(|id| Op::CreateView { id, node_type: NodeType::View }).collect();
+            ops.extend([
+                Op::SetChildren { id: 1, children: (2..=rows + 1).collect() },
+                Op::SetProp { id: 1, prop: PropId::NavigationBack, value: "back".into() },
+            ]);
+            k.apply(0, 1, &ops).unwrap();
+            let start = std::time::Instant::now();
+            let node = k.node(1).unwrap();
+            let mut row = Dependency::new(&node);
+            let copied = seed.then(|| k.arena().children(node.key.index).to_vec());
+            let copies = copied.as_ref().map_or(0, Vec::len);
+            assert!(!row.changed(&k, &node, &Facts::default(), true));
+            eprintln!("dependency capture {rows}: {copies} copied ids in {:?}", start.elapsed());
+            copies
+        });
+        assert_eq!(counts == [0; 3], !seed, "an outlet dependency copies no child ids: {counts:?}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn retained_binding_reads_the_rehydrated_child_order() {
+    use exact_kernel::{MonospaceMeasurer, NodeType, Op};
+
+    let mut kernel = Kernel::with_monospace();
+    let initial = [
+        Op::CreateView { id: 1, node_type: NodeType::View },
+        Op::CreateView { id: 2, node_type: NodeType::View },
+        Op::CreateView { id: 3, node_type: NodeType::View },
+        Op::SetProp { id: 1, prop: PropId::NavigationBack, value: "back".into() },
+        Op::SetProp { id: 2, prop: PropId::NavigationKey, value: "7".into() },
+        Op::SetProp { id: 3, prop: PropId::NavigationKey, value: "7".into() },
+        Op::SetChildren { id: 1, children: vec![2, 3] },
+        Op::AttachRoot { id: 1 },
+    ];
+    kernel.apply(0, 1, &initial).unwrap();
+    let facts = Facts::default();
+    let mut bindings = InputBindings::default();
+    bindings.retain(&kernel, &facts, None, AdmissionCheck::Mounted);
+    assert_eq!(bindings.visit_binding(7), Some((2, 1)));
+    let epoch = kernel.epoch();
+    let mut copy = kernel.rehydrate(Box::new(MonospaceMeasurer::default()));
+    copy.apply(0, 2, &[Op::SetChildren { id: 1, children: vec![3, 2] }]).unwrap();
+    assert!(copy.receipts_since(epoch).is_some());
+    let mut fresh = InputBindings::default();
+    fresh.retain(&copy, &facts, None, AdmissionCheck::Mounted);
+    assert_eq!(fresh.visit_binding(7), Some((3, 1)));
+    bindings.retain(&copy, &facts, Some(epoch), AdmissionCheck::Mounted);
+    assert_eq!(bindings.visit_binding(7), fresh.visit_binding(7));
+
+    bindings.retain(&kernel, &facts, Some(epoch), AdmissionCheck::Mounted);
+    assert_eq!(bindings.visit_binding(7), Some((2, 1)));
+
+    copy.reset();
+    copy.apply(0, 3, &initial).unwrap();
+    copy.apply(0, 4, &[Op::SetChildren { id: 1, children: vec![3, 2] }]).unwrap();
+    bindings.retain(&copy, &facts, Some(copy.epoch()), AdmissionCheck::Mounted);
+    assert_eq!(bindings.visit_binding(7), Some((3, 1)));
+}
+
+#[cfg(test)]
+#[test]
+fn clearing_navigation_releases_binding_dependencies() {
+    use exact_kernel::{NodeType, Op};
+
+    let mut kernel = Kernel::with_monospace();
+    kernel
+        .apply(
+            0,
+            1,
+            &[
+                Op::CreateView { id: 1, node_type: NodeType::View },
+                Op::CreateView { id: 2, node_type: NodeType::View },
+                Op::SetProp { id: 1, prop: PropId::NavigationBack, value: "back".into() },
+                Op::SetProp { id: 2, prop: PropId::NavigationKey, value: "7".into() },
+                Op::SetChildren { id: 1, children: vec![2] },
+                Op::AttachRoot { id: 1 },
+            ],
+        )
+        .unwrap();
+    let mut bindings = InputBindings::default();
+    let facts = Facts::default();
+    bindings.retain(&kernel, &facts, None, AdmissionCheck::Mounted);
+    assert_eq!(bindings.visit_binding(7), Some((2, 1)));
+    assert_eq!(bindings.dependencies.len(), 2);
+    let epoch = kernel.epoch();
+    kernel
+        .apply(
+            0,
+            2,
+            &[
+                Op::ClearProp { id: 1, prop: PropId::NavigationBack },
+                Op::ClearProp { id: 2, prop: PropId::NavigationKey },
+            ],
+        )
+        .unwrap();
+    bindings.retain(&kernel, &facts, Some(epoch), AdmissionCheck::Mounted);
+    assert_eq!(bindings.visit_binding(7), None);
+    assert!(bindings.dependencies.is_empty());
+    assert!(kernel.node(1).is_some() && kernel.node(2).is_some());
 }

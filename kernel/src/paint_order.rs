@@ -293,6 +293,20 @@ fn beside_exclusion(arena: &NodeArena, parent: u32) -> bool {
 }
 
 fn own_beside(arena: &NodeArena, slot: u32, beside_exclusion: bool) -> Own {
+    own_beside_with(
+        arena,
+        slot,
+        beside_exclusion,
+        arena.transition_children(slot) > 0,
+    )
+}
+
+fn own_beside_with(
+    arena: &NodeArena,
+    slot: u32,
+    beside_exclusion: bool,
+    holds_layout_transition: bool,
+) -> Own {
     let style = arena.effective_style(slot);
     own_from(Facts {
         style: &style,
@@ -301,10 +315,7 @@ fn own_beside(arena: &NodeArena, slot: u32, beside_exclusion: bool) -> Own {
         root: arena.is_root(slot),
         parent_display: arena.parent(slot).map(|p| arena.style(p).display),
         beside_exclusion,
-        holds_layout_transition: arena
-            .children(slot)
-            .iter()
-            .any(|&c| arena.style(c).mask.has(StyleId::LayoutTransition)),
+        holds_layout_transition,
     })
 }
 
@@ -505,6 +516,147 @@ mod tests {
                 full.iter().find(|(id, _)| id == v).map(|(_, p)| p)
             );
         }
+    }
+
+    #[test]
+    fn retained_child_transition_query_does_not_visit_children() {
+        use crate::Op;
+        let sizes = [10, 1_000, 10_000];
+        for seed in [false, true] {
+            let counts = sizes.map(|rows| {
+                let mut k = Kernel::with_monospace();
+                let mut ops: Vec<_> = (1..=rows + 1)
+                    .map(|id| Op::CreateView {
+                        id,
+                        node_type: NodeType::View,
+                    })
+                    .collect();
+                ops.push(Op::SetChildren {
+                    id: 1,
+                    children: (2..=rows + 1).collect(),
+                });
+                k.apply(0, 1, &ops).unwrap();
+                let arena = k.arena();
+                let start = std::time::Instant::now();
+                let slot = arena.slot_of(1).unwrap();
+                let mut visits = 0;
+                let actual = if seed {
+                    let holds = arena.children(slot).iter().any(|&child| {
+                        visits += 1;
+                        arena.style(child).mask.has(StyleId::LayoutTransition)
+                    });
+                    own_beside_with(arena, slot, false, holds)
+                } else {
+                    own_beside(arena, slot, false)
+                };
+                assert_eq!(actual, own_beside_with(arena, slot, false, false));
+                eprintln!(
+                    "paint transition query {rows}: {visits} child visits in {:?}",
+                    start.elapsed()
+                );
+                visits
+            });
+            assert_eq!(
+                counts == [0; 3],
+                !seed,
+                "one parent query visits no children: {counts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn transition_child_counts_agree_with_a_scan_after_generated_edits() {
+        use crate::{MonospaceMeasurer, Op, StyleMask, StyleProps, StyleValue};
+        let mut k = Kernel::with_monospace();
+        let create = |id| Op::CreateView {
+            id,
+            node_type: NodeType::View,
+        };
+        let set = |id, value: &str| {
+            let mut patch = StyleProps::default();
+            patch
+                .set_dynamic(StyleId::LayoutTransition, &StyleValue::Text(value.into()))
+                .unwrap();
+            Op::SetStyle {
+                id,
+                patch: Box::new(patch),
+            }
+        };
+        k.apply(
+            0,
+            0,
+            &[
+                create(1),
+                create(2),
+                create(3),
+                Op::SetChildren {
+                    id: 1,
+                    children: vec![2, 3],
+                },
+                Op::AttachRoot { id: 1 },
+            ],
+        )
+        .unwrap();
+        let check = |k: &Kernel| {
+            let arena = k.arena();
+            for slot in arena.iter_live() {
+                let expected = arena
+                    .children(slot)
+                    .iter()
+                    .filter(|&&c| arena.style(c).mask.has(StyleId::LayoutTransition))
+                    .count();
+                assert_eq!(arena.transition_children(slot) as usize, expected);
+            }
+        };
+        let mut random = 45u64;
+        for step in 1..=240 {
+            random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let id = 4 + (random >> 32) as u32 % 9;
+            if k.node(id).is_none() {
+                k.apply(0, step, &[create(id)]).unwrap();
+            }
+            let edit = match (random >> 40) % 8 {
+                0 => set(id, "1s linear"),
+                1 => set(id, "none"),
+                2 => Op::ClearStyle {
+                    id,
+                    mask: StyleMask::of(StyleId::LayoutTransition),
+                    written: true,
+                },
+                3 => Op::SetChildren {
+                    id: 2,
+                    children: vec![id],
+                },
+                4 => Op::SetChildren {
+                    id: 3,
+                    children: vec![id],
+                },
+                5 => Op::DestroyView { id },
+                6 => {
+                    assert!(k
+                        .apply(
+                            0,
+                            step,
+                            &[set(id, "1s linear"), Op::DestroyView { id: 1000 }]
+                        )
+                        .is_err());
+                    check(&k);
+                    continue;
+                }
+                _ => {
+                    k = k.rehydrate(Box::new(MonospaceMeasurer::default()));
+                    check(&k);
+                    continue;
+                }
+            };
+            k.apply(0, step, &[edit]).unwrap();
+            check(&k);
+        }
+        k.apply(0, 241, &[set(2, "1s linear"), Op::DestroyView { id: 1 }])
+            .unwrap();
+        check(&k);
+        k.reset();
+        check(&k);
     }
 
     #[test]

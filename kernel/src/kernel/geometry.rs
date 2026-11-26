@@ -249,7 +249,8 @@ impl Kernel {
             bottom: LengthPercentageAuto::auto(),
         };
         outer.position = taffy::style::Position::Relative;
-        let holder_node = tree.new_leaf(outer, parent.unwrap_or(slot), false);
+        let holder_slot = parent.unwrap_or(slot);
+        let holder_node = tree.new_leaf_for(&self.arena, outer, holder_slot, false);
         match parent {
             Some(p) => tree.adopt(&self.arena, p, holder_node, &nodes),
             None => tree.set_children(holder_node, &[root]),

@@ -2,13 +2,14 @@
 //! revision whole or not at all; `read.rs` answers from what it applied.
 use crate::sides::{decode, Apply};
 use crate::*;
+use exact_kernel::id::IdMap;
 
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     /// The last applied revision's header; revision 0 before the first.
     pub header: Header,
     pub(crate) roots: Vec<u32>,
-    pub(crate) items: BTreeMap<u32, Item>,
+    pub(crate) items: IdMap<u32, Item>,
     /// Each non-root node's parent.
     pub(crate) parents: BTreeMap<u32, u32>,
     pub(crate) sides: Sides,

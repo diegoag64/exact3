@@ -322,6 +322,11 @@ impl<'a> NodeRef<'a> {
             .collect()
     }
 
+    /// Observe this allocation's ordered child list.
+    pub fn watch_child_list(&self) -> crate::arena::ChildListRevision {
+        self.arena.watch_child_list(self.slot)
+    }
+
     /// Borrow the children in tree order, without allocating an id snapshot
     /// or resolving those ids again. The arena stays borrowed for the walk.
     pub fn child_nodes(&self) -> impl ExactSizeIterator<Item = Self> + DoubleEndedIterator + 'a {
