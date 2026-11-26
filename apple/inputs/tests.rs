@@ -464,12 +464,13 @@ fn a_field_with_both_readers_observes_input_then_change() {
 
 #[cfg(exact_native)]
 fn secure_field_session() -> (SelectedSession, ShownIdentity, exact_scene::Target) {
-    field_session_with_reader(Some(true))
+    field_session_with_reader(Some(true), "password")
 }
 
 #[cfg(exact_native)]
 fn field_session_with_reader(
     key: Option<bool>,
+    field_type: &str,
 ) -> (SelectedSession, ShownIdentity, exact_scene::Target) {
     let reader = match key {
         Some(true) => "key=save",
@@ -484,7 +485,7 @@ fn field_session_with_reader(
   action show(entered: bool)
     saved = "hover"
   view
-    input type="password" {reader} input=save testId="field" aria-label="Password"
+    input type="{field_type}" {reader} input=save testId="field" aria-label="Field"
 "#,
     ))
     .unwrap()
@@ -585,7 +586,7 @@ fn oversized_key_is_refused_without_disclosing_it_in_diagnostics() {
 #[cfg(exact_native)]
 fn oversized_native_key_is_refused_with_no_key_receiver() {
     for reader in [Some(false), None] {
-        let (mut session, shown, target) = field_session_with_reader(reader);
+        let (mut session, shown, target) = field_session_with_reader(reader, "password");
         for oversized in [[b'A'; 257], [0xff; 257]] {
             assert_eq!(
                 post_key(&mut session, &shown, &target, &oversized),
@@ -650,6 +651,56 @@ fn secure_text_payload_is_absent_from_session_recorder_json() {
         target.node
     );
     assert_eq!(turn["cause"]["Event"]["Shown"]["input"]["Text"]["text"], "");
+}
+
+#[test]
+#[cfg(exact_native)]
+fn captured_text_uses_the_supplied_privacy_of_a_revealed_editor() {
+    const SAMPLE: &str = "delayed-edit-7c9f";
+    for private in [false, true] {
+        let (mut session, shown, target) = field_session_with_reader(None, "text");
+        let mut queued = false;
+        assert!(unsafe {
+            captured::exact_clock_shown_text_with_capture(
+                (&mut session as *mut SelectedSession).cast(),
+                &target,
+                &shown,
+                SAMPLE.as_ptr(),
+                SAMPLE.len(),
+                private,
+                &mut queued,
+            )
+        });
+        assert!(queued && session.run());
+        let record = session
+            .drive(&serde_json::json!({ "inspect": true }))
+            .unwrap();
+        let turns = record["turns"].as_array().unwrap();
+        let [_, turn] = turns.as_slice() else {
+            panic!("a captured value must produce one edit turn");
+        };
+        assert_eq!(turn["verdict"], "Accepted");
+        assert_eq!(turn["writes"][0]["slot"], "saved");
+        assert_eq!(
+            turn["cause"].to_string().contains(SAMPLE),
+            !private,
+            "cause"
+        );
+        assert_eq!(
+            turn["writes"].to_string().contains(SAMPLE),
+            !private,
+            "writes"
+        );
+        assert_eq!(
+            session
+                .engine()
+                .unwrap()
+                .engine
+                .state(&["saved".into()])
+                .unwrap(),
+            [format!("{SAMPLE:?}")]
+        );
+    }
 }
 
 #[cfg(exact_native)]

@@ -288,7 +288,7 @@ extension FrameObserver {
           reading["edit"] = [
             "text": edit.text ?? "", "marked": edit.markedTextRange != nil,
             "selection": selection(edit), "enabled": edit.isEnabled,
-            "focused": edit.isFirstResponder,
+            "focused": edit.isFirstResponder, "secure": edit.isSecureTextEntry,
           ]
           if let probe = FieldWriteProbe.attached(to: edit) {
             reading["fieldWrites"] = probe.writes
@@ -296,6 +296,7 @@ extension FrameObserver {
               reading["retainedFields"] = h.views.values.filter { $0 is UITextField }.count
             }
           }
+          reading["editNode"] = edit.tag
           reading["editGeneration"] = h.snapshot?.node(edit.tag)?.generation
           reading["mirroredEdit"] = h.views.values.first(where: {
             $0.accessibilityLabel == "Mirror"
@@ -304,6 +305,9 @@ extension FrameObserver {
         }
       #endif
       #if DEVELOPMENT
+        if walkNext > 0, steps[walkNext - 1]["field-turns"] != nil {
+          reading["fieldTurns"] = try turns(h)
+        }
         if walkNext > 0, let secret = steps[walkNext - 1]["edit-secure-field"] {
           let rows = try turns(h)
           let encoded = try JSONSerialization.data(withJSONObject: rows)
@@ -385,7 +389,7 @@ extension FrameObserver {
           ($0, UINavigationController(rootViewController: UIViewController()))
         })
       defer {
-        host.navigation.values.forEach { $0.view.removeFromSuperview() }
+        for controller in host.navigation.values { controller.view.removeFromSuperview() }
         host.navigation = navigation
         #if ROUTED_PAINT
           host.navigationAncestors = ancestors
@@ -819,6 +823,24 @@ extension FrameObserver {
         }
       }
     #endif
+    #if DEVELOPMENT && FIELD_CHANGE && CAPTURED_SHOWN
+      if step["drop-draft-capture"] != nil {
+        guard let field = editField(h), field.isFirstResponder,
+          let draft = h.changeDrafts.removeValue(forKey: UInt32(clamping: field.tag)),
+          let shown = draft.owner, let text = field.text, h.deliverText(shown, text)
+        else { throw NSError(domain: "the seed needs one held draft to post", code: 1) }
+      }
+      if step["resample-held-capture"] != nil {
+        guard let field = editField(h), field.isSecureTextEntry else {
+          throw NSError(domain: "the Return seed needs a secure editor", code: 1)
+        }
+        let id = UInt32(clamping: field.tag)
+        guard let draft = h.changeDrafts[id], draft.owner != nil, !draft.capture.isSecure else {
+          throw NSError(domain: "the Return seed needs an ordinary draft", code: 1)
+        }
+        h.changeDrafts[id]?.capture = draft.capture.extending(field)
+      }
+    #endif
     if let name = step["focus"] {
       guard
         let field = h.views.values.compactMap({ $0 as? UITextField }).first(where: {
@@ -913,6 +935,12 @@ extension FrameObserver {
         _ = FieldWriteProbe(field)
       }
       if let edit = editField(h, named: step["editor"] ?? "Edit") {
+        if step["secure-editor-trait"] != nil {
+          let action = #selector(SessionView.edit(_:))
+          edit.removeTarget(h, action: action, for: .editingChanged)
+          edit.isSecureTextEntry = true
+          edit.addTarget(h, action: action, for: .editingChanged)
+        }
         if let text = step["append-text"], let probe = FieldWriteProbe.attached(to: edit) {
           guard edit.isFirstResponder || edit.becomeFirstResponder() else {
             throw NSError(domain: "echo walk needs a focused editor", code: 1)
@@ -1045,6 +1073,13 @@ extension FrameObserver {
           }
         }
         if step["deliver-marked"] != nil { edit.sendActions(for: .editingChanged) }
+        if step["drop-composition-capture"] != nil {
+          let id = UInt32(clamping: edit.tag)
+          guard h.compositionCapture(id, extending: FieldCapture()).isSecure else {
+            throw NSError(domain: "the seed needs a secure composition to post", code: 1)
+          }
+          h.clearCompositionCapture(id)
+        }
         if step["unmark"] != nil || step["commit-marked"] != nil {
           // Ending composition need not deliver another edit.
           let action = #selector(SessionView.edit(_:))
@@ -1081,8 +1116,18 @@ extension FrameObserver {
         else {
           throw NSError(domain: "Return needs a mounted editor named \(name)", code: 1)
         }
+        let id = UInt32(clamping: field.tag)
+        let baseline = h.fieldValues[id]
+        let omitSettlement = step["omit-return-settlement"] != nil
+        if omitSettlement {
+          guard let baseline, let value = field.text, value != baseline else {
+            throw NSError(domain: "the Return seed needs an undispatched draft", code: 1)
+          }
+          h.fieldValues[id] = value
+        }
         walk[walk.count - 1]["keepsUIKitReturn"] =
           field.delegate?.textFieldShouldReturn?(field) ?? true
+        if omitSettlement { h.fieldValues[id] = baseline }
       }
     #endif
     #if CLOCK

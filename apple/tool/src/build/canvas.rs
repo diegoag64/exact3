@@ -10,6 +10,7 @@ pub(super) struct CanvasProduct {
     pub images: bool,
     pub clock: bool,
     pub field_events: bool,
+    pub secure_field: bool,
     pub field_change: bool,
     pub field_submit: bool,
     pub field_keys: bool,
@@ -43,6 +44,7 @@ impl CanvasProduct {
 struct Configuration {
     images: bool,
     field_events: bool,
+    secure_field: bool,
     field_change: bool,
     field_submit: bool,
     field_keys: bool,
@@ -69,6 +71,7 @@ impl Configuration {
         Self {
             images: crate::selection::native(plan, "Image"),
             field_events,
+            secure_field: crate::selection::secure_field_text(plan),
             field_change,
             field_submit,
             field_keys,
@@ -159,6 +162,7 @@ pub(super) fn prepare(
         images: configuration.images,
         clock: configuration.seek_clock,
         field_events: configuration.field_events,
+        secure_field: configuration.secure_field,
         field_change: configuration.field_change,
         field_submit: configuration.field_submit,
         field_keys: configuration.field_keys,

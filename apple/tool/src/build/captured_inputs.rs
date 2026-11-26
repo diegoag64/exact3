@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 #[derive(Clone, Copy)]
 pub(super) struct CapturedInputs {
     pub clock: bool,
@@ -321,15 +323,109 @@ fn back_guard_products_use_the_ordinary_acknowledgement() {
     }
 }
 
+#[test]
+fn secure_field_text_links_follow_the_compiled_type() {
+    for (kind, secure) in [
+        ("\"text\"", false),
+        ("\"password\"", true),
+        ("(revealed ? \"text\" : \"password\")", true),
+    ] {
+        for (content, symbol) in [
+            ("", "exact_clock_shown_text_with_capture"),
+            (
+                "      image \"symbol:star\"\n",
+                "exact_images_clock_shown_text_with_capture",
+            ),
+        ] {
+            let plan = contract::compile(&format!(
+                "component App\n  state revealed = false\n  state saved = \"\"\n  action save(value: string)\n    saved = value\n  view\n    column\n      input type={kind} value=saved change=save aria-label=\"Editor\"\n{content}"
+            ))
+            .unwrap();
+            let (mut header, mut swift) = (String::new(), String::new());
+            emit_field_entries(
+                &mut Vec::new(),
+                &mut header,
+                &mut swift,
+                FieldEntries {
+                    canvas: false,
+                    selected: CapturedInputs::for_plan(&plan, false, false, false, false),
+                    companion: crate::selection::native(&plan, "Image"),
+                    submit: false,
+                    image_queue_probe: false,
+                    secure: crate::selection::secure_field_text(&plan),
+                    shown: true,
+                },
+            );
+            assert_eq!(header.contains(symbol), secure, "{kind}: {header}");
+            assert_eq!(swift.contains(symbol), secure, "{kind}: {swift}");
+        }
+    }
+    let plan = contract::compile(
+        "component App\n  view\n    text \"exact_clock_shown_text_with_capture\"\n",
+    )
+    .unwrap();
+    assert!(!crate::selection::secure_field_text(&plan));
+}
+
+#[test]
+fn canvas_capture_requires_the_secure_field_and_shown_text() {
+    for (secure, shown) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut header, mut swift) = (String::new(), String::new());
+        emit_field_entries(
+            &mut Vec::new(),
+            &mut header,
+            &mut swift,
+            FieldEntries {
+                canvas: true,
+                selected: None,
+                companion: false,
+                submit: false,
+                image_queue_probe: false,
+                secure,
+                shown,
+            },
+        );
+        let symbol = "exact_canvas_post_text_with_capture";
+        assert_eq!(header.contains(symbol), secure && shown);
+        assert_eq!(swift.contains(symbol), secure && shown);
+        assert_eq!(swift.contains("func postFieldText"), shown);
+        assert_eq!(swift.contains("var isSecure = false"), secure && shown);
+        assert_eq!(
+            swift.contains("var capture = FieldCapture()"),
+            secure && shown
+        );
+    }
+}
+
+pub(super) struct FieldEntries {
+    pub canvas: bool,
+    pub selected: Option<CapturedInputs>,
+    pub companion: bool,
+    pub submit: bool,
+    pub image_queue_probe: bool,
+    pub secure: bool,
+    pub shown: bool,
+}
+
 pub(super) fn emit_field_entries(
+    sources: &mut Vec<PathBuf>,
     header: &mut String,
     swift: &mut String,
-    canvas: bool,
-    selected: Option<CapturedInputs>,
-    companion: bool,
-    submit: bool,
-    image_queue_probe: bool,
+    FieldEntries {
+        canvas,
+        selected,
+        companion,
+        submit,
+        image_queue_probe,
+        secure,
+        shown,
+    }: FieldEntries,
 ) {
+    let root = crate::root();
+    sources.push(root.join("apple/swift/Field.swift"));
+    if submit {
+        sources.push(root.join("apple/swift/FieldSubmit.swift"));
+    }
     let prefix = if canvas {
         "exact_canvas_"
     } else {
@@ -350,6 +446,14 @@ pub(super) fn emit_field_entries(
     } else {
         *swift += &format!("let exact_session_field_edit_queued = {prefix}field_edit_queued\n");
     }
+    let capture_symbol = (secure && shown).then(|| {
+        if canvas {
+            "exact_canvas_post_text_with_capture".into()
+        } else {
+            format!("{prefix}text_with_capture")
+        }
+    });
+    emit_field_capture(header, swift, shown, capture_symbol);
     if !submit {
         *swift += "extension SessionView { func rememberFieldDelivery(_ id: UInt32, _ value: String) {}; func settleFieldDelivery(_ id: UInt32, _ field: UITextField) {} }\n";
         return;
@@ -363,6 +467,80 @@ pub(super) fn emit_field_entries(
         "bool {symbol}(void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *);\n"
     );
     *swift += &format!("let postFieldSubmit = {symbol}\n");
+}
+
+fn emit_field_capture(
+    header: &mut String,
+    swift: &mut String,
+    shown: bool,
+    symbol: Option<String>,
+) {
+    let storage = if symbol.is_some() {
+        "  var capture = FieldCapture()\n"
+    } else {
+        ""
+    };
+    *swift += &format!(
+        "struct FieldComposition {{\n  var candidate: String?\n  var atAssignment: String?\n{storage}  var settlementText: String? {{ atAssignment ?? candidate }}\n}}\n"
+    );
+    *swift += if symbol.is_some() {
+        "struct FieldCapture {
+  var isSecure = false
+  @inline(__always) func extending(_ field: UITextField) -> Self {
+    Self(isSecure: isSecure || field.isSecureTextEntry)
+  }
+}
+@inline(__always) func fieldComposition(_ text: String, _ capture: FieldCapture) -> FieldComposition {
+  FieldComposition(candidate: text, capture: capture)
+}
+extension SessionView {
+  func compositionCapture(_ id: UInt32, extending capture: FieldCapture) -> FieldCapture {
+    if let held = composingFields[id]?.capture, held.isSecure { return held }
+    return capture
+  }
+  func retainCompositionCapture(_ id: UInt32, _ capture: FieldCapture) {
+    if capture.isSecure && composingFields[id]?.capture.isSecure == false {
+      composingFields[id]?.capture = capture
+    }
+  }
+  func clearCompositionCapture(_ id: UInt32) {
+    if composingFields[id]?.capture.isSecure == true { composingFields[id]?.capture = FieldCapture() }
+  }
+}
+"
+    } else {
+        "struct FieldCapture {
+  @inline(__always) var isSecure: Bool { false }
+  @inline(__always) func extending(_ field: UITextField) -> Self { self }
+}
+@inline(__always) func fieldComposition(_ text: String, _ capture: FieldCapture) -> FieldComposition {
+  FieldComposition(candidate: text)
+}
+extension SessionView {
+  @inline(__always) func compositionCapture(_ id: UInt32, extending capture: FieldCapture) -> FieldCapture {
+    capture
+  }
+  @inline(__always) func retainCompositionCapture(_ id: UInt32, _ capture: FieldCapture) {}
+  @inline(__always) func clearCompositionCapture(_ id: UInt32) {}
+}
+"
+    };
+    if !shown {
+        return;
+    }
+    *swift += "@inline(__always) func postFieldText(
+  _ session: UnsafeMutableRawPointer, _ target: UnsafePointer<ExactSceneTarget>,
+  _ identity: OpaquePointer, _ bytes: UnsafePointer<UInt8>?, _ count: Int,
+  _ capture: FieldCapture?, _ queued: UnsafeMutablePointer<Bool>
+) -> Bool {
+";
+    if let Some(symbol) = symbol {
+        *header += &format!(
+            "bool {symbol}(void *, const ExactSceneTarget *, const ExactShownIdentity *, const uint8_t *, size_t, bool, bool *);\n"
+        );
+        *swift += &format!("  if let capture {{ return {symbol}(session, target, identity, bytes, count, capture.isSecure, queued) }}\n");
+    }
+    *swift += "  return exact_session_text(session, target, identity, bytes, count, queued)\n}\n";
 }
 
 pub(super) fn emit_installers(
@@ -532,6 +710,7 @@ mod turn_record_selection {
                 images: false,
                 clock,
                 field_events: false,
+                secure_field: false,
                 field_change: false,
                 field_submit: false,
                 field_keys: false,

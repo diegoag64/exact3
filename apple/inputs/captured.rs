@@ -90,7 +90,7 @@ fn post_shown<E: ShownInputs>(
     session: &mut Session<E>,
     target: Target,
     shown: ShownIdentity,
-    input: Event,
+    input: impl Into<ShownInput>,
     queued: &mut bool,
 ) -> bool {
     *queued = false;
@@ -681,4 +681,32 @@ mod back_guards {
         plain_scroll: "create_inputs_back_guards", unstyled_engine, Option<Measure>, true, select_back_guard_carrier;
         styled_scroll: "create_styled_inputs_back_guards", styled_engine, StyledMeasure, true, select_back_guard_carrier;
     );
+}
+
+/// # Safety
+/// The session is live and exclusive. The target and identity must be readable,
+/// the text must contain `len` readable bytes, and `queued` must be writable.
+#[cfg(exact_native)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_clock_shown_text_with_capture(
+    raw: *mut c_void,
+    target: *const Target,
+    identity: *const ShownIdentity,
+    bytes: *const u8,
+    len: usize,
+    secure_at_capture: bool,
+    queued: *mut bool,
+) -> bool {
+    let session = &mut *raw.cast::<FieldSession>();
+    *queued = false;
+    match read(bytes, len) {
+        Ok(text) => post_shown(
+            session,
+            *target,
+            *identity,
+            ShownInput::text((*target).node, text.into(), secure_at_capture),
+            &mut *queued,
+        ),
+        Err(error) => session.record(Err(error)),
+    }
 }

@@ -175,8 +175,8 @@ final class HostListener {
       }
       let action = try JSONSerialization.jsonObject(with: Data(actionText.utf8)) as! [String: Any]
       if let error = action["error"] as? String { throw NSError(domain: error, code: 1) }
-      let opening =
-        (try? JSONSerialization.jsonObject(with: record) as? [String: Any])?["open"] != nil
+      let request = try? JSONSerialization.jsonObject(with: record) as? [String: Any]
+      let opening = request?["open"] != nil
       let wasStarted = host.hostStarted
       let startingRevision = host.snapshot?.header.revision ?? 0
       let startingRefusals = host.refusedChanges
@@ -304,6 +304,18 @@ final class HostListener {
                 (host.views[node] as? UITextField)?.textColor = .magenta
               }
               #if !CANVAS
+                if request?["texts"] as? String == "model",
+                  seed == "field-holds-composition"
+                {
+                  let inspect = Array(#"{"inspect":true}"#.utf8)
+                  let result = inspect.withUnsafeBufferPointer { bytes in
+                    stringBytes {
+                      exact_session_drive(host.session!, bytes.baseAddress, bytes.count, $0)
+                    }
+                  }
+                  let inspection = try JSONSerialization.jsonObject(with: Data(result.utf8))
+                  value["captureTurns"] = (inspection as? [String: Any])?["turns"]
+                }
                 value["platformNodes"] = (host.snapshot?.all.sorted() ?? []).map { id -> [Any] in
                   let view = host.views[id]
                   return [
@@ -457,7 +469,7 @@ final class HostListener {
         }
         let replacement = action["text"] as? String
         let compositionProbe = seed.hasPrefix("field-holds-composition")
-        let beginComposition = compositionProbe && replacement == "Marked"
+        let beginComposition = compositionProbe && replacement?.hasPrefix("Marked") == true
         if compositionProbe && !beginComposition
           && (!field.isFirstResponder || field.markedTextRange == nil)
         {
@@ -513,12 +525,21 @@ final class HostListener {
           host.press(matches[0])
         }
         secureType = field.isSecureTextEntry
-        if beginComposition {
-          field.setMarkedText(replacement, selectedRange: NSRange(location: 0, length: 0))
-          guard field.markedTextRange != nil else {
-            rejectInput("type", target, "the fixture did not acquire marked text")
+        if compositionProbe {
+          let edit = #selector(SessionView.edit(_:))
+          field.removeTarget(host, action: edit, for: .editingChanged)
+          if beginComposition {
+            field.setMarkedText(replacement, selectedRange: NSRange(location: 0, length: 0))
+          } else {
+            field.unmarkText()
+            field.text = replacement
+          }
+          field.addTarget(host, action: edit, for: .editingChanged)
+          guard (field.markedTextRange != nil) == beginComposition else {
+            rejectInput("type", target, "the fixture did not change its marked text state")
             return
           }
+          field.sendActions(for: .editingChanged)
         } else {
           field.text = replacement
           field.sendActions(for: .editingChanged)

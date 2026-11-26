@@ -560,7 +560,7 @@ pub unsafe extern "C" fn exact_canvas_image_sizes(
 #[cfg(exact_canvas_field_events)]
 mod shown_native {
     use super::*;
-    use exact_engine_api::{Event, ShownIdentity, ShownInputs};
+    use exact_engine_api::{Event, ShownIdentity, ShownInput, ShownInputs};
     use exact_scene::Target;
 
     /// # Safety
@@ -680,7 +680,7 @@ mod shown_native {
         raw: *mut c_void,
         target: Target,
         identity: ShownIdentity,
-        input: Result<Event, String>,
+        input: Result<impl Into<ShownInput>, String>,
         queued: &mut bool,
     ) -> bool {
         let session = &mut *raw.cast::<Session>();
@@ -729,6 +729,24 @@ mod shown_native {
             }
             Err(error) => session.record(Err(error)),
         }
+    }
+
+    /// # Safety
+    /// As for exact_canvas_post_press, and value contains len readable bytes.
+    #[no_mangle]
+    pub unsafe extern "C" fn exact_canvas_post_text_with_capture(
+        raw: *mut c_void,
+        target: *const Target,
+        identity: *const ShownIdentity,
+        value: *const u8,
+        len: usize,
+        secure_at_capture: bool,
+        queued: *mut bool,
+    ) -> bool {
+        let target = *target;
+        let input = crate::captured_session::read(value, len)
+            .map(|text| ShownInput::text(target.node, text.into(), secure_at_capture));
+        post_input(raw, target, *identity, input, &mut *queued)
     }
 }
 

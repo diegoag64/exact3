@@ -259,7 +259,7 @@ fn literal_string(plan: &exact_plan::Plan, expr: exact_plan::Code) -> Option<&st
 }
 
 pub fn swift(bytes: &[u8]) -> Result<(String, String)> {
-    Ok(swift_registry(bytes)?.0)
+    swift_registry(bytes).map(|(registry, _)| registry)
 }
 
 pub(crate) fn swift_registry(bytes: &[u8]) -> Result<((String, String), bool)> {
@@ -268,11 +268,11 @@ pub(crate) fn swift_registry(bytes: &[u8]) -> Result<((String, String), bool)> {
         ($($name:ident => $field:ident [$catalogue:ident]),*) => { vec![$(if required.$field.is_some() { Some(stringify!($name)) } else { None }),*] };
     }
     let selected: Vec<_> = apple_links!(select).into_iter().flatten().collect();
-    let sources = emit(
-        &selected,
-        accessibility(&exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?),
-    )?;
-    Ok((sources, required.router.is_some()))
+    let plan = exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?;
+    Ok((
+        emit(&selected, accessibility(&plan))?,
+        required.router.is_some(),
+    ))
 }
 fn emit(selected: &[&str], accessible: bool) -> Result<(String, String)> {
     let mut header = "void *exact_links_create(void);\n".to_string();
@@ -441,11 +441,8 @@ pub(crate) fn field_policy(plan: &exact_plan::Plan) -> bool {
                     match PropId::from_wire(binding.id) {
                         Some(PropId::Value) => has_value = true,
                         Some(PropId::Editable) => return true,
-                        Some(PropId::Type)
-                            if literal_string(plan, binding.expr)
-                                .is_none_or(|value| value.eq_ignore_ascii_case("password")) =>
-                        {
-                            return true
+                        Some(PropId::Type) if field_type_may_be_secure(plan, binding.expr) => {
+                            return true;
                         }
                         _ => {}
                     }
@@ -455,6 +452,26 @@ pub(crate) fn field_policy(plan: &exact_plan::Plan) -> bool {
             !has_value
                 || !matches!((handlers.next(), handlers.next()),
                     (Some(id), None) if plan.handler(id).event == EventKind::Input)
+        })
+}
+
+fn field_type_may_be_secure(plan: &exact_plan::Plan, expr: exact_plan::Code) -> bool {
+    literal_string(plan, expr).is_none_or(|value| value.eq_ignore_ascii_case("password"))
+}
+
+pub(crate) fn secure_field_text(plan: &exact_plan::Plan) -> bool {
+    use exact_kernel::{NodeType, PropId};
+    use exact_plan::BindingKind;
+    plan.nodes
+        .iter()
+        .filter(|node| node.node_type == NodeType::TextInput as u8)
+        .any(|node| {
+            node.bindings.iter().any(|id| {
+                let binding = plan.binding(id);
+                binding.kind == BindingKind::Prop
+                    && PropId::from_wire(binding.id) == Some(PropId::Type)
+                    && field_type_may_be_secure(plan, binding.expr)
+            })
         })
 }
 

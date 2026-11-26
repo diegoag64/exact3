@@ -766,18 +766,25 @@ fn build_at(
             sources.push(root().join("apple/swift/Button.swift"));
         }
         if field {
-            sources.push(root().join("apple/swift/Field.swift"));
-            if field_submit {
-                sources.push(root().join("apple/swift/FieldSubmit.swift"));
-            }
             captured_inputs::emit_field_entries(
+                &mut sources,
                 &mut header,
                 &mut registry,
-                canvas,
-                selected_inputs,
-                companion,
-                field_submit,
-                simulator && matches!(action, BuildAction::LinkImageFieldProbe),
+                captured_inputs::FieldEntries {
+                    canvas,
+                    selected: selected_inputs,
+                    companion,
+                    submit: field_submit,
+                    image_queue_probe: simulator
+                        && matches!(action, BuildAction::LinkImageFieldProbe),
+                    // The shared resident can mount a secure plan after linking.
+                    secure: canvas_product.map_or_else(
+                        || resident.is_some() || crate::selection::secure_field_text(&plan),
+                        |product| product.secure_field,
+                    ),
+                    shown: selected_inputs.is_some_and(|inputs| inputs.shown)
+                        || canvas_field_events,
+                },
             );
         }
         if field_keys {

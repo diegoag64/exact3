@@ -67,6 +67,7 @@
     "id": "apple-tool-painted-sheet",
     "command": "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 --exact painted_repairs::painted_sheet::a_painted_stack_stays_inside_its_sheet painted_repairs::painted_updates::a_refused_route_preserves_the_painted_outlet painted_repairs::painted_updates::live_and_cold_paint_states_have_the_same_native_result painted_repairs::painted_updates::paint_only_changes_reconcile_the_affected_outlet visit_dialog_follows_its_tab_and_session_dialog_stays_presented nested_dialog_retirements_deliver_each_close_once dialog_close_delivers_to_the_presented_generation field_turn::field_turns_touch_only_changed_values field_turn::field_queue_settles_editor field_turn::field_settle_respects_delivered_text field_turn::field_publication_keeps_canonical_equivalent_text dismissal::retirement_preserves_pending_dismissal field_turn::rotated_viewport_precedes_scroll_report",
     "recording": "15f69931ae1d242ac9868300435e171aa14be211b0e3db02c5e9f59f788f4a54",
+    "provisional": true,
     "writes": [
       "target/native-field-turn/field-turn.contract",
       "target/navigation-phase/cold-paint-off/app.contract",

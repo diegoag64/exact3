@@ -68,16 +68,23 @@ extension SessionView {
       || (composingFields[id] != nil && !seeded("field-replays-composition-on-return"))
     let last = pending ? observed ?? fieldValues[id] : fieldValues[id] ?? observed
     let value = field.text ?? ""
-    guard
+    let heldComposition = composingFields[id]?.candidate.map { _ in
+      compositionCapture(id, extending: FieldCapture())
+    }
+    func settles(_ capture: FieldCapture?) -> Bool {
       node.flags & (SceneFlag.fieldInput | SceneFlag.fieldChange) == 0
-        || (last ?? "").utf8.elementsEqual(value.utf8) || deliverText(shown, value)
-    else { return false }
+        || (last ?? "").utf8.elementsEqual(value.utf8)
+        || deliverText(shown, value, capture: capture ?? FieldCapture().extending(field))
+    }
     #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
+      guard settles(changeDrafts[id]?.heldCapture ?? heldComposition) else { return false }
       if changeDrafts[id] != nil {
         changeDrafts[id] =
           seeded("field-forgets-return-value")
           ? nil : FieldChangeDraft(original: value, owner: nil)
       }
+    #else
+      guard settles(heldComposition) else { return false }
     #endif
     if !seeded("field-drops-submit") {
       for _ in 0..<(seeded("field-repeats-submit") ? 2 : 1) {

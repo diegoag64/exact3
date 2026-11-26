@@ -186,10 +186,10 @@ impl SwiftHooks {
                 "  @inline(__always) func listensToFieldEdits() -> Bool {{ {listens} }}"
             );
             if self.field_input || self.captured_input_acceptance {
-                out.push_str("  @inline(__always) func deliverFieldInput(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ delivered: String) {\n");
+                out.push_str("  @inline(__always) func deliverFieldInput(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ delivered: String, _ capture: FieldCapture) {\n");
                 if self.captured_shown || self.canvas_field_events {
                     out.push_str("    guard let shown = snapshot?.shown(target) else { settleFields(); return }\n");
-                    out.push_str("    deliverText(shown, delivered)\n");
+                    out.push_str("    deliverText(shown, delivered, capture: capture)\n");
                 } else {
                     out.push_str("    var target = target\n");
                     out.push_str("    let bytes = Array(delivered.utf8)\n");
@@ -199,7 +199,7 @@ impl SwiftHooks {
                 }
                 out.push_str("  }\n");
             } else {
-                out.push_str("  @inline(__always) func deliverFieldInput(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ delivered: String) {}\n");
+                out.push_str("  @inline(__always) func deliverFieldInput(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ delivered: String, _ capture: FieldCapture) {}\n");
             }
         }
     }

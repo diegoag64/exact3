@@ -1,15 +1,11 @@
 import UIKit
 
-struct FieldComposition {
-  var candidate: String?
-  var atAssignment: String?
-  var settlementText: String? { atAssignment ?? candidate }
-}
-
 #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
   struct FieldChangeDraft {
     let original: String?
     let owner: ShownTarget?
+    var capture = FieldCapture()
+    var heldCapture: FieldCapture? { owner == nil ? nil : capture }
   }
 #endif
 extension SessionView: UITextFieldDelegate {
@@ -86,10 +82,11 @@ extension SessionView: UITextFieldDelegate {
         return
       }
       dirtyFields[id] = value
-      deliverText(owner, value)
+      deliverText(owner, value, capture: draft.capture)
     }
     func cancelFieldChange(_ id: UInt32) {
       if changeDrafts.removeValue(forKey: id)?.owner != nil { dirtyFields[id] = .some(nil) }
+      clearCompositionCapture(id)
     }
   #endif
   #if FIELD_POLICY
@@ -297,19 +294,24 @@ extension SessionView: UITextFieldDelegate {
       {
         fieldValues[id] = value
         let held = dirtyFields[id] != nil
+        let marked = field.markedTextRange != nil
+        let postponed =
+          marked && composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true
+          && !seeded("field-drops-postponed")
+        if postponed {
+          composingFields[id, default: FieldComposition()].atAssignment = readField(id, field)
+        }
         #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
-          changeDrafts[id] = nil
-        #endif
-        if field.markedTextRange != nil {
-          if composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true
-            && !seeded("field-drops-postponed")
-          {
-            composingFields[id, default: FieldComposition()].atAssignment = readField(id, field)
+          if let capture = changeDrafts.removeValue(forKey: id)?.heldCapture, postponed {
+            retainCompositionCapture(id, capture)
           }
-        } else if held {
-          dirtyFields[id] = .some(nil)
-        } else {
-          writeField(id, field, readField(id, field), value)
+        #endif
+        if !marked {
+          if held {
+            dirtyFields[id] = .some(nil)
+          } else {
+            writeField(id, field, readField(id, field), value)
+          }
         }
       }
     }
@@ -347,6 +349,7 @@ extension SessionView: UITextFieldDelegate {
     #if FIELD_POLICY
       if allowed && n.flags & SceneFlag.fieldPolicy != 0 && n.flags & SceneFlag.fieldInput == 0 {
         #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
+          var postponedCapture = FieldCapture()
           if n.flags & SceneFlag.fieldChange != 0,
             let atAssignment = composingFields[id]?.atAssignment
           {
@@ -354,6 +357,7 @@ extension SessionView: UITextFieldDelegate {
               if field.markedTextRange == nil { textFieldDidChangeSelection(field) }
               if !seeded("field-repeats-composition-end") { return }
             } else {
+              postponedCapture = compositionCapture(id, extending: postponedCapture)
               composingFields[id] = nil
             }
           }
@@ -361,14 +365,20 @@ extension SessionView: UITextFieldDelegate {
             && !seeded("field-awaits-inactive-blur"), let owner = snapshot.shown(target)
           {
             let value = readField(id, field)
-            changeDrafts[id] = nil
+            let capture = changeDrafts.removeValue(forKey: id)?.heldCapture
             dirtyFields[id] = value
-            deliverText(owner, value)
-          } else if n.flags & SceneFlag.fieldChange != 0 && changeDrafts[id]?.owner == nil,
-            let owner = snapshot.shown(target)
-          {
-            let original = changeDrafts[id]?.original ?? fieldValues[id]
-            changeDrafts[id] = FieldChangeDraft(original: original, owner: owner)
+            deliverText(owner, value, capture: capture ?? postponedCapture.extending(field))
+          } else if n.flags & SceneFlag.fieldChange != 0 {
+            if let draft = changeDrafts[id], draft.owner != nil {
+              let capture = draft.capture.extending(field)
+              if capture.isSecure && !draft.capture.isSecure {
+                changeDrafts[id]?.capture = capture
+              }
+            } else if let owner = snapshot.shown(target) {
+              let original = changeDrafts[id]?.original ?? fieldValues[id]
+              changeDrafts[id] = FieldChangeDraft(
+                original: original, owner: owner, capture: postponedCapture.extending(field))
+            }
           }
         #endif
         return
@@ -377,9 +387,12 @@ extension SessionView: UITextFieldDelegate {
     worked("field-edit-read", id)
     let delivered = field.text ?? ""
     let marked = field.markedTextRange != nil
+    var capture = allowed ? FieldCapture().extending(field) : FieldCapture()
     if marked || composingFields[id] != nil {
+      capture = compositionCapture(id, extending: capture)
       let repeated = composingFields[id]?.settlementText?.utf8.elementsEqual(delivered.utf8) == true
-      if !repeated { composingFields[id] = FieldComposition(candidate: delivered) }
+      if repeated { retainCompositionCapture(id, capture) }
+      if !repeated { composingFields[id] = fieldComposition(delivered, capture) }
       if !marked { textFieldDidChangeSelection(field) }
       if repeated && !seeded("field-repeats-composition-end") { return }
     }
@@ -394,15 +407,18 @@ extension SessionView: UITextFieldDelegate {
         hostWitness.delivered()
       #endif
     #endif
-    deliverFieldInput(session, target, delivered)
+    deliverFieldInput(session, target, delivered, capture)
   }
   #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
-    @discardableResult func deliverText(_ shown: ShownTarget, _ value: String) -> Bool {
+    @discardableResult func deliverText(
+      _ shown: ShownTarget, _ value: String, capture: FieldCapture? = nil
+    ) -> Bool {
       guard let session else { return false }
       var target = shown.target
       var queued = false
       let accepted = Array(value.utf8).withUnsafeBufferPointer {
-        exact_session_text(session, &target, shown.authority.raw, $0.baseAddress, $0.count, &queued)
+        postFieldText(
+          session, &target, shown.authority.raw, $0.baseAddress, $0.count, capture, &queued)
       }
       if !accepted { refuse(sessionError()) }
       if queued {

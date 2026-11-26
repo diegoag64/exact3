@@ -418,3 +418,37 @@ mod back_guards {
     constructor!(@entry "exact_images_clock_shown_", create_styled, "create_styled_back_guards", styled_engine, StyledMeasure, false, captured::select_back_guard_carrier);
     constructor!(@entry "exact_images_clock_shown_", create_styled_inputs, "create_styled_inputs_back_guards", styled_engine, StyledMeasure, true, captured::select_back_guard_carrier);
 }
+
+/// # Safety
+/// The session is live and exclusive. The target and identity must be readable,
+/// the text must contain `len` readable bytes, and `queued` must be writable.
+#[cfg(exact_native)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_images_clock_shown_text_with_capture(
+    raw: *mut c_void,
+    target: *const Target,
+    shown: *const ShownIdentity,
+    bytes: *const u8,
+    len: usize,
+    secure_at_capture: bool,
+    queued: *mut bool,
+) -> bool {
+    let session = &mut *raw.cast::<FieldSession>();
+    *queued = false;
+    let text = match read(bytes, len) {
+        Ok(text) => text,
+        Err(error) => return session.base.record(Err(error)),
+    };
+    let shown = *shown;
+    let target = *target;
+    if session.shown != Some(shown) || !session.accepts_shown_target(target) {
+        return true;
+    }
+    let secure = secure_at_capture || session.shown_field_secure(target);
+    let event = Event::Text {
+        node: target.node,
+        text: text.into(),
+    };
+    *queued = session.post_pending(event, |event| Pending::Shown(shown, target, event, secure));
+    *queued
+}
