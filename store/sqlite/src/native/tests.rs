@@ -243,7 +243,6 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
     // at most 80, including the epoch row and exhaustion, plus 40 per row
     // visited. A small-only commit executes BEGIN, the epoch read and COMMIT,
     // plus one statement per entry, one stamp if strict and one PRAGMA on a mode change.
-    // A single WAL checkpoint may precede BEGIN when the log passes its bound.
     // Every statement the connection runs is counted, so a PRAGMA set through
     // rusqlite's checked call, which looks the name up first in the build these
     // tests take, is over the bound by the lookup's two statements.
@@ -716,16 +715,24 @@ fn killed_writer_keeps_the_acknowledged_batches() {
             assert_eq!(status.signal(), Some(9));
         }
         assert!(file_bytes(dir, WAL).unwrap() > WAL_HEADER);
+        let want = [
+            relaxed.then(|| vec![1]),
+            relaxed.then(|| vec![2]),
+            Some(vec![33; 16 * 1024]),
+            Some(vec![]),
+            None,
+        ];
+        let mut store = exclusive::open_mode(true, dir, 1).unwrap();
+        assert_eq!(
+            store.get_many(&[&[1], &[2], &[3], &[4], &[5]]).unwrap(),
+            want
+        );
+        assert!(!store.maintain().unwrap());
+        SqliteDirectory.close(store).unwrap();
         let store = exclusive::open_mode(true, dir, 1).unwrap();
         assert_eq!(
             store.get_many(&[&[1], &[2], &[3], &[4], &[5]]).unwrap(),
-            [
-                relaxed.then(|| vec![1]),
-                relaxed.then(|| vec![2]),
-                Some(vec![33; 16 * 1024]),
-                Some(vec![]),
-                None,
-            ]
+            want
         );
         format::check_links(&store.db, 1);
         SqliteDirectory.close(store).unwrap();
@@ -971,14 +978,14 @@ fn seeded_checkpoint_backpressure_leaves_the_commit_unpublished() {
 
 #[cfg(debug_assertions)]
 #[test]
-fn seeded_checkpoint_runs_only_when_maintenance_falls_behind() {
+fn checkpoint_runs_only_in_maintenance() {
     checkpoint_work(40, 16);
 }
 
 #[cfg(debug_assertions)]
 #[test]
 #[ignore = "the hourly store unit measures device flushes"]
-fn hourly_checkpoint_runs_only_when_maintenance_falls_behind() {
+fn hourly_checkpoint_runs_only_in_maintenance() {
     checkpoint_work(2_001, MAX_WAL_PAGES);
 }
 
@@ -1002,14 +1009,14 @@ fn checkpoint_work(commits: u32, bound: u64) {
             let checkpoints = Arc::new(AtomicUsize::new(0));
             let observed = checkpoints.clone();
             let statements = trace_count(&mut store.db, TraceEventCodes::SQLITE_TRACE_STMT, move |event| {
-                if matches!(event, TraceEvent::Stmt(_, sql) if sql == TRUNCATE) {
+                if matches!(event, TraceEvent::Stmt(_, sql) if sql == TRUNCATE || sql == PASSIVE) {
                     observed.fetch_add(1, Ordering::Relaxed);
                 }
                 1
             });
             let started = Instant::now();
             let mut peak = 0;
-            let mut most_statements = 0;
+            let mut backpressure = 0;
             let mut previous = store.get(&[1]).unwrap();
             let frame = FRAME_HEADER + u64::from(scalar::<u32>(&store.db, "PRAGMA page_size").unwrap());
             store.wal_limit = WAL_HEADER + frame * bound;
@@ -1018,30 +1025,41 @@ fn checkpoint_work(commits: u32, bound: u64) {
                 let batch = Batch::new([put(1, value.clone())]).unwrap();
                 let before = statements.load(Ordering::Relaxed);
                 let prior_checkpoints = checkpoints.load(Ordering::Relaxed);
-                store.commit(&batch, Durability::Strict).unwrap();
-                let used = statements.load(Ordering::Relaxed) - before;
-                let checkpoints = checkpoints.load(Ordering::Relaxed) - prior_checkpoints;
-                assert!(checkpoints <= 1);
-                assert_eq!(used, 5 + checkpoints, "strict one-key commit with {checkpoints} checkpoints");
-                most_statements = most_statements.max(used);
+                let result = store.commit(&batch, Durability::Strict);
+                assert_eq!(checkpoints.load(Ordering::Relaxed), prior_checkpoints);
+                if result == Err(Refusal::Busy) {
+                    assert!(!maintain);
+                    assert_eq!(store.get(&[1]).unwrap(), previous);
+                    backpressure += 1;
+                    assert!(!store.maintain().unwrap());
+                    let after = checkpoints.load(Ordering::Relaxed);
+                    assert_eq!(after, prior_checkpoints + 1);
+                    store.commit(&batch, Durability::Strict).unwrap();
+                    assert_eq!(checkpoints.load(Ordering::Relaxed), after);
+                } else {
+                    result.unwrap();
+                    assert_eq!(statements.load(Ordering::Relaxed) - before, 5);
+                }
                 peak = peak.max(file_bytes(dir, WAL).unwrap());
                 assert_eq!(store.get(&[1]).unwrap(), Some(value.clone()));
                 assert_ne!(previous, Some(value.clone()));
                 previous = Some(value);
                 if maintain {
                     assert!(!store.maintain().unwrap());
+                    assert_eq!(checkpoints.load(Ordering::Relaxed), prior_checkpoints + 1);
                 }
             }
             let pages = peak.saturating_sub(WAL_HEADER).div_ceil(frame);
             let checkpoints = checkpoints.load(Ordering::Relaxed);
             if maintain {
                 assert!(pages < bound);
-                assert_eq!(checkpoints, 0);
+                assert_eq!(checkpoints, commits as usize);
             } else {
                 assert!(pages <= bound + 2);
-                assert!(checkpoints > 0 && checkpoints <= commits as usize / (bound as usize / 2));
+                assert!(backpressure > 0 && backpressure <= commits as usize / (bound as usize / 2));
+                assert_eq!(checkpoints, backpressure);
             }
-            println!("{retained} retained, maintain {maintain}: {commits} strict commits, peak {pages} frames, {checkpoints} commit checkpoints, at most {most_statements} statements per commit, {:?}", started.elapsed());
+            println!("{retained} retained, paced {maintain}: {commits} strict commits, peak {pages} frames, {checkpoints} maintenance checkpoints, {backpressure} busy replies, {:?}", started.elapsed());
         })).collect();
         for scenario in scenarios {
             scenario.join().unwrap();
@@ -1061,7 +1079,12 @@ fn checkpoint_bounds_the_log_on_the_release_path() {
         let mut peak = 0;
         for value in 0..24 {
             let batch = Batch::new([put(1, vec![value])]).unwrap();
-            store.commit(&batch, Durability::Strict).unwrap();
+            if store.commit(&batch, Durability::Strict) == Err(Refusal::Busy) {
+                assert!(!maintain);
+                assert_ne!(store.get(&[1]).unwrap(), Some(vec![value]));
+                assert!(!store.maintain().unwrap());
+                store.commit(&batch, Durability::Strict).unwrap();
+            }
             assert_eq!(store.get(&[1]).unwrap(), Some(vec![value]));
             peak = peak.max(file_bytes(dir, WAL).unwrap());
             if maintain {
@@ -1265,6 +1288,11 @@ fn seeded_epoch_write_stops_at_the_same_log_bound() {
         assert!(length > store.wal_limit && length <= store.wal_limit + frame);
         assert!(SqliteDirectory.open(dir, recorded).is_ok());
         read.commit().unwrap();
+        assert!(matches!(
+            SqliteDirectory.open(dir, recorded + 1),
+            Err(Refusal::Busy)
+        ));
+        assert!(!store.maintain().unwrap());
         let mut writer = SqliteDirectory.open(dir, recorded + 1).unwrap();
         assert_eq!(
             store.commit(&Batch::default(), Durability::Strict),
@@ -1351,7 +1379,7 @@ fn batched_get_keeps_a_snapshot_across_an_interleaved_write() {
 }
 
 #[test]
-fn wal_admission_rechecks_under_the_write_lock_after_a_checkpoint() {
+fn wal_admission_measures_under_the_write_lock() {
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
 
     let temp = tempfile::tempdir().unwrap();
@@ -1362,14 +1390,13 @@ fn wal_admission_rechecks_under_the_write_lock_after_a_checkpoint() {
         .unwrap();
     let writer = SqliteDirectory.open(dir, 1).unwrap();
     let mut writer = Some(writer);
-    store.wal_limit = 1;
+    store.wal_limit = file_bytes(dir, WAL).unwrap();
     store
         .db
         .trace_v2(
-            TraceEventCodes::SQLITE_TRACE_PROFILE,
+            TraceEventCodes::SQLITE_TRACE_STMT,
             Some(move |event: TraceEvent<'_>| {
-                if matches!(event, TraceEvent::Profile(statement, _) if statement.sql() == TRUNCATE)
-                {
+                if matches!(event, TraceEvent::Stmt(_, "BEGIN IMMEDIATE")) {
                     if let Some(mut writer) = writer.take() {
                         writer
                             .commit(

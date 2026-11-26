@@ -43,9 +43,11 @@ const BODY_DELETE: &str = "DELETE FROM bodies WHERE id=?1";
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"EXST");
 const FORMAT: u32 = 2;
 const MAX_WAL_PAGES: u64 = 256;
+const EDIT_RESERVE_PAGES: u64 = 4_096;
+const EDIT_ENTRIES: usize = 32;
+const EDIT_BYTES: usize = 64 * 1_024;
 const WAL_HEADER: u64 = 32;
 const FRAME_HEADER: u64 = 24;
-const WAL_STATE: &str = "PRAGMA wal_checkpoint(NOOP)";
 const PASSIVE: &str = "PRAGMA wal_checkpoint(PASSIVE)";
 const TRUNCATE: &str = "PRAGMA wal_checkpoint(TRUNCATE)";
 
@@ -56,9 +58,9 @@ pub struct Sqlite {
     durability: Durability,
     failure: Option<Refusal>,
     wal_limit: u64,
+    edit_limit: u64,
     local_payload: usize,
     dir: PathBuf,
-    exclusive: bool,
     lease: File,
 }
 
@@ -208,7 +210,13 @@ fn open_with_reserve(
         return Err(damaged("store schema is missing or damaged"));
     }
     let page_size = scalar::<u32>(&db, "PRAGMA page_size")?;
-    let wal_limit = WAL_HEADER + MAX_WAL_PAGES * (FRAME_HEADER + u64::from(page_size));
+    let frame = FRAME_HEADER + u64::from(page_size);
+    let wal_limit = WAL_HEADER + MAX_WAL_PAGES * frame;
+    let edit_limit = if exclusive {
+        WAL_HEADER + EDIT_RESERVE_PAGES * frame
+    } else {
+        0
+    };
     let reserved = reserve(&db)?;
     let usable = i64::from(page_size) - i64::from(reserved);
     if reserved < 0 || usable <= 0 {
@@ -223,7 +231,7 @@ fn open_with_reserve(
     let advance = advancing(epoch, recorded)?;
     set_journal(&db, "PRAGMA journal_mode=WAL", "wal")?;
     if advance {
-        let tx = admitted(&mut db, dir, wal_limit)?;
+        let tx = admitted(&mut db, dir, wal_limit.max(edit_limit), None)?;
         let (recorded, stamp) = read_epoch(&tx)?;
         if advancing(epoch, recorded)? {
             write_epoch(&tx, epoch, stamp)?;
@@ -236,9 +244,9 @@ fn open_with_reserve(
         durability: Durability::Strict,
         failure: None,
         wal_limit,
+        edit_limit,
         local_payload: local_payload as usize,
         dir: dir.to_owned(),
-        exclusive,
         lease,
     })
 }
@@ -246,7 +254,9 @@ fn open_with_reserve(
 fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, Refusal> {
     let db = Connection::open_with_flags(path, flags).refusal()?;
     db.busy_timeout(std::time::Duration::ZERO).refusal()?;
-    const SETTINGS: &str = "PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON; PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=0";
+    // SQLite can reuse a backfilled WAL on the next write. Defer shrinking it
+    // to maintenance rather than truncating it when a writer starts to reuse it.
+    const SETTINGS: &str = "PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON; PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=-1";
     db.execute_batch(SETTINGS).refusal()?;
     Ok(db)
 }
@@ -464,11 +474,18 @@ impl Store for Sqlite {
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
-        if self.exclusive && file_bytes(&self.dir, WAL)? > self.wal_limit {
-            // The exclusive lease keeps other handles from reading while the log is reset.
-            return checkpoint(&self.db, TRUNCATE);
+        let bytes = file_bytes(&self.dir, WAL)?;
+        if bytes <= WAL_HEADER {
+            return Ok(false);
         }
-        Ok(checkpoint(&self.db, WAL_STATE)? && checkpoint(&self.db, PASSIVE)?)
+        checkpoint(
+            &self.db,
+            if bytes > self.wal_limit {
+                TRUNCATE
+            } else {
+                PASSIVE
+            },
+        )
     }
 
     fn space(&self) -> Result<Space, Refusal> {
@@ -496,7 +513,8 @@ impl Sqlite {
             self.db.execute_batch(mode).refusal()?;
             self.durability = durability;
         }
-        let tx = admitted(&mut self.db, &self.dir, self.wal_limit)?;
+        let edit = (durability == Durability::Strict).then_some((self.edit_limit, batch));
+        let tx = admitted(&mut self.db, &self.dir, self.wal_limit, edit)?;
         let (recorded, stamp) = read_epoch(&tx)?;
         let requested = self.epoch;
         if requested != recorded {
@@ -600,16 +618,27 @@ fn admitted<'a>(
     db: &'a mut Connection,
     dir: &Path,
     limit: u64,
+    edit: Option<(u64, &Batch)>,
 ) -> Result<Transaction<'a>, Refusal> {
-    // One batch may cross the threshold. Check again once other writers are excluded.
-    if file_bytes(dir, WAL)? > limit && checkpoint(db, TRUNCATE)? {
-        return Err(Refusal::Busy);
-    }
+    // A whole transaction can cross the threshold. Small strict writes on the
+    // exclusive handle have room to run before the next maintenance slice.
     let tx = db.transaction_with_behavior(Immediate).refusal()?;
-    if file_bytes(dir, WAL)? > limit {
+    let bytes = file_bytes(dir, WAL)?;
+    if bytes > limit && !edit.is_some_and(|(limit, batch)| bytes <= limit && small_edit(batch)) {
         return Err(Refusal::Busy);
     }
     Ok(tx)
+}
+
+fn small_edit(batch: &Batch) -> bool {
+    let mut bytes = 0;
+    for (index, (key, value)) in batch.entries().take(EDIT_ENTRIES + 1).enumerate() {
+        bytes += key.len() + value.map_or(0, <[u8]>::len);
+        if index == EDIT_ENTRIES || bytes > EDIT_BYTES {
+            return false;
+        }
+    }
+    true
 }
 
 fn checkpoint(db: &Connection, pragma: &str) -> Result<bool, Refusal> {

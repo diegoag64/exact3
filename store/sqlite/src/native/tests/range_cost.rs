@@ -40,6 +40,7 @@ fn seeded_range_cost_refuses_per_row_scalar_work() {
                     Operation::Put(id.to_be_bytes().to_vec(), vec![id as u8; length])
                 }))
                 .unwrap();
+                assert!(!store.maintain().unwrap());
                 store.commit(&batch, Durability::Relaxed).unwrap();
             }
             let [statements, _] = statement_counts(&mut store.db);

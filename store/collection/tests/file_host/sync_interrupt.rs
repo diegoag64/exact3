@@ -114,7 +114,13 @@ fn abort_page<S: Store>(case: Case, store: S) {
     std::process::exit(STOPPED);
 }
 
-fn fill_to_stop<S: Store>(case: Case, store: S, after: usize, retry: &std::path::Path) {
+fn fill_to_stop<S: Store>(
+    case: Case,
+    store: S,
+    after: usize,
+    retry: &std::path::Path,
+    sqlite: bool,
+) {
     let mut ledger = reference(case, after);
     let (mut engine, mut cursor) = reopen(store, case, &ledger);
     let mut work = Work::default();
@@ -130,6 +136,12 @@ fn fill_to_stop<S: Store>(case: Case, store: S, after: usize, retry: &std::path:
             (repeated.seeks, repeated.order_reads, repeated.commits),
             (1, 0, 0)
         );
+    }
+    if sqlite {
+        // Recover the acknowledged cursor first. The stopped writer could
+        // leave a full WAL that the reopened worker must service before fill.
+        while engine.store().debt() {}
+        engine.store().take();
     }
 
     let mut page = after + 1;
@@ -225,11 +237,11 @@ fn first_sync_interrupted_writer() {
     let stop = stop.parse().unwrap();
     let path =
         std::path::PathBuf::from(std::env::var_os("EXACT_COLLECTION_FIRST_SYNC_DIR").unwrap());
-    fn run(case: Case, store: impl Store, stop: usize, retry: &std::path::Path) {
+    fn run(case: Case, store: impl Store, stop: usize, retry: &std::path::Path, sqlite: bool) {
         if stop == 0 {
             abort_page(case, store);
         } else {
-            fill_to_stop(case, store, stop, retry);
+            fill_to_stop(case, store, stop, retry, sqlite);
         }
     }
     let retry = path.with_extension("retry");
@@ -239,12 +251,14 @@ fn first_sync_interrupted_writer() {
             Directory::default().open(&path, 1).unwrap(),
             stop,
             &retry,
+            false,
         ),
         "sqlite" => run(
             case,
             SqliteDirectory::open_exclusive(&path, 1).unwrap(),
             stop,
             &retry,
+            true,
         ),
         _ => panic!("unknown interruption backend {backend}"),
     }

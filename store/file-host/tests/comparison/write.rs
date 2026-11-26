@@ -68,7 +68,7 @@ impl Phase {
         }
     }
 
-    fn commit(&mut self, store: &mut impl Store, batch: Batch, mode: Durability) {
+    fn commit(&mut self, backend: &str, store: &mut impl Store, batch: Batch, mode: Durability) {
         #[cfg(feature = "profile-reads")]
         for (key, value) in batch.entries().filter(|_| self.profile) {
             profile::input(key, value.unwrap());
@@ -77,9 +77,8 @@ impl Phase {
             .entries()
             .map(|(k, v)| k.len() + v.unwrap().len())
             .sum::<usize>();
-        let start = Instant::now();
-        store.commit(&batch, mode).unwrap();
-        self.calls.push(super::nanos(start));
+        let elapsed = workload::commit_timed(backend, store, &batch, mode);
+        self.calls.push(elapsed.as_nanos() as u64);
     }
 
     fn settle(&mut self, store: &mut impl Store) {
@@ -137,7 +136,6 @@ pub(super) fn run<S: Store>(
     if profile {
         exact_store_web::observe::write::start(profile::output);
     }
-    let _ = backend;
     let mut phase = Phase::new();
     #[cfg(feature = "profile-reads")]
     {
@@ -150,9 +148,9 @@ pub(super) fn run<S: Store>(
                 let batch =
                     Batch::new((at..shape.rows.min(at + width as u32)).map(|at| shape.put(at, 0)))
                         .unwrap();
-                phase.commit(&mut store, batch, workload::durability(n));
+                phase.commit(backend, &mut store, batch, workload::durability(n));
             }
-            phase.commit(&mut store, Batch::default(), Durability::Strict);
+            phase.commit(backend, &mut store, Batch::default(), Durability::Strict);
         }
         "write-edit" | "write-page" => {
             // The single edit is to a large value in the mixed workload.
@@ -165,7 +163,7 @@ pub(super) fn run<S: Store>(
             let first = shape.rows / 2 + u32::from(width == 1);
             let step = if small { 2 } else { 1 };
             let batch = Batch::new((0..width).map(|at| page.put(first + at * step, 1))).unwrap();
-            phase.commit(&mut store, batch, Durability::Strict);
+            phase.commit(backend, &mut store, batch, Durability::Strict);
         }
         "write-relaxed" | "write-strict" => {
             let (width, count, mode) = if mode == "write-relaxed" {
@@ -182,9 +180,9 @@ pub(super) fn run<S: Store>(
                     .put(at, n + 1)
                 }))
                 .unwrap();
-                phase.commit(&mut store, batch, mode);
+                phase.commit(backend, &mut store, batch, mode);
             }
-            phase.commit(&mut store, Batch::default(), Durability::Strict);
+            phase.commit(backend, &mut store, Batch::default(), Durability::Strict);
         }
         _ => unreachable!("{mode}"),
     }

@@ -157,6 +157,7 @@ pub(super) struct Run<Io> {
 
 struct Driver<S> {
     case: Case,
+    chunk: usize,
     engine: Session<S>,
     ledger: Ledger,
     consumer: Consumer,
@@ -172,7 +173,7 @@ struct Driver<S> {
 }
 
 impl<S: Store> Driver<S> {
-    fn new(case: Case, mut engine: Session<S>) -> Self {
+    fn new(case: Case, chunk: usize, mut engine: Session<S>) -> Self {
         let demand = demand(Anchor::Start);
         let receipt = engine.open_for(GRANT, demand.clone()).unwrap();
         let lease = receipt.lease;
@@ -182,6 +183,7 @@ impl<S: Store> Driver<S> {
         engine.store().take();
         Self {
             case,
+            chunk,
             engine,
             ledger: Ledger::default(),
             consumer,
@@ -364,7 +366,7 @@ impl<S: Store> Driver<S> {
             } else {
                 Durability::Relaxed
             };
-            let count = if self.bulk == 2 { 1 } else { self.case.chunk() };
+            let count = if self.bulk == 2 { 1 } else { self.chunk };
             self.fill(count, durability);
         } else {
             match self.ledger.archive {
@@ -418,7 +420,16 @@ pub(super) fn run<S: Store, Io>(
     open: impl Fn() -> S,
     meter: impl Fn(&S) -> Io,
 ) -> Run<Io> {
-    let mut driver = Driver::new(case, setup(open()));
+    run_with_chunk(case, case.chunk(), open, meter)
+}
+
+pub(super) fn run_with_chunk<S: Store, Io>(
+    case: Case,
+    chunk: usize,
+    open: impl Fn() -> S,
+    meter: impl Fn(&S) -> Io,
+) -> Run<Io> {
+    let mut driver = Driver::new(case, chunk, setup(open()));
     driver.engine.store().observe(&meter);
     let setup_time = driver.engine.store().time();
     driver.engine.store().schedule_maintenance();
@@ -426,7 +437,7 @@ pub(super) fn run<S: Store, Io>(
     let started = Instant::now();
     // One initial batch gives the first demand a runway. Its time is charged
     // to the first inputs, and every later fill and slice passes the queue.
-    let first = case.chunk() - if case.reverse { 1 } else { 2 };
+    let first = chunk.max(VISIBLE + 2) - if case.reverse { 1 } else { 2 };
     driver.fill(first, Durability::Relaxed);
     driver.bulk = 1;
     let rest = sync_clock::drive(

@@ -133,6 +133,28 @@ fn drain(store: &mut impl Store) {
     panic!("maintenance did not settle");
 }
 
+pub(super) fn commit_timed(
+    backend: &str,
+    store: &mut impl Store,
+    batch: &Batch,
+    mode: Durability,
+) -> std::time::Duration {
+    let start = Instant::now();
+    match store.commit(batch, mode) {
+        Err(exact_store_api::Refusal::Busy) if backend == "sqlite" => {
+            let refused = start.elapsed();
+            drain(store);
+            let retry = Instant::now();
+            store.commit(batch, mode).unwrap();
+            refused + retry.elapsed()
+        }
+        result => {
+            result.unwrap();
+            start.elapsed()
+        }
+    }
+}
+
 pub(super) fn disk(path: &Path) -> (u64, u64) {
     fs::read_dir(path)
         .unwrap()
@@ -199,9 +221,14 @@ fn fill<S: Store>(reading: Reading<'_>, store: &mut S, take: impl FnOnce(&S) -> 
     for (i, at) in (0..shape.rows).step_by(chunk).enumerate() {
         let edits =
             Batch::new((at..shape.rows.min(at + chunk as u32)).map(|id| put(shape, id))).unwrap();
-        store.commit(&edits, durability(i)).unwrap();
+        commit_timed(reading.backend, store, &edits, durability(i));
     }
-    store.commit(&Batch::default(), Durability::Strict).unwrap();
+    commit_timed(
+        reading.backend,
+        store,
+        &Batch::default(),
+        Durability::Strict,
+    );
     drain(store);
     reading.row(
         "fill",
@@ -472,9 +499,7 @@ fn writes<S: Store>(reading: Reading<'_>, store: &mut S, take: impl Fn(&S) -> Fi
                         change(shape, ((n * width + i) * 7_919) % shape.rows, first + n + 1)
                     }))
                     .unwrap();
-                let start = Instant::now();
-                store.commit(&batch, mode).unwrap();
-                super::nanos(start)
+                commit_timed(reading.backend, store, &batch, mode).as_nanos() as u64
             })
             .collect();
         if reading.json {
@@ -482,7 +507,12 @@ fn writes<S: Store>(reading: Reading<'_>, store: &mut S, take: impl Fn(&S) -> Fi
         } else {
             let elapsed = std::time::Duration::from_nanos(times.into_iter().sum());
             elapsed_sum(reading, phase, elapsed, take(store), n as u64);
-            store.commit(&Batch::default(), Durability::Strict).unwrap();
+            commit_timed(
+                reading.backend,
+                store,
+                &Batch::default(),
+                Durability::Strict,
+            );
             drain(store);
         }
     }
@@ -506,9 +536,14 @@ fn writes<S: Store>(reading: Reading<'_>, store: &mut S, take: impl Fn(&S) -> Fi
                 .map(|id| Operation::Delete(id.to_be_bytes().into())),
         )
         .unwrap();
-        store.commit(&edits, Durability::Relaxed).unwrap();
+        commit_timed(reading.backend, store, &edits, Durability::Relaxed);
     }
-    store.commit(&Batch::default(), Durability::Strict).unwrap();
+    commit_timed(
+        reading.backend,
+        store,
+        &Batch::default(),
+        Durability::Strict,
+    );
     let (allocated, apparent) = disk(path);
     reading.row(
         "delete-before-maintain",

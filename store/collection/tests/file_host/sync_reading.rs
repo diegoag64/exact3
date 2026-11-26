@@ -3,10 +3,15 @@ use super::{
     sync_data::Case,
     sync_run::{self, Run},
 };
-use exact_store_api::StoreDirectory;
+use exact_store_api::{
+    Batch, Durability, Operation, Range, Refusal, Space, Store, StoreDirectory, Value,
+};
 use exact_store_file_host::{Directory, Handle, Io as FileIo};
-use exact_store_sqlite::SqliteDirectory;
+use exact_store_sqlite::{Sqlite, SqliteDirectory};
 use std::{
+    cell::{Cell, RefCell},
+    fs,
+    path::Path,
     process::Command,
     time::{Duration, Instant},
 };
@@ -25,6 +30,269 @@ struct Io {
 mod vfs;
 
 const CASE: &str = "EXACT_COLLECTION_FIRST_SYNC_CASE";
+
+#[derive(Default)]
+struct SqliteCalls {
+    largest: (&'static str, Duration, vfs::WalWork),
+    maintenance: Vec<Duration>,
+    peak_wal: u64,
+    commit_checkpoints: usize,
+    max_units: usize,
+    wal_sync: Duration,
+    database_sync: Duration,
+}
+
+struct MeasuredSqlite<'a> {
+    store: Sqlite,
+    meter: &'a vfs::Meter,
+    calls: &'a RefCell<SqliteCalls>,
+    measuring: &'a Cell<bool>,
+    seed: Option<(&'a str, &'a rusqlite::Connection)>,
+}
+
+impl MeasuredSqlite<'_> {
+    fn record(&self, name: &'static str, start: Instant) {
+        let duration = start.elapsed();
+        let work = self.meter.take_wal_work();
+        if !self.measuring.get() {
+            return;
+        }
+        let mut calls = self.calls.borrow_mut();
+        calls.peak_wal = calls.peak_wal.max(work.peak_bytes);
+        calls.wal_sync = calls.wal_sync.max(work.wal_sync);
+        calls.database_sync = calls.database_sync.max(work.database_sync);
+        if duration > calls.largest.1 {
+            calls.largest = (name, duration, work);
+        }
+        if name == "maintenance" {
+            calls.maintenance.push(duration);
+            calls.max_units = calls.max_units.max(work.checkpoints);
+        }
+        if name.ends_with("commit") {
+            calls.commit_checkpoints += work.checkpoints;
+        }
+    }
+}
+
+impl Store for MeasuredSqlite<'_> {
+    fn get(&self, key: &[u8]) -> Result<Option<Value>, Refusal> {
+        let start = Instant::now();
+        let value = self.store.get(key);
+        self.record("get", start);
+        value
+    }
+
+    fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
+        let start = Instant::now();
+        let values = self.store.get_many(keys);
+        self.record("get_many", start);
+        values
+    }
+
+    fn range(
+        &self,
+        range: Range<'_>,
+        visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> Result<(), Refusal> {
+        let start = Instant::now();
+        let result = self.store.range(range, visit);
+        self.record("range", start);
+        result
+    }
+
+    fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
+        let start = Instant::now();
+        if let Some(("admission", db)) = self.seed {
+            if self.measuring.get() && durability == Durability::Strict {
+                seed_checkpoint(db, "PRAGMA wal_checkpoint(TRUNCATE)");
+            }
+        }
+        let result = self.store.commit(batch, durability);
+        let name = match durability {
+            Durability::Strict => "strict commit",
+            Durability::Relaxed => "relaxed commit",
+        };
+        self.record(name, start);
+        result
+    }
+
+    fn maintain(&mut self) -> Result<bool, Refusal> {
+        let start = Instant::now();
+        let result = if let Some(("drain", db)) = self.seed {
+            seed_checkpoint(db, "PRAGMA wal_checkpoint(PASSIVE)");
+            seed_checkpoint(db, "PRAGMA wal_checkpoint(TRUNCATE)");
+            Ok(false)
+        } else {
+            self.store.maintain()
+        };
+        self.record("maintenance", start);
+        result
+    }
+
+    fn space(&self) -> Result<Space, Refusal> {
+        self.store.space()
+    }
+}
+
+fn seed_checkpoint(db: &rusqlite::Connection, sql: &str) {
+    let busy: i64 = db.query_row(sql, [], |row| row.get(0)).unwrap();
+    assert_eq!(busy, 0, "seed checkpoint was busy");
+}
+
+fn sqlite(case: Case, chunk: usize, dir: &Path, seed: Option<&str>) -> (Run<FileIo>, SqliteCalls) {
+    let meter = vfs::Meter::new();
+    let calls = RefCell::new(SqliteCalls::default());
+    let measuring = Cell::new(false);
+    let seed = seed.map(|name| {
+        // Open the test connection after creation and keep it off the close checkpoint path.
+        drop(SqliteDirectory::open_exclusive(dir, 1).unwrap());
+        let db = rusqlite::Connection::open(dir.join("store.sqlite")).unwrap();
+        db.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+        (name, db)
+    });
+    let result = sync_run::run_with_chunk(
+        case,
+        chunk,
+        || {
+            let store = SqliteDirectory::open_exclusive(dir, 1).unwrap();
+            meter.take_wal_work();
+            MeasuredSqlite {
+                store,
+                meter: &meter,
+                calls: &calls,
+                measuring: &measuring,
+                seed: seed.as_ref().map(|(name, db)| (*name, db)),
+            }
+        },
+        |_| {
+            measuring.set(!measuring.get());
+            meter.take()
+        },
+    );
+    (result, calls.into_inner())
+}
+
+fn narrow_chunk(case: Case) -> usize {
+    if case.mixed {
+        32
+    } else {
+        64
+    }
+}
+
+fn check_sqlite_calls(calls: &SqliteCalls, frames: u64) -> Result<(), &'static str> {
+    if calls.commit_checkpoints != 0 {
+        return Err("a commit acquired the checkpoint lock");
+    }
+    if calls.max_units > 1 {
+        return Err("a maintenance call ran more than one checkpoint");
+    }
+    if calls.peak_wal > 32 + frames * (4096 + 24) {
+        return Err("first sync exceeded its WAL frame bound");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "counted release first sync on real files"]
+fn first_sync_sqlite_checkpoint_law() {
+    let admission = Err("a commit acquired the checkpoint lock");
+    let drain = Err("a maintenance call ran more than one checkpoint");
+    let extent = Err("first sync exceeded its WAL frame bound");
+    for (rows, mixed, reverse, wide, frames, seed, refusal) in [
+        (8_000, false, false, true, 4_096, None, Ok(())),
+        (64_000, false, false, true, 4_096, None, Ok(())),
+        (8_000, false, false, false, 512, None, Ok(())),
+        (64_000, false, false, false, 512, None, Ok(())),
+        (8_000, false, true, false, 512, None, Ok(())),
+        (64_000, false, true, false, 512, None, Ok(())),
+        (3_000, true, false, false, 512, None, Ok(())),
+        (24_000, true, false, false, 512, None, Ok(())),
+        (
+            8_000,
+            false,
+            false,
+            true,
+            4_096,
+            Some("admission"),
+            admission,
+        ),
+        (8_000, false, false, true, 4_096, Some("drain"), drain),
+        (8_000, false, false, true, 512, None, extent),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let case = Case {
+            rows,
+            mixed,
+            scattered: true,
+            reverse,
+        };
+        let chunk = if wide {
+            case.chunk()
+        } else {
+            narrow_chunk(case)
+        };
+        let (run, calls) = sqlite(case, chunk, dir.path(), seed);
+        let result = check_sqlite_calls(&calls, frames);
+        println!("{} in {:?}, {chunk} rows per page: {} commit checkpoints, {} checkpoints per slice max, {} WAL bytes, {result:?}", case.label(), run.rest, calls.commit_checkpoints, calls.max_units, calls.peak_wal);
+        assert_eq!(result, refusal);
+    }
+}
+
+fn cut_before_checkpoint(durability: Durability) -> Result<(), &'static str> {
+    const FILE: &str = "store.sqlite";
+    const WAL: &str = "store.sqlite-wal";
+    let disk = tempfile::tempdir().unwrap();
+    let recovered = tempfile::tempdir().unwrap();
+    let meter = vfs::Meter::new();
+    drop(SqliteDirectory::open_exclusive(disk.path(), 1).unwrap());
+    fs::copy(disk.path().join(FILE), recovered.path().join(FILE)).unwrap();
+
+    let mut store = SqliteDirectory::open_exclusive(disk.path(), 1).unwrap();
+    let write = |store: &mut Sqlite, key, mode| {
+        let batch = Batch::new([Operation::Put(vec![key], vec![key; 8_192])]).unwrap();
+        meter.take_wal_work();
+        store.commit(&batch, mode).unwrap();
+        let work = meter.take_wal_work();
+        assert_eq!(work.checkpoints, 0);
+        work
+    };
+    let prior = write(&mut store, 1, Durability::Strict);
+    assert_eq!(prior.synced_bytes, prior.peak_bytes);
+    assert!(prior.synced_bytes > 32);
+    let ack = write(&mut store, 2, durability);
+    let tail = write(&mut store, 3, Durability::Relaxed);
+    let durable = prior.synced_bytes.max(ack.synced_bytes) as usize;
+    assert_eq!(tail.synced_bytes, 0);
+    let wal = fs::read(disk.path().join(WAL)).unwrap();
+    assert!(wal.len() > durable);
+    // Rebuild the WAL index from the prefix that reached a successful sync.
+    fs::write(recovered.path().join(WAL), &wal[..durable]).unwrap();
+    drop(store);
+
+    let mut store = SqliteDirectory::open_exclusive(recovered.path(), 1).unwrap();
+    assert_eq!(store.get(&[1]).unwrap(), Some(vec![1; 8_192]));
+    assert_eq!(store.get(&[3]).unwrap(), None);
+    if store.get(&[2]).unwrap() != Some(vec![2; 8_192]) {
+        return Err("acknowledged edit was lost before checkpoint");
+    }
+    assert!(!store.maintain().unwrap());
+    assert_eq!(store.get(&[2]).unwrap(), Some(vec![2; 8_192]));
+    Ok(())
+}
+
+#[test]
+#[ignore = "release power-loss replay using the real WAL sync boundary"]
+fn first_sync_sqlite_cut_before_checkpoint() {
+    assert_eq!(cut_before_checkpoint(Durability::Strict), Ok(()));
+    let reason = cut_before_checkpoint(Durability::Relaxed).unwrap_err();
+    assert_eq!(reason, "acknowledged edit was lost before checkpoint");
+    println!("seeded unsynced acknowledgement: {reason}");
+}
 
 fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1_000.0
@@ -113,13 +381,26 @@ fn first_sync_reading_child() {
                 Handle::take_io,
             )
         }
-        "sqlite" => {
-            let meter = vfs::Meter::new();
-            sync_run::run(
-                case,
-                || SqliteDirectory::open_exclusive(dir.path(), 1).unwrap(),
-                |_| meter.take(),
-            )
+        "sqlite" | "sqlite-narrow" => {
+            let chunk = if backend == "sqlite" {
+                case.chunk()
+            } else {
+                narrow_chunk(case)
+            };
+            let (result, calls) = sqlite(case, chunk, dir.path(), None);
+            let SqliteCalls {
+                largest: (name, elapsed, largest),
+                maintenance,
+                peak_wal,
+                commit_checkpoints,
+                max_units,
+                wal_sync,
+                database_sync,
+            } = calls;
+            let n = maintenance.len();
+            let [_, _, p99, max] = percentiles(maintenance);
+            println!("SQLITE,{},{pass},{name},{:.6},{},{:.6},{:.6},{n},{p99:.6},{max:.6},{peak_wal},{commit_checkpoints},{max_units},{:.6},{:.6}", case.label(), ms(elapsed), largest.checkpoints, ms(largest.wal_sync), ms(largest.database_sync), ms(wal_sync), ms(database_sync));
+            result
         }
         _ => panic!("unknown first sync backend {backend}"),
     };
@@ -179,6 +460,7 @@ fn read(case: Case, backend: &str, pass: usize) -> Result<(), String> {
             || line.starts_with("POINT,")
             || line.starts_with("LATENCY,")
             || line.starts_with("SAMPLE,")
+            || line.starts_with("SQLITE,")
     }) {
         println!("{line}");
     }
@@ -233,6 +515,8 @@ fn first_sync_hourly() {
         ],
         1,
     );
+    first_sync_sqlite_checkpoint_law();
+    first_sync_sqlite_cut_before_checkpoint();
 }
 
 #[test]

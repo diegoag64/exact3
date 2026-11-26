@@ -236,6 +236,7 @@ fn warm_small_value_time() {
             matrix::bound_wal(&one, &base_one);
         }
         control_commit(&mut one, &values, Durability::Relaxed);
+        assert!(!two.maintain().unwrap());
         two.commit(&values, Durability::Relaxed).unwrap();
     }
     SqliteDirectory.close(two).unwrap();

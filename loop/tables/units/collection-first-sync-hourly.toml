@@ -1,8 +1,8 @@
 check = "cargo test --release -p exact-store-file-host --features observe --test collection -- sync_reading::first_sync_hourly --exact --ignored --nocapture"
 
 gate = false
-hourly_seconds = 317.54
+hourly_seconds = 490
 package = "exact-collection"
 paths = ["store/file-host/tests/comparison/vfs.rs"]
 requires = ["test \"$(uname -s)\" = Darwin || test \"$(uname -s)\" = Linux"]
-reason = "Both native stores run first sync with scheduled input at 64,000 and 512,000 control rows and 3,000 and 24,000 mixed rows."
+reason = "Both native stores run first sync beside scheduled input. SQLite also counts checkpoints per call and recovers a cut before checkpointing."

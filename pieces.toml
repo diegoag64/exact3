@@ -1657,6 +1657,7 @@ grow = [
     [18, "Validate the reserved-byte reply and positive local payload before admitting an open"],
     [16, "Read range cells once and fetch referenced bodies on the range cursor's snapshot"],
     [45, "Apply the shared and exclusive leases on Android and sync new store names through the writable directory tree"],
+    [26, "Reserve WAL space for small strict edits and keep checkpoints on the maintenance path"],
 ]
 
 [[piece]]

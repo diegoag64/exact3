@@ -250,7 +250,7 @@ fn check_maintenance(retained: u32, backfill: bool, maintain: Maintain) -> Resul
         assert!(!maintain(&mut writer).unwrap());
         let under_limit = checkpoints.load(std::sync::atomic::Ordering::Relaxed);
         assert!(
-            under_limit <= 2,
+            under_limit <= 1,
             "{under_limit} checkpoint statements below the WAL limit"
         );
         println!("{retained} retained: WAL {before} to {after} bytes, maintenance {maintenance} checkpoint in {elapsed:?}, admission {admission}, under-limit maintenance {under_limit}");
@@ -277,17 +277,42 @@ fn exclusive_maintenance_truncates_before_the_next_commit() {
 }
 
 #[test]
-fn seeded_passive_maintenance_leaves_truncation_to_admission() {
-    let reason = check_maintenance(128, false, |writer| {
-        Ok(checkpoint(&writer.db, WAL_STATE)? && checkpoint(&writer.db, PASSIVE)?)
-    })
-    .unwrap_err();
-    #[cfg(debug_assertions)]
+fn only_small_strict_edits_can_use_the_exclusive_wal_reserve() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut writer = SqliteDirectory::open_exclusive(dir, 1).unwrap();
+    let crossing = Batch::new([put(1, vec![11; 2 * 1024 * 1024])]).unwrap();
+    writer.commit(&crossing, Durability::Relaxed).unwrap();
+    assert!(file_bytes(dir, WAL).unwrap() > writer.wal_limit);
+
+    let small = Batch::new([put(2, vec![22])]).unwrap();
+    let large = Batch::new([put(2, vec![33; EDIT_BYTES])]).unwrap();
+    let many = Batch::new((0..=EDIT_ENTRIES).map(|id| put(2 + id as u8, vec![33]))).unwrap();
     assert_eq!(
-        reason,
-        "next strict commit ran 1 admission checkpoint SQL calls"
+        writer.commit(&small, Durability::Relaxed),
+        Err(Refusal::Busy)
     );
-    #[cfg(not(debug_assertions))]
+    for bulk in [&large, &many] {
+        assert_eq!(writer.commit(bulk, Durability::Strict), Err(Refusal::Busy));
+    }
+    assert_eq!(writer.get(&[2]).unwrap(), None);
+    writer.commit(&small, Durability::Strict).unwrap();
+    assert_eq!(writer.get(&[2]).unwrap(), Some(vec![22]));
+
+    writer.edit_limit = writer.wal_limit;
+    let next = Batch::new([put(2, vec![44])]).unwrap();
+    assert_eq!(writer.commit(&next, Durability::Strict), Err(Refusal::Busy));
+    assert_eq!(writer.get(&[2]).unwrap(), Some(vec![22]));
+    assert!(!writer.maintain().unwrap());
+    assert_eq!(file_bytes(dir, WAL).unwrap(), 0);
+    writer.commit(&large, Durability::Strict).unwrap();
+    assert_eq!(writer.get(&[2]).unwrap(), Some(vec![33; EDIT_BYTES]));
+}
+
+#[test]
+fn seeded_passive_maintenance_leaves_a_full_log() {
+    let reason =
+        check_maintenance(128, false, |writer| checkpoint(&writer.db, PASSIVE)).unwrap_err();
     assert!(reason.starts_with("maintenance left a WAL of "), "{reason}");
     println!("passive maintenance refused: {reason}");
 }

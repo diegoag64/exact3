@@ -200,7 +200,13 @@ fn fixture_batches(shape: Shape, fixture: &Fixture, mut put: impl FnMut(&Batch))
 fn fill_production(path: &Path, shape: Shape, fixture: &Fixture) {
     let mut store = SqliteDirectory::open_exclusive(path, 1).unwrap();
     fixture_batches(shape, fixture, |batch| {
-        store.commit(batch, Durability::Relaxed).unwrap()
+        match store.commit(batch, Durability::Relaxed) {
+            Err(exact_store_api::Refusal::Busy) => {
+                assert!(!store.maintain().unwrap());
+                store.commit(batch, Durability::Relaxed).unwrap();
+            }
+            result => result.unwrap(),
+        }
     });
     assert!(!store.maintain().unwrap());
     SqliteDirectory.close(store).unwrap();

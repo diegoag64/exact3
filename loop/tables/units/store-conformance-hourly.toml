@@ -1,4 +1,4 @@
-check = "cargo test -p exact-store-conformance --test sqlite hourly_sqlite_against_reference -- --ignored --nocapture && cargo test -p exact-store-sqlite hourly_checkpoint_runs_only_when_maintenance_falls_behind -- --ignored --nocapture"
+check = "cargo test -p exact-store-conformance --test sqlite hourly_sqlite_against_reference -- --ignored --nocapture && cargo test -p exact-store-sqlite hourly_checkpoint_runs_only_in_maintenance -- --ignored --nocapture"
 measured_ms = 18573
 budget_ms = 37200
 readings_ms = [8847, 15363, 15680, 17171, 18573]
