@@ -21,6 +21,12 @@ pub enum Fault {
     ScanPrimary,
     Unknown(bool),
     SkipMaintenance,
+    WalkHole,
+    ReadRetiredPrimary,
+    SameMarkGeneration,
+    SkipInteriorCut,
+    ConsumePolicySuccessor,
+    SkipOpenJob,
 }
 
 pub struct FaultStore<S> {
@@ -95,7 +101,28 @@ impl<S: Store> Store for FaultStore<S> {
         range: Range<'_>,
         visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Result<(), StoreError> {
-        self.inner.range(range, visit)
+        let fault = self.fault.replace(Fault::None);
+        if matches!(fault, Fault::WalkHole) && range.reverse {
+            // The actual predecessor query still runs after the gratuitous span walk.
+            let mut prefix = collection_prefix(MESSAGES).to_vec();
+            prefix.push(3);
+            visit_family(&self.inner, &prefix, usize::MAX, &mut |_, _| true)?;
+        }
+        if matches!(fault, Fault::ReadRetiredPrimary)
+            && matches!(range.lo, Bound::Included(key) | Bound::Excluded(key) if is_order(key))
+        {
+            let primary = primary_key(SCHEMA.collection(MESSAGES).unwrap(), &key("0")).unwrap();
+            self.inner.get(&primary)?;
+        }
+        let skip = matches!(fault, Fault::SkipOpenJob);
+        self.fault.set(fault);
+        self.inner.range(range, &mut |key, value| {
+            if skip && key.starts_with(b"C\x01") && key.get(6) == Some(&4) {
+                true
+            } else {
+                visit(key, value)
+            }
+        })
     }
 
     fn commit(&mut self, batch: &WriteBatch, durability: Flush) -> Result<(), StoreError> {
@@ -109,7 +136,54 @@ impl<S: Store> Store for FaultStore<S> {
             .unwrap()
         };
         match self.fault.replace(Fault::None) {
-            Fault::None | Fault::ScanPrimary => self.inner.commit(batch, durability),
+            Fault::None
+            | Fault::ScanPrimary
+            | Fault::WalkHole
+            | Fault::ReadRetiredPrimary
+            | Fault::SkipOpenJob => self.inner.commit(batch, durability),
+            Fault::SameMarkGeneration => {
+                let head = exact_collection::storage::head_key(CHAT);
+                let seq = batch
+                    .entries()
+                    .find(|(key, _)| *key == head)
+                    .unwrap()
+                    .1
+                    .unwrap();
+                let mut rewritten = 0;
+                let seeded = WriteBatch::new(batch.entries().map(|(key, value)| {
+                    let mut key = key.to_vec();
+                    if key.starts_with(b"C\x01") && key.get(6) == Some(&4) {
+                        rewritten += 1;
+                        key[7..].copy_from_slice(seq);
+                    }
+                    Operation::Put(key, value.unwrap().to_vec())
+                }))?;
+                assert_eq!(rewritten, 2);
+                self.inner.commit(&seeded, durability)
+            }
+            Fault::SkipInteriorCut => {
+                let cuts: Vec<_> = batch
+                    .entries()
+                    .filter(|(key, _)| key.get(6) == Some(&3))
+                    .collect();
+                assert!(cuts.len() > 2, "the refill needs an interior cut");
+                let seeded = select(&|key, _| key <= cuts[0].0 || key >= cuts.last().unwrap().0);
+                self.inner.commit(&seeded, durability)
+            }
+            Fault::ConsumePolicySuccessor => {
+                let head = exact_collection::storage::head_key(CHAT);
+                let number = self
+                    .inner
+                    .get(&head)?
+                    .map_or(0, |bytes| u64::from_be_bytes(bytes.try_into().unwrap()));
+                let seeded = WriteBatch::new(
+                    batch
+                        .entries()
+                        .map(|(key, value)| Operation::Put(key.to_vec(), value.unwrap().to_vec()))
+                        .chain([Operation::Put(head, (number + 1).to_be_bytes().into())]),
+                )?;
+                self.inner.commit(&seeded, durability)
+            }
             Fault::SkipMaintenance => {
                 self.fault.set(Fault::SkipMaintenance);
                 self.inner.commit(batch, durability)

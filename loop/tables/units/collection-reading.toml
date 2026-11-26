@@ -1,7 +1,7 @@
 check = "cargo test --release -p exact-collection --test reading -- controls --exact --ignored --nocapture"
-measured_ms = 4622
-budget_ms = 9300
-readings_ms = [4062, 4147, 4306, 4622, 4444]
+measured_ms = 6037
+budget_ms = 12100
+readings_ms = [5327, 4808, 4920, 5263, 6037]
 
 gate = true
 package = "exact-collection"

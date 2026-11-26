@@ -132,34 +132,24 @@ pub fn compare_limit_cases(
 }
 
 #[test]
-fn future_slices_refuse_without_reserving_the_number() {
+fn pages_refuse_without_reserving_the_number() {
     let mut engine = engine();
-    for (edit, refusal, remedy) in [
-        (
-            DeltaEdit::Mark(Mark {
+    for (edit, refusal, remedy) in [(
+        DeltaEdit::Replace(Page {
+            ticket: Ticket {
+                grant: 1,
+                source: CHAT,
+                collection: MESSAGES,
                 span: all(),
-                coverage: Coverage::Hole,
-            }),
-            Refusal::AwaitingMarks,
-            "send point edits until slice 5 adds marks",
-        ),
-        (
-            DeltaEdit::Replace(Page {
-                ticket: Ticket {
-                    grant: 1,
-                    source: CHAT,
-                    collection: MESSAGES,
-                    span: all(),
-                    captured_seq: 0,
-                    nonce: 1,
-                },
-                served_position: None,
-                rows: vec![],
-            }),
-            Refusal::AwaitingPages,
-            "send point edits until slice 6 adds pages",
-        ),
-    ] {
+                captured_seq: 0,
+                nonce: 1,
+            },
+            served_position: None,
+            rows: vec![],
+        }),
+        Refusal::AwaitingPages,
+        "send point edits until slice 6 adds pages",
+    )] {
         let input = batch(
             1,
             [delta(DeltaEdit::Put(message("staged", 0.0))), delta(edit)],

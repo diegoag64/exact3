@@ -7,6 +7,12 @@ mod bounds;
 mod counted;
 #[path = "model/durable.rs"]
 mod durable;
+#[path = "model/mark_seeds.rs"]
+mod mark_seeds;
+#[path = "model/mark_work.rs"]
+mod mark_work;
+#[path = "model/marks.rs"]
+mod marks;
 #[path = "model/point.rs"]
 mod point;
 #[path = "model/point_work.rs"]
@@ -149,7 +155,7 @@ fn window_matches_candidate() {
 
 #[test]
 fn window_matches_candidate_marks() {
-    panic!("error: collection marks and visible-state count seed await slice 5");
+    marks::compare_backends();
 }
 
 #[test]

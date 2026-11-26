@@ -1,0 +1,419 @@
+//! Flat coverage change points with the open holes overlaid in generation order.
+
+use crate::{
+    definite_refusal,
+    point::Writes,
+    reclaim::{Job, Jobs},
+    storage::{family_key, read_head},
+};
+use exact_collection_api::{
+    Collection, CollectionId, Coverage, Cut, Mark, Position, Refusal, Span, Value,
+};
+use exact_store_api::{validate_key, Bound, Range, Store};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Cover {
+    pub(crate) generation: u64,
+    loaded: bool,
+}
+
+impl Cover {
+    const INITIAL: Self = Self {
+        generation: 0,
+        loaded: false,
+    };
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let (&state, generation) = bytes.split_first().ok_or(Refusal::DamagedStore)?;
+        if state > 1 {
+            return Err(Refusal::DamagedStore);
+        }
+        Ok(Self {
+            generation: number(generation)?,
+            loaded: state == 1,
+        })
+    }
+
+    fn encode(self) -> Vec<u8> {
+        [&[u8::from(self.loaded)][..], &self.generation.to_be_bytes()].concat()
+    }
+
+    pub(crate) fn state(self) -> Coverage {
+        if self.loaded {
+            Coverage::Loaded
+        } else {
+            Coverage::Hole
+        }
+    }
+}
+
+pub(crate) fn number(bytes: &[u8]) -> Result<u64, Refusal> {
+    bytes
+        .try_into()
+        .map(u64::from_be_bytes)
+        .map_err(|_| Refusal::DamagedStore)
+}
+
+pub(crate) fn split_version(bytes: &[u8]) -> Result<(&[u8], u64), Refusal> {
+    if bytes.len() <= 8 {
+        return Err(Refusal::DamagedStore);
+    }
+    let (cut, version) = bytes.split_at(bytes.len() - 8);
+    Ok((cut, number(version)?))
+}
+
+#[derive(Clone)]
+pub(crate) struct SpanKeys {
+    pub(crate) prefix: Vec<u8>,
+    pub(crate) lo: Vec<u8>,
+    pub(crate) hi: Vec<u8>,
+}
+
+impl SpanKeys {
+    fn new(collection: &Collection<'_>, span: &Span) -> Result<Self, Refusal> {
+        let prefix = prefix_key(collection, &span.prefix)?;
+        let lo = cut_key(collection, &span.prefix, &span.lo)?;
+        let hi = cut_key(collection, &span.prefix, &span.hi)?;
+        if lo >= hi {
+            return Err(Refusal::WrongSpan);
+        }
+        Ok(Self { prefix, lo, hi })
+    }
+}
+
+fn prefix_key(collection: &Collection<'_>, prefix: &[Value]) -> Result<Vec<u8>, Refusal> {
+    collection
+        .prefix_key(prefix)
+        .map_err(|_| Refusal::WrongSpan)
+}
+
+fn cut_key(collection: &Collection<'_>, prefix: &[Value], cut: &Cut) -> Result<Vec<u8>, Refusal> {
+    collection
+        .cut_key(prefix, cut)
+        .map_err(|_| Refusal::WrongSpan)
+}
+
+pub(crate) fn cut_prefix(id: CollectionId, prefix: &[u8]) -> Vec<u8> {
+    let mut key = family_key(id, 3, true);
+    key.extend(prefix);
+    key
+}
+
+fn versioned(cut: &[u8], version: u64) -> Vec<u8> {
+    [cut, &version.to_be_bytes()].concat()
+}
+
+type Points = BTreeMap<Vec<u8>, Cover>;
+type OpenJobs = BTreeMap<u64, Job>;
+
+#[derive(Default)]
+pub(crate) struct Marks(BTreeMap<CollectionId, Staged>);
+
+#[derive(Default)]
+struct Staged {
+    counter: Option<u64>,
+    jobs: OpenJobs,
+    points: Points,
+    retired: BTreeSet<Vec<u8>>,
+}
+
+impl Marks {
+    pub(crate) fn stage(
+        &mut self,
+        store: &impl Store,
+        jobs: &Jobs,
+        collection: &Collection<'_>,
+        mark: &Mark,
+    ) -> Result<(), Refusal> {
+        let id = collection.id;
+        let span = SpanKeys::new(collection, &mark.span)?;
+        let open = jobs.get(&id);
+        let staged = self.0.entry(id).or_default();
+        let counter = match staged.counter {
+            Some(n) => n,
+            None => read_head(
+                store
+                    .get(&family_key(id, 5, false))
+                    .map_err(definite_refusal)?,
+            )?,
+        };
+        let prefix = cut_prefix(id, &span.prefix);
+        let left = Query {
+            store,
+            open,
+            staged: Some(staged),
+        };
+        let low = left.cover(id, &span.prefix, &span.lo, false)?;
+        let high = left.cover(id, &span.prefix, &span.hi, false)?;
+        let version = if mark.coverage == Coverage::Hole {
+            counter.checked_add(1).ok_or(Refusal::Exhausted)?
+        } else {
+            counter
+        };
+        let low_key = versioned(&[prefix.as_slice(), &span.lo].concat(), version);
+        let high_key = versioned(&[prefix.as_slice(), &span.hi].concat(), version);
+        check_key(&low_key)?;
+        check_key(&high_key)?;
+
+        if mark.coverage == Coverage::Hole {
+            let cover = Cover {
+                generation: version,
+                loaded: false,
+            };
+            staged.points.insert(low_key, cover);
+            staged.jobs.insert(version, Job::new(span, low.generation));
+        } else {
+            let LoadedEdits { points, retired } = left.loaded_edits(&prefix, &span, version)?;
+            for (key, stored) in retired {
+                staged.points.remove(&key);
+                if stored {
+                    staged.retired.insert(key);
+                }
+            }
+            staged.points.extend(points);
+            staged.points.insert(
+                low_key,
+                Cover {
+                    loaded: true,
+                    ..low
+                },
+            );
+        }
+        staged.points.insert(high_key, high);
+        staged.counter = Some(version);
+        Ok(())
+    }
+
+    pub(crate) fn finish(self, writes: &mut Writes) -> Result<Jobs, Refusal> {
+        let mut jobs = Jobs::new();
+        for (id, staged) in self.0 {
+            for key in staged.retired {
+                writes.delete(key);
+            }
+            for (key, cover) in staged.points {
+                writes.put(key, cover.encode());
+            }
+            if let Some((&version, _)) = staged.jobs.last_key_value() {
+                writes.put(family_key(id, 5, false), version.to_be_bytes().into());
+                for (&generation, job) in &staged.jobs {
+                    writes.put(job.key(id, generation), job.encode()?);
+                }
+                jobs.insert(id, staged.jobs);
+            }
+        }
+        Ok(jobs)
+    }
+}
+
+struct LoadedEdits {
+    points: Points,
+    retired: Vec<(Vec<u8>, bool)>,
+}
+
+struct Query<'a, S> {
+    store: &'a S,
+    open: Option<&'a OpenJobs>,
+    staged: Option<&'a Staged>,
+}
+
+impl<S: Store> Query<'_, S> {
+    fn effective(
+        &self,
+        prefix: &[u8],
+        cut: &[u8],
+        before: bool,
+        point: Option<(u64, Cover)>,
+    ) -> Cover {
+        let (version, cover) = point.unwrap_or((0, Cover::INITIAL));
+        let covering = self.covering_job(prefix, cut, before, version);
+        covering.map_or(cover, |(&generation, _)| Cover {
+            generation,
+            loaded: false,
+        })
+    }
+
+    fn covering_job(
+        &self,
+        prefix: &[u8],
+        cut: &[u8],
+        before: bool,
+        after_version: u64,
+    ) -> Option<(&u64, &Job)> {
+        [self.staged.map(|marks| &marks.jobs), self.open]
+            .into_iter()
+            .flatten()
+            .find_map(|jobs| {
+                jobs.range((Bound::Excluded(after_version), Bound::Unbounded))
+                    .rev()
+                    .find(|(_, job)| job.covers(prefix, cut, before))
+            })
+    }
+
+    fn cover(
+        &self,
+        id: CollectionId,
+        prefix: &[u8],
+        cut: &[u8],
+        before: bool,
+    ) -> Result<Cover, Refusal> {
+        let start = cut_prefix(id, prefix);
+        let at = [start.as_slice(), cut].concat();
+        let end = versioned(&at, u64::MAX);
+        check_key(&end)?;
+        let limit = if before {
+            Bound::Excluded(at.as_slice())
+        } else {
+            Bound::Included(end.as_slice())
+        };
+        let mut found = None;
+        self.store
+            .range(
+                Range {
+                    lo: Bound::Included(&start),
+                    hi: limit,
+                    limit: 1,
+                    reverse: true,
+                },
+                &mut |key, bytes| {
+                    found = Some((key.to_vec(), Cover::decode(bytes)));
+                    false
+                },
+            )
+            .map_err(definite_refusal)?;
+        let staged = self.staged.and_then(|marks| {
+            marks
+                .points
+                .range::<[u8], _>((Bound::Included(start.as_slice()), limit))
+                .next_back()
+        });
+        let point = match (found, staged) {
+            (prior, Some((key, cover))) if prior.as_ref().is_none_or(|(old, _)| key >= old) => {
+                Some((split_version(key)?.1, *cover))
+            }
+            (Some((key, cover)), _) => Some((split_version(&key)?.1, cover?)),
+            _ => None,
+        };
+        Ok(self.effective(prefix, cut, before, point))
+    }
+
+    fn loaded_edits(
+        &self,
+        prefix: &[u8],
+        span: &SpanKeys,
+        current: u64,
+    ) -> Result<LoadedEdits, Refusal> {
+        let lo = [prefix, &span.lo].concat();
+        let hi = versioned(&[prefix, &span.hi].concat(), u64::MAX);
+        let bounds = (
+            Bound::Included(lo.as_slice()),
+            Bound::Included(hi.as_slice()),
+        );
+        let mut by_version = BTreeMap::new();
+        let mut invalid = None;
+        self.store
+            .range(
+                Range {
+                    lo: bounds.0,
+                    hi: bounds.1,
+                    limit: usize::MAX,
+                    reverse: false,
+                },
+                &mut |key, value| match Cover::decode(value) {
+                    Ok(cover) => {
+                        by_version.insert(key.to_vec(), (cover, true));
+                        true
+                    }
+                    Err(error) => {
+                        invalid = Some(error);
+                        false
+                    }
+                },
+            )
+            .map_err(definite_refusal)?;
+        if let Some(error) = invalid {
+            return Err(error);
+        }
+        if let Some(staged) = self.staged {
+            by_version.retain(|key, _| !staged.retired.contains(key));
+            for (key, &cover) in staged.points.range::<[u8], _>(bounds) {
+                by_version.entry(key.clone()).or_insert((cover, false)).0 = cover;
+            }
+        }
+        let mut effective = BTreeMap::new();
+        let mut retired = Vec::new();
+        for (key, (cover, stored)) in by_version {
+            let suffix = key.strip_prefix(prefix).ok_or(Refusal::DamagedStore)?;
+            let (cut, version) = split_version(suffix)?;
+            let covering = self.covering_job(&span.prefix, cut, false, version);
+            if span.lo.as_slice() < cut && cut < span.hi.as_slice() {
+                let generation = covering.map_or(cover.generation, |(&generation, _)| generation);
+                effective.insert(
+                    versioned(&[prefix, cut].concat(), current),
+                    Cover {
+                        generation,
+                        loaded: true,
+                    },
+                );
+            }
+            if version < current && covering.is_none() {
+                retired.push((key, stored));
+            }
+        }
+        Ok(LoadedEdits {
+            points: effective,
+            retired,
+        })
+    }
+}
+
+pub(crate) fn at_cut(
+    store: &impl Store,
+    jobs: &Jobs,
+    collection: &Collection<'_>,
+    prefix: &[Value],
+    cut: &Cut,
+    before: bool,
+) -> Result<Coverage, Refusal> {
+    let cut = cut_key(collection, prefix, cut)?;
+    let prefix = prefix_key(collection, prefix)?;
+    Query {
+        store,
+        open: jobs.get(&collection.id),
+        staged: None,
+    }
+    .cover(collection.id, &prefix, &cut, before)
+    .map(Cover::state)
+}
+
+pub(crate) fn at_row(
+    store: &impl Store,
+    jobs: &Jobs,
+    collection: &Collection<'_>,
+    position: &Position,
+) -> Result<u64, Refusal> {
+    let prefix = collection
+        .prefix_key(&position.order[..collection.prefix_len])
+        .map_err(|_| Refusal::WrongKey)?;
+    let at = collection
+        .position_key(position)
+        .map_err(|_| Refusal::WrongKey)?;
+    Query {
+        store,
+        open: jobs.get(&collection.id),
+        staged: None,
+    }
+    .cover(collection.id, &prefix, &at, false)
+    .map(|cover| cover.generation)
+    .map_err(|error| {
+        if error == Refusal::WrongSpan {
+            Refusal::WrongKey
+        } else {
+            error
+        }
+    })
+}
+
+fn check_key(key: &[u8]) -> Result<(), Refusal> {
+    validate_key(key).map_err(|_| Refusal::WrongSpan)
+}

@@ -115,7 +115,7 @@ impl Charge {
         }
         if cover == Coverage::Hole {
             // The initial job has a shared prefix, two cuts, a displaced generation and no cursor.
-            let job = 3 * 4 + prefix + suffix(&span.lo) + suffix(&span.hi) + GENERATION + 1;
+            let job = 3 * 4 + prefix + suffix(&span.lo) + suffix(&span.hi) + GENERATION;
             self.entry(FAMILY + GENERATION, job)?;
             if self.counters.insert(collection.id) {
                 self.entry(FAMILY, GENERATION)?;

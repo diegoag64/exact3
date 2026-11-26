@@ -1,10 +1,8 @@
 use crate::{CollectionId, Descriptor, SourceId};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
-/// A declaration error identifies the entry to correct before opening an engine.
+/// An engine opening error identifies the declaration or store to correct.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DescriptorError {
     DuplicateSource(SourceId),
@@ -17,6 +15,7 @@ pub enum DescriptorError {
     UnknownCollection(SourceId, CollectionId),
     DuplicateOwner(CollectionId, SourceId, SourceId),
     MissingOwner(CollectionId),
+    OpenStore(CollectionId, &'static str),
 }
 
 impl fmt::Display for DescriptorError {
@@ -46,6 +45,7 @@ impl fmt::Display for DescriptorError {
                 "list collection {id} once across sources {first} and {second}"
             ),
             Self::MissingOwner(id) => write!(f, "assign a source to collection {id}"),
+            Self::OpenStore(id, remedy) => write!(f, "collection {id} open failed ({remedy})"),
         }
     }
 }

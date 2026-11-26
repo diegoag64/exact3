@@ -19,6 +19,11 @@ pub struct Counts {
     pub publication_attempts: usize,
     pub receipts: usize,
     pub receipt_bytes: usize,
+    pub primary_seeks: usize,
+    pub primary_bytes: usize,
+    pub cut_reads: usize,
+    pub order_reads: usize,
+    pub job_reads: usize,
 }
 
 pub struct Counted<S> {
@@ -53,7 +58,18 @@ impl<S> Counted<S> {
         self.count(|c| {
             c.returned += 1;
             c.returned_bytes += key.len() + value.len();
+            match family(key) {
+                Some(1) => c.primary_bytes += value.len(),
+                Some(2) => c.order_reads += 1,
+                Some(3) => c.cut_reads += 1,
+                Some(4) => c.job_reads += 1,
+                _ => {}
+            }
         });
+    }
+
+    pub fn take(&self) -> Counts {
+        self.counts.take()
     }
 
     pub fn publication_attempt(&self) {
@@ -73,6 +89,7 @@ impl<S: Store> Store for Counted<S> {
         self.count(|c| {
             c.seeks += 1;
             c.seek_bytes += key.len();
+            c.primary_seeks += usize::from(family(key) == Some(1));
         });
         let value = self.store.get(key)?;
         if let Some(value) = &value {
@@ -85,6 +102,7 @@ impl<S: Store> Store for Counted<S> {
         self.count(|c| {
             c.seeks += keys.len();
             c.seek_bytes += keys.iter().map(|key| key.len()).sum::<usize>();
+            c.primary_seeks += keys.iter().filter(|key| family(key) == Some(1)).count();
         });
         let values = self.store.get_many(keys)?;
         for (key, value) in keys.iter().zip(&values) {
@@ -107,6 +125,9 @@ impl<S: Store> Store for Counted<S> {
         self.count(|c| {
             c.seeks += 1;
             c.seek_bytes += bytes(range.lo) + bytes(range.hi);
+            if let Bound::Included(key) | Bound::Excluded(key) = range.lo {
+                c.primary_seeks += usize::from(family(key) == Some(1));
+            }
         });
         self.store.range(range, &mut |key, value| {
             self.returned(key, value);
@@ -140,4 +161,10 @@ impl<S: Store> Store for Counted<S> {
         self.count(|c| c.space += 1);
         self.store.space()
     }
+}
+
+fn family(key: &[u8]) -> Option<u8> {
+    key.starts_with(b"C\x01")
+        .then(|| key.get(6).copied())
+        .flatten()
 }

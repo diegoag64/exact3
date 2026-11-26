@@ -1,14 +1,14 @@
 //! Ordered key families and the durable primary record.
 
 use exact_collection_api::{
-    Collection, CollectionId, Identity, Invalid, Position, Refusal, Row, SourceId, Value, Wire,
+    Collection, CollectionId, Identity, Invalid, Position, Refusal, Row, Scalar, SourceId, Value,
+    Wire,
 };
 use exact_store_api::validate_key;
 
 const PRIMARY_VERSION: u8 = 1;
 // A collection in this slice declares one order.
 const ORDER: u32 = 1;
-pub(crate) const INITIAL_GENERATION: u64 = 0;
 
 fn prefix(tag: u8, id: u32) -> [u8; 6] {
     let [a, b, c, d] = id.to_be_bytes();
@@ -17,6 +17,15 @@ fn prefix(tag: u8, id: u32) -> [u8; 6] {
 
 pub fn collection_prefix(collection: CollectionId) -> [u8; 6] {
     prefix(b'C', collection)
+}
+
+pub(crate) fn family_key(collection: CollectionId, family: u8, ordered: bool) -> Vec<u8> {
+    let mut bytes = collection_prefix(collection).to_vec();
+    bytes.push(family);
+    if ordered {
+        bytes.extend(ORDER.to_be_bytes());
+    }
+    bytes
 }
 
 pub fn head_key(source: SourceId) -> Vec<u8> {
@@ -28,8 +37,7 @@ pub fn state_key(source: SourceId) -> Vec<u8> {
 }
 
 pub fn primary_key(collection: &Collection<'_>, key: &[Value]) -> Result<Vec<u8>, Refusal> {
-    let mut bytes = collection_prefix(collection.id).to_vec();
-    bytes.push(1);
+    let mut bytes = family_key(collection.id, 1, false);
     bytes.extend(collection.key(key).map_err(|_| Refusal::WrongKey)?);
     validate_key(&bytes).map_err(|_| Refusal::WrongKey)?;
     Ok(bytes)
@@ -41,9 +49,7 @@ pub fn order_key(
     position: &Position,
     generation: u64,
 ) -> Result<Vec<u8>, Refusal> {
-    let mut bytes = collection_prefix(collection.id).to_vec();
-    bytes.push(2);
-    bytes.extend(ORDER.to_be_bytes());
+    let mut bytes = family_key(collection.id, 2, true);
     let prefix = position
         .order
         .get(..collection.prefix_len)
@@ -99,10 +105,6 @@ impl PrimaryRecord {
         }
         Ok(record)
     }
-
-    pub(crate) fn visible(&self) -> bool {
-        self.generation == INITIAL_GENERATION
-    }
 }
 
 pub(crate) fn read_head(value: Option<Vec<u8>>) -> Result<u64, Refusal> {
@@ -140,4 +142,56 @@ pub(crate) fn read_primary(
             Ok(record)
         })
         .transpose()
+}
+
+/// The typed suffix projections end before the ascending, encoded primary key.
+pub(crate) fn primary_from_position(
+    collection: &Collection<'_>,
+    position: &[u8],
+) -> Result<Vec<u8>, Refusal> {
+    let mut encoded = position
+        .strip_prefix(&[1])
+        .and_then(|tail| tail.strip_suffix(&[1]))
+        .ok_or(Refusal::DamagedStore)?;
+    for projection in &collection.order[collection.prefix_len..] {
+        let field = collection
+            .fields
+            .iter()
+            .find(|field| field.number == projection.field)
+            .ok_or(Refusal::DamagedStore)?;
+        encoded = match field.scalar {
+            Scalar::Boolean => encoded.get(1..).ok_or(Refusal::DamagedStore)?,
+            Scalar::Unsigned | Scalar::Signed | Scalar::Number => {
+                encoded.get(8..).ok_or(Refusal::DamagedStore)?
+            }
+            Scalar::Text | Scalar::Bytes => after_escaped(encoded, projection.descending)?,
+        };
+    }
+    if encoded.is_empty() {
+        return Err(Refusal::DamagedStore);
+    }
+    let mut primary = family_key(collection.id, 1, false);
+    primary.extend(encoded);
+    Ok(primary)
+}
+
+fn after_escaped(mut bytes: &[u8], descending: bool) -> Result<&[u8], Refusal> {
+    let zero = if descending { 255 } else { 0 };
+    loop {
+        let at = bytes
+            .iter()
+            .position(|&byte| byte == zero)
+            .ok_or(Refusal::DamagedStore)?;
+        let (&following, rest) = bytes
+            .get(at + 1..)
+            .and_then(|tail| tail.split_first())
+            .ok_or(Refusal::DamagedStore)?;
+        if following == zero {
+            return Ok(rest);
+        }
+        if following != !zero {
+            return Err(Refusal::DamagedStore);
+        }
+        bytes = rest;
+    }
 }

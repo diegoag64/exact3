@@ -47,11 +47,12 @@ struct Volume {
     dir: PathBuf,
     files: BTreeMap<FileNumber, File>,
     writer: bool,
+    allowance: Option<u64>,
     trace: Option<Trace>,
 }
 
 impl Volume {
-    fn open(dir: &Path, measure: bool) -> Self {
+    fn open(dir: &Path, measure: bool, allowance: Option<u64>) -> Self {
         let files = fs::read_dir(dir)
             .unwrap()
             .map(|file| {
@@ -69,6 +70,7 @@ impl Volume {
             dir: dir.to_owned(),
             files,
             writer: false,
+            allowance,
             trace: measure.then(Trace::default),
         }
     }
@@ -203,7 +205,7 @@ impl Host for Disk {
     }
 
     fn allowance(&self, _: &Files) -> Option<u64> {
-        None
+        self.0.borrow().allowance
     }
 }
 
@@ -213,8 +215,8 @@ pub struct Native {
 }
 
 impl Native {
-    fn open(dir: &Path, cache: Option<usize>, measure: bool) -> Self {
-        let disk = Disk(Rc::new(RefCell::new(Volume::open(dir, measure))));
+    fn open(dir: &Path, cache: Option<usize>, measure: bool, allowance: Option<u64>) -> Self {
+        let disk = Disk(Rc::new(RefCell::new(Volume::open(dir, measure, allowance))));
         for number in 0..=2 {
             if !measure {
                 disk.0.borrow_mut().create(number);
@@ -237,7 +239,11 @@ impl Native {
     }
 
     pub fn create(dir: &Path) -> Self {
-        Self::open(dir, None, false)
+        Self::open(dir, None, false, None)
+    }
+
+    pub fn at_allowance(dir: &Path, bytes: u64, reopen: bool) -> Self {
+        Self::open(dir, None, reopen, Some(bytes))
     }
 
     pub fn cold<T>(
@@ -246,7 +252,7 @@ impl Native {
         run: impl FnOnce(Self, Io, &dyn Fn() -> Io, f64) -> T,
     ) -> T {
         let start = Instant::now();
-        let store = Self::open(dir, cache, true);
+        let store = Self::open(dir, cache, true, None);
         let elapsed = super::milliseconds(start);
         let disk = store.disk.clone();
         run(store, disk.take(), &|| disk.take(), elapsed)

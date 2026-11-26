@@ -1,7 +1,7 @@
 check = "cargo test -p exact-collection -- --skip window_matches_candidate"
-measured_ms = 643
-budget_ms = 1300
-readings_ms = [627, 643, 640, 616, 604]
+measured_ms = 1392
+budget_ms = 2800
+readings_ms = [1392, 1322, 1346, 1351, 1321]
 gate = true
 package = "exact-collection"
 block_on_dependency_change = true

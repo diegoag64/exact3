@@ -86,8 +86,9 @@ fn check_work(n: u32, fault: Fault) -> Result<(), &'static str> {
         });
         assert_eq!(row.unwrap(), expected);
         assert_eq!(
-            lookup.0, 1,
-            "lookup uses one primary with no covering predecessor in this slice"
+            lookup.0,
+            if expected.is_some() { 2 } else { 1 },
+            "lookup uses one primary and a covering predecessor for a row"
         );
         assert!(lookup.1 <= 1);
         assert_eq!((lookup.2, lookup.3, lookup.4), (0, 0, 0));

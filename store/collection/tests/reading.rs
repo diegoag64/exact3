@@ -14,3 +14,8 @@ fn controls() {
 fn hourly() {
     reading::hourly();
 }
+
+#[test]
+fn reclaim_on_native_web_store_at_allowance() {
+    reading::reclaim_web();
+}

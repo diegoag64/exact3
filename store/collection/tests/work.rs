@@ -1,3 +1,4 @@
+#[allow(dead_code)]
 #[path = "model/counted.rs"]
 mod counted;
 
@@ -136,6 +137,7 @@ fn check_sample(n: u32, scan_instead_of_get: bool) -> Result<(), &'static str> {
             publication_attempts: 2,
             receipts: 1,
             receipt_bytes: 68,
+            ..Counts::default()
         }
     );
     Ok(())

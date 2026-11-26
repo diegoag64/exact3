@@ -1,13 +1,15 @@
-//! Durable collection point edits over the byte store (LLP 1172.026.005).
+//! Durable collection edits and coverage over the byte store (LLP 1172.026.005).
 
 #![forbid(unsafe_code)]
 
+mod coverage;
 mod point;
+mod reclaim;
 pub mod storage;
 
 use exact_collection_api::{
-    Ack, Advance, ApplyReply, Batch, CollectionId, DescriptorError, Durability, Refusal, Resume,
-    Row, SourceId, SourceState, Value,
+    Ack, Advance, ApplyReply, Batch, CollectionId, Coverage, Cut, DeltaEdit, DescriptorError,
+    Durability, Mark, Refusal, Resume, Row, SourceId, SourceState, Span, Value,
 };
 use exact_store_api::{Batch as StoreBatch, Refusal as StoreRefusal, Store};
 use storage::{head_key, primary_key, read_head, read_primary, state_key};
@@ -16,13 +18,15 @@ use storage::{head_key, primary_key, read_head, read_primary, state_key};
 pub struct Engine<'a, S> {
     schema: &'a exact_collection_api::Descriptor<'a>,
     store: S,
+    jobs: reclaim::Jobs,
+    reclaim_steps: u8,
     maintenance_owed: bool,
     uncertain: bool,
 }
 
 enum Prepared {
     Repeated(u64),
-    Commit(StoreBatch, Ack),
+    Commit(StoreBatch, Ack, reclaim::Jobs),
 }
 
 impl<'a, S: Store> Engine<'a, S> {
@@ -31,9 +35,13 @@ impl<'a, S: Store> Engine<'a, S> {
         store: S,
     ) -> Result<Self, DescriptorError> {
         schema.validate()?;
+        let jobs = reclaim::load(schema, &store)
+            .map_err(|(id, error)| DescriptorError::OpenStore(id, error.remedy()))?;
         Ok(Self {
             schema,
             store,
+            jobs,
+            reclaim_steps: 0,
             maintenance_owed: false,
             uncertain: false,
         })
@@ -64,17 +72,66 @@ impl<'a, S: Store> Engine<'a, S> {
     }
 
     pub fn lookup(&self, collection: CollectionId, key: &[Value]) -> Result<Option<Row>, Refusal> {
+        if self.uncertain {
+            return Err(Refusal::LostAuthority);
+        }
         let collection = self
             .schema
             .collection(collection)
             .map_err(|_| Refusal::WrongCollection)?;
         let primary = primary_key(collection, key)?;
         let value = self.store.get(&primary).map_err(definite_refusal)?;
-        read_primary(collection, &primary, value).map(|record| {
-            record
-                .filter(storage::PrimaryRecord::visible)
-                .map(|row| row.body)
-        })
+        let Some(record) = read_primary(collection, &primary, value)? else {
+            return Ok(None);
+        };
+        let generation = coverage::at_row(&self.store, &self.jobs, collection, &record.position)?;
+        Ok((generation == record.generation).then_some(record.body))
+    }
+
+    /// Reads coverage immediately before or from a cut in the committed partition.
+    pub fn coverage(
+        &self,
+        collection: CollectionId,
+        prefix: &[Value],
+        cut: &Cut,
+        before: bool,
+    ) -> Result<Coverage, Refusal> {
+        if self.uncertain {
+            return Err(Refusal::LostAuthority);
+        }
+        let collection = self
+            .schema
+            .collection(collection)
+            .map_err(|_| Refusal::WrongCollection)?;
+        coverage::at_cut(&self.store, &self.jobs, collection, prefix, cut, before)
+    }
+
+    /// Evicts a span without advancing its source.
+    pub fn mark_hole(&mut self, collection: CollectionId, span: &Span) -> Result<(), Refusal> {
+        if self.uncertain {
+            return Err(Refusal::LostAuthority);
+        }
+        let collection = self
+            .schema
+            .collection(collection)
+            .map_err(|_| Refusal::WrongCollection)?;
+        let mut marks = coverage::Marks::default();
+        marks.stage(
+            &self.store,
+            &self.jobs,
+            collection,
+            &Mark {
+                span: span.clone(),
+                coverage: Coverage::Hole,
+            },
+        )?;
+        let mut writes = point::Writes::default();
+        let jobs = marks.finish(&mut writes)?;
+        self.commit_marks(
+            writes.finish_light()?,
+            exact_store_api::Durability::Strict,
+            jobs,
+        )
     }
 
     pub fn apply(&mut self, input: &Batch) -> ApplyReply {
@@ -87,9 +144,14 @@ impl<'a, S: Store> Engine<'a, S> {
             return Err(Refusal::LostAuthority);
         }
         if self.maintenance_owed {
-            while self.store.maintain().map_err(definite_refusal)? {}
-            self.maintenance_owed = false;
+            self.drain_store()?;
         }
+        Ok(())
+    }
+
+    fn drain_store(&mut self) -> Result<(), Refusal> {
+        while self.store.maintain().map_err(definite_refusal)? {}
+        self.maintenance_owed = false;
         Ok(())
     }
 
@@ -130,15 +192,24 @@ impl<'a, S: Store> Engine<'a, S> {
         Ok((successor, Some(writes)))
     }
 
-    /// Price the inner packet in completed primary-key groups until it passes the light limit.
-    /// A group owns its primary and order keys, so later groups cannot shrink its price.
+    /// Prices point groups up to the light limit. Marks share the apply preparation.
     pub fn fits_packet(&self, input: &Batch, limit: usize) -> Result<bool, Refusal> {
+        if input
+            .deltas
+            .iter()
+            .any(|delta| matches!(delta.edit, DeltaEdit::Mark(_)))
+        {
+            return Ok(match self.prepare(input)? {
+                Prepared::Repeated(_) => true,
+                Prepared::Commit(batch, _, _) => point::packet_bytes(&batch) <= limit,
+            });
+        }
         let (_, writes) = self.begin(input)?;
         let Some(writes) = writes else {
             return Ok(true);
         };
         let bytes = point::packet_bytes(&writes.finish()?);
-        point::fits_packet(self.schema, &self.store, input, limit, bytes)
+        point::fits_packet(self.schema, &self.store, &self.jobs, input, limit, bytes)
     }
 
     fn prepare(&self, input: &Batch) -> Result<Prepared, Refusal> {
@@ -146,8 +217,25 @@ impl<'a, S: Store> Engine<'a, S> {
         let Some(mut writes) = writes else {
             return Ok(Prepared::Repeated(successor));
         };
-        let counts = point::stage(self.schema, &self.store, input, &mut writes)?;
-        let batch = writes.finish()?;
+        let counts = point::stage(self.schema, &self.store, &self.jobs, input, &mut writes)?;
+        let mut marks = coverage::Marks::default();
+        let mut has_hole = false;
+        for delta in &input.deltas {
+            if let DeltaEdit::Mark(mark) = &delta.edit {
+                let collection = self
+                    .schema
+                    .collection(delta.collection)
+                    .map_err(|_| Refusal::WrongCollection)?;
+                marks.stage(&self.store, &self.jobs, collection, mark)?;
+                has_hole |= mark.coverage == Coverage::Hole;
+            }
+        }
+        let jobs = marks.finish(&mut writes)?;
+        let batch = if has_hole {
+            writes.finish_light()?
+        } else {
+            writes.finish()?
+        };
         Ok(Prepared::Commit(
             batch,
             Ack {
@@ -155,6 +243,7 @@ impl<'a, S: Store> Engine<'a, S> {
                 seq: successor,
                 durability: input.durability.clone(),
             },
+            jobs,
         ))
     }
 
@@ -162,19 +251,41 @@ impl<'a, S: Store> Engine<'a, S> {
         if self.uncertain {
             return Err(Refusal::LostAuthority);
         }
-        let (batch, ack) = match self.prepare(input)? {
+        let (batch, ack, jobs) = match self.prepare(input)? {
             Prepared::Repeated(head) => return Ok(ApplyReply::Repeated(head)),
-            Prepared::Commit(batch, ack) => (batch, ack),
+            Prepared::Commit(batch, ack, jobs) => (batch, ack, jobs),
         };
-        self.maintain()?;
         let durability = match input.durability {
             Durability::Strict => exact_store_api::Durability::Strict,
             Durability::Relaxed => exact_store_api::Durability::Relaxed,
         };
-        match self.store.commit(&batch, durability) {
+        self.commit_marks(batch, durability, jobs)?;
+        Ok(ApplyReply::Accepted(ack))
+    }
+
+    fn commit_marks(
+        &mut self,
+        batch: StoreBatch,
+        durability: exact_store_api::Durability,
+        jobs: reclaim::Jobs,
+    ) -> Result<(), Refusal> {
+        self.maintain()?;
+        self.commit(&batch, durability)?;
+        for (id, new) in jobs {
+            self.jobs.entry(id).or_default().extend(new);
+        }
+        Ok(())
+    }
+
+    fn commit(
+        &mut self,
+        batch: &StoreBatch,
+        durability: exact_store_api::Durability,
+    ) -> Result<(), Refusal> {
+        match self.store.commit(batch, durability) {
             Ok(()) => {
                 self.maintenance_owed = true;
-                Ok(ApplyReply::Accepted(ack))
+                Ok(())
             }
             Err(StoreRefusal::HostFailure(_)) => {
                 self.uncertain = true;

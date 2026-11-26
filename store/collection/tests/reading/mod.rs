@@ -590,3 +590,102 @@ pub fn hourly() {
         None,
     );
 }
+
+pub fn reclaim_web() {
+    use exact_collection_api::{Coverage, Cut, Mark};
+    use exact_store_api::Operation;
+    let dir = tempfile::tempdir().unwrap();
+    let allowance = 256 * 1024;
+    let open = |reopen| web::Native::at_allowance(dir.path(), allowance, reopen);
+    let mut engine = Engine::new(&SCHEMA, open(false)).unwrap();
+    let mark = delta(DeltaEdit::Mark(Mark {
+        span: fixture::all(),
+        coverage: Coverage::Hole,
+    }));
+    let fill = fixture::batch(
+        1,
+        (0..400).map(|n| {
+            let mut row = fixture::message(&n.to_string(), f64::from(n));
+            row.fields[4] = exact_collection_api::Value::Text("x".repeat(90));
+            delta(DeltaEdit::Put(row))
+        }),
+    );
+    let refill = fixture::message("refill", 201.0);
+    for batch in [
+        fill,
+        fixture::batch(2, [mark]),
+        fixture::batch(3, [delta(DeltaEdit::Put(refill.clone()))]),
+    ] {
+        assert!(matches!(engine.apply(&batch), ApplyReply::Accepted(_)));
+    }
+    let mut store = engine.into_store();
+    let mut filled = 0;
+    for n in 0_u32..64 {
+        let put = Batch::new([Operation::Put(
+            [b"ballast".as_slice(), &n.to_be_bytes()].concat(),
+            vec![0; 3000],
+        )])
+        .unwrap();
+        let mut answer = store.commit(&put, Durability::Strict);
+        if answer == Err(Refusal::Busy) {
+            while store.maintain().unwrap() {}
+            answer = store.commit(&put, Durability::Strict);
+        }
+        match answer {
+            Err(Refusal::Full) => break,
+            Ok(()) => filled += 1,
+            Err(error) => panic!("{error}"),
+        }
+    }
+    assert!(
+        (1..64).contains(&filled),
+        "fixed allowance must stop the ballast fill"
+    );
+    let job = [
+        exact_collection::storage::collection_prefix(fixture::MESSAGES).as_slice(),
+        &[4],
+        &1_u64.to_be_bytes(),
+    ]
+    .concat();
+    let initial = store.get(&job).unwrap().unwrap();
+    let mut engine = Engine::new(&SCHEMA, store).unwrap();
+    assert!(
+        engine.reclaim().unwrap(),
+        "reclaim must take a bounded part at allowance"
+    );
+    assert_eq!(
+        engine.store().get(&job).unwrap(),
+        Some(initial),
+        "first accepted part must leave the durable cursor alone"
+    );
+    assert_eq!(
+        engine
+            .lookup(fixture::MESSAGES, &fixture::key("0"))
+            .unwrap(),
+        None
+    );
+    drop(engine);
+    let mut engine = Engine::new(&SCHEMA, open(true)).unwrap();
+    for i in 0..32 {
+        if !engine.reclaim().unwrap() {
+            break;
+        }
+        assert!(i < 31, "native web reclaim must finish");
+    }
+    assert!(engine.store().get(&job).unwrap().is_none());
+    assert_eq!(
+        engine
+            .coverage(fixture::MESSAGES, &fixture::all().prefix, &Cut::Low, false)
+            .unwrap(),
+        Coverage::Hole
+    );
+    assert_eq!(
+        engine
+            .lookup(fixture::MESSAGES, &fixture::key("refill"))
+            .unwrap(),
+        Some(refill)
+    );
+    let after = fixture::batch(4, [delta(DeltaEdit::Put(fixture::message("after", 401.0)))]);
+    assert!(matches!(engine.apply(&after), ApplyReply::Accepted(_)));
+    println!("native web allowance {allowance} bytes: {filled} ballast puts, delete-only ack, reopen, job removed and put accepted");
+}

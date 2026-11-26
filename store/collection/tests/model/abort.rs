@@ -53,7 +53,7 @@ fn abandoning_a_prepared_successor_preserves_every_record() {
         entries
     };
     let before = read(engine.store());
-    let Prepared::Commit(staged, _) = engine.prepare(&input).unwrap() else {
+    let Prepared::Commit(staged, _, _) = engine.prepare(&input).unwrap() else {
         panic!("successor was not prepared")
     };
     assert_eq!(staged.entries().count(), 9);
@@ -72,4 +72,47 @@ fn abandoning_a_prepared_successor_preserves_every_record() {
     );
     assert_eq!(engine.lookup(MESSAGES, &key("new")).unwrap(), None);
     SqliteDirectory.close(engine.into_store()).unwrap();
+}
+
+#[test]
+fn abandoning_prepared_marks_preserves_coverage_jobs_and_counter() {
+    use fixture::*;
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SqliteDirectory::open_exclusive(dir.path(), 1).unwrap();
+    let mut engine = Engine::new(&SCHEMA, open()).unwrap();
+    let row = message("existing", 0.0);
+    assert!(matches!(
+        engine.apply(&batch(1, [delta(DeltaEdit::Put(row.clone()))])),
+        ApplyReply::Accepted(_)
+    ));
+    let hole = delta(DeltaEdit::Mark(Mark {
+        span: all(),
+        coverage: Coverage::Hole,
+    }));
+    let input = batch(2, [hole.clone(), hole]);
+    let Prepared::Commit(staged, _, jobs) = engine.prepare(&input).unwrap() else {
+        panic!("mark successor was not prepared");
+    };
+    assert_eq!(staged.entries().count(), 8);
+    assert_eq!(jobs[&MESSAGES].len(), 2);
+    drop(staged);
+    drop(jobs);
+    assert!(engine.jobs.is_empty());
+    assert_eq!(
+        engine.lookup(MESSAGES, &key("existing")).unwrap(),
+        Some(row.clone())
+    );
+    SqliteDirectory.close(engine.into_store()).unwrap();
+    let mut engine = Engine::new(&SCHEMA, open()).unwrap();
+    assert!(engine.jobs.is_empty());
+    assert_eq!(engine.resume(CHAT).unwrap().head, 1);
+    assert_eq!(
+        engine.lookup(MESSAGES, &key("existing")).unwrap(),
+        Some(row)
+    );
+    assert!(matches!(engine.apply(&input), ApplyReply::Accepted(_)));
+    assert_eq!(
+        engine.jobs[&MESSAGES].keys().copied().collect::<Vec<_>>(),
+        [1, 2]
+    );
 }

@@ -1,6 +1,7 @@
 use crate::{
-    definite_refusal,
-    storage::{order_key, primary_key, read_primary, PrimaryRecord, INITIAL_GENERATION},
+    coverage, definite_refusal,
+    reclaim::Jobs,
+    storage::{order_key, primary_key, read_primary, PrimaryRecord},
 };
 use exact_collection_api::{
     Batch, Collection, Counts, Delta, DeltaEdit, Descriptor, Identity, Invalid, Position, Refusal,
@@ -21,7 +22,7 @@ impl Writes {
         self.push(Operation::Put(key, value), bytes);
     }
 
-    fn delete(&mut self, key: Vec<u8>) {
+    pub(crate) fn delete(&mut self, key: Vec<u8>) {
         let bytes = key.len();
         self.push(Operation::Delete(key), bytes);
     }
@@ -31,6 +32,18 @@ impl Writes {
         if self.bytes <= MAX_BATCH_BYTES as u64 {
             self.operations.push(entry);
         }
+    }
+
+    pub(crate) fn finish_light(self) -> Result<StoreBatch, Refusal> {
+        let batch = self.finish()?;
+        let actual = packet_bytes(&batch);
+        if actual > 4096 {
+            return Err(Refusal::OversizeBatch(exact_collection_api::Size {
+                actual: actual as u64,
+                limit: 4096,
+            }));
+        }
+        Ok(batch)
     }
 
     pub(crate) fn finish(self) -> Result<StoreBatch, Refusal> {
@@ -47,7 +60,7 @@ impl Writes {
 struct Point<'a> {
     collection: &'a Collection<'a>,
     key: Vec<u8>,
-    put: Option<(&'a Row, Position, Vec<u8>)>,
+    put: Option<(&'a Row, Position)>,
 }
 
 impl<'a> Point<'a> {
@@ -59,12 +72,11 @@ impl<'a> Point<'a> {
                     _ => Refusal::WrongShape,
                 })?;
                 let key = primary_key(collection, &position.key)?;
-                let order = order_key(collection, &position, INITIAL_GENERATION)?;
-                (key, Some((row, position, order)))
+                (key, Some((row, position)))
             }
             DeltaEdit::Remove(key) => (primary_key(collection, key)?, None),
             DeltaEdit::Replace(_) => return Err(Refusal::AwaitingPages),
-            DeltaEdit::Mark(_) => return Err(Refusal::AwaitingMarks),
+            DeltaEdit::Mark(_) => unreachable!("coverage is staged after point edits"),
         };
         Ok(Self {
             collection,
@@ -77,22 +89,27 @@ impl<'a> Point<'a> {
 pub(crate) fn stage(
     schema: &Descriptor<'_>,
     store: &impl Store,
+    jobs: &Jobs,
     input: &Batch,
     writes: &mut Writes,
 ) -> Result<Counts, Refusal> {
     let points = points(schema, input)?;
-    stage_points(store, input.seq, &points, writes)
+    stage_points(store, jobs, input.seq, &points, writes)
 }
 
 fn points<'a>(schema: &'a Descriptor<'_>, input: &'a Batch) -> Result<Vec<Point<'a>>, Refusal> {
     input
         .deltas
         .iter()
-        .map(|Delta { collection, edit }| {
-            let collection = schema
-                .bound(input.source, *collection)
-                .map_err(|_| Refusal::WrongCollection)?;
-            Point::new(collection, edit)
+        .filter_map(|Delta { collection, edit }| {
+            let collection = match schema.bound(input.source, *collection) {
+                Ok(collection) => collection,
+                Err(_) => return Some(Err(Refusal::WrongCollection)),
+            };
+            if matches!(edit, DeltaEdit::Mark(_)) {
+                return None;
+            }
+            Some(Point::new(collection, edit))
         })
         .collect()
 }
@@ -107,6 +124,7 @@ pub(crate) fn packet_bytes(batch: &StoreBatch) -> usize {
 pub(crate) fn fits_packet(
     schema: &Descriptor<'_>,
     store: &impl Store,
+    jobs: &Jobs,
     input: &Batch,
     limit: usize,
     mut bytes: usize,
@@ -121,7 +139,7 @@ pub(crate) fn fits_packet(
     }
     for group in groups.values() {
         // The final put's text and byte fields survive whole in the primary record.
-        if let Some((row, _, _)) = group.last().and_then(|point| point.put.as_ref()) {
+        if let Some((row, _)) = group.last().and_then(|point| point.put.as_ref()) {
             let room = row.fields.iter().try_fold(limit - bytes, |room, field| {
                 let payload = match field {
                     exact_collection_api::Value::Text(value) => value.len(),
@@ -135,7 +153,7 @@ pub(crate) fn fits_packet(
             }
         }
         let mut writes = Writes::default();
-        stage_points(store, input.seq, group, &mut writes)?;
+        stage_points(store, jobs, input.seq, group, &mut writes)?;
         bytes += packet_bytes(&writes.finish()?) - 4;
         if bytes > limit {
             return Ok(false);
@@ -146,6 +164,7 @@ pub(crate) fn fits_packet(
 
 fn stage_points(
     store: &impl Store,
+    jobs: &Jobs,
     seq: u64,
     points: &[Point<'_>],
     writes: &mut Writes,
@@ -165,19 +184,32 @@ fn stage_points(
                     .map_err(|_| Refusal::DamagedStore)
             })
             .transpose()?;
-        let visible = old.as_ref().filter(|record| record.visible());
-        if let Some((body, position, order)) = &point.put {
+        let old_generation = old
+            .as_ref()
+            .map(|record| coverage::at_row(store, jobs, point.collection, &record.position))
+            .transpose()?;
+        let visible = old
+            .as_ref()
+            .filter(|record| Some(record.generation) == old_generation);
+        if let Some((body, position)) = &point.put {
+            let generation = match &old {
+                Some(record) if record.position == *position => {
+                    old_generation.expect("queried previous position")
+                }
+                _ => coverage::at_row(store, jobs, point.collection, position)?,
+            };
+            let order = order_key(point.collection, position, generation)?;
             match visible {
                 None => counts.inserted += 1,
                 Some(record) if record.position != *position => counts.moved += 1,
                 Some(record) if &record.body != *body => counts.edited += 1,
                 Some(_) => counts.identical += 1,
             }
-            if old_order.as_ref() != Some(order) {
+            if old_order.as_ref() != Some(&order) {
                 if let Some(key) = old_order {
                     writes.delete(key);
                 }
-                writes.put(order.clone(), Vec::new());
+                writes.put(order, Vec::new());
             }
             let identity = old
                 .map(|record| record.identity)
@@ -189,7 +221,7 @@ fn stage_points(
                 body: (*body).clone(),
                 identity,
                 position: position.clone(),
-                generation: INITIAL_GENERATION,
+                generation,
                 stamp: seq,
             };
             let encoded = record.encode().map_err(|error| match error {
