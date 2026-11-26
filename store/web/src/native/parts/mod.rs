@@ -12,6 +12,8 @@
 //!   parts of the output run, written or moved, with the floor of §2.3 applied.
 //! - [`table`] encodes a run's list as a tree of 4 KiB pages and rewrites the pages a
 //!   job changes.
+//!
+//! The writer's contract is in `INTERFACE.md`.
 mod cut;
 mod plan;
 pub mod table;
@@ -33,10 +35,13 @@ pub struct Part {
     pub deletes: u64,
     /// The longest stretch of deletes one after another in the part.
     pub stretch: u64,
+    /// The stretches at the first and last rows. `rows == deletes` means all deletes.
+    pub leading_deletes: u64,
+    pub trailing_deletes: u64,
 }
 
-/// Where parts end by size: `cap` of encoded part (256 KiB), and the `floor` under which
-/// a part takes a neighbour of its family (53 KiB).
+/// Limits on summed charges: the `cap` (256 KiB), and the `floor` under which a part
+/// takes a neighbour of its family (53 KiB).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub cap: u64,
@@ -95,6 +100,10 @@ pub(crate) enum Seed {
     WholeTable,
     /// A lookup reads every leaf before the one it wants.
     ScanLeaves,
+    /// The longest stretch counts only deletes within an entry.
+    PartStretchOnly,
+    /// The test writer applies the split in raw bytes.
+    SplitRawBytes,
 }
 
 #[cfg(test)]

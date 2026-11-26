@@ -1,5 +1,15 @@
 //! Where a job's output parts end (LLP 1172.026.004.002.000 §2.1), and the floor under
 //! which a part takes a neighbour of its family (§2.3).
+//!
+//! A row's charge is its marginal encoded bytes in the part being written. A moved
+//! part contributes its encoded length. The floor and cap use summed charges before
+//! repacking. A split is a cumulative charge in the same units. The writer starts the
+//! second part at the first row whose preceding charge reaches the split. The writer
+//! must check that a pair repacked as one part encodes at most 128 bytes below the sum.
+//! Cutting continues using only the supplied charges.
+//!
+//! A small part takes its only same-family neighbour even across a gap. A gap check
+//! reads the part lists of every run older than the output.
 #[cfg(test)]
 use super::Seed;
 use super::{Families, Limits, Part};
@@ -19,8 +29,8 @@ pub enum Source {
 pub enum Out {
     /// A moved part, (input, index), listed at its address.
     Move(usize, usize),
-    /// A part written from `from`. Where `split` is set it is written as two: a row goes
-    /// to the first while the bytes before it are under `split`.
+    /// A part written from `from`. Where `split` is set it is written as two. A row goes
+    /// to the first while the cumulative charge before it is under `split`.
     Write {
         from: Vec<Source>,
         split: Option<u64>,
@@ -54,7 +64,9 @@ impl Unit {
 
 /// The parts of one job's output, from its rows and moves in key order. It holds at most
 /// the part being written and two before it, so the caller keeps the rows of at most
-/// three parts. Each row costs a step a lower run, plus one step each lower part passed.
+/// three parts. With R rows, M moves, L older runs and P parts in those runs, the cutter
+/// counts at most (1 + L) × (R + M) + P cutting steps. Each input after the first counts
+/// once for itself and once per older run, and each lower part passed counts once.
 pub struct Cutter<'a> {
     limits: Limits,
     families: &'a Families,
@@ -90,7 +102,7 @@ impl<'a> Cutter<'a> {
         }
     }
 
-    /// A row the job writes, adding `bytes` to its part's encoded length. A part ends
+    /// A row the job writes, adding `bytes` as its marginal encoded charge. A part ends
     /// before it at a family's end, where it would pass the cap, and where a part of a
     /// lower run lies wholly between it and the key written before it.
     pub fn row(&mut self, key: &[u8], bytes: u64) {
@@ -148,9 +160,9 @@ impl<'a> Cutter<'a> {
             if self.seed == Seed::ScanGaps {
                 self.work += parts.len() as u64;
                 let (last, key) = (self.last.as_slice(), key);
-                found |= parts
-                    .iter()
-                    .any(|p| p.first.as_slice() > last && p.last.as_slice() < key);
+                for part in parts.iter() {
+                    found |= part.first.as_slice() > last && part.last.as_slice() < key;
+                }
                 continue;
             }
             while parts.get(*above).is_some_and(|p| p.first <= self.last) {

@@ -2,7 +2,7 @@
 //! apart, refusals of torn and foreign pages, and the root's sums.
 use super::super::table::{Pages, Ref, Sums, Table, PAGE};
 use super::super::{Part, Seed};
-use super::model::{key, Random};
+use super::model::{held, key, metas, Random, Row, Run};
 use exact_store_api::Refusal;
 use std::collections::{BTreeSet, HashMap};
 use std::time::Instant;
@@ -33,6 +33,7 @@ impl Pages for Memory {
 
 fn part(n: u64, file: u32, r: &mut Random) -> Part {
     let deletes = r.below(40);
+    let stretch = r.below(deletes + 1).max(u64::from(deletes > 0));
     Part {
         file,
         offset: n << 18,
@@ -42,7 +43,9 @@ fn part(n: u64, file: u32, r: &mut Random) -> Part {
         last: key(1, n * 10 + 9).to_vec(),
         rows: 300 + r.below(1000),
         deletes,
-        stretch: r.below(deletes + 1),
+        stretch,
+        leading_deletes: stretch,
+        trailing_deletes: (deletes - stretch).min(stretch),
     }
 }
 
@@ -57,6 +60,149 @@ fn summed(parts: &[Part]) -> Sums {
     let mut sums = Sums::default();
     parts.iter().for_each(|p| sums.add(Sums::of(p)));
     sums
+}
+
+pub(super) fn check_stretch(
+    table: &mut Table<Memory>,
+    root: Ref,
+    run: &Run,
+    case: &str,
+) -> Result<(), String> {
+    let (mut flat, mut stretch) = (0, 0);
+    for row in run.iter().flat_map(|part| part.rows.iter()) {
+        stretch = if row.delete { stretch + 1 } else { 0 };
+        flat = flat.max(stretch);
+    }
+    let stored = table.sums(root).map_err(|e| e.to_string())?;
+    let (leading, trailing) = (
+        run.iter()
+            .flat_map(|h| h.rows.iter())
+            .take_while(|r| r.delete)
+            .count() as u64,
+        run.iter()
+            .rev()
+            .flat_map(|h| h.rows.iter().rev())
+            .take_while(|r| r.delete)
+            .count() as u64,
+    );
+    if stored.stretch != flat {
+        return Err(format!(
+            "{case}: the part table reports a delete stretch of {} where a flat scan finds {flat}",
+            stored.stretch,
+        ));
+    }
+    if (stored.leading_deletes, stored.trailing_deletes) != (leading, trailing) {
+        return Err(format!(
+            "{case}: the part table has delete stretches of {} and {} at its ends, where a flat scan finds {leading} and {trailing}",
+            stored.leading_deletes, stored.trailing_deletes,
+        ));
+    }
+    Ok(())
+}
+
+fn delete_part(
+    n: usize,
+    deletes: impl IntoIterator<Item = bool>,
+    file: &mut u32,
+) -> super::model::Held {
+    let rows = deletes
+        .into_iter()
+        .enumerate()
+        .map(|(i, delete)| Row {
+            key: key(0, (n * 16 + i) as u64),
+            version: 1,
+            delete,
+            raw_bytes: 64,
+            charge: 64,
+        })
+        .collect();
+    held(rows, file)
+}
+
+fn stretches(seed: Seed) -> Result<(), String> {
+    let mut r = Random(17);
+    for (count, level) in [(2, 0), (3, 0), (96, 1), (5_000, 2)] {
+        let mut file = 0;
+        let mut run: Run = (0..count)
+            .map(|n| {
+                let rows = if n == 0 || n + 1 == count || count == 2 {
+                    1
+                } else {
+                    1 + r.below(7) as usize
+                };
+                delete_part(n, (0..rows).map(|_| true), &mut file)
+            })
+            .collect();
+        let (mut table, root) = table(&metas(&run), seed);
+        assert_eq!(table.pages.pages[&root.offset][0], level);
+        check_stretch(
+            &mut table,
+            root,
+            &run,
+            &format!("{count} parts at level {level}"),
+        )?;
+
+        // Replace a middle part with a put between two delete stretches, then remove
+        // the put and insert more deletes at the same key.
+        let middle = count / 2;
+        let before = table.sums(root).unwrap();
+        let with_put = delete_part(middle, [true, false, true], &mut file);
+        let remove = [run[middle].part.first.clone()];
+        run[middle] = with_put;
+        let changed = table
+            .rewrite(Some(root), &remove, &[run[middle].part.clone()])
+            .unwrap()
+            .unwrap();
+        check_stretch(&mut table, changed, &run, "after inserting a put")?;
+        assert_eq!(
+            table.sums(root).unwrap(),
+            before,
+            "the caller can keep the old root"
+        );
+        let removed = table.rewrite(Some(changed), &remove, &[]).unwrap().unwrap();
+        run.remove(middle);
+        check_stretch(
+            &mut table,
+            removed,
+            &run,
+            "after removing the part with a put",
+        )?;
+        run.insert(middle, delete_part(middle, [true; 5], &mut file));
+        let inserted = table
+            .rewrite(Some(removed), &[], &[run[middle].part.clone()])
+            .unwrap()
+            .unwrap();
+        check_stretch(
+            &mut table,
+            inserted,
+            &run,
+            "after inserting a part of deletes",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn the_root_matches_a_flat_delete_scan_across_parts_and_rewrites() {
+    stretches(Seed::None).unwrap();
+}
+
+#[test]
+fn seeded_counting_stretches_only_within_entries_is_refused() {
+    let refusal = stretches(Seed::PartStretchOnly).unwrap_err();
+    assert!(
+        refusal.contains("a delete stretch of 1 where a flat scan finds 2"),
+        "{refusal}",
+    );
+    println!("{refusal}");
+}
+
+#[test]
+fn a_leaf_holds_49_parts_with_nine_byte_keys() {
+    for (count, level) in [(49, 0), (50, 1)] {
+        let (table, root) = table(&parts(count), Seed::None);
+        assert_eq!(table.pages.pages[&root.offset][0], level, "{count} parts");
+    }
 }
 
 /// Pages a lookup reads, and of them leaves, for keys spread over the table.
@@ -192,6 +338,8 @@ fn edits_keep_the_list_and_the_roots_sums() {
         table.rewrite(Some(root), &missing, &[]).is_err(),
         "a removal naming no part is refused"
     );
+    assert_eq!(table.parts(root).unwrap(), list);
+    assert_eq!(table.sums(root).unwrap(), summed(&list));
 }
 
 #[test]

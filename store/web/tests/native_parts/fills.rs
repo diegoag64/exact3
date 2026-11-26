@@ -45,7 +45,7 @@ impl Store {
     }
 
     fn put(&mut self, row: Row) -> Result<(), String> {
-        self.logged += u64::from(row.size);
+        self.logged += u64::from(row.charge);
         self.log.insert(row.key, row);
         if self.logged < self.rules[0] {
             return Ok(());
@@ -148,7 +148,8 @@ fn row(key: model::Key, version: u64, size: u32) -> Row {
         key,
         version,
         delete: false,
-        size,
+        raw_bytes: size,
+        charge: size,
     }
 }
 
@@ -245,9 +246,9 @@ fn seeded_floor_only_with_written_neighbours_is_refused_over_a_history() {
 }
 
 /// One flush of `parts / 4` scattered log keys over three runs of `parts` parts in all
-/// and a lower run of as many: the planner's and the cutter's counted work against their
+/// and `older` lower runs of as many each: counted work against the planner's and cutter's
 /// laws, and the time beside it.
-fn work(parts: u64, seed: Seed) -> Result<String, String> {
+fn work(parts: u64, older: u64, seed: Seed) -> Result<String, String> {
     let (families, mut file) = (Families::default(), 0);
     let mut run = |offset: u64, count: u64| -> Run {
         let part = |p: u64| {
@@ -257,8 +258,10 @@ fn work(parts: u64, seed: Seed) -> Result<String, String> {
         };
         (0..count).map(|p| held(part(p), &mut file)).collect()
     };
-    let inputs: Vec<Run> = (0..3).map(|i| run(i, parts / 3)).collect();
-    let lower = [run(5, parts)];
+    let mut inputs: Vec<Run> = (0..3).map(|i| run(i, parts / 3)).collect();
+    let lower: Vec<Run> = (0..older).map(|i| run(3 + i, parts)).collect();
+    // A disjoint suffix beyond the lower runs exercises moves and passes every lower part.
+    inputs[0].extend(run(parts * 32, parts / 4));
     let log = (0..parts / 4).map(|n| {
         let key = key(0, n * 97 % (parts * 32));
         (key, row(key, 9, 200))
@@ -289,9 +292,16 @@ fn work(parts: u64, seed: Seed) -> Result<String, String> {
     // Each input part once, and each log key once with a step an input.
     let plan = all + keys * (1 + 3);
     // Each row and move a step a lower run plus its own, and each lower part passed once.
-    let rows: u64 = done.run.iter().map(|h| h.part.rows).sum();
-    let cut = (rows + done.moved.len() as u64) * 2 + lower[0].len() as u64;
+    let rows = done.cut_rows;
+    let moves = done.moved.len() as u64;
+    let lower_parts = lower.iter().map(|run| run.len() as u64).sum::<u64>();
+    let cut = (1 + older) * (rows + moves) + lower_parts;
     let mut over = Vec::new();
+    if rows < parts * 4 || moves < parts / 4 {
+        over.push(format!(
+            "the cutter fixture reached only {rows} rows and {moves} moves"
+        ));
+    }
     if done.plan_work > plan {
         over.push(format!(
             "the plan counts {} steps over its law's {plan}",
@@ -305,21 +315,31 @@ fn work(parts: u64, seed: Seed) -> Result<String, String> {
         ));
     }
     if !over.is_empty() {
-        return Err(format!("{all} parts, {keys} log keys: {}", over.join("; ")));
+        return Err(format!(
+            "{all} input parts, {keys} log keys, {older} lower runs: {}",
+            over.join("; ")
+        ));
     }
-    Ok(format!("{all} parts, {keys} log keys: plan {} of {plan} steps, cutter {} of {cut}, {steps} components planned in {planned} µs, the job run in {micros} µs", done.plan_work, done.cut_work))
+    Ok(format!("{all} input parts, {keys} log keys, {rows} cutter rows, {moves} moves, {older} lower runs with {lower_parts} parts: plan {} of {plan} steps, cutter {} of {cut}, {steps} components planned in {planned} µs, the job run in {micros} µs", done.plan_work, done.cut_work))
 }
 
 #[test]
 fn planning_and_cutting_work_is_within_its_law_at_two_sizes() {
-    for parts in [2_000 / 8, 2_000] {
-        println!("{}", work(parts, Seed::None).unwrap());
+    let mut refusals = Vec::new();
+    for older in [1, 3, 5] {
+        for parts in [2_000 / 8, 2_000] {
+            match work(parts, older, Seed::None) {
+                Ok(reading) => println!("{reading}"),
+                Err(refusal) => refusals.push(refusal),
+            }
+        }
     }
+    assert!(refusals.is_empty(), "{}", refusals.join("\n"));
 }
 
 #[test]
 fn seeded_planner_and_cutter_that_scan_every_part_at_each_key_are_refused() {
-    let refusal = work(2_000, Seed::ScanGaps).unwrap_err();
+    let refusal = work(250, 5, Seed::ScanGaps).unwrap_err();
     assert!(
         refusal.contains("plan counts") && refusal.contains("cutter counts"),
         "{refusal}"

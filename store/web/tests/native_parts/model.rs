@@ -11,7 +11,8 @@ pub(super) struct Row {
     pub key: Key,
     pub version: u64,
     pub delete: bool,
-    pub size: u32,
+    pub raw_bytes: u32,
+    pub charge: u32,
 }
 
 /// A part and the rows it holds.
@@ -53,13 +54,15 @@ pub(super) fn held(rows: Vec<Row>, file: &mut u32) -> Held {
     let part = Part {
         file: *file,
         offset: 0,
-        length: rows.iter().map(|r| r.size).sum(),
+        length: rows.iter().map(|r| r.charge).sum(),
         checksum: *file,
         first: rows[0].key.to_vec(),
         last: rows[rows.len() - 1].key.to_vec(),
         rows: rows.len() as u64,
         deletes: rows.iter().filter(|r| r.delete).count() as u64,
         stretch,
+        leading_deletes: rows.iter().take_while(|r| r.delete).count() as u64,
+        trailing_deletes: rows.iter().rev().take_while(|r| r.delete).count() as u64,
     };
     Held {
         part,
@@ -96,6 +99,7 @@ pub(super) struct Done {
     pub older: u64,
     pub plan_work: u64,
     pub cut_work: u64,
+    pub cut_rows: u64,
     pub joined: usize,
     pub split: usize,
     pub rewrites: usize,
@@ -141,7 +145,8 @@ pub(super) fn run(job: &Job, file: &mut u32) -> Done {
                     }
                 }
                 for (_, row) in merged.into_values().filter(|(_, r)| !(oldest && r.delete)) {
-                    cut.row(&row.key, row.size.into());
+                    cut.row(&row.key, row.charge.into());
+                    done.cut_rows += 1;
                     rows.push_back(row);
                 }
             }
@@ -187,14 +192,20 @@ fn write(
                 }
             }
         }
-        done.written += all.iter().map(|r| u64::from(r.size)).sum::<u64>();
+        done.written += all.iter().map(|r| u64::from(r.charge)).sum::<u64>();
         let mut at = all.len();
         if let Some(split) = split {
             done.split += 1;
             let mut before = 0;
             at = 0;
             while at < all.len() && before < split {
-                before += u64::from(all[at].size);
+                let row = all[at];
+                let charge = if job.seed == Seed::SplitRawBytes {
+                    row.raw_bytes
+                } else {
+                    row.charge
+                };
+                before += u64::from(charge);
                 at += 1;
             }
         }

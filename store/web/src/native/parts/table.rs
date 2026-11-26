@@ -5,9 +5,9 @@
 //! A page is its level, its count of entries and its sums, its entries, and a checksum of
 //! everything before it in its last four bytes. An entry is little-endian: a leaf's first
 //! and last keys, each after a two-byte length, then file, offset, length, checksum, rows,
-//! deletes and stretch; a page above's child's first key after its length, then the
-//! child's file, offset and checksum and its four sums. A reference to a page carries the
-//! page's checksum, so a torn page and a page from elsewhere are both refused.
+//! deletes and longest, leading and trailing delete stretches. An inner entry holds
+//! the child's first key after its length, file, offset, checksum and six sums. A
+//! reference carries the page's checksum, so torn and foreign pages are refused.
 use super::Part;
 #[cfg(test)]
 use super::Seed;
@@ -15,8 +15,10 @@ use crate::format::{checksum, damage};
 use exact_store_api::Refusal;
 
 pub const PAGE: usize = 4096;
-const HEAD: usize = 36;
+const HEAD: usize = 52;
 const ROOM: usize = PAGE - HEAD - 4;
+const LEAF_ENTRY: usize = 64;
+const INNER_ENTRY: usize = 66;
 
 /// Where a page lies and its checksum: a root as the root slot names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,14 +28,16 @@ pub struct Ref {
     pub checksum: u32,
 }
 
-/// What the level rules read of a run: its parts' bytes, rows and deletes, and the
-/// longest stretch of deletes in any part.
+/// A contiguous list's bytes, rows, deletes and delete stretches. A list is all
+/// deletes when `rows == deletes`, including the empty list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sums {
     pub bytes: u64,
     pub rows: u64,
     pub deletes: u64,
     pub stretch: u64,
+    pub leading_deletes: u64,
+    pub trailing_deletes: u64,
 }
 
 impl Sums {
@@ -43,14 +47,37 @@ impl Sums {
             rows: part.rows,
             deletes: part.deletes,
             stretch: part.stretch,
+            leading_deletes: part.leading_deletes,
+            trailing_deletes: part.trailing_deletes,
         }
     }
 
+    /// Appends the summary immediately after this one in key order.
     pub fn add(&mut self, other: Self) {
+        let across = self.trailing_deletes + other.leading_deletes;
+        self.stretch = self.stretch.max(other.stretch).max(across);
+        if self.rows == self.deletes {
+            self.leading_deletes = across;
+        }
+        self.trailing_deletes = if other.rows == other.deletes {
+            across
+        } else {
+            other.trailing_deletes
+        };
         self.bytes += other.bytes;
         self.rows += other.rows;
         self.deletes += other.deletes;
-        self.stretch = self.stretch.max(other.stretch);
+    }
+
+    fn words(self) -> [u64; 6] {
+        [
+            self.bytes,
+            self.rows,
+            self.deletes,
+            self.stretch,
+            self.leading_deletes,
+            self.trailing_deletes,
+        ]
     }
 }
 
@@ -208,7 +235,7 @@ impl<P: Pages> Table<P> {
 
     fn leaves(&mut self, parts: Vec<Part>) -> Result<Vec<Child>, Refusal> {
         let entries = parts.iter().map(|part| {
-            let mut entry = Vec::with_capacity(48 + part.first.len() + part.last.len());
+            let mut entry = Vec::with_capacity(LEAF_ENTRY + part.first.len() + part.last.len());
             for key in [&part.first, &part.last] {
                 entry.extend((key.len() as u16).to_le_bytes());
                 entry.extend(key.as_slice());
@@ -217,27 +244,27 @@ impl<P: Pages> Table<P> {
             entry.extend(part.offset.to_le_bytes());
             entry.extend(part.length.to_le_bytes());
             entry.extend(part.checksum.to_le_bytes());
-            for n in [part.rows, part.deletes, part.stretch] {
+            let sums = Sums::of(part);
+            for n in &sums.words()[1..] {
                 entry.extend(n.to_le_bytes());
             }
-            (entry, Sums::of(part), part.first.clone())
+            (entry, sums, part.first.clone())
         });
         self.pack(0, entries.collect())
     }
 
     fn inner(&mut self, level: u8, children: Vec<Child>) -> Result<Vec<Child>, Refusal> {
         let entries = children.into_iter().map(|child| {
-            let mut entry = Vec::with_capacity(52 + child.key.len());
+            let mut entry = Vec::with_capacity(INNER_ENTRY + child.key.len());
             entry.extend((child.key.len() as u16).to_le_bytes());
             entry.extend(child.key.as_slice());
             entry.extend(child.at.file.to_le_bytes());
             entry.extend(child.at.offset.to_le_bytes());
             entry.extend(child.at.checksum.to_le_bytes());
-            let s = child.sums;
-            for n in [s.bytes, s.rows, s.deletes, s.stretch] {
+            for n in child.sums.words() {
                 entry.extend(n.to_le_bytes());
             }
-            (entry, s, child.key)
+            (entry, child.sums, child.key)
         });
         self.pack(level, entries.collect())
     }
@@ -259,17 +286,20 @@ impl<P: Pages> Table<P> {
             }
             let (page, page_sums, _, count) = pages.last_mut().expect("a page");
             page.extend(entry);
+            #[cfg(test)]
+            let within = page_sums.stretch.max(sums.stretch);
             page_sums.add(sums);
+            #[cfg(test)]
+            if self.seed == Seed::PartStretchOnly {
+                page_sums.stretch = within;
+            }
             *count += 1;
         }
         let mut children = Vec::with_capacity(pages.len());
         for (mut page, sums, key, count) in pages {
             page[0] = level;
             page[2..4].copy_from_slice(&count.to_le_bytes());
-            for (at, n) in [sums.bytes, sums.rows, sums.deletes, sums.stretch]
-                .into_iter()
-                .enumerate()
-            {
+            for (at, n) in sums.words().into_iter().enumerate() {
                 page[4 + 8 * at..12 + 8 * at].copy_from_slice(&n.to_le_bytes());
             }
             page.resize(PAGE - 4, 0);
@@ -298,14 +328,7 @@ impl<P: Pages> Table<P> {
             return Err(refused());
         }
         let malformed = || damage("a part table page is malformed");
-        let word =
-            |at: usize| u64::from_le_bytes(page[at..at + 8].try_into().expect("eight bytes"));
-        let sums = Sums {
-            bytes: word(4),
-            rows: word(12),
-            deletes: word(20),
-            stretch: word(28),
-        };
+        let sums = Reader(&page[4..HEAD]).sums().ok_or_else(malformed)?;
         let count = u16::from_le_bytes([page[2], page[3]]);
         let mut r = Reader(&page[HEAD..PAGE - 4]);
         let node = match page[0] {
@@ -350,17 +373,38 @@ impl Reader<'_> {
         self.bytes().map(u64::from_le_bytes)
     }
 
-    fn part(&mut self) -> Option<Part> {
-        Some(Part {
-            first: self.key()?,
-            last: self.key()?,
-            file: self.u32()?,
-            offset: self.u64()?,
-            length: self.u32()?,
-            checksum: self.u32()?,
+    fn sums(&mut self) -> Option<Sums> {
+        let bytes = self.u64()?;
+        self.sums_after_length(bytes)
+    }
+
+    fn sums_after_length(&mut self, bytes: u64) -> Option<Sums> {
+        Some(Sums {
+            bytes,
             rows: self.u64()?,
             deletes: self.u64()?,
             stretch: self.u64()?,
+            leading_deletes: self.u64()?,
+            trailing_deletes: self.u64()?,
+        })
+    }
+
+    fn part(&mut self) -> Option<Part> {
+        let (first, last) = (self.key()?, self.key()?);
+        let (file, offset, length, checksum) = (self.u32()?, self.u64()?, self.u32()?, self.u32()?);
+        let sums = self.sums_after_length(length.into())?;
+        Some(Part {
+            first,
+            last,
+            file,
+            offset,
+            length,
+            checksum,
+            rows: sums.rows,
+            deletes: sums.deletes,
+            stretch: sums.stretch,
+            leading_deletes: sums.leading_deletes,
+            trailing_deletes: sums.trailing_deletes,
         })
     }
 
@@ -372,12 +416,7 @@ impl Reader<'_> {
                 offset: self.u64()?,
                 checksum: self.u32()?,
             },
-            sums: Sums {
-                bytes: self.u64()?,
-                rows: self.u64()?,
-                deletes: self.u64()?,
-                stretch: self.u64()?,
-            },
+            sums: self.sums()?,
         })
     }
 }
