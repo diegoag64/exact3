@@ -21,8 +21,33 @@ function sourceRequest(data) {
     case 'resume': return [0, record(data.source)];
     case 'lookup': return [1, record(data.collection, data.key)];
     case 'apply': return [2, data.bytes];
+    case 'coverage': return [4, record(data.collection, data.bytes)];
+    case 'begin_page': return [5, record(data.collection, data.span)];
+    case 'cancel_page': return [6, data.ticket];
     default: throw TypeError(`unknown source operation ${data.op}`);
   }
+}
+
+function viewRequest({op, lease, demand, base}) {
+  if (op === 'open') return [7, demand];
+  const extra = op === 'move_to' ? demand : new Uint8Array(op === 'return_credit' ? 8 : 0);
+  if (!(extra instanceof Uint8Array)) throw TypeError('expected a binary window demand');
+  const bytes = new Uint8Array(8 + extra.length), layout = new DataView(bytes.buffer);
+  layout.setBigUint64(0, uint(lease));
+  bytes.set(extra, 8);
+  switch (op) {
+    case 'move_to': return [8, bytes];
+    case 'close': return [9, bytes];
+    case 'return_credit':
+      layout.setBigUint64(8, uint(base));
+      return [10, bytes];
+    default: throw TypeError(`unknown view operation ${op}`);
+  }
+}
+
+function endPort(port) {
+  try { port.postMessage({ended: true}); } catch {}
+  port.close();
 }
 
 export function serve(scope) {
@@ -38,8 +63,8 @@ export function serve(scope) {
     if (!grant) return;
     const ended = grant;
     grant = undefined;
-    try { ended.port.postMessage({ended: true}); } catch {}
-    ended.port.close();
+    endPort(ended.port);
+    if (ended.view) endPort(ended.view);
     for (const [ticket, target] of pending) if (target.grant === ended) pending.delete(ticket);
     if (state && !state.failed) state.wasm.collection_control(state.handle, 2, 0n);
   }
@@ -162,6 +187,14 @@ export function serve(scope) {
     send(state.closing, reply);
   }
 
+  function publishView(state) {
+    const port = grant?.view;
+    if (port && state.wasm.collection_receipt(state.handle)) {
+      const target = {port, grant};
+      send(target, result(state, target));
+    }
+  }
+
   async function pump(state) {
     if (state.running) return;
     state.running = true;
@@ -186,6 +219,7 @@ export function serve(scope) {
           fail(state, 'the collection commit did not establish its outcome; close the store and open it again');
           break;
         }
+        publishView(state);
         if (step === 3 || step === 5 || performance.now() - state.read >= 1000) {
           await state.files.refresh().catch(() => {});
           state.read = performance.now();
@@ -227,8 +261,7 @@ export function serve(scope) {
 
   function connect({port, key}) {
     if (!current || current.failed || current.closing || grant) {
-      port.postMessage({ended: true});
-      port.close();
+      endPort(port);
       return;
     }
     current.wasm.collection_control(current.handle, 3, key);
@@ -243,11 +276,27 @@ export function serve(scope) {
     };
   }
 
+  function connectView({port, key}) {
+    const bound = grant;
+    if (!current || current.failed || current.closing || !bound || bound.key !== key || bound.view) {
+      endPort(port);
+      return;
+    }
+    bound.view = port;
+    port.onmessage = ({data}) => {
+      if (grant !== bound || current.closing) return;
+      const target = {port, grant: bound, id: data?.id};
+      try { enqueue(current, viewRequest(data), target); }
+      catch (error) { send(target, {ok: false, refusal: refusal(error)}); }
+    };
+  }
+
   scope.onmessage = async ({data}) => {
     const target = {id: data?.id, port: scope};
     try {
       switch (data?.op) {
         case 'grant': connect(data); return;
+        case 'view-grant': connectView(data); return;
         case 'grant-end': if (grant?.key === data.key) endGrant(current); return;
         case 'open':
         case 'destroy': {
@@ -277,42 +326,70 @@ export function serve(scope) {
   };
 }
 
-export function sourceGrant(worker) {
-  const {port1, port2} = new MessageChannel(), pending = new Map();
-  const key = crypto.getRandomValues(new BigUint64Array(1))[0], terminate = worker.terminate;
+function pagePort(port, key, receive, endedPort) {
+  const pending = new Map();
   let ended = false, id = 0;
-  const end = (notify = false) => {
+  const end = () => {
     if (ended) return;
     ended = true;
-    if (notify) try { worker.postMessage({op: 'grant-end', key}); } catch {}
-    if (worker.terminate === stop) worker.terminate = terminate;
-    port1.close();
-    worker.removeEventListener('error', lost);
+    port.close();
     for (const resolve of pending.values()) resolve({unknown: true});
     pending.clear();
+    endedPort?.();
   };
-  const lost = () => end(), stop = () => { end(); terminate.call(worker); };
-  worker.terminate = stop;
-  port1.onmessage = ({data}) => {
+  port.onmessage = ({data}) => {
     if (data.ended) return end();
+    if (data.id === undefined) return receive?.(data);
     const resolve = pending.get(data.id);
     pending.delete(data.id);
     resolve?.(data);
   };
-  worker.addEventListener('error', lost);
-  try { worker.postMessage({op: 'grant', key, port: port2}, [port2]); }
-  catch { port2.close(); end(); }
   return {
-    end: () => end(true),
+    key, end,
     call(op, fields, transfer = []) {
       if (ended) return Promise.resolve({unknown: true});
       const ticket = ++id;
       return new Promise(resolve => {
         try {
-          port1.postMessage({op, ...fields, id: ticket}, transfer);
+          port.postMessage({op, ...fields, id: ticket}, transfer);
           pending.set(ticket, resolve);
         } catch (error) { resolve({ok: false, refusal: refusal(error)}); }
       });
+    },
+  };
+}
+
+export function sourceGrant(worker) {
+  const key = crypto.getRandomValues(new BigUint64Array(1))[0], terminate = worker.terminate;
+  let ended = false, view;
+  function attach(op, receive, closed) {
+    const {port1, port2} = new MessageChannel();
+    const channel = pagePort(port1, key, receive, closed);
+    try { worker.postMessage({op, key, port: port2}, [port2]); }
+    catch { port2.close(); channel.end(); }
+    return channel;
+  }
+  const lost = () => source.end(), stop = () => { lost(); terminate.call(worker); };
+  const source = attach('grant', undefined, () => {
+    ended = true;
+    view?.end();
+    if (worker.terminate === stop) worker.terminate = terminate;
+    worker.removeEventListener('error', lost);
+  });
+  if (!ended) {
+    worker.terminate = stop;
+    worker.addEventListener('error', lost);
+  }
+  return {
+    call: source.call,
+    end() {
+      if (!ended) try { worker.postMessage({op: 'grant-end', key}); } catch {}
+      source.end();
+    },
+    view(receive, closed) {
+      if (ended || view) throw Error('open one view channel on a live source grant');
+      view = attach('view-grant', receive, closed);
+      return view;
     },
   };
 }

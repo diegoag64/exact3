@@ -13,7 +13,10 @@ include!("../../web-host/src/session.rs");
 
 use crate::{
     queue::{Applied, Kind, Queue, Request, Step},
-    source::{self, Commit, Source, SourceStore, APPLY, LOOKUP, RESUME},
+    source::{
+        self, Commit, Source, SourceStore, APPLY, BEGIN_PAGE, CANCEL_PAGE, COVERAGE, LOOKUP, RESUME,
+    },
+    view::{ViewPort, CLOSE_VIEW, MOVE_VIEW, OPEN_VIEW, RETURN_CREDIT},
 };
 use exact_store_api::{Batch, Range, Space};
 use std::{
@@ -38,11 +41,11 @@ impl Reply {
     }
 
     fn source(result: source::Answer) -> Self {
-        Self::new(
-            result
-                .map(Some)
-                .map_err(|reason| Refusal::HostFailure(reason.into())),
-        )
+        Self::collection(result.map(Some))
+    }
+
+    fn collection(result: Result<Option<Vec<u8>>, &'static str>) -> Self {
+        Self::new(result.map_err(|reason| Refusal::HostFailure(reason.into())))
     }
 }
 
@@ -50,12 +53,24 @@ struct Backend {
     raw: Carrier,
     source: Option<Source<Carrier>>,
     grant: u64,
+    view: ViewPort,
+    receipt: Option<Reply>,
     uncertain: bool,
     reclaim_due: bool,
     preparation: Option<Refusal>,
 }
 
 impl Backend {
+    fn poll_view(&mut self) {
+        if let Some(source) = &mut self.source {
+            self.receipt = self
+                .view
+                .take(source.engine())
+                .transpose()
+                .map(Reply::source);
+        }
+    }
+
     fn record_step(&mut self) {
         let result = std::mem::replace(&mut self.raw.0.session.borrow_mut().served, Ok(false));
         if let Err(error) = result {
@@ -142,11 +157,22 @@ impl crate::queue::Store for Backend {
     type Reply = Reply;
 
     fn read(&mut self, request: &[u8]) -> Reply {
-        let mut response = Err("open the collection store first");
-        if let (Some(source), Some((op, bytes))) = (&self.source, request.split_first()) {
-            response = source.read(*op, bytes);
+        let response = match (&mut self.source, request.split_first()) {
+            (Some(source), Some((&op, bytes))) => match op {
+                COVERAGE => source.coverage(bytes).map(Some),
+                BEGIN_PAGE => source.begin_page(self.grant, bytes).map(Some),
+                CANCEL_PAGE => source.cancel_page(self.grant, bytes).map(|()| None),
+                OPEN_VIEW | MOVE_VIEW | CLOSE_VIEW | RETURN_CREDIT => {
+                    self.view.read(source.engine(), self.grant, op, bytes)
+                }
+                _ => source.read(op, bytes).map(Some),
+            },
+            _ => Err("open the collection store first"),
+        };
+        if response.is_ok() && matches!(request[0], BEGIN_PAGE | CANCEL_PAGE) {
+            self.poll_view();
         }
-        self.finish(Reply::source(response))
+        self.finish(Reply::collection(response))
     }
 
     fn barrier(&mut self, _: &[u8]) -> Result<Reply, Reply> {
@@ -176,6 +202,7 @@ impl crate::queue::Store for Backend {
                 if packet.is_some() {
                     self.reclaim_due = true;
                     self.record_step();
+                    self.poll_view();
                 }
                 Applied::Answer {
                     reply: self.finish(Reply::source(reply)),
@@ -238,6 +265,8 @@ pub extern "C" fn collection_new() -> Box<Combined> {
             })),
             source: None,
             grant: 0,
+            view: ViewPort::default(),
+            receipt: None,
             uncertain: false,
             reclaim_due: false,
             preparation: None,
@@ -281,7 +310,10 @@ pub extern "C" fn collection_open(session: &mut Combined, epoch: u64) -> u32 {
 pub extern "C" fn collection_push(session: &mut Combined, ticket: u32) -> u32 {
     let mut raw = session.backend.raw.0.session.borrow_mut();
     let kind = match raw.input.first().copied() {
-        Some(RESUME | LOOKUP) => Kind::Read,
+        Some(
+            RESUME | LOOKUP | COVERAGE | BEGIN_PAGE | CANCEL_PAGE | OPEN_VIEW | MOVE_VIEW
+            | CLOSE_VIEW | RETURN_CREDIT,
+        ) => Kind::Read,
         Some(APPLY) => Kind::Apply,
         Some(BARRIER) if raw.input[1..] == [0; 4] => Kind::Barrier,
         _ => return raw.status(Err(invalid())),
@@ -301,6 +333,8 @@ pub extern "C" fn collection_control(session: &mut Combined, op: u32, grant: u64
         1 => session.queue.close(),
         2 => {
             session.queue.end_source();
+            session.backend.view = ViewPort::default();
+            session.backend.receipt = None;
             if let Some(source) = &mut session.backend.source {
                 source.end_grant(session.backend.grant);
             }
@@ -345,6 +379,15 @@ pub extern "C" fn collection_step(session: &mut Combined) -> u32 {
 #[no_mangle]
 pub extern "C" fn collection_ticket(session: &Combined) -> u32 {
     session.ticket
+}
+
+#[no_mangle]
+pub extern "C" fn collection_receipt(session: &mut Combined) -> bool {
+    let Some(reply) = session.backend.receipt.take() else {
+        return false;
+    };
+    session.reply = reply;
+    true
 }
 
 #[no_mangle]

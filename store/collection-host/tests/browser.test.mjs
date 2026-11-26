@@ -24,6 +24,11 @@ const jsSeeds = {
     "case 'grant-end': return;"],
   uncertain: ["endGrant();\n          fail(state, 'the collection commit",
     "fail(state, 'the collection commit"],
+  cancelNoop: ['enqueue(current, sourceRequest(data), target);',
+    "if (data.op === 'cancel_page') send(target, {ok: true, value: null}); else enqueue(current, sourceRequest(data), target);"],
+  ticketSurvives: ['if (state && !state.failed) state.wasm.collection_control(state.handle, 2, 0n);',
+    'if (false) state.wasm.collection_control(state.handle, 2, 0n);'],
+  viewSurvives: ['    view?.end();', ''],
 };
 
 async function mutant(seed) {
@@ -49,6 +54,9 @@ function server() {
       case '/owner.mjs': return script('store/web-host/owner.mjs');
       case '/tests/owner-page.mjs': return script('store/web-host/tests/owner-page.mjs');
       case '/tests/source-cases.mjs': return script('store/collection-host/tests/source-cases.mjs');
+      case '/tests/reference-cases.mjs': return script('store/collection-host/tests/reference-cases.mjs');
+      case '/tests/collection-schedules.json':
+        return send(Bun.file(join(target, 'collection-schedules.json')), 'application/json');
       case '/worker.mjs': return send(`import '${prefix}/collection-host/collection-worker.mjs';`, 'text/javascript');
       case '/tests/flush-worker.mjs': return redirect('cut');
       case '/tests/memory-worker.mjs': return redirect('memory');
@@ -56,7 +64,7 @@ function server() {
       case '/tests/seed-worker.mjs': return redirect(request.searchParams.get('seed') === 'order' ? 'order' : 'memory');
       case '/tests/collection-fixture': {
         const seed = request.searchParams.get('seed');
-        const module = `${prefix}/collection-host/collection-worker.mjs${seed ? `?seed=${encodeURIComponent(seed)}` : ''}`;
+        const module = `${prefix}/collection-host/collection-worker.mjs${jsSeeds[seed] ? `?seed=${encodeURIComponent(seed)}` : ''}`;
         return send(`import ${JSON.stringify(module)}; import '${prefix}/tests/worker-fixture.mjs';`, 'text/javascript');
       }
       case '/tests/worker-fixture.mjs': return script(fixture);
@@ -64,6 +72,7 @@ function server() {
         const seed = request.searchParams.get('seed');
         return seed ? send(await mutant(seed), 'text/javascript') : script(worker);
       }
+      case '/collection-host/view-frame.mjs': return script('store/collection-host/view-frame.mjs');
       case '/collection-host/collection.wasm':
         fetched++;
         return send(Bun.file(product(dev ? 'debug' : 'web')), 'application/wasm');
@@ -88,7 +97,7 @@ async function withContext(engine, run) {
     } finally { await rm(profile, {recursive: true, force: true}); }
   } else {
     const browser = await suiteBrowser(engine);
-    try { await run(await browser.newContext()); } finally { await browser.close(); }
+    try { await run(await browser.newContext()); } finally { await browser.browser.close(); }
   }
 }
 
@@ -105,9 +114,10 @@ async function sourceCase(context, origin, prefix, method, ...args) {
   const page = await context.newPage();
   try {
     await page.goto(origin);
-    await page.evaluate(async ([prefix, method, args]) => {
-      const cases = await import('/tests/source-cases.mjs');
-      await cases[method](prefix, ...args);
+    return await page.evaluate(async ([prefix, method, args]) => {
+      const reference = ['referenceSchedules', 'viewQueue', 'viewHandover'].includes(method);
+      const cases = await import(reference ? '/tests/reference-cases.mjs' : '/tests/source-cases.mjs');
+      return cases[method](prefix, ...args);
     }, [prefix, method, args]);
   } catch (error) {
     throw Error(`${method} ${args[0]}: ${error.message}`);
@@ -122,6 +132,46 @@ const rawRequests = [
 ];
 
 for (const engine of engines) {
+  test(`${engine} collection reference over OPFS`, async () => {
+    const missing = await browserMissing(engine);
+    if (missing) throw Error(`${engine} is required: ${missing}`);
+    const started = performance.now(), {site} = server(), results = {};
+    try {
+      await withContext(engine, async context => {
+        for (const [build, prefix] of [['release', ''], ['development', '/dev']]) {
+          const run = (name, seed, schedule) => sourceCase(context, site.url.href, prefix, 'referenceSchedules',
+            `reference-${engine}-${build}-${name}`, seed, schedule);
+          results[build] = await run('control');
+          const seeds = [
+            ['cancelNoop', 'pages and marks', 'retired page ticket accepted a replacement'],
+            ['ticketSurvives', 'ticket handover', 'a ticket survived its grant end'],
+            ['offWindow', 'window and credit 260', 'off-window arrival posted a receipt'],
+            ['doubleCredit', 'window and credit 260', 'one credit posted two receipts'],
+            ['oldAfterNew', 'window and credit 260', 'superseded receipt reached the frame after a newer demand'],
+            ['omitWindowSize', 'window and credit 260', 'view size refusal lost its smaller demand'],
+            ['nextPort', 'view handover', 'a receipt reached the next grant port'],
+          ];
+          results[build].seeds = [];
+          for (const [seed, schedule, words] of seeds) {
+            results[build].seeds.push(await refuse(() => run(seed, seed, schedule), words));
+          }
+          const extra = (method, tag, ...args) => sourceCase(context, site.url.href, prefix,
+            method, `reference-${engine}-${build}-${tag}`, ...args);
+          await extra('viewQueue', 'priority');
+          await extra('viewQueue', 'aborted', '', true);
+          results[build].seeds.push(await refuse(
+            () => extra('viewQueue', 'late-demand', 'demandBehindApply'), 'demand waited behind a heavy apply'));
+          for (const mode of ['hide', 'yield', 'hide-death', 'yield-death']) {
+            await extra('viewHandover', mode, mode);
+          }
+          results[build].seeds.push(await refuse(
+            () => extra('viewHandover', 'dead-lease', 'hide-death', 'viewSurvives'), 'a view lease survived worker death'));
+        }
+      });
+    } finally { site.stop(true); }
+    console.log(`${engine} collection reference ${JSON.stringify(results)} ${Math.round(performance.now() - started)} ms`);
+  }, 900000);
+
   test(`${engine} collection grants and the unchanged owner over OPFS`, async () => {
     const missing = await browserMissing(engine);
     if (missing) throw Error(`${engine} is required: ${missing}`);
@@ -173,14 +223,15 @@ test('same-build store and collection publications report Brotli bytes', async (
   }}).byteLength;
   const total = async paths => (await Promise.all(paths.map(brotli))).reduce((sum, count) => sum + count, 0);
   const share = ['file-layer.mjs', 'owner.mjs'].map(file => join(root, 'store/web-host', file));
-  const collection = await total([...share, join(root, worker), product('web')]);
+  const scripts = [worker, 'store/collection-host/view-frame.mjs'].map(file => join(root, file));
+  const collection = await total([...share, ...scripts, product('web')]);
   const store = await total([...share, ...['session.mjs', 'worker.mjs'].map(file => join(root, 'store/web-host', file)),
     product('web', 'exact_store_web_host')]);
-  const lines = (await Bun.file(join(root, worker)).text()).trimEnd().split('\n').length;
-  expect(lines).toBeLessThanOrEqual(320);
-  // LLP 1172.026.005 §8 allows 24,576 B over store-only. This publication is
-  // 33,271 B over that allowance. The 121,389 B reading plus 512 B only goes down.
-  const ratchet = 121901;
+  let lines = 0;
+  for (const script of scripts) lines += (await Bun.file(script).text()).trimEnd().split('\n').length;
+  expect(lines).toBeLessThanOrEqual(586);
+  // Same-build Brotli reading plus 512 bytes.
+  const ratchet = 141801;
   const withinLimit = bytes => {
     if (bytes > ratchet) throw Error(`combined publication exceeds ${ratchet} Brotli bytes: ${bytes}`);
   };

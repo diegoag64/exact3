@@ -1,46 +1,21 @@
 use crate::queue::{price, Applied, Price, LIGHT};
+use crate::schema::SCHEMA;
 use exact_collection::Engine;
-use exact_collection_api::{
-    decode, encode, ApplyReply, Batch, Collection, Descriptor, Field, Holding, Projection, Refusal,
-    Scalar, Size, Value, Wire,
-};
+use exact_collection_api::{decode, encode, ApplyReply, Batch, Refusal, Size, Value, Wire};
+#[cfg(target_arch = "wasm32")]
+use exact_collection_api::{Cut, Key, Span, Ticket};
 use exact_store_api::{Batch as StoreBatch, Refusal as StoreRefusal, Store};
 use std::cell::Cell;
 
 pub(crate) const RESUME: u8 = 0;
 pub(crate) const LOOKUP: u8 = 1;
 pub(crate) const APPLY: u8 = 2;
-
-pub(crate) static SCHEMA: Descriptor<'static> = Descriptor {
-    sources: &[exact_collection_api::Source {
-        id: 1,
-        collections: &[1],
-    }],
-    collections: &[Collection {
-        id: 1,
-        holding: Holding::Windowed,
-        shape: 1,
-        version: 1,
-        fields: &[
-            Field {
-                number: 1,
-                scalar: Scalar::Unsigned,
-                nullable: false,
-            },
-            Field {
-                number: 2,
-                scalar: Scalar::Bytes,
-                nullable: false,
-            },
-        ],
-        primary: &[1],
-        order: &[Projection {
-            field: 1,
-            descending: false,
-        }],
-        prefix_len: 0,
-    }],
-};
+#[cfg(target_arch = "wasm32")]
+pub(crate) const COVERAGE: u8 = 4;
+#[cfg(target_arch = "wasm32")]
+pub(crate) const BEGIN_PAGE: u8 = 5;
+#[cfg(target_arch = "wasm32")]
+pub(crate) const CANCEL_PAGE: u8 = 6;
 
 pub(crate) type Answer = Result<Vec<u8>, &'static str>;
 
@@ -133,6 +108,55 @@ impl<S: SourceStore> Source<S> {
                 packet,
             },
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn coverage(&self, mut bytes: &[u8]) -> Answer {
+        let malformed = |_| "supply a collection, prefix, cut and side";
+        let collection = u32::read(&mut bytes).map_err(malformed)?;
+        let prefix = Key::read(&mut bytes).map_err(malformed)?;
+        let cut = Cut::read(&mut bytes).map_err(malformed)?;
+        let before = bool::read(&mut bytes).map_err(malformed)?;
+        if !bytes.is_empty() {
+            return Err("remove trailing coverage bytes");
+        }
+        let coverage = self
+            .0
+            .coverage(collection, &prefix, &cut, before)
+            .map_err(|error| error.remedy())?;
+        let mut reply = Vec::new();
+        coverage.write(&mut reply).map_err(|_| "encode coverage")?;
+        Ok(reply)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn begin_page(&mut self, grant: u64, mut bytes: &[u8]) -> Answer {
+        let malformed = |_| "supply a collection and span";
+        let collection = u32::read(&mut bytes).map_err(malformed)?;
+        let span = Span::read(&mut bytes).map_err(malformed)?;
+        if !bytes.is_empty() {
+            return Err("remove trailing span bytes");
+        }
+        let ticket = self
+            .0
+            .source_grant(grant)
+            .begin_page(collection, span)
+            .map_err(|error| error.remedy())?;
+        encode(&SCHEMA, &ticket).map_err(|_| "encode the page ticket")
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn cancel_page(&mut self, grant: u64, bytes: &[u8]) -> Result<(), &'static str> {
+        let ticket = decode::<Ticket>(&SCHEMA, bytes).map_err(|_| "supply a page ticket")?;
+        self.0
+            .source_grant(grant)
+            .cancel_page(&ticket)
+            .map_err(|error| error.remedy())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn engine(&mut self) -> &mut Engine<'static, S> {
+        &mut self.0
     }
 
     #[cfg(target_arch = "wasm32")]

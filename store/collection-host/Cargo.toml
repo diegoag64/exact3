@@ -17,3 +17,7 @@ exact-store-web = { path = "../web" }
 
 [dev-dependencies]
 exact-store-memory = { path = "../memory" }
+
+[[example]]
+name = "collection-browser-schedules"
+path = "tests/reference/schedules.rs"

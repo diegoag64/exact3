@@ -2170,7 +2170,7 @@ seeded = "cargo test -p exact-collection-host --test seeds"
 interface = "store/collection-host/INTERFACE.md"
 interim = "store/collection-host/tests"
 ceiling = 320
-grow = []
+grow = [[266, "Carry page tickets, view leases and frame credit on grant-bound channels, and apply receipts or surface size refusals on the page."]]
 
 [[piece]]
 path = "store/collection-host/src"
@@ -2178,4 +2178,4 @@ check = "cargo test -p exact-collection-host"
 seeded = "cargo test -p exact-collection-host --test seeds"
 interface = "store/collection-host/src/queue.rs"
 ceiling = 750
-grow = []
+grow = [[162, "Forward page capture and coverage, schedule view reads, and deliver engine receipts and size refusals under the owning grant."]]

@@ -2,7 +2,7 @@ import {owner} from '/owner.mjs';
 
 const GUARD = 120000;
 
-function event(target, type, accepts = () => true, guard = GUARD) {
+export function event(target, type, accepts = () => true, guard = GUARD) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       target.removeEventListener(type, heard);
@@ -18,19 +18,19 @@ function event(target, type, accepts = () => true, guard = GUARD) {
   });
 }
 
-function wait(promise, goal) {
+export function wait(promise, goal) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(Error(`hung waiting for ${goal}`)), GUARD);
+    const timer = setTimeout(() => reject(Error(`hung waiting for ${typeof goal === 'function' ? goal() : goal}`)), GUARD);
     promise.then(resolve, reject).finally(() => clearTimeout(timer));
   });
 }
 
-function check(condition, message) {
+export function check(condition, message) {
   if (!condition) throw Error(message);
 }
 
 let ticket = 100;
-function ask(worker, op, fields = {}) {
+export function ask(worker, op, fields = {}) {
   const id = ++ticket;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => finish(reject, Error(`hung waiting for worker ${op}`)), GUARD);
@@ -52,7 +52,7 @@ function ask(worker, op, fields = {}) {
   });
 }
 
-function value(reply) {
+export function value(reply) {
   if (!reply.ok) throw Error(`request answered ${reply.refusal?.kind ?? "unknown"} ${reply.refusal?.reason ?? ""}`);
   return reply.value;
 }
@@ -254,7 +254,7 @@ export async function busyBarrier(prefix, name) {
 
 export async function reclaim(prefix, name) {
   const {sourceGrant} = await import(`${prefix}/collection-host/collection-worker.mjs`);
-  const worker = new Worker(`${prefix}/tests/collection-fixture`, {type: 'module'});
+  const worker = new Worker(`${prefix}/tests/collection-fixture?reclaim`, {type: 'module'});
   const oracle = new Worker(`${prefix}/store-only/worker.mjs`, {type: 'module'});
   try {
     value(await ask(worker, 'open', {name, epoch: 1n}));
@@ -265,13 +265,14 @@ export async function reclaim(prefix, name) {
     hole[20] = 3;
     hole[28] = 7;
     hole.set([0, 0, 0, 0, 0, 3, 0], 29);
+    const drained = event(worker, 'message', ({data}) => data.notice === 'mark reached idle');
     const marked = value(await port.call('apply', {bytes: hole}));
     check(marked[2] === 0, `the source did not accept a hole mark: ${marked}`);
     const started = performance.now();
     const reads = Array.from({length: 128}, () => lookup(port, 1).then(reply => value(reply)[0]));
     check((await Promise.all(reads)).every(present => present === 0), 'a read saw a row hidden by the hole');
     check(await resume(port) === 2, 'reclaim advanced the source head');
-    await new Promise(resolve => setTimeout(resolve, 300));
+    await drained;
     value(await ask(worker, 'close'));
     value(await ask(oracle, 'open', {name, epoch: 2n}));
     const job = Uint8Array.of(67, 1, 0, 0, 0, 1, 4, 0, 0, 0, 0, 0, 0, 0, 1);
@@ -288,7 +289,7 @@ const lookup = (port, id) => {
   return port.call('lookup', {collection: 1, key});
 };
 
-function bytes(seq, id, strict = true, remove = false, size = 1) {
+export function bytes(seq, id, strict = true, remove = false, size = 1) {
   const edit = remove
     ? [0,0,0,1, 1,0,0,0,0,0,0,0,id]
     : [0,0,0,1, 0,0,0,1, 0,0,0,0, 0,0,0,2, 1,0,0,0,0,0,0,0,id, 6,0,0,0,0];

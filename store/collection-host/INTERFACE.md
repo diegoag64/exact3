@@ -28,10 +28,54 @@ Start each grant with an acknowledged `resume`.
 |---|---|
 | `resume` with `source` | Binary `Resume` record |
 | `lookup` with `collection` and wire `key` | Wire optional `Row` |
+| `coverage` with `collection` and wire `bytes` | Wire `Coverage` immediately beside the cut |
+| `begin_page` with `collection` and wire `span` | Binary `Ticket` record |
+| `cancel_page` with binary `ticket` | Null |
 | `apply` with wire `bytes` | Binary `ApplyReply` record |
 
+Coverage input is the wire tuple `(Key, Cut, bool)`. True selects the side
+before the cut. The page calls `begin_page` before asking its server for a
+complete span and carries the returned ticket in its `Replace` delta.
+Capture, cancel and coverage use the read queue. `Replace` and `Mark` use
+the ordinary apply queue and are re-prepared on a retry.
+
 IDs are local to the port. The source can transfer the request buffer.
-This slice uses the fixture descriptor in `src/source.rs`.
+This slice uses the fixture descriptor in `src/schema.rs`.
+
+The page sends `{op: 'view-grant', key, port}` with a fresh view endpoint
+under the source grant's key. It owns one channel and one lease per grant.
+The worker ends both channels with the grant. View requests use their own
+local IDs and the read queue.
+
+| View request | Value on success |
+|---|---|
+| `open` with binary `demand` | Binary `Receipt` |
+| `move_to` with `lease` and binary `demand` | Binary `Receipt`, or null while credit is spent or the run is current |
+| `close` with `lease` | Null |
+| `return_credit` with `lease` and `base` | Binary `Receipt` if a run is ready, otherwise null |
+
+Lease and base are unsigned 64-bit integers. A source change may send a
+binary receipt on the view channel without a request ID. The worker asks
+the engine for a receipt after an accepted apply, capture or cancellation
+while a view is open. The engine owns the credit and demand generation.
+No worker message is sent to the view for an off-window change.
+An oversize demand returns the engine's binary `Refusal` with the measured
+size, limit and smaller visible demand.
+
+`viewFrame(sourceGrant)` in `view-frame.mjs` exposes `open(demand)`,
+`moveTo(demand)`, `close()`, `current()` and `returnCredit(base)`.
+`current()` synchronously borrows the most recent applicable receipt and
+run. Its rows carry wire identity, location and body. The frame returns
+the revision it actually showed, which can be the prior presented revision
+if it skipped a pending receipt after moving its demand. With no outstanding
+receipt the helper posts no message. A grant end clears the borrowed run.
+
+A page-side view operation sends at most one request and takes at most one
+reply. A source call that changes an open run can post at most one receipt
+before the next credit. An off-window change, a current read and a quiet
+frame post zero view messages. The receipt consumer copies at most one
+256-row reference array and processes each encoded edit once, shifting at
+most 256 row references per edit. It copies only new or changed wire rows.
 
 Each read dispatch takes one queue removal and one engine call, regardless of
 pending writes. At most eight reads pass a held reply or waiting retry

@@ -221,3 +221,126 @@ if (query.has('order')) {
     else serve(event);
   };
 }
+
+const viewSeed = query.get('view-seed');
+if (viewSeed === 'omitWindowSize') {
+  const post = MessagePort.prototype.postMessage;
+  MessagePort.prototype.postMessage = function (message, transfer) {
+    const bytes = message?.value;
+    if (bytes instanceof Uint8Array && bytes[0] === 1 && bytes[1] === 7 && bytes[2] === 22) {
+      return post.call(this, {id: message.id, ok: false,
+        refusal: {kind: 'HostFailure', reason: 'ask for a smaller visible window'}});
+    }
+    return post.call(this, message, transfer);
+  };
+}
+
+if (['offWindow', 'doubleCredit', 'oldAfterNew', 'nextPort'].includes(viewSeed)) {
+  const post = MessagePort.prototype.postMessage;
+  let last, seeded = false;
+  function extra(port, bytes) {
+    const value = bytes.slice();
+    post.call(port, {ok: true, value}, [value.buffer]);
+    seeded = true;
+  }
+  MessagePort.prototype.postMessage = function (message, transfer) {
+    const bytes = message?.value;
+    const previous = last;
+    if (bytes instanceof Uint8Array && bytes[0] === 1 && bytes[1] === 8) {
+      const layout = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      last = {port: this, bytes: bytes.slice(), grant: layout.getBigUint64(2), generation: layout.getBigUint64(18)};
+    }
+    const appliedOffWindow = bytes instanceof Uint8Array &&
+      bytes[0] === 1 && bytes[1] === 10 && bytes[2] === 0 &&
+      new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(3) === 2n;
+    const result = post.call(this, message, transfer);
+    if (!seeded && last) {
+      if (viewSeed === 'offWindow' && appliedOffWindow) extra(last.port, last.bytes);
+      if (viewSeed === 'doubleCredit' && previous !== last && message.id === undefined) extra(this, last.bytes);
+      if (viewSeed === 'oldAfterNew' && previous && last.generation >= 6n &&
+          previous.generation < last.generation) extra(this, previous.bytes);
+      if (viewSeed === 'nextPort' && previous && previous.grant !== last.grant) extra(this, previous.bytes);
+    }
+    return result;
+  };
+}
+
+if (query.has('view-queue')) {
+  const instantiate = WebAssembly.instantiateStreaming, post = MessagePort.prototype.postMessage;
+  let armed = false, gate, pointer, length, heavy, delayed;
+  WebAssembly.instantiateStreaming = async (...args) => {
+    const {instance, module} = await instantiate(...args), exports = {...instance.exports};
+    const {input, memory, collection_raw, collection_push, collection_step, collection_ticket} = exports;
+    exports.input = (raw, size) => {
+      length = size;
+      return pointer = input(raw, size);
+    };
+    exports.collection_push = (handle, ticket) => {
+      const bytes = new Uint8Array(memory.buffer, pointer >>> 0, length);
+      const op = bytes[0];
+      if (gate) self.postMessage({queued: op});
+      if (gate && op === 2) heavy = ticket;
+      if (gate && op === 7 && viewSeed === 'demandBehindApply') {
+        delayed = {ticket, bytes: bytes.slice()};
+        return 0;
+      }
+      return collection_push(handle, ticket);
+    };
+    exports.collection_step = handle => {
+      const step = collection_step(handle);
+      if (delayed && (step === 2 || step === 4) && collection_ticket(handle) === heavy) {
+        const {ticket, bytes} = delayed;
+        delayed = undefined;
+        const pointer = input(collection_raw(handle), bytes.length);
+        new Uint8Array(memory.buffer, pointer >>> 0, bytes.length).set(bytes);
+        if (collection_push(handle, ticket) !== 0) throw Error('could not enqueue the delayed view demand');
+      }
+      return step;
+    };
+    return {instance: {exports}, module};
+  };
+  MessagePort.prototype.postMessage = function (message, transfer) {
+    if (armed && message === null) {
+      armed = false;
+      gate = () => {
+        gate = undefined;
+        post.call(this, message, transfer);
+      };
+      self.postMessage({notice: 'view turn held'});
+      return;
+    }
+    return post.call(this, message, transfer);
+  };
+  self.onmessage = event => {
+    const {id, op} = event.data;
+    if (op === 'hold-view-turn') {
+      armed = true;
+      self.postMessage({id, ok: true});
+    } else if (op === 'release-view-turn') gate();
+    else serve(event);
+  };
+}
+
+if (query.has('reclaim')) {
+  const instantiate = WebAssembly.instantiateStreaming, post = MessagePort.prototype.postMessage;
+  let marked = false;
+  WebAssembly.instantiateStreaming = async (...args) => {
+    const {instance, module} = await instantiate(...args), exports = {...instance.exports};
+    const {collection_step} = exports;
+    exports.collection_step = handle => {
+      const step = collection_step(handle);
+      if (marked && step === 0) {
+        marked = false;
+        self.postMessage({notice: 'mark reached idle'});
+      }
+      return step;
+    };
+    return {instance: {exports}, module};
+  };
+  MessagePort.prototype.postMessage = function (message, transfer) {
+    const reply = message?.value;
+    if (reply instanceof Uint8Array && reply[1] === 10 && reply[2] === 0 &&
+        new DataView(reply.buffer, reply.byteOffset, reply.byteLength).getBigUint64(3) === 2n) marked = true;
+    return post.call(this, message, transfer);
+  };
+}

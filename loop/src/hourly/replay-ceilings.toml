@@ -52,6 +52,7 @@ grow = [
   [263, "The joined browser rows extend the warm replay to 10795.326 seconds."],
   [8, "The lit crate, render core, post and 2D rows extend the cold replay."],
   [6, "The ring, page host and comparison trial rows extend the cold replay."],
+  [35, "The measured collection browser row adds the native page and view schedules to the cold replay."],
 ]
 
 [shared_writers]

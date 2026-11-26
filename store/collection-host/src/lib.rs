@@ -1,7 +1,13 @@
 pub mod queue;
 
 #[cfg(any(test, target_arch = "wasm32"))]
+mod schema;
+
+#[cfg(any(test, target_arch = "wasm32"))]
 mod source;
+
+#[cfg(target_arch = "wasm32")]
+mod view;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;
