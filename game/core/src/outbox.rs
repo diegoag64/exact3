@@ -88,13 +88,12 @@ pub enum Policy {
 
 /// What a tick emitted and no delivery has taken, in order, with the digest of
 /// everything ever emitted.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Data)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Outbox {
-    #[data(owned)]
     pub messages: Vec<Message>,
-    #[data(owned)]
     pub cues: Vec<Cue>,
     pub digest: u64,
+    counts: Counts,
 }
 
 impl Outbox {
@@ -113,19 +112,27 @@ impl Outbox {
 
     /// Appends a cue, giving it its place among its source's cues of its kind in
     /// its tick.
+    /// `scan` is the seeded numbering, by every earlier cue, and `search` the
+    /// seeded search of the history at a new tick; `steps` counts the cues and
+    /// slots a number was found from.
     pub fn cue(
         &mut self,
-        tick: Tick,
-        kind: u64,
-        source: Option<Entity>,
+        (tick, kind, source): (Tick, u64, Option<Entity>),
         payload: Vec<u8>,
+        ((scan, search), steps): ((bool, bool), &mut u64),
     ) -> CueKey {
-        let same = |c: &&Cue| c.key.tick == tick && c.key.kind == kind && c.key.source == source;
-        let key = CueKey {
+        let mut key = CueKey {
             tick,
             kind,
             source,
-            n: self.cues.iter().filter(same).count() as u32,
+            n: 0,
+        };
+        key.n = if cfg!(debug_assertions) && scan {
+            *steps += self.cues.len() as u64;
+            let same = |c: &&Cue| (c.key.tick, c.key.kind, c.key.source) == (tick, kind, source);
+            self.cues.iter().filter(same).count() as u32
+        } else {
+            self.counts.next(&self.cues, key, (search, steps))
         };
         let cue = Cue { key, payload };
         self.fold(2, &data::encode(&cue));
@@ -146,10 +153,105 @@ impl Outbox {
             .iter()
             .take_while(|c| c.key.tick.0 < confirmed)
             .count();
+        if cues > 0 {
+            self.counts.tick = None;
+        }
         (
             self.messages.drain(..messages).collect(),
             self.cues.drain(..cues).collect(),
         )
+    }
+}
+
+/// Where the latest cue of each kind and source in one tick is in the outbox, so
+/// a cue is numbered in constant time: an open-addressed table of indices, at most
+/// half full, probed from its key's hash. A clone starts empty, and so does a
+/// table whose outbox was taken from: the next cue rebuilds it from its tick's.
+#[derive(Debug, Default)]
+struct Counts {
+    tick: Option<Tick>,
+    first: usize,
+    slots: Vec<u32>,
+}
+
+impl Clone for Counts {
+    fn clone(&self) -> Self {
+        Counts::default()
+    }
+}
+
+impl PartialEq for Counts {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Counts {}
+
+impl Counts {
+    /// The number of the next cue of `key` (whose `n` is ignored) in `cues`. A
+    /// tick after the last cue's starts at the end; another is searched for.
+    fn next(&mut self, cues: &[Cue], key: CueKey, (search, steps): (bool, &mut u64)) -> u32 {
+        if self.tick != Some(key.tick) {
+            count(steps, 1);
+            let first = match cues.last() {
+                Some(last) if (cfg!(debug_assertions) && search) || last.key.tick >= key.tick => {
+                    cues.partition_point(|c| {
+                        count(steps, 1);
+                        c.key.tick < key.tick
+                    })
+                }
+                _ => cues.len(),
+            };
+            (self.tick, self.first) = (Some(key.tick), first);
+            self.slots.clear();
+        }
+        let held = cues.len().saturating_sub(self.first);
+        if held >= self.slots.len() >> 1 {
+            let mut size = self.slots.len().max(4) << 2;
+            while held >= size >> 1 {
+                size <<= 2;
+            }
+            count(steps, size as u64);
+            self.slots = vec![u32::MAX; size];
+            for (i, cue) in cues.iter().enumerate().skip(self.first) {
+                let at = self.slot(cues, cue.key, steps);
+                self.slots[at] = i as u32;
+            }
+        }
+        let at = self.slot(cues, key, steps);
+        let n = cues.get(self.slots[at] as usize);
+        self.slots[at] = cues.len() as u32;
+        n.map_or(0, |c| c.key.n.saturating_add(1))
+    }
+
+    /// The slot of `key`'s kind and source, or the empty one it would take.
+    fn slot(&self, cues: &[Cue], key: CueKey, steps: &mut u64) -> usize {
+        let source = key.source.map_or(u64::MAX, |e| {
+            u64::from(e.index) << 32 | u64::from(e.generation)
+        });
+        let hash = (key.kind ^ source.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+            .wrapping_mul(0xff51_afd7_ed55_8ccd);
+        let (mask, mut at) = (self.slots.len().wrapping_sub(1), (hash >> 32) as usize);
+        loop {
+            at &= mask;
+            count(steps, 1);
+            match self.slots.get(at).and_then(|slot| cues.get(*slot as usize)) {
+                Some(c) if (c.key.kind, c.key.source) != (key.kind, key.source) => {
+                    at = at.wrapping_add(1)
+                }
+                _ => return at,
+            }
+        }
+    }
+}
+
+/// Adds `n` to the cues and slots a number was found from, in a development
+/// build; a release counts nothing and keeps no code for it.
+#[inline(always)]
+fn count(steps: &mut u64, n: u64) {
+    if cfg!(debug_assertions) {
+        *steps += n;
     }
 }
 

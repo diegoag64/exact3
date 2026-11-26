@@ -398,6 +398,10 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> SavedField for Pa
     const INLINE: bool = false;
 }
 pub(crate) const MAP_ID: u64 = crate::data::fnv1a(b"exact.paged.map");
+const ENTRY_ID: u64 = crate::data::fnv1a(b"exact.paged.entry");
+/// The ids every paged map and its entries are written under, whatever their key
+/// and value: a map's identity is its whole layout, which its entries' shapes say.
+pub(crate) const SHARED_IDS: [u64; 2] = [MAP_ID, ENTRY_ID];
 
 #[derive(Clone, Copy)]
 struct Entry<K, V> {
@@ -417,7 +421,7 @@ impl<K: Data, V: Data> Data for Entry<K, V> {
     }
     fn shape() -> Shape {
         Shape::Record(Record {
-            id: crate::data::fnv1a(b"exact.paged.entry"),
+            id: ENTRY_ID,
             name: "Entry",
             fields: vec![
                 Field {

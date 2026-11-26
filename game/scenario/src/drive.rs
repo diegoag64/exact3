@@ -91,6 +91,14 @@ impl Scenario {
                     );
                     tick.0 = tick.0.wrapping_add(1);
                 }
+                Line::Step(Step::Axis {
+                    player,
+                    name,
+                    value,
+                }) => {
+                    drive.push(tick, *player, InputKind::Axis(name.clone(), *value));
+                    tick.0 = tick.0.wrapping_add(1);
+                }
                 Line::Step(Step::Advance(ticks) | Step::CheckpointRestore { ticks }) => {
                     tick.0 = tick.0.wrapping_add(*ticks);
                 }

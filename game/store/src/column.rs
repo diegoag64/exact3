@@ -16,6 +16,9 @@ use std::rc::Rc;
 #[derive(Default)]
 pub(crate) struct Shared {
     pub revision: Cell<u64>,
+    /// The revision of the last presentation's watermark: a page's recent bits
+    /// turn over at its first write after it.
+    pub watermark: Cell<u64>,
     pub frozen: Cell<bool>,
     pub work: Work,
     /// What the store is doing while it runs a component's `Clone` or `Drop`, and
@@ -91,6 +94,39 @@ fn refuse_poisoned(what: &str, component: &str) -> ! {
     )
 }
 
+/// Each row of a column marked after a revision, in order ([`Column::marked`]).
+struct Marked<'a> {
+    column: &'a Column,
+    since: u64,
+    pages: usize,
+    page: usize,
+    words: [u64; 8],
+    w: usize,
+    base: usize,
+}
+
+impl Iterator for Marked<'_> {
+    type Item = (u32, bool);
+
+    fn next(&mut self) -> Option<(u32, bool)> {
+        loop {
+            while let Some(word) = self.words.get_mut(self.w) {
+                if *word != 0 {
+                    let row = self.w << 6 | word.trailing_zeros() as usize;
+                    *word &= word.wrapping_sub(1);
+                    let index = (self.base | row) as u32;
+                    return Some((index, self.column.has(index)));
+                }
+                self.w += 1;
+            }
+            let (column, since) = (self.column, self.since);
+            let (page, side) = column.next_marked(&mut self.page, self.pages, since)?;
+            let words = column.marked_rows(side, since);
+            (self.words, self.w, self.base) = (words, 0, page << column.shift);
+        }
+    }
+}
+
 /// No page: what [`Column::prepared`] holds when none is being written.
 const NONE: usize = usize::MAX;
 
@@ -99,6 +135,10 @@ const NONE: usize = usize::MAX;
 struct Side {
     /// The revision each row was last marked at. Empty until the page exists.
     marks: Box<[Cell<u64>]>,
+    /// A bit for each row marked after `from[0]`, and for each marked after
+    /// `from[1]` until then: a reader since either probes those rows' marks alone.
+    recent: [[Cell<u64>; 8]; 2],
+    from: [Cell<u64>; 2],
     /// At least the newest mark in this page, once its writes are closed.
     newest: Cell<u64>,
     /// The revision at which a restore or a load replaced this page: every row of
@@ -124,11 +164,11 @@ pub struct Column {
     /// hash. A write to it marks its row and does nothing else. [`NONE`] between
     /// writes: after the marks or the hashes are read, a capture or a restore.
     prepared: Cell<usize>,
-    /// The prepared page's rows and its marks, read by every write to it. Both are
-    /// that page's while `prepared` names it: its slot changes only in `prepare`,
-    /// a capture, a restore or a load, each of which closes its writes first, and
-    /// a page's marks are allocated once and kept while the column lives.
-    hot: Cell<(*mut u8, *const Cell<u64>)>,
+    /// The prepared page's rows, marks and newest recent bits, read by every write.
+    /// All are its own while `prepared` names it: its slot and the sides change only
+    /// after its writes are closed, and its marks are allocated once and kept while
+    /// the column lives.
+    hot: Cell<(*mut u8, *const Cell<u64>, *const Cell<u64>)>,
     pub(crate) holds: Holds,
     #[cfg(debug_assertions)]
     pub(crate) watching: crate::watch::Watching,
@@ -168,7 +208,7 @@ impl Column {
             epoch: Cell::new(1),
             newest: Cell::new(0),
             prepared: Cell::new(NONE),
-            hot: Cell::new((std::ptr::null_mut(), std::ptr::null())),
+            hot: Cell::new((std::ptr::null_mut(), std::ptr::null(), std::ptr::null())),
             holds: Holds::default(),
             #[cfg(debug_assertions)]
             watching: Default::default(),
@@ -300,7 +340,7 @@ impl Column {
             self.table.slots.resize(page + 1, Cell::new(Slot::NONE));
         }
         if self.sides.len() <= page {
-            self.sides.resize_with(page + 1, Side::default);
+            self.grow_sides(page + 1);
         }
         if self.sides[page].marks.is_empty() {
             self.sides[page].marks = (0..self.table.kind.rows).map(|_| Cell::new(0)).collect();
@@ -342,10 +382,17 @@ impl Column {
             self.own(page);
         }
         side.hashed.set(false);
+        if side.from[0].get() < self.shared.watermark.get() {
+            for (now, before) in side.recent[0].iter().zip(&side.recent[1]) {
+                before.set(now.replace(0));
+            }
+            side.from[1].set(side.from[0].replace(self.shared.revision.get()));
+        }
         let rows = self.table.slots[page].get().ptr;
         // What `mark` relies on: the page is there, with a mark for each row.
         assert!(!rows.is_null() && side.marks.len() == self.table.kind.rows);
-        self.hot.set((rows, side.marks.as_ptr()));
+        self.hot
+            .set((rows, side.marks.as_ptr(), side.recent[0].as_ptr()));
         self.prepared.set(page);
         self.work().add(Count::PagesPrepared, 1);
     }
@@ -374,10 +421,15 @@ impl Column {
         if self.prepared.get() != page || self.work().fault(Fault::PrepareEveryWrite) {
             self.prepare(page);
         }
-        let (rows, marks) = self.hot.get();
+        let (rows, marks, recent) = self.hot.get();
         // SAFETY: `prepared` names this page, so `marks` is its marks, one for each
-        // of its rows, and `row` is less than the rows a page holds.
-        unsafe { (*marks.add(row)).set(self.shared.advance()) };
+        // of its rows, `recent` its newest bits, a word for each 64 rows, and `row`
+        // is less than the rows a page holds.
+        unsafe {
+            (*marks.add(row)).set(self.shared.advance());
+            let word = &*recent.add(row / 64);
+            word.set(word.get() | 1 << (row % 64));
+        }
         self.work().add(Count::RowsMarked, 1);
         (rows, row)
     }
@@ -445,6 +497,9 @@ impl Column {
             work.add(Count::MarkPasses, 1);
             let last = words.iter().rposition(|w| *w != 0);
             let last = last.map(|i| i * 64 + 63 - words[i].leading_zeros() as usize);
+            for (now, word) in side.recent[0].iter().zip(words) {
+                now.set(now.get() | word);
+            }
             for (i, word) in words.iter().enumerate() {
                 let mut bits = *word;
                 while bits != 0 {
@@ -752,58 +807,93 @@ impl Column {
             })
     }
 
-    /// The pages that hold a row marked after `since`, in order.
-    fn marked_sides(&self, since: u64) -> impl Iterator<Item = (usize, &Side)> {
+    /// How many pages a reader since `since` walks: none when no mark is newer.
+    fn marked_extent(&self, since: u64) -> usize {
         self.shared.whole();
         self.close();
-        let pages = match self.newest.get() > since {
+        match self.newest.get() > since {
             true => self.sides.len(),
             false => 0,
-        };
-        self.sides[..pages]
-            .iter()
-            .enumerate()
-            .filter_map(move |(page, side)| {
+        }
+    }
+
+    /// The next page from `page` on with a mark newer than `since`, and its
+    /// number, each page probed counted; `page` is left after it.
+    fn next_marked(&self, page: &mut usize, pages: usize, since: u64) -> Option<(usize, &Side)> {
+        while let Some(side) = self.sides[..pages].get(*page) {
+            let at = std::mem::replace(page, *page + 1);
+            self.work().add(Count::MarkPagesProbed, 1);
+            if self.work().fault(Fault::ExcessMarkScan) {
+                std::hint::black_box(side.newest.get());
                 self.work().add(Count::MarkPagesProbed, 1);
-                if self.work().fault(Fault::ExcessMarkScan) {
-                    std::hint::black_box(side.newest.get());
-                    self.work().add(Count::MarkPagesProbed, 1);
+            }
+            if side.newest.get() > since {
+                return Some((at, side));
+            }
+        }
+        None
+    }
+
+    /// The pages that hold a row marked after `since`, in order.
+    fn marked_sides(&self, since: u64) -> impl Iterator<Item = (usize, &Side)> {
+        let (mut page, pages) = (0, self.marked_extent(since));
+        std::iter::from_fn(move || self.next_marked(&mut page, pages, since))
+    }
+
+    /// A word for each 64 rows of a page naming those marked after `since`. A page
+    /// a restore replaced reads whole; otherwise only the marks of the rows its
+    /// recent bits name are probed, or all of a word's when `since` is older or
+    /// past a quarter of its rows are named, which reading in order makes cheaper.
+    fn marked_rows(&self, side: &Side, since: u64) -> [u64; 8] {
+        let (mut words, [now, before]) = ([0; 8], &side.recent);
+        let whole = side.floor.get() > since;
+        let every = self.work().fault(Fault::ProbeEveryMark) || since < side.from[1].get();
+        let older = since < side.from[0].get();
+        for (w, marks) in side.marks.chunks_exact(64).enumerate().take(8) {
+            let mut candidates = match older {
+                true => now[w].get() | before[w].get(),
+                false => now[w].get(),
+            };
+            if whole {
+                words[w] = !0;
+            } else if every || candidates.count_ones() > 16 {
+                self.work().add(Count::RowMarksProbed, 64);
+                words[w] = marks
+                    .iter()
+                    .rev()
+                    .fold(0, |at, m| at << 1 | (m.get() > since) as u64);
+            } else {
+                while candidates != 0 {
+                    let row = candidates.trailing_zeros() as usize;
+                    candidates &= candidates - 1;
+                    self.work().add(Count::RowMarksProbed, 1);
+                    let after = marks.get(row).is_some_and(|mark| mark.get() > since);
+                    words[w] |= u64::from(after) << row;
                 }
-                (side.newest.get() > since).then(|| (page, &self.sides[page]))
-            })
+            }
+        }
+        words
     }
 
     /// Each row marked after `since`, in order, with whether it is present. Pages
     /// whose newest mark is older are skipped, and nothing is allocated.
     pub fn marked(&self, since: u64) -> impl Iterator<Item = (u32, bool)> + '_ {
-        self.marked_sides(since).flat_map(move |(page, side)| {
-            let all = side.floor.get() > since;
-            let marks = side.marks.iter().enumerate();
-            let rows = marks.filter(move |(_, mark)| {
-                self.work().add(Count::RowMarksProbed, 1);
-                all || mark.get() > since
-            });
-            rows.map(move |(row, _)| {
-                let index = (page << self.shift | row) as u32;
-                (index, self.has(index))
-            })
-        })
+        let pages = self.marked_extent(since);
+        Marked {
+            column: self,
+            since,
+            pages,
+            page: 0,
+            words: [0; 8],
+            w: 8,
+            base: 0,
+        }
     }
 
     pub fn marked_words(&self, since: u64) -> impl Iterator<Item = (usize, [u64; 8], bool)> + '_ {
         self.marked_sides(since).map(move |(page, side)| {
             let whole = side.floor.get() > since;
-            let mut words = [0; 8];
-            if whole {
-                words[..side.marks.len() / 64].fill(u64::MAX);
-            } else {
-                for (row, mark) in side.marks.iter().enumerate() {
-                    self.work().add(Count::RowMarksProbed, 1);
-                    if mark.get() > since {
-                        words[row / 64] |= 1 << (row % 64);
-                    }
-                }
-            }
+            let words = self.marked_rows(side, since);
             (
                 page,
                 words,
@@ -816,16 +906,14 @@ impl Column {
     /// its first marked row to its last. A page a restore replaced is marked whole.
     pub fn marked_pages(&self, since: u64) -> impl Iterator<Item = (usize, Range<usize>)> + '_ {
         self.marked_sides(since).filter_map(move |(page, side)| {
-            if side.floor.get() > since {
-                return Some((page, 0..side.marks.len()));
-            }
-            let after = |mark: &Cell<u64>| {
-                self.work().add(Count::RowMarksProbed, 1);
-                mark.get() > since
-            };
-            let first = side.marks.iter().position(after)?;
-            let last = side.marks.iter().rposition(after)?;
-            Some((page, first..last + 1))
+            let words = self.marked_rows(side, since);
+            let first = words.iter().position(|w| *w != 0)?;
+            let last = words.iter().rposition(|w| *w != 0)?;
+            let first = first * 64 + words[first].trailing_zeros() as usize;
+            Some((
+                page,
+                first..last * 64 + 64 - words[last].leading_zeros() as usize,
+            ))
         })
     }
 
@@ -984,6 +1072,7 @@ impl Store {
     /// Closes pending page writes before a presentation keeps its watermark.
     pub fn close_marks(&self) {
         self.shared.whole();
+        self.shared.watermark.set(self.shared.revision.get());
         for column in &self.columns {
             column.close();
         }
@@ -1029,7 +1118,6 @@ impl Store {
         let (s, d, mut words) = (self.slot::<S>(), self.slot::<D>(), [0u64; 8]);
         assert_ne!(s, d, "`{}` cannot be set from itself", type_name::<D>());
         let words = &mut words[..self.columns[s].kind().rows / 64];
-        let bit = |w: u64, mark: &Cell<u64>| w << 1 | (mark.get() > since.0) as u64;
         self.columns[s].close();
         let pages = self.columns[s].pages() * (self.columns[s].newest.get() > since.0) as usize;
         for page in 0..pages {
@@ -1042,15 +1130,8 @@ impl Store {
             else {
                 continue;
             };
-            let all = side.floor.get() > since.0;
-            for (word, marks) in words.iter_mut().zip(side.marks.chunks(64)) {
-                *word = if all {
-                    !0
-                } else {
-                    from.work().add(Count::RowMarksProbed, marks.len() as u64);
-                    marks.iter().rev().fold(0, bit)
-                };
-            }
+            let marked = from.marked_rows(side, since.0);
+            words.copy_from_slice(&marked[..words.len()]);
             pick(self, page, words);
             let [from, to] = self.columns.get_disjoint_mut([s, d]).expect("two columns");
             let source = from.page(page);
@@ -1069,9 +1150,14 @@ impl Store {
                 }
                 // SAFETY: `prepare` named this page: these are its rows, its marks
                 // and its presence word.
-                let ((at, marks), mask) = (to.hot.get(), unsafe { &Kind::mask(to.page(page))[i] });
+                let ((at, marks, recent), mask) =
+                    (to.hot.get(), unsafe { &Kind::mask(to.page(page))[i] });
                 let insert =
                     rows & !mask.get() != 0 || to.work().fault(Fault::RewriteDerivedPresence);
+                // SAFETY: `recent` is the prepared page's newest bits, a word for
+                // each 64 of its rows.
+                let now = unsafe { &*recent.add(i) };
+                now.set(now.get() | rows);
                 while rows != 0 {
                     let row = i * 64 + rows.trailing_zeros() as usize;
                     rows &= rows - 1;
@@ -1155,5 +1241,14 @@ impl Column {
         }
         out.raw(values.as_bytes());
         Ok(out.into_bytes())
+    }
+}
+
+impl Column {
+    /// Makes `pages` sides, closing the prepared page's writes first: the pointer
+    /// to its recent bits points into the sides.
+    fn grow_sides(&mut self, pages: usize) {
+        self.close();
+        self.sides.resize_with(pages, Side::default);
     }
 }

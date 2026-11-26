@@ -71,11 +71,11 @@ impl<const R: u8> Game for Outside<R> {
                 });
             }
             _ => {
-                if w.resource::<Amount>().0 != 0 {
-                    p.each::<A>(w, |_, _, out| {
+                p.each::<A>(w, |_, _, out| {
+                    if w.resource::<Amount>().0 != 0 {
                         out.look(Seen(1));
-                    });
-                }
+                    }
+                });
             }
         }
     }
@@ -118,7 +118,7 @@ fn seeded_outside_reads_are_refused() {
     assert!(!outside::<5>(Some(PresentFault::MissResource)));
 }
 #[test]
-fn a_branch_around_each_removes_and_adds_its_looks() {
+fn a_branch_inside_each_removes_and_adds_its_looks() {
     let mut sim = Sim::new::<Outside<6>>((), 1, Identity::default()).unwrap();
     for n in [0, 1, 0, 1] {
         sim.edit(|w| w.resource_mut::<Amount>().0 = n);
@@ -199,6 +199,7 @@ fn discovery_counts(seed: bool) {
                 w.spawn(Value(0));
             }
         });
+        sim.present(&Settings::default());
         if seed {
             sim.inject(Fault::ExcessMarkScan);
         }
@@ -208,7 +209,7 @@ fn discovery_counts(seed: bool) {
         assert_eq!(sim.world().marked::<Value>(since).count(), 1);
         let work = sim.counters();
         assert_eq!(work.mark_pages_probed(), ((n + 1u64).div_ceil(512)));
-        assert_eq!(work.row_marks_probed(), 512);
+        assert_eq!(work.row_marks_probed(), 1);
     }
 }
 

@@ -47,19 +47,20 @@ fn scene<const I: bool, const R: bool, const OMIT: bool, const CATCH: bool>(
     _: &Settings,
 ) {
     let a = |p: &mut Present| {
-        if !OMIT {
-            p.each::<A>(w, |e, _, out| {
-                let plan = *w.resource::<Plan>();
-                if plan.phase == 0 || plan.failure != 0 {
-                    let value = Seen(w.require::<Value>(e).0);
-                    if I {
-                        out.instance("key").look(value);
-                    } else {
-                        out.look(value);
-                    }
+        p.each::<A>(w, |e, _, out| {
+            if OMIT {
+                return;
+            }
+            let plan = *w.resource::<Plan>();
+            if plan.phase == 0 || plan.failure != 0 {
+                let value = Seen(w.require::<Value>(e).0);
+                if I {
+                    out.instance("key").look(value);
+                } else {
+                    out.look(value);
                 }
-            });
-        }
+            }
+        });
     };
     let b = |p: &mut Present| {
         let mut run = || {

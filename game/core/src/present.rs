@@ -11,6 +11,11 @@ use exact_game_store::{Class, Count, Entity, Fault, Revision, Stored, Work};
 pub use exact_game_store::{Key, PresentFault, PresentWork};
 use std::panic::Location;
 
+mod scopes;
+#[cfg(test)]
+use scopes::ScopeTable;
+use scopes::{Declarations, Group, Scope};
+
 /// One pending notification per index, replaced when that index is reused.
 #[derive(Default)]
 pub(crate) struct PendingBreaks(Vec<usize>);
@@ -105,36 +110,15 @@ pub enum PresentSeed {
     BulkRetirement,
 }
 
-/// What one scope declared the last time it ran.
-#[derive(Clone, Default)]
-struct Scope {
-    stage: usize,
-    epoch: u64,
-    rows: Vec<RowKey>,
-    reads: Dependencies,
-}
-
-type ScopeTable = exact_game_store::Sparse<Scope>;
-
-/// The scopes one `each`, `each_always` or `global` call makes.
-#[derive(Clone)]
-struct Group {
-    at: &'static Location<'static>,
-    component: u64,
-    scopes: ScopeTable,
-    world: Option<Scope>,
-    /// Each dependency outside an own-column mask, with its reader.
-    users: PreparedMap<(Dep, u32), ()>,
-    columns: Vec<[u32; 3]>,
-    kinds: Vec<u32>,
-    initialized: bool,
-    called: bool,
-}
-
 /// The scopes of one look store, and what they have read up to.
 #[derive(Clone, Default)]
 pub(crate) struct Scopes {
     groups: Vec<Group>,
+    #[cfg(debug_assertions)]
+    group_steps: std::cell::Cell<u64>,
+    #[cfg(all(test, debug_assertions))]
+    sequence_seed: u8,
+    sequence_published: bool,
     epoch: u64,
     staging: exact_game_store::Staging<Run>,
     active: Vec<usize>,
@@ -166,23 +150,6 @@ pub(crate) struct Scopes {
     pub work: std::cell::Cell<PresentWork>,
 }
 
-impl Group {
-    fn scope(&self, key: u32) -> Option<&Scope> {
-        if key == u32::MAX {
-            self.world.as_ref()
-        } else {
-            self.scopes.get(key)
-        }
-    }
-    fn scope_mut(&mut self, key: u32) -> &mut Scope {
-        (if key == u32::MAX {
-            &mut self.world
-        } else {
-            self.scopes.entry(key)
-        })
-        .get_or_insert_with(Scope::default)
-    }
-}
 /// What a running scope has declared so far.
 #[derive(Clone, Default)]
 pub(crate) struct Run {
@@ -195,6 +162,13 @@ pub(crate) struct Run {
     keys: Vec<RowKey>,
     reads_changed: bool,
     pub used: usize,
+    #[cfg(debug_assertions)]
+    declaration_steps: u64,
+    index: Declarations,
+    #[cfg(all(test, debug_assertions))]
+    declaration_seed: u8,
+    #[cfg(debug_assertions)]
+    index_builds: usize,
     writer: Writer,
     key_peak: usize,
     key_used: usize,
@@ -224,7 +198,14 @@ impl Run {
     fn stage<L: Look>(&mut self, owner: Owner, value: L, looks: Judge) {
         let interrupted = std::mem::replace(&mut self.interrupted, true);
         self.drops |= std::mem::needs_drop::<L>();
+        #[cfg(all(test, debug_assertions))]
+        let used = self.used;
         let at = self.declare((owner, L::ID), || Box::new(Buffer::<L>(None)));
+        #[cfg(all(test, debug_assertions))]
+        if self.declaration_seed == 3 && at < used {
+            self.interrupted = interrupted;
+            return;
+        }
         let (_, stored, resolved) = &mut self.rows[at];
         let row = looks.and_then(|(looks, any)| looks.prejudged(resolved, any));
         resolved.same = row.map(|row| row.as_any().downcast_ref::<L>() == Some(&value));
@@ -235,23 +216,6 @@ impl Run {
             *stored = boxed(value);
         }
         self.interrupted = interrupted;
-    }
-
-    fn declare(&mut self, key: RowKey, empty: fn() -> Erased) -> usize {
-        let at = self.rows[..self.used]
-            .iter()
-            .position(|(k, _, _)| *k == key)
-            .unwrap_or(self.used);
-        self.used += usize::from(at == self.used);
-        if at == self.rows.len() {
-            self.rows.push((key, empty(), Default::default()));
-            self.same = false;
-        } else if self.rows[at].0 != key {
-            self.rows[at].0 = key;
-            self.rows[at].2.born = 0;
-            self.same = false;
-        }
-        at
     }
 
     pub fn instance<K: Key + ?Sized>(&mut self, key: &K) -> Instance<'_> {
@@ -270,11 +234,18 @@ impl Run {
     fn instance_bytes(&mut self) -> Instance<'_> {
         self.key_used = self.key_used.max(self.writer.as_bytes().len());
         self.key_peak = self.key_peak.max(self.key_used);
+        let at = self.used;
+        #[cfg(all(test, debug_assertions))]
+        let at = self.seed_instance(at);
+        #[cfg(debug_assertions)]
+        {
+            self.declaration_steps += 1;
+        }
         let owner = self
             .rows
-            .iter()
-            .map(|(row,_,_)| &row.0)
-            .find(|owner| matches!(owner, Owner::Instance {scope,key} if scope.1==self.scope.1 && &**key==self.writer.as_bytes()))
+            .get(at)
+            .map(|(row, _, _)| &row.0)
+            .filter(|owner| matches!(owner, Owner::Instance {scope,key} if scope.1==self.scope.1 && &**key==self.writer.as_bytes()))
             .cloned()
             .unwrap_or_else(|| Owner::Instance {
                 scope: (0, self.scope.1),
@@ -373,7 +344,8 @@ impl Out<'_> {
     }
 }
 
-/// What `present` writes through.
+/// What `present` writes through. Scope calls keep one order and count;
+/// deviations are refused before publication.
 pub struct Present<'a> {
     read: Read<'a>,
     looks: &'a mut Looks,
@@ -383,28 +355,11 @@ pub struct Present<'a> {
     work: Work,
     report: PresentReport,
     proof_breaks: Option<Vec<Entity>>,
+    turn: usize,
+    fixed: bool,
 }
 
 impl Present<'_> {
-    fn group(&mut self, at: &'static Location<'static>, component: u64) -> usize {
-        let groups = &mut self.scopes.groups;
-        let same = |g: &Group| g.at == at && g.component == component;
-        groups.iter().position(same).unwrap_or_else(|| {
-            groups.push(Group {
-                at,
-                component,
-                scopes: ScopeTable::default(),
-                world: None,
-                users: PreparedMap::default(),
-                columns: vec![[0; 3]; self.read.world.schema.columns.len()],
-                kinds: vec![0; 9 + self.read.world.schema.resources.len()],
-                initialized: false,
-                called: false,
-            });
-            groups.len() - 1
-        })
-    }
-
     fn finish_scope(&mut self, index: usize) {
         #[cfg(debug_assertions)]
         let bulk = self.scopes.seeded(PresentSeed::BulkRetirement);
@@ -505,22 +460,21 @@ impl Present<'_> {
             if !self.scopes.fault(PresentFault::AllowDuplicate) {
                 if let Some(other) = owner.filter(|other| *other != run.scope) {
                     let old = &self.scopes.groups[other.0 as usize];
-                    let retains = old.called
-                        && old.scope(other.1).is_some_and(|s| {
-                            s.epoch != self.scopes.epoch
-                                || self.scopes.fault(PresentFault::ScanHandoff)
-                                    && self.scopes.staging[s.stage].rows
-                                        [..self.scopes.staging[s.stage].used]
-                                        .iter()
-                                        .any(|(row, _, _)| {
-                                            self.scopes.count(|c| c.judgments += 1);
-                                            if instance {
-                                                row.0 == key.0
-                                            } else {
-                                                row == key
-                                            }
-                                        })
-                        });
+                    let retains = old.scope(other.1).is_some_and(|s| {
+                        s.epoch != self.scopes.epoch
+                            || self.scopes.fault(PresentFault::ScanHandoff)
+                                && self.scopes.staging[s.stage].rows
+                                    [..self.scopes.staging[s.stage].used]
+                                    .iter()
+                                    .any(|(row, _, _)| {
+                                        self.scopes.count(|c| c.judgments += 1);
+                                        if instance {
+                                            row.0 == key.0
+                                        } else {
+                                            row == key
+                                        }
+                                    })
+                    });
                     if retains || self.scopes.fault(PresentFault::JudgeEarly) {
                         self.conflict(other, run.scope, key);
                     }
@@ -672,9 +626,9 @@ impl Present<'_> {
         for at in 0..self.scopes.active.len() {
             self.finish_scope(self.scopes.active[at]);
         }
-        for g in &mut self.scopes.groups {
-            g.users.commit(self.scopes.epoch);
-        }
+        // Each group's users commit, and every spare index replays the batch it
+        // missed now, not at its next edit.
+        self.settle();
     }
 
     fn conflict(&self, a: (u32, u32), b: (u32, u32), row: &RowKey) -> ! {
@@ -897,7 +851,6 @@ impl Present<'_> {
     ) {
         let _unwind = Recording(w.recorder.expect("present has a recorder"));
         let group = self.group(at, C::ID);
-        self.scopes.groups[group].called = true;
         let targets = if always || self.all || !self.scopes.groups[group].initialized {
             let mut targets = std::mem::take(&mut self.scopes.targets);
             targets.clear();
@@ -996,7 +949,6 @@ impl Present<'_> {
     pub fn global(&mut self, scope: impl FnOnce(&mut GlobalOut<'_>)) {
         let _unwind = Recording(self.read.recorder.expect("present has a recorder"));
         let group = self.group(Location::caller(), 0);
-        self.scopes.groups[group].called = true;
         let read = self.read;
         if !self.all && self.scopes.groups[group].world.is_some() {
             let targets = self.targets(&read, group);
@@ -1058,6 +1010,7 @@ impl Present<'_> {
         run.scope = (group as u32, key);
         (run.same, run.declared, run.published) = (run.published, run.used, false);
         run.used = 0;
+        run.index = Declarations::default();
         // A run that aborted keeps what it staged until a cleanup clears it.
         run.drops &= !forget;
         self.scopes.drops |= run.drops;
@@ -1087,8 +1040,11 @@ pub(crate) fn present(
     let work = w.store.work().clone();
     let probes = work.counters();
     let searches = looks.searches();
-    if scopes.stale {
-        // The look store is empty: it is new, or a restore emptied it.
+    let reset_sequence = scopes.stale || !scopes.sequence_published;
+    #[cfg(all(test, debug_assertions))]
+    let reset_sequence = reset_sequence && scopes.sequence_seed != 4;
+    if reset_sequence {
+        scopes.sequence_published = false;
         scopes.groups.clear();
         scopes.staging.clear();
     }
@@ -1119,9 +1075,6 @@ pub(crate) fn present(
     scopes.epoch += 1;
     scopes.active.clear();
     scopes.drops = false;
-    for g in &mut scopes.groups {
-        g.called = false;
-    }
     let all = (scopes.unfinished && !work.fault(Fault::PresentKeepsLooks))
         || outside.is_some()
         || scopes.stale
@@ -1148,6 +1101,7 @@ pub(crate) fn present(
         recorder: Some(&recorder),
         ..read
     };
+    let fixed = scopes.sequence_published && !scopes.stale;
     let mut p = Present {
         read,
         looks,
@@ -1155,6 +1109,8 @@ pub(crate) fn present(
         all,
         work,
         proof_breaks,
+        turn: 0,
+        fixed,
         report: PresentReport {
             outside_changed: outside.is_some(),
             #[cfg(debug_assertions)]
@@ -1185,21 +1141,12 @@ pub(crate) fn present(
     if recorder.aborted.get() && !p.scopes.fault(PresentFault::CatchClearsAbort) {
         return p.report;
     }
-    for group in 0..p.scopes.groups.len() {
-        if p.scopes.groups[group].called {
-            continue;
+    if p.turn < p.scopes.groups.len() {
+        #[cfg(all(test, debug_assertions))]
+        if p.scopes.sequence_seed == 3 {
+            p.judge_publish();
         }
-        let g = &p.scopes.groups[group];
-        let mut gone = Vec::new();
-        for page in &g.scopes.pages {
-            gone.extend((page * 512..page * 512 + 512).filter(|i| g.scopes.get(*i).is_some()));
-        }
-        if g.world.is_some() {
-            gone.push(u32::MAX);
-        }
-        for index in gone {
-            p.prepare(group, index, false);
-        }
+        p.sequence_mismatch(p.scopes.groups[p.turn].at);
     }
     p.scopes.outside_epoch_staging.clear();
     p.scopes
@@ -1209,6 +1156,7 @@ pub(crate) fn present(
             _ => 0,
         }));
     p.judge_publish();
+    p.scopes.sequence_published = true;
     let after = p.work.counters();
     p.scopes.count(|c| {
         let add = |value: u64, delta, fault| {
@@ -1267,7 +1215,6 @@ pub(crate) fn present(
     if !scopes.fault(PresentFault::RetainStorage) {
         let mut reserve = scopes.groups.iter().map(|g| g.scopes.pages.len()).sum();
         for g in &mut scopes.groups {
-            g.users.retire();
             reserve = g.scopes.compact(reserve);
         }
         let groups = &mut scopes.groups;
@@ -1447,6 +1394,22 @@ fn change_reads(columns: &mut [[u32; 3]], kinds: &mut [u32], reads: &Dependencie
     }
 }
 
+impl Present<'_> {
+    /// Commits each group's users and settles every spare index ([`PreparedMap::settle`]).
+    fn settle(&mut self) {
+        let settle = !self.scopes.fault(PresentFault::SpareAtNextEdit);
+        let mut replayed = self.looks.settle(settle);
+        for g in &mut self.scopes.groups {
+            g.users.commit(self.scopes.epoch);
+            if settle {
+                g.users.settle();
+            }
+            replayed += g.users.take_replayed();
+        }
+        self.scopes.count(|c| c.replayed += replayed);
+    }
+}
+
 #[cfg(test)]
 #[path = "tests/present_table.rs"]
 mod present_table;
@@ -1458,3 +1421,7 @@ mod prepare_tests;
 #[cfg(test)]
 #[path = "tests/present_machine.rs"]
 mod machine_tests;
+
+#[cfg(test)]
+#[path = "tests/scope_turns.rs"]
+mod scope_turns;

@@ -38,8 +38,9 @@ export const rules = {
     ],
   },
   // Macros whose expansion may hold `unsafe` or an unsafe attribute: the web exports,
-  // which every game page expands, and the sound's, which a page that sounds expands.
-  macros: ['web/src/exports.rs: calls', 'web/src/exports.rs: export', 'web/sound/src/lib.rs: sound_calls'],
+  // which every game page expands, the sound's, which a page that sounds expands, and
+  // a hostless game's wasm drive.
+  macros: ['web/src/exports.rs: calls', 'web/src/exports.rs: export', 'web/sound/src/lib.rs: sound_calls', 'scenario/src/wasm.rs: drive_exports'],
 };
 
 const SHIPPED = new Set(['lib', 'rlib', 'dylib', 'cdylib', 'staticlib', 'proc-macro', 'bin', 'custom-build']);

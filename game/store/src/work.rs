@@ -108,6 +108,8 @@ counts! {
     messages = Messages;
     /// Cues emitted.
     cues = Cues;
+    /// Earlier cues and count slots a cue's number was found from.
+    cue_steps = CueSteps;
     /// Changes a watch recorded.
     changes_recorded = ChangesRecorded;
     /// Rows encoded for a watch.
@@ -145,6 +147,15 @@ impl Counters {
 pub enum Fault {
     /// A reader treats every changed page as wholly changed.
     PageSpanWhole,
+    /// A reader probes every row mark of a marked page, not the rows its recent
+    /// bits name.
+    ProbeEveryMark,
+    /// A cue is numbered by counting every earlier cue.
+    CountEveryCue,
+    /// A cue at a new tick searches the retained cues for its tick's first.
+    SearchCueHistory,
+    /// A roll at a stated tick is made at the world's tick.
+    RollAtWorldTick,
     /// A page reader omits the first initialized row of each run.
     PageRunsSkipFirst,
     /// Typed guards resolve every read through the runtime row layout.

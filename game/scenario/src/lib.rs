@@ -9,6 +9,7 @@ mod drive;
 mod report;
 mod run;
 mod start;
+mod wasm;
 
 pub use drive::{drive, drive_from_save, Drive, DriveHash, DriveInput, DrivePin};
 pub use report::{
@@ -21,3 +22,5 @@ pub use run::{
     Pin, RollbackInput, Scenario, Step,
 };
 pub use start::{Anchor, Origin, PersonSettings, PlayerStart, Start, ViewStart};
+#[doc(hidden)]
+pub use wasm::DriveBuffer;

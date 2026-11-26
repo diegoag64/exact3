@@ -224,9 +224,9 @@ What goes wrong: a conflict names both sites, for example: “`Actor` of entity 
 
 The one thing to know is that a tick gets chance and time from its world, never from its host.
 
-Use `world.tick()`, `world.hz()`, and keyed `roll` or `roll_n`. A roll key is a stable description of the decision, and the entity plus ordinal distinguishes uses. The simulation hash covers tick, rate, seed, chance mix, arguments, entity allocation, saved components and resources, pending input, emitted-output digest, and saved capability state. Looks, cameras, settings, derived caches, wall time, addresses, threads, and host math do not belong in it. State wrapping deliberately must use an operation such as `wrapping_add`; release builds check accidental overflow too.
+Use `world.tick()`, `world.hz()`, and keyed `roll` or `roll_n`. A roll key is a stable description of the decision, and the entity plus ordinal distinguishes uses. A roll is addressed by the world's seed, its purpose, its key, its ordinal and a tick: `roll` and `roll_n` take the world's tick, and `roll_at(tick, key, purpose)` and `roll_n_at` the tick an event is due, so a game that processes an event late draws what its own tick would have. The simulation hash covers tick, rate, seed, chance mix, arguments, entity allocation, saved components and resources, pending input, emitted-output digest, and saved capability state. Looks, cameras, settings, derived caches, wall time, addresses, threads, and host math do not belong in it. State wrapping deliberately must use an operation such as `wrapping_add`; release builds check accidental overflow too.
 
-A tick must not read a clock, random source, filesystem, network, thread schedule, address, `TypeId`, or padding. There is no fallback API for those inputs: make them stamped input, arguments, or saved state.
+A tick must not read a clock, random source, filesystem, network, thread schedule, address, `TypeId`, or padding. There is no fallback API for those inputs: make them stamped input, arguments, or saved state. Time away is not played: the host keeps the wall time beside the save and, after a load, tells the world the gap as a duration, a message or an argument, which the tick simulates (LLP 1183.000 F8).
 
 ```rust
 fn guide_tick(world: &mut World, input: &Input, args: &GuideArgs) {
@@ -255,7 +255,7 @@ Keyboard names are W3C `KeyboardEvent.code` values. Pointer buttons use `MouseLe
 
 Read raw contacts beside actions and axes with `input.player(player).pointers()`. It yields this tick's events in order. Each has `Down`, `Move`, `Up`, or `Cancel`; a `view` id; position and view size in integer sixty-fourths of a point; and an optional quantized world ray. Divide the two integer coordinates by 64 for points, as `pointer_in_points` does below. The coordinates use the named view and do not change with pixel scale.
 
-`.pause("paused")` names a boolean field of `Args`. While true, ticks do not run; held releases still land, output waits, and no tick backlog accumulates.
+A value sent into the world (the seed to buy, the item to sell) is a message, not an action: the host sends a typed value with `Sim::send(topic, value)` (a scenario with `Step::message`), and the tick reads `input.messages()` in the order sent; two in one tick both apply. `.pause("paused")` names a boolean field of `Args`. While true, ticks do not run; held releases still land, output waits, and no tick backlog accumulates.
 
 ```rust
 use exact_game_input::{AxisConfig, Bindings, Composite};
@@ -276,9 +276,11 @@ pub fn bindings() -> Bindings {
 
 fn apply_input(world: &mut World, input: &Input, entity: Entity, wobble: u64) {
     let [x, y] = input.player(Player(0)).axis("move");
+    let nudges = input.messages().iter().filter(|m| m.topic == "guide.nudge");
+    let lift: f32 = nudges.filter_map(|m| m.value::<f32>().ok()).sum();
     let _pointer = pointer_in_points(input);
     let jitter = if wobble & 1 == 0 { -0.01 } else { 0.01 };
-    world.require_mut::<Actor>(entity).velocity = Vec2::new(x + jitter, y);
+    world.require_mut::<Actor>(entity).velocity = Vec2::new(x + jitter, y + lift);
 }
 
 pub fn pointer_in_points(input: &Input) -> Option<(u32, PointerPhase, Vec2, Vec2)> {
@@ -302,6 +304,8 @@ What goes wrong: an unknown control names the nearest accepted forms, for exampl
 
 ## 5. What is seen
 
+The one thing to know is that `present` declares the complete appearance from saved causes. It is given a `Read` and the settings, not the game's `Args`: what it needs from them, the setup writes into a resource.
+
 Lit models (LLP 1183.007) use `assets! { pub FOX: Model = "models/fox.glb"; }` and `ModelLook::of(FOX)`; `.material(index).base(rgba).emissive(rgb)` overrides one named material for that instance. Export binary glTF with embedded geometry and relative PNG pictures. Static node placements flatten by material; `ModelAssets::socket` retains named transforms as shared metadata. The host creates `ModelAssets::new(shelf, catalogue)`, gives a clone to `Solids::models` before adding the producer, and uses a lit view and `Post::builtins().lit()`. Give the model an `.import` file containing `group "orchard"` (`start` is the default). After registration, `assets.group("orchard", bound)` requests record digests through `wanted`; feed them with `record`, then call `step` and submit `renderer.upload()` after every step, including the last. The bound is at least 256 bytes. Missing groups draw a magenta cube until their models and pictures arrive. Colour uses sRGB mip arrays shared by size class; only the base-colour picture is drawn. Skinning and animation are refused; export rigid geometry for this producer.
 
 A sprite chooses region, size, tint, layer, order, blend, pivot, and flips. `Atlas::new(size, grid, rgba)` divides an image into uniform cells; `Atlas::flat` below makes four cells in two columns. Shapes have `circle`, `ring`, `arc`, `rounded_box`, `line`, and `capsule` constructors, plus fill, outline, layer, order, and blend. `Text` adds alignment, line gap, glyph set and the same drawing styles. `Number` adds digit count, zero padding, decimals, percent and minutes-seconds formats. Draw order inside one producer is blend class, layer, order mode, order value, then a stable owner/part tie-break. Use `Blend::Alpha` for translucent colour.
@@ -322,18 +326,11 @@ A picture baked with `tiles` or `glyphs` beside it is kept whole, the size of it
 
 Pixel-art grids are attached by `ViewId` and are off by default. `PixelArt::new([320, 180]).integer_scale(bars)` chooses the largest whole surface multiple and centres it. `.snapping()` rounds camera and look placement on the virtual grid at draw time. `.parallax(layer, factor)` scales camera translation for that producer's layer, where `1` is the world and `0` is fixed to the view. Register the path with `Sprites::pixel_art(options.clone())`, then call `options.attach(&mut renderer, view.id())` for each pixel-art view. World poses and interpolation stay unchanged, and an ordinary view of the same world keeps ordinary projection.
 
-A view declares full-screen effects with `view.post` in the order they run. Register
-only the effect types the game uses: `exact_game_post::list()` and
-`Post::new().effect::<Vignette>()` install `Vignette`; `grade_list`,
-`tone_map_list`, and `outline_list` register the other built-ins when used. An
-effect receives and returns linear-light colour. The post wrapper performs the
-piecewise sRGB conversion once into the chain and once out, so an identity chain
-returns every colour byte exactly. `Outline` reads geometry that supplies a
-depth-only pipeline; a sprite-only view has no such depth and remains unchanged.
+A view declares full-screen effects with `view.post` in the order they run. Register only the effect types the game uses: `exact_game_post::list()` and `Post::new().effect::<Vignette>()` install `Vignette`; `grade_list`, `tone_map_list`, and `outline_list` register the other built-ins when used. An effect receives and returns linear-light colour. The post wrapper performs the piecewise sRGB conversion once into the chain and once out, so an identity chain returns every colour byte exactly. `Outline` reads geometry that supplies a depth-only pipeline; a sprite-only view has no such depth and remains unchanged.
 
 Write a `Track` once when its cause happens instead of rewriting a look every tick. Today the only built-in look fields that directly take tracks are `audio::Voice.gain` and `audio::Voice.pitch`; `gain_track` and `pitch_track` set them. Built-in `Sprite`, `Shape`, and `Number` have no tracked fields. A custom look may hold tracks, but its producer must evaluate them. Declare its track fields with `tracks: [Flash(alpha, scale), Glow(0)]` instead of `looks:`. The macro generates the development-only `Look::until` as their latest finite deadline; it returns `None` for an empty field list or an end beyond the tick range. Name every field: tracks before a semicolon and ordinary fields after it, for example `tracks: [Flash(alpha, scale; tint)]`. An omitted field fails compilation by name; track types are checked in both profiles. Full type paths match, and a type listed in both sections is emitted once. Ordinary `looks: [Still]` declarations retain their empty implementation and `None` deadline.
 
-`each::<C>` reruns for an owner when its supplied row, membership, settings, or a recorded read changes. `out.resource` records a resource read. `global` likewise reruns when one of its recorded reads or the settings changes. Only `each_always` reruns every present. A read made while no scope is running belongs to the whole present, so a change reruns every scope. One scope owns all looks it declares for that owner; do not declare the same look of one owner from two scopes.
+A scope call is identified by its turn. Call every scope in every present, in one order; put conditions inside scopes, and use `each` for a scope per entity. Development builds refuse a changed place or component; all builds refuse a changed component or call count. Restore and load start the sequence over. `each::<C>` reruns for an owner when its supplied row, membership, settings, or a recorded read changes. `out.resource` records a resource read. `global` likewise reruns when one of its recorded reads or the settings changes. Only `each_always` reruns every present. A read made while no scope is running belongs to the whole present, so a change reruns every scope. One scope owns all looks it declares for that owner; do not declare the same look of one owner from two scopes.
 
 Built-in `Text` and `Number` place their baseline at the owner's local `y = 0`. `size` is the eight-row line height; capitals and digits occupy seven rows. Text aligns its pen by `Alignment`; numbers anchor their advance at the right.
 
@@ -696,9 +693,7 @@ A save is canonical durable bytes and may be loaded by a compatible build. A che
 
 `Registration::continues(current, old, steps)` lists a direct route from a saved identity to this build. Each old identity is listed once, and every list targets the same current identity. Lists never chain: if release A changes a `u32` from seconds to ticks in B, and B changes ticks to milliseconds in C, C's list for A must include both conversions. C's separate list for B contains only the second. Registering A to B beside B to C is refused, as are duplicate sources and an identity continuing itself.
 
-Construct an opaque step with `data::migrate::<Old, New>(f)`, `data::renamed(old_id, new_id)`, or `data::dropped(id)`. A typed step is a pure `fn(Old) -> Option<New>` over one record; `None` removes the row. Steps over several components belong to a later interface. `Sim::load_reported` returns record and top-level field-tag counts: values supplied by a step are changed, while fields schema evolution fills are defaulted. Nested reporting is not yet available. Keep bytes written by each release and pass them to `exact-game-save-check::check` with their report, continuation drive and hash; it compares ordinary and reported loads before driving and checks the resaved identity.
-
-Hold confirmation before speculative work.
+Construct an opaque step with `data::migrate::<Old, New>(f)`, `data::renamed(old_id, new_id)`, or `data::dropped(id)`. A typed step is a pure `fn(Old) -> Option<New>` over one record; `None` removes the row. Steps over several components belong to a later interface. `Sim::load_reported` returns record and top-level field-tag counts: values supplied by a step are changed, while fields schema evolution fills are defaulted. Nested reporting is not yet available. Keep bytes written by each release and pass them to `exact-game-save-check::check` with their report, continuation drive and hash; it compares ordinary and reported loads before driving and checks the resaved identity. Hold confirmation before speculative work.
 
 ```rust
 pub fn exercise_state_boundaries() {
@@ -732,9 +727,9 @@ What goes wrong: restoring past output that already left is refused as “a chec
 
 The one thing to know is that a scenario is data: a frozen start, ordered drives, and read-only observations.
 
-Start from arguments, a save, or a capsule. The example presses and releases an action, points into view 0, saves and loads, rolls back and resimulates, and records and replays. Expectations inspect world conditions and what left ticks: cues, messages, looks, budgets, or pinned world/output digests. A wait is bounded and reports the last observed value. Retain seeded failures and show the scenario rejects each. `scenario.drive()` encodes a new-world start, fixed input steps and pin ticks; `drive::<G>` is the common native and wasm entry. State cost laws as counted ceilings and test at sizes at least eightfold apart.
+Start from arguments, a save, or a capsule. The example presses and releases an action, points into view 0, saves and loads, rolls back and resimulates, and records and replays. Expectations inspect world conditions and what left ticks: cues, messages, looks, budgets, or pinned world/output digests. A wait is bounded and reports the last observed value. `press` presses, releases and runs one tick; `release` releases and runs one; `hold` presses, runs its ticks and releases; `message` sends and runs one; `axis` sets an axis, which holds until another sets it, and runs one; `advance` runs its ticks. Retain seeded failures and show the scenario rejects each. `scenario.drive()` encodes a new-world start, fixed input steps and pin ticks; `drive::<G>` is the common native and wasm entry. State cost laws as counted ceilings and test at sizes at least eightfold apart.
 
-To run one encoded drive natively and as wasm, give `game/scripts/architectures` a package and its write/run example: `game/scripts/architectures exact-game-lantern-field architecture_hash`. The example `game/fixtures/lantern-field/examples/architecture_hash.rs` only writes or runs the encoded drive. Put the four `exact_scenario_drive_*` exports in the game's `src/lib.rs`, following `game/fixtures/lantern-field/src/lib.rs`, under `cfg(all(target_arch = "wasm32", exact_architecture))`; the script builds and loads that package's cdylib. Declare `cfg(exact_architecture)` under the package's `[lints.rust]` check-cfg list.
+To run one encoded drive natively and as wasm, give `game/scripts/architectures` a package and its write/run example: `game/scripts/architectures exact-game-lantern-field architecture_hash`. The example `game/fixtures/lantern-field/examples/architecture_hash.rs` only writes or runs the encoded drive. Write `exact_game_scenario::drive_exports!(Game);` in the game's `src/lib.rs` under `cfg(all(target_arch = "wasm32", exact_architecture))`, with no `unsafe` of the game's own; the script builds and loads that package's cdylib. Declare `cfg(exact_architecture)` under the package's `[lints.rust]` check-cfg list.
 
 ```rust
 use exact_game_scenario::{
@@ -751,6 +746,7 @@ pub fn scenario() -> Scenario {
     let start = Start::new(&GuideArgs::default(), 7, Identity::default())
         .player(PlayerStart::new(Player(0), &["move", "chime"]))
         .view(ViewStart::new(0, 640.0, 360.0, 1.0));
+    let nudge = data::encode(&0.5f32);
     let scenario = Scenario::new("the guide game ticks", start)
         .step(Step::press(Player(0), "chime"))
         .step(Step::pointer(
@@ -759,7 +755,8 @@ pub fn scenario() -> Scenario {
             PointerPhase::Down,
             [120.0, 80.0],
         ))
-        .step(Step::advance(2))
+        .step(Step::message(Player(0), "guide.nudge", nudge))
+        .step(Step::advance(1))
         .expect(Expect::cue(
             "guide.chime",
             None,

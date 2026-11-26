@@ -1,0 +1,183 @@
+//! Scope turns and declaration lookup (LLP 1183.000 F1).
+use super::*;
+
+/// What one scope declared the last time it ran.
+#[derive(Clone, Default)]
+pub(super) struct Scope {
+    pub(super) stage: usize,
+    pub(super) epoch: u64,
+    pub(super) rows: Vec<RowKey>,
+    pub(super) reads: Dependencies,
+}
+
+pub(super) type ScopeTable = exact_game_store::Sparse<Scope>;
+
+/// The scopes one `each`, `each_always` or `global` call makes.
+#[derive(Clone)]
+pub(super) struct Group {
+    pub(super) at: &'static Location<'static>,
+    pub(super) component: u64,
+    pub(super) scopes: ScopeTable,
+    pub(super) world: Option<Scope>,
+    /// Each dependency outside an own-column mask, with its reader.
+    pub(super) users: PreparedMap<(Dep, u32), ()>,
+    pub(super) columns: Vec<[u32; 3]>,
+    pub(super) kinds: Vec<u32>,
+    pub(super) initialized: bool,
+}
+
+impl Group {
+    pub(super) fn scope(&self, key: u32) -> Option<&Scope> {
+        if key == u32::MAX {
+            self.world.as_ref()
+        } else {
+            self.scopes.get(key)
+        }
+    }
+    pub(super) fn scope_mut(&mut self, key: u32) -> &mut Scope {
+        (if key == u32::MAX {
+            &mut self.world
+        } else {
+            self.scopes.entry(key)
+        })
+        .get_or_insert_with(Scope::default)
+    }
+}
+
+impl Present<'_> {
+    pub(super) fn group(&mut self, at: &'static Location<'static>, component: u64) -> usize {
+        let turn = self.turn;
+        self.turn += 1;
+        #[cfg(all(test, debug_assertions))]
+        if self.scopes.sequence_seed == 1 {
+            for i in 0..turn {
+                let _ = self.scopes.group_at(i);
+            }
+        }
+        if let Some(g) = self.scopes.group_at(turn) {
+            if g.component != component || cfg!(debug_assertions) && g.at != at {
+                self.sequence_mismatch(at);
+            }
+        } else {
+            if self.fixed {
+                self.sequence_mismatch(at);
+            }
+            self.scopes.groups.push(Group {
+                at,
+                component,
+                scopes: ScopeTable::default(),
+                world: None,
+                users: PreparedMap::default(),
+                columns: vec![[0; 3]; self.read.world.schema.columns.len()],
+                kinds: vec![0; 9 + self.read.world.schema.resources.len()],
+                initialized: false,
+            });
+        }
+        turn
+    }
+    pub(super) fn sequence_mismatch(&self, at: &'static Location<'static>) {
+        #[cfg(all(test, debug_assertions))]
+        if self.scopes.sequence_seed == 2 {
+            return;
+        }
+        sequence(at.file(), at.line(), at.column());
+    }
+}
+
+impl Scopes {
+    #[inline(always)]
+    fn group_at(&self, turn: usize) -> Option<&Group> {
+        self.groups.get(turn).inspect(|_| {
+            #[cfg(debug_assertions)]
+            self.group_steps.set(self.group_steps.get() + 1);
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Declarations(pub(super) Option<Box<crate::data::OrderedMap<RowKey, usize>>>);
+impl Clone for Declarations {
+    fn clone(&self) -> Self {
+        let mut copy = Self::default();
+        if let Some(index) = &self.0 {
+            let values = copy.0.get_or_insert_with(Default::default);
+            for (key, at) in index.iter() {
+                values.insert(key.clone(), *at);
+            }
+        }
+        copy
+    }
+}
+impl Run {
+    pub(super) fn declare(&mut self, key: RowKey, empty: fn() -> Erased) -> usize {
+        let threshold = 84;
+        #[cfg(all(test, debug_assertions))]
+        let threshold = match self.declaration_seed {
+            1 => usize::MAX,
+            2 => 1,
+            _ => threshold,
+        };
+        let at = if self.used < threshold {
+            self.rows[..self.used]
+                .iter()
+                .rposition(|(k, _, _)| {
+                    #[cfg(debug_assertions)]
+                    {
+                        self.declaration_steps += 1;
+                    }
+                    k == &key
+                })
+                .unwrap_or(self.used)
+        } else {
+            let index = self.index.0.get_or_insert_with(Default::default);
+            #[cfg(debug_assertions)]
+            let before = index.comparisons();
+            if index.is_empty() {
+                #[cfg(debug_assertions)]
+                {
+                    self.index_builds += 1;
+                }
+                for (i, row) in self.rows[..self.used].iter().enumerate() {
+                    index.insert(row.0.clone(), i);
+                }
+            }
+            let at = index.get(&key).copied().unwrap_or(self.used);
+            if at == self.used {
+                index.insert(key.clone(), at);
+            }
+            #[cfg(debug_assertions)]
+            {
+                self.declaration_steps += index.comparisons() - before;
+            }
+            at
+        };
+        self.used += usize::from(at == self.used);
+        if let Some(row) = self.rows.get_mut(at) {
+            if row.0 != key {
+                row.0 = key;
+                row.2.born = 0;
+                self.same = false;
+            }
+        } else {
+            self.rows.push((key, empty(), Default::default()));
+            self.same = false;
+        }
+        at
+    }
+}
+macro_rules! refusals {
+    ($name:ident($($arg:ident: $ty:ty),*) = $code:literal: $message:literal;) => {
+        #[cold]
+        fn $name($($arg: $ty),*) -> ! {
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            panic!($message);
+            #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+            crate::data::refusal::raise_refusal(crate::data::refusal::Refusal {
+                code: $code, arguments: vec![$($arg.into()),*],
+            });
+        }
+    };
+}
+refusals! {
+    sequence(file: &'static str, line: u32, column: u32) = "E0750": "scope sequence differs at {file}:{line}:{column}; call every scope in every present, in one order; put the condition inside the scope; for a scope per entity use `each`";
+}

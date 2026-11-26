@@ -234,9 +234,11 @@ pub fn bindings() -> Bindings {
 
 fn apply_input(world: &mut World, input: &Input, entity: Entity, wobble: u64) {
     let [x, y] = input.player(Player(0)).axis("move");
+    let nudges = input.messages().iter().filter(|m| m.topic == "guide.nudge");
+    let lift: f32 = nudges.filter_map(|m| m.value::<f32>().ok()).sum();
     let _pointer = pointer_in_points(input);
     let jitter = if wobble & 1 == 0 { -0.01 } else { 0.01 };
-    world.require_mut::<Actor>(entity).velocity = Vec2::new(x + jitter, y);
+    world.require_mut::<Actor>(entity).velocity = Vec2::new(x + jitter, y + lift);
 }
 
 pub fn pointer_in_points(input: &Input) -> Option<(u32, PointerPhase, Vec2, Vec2)> {
@@ -582,6 +584,7 @@ pub fn scenario() -> Scenario {
     let start = Start::new(&GuideArgs::default(), 7, Identity::default())
         .player(PlayerStart::new(Player(0), &["move", "chime"]))
         .view(ViewStart::new(0, 640.0, 360.0, 1.0));
+    let nudge = data::encode(&0.5f32);
     let scenario = Scenario::new("the guide game ticks", start)
         .step(Step::press(Player(0), "chime"))
         .step(Step::pointer(
@@ -590,7 +593,8 @@ pub fn scenario() -> Scenario {
             PointerPhase::Down,
             [120.0, 80.0],
         ))
-        .step(Step::advance(2))
+        .step(Step::message(Player(0), "guide.nudge", nudge))
+        .step(Step::advance(1))
         .expect(Expect::cue(
             "guide.chime",
             None,

@@ -145,6 +145,8 @@ test('all refusal tables parse every declaration and refuse missing or duplicate
   assert.match(renderTable.E0246.template, /draw a range inside the geometry registered/);
   assert.equal(webTable.E0002.template, 'refusal receipt exceeded 1,024 bytes; fix: see the console or reproduce in a development build');
   assert.equal(webTable.E0130.template, '`{name}` and `{other}` have one id; give one a `#[data(name = "…")]` of its own');
+  assert.match(combined.E0750.template, /call every scope in every present, in one order/);
+  assert.equal(parsed.find(([p]) => p === 'game/core/src/present/scopes.rs')[2], 1);
   assert.match(combined.E0300.template, /scale a collider's chain/);
   assert.match(combined.E0325.template, /raise `Limits::PAIRS`/);
   assert.match(combined.E0344.template, /normalize the rotation before steering/);

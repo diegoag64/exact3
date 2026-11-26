@@ -219,6 +219,11 @@ pub enum Step {
         topic: String,
         payload: Vec<u8>,
     },
+    Axis {
+        player: Player,
+        name: String,
+        value: [f32; 2],
+    },
     Advance(u64),
     Wait {
         condition: Condition,
@@ -306,6 +311,16 @@ impl Step {
             player,
             topic,
             payload,
+        }
+    }
+    /// Sets an axis and runs one tick; the axis holds its value until another
+    /// step sets it.
+    pub fn axis(player: Player, name: impl Into<String>, value: [f32; 2]) -> Self {
+        let name = name.into();
+        Self::Axis {
+            player,
+            name,
+            value,
         }
     }
     pub fn advance(ticks: u64) -> Self {
@@ -478,6 +493,11 @@ impl Step {
             Self::Message { player, topic, .. } => {
                 format!("send `{topic}` to p{}", player.0)
             }
+            Self::Axis {
+                player,
+                name,
+                value,
+            } => format!("axis p{} `{name}` to {},{}", player.0, value[0], value[1]),
             Self::Advance(ticks) => format!("advance {ticks} ticks"),
             Self::Wait { condition, at_most } => {
                 format!("wait `{}` within {at_most} ticks", condition.name())
@@ -886,6 +906,13 @@ impl Runner {
                         payload: payload.clone(),
                     }),
                 )
+                .and_then(|_| self.ticks(1, true).map(|_| ())),
+            Step::Axis {
+                player,
+                name,
+                value,
+            } => self
+                .input(*player, InputKind::Axis(name.clone(), *value))
                 .and_then(|_| self.ticks(1, true).map(|_| ())),
             Step::Advance(ticks) => self.ticks(*ticks, true).map(|_| ()),
             Step::Wait { condition, at_most } => return self.wait(condition, *at_most),

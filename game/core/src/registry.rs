@@ -501,6 +501,9 @@ pub struct Registration {
     pub(crate) capabilities: Vec<(Option<ListId>, Make)>,
     #[cfg(debug_assertions)]
     pub(crate) deadline_fault: Option<crate::DeadlineFault>,
+    /// Seeded: every paged map is one record whatever its key and value.
+    #[cfg(debug_assertions)]
+    pub(crate) one_map_identity: bool,
 }
 
 /// Makes a capability, given the key it keeps.
@@ -536,7 +539,18 @@ impl Registration {
             worlds: Default::default(),
             #[cfg(debug_assertions)]
             deadline_fault: None,
+            #[cfg(debug_assertions)]
+            one_map_identity: false,
         }
+    }
+
+    /// Seeded: every paged map is one record whatever its key and value, as each
+    /// was before its identity held them.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn seed_one_map_identity(mut self) -> Self {
+        self.one_map_identity = true;
+        self
     }
 
     /// Adds a crate's list. Its base is the number of columns before it.
@@ -896,12 +910,23 @@ impl Schema {
         fn visit<'a>(
             shape: &'a Shape,
             seen: &mut crate::data::OrderedMap<u64, (&'static str, &'a Shape)>,
+            one_map: bool,
         ) -> Result<(), SimError> {
             let (id, name) = match shape {
                 Shape::Record(r) => (r.id, r.name),
                 Shape::Enum(e) => (e.id, e.name),
-                Shape::Seq(s, _) | Shape::Array(s, _) | Shape::Option(s) => return visit(s, seen),
+                Shape::Seq(s, _) | Shape::Array(s, _) | Shape::Option(s) => {
+                    return visit(s, seen, one_map)
+                }
                 _ => return Ok(()),
+            };
+            let id = match crate::paged::SHARED_IDS.contains(&id) && !one_map {
+                true => {
+                    let mut w = Writer::new();
+                    shape.encode(&mut w);
+                    crate::data::fnv1a(w.as_bytes())
+                }
+                false => id,
             };
             if let Some((other, previous)) = seen.get(&id) {
                 if *previous != shape {
@@ -918,12 +943,12 @@ impl Schema {
             match shape {
                 Shape::Record(r) => {
                     for field in &r.fields {
-                        visit(&field.shape, seen)?;
+                        visit(&field.shape, seen, one_map)?;
                     }
                 }
                 Shape::Enum(e) => {
                     for field in e.variants.iter().flat_map(|v| &v.fields) {
-                        visit(&field.shape, seen)?;
+                        visit(&field.shape, seen, one_map)?;
                     }
                 }
                 _ => unreachable!(),
@@ -938,8 +963,12 @@ impl Schema {
         }
         shapes.extend(self.resources.iter().map(|resource| (resource.shape)()));
         let mut seen = crate::data::OrderedMap::new();
+        #[cfg(debug_assertions)]
+        let one_map = self.registration.one_map_identity;
+        #[cfg(not(debug_assertions))]
+        let one_map = false;
         for shape in &shapes {
-            visit(shape, &mut seen)?;
+            visit(shape, &mut seen, one_map)?;
         }
         Ok(())
     }

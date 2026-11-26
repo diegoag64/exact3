@@ -225,9 +225,9 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
         const _: () = {
             use ::exact_game_core::data as __d;
             use __d::NotCopy as _;
-            const ID: u64 = __d::fnv1a(#name.as_bytes());
+            const __DATA_ID: u64 = __d::fnv1a(#name.as_bytes());
             #table
-            static ABOUT: __d::About = #about;
+            static __DATA_ABOUT: __d::About = #about;
             #[allow(unused_variables)]
             impl __d::Data for #ty {
                 fn encode(&self, w: &mut __d::Writer) {
@@ -243,7 +243,7 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
                     #skip
                 }
                 fn about() -> __d::About {
-                    ABOUT
+                    __DATA_ABOUT
                 }
             }
             impl __d::Named for #ty {
@@ -258,7 +258,7 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
                 #copy
             );
             #[allow(dead_code)]
-            fn checks() {
+            fn __data_checks() {
                 fn owned<T: __d::OwnedField>() {}
                 #(#checks)*
             }
@@ -292,7 +292,7 @@ fn record(fields: &[Field], slots: &[TokenStream]) -> Shell {
     });
     let decode = quote! {
         let mut c = __d::Cursor::default();
-        c.plan(r, ID, SLOTS)?;
+        c.plan(r, __DATA_ID, __DATA_SLOTS)?;
         let value = Self { #(#members: #reads,)* };
         c.finish(r);
         Ok(value)
@@ -302,10 +302,10 @@ fn record(fields: &[Field], slots: &[TokenStream]) -> Shell {
         encode: quote!(#(__d::Data::encode(&self.#members, w);)*),
         decode,
         shape: quote! {
-            __d::Shape::Record(__d::Record { id: ID, name: #name_of, fields: __d::fields(SLOTS) })
+            __d::Shape::Record(__d::Record { id: __DATA_ID, name: #name_of, fields: __d::fields(__DATA_SLOTS) })
         },
-        skip: quote!(__d::step(r, ID, SLOTS)),
-        table: quote!(static SLOTS: &[__d::Slot] = &[#(#slots),*];),
+        skip: quote!(__d::step(r, __DATA_ID, __DATA_SLOTS)),
+        table: quote!(static __DATA_SLOTS: &[__d::Slot] = &[#(#slots),*];),
         about: TokenStream::new(),
         printed: TokenStream::new(),
     }
@@ -341,22 +341,22 @@ fn choice(
     let decode = quote! {
         match r.u32()? {
             #(#decodes)*
-            tag => Err(__d::DecodeError::UnknownVariant { ty: ID, tag }),
+            tag => Err(__d::DecodeError::UnknownVariant { ty: __DATA_ID, tag }),
         }
     };
     let shape = quote! {
         __d::Shape::Enum(__d::Enum {
-            id: ID,
+            id: __DATA_ID,
             name: __d::shown(<Self as __d::Named>::NAME),
-            variants: __d::variants(ALTS),
+            variants: __d::variants(__DATA_ALTS),
         })
     };
     Shell {
         encode: quote!(match self { #(#encodes)* }),
         decode,
         shape,
-        skip: quote!(__d::step_variant(r, ID, ALTS)),
-        table: quote!(static ALTS: &[__d::Alt] = &[#(#alts),*];),
+        skip: quote!(__d::step_variant(r, __DATA_ID, __DATA_ALTS)),
+        table: quote!(static __DATA_ALTS: &[__d::Alt] = &[#(#alts),*];),
         about: TokenStream::new(),
         printed: quote! {
             impl __d::Printed for #ty {

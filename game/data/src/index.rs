@@ -287,6 +287,24 @@ pub enum IndexFault { #[default] None, Linear, AllocatingWalk, SortedVec, CastAf
     pub fn drain(&mut self) -> std::vec::IntoIter<(K, V)> where K: Clone { let mut dest = self.tree.drain_dest(); permute(&mut self.values, &mut dest); std::mem::take(&mut self.values).into_iter() }
 }
 
+#[cfg(debug_assertions)]
+impl<K, V> OrderedMap<K, V> {
+    /// Heap bytes and live backing allocations, excluding storage owned by keys and values.
+    pub fn retained_storage(&self) -> (usize, usize) {
+        let bytes = [
+            self.tree.nodes.capacity() * core::mem::size_of::<Node>(),
+            self.tree.free.capacity() * core::mem::size_of::<u32>(),
+            self.tree.slot_to_node.capacity() * core::mem::size_of::<u32>(),
+            self.tree.sorted.capacity() * core::mem::size_of::<(u64, u32)>(),
+            self.values.capacity() * core::mem::size_of::<(K, V)>(),
+        ];
+        (
+            bytes.iter().sum(),
+            bytes.iter().filter(|n| **n != 0).count(),
+        )
+    }
+}
+
 /// An ordered set over the shared balanced index.
 pub struct OrderedSet<K>(OrderedMap<K, ()>);
 #[rustfmt::skip] impl<K: Ord> Default for OrderedSet<K> { fn default() -> Self { Self::new() } }

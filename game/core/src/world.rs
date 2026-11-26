@@ -8,7 +8,7 @@ use crate::outbox::{CueKey, CueKind, Message, Outbox};
 use crate::registry::{Capability, GameBundle, GameQuery, Resource, Schema, Writable};
 use crate::resources::{Res, ResMut, Resources};
 use crate::Tick;
-use exact_game_store::{Count, Entity, Mut, Query, Ref, Revision, Store, Stored};
+use exact_game_store::{Count, Entity, Fault, Mut, Query, Ref, Revision, Store, Stored};
 use std::any::type_name;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -254,10 +254,19 @@ impl World {
              `components!`",
             kind.name
         );
-        self.store.work().add(Count::Cues, 1);
-        self.outbox
-            .borrow_mut()
-            .cue(self.tick(), kind.id, source, data::encode(&payload))
+        let (work, mut steps) = (self.store.work(), 0);
+        work.add(Count::Cues, 1);
+        let seeds = (
+            work.fault(Fault::CountEveryCue),
+            work.fault(Fault::SearchCueHistory),
+        );
+        let key = self.outbox.borrow_mut().cue(
+            (self.tick(), kind.id, source),
+            data::encode(&payload),
+            (seeds, &mut steps),
+        );
+        work.add(Count::CueSteps, steps);
+        key
     }
 
     /// Marks a break on an entity's pose and on its subtree's: presentation does
@@ -306,5 +315,21 @@ impl World {
         each: impl for<'a> FnMut(Entity, Mut<'a, C>, exact_game_store::OtherRows<'a, C>),
     ) {
         self.store.for_each_with(each);
+    }
+
+    /// The roll [`World::roll`] makes at tick `at`, whatever tick this is: what a
+    /// game that processes an event late (a garden brought forward after time
+    /// away) draws for it, so it draws what the event's own tick would have.
+    pub fn roll_at(&self, at: Tick, key: impl RollKey, purpose: &str) -> u64 {
+        self.roll_n_at(at, key, purpose, 0)
+    }
+
+    /// The `i`th roll at an address at tick `at` ([`World::roll_at`]).
+    pub fn roll_n_at(&self, at: Tick, key: impl RollKey, purpose: &str, i: u32) -> u64 {
+        let at = match self.store.work().fault(Fault::RollAtWorldTick) {
+            true => self.tick,
+            false => at.0,
+        };
+        chance::roll(self.seed, purpose, key.words(), at, i)
     }
 }

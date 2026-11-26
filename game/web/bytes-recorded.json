@@ -32,7 +32,7 @@
     ]
   },
   "lantern-field-stable": {
-    "total": 248514,
+    "total": 247553,
     "grow": [
       {"bytes": 611, "for": "a live frame's wire and the ring's kept plans"},
       {"bytes": 3651, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"},
@@ -67,19 +67,8 @@
     ]
   },
   "belfry-nightly": {
-    "total": 265725,
-    "grow": [
-      {"bytes": 618, "for": "a live frame's wire and the ring's kept plans"},
-      {"bytes": 4781, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"},
-      {"bytes": 1167, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
-      {"bytes": 610, "for": "the sun's shadows and blended panes: a record store's revision and a forgotten view heard by every producer"},
-      {"bytes": 774, "for": "a frame's hand-off to the device: pooled uploads"},
-      {"bytes": 2246, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
-      {"bytes": 1446, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
-      {"bytes": 611, "for": "a sound placed in the world and a listener found from the pose marks, as landed"},
-      {"bytes": 746, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"},
-      {"bytes": 513, "for": "the ring's reader at a frame's limits, and a game's declarations in a description and a difference"}
-    ]
+    "total": 278140,
+    "grow": []
   },
   "belfry-stable": {
     "total": 308156,

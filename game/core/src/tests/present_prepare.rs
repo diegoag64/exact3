@@ -161,7 +161,9 @@ fn read_scene(w: &Read, p: &mut Present, failure: u8) {
         if e.index == 2 && failure == 1 {
             panic!("scope failure");
         }
-        out.look(Seen(n));
+        if failure != 4 {
+            out.look(Seen(n));
+        }
     });
     if failure == 2 {
         panic!("outside failure");
@@ -403,13 +405,15 @@ fn bulk_handoff_judgment_is_linear() {
 }
 
 #[cfg(debug_assertions)]
-fn staged_bytes(s: &Scopes) -> usize {
+pub(super) fn staged_bytes(s: &Scopes) -> usize {
     s.staging.retained_bytes()
         + (s.active.capacity() + s.targets.capacity()) * std::mem::size_of::<usize>()
         + s.staging
             .iter()
             .map(|r| {
-                r.key_peak.saturating_mul(2).max(8)
+                r.index.0.as_ref().map_or(0, |index| {
+                    std::mem::size_of_val(&**index) + index.retained_storage().0
+                }) + r.key_peak.saturating_mul(2).max(8)
                     + r.rows.capacity() * std::mem::size_of::<Declaration>()
                     + r.keys.capacity() * std::mem::size_of::<RowKey>()
                     + r.rows
@@ -445,7 +449,7 @@ fn contraction(n: u32, seed: bool) -> bool {
         let bound = 2
             * now as usize
             * 4
-            * (std::mem::size_of::<Declaration>() + std::mem::size_of::<Dep>() + 48);
+            * (std::mem::size_of::<Declaration>() + std::mem::size_of::<Dep>() + 56);
         println!("contraction N={n} live={now} bytes={before}->{bytes} bound={bound} seed={seed}");
         ok &= bytes <= bound;
     }
@@ -592,8 +596,10 @@ fn exhausted_diagnostics(seed: bool) -> bool {
     if seed {
         sim.scopes.inject(PresentFault::CheckedCounters);
     }
-    drive(&mut clean, |_, _, _| {});
-    let result = catch_unwind(AssertUnwindSafe(|| drive(&mut sim, |_, _, _| {})));
+    drive(&mut clean, |w, p, _| read_scene(w, p, 4));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        drive(&mut sim, |w, p, _| read_scene(w, p, 4))
+    }));
     result.is_ok()
         && !sim.scopes.unfinished
         && observable(&sim.looks, &clean.looks)

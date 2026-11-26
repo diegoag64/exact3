@@ -61,6 +61,9 @@ pub enum PresentFault {
     CheckedLookups,
     CheckedPageProbes,
     CheckedRowProbes,
+    /// A spare index replays the batch it missed at its next edit, in whichever
+    /// present makes one.
+    SpareAtNextEdit,
 }
 
 /// Work `present` counts in a development build; zero in a release.
@@ -91,4 +94,6 @@ pub struct PresentWork {
     pub lookups: u64,
     /// Staged ownership comparisons, excluding look equality, sorting and index probes.
     pub judgments: u64,
+    /// Entries written into a spare index to bring it level with the published one.
+    pub replayed: u64,
 }

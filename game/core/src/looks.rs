@@ -622,9 +622,16 @@ impl Looks {
         }
         self.log.append(&mut self.pending);
     }
+    /// Brings both indexes' spares level with what was published, and returns the
+    /// entries replayed into them since the last call.
+    pub(crate) fn settle(&mut self, settle: bool) -> u64 {
+        if settle {
+            self.rows.settle();
+            self.instances.settle();
+        }
+        self.rows.take_replayed() + self.instances.take_replayed()
+    }
     pub(crate) fn retire(&mut self) {
-        self.rows.retire();
-        self.instances.retire();
         for row in &mut self.retired {
             row.value.clear();
             if let Some(before) = &mut row.before {

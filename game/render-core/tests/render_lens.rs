@@ -229,7 +229,7 @@ fn mixed_break_work(fault: Option<RenderFault>) {
             ));
         }
         let (plain, broken) = (reads[0], reads[1]);
-        assert_eq!((plain.0, plain.1), (u64::from(n / 512), 512));
+        assert_eq!((plain.0, plain.1), (u64::from(n / 512), 1));
         eprintln!("mixed break N={n}: one pose={plain:?}, one pose plus break={broken:?}");
         assert_eq!(
             (broken.0 - plain.0, broken.1 - plain.1),

@@ -121,8 +121,12 @@ impl<K: Ord + Clone, V> Indexed<K, V> {
             .take()
             .expect("a prepared removal is live")
     }
-    pub fn retire(&mut self) {
-        self.index.retire();
+    /// Brings the spare index level with the published one ([`PreparedMap::settle`]).
+    pub fn settle(&mut self) {
+        self.index.settle();
+    }
+    pub fn take_replayed(&mut self) -> u64 {
+        self.index.take_replayed()
     }
     pub fn publish(&mut self) {
         self.index.commit(self.epoch);
