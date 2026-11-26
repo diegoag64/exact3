@@ -4,7 +4,7 @@ use exact_engine_interim::{Calling, CapturedInputs, Interim, Links, DEFAULT_VIEW
 use exact_loader::{faults::Faults, Exchange, Loaded};
 use std::time::Instant;
 
-mod history_allocations {
+mod loader_oracle {
     // Use the loader oracle's allocator so both checks count the same record copies.
     include!("../../../loader/tests/refused_history.rs");
 
@@ -136,7 +136,7 @@ fn refused_completion(
 
     let start = Instant::now();
     let (verdict, copies) =
-        history_allocations::materialized(retained, || engine.deliver(&request.capability, reply));
+        loader_oracle::materialized(retained, || engine.deliver(&request.capability, reply));
     let elapsed = start.elapsed();
     assert_eq!(verdict, Verdict::Consumed);
     let turns = engine.turns(retained as u64);

@@ -177,17 +177,24 @@ pub fn build_resident_from(
 fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Result<Product> {
     let source = root().join(format!("apps/{app}/app.contract"));
     let action = BuildAction::Link;
-    app_product_at(options, app, transport, unused, None, &source, action, None)
+    app_product_at(
+        options,
+        (app, &source),
+        transport,
+        unused,
+        None,
+        action,
+        None,
+    )
 }
 /// Build an app source and the manifest beside it with the same selected archives.
 pub fn build_app_from(options: Options, app: &str, source: &Path) -> Result<Product> {
     app_product_at(
         options,
-        app,
+        (app, source),
         true,
         false,
         None,
-        source,
         BuildAction::Link,
         None,
     )
@@ -196,11 +203,10 @@ pub fn build_app_from(options: Options, app: &str, source: &Path) -> Result<Prod
 pub fn build_image_field_probe(options: Options, app: &str, source: &Path) -> Result<Product> {
     app_product_at(
         options,
-        app,
+        (app, source),
         true,
         false,
         None,
-        source,
         BuildAction::LinkImageFieldProbe,
         None,
     )
@@ -244,26 +250,24 @@ pub(crate) fn build_preparing(
     prebuild: fn(bool) -> Result<PathBuf>,
 ) -> Result<Product> {
     let action = BuildAction::PrepareAndLink(prebuild);
-    app_product_at(options, "hello", true, false, None, source, action, None)
+    app_product_at(options, ("hello", source), true, false, None, action, None)
 }
 
 fn app_product_at(
     options: Options,
-    app: &str,
+    source: (&str, &Path),
     transport: bool,
     unused: bool,
     resident: Option<(&str, &Path, ResidentKind)>,
-    source: &Path,
     action: BuildAction<'_>,
     selected_canvas: Option<&canvas::CanvasProduct>,
 ) -> Result<Product> {
     build_at(
         options,
-        app,
+        source,
         transport,
         unused,
         resident,
-        source,
         action,
         selected_canvas,
     )?
@@ -274,16 +278,15 @@ fn app_product_at(
 pub fn compile_app(options: Options, app: &str) -> Result<()> {
     let source = root().join(format!("apps/{app}/app.contract"));
     let action = BuildAction::Compile;
-    build_at(options, app, true, false, None, &source, action, None).map(drop)
+    build_at(options, (app, &source), true, false, None, action, None).map(drop)
 }
 
 fn build_at(
     options: Options,
-    app: &str,
+    (app, source): (&str, &Path),
     transport: bool,
     unused: bool,
     resident: Option<(&str, &Path, ResidentKind)>,
-    source: &Path,
     action: BuildAction<'_>,
     selected_canvas: Option<&canvas::CanvasProduct>,
 ) -> Result<Option<Product>> {
@@ -473,8 +476,7 @@ fn build_at(
         Some(canvas::prepare(
             app_dir,
             &out,
-            simulator,
-            development,
+            options,
             standalone_drawers,
             ResidentKind::Canvas,
             false,
@@ -657,12 +659,14 @@ fn build_at(
             selected.emit(
                 &mut header,
                 &mut registry,
-                native_hints,
-                reports,
-                development,
-                simulator,
-                companion,
-                accessibility,
+                captured_inputs::LinkSelection {
+                    native: native_hints,
+                    reports,
+                    development,
+                    inspect: simulator,
+                    companion,
+                    accessible: accessibility,
+                },
             );
         }
         if authored_inert && !accessibility {

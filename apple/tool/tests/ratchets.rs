@@ -554,7 +554,7 @@ fn compare_recorded_product(
             .ok_or_else(|| format!("{app} control needs content_sha256"))?;
         eprintln!(
             "{app}: content sha256 {digest}, control {control_digest}; raw sha256 {:x}",
-            Sha256::digest(&bytes)
+            Sha256::digest(bytes)
         );
         let reference_path = |field| {
             baseline[field]

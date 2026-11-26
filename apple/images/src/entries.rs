@@ -49,16 +49,26 @@ macro_rules! companion {
             constructor!($prefix, exact_images_create_inputs, "create_inputs", unstyled_engine, Option<Measure>, true);
             constructor!($prefix, exact_images_create_styled_inputs, "create_styled_inputs", styled_engine, StyledMeasure, true);
 
+            /// # Safety
+            /// On the owning thread, pass a live, exclusive image session from this constructor family.
+            /// Release any returned revision with `exact_images_revision_release`.
             #[export_name = concat!($prefix, "take")]
             pub unsafe extern "C" fn exact_images_take(raw: *mut c_void) -> *mut c_void {
                 (*raw.cast::<SelectedSession>()).take(None)
             }
 
+            /// # Safety
+            /// Pass a live image session from this constructor family, with exclusive access while
+            /// the owning thread collects the revision and its accessibility data.
+            /// Release any returned revision with `exact_images_revision_release`.
             #[export_name = concat!($prefix, "take_accessible")]
             pub unsafe extern "C" fn exact_images_take_accessible(raw: *mut c_void) -> *mut c_void {
                 (*raw.cast::<SelectedSession>()).take(Some(scene::access::read))
             }
 
+            /// # Safety
+            /// On the owning thread, pass null or transfer the image session pointer from this
+            /// constructor family exactly once, after all session borrows have ended.
             #[export_name = concat!($prefix, "free")]
             pub unsafe extern "C" fn exact_images_free(raw: *mut c_void) {
                 if !raw.is_null() {
@@ -66,6 +76,9 @@ macro_rules! companion {
                 }
             }
 
+            /// # Safety
+            /// On the owning thread, pass a live, exclusive image session from this constructor
+            /// family and a readable, aligned acknowledgement outside its storage.
             #[export_name = concat!($prefix, "acknowledge")]
             pub unsafe extern "C" fn exact_images_acknowledge(raw: *mut c_void, ack: *const Acknowledgement) -> bool {
                 let s = &mut *raw.cast::<SelectedSession>();
@@ -75,6 +88,9 @@ macro_rules! companion {
                 }
             }
 
+            /// # Safety
+            /// The owning thread must have exclusive access to a live image session from this
+            /// constructor family. The refusal record must be readable, aligned and separate from it.
             #[export_name = concat!($prefix, "refuse")]
             pub unsafe extern "C" fn exact_images_refuse(raw: *mut c_void, ack: *const Acknowledgement) -> bool {
                 let s = &mut *raw.cast::<SelectedSession>();
@@ -84,6 +100,10 @@ macro_rules! companion {
                 }
             }
 
+            /// # Safety
+            /// Pass a live, exclusive image session from this constructor family on its owning thread.
+            /// For a nonempty batch, each non-null buffer must be readable for its declared extent
+            /// (`n` aligned records or `len` bytes) in one allocation outside the session.
             #[export_name = concat!($prefix, "sizes")]
             pub unsafe extern "C" fn exact_images_sizes(
                 raw: *mut c_void, records: *const scene::NaturalImageSize, n: usize,
@@ -92,6 +112,9 @@ macro_rules! companion {
                 sizes(&mut *raw.cast::<SelectedSession>(), records, n, arena, len)
             }
 
+            /// # Safety
+            /// Keep a live image session from this constructor family exclusive to the owning thread
+            /// for the whole run, including any platform callbacks.
             #[export_name = concat!($prefix, "run")]
             pub unsafe extern "C" fn exact_images_run(raw: *mut c_void) -> bool {
                 let s = &mut *raw.cast::<SelectedSession>();
@@ -101,6 +124,9 @@ macro_rules! companion {
                 }
             }
 
+            /// # Safety
+            /// On the owning thread, pass a live, exclusive image session from this constructor
+            /// family and a readable, aligned target outside the session's storage.
             #[cfg(any(feature = "reports", test))]
             #[export_name = concat!($prefix, "scrolled")]
             pub unsafe extern "C" fn scroll(
@@ -126,6 +152,9 @@ macro_rules! entry {
             }
         }
 
+        /// # Safety
+        /// On the owning thread, pass a live, exclusive image session from this constructor family.
+        /// Release a non-null result exactly once with `exact_shown_identity_release`.
         #[export_name = concat!($prefix, "shown_identity")]
         pub unsafe extern "C" fn exact_images_shown_identity(
             raw: *mut c_void,
@@ -133,6 +162,10 @@ macro_rules! entry {
             capture(&mut *raw.cast::<SelectedSession>())
         }
 
+        /// # Safety
+        /// On the owning thread, pass a live, exclusive image session from this constructor family.
+        /// Keep the target and shown identity readable and aligned, and `queued` writable and
+        /// aligned and disjoint from the inputs, with all three outside the session.
         #[export_name = concat!($prefix, "press")]
         pub unsafe extern "C" fn exact_images_press(
             raw: *mut c_void,
@@ -150,6 +183,11 @@ macro_rules! entry {
             )
         }
 
+        /// # Safety
+        /// On the owning thread, pass a live, exclusive image session from this constructor family.
+        /// The target and identity must be readable and aligned, `queued` writable and aligned,
+        /// and non-null `bytes` readable for `len` bytes, with all buffers outside the session and
+        /// the inputs disjoint from the output.
         #[export_name = concat!($prefix, "text")]
         pub unsafe extern "C" fn exact_images_text(
             raw: *mut c_void,
@@ -177,6 +215,11 @@ macro_rules! entry {
             }
         }
 
+        /// # Safety
+        /// On the owning thread, pass a live, exclusive image session from this constructor family.
+        /// The target and shown identity must be readable and aligned, `queued` writable and aligned,
+        /// and any non-null payload readable for `len` bytes, with all buffers outside the session
+        /// and the inputs disjoint from the output.
         #[cfg(exact_native)]
         #[export_name = concat!($prefix, "native")]
         pub unsafe extern "C" fn exact_images_native(
@@ -244,6 +287,10 @@ macro_rules! entry {
         }
     };
     (clock, $prefix:literal) => {
+        /// # Safety
+        /// Run on the owning thread with a live, exclusive image session from this constructor family.
+        /// Keep the queried arm readable and aligned and `ran` writable and aligned, with both
+        /// outside the session and disjoint from each other.
         #[export_name = concat!($prefix, "wake")]
         pub unsafe extern "C" fn exact_images_wake(
             raw: *mut c_void,

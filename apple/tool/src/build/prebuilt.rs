@@ -757,11 +757,10 @@ fn prepare_for(kind: ResidentKind, mut stage: impl FnMut(&str) -> Result<()>) ->
             development: true,
             reference: false,
         },
-        "host",
+        ("host", &root().join("apple/development/app.contract")),
         false,
         false,
         Some(("host", &work, kind)),
-        &root().join("apple/development/app.contract"),
         BuildAction::RecordSwift(&mut swift),
         None,
     )?;
@@ -856,11 +855,15 @@ pub(super) fn stamp_with<'a>(
         stage("compile")?;
         let host = output.path.join("canvas-host");
         fs::create_dir_all(&host).map_err(|error| error.to_string())?;
+        let options = Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        };
         let canvas = super::canvas::prepare(
             data_app,
             &host,
-            true,
-            true,
+            options,
             drawers.clone(),
             kind,
             surfaces.has_undrawn,
@@ -868,16 +871,11 @@ pub(super) fn stamp_with<'a>(
         )?;
         let mut swift_selection = String::new();
         app_product_at(
-            Options {
-                simulator: true,
-                development: true,
-                reference: false,
-            },
-            "host",
+            options,
+            ("host", &root().join("apple/development/app.contract")),
             false,
             false,
             Some(("host", &host, kind)),
-            &root().join("apple/development/app.contract"),
             BuildAction::RecordSwift(&mut swift_selection),
             Some(&canvas),
         )?;

@@ -162,10 +162,9 @@ fn swift_files_are_formatted() {
     };
     let seeded = "func f(){if let x=y{a();b()}}\n";
     let Some(formatted_seed) = format(seeded) else {
-        assert!(
-            !cfg!(target_os = "macos"),
-            "xcrun swift-format must be available on macOS"
-        );
+        #[cfg(target_os = "macos")]
+        panic!("xcrun swift-format must be available on macOS");
+        #[cfg(not(target_os = "macos"))]
         return;
     };
     assert_ne!(

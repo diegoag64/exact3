@@ -281,7 +281,10 @@ fn refusal_preserves_work(
     let count = turns(session);
     assert_eq!(resident.reply(session, refused, "Wrong answer"), expected);
     assert_eq!(turns(session), count);
-    assert_eq!(resident.requests(session), [fresh.clone()]);
+    assert_eq!(
+        resident.requests(session).as_slice(),
+        std::slice::from_ref(fresh)
+    );
     shown(session, "Waiting");
 }
 
@@ -427,7 +430,10 @@ fn abort_preserves_the_reply_for_retry() {
         matches!(resident.end(&mut session), Err(error) if error == "no record; begin one first")
     );
     assert_eq!(turns(&mut session), count);
-    assert_eq!(resident.requests(&mut session), [fresh.clone()]);
+    assert_eq!(
+        resident.requests(&mut session).as_slice(),
+        std::slice::from_ref(&fresh)
+    );
     shown(&mut session, "Waiting");
     land(&mut resident, &mut session, &fresh);
 }

@@ -3,6 +3,16 @@ pub(super) struct CapturedInputs {
     pub clock: bool,
     pub shown: bool,
 }
+
+pub(super) struct LinkSelection {
+    pub native: bool,
+    pub reports: bool,
+    pub development: bool,
+    pub inspect: bool,
+    pub companion: bool,
+    pub accessible: bool,
+}
+
 impl CapturedInputs {
     pub fn for_plan(
         plan: &exact_plan::Plan,
@@ -49,12 +59,14 @@ impl CapturedInputs {
         self,
         header: &mut String,
         swift: &mut String,
-        native: bool,
-        reports: bool,
-        development: bool,
-        inspect: bool,
-        companion: bool,
-        accessible: bool,
+        LinkSelection {
+            native,
+            reports,
+            development,
+            inspect,
+            companion,
+            accessible,
+        }: LinkSelection,
     ) {
         let mut emit = |selected, name: &str, result: &str, args: &str| {
             if selected {

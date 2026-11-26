@@ -129,7 +129,15 @@ fn check_walk(
     };
     for mode in ["offset", "drag"] {
         let name = format!("{}-{flavor}-{mode}", walk.scenario);
-        if let Err(error) = run_walk(device, product, listener, observer, out, walk, mode, &name) {
+        if let Err(error) = run_walk(
+            device,
+            product,
+            listener,
+            observer,
+            out,
+            walk,
+            (mode, &name),
+        ) {
             failures.push(format!("{name}: {error}"));
         }
     }
@@ -142,8 +150,7 @@ fn run_walk(
     observer: &[String],
     out: &Path,
     walk: Walk,
-    mode: &str,
-    name: &str,
+    (mode, name): (&str, &str),
 ) -> Result<()> {
     let file = device
         .documents(product)?

@@ -1,5 +1,4 @@
-#[path = "../../../../tools/browser/cargo.rs"]
-mod tools;
+use super::tools;
 use exact_apple_tool::root;
 const INPUT_ROOTS: &[&str] = &[
     "scroll_turn",

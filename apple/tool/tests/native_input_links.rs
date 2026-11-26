@@ -100,10 +100,8 @@ fn audit(name: &str, data: &[u8], expected: [bool; 4]) -> Vec<String> {
     let mut failures: Vec<_> = names
         .into_iter()
         .zip(expected)
-        .filter_map(|(symbol, present)| {
-            (symbols.contains(symbol) != present)
-                .then(|| format!("{name}: {symbol} expected live={present}"))
-        })
+        .filter(|&(symbol, present)| symbols.contains(symbol) != present)
+        .map(|(symbol, present)| format!("{name}: {symbol} expected live={present}"))
         .collect();
     if !expected[1] && !expected[2] {
         failures.extend(

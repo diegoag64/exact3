@@ -99,13 +99,17 @@ impl Configuration {
 pub(super) fn prepare(
     app: &Path,
     out: &Path,
-    simulator: bool,
-    development: bool,
+    options: Options,
     drawers: Vec<String>,
     kind: ResidentKind,
     has_undrawn: bool,
     plan: &exact_plan::Plan,
 ) -> Result<CanvasProduct> {
+    let Options {
+        simulator,
+        development,
+        ..
+    } = options;
     let configuration = Configuration::for_plan(plan);
     let (manifest, features) = write_shim(app, out, kind, has_undrawn)?;
     let target = catalogue::target(simulator);

@@ -215,6 +215,9 @@ where
 }
 
 /// Both tokens own a copy of the authority. The native source keeps its original token.
+///
+/// # Safety
+/// Both pointers must refer to live arms returned by the deadline query and remain readable during the comparison.
 #[cfg(not(feature = "shown-archive"))]
 #[no_mangle]
 pub unsafe extern "C" fn exact_armed_deadline_same(
@@ -234,6 +237,8 @@ pub unsafe extern "C" fn exact_armed_deadline_release(raw: *mut ArmedDeadline) {
     }
 }
 
+/// # Safety
+/// Pass an owned, non-null pointer returned by a shown-identity query exactly once, after all borrows have ended.
 #[no_mangle]
 pub unsafe extern "C" fn exact_shown_identity_release(raw: *mut ShownIdentity) {
     drop(Box::from_raw(raw));
@@ -264,6 +269,10 @@ pub fn live_alert_target<S: Answering>(engine: &Calling<S>, target: Target) -> b
 macro_rules! constructors {
     ($prefix:literal, $($name:ident: $suffix:literal, $factory:ident, $measure:ty, $scroll:literal $(, $select:path)?);+ $(;)?) => {
         $(
+            /// # Safety
+            /// Nonempty plan bytes must be readable for `len` bytes during this call, and a supplied
+            /// measurement callback must remain callable on the session thread until the session is freed.
+            /// Transfer an owned `Linked` pointer from `Box::into_raw` exactly once.
             #[export_name = concat!($prefix, $suffix)]
             pub unsafe extern "C" fn $name(
                 bytes: *const u8,
@@ -338,6 +347,9 @@ macro_rules! clock_entries {
             lend(&mut *raw.cast::<Session<Selected<true, $shown>>>(), now)
         }
 
+        /// # Safety
+        /// Call on the owning thread with a live, exclusive session of this constructor family.
+        /// The three output pointers must be aligned, writable and disjoint from one another and the session.
         #[export_name = concat!($prefix, "deadline")]
         pub unsafe extern "C" fn read_deadline(
             raw: *mut c_void,
@@ -355,6 +367,9 @@ macro_rules! clock_entries {
             !(*arm).is_null()
         }
 
+        /// # Safety
+        /// Call on the owning thread with a live, exclusive session of this constructor family.
+        /// The queried arm must remain readable and `ran` must be writable without aliasing it or the session.
         #[export_name = concat!($prefix, "wake")]
         pub unsafe extern "C" fn fire(
             raw: *mut c_void,
@@ -374,6 +389,9 @@ macro_rules! clock_entries {
 
 macro_rules! host_entries {
     ($prefix:literal, $e:ty) => {
+        /// # Safety
+        /// Call on the owning thread with a live, exclusive session of this constructor family
+        /// and a readable, aligned target record outside the session's storage.
         #[export_name = concat!($prefix, "scrolled")]
         pub unsafe extern "C" fn scrolled(raw: *mut c_void, session: u64, target: *const Target, offset: f64) -> bool {
             let s = &mut *raw.cast::<Session<$e>>();

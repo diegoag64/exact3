@@ -74,11 +74,10 @@ component App
                     development: false,
                     reference: false,
                 },
-                name,
+                (name, &plan),
                 true,
                 false,
                 None,
-                &plan,
                 super::super::BuildAction::RecordSwift(&mut flags),
                 None,
             )?;
@@ -141,11 +140,13 @@ component App
                 development: false,
                 reference: false,
             },
-            "apple-navigation",
+            (
+                "apple-navigation",
+                &root().join("apps/apple-navigation/app.contract"),
+            ),
             true,
             false,
             None,
-            &root().join("apps/apple-navigation/app.contract"),
             super::super::BuildAction::RecordSwift(&mut flags),
             None,
         )?;

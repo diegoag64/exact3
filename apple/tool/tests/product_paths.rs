@@ -579,12 +579,12 @@ fn populate(checkout: &Checkout, root: &Path, revision: &str, working_tree: bool
     checked(
         checkout
             .command("git")
-            .current_dir(&root)
+            .current_dir(root)
             .args(["clone", "--shared", "--no-checkout", "--quiet", "--"])
-            .arg(&root)
+            .arg(root)
             .arg(&checkout.path),
     );
-    assert!(!checkout.path.canonicalize().unwrap().starts_with(&root));
+    assert!(!checkout.path.canonicalize().unwrap().starts_with(root));
     checked(
         checkout
             .command("git")
@@ -594,7 +594,7 @@ fn populate(checkout: &Checkout, root: &Path, revision: &str, working_tree: bool
     if working_tree {
         let patch = Command::new("git")
             .args(["diff", "--binary", revision])
-            .current_dir(&root)
+            .current_dir(root)
             .output()
             .unwrap();
         assert!(patch.status.success());

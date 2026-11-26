@@ -28,8 +28,8 @@ fn dispatched_test_loader_prefix_leaves_explicit_overrides_keyed() {
     assert!(overrides(&[&directory, Path::new("")], &executable).is_empty());
     let caller = workspace.join("caller-libraries");
     assert_eq!(
-        overrides(&[&directory, &caller], &executable),
-        [caller.clone()]
+        overrides(&[&directory, &caller], &executable).as_slice(),
+        std::slice::from_ref(&caller)
     );
     assert_eq!(
         overrides(&[&caller, Path::new("")], &workspace.join("catalogue-test")),
