@@ -184,18 +184,20 @@ pub(super) struct DialogHooks<S: Answering> {
     pub(super) discard: fn(&mut Interim<S>),
 }
 
+// Place publisher state and the companion reference at fixed offsets for image links.
+#[repr(C)]
 #[derive(Default)]
 pub(super) struct DialogPublication {
     core: PublisherState,
     image: Option<PublisherState>,
     companion: Option<Weak<CompanionAuthority>>,
     #[cfg(exact_native)]
+    expected: Vec<(Node, Presentation)>,
+    #[cfg(exact_native)]
     commands: bool,
     back: bool,
     #[cfg(exact_native)]
     navigation: bool,
-    #[cfg(exact_native)]
-    expected: BTreeMap<Node, (u32, DialogPhase)>,
     #[cfg(debug_assertions)]
     #[cfg(exact_native)]
     work: [usize; 2],
@@ -370,21 +372,11 @@ struct DialogFlight {
     whole: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg(exact_native)]
-enum DialogPhase {
-    Open,
-    Closing(Option<(Publisher, u64)>),
-    Dismissed,
-}
-
-#[derive(Clone, Copy)]
+#[path = "dialog_projection.rs"]
+mod projection;
 #[cfg(exact_native)]
-struct Transition {
-    node: Node,
-    generation: u32,
-    open: bool,
-}
+use projection::{DialogPhase, Presentation, Transition};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct ShownVisit {
@@ -877,7 +869,9 @@ impl<S: Answering> Interim<S> {
             companion.retired.set(true);
         }
         #[cfg(exact_native)]
-        dialogs.expected.clear();
+        {
+            dialogs.expected = Vec::new();
+        }
         dialogs.core = PublisherState {
             publisher: dialogs.core.publisher,
             ..PublisherState::default()
@@ -977,12 +971,12 @@ impl<S: Answering> Interim<S> {
                 work
             });
             for (node, generation) in flight.retired {
-                if dialogs
+                if let Some(index) = dialogs
                     .expected
-                    .get(&node)
-                    .is_some_and(|entry| entry.0 == generation)
+                    .iter()
+                    .position(|(id, entry)| *id == node && entry.generation == generation)
                 {
-                    dialogs.expected.remove(&node);
+                    dialogs.expected.swap_remove(index);
                 }
             }
             if matches!(receipt, DialogReceipt::Silent) {
@@ -1001,7 +995,7 @@ impl<S: Answering> Interim<S> {
                     if dialogs.is_open(command.target, key.generation) == open {
                         return None;
                     }
-                    let stamp = Some((publisher, shown.revision));
+                    let stamp = (publisher, shown.revision);
                     if !open {
                         if let Some(runner) = &self.runner {
                             #[cfg(debug_assertions)]
@@ -1018,6 +1012,7 @@ impl<S: Answering> Interim<S> {
                                         open,
                                     },
                                     stamp,
+                                    true,
                                 );
                             }
                             #[cfg(debug_assertions)]
@@ -1031,6 +1026,7 @@ impl<S: Answering> Interim<S> {
                             open,
                         },
                         stamp,
+                        true,
                     );
                     Some(command)
                 })
@@ -1100,14 +1096,13 @@ impl<S: Answering> Interim<S> {
         let flight = state.flight.as_ref().filter(|flight| {
             flight.publisher == publisher && flight.stamp.revision == target.revision
         });
+        let stamp = (publisher, target.revision);
         let dismissal = (kind == NativeEvent::Close)
-            .then(|| dialogs.expected.get(&target.node).copied())
-            .flatten();
-        let completes_command = dismissal
-            == Some((
-                target.generation,
-                DialogPhase::Closing(Some((publisher, target.revision))),
-            ));
+            .then(|| dialogs.presentation(target.node).copied())
+            .flatten()
+            .filter(|entry| entry.generation == target.generation);
+        let completes_command =
+            dismissal.is_some_and(|entry| entry.phase == DialogPhase::Closing(Some(stamp)));
         let held = flight.is_some() || invocations.holds(target.revision);
         #[cfg(debug_assertions)]
         if !held && kind == NativeEvent::Close {
@@ -1124,20 +1119,18 @@ impl<S: Answering> Interim<S> {
             return Verdict::Dropped;
         }
         if kind == NativeEvent::Close {
-            if dismissal == Some((target.generation, DialogPhase::Dismissed))
-                && !self.dialog_publisher_seeded("dismissal")
+            if (dismissal.is_some_and(|entry| entry.phase == DialogPhase::Dismissed)
+                && !self.dialog_publisher_seeded("dismissal"))
+                || (S::CAPTURES_SHOWN
+                    && dismissal.is_some_and(|entry| entry.precedes_opening(stamp))
+                    && !self.dialog_publisher_seeded("presentation"))
             {
                 return Verdict::Dropped;
             }
             let verdict = self.dispatch_native(target, kind, request, value);
             let dialogs = self.dialogs.as_mut().unwrap().publication_mut();
             // The platform has dismissed the dialog even if the authored turn refuses.
-            if dialogs.is_open(target.node, target.generation) {
-                dialogs.count_transition();
-            }
-            dialogs
-                .expected
-                .insert(target.node, (target.generation, DialogPhase::Dismissed));
+            dialogs.dismiss(target.node, target.generation);
             return verdict;
         }
         #[cfg(debug_assertions)]
@@ -1171,7 +1164,7 @@ impl<S: Answering> Interim<S> {
                     .as_mut()
                     .unwrap()
                     .publication_mut()
-                    .advance(transition, None);
+                    .advance(transition, stamp, false);
             }
         }
         verdict
@@ -1221,194 +1214,6 @@ impl DialogPublication {
     #[cfg(exact_native)]
     pub(super) fn commands_selected(&self) -> bool {
         self.commands
-    }
-
-    #[cfg(exact_native)]
-    fn prepare<S: Answering>(
-        &mut self,
-        publisher: Publisher,
-        runner: &Runner<S>,
-        scene: &DialogScene<'_>,
-        visit: ShownVisit,
-    ) -> DialogBatch {
-        let (first, rows) = if self.commands {
-            runner.dialog_commands()
-        } else {
-            (0, None)
-        };
-        let count = rows.map_or(0, |rows| rows.len());
-        #[cfg(debug_assertions)]
-        {
-            self.work[0] += count;
-        }
-        let commands: Vec<_> = rows
-            .into_iter()
-            .flatten()
-            .zip(first..)
-            .filter_map(|(&(target, key, action), position)| {
-                ((scene.generation_of_dialog)(target) == Some(key.generation)).then_some((
-                    position,
-                    DialogCommand { target, action },
-                    key,
-                ))
-            })
-            .collect();
-        let effect = commands.iter().any(|(_, command, key)| {
-            self.is_open(command.target, key.generation)
-                != (command.action == DialogAction::ShowModal)
-        });
-        let shown = self.state(publisher).expect("registered publisher").shown;
-        DialogBatch {
-            publisher,
-            commands,
-            commands_end: first + count,
-            effect: effect || shown.conflicts_with(visit),
-            visit,
-        }
-    }
-
-    #[cfg(exact_native)]
-    fn register(&mut self, scene: &DialogScene<'_>, delta: DialogDelta<'_>, batch: DialogBatch) {
-        let DialogDelta {
-            stamp,
-            whole,
-            effect_only: _effect_only,
-            removals,
-            nodes,
-            invocations,
-        } = delta;
-        #[cfg(debug_assertions)]
-        {
-            self.work[1] += usize::from(_effect_only);
-            self.delivery_work.update(|mut work| {
-                work[2] += removals.len()
-                    + if whole {
-                        self.expected.len()
-                    } else {
-                        removals.len()
-                    };
-                work[3] += invocations.len();
-                work
-            });
-        }
-        let mut retired = Vec::new();
-        let mut transitions = BTreeMap::new();
-        if whole {
-            retired.extend(
-                self.expected
-                    .iter()
-                    .filter_map(|(&node, &(generation, _))| {
-                        ((scene.generation_of_dialog)(node) != Some(generation))
-                            .then_some((node, generation))
-                    }),
-            );
-        }
-        let navigation = self.navigation
-            && (matches!(batch.publisher, Publisher::Image(_))
-                || (self.back && batch.publisher == Publisher::Ordinary));
-        let mut node_changes = BTreeMap::new();
-        #[cfg(debug_assertions)]
-        if navigation {
-            self.navigation_work.update(|mut work| {
-                work[0] += nodes.len() + removals.len();
-                work
-            });
-        }
-        for (node, dialog, invocation, removed) in removals {
-            if navigation && removed {
-                node_changes.insert(node, None);
-            }
-            if !whole && dialog {
-                if let Some(&(generation, _)) = self.expected.get(&node) {
-                    retired.push((node, generation));
-                }
-            }
-            if invocation {
-                transitions.insert(node, None);
-            }
-        }
-        if navigation {
-            node_changes.extend(nodes.map(|(node, generation)| (node, Some(generation))));
-        }
-        transitions.extend(
-            invocations.map(|(node, target, command)| {
-                (node, Transition::invocation(scene, target, command))
-            }),
-        );
-        #[cfg(debug_assertions)]
-        let excess_work = if self.seed_walk {
-            (scene.count_rows)()
-        } else {
-            0
-        };
-        let state = self
-            .state_mut(batch.publisher)
-            .expect("registered publisher");
-        state.flight = Some(DialogFlight {
-            stamp,
-            visit: batch.visit,
-            retired,
-            commands: batch.commands,
-            invocations: transitions,
-            nodes: node_changes,
-            completed_navigation: BTreeSet::new(),
-            whole,
-            publisher: batch.publisher,
-            #[cfg(debug_assertions)]
-            excess_work,
-        });
-    }
-
-    #[cfg(exact_native)]
-    fn is_open(&self, node: Node, generation: u32) -> bool {
-        self.expected.get(&node) == Some(&(generation, DialogPhase::Open))
-    }
-
-    #[cfg(exact_native)]
-    fn count_transition(&self) {
-        #[cfg(debug_assertions)]
-        self.delivery_work.update(|mut work| {
-            work[1] += 1;
-            work
-        });
-    }
-
-    #[cfg(exact_native)]
-    fn advance(
-        &mut self,
-        Transition {
-            node,
-            generation,
-            open,
-        }: Transition,
-        command: Option<(Publisher, u64)>,
-    ) {
-        self.count_transition();
-        if open {
-            self.expected.insert(node, (generation, DialogPhase::Open));
-        } else if self.is_open(node, generation) {
-            self.expected
-                .insert(node, (generation, DialogPhase::Closing(command)));
-        }
-    }
-}
-
-#[cfg(exact_native)]
-impl Transition {
-    fn invocation(scene: &DialogScene<'_>, node: Node, command: u32) -> Option<Self> {
-        let command = Some(command);
-        let open = if command == exact_scene::native_command("show-modal").ok() {
-            true
-        } else if command == exact_scene::native_command("close").ok() {
-            false
-        } else {
-            return None;
-        };
-        Some(Self {
-            node,
-            generation: (scene.generation_of_dialog)(node)?,
-            open,
-        })
     }
 }
 

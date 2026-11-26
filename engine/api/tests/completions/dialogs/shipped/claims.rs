@@ -97,6 +97,13 @@ fn both<T: std::fmt::Debug + PartialEq>(
     );
 }
 
+fn seed_dialog(_host: &mut Host, _seed: Option<&'static str>) {
+    #[cfg(debug_assertions)]
+    if let Some(seed) = _seed {
+        _host.engine.seed_dialog_publisher(seed);
+    }
+}
+
 fn ticks(host: &mut Host) {
     for _ in 0..2 {
         host.expect_press("tick");
@@ -105,15 +112,16 @@ fn ticks(host: &mut Host) {
 }
 
 #[test]
-#[ignore = "awaits an alert activation captured outside retained revision history"]
-fn an_open_alert_button_survives_two_applied_revisions() {
+fn an_open_alert_drops_a_press_two_acknowledgements_late() {
     let plan = plan(DIALOG);
-    both("1", (Verdict::Accepted, "1".into()), |arrangement| {
+    both("1", (Verdict::Dropped, "0".into()), |arrangement| {
         let mut host = Host::new(&plan, arrangement);
         let dialog = host.command("show", DialogAction::ShowModal);
         host.report_stack(&[dialog]);
         let identity = host.identity();
         let captured = host.target("accept");
+        // A host reports a press with the revision it is showing, so only a
+        // report delayed by two acknowledgements is affected here.
         ticks(&mut host);
         let current = host.target("accept");
         assert_eq!(current.revision, captured.revision + 2);
@@ -186,14 +194,25 @@ fn a_commanded_dismissal_survives_two_applied_revisions() {
 }
 
 #[test]
-#[ignore = "awaits presentation identity for a repeated dismissal"]
 fn a_dismissal_cannot_close_the_next_presentation() {
+    dismissal_cannot_close_next(None);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "2b: expected (Accepted, Dropped, \"1\")")]
+fn checking_only_the_mounted_dialog_fails_the_dismissal_check() {
+    dismissal_cannot_close_next(Some("presentation"));
+}
+
+fn dismissal_cannot_close_next(seed: Option<&'static str>) {
     let plan = plan(DIALOG);
     both(
         "2b",
         (Verdict::Accepted, Verdict::Dropped, "1".into()),
         |arrangement| {
             let mut host = Host::new(&plan, arrangement);
+            seed_dialog(&mut host, seed);
             host.expect_press("reopen");
             let dialog = host.command("show", DialogAction::ShowModal);
             host.report_stack(&[dialog]);
@@ -437,9 +456,14 @@ fn a_refused_label_revision_leaves_the_acknowledged_guard_in_place() {
                         work[0] <= 1 && work[1] == 0 && work[2] <= 5 && work[3] == 1,
                         "{work:?}"
                     );
-                    println!("navigation after refusal in {arrangement:?} with {retained} retained rows: {work:?}");
+                    println!(
+                        "navigation after refusal in {arrangement:?} with {retained} retained rows: {work:?}"
+                    );
                 }
-                println!("navigation after refusal in {arrangement:?} with {retained} retained rows: {:?}", start.elapsed());
+                println!(
+                    "navigation after refusal in {arrangement:?} with {retained} retained rows: {:?}",
+                    start.elapsed()
+                );
                 (back, host.count("guards"), host.engine.url())
             },
         );
@@ -484,7 +508,6 @@ fn a_plain_counter_does_no_dialog_work() {
         for arrangement in ARRANGEMENTS {
             let mut host = Host::with_selection(&plan, arrangement, false);
             #[cfg(debug_assertions)]
-            #[cfg(debug_assertions)]
             {
                 host.engine.take_dialog_calls();
                 host.engine.take_dialog_work();
@@ -505,7 +528,9 @@ fn a_plain_counter_does_no_dialog_work() {
             assert_eq!(host.publish(), None);
             let take_time = start.elapsed();
             let image_bytes = std::mem::size_of::<exact_engine_images::ImageScene>();
-            println!("CLAIM | 7 | {arrangement:?} | retained={retained} ImageScene={image_bytes}B press={press_time:?} take={take_time:?}");
+            println!(
+                "CLAIM | 7 | {arrangement:?} | retained={retained} ImageScene={image_bytes}B press={press_time:?} take={take_time:?}"
+            );
             #[cfg(debug_assertions)]
             {
                 let take = (
@@ -519,10 +544,15 @@ fn a_plain_counter_does_no_dialog_work() {
                         Some((image.work.get(), image.dialog_selection_reads()))
                     }
                 };
-                println!("CLAIM WORK | 7 | {arrangement:?} | retained={retained} press={press:?} take={take:?} image={image:?}");
+                println!(
+                    "CLAIM WORK | 7 | {arrangement:?} | retained={retained} press={press:?} take={take:?} image={image:?}"
+                );
                 assert_eq!(press, ([0; 3], [0; 5], [0; 6]));
                 assert_eq!(take, ([0; 3], [0; 5], [0; 6]));
             }
         }
     }
 }
+
+#[path = "presentation_cases.rs"]
+mod presentation_cases;
