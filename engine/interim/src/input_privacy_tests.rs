@@ -97,6 +97,46 @@ fn publish(engine: &mut Captured) {
     );
 }
 
+#[test]
+fn seeded_composition_without_the_construction_stamp_runs_the_old_handler() {
+    use exact_engine_api::reply_authority::Comparison;
+
+    let (mut engine, mut identity, field) = subject(Input::Text, 0);
+    let (_, foreign, _) = subject(Input::Text, 0);
+    identity.construction.stamp = foreign.construction.stamp;
+    let h = engine.scene.snapshot().header;
+    let mut record = Observation::new(
+        h.session,
+        field.revision,
+        h.generation,
+        field.node,
+        field.generation,
+        1,
+        Observed::Composition as u32,
+        Phase::Completed as u32,
+    );
+    record.value_count = 4;
+    let post = |engine: &mut Captured| {
+        engine.post_shown(
+            identity,
+            field.revision,
+            field.generation,
+            ShownInput::observation(record, b"late".to_vec(), true),
+        )
+    };
+    let slots = ["saved".into()];
+    assert_eq!(post(&mut engine), Verdict::StaleGeneration);
+    assert_eq!(engine.run(), Verdict::Idle);
+    assert_eq!(engine.state(&slots).unwrap(), ["\"initial\""]);
+
+    engine.replies.as_deref_mut().unwrap().omit = Some(Comparison::Stamp);
+    assert_eq!(post(&mut engine), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.state(&slots).unwrap(), ["\"late\""]);
+    let turn = engine.turns(0).pop().unwrap();
+    assert!(!serde_json::to_string(&turn).unwrap().contains("late"));
+}
+
 fn sample(input: Input, timing: Timing, forget_privacy: bool) -> Vec<(u64, Surface, String)> {
     #[cfg(exact_canvas_draw)]
     if matches!(input, Input::CanvasInputOnly) {

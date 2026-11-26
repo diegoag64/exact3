@@ -176,18 +176,30 @@ impl<S: Answering> Interim<S> {
             return verdict;
         }
         let (input, secure_at_capture) = input.into_parts();
-        #[cfg(exact_native)]
-        if matches!(&input, Event::Observed { .. })
-            || self.input_slots.submit.is_none() && matches!(&input, Event::Submit { .. })
-        {
-            return Verdict::AppRefused;
-        }
-        let verdict = self.enqueue_input(
-            Event::Shown {
+        let event = match input {
+            #[cfg(exact_native)]
+            Event::Observed { record, .. } => {
+                if record.kind != exact_scene::Observed::Composition as u32 {
+                    return Verdict::AppRefused;
+                }
+                if record.revision != revision || record.node_generation != generation {
+                    return Verdict::Dropped;
+                }
+                // Observation admission checks the displayed record at dispatch.
+                input
+            }
+            #[cfg(exact_native)]
+            Event::Submit { .. } if self.input_slots.submit.is_none() => {
+                return Verdict::AppRefused;
+            }
+            input => Event::Shown {
                 revision,
                 generation,
                 input: Box::new(input),
             },
+        };
+        let verdict = self.enqueue_input(
+            event,
             Some(identity),
             InputTime::Host(at_ms),
             secure_at_capture,

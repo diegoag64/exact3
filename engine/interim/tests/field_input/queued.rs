@@ -289,6 +289,156 @@ fn observed_edits_wait_but_live_composition_and_cancellation_do_not() {
 }
 
 #[test]
+fn captured_composition_checks_construction_and_target() {
+    for publisher in [RECEIPTS, WALK] {
+        for retained in [2, 16] {
+            let source = format!(
+                r#"component App
+  state draft = "old"
+  state edits = 0
+  state visible = true
+  action edit(value: string)
+    draft = value
+    edits = edits + 1
+  action hide
+    visible = false
+  view
+    column
+      if visible
+        input value=draft input=edit testId="field" aria-label="Draft"
+      button "Hide" press=hide testId="hide"
+      for row in range({retained}) key=row
+        text `${{row}}`
+"#
+            );
+            let bytes = contract::compile(&source).unwrap().encode();
+            let mut previous = open_plan(&bytes, publisher, 7);
+            let (previous_shown, previous_field) = shown_field(&mut previous);
+            let previous_authority = previous.shown_identity();
+            let mut engine = open_plan(&bytes, publisher, 7);
+            let (mut shown, field) = shown_field(&mut engine);
+            let authority = engine.shown_identity();
+            assert_eq!(previous_field, field);
+            assert_eq!(previous_shown.header.generation, shown.header.generation);
+            assert_ne!(previous_authority, authority);
+            let input = |generation, field: Target, phase, interaction| Event::Observed {
+                record: Observation {
+                    session: 7,
+                    generation,
+                    revision: field.revision,
+                    node: field.node,
+                    node_generation: field.generation,
+                    interaction,
+                    kind: Observed::Composition as u32,
+                    phase: phase as u32,
+                    value_offset: 0,
+                    value_count: 4,
+                },
+                value: b"land".to_vec(),
+            };
+            let generation = shown.header.generation;
+            let before = engine.turns(0).len() as u64;
+            let start = std::time::Instant::now();
+            assert_eq!(
+                engine.post_shown(
+                    previous_authority,
+                    previous_field.revision,
+                    previous_field.generation,
+                    input(generation, previous_field, Phase::Completed, 1),
+                ),
+                Verdict::StaleGeneration
+            );
+            assert_eq!(engine.run(), Verdict::Idle);
+            assert!(engine.turns(before).is_empty());
+            for (revision, node_generation) in [
+                (field.revision + 1, field.generation),
+                (field.revision, field.generation + 1),
+            ] {
+                assert_eq!(
+                    engine.post_shown(
+                        authority,
+                        revision,
+                        node_generation,
+                        input(generation, field, Phase::Completed, 1),
+                    ),
+                    Verdict::Dropped
+                );
+            }
+            assert_eq!(engine.run(), Verdict::Idle);
+
+            for (case, publication_generation, verdict) in [
+                (field, generation - 1, Verdict::StaleGeneration),
+                (
+                    Target::new(field.revision, field.node, field.generation + 1),
+                    generation,
+                    Verdict::Dropped,
+                ),
+            ] {
+                queue(
+                    &mut engine,
+                    case,
+                    input(publication_generation, case, Phase::Completed, 1),
+                );
+                assert_eq!(engine.run(), verdict);
+                assert!(engine.turns(0).last().unwrap().writes.is_empty());
+                assert!(engine.take_revision().unwrap().is_none());
+            }
+
+            let slots = ["draft".into(), "edits".into()];
+            for (phase, interaction) in [
+                (Phase::Began, 1),
+                (Phase::Changed, 1),
+                (Phase::Cancelled, 1),
+                (Phase::Began, 2),
+                (Phase::Completed, 2),
+            ] {
+                let from = engine.turns(0).len() as u64;
+                queue(
+                    &mut engine,
+                    field,
+                    input(generation, field, phase, interaction),
+                );
+                assert_eq!(engine.run(), Verdict::Accepted);
+                let turns = engine.turns(from);
+                assert_eq!(turns.len(), 1);
+                if phase == Phase::Completed {
+                    assert_eq!(engine.state(&slots).unwrap(), ["\"land\"", "1"]);
+                    assert_eq!(turns[0].writes.len(), 2);
+                } else {
+                    assert_eq!(engine.state(&slots).unwrap(), ["\"old\"", "0"]);
+                    assert!(turns[0].writes.is_empty());
+                    assert!(engine.take_revision().unwrap().is_none());
+                }
+            }
+            let accepted = publish(&mut engine, &mut shown);
+            assert_eq!(accepted.header.revision, field.revision + 1);
+            let field = target(&mut engine, &shown, "field");
+            let hide = target(&mut engine, &shown, "hide");
+            assert_eq!(
+                engine.post(Event::Press { node: hide.node }),
+                Verdict::Queued
+            );
+            queue(
+                &mut engine,
+                field,
+                input(generation, field, Phase::Completed, 3),
+            );
+            assert_eq!(engine.run(), Verdict::Accepted);
+            assert_eq!(engine.run(), Verdict::Dropped);
+            assert!(engine.turns(0).last().unwrap().writes.is_empty());
+            assert_eq!(engine.state(&slots).unwrap(), ["\"land\"", "1"]);
+            publish(&mut engine, &mut shown);
+            assert!(shown.item(field.node).is_none());
+            assert!(engine.take_revision().unwrap().is_none());
+            eprintln!(
+                "{retained} retained rows: 1 composition write turn and 1 revision in {:?}",
+                start.elapsed()
+            );
+        }
+    }
+}
+
+#[test]
 fn return_waits_for_text_and_is_not_itself_an_edit() {
     for publisher in [RECEIPTS, WALK] {
         let mut engine = submit::engine_with_submit(submit::SOURCE, publisher);

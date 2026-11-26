@@ -13,17 +13,27 @@ fn native_field_input_checks_one_target_and_publishes_each_accepted_change_once(
         let plan = contract::compile(&format!(
             r#"component App
   state status = "cold"
+  state focused = 0
+  state blurred = 0
+  state visible = true
   action advance
     status = "advanced"
   action focusField
     status = "focused"
+    focused = focused + 1
   action blurField
     status = "blurred"
+    blurred = blurred + 1
+  action retire
+    visible = false
   view
     column
       button press=advance testId="advance"
         text "Advance"
-      input focus=focusField blur=blurField aria-label="Station" testId="field"
+      button press=retire testId="retire"
+        text "Retire"
+      if visible
+        input focus=focusField blur=blurField aria-label="Station" testId="field"
       text status testId="status"
       canvas surface=rectangle() width=20 height=10
       for item in range({retained}) key=item
@@ -32,12 +42,21 @@ fn native_field_input_checks_one_target_and_publishes_each_accepted_change_once(
         ))
         .unwrap()
         .encode();
-        let core =
-            Calling::<Source<false>>::new(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL)
-                .unwrap();
-        let mut engine =
-            Drawing::new(core, DrawSession::new(7).advance(), &["rectangle"], 1.).unwrap();
-        engine.open("/").unwrap();
+        let open = || {
+            let core = Calling::<CapturedInputs<false, true>>::new(
+                &plan,
+                7,
+                Box::new(Fixed),
+                DEFAULT_VIEWPORT,
+                Links::ALL,
+            )
+            .unwrap();
+            let mut canvas =
+                Drawing::new(core, DrawSession::new(7).advance(), &["rectangle"], 1.).unwrap();
+            canvas.open("/").unwrap();
+            canvas
+        };
+        let mut engine = open();
         let mut find = |id: &str| match engine.sync(Question::Find { test_id: id.into() }) {
             Ok(Answered::Node(Some(node))) => node,
             other => panic!("{id}: {other:?}"),
@@ -45,6 +64,7 @@ fn native_field_input_checks_one_target_and_publishes_each_accepted_change_once(
         let field = find("field");
         let status = find("status");
         let advance = find("advance");
+        let retire = find("retire");
         let generation = engine
             .core
             .runner
@@ -56,7 +76,7 @@ fn native_field_input_checks_one_target_and_publishes_each_accepted_change_once(
             .key
             .generation;
         let mut snapshot = exact_scene::Snapshot::default();
-        let publish = |engine: &mut Drawing<Source<false>>,
+        let publish = |engine: &mut Drawing<CapturedInputs<false, true>>,
                        snapshot: &mut exact_scene::Snapshot| {
             let frame = engine.take_canvas_revision().unwrap().unwrap();
             snapshot.apply(&frame.scene).unwrap();
@@ -68,29 +88,70 @@ fn native_field_input_checks_one_target_and_publishes_each_accepted_change_once(
             frame.scene.header.revision
         };
         let mut shown = publish(&mut engine, &mut snapshot);
-        let input = |revision, kind| Event::Native {
-            target: Target::new(revision, field, generation),
-            kind,
-            request: 0,
-            value: String::new(),
+        let mut previous = open();
+        let mut previous_scene = exact_scene::Snapshot::default();
+        assert_eq!(publish(&mut previous, &mut previous_scene), shown);
+        assert_eq!(
+            previous_scene.item(field).unwrap().node.generation,
+            generation
+        );
+        let previous_authority = previous.shown_identity();
+        let authority = engine.shown_identity();
+        let post = |engine: &mut Drawing<CapturedInputs<false, true>>,
+                    authority,
+                    revision,
+                    generation,
+                    kind| {
+            engine.post_shown(
+                authority,
+                revision,
+                generation,
+                Event::Native {
+                    target: Target::new(revision, field, generation),
+                    kind,
+                    request: 0,
+                    value: String::new(),
+                },
+            )
         };
         let start = std::time::Instant::now();
-        assert_eq!(
-            engine.post(input(shown + 100, NativeEvent::Focus)),
-            Verdict::Queued
-        );
-        assert_eq!(engine.run(), Verdict::Dropped);
+        let before = engine.turns(0).len() as u64;
+        let mut older = authority;
+        older.construction.generation -= 1;
+        for invalid in [previous_authority, older] {
+            assert_eq!(
+                post(&mut engine, invalid, shown, generation, NativeEvent::Focus),
+                Verdict::StaleGeneration
+            );
+        }
+        assert_eq!(engine.run(), Verdict::Idle);
+        for (revision, generation) in [(shown + 100, generation), (shown, generation + 1)] {
+            assert_eq!(
+                post(
+                    &mut engine,
+                    authority,
+                    revision,
+                    generation,
+                    NativeEvent::Focus
+                ),
+                Verdict::Queued
+            );
+            assert_eq!(engine.run(), Verdict::Dropped);
+        }
+        assert!(engine.turns(before).is_empty());
         assert_eq!(
             engine.sync(Question::Text { node: status }),
             Ok(Answered::Texts(vec!["cold".into()]))
         );
         assert!(engine.take_canvas_revision().unwrap().is_none());
-        let before = engine.turns(0).len() as u64;
         for (kind, text) in [
             (NativeEvent::Focus, "focused"),
             (NativeEvent::Blur, "blurred"),
         ] {
-            assert_eq!(engine.post(input(shown, kind)), Verdict::Queued);
+            assert_eq!(
+                post(&mut engine, authority, shown, generation, kind),
+                Verdict::Queued
+            );
             assert_eq!(engine.run(), Verdict::Accepted);
             assert_eq!(
                 engine.sync(Question::Text { node: status }),
@@ -99,11 +160,19 @@ fn native_field_input_checks_one_target_and_publishes_each_accepted_change_once(
             shown = publish(&mut engine, &mut snapshot);
         }
         assert_eq!(engine.turns(before).len(), 2);
+        let slots = ["focused".into(), "blurred".into()];
+        assert_eq!(engine.core.state(&slots).unwrap(), ["1", "1"]);
 
         assert_eq!(engine.post(Event::Press { node: advance }), Verdict::Queued);
         assert_eq!(engine.run(), Verdict::Accepted);
         assert_eq!(
-            engine.post(input(shown, NativeEvent::Focus)),
+            post(
+                &mut engine,
+                authority,
+                shown,
+                generation,
+                NativeEvent::Focus
+            ),
             Verdict::Queued
         );
         let next = engine.take_canvas_revision().unwrap().unwrap();
@@ -119,6 +188,25 @@ fn native_field_input_checks_one_target_and_publishes_each_accepted_change_once(
             engine.sync(Question::Text { node: status }),
             Ok(Answered::Texts(vec!["advanced".into()]))
         );
+        assert!(engine.take_canvas_revision().unwrap().is_none());
+        assert_eq!(engine.post(Event::Press { node: retire }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let shown = publish(&mut engine, &mut snapshot);
+        assert!(snapshot.item(field).is_none());
+        let before = engine.turns(0).len() as u64;
+        assert_eq!(
+            post(
+                &mut engine,
+                authority,
+                shown,
+                generation,
+                NativeEvent::Focus
+            ),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Dropped);
+        assert!(engine.turns(before).is_empty());
+        assert_eq!(engine.core.state(&slots).unwrap(), ["1", "1"]);
         assert!(engine.take_canvas_revision().unwrap().is_none());
         eprintln!(
             "native field, {retained} retained nodes: 2 input turns and 2 revisions in {:?}",
