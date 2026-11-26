@@ -447,7 +447,7 @@ fn a_refused_label_revision_leaves_the_acknowledged_guard_in_place() {
 }
 
 #[test]
-#[ignore = "awaits the ordinary queue admitting plain standalone image navigation"]
+#[ignore = "UIKit posts Event::Back through exact_clock_shown_back. See a_routed_image_link_and_completed_platform_pop_reach_the_engine in exact-apple-images."]
 fn a_plain_publisher_accepts_the_completed_navigation() {
     assert_eq!(
         plain_navigation(Arrangement::Image),

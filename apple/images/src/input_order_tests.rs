@@ -3,6 +3,9 @@ use crate::entries::{exact_images_clock_shown_field_edit_queued, exact_images_cl
 use exact_core_scene::{NativeEvent, Observation, Observed, Phase};
 use exact_engine_interim::Links;
 
+#[path = "navigation_tests.rs"]
+mod navigation_tests;
+
 struct Fixed;
 impl Platform for Fixed {
     fn measure(&self, _: &str, size: f32, _: f32) -> Metrics {
