@@ -56,6 +56,8 @@
 #![forbid(unsafe_code)]
 
 mod arrival;
+mod batch;
+mod counted;
 mod faults;
 mod frame;
 mod gpu;
@@ -71,6 +73,7 @@ mod producer;
 mod records;
 pub mod refusal;
 mod renderer;
+mod rows;
 mod shader;
 mod snippet;
 mod view;

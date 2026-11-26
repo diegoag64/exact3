@@ -41,11 +41,11 @@ describe('the protocol and its owners', () => {
     const all = JSON.parse(await readFile('game/web/messages.json', 'utf8'));
     assertMessagesCovered(all);
     const base = Object.keys(all).filter(name => !all[name]['@capability']);
-    assertMessagesRun(all, { '': base, sound: ['sound'] });
+    assertMessagesRun(all, { '': base, sound: ['sound'], bridge: ['published', 'publishedAck', 'inputTaken'] });
     // Seeds: a second message sound owns that no page ran; the sound message run on the silent page alone.
     const chime = { ...all, chime: { id: 'integer', '@capability': 'sound' } };
-    assert.throws(() => assertMessagesRun(chime, { '': base, sound: ['sound'] }), /messages no page ran: chime/);
-    assert.throws(() => assertMessagesRun(all, { '': [...base, 'sound'] }), /messages no page ran: sound/);
+    assert.throws(() => assertMessagesRun(chime, { '': base, sound: ['sound'], bridge: ['published', 'publishedAck', 'inputTaken'] }), /messages no page ran: chime/);
+    assert.throws(() => assertMessagesRun(all, { '': [...base, 'sound'], bridge: ['published', 'publishedAck', 'inputTaken'] }), /messages no page ran: sound/);
     // And one with no driver at all.
     assert.throws(() => assertMessagesCovered(chime, messageDrivers), /every message in messages.json must have a round-trip check/);
   });

@@ -9,6 +9,8 @@
 #![forbid(unsafe_code)]
 mod clock;
 mod deliver;
+mod publications;
+pub use publications::PublicationReader;
 #[doc(hidden)]
 pub mod refusal;
 mod report;

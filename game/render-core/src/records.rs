@@ -36,6 +36,8 @@ pub struct Record {
     pub sort: u64,
     /// Zero: not clipped. No clip table exists yet, so nothing else is accepted.
     pub clip: u32,
+    /// Counted repetitions, kept on the CPU and never uploaded.
+    pub count: Option<u32>,
 }
 
 /// The bytes of a record as a shader reads it: `pose`, `payload`, its two words,
@@ -60,19 +62,17 @@ pub(crate) type Users = KeyMap<ScopeKey, u32>;
 /// A producer's payload records: the lowest free one is taken first.
 pub(crate) struct Payloads {
     pub mirror: Mirror,
-    free: KeySet<u32>,
-    high: u32,
+    runs: crate::poses::Slots,
     /// For each index ever taken: its generation, which a free advances, and how
     /// many records name the payload there.
-    held: Vec<(u32, Users)>,
+    held: Vec<(u32, u32, Users)>,
 }
 
 impl Payloads {
     pub(crate) fn new(stride: usize) -> Payloads {
         Payloads {
             mirror: Mirror::new(&vec![0; stride.max(4)]),
-            free: KeySet::new(),
-            high: 0,
+            runs: crate::poses::Slots::default(),
             held: Vec::new(),
         }
     }
@@ -81,30 +81,46 @@ impl Payloads {
     /// it: it was freed.
     pub fn named(&mut self, id: PayloadId) -> Option<&mut Users> {
         let held = self.held.get_mut(id.index as usize)?;
-        (held.0 == id.generation).then_some(&mut held.1)
+        (held.0 == id.generation && held.1 == id.len && held.1 != 0).then_some(&mut held.2)
     }
 
     /// One more than the highest payload in use.
     pub fn high(&self) -> u32 {
-        self.high
+        self.runs.high()
+    }
+
+    pub fn allocate(&mut self, len: u32, owner: u32, renderer: u64) -> PayloadId {
+        let index = self.runs.run(len);
+        self.held
+            .resize_with(self.held.len().max((index + len) as usize), || {
+                (0, 0, Users::new())
+            });
+        let held = &mut self.held[index as usize];
+        held.1 = len;
+        PayloadId {
+            index,
+            len,
+            generation: held.0,
+            owner,
+            renderer,
+        }
     }
 
     pub fn take(&mut self, bytes: &[u8], owner: u32, renderer: u64) -> (PayloadId, u64) {
-        let index = self.free.pop_first().unwrap_or(self.high);
-        self.high = self.high.max(index + 1);
+        let index = self.runs.single();
         if index as usize == self.held.len() {
-            self.held.push((0, Users::new()));
+            self.held.push((0, 0, Users::new()));
         }
-        let generation = self.held[index as usize].0;
-        (
-            PayloadId {
-                index,
-                generation,
-                owner,
-                renderer,
-            },
-            self.mirror.set(index, bytes),
-        )
+        let held = &mut self.held[index as usize];
+        held.1 = 1;
+        let id = PayloadId {
+            index,
+            len: 1,
+            generation: held.0,
+            owner,
+            renderer,
+        };
+        (id, self.mirror.set(id.index, bytes))
     }
 
     pub fn give(&mut self, id: PayloadId) {
@@ -113,11 +129,9 @@ impl Payloads {
             Some(next) => next,
             None => crate::refusal::payload_generations(),
         };
-        self.free.insert(id.index);
-        while self.high > 0 && self.free.remove(self.high - 1) {
-            self.high -= 1;
-        }
-        self.mirror.truncate(self.high);
+        held.1 = 0;
+        self.runs.give(id.index, id.len);
+        self.mirror.truncate(self.high());
     }
 }
 
@@ -210,12 +224,13 @@ impl Geometry {
     }
 }
 
-struct Row {
+pub(crate) struct Row {
     scope: Scope,
     owner: Owner,
     record: Record,
     part: u32,
     ordered_by_pose: bool,
+    told_pose: bool,
     pending_view: bool,
     /// Drawn in a blended phase, whose order a move of its pose changes.
     watched: bool,
@@ -232,9 +247,17 @@ pub(crate) type Key = (Scope, Owner, u32);
 /// A record's index, with its entity index when it is found from that.
 type Index = (Option<u32>, u32);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PoseUse {
+    Sync,
+    Break,
+    Order(u32),
+}
+
 /// One producer's records. What a frame reads is declared first.
 pub(crate) struct Store {
     rows: Vec<Option<Row>>,
+    pub seams: Option<Box<dyn SeamRecords>>,
     /// Each scope's records, in the order drawn.
     /// Bounded by the world's scope plus the renderer's attached views.
     lists: KeyMap<ScopeKey, List>,
@@ -244,7 +267,7 @@ pub(crate) struct Store {
     pub payloads: Payloads,
     pub tie_by_slot: bool,
     pub track_poses: bool,
-    pub owner_changes: Vec<(Scope, Owner, u32, Option<u32>, bool)>,
+    pub owner_changes: Vec<OwnerChange>,
     pub pose_order: Option<fn(u64, &Pose) -> u64>,
     /// Advances when a record is written, removed or moved in its list, or a
     /// watched one's pose moves (counted where the move is ordered).
@@ -266,6 +289,8 @@ pub(crate) struct Store {
     steps: std::cell::Cell<u64>,
     #[cfg(debug_assertions)]
     pub uses_counted: std::cell::Cell<u64>,
+    #[cfg(debug_assertions)]
+    pub planning_steps: std::cell::Cell<u64>,
     by_entity: Vec<u32>,
     /// The renderer's seeded faults.
     #[cfg(debug_assertions)]
@@ -277,6 +302,7 @@ impl Store {
     pub fn new(payload: usize) -> Store {
         Store {
             rows: Vec::new(),
+            seams: None,
             lists: KeyMap::new(),
             chunks: Chunks::default(),
             records: Mirror::new(&[0; RECORD_BYTES]),
@@ -299,6 +325,8 @@ impl Store {
             steps: Default::default(),
             #[cfg(debug_assertions)]
             uses_counted: Default::default(),
+            #[cfg(debug_assertions)]
+            planning_steps: Default::default(),
             by_entity: Vec::new(),
             #[cfg(debug_assertions)]
             faults: 0,
@@ -319,7 +347,7 @@ impl Store {
     }
 
     /// Whether a fault was injected. A release build has none.
-    fn seeded(&self, _fault: RenderFault) -> bool {
+    pub(crate) fn seeded(&self, _fault: RenderFault) -> bool {
         #[cfg(debug_assertions)]
         return self.faults >> _fault as u32 & 1 != 0;
         #[cfg(not(debug_assertions))]
@@ -438,6 +466,46 @@ impl Store {
         list.map_or(Vec::new(), |list| list.spans(keys))
     }
 
+    #[cfg(all(test, debug_assertions))]
+    pub fn planning_work(&self) -> (u64, u64) {
+        (
+            self.planning_steps.get(),
+            self.lists.comparisons()
+                + self
+                    .lists
+                    .iter()
+                    .map(|(_, list)| list.planning_work())
+                    .sum::<u64>(),
+        )
+    }
+    #[inline]
+    pub fn planning_step(&self) {
+        #[cfg(debug_assertions)]
+        self.planning_steps.set(self.planning_steps.get() + 1);
+    }
+
+    /// Counted records' order positions and repetitions in one scope and key range.
+    pub fn counts(&self, scope: Scope, keys: &Range<u64>) -> Vec<(u32, u32)> {
+        let Some(list) = self.lists.get(ScopeKey(scope)) else {
+            return Vec::new();
+        };
+        self.seams
+            .as_ref()
+            .map_or(&[][..], |seams| seams.counts())
+            .iter()
+            .filter_map(|&index| {
+                self.planning_step();
+                let row = self.rows[index as usize].as_ref()?;
+                if row.scope != scope || !keys.contains(&row.record.sort) {
+                    return None;
+                }
+                let key = (scope, row.owner.clone(), row.part);
+                let entry = entry(row.record.sort, &key, index, self.tie_by_slot);
+                Some((list.position(&entry), row.record.count.unwrap()))
+            })
+            .collect()
+    }
+
     pub fn get(&self, key: &Key) -> Option<Record> {
         let index = self.find(key)?;
         Some(self.rows[index as usize].as_ref()?.record)
@@ -495,6 +563,9 @@ impl Store {
     /// Makes a key's record what `draw` says, adding it when there is none.
     /// Returns the bytes marked. `to_end` is a seeded fault of the order.
     pub fn set(&mut self, key: Key, draw: &Draw, poses: &mut Instances, to_end: bool) -> u64 {
+        if let Some(install) = draw.install {
+            install(self);
+        }
         let mut marked = 0;
         let row = |index: &u32| self.rows[*index as usize].as_ref().expect("a keyed row");
         let was = self.find(&key).map(|index| (index, row(&index).record));
@@ -538,20 +609,22 @@ impl Store {
                 }
                 let at = (chained, index);
                 let next = Self::link(&mut self.keys, &mut self.by_entity, &key, at);
-                if self.track_poses {
-                    self.owner_changes
-                        .push((key.0, key.1.clone(), pose, None, true));
-                }
                 (index, pose, false, next)
             }
         };
+        let told = self.track_poses;
+        let before_told = was.is_some() && self.track_poses;
+        if told != before_told {
+            self.owner_changes
+                .push((key.0, key.1.clone(), pose, PoseUse::Sync, told));
+        }
         let ordered = draw.ordered_by_pose && self.pose_order.is_some();
         let was_ordered = self.rows[index as usize]
             .as_ref()
             .is_some_and(|r| r.ordered_by_pose);
         if ordered != was_ordered {
             self.owner_changes
-                .push((key.0, key.1.clone(), pose, Some(index), ordered));
+                .push((key.0, key.1.clone(), pose, PoseUse::Order(index), ordered));
         }
         let record = Record {
             pose,
@@ -560,6 +633,7 @@ impl Store {
             poses: draw.poses,
             sort: draw.sort,
             clip: draw.clip,
+            count: draw.count,
         };
         marked += self.records.set(index, &record.encode());
         if !placed {
@@ -569,6 +643,15 @@ impl Store {
         if renames {
             self.name(&record, poses, key.0, true);
         }
+        if let Some(seams) = &mut self.seams {
+            seams.set(
+                (index, pose),
+                &key,
+                self.rows[index as usize].as_ref(),
+                draw,
+                &mut self.owner_changes,
+            );
+        }
         let (scope, owner) = (key.0, key.1);
         self.revision = self.revision.wrapping_add(1);
         self.rows[index as usize] = Some(Row {
@@ -577,6 +660,7 @@ impl Store {
             record,
             part: key.2,
             ordered_by_pose: ordered,
+            told_pose: draw.told_pose,
             pending_view: false,
             watched: false,
             born: self.serial,
@@ -721,14 +805,22 @@ impl Store {
     ) -> Option<(Record, u64)> {
         let index = self.unlink(key)?;
         let row = self.rows[index as usize].take().expect("a keyed row");
+        if let Some(seams) = &mut self.seams {
+            seams.remove(index, &row, &mut self.owner_changes);
+        }
         self.revision = self.revision.wrapping_add(1);
         if self.track_poses {
             self.owner_changes
-                .push((key.0, key.1.clone(), row.record.pose, None, false));
+                .push((key.0, key.1.clone(), row.record.pose, PoseUse::Sync, false));
         }
         if row.ordered_by_pose {
-            self.owner_changes
-                .push((key.0, key.1.clone(), row.record.pose, Some(index), false));
+            self.owner_changes.push((
+                key.0,
+                key.1.clone(),
+                row.record.pose,
+                PoseUse::Order(index),
+                false,
+            ));
         }
         self.name(&row.record, poses, key.0, false);
         if matches!(row.owner, Owner::Instance { .. }) {
@@ -769,3 +861,82 @@ fn entry(sort: u64, key: &Key, slot: u32, tie_by_slot: bool) -> crate::order::En
 #[cfg(test)]
 #[path = "../tests/unit/reaches.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/payload_runs.rs"]
+mod payload_run_tests;
+
+type OwnerChange = (Scope, Owner, u32, PoseUse, bool);
+
+pub(crate) trait SeamRecords {
+    fn set(
+        &mut self,
+        at: (u32, u32),
+        key: &Key,
+        before: Option<&Row>,
+        draw: &Draw,
+        changes: &mut Vec<OwnerChange>,
+    );
+    fn remove(&mut self, index: u32, row: &Row, changes: &mut Vec<OwnerChange>);
+    fn counts(&self) -> &[u32];
+    fn check(&self, store: &Store, scope: Scope, keys: &Range<u64>);
+}
+
+#[derive(Default)]
+struct OptionalRecords {
+    counted: Vec<u32>,
+}
+
+pub(crate) fn install_seams(store: &mut Store) {
+    if store.seams.is_none() {
+        store.seams = Some(Box::<OptionalRecords>::default());
+    }
+}
+
+impl SeamRecords for OptionalRecords {
+    fn set(
+        &mut self,
+        (index, pose): (u32, u32),
+        key: &Key,
+        before: Option<&Row>,
+        draw: &Draw,
+        changes: &mut Vec<OwnerChange>,
+    ) {
+        if draw.told_pose != before.is_some_and(|r| r.told_pose) {
+            changes.push((key.0, key.1.clone(), pose, PoseUse::Break, draw.told_pose));
+        }
+        if draw.count.is_some() != before.is_some_and(|r| r.record.count.is_some()) {
+            if draw.count.is_some() {
+                self.counted.push(index);
+            } else {
+                self.counted.retain(|&i| i != index);
+            }
+        }
+    }
+    fn remove(&mut self, index: u32, row: &Row, changes: &mut Vec<OwnerChange>) {
+        if row.record.count.is_some() {
+            self.counted.retain(|&i| i != index);
+        }
+        if row.told_pose {
+            changes.push((
+                row.scope,
+                row.owner.clone(),
+                row.record.pose,
+                PoseUse::Break,
+                false,
+            ));
+        }
+    }
+    fn counts(&self) -> &[u32] {
+        &self.counted
+    }
+    fn check(&self, store: &Store, scope: Scope, keys: &Range<u64>) {
+        if self.counted.iter().any(|&i| {
+            store.rows[i as usize]
+                .as_ref()
+                .is_some_and(|r| r.scope == scope && keys.contains(&r.record.sort))
+        }) {
+            crate::refusal::counted_range();
+        }
+    }
+}

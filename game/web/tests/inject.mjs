@@ -25,7 +25,7 @@ const nativeAdvance = advance;
   if (captureResume === 'next') { counts.firstResumed = state(); held = true; captureResume = false; }
   if (!turned.rest) schedule();`);
   worker = worker.replace("case 'suspend': stopCallback();", "case 'suspend': if (captureResume) captureResume = data.value ? 'hidden' : 'next'; stopCallback();");
-  worker = worker.replace("invoke('input'); schedule();", "invoke('input'); if (!held && !counts.wakeCallbacks) { counts.wakeCallbacks = []; counts.wakeStart = counts.ticks; } counts.events.push(data.kind); schedule();");
+  worker = worker.replace(/(case 'input':[\s\S]*?invoke\('input'\);)/, '$1 if (!held && !counts.wakeCallbacks) { counts.wakeCallbacks = []; counts.wakeStart = counts.ticks; } counts.events.push(data.kind);');
   worker = worker.replace('if (!await drain()) return;', `if (growAfterSubmit) {
     growAfterSubmit = false; const buffer = wasm.memory.buffer;
     wasm.allocate(pointer, buffer.byteLength + 1024 * 1024);
@@ -126,7 +126,7 @@ const nativeAdvance = advance;
   if (seed === 'panic') replace('if (wasm?.panicked(pointer)) fail(error);', '/* missing fatal panic notification */');
   if (seed === 'save') replace("put(Uint8Array.from(data.bytes)); invoke('load');", 'put(Uint8Array.from(data.bytes)); /* ignored load */');
   // When each tick ran, on the clock every page and worker shares.
-  replace('heard?.take(); };', 'heard?.take(); counts.ran.push([Number(wasm.next_tick(pointer)), performance.timeOrigin + performance.now()]); if (counts.ran.length > 3000) counts.ran.shift(); };');
+  replace('const ran = n => {', 'const ran = n => { counts.ran.push([Number(wasm.next_tick(pointer)), performance.timeOrigin + performance.now()]); if (counts.ran.length > 3000) counts.ran.shift();');
   // The page's sound glue stands behind the build's `SOUND`, here set: a seed removes the whole statement.
   const hostSwap = (from, to) => { if (!from.test(host)) throw Error(`seed source missing: ${seed}`); host = host.replace(from, to); };
   if (seed === 'sound-suspend') hostSwap(/\w+ && sound\?\.then\(s => s\?\.suspend\(value\)\); /, '');
@@ -193,7 +193,7 @@ export function probing(host, worker, html, module) {
 }
 
 /** Seeds any game's browser check must refuse: the first key of its description's table does nothing, its start drops its last argument, or no frame reaches the canvas (`ringSeed`). */
-export const pageSeeds = ['key-does-nothing', 'start-dropped', 'unpresented', 'resume-always'];
+export const pageSeeds = ['key-does-nothing', 'start-dropped', 'unpresented', 'resume-always', 'publish-every-frame', 'publish-change-only', 'publish-unchecked-send', 'publish-canvas-keys'];
 export function pageSeed(game, seed) {
   if (seed === 'resume-always') return { ...game, package: 'exact-game-web-fixture', entry: 'kept' };
   if (seed === 'key-does-nothing') { const [[code]] = Object.entries(game.keys); return { ...game, keys: { ...game.keys, [code]: 'seeded-nothing' } }; }
@@ -210,7 +210,14 @@ export function deliverySeed(sources, seed) {
   if (seed === 'rename-advance-field') sources['./worker.mjs'] = sources['./worker.mjs'].replaceAll('data.n', 'data.steps');
   // A host that takes any early worker, or that leaves the worker of a start that failed running (`tests/start.mjs`).
   const host = (from, to) => { if (!sources['./host.mjs'].includes(from)) throw Error(`seed source missing: ${seed}`); sources['./host.mjs'] = sources['./host.mjs'].replace(from, to); };
+  if (seed === 'publish-every-frame') sources['./worker.mjs'] = sources['./worker.mjs'].replace("invoke('bridge_take', bridge)", "bridge = wasm.bridge_new(pointer, true, true); invoke('bridge_take', bridge)");
+  if (seed === 'publish-canvas-keys') sources['./host.mjs'] = sources['./host.mjs'].replaceAll('options.keyTarget ?? canvas', 'canvas');
+  if (seed === 'publish-unchecked-send') host('encode(value, messagesIn[topic])', 'encode({ amount: 0 }, messagesIn[topic])');
+  if (seed === 'publish-change-only') {
+    sources['./host.mjs'] = 'const previous = new Map();\n' + sources['./host.mjs'];
+    host('callback?.(row.name, row.kind === 3 ? null : decode(Uint8Array.from(row.payload), shapes[row.name]))', 'row.kind || previous.get(row.name) !== String(row.payload) ? (callback?.(row.name, row.kind === 3 ? null : decode(Uint8Array.from(row.payload), shapes[row.name])), previous.set(row.name, String(row.payload))) : undefined');
+  }
   if (seed === 'early-any') host('if (worker?.url !== url) {', 'if (!worker) {');
   if (seed === 'start-kept') host('abort.abort(); worker.terminate(); throw error;', 'throw error;');
-  return ['drop-barrier-case', 'rename-advance-field', 'early-any', 'start-kept'].includes(seed);
+  return ['publish-every-frame', 'publish-change-only', 'publish-unchecked-send', 'publish-canvas-keys', 'drop-barrier-case', 'rename-advance-field', 'early-any', 'start-kept'].includes(seed);
 }

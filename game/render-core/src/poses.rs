@@ -20,7 +20,7 @@
 use crate::mirror::Mirror;
 use crate::producer::PoseRange;
 use crate::records::Users;
-use exact_game_core::data::{KeyMap, OrderedMap, PackKey};
+use exact_game_core::data::{KeyMap, KeySet, OrderedMap, PackKey};
 use exact_game_core::math::{Lerp, Pose, Quat, Vec3};
 use exact_game_core::{Owner, ViewId};
 #[cfg(debug_assertions)]
@@ -244,12 +244,122 @@ impl Range {
     }
 }
 
+/// Single slots until a producer first requests a contiguous run.
+#[derive(Default)]
+pub(crate) struct Slots {
+    free: KeySet<u32>,
+    high: u32,
+    pub many: Option<Box<Many>>,
+    #[cfg(debug_assertions)]
+    scan: bool,
+    #[cfg(debug_assertions)]
+    steps: u64,
+    #[cfg(debug_assertions)]
+    pub converted: u64,
+    #[cfg(all(test, debug_assertions))]
+    pub repeat_conversion: bool,
+}
+struct RunHooks {
+    take: fn(&mut Runs, u32) -> u32,
+    give: fn(&mut Runs, u32, u32),
+}
+pub(crate) struct Many {
+    pub allocator: Runs,
+    hooks: &'static RunHooks,
+}
+const RUNS: RunHooks = RunHooks {
+    take: Runs::take,
+    give: Runs::give,
+};
+impl Slots {
+    pub fn high(&self) -> u32 {
+        self.many.as_ref().map_or(self.high, |m| m.allocator.high)
+    }
+    pub fn single(&mut self) -> u32 {
+        if let Some(m) = &mut self.many {
+            return (m.hooks.take)(&mut m.allocator, 1);
+        }
+        let index = self.free.pop_first().unwrap_or(self.high);
+        self.high = self.high.max(index + 1);
+        index
+    }
+    pub fn run(&mut self, len: u32) -> u32 {
+        if self.many.is_none() {
+            let mut allocator = Runs::above(self.high);
+            for slot in self.free.iter() {
+                #[cfg(debug_assertions)]
+                {
+                    self.converted += 1;
+                }
+                #[cfg(all(test, debug_assertions))]
+                if self.repeat_conversion {
+                    for extra in self.free.iter() {
+                        std::hint::black_box(extra);
+                        self.converted += 1;
+                    }
+                }
+                allocator.give(slot, 1);
+            }
+            #[cfg(debug_assertions)]
+            {
+                self.converted += allocator.free.comparisons();
+            }
+            self.free = KeySet::new();
+            self.many = Some(Box::new(Many {
+                allocator,
+                hooks: &RUNS,
+            }));
+        }
+        let m = self.many.as_mut().expect("run allocator installed");
+        (m.hooks.take)(&mut m.allocator, len)
+    }
+    pub fn give(&mut self, index: u32, len: u32) {
+        if let Some(m) = &mut self.many {
+            #[cfg(debug_assertions)]
+            let before = {
+                m.allocator.scan = self.scan;
+                m.allocator.steps
+            };
+            (m.hooks.give)(&mut m.allocator, index, len);
+            #[cfg(debug_assertions)]
+            {
+                self.steps += m.allocator.steps - before;
+            }
+        } else {
+            debug_assert_eq!(len, 1);
+            #[cfg(debug_assertions)]
+            let before = self.free.comparisons();
+            #[cfg(debug_assertions)]
+            if self.scan {
+                for slot in self.free.iter() {
+                    std::hint::black_box(slot);
+                    self.steps += 1;
+                }
+            }
+            self.free.insert(index);
+            while self.high > 0 && self.free.remove(self.high - 1) {
+                self.high -= 1;
+            }
+            #[cfg(debug_assertions)]
+            {
+                self.steps += self.free.comparisons() - before + 1;
+            }
+        }
+    }
+}
+
 /// The free runs of the second range. The lowest run that fits is taken first.
 #[derive(Default)]
-struct Runs {
+pub(crate) struct Runs {
     /// Each free run below `high`: its first slot and its length.
     free: KeyMap<u32, u32>,
-    high: u32,
+    #[cfg(debug_assertions)]
+    pub(crate) searches: u64,
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) split: bool,
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) rescan: bool,
+    pub(crate) high: u32,
     #[cfg(debug_assertions)]
     scan: bool,
     #[cfg(debug_assertions)]
@@ -257,8 +367,31 @@ struct Runs {
 }
 
 impl Runs {
-    fn take(&mut self, n: u32) -> u32 {
-        let fits = self.free.iter().find(|(_, len)| **len >= n);
+    pub(crate) fn above(high: u32) -> Self {
+        Self {
+            high,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn take(&mut self, n: u32) -> u32 {
+        #[cfg(all(test, debug_assertions))]
+        let split = self.split;
+        #[cfg(not(all(test, debug_assertions)))]
+        let split = false;
+        #[cfg(all(test, debug_assertions))]
+        if self.rescan {
+            for _ in self.free.iter() {
+                self.searches += 1;
+            }
+        }
+        let fits = self.free.iter().find(|(_, len)| {
+            #[cfg(debug_assertions)]
+            {
+                self.searches += 1;
+            }
+            split || **len >= n
+        });
         let Some((start, len)) = fits.map(|(start, len)| (start, *len)) else {
             self.high += n;
             return self.high - n;
@@ -270,7 +403,7 @@ impl Runs {
         start
     }
 
-    fn give(&mut self, mut start: u32, mut len: u32) {
+    pub(crate) fn give(&mut self, mut start: u32, mut len: u32) {
         #[cfg(debug_assertions)]
         let before = if self.scan {
             let mut found = None;
@@ -492,7 +625,7 @@ pub(crate) struct Instances {
     data: Generations,
     slots: OrderedMap<(Scope, Owner), (u32, u32)>,
     taken: Vec<(Scope, Owner)>,
-    runs: Runs,
+    runs: Slots,
     held: KeyMap<u32, (PoseRange, Users)>,
     generation: u32,
     pub collide: bool,
@@ -505,7 +638,7 @@ impl Instances {
             *uses += 1;
             return *slot;
         }
-        let index = self.runs.take(1);
+        let index = self.runs.single();
         let slot = match self.collide {
             true => index,
             false => index | INSTANCE,
@@ -541,7 +674,7 @@ impl Instances {
             Some(next) => next,
             None => crate::refusal::pose_generations(),
         };
-        let first = self.runs.take(len) | INSTANCE;
+        let first = self.runs.run(len) | INSTANCE;
         self.data.fresh.update_run(first, len, true);
         let range = PoseRange {
             first,

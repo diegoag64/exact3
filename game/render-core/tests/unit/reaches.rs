@@ -205,12 +205,13 @@ fn a_release_store_carries_no_fault_word() {
     use super::*;
     use std::mem::{align_of, size_of};
     let fields = size_of::<Vec<Option<Row>>>()
+        + size_of::<Option<Box<dyn SeamRecords>>>()
         + size_of::<KeyMap<ScopeKey, List>>()
         + size_of::<Chunks>()
         + 2 * size_of::<Mirror>()
         + size_of::<Payloads>()
         + 2 * size_of::<bool>()
-        + size_of::<Vec<(Scope, Owner, u32, Option<u32>, bool)>>()
+        + size_of::<Vec<OwnerChange>>()
         + size_of::<Option<fn(u64, &Pose) -> u64>>()
         + 2 * size_of::<u64>()
         + size_of::<Vec<(u32, Pose)>>()
@@ -227,6 +228,6 @@ fn a_release_store_carries_no_fault_word() {
 /// which a blended phase's kept order reads.
 #[cfg(all(not(debug_assertions), target_pointer_width = "64"))]
 #[test]
-fn a_release_store_takes_1_128_bytes_where_a_pointer_is_eight() {
-    assert_eq!(std::mem::size_of::<super::Store>(), 1_128);
+fn a_release_store_takes_1_152_bytes_where_a_pointer_is_eight() {
+    assert_eq!(std::mem::size_of::<super::Store>(), 1_152);
 }

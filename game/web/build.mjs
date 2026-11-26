@@ -102,7 +102,8 @@ export function assertNoNames(wasm, names, held) {
 export const AUDIO_LIST = 'exact-game-audio::exact_game_audio', POST_LISTS = 'exact-game-post::';
 /** The page's sound glue is written under `SOUND`, and its picture glue under `ASSETS`, which the build sets: a silent game's bundles drop the one, and a game with no pictures the other. */
 export const frameMipCommands = names => names.some(name => /(?:Registrar>?::mip_array|Renderer>?::write_layer_mip)/.test(name));
-export const soundGate = (source, sounds, assets = false) => source.replace(/\bSOUND\b/g, String(sounds)).replace(/\bASSETS\b/g, String(assets));
+export const wireMode = (source, reading) => source.replace(/const strict = .+; let offset = 0;/, `const strict = ${reading}, sizing = false, reading = ${reading}; let offset = 0;`).replace('function encode(value, shape, bytes)', reading ? 'function encode(value, shape, bytes)' : 'function encode(value, shape)');
+export const soundGate = (source, sounds, assets = false) => source.replace(/\bBRIDGE\b/g, 'false').replace('/* BRIDGE_IMPORTS */', '').replace(/\bSOUND\b/g, String(sounds)).replace(/\bASSETS\b/g, String(assets));
 /** A page's HTML begins, as it is parsed, its host module's fetch and its worker, which the first `open` takes when it is
  * the worker it would start (`host.mjs`), and which ends at `pagehide` if none took it; an error before then is kept for
  * `open` to report, and the browser's own report of it prevented. The head goes where `placeStart` (head.mjs) is sure of;
@@ -141,7 +142,7 @@ export function assertKindCeilings(kinds, allow = {}) {
 /** The refusal tables a page's refusals.json holds, in its order: the engine's, its own game's (its description's `refusals`) and the audio crate's last. */
 export const refusalSources = game => [
   ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 73], ['game/2d/src/refusal.rs', 35],
-  ['game/render-core/src/refusal.rs', 62], ['game/collide/src/refusal.rs', 18], ['game/kinematic/src/refusal.rs', 8],
+  ['game/render-core/src/refusal.rs', 67], ['game/collide/src/refusal.rs', 18], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 45], ['game/replay/src/refusal.rs', 119],
   ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 18], ['game/input/src/refusal.rs', 3], ['game/input/src/errors.rs', 8], ['game/mesh/src/refusal.rs', 1],
   ...(game.store ? [['game/durable/src/refusal.rs', 4]] : []),
@@ -189,7 +190,7 @@ function normId(from, spec) {
 /** Bundles canonical virtual modules with pinned rolldown so output is independent of checkout directory. */
 export async function bundleJs(entry, sources, { minify = true, marks = false } = {}) {
   const b = await rolldown({
-    input: entry, logLevel: 'silent', transform: { define: { MARKS: String(marks) } },
+    input: entry, logLevel: 'silent', transform: { define: { MARKS: String(marks), BRIDGE: 'false' } },
     plugins: [{
       name: 'virtual-game-web',
       resolveId(s, i) { const id = i ? normId(i, s) : s; return id && id in sources ? id : null; },
@@ -281,7 +282,7 @@ export function assertCompilerLinks(bytes, { game, kind, sidecar = {}, heard = f
   if (mixer) return;
   assertOneCallDriver(names);
   if (!Object.values(sidecar).some(name => name.startsWith(POST_LISTS))) assertNoPost(names, bytes);
-  if (!heard) assertNoDeliveryQueue(game.name, names);
+  if (!heard && !WebAssembly.Module.exports(new WebAssembly.Module(bytes)).some(e => e.name === 'messages_attach')) assertNoDeliveryQueue(game.name, names);
   assertTierLinks(game, links.rows);
 }
 const run = async (args, env) => {
@@ -325,7 +326,8 @@ export async function build(argv = process.argv) {
   }
   const jsLines = shippedJsLines + buildJsLines;
   // Capability and build ceilings count their source even when a page omits them.
-  const ceilings = [946 + 685 + 120, 402 + 175 + 45 + 236 + 21 + 35 + 3, 511 + 9 + 5 + 4];
+  // The optional host bridge adds Rust 120, 86 script lines (typed input, callbacks, withdrawals, acknowledged packets, bounded sends, holds reconciled) and this file 11.
+  const ceilings = [946 + 685 + 120 + 120, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86, 511 + 9 + 5 + 4 + 5 + 6];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
   // Development, tests and native builds stay on the pinned stable compiler.
@@ -339,7 +341,7 @@ export async function build(argv = process.argv) {
   assert(probe.exitCode === 0, `toolchain ${toolchain.name} is not installed; fix: rustup toolchain install ${toolchain.name} --profile minimal --component rust-src --component llvm-tools`);
   toolchain.version = probe.stdout.toString().trim();
   await mkdir(dist, { recursive: true });
-  for (const old of ['ring', 'check', 'schema.mjs', 'protocol.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'store.mjs', 'browser-check.mjs']) await rm(`${dist}/${old}`, { recursive: true, force: true });
+  for (const old of ['ring', 'check', 'schema.mjs', 'protocol.mjs', 'refusal.mjs', 'wire.mjs', 'worker-wire.mjs', 'bridge-read.mjs', 'record.mjs', 'store.mjs', 'browser-check.mjs']) await rm(`${dist}/${old}`, { recursive: true, force: true });
   const sysroot = await run(['rustc', '--print', 'sysroot'], base);
   if (toolchain.nightly) for (const [path, component] of [['lib/rustlib/src/rust/library/Cargo.lock', 'rust-src'], ...(process.platform === 'darwin' ? [[`lib/rustlib/${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin/lib/libLLVM.dylib`, 'llvm-tools']] : [])]) {
     assert(await Bun.file(`${sysroot}/${path}`).exists(), `${toolchain.name} lacks ${component}; fix: rustup component add ${component} --toolchain ${toolchain.name}`);
@@ -366,11 +368,11 @@ export async function build(argv = process.argv) {
   await writeFile(`${dist}/names.json`, JSON.stringify(sidecar));
   const exports = WebAssembly.Module.exports(compilerModule).map(e => e.name);
   assertStoreLinks(game, exports, functionsOf(inspectWasm(compiler)).names);
-  const heard = assertHeard(game.name, sidecar, exports);
+  const heard = assertHeard(game.name, sidecar, exports), bridge = exports.includes('bridge_new');
   if (development) {
     const { names } = functionsOf(inspectWasm(compiler));
     assertOneCallDriver(names);
-    if (!heard) assertNoDeliveryQueue(game.name, names);
+    if (!heard && !exports.includes('messages_attach')) assertNoDeliveryQueue(game.name, names);
   }
   const named = await optimizeWasm(sourcePath, development, { check: bytes => assertCompilerLinks(bytes, { game, kind: toolchain.kind, sidecar, heard }) });
   const stripped = stripNames(named), module = await WebAssembly.compile(stripped);
@@ -388,7 +390,7 @@ export async function build(argv = process.argv) {
   }
 
   if (!development) assertNoNames(wasm, sidecar, game.namesHeld?.[toolchain.kind] ?? []);
-  const messages = protocolOf(JSON.parse(await readFile('game/web/messages.json', 'utf8')), heard ? ['sound'] : []);
+  const messages = protocolOf(JSON.parse(await readFile('game/web/messages.json', 'utf8')), [...(heard ? ['sound'] : []), ...(bridge ? ['bridge'] : [])]);
   const protocol = rows => `// Generated from messages.json.\nexport const messages = ${JSON.stringify(rows)};\n`;
   const tables = await Promise.all(refusalSources(game).map(async ([path, n]) => refusalTable(await readFile(path, 'utf8'), n)));
   const refusals = Object.assign({}, ...tables);
@@ -416,6 +418,14 @@ export async function build(argv = process.argv) {
   const checkModule = game.check?.module && `./${basename(game.check.module)}`;
   if (checkModule) baseSources[checkModule] = await readFile(join(game.dir, game.check.module), 'utf8');
   pageSeams(baseSources, game);
+  baseSources['./host.mjs'] = baseSources['./host.mjs'].replace('/* BRIDGE_IMPORTS */', bridge ? "import { encode, decode, encodedSize } from './wire.mjs'; import { publications, messagesIn, messagesOut, bridgeWire, actions } from './schema.mjs';" : '');
+  if (bridge) {
+    baseSources['./worker-wire.mjs'] = wireMode(baseSources['./wire.mjs'], false);
+    baseSources['./bridge-read.mjs'] = wireMode(baseSources['./wire.mjs'], true);
+    baseSources['./worker.mjs'] = baseSources['./worker.mjs'].replace("from './wire.mjs'", "from './worker-wire.mjs'");
+  }
+  baseSources['./worker.mjs'] = baseSources['./worker.mjs'].replace('/* BRIDGE_IMPORTS */', bridge ? "import { decode } from './bridge-read.mjs'; import { messagesIn } from './schema.mjs';" : '');
+  for (const id of ['./host.mjs', './worker.mjs', './wire.mjs']) baseSources[id] = baseSources[id].replace(/\bBRIDGE\b/g, String(bridge)).replace('function encode(value, shape, bytes)', bridge ? 'function encode(value, shape, bytes)' : 'function encode(value, shape)');
   // A game with pictures from files fetches its asset glue beside its page; another bundles none of it.
   if (game.assets) baseSources['./assets.mjs'] = await readFile('game/web/assets.mjs', 'utf8');
   for (const name of ['./host.mjs', './worker.mjs']) baseSources[name] = baseSources[name].replace(/\bASSETS\b/g, String(!!game.assets));
@@ -426,10 +436,11 @@ export async function build(argv = process.argv) {
   const files = ['fixture.wasm', 'index.html'];
   let prodSources = baseSources, prodHtml = html, sourceModules;
   if (development) {
+    if (seed.startsWith('publish-')) (await import('./tests/inject.mjs')).deliverySeed(baseSources, seed);
     await mkdir(`${dist}/ring/shared`, { recursive: true });
     await writeFile(`${dist}/index.html`, html);
     for (const [id, code] of Object.entries(baseSources)) { const rel = id.slice(2); await writeFile(`${dist}/${rel}`, marked(code)); files.push(rel); }
-    assertUnbundledDev(files, ['schema.mjs', 'protocol.mjs', 'host.mjs', 'worker.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'ring/ring.mjs', 'ring/command-reader.mjs', 'ring/reply-schema.mjs', 'ring/shared/replies.mjs', ...(game.store ? ['store.mjs'] : []), ...(heard ? soundFiles : []), ...(game.assets ? ['assets.mjs'] : [])]);
+    assertUnbundledDev(files, ['schema.mjs', 'protocol.mjs', 'host.mjs', 'worker.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'ring/ring.mjs', 'ring/command-reader.mjs', 'ring/reply-schema.mjs', 'ring/shared/replies.mjs', ...(bridge ? ['worker-wire.mjs', 'bridge-read.mjs'] : []), ...(game.store ? ['store.mjs'] : []), ...(heard ? soundFiles : []), ...(game.assets ? ['assets.mjs'] : [])]);
   } else {
     const hostExports = ['open'];
     prodSources = { ...baseSources, './ring/ring.mjs': stripRingFixture(baseSources['./ring/ring.mjs']) };
@@ -499,7 +510,7 @@ export async function build(argv = process.argv) {
     await writeFile(`${dist}/check/${probe}`, probes);
     const test = instrumented ? instrument(baseSources['./host.mjs'], baseSources['./worker.mjs'], seed, html) : probing(prodSources['./host.mjs'], baseSources['./worker.mjs'], prodHtml, checkModule);
     const checkProtocol = protocol({ ...messages, ...test.messages });
-    const shared = ['schema.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', ...(game.store ? ['store.mjs'] : []), ...(checkModule ? [checkModule.slice(2)] : [])];
+    const shared = ['schema.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', ...(bridge ? ['worker-wire.mjs', 'bridge-read.mjs'] : []), ...(game.store ? ['store.mjs'] : []), ...(checkModule ? [checkModule.slice(2)] : [])];
     // The check's sound chunks are emitted beside the check page and fetch the page's worklet and mixer.
     const checkSources = { ...prodSources, './check/host.mjs': test.host, './check/worker.mjs': test.worker, './check/protocol.mjs': checkProtocol, ...Object.fromEntries([...shared.map(name => [name, baseSources[`./${name}`]]), ...Object.entries(gated ? soundCheck(prodSources) : {})].map(([name, code]) => [`./check/${name}`, code])) };
     await writeFile(`${dist}/check/index.html`, test.html); await copyFile(`${dist}/refusals.json`, `${dist}/check/refusals.json`); await copyFile(`${dist}/names.json`, `${dist}/check/names.json`);

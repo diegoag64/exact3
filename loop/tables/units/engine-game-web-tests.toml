@@ -1,7 +1,7 @@
 check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-web -p exact-game-web-sound -p exact-game-web-sounding -p exact-game-audio-web"
-measured_ms = 795
-budget_ms = 1600
-readings_ms = [795, 694, 784, 766, 692]
+measured_ms = 832
+budget_ms = 1666
+readings_ms = [628, 685, 832, 714, 706]
 
 gate = true
 

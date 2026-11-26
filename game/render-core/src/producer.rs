@@ -5,18 +5,20 @@
 //! through this trait, and everything it emits reaches the device as commands the
 //! core wrote, after the core checked them against what the producer registered.
 
+pub use crate::batch::{Batch, Pass};
+pub(crate) use crate::batch::{CheckedBatch, TargetFilter};
 use crate::frame::ScheduledPass;
 use crate::pixel::{install_pixel, PixelConfig, PixelInit, UniformWrite};
 use crate::poses::{mix, Instances, Scope, ScopeKey};
 use crate::records::{Geometry, Record, Store};
+pub(crate) use crate::rows::{LookRow, Rows};
 use crate::view::ViewMath;
 use crate::RenderCounters;
 use exact_game_core::data::KeySet;
 use exact_game_core::math::Pose;
-use exact_game_core::{Look, LookChange, Looks, Owner, ViewId};
+use exact_game_core::{Look, Looks, Owner, ViewId};
 use exact_gpu_device::{AddressMode, Compare, Filter, Format, SamplerDesc, VertexFormat};
 use std::borrow::Cow;
-use std::ops::Range;
 
 /// A producer's one view-wide pixel grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +57,11 @@ pub trait Producer: 'static {
     #[doc(hidden)]
     fn view_moving(&self, _view: ViewId) -> bool {
         false
+    }
+    /// The last presented tick through which this producer wants this view's frames.
+    /// Called only after `Registrar::deadline`. `None` means no deadline; `Tick(u64::MAX)` keeps requesting frames.
+    fn until(&self, _view: ViewId) -> Option<exact_game_core::Tick> {
+        None
     }
     /// A view is gone (`Renderer::forget`): drops what is kept under it.
     fn forget_view(&mut self, _view: ViewId) {}
@@ -134,6 +141,8 @@ pub struct Pipeline {
     /// The attributes of the vertices it reads, at locations from zero. A batch
     /// draws it with geometry of this layout.
     pub layout: Vec<VertexFormat>,
+    /// A vertex-index-only stage that declares no vertex buffer.
+    pub procedural: bool,
     pub blend: Blend,
     /// Whether what it draws is written to depth as well as tested against it.
     pub depth_write: bool,
@@ -165,6 +174,7 @@ impl Pipeline {
             vertex: vertex.into(),
             fragment: None,
             layout: layout.to_vec(),
+            procedural: false,
             blend: Blend::Opaque,
             depth_write: true,
             samples: Vec::new(),
@@ -173,6 +183,13 @@ impl Pipeline {
             bias: (0, 0),
             back_to_front: false,
         }
+    }
+
+    /// Uses the vertex index alone, with no vertex buffer. Counted batches refuse
+    /// any attributes on this pipeline.
+    pub fn procedural(mut self) -> Self {
+        self.procedural = true;
+        self
     }
 
     /// Draws in each pass's blended phase, after every batch that is not, one
@@ -243,12 +260,21 @@ pub struct PipelineId(pub(crate) u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PayloadId {
     pub(crate) index: u32,
+    pub(crate) len: u32,
     pub(crate) owner: u32,
     pub(crate) renderer: u64,
     pub(crate) generation: u32,
 }
 
 impl PayloadId {
+    /// The number of contiguous payload records held by this allocation.
+    pub fn len(self) -> u32 {
+        self.len
+    }
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+
     /// Its index in the producer's payload buffer, at binding 0 of
     /// [`PRODUCER_GROUP`].
     pub fn index(self) -> u32 {
@@ -284,6 +310,8 @@ impl PoseRange {
     }
 }
 
+pub(crate) type Deadline = fn(&dyn Producer, ViewId) -> Option<exact_game_core::Tick>;
+
 /// What a producer registered.
 #[derive(Default)]
 pub(crate) struct Registered {
@@ -296,6 +324,7 @@ pub(crate) struct Registered {
     pub initial: Option<Box<crate::records::Payloads>>,
     pub arrival: bool,
     pub wants_poses: bool,
+    pub deadline: Option<Deadline>,
     pub pose_order: Option<fn(u64, &Pose) -> u64>,
     pub pose_order_y: bool,
     /// Each texture: its binding, its size, and its pixels as RGBA bytes.
@@ -380,6 +409,11 @@ impl Registrar<'_> {
     pub fn look<L: Look>(&mut self) {
         let name = std::any::type_name::<L>();
         self.registered.looks.push((L::ID, name));
+    }
+
+    /// Registers participation in frame deadlines through `Producer::until`.
+    pub fn deadline(&mut self) {
+        self.registered.deadline = Some(|producer, view| producer.until(view));
     }
 
     /// Requests changed owner poses as well as look changes at each sync.
@@ -663,9 +697,49 @@ impl Registrar<'_> {
     }
 }
 
+pub(crate) trait RestartCursor {
+    fn since(&self, lifetime: &exact_game_core::Lifetime) -> Option<u64>;
+    fn record(&mut self, lifetime: &exact_game_core::Lifetime, serial: u64);
+}
+#[derive(Default)]
+struct Cursor(Option<(exact_game_core::Lifetime, u64)>);
+impl RestartCursor for Cursor {
+    fn since(&self, lifetime: &exact_game_core::Lifetime) -> Option<u64> {
+        self.0
+            .as_ref()
+            .filter(|(life, _)| life == lifetime)
+            .map(|(_, serial)| *serial)
+    }
+    fn record(&mut self, lifetime: &exact_game_core::Lifetime, serial: u64) {
+        self.0 = Some((lifetime.clone(), serial));
+    }
+}
+#[derive(Clone, Copy)]
+pub(crate) struct WorldRestart<'a> {
+    pub looks: &'a Looks,
+    pub lifetime: &'a exact_game_core::Lifetime,
+    pub cursor: &'a std::cell::RefCell<Option<Box<dyn RestartCursor>>>,
+}
+impl WorldRestart<'_> {
+    fn read(&self) -> Option<exact_game_core::Restart> {
+        let since = self
+            .cursor
+            .borrow_mut()
+            .get_or_insert_with(|| Box::<Cursor>::default())
+            .since(self.lifetime);
+        self.looks.restart(since)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RestartRead<'a> {
+    pub world: Option<WorldRestart<'a>>,
+    pub since: Option<u64>,
+}
+
 /// The looks of one producer that changed since it last read them.
 ///
-/// It holds no world and yields only declared looks. An opted-in producer also
+/// It exposes only declared looks and scoped poses. An opted-in producer also
 /// receives its record owners' logical poses, retained per scope until consumed.
 /// Buffer rotation never changes the value returned by `pose`.
 pub struct Changes<'a> {
@@ -675,9 +749,11 @@ pub struct Changes<'a> {
     pub(crate) gone: bool,
     pub(crate) search: bool,
     pub(crate) moved: &'a [(Owner, Pose)],
-    pub(crate) pose: Option<&'a dyn Fn(&Owner) -> Pose>,
+    pub(crate) pose: Option<&'a PoseRead<'a>>,
     pub(crate) tick: exact_game_core::Tick,
+    pub(crate) previous_tick: Option<exact_game_core::Tick>,
     pub(crate) starts_over: bool,
+    pub(crate) restart: RestartRead<'a>,
 }
 
 impl<'a> Changes<'a> {
@@ -685,18 +761,35 @@ impl<'a> Changes<'a> {
     pub fn tick(&self) -> exact_game_core::Tick {
         self.tick
     }
+    /// The tick this scope's renderer read before this presentation, if any.
+    pub fn previous_tick(&self) -> Option<exact_game_core::Tick> {
+        self.previous_tick
+    }
     /// The presentation store was restored, loaded or otherwise rebuilt.
     pub fn starts_over(&self) -> bool {
         self.starts_over
+    }
+    /// The earliest restored tick since this read, or another history.
+    pub fn restart(&self) -> Option<exact_game_core::Restart> {
+        if self.gone {
+            return Some(exact_game_core::Restart::AnotherHistory);
+        }
+        let own = self.looks.restart(self.restart.since);
+        self.restart.world.and_then(|world| world.read()).or(own)
+    }
+    /// Entities whose pose broke since the preceding presentation.
+    pub fn breaks(&self) -> &[exact_game_core::Entity] {
+        self.looks.breaks()
     }
     /// Owners with records of this producer whose pose changed, once per owner.
     pub fn changed_poses(&self) -> impl Iterator<Item = (&Owner, &Pose)> {
         self.moved.iter().map(|(owner, pose)| (owner, pose))
     }
-    /// The current scoped pose; refuses use without opting in at registration.
+    /// Reads the current scoped pose lazily, including while creating the first
+    /// subscribed record. Reading does not subscribe to notifications.
     pub fn pose(&self, owner: &Owner) -> Pose {
         match self.pose {
-            Some(pose) => pose(owner),
+            Some(pose) => pose.get(owner),
             None => crate::refusal::pose_access(),
         }
     }
@@ -745,34 +838,41 @@ impl<'a> OrderedChange<'a> {
     }
 }
 
-/// A row a producer is given: a change, which reads its own row, or a key it was
-/// given before. A store that starts over yields each of its rows as a change,
-/// which the key gives way to, so a key left over is a row gone.
-#[derive(Clone, Copy)]
-pub(crate) enum LookRow<'a> {
-    Changed(LookChange<'a>),
-    Known(&'a Owner, u64),
+pub(crate) struct PoseRead<'a> {
+    pub state: &'a crate::renderer::PoseMap,
+    pub poses: &'a crate::poses::Generations,
+    pub world: Option<&'a exact_game_core::Read<'a>>,
+    pub looks: &'a Looks,
+    pub gone: bool,
+    pub cached: bool,
+    pub stale_owner: bool,
+    #[cfg(debug_assertions)]
+    pub stale: &'a [(u32, Pose)],
 }
-
-impl<'a> LookRow<'a> {
-    pub(crate) fn key(&self) -> (&'a Owner, u64) {
-        match *self {
-            LookRow::Changed(change) => (change.owner(), change.look()),
-            LookRow::Known(owner, look) => (owner, look),
-        }
-    }
-    /// Orders a change ahead of a key that names the same row.
-    pub(crate) fn order(&self) -> ((&'a Owner, u64), bool) {
-        (self.key(), matches!(self, LookRow::Known(..)))
-    }
-    /// `search` is the seed `SearchChangedLook`: a change found by its key.
-    fn value<L: Look>(&self, looks: &'a Looks, search: bool) -> Option<&'a L> {
-        match *self {
-            LookRow::Changed(c) if cfg!(debug_assertions) && search => {
-                Some(looks.row(c.owner())?.0)
+impl PoseRead<'_> {
+    pub fn get(&self, owner: &Owner) -> Pose {
+        match owner {
+            Owner::Entity(e)
+                if !self.stale_owner && !self.world.is_some_and(|world| world.alive(*e)) =>
+            {
+                Pose::IDENTITY
             }
-            LookRow::Changed(change) => Some(change.value::<L>()?.0),
-            LookRow::Known(..) => None,
+            Owner::Entity(e) => {
+                #[cfg(debug_assertions)]
+                if let Some((_, pose)) = self.stale.iter().find(|s| s.0 == e.index) {
+                    return *pose;
+                }
+                if self.cached || self.state.used(e.index) {
+                    self.state.get(e.index)
+                } else {
+                    self.poses.latest(e.index)
+                }
+            }
+            Owner::Instance { .. } => self
+                .looks
+                .row::<crate::looks::Place>(owner)
+                .filter(|_| !self.gone)
+                .map_or(Pose::IDENTITY, |(place, _)| place.0),
         }
     }
 }
@@ -795,7 +895,7 @@ impl<'a> LookRow<'a> {
 /// let draw = Draw::new(0).words([7, 0]);
 /// assert_eq!((draw.words, draw.payload), ([7, 0], None));
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct Draw {
     /// As [`Record::sort`]. `u64::MAX` is not a key.
@@ -810,7 +910,37 @@ pub struct Draw {
     pub clip: u32,
     /// Whether this record uses the registered pose order rule.
     pub ordered_by_pose: bool,
+    /// Whether this record asks for pose notifications; [`Draw::told_pose`] alone sets it.
+    pub(crate) told_pose: bool,
+    pub(crate) install: Option<fn(&mut Store)>,
+    /// Repetitions through the counted pipeline, or none; [`Draw::count`] alone sets it.
+    pub(crate) count: Option<u32>,
 }
+
+impl PartialEq for Draw {
+    fn eq(&self, other: &Self) -> bool {
+        (
+            self.sort,
+            self.payload,
+            self.words,
+            self.poses,
+            self.clip,
+            self.ordered_by_pose,
+            self.told_pose,
+            self.count,
+        ) == (
+            other.sort,
+            other.payload,
+            other.words,
+            other.poses,
+            other.clip,
+            other.ordered_by_pose,
+            other.told_pose,
+            other.count,
+        )
+    }
+}
+impl Eq for Draw {}
 
 impl Draw {
     /// A record drawn in the order of `sort`, with no payload, zero words, no
@@ -823,7 +953,26 @@ impl Draw {
             poses: None,
             clip: 0,
             ordered_by_pose: false,
+            told_pose: false,
+            install: None,
+            count: None,
         }
+    }
+
+    /// Requests pose notifications for this record's owner alone.
+    pub fn told_pose(mut self) -> Draw {
+        self.told_pose = true;
+        self.install = Some(crate::records::install_seams);
+        self
+    }
+
+    /// Draws `n` repetitions through the batch's counted pipeline. Zero is legal:
+    /// a stream with nothing alive keeps its record and draws no vertices.
+    /// Zero draws no vertices; a product past `u32::MAX` is refused by the pass.
+    pub fn count(mut self, n: u32) -> Draw {
+        self.count = Some(n);
+        self.install = Some(crate::records::install_seams);
+        self
     }
 
     /// Subscribes this record alone to the registered pose order rule.
@@ -951,6 +1100,40 @@ impl Records<'_> {
         payload
     }
 
+    /// Allocates the lowest run of `len` contiguous, zeroed payload records.
+    /// Refuses zero length or a producer that declared no payload size.
+    pub fn payloads(&mut self, len: u32) -> PayloadId {
+        if len == 0 || self.payload == 0 {
+            crate::refusal::payload_run();
+        }
+        let run = self.store.payloads.allocate(len, self.owner, self.renderer);
+        self.counters.bytes_uploaded +=
+            self.store
+                .payloads
+                .mirror
+                .write_run(run.index, len, |dst| dst.fill(0));
+        self.counters.payloads_written += u64::from(len);
+        #[cfg(debug_assertions)]
+        {
+            self.counters.payloads_live += 1;
+        }
+        run
+    }
+
+    /// Writes one record of a held run; refuses an offset outside it.
+    pub fn payload_at(&mut self, run: PayloadId, at: u32, bytes: &[u8]) {
+        self.sized(bytes);
+        self.held(run);
+        if at >= run.len {
+            crate::refusal::payload_offset(at, run.len);
+        }
+        self.counters.bytes_uploaded += self.store.payloads.mirror.set(run.index + at, bytes);
+        self.counters.payloads_written += 1;
+        if let Some(users) = self.store.payloads.named(run) {
+            self.shared.extend(users.keys());
+        }
+    }
+
     /// Rewrites a payload record: every record that names it is drawn with it,
     /// in every view.
     ///
@@ -966,7 +1149,7 @@ impl Records<'_> {
         }
     }
 
-    /// Frees a payload record, once the records that named it are removed or
+    /// Frees a whole payload allocation, once the records that named it are removed or
     /// name another.
     ///
     /// # Panics
@@ -1104,194 +1287,6 @@ impl Records<'_> {
     }
 }
 
-/// One draw of a pass: a range of a geometry, drawn once for each record of a
-/// span, through a pipeline. It is made by [`Batch::new`] and its methods.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Batch {
-    pub pipeline: PipelineId,
-    pub geometry: GeometryId,
-    /// The first index and how many, or vertices of a geometry with no indices.
-    /// `None`: all of them.
-    pub range: Option<(u32, u32)>,
-    /// Added to each index, or the first vertex of a geometry with no indices.
-    pub base_vertex: i32,
-    /// The records drawn: those whose sort keys are in this range, which are
-    /// together in the draw order.
-    pub keys: Range<u64>,
-}
-
-impl Batch {
-    /// The whole of a geometry, once for every record.
-    pub fn new(pipeline: PipelineId, geometry: GeometryId) -> Batch {
-        Batch {
-            pipeline,
-            geometry,
-            range: None,
-            base_vertex: 0,
-            keys: 0..u64::MAX,
-        }
-    }
-
-    pub fn range(mut self, first: u32, count: u32) -> Batch {
-        self.range = Some((first, count));
-        self
-    }
-
-    pub fn base_vertex(mut self, base: i32) -> Batch {
-        self.base_vertex = base;
-        self
-    }
-
-    pub fn keys(mut self, keys: Range<u64>) -> Batch {
-        self.keys = keys;
-        self
-    }
-}
-
-pub(crate) type TargetFilter = fn(&Registered, u32, &ScheduledPass) -> Option<u32>;
-
-pub(crate) struct CheckedBatch {
-    pub pipeline: u32,
-    pub geometry: u32,
-    pub indexed: bool,
-    pub range: (u32, u32, i32),
-    pub spans: Vec<(u32, u32)>,
-    pub scope: Scope,
-    /// Drawn in the blended phase, not with the batches that are not.
-    pub deferred: bool,
-}
-
-/// One pass, as one producer draws into it.
-///
-/// It draws batches of the producer's own records and issues nothing else: no
-/// device command is reachable through it, and the core checks each batch against
-/// what the producer registered before it writes a command.
-pub struct Pass<'a> {
-    pub(crate) filter: Option<TargetFilter>,
-    pub(crate) collected: Option<&'a mut Vec<CheckedBatch>>,
-    pub(crate) store: &'a Store,
-    pub(crate) scope: Scope,
-    pub(crate) registered: &'a Registered,
-    /// The pass of the schedule this is.
-    pub(crate) pass: &'a ScheduledPass,
-    pub(crate) validate_reads: bool,
-    pub(crate) unchecked: bool,
-    pub(crate) draws: &'a mut u64,
-}
-
-impl Pass<'_> {
-    /// The name the schedule gave the pass: a producer that is drawn in several
-    /// tells them apart by it.
-    pub fn name(&self) -> &'static str {
-        self.pass.name
-    }
-
-    /// What the pass draws into.
-    pub fn target(&self) -> crate::PassTarget {
-        self.pass.target
-    }
-
-    /// This full-screen pass's effect ordinal, when it is a post pass.
-    pub fn post(&self) -> Option<u32> {
-        self.pass.post
-    }
-
-    /// Whether the pass reads the named target.
-    pub fn reads(&self, name: &str) -> bool {
-        self.pass.reads.contains(&name)
-    }
-
-    /// How many of the producer's records this call draws: the world's, or the
-    /// view's overlay.
-    pub fn records(&self) -> u32 {
-        self.store.len(self.scope)
-    }
-
-    /// The view whose records this call draws; `None` for world records.
-    pub fn view(&self) -> Option<exact_game_core::ViewId> {
-        self.scope
-    }
-
-    /// Draws a batch: one device draw for each chunk of the order its records
-    /// are in. The shader finds an instance's record with `exact_record`.
-    ///
-    /// # Panics
-    /// When the pipeline is not of the pass's role, the geometry is not of the
-    /// pipeline's layout, the range or the base vertex reaches past the geometry,
-    /// or the pipeline samples a texture the pass does not declare it reads.
-    /// Reporting counts draws without validating texture bindings.
-    pub fn draw(&mut self, mut batch: Batch) {
-        let (name, pass) = (self.registered.name, self.pass.name);
-        if !self.unchecked && batch.geometry.2 != self.registered.renderer {
-            crate::refusal::batch_renderer(name, pass);
-        }
-        let pipeline = self.registered.pipelines.get(batch.pipeline.0 as usize);
-        let geometry = self
-            .registered
-            .geometry
-            .get(batch.geometry.0 as usize)
-            .filter(|_| batch.geometry.1 == self.registered.owner);
-        let (Some(_), Some(geometry)) = (pipeline, geometry) else {
-            crate::refusal::batch_unregistered(name, pass);
-        };
-        if let Some(filter) = self.filter {
-            let Some(pipeline) = filter(self.registered, batch.pipeline.0, self.pass) else {
-                return;
-            };
-            batch.pipeline = PipelineId(pipeline);
-        }
-        let pipeline = &self.registered.pipelines[batch.pipeline.0 as usize];
-        if pipeline.role != self.pass.role {
-            crate::refusal::batch_role(
-                name,
-                pass,
-                crate::refusal::role_name(pipeline.role),
-                crate::refusal::role_name(self.pass.role),
-            );
-        }
-        if pipeline.layout != geometry.layout {
-            crate::refusal::batch_layout(
-                name,
-                pass,
-                crate::refusal::VertexFormats(&geometry.layout),
-                crate::refusal::VertexFormats(&pipeline.layout),
-            );
-        }
-        let (first, count) = batch.range.unwrap_or((0, geometry.len()));
-        let indexed = geometry.indices.is_some();
-        let end = first.checked_add(count);
-        let inside = end.is_some_and(|end| end <= geometry.len());
-        let (lowest, highest) = match inside && count > 0 {
-            true => geometry.reach(first, count),
-            false => (0, 0),
-        };
-        let vertices = geometry.vertices.len() as i64;
-        let base = batch.base_vertex as i64;
-        if !(inside && lowest as i64 + base >= 0 && (highest as i64 + base) < vertices) {
-            crate::refusal::batch_range(name, pass, count, first, base, geometry.len(), vertices);
-        }
-        for (_, texture, _) in &pipeline.samples {
-            if self.validate_reads && !self.pass.reads.contains(texture) {
-                crate::refusal::batch_sample(name, pass, texture);
-            }
-        }
-        let spans = self.store.spans(self.scope, &batch.keys);
-        *self.draws += spans.len() as u64;
-        if let Some(collected) = &mut self.collected {
-            collected.push(CheckedBatch {
-                pipeline: batch.pipeline.0,
-                geometry: batch.geometry.0,
-                indexed,
-                range: (first, count, batch.base_vertex),
-                spans,
-                scope: self.scope,
-                deferred: pipeline.back_to_front,
-            });
-        }
-    }
-}
-
 /// A frame of a lit view, as [`Producer::fit`] is given it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -1408,12 +1403,22 @@ pub struct Reported<'a> {
     pub(crate) scope: Scope,
     pub(crate) pair: &'a dyn Fn(u32) -> (Pose, Pose),
     pub(crate) phase: f32,
+    pub(crate) tick: exact_game_core::Tick,
     pub(crate) producer: &'static str,
     pub(crate) seen: &'a mut Vec<Seen>,
     pub(crate) effects: &'a mut Vec<crate::EffectReport>,
 }
 
 impl Reported<'_> {
+    /// The displayed whole tick, before the presented one, at this report's phase.
+    pub fn tick(&self) -> exact_game_core::Tick {
+        self.tick
+    }
+    /// The fraction between the displayed tick and the presented one.
+    pub fn phase(&self) -> f32 {
+        self.phase
+    }
+
     /// Reports every effect record in draw order.
     pub fn each_effect(
         &mut self,

@@ -2,7 +2,9 @@
 //! refusal codes, the wasm panic receipt and the one session an instance admits.
 //! The world, its renderer, its views and its clock are the session's.
 #![deny(unsafe_code)]
+mod bridge;
 mod exports;
+pub use bridge::{bridge_holding, bridge_messages, Bridge, HostRecord};
 #[cfg(any(target_arch = "wasm32", test))]
 #[doc(hidden)]
 pub mod panic;

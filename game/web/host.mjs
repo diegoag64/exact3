@@ -1,4 +1,5 @@
 import { record } from './record.mjs';
+/* BRIDGE_IMPORTS */
 /** Owns page input and size; all world and device work belongs to the worker. */
 export async function open(canvas, options = {}) {
   MARKS && performance.mark('start.open');
@@ -8,21 +9,40 @@ export async function open(canvas, options = {}) {
   let worker = early?.worker; if (early) delete early.worker;
   if (worker?.url !== url) { worker?.terminate(); worker = new Worker(url, { type: 'module' }); }
   const pending = new Map(), held = new Set(), contacts = new Map(), abort = new AbortController();
+  const buttons = BRIDGE && new Set();
+  const sends = BRIDGE && new Map();
   PAGE_KEYS_SETUP
   let sequence = 0, failed = false, facts, media;
   const request = (type, data = {}, transfer = []) => new Promise((resolve, reject) => {
     const id = ++sequence, message = record(type, { id, ...data });
-    pending.set(id, { resolve, reject }); worker.postMessage(message, transfer);
+    pending.set(id, { resolve, reject, ...(BRIDGE ? { type, message: data.kind?.name === 'Message' } : {}) }); worker.postMessage(message, transfer);
   });
-  const failure = reason => {
+  const failure = BRIDGE ? (reason, acknowledge) => {
+    try { for (const p of pending.values()) p.reject(Error(reason)); pending.clear(); }
+    finally { acknowledge?.(); }
+    if (!failed) { failed = true; options.onError?.(reason); }
+  } : reason => {
     if (!failed) { failed = true; options.onError?.(reason); }
     for (const p of pending.values()) p.reject(Error(reason)); pending.clear();
   };
   worker.onmessage = ({ data }) => {
     try { data = record(data.type, data); } catch (error) { failure(String(error)); return; }
+    if (BRIDGE && data.type === 'inputTaken') { for (const id of sends.keys()) if (id <= data.through) sends.delete(id); return; }
+    if (BRIDGE && data.type === 'published') {
+      try {
+        for (const row of decode(Uint8Array.from(data.bytes), bridgeWire)) {
+          if (row.kind === 2) { options.onError?.(`lost ${decode(Uint8Array.from(row.payload), 'U64')} message deliveries; fix: read messages every frame`); continue; }
+          const shapes = row.kind === 1 ? messagesOut : publications, callback = row.kind === 1 ? options.onMessage : options.onPublish;
+          if (!Object.hasOwn(shapes, row.name)) throw Error(`unknown ${row.name}; fix: export its shape`);
+          callback?.(row.name, row.kind === 3 ? null : decode(Uint8Array.from(row.payload), shapes[row.name]));
+        }
+      } catch (error) { return failure(String(error), () => request('publishedAck').catch(failure)); }
+      return request('publishedAck').catch(failure);
+    }
     if (data.type === 'failure') failure(data.error);
     const p = pending.get(data.id); if (!p) return;
     pending.delete(data.id); if (data.error) p.reject(Error(data.error)); else p.resolve(data.result);
+    if (BRIDGE && data.error && p.message) options.onError?.(data.error);
   };
   // The page reports a worker's error once, here: the browser's own report of it is prevented.
   worker.onerror = event => { event.preventDefault(); failure(`${event.message}; fix: reload the game`); };
@@ -33,16 +53,17 @@ export async function open(canvas, options = {}) {
   if (SOUND && !gate.gestured) for (const name of ['pointerdown', 'keydown']) window.addEventListener(name, () => (served.abort(), gate.gestured = true, gate.wake?.()), { signal: AbortSignal.any([abort.signal, served.signal]) });
   const postInput = kind => request('input', { kind }).catch(failure);
   const cancel = id => { const pointer = contacts.get(id); if (!pointer) return; contacts.delete(id); postInput({ name: 'Pointer', 0: { ...pointer, phase: { name: 'Cancel' } } }); };
-  const release = () => { for (const id of contacts.keys()) cancel(id); for (const action of new Set([...held].map(code => keys[code]))) postInput({ name: 'Released', 0: action }); held.clear(); };
-  listen(canvas, 'keydown', event => {
+  const release = () => { for (const id of contacts.keys()) cancel(id); for (const action of new Set(BRIDGE ? [...held].map(code => keys[code]).concat([...buttons]) : [...held].map(code => keys[code]))) postInput({ name: 'Released', 0: action }); held.clear(); BRIDGE && buttons.clear(); };
+  listen(BRIDGE ? options.keyTarget ?? canvas : canvas, 'keydown', event => {
+    if (BRIDGE && (event.target.isContentEditable || event.target.closest?.('input, textarea'))) return;
     const action = keys[event.code]; if (!action) return; event.preventDefault();
-    if (!held.has(event.code)) { const already = [...held].some(code => keys[code] === action); held.add(event.code); if (!already) postInput({ name: 'Pressed', 0: action }); }
+    if (!held.has(event.code)) { const already = [...held].some(code => keys[code] === action); held.add(event.code); if (BRIDGE) { if (buttons.has(action)) return; } if (!already) postInput({ name: 'Pressed', 0: action }); }
   });
-  listen(canvas, 'keyup', event => {
+  listen(BRIDGE ? options.keyTarget ?? canvas : canvas, 'keyup', event => {
     const action = keys[event.code]; if (!action || !held.delete(event.code)) return; event.preventDefault();
-    if (![...held].some(code => keys[code] === action)) postInput({ name: 'Released', 0: action });
+    if (![...held].some(code => keys[code] === action) && (!BRIDGE || !buttons.has(action))) postInput({ name: 'Released', 0: action });
   });
-  listen(canvas, 'blur', release); listen(window, 'blur', release);
+  if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusout', event => { if (!(options.keyTarget ?? canvas).contains(event.relatedTarget)) release(); }); else listen(canvas, 'blur', release); listen(window, 'blur', release);
   listen(canvas, 'lostpointercapture', e => cancel(e.pointerId));
   for (const [event, phase] of [['pointerdown', 'Down'], ['pointermove', 'Move'], ['pointerup', 'Up'], ['pointercancel', 'Cancel']]) listen(canvas, event, e => {
     if (event === 'pointerdown') { canvas.focus(); canvas.setPointerCapture(e.pointerId); }
@@ -57,6 +78,7 @@ export async function open(canvas, options = {}) {
   const size = () => { const box = canvas.getBoundingClientRect(); return { width: box.width, height: box.height, ratio: devicePixelRatio }; };
   facts = size(); const offscreen = canvas.transferControlToOffscreen();
   const { onError: _, ...workerOptions } = options;
+  if (BRIDGE) { delete workerOptions.onPublish; delete workerOptions.onMessage; delete workerOptions.keyTarget; workerOptions.bridge = [!!options.onPublish, !!options.onMessage]; }
   /* PAGE_STORE_OPTIONS */
   const starting = request('start', { canvas: offscreen, facts, options: workerOptions }, [offscreen]);
   // An error before the page took the worker was kept by the script that started it.
@@ -81,7 +103,26 @@ export async function open(canvas, options = {}) {
   }; ratioChanged();
   listen(document, 'visibilitychange', () => { if (document.hidden) release(); request('suspend', { value: document.hidden }).catch(failure); });
   if (document.hidden) await request('suspend', { value: true });
+  const action = BRIDGE && ((name, down) => {
+    if (!actions.includes(name)) throw Error(`unknown action ${name}; fix: declare the action in the schema`);
+    const changed = down ? !buttons.has(name) && buttons.add(name) : buttons.delete(name);
+    return !changed || [...held].some(c => keys[c] === name) ? Promise.resolve() : request('input', { kind: { name: down ? 'Pressed' : 'Released', 0: name } });
+  });
   return {
+    ...(BRIDGE ? {
+      press: name => action(name, true), release: name => action(name, false),
+      send: (topic, value) => {
+        let payload, size; const id = sequence + 1;
+        try {
+          if (sends.size >= 64) throw Error('64 messages wait for a tick; fix: wait for a tick');
+          if (!Object.hasOwn(messagesIn, topic)) throw Error('declare its shape');
+          size = encodedSize(value, messagesIn[topic], 65536 - [...sends.values()].reduce((a, b) => a + b, 0));
+          payload = [...encode(value, messagesIn[topic])];
+        } catch (error) { throw Error(`${topic}: ${error.message}; fix: use the declared message shape`); }
+        sends.set(id, size);
+        return request('input', { kind: { name: 'Message', 0: { topic, payload } } }).catch(error => { sends.delete(id); throw error; });
+      },
+    } : {}),
     firstFrame: performance.now(),
     advance: n => request('advance', { n }), draw: phase => request('draw', { phase }),
     clock: value => { SOUND && sound?.then(s => s?.clock(value === 'held')); return request('clock', { value }); },

@@ -5,7 +5,8 @@
       {"bytes": 1010, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
       {"bytes": 1246, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 1854, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
-      {"bytes": 1665, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"}
+      {"bytes": 1665, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
+      {"bytes": 925, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
     ]
   },
   "stable": {
@@ -14,7 +15,8 @@
       {"bytes": 1125, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
       {"bytes": 1362, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 2040, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
-      {"bytes": 1495, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"}
+      {"bytes": 1495, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
+      {"bytes": 922, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
     ]
   },
   "lantern-field": {
@@ -25,7 +27,8 @@
       {"bytes": 980, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
       {"bytes": 1671, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 1622, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
-      {"bytes": 995, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"}
+      {"bytes": 995, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
+      {"bytes": 981, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
     ]
   },
   "lantern-field-stable": {
@@ -37,7 +40,8 @@
       {"bytes": 567, "for": "the sun's shadows and blended panes: a record store's revision and a forgotten view heard by every producer"},
       {"bytes": 989, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 1395, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
-      {"bytes": 1390, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"}
+      {"bytes": 1390, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
+      {"bytes": 810, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
     ]
   },
   "sounding-nightly": {
@@ -47,7 +51,8 @@
       {"bytes": 1168, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 1825, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
       {"bytes": 2068, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
-      {"bytes": 620, "for": "a sound placed in the world and a listener found from the pose marks, as landed"}
+      {"bytes": 620, "for": "a sound placed in the world and a listener found from the pose marks, as landed"},
+      {"bytes": 788, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
     ]
   },
   "sounding-stable": {
@@ -57,7 +62,8 @@
       {"bytes": 1407, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 1833, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
       {"bytes": 2099, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
-      {"bytes": 516, "for": "a window host that paces by its monitor and saves whole, and the particles crate"}
+      {"bytes": 516, "for": "a window host that paces by its monitor and saves whole, and the particles crate"},
+      {"bytes": 786, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
     ]
   },
   "belfry-nightly": {
@@ -70,7 +76,8 @@
       {"bytes": 774, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 2246, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
       {"bytes": 1446, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
-      {"bytes": 611, "for": "a sound placed in the world and a listener found from the pose marks, as landed"}
+      {"bytes": 611, "for": "a sound placed in the world and a listener found from the pose marks, as landed"},
+      {"bytes": 746, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
     ]
   },
   "belfry-stable": {
@@ -82,7 +89,8 @@
       {"bytes": 1557, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 1815, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
       {"bytes": 1572, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
-      {"bytes": 786, "for": "where a sound is heard and on which clock, and a heightfield that states its version"}
+      {"bytes": 786, "for": "where a sound is heard and on which clock, and a heightfield that states its version"},
+      {"bytes": 936, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
     ]
   },
   "drift-kept-nightly": {
@@ -91,7 +99,8 @@
       {"bytes": 1236, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
       {"bytes": 1201, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 1870, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
-      {"bytes": 1578, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"}
+      {"bytes": 1578, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
+      {"bytes": 977, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
     ]
   },
   "drift-kept-stable": {
@@ -100,7 +109,8 @@
       {"bytes": 1317, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
       {"bytes": 1229, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 2069, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
-      {"bytes": 1654, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"}
+      {"bytes": 1654, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
+      {"bytes": 841, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
     ]
   },
   "sounding-kept-nightly": {
@@ -109,7 +119,8 @@
       {"bytes": 1231, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
       {"bytes": 1131, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 1900, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
-      {"bytes": 2075, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"}
+      {"bytes": 2075, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
+      {"bytes": 1354, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
     ]
   },
   "sounding-kept-stable": {
@@ -118,7 +129,22 @@
       {"bytes": 1228, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
       {"bytes": 1492, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 1956, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
-      {"bytes": 2119, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"}
+      {"bytes": 2119, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
+      {"bytes": 1116, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
+    ]
+  },
+  "host-count-nightly": {
+    "total": 150337,
+    "grow": [
+      {"bytes": 5670, "for": "a world's publications and a page's controls"},
+      {"bytes": 527, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
+    ]
+  },
+  "host-count-stable": {
+    "total": 171195,
+    "grow": [
+      {"bytes": 5536, "for": "a world's publications and a page's controls"},
+      {"bytes": 550, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"}
     ]
   }
 }

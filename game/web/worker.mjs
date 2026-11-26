@@ -4,10 +4,18 @@ import { decodeReplies } from './ring/shared/replies.mjs';
 import { decodeReport, encode } from './wire.mjs';
 import { record } from './record.mjs';
 import { input, argumentsShape, tickRate, seed } from './schema.mjs';
+/* BRIDGE_IMPORTS */
 
 export function serve() {
 let wasm, pointer, device, submitFrame, raw, refusals, names, startRefusal, held = true, suspended = false, failed = false;
 let callback, submission = 0n, heard;
+let bridge, bridgeBusy = false, inputCount = 0, inputBytes = 0, inputThrough = { id: 0, at: 0n };
+const publish = () => {
+  if (!BRIDGE || !bridge || bridgeBusy) return;
+  invoke('bridge_take', bridge); const bytes = [...output()];
+  if (bytes.length > 4) { bridgeBusy = true; postMessage(record('published', { bytes })); }
+};
+const levels = BRIDGE && new Set();
 let chain = Promise.resolve();
 // A device is asked for as the worker loads, while the page sends `start`; the first start takes it.
 const ask = async allowFallback => {
@@ -49,6 +57,7 @@ const invoke = (name, ...args) => {
   if (failed || wasm.panicked(pointer)) throw poisoned();
   try { if (wasm[name](pointer, ...args) !== 0) throw refused(); }
   catch (error) { if (wasm.panicked(pointer)) throw poisoned(); throw error; }
+  if (BRIDGE && ['load', 'restore', 'rewind'].includes(name)) reconcile();
 };
 const read = name => { invoke(name); return JSON.parse(new TextDecoder().decode(output())); };
 const state = () => { const s = read('state'); if (s.game.x_bits !== undefined) { const b = new ArrayBuffer(4), v = new DataView(b); v.setUint32(0, s.game.x_bits, true); s.game.x = v.getFloat32(0, true); delete s.game.x_bits; } return { ...s, ...s.game }; };
@@ -57,6 +66,13 @@ const put = bytes => {
   const ptr = wasm.allocate(pointer, bytes.length); if (!ptr) throw refused();
   new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
 };
+// Last admitted page levels survive world resets; keys and buttons share these edges.
+const reconcile = BRIDGE && (() => {
+  invoke('bridge_holding'); const world = decode(output(), { seq: input }), saved = new Set();
+  if (inputCount) postMessage(record('inputTaken', { through: inputThrough.id })); inputCount = inputBytes = 0; inputThrough.at = 0n;
+  for (const event of world) { const kind = event.kind; if (event.player === 0) { if (kind.name === 'Pressed') saved.add(kind[0]); if (kind.name === 'Released') saved.delete(kind[0]); } if (kind.name === 'Message') { inputCount++; inputBytes += kind[0].payload.length; inputThrough.at = event.at > inputThrough.at ? event.at : inputThrough.at; } }
+  for (const name of new Set([...saved, ...levels])) if (saved.has(name) !== levels.has(name)) { put(encode({ at: wasm.next_tick(pointer), player: 0, kind: { name: levels.has(name) ? 'Pressed' : 'Released', 0: name } }, input)); invoke('input'); }
+});
 const stopCallback = () => { if (callback !== undefined) cancelAnimationFrame(callback); callback = undefined; };
 const fail = async error => {
   if (failed) return; failed = true; stopCallback();
@@ -75,7 +91,7 @@ const drain = async () => {
   }
   return true;
 };
-const ran = n => { SOUND && heard?.take(); };
+const ran = n => { SOUND && heard?.take(); if (BRIDGE && n && inputCount && wasm.next_tick(pointer) > inputThrough.at) { postMessage(record('inputTaken', { through: inputThrough.id })); inputCount = inputBytes = 0; } };
 const pixels = () => { const o = output(), v = new DataView(o.buffer, o.byteOffset, 8); return [v.getUint32(0, true), v.getUint32(4, true)]; };
 const advance = n => { invoke('advance', BigInt(n)); ran(n); };
 const turn = () => { const o = output(), v = new DataView(o.buffer, o.byteOffset, o.byteLength); return { draw: o[0] & 1, rest: o[0] & 2, phase: v.getFloat32(1, true), ticks: v.getUint32(5, true) }; };
@@ -83,6 +99,7 @@ async function draw(phase, inspect = true) {
   submitFrame(++submission, 0, phase);
   const digest = inspect ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', recordedFrame(output(), wasm.output_arena_len(pointer))))].map(b => b.toString(16).padStart(2, '0')).join('') : null;
   if (!await drain()) return;
+  BRIDGE && publish();
   if (!inspect) return;
   invoke('report', 0, phase); const report = decodeReport(output()), s = state();
   return { digest, report, hash: s.hash, state: s };
@@ -97,6 +114,7 @@ async function live(now) {
   invoke('live', now); const turned = turn();
   if (turned.ticks) ran(turned.ticks);
   if (turned.draw) await draw(turned.phase, false);
+  else if (BRIDGE) publish();
   if (!turned.rest) schedule();
 }
 const wake = () => { invoke('clock', 2); schedule(); };
@@ -140,6 +158,7 @@ async function dispatch(data) {
       if (ASSETS) await assets.make({ wasm, pointer, put, invoke, output, device, decodeReplies }, bytes); else { put(bytes); invoke('make'); }
       /* PAGE_STORE_RESTORE */
       if (SOUND) heard = (await import('./sound-worker.mjs')).worker(wasm, pointer, tickRate);
+      if (BRIDGE && options.bridge?.some(Boolean)) { bridge = wasm.bridge_new(pointer, options.bridge[0]); if (options.bridge[1]) invoke('messages_attach', bridge); }
       MARKS && performance.mark('start.made');
       invoke('attach', 0, facts.width, facts.height, facts.ratio); [canvas.width, canvas.height] = pixels();
       // A page shows no frame before the device holds its pictures of `start` (LLP 1183.006 B7).
@@ -150,7 +169,8 @@ async function dispatch(data) {
       return { ...state(), ...(ASSETS ? { first: shown.digest, uploads: shown.uploads } : {}), ...(startRefusal ? { storeError: String(await describe(startRefusal)) } : {}), ...(SOUND ? { sound: true } : {}) };
     }
     case 'input':
-      put(encode({ at: wasm.next_tick(pointer), player: 0, kind: data.kind }, input)); invoke('input'); schedule(); return;
+      if (BRIDGE && data.kind.name === 'Message') { const { topic, payload } = data.kind[0]; try { if (!Object.hasOwn(messagesIn, topic) || !Array.isArray(payload)) throw Error('declare its shape'); if (inputCount >= 64 || inputBytes + payload.length > 65536) throw Error('64 messages or 64 KiB wait for a tick'); decode(Uint8Array.from(payload), messagesIn[topic]); } catch (e) { throw Error(`${topic}: ${e.message}; fix: use the declared shape and wait for a tick`); } }
+      put(encode({ at: wasm.next_tick(pointer), player: 0, kind: data.kind }, input)); invoke('input'); if (BRIDGE) { if (data.kind.name === 'Pressed') levels.add(data.kind[0]); if (data.kind.name === 'Released') levels.delete(data.kind[0]); } if (BRIDGE && data.kind.name === 'Message') { inputCount++; inputBytes += data.kind[0].payload.length; inputThrough = { id: data.id, at: inputThrough.at > wasm.next_tick(pointer) ? inputThrough.at : wasm.next_tick(pointer) }; } schedule(); return;
     case 'advance':
       if (suspended) throw Error('session suspended; fix: resume before advancing');
       if (!held) throw Error('clock live; fix: hold it before explicit advance');
@@ -167,11 +187,11 @@ async function dispatch(data) {
     case 'suspend': stopCallback(); suspended = data.value; device.hold(held || suspended); invoke('clock', 3); if (!suspended) schedule(); return state();
     case 'state': return state();
     case 'save': invoke('save'); return [...output()];
-    case 'load': put(Uint8Array.from(data.bytes)); invoke('load'); SOUND && heard?.take(); wake(); return state();
+    case 'load': put(Uint8Array.from(data.bytes)); invoke('load'); SOUND && heard?.take(); if (BRIDGE) await draw(1, false); wake(); return state();
     case 'barrier': return;
     case 'stop': stopCallback(); device.free(); wasm.session_free(pointer); return;
     // Test message seam.
-    default: if (SOUND && data.type === 'sound') return heard.message(data.value); throw Error('unknown message; fix: use the host control surface');
+    default: if (BRIDGE && data.type === 'publishedAck') { bridgeBusy = false; publish(); return; } if (SOUND && data.type === 'sound') return heard.message(data.value); throw Error('unknown message; fix: use the host control surface');
   }
 }
 onmessage = ({ data }) => enqueue(async () => {

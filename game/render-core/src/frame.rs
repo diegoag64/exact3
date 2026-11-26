@@ -531,7 +531,11 @@ impl Renderer {
             }
         }
         for plan in planned.iter().flatten() {
-            for batch in plan.batches.iter().filter(|b| !b.spans.is_empty()) {
+            for batch in plan
+                .batches
+                .iter()
+                .filter(|b| !b.spans.is_empty() && b.geometry != u32::MAX)
+            {
                 self.slots[plan.producer].registered.geometry[batch.geometry as usize]
                     .scopes
                     .insert(ScopeKey(batch.scope));
@@ -817,6 +821,14 @@ impl Renderer {
         if self.fault(RenderFault::PostAlwaysWantsFrame) && !seat.schedule.is_empty() {
             return true;
         }
+        if !sim.is_paused()
+            && self.deadlines.iter().any(|&(producer, deadline)| {
+                deadline(&*self.slots[producer].producer, view.id())
+                    .is_some_and(|end| sim.tick() <= end)
+            })
+        {
+            return true;
+        }
         if seat.rig_moving || self.writing() {
             return true;
         }
@@ -887,6 +899,7 @@ impl Renderer {
                     scope: *scope,
                     pair: &pair,
                     phase,
+                    tick: Tick(sim.tick().0.saturating_sub(1)),
                     producer: slot.registered.name,
                     seen: &mut seen,
                     effects: &mut effects,

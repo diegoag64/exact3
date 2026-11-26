@@ -22,6 +22,8 @@ fn check(size: u32, seed: bool) -> Result<(), String> {
         search_full_chunks: seed,
         #[cfg(debug_assertions)]
         span_searches: Default::default(),
+        #[cfg(debug_assertions)]
+        planning_steps: Default::default(),
     };
     let spans = list.spans(&(0..u64::MAX));
     if spans.iter().map(|(a, b)| b - a).sum::<u32>() != size {

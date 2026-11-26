@@ -3,29 +3,40 @@
 use exact_game_core::{data::Shape, Data, Game, InputEvent, Registration, Sim};
 use std::collections::BTreeMap;
 
-fn fields(fields: &[exact_game_core::data::Field]) -> String {
+fn fields(fields: &[exact_game_core::data::Field], caps: Option<(u32, u32)>) -> String {
     fields
         .iter()
-        .map(|f| format!("[{:?},{}]", f.name, shape(&f.shape)))
+        .map(|f| format!("[{:?},{}]", f.name, shape_with_caps(&f.shape, caps)))
         .collect::<Vec<_>>()
         .join(",")
 }
 fn shape(s: &Shape) -> String {
+    shape_with_caps(s, None)
+}
+fn shape_with_caps(s: &Shape, caps: Option<(u32, u32)>) -> String {
     use Shape::*;
     match s {
-        Record(r) => format!("{{record:[{}]}}", fields(&r.fields)),
+        Record(r) => format!("{{record:[{}]}}", fields(&r.fields, caps)),
         Enum(e) => format!(
             "{{variants:[{}]}}",
             e.variants
                 .iter()
-                .map(|v| format!("[{}, {:?}, [{}]]", v.tag, v.name, fields(&v.fields)))
+                .map(|v| format!("[{}, {:?}, [{}]]", v.tag, v.name, fields(&v.fields, caps)))
                 .collect::<Vec<_>>()
                 .join(",")
         ),
-        Array(item, n) => format!("{{array:[{n},{}]}}", shape(item)),
-        Option(item) => format!("{{option:{}}}", shape(item)),
-        Seq(item, _) => format!("{{seq:{}}}", shape(item)),
-        Bool | U8 | U16 | U32 | U64 | I8 | I16 | I32 | I64 | F32 | F64 | Str(_) => format!("'{s:?}'"),
+        Array(item, n) => format!("{{array:[{n},{}]}}", shape_with_caps(item, caps)),
+        Option(item) => format!("{{option:{}}}", shape_with_caps(item, caps)),
+        Seq(item, cap) if caps.is_some() => format!(
+            "{{seq:{},max:{}}}",
+            shape_with_caps(item, caps),
+            if cap.0 == u32::MAX { caps.unwrap().0 } else { cap.0 }
+        ),
+        Seq(item, _) => format!("{{seq:{}}}", shape_with_caps(item, caps)),
+        Str(cap) if caps.is_some() => format!("{{str:{}}}", if cap.0 == u32::MAX { caps.unwrap().1 } else { cap.0 }),
+        Bool | U8 | U16 | U32 | U64 | I8 | I16 | I32 | I64 | F32 | F64 | Str(_) => {
+            format!("'{s:?}'")
+        }
     }
 }
 

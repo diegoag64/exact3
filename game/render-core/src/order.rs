@@ -74,6 +74,8 @@ pub(crate) struct List {
     len: u32,
     #[cfg(debug_assertions)]
     span_searches: std::cell::Cell<u64>,
+    #[cfg(debug_assertions)]
+    planning_steps: std::cell::Cell<u64>,
     #[cfg(test)]
     search_full_chunks: bool,
 }
@@ -88,6 +90,16 @@ fn write(chunk: &Chunk, from: usize, order: &mut Mirror) -> u64 {
 }
 
 impl List {
+    #[cfg(all(test, debug_assertions))]
+    pub fn planning_work(&self) -> u64 {
+        self.planning_steps.get()
+    }
+    #[inline]
+    fn planning_step(&self) {
+        #[cfg(debug_assertions)]
+        self.planning_steps.set(self.planning_steps.get() + 1);
+    }
+
     pub fn len(&self) -> u32 {
         self.len
     }
@@ -100,8 +112,23 @@ impl List {
 
     /// The chunk an entry is in, or belongs in.
     fn chunk_of(&self, entry: &Entry) -> usize {
-        let before = |chunk: &Chunk| chunk.entries.first().is_some_and(|first| first <= entry);
+        let before = |chunk: &Chunk| {
+            self.planning_step();
+            chunk.entries.first().is_some_and(|first| first <= entry)
+        };
         self.chunks.partition_point(before).saturating_sub(1)
+    }
+
+    pub fn position(&self, entry: &Entry) -> u32 {
+        let chunk = &self.chunks[self.chunk_of(entry)];
+        chunk.id * CHUNK
+            + chunk
+                .entries
+                .binary_search_by(|candidate| {
+                    self.planning_step();
+                    candidate.cmp(entry)
+                })
+                .expect("an ordered record") as u32
     }
 
     /// Writes every chunk from `from` on, whole (a seeded fault).
@@ -221,6 +248,7 @@ impl List {
     /// chunk, in order.
     pub fn spans(&self, keys: &Range<u64>) -> Vec<(u32, u32)> {
         let below = |chunk: &Chunk| {
+            self.planning_step();
             chunk
                 .entries
                 .last()
@@ -229,11 +257,13 @@ impl List {
         let first = self.chunks.partition_point(below);
         let mut spans = Vec::new();
         for chunk in &self.chunks[first..] {
+            self.planning_step();
             if chunk.entries[0].0 .0 >= keys.end {
                 break;
             }
             let bounds = |key| {
                 chunk.entries.partition_point(|entry| {
+                    self.planning_step();
                     #[cfg(debug_assertions)]
                     self.span_searches.set(self.span_searches.get() + 1);
                     entry.0 .0 < key

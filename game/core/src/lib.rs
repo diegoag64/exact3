@@ -159,11 +159,15 @@ mod hier;
 mod hier_tests;
 mod input;
 mod looks;
+mod restarts;
+pub use restarts::Restart;
 #[cfg(debug_assertions)]
 mod order;
 mod outbox;
 mod pose;
 mod present;
+pub mod publish;
+pub use publish::{Publication, Publish};
 mod read;
 mod registry;
 mod resources;

@@ -26,6 +26,6 @@ assert.deepEqual(decodeReport(binary), {
 const seededBinaryOnly = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
 assert.notEqual(seededBinaryOnly(Uint8Array.of(0, ...json)), 2, 'binary-only report seed is refused');
 const source = (await readFile('game/web/wire.mjs', 'utf8')).replace('if (!valid)', 'if (false)');
-const broken = new Function(source.replace('export function encode', 'return function encode').replace('export function decodeReport', 'function decodeReport'))();
+const broken = new Function(source.replaceAll('export ', '') + '\nreturn encode;')();
 assert.throws(() => checked(broken), /Missing expected exception/, 'unchecked numeric coercion is refused');
 console.log('wire: canonical event, both report encodings and retained seeds passed');

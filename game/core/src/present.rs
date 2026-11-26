@@ -190,6 +190,7 @@ pub(crate) struct Run {
     live: bool,
     interrupted: bool,
     pub rows: Vec<Declaration>,
+    project: Option<fn(&mut Looks)>,
     reads: Dependencies,
     keys: Vec<RowKey>,
     reads_changed: bool,
@@ -313,6 +314,20 @@ pub struct GlobalOut<'a> {
 }
 
 impl GlobalOut<'_> {
+    /// States one host publication in the global scope. The name is its instance
+    /// key, so two scopes declaring it are refused by the look ownership rule.
+    pub fn look(&mut self, value: crate::Publish) {
+        self.run.writer.clear();
+        self.run.writer.str(value.name());
+        self.run.project = Some(crate::publish::attach);
+        let mut instance = self.run.instance_bytes();
+        if let Owner::Instance { scope, .. } = &mut instance.owner {
+            *scope = (u32::MAX, u32::MAX);
+        }
+        instance.looks = self.looks;
+        instance.look(crate::publish::Published(value));
+    }
+
     /// A keyed instance, replaced when redeclared and removed when omitted.
     pub fn instance<K: Key + ?Sized>(&mut self, key: &K) -> Instance<'_> {
         let looks = self.looks;
@@ -329,27 +344,25 @@ impl GlobalOut<'_> {
     }
 }
 
-/// What one entity's scope declares: looks on the entity, and what [`GlobalOut`]
-/// declares.
+/// What one entity's scope declares: looks on the entity and keyed instances.
+/// Publications belong to `Present::global`.
 pub struct Out<'a> {
     global: GlobalOut<'a>,
     entity: Entity,
 }
 
-impl<'a> std::ops::Deref for Out<'a> {
-    type Target = GlobalOut<'a>;
-    fn deref(&self) -> &GlobalOut<'a> {
-        &self.global
-    }
-}
-
-impl std::ops::DerefMut for Out<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.global
-    }
-}
-
 impl Out<'_> {
+    /// A keyed instance owned by this entity's scope.
+    pub fn instance<K: Key + ?Sized>(&mut self, key: &K) -> Instance<'_> {
+        self.global.instance(key)
+    }
+
+    /// Reads a resource and records this scope's dependency.
+    #[track_caller]
+    pub fn resource<'w, R: Resource>(&mut self, w: &Read<'w>) -> Res<'w, R> {
+        self.global.resource(w)
+    }
+
     /// Sets a look on the scope's entity.
     pub fn look<L: Look>(&mut self, value: L) -> &mut Self {
         let looks = self.global.looks;
@@ -1002,6 +1015,9 @@ impl Present<'_> {
         recorder.active.set(true);
         let recording = Recording(recorder);
         scope(&mut GlobalOut { run, looks });
+        if let Some(project) = run.project {
+            project(self.looks);
+        }
         drop(recording);
         recorder
             .aborted

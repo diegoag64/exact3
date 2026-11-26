@@ -9,7 +9,12 @@ import { pageSeeds } from './inject.mjs';
  * names a check other than game/web/check.mjs.
  */
 const LANTERN = 'game/fixtures/lantern-field/web/check.mjs', BELFRY = 'game/fixtures/belfry/web/check.mjs';
+const HOST = 'game/fixtures/bridge/web/check.mjs';
 export const expectations = {
+  'publish-every-frame': { check: HOST, reason: /five changes and one attach per name/ },
+  'publish-change-only': { check: HOST, reason: /equal-byte load must restate/ },
+  'publish-unchecked-send': { check: HOST, reason: /wrong shape refused with topic before worker/ },
+  'publish-canvas-keys': { check: HOST, reason: /held key survives HUD focus/ },
   'encoder-token': /binding surface consumes encoder frames without tokens/,
   'queued-borrow': /queued frame commits after memory growth|queued frame owns commands and arena once/,
   'rest-wake': /first wake callback runs zero ticks/,

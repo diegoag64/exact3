@@ -219,6 +219,45 @@ export const messageDrivers = {
       return { worklet: true };
     },
   },
+  publishedAck: {
+    fields: ['id'],
+    async run(ctx) { await messageDrivers.published.run(ctx); return ctx.bridgeTrace.publishedAck; },
+  },
+  inputTaken: {
+    fields: ['through'],
+    async run(ctx) { await messageDrivers.published.run(ctx); return ctx.bridgeTrace.inputTaken; },
+  },
+  published: {
+    fields: ['bytes'],
+    async run(ctx) {
+      if (ctx.bridgeTrace) return ctx.bridgeTrace;
+      await ctx.page.addInitScript(() => {
+        window.hostRows = []; window.bridgeRequests = []; window.bridgeReplies = [];
+        const Worker = window.Worker;
+        window.Worker = class extends Worker {
+          constructor(...args) { super(...args); this.addEventListener('message', e => { if (e.data.type === 'published') window.hostRows.push(e.data); window.bridgeReplies.push(e.data); }); }
+          postMessage(message, ...rest) { window.bridgeRequests.push(message); super.postMessage(message, ...rest); }
+        };
+      });
+      await ctx.page.goto(`${ctx.origin}/bridge/index.html?held`);
+      await ctx.page.evaluate(() => window.game);
+      const first = await ctx.page.evaluate(() => window.hostRows[0]);
+      assert.deepEqual(first.bytes, [1, 0, 0, 0, 0, 5, 0, 0, 0, ...new TextEncoder().encode('count'), 8, 0, 0, 0, ...new Array(8).fill(0)]);
+      await call(ctx.page, 'send', 'add', { amount: 7 });
+      await call(ctx.page, 'advance', 1); await call(ctx.page, 'draw', 1);
+      assert.equal(await ctx.page.locator('#count').textContent(), 'Count: 7');
+      assert.equal(await ctx.page.locator('#event').textContent(), 'added: 7');
+      await call(ctx.page, 'load', await call(ctx.page, 'save'));
+      await call(ctx.page, 'barrier');
+      const trace = await ctx.page.evaluate(() => ({ requests: window.bridgeRequests, replies: window.bridgeReplies }));
+      const publishedAck = trace.requests.find(r => r.type === 'publishedAck');
+      for (const request of [publishedAck]) assert(trace.replies.some(r => r.type === 'reply' && r.id === request.id && r.error === ''));
+      const sent = trace.requests.find(r => r.type === 'input' && r.kind.name === 'Message'), inputTaken = trace.replies.find(r => r.type === 'inputTaken');
+      assert.equal(inputTaken.through, sent.id);
+      return ctx.bridgeTrace = { bytes: first.bytes.length, publication: 7, message: 7, publishedAck, inputTaken };
+
+    },
+  },
   failure: {
     fields: ['error'],
     async run(ctx) {

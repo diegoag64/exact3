@@ -700,11 +700,15 @@ impl Gpu {
             });
             offset += bytes_of(*format);
         }
-        let vertices = vec![VertexLayout {
-            stride: offset,
-            step: VertexStep::Vertex,
-            attributes,
-        }];
+        let vertices = if pipeline.procedural {
+            Vec::new()
+        } else {
+            vec![VertexLayout {
+                stride: offset,
+                step: VertexStep::Vertex,
+                attributes,
+            }]
+        };
         PipelineDesc {
             layout,
             shader,
@@ -1089,7 +1093,7 @@ impl Emit<'_> {
                 self.w.push(Command::SetBindGroup(INPUT_GROUP, *inputs));
             }
         }
-        if self.bound.2 != Some(geometry) {
+        if geometry != u32::MAX && self.bound.2 != Some(geometry) {
             let ((vertices, size), indices) = self.made.geometry[geometry as usize];
             self.w.push(Command::SetVertexBuffer(0, vertices, 0, size));
             if let Some((indices, size)) = indices {
@@ -1098,7 +1102,15 @@ impl Emit<'_> {
                     .push(Command::SetIndexBuffer(indices, format, 0, size));
             }
         }
-        self.bound = (true, Some(pipeline), Some(geometry));
+        self.bound = (
+            true,
+            Some(pipeline),
+            if geometry == u32::MAX {
+                self.bound.2
+            } else {
+                Some(geometry)
+            },
+        );
         for &(start, end) in spans {
             let instances = Span { start, end };
             let (start, end) = (first, first + count);

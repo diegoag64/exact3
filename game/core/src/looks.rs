@@ -238,11 +238,35 @@ pub(crate) struct Delta {
     pub kept: u64,
 }
 
+/// An optional look list's projection, linked only by the writer that installs it.
+pub(crate) trait Projection: Any {
+    fn copy(&self) -> Box<dyn Projection>;
+    fn any(&self) -> &dyn Any;
+    fn begin(&mut self, serial: u64);
+    fn prepare(&mut self);
+    fn reserve(&mut self);
+    fn record(&mut self, slot: usize, removed: Option<&dyn Any>);
+    fn publish(&mut self, looks: &Looks, serial: u64);
+}
+pub(crate) struct Projected {
+    pub look: u64,
+    pub state: Box<dyn Projection>,
+}
+impl Clone for Projected {
+    fn clone(&self) -> Self {
+        Self {
+            look: self.look,
+            state: self.state.copy(),
+        }
+    }
+}
+
 /// Looks by owner, retaining each changed row's previous value for interpolation.
 /// Consumers keep the serial they read and use [`Looks::changes`] to visit only
 /// changed rows.
 #[derive(Clone, Default)]
 pub struct Looks {
+    pub(crate) projection: Option<Projected>,
     rows: Indexed<RowKey, Row>,
     instances: PreparedMap<Owner, ((u32, u32), usize)>,
     epoch: u64,
@@ -256,12 +280,19 @@ pub struct Looks {
     emptied: u64,
     log: Vec<Logged>,
     breaks: Vec<Entity>,
+    pub(crate) restarts: std::cell::RefCell<crate::restarts::Observer>,
 }
 
 impl Looks {
     /// Advances the serial and expires previous values and old change records.
     pub(crate) fn begin(&mut self, breaks: Vec<Entity>) {
         self.serial += 1;
+        if let Some(p) = &mut self.projection {
+            p.state.begin(self.serial);
+        }
+        self.restarts
+            .get_mut()
+            .event(crate::restarts::Event::Begin(self.serial));
         let forgotten = self.log.partition_point(|e| e.serial + 1 < self.serial);
         self.log.drain(..forgotten);
         self.breaks = breaks;
@@ -269,11 +300,15 @@ impl Looks {
 
     /// Empties the store and advances the serial so every consumer starts over.
     pub(crate) fn clear(&mut self) {
+        self.projection = None;
         self.rows.clear();
         self.instances = PreparedMap::default();
         self.log.clear();
         self.serial += 1;
         self.emptied = self.serial;
+        self.restarts
+            .get_mut()
+            .event(crate::restarts::Event::Clear(self.serial));
     }
 
     /// The number of the latest present. It only grows; a restore advances it too.
@@ -281,10 +316,22 @@ impl Looks {
         self.serial
     }
 
+    /// The last reset, distinct from a reader falling behind the change log.
+    pub fn reset_serial(&self) -> u64 {
+        self.emptied
+    }
+
     /// Whether `since` predates a clear or the two-present log window. Such a
     /// consumer must discard its rows and read every current row as added.
     pub fn starts_over(&self, since: u64) -> bool {
         since < self.emptied || since + 2 < self.serial
+    }
+
+    /// The earliest restore since this reader, or another history when its
+    /// cursor is absent or predates the retained two-present window. The first
+    /// call starts observation; earlier history is reported as another history.
+    pub fn restart(&self, since: Option<u64>) -> Option<crate::Restart> {
+        self.restarts.borrow_mut().since(since, self.serial)
     }
 
     /// Changes after `since`, in publication order. Read after each present or
@@ -462,6 +509,9 @@ impl Looks {
         self.epoch += 1;
         self.preparing = serial;
         self.pending.clear();
+        if let Some(p) = &mut self.projection {
+            p.state.prepare();
+        }
         self.removals.clear();
         self.retired.clear();
         self.rows.prepare();
@@ -554,6 +604,9 @@ impl Looks {
         }
     }
     pub(crate) fn reserve_publish(&mut self) {
+        if let Some(p) = &mut self.projection {
+            p.state.reserve();
+        }
         self.log.reserve(self.pending.len());
         self.retired.reserve(self.removals.len());
     }
@@ -563,6 +616,10 @@ impl Looks {
         }
         self.rows.publish();
         self.instances.commit(self.epoch);
+        if let Some(mut projected) = self.projection.take() {
+            projected.state.publish(self, self.preparing);
+            self.projection = Some(projected);
+        }
         self.log.append(&mut self.pending);
     }
     pub(crate) fn retire(&mut self) {
@@ -624,12 +681,21 @@ impl Looks {
         self.record(key, Change::Removed, RowAt::NONE);
     }
     pub(crate) fn record(&mut self, key: &RowKey, change: Change, at: RowAt) {
+        if let Some(projected) = self.projection.as_mut().filter(|p| p.look == key.1) {
+            let removed =
+                (change == Change::Removed).then(|| self.rows.get(key).unwrap().value.as_any());
+            projected.state.record(at.slot, removed);
+        }
         self.pending.push(Logged {
             serial: self.preparing,
             key: key.clone(),
             change,
             at,
         });
+    }
+
+    pub(crate) fn projected_value(&self, slot: usize) -> &dyn Any {
+        self.rows.at(slot).value.as_any()
     }
 
     /// The first row whose value differs between two stores, or is in one only.

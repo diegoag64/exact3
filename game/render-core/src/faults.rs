@@ -5,6 +5,12 @@
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderFault {
+    /// Counted planning repeatedly scans its count index.
+    CountPlanningScan,
+    /// Equal-pose breaks notify ordinary subscribers.
+    BreakNotifiesEveryPose,
+    /// A declined counted pipeline validates the pass reads.
+    ValidateDeclinedCount,
     /// A sync writes every pose, changed or not.
     UploadWhole,
     /// A slot that did not change keeps the pose it had two syncs ago.

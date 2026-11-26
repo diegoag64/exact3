@@ -707,6 +707,7 @@ pub(crate) fn has_fault(faults: u32, fault: Fault2d) -> bool {
 pub struct Sprites {
     atlas: Atlas,
     layers: Option<Box<dyn layers::Pictures>>,
+    layer_kinds: Option<layers::LayerKinds>,
     drawn: Option<([PipelineId; 3], GeometryId)>,
     extras: Option<Box<dyn Extras>>,
     debug: DebugState,
@@ -738,6 +739,7 @@ impl Sprites {
         let producer = Sprites {
             atlas,
             layers: None,
+            layer_kinds: None,
             drawn: None,
             extras: None,
             debug: DebugState::default(),
@@ -1283,7 +1285,7 @@ impl Sprites {
             wgsl = extras.patch_shader(wgsl, faults);
         }
         if let Some(layers) = &self.layers {
-            wgsl = layers.register(r, wgsl);
+            wgsl = layers.register(r, wgsl, self.layer_kinds);
         }
         if CUTOUT && self.atlas.rgba.chunks_exact(4).any(|p| p[3] != 255) {
             wgsl = wgsl.replace(

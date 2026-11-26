@@ -70,6 +70,13 @@ macro_rules! refusals {
 }
 
 refusals! {
+    payload_run() = "E0603": "a payload run needs a positive length and a declared payload size: register the size and request at least one record";
+    payload_offset(at: u32, len: u32) = "E0604": "payload offset {at} is outside its run of {len}: write a slot of the run";
+
+    counted_layout() = "E0600": "a counted pipeline has no vertex layout: use only the vertex index";
+    counted_range() = "E0601": "a counted record requires `.counted(pipeline, vertices)` without a geometry range or base vertex: state its pipeline and vertices per repetition";
+    counted_vertices() = "E0602": "counted vertices must be positive and their product fit u32: reduce the count or vertices";
+
     pipeline_target(name: &'static str) = "E0214": "producer `{name}` declares a pipeline for the wrong target: match Pipeline::linear to the target format";
     shared_depth(name: &'static str) = "E0215": "pass `{name}` cannot load its shared depth: declare an earlier source of the same size and preserve its depth until this pass";
     lit_missing() = "E0216": "a lit view has no capable post producer: register Post::lit before drawing the view";

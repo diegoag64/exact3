@@ -15,7 +15,7 @@ pub use dev::{RowChange, WatchId};
 /// A row's canonical bytes, or `None` where it is absent.
 type Bytes = Option<Vec<u8>>;
 
-/// What a simulation tells its tools. Each call is empty in a release build.
+/// What a simulation tells its presentation readers and development tools.
 impl Sim {
     /// Notes where the world's revision stands as a tick begins. A poisoned
     /// store is left for the tick to refuse.
@@ -49,6 +49,10 @@ impl Sim {
     /// and holds now, at the line that asked for the restore.
     #[inline]
     pub(crate) fn restored(&mut self, _before: Vec<Bytes>, _at: &'static Location<'static>) {
+        self.looks()
+            .restarts
+            .borrow_mut()
+            .event(crate::restarts::Event::Restored(self.tick()));
         #[cfg(all(debug_assertions, not(doctest)))]
         self.enter_restore(_before, _at);
     }

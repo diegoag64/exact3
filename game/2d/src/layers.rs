@@ -58,7 +58,7 @@ pub(crate) trait Pictures: 'static {
     /// producer's first glyph picture.
     fn keep_glyphs(&mut self, handle: u64, size: [u32; 2]) -> (Rc<RefCell<GlyphPictures>>, u32);
     /// Registers the arrays and returns the shader that samples them.
-    fn register(&self, r: &mut Registrar<'_>, source: String) -> String;
+    fn register(&self, r: &mut Registrar<'_>, source: String, hook: Option<LayerKinds>) -> String;
     /// A sprite of a layer or a picture: none for a picture not arrived. A
     /// named rectangle sets `pivot` to its own, mirrored with its texels.
     fn place(
@@ -146,7 +146,7 @@ impl Pictures for Arrays {
     /// the shader that declares them and samples a sprite of either at its layer, by
     /// explicit level so the choice may be made per fragment; and the arrays of
     /// the pictures this producer keeps, each named on the shelf as it is.
-    fn register(&self, r: &mut Registrar<'_>, source: String) -> String {
+    fn register(&self, r: &mut Registrar<'_>, source: String, hook: Option<LayerKinds>) -> String {
         let layers = &self.layers;
         for (i, l) in layers.iter().enumerate() {
             if let Some(l) = l {
@@ -184,12 +184,12 @@ impl Pictures for Arrays {
         };
         sampled += placeholder;
         sampled += "    if (kind == 0u) {";
+        let source = layer_kinds(source, hook);
         let mut source = source
             .replace(
                 "@group(1) @binding(2) var sprite_sampler: sampler;",
                 &declared,
             )
-            .replace("if (kind <= 1u", "if (kind <= 1u || kind >= 11u")
             .replace("    if (kind == 0u) {", &sampled);
         let shelf = self.shelf.as_ref();
         #[cfg(debug_assertions)]
@@ -455,5 +455,94 @@ pub fn write_rows(renderer: &mut Renderer, target: Target, rect: [u32; 4], rows:
             renderer.write_layer(NAMES[sampling as usize], layer, rect, rows)
         }
         Target::Own(name) => renderer.write_layer(name, 0, rect, rows),
+    }
+}
+
+pub(crate) type LayerKinds = fn(String) -> String;
+
+impl crate::Sprites {
+    /// Installs the layer shader hook for a producer whose shader has a particle vertex.
+    #[doc(hidden)]
+    pub fn particle_layers(mut self) -> Self {
+        self.layer_kinds = Some(particle_layer_kinds);
+        self
+    }
+}
+
+fn layer_kinds(source: String, hook: Option<LayerKinds>) -> String {
+    match hook {
+        Some(hook) => hook(source),
+        None => source.replace("if (kind <= 1u", "if (kind <= 1u || kind >= 11u"),
+    }
+}
+
+/// Particle kinds follow the layer kinds; their vertex entry is the opt-in marker.
+fn particle_layer_kinds(source: String) -> String {
+    let marker = b"fn particle_vertex(";
+    if source
+        .as_bytes()
+        .windows(marker.len())
+        .any(|part| part == marker)
+    {
+        source.replace(
+            "if (kind <= 1u",
+            "if (kind <= 1u || kind == 11u || kind == 12u",
+        )
+    } else {
+        source.replace("if (kind <= 1u", "if (kind <= 1u || kind >= 11u")
+    }
+}
+
+#[cfg(test)]
+mod seam_tests {
+    fn check(seed: u8) -> Result<(), &'static str> {
+        let plain = "if (kind <= 1u) { layer(); }";
+        let old = "if (kind <= 1u || kind >= 11u) { layer(); }";
+        let input = if seed == 1 {
+            format!("{plain}\nfn particle_vertex() {{}}")
+        } else {
+            plain.into()
+        };
+        let producer =
+            crate::Sprites::new(crate::Atlas::new([1, 1], [1, 1], vec![255; 4])).particle_layers();
+        let hook = producer.layer_kinds;
+        let found = super::layer_kinds(input, if seed == 1 { hook } else { None });
+        if found.lines().next() != Some(old) {
+            return Err("a layered shader without particles changed");
+        }
+        let particle = if seed == 2 {
+            plain.into()
+        } else {
+            format!("{plain}\nfn particle_vertex() {{}}")
+        };
+        let expected =
+            "if (kind <= 1u || kind == 11u || kind == 12u) { layer(); }\nfn particle_vertex() {}";
+        if super::layer_kinds(particle, hook) != expected {
+            return Err("the particle vertex is mistaken for a layer");
+        }
+        Ok(())
+    }
+    #[test]
+    fn a_marker_without_installation_keeps_layer_kinds() {
+        let plain = "if (kind <= 1u) { layer(); }";
+        let found = super::layer_kinds(format!("{plain}\nfn particle_vertex() {{}}"), None);
+        assert_eq!(
+            found.lines().next(),
+            Some("if (kind <= 1u || kind >= 11u) { layer(); }")
+        );
+    }
+    #[test]
+    fn only_particle_shaders_narrow_the_layer_kinds() {
+        check(0).unwrap();
+    }
+    #[cfg(debug_assertions)]
+    #[test]
+    fn seeded_missing_particle_marker_is_refused() {
+        assert_eq!(check(2), Err("the particle vertex is mistaken for a layer"));
+    }
+    #[cfg(debug_assertions)]
+    #[test]
+    fn seeded_narrowing_every_layered_shader_is_refused() {
+        assert_eq!(check(1), Err("a layered shader without particles changed"));
     }
 }
