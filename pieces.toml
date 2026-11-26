@@ -2150,6 +2150,14 @@ ceiling = 2400
 grow = []
 
 [[piece]]
+path = "store/collection/src/window"
+check = "cargo test --release -p exact-collection --test acceptance window_candidate:: -- --nocapture"
+seeded = "cargo test -p exact-collection --test acceptance seeded_window"
+interface = "store/collection/src/window/mod.rs"
+ceiling = 950
+grow = []
+
+[[piece]]
 path = "store/collection-host"
 check = "cargo test -p exact-collection-host"
 seeded = "cargo test -p exact-collection-host --test seeds"

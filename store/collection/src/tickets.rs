@@ -89,6 +89,20 @@ impl Tickets {
         });
     }
 
+    pub(crate) fn covers(
+        &self,
+        id: CollectionId,
+        prefix: &[u8],
+        cut: &[u8],
+        forward: bool,
+    ) -> bool {
+        self.books.get(&id).is_some_and(|book| {
+            book.live
+                .values()
+                .any(|(_, span)| span.covers(prefix, cut, !forward))
+        })
+    }
+
     pub(crate) fn clear(&mut self) {
         self.books.clear();
     }

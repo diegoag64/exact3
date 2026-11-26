@@ -1,5 +1,8 @@
-check = "cargo test -p exact-collection --test acceptance window_matches_candidate_run -- --exact"
-gate = false
+check = "cargo test --release -p exact-collection --test acceptance window_candidate:: -- --nocapture"
+measured_ms = 576
+budget_ms = 1200
+readings_ms = [576, 552, 510, 475, 528]
+gate = true
 package = "exact-collection"
-awaited = { reason = "The reference drives the window and anchors.", until = "Slice 7 joins the candidate window.", diagnostic = "error: collection window and anchors await slice 7" }
-reason = "The candidate window comparison waits for the bounded run and anchors."
+paths = ["store/collection", "store/collection-api", "store/api", "store/memory", "store/sqlite"]
+reason = "The map and exclusive SQLite compare bounded windows and applied receipts to the logical reference."

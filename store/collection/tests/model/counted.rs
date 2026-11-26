@@ -44,6 +44,10 @@ impl<S> Counted<S> {
         self.store
     }
 
+    pub fn store_ref(&self) -> &S {
+        &self.store
+    }
+
     pub fn counts(&self) -> Counts {
         self.counts.get()
     }

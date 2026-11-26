@@ -1,10 +1,10 @@
 //! Ordered key families and the durable primary record.
 
 use exact_collection_api::{
-    Collection, CollectionId, Identity, Invalid, Position, Refusal, Row, Scalar, SourceId, Value,
-    Wire,
+    Collection, CollectionId, Cut, Identity, Invalid, Position, Refusal, Row, Scalar, SourceId,
+    Value, Wire,
 };
-use exact_store_api::validate_key;
+use exact_store_api::{validate_key, Range, Store};
 
 const PRIMARY_VERSION: u8 = 1;
 // A collection in this slice declares one order.
@@ -112,13 +112,7 @@ impl PrimaryRecord {
 }
 
 pub(crate) fn read_head(value: Option<Vec<u8>>) -> Result<u64, Refusal> {
-    value.map_or(Ok(0), |bytes| {
-        bytes
-            .as_slice()
-            .try_into()
-            .map(u64::from_be_bytes)
-            .map_err(|_| Refusal::DamagedStore)
-    })
+    value.map_or(Ok(0), |bytes| crate::coverage::number(&bytes))
 }
 
 pub(crate) fn read_primary(
@@ -163,13 +157,7 @@ pub(crate) fn primary_from_position(
             .iter()
             .find(|field| field.number == projection.field)
             .ok_or(Refusal::DamagedStore)?;
-        encoded = match field.scalar {
-            Scalar::Boolean => encoded.get(1..).ok_or(Refusal::DamagedStore)?,
-            Scalar::Unsigned | Scalar::Signed | Scalar::Number => {
-                encoded.get(8..).ok_or(Refusal::DamagedStore)?
-            }
-            Scalar::Text | Scalar::Bytes => after_escaped(encoded, projection.descending)?,
-        };
+        encoded = after_component(encoded, field.scalar, projection.descending)?;
     }
     if encoded.is_empty() {
         return Err(Refusal::DamagedStore);
@@ -198,4 +186,124 @@ fn after_escaped(mut bytes: &[u8], descending: bool) -> Result<&[u8], Refusal> {
         }
         bytes = rest;
     }
+}
+
+pub(crate) fn decode_cut(
+    collection: &Collection<'_>,
+    prefix: &[Value],
+    cut: &[u8],
+) -> Result<Cut, Refusal> {
+    match cut {
+        [0] => Ok(Cut::Low),
+        [2] => Ok(Cut::High),
+        [1, contents @ .., discriminant] => {
+            let mut input = contents;
+            let mut order = prefix.to_vec();
+            for projection in &collection.order[collection.prefix_len..] {
+                order.push(component(
+                    collection,
+                    &mut input,
+                    projection.field,
+                    projection.descending,
+                )?);
+            }
+            let key = collection
+                .primary
+                .iter()
+                .map(|field| component(collection, &mut input, *field, false))
+                .collect::<Result<_, _>>()?;
+            if !input.is_empty() {
+                return Err(Refusal::DamagedStore);
+            }
+            let position = Position { order, key };
+            match discriminant {
+                0 => Ok(Cut::Before(position)),
+                2 => Ok(Cut::After(position)),
+                _ => Err(Refusal::DamagedStore),
+            }
+        }
+        _ => Err(Refusal::DamagedStore),
+    }
+}
+
+fn component(
+    collection: &Collection<'_>,
+    input: &mut &[u8],
+    field: u32,
+    descending: bool,
+) -> Result<Value, Refusal> {
+    let field = collection.fields.iter().find(|f| f.number == field);
+    let scalar = field.ok_or(Refusal::DamagedStore)?.scalar;
+    const SIGN: u64 = 1 << 63;
+    let bytes = *input;
+    *input = after_component(bytes, scalar, descending)?;
+    let part = &bytes[..bytes.len() - input.len()];
+    let flip = |byte: u8| if descending { !byte } else { byte };
+    match scalar {
+        Scalar::Boolean => match flip(part[0]) {
+            0 => Ok(Value::Boolean(false)),
+            1 => Ok(Value::Boolean(true)),
+            _ => Err(Refusal::DamagedStore),
+        },
+        Scalar::Text | Scalar::Bytes => {
+            let mut encoded = part[..part.len() - 2].iter().copied().map(flip);
+            let mut decoded = Vec::new();
+            while let Some(byte) = encoded.next() {
+                decoded.push(byte);
+                if byte == 0 {
+                    encoded.next();
+                }
+            }
+            if scalar == Scalar::Text {
+                String::from_utf8(decoded)
+                    .map(Value::Text)
+                    .map_err(|_| Refusal::DamagedStore)
+            } else {
+                Ok(Value::Bytes(decoded))
+            }
+        }
+        _ => {
+            let raw = u64::from_be_bytes(part.try_into().map_err(|_| Refusal::DamagedStore)?);
+            let value = if descending { !raw } else { raw };
+            Ok(match scalar {
+                Scalar::Unsigned => Value::Unsigned(value),
+                Scalar::Signed => Value::Signed((value ^ SIGN) as i64),
+                _ => Value::Number(f64::from_bits(if value & SIGN == 0 {
+                    !value
+                } else {
+                    value ^ SIGN
+                })),
+            })
+        }
+    }
+}
+
+fn after_component(bytes: &[u8], scalar: Scalar, descending: bool) -> Result<&[u8], Refusal> {
+    match scalar {
+        Scalar::Boolean => bytes.get(1..).ok_or(Refusal::DamagedStore),
+        Scalar::Unsigned | Scalar::Signed | Scalar::Number => {
+            bytes.get(8..).ok_or(Refusal::DamagedStore)
+        }
+        Scalar::Text | Scalar::Bytes => after_escaped(bytes, descending),
+    }
+}
+
+/// Order locators have no value. A bounded read returns full keys for point and page callers.
+pub(crate) fn visit_order(
+    store: &impl Store,
+    range: Range<'_>,
+    mut visit: impl FnMut(&[u8]) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let mut result = Ok(());
+    store
+        .range(range, &mut |key, value| {
+            result = if value.is_empty() {
+                visit(key)
+            } else {
+                Err(Refusal::DamagedStore)
+            };
+            result.is_ok()
+        })
+        .map_err(crate::definite_refusal)?;
+    result
 }

@@ -72,17 +72,33 @@ pub(crate) struct SpanKeys {
 
 impl SpanKeys {
     pub(crate) fn new(collection: &Collection<'_>, span: &Span) -> Result<Self, Refusal> {
-        let prefix = prefix_key(collection, &span.prefix)?;
-        let lo = cut_key(collection, &span.prefix, &span.lo)?;
-        let hi = cut_key(collection, &span.prefix, &span.hi)?;
+        Self::from_cuts(collection, &span.prefix, (&span.lo, &span.hi))
+    }
+
+    pub(crate) fn from_cuts(
+        collection: &Collection<'_>,
+        prefix: &[Value],
+        cuts: (&Cut, &Cut),
+    ) -> Result<Self, Refusal> {
+        let lo = cut_key(collection, prefix, cuts.0)?;
+        let hi = cut_key(collection, prefix, cuts.1)?;
+        let prefix = prefix_key(collection, prefix)?;
         if lo >= hi {
             return Err(Refusal::WrongSpan);
         }
         let family = cut_prefix(collection.id, &prefix);
-        for cut in [&lo, &hi] {
-            check_key(&versioned(&[family.as_slice(), cut].concat(), u64::MAX))?;
-        }
+        // Both bounds have the same family and version width.
+        let bound = if lo.len() > hi.len() { &lo } else { &hi };
+        check_key(&versioned(&[family.as_slice(), bound].concat(), u64::MAX))?;
         Ok(Self { prefix, lo, hi })
+    }
+    pub(crate) fn covers(&self, prefix: &[u8], cut: &[u8], before: bool) -> bool {
+        self.prefix == prefix
+            && if before {
+                self.lo.as_slice() < cut && cut <= self.hi.as_slice()
+            } else {
+                self.lo.as_slice() <= cut && cut < self.hi.as_slice()
+            }
     }
 }
 
@@ -261,7 +277,7 @@ impl<S: Store> Query<'_, S> {
             .find_map(|jobs| {
                 jobs.range((Bound::Excluded(after_version), Bound::Unbounded))
                     .rev()
-                    .find(|(_, job)| job.covers(prefix, cut, before))
+                    .find(|(_, job)| job.span.covers(prefix, cut, before))
             })
     }
 
@@ -392,13 +408,23 @@ pub(crate) fn at_cut(
 ) -> Result<Coverage, Refusal> {
     let cut = cut_key(collection, prefix, cut)?;
     let prefix = prefix_key(collection, prefix)?;
+    at_encoded(store, jobs, collection.id, &prefix, &cut, before).map(Cover::state)
+}
+
+pub(crate) fn at_encoded(
+    store: &impl Store,
+    jobs: &Jobs,
+    id: CollectionId,
+    prefix: &[u8],
+    cut: &[u8],
+    before: bool,
+) -> Result<Cover, Refusal> {
     Query {
         store,
-        open: jobs.get(&collection.id),
+        open: jobs.get(&id),
         staged: None,
     }
-    .cover(collection.id, &prefix, &cut, before)
-    .map(Cover::state)
+    .cover(id, prefix, cut, before)
 }
 
 pub(crate) fn at_row(
@@ -413,20 +439,15 @@ pub(crate) fn at_row(
     let at = collection
         .position_key(position)
         .map_err(|_| Refusal::WrongKey)?;
-    Query {
-        store,
-        open: jobs.get(&collection.id),
-        staged: None,
-    }
-    .cover(collection.id, &prefix, &at, false)
-    .map(|cover| cover.generation)
-    .map_err(|error| {
-        if error == Refusal::WrongSpan {
-            Refusal::WrongKey
-        } else {
-            error
-        }
-    })
+    at_encoded(store, jobs, collection.id, &prefix, &at, false)
+        .map(|cover| cover.generation)
+        .map_err(|error| {
+            if error == Refusal::WrongSpan {
+                Refusal::WrongKey
+            } else {
+                error
+            }
+        })
 }
 
 fn check_key(key: &[u8]) -> Result<(), Refusal> {

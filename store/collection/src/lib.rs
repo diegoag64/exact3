@@ -7,24 +7,28 @@ mod pages;
 mod point;
 mod reclaim;
 pub mod storage;
+pub use window::View;
 mod tickets;
+mod window;
 
 use exact_collection_api::{
-    Ack, Advance, ApplyReply, Batch, CollectionId, Coverage, Cut, DeltaEdit, DescriptorError,
-    Durability, Refusal, Resume, Row, SourceId, SourceState, Span, Ticket, Value,
+    Ack, Advance, ApplyReply, Batch, CollectionId, Coverage, Cut, DeltaEdit, Descriptor,
+    DescriptorError, Durability, Refusal, Resume, Row, SourceId, SourceState, Span, Ticket, Value,
 };
 use exact_store_api::{Batch as StoreBatch, Refusal as StoreRefusal, Store};
 use storage::{head_key, primary_key, read_head, read_primary, state_key};
+use tickets::Tickets;
 
 /// One serialized owner of a partition's store handle. Native callers use an exclusive handle.
 pub struct Engine<'a, S> {
-    schema: &'a exact_collection_api::Descriptor<'a>,
+    schema: &'a Descriptor<'a>,
     store: S,
     jobs: reclaim::Jobs,
-    tickets: tickets::Tickets,
+    tickets: Tickets,
     reclaim_steps: u8,
     maintenance_owed: bool,
     uncertain: bool,
+    window: window::Window,
 }
 
 /// The source port borrows the partition for one call under a caller-owned grant.
@@ -38,27 +42,10 @@ impl<S: Store> SourceGrant<'_, '_, S> {
         if self.engine.uncertain {
             return Err(Refusal::LostAuthority);
         }
-        let descriptor = self
-            .engine
-            .schema
-            .collection(collection)
-            .map_err(|_| Refusal::WrongCollection)?;
+        let (descriptor, source) = self.engine.collection_source(collection)?;
         let keys = coverage::SpanKeys::new(descriptor, &span)?;
-        let source = self
-            .engine
-            .schema
-            .sources
-            .iter()
-            .find(|source| source.collections.contains(&collection))
-            .ok_or(Refusal::WrongCollection)?
-            .id;
-        let captured_seq = read_head(
-            self.engine
-                .store
-                .get(&head_key(source))
-                .map_err(definite_refusal)?,
-        )?;
-        self.engine.tickets.capture(
+        let captured_seq = self.engine.head(source)?;
+        let ticket = self.engine.tickets.capture(
             Ticket {
                 grant: self.grant,
                 source,
@@ -68,11 +55,15 @@ impl<S: Store> SourceGrant<'_, '_, S> {
                 nonce: 0,
             },
             keys,
-        )
+        )?;
+        self.engine.view_notice(ViewNotice::Tickets);
+        Ok(ticket)
     }
 
     pub fn cancel_page(&mut self, ticket: &Ticket) -> Result<(), Refusal> {
-        self.engine.tickets.cancel(self.grant, ticket)
+        self.engine.tickets.cancel(self.grant, ticket)?;
+        self.engine.view_notice(ViewNotice::Tickets);
+        Ok(())
     }
 
     pub fn apply(&mut self, input: &Batch) -> ApplyReply {
@@ -86,16 +77,23 @@ impl<S: Store> SourceGrant<'_, '_, S> {
     }
 }
 
+trait ViewObserver: std::any::Any + Send + Sync {
+    fn notice(&mut self, schema: &Descriptor<'_>, tickets: &Tickets, input: ViewNotice<'_>);
+}
+
+enum ViewNotice<'a> {
+    Commit(&'a Batch, &'a StoreBatch, u64),
+    Mark(CollectionId, &'a Span),
+    Tickets,
+}
+
 enum Prepared {
     Repeated(u64),
     Commit(StoreBatch, Ack, reclaim::Jobs, tickets::TicketEdits),
 }
 
 impl<'a, S: Store> Engine<'a, S> {
-    pub fn new(
-        schema: &'a exact_collection_api::Descriptor<'a>,
-        store: S,
-    ) -> Result<Self, DescriptorError> {
+    pub fn new(schema: &'a Descriptor<'a>, store: S) -> Result<Self, DescriptorError> {
         schema.validate()?;
         let jobs = reclaim::load(schema, &store)
             .map_err(|(id, error)| DescriptorError::OpenStore(id, error.remedy()))?;
@@ -103,10 +101,11 @@ impl<'a, S: Store> Engine<'a, S> {
             schema,
             store,
             jobs,
-            tickets: tickets::Tickets::default(),
+            tickets: Tickets::default(),
             reclaim_steps: 0,
             maintenance_owed: false,
             uncertain: false,
+            window: Default::default(),
         })
     }
 
@@ -129,12 +128,15 @@ impl<'a, S: Store> Engine<'a, S> {
     /// The owner stops posting under the ended grant and calls this to retire its tickets.
     pub fn end_grant(&mut self, grant: u64) {
         self.tickets.end(grant);
+        self.window.end(Some(grant));
+        self.view_notice(ViewNotice::Tickets);
     }
 
     /// Fence this handle after losing a posted commit reply.
     pub fn lose_reply(&mut self) {
         self.uncertain = true;
         self.tickets.clear();
+        self.window.end(None);
     }
 
     pub fn resume(&self, source: SourceId) -> Result<Resume, Refusal> {
@@ -161,13 +163,23 @@ impl<'a, S: Store> Engine<'a, S> {
             .schema
             .collection(collection)
             .map_err(|_| Refusal::WrongCollection)?;
-        let primary = primary_key(collection, key)?;
-        let value = self.store.get(&primary).map_err(definite_refusal)?;
-        let Some(record) = read_primary(collection, &primary, value)? else {
+        let key = primary_key(collection, key)?;
+        Ok(self
+            .lookup_record(collection, &key)?
+            .map(|record| record.body))
+    }
+
+    fn lookup_record(
+        &self,
+        collection: &exact_collection_api::Collection<'_>,
+        key: &[u8],
+    ) -> Result<Option<storage::PrimaryRecord>, Refusal> {
+        let value = self.store.get(key).map_err(definite_refusal)?;
+        let Some(record) = read_primary(collection, key, value)? else {
             return Ok(None);
         };
         let generation = coverage::at_row(&self.store, &self.jobs, collection, &record.position)?;
-        Ok((generation == record.generation).then_some(record.body))
+        Ok((generation == record.generation).then_some(record))
     }
 
     /// Reads coverage immediately before or from a cut in the committed partition.
@@ -193,30 +205,32 @@ impl<'a, S: Store> Engine<'a, S> {
         if self.uncertain {
             return Err(Refusal::LostAuthority);
         }
-        let collection = self
+        let descriptor = self
             .schema
             .collection(collection)
             .map_err(|_| Refusal::WrongCollection)?;
         let mut marks = coverage::Marks::default();
-        let span = coverage::SpanKeys::new(collection, span)?;
+        let keys = coverage::SpanKeys::new(descriptor, span)?;
         marks.stage(
             &self.store,
             &self.jobs,
-            collection,
-            span,
+            descriptor,
+            keys,
             Coverage::Hole,
             None,
         )?;
         let mut tickets = tickets::TicketEdits::default();
-        tickets.retire(&self.tickets, collection.id, None);
+        tickets.retire(&self.tickets, collection, None);
         let mut writes = point::Writes::default();
         let jobs = marks.finish(&mut writes)?;
         self.commit_marks(
-            writes.finish_light()?,
+            &writes.finish_light()?,
             exact_store_api::Durability::Strict,
             jobs,
             tickets,
-        )
+        )?;
+        self.view_notice(ViewNotice::Mark(collection, span));
+        Ok(())
     }
 
     pub fn apply(&mut self, input: &Batch) -> ApplyReply {
@@ -240,6 +254,23 @@ impl<'a, S: Store> Engine<'a, S> {
         Ok(())
     }
 
+    fn collection_source(
+        &self,
+        id: CollectionId,
+    ) -> Result<(&exact_collection_api::Collection<'_>, SourceId), Refusal> {
+        let source = self
+            .schema
+            .sources
+            .iter()
+            .find(|source| source.collections.contains(&id))
+            .ok_or(Refusal::WrongCollection)?
+            .id;
+        self.schema
+            .collection(id)
+            .map(|collection| (collection, source))
+            .map_err(|_| Refusal::WrongCollection)
+    }
+
     fn check_source(&self, source: SourceId) -> Result<(), Refusal> {
         self.schema
             .sources
@@ -249,10 +280,18 @@ impl<'a, S: Store> Engine<'a, S> {
             .ok_or(Refusal::WrongSource)
     }
 
+    fn head(&self, source: SourceId) -> Result<u64, Refusal> {
+        read_head(
+            self.store
+                .get(&head_key(source))
+                .map_err(definite_refusal)?,
+        )
+    }
+
     fn begin(&self, input: &Batch) -> Result<(u64, Option<point::Writes>), Refusal> {
         self.check_source(input.source)?;
         let head_key = head_key(input.source);
-        let head = read_head(self.store.get(&head_key).map_err(definite_refusal)?)?;
+        let head = self.head(input.source)?;
         if input.seq <= head {
             return Ok((head, None));
         }
@@ -356,19 +395,20 @@ impl<'a, S: Store> Engine<'a, S> {
             Durability::Strict => exact_store_api::Durability::Strict,
             Durability::Relaxed => exact_store_api::Durability::Relaxed,
         };
-        self.commit_marks(batch, durability, jobs, tickets)?;
+        self.commit_marks(&batch, durability, jobs, tickets)?;
+        self.view_notice(ViewNotice::Commit(input, &batch, ack.seq));
         Ok(ApplyReply::Accepted(ack))
     }
 
     fn commit_marks(
         &mut self,
-        batch: StoreBatch,
+        batch: &StoreBatch,
         durability: exact_store_api::Durability,
         jobs: reclaim::Jobs,
         tickets: tickets::TicketEdits,
     ) -> Result<(), Refusal> {
         self.maintain()?;
-        self.commit(&batch, durability)?;
+        self.commit(batch, durability)?;
         tickets.publish(&mut self.tickets);
         for (id, new) in jobs {
             self.jobs.entry(id).or_default().extend(new);

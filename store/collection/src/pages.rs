@@ -1,9 +1,8 @@
 use crate::{
     coverage::{self, Marks, SpanKeys},
-    definite_refusal,
     point::{self, Point, Rows, Writes},
     reclaim::Jobs,
-    storage::{order_key, order_prefix, primary_from_position},
+    storage::{order_key, order_prefix, primary_from_position, visit_order},
     tickets::{TicketEdits, Tickets},
 };
 use exact_collection_api::{
@@ -176,26 +175,16 @@ impl<'a, S: Store> Apply<'a, S> {
                 }
                 Ok::<_, Refusal>(())
             };
-            let mut result = Ok(());
-            self.store
-                .range(
-                    Range {
-                        lo: bounds.0,
-                        hi: bounds.1,
-                        limit: usize::MAX,
-                        reverse: false,
-                    },
-                    &mut |key, value| {
-                        result = if value.is_empty() {
-                            record(key)
-                        } else {
-                            Err(Refusal::DamagedStore)
-                        };
-                        result.is_ok()
-                    },
-                )
-                .map_err(definite_refusal)?;
-            result?;
+            visit_order(
+                self.store,
+                Range {
+                    lo: bounds.0,
+                    hi: bounds.1,
+                    limit: usize::MAX,
+                    reverse: false,
+                },
+                &mut record,
+            )?;
             for key in writes
                 .orders
                 .as_ref()

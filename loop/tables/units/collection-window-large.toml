@@ -1,0 +1,4 @@
+check = "cargo test --release -p exact-collection --test acceptance window_candidate::window_work_large -- --exact --ignored --nocapture"
+gate = false
+package = "exact-collection"
+reason = "Window counts run at 64,000 and 512,000 retained rows with sequential and scattered primary keys."

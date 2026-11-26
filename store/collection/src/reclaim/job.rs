@@ -37,15 +37,6 @@ impl Job {
         .concat()
     }
 
-    pub(crate) fn covers(&self, prefix: &[u8], cut: &[u8], before: bool) -> bool {
-        self.span.prefix == prefix
-            && if before {
-                self.span.lo.as_slice() < cut && cut <= self.span.hi.as_slice()
-            } else {
-                self.span.lo.as_slice() <= cut && cut < self.span.hi.as_slice()
-            }
-    }
-
     pub(crate) fn encode(&self) -> Result<Vec<u8>, Refusal> {
         let mut bytes = Vec::new();
         self.span

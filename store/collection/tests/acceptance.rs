@@ -41,6 +41,8 @@ mod price;
 mod reference;
 #[path = "model/window.rs"]
 mod window;
+#[path = "model/window_candidate.rs"]
+mod window_candidate;
 
 use consumer::{Answer, Consumer};
 use fixture::*;
@@ -165,11 +167,6 @@ fn window_matches_candidate_marks() {
 #[test]
 fn window_matches_candidate_pages() {
     candidate_pages::compare_backends();
-}
-
-#[test]
-fn window_matches_candidate_run() {
-    panic!("error: collection window and anchors await slice 7");
 }
 
 #[test]

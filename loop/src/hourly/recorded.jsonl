@@ -581,3 +581,7 @@
 {"command":"cargo check -p exact-collection-host --target wasm32-unknown-unknown","seconds":0.125,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --release -p exact-collection-host","seconds":0.796,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-store -- --skip shared_rows_hash_past_the_32_bit_byte_count","seconds":0.809,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-collection --test acceptance window_candidate::window_in_run_edit_work -- --exact --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-collection --test acceptance window_candidate::window_work_large -- --exact --ignored --nocapture","seconds":94.73,"build_seconds":45.82,"evidence":"measured"}
+{"command":"cargo test --release -p exact-collection --test acceptance window_candidate:: -- --nocapture","seconds":0.576,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-collection -- --skip window_matches_candidate --skip window_candidate::","seconds":1.105,"build_seconds":0.0,"evidence":"apportioned"}
