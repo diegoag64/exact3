@@ -1728,6 +1728,7 @@ grow = [
     [272, "Run reads use the existing wide checksum and bounded reusable range buffers, and a range skips runs above its bounds and merges its inputs in one pass. The native checksum boundary and opt-in read profile are counted here."],
     [266, "Opt-in real-file write profiling counts input and output bytes and times checksums, syncs and slices by compaction job."],
     [2, "Select the native codec only on Unix targets."],
+    [23, "A native worker reads both logs' occupancy and requests one forced flush slice for a retained offer."],
 ]
 
 [[piece]]

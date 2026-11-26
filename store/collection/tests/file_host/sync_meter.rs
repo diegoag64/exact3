@@ -9,14 +9,16 @@ use std::{
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Call {
     pub name: &'static str,
+    pub started: Option<Instant>,
     pub elapsed: Duration,
     pub io: Io,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct Calls {
     pub total: Io,
     pub longest: Call,
+    pub slow: Vec<Call>,
     pub page_barriers: u64,
     pub page_renames: u64,
     pub page_directory_syncs: u64,
@@ -29,6 +31,7 @@ pub(super) struct Metered<'a, S> {
     calls: Cell<Calls>,
     last_commit: Cell<Io>,
     count_engine: bool,
+    flush_log: Cell<Option<fn(&mut S) -> Result<bool, Refusal>>>,
 }
 
 impl<'a, S> Metered<'a, S> {
@@ -41,6 +44,7 @@ impl<'a, S> Metered<'a, S> {
             calls: Cell::default(),
             last_commit: Cell::default(),
             count_engine: false,
+            flush_log: Cell::default(),
         }
     }
 
@@ -72,9 +76,13 @@ impl<'a, S> Metered<'a, S> {
         }
     }
 
+    pub fn flush_log(&self, flush: fn(&mut S) -> Result<bool, Refusal>) {
+        self.flush_log.set(Some(flush));
+    }
+
     pub fn accepted_page(&self) {
         let io = self.last_commit.take();
-        let mut calls = self.calls.get();
+        let mut calls = self.calls.take();
         calls.page_barriers += io.sync_calls;
         calls.page_renames += io.renames;
         calls.page_directory_syncs += io.directory_syncs;
@@ -85,7 +93,7 @@ impl<'a, S> Metered<'a, S> {
         self.calls.take()
     }
 
-    fn record(&self, name: &'static str, elapsed: Duration) {
+    fn record(&self, name: &'static str, started: Instant, elapsed: Duration) {
         let io = (self.meter)(&self.inner);
         if self.native {
             assert_eq!(
@@ -109,7 +117,7 @@ impl<'a, S> Metered<'a, S> {
         if matches!(name, "strict" | "relaxed") {
             self.last_commit.set(io);
         }
-        let mut calls = self.calls.get();
+        let mut calls = self.calls.take();
         let Io {
             read_calls,
             read_bytes,
@@ -128,8 +136,17 @@ impl<'a, S> Metered<'a, S> {
         calls.total.renames += renames;
         calls.total.directory_syncs += directory_syncs;
         calls.total.maintenance_slices += maintenance_slices;
+        let call = Call {
+            name,
+            started: Some(started),
+            elapsed,
+            io,
+        };
         if elapsed > calls.longest.elapsed {
-            calls.longest = Call { name, elapsed, io };
+            calls.longest = call;
+        }
+        if elapsed >= Duration::from_millis(1) {
+            calls.slow.push(call);
         }
         self.calls.set(calls);
     }
@@ -139,13 +156,13 @@ impl<S: Store> Store for Metered<'_, S> {
     fn get(&self, key: &[u8]) -> Result<Option<Value>, Refusal> {
         let start = Instant::now();
         let reply = self.inner.get(key);
-        self.record("get", start.elapsed());
+        self.record("get", start, start.elapsed());
         reply
     }
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
         let start = Instant::now();
         let reply = self.inner.get_many(keys);
-        self.record("get_many", start.elapsed());
+        self.record("get_many", start, start.elapsed());
         reply
     }
     fn range(
@@ -155,7 +172,7 @@ impl<S: Store> Store for Metered<'_, S> {
     ) -> Result<(), Refusal> {
         let start = Instant::now();
         let reply = self.inner.range(range, visit);
-        self.record("range", start.elapsed());
+        self.record("range", start, start.elapsed());
         reply
     }
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
@@ -170,21 +187,24 @@ impl<S: Store> Store for Metered<'_, S> {
             (_, Durability::Strict, _) => "strict",
             (_, Durability::Relaxed, _) => "relaxed",
         };
-        self.record(name, elapsed);
+        self.record(name, start, elapsed);
         reply
     }
     fn maintain(&mut self) -> Result<bool, Refusal> {
         let start = Instant::now();
         self.begin_slices();
-        let reply = self.inner.maintain();
+        let reply = match self.flush_log.take() {
+            Some(flush) => flush(&mut self.inner),
+            None => self.inner.maintain(),
+        };
         self.end_slices(1);
-        self.record("maintain", start.elapsed());
+        self.record("maintain", start, start.elapsed());
         reply
     }
     fn space(&self) -> Result<Space, Refusal> {
         let start = Instant::now();
         let reply = self.inner.space();
-        self.record("space", start.elapsed());
+        self.record("space", start, start.elapsed());
         reply
     }
 }

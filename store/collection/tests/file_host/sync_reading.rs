@@ -385,6 +385,41 @@ fn report(case: Case, backend: &str, pass: &str, chunk: usize, run: Run<Calls>) 
             .filter(|sample| sample.issued > sample.due.at + Duration::from_millis(1))
             .count();
         println!("LATENCY,{label},{backend},{pass},{input:?},{n},{median:.6},{p95:.6},{p99:.6},{max:.6},{waited}");
+        for &(measure, rank) in &[("p95", (n * 95).div_ceil(100) - 1), ("max", n - 1)] {
+            let mut ordered = selected.clone();
+            ordered.sort_by_key(|sample| sample.latency);
+            let sample = ordered[rank];
+            if sample.latency <= Duration::from_millis(50) {
+                continue;
+            }
+            let due = run.started + sample.due.at;
+            let reply = run.started + sample.replied;
+            let blocker = run
+                .io
+                .slow
+                .iter()
+                .filter_map(|call| {
+                    let start = call.started.unwrap();
+                    let overlap = (start + call.elapsed)
+                        .min(reply)
+                        .saturating_duration_since(due.max(start));
+                    (!overlap.is_zero()).then_some((overlap, call))
+                })
+                .max_by_key(|&(overlap, _)| overlap);
+            if let Some((overlap, call)) = blocker {
+                println!(
+                    "WAIT,{label},{backend},{pass},{input:?},{measure},{},{:.6},{:.6},{},{},{}",
+                    call.name,
+                    ms(overlap),
+                    ms(call.elapsed),
+                    call.io.sync_calls,
+                    call.io.renames,
+                    call.io.directory_syncs
+                );
+            } else {
+                println!("WAIT,{label},{backend},{pass},{input:?},{measure},queue");
+            }
+        }
         for sample in selected {
             println!(
                 "SAMPLE,{label},{backend},{pass},{input:?},{:.6},{:.6},{:.6}",
@@ -454,32 +489,17 @@ fn first_sync_reading_child() {
         }
         _ => panic!("unknown first sync backend {backend}"),
     };
-    let run = match run {
-        Ok(run) => run,
-        Err(busy) => {
-            let bound = exact_store_web::Options::default().replay_bytes as usize;
-            assert!(
-                backend == "native" && case.mixed && chunk == case.chunk() && busy.record > bound,
-                "page within the reading's replay budget did not reach rest: {busy:?}"
-            );
-            println!(
-                "BLOCKED,{},{backend},{pass},{chunk},{},{},{},{},{},{bound}",
-                case.label(),
-                busy.cursor,
-                busy.page_rows,
-                busy.packet,
-                busy.record,
-                busy.slices
-            );
-            return;
-        }
-    };
-    if chunk == 240 && case.mixed {
-        assert!(
-            run.max_record + 4096 + 32 <= exact_store_web::Options::default().replay_bytes as usize
-        );
-    }
+    let run = run.expect("native page remained busy after its flush");
     report(case, backend, pass, chunk, run);
+}
+
+fn native_worker<'a>() -> sync_run::NativeWorker<Metered<'a, Handle>> {
+    sync_run::NativeWorker {
+        held: |s, bytes, entries| s.inner.commit_held(bytes, entries),
+        accepted_page: Metered::accepted_page,
+        flush_log: |s| s.flush_log(Handle::maintain_for_commit),
+        slice_bound: |s| s.inner.held_slice_bound(),
+    }
 }
 
 fn native(
@@ -505,11 +525,7 @@ fn native(
             store
         },
         Metered::take,
-        Some(sync_run::NativeWorker {
-            held: |s: &Metered<Handle>, bytes| s.inner.commit_held(bytes),
-            accepted_page: Metered::accepted_page,
-            slice_bound: |s| s.inner.held_slice_bound(),
-        }),
+        Some(native_worker()),
     )
 }
 
@@ -517,9 +533,9 @@ fn native(
 #[ignore = "count every engine slice of three native fills on real files"]
 fn counted_native_first_sync() {
     for (rows, mixed, chunk) in [
-        (3_000, true, 240),
+        (3_000, true, 480),
         (8_000, false, 1_000),
-        (24_000, true, 240),
+        (24_000, true, 480),
     ] {
         let case = Case {
             rows,
@@ -536,6 +552,67 @@ fn counted_native_first_sync() {
             "{rows} rows, {} held pages, {outside} commit slices, {} worker slices, at most {} per held page (bound {}), rest {:?}",
             run.held_pages, run.work.maintenance, run.most_slices, run.slice_bound, run.rest
         );
+    }
+}
+
+#[test]
+#[ignore = "release reverse-edit counts on the native worker"]
+fn native_reverse_edit_passes_a_held_page() {
+    for (rows, seed, expected) in [
+        (3_000, false, Ok(())),
+        (24_000, false, Ok(())),
+        (
+            3_000,
+            true,
+            Err("held reverse edit ran a maintenance slice"),
+        ),
+    ] {
+        let case = Case {
+            rows,
+            mixed: true,
+            scattered: true,
+            reverse: true,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let directory = NativeDirectory::new(1, Default::default());
+        let store = Metered::new(
+            directory.create(dir.path(), 1, 1).unwrap(),
+            &Handle::take_io,
+            true,
+        )
+        .count_engine_slices();
+        let result = sync_run::reverse_edit_while_bulk_waits(case, store, native_worker(), seed);
+        println!("{rows} rows, reverse edit: {result:?}");
+        assert_eq!(result, expected);
+    }
+}
+
+#[test]
+#[ignore = "native replay-edge histories on real files"]
+fn native_first_sync_replay_edge() {
+    for (rows, chunk) in [(3_000, 370), (3_000, 480), (24_000, 370)] {
+        for scattered in [false, true] {
+            for reverse in [false, true] {
+                let case = Case {
+                    rows,
+                    mixed: true,
+                    scattered,
+                    reverse,
+                };
+                let run = native(case, chunk, true).unwrap();
+                assert!(run.held_pages > 0 && run.most_slices <= run.slice_bound);
+                assert_eq!(run.io.total.maintenance_slices, run.work.maintenance as u64);
+                println!(
+                    "{} rows/page {chunk}, {} slices, {}/{} max/bound, rest {:?}, largest {:?}",
+                    case.label(),
+                    run.work.maintenance,
+                    run.most_slices,
+                    run.slice_bound,
+                    run.rest,
+                    run.io.longest
+                );
+            }
+        }
     }
 }
 
@@ -589,19 +666,17 @@ fn read(case: Case, backend: &str, pass: usize, chunk: usize) -> Result<(), Stri
     let rss = peak_bytes(&stderr).ok_or_else(|| format!("no peak resident memory: {stderr}"))?;
     for line in stdout.lines().filter(|line| {
         line.starts_with("TOTAL,")
-            || line.starts_with("BLOCKED,")
             || line.starts_with("SQLITE,")
             || line.starts_with("CALL,")
             || line.starts_with("PAGE,")
             || line.starts_with("POINT,")
             || line.starts_with("LATENCY,")
             || line.starts_with("SAMPLE,")
+            || line.starts_with("WAIT,")
     }) {
         println!("{line}");
     }
-    assert!(stdout
-        .lines()
-        .any(|line| line.starts_with("TOTAL,") || line.starts_with("BLOCKED,")));
+    assert!(stdout.lines().any(|line| line.starts_with("TOTAL,")));
     println!("RSS,{label},{backend},{pass},{rss}");
     Ok(())
 }
@@ -623,12 +698,10 @@ fn readings(sizes: &[(usize, bool)], passes: usize) {
                         scattered,
                         reverse,
                     };
-                    for chunk in std::iter::once(case.chunk()).chain(mixed.then_some(240)) {
-                        for backend in order {
-                            if let Err(error) = read(case, backend, pass + 1, chunk) {
-                                eprintln!("{error}");
-                                failures.push(error);
-                            }
+                    for backend in order {
+                        if let Err(error) = read(case, backend, pass + 1, case.chunk()) {
+                            eprintln!("{error}");
+                            failures.push(error);
                         }
                     }
                 }
@@ -655,6 +728,7 @@ fn first_sync_hourly() {
         1,
     );
     counted_native_first_sync();
+    native_reverse_edit_passes_a_held_page();
     first_sync_sqlite_checkpoint_law();
     first_sync_sqlite_cut_before_checkpoint();
 }

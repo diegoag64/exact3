@@ -141,6 +141,8 @@ pub(super) fn reclaim<S: Store>(
 }
 
 pub(super) struct Run<Io> {
+    #[cfg(feature = "observe")]
+    pub started: Instant,
     pub work: Work,
     pub bulk: usize,
     pub samples: Vec<Sample>,
@@ -170,8 +172,9 @@ pub(super) struct BusyAtRest {
 }
 
 pub(super) struct NativeWorker<S> {
-    pub held: fn(&S, usize) -> bool,
+    pub held: fn(&S, usize, usize) -> bool,
     pub accepted_page: fn(&S),
+    pub flush_log: fn(&S),
     pub slice_bound: fn(&S) -> u64,
 }
 
@@ -182,6 +185,7 @@ struct PageOffer {
     slices: usize,
     bound: usize,
     last_offer: Option<usize>,
+    flush_log: bool,
 }
 
 struct Driver<S> {
@@ -203,7 +207,7 @@ struct Driver<S> {
     page: Option<PageOffer>,
     edits: VecDeque<(Due, Duration)>,
     refills: VecDeque<Due>,
-    edit_bytes: usize,
+    edit_request: (usize, usize),
     samples: Vec<Sample>,
     max_record: usize,
     held_pages: usize,
@@ -246,7 +250,7 @@ impl<S: Store> Driver<S> {
             page: None,
             edits: VecDeque::new(),
             refills: VecDeque::new(),
-            edit_bytes: 0,
+            edit_request: (0, 0),
             samples: Vec::new(),
             max_record: 0,
             held_pages: 0,
@@ -288,14 +292,17 @@ impl<S: Store> Driver<S> {
             slices: 0,
             bound: 0,
             last_offer: None,
+            flush_log: false,
         });
         self.offer();
     }
 
-    fn held(&self, bytes: usize) -> bool {
-        self.worker
-            .as_ref()
-            .is_some_and(|worker| self.engine.store().observe(|s| (worker.held)(s, bytes)))
+    fn held(&self, bytes: usize, entries: usize) -> bool {
+        self.worker.as_ref().is_some_and(|worker| {
+            self.engine
+                .store()
+                .observe(|s| (worker.held)(s, bytes, entries))
+        })
     }
 
     fn offer(&mut self) {
@@ -307,6 +314,7 @@ impl<S: Store> Driver<S> {
         // A person's edit may have advanced the source. The page and its ticket
         // still describe the same fetch and keep the original conflict stamp.
         page.input.seq = self.ledger.head + 1;
+        let held = self.held(0, 0);
         let start = Instant::now();
         let reply = self.engine.source_grant(GRANT).apply(&page.input);
         self.apply += start.elapsed();
@@ -318,7 +326,7 @@ impl<S: Store> Driver<S> {
         assert_eq!((counts.commits, counts.maintenance), (1, 0));
         sync_work::page(&mut self.work, counts, page.rows.len()).unwrap();
         if reply == ApplyReply::Refused(Refusal::Busy) && self.worker.is_some() {
-            if self.idle && page.last_offer.is_some() {
+            if self.idle && page.last_offer.is_some() && page.flush_log {
                 self.blocked = Some(BusyAtRest {
                     cursor: self.ledger.cursor,
                     page_rows: page.rows.len(),
@@ -340,6 +348,7 @@ impl<S: Store> Driver<S> {
                 self.slice_bound = self.slice_bound.max(page.bound);
             }
             page.last_offer = Some(page.slices);
+            page.flush_log |= !held;
             self.page = Some(page);
             return;
         }
@@ -379,7 +388,10 @@ impl<S: Store> Driver<S> {
         let ack = self.engine.source_grant(GRANT).apply(&input);
         let replied = Instant::now();
         let counts = self.engine.store().take();
-        self.edit_bytes = 4 + 2 * counts.submitted + counts.submitted_bytes;
+        self.edit_request = (
+            4 + 2 * counts.submitted + counts.submitted_bytes,
+            counts.submitted,
+        );
         sync_work::point(&mut self.work, counts).unwrap();
         if ack == ApplyReply::Refused(Refusal::Busy) && self.worker.is_some() {
             assert!(!self.idle, "edit still busy after maintenance reached rest");
@@ -487,7 +499,12 @@ impl<S: Store> Driver<S> {
         presented
     }
 
-    fn maintenance(&mut self) -> bool {
+    fn maintenance(&mut self, flush_log: bool) -> bool {
+        if let Some(worker) = &self.worker {
+            if flush_log {
+                self.engine.store().observe(worker.flush_log);
+            }
+        }
         let more = self.engine.store().debt();
         self.idle = !more;
         if let Some(page) = &mut self.page {
@@ -513,7 +530,9 @@ impl<S: Store> Driver<S> {
         if self.ledger.cursor > 0 && !self.refills.is_empty() {
             self.refill(started);
         } else if let Some(&(due, issued)) = self.edits.front().filter(|_| self.ledger.cursor > 0) {
-            if !self.held(self.edit_bytes) {
+            let held =
+                self.edit_request.0 != 0 && self.held(self.edit_request.0, self.edit_request.1);
+            if !held {
                 if let Some(reply) = self.edit() {
                     self.samples
                         .push(due.reply(issued, reply.duration_since(started)));
@@ -521,14 +540,15 @@ impl<S: Store> Driver<S> {
                     return true;
                 }
             }
-            self.maintenance();
+            self.maintenance(!held);
         } else if let Some(page) = &self.page {
-            if page.last_offer == Some(page.slices) || self.held(0) {
-                self.maintenance();
+            if page.last_offer == Some(page.slices) || self.held(0, 0) {
+                self.maintenance(page.flush_log);
             } else {
                 self.offer();
             }
-        } else if self.ledger.cursor == self.case.rows && self.barrier.is_none() && !self.held(4) {
+        } else if self.ledger.cursor == self.case.rows && self.barrier.is_none() && !self.held(4, 0)
+        {
             self.engine.store().barrier();
             self.barrier = Some(started.elapsed());
             let counts = self.engine.store().take();
@@ -540,7 +560,7 @@ impl<S: Store> Driver<S> {
         {
             // Keep the next bulk batch behind the owed work. The queue can
             // still present a demand or attempt a strict edit between slices.
-            let more = self.maintenance();
+            let more = self.maintenance(false);
             self.slice_due =
                 more && (self.worker.is_none() || self.ledger.cursor == self.case.rows);
         } else if self.ledger.cursor != self.case.rows {
@@ -559,7 +579,7 @@ impl<S: Store> Driver<S> {
                 Archive::Detached(_) => {
                     reclaim(&mut self.engine, &mut self.ledger, &mut self.work);
                 }
-                Archive::Drained => return self.maintenance(),
+                Archive::Drained => return self.maintenance(false),
             }
             self.slice_due = true;
         }
@@ -671,6 +691,8 @@ pub(super) fn run_queued<S: Store, Io>(
     let live_bytes = sync_reopen::verify(&reopened, case, &driver.ledger);
     let input_bytes = (0..case.rows).map(|at| case.body_bytes(at)).sum();
     Ok(Run {
+        #[cfg(feature = "observe")]
+        started,
         work: driver.work,
         bulk: driver.bulk,
         samples,
@@ -730,4 +752,41 @@ fn first_sync_controls() {
             );
         }
     }
+}
+
+#[cfg(feature = "observe")]
+pub(super) fn reverse_edit_while_bulk_waits<'a>(
+    case: Case,
+    store: super::sync_meter::Metered<'a, exact_store_file_host::Handle>,
+    worker: NativeWorker<super::sync_meter::Metered<'a, exact_store_file_host::Handle>>,
+    seed_extra_slice: bool,
+) -> Result<(), &'static str> {
+    use super::sync_meter::Metered;
+    let mut driver = Driver::new(case, setup(store), case.chunk(), Some(worker));
+    driver.engine.store().schedule_maintenance();
+    driver.fill(VISIBLE + 2, Durability::Relaxed);
+    assert!(driver.page.is_none(), "edit runway was held");
+    driver.fill(case.chunk(), Durability::Relaxed);
+    assert!(
+        driver.page.is_some(),
+        "reverse page did not meet log pressure"
+    );
+
+    driver.engine.store().observe(Metered::take);
+    if seed_extra_slice {
+        driver.maintenance(true);
+    }
+    if driver.edit().is_none() {
+        return Err("16 KiB reverse edit waited behind the held bulk page");
+    }
+    let (bytes, entries) = driver.edit_request;
+    assert!((16_385..=65_536).contains(&bytes) && entries <= 32);
+    let io = driver.engine.store().observe(Metered::take).total;
+    if io.maintenance_slices != 0 {
+        return Err("held reverse edit ran a maintenance slice");
+    }
+    assert_eq!((io.sync_calls, io.renames, io.directory_syncs), (1, 0, 0));
+    assert!(driver.page.is_some());
+    driver.demand(0);
+    Ok(())
 }

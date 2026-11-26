@@ -1226,3 +1226,30 @@ pub(crate) fn upcoming(ahead: FileNumber) -> Vec<FileNumber> {
         None => Vec::new(),
     }
 }
+
+#[cfg(unix)]
+impl<F: FileLayer + FileInventory> WebStore<F> {
+    /// Records, entries and charged extent in both logs for the worker's flush decision.
+    pub fn log_occupancy(&self) -> (u64, u64, u64) {
+        let (records, entries) = self.replay();
+        (records, entries, self.uncompacted())
+    }
+
+    /// Runs one worker slice with a freeze owed even below the usual threshold.
+    pub fn maintain_flushing_log(&mut self) -> Result<bool, Refusal> {
+        if self.log.end <= UNIT {
+            return exact_store_api::Store::maintain(self);
+        }
+        if let Some(refusal) = &self.stopped {
+            return Err(refusal.clone());
+        }
+        #[cfg(feature = "observe")]
+        let _span = meter::span(Cause::Slice, 0);
+        let result = self.step(true);
+        self.stopped = result.as_ref().err().cloned();
+        match result? {
+            Slice::Full => Err(Refusal::Full),
+            step => Ok(step != Slice::Idle || self.log.end > UNIT),
+        }
+    }
+}

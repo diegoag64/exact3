@@ -4,6 +4,7 @@
 
 #[allow(dead_code)]
 #[path = "../../web-host/src/debt.rs"]
+mod browser_debt;
 mod debt;
 mod disk;
 #[cfg(test)]
@@ -11,12 +12,10 @@ mod fault;
 #[cfg(test)]
 mod held_tests;
 
-// The browser's accounting unit is also the file format's tear unit.
-mod pool {
-    pub(crate) const UNIT: usize = 4096;
-}
+mod pool;
 
-use debt::{share, Debt};
+use browser_debt::{share, Debt};
+use debt::Request;
 use disk::{host_error, Disk};
 use exact_store_api::{
     Batch, Durability, Epoch, Range, Refusal, Space, Store, StoreDirectory, Value,
@@ -77,11 +76,15 @@ impl Directory {
     }
 
     fn engine(&self, disk: &Disk) -> Result<WebDirectory<Locked>, Refusal> {
-        let engine = WebDirectory::with_options(Locked(disk.clone()), self.options)?;
-        Ok(match disk {
-            Disk::One(_) => engine,
-            Disk::Two(_) => engine.with_commit_slice_limit(0),
-        })
+        let host = Locked(disk.clone());
+        match disk {
+            Disk::One(_) => WebDirectory::with_options(host, self.options),
+            Disk::Two(_) => Ok(WebDirectory::with_options(
+                host,
+                debt::native_options(self.options),
+            )?
+            .with_commit_slice_limit(0)),
+        }
     }
 
     fn open_disk(&self, disk: Disk, dir: &Path, epoch: Epoch) -> Result<Handle, Refusal> {
@@ -162,10 +165,32 @@ impl Handle {
         io
     }
 
-    /// Whether a native commit with this many request bytes must wait for another
-    /// maintenance call. Pass zero to check the full debt after a replay-bound refusal.
-    pub fn commit_held(&self, request_bytes: usize) -> bool {
-        matches!(self.disk, Disk::Two(_)) && self.debt.borrow().state(request_bytes) == 1
+    /// Whether a native bulk request must wait. Pass zero bytes to distinguish
+    /// pacing debt from a sized request that needs log room. Light writes check
+    /// their actual durability and room when offered.
+    pub fn commit_held(&self, request_bytes: usize, entries: usize) -> bool {
+        if !matches!(self.disk, Disk::Two(_)) {
+            return false;
+        }
+        if request_bytes == 0 {
+            return self.debt.borrow().owed();
+        }
+        let request = Request {
+            bytes: request_bytes as u64,
+            entries: entries as u64,
+        };
+        if request.light() {
+            return false;
+        }
+        match request.admit(
+            self.store.log_occupancy(),
+            &self.options,
+            Durability::Strict,
+        ) {
+            Ok(()) => self.debt.borrow().owed(),
+            Err(Refusal::Busy) => true,
+            Err(_) => false,
+        }
     }
 
     #[cfg(any(test, feature = "observe"))]
@@ -178,8 +203,8 @@ impl Handle {
     /// highest rate since open, with one final call for each figure.
     #[cfg(any(test, feature = "observe"))]
     pub fn held_slice_bound(&self) -> u64 {
-        let charge = u128::from(debt::rate(self.peak_size))
-            * (u128::from(self.options.backpressure_bytes) + u128::from(debt::THIRD));
+        let charge = u128::from(browser_debt::rate(self.peak_size))
+            * (u128::from(self.options.backpressure_bytes) + u128::from(browser_debt::THIRD));
         (charge.div_ceil(pool::UNIT as u128) + 2)
             .try_into()
             .unwrap_or(u64::MAX)
@@ -224,6 +249,40 @@ impl Handle {
     fn host_status(&self) -> Result<(), Refusal> {
         self.host_failure.clone().map_or(Ok(()), Err)
     }
+
+    /// Runs one slice for a retained offer that encountered a full log.
+    pub fn maintain_for_commit(&mut self) -> Result<bool, Refusal> {
+        self.maintain_slice(matches!(self.disk, Disk::Two(_)))
+    }
+
+    fn maintain_slice(&mut self, flush_log: bool) -> Result<bool, Refusal> {
+        self.host_status()?;
+        self.seal_pending()?;
+        #[cfg(any(test, feature = "observe"))]
+        {
+            self.slices.update(|n| n + 1);
+        }
+        let more = if flush_log {
+            self.store.maintain_flushing_log()
+        } else {
+            self.store.maintain()
+        };
+        let served = if more.is_ok() {
+            self.disk.serve(&self.store)
+        } else {
+            Ok(false)
+        };
+        let result = match (&more, &served) {
+            (Ok(more), Ok(served)) => Ok(*more || *served),
+            (Err(error), _) | (_, Err(error)) => Err(error.clone()),
+        };
+        self.debt.get_mut().pay(
+            self.store.written(),
+            more.ok().zip(served.as_ref().ok()).map(|(a, b)| a || *b),
+            served.as_ref().err(),
+        );
+        result
+    }
 }
 
 impl Store for Handle {
@@ -248,17 +307,20 @@ impl Store for Handle {
 
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
         self.host_status()?;
-        // The worker charges a count and two lengths per edit in the request.
-        let bytes = 4 + batch
-            .entries()
-            .map(|(key, value)| 8 + key.len() + value.map_or(0, <[u8]>::len))
-            .sum::<usize>();
+        let request = Request::measure(batch);
+        let mut bytes = request.bytes as usize;
         if let Disk::Two(v) = &self.disk {
-            if self.commit_held(bytes) {
+            request.admit(self.store.log_occupancy(), &self.options, durability)?;
+            if !request.light() && self.debt.borrow().owed() {
                 return Err(Refusal::Busy);
             }
             v.borrow().admit(batch, durability)?;
-            self.try_commit(batch, durability)?;
+            self.store.commit(batch, durability)?;
+            bytes = if request.light() {
+                browser_debt::LIGHT
+            } else {
+                0
+            };
         } else {
             self.waiting(bytes)?;
             if let Err(error) = self.try_commit(batch, durability) {
@@ -298,28 +360,7 @@ impl Store for Handle {
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
-        self.host_status()?;
-        self.seal_pending()?;
-        #[cfg(any(test, feature = "observe"))]
-        {
-            self.slices.update(|n| n + 1);
-        }
-        let more = self.store.maintain();
-        let served = if more.is_ok() {
-            self.disk.serve(&self.store)
-        } else {
-            Ok(false)
-        };
-        let result = match (&more, &served) {
-            (Ok(more), Ok(served)) => Ok(*more || *served),
-            (Err(error), _) | (_, Err(error)) => Err(error.clone()),
-        };
-        self.debt.get_mut().pay(
-            self.store.written(),
-            more.ok().zip(served.as_ref().ok()).map(|(a, b)| a || *b),
-            served.as_ref().err(),
-        );
-        result
+        self.maintain_slice(false)
     }
 
     fn space(&self) -> Result<Space, Refusal> {
