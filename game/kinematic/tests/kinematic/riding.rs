@@ -1,9 +1,10 @@
 //! Ground that carries (LLP 1183.008.010 H4): a character standing on a
 //! platform that moves one unit across moves one unit, and one that rises half
 //! a unit lifts it half a unit, while one standing beside it on the floor does
-//! not move; at rest on ground that stays, a walk writes nothing; and where it
-//! stood survives a rollback and a load, so the platform's next move carries it
-//! there too.
+//! not move; at rest on ground that stays, a walk writes nothing; where it
+//! stood survives a rollback, a load and a fork, so the platform's next move
+//! carries it there too; and all of it holds of a platform scaled by 2^-60,
+//! whose scales' product is no `f32`.
 
 #[cfg(debug_assertions)]
 use super::refused;
@@ -29,28 +30,35 @@ fn at(x: f32, y: f32) -> Transform {
     })
 }
 
+/// The scale a tiny platform is placed at, and its box's half extents at it.
+const TINY: f32 = 1.0 / 1_152_921_504_606_846_976.0;
+
 /// A floor whose top is at zero, a platform a unit across whose top is at one
 /// and a half, a character above the platform and one above the floor beside
-/// it.
+/// it. Where the argument says so, the platform is scaled by [`TINY`] and its
+/// box made as much larger, so it is where it was.
 impl Game for Platform {
-    type Args = ();
+    type Args = bool;
     fn registration() -> Registration {
         registration::<Riders>()
     }
-    fn setup(w: &mut World, _: &()) {
+    fn setup(w: &mut World, tiny: &bool) {
         touching::begin(w);
         let floor = Collider::new(Shape::Box {
             half: Vec3::new(20.0, 0.5, 20.0),
         });
         w.spawn((at(0.0, -0.5), floor));
+        let k = if *tiny { TINY } else { 1.0 };
         let platform = Collider::new(Shape::Box {
-            half: Vec3::new(1.0, 0.25, 1.0),
+            half: Vec3::new(1.0, 0.25, 1.0) * (1.0 / k),
         });
-        w.spawn((at(0.0, 1.25), platform));
+        let mut pose = at(0.0, 1.25);
+        pose.0.scale = Vec3::splat(k);
+        w.spawn((pose, platform));
         w.spawn((at(0.0, 2.6), Character::new(0.5, 2.0)));
         w.spawn((at(5.0, 1.1), Character::new(0.5, 2.0)));
     }
-    fn tick(_: &mut World, _: &Input, _: &()) {}
+    fn tick(_: &mut World, _: &Input, _: &bool) {}
 }
 
 const PLATFORM: Entity = Entity {
@@ -92,8 +100,8 @@ fn carried(sim: &mut Sim, by: Vec3, when: &str) -> Check {
     Ok(())
 }
 
-fn platform(seeds: &[Seed]) -> Check {
-    let mut sim = Sim::new::<Platform>((), 1, Identity::default()).map_err(text)?;
+fn platform(tiny: bool, seeds: &[Seed]) -> Check {
+    let mut sim = Sim::new::<Platform>(tiny, 1, Identity::default()).map_err(text)?;
     inject(&mut sim, seeds, &[]);
     let (stood, rest) = sim.edit(|w| {
         for _ in 0..20 {
@@ -105,7 +113,8 @@ fn platform(seeds: &[Seed]) -> Check {
     });
     ensure!(
         stood.is_some_and(|(g, _)| g == PLATFORM) && rest == (Vec3::ZERO, Vec3::ZERO),
-        "standing on the platform it rides {stood:?}, and at rest the two moved {rest:?}"
+        "standing on the platform (tiny: {tiny}) it rides {stood:?}, and at rest the two \
+         moved {rest:?}"
     );
     let checkpoint = sim.checkpoint();
     carried(&mut sim, Vec3::new(1.0, 0.0, 0.0), "across")?;
@@ -114,16 +123,36 @@ fn platform(seeds: &[Seed]) -> Check {
     carried(&mut sim, Vec3::new(-1.0, 0.0, 0.0), "after a rollback")?;
     let mut loaded = Sim::load::<Platform>(&sim.save()).map_err(text)?;
     inject(&mut loaded, seeds, &[]);
-    carried(&mut loaded, Vec3::new(0.0, 0.0, 1.0), "after a load")
+    carried(&mut loaded, Vec3::new(0.0, 0.0, 1.0), "after a load")?;
+    let budget = ForkBudget {
+        ticks: 20,
+        bytes: 1 << 20,
+    };
+    let mut fork = loaded.fork(budget).map_err(text)?;
+    carried(&mut fork, Vec3::new(1.0, 0.0, 0.0), "in a fork")
 }
 
 #[test]
 fn a_character_on_a_platform_that_moves_one_unit_moves_one_unit() {
-    platform(&[]).unwrap();
+    platform(false, &[]).unwrap();
+}
+
+#[test]
+fn a_platform_whose_scales_multiply_to_zero_still_carries() {
+    platform(true, &[]).unwrap();
 }
 
 #[cfg(debug_assertions)]
 #[test]
 fn seeded_a_carry_applied_twice_is_refused() {
-    refused(platform(&[Seed::CarriedTwice]), "the one on it was carried");
+    refused(
+        platform(false, &[Seed::CarriedTwice]),
+        "the one on it was carried",
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_place_kept_only_where_the_scales_multiply_to_more_than_zero_is_refused() {
+    refused(platform(true, &[Seed::ScaleProduct]), "it rides None");
 }

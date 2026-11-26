@@ -45,7 +45,7 @@ pub use wire::decode_seeded;
 
 use exact_game_core::data::fnv1a;
 use exact_game_core::math::{round, Vec3};
-use exact_game_core::{components, CueKind, Data, Entity, Track, Transform, World};
+use exact_game_core::{components, CueKind, Data, Entity, Track, World};
 
 /// A registered sound: the hash of its name, as a component's id is. The id has
 /// no waveform by itself; [`Audio::sound`] maps the same name to a [`Source`].
@@ -245,11 +245,22 @@ pub fn play(w: &World, sound: SoundId) -> Shot<'_> {
 }
 
 impl Shot<'_> {
-    /// Makes an entity the cue's source, placed where its transform is now. A source
-    /// without a transform is heard without a place.
+    /// Makes an entity the cue's source, placed where it is in the world now: the
+    /// translation of the world pose the step would give it for its chain as it is
+    /// at this point of the tick ([`World::pose_now`]). A source without a
+    /// transform is heard without a place. Its work is the source's ancestors.
     pub fn at(mut self, source: Entity) -> Self {
         self.source = Some(source);
-        self.play.place = self.world.get::<Transform>(source).map(|t| t.0.translation);
+        self.play.place = self.world.pose_now(source).map(|p| p.translation);
+        self
+    }
+
+    /// As [`Shot::at`], broken by a seeded failure.
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn at_seeded(mut self, source: Entity, seed: Fault) -> Self {
+        self.source = Some(source);
+        self.play.place = seeded_place(self.world, source, Some(seed));
         self
     }
 
@@ -267,6 +278,27 @@ impl Shot<'_> {
         self.play.pitch = pitch;
         self
     }
+}
+
+/// A one-shot's place as a seeded failure misplaces it.
+#[cfg(debug_assertions)]
+fn seeded_place(w: &World, source: Entity, seed: Option<Fault>) -> Option<Vec3> {
+    use exact_game_core::{math::Pose, Transform};
+    let mut point = w.get::<Transform>(source)?.0.translation;
+    match seed {
+        Some(Fault::CueAtLocal) => return Some(point),
+        Some(Fault::CueBottomUp) => {}
+        _ => return w.pose_now(source).map(|p| p.translation),
+    }
+    let mut above = w.parent(source);
+    while let Some(parent) = above {
+        if let Some(t) = w.get::<Transform>(parent) {
+            let rotation = t.0.rotation.unit();
+            point = Pose { rotation, ..t.0 }.transform(point);
+        }
+        above = w.parent(parent);
+    }
+    Some(point)
 }
 
 impl Drop for Shot<'_> {
@@ -366,4 +398,17 @@ pub enum Fault {
     SkipCuts,
     /// A player skips the whole gap in one render.
     SkipWhole,
+    /// A one-shot's source is placed at its transform, relative to its parent.
+    CueAtLocal,
+    /// A listener whose entity lost its world pose stays where it was.
+    KeepLostListener,
+    /// A pose taken off looks for the listener among every look.
+    ListenerByScan,
+    /// A one-shot's source is placed by carrying its translation up its parents,
+    /// one transform at a time from the source.
+    CueBottomUp,
+    /// A sound a history's end fades out reads its gain and pitch on the new clock.
+    FadeTakesNewClock,
+    /// A sound a history's end fades out holds its gain and pitch at their targets.
+    FadeHoldsTarget,
 }

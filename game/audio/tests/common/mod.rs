@@ -345,8 +345,10 @@ pub struct Host {
     pub stream: Stream,
     /// Every command made, in order.
     pub made: Vec<AudioCommand>,
-    /// Rows the command builder inspected (development builds only).
+    /// Rows the command builder inspected (development builds only): of the looks,
+    /// and of the poses.
     pub inspected: u64,
+    pub poses_read: u64,
     pub mixer: Mixer,
     /// Every frame rendered, left then right.
     pub heard: Vec<f32>,
@@ -367,6 +369,7 @@ impl Host {
             stream: Stream::begin(1, sim.tick(), RATE, HZ),
             made: Vec::new(),
             inspected: 0,
+            poses_read: 0,
             mixer,
             heard: Vec::new(),
             spans: Vec::new(),
@@ -394,7 +397,7 @@ impl Host {
     pub fn sync(&mut self, sim: &Sim) -> Check {
         let read = sim.world();
         let (looks, placed) = (sim.looks(), self.stream.placed());
-        let (made, inspected) = made(
+        let (made, [inspected, poses]) = made(
             looks,
             (self.serial, self.revision),
             &read,
@@ -403,6 +406,7 @@ impl Host {
         );
         (self.serial, self.revision) = (looks.serial(), read.revision());
         self.inspected += inspected;
+        self.poses_read += poses;
         self.send(made)
     }
 
@@ -441,7 +445,7 @@ fn made(
     read: &Read,
     placed: &[Entity],
     seed: Option<AudioFault>,
-) -> (Vec<AudioCommand>, u64) {
+) -> (Vec<AudioCommand>, [u64; 2]) {
     #[cfg(debug_assertions)]
     return Commands::seeded((looks, since, read), (revision, placed), seed);
     #[cfg(not(debug_assertions))]
@@ -449,7 +453,7 @@ fn made(
         let _ = seed;
         let mut made = Commands::from_looks(looks, since, read);
         made.extend(Commands::from_poses(looks, revision, read, placed));
-        (made, 0)
+        (made, [0; 2])
     }
 }
 

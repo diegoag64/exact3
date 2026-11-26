@@ -276,6 +276,9 @@ pub enum Seed {
     /// A restore into a capability with no revision of its own, a fork's, takes
     /// the checkpoint's.
     ForkKeepsRevision,
+    /// A restore into a capability that has walked and never updated keeps the
+    /// revision of the bodies it last read.
+    RestoreKeepsBodies,
     /// Two sensors are never a pair, and a pair's layers are the sensor's.
     SensorPairsIgnored,
     /// A walk moves out of the deepest collider it is inside by the depth and a
@@ -335,6 +338,15 @@ pub enum Seed {
     CarryOffPlane,
     /// A walk writes where it stands though that is unchanged.
     AnchorRewritten,
+    /// A walk puts a body with no collider on no layer only where it gives it
+    /// its box, so one given a box of its size keeps every layer.
+    LayersWithBox,
+    /// A walk saves its place on ground only where the product of the ground's
+    /// scales is not zero.
+    ScaleProduct,
+    /// A trigger update holds one observation of each owner, whatever the
+    /// number of its sources shown.
+    SourcesByOwner,
 }
 
 #[inline]
@@ -388,8 +400,9 @@ impl Capability for Kinematic {
     /// which match the saved pairs the restore brings back; and to what it held
     /// of each source then, so an edit replayed after the restore is a change
     /// again. Each is a reference count: a restore copies nothing. A capability with no
-    /// revision of its own is a fork's, over a store that counts revisions of
-    /// its own: it keeps none, and its first update looks at everything.
+    /// revision of its own, neither an update's nor a walk's, is a fork's, over
+    /// a store that counts revisions of its own: it keeps none, and its first
+    /// update looks at everything and its first walk reads every body.
     fn restore(&mut self, checkpoint: &dyn Any) {
         let Some(mark) = checkpoint.downcast_ref::<Mark>() else {
             return;
@@ -401,7 +414,8 @@ impl Capability for Kinematic {
         if has(self.seeds(), Seed::TouchingOutsideSaved) {
             return;
         }
-        if self.since.is_some() || has(self.seeds(), Seed::ForkKeepsRevision) {
+        let walked = self.bodies.is_some() && !has(self.seeds(), Seed::RestoreKeepsBodies);
+        if self.since.is_some() || walked || has(self.seeds(), Seed::ForkKeepsRevision) {
             self.since = mark.since;
             self.bodies = mark.bodies;
         }

@@ -332,13 +332,30 @@ pub enum Seed {
     /// A heightfield reads the cells a box's open span reaches, so a box on a
     /// cell's far edge reads none of it.
     CellsOpen,
-}
-
-pub(crate) fn bits(_seeds: &[Seed]) -> u32 {
-    #[cfg(debug_assertions)]
-    return _seeds.iter().fold(0, |b, s| b | 1 << *s as u32);
-    #[cfg(not(debug_assertions))]
-    0
+    /// A heightfield narrows a box's span of cells to `i32` before it sees it
+    /// empty, so an empty range at the least coordinate reads the cell there.
+    SpanNarrowed,
+    /// A heightfield's changes keep nothing of its grid, so one shown what
+    /// another kept takes it for its own.
+    GridUnkept,
+    /// A heightfield's changes keep its grid and not its version, so one shown
+    /// what another version kept on the same grid takes it for its own.
+    VersionUnkept,
+    /// A development build reads nothing of a heightfield it knows, so heights
+    /// changed under one version pass.
+    Unaudited,
+    /// A heightfield's audit reads its first window at every update.
+    WindowStill,
+    /// A heightfield's audit reads every sample at every update.
+    Unwindowed,
+    /// A heightfield's audit digests each height's bits, not its value.
+    BitsDigested,
+    /// A heightfield's audit reads the samples of a field with no cells, a row
+    /// or a column of them.
+    EmptyRead,
+    /// A heightfield's audit counts its samples in 64 bits, which the whole
+    /// `i32` plane overflows.
+    SamplesNarrowed,
 }
 
 #[inline]
@@ -347,12 +364,6 @@ pub(crate) fn has(_seeds: u32, _seed: Seed) -> bool {
     return _seeds & (1 << _seed as u32) != 0;
     #[cfg(not(debug_assertions))]
     false
-}
-
-#[doc(hidden)]
-#[cfg(debug_assertions)]
-pub fn inject(w: &mut World, seed: Seed) {
-    w.capability_mut::<Collide>().seeds |= 1 << seed as u32;
 }
 
 /// The crate's counted work since the last [`reset_work`], behind the engine's
@@ -623,4 +634,17 @@ impl Capability for Collide {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+}
+
+pub(crate) fn bits(_seeds: &[Seed]) -> u32 {
+    #[cfg(debug_assertions)]
+    return _seeds.iter().fold(0, |b, s| b | 1 << *s as u32);
+    #[cfg(not(debug_assertions))]
+    0
+}
+
+#[doc(hidden)]
+#[cfg(debug_assertions)]
+pub fn inject(w: &mut World, seed: Seed) {
+    w.capability_mut::<Collide>().seeds |= 1 << seed as u32;
 }

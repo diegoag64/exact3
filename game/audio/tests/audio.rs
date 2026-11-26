@@ -10,9 +10,10 @@
 mod common;
 
 use common::*;
+use exact_game_audio as audio;
 use exact_game_audio::Fault as AudioFault;
 use exact_game_audio::*;
-use exact_game_core::math::Vec3;
+use exact_game_core::math::{Pose, Quat, Vec3};
 use exact_game_core::Fault;
 use exact_game_core::*;
 
@@ -501,6 +502,158 @@ fn a_voice_follows_its_source_as_it_moves() {
     let near = peak(&rendered.samples, 0, 10..20, 0);
     let far = peak(&rendered.samples, 0, 25..40, 0);
     assert!((far / near - 0.5).abs() <= 0.005, "{far} / {near}");
+}
+
+/// Where each source of a [`Nest`] is placed: a seeded nest places its cues by
+/// their transforms alone (1), or by carrying each up its parents from the source
+/// (2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Data)]
+struct NestArgs {
+    seed: u8,
+}
+
+/// One-shots at tick 1 from sources under parents, heard from the origin: a child at
+/// x = −1 under a parent the tick moves from x = 10 to 20 before it plays; a leaf
+/// under a parent turned 45° under one stretched twice along x, a chain whose product
+/// shears; a leaf at x = 1 under an entity with no transform, under one at x = 3;
+/// and a leaf at x = 1/1024 under a child at x = −65,536 of a root at x = 65,536,
+/// whose parents cancel only when composed from the root down.
+struct Nest;
+
+fn posed(translation: Vec3, rotation: Quat, scale: Vec3) -> Transform {
+    Transform(Pose {
+        translation,
+        rotation,
+        scale,
+    })
+}
+
+impl Game for Nest {
+    type Args = NestArgs;
+
+    fn registration() -> Registration {
+        Registration::new()
+            .list(exact_game_audio::list())
+            .list(common::list())
+    }
+
+    fn setup(w: &mut World, _: &NestArgs) {
+        let (x, one) = (|x| Vec3::new(x, 0.0, 0.0), Vec3::ONE);
+        let to = |w: &mut World, child, parent| w.set_parent(child, Some(parent)).unwrap();
+        w.spawn((Ears { on: true }, Transform(Pose::IDENTITY)));
+        let parent = w.spawn((posed(x(10.0), Quat::IDENTITY, one),));
+        let child = w.spawn((Emitter { shot: 0 }, posed(x(-1.0), Quat::IDENTITY, one)));
+        to(w, child, parent);
+        let stretched = w.spawn((posed(Vec3::ZERO, Quat::IDENTITY, Vec3::new(2.0, 1.0, 1.0)),));
+        let turn = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), std::f32::consts::FRAC_PI_4);
+        let turned = w.spawn((posed(x(1.0), turn, one),));
+        let leaf = w.spawn((Emitter { shot: 1 }, posed(x(1.0), Quat::IDENTITY, one)));
+        to(w, turned, stretched);
+        to(w, leaf, turned);
+        let under = w.spawn((posed(x(3.0), Quat::IDENTITY, one),));
+        let bare = w.spawn((Ears { on: false },));
+        let last = w.spawn((Emitter { shot: 2 }, posed(x(1.0), Quat::IDENTITY, one)));
+        to(w, bare, under);
+        to(w, last, bare);
+        let far = w.spawn((posed(x(65_536.0), Quat::IDENTITY, one),));
+        let back = w.spawn((posed(x(-65_536.0), Quat::IDENTITY, one),));
+        let near = w.spawn((
+            Emitter { shot: 3 },
+            posed(x(1.0 / 1024.0), Quat::IDENTITY, one),
+        ));
+        to(w, back, far);
+        to(w, near, back);
+    }
+
+    fn tick(w: &mut World, _: &Input, _args: &NestArgs) {
+        if w.tick().0 != 1 {
+            return;
+        }
+        let sources: Vec<Entity> = w.query::<&Emitter>().iter().map(|(e, _)| e).collect();
+        let parent = w.parent(sources[0]).unwrap();
+        w.require_mut::<Transform>(parent).0.translation.x = 20.0;
+        for source in sources {
+            let shot = audio::play(w, BEEP);
+            #[cfg(debug_assertions)]
+            if let Some(seed) = [AudioFault::CueAtLocal, AudioFault::CueBottomUp]
+                .get((_args.seed as usize).wrapping_sub(1))
+            {
+                drop(shot.at_seeded(source, *seed));
+                continue;
+            }
+            drop(shot.at(source));
+        }
+    }
+
+    fn present(w: &Read, p: &mut Present, _: &Settings) {
+        p.each::<Ears>(w, |_, ears, out| {
+            if ears.on {
+                out.look(Listener);
+            }
+        });
+    }
+}
+
+fn nested(seed: u8) -> Check {
+    // Stated before the run: no chain changes after its cue, and each cue is placed
+    // where the step put its source after the tick, bit for bit: the first at x = 19
+    // and the last at x = 1/1024.
+    let mut sim = Sim::new::<Nest>(NestArgs { seed }, 1, Identity::default()).map_err(text)?;
+    let mut host = Host::new(&sim, mixer(None));
+    for _ in 0..8 {
+        host.advance(&mut sim, 1)?;
+    }
+    let places: Vec<(Entity, Option<Vec3>)> = host
+        .made
+        .iter()
+        .filter_map(|c| match c.kind {
+            AudioKind::Play { key, play } => Some((key.source?, play.place)),
+            _ => None,
+        })
+        .collect();
+    ensure!(places.len() == 4, "the nest's cues were {places:?}");
+    let world = sim.world();
+    for (n, (source, place)) in places.iter().enumerate() {
+        let pose = world.get::<WorldPose>(*source).map(|p| p.0.translation);
+        let (Some(place), Some(pose)) = (place, pose) else {
+            return Err(format!("cue {n} was placed {place:?}, its source {pose:?}"));
+        };
+        let bits = |v: &Vec3| [v.x, v.y, v.z].map(f32::to_bits);
+        ensure!(
+            bits(place) == bits(&pose),
+            "cue {n} was placed at {place:?}, its source at {pose:?} in the world"
+        );
+    }
+    let ends = [places[0].1, places[3].1];
+    let at = [19.0, 1.0 / 1024.0].map(|x| Some(Vec3::new(x, 0.0, 0.0)));
+    ensure!(
+        ends == at,
+        "the moved parent's child and the far leaf were placed at {ends:?}"
+    );
+    let r = host.render(&sim)?;
+    let (left, right) = (peak(&r.samples, 0, 1..7, 0), peak(&r.samples, 0, 1..7, 1));
+    ensure!(
+        right > 4.0 * left,
+        "sources right of the listener were heard {left} left and {right} right"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_one_shot_is_placed_where_its_source_is_in_the_world() {
+    nested(0).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_one_shot_placed_by_its_local_transform_is_refused() {
+    refused(nested(1), "cue 0 was placed at");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_one_shot_carried_up_from_its_source_is_refused() {
+    refused(nested(2), "cue 3 was placed at Vec3 { x: 0.0");
 }
 
 // 6. No click.

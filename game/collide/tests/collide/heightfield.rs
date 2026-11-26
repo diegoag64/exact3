@@ -221,3 +221,163 @@ fn a_ray_and_a_point_meet_a_patch_on_its_outer_edges_and_corners() {
 fn seeded_cells_an_open_span_reaches_are_refused() {
     refused(edges(&patch(&[Seed::CellsOpen])), "should meet");
 }
+
+/// A flat heightfield of spacing one whose cells on one axis run from `min`
+/// to before `max`, and on the other over `[0, 1)`.
+fn strip(
+    origin: Vec3,
+    axis: usize,
+    [min, max]: [i32; 2],
+    seeds: &[Seed],
+) -> Heightfield<fn([i32; 2]) -> f32> {
+    let flat: fn([i32; 2]) -> f32 = |_| 0.0;
+    let (mut lo, mut hi) = ([0, 0], [1, 1]);
+    (lo[axis], hi[axis]) = (min, max);
+    Heightfield::new(Entity::default(), 1, origin, 1.0, lo, hi, flat).seeded(seeds)
+}
+
+/// An overlap, a ray down and a ball swept down at `(x, z)`: whether each met
+/// the field.
+pub(super) fn met<H: Fn([i32; 2]) -> f32>(
+    field: &Heightfield<H>,
+    x: f32,
+    z: f32,
+) -> Result<[bool; 3], String> {
+    let mut sim = Sim::new::<Empty>((), 1, Identity::default()).map_err(|e| format!("{e:?}"))?;
+    Ok(sim.edit(|w| {
+        let sources: [&dyn Source; 1] = [field];
+        let view = collide::among(w, &sources);
+        let pose = |y| Pose {
+            translation: Vec3::new(x, y, z),
+            ..Pose::IDENTITY
+        };
+        let ball = Shape::Sphere { radius: 0.1 };
+        let probe = collide::Probe {
+            shape: ball,
+            pose: pose(0.0),
+            filter: Filter::ALL,
+        };
+        let ray = Ray {
+            origin: Vec3::new(x, 1.0, z),
+            direction: Vec3::new(0.0, -1.0, 0.0),
+            max: 2.0,
+            filter: Filter::ALL,
+        };
+        let cast = Cast {
+            shape: ball,
+            pose: pose(1.0),
+            motion: Vec3::new(0.0, -2.0, 0.0),
+            filter: Filter::ALL,
+        };
+        [
+            !view.overlap(&probe).is_empty(),
+            view.raycast(&ray).is_some(),
+            view.sweep(&cast).is_some(),
+        ]
+    }))
+}
+
+/// An empty range of cells at the least coordinate, on either axis, and at the
+/// greatest, holds nothing an overlap, a ray or a sweep meets, where the cell
+/// at it would lie from zero to one; the one cell from the least coordinate is
+/// met by each.
+fn empty_ends(seeds: &[Seed]) -> Check {
+    const LEAST: f32 = 2_147_483_648.0;
+    let (min, max) = (i32::MIN, i32::MAX);
+    let cases = [
+        (Vec3::new(LEAST, 0.0, 0.0), 0, [min, min], (0.5, 0.5), false),
+        (Vec3::new(0.0, 0.0, LEAST), 1, [min, min], (0.5, 0.5), false),
+        (
+            Vec3::new(-LEAST, 0.0, 0.0),
+            0,
+            [max, max],
+            (-0.5, 0.5),
+            false,
+        ),
+        (
+            Vec3::new(LEAST, 0.0, 0.0),
+            0,
+            [min, min + 1],
+            (0.5, 0.5),
+            true,
+        ),
+        (
+            Vec3::new(0.0, 0.0, LEAST),
+            1,
+            [min, min + 1],
+            (0.5, 0.5),
+            true,
+        ),
+    ];
+    for (origin, axis, range, (x, z), holds) in cases {
+        let found = met(&strip(origin, axis, range, seeds), x, z)?;
+        ensure!(
+            found == [holds; 3],
+            "the cells {range:?} on axis {axis} from {origin:?}: an overlap, a ray and a sweep \
+             at ({x}, {z}) met {found:?}, where the field {} there",
+            if holds { "lies" } else { "holds no cell" }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_empty_range_of_cells_at_either_end_meets_nothing() {
+    empty_ends(&[]).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_span_narrowed_before_it_is_seen_empty_is_refused() {
+    refused(empty_ends(&[Seed::SpanNarrowed]), "holds no cell");
+}
+
+/// A heightfield shown what another kept reports itself whole, as at its
+/// first sight, and none after; shown what it kept itself, nothing. Another
+/// grid is another field, and so is another version on the same grid, whose
+/// heights may differ at one sample, the last.
+fn grids(seeds: &[Seed]) -> Check {
+    let flat: fn([i32; 2]) -> f32 = |_| 0.0;
+    let raised: fn([i32; 2]) -> f32 = |_| 10.0;
+    let corner: fn([i32; 2]) -> f32 = |c| f32::from(u8::from(c == [4, 4]));
+    let at = |x: f32, max, height, version| {
+        let origin = Vec3::new(x, 0.0, 0.0);
+        let field = Heightfield::new(Entity::default(), 1, origin, 1.0, [0, 0], max, height);
+        field.versioned(version).seeded(seeds)
+    };
+    let (a, b, c) = (
+        at(0.0, [4, 4], flat, 0),
+        at(100.0, [4, 4], flat, 0),
+        at(0.0, [4, 5], flat, 0),
+    );
+    let (d, e) = (at(0.0, [4, 4], raised, 1), at(0.0, [4, 4], corner, 2));
+    let mut seen = None;
+    let mut boxes = 0;
+    let mut first = |f: &Heightfield<_>| f.changes(&mut seen, &mut |_, _, _| boxes += 1);
+    let sights = [&a, &a, &b, &b, &c, &a, &d, &d, &e, &a].map(&mut first);
+    ensure!(
+        sights == [false, true, false, true, false, false, false, true, false, false] && boxes == 0,
+        "shown each other's, five heightfields held what they saw {sights:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_heightfield_shown_what_another_kept_reports_itself_whole() {
+    grids(&[]).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_heightfield_that_keeps_nothing_of_its_grid_is_refused() {
+    refused(grids(&[Seed::GridUnkept]), "held what they saw");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_heightfield_that_keeps_its_grid_and_not_its_version_is_refused() {
+    refused(
+        grids(&[Seed::VersionUnkept, Seed::Unaudited]),
+        "held what they saw",
+    );
+}

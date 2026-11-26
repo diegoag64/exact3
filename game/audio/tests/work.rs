@@ -257,6 +257,93 @@ fn seeded_restating_every_voice_is_refused() {
     );
 }
 
+/// A listener at x = 5, a posed entity with no look whose transform is taken off at
+/// tick 6, and the world's scope's instances, none of which changes.
+#[cfg(debug_assertions)]
+struct Crowd;
+
+#[cfg(debug_assertions)]
+impl Game for Crowd {
+    type Args = Chorus;
+
+    fn registration() -> Registration {
+        Registration::new()
+            .list(exact_game_audio::list())
+            .list(common::list())
+    }
+
+    fn setup(w: &mut World, _: &Chorus) {
+        let at = |x| {
+            Transform(math::Pose {
+                translation: math::Vec3::new(x, 0.0, 0.0),
+                ..math::Pose::IDENTITY
+            })
+        };
+        w.spawn((Ears { on: true }, at(5.0)));
+        w.spawn((Emitter { shot: 0 }, at(-3.0)));
+    }
+
+    fn tick(w: &mut World, _: &Input, _: &Chorus) {
+        if w.tick().0 == 6 {
+            let other = w.query::<&Emitter>().iter().map(|(e, _)| e).next();
+            if let Some(e) = other {
+                w.remove::<Transform>(e);
+            }
+        }
+    }
+
+    fn present(w: &Read, p: &mut Present, _: &Settings) {
+        p.each::<Ears>(w, |_, _, out| {
+            out.look(Listener);
+        });
+        p.global(|out| {
+            for i in 0..out.resource::<Chorus>(w).instances {
+                out.instance(&i).look(Voice::new(DRONE).bus(MUSIC));
+            }
+        });
+    }
+}
+
+/// The law, stated before the run: with `n` looks and a listener, a take in which
+/// one pose not the listener's was taken off reads one pose row, and a take in
+/// which no pose was marked reads none, at 8 and 64 looks.
+#[cfg(debug_assertions)]
+fn poses_follow_change(seed: Option<AudioFault>) -> Check {
+    for n in [8, 64] {
+        let args = Chorus { instances: n };
+        let mut sim = Sim::new::<Crowd>(args, 1, Identity::default()).map_err(text)?;
+        sim.edit(|w| w.insert_resource(args));
+        let mut host = Host::new(&sim, Mixer::new(RATE, &sounds()));
+        host.seed = seed;
+        host.advance(&mut sim, 6)?;
+        for (what, rows) in [("took one pose off", 1), ("marked no pose", 0)] {
+            let before = host.poses_read;
+            host.advance(&mut sim, 1)?;
+            let read = host.poses_read - before;
+            ensure!(
+                read == rows,
+                "a take that {what} read {read} pose rows at {n} looks"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_pose_taken_off_reads_the_marked_rows_at_8_and_64_looks() {
+    poses_follow_change(None).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_listener_searched_for_among_every_look_is_refused() {
+    refused(
+        poses_follow_change(Some(AudioFault::ListenerByScan)),
+        "a take that took one pose off read 10 pose rows at 8 looks",
+    );
+}
+
 /// Reported, with no bar: the time to render one second of 64 voices at 48 kHz.
 #[test]
 fn the_time_to_render_64_voices_is_reported() {

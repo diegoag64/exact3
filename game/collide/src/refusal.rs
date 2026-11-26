@@ -161,3 +161,17 @@ pub(crate) fn triangles() -> ! {
 pub(crate) fn query_unplaced(why: Unplaced) -> ! {
     query_unplaced_inner(unplaced_part(why))
 }
+
+// Raised by a development build's audit alone.
+#[cfg(debug_assertions)]
+refusals! {
+    heights_changed_inner(index: u32, gen: u32, version: u64) = "E0319": "the heightfield of {index}v{gen} has other heights under its version {version}; change a heightfield's version whenever its heights change";
+}
+
+/// E0319: a heightfield whose heights differ from what a development build
+/// read of it under the same version.
+#[cfg(debug_assertions)]
+#[track_caller]
+pub(crate) fn heights_changed(owner: Entity, version: u64) -> ! {
+    heights_changed_inner(owner.index, owner.generation, version)
+}

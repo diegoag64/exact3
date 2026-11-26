@@ -306,8 +306,8 @@ fn walk_with<const SOURCED: bool>(
 }
 
 /// Brings the largest body's reach up to the world's revision, and gives each
-/// body with no collider the box the spatial index finds it by; none where
-/// there is no body. The reach is taken over every body read, a body with a
+/// body with no collider the box the spatial index finds it by, on no layer,
+/// whatever box and layers it was given before; none where there is no body. The reach is taken over every body read, a body with a
 /// contact volume among them. A first read and the read after a load take
 /// every body. It runs after the collide crate's refresh, which takes away the
 /// box of a collider that went, so a body whose collider went is given its own
@@ -349,8 +349,15 @@ fn bodies(w: &mut World) -> Option<f32> {
             };
             reach = reach.max(c.radius).max(c.height * 0.5);
             let half = Vec3::new(c.radius, c.height * 0.5, c.radius);
-            if !w.has::<Collider>(e) && w.get::<Extent>(e).map(|x| x.half) != Some(half) {
+            if w.has::<Collider>(e) {
+                continue;
+            }
+            if w.get::<Extent>(e).map(|x| x.half) != Some(half) {
                 w.insert(e, Extent { half });
+                w.insert(e, Layers(0));
+            } else if w.get::<Layers>(e).map(|l| *l) != Some(Layers(0))
+                && !has(seeds, Seed::LayersWithBox)
+            {
                 w.insert(e, Layers(0));
             }
         }
@@ -415,7 +422,8 @@ fn carried(m: &Mover<'_>, start: Vec3) -> (Vec3, bool) {
 
 /// Saves where a walk from `start`, carried to the second point, ended (the
 /// third) on what it stands on, in that entity's frame, and what it moved in
-/// all; takes it away where it stands on nothing with a world pose. A walk
+/// all; takes it away where it stands on nothing with a world pose, or where
+/// that place is no finite point of the entity's frame (a scale of zero). A walk
 /// carried all the way (`whole`) and no further keeps the place it had, so one
 /// at rest on ground that stays writes nothing; a carry something stopped
 /// takes the place where it ended, so nothing of it is left to make.
@@ -430,13 +438,19 @@ fn kept(w: &mut World, e: Entity, points: [Vec3; 3], whole: bool, walked: &mut W
     let whole = whole || has(seeds, Seed::BlockedCarryKept);
     let now = match on {
         Some((g, _)) if end == carried && whole && was.is_some_and(|r| r.ground == g) => was,
-        Some((ground, at)) if at.scale.x * at.scale.y * at.scale.z != 0.0 => {
+        Some((_, at))
+            if has(seeds, Seed::ScaleProduct) && at.scale.x * at.scale.y * at.scale.z == 0.0 =>
+        {
+            None
+        }
+        Some((ground, at)) => {
             let v = at.rotation.inverse().rotate(end - at.translation);
             let s = at.scale;
             let local = Vec3::new(v.x / s.x, v.y / s.y, v.z / s.z);
-            Some(Riding { ground, local })
+            let finite = local.x.is_finite() && local.y.is_finite() && local.z.is_finite();
+            finite.then_some(Riding { ground, local })
         }
-        _ => None,
+        None => None,
     };
     match now {
         _ if now == was && !has(seeds, Seed::AnchorRewritten) => {}

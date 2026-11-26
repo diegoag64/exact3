@@ -259,11 +259,14 @@ pub(crate) struct Derived {
     sort: SortScratch,
 }
 
-/// What an update held of a source: its owner, its layers then, and what its
-/// [`Changes::changes`] keeps, shared by reference.
+/// What an update held of a source: its owner, how many sources of that owner
+/// were shown before it, its layers then, and what its [`Changes::changes`]
+/// keeps, shared by reference. A source is known by its owner and that rank,
+/// so sources that share an owner are each held.
 #[derive(Clone)]
 pub(crate) struct Seen {
     owner: Entity,
+    rank: usize,
     on: u32,
     held: Option<Rc<dyn Any>>,
 }
@@ -311,9 +314,10 @@ pub fn update(w: &mut World) -> Contacts {
 
 /// Which pairs began and which ended since the last update, sources among them.
 /// It runs the pose step first, so what a tick moved before it is where the
-/// tick put it. A game shows it the same sources each tick. One not shown has
-/// left: its pairs are tested again and end, and what was held of it is
-/// dropped. One whose layers changed is looked at as one first shown: every
+/// tick put it. A game shows it the same sources each tick, each known by its
+/// owner and its place among the sources of that owner shown, so several may
+/// share an owner. One not shown has left: its pairs are tested again and
+/// end, and what was held of it is dropped. One whose layers changed is looked at as one first shown: every
 /// collider is looked at once.
 ///
 /// # Panics
@@ -499,7 +503,8 @@ fn updated<const SOURCED: bool>(w: &mut World, sources: &[&dyn Changes]) -> Cont
 }
 
 /// What each source shown to an update changed since the last, into the
-/// update's boxes; the owners of those that left, whose observation it drops;
+/// update's boxes; the owners of those that left (shown fewer sources of
+/// that owner than before), whose observations past them it drops;
 /// and whether one is seen anew (first shown, or its layers changed), which
 /// has the update look at everything. The kept observations are copied only
 /// where one changes and a checkpoint shares them.
@@ -508,17 +513,26 @@ fn sourced(w: &World, d: &mut Derived, sources: &[&dyn Changes], seeds: u64, fre
         has(seeds, Seed::SourceChangeUnseen),
         has(seeds, Seed::SourceLeftUnseen),
     );
-    let gone = |s: &Seen| !kept && !sources.iter().any(|x| x.owner() == s.owner);
+    let by_owner = has(seeds, Seed::SourcesByOwner);
+    let of = |owner: Entity, shown: &[&dyn Changes]| match by_owner {
+        true => usize::from(shown.iter().any(|x| x.owner() == owner)),
+        false => shown.iter().filter(|x| x.owner() == owner).count(),
+    };
+    let gone = |s: &Seen| !kept && s.rank >= of(s.owner, sources);
     if list(&d.seen).iter().any(gone) {
         let left = list(&d.seen).iter().filter(|s| gone(s));
         d.left.extend(left.map(|s| s.owner));
         list_mut(&mut d.seen).retain(|s| !gone(s));
     }
-    for s in sources {
+    for (i, s) in sources.iter().enumerate() {
         collide::alive(w, *s);
         let (owner, on) = (s.owner(), s.on());
+        let rank = match by_owner {
+            true => 0,
+            false => of(owner, &sources[..i]),
+        };
         let all = list(&d.seen);
-        let at = all.iter().position(|x| x.owner == owner);
+        let at = all.iter().position(|x| x.owner == owner && x.rank == rank);
         let was = at.map(|at| &all[at]);
         let mut held = was
             .filter(|x| x.on == on || kept)
@@ -537,7 +551,12 @@ fn sourced(w: &World, d: &mut Derived, sources: &[&dyn Changes], seeds: u64, fre
                     .is_some_and(|(a, b)| Rc::ptr_eq(a, b))
         };
         let keep = kept || was.is_some_and(same);
-        let seen = Seen { owner, on, held };
+        let seen = Seen {
+            owner,
+            rank,
+            on,
+            held,
+        };
         match at {
             Some(_) if keep => {}
             Some(at) => list_mut(&mut d.seen)[at] = seen,

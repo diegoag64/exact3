@@ -36,6 +36,7 @@ mod parts;
 mod queries;
 mod reference;
 mod shapes;
+mod versions;
 mod work;
 
 use exact_game_collide::{self as collide, Collider, Shape};

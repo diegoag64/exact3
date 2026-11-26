@@ -14,7 +14,8 @@ use super::{inject, registration, text, Check, Few};
 use exact_game_collide::{Collider, Contact, Phase, Shape};
 use exact_game_core::math::{Pose, Vec3};
 use exact_game_core::*;
-use exact_game_physics_kinematic::{touching, walk, walk_each, Body, Character, Seed};
+use exact_game_physics_kinematic::{touching, walk, walk_among, walk_each, Body, Character, Seed};
+use exact_game_spatial::{self as spatial, Extent, Filter, Layers};
 
 const WORLD: u32 = 1;
 const WALKERS: u32 = 2;
@@ -40,6 +41,9 @@ pub enum Scene {
     /// A character with a body on no layer and a contact volume, a lantern
     /// sensor that touches the volume, and a character that walks through it.
     Masks,
+    /// Four characters in the plane, far apart, given at spawn: a box of their
+    /// body's size, a smaller box, none, and a ball of their own.
+    Kept,
 }
 
 pub struct Bodies;
@@ -67,7 +71,7 @@ impl Game for Bodies {
     }
     fn setup(w: &mut World, scene: &Scene) {
         touching::begin(w);
-        let plane = matches!(scene, Scene::Plane | Scene::Volumes);
+        let plane = matches!(scene, Scene::Plane | Scene::Volumes | Scene::Kept);
         let floor = Collider::new(Shape::Box {
             half: Vec3::new(20.0, 0.5, 20.0),
         })
@@ -94,6 +98,24 @@ impl Game for Bodies {
                     .on(LANTERNS)
                     .touches(VOLUMES);
                 w.spawn((at(-1.5, 1.0), lantern));
+            }
+            Scene::Kept => {
+                let [a, b, c, d] =
+                    [-6.0, -2.0, 2.0, 6.0].map(|x| w.spawn((at(x, y), walker(true), body)));
+                w.insert(
+                    a,
+                    Extent {
+                        half: Vec3::new(0.5, 1.0, 0.5),
+                    },
+                );
+                w.insert(
+                    b,
+                    Extent {
+                        half: Vec3::splat(0.1),
+                    },
+                );
+                let _ = c;
+                w.insert(d, Collider::new(Shape::Sphere { radius: 0.1 }).on(VOLUMES));
             }
             _ => {
                 let first = w.spawn((at(-1.5, y), walker(plane), body));
@@ -362,4 +384,156 @@ fn walk_each_walks_in_entity_order() {
 #[test]
 fn seeded_walks_in_the_order_given_are_refused() {
     refused(each(&[Seed::EachAsGiven]), "as walked in entity order");
+}
+
+/// How a walk is asked for: `walk`, `walk_each` and `walk_among`.
+const WALKS: [&str; 3] = ["walk", "walk_each", "walk_among"];
+
+/// The first walks into the second by `how`, a tenth a tick for 40 ticks, and
+/// stops apart by their two radii.
+fn blocked(sim: &mut Sim, when: &str, how: &str) -> Check {
+    let (a, b) = sim.edit(|w| {
+        let by = Vec3::new(0.1, 0.0, 0.0);
+        for _ in 0..40 {
+            match how {
+                "walk_each" => walk_each(w, &mut [(e(0), by)], &mut Vec::new()),
+                "walk_among" => {
+                    walk_among(w, e(0), by, &[]);
+                }
+                _ => {
+                    walk(w, e(0), by);
+                }
+            }
+        }
+        (x(w, e(0)), x(w, e(1)))
+    });
+    ensure!(
+        (1.0 - 1e-3..=1.1).contains(&(b.x - a.x)),
+        "{when}: walking into the other by `{how}` it stopped at {a:?}, the other at {b:?}"
+    );
+    Ok(())
+}
+
+/// Walks after a checkpoint, then goes back to it and walks again by each way
+/// of asking: blocked every time.
+fn walked_twice(sim: &mut Sim, when: &str) -> Check {
+    sim.hold_confirmation();
+    let mark = sim.checkpoint();
+    blocked(sim, when, "walk")?;
+    for how in WALKS {
+        sim.restore(&mark).map_err(text)?;
+        blocked(sim, &format!("{when}, after a rollback"), how)?;
+    }
+    Ok(())
+}
+
+/// The plane's two, where no trigger update ever runs: a rollback to before
+/// the first walk, in the run, in a run loaded before it and in a fork made
+/// before it, walks into a body as the first walk did.
+fn rolled_before_any_update(seeds: &[Seed]) -> Check {
+    let started = || -> Result<Sim, String> {
+        let mut sim = Sim::new::<Bodies>(Scene::Plane, 1, Identity::default()).map_err(text)?;
+        inject(&mut sim, seeds, &[]);
+        Ok(sim)
+    };
+    walked_twice(&mut started()?, "in the run")?;
+    let mut loaded = Sim::load::<Bodies>(&started()?.save()).map_err(text)?;
+    inject(&mut loaded, seeds, &[]);
+    walked_twice(&mut loaded, "in a run loaded")?;
+    let budget = ForkBudget {
+        ticks: 20,
+        bytes: 1 << 20,
+    };
+    let mut fork = started()?.fork(budget).map_err(text)?;
+    walked_twice(&mut fork, "in a fork")
+}
+
+#[test]
+fn a_rollback_before_any_trigger_update_still_meets_the_bodies() {
+    rolled_before_any_update(&[]).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_restore_that_keeps_the_bodies_last_read_is_refused() {
+    refused(
+        rolled_before_any_update(&[Seed::RestoreKeepsBodies]),
+        "in the run, after a rollback",
+    );
+}
+
+/// Each of the `Kept` four walks nowhere; then a search by mask finds the
+/// body with a collider by its collider's layer and no other, and a search
+/// for every entity finds all four, each colliderless one on no layer with a
+/// box of its body's size.
+fn layered(sim: &mut Sim, when: &str) -> Check {
+    let (bodies, volumes, all, kept) = sim.edit(|w| {
+        for i in 0..4 {
+            walk(w, e(i), Vec3::ZERO);
+        }
+        let (lo, hi) = (Vec3::new(-10.0, -5.0, -5.0), Vec3::new(10.0, 5.0, 5.0));
+        let found = {
+            let view = spatial::of(w);
+            let found = |f| view.in_box(lo, hi, f);
+            (
+                found(Filter::layers(WALKERS)),
+                found(Filter::layers(VOLUMES)),
+                found(Filter::ALL),
+            )
+        };
+        let kept: Vec<_> = (0..3)
+            .map(|i| {
+                (
+                    w.get::<Extent>(e(i)).map(|x| x.half),
+                    w.get::<Layers>(e(i)).map(|l| *l),
+                )
+            })
+            .collect();
+        (found.0, found.1, found.2, kept)
+    });
+    let half = Some(Vec3::new(0.5, 1.0, 0.5));
+    ensure!(
+        bodies.is_empty()
+            && volumes == [e(3)]
+            && all == [e(0), e(1), e(2), e(3)]
+            && kept.iter().all(|k| *k == (half, Some(Layers(0)))),
+        "{when}: by the bodies' layer a search found {bodies:?}, by the ball's {volumes:?}, \
+         and of every entity {all:?}; the colliderless ones' boxes and layers are {kept:?}"
+    );
+    Ok(())
+}
+
+/// The `Kept` four, live, after a rollback to before their first walk, in a
+/// run loaded before it and in a fork made before it.
+fn kept_boxes(seeds: &[Seed]) -> Check {
+    let started = || -> Result<Sim, String> {
+        let mut sim = Sim::new::<Bodies>(Scene::Kept, 1, Identity::default()).map_err(text)?;
+        inject(&mut sim, seeds, &[]);
+        Ok(sim)
+    };
+    let mut sim = started()?;
+    sim.hold_confirmation();
+    let mark = sim.checkpoint();
+    layered(&mut sim, "in the run")?;
+    sim.restore(&mark).map_err(text)?;
+    layered(&mut sim, "after a rollback")?;
+    let mut loaded = Sim::load::<Bodies>(&started()?.save()).map_err(text)?;
+    inject(&mut loaded, seeds, &[]);
+    layered(&mut loaded, "in a run loaded")?;
+    let budget = ForkBudget {
+        ticks: 20,
+        bytes: 1 << 20,
+    };
+    layered(&mut started()?.fork(budget).map_err(text)?, "in a fork")
+}
+
+#[test]
+fn a_body_given_a_box_of_its_size_is_still_on_no_layer() {
+    kept_boxes(&[]).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_layers_written_only_with_the_box_are_refused() {
+    refused(kept_boxes(&[Seed::LayersWithBox]), "by the bodies' layer");
 }

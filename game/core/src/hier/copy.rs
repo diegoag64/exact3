@@ -133,6 +133,37 @@ pub(crate) fn union(a: &[u32], b: &[u32], out: &mut Vec<u32>) -> u64 {
     compared
 }
 
+impl World {
+    /// The world pose the step would give an entity for its chain's transforms as
+    /// they are now, composed from the root down by the step's own arithmetic
+    /// (`frame_now`); `None` for one with no transform, which the step gives none.
+    /// What a system reads of where an entity is before the step has run. Its work
+    /// is the entity's ancestors.
+    #[inline]
+    pub fn pose_now(&self, e: exact_game_store::Entity) -> Option<Pose> {
+        super::local(self, e)?;
+        Some(super::frame_now(self, e, &mut Vec::new()).pose)
+    }
+}
+
+impl<'w> crate::read::Read<'w> {
+    /// Each row whose world pose the step wrote or took off after `since`, in
+    /// entity order: the entity alive at its index now, if one is, and whether
+    /// it holds a world pose. The rows of [`Read::marked`](crate::read::Read::marked),
+    /// named. Nothing is allocated.
+    #[inline]
+    pub fn poses_marked(
+        &self,
+        since: Revision,
+    ) -> impl Iterator<Item = (Option<exact_game_store::Entity>, bool)> + 'w {
+        self.column::<WorldPose>();
+        self.record(crate::read::Dependency::Lives);
+        let store = &self.world.store;
+        let marked = store.marked_presence::<WorldPose>(since);
+        marked.map(move |(index, present)| (store.at(index), present))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

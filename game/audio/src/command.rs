@@ -276,31 +276,38 @@ impl Commands {
     }
 
     /// A change for each voice and listener whose entity's world pose was marked
-    /// after the revision `since`, and for each voice the stream placed
+    /// after the revision `since`; for each voice the stream placed
     /// ([`Stream::placed`]) whose entity has no world pose now, which is heard
-    /// unplaced from then on. Stamped at the last tick run. Its work is the poses
-    /// marked and the voices placed: the core does not report a pose removed.
+    /// unplaced from then on; and for the listener when its entity's pose was taken
+    /// off, which hears from the origin. Stamped at the last tick run. Its work is
+    /// the poses marked, read once, and the voices placed.
     pub fn from_poses(
         looks: &Looks,
         since: Revision,
         read: &Read,
         placed: &[Entity],
     ) -> Vec<AudioCommand> {
-        poses(looks, since, read, placed, None)
+        poses(looks, since, read, placed, (None, &mut 0))
     }
 
     /// As [`Commands::from_looks`] then [`Commands::from_poses`], broken by a seeded
-    /// failure, with the rows the looks' half inspected.
+    /// failure, with the rows each half inspected.
     #[doc(hidden)]
     #[cfg(debug_assertions)]
     pub fn seeded(
         (looks, since, read): (&Looks, u64, &Read),
         (revision, placed): (Revision, &[Entity]),
         seed: Option<Fault>,
-    ) -> (Vec<AudioCommand>, u64) {
-        let mut inspected = 0;
-        let mut made = changed(looks, since, read, seed, &mut inspected);
-        made.extend(poses(looks, revision, read, placed, seed));
+    ) -> (Vec<AudioCommand>, [u64; 2]) {
+        let mut inspected = [0; 2];
+        let mut made = changed(looks, since, read, seed, &mut inspected[0]);
+        made.extend(poses(
+            looks,
+            revision,
+            read,
+            placed,
+            (seed, &mut inspected[1]),
+        ));
         (made, inspected)
     }
 }
@@ -310,7 +317,7 @@ fn poses(
     since: Revision,
     read: &Read,
     placed: &[Entity],
-    seed: Option<Fault>,
+    (seed, inspected): (Option<Fault>, &mut u64),
 ) -> Vec<AudioCommand> {
     let at = last_tick(read);
     let mut out = Vec::new();
@@ -321,15 +328,34 @@ fn poses(
             out.push(AudioCommand::at(at, AudioKind::Change { key, voice }));
         }
     };
-    for entity in read.changed::<WorldPose>(since) {
-        voice(entity, &mut out);
-        if looks.get::<Listener>(entity).is_some() {
-            out.push(AudioCommand::at(at, hears(Some(entity), read)));
+    // A listener that lost its pose is stated after the voices, as the origin.
+    let mut lost = false;
+    for (entity, present) in read.poses_marked(since) {
+        *inspected += 1;
+        let Some(entity) = entity else {
+            continue;
+        };
+        if present {
+            voice(entity, &mut out);
+        }
+        let listens = match seed {
+            Some(Fault::ListenerByScan) if !present => {
+                the_listener(looks, seed, inspected) == Some(entity)
+            }
+            _ => looks.get::<Listener>(entity).is_some(),
+        };
+        match (listens, present) {
+            (true, true) => out.push(AudioCommand::at(at, hears(Some(entity), read))),
+            (true, false) => lost |= seed != Some(Fault::KeepLostListener),
+            _ => {}
         }
     }
     if seed != Some(Fault::KeepLostPose) {
         let lost = placed.iter().filter(|e| !read.has::<WorldPose>(**e));
         lost.for_each(|entity| voice(*entity, &mut out));
+    }
+    if lost {
+        out.push(AudioCommand::at(at, hears(None, read)));
     }
     out
 }

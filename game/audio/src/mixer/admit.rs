@@ -7,6 +7,7 @@ use crate::refusal;
 use crate::voice::{step, Prepared};
 use crate::{AudioCommand, AudioKind, Batch, BusId, Fault, Play, Refused, VoiceState, LIMIT};
 use exact_game_core::math::{Quat, Vec3};
+use exact_game_core::{Tick, Track};
 
 /// How far back a seeded mixer protects the sequences it took.
 const AGE: u64 = 64;
@@ -142,6 +143,9 @@ impl Mixer {
     fn begin(&mut self, batch: &Batch) {
         self.pending.clear();
         self.fade_all(self.cursor);
+        if self.clock.history.is_some() && !self.fault(Fault::FadeTakesNewClock) {
+            self.hold_tracks();
+        }
         (self.rebuilding, self.listener) = (false, (Vec3::ZERO, Quat::IDENTITY));
         let origin = batch.commands[0].at.0;
         self.clock = Clock {
@@ -156,6 +160,24 @@ impl Mixer {
         if self.fault(Fault::RampTakesNewTick) {
             let length = self.ramp();
             self.buses.iter_mut().for_each(|b| b.ramp.length = length);
+        }
+    }
+
+    /// Holds each sound's gain and pitch where its tracks are at the cursor, on the
+    /// clock of the history that ends: what fades out is read on no other clock.
+    fn hold_tracks(&mut self) {
+        let (rate, tick) = (self.rate, self.clock.next);
+        let start = self.clock.start(rate, tick);
+        let length = (self.clock.start(rate, tick.saturating_add(1)) - start).max(1);
+        let phase = self.cursor.saturating_sub(start) as f32 / length as f32;
+        let ends = self.fault(Fault::FadeHoldsTarget);
+        let held = |t: Track<f32>| match ends {
+            true => Track::constant(t.target),
+            false => Track::constant(t.at_fraction(Tick(tick), phase)),
+        };
+        for &index in &self.active {
+            let slot = &mut self.slots[index as usize];
+            (slot.gain, slot.pitch) = (held(slot.gain), held(slot.pitch));
         }
     }
 

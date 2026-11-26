@@ -528,7 +528,7 @@ What goes wrong: a nonpositive or nonfinite cell fails with “a grid's cell is 
 
 The one thing to know is that colliders describe space, while the kinematic tier moves characters and remembers trigger pairs.
 
-Give an entity `Transform` and `Collider`. A sensor does not block; its `on` and `touches` masks decide trigger eligibility. `walk` continuously moves a root `Character` by this tick's motion and returns grounding, hit, and penetration facts. Call `touching::begin` once in setup and `touching::update` once per tick. The saved `Touching` list means “overlapped at the last update”; returned contacts say `Began` or `Ended`.
+Give an entity `Transform` and `Collider`. A sensor does not block; its `on` and `touches` masks decide trigger eligibility. `walk` continuously moves a root `Character` by this tick's motion and returns grounding, hit, and penetration facts. Call `touching::begin` once in setup and `touching::update` once per tick. The saved `Touching` list means “overlapped at the last update”; returned contacts say `Began` or `Ended`. A `Heightfield` shown to `touching::update_with` is known by its grid and its `version`, not its heights: change the version, from state the game saves, whenever its heights change; a development build reads a window of at most 4,096 samples each update and refuses heights that changed under one version.
 
 `Contact` has `low`, `high`, and `phase`; saved `touching::Pair` has `low` and `high`. The entities are ordered, not “self” and “other”. A `Character` capsule is centred at its entity's translation: its bottom is `translation.y - height / 2`; `skin` is the gap the walk keeps from surfaces.
 

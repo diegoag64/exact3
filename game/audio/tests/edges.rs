@@ -326,6 +326,11 @@ struct HearArgs {
     deaf: u64,
     /// An instance declares a listener too.
     instance: bool,
+    /// The tick the first entity's transform is taken off, and five ticks before it,
+    /// another entity's. Zero: never.
+    unplace: u64,
+    /// The tick the first entity's transform is put back. Zero: never.
+    replace: u64,
 }
 
 struct Hear;
@@ -351,11 +356,34 @@ impl Game for Hear {
         for n in 0..args.listeners {
             ears(w, n);
         }
+        if args.unplace > 0 {
+            w.spawn((Emitter { shot: 0 }, Transform(Pose::IDENTITY)));
+        }
     }
 
     fn tick(w: &mut World, _: &Input, args: &HearArgs) {
-        if args.another > 0 && w.tick().0 == args.another {
+        let now = w.tick().0;
+        if args.another > 0 && now == args.another {
             ears(w, 9);
+        }
+        let first = w.query::<&Ears>().iter().map(|(e, _)| e).next();
+        let other = w.query::<&Emitter>().iter().map(|(e, _)| e).next();
+        match now {
+            0 => {}
+            n if n + 5 == args.unplace => other.into_iter().for_each(|e| {
+                w.remove::<Transform>(e);
+            }),
+            n if n == args.unplace => first.into_iter().for_each(|e| {
+                w.remove::<Transform>(e);
+            }),
+            n if n == args.replace => first.into_iter().for_each(|e| {
+                let back = Pose {
+                    translation: Vec3::new(5.0, 0.0, 0.0),
+                    ..Pose::IDENTITY
+                };
+                w.insert(e, Transform(back));
+            }),
+            _ => {}
         }
         if args.deaf > 0 && w.tick().0 == args.deaf {
             let first = w.query::<&Ears>().iter().map(|(e, _)| e).next();
@@ -520,6 +548,40 @@ fn seeded_a_rebuild_that_forgets_the_listener_is_refused() {
     refused(
         one_listener(Some(AudioFault::ForgetListener)),
         "a rebuild left the listener where",
+    );
+}
+
+// A listener that loses its pose hears from the origin.
+
+fn listener_unplaced(seed: Option<AudioFault>) -> Check {
+    // Another entity loses its pose at tick 5, the listener at 10 and gets it back at
+    // 15: only the listener's own moves it, to the origin and back.
+    let args = HearArgs {
+        listeners: 1,
+        unplace: 10,
+        replace: 15,
+        ..HearArgs::default()
+    };
+    let host = hear(args, 20, seed)?;
+    let heard = listeners_at(&host.made);
+    ensure!(
+        heard == [(0, 5.0), (10, 0.0), (15, 5.0)],
+        "the listener was at {heard:?} as its pose was taken off and put back"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_listener_that_loses_its_pose_hears_from_the_origin() {
+    listener_unplaced(None).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_listener_that_keeps_a_lost_pose_is_refused() {
+    refused(
+        listener_unplaced(Some(AudioFault::KeepLostListener)),
+        "the listener was at [(0, 5.0), (15, 5.0)]",
     );
 }
 
@@ -926,6 +988,269 @@ fn seeded_a_ramp_that_jumps_at_a_history_is_refused() {
         ramp_across(Some(AudioFault::RampTakesNewTick)),
         "48 samples into the new history the master's gain is",
     );
+}
+
+// What a history's end fades out is read on its own clock.
+
+fn outgoing(seed: Option<AudioFault>, only: &[&str]) -> Check {
+    // A constant half whose gain rises from 0 to 1 over 60 ticks, and a drone whose
+    // pitch rises from 1 to 2 over them, play 70 ticks; then a history begins at tick
+    // 0 or at 1,000. Stated before the run: both reached their targets on the clock
+    // they began on, so each fades out from there over 48 samples, the half by 0.5 / 48
+    // a sample at most (a hundredth more for rounding), and each fade is the same
+    // bits whichever tick the new history begins at.
+    let bound = 0.5 / FADE as f32 * 1.01;
+    let rise = |from, to| Track {
+        value: from,
+        target: to,
+        start: Tick(0),
+        phase: Default::default(),
+        ticks: 60,
+        curve: Curve::Linear,
+    };
+    let sounds = [
+        (
+            "the half",
+            VoiceState {
+                gain: rise(0.0, 1.0),
+                ..voice(LEVEL)
+            },
+        ),
+        (
+            "the drone",
+            VoiceState {
+                pitch: rise(1.0, 2.0),
+                ..voice(DRONE)
+            },
+        ),
+    ];
+    let chosen = sounds
+        .iter()
+        .filter(|(what, _)| only.is_empty() || only.contains(what));
+    for &(what, sound) in chosen {
+        let mut fades = Vec::new();
+        for origin in [0, 1_000] {
+            let (mut mixer, mut stream) = begun(seed);
+            mixer
+                .push(&stream.batch([at(0, 0, start(0, sound))]))
+                .map_err(text)?;
+            let mut heard = rendered(&mut mixer, 0..70)?.samples;
+            let mut next = Stream::begin(2, Tick(origin), RATE, HZ);
+            mixer.push(&next.batch([])).map_err(text)?;
+            let fade = rendered(&mut mixer, origin..origin + 1)?.samples;
+            heard.extend(&fade);
+            let step = largest_step(&heard[69 * 2 * TICK as usize..], 0);
+            ensure!(
+                what != "the half" || step <= bound,
+                "{what} steps by {step} as a history begins at tick {origin}, past {bound}"
+            );
+            fades.push(fade);
+        }
+        ensure!(
+            same_bits(&fades[0], &fades[1]),
+            "{what} fades out otherwise into a history at tick 0 than at 1,000"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_history_fades_out_what_it_played_on_its_own_clock() {
+    outgoing(None, &[]).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_fade_read_on_the_new_clock_is_refused() {
+    refused(
+        outgoing(Some(AudioFault::FadeTakesNewClock), &["the half"]),
+        "the half steps by 0.5 as a history begins at tick 0",
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_pitch_read_on_the_new_clock_is_refused() {
+    refused(
+        outgoing(Some(AudioFault::FadeTakesNewClock), &["the drone"]),
+        "the drone fades out otherwise into a history at tick 0",
+    );
+}
+
+// A history that begins at the last tick is replaced like any other.
+
+#[test]
+fn a_history_that_begins_at_the_last_tick_is_replaced() {
+    let mut mixer = mixer(None);
+    for (history, at) in [(1, u64::MAX), (2, u64::MAX), (3, 0)] {
+        let mut stream = Stream::begin(history, Tick(at), RATE, HZ);
+        mixer.push(&stream.batch([])).unwrap();
+    }
+    let r = rendered(&mut mixer, 0..1).unwrap();
+    assert_eq!(r.samples.len(), 2 * TICK as usize);
+}
+
+// What a history's end fades out is held where it was on the old clock.
+
+const CURVES: [Curve; 5] = [
+    Curve::Linear,
+    Curve::EaseIn,
+    Curve::EaseOut,
+    Curve::EaseInOut,
+    Curve::Step,
+];
+
+/// The fade into a history that begins at `origin` after 70 ticks of a sound
+/// whose gain or pitch follows `track`, released `releasing` frames before the
+/// cut; with `silence`, the old history is silenced at the cut instead.
+fn cut(
+    seed: Option<AudioFault>,
+    sound: VoiceState,
+    (releasing, origin): (u64, Option<u64>),
+) -> Result<Vec<f32>, String> {
+    let (mut mixer, mut stream) = begun(seed);
+    let mut first = vec![at(0, 0, start(0, sound))];
+    if releasing > 0 {
+        let stop = AudioKind::Stop {
+            key: VoiceKey::Instance(0),
+        };
+        first.push(at(69, (TICK - releasing) as u32, stop));
+    }
+    mixer.push(&stream.batch(first)).map_err(text)?;
+    rendered(&mut mixer, 0..70)?;
+    let tick = match origin {
+        Some(origin) => {
+            let mut next = Stream::begin(2, Tick(origin), RATE, HZ);
+            mixer.push(&next.batch([])).map_err(text)?;
+            origin
+        }
+        None => {
+            mixer
+                .push(&stream.batch([at(70, 0, AudioKind::Silence)]))
+                .map_err(text)?;
+            70
+        }
+    };
+    Ok(rendered(&mut mixer, tick..tick + 1)?.samples)
+}
+
+fn held(seed: Option<AudioFault>) -> Check {
+    // For each curve, a gain from 0.25 to 1 and a pitch from 1 to 2 over 140 ticks
+    // are cut at tick 70, mid-way, as the sound sustains and 20 frames into its
+    // release. Stated before the run: the gain held is the value at the cursor on
+    // the old clock, so the fade is the bits of one whose gain was that value from
+    // the start; the pitch held is too, so the fade is within 1e-3 of one silenced
+    // at the cut on the old clock, whose pitch rises by under a thousandth across
+    // the fade (one held at either end is a twentieth of the drone's cycle off by
+    // the fade's end); and each fade is the same bits whichever tick, 0 or
+    // 1,000, the new history begins at. A step that falls exactly at the cut (the
+    // last case) is a jump the sound was given: the fade holds its target, as the
+    // old clock reached it there, and the jump stays.
+    let ramp = |from, to, ticks, curve| Track {
+        value: from,
+        target: to,
+        start: Tick(0),
+        phase: Default::default(),
+        ticks,
+        curve,
+    };
+    let cases = CURVES.iter().map(|c| (*c, 140)).chain([(Curve::Step, 70)]);
+    let mut wrong = Vec::new();
+    for (curve, ticks) in cases {
+        for releasing in [0, 20] {
+            let named =
+                |what| format!("{curve:?} {what} over {ticks} ticks, {releasing} into release");
+            let gain = ramp(0.25, 1.0, ticks, curve);
+            let value = gain.at_fraction(Tick(70), 0.0);
+            let moving = VoiceState {
+                gain,
+                ..voice(LEVEL)
+            };
+            let still = VoiceState {
+                gain: Track::constant(value),
+                ..voice(LEVEL)
+            };
+            let fades = [0, 1_000].map(|origin| cut(seed, moving, (releasing, Some(origin))));
+            let [Ok(at0), Ok(at1000)] = fades else {
+                return Err(format!("{}: refused", named("gain")));
+            };
+            if !same_bits(&at0, &cut(None, still, (releasing, Some(0)))?) {
+                wrong.push(format!(
+                    "{} not held at its value at the cut",
+                    named("gain")
+                ));
+            }
+            if !same_bits(&at0, &at1000) {
+                wrong.push(format!(
+                    "{} fades otherwise at tick 0 than at 1,000",
+                    named("gain")
+                ));
+            }
+            let pitch = VoiceState {
+                pitch: ramp(1.0, 2.0, ticks, curve),
+                ..voice(DRONE)
+            };
+            let fades = [0, 1_000].map(|origin| cut(seed, pitch, (releasing, Some(origin))));
+            let [Ok(at0), Ok(at1000)] = fades else {
+                return Err(format!("{}: refused", named("pitch")));
+            };
+            let silenced = cut(None, pitch, (releasing, None))?;
+            let off = at0
+                .iter()
+                .zip(&silenced)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            if off > 1e-3 {
+                wrong.push(format!(
+                    "{} not held at its value at the cut: off by {off}",
+                    named("pitch")
+                ));
+            }
+            if !same_bits(&at0, &at1000) {
+                wrong.push(format!(
+                    "{} fades otherwise at tick 0 than at 1,000",
+                    named("pitch")
+                ));
+            }
+        }
+    }
+    match wrong.is_empty() {
+        true => Ok(()),
+        false => Err(wrong.join("; ")),
+    }
+}
+
+/// Every case a seeded hold breaks: each curve's gain and pitch cut mid-way, as the
+/// sound sustains and as it releases.
+#[cfg(debug_assertions)]
+fn refused_mid_way(seed: AudioFault) {
+    let found = held(Some(seed)).expect_err("the check passed a seeded failure");
+    for curve in CURVES {
+        for what in ["gain", "pitch"] {
+            for releasing in [0, 20] {
+                let case = format!("{curve:?} {what} over 140 ticks, {releasing} into release");
+                assert!(found.contains(&case), "{case} is not refused: {found}");
+            }
+        }
+    }
+    println!("refused: {found}");
+}
+
+#[test]
+fn a_history_holds_what_it_fades_out_where_it_was() {
+    held(None).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_fade_held_at_its_target_is_refused() {
+    refused_mid_way(AudioFault::FadeHoldsTarget);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_held_fade_read_on_the_new_clock_is_refused() {
+    refused_mid_way(AudioFault::FadeTakesNewClock);
 }
 
 // A stop during a gain ramp does not click.

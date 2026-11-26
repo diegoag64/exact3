@@ -9,7 +9,7 @@
 
 #[cfg(debug_assertions)]
 use super::refused;
-use super::{inject, registration, text, Check, Few};
+use super::{inject, registration, reset_work, text, work, Check, Few};
 use exact_game_collide::{self as collide, Changes, Collider, Part, Placed, Shape, Source, Touch};
 use exact_game_core::math::{Pose, Vec3};
 use exact_game_core::*;
@@ -179,14 +179,7 @@ impl Game for Slabs {
             (false, false) => touching::update_with(w, &[]),
             (false, true) => touching::update(w),
         };
-        w.resource_mut::<Last>().list = list
-            .iter()
-            .map(|c| Heard {
-                low: c.low,
-                high: c.high,
-                began: c.phase == collide::Phase::Began,
-            })
-            .collect();
+        hear(w, &list);
     }
 }
 
@@ -200,6 +193,18 @@ fn heard(sim: &mut Sim, ticks: u64) -> Vec<Vec<Heard>> {
             sim.world().resource::<Last>().list.clone()
         })
         .collect()
+}
+
+/// Keeps what an update heard as the last list.
+fn hear(w: &mut World, list: &collide::Contacts) {
+    w.resource_mut::<Last>().list = list
+        .iter()
+        .map(|c| Heard {
+            low: c.low,
+            high: c.high,
+            began: c.phase == collide::Phase::Began,
+        })
+        .collect();
 }
 
 fn started(seeds: &[Seed]) -> Result<Sim, String> {
@@ -340,4 +345,284 @@ fn a_source_whose_owner_is_gone_is_refused() {
     };
     refusal(&|w| drop(touching::update_with(w, &[&slab])));
     refusal(&|w| drop(collide::among(w, &[&slab])));
+}
+
+/// The owner of a third heightfield.
+const OTHER: Entity = Entity {
+    index: 2,
+    generation: 0,
+};
+
+type Field = collide::Heightfield<fn([i32; 2]) -> f32>;
+
+/// A flat heightfield of four by four cells on the first layer, its least
+/// corner at `(x, 0, x)`.
+fn flat(owner: Entity, x: f32) -> Field {
+    let flat: fn([i32; 2]) -> f32 = |_| 0.0;
+    let origin = Vec3::new(x, 0.0, x);
+    collide::Heightfield::new(owner, 1, origin, 1.0, [0, 0], [4, 4], flat)
+}
+
+/// Which of the three heightfields the update of a tick is shown, in order:
+/// `A` beneath the sensor and `B` far off, both the slab owner's, and `C`
+/// beneath the sensor, another's; `None` asks [`touching::update`].
+fn shown(t: u64) -> Option<&'static str> {
+    Some(match t {
+        0 | 2 | 7 => "AB",
+        1 | 5 => "B",
+        3 => "BA",
+        4 | 11 => "A",
+        6 => "",
+        8 => return None,
+        9 => "ABC",
+        _ => "AB",
+    })
+}
+
+/// What each update of the shared script hears: the sensor's pair with the
+/// owner of `A` and `B` begins where `A` is shown again and ends where it is
+/// not, by whatever source of that owner remains; its pair with `C`'s owner
+/// begins and ends with `C`.
+fn shared_heard(t: u64) -> Vec<Heard> {
+    let (owner, other) = (Pair(OWNER, SENSOR), Pair(SENSOR, OTHER));
+    match t {
+        0 | 2 | 7 => vec![owner.heard(true)],
+        1 | 5 | 8 => vec![owner.heard(false)],
+        9 => vec![owner.heard(true), other.heard(true)],
+        10 => vec![other.heard(false)],
+        _ => vec![],
+    }
+}
+
+struct Pair(Entity, Entity);
+impl Pair {
+    fn heard(&self, began: bool) -> Heard {
+        Heard {
+            low: self.0,
+            high: self.1,
+            began,
+        }
+    }
+}
+
+/// The slabs' sensor and owner, another owner, and the three heightfields.
+pub struct Shared;
+impl Game for Shared {
+    type Args = ();
+    fn registration() -> Registration {
+        registration::<Few>().list(floor::list())
+    }
+    fn setup(w: &mut World, _: &()) {
+        Slabs::setup(w, &false);
+        w.spawn(());
+    }
+    fn tick(w: &mut World, _: &Input, _: &()) {
+        let [a, b, c] = [flat(OWNER, -2.0), flat(OWNER, 100.0), flat(OTHER, -2.0)];
+        let list = match shown(w.tick().0) {
+            None => touching::update(w),
+            Some(names) => {
+                let sources: Vec<&dyn Changes> = names
+                    .chars()
+                    .map(|n| match n {
+                        'A' => &a as &dyn Changes,
+                        'B' => &b,
+                        _ => &c,
+                    })
+                    .collect();
+                touching::update_with(w, &sources)
+            }
+        };
+        hear(w, &list);
+    }
+}
+
+const SHARED: u64 = 12;
+
+/// What a script of updates shows each, and what each must hear.
+struct Script {
+    ticks: u64,
+    shown: fn(u64) -> Option<&'static str>,
+    heard: fn(u64) -> Vec<Heard>,
+}
+
+/// A script of `G`'s updates live, and after a rollback to, a load at and a
+/// fork from the end of each tick.
+fn scripted<G: Game>(args: G::Args, seeds: &[Seed], script: &Script) -> Check {
+    let Script { ticks, shown, .. } = *script;
+    let started = || -> Result<Sim, String> {
+        let mut sim = Sim::new::<G>(args.clone(), 1, Identity::default()).map_err(text)?;
+        inject(&mut sim, seeds, &[]);
+        sim.hold_confirmation();
+        Ok(sim)
+    };
+    let lists = heard(&mut started()?, ticks);
+    for (t, list) in lists.iter().enumerate() {
+        let want = (script.heard)(t as u64);
+        ensure!(
+            *list == want,
+            "shown {:?}, the update at tick {t} heard {list:?}, not {want:?}",
+            shown(t as u64)
+        );
+    }
+    let budget = ForkBudget {
+        ticks: 20,
+        bytes: 1 << 20,
+    };
+    for at in 1..ticks {
+        let rest = &lists[at as usize..];
+        let mut sim = started()?;
+        let _ = heard(&mut sim, at);
+        let mark = sim.checkpoint();
+        let _ = heard(&mut sim, ticks - at);
+        sim.restore(&mark).map_err(text)?;
+        let twice = heard(&mut sim, ticks - at);
+        ensure!(
+            twice == rest,
+            "after a rollback to tick {at} the lists are {twice:?}, not {rest:?}"
+        );
+        let mut sim = started()?;
+        let _ = heard(&mut sim, at);
+        let mut loaded = Sim::load::<G>(&sim.save()).map_err(text)?;
+        inject(&mut loaded, seeds, &[]);
+        let after = heard(&mut loaded, ticks - at);
+        ensure!(
+            after == rest,
+            "after a load at tick {at} the lists are {after:?}, not {rest:?}"
+        );
+        let mut fork = sim.fork(budget).map_err(text)?;
+        let forked = heard(&mut fork, ticks - at);
+        ensure!(
+            forked == rest,
+            "after a fork at tick {at} the lists are {forked:?}, not {rest:?}"
+        );
+    }
+    Ok(())
+}
+
+fn shared(seeds: &[Seed]) -> Check {
+    let script = Script {
+        ticks: SHARED,
+        shown,
+        heard: shared_heard,
+    };
+    scripted::<Shared>((), seeds, &script)
+}
+
+#[test]
+fn sources_that_share_an_owner_each_begin_and_end_its_pairs() {
+    shared(&[]).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_one_observation_of_each_owner_is_refused() {
+    refused(
+        shared(&[Seed::SourcesByOwner]),
+        "the update at tick 1 heard []",
+    );
+}
+
+/// Which of two heightfields the update of a tick is shown, in order: `A` and
+/// `B` share the slab owner and one cell beneath the sensor, `A` at height zero
+/// through it at version 0 and `B` at ten above it at version 1. At 1 one
+/// replaces the other, at 6 the first of two.
+fn levels(t: u64) -> Option<&'static str> {
+    Some(match t {
+        0 | 3 | 4 | 9 | 11 => "A",
+        1 | 2 | 10 => "B",
+        5 | 8 => "AB",
+        _ => "BB",
+    })
+}
+
+/// The pair begins where `A` returns and ends where it leaves.
+fn levels_heard(t: u64) -> Vec<Heard> {
+    let pair = Pair(OWNER, SENSOR);
+    match t {
+        0 | 3 | 8 | 11 => vec![pair.heard(true)],
+        1 | 6 | 10 => vec![pair.heard(false)],
+        _ => vec![],
+    }
+}
+
+/// The ticks whose update is shown the heightfields shown at the tick before.
+const REPEATS: [u64; 3] = [2, 4, 7];
+
+/// The slabs' sensor and owner, and the two heightfields, each made keeping
+/// its grid and not its version, and unaudited, where the argument says so.
+pub struct Heights;
+impl Game for Heights {
+    type Args = bool;
+    fn registration() -> Registration {
+        registration::<Few>().list(floor::list())
+    }
+    fn setup(w: &mut World, _: &bool) {
+        Slabs::setup(w, &false);
+    }
+    fn tick(w: &mut World, _: &Input, unkept: &bool) {
+        let seeds = [collide::Seed::VersionUnkept, collide::Seed::Unaudited];
+        let seeds = &seeds[..2 * usize::from(*unkept)];
+        let level = |height: fn([i32; 2]) -> f32, version| {
+            let origin = Vec3::new(-0.5, 0.0, -0.5);
+            let field = collide::Heightfield::new(OWNER, 1, origin, 1.0, [0, 0], [1, 1], height);
+            field.versioned(version).seeded(seeds)
+        };
+        let (a, b): (Field, Field) = (level(|_| 0.0, 0), level(|_| 10.0, 1));
+        let sources: Vec<&dyn Changes> = (levels(w.tick().0).unwrap_or_default().chars())
+            .map(|n| if n == 'A' { &a as &dyn Changes } else { &b })
+            .collect();
+        let list = touching::update_with(w, &sources);
+        hear(w, &list);
+    }
+}
+
+/// The two replacements, live and across a rollback, a load and a fork; and an
+/// update shown what the one before it was shown looks at nothing, where one
+/// shown a replacement looks at the sensor again.
+fn heights(unkept: bool, seeds: &[Seed]) -> Check {
+    let script = Script {
+        ticks: 12,
+        shown: levels,
+        heard: levels_heard,
+    };
+    scripted::<Heights>(unkept, seeds, &script)?;
+    let mut sim = Sim::new::<Heights>(unkept, 1, Identity::default()).map_err(text)?;
+    inject(&mut sim, seeds, &[]);
+    for t in 0..script.ticks {
+        sim.step(1);
+        let done = sim.edit(|w| {
+            let done = work(w).0;
+            reset_work(w);
+            done
+        });
+        let still = done.looked == 0 && done.pairs == 0;
+        ensure!(
+            still == REPEATS.contains(&t) || cfg!(not(debug_assertions)),
+            "shown {:?}, the update at tick {t} looked at {} and tested {} pairs",
+            levels(t),
+            done.looked,
+            done.pairs
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_heightfield_replaced_by_another_on_its_grid_ends_its_pairs() {
+    heights(false, &[]).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_heightfield_known_without_its_version_is_refused() {
+    refused(heights(true, &[]), "the update at tick 1 heard []");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_an_update_that_looks_again_at_what_it_was_shown_before_is_refused() {
+    refused(
+        heights(false, &[Seed::LooksAtAll]),
+        "the update at tick 2 looked at",
+    );
 }

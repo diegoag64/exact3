@@ -79,6 +79,7 @@ pub trait Changes: Source {
     /// (a cheap copy of its pages), kept by its caller between ticks and shared
     /// with a checkpoint: replace it, or write it in place only where no one
     /// else holds it ([`Rc::get_mut`]).
+    /// A [`Heightfield`]'s development audit alone writes in place, shared or not.
     fn changes(
         &self,
         seen: &mut Option<Rc<dyn Any>>,
@@ -154,8 +155,25 @@ pub(crate) fn answer(
 /// spacing (exact for `|i|` below 2^29) and rounded once by its sum. The cell
 /// `[i, j]` holds the samples `[i, j]` to `[i + 1, j + 1]`, cut along the
 /// diagonal from `[i, j]` to `[i + 1, j + 1]`. Its cells are those from `min`
-/// to before `max`; a hit names its cell ([`Part::cell`]). Nothing in it changes: the first
-/// [`Changes::changes`] reports it whole, and none after.
+/// to before `max`; a hit names its cell ([`Part::cell`]).
+///
+/// `version` names its heights: 0 where a game says nothing. A trigger update
+/// knows a heightfield by its grid (origin, spacing and cells) and its version,
+/// and reads no height to know it, at any size: the first
+/// [`Changes::changes`] reports it whole, and none after while both stay the
+/// same; another grid or another version is another field, reported whole. A
+/// game whose heights change (a crater, a tide) changes the version when they
+/// do, from state it saves, so a rollback, a load and a fork see the same
+/// version at the same tick.
+///
+/// A development build checks the claim. Each update shown a field it knows
+/// reads one window of at most 4,096 samples, the one after the window the last
+/// read, in `z` then `x` order and round again, and refuses the field (E0319)
+/// where a window's heights differ from what it read there the first time. A
+/// height is read as a value: every NaN alike, and both zeros. So heights that
+/// change under one version, once each window has been read, are refused
+/// within as many updates as the field has windows. A release build keeps none
+/// of it.
 pub struct Heightfield<H: Fn([i32; 2]) -> f32> {
     pub owner: Entity,
     pub on: u32,
@@ -164,6 +182,7 @@ pub struct Heightfield<H: Fn([i32; 2]) -> f32> {
     pub min: [i32; 2],
     pub max: [i32; 2],
     pub height: H,
+    pub version: u64,
     seeds: u32,
 }
 
@@ -190,8 +209,15 @@ impl<H: Fn([i32; 2]) -> f32> Heightfield<H> {
             min,
             max,
             height,
+            version: 0,
             seeds: 0,
         }
+    }
+
+    /// The same heightfield, its heights named `version`.
+    pub fn versioned(mut self, version: u64) -> Self {
+        self.version = version;
+        self
     }
 
     /// The same heightfield with behaviours broken on purpose (LLP 1177.010 W1),
@@ -229,9 +255,12 @@ impl<H: Fn([i32; 2]) -> f32> Heightfield<H> {
     /// Calls `each` with each cell whose closed column the box from `lo` to
     /// `hi` reaches: a cell's edges are its own and its neighbour's, so a box
     /// whose least corner lies on a grid line reaches the cell before it too.
+    /// A span is seen empty before it is narrowed to `i32`, where a bound past
+    /// either end would saturate onto a cell.
     fn cells(&self, (lo, hi): (W, W), mut each: impl FnMut([i32; 2])) {
         let (s, o) = (f64::from(self.spacing), W::of(self.origin));
         let open = crate::has(self.seeds, Seed::CellsOpen);
+        let narrowed = crate::has(self.seeds, Seed::SpanNarrowed);
         let span = |lo: f64, hi: f64, o: f64, min: i32, max: i32| {
             let from = match open {
                 true => ((lo - o) / s).floor(),
@@ -239,7 +268,10 @@ impl<H: Fn([i32; 2]) -> f32> Heightfield<H> {
             };
             let from = from.max(f64::from(min));
             let to = ((hi - o) / s).floor().min(f64::from(max) - 1.0);
-            (from as i32, to as i32)
+            match from <= to || narrowed {
+                true => (from as i32, to as i32),
+                false => (1, 0),
+            }
         };
         let (x0, x1) = span(lo.x, hi.x, o.x, self.min[0], self.max[0]);
         let (z0, z1) = span(lo.z, hi.z, o.z, self.min[1], self.max[1]);
@@ -283,6 +315,15 @@ impl<H: Fn([i32; 2]) -> f32> Source for Heightfield<H> {
     }
 }
 
+/// What a heightfield's [`Changes::changes`] keeps of it: its origin's and
+/// spacing's bits, its cells and its version; in a development build, what its
+/// audit has read.
+struct Grid {
+    key: ([u32; 4], [i32; 4], u64),
+    #[cfg(debug_assertions)]
+    audit: std::cell::RefCell<Audit>,
+}
+
 impl<H: Fn([i32; 2]) -> f32> Changes for Heightfield<H> {
     fn changes(
         &self,
@@ -290,8 +331,112 @@ impl<H: Fn([i32; 2]) -> f32> Changes for Heightfield<H> {
         changed: &mut dyn FnMut(Part, Vec3, Vec3),
     ) -> bool {
         let _ = changed;
-        let held = seen.is_some();
-        seen.get_or_insert_with(|| Rc::new(()));
+        let o = self.origin;
+        let bits = [o.x, o.y, o.z, self.spacing].map(f32::to_bits);
+        let version = match crate::has(self.seeds, Seed::VersionUnkept) {
+            true => 0,
+            false => self.version,
+        };
+        let key = (
+            bits,
+            [self.min[0], self.min[1], self.max[0], self.max[1]],
+            version,
+        );
+        let kept = seen.as_ref().and_then(|s| s.downcast_ref::<Grid>());
+        let kept = kept.filter(|g| g.key == key);
+        let held = match crate::has(self.seeds, Seed::GridUnkept) {
+            true => seen.is_some(),
+            false => kept.is_some(),
+        };
+        #[cfg(debug_assertions)]
+        if let Some(g) = kept {
+            self.audit(&mut g.audit.borrow_mut());
+        }
+        if !held {
+            *seen = Some(Rc::new(Grid {
+                key,
+                #[cfg(debug_assertions)]
+                audit: Default::default(),
+            }));
+        }
         held
+    }
+}
+
+/// What a development build's audit of a known heightfield has read: the
+/// window it reads next, and the digest of each window it has read, by window.
+#[cfg(debug_assertions)]
+#[derive(Default)]
+struct Audit {
+    next: u64,
+    read: Vec<u64>,
+}
+
+/// The most samples the audit reads of a heightfield in one update.
+#[cfg(debug_assertions)]
+const WINDOW: u128 = 4096;
+
+#[cfg(debug_assertions)]
+use exact_game_data::Hasher;
+
+#[cfg(debug_assertions)]
+impl<H: Fn([i32; 2]) -> f32> Heightfield<H> {
+    /// Reads the field's next window of samples, in `z` then `x` order, and
+    /// refuses the field where the window's digest differs from the one read
+    /// there before. A field with no cells has no samples and reads none.
+    fn audit(&self, audit: &mut Audit) {
+        let has = |seed| crate::has(self.seeds, seed);
+        if has(Seed::Unaudited) {
+            return;
+        }
+        let along = |a: usize| match self.min[a] < self.max[a] || has(Seed::EmptyRead) {
+            true => u64::from(self.max[a].abs_diff(self.min[a])) + 1,
+            false => 0,
+        };
+        let (nx, nz) = (along(0), along(1));
+        let n = match has(Seed::SamplesNarrowed) {
+            true => u128::from(nx * nz),
+            false => u128::from(nx) * u128::from(nz),
+        };
+        if n == 0 {
+            return;
+        }
+        let w = match has(Seed::WindowStill) {
+            true => 0,
+            false => audit.next,
+        };
+        let (from, to) = match has(Seed::Unwindowed) {
+            true => (0, n),
+            false => (u128::from(w) * WINDOW, n.min((u128::from(w) + 1) * WINDOW)),
+        };
+        let (mut i, mut j) = (
+            (from % u128::from(nx)) as u64,
+            (from / u128::from(nx)) as u64,
+        );
+        let mut digest = Hasher::new();
+        for _ in from..to {
+            let at = |min: i32, k: u64| min.wrapping_add_unsigned(k as u32);
+            let y = (self.height)([at(self.min[0], i), at(self.min[1], j)]);
+            let value = match (y.is_nan(), y == 0.0, has(Seed::BitsDigested)) {
+                (_, _, true) => y.to_bits(),
+                (true, _, _) => 0x7fc0_0000,
+                (_, true, _) => 0,
+                _ => y.to_bits(),
+            };
+            digest.u64(u64::from(value));
+            i += 1;
+            if i == nx {
+                (i, j) = (0, j + 1);
+            }
+        }
+        let digest = digest.finish();
+        match usize::try_from(w).ok().and_then(|w| audit.read.get(w)) {
+            Some(&was) if was != digest => {
+                crate::refusal::heights_changed(self.owner, self.version)
+            }
+            Some(_) => {}
+            None => audit.read.push(digest),
+        }
+        audit.next = ((u128::from(w) + 1) % n.div_ceil(WINDOW)) as u64;
     }
 }

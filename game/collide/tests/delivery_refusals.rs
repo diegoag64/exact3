@@ -196,6 +196,49 @@ fn delivery_refusals_encode_complete_code_and_argument_values() {
     .unwrap();
 }
 
+/// A development build's audit refuses a heightfield whose heights changed
+/// under its version with E0319, its owner and its version.
+#[cfg(debug_assertions)]
+fn changed_under_its_version(seeds: &[collide::Seed]) -> Result<(), String> {
+    use collide::{Changes, Heightfield};
+    let raised = std::cell::Cell::new(0.0);
+    let owner = Entity {
+        index: 7,
+        generation: 3,
+    };
+    let field = Heightfield::new(owner, 1, Vec3::ZERO, 1.0, [0, 0], [2, 2], |_| raised.get());
+    let field = field.versioned(5).seeded(seeds);
+    let mut seen = None;
+    for _ in 0..2 {
+        field.changes(&mut seen, &mut |_, _, _| {});
+    }
+    raised.set(1.0);
+    let shown = catch_unwind(AssertUnwindSafe(|| {
+        field.changes(&mut seen, &mut |_, _, _| {});
+    }));
+    let arguments = [7, 3, 5].map(Argument::Unsigned).to_vec();
+    check_receipt(
+        shown,
+        &Refusal {
+            code: "E0319",
+            arguments,
+        },
+    )
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_heightfield_changed_under_its_version_is_refused_with_its_owner_and_version() {
+    changed_under_its_version(&[]).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_heightfield_left_unaudited_has_no_receipt() {
+    let why = changed_under_its_version(&[collide::Seed::Unaudited]).unwrap_err();
+    assert!(why.contains("missing refusal panic"), "{why}");
+}
+
 #[test]
 fn seeded_zeroed_arguments_are_refused() {
     let expected = Refusal {
