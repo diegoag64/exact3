@@ -65,19 +65,27 @@ unsafe fn take(ptr: *mut u8, row: usize) {
 impl Store {
     /// Appends the handles the next `n` spawns take, in order, without taking
     /// them: the free indexes from the lowest, then fresh ones. False, with
-    /// nothing appended, when the entity space has no room for `n`.
+    /// nothing appended, when the entity space or handle buffer has no room for
+    /// `n`; retry with a smaller batch. Checks both limits before allocating.
     #[track_caller]
     pub fn upcoming(&self, n: u32, to: &mut Vec<Entity>) -> bool {
         self.shared.whole();
         let skip = self.work().fault(Fault::UpcomingSkipsFree);
-        let reused = if skip { 0 } else { n.min(self.free) };
+        let reused = if skip {
+            0
+        } else {
+            n.min(self.free - self.retired)
+        };
         let Some(end) = self.len.checked_add(n - reused) else {
             return false;
         };
+        if to.try_reserve(n as usize).is_err() {
+            return false;
+        }
         let mut from = self.lowest;
         for _ in 0..reused {
             // An index below `len` has a generation (invariant 6).
-            let index = self.alive.first_absent(from);
+            let index = self.first_free(from);
             let generation = self.generation(index);
             to.push(Entity { index, generation });
             from = index + 1;
@@ -88,10 +96,11 @@ impl Store {
     }
 
     /// A staging for the next `n` entities of this store, with no row; none
-    /// when the entity space has no room for them.
+    /// when the entity space or handle buffer has no room for them; retry with
+    /// a smaller batch. Retired slots are excluded.
     #[track_caller]
     pub fn staging(&self, n: u32) -> Option<Staged> {
-        let mut batch = Vec::with_capacity(n as usize);
+        let mut batch = Vec::new();
         self.upcoming(n, &mut batch).then(|| Staged {
             store: self.shared.clone(),
             batch,

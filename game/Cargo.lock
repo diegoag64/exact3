@@ -946,6 +946,7 @@ dependencies = [
 name = "exact-game-store"
 version = "0.1.0"
 dependencies = [
+ "exact-game-core",
  "exact-game-data",
 ]
 

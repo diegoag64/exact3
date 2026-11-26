@@ -1,10 +1,10 @@
-check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-store"
-measured_ms = 491
-budget_ms = 1000
-readings_ms = [474, 462, 444, 491, 463]
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-store -- --skip shared_rows_hash_past_the_32_bit_byte_count"
+measured_ms = 809
+budget_ms = 1700
+readings_ms = [738, 809, 733, 749, 754]
 
 gate = true
 
 paths = ["game/store"]
 
-reason = "The store's development acceptance and fault seeds block changes to the store crate."
+reason = "The store's development acceptance and fault seeds block changes to the store crate. The hash of shared rows past four gigabytes costs a quarter of a minute of processor and runs hourly in the workspace's check."

@@ -212,6 +212,8 @@ pub struct Capture {
     alive: Table,
     len: u32,
     free: u32,
+    /// Dead indexes at the terminal generation, never reused.
+    retired: u32,
 }
 
 /// The tables a store held before [`Store::install`] replaced them. Dropping it
@@ -263,6 +265,8 @@ pub struct Store {
     len: u32,
     /// Indexes below `len` that are free.
     free: u32,
+    /// Dead indexes at the terminal generation, never reused.
+    retired: u32,
     /// No free index is below this.
     lowest: u32,
     shared: Rc<Shared>,
@@ -302,6 +306,7 @@ impl Store {
             alive: column(Kind::saved::<()>(ALIVE, "alive", rows)),
             len: 0,
             free: 0,
+            retired: 0,
             lowest: 0,
             shared,
         }
@@ -320,6 +325,7 @@ impl Store {
             alive: adopt(&capture.alive),
             len: capture.len,
             free: capture.free,
+            retired: capture.retired,
             lowest: 0,
             shared,
         }
@@ -411,13 +417,31 @@ impl Store {
         Some(Entity { index, generation })
     }
 
-    /// A new entity with a bundle's components, at the lowest free index.
+    /// The lowest reusable index at or above `from`. The caller has counted a
+    /// reusable free slot there, so every candidate has a generation.
+    fn first_free(&self, mut from: u32) -> u32 {
+        if self.retired == 0 {
+            return self.alive.first_absent(from);
+        }
+        loop {
+            let index = self.alive.first_absent(from);
+            self.work().add(Count::AllocatorProbes, 1);
+            if self.generation(index) != u32::MAX {
+                return index;
+            }
+            from = index + 1;
+        }
+    }
+
+    /// A new entity with a bundle's components, at the lowest reusable index.
+    /// Dead slots at generation `u32::MAX` are retired: each costs one index
+    /// and retains its four-byte generation in saves. No old handle can recur.
     #[track_caller]
     pub fn spawn(&mut self, bundle: impl Bundle) -> Entity {
         self.shared.whole();
-        let index = if self.free > 0 {
+        let index = if self.free > self.retired {
             self.free -= 1;
-            self.alive.first_absent(self.lowest)
+            self.first_free(self.lowest)
         } else {
             self.len = self.len.checked_add(1).expect("fewer than 2^32 entities");
             self.len - 1
@@ -439,7 +463,8 @@ impl Store {
     }
 
     /// Removes an entity and its components, in column order, and advances its
-    /// index's generation. False when the handle is stale.
+    /// index's generation. The terminal generation retires the index instead of
+    /// wrapping; it is never issued by reuse. False when the handle is stale.
     #[track_caller]
     pub fn despawn(&mut self, entity: Entity) -> bool {
         if !self.alive(entity) {
@@ -452,7 +477,10 @@ impl Store {
         if !self.shared.work.fault(Fault::KeepGeneration) {
             // SAFETY: the row is present and a `u32`, and the store is held whole.
             let generation = unsafe { &mut *self.generations.write(entity.index).cast::<u32>() };
-            *generation = generation.wrapping_add(1);
+            *generation = generation.saturating_add(1);
+            if *generation == u32::MAX {
+                self.retired += 1;
+            }
         }
         self.free += 1;
         self.lowest = self.lowest.min(entity.index);
@@ -717,6 +745,7 @@ impl Store {
             alive: self.alive.capture(),
             len: self.len,
             free: self.free,
+            retired: self.retired,
         }
     }
 
@@ -773,6 +802,7 @@ impl Store {
             replaced.tables.push(held);
         }
         (self.len, self.free, self.lowest) = (capture.len, capture.free, 0);
+        self.retired = capture.retired;
         replaced
     }
 
@@ -824,11 +854,23 @@ impl Store {
                 what: "a generation for every entity ever made",
             });
         }
+        let retired = (0..len)
+            .filter(|&index| {
+                if alive.has(index) {
+                    return false;
+                }
+                let (page, row) = (index as usize / kind.rows, index as usize % kind.rows);
+                // SAFETY: decoding checked a u32 generation for every index below
+                // len, and these tables are private to the incoming capture.
+                unsafe { *kind.row(generations.slot(page).ptr, row).cast::<u32>() == u32::MAX }
+            })
+            .count() as u32;
         let empty = |column: &Column| Table::new(column.table.kind.clone());
         Ok(Capture {
             tables: self.columns.iter().map(empty).collect(),
             bases: self.bases.clone(),
             free: len - alive.len() as u32,
+            retired,
             generations,
             alive,
             len,

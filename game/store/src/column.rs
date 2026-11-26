@@ -876,7 +876,7 @@ impl Column {
         for (page, side) in self.sides.iter().enumerate() {
             let ptr = self.page(page);
             if !(cached && side.hashed.get()) {
-                let (mut value, mut bytes) = (0u64, 0);
+                let (mut value, mut bytes) = (0u64, 0u64);
                 // SAFETY (both): a non-null slot is a page this table holds, each
                 // row named by its mask is present, and the read hold keeps every
                 // writer away.
@@ -886,14 +886,14 @@ impl Column {
                     unsafe { kind.encode_row(ptr, row, scratch) };
                     let hash = self.row_hash(self.index(page, row), scratch.as_bytes());
                     value = value.wrapping_add(hash);
-                    bytes += scratch.as_bytes().len();
+                    bytes += scratch.as_bytes().len() as u64;
                 }
                 if value != 0 && self.work().fault(Fault::HashPageNumber) {
                     value = value.wrapping_add(page as u64 + 1);
                 }
                 side.hash.set(value);
                 side.hashed.set(true);
-                self.work().add(Count::BytesHashed, bytes as u64);
+                self.work().add(Count::BytesHashed, bytes);
             }
             sum = sum.wrapping_add(side.hash.get());
         }

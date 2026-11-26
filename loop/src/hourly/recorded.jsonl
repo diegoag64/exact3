@@ -578,3 +578,4 @@
 {"command":"cargo test -p exact-store-sqlite --test schema_cost law:: -- --ignored --nocapture --test-threads=1","seconds":40.63,"build_seconds":0.13,"evidence":"measured"}
 {"command":"cargo test -p exact-collection --test acceptance page_work::large_page_work -- --exact --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --release -p exact-collection --test acceptance pages -- --nocapture","seconds":0.549,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-store -- --skip shared_rows_hash_past_the_32_bit_byte_count","seconds":0.809,"build_seconds":0.0,"evidence":"apportioned"}
