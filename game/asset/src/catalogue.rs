@@ -336,6 +336,10 @@ fn check_row(c: &Catalogue, row: &[u8], next: u64, seeds: Seeded) -> Result<u64,
             false => Err(Refused::Samples),
         };
     }
+    let decoded = crate::record::decoded_size(width, height, seeds)?;
+    (decoded <= crate::PICTURE_BYTES)
+        .then_some(())
+        .ok_or(Refused::Overflow)?;
     let unchecked = seeds.has(ReadSeed::PlaceUnchecked);
     let within = |at: u32, n: u32, of: u32| u64::from(at) + u64::from(n) <= u64::from(of);
     let most = crate::KEPT.len() as u8;

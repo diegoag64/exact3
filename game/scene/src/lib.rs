@@ -104,6 +104,14 @@ pub(crate) struct Resolved {
     /// The key texts beside the bundle, where a host gave them.
     #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
     pub texts: std::cell::OnceCell<Vec<String>>,
+    /// The digest of the bundle's canonical bytes, computed at the first key
+    /// text comparison.
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub text_bundle: std::cell::OnceCell<u64>,
+    /// Whether the one development warning for another bundle's texts was
+    /// written.
+    #[cfg(debug_assertions)]
+    pub text_mismatch: std::cell::OnceCell<()>,
 }
 
 /// A part resolved: its rows' literals, its holes, and a prefab's parameter

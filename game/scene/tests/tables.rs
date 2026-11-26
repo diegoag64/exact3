@@ -52,8 +52,8 @@ fn a_missing_row_is_refused_naming_the_table_the_key_and_the_nearest() {
     assert!(!alone.contains("nearest"), "{alone}");
     assert!(!scenes.name_keys(b"not texts"));
     // The texts beside the bundle hold every key; only the table's are offered.
-    assert!(scenes.name_keys(&key_texts(["lamp", "rich.1", "b", "a", "c"])));
-    assert!(!scenes.name_keys(&key_texts(["a"])), "given once");
+    assert!(scenes.name_keys(&key_texts(digest, ["lamp", "rich.1", "b", "a", "c"])));
+    assert!(!scenes.name_keys(&key_texts(digest, ["a"])), "given once");
     let near = missing(&scenes, "aa");
     assert!(
         near.ends_with("has no row `aa`; nearest `a`; ask for a row the table holds, or write it"),

@@ -7,9 +7,6 @@
 use crate::inflate::zlib;
 use crate::{Seed, Seeds};
 
-/// The most bytes a decoded picture may hold: a 16,384-pixel square.
-pub const MAX_BYTES: u64 = 1 << 30;
-
 /// A decoded picture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
@@ -184,7 +181,7 @@ fn read_header(data: &[u8], seeds: Seeds) -> Result<Header, String> {
     let size = u64::from(h.width)
         .checked_mul(h.height.into())
         .and_then(|n| n.checked_mul(4));
-    if size.is_none_or(|n| n > MAX_BYTES) {
+    if size.is_none_or(|n| n > exact_game_asset::PICTURE_BYTES) {
         let (w, ht) = (h.width, h.height);
         return Err(format!(
             "is {w} by {ht} pixels, more than the 16,384-pixel square a picture may hold"

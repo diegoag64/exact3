@@ -20,14 +20,18 @@ mod parse;
 mod scene;
 mod value;
 
+pub use bake::bake_schema_within;
 pub use bake::{bake, bake_within, shape};
 #[cfg(debug_assertions)]
 #[doc(hidden)]
-pub use bake::{bake_seeded, bake_uncharged};
+pub use bake::{
+    bake_counted, bake_empty_expanded_counted, bake_schema_unchecked, bake_seeded, bake_uncharged,
+    bake_variants_scanned_counted, BakeWork,
+};
 pub use command::command;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
-pub use command::command_seeded;
+pub use command::{command_between, command_seeded, command_seeded_between};
 pub use desc::Desc;
 pub use near::NEAR_PER_BYTE;
 pub use scene::{CheckedEntity, CheckedPart, CheckedUse, PartKind};
@@ -337,6 +341,20 @@ pub enum Seed {
     RowsUnbounded,
     /// The bundle and the assets each written as soon as its own check passes.
     WrittenBeforeChecked,
+    /// One directory entry reports an input error.
+    DirectoryEntryError,
+    /// No lock taken on the bundle and its keys.
+    BundleUnlocked,
+    /// The bundle and its keys truncated in place before they are written.
+    DirectBundleWrite,
+    /// Assets published before the scene outputs are staged and admitted.
+    AssetsBeforeSceneStage,
+    /// Bundle outputs staged beside their destinations.
+    StageBesideDestination,
+    /// Staging cleanup matched every bundle name with the same prefix.
+    BroadStagingCleanup,
+    /// A bare output's empty parent read as a directory.
+    EmptyParentAsIs,
 }
 
 /// The seed a check runs with: none, outside a development build.

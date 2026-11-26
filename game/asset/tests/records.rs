@@ -127,7 +127,7 @@ fn every_hostile_record_is_refused_with_its_code() {
 /// alike.
 #[test]
 fn the_verdicts_are_pinned() {
-    assert_eq!(hostile::verdicts(), 0x881d_f70b_67e2_2cf7);
+    assert_eq!(hostile::verdicts(), 0x76b7_b943_5bb4_430a);
 }
 
 /// An index past the palette in the last row refuses the record when it is
@@ -162,7 +162,7 @@ fn seeded_each_broken_check_is_refused() {
         assert!(!refused_alike, "{} still refused under {seed:?}", case.name);
         seeded += 1;
     }
-    assert_eq!(seeded, 13);
+    assert_eq!(seeded, 16);
 }
 
 #[test]

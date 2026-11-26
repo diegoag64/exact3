@@ -26,7 +26,14 @@ impl Runner {
                     kind: input.kind.clone(),
                 })
         };
-        let mut expected = Vec::with_capacity(ticks as usize);
+        #[cfg(debug_assertions)]
+        let mut expected = if self.fault == Some(ScenarioFault::RollbackCapacityUnchecked) {
+            Vec::with_capacity(ticks as usize)
+        } else {
+            reserved(ticks)?
+        };
+        #[cfg(not(debug_assertions))]
+        let mut expected = reserved(ticks)?;
         let mut left = Vec::new();
         let speculative: Result<(), String> = (|| {
             for offset in 0..ticks {
@@ -143,4 +150,15 @@ impl Runner {
         );
         Ok(())
     }
+}
+
+fn reserved<T>(ticks: u64) -> Result<Vec<T>, String> {
+    let capacity = usize::try_from(ticks).map_err(|_| {
+        "rollback count does not fit this host; use a smaller rollback count".to_owned()
+    })?;
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(capacity).map_err(|_| {
+        "rollback count cannot be held by this host; use a smaller rollback count".to_owned()
+    })?;
+    Ok(rows)
 }

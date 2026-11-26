@@ -175,6 +175,10 @@ pub enum Seed {
     Unlocked,
     /// A temporary file a killed bake left kept.
     LeftoversKept,
+    /// One entry of the asset input directory reports an error.
+    WalkEntryError,
+    /// One entry reports an error while old temporary files are removed.
+    CleanupEntryError,
     /// A rectangle's name not looked for among its picture's.
     RectUnchecked,
     /// A linear picture's border set around the file alone, its rectangles

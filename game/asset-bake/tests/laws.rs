@@ -113,6 +113,49 @@ fn write_files(dir: &Path, i: &Inputs) {
     }
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn an_asset_directory_entry_error_refuses_preparation() {
+    let at = scratch("walk-entry-error");
+    let (assets, out) = (at.join("assets"), at.join("out"));
+    let inputs = game(4, None);
+    write_files(&assets, &inputs);
+    let result = prepare_dir(
+        &assets,
+        &out,
+        inputs.declared,
+        Vec::new(),
+        60,
+        Seeds::seeded(exact_game_asset_bake::Seed::WalkEntryError),
+    );
+    let errors = result.err().expect("the entry error is refused");
+    assert!(errors.iter().any(|e| e.contains("directory entry")));
+    let _ = std::fs::remove_dir_all(at);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn an_entry_error_while_cleaning_temporary_files_refuses_publication() {
+    let at = scratch("cleanup-entry-error");
+    let (assets, out) = (at.join("assets"), at.join("out"));
+    let inputs = game(4, None);
+    write_files(&assets, &inputs);
+    let prepared = prepare_dir(
+        &assets,
+        &out,
+        inputs.declared,
+        Vec::new(),
+        60,
+        Seeds::seeded(exact_game_asset_bake::Seed::CleanupEntryError),
+    )
+    .expect("prepared");
+    let errors = write_dir(&out, prepared)
+        .err()
+        .expect("the entry error is refused");
+    assert!(errors.iter().any(|e| e.contains("directory entry")));
+    let _ = std::fs::remove_dir_all(at);
+}
+
 /// Every file under `dir`, by its path from it.
 fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();

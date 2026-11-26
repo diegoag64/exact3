@@ -16,17 +16,28 @@ pub struct Report {
     pub written: u64,
 }
 
-fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+fn walk(
+    dir: &Path,
+    prefix: &str,
+    out: &mut Vec<(String, Vec<u8>)>,
+    seeds: Seeds,
+) -> Result<(), String> {
     let read = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let injected = (prefix.is_empty() && seeds.has(Seed::WalkEntryError))
+        .then(|| Err(std::io::Error::other("seeded directory entry error")));
     let mut names: Vec<_> = read
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
+        .chain(injected)
+        .map(|entry| {
+            entry
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .map_err(|e| format!("{}: {e}", dir.display()))
+        })
+        .collect::<Result<_, _>>()?;
     names.sort_unstable();
     for name in names.into_iter().filter(|n| !n.starts_with('.')) {
         let (path, rel) = (dir.join(&name), format!("{prefix}{name}"));
         if path.is_dir() {
-            walk(&path, &format!("{rel}/"), out)?;
+            walk(&path, &format!("{rel}/"), out, seeds)?;
         } else {
             out.push((
                 rel,
@@ -118,7 +129,10 @@ fn lock(out: &Path, records: &Path, seeds: Seeds) -> Result<Option<std::fs::File
     }
     for dir in [out, records] {
         let read = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        for entry in read.flatten() {
+        let injected = (dir == out && seeds.has(Seed::CleanupEntryError))
+            .then(|| Err(std::io::Error::other("seeded directory entry error")));
+        for entry in read.chain(injected) {
+            let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
             let at = entry.path();
             if entry.file_name().to_string_lossy().ends_with(PART)
                 && !seeds.has(Seed::LeftoversKept)
@@ -147,7 +161,7 @@ pub fn prepare_dir(
     seeds: Seeds,
 ) -> Result<Prepared, Vec<String>> {
     let mut files = Vec::new();
-    walk(assets, "", &mut files).map_err(|e| vec![e])?;
+    walk(assets, "", &mut files, seeds).map_err(|e| vec![e])?;
     let root = assets.display().to_string();
     let inputs = Inputs {
         root,

@@ -247,6 +247,7 @@ pub enum ScenarioFault {
     AdvanceReplacementOnSecondLoad,
     IgnoreLoadedWaitOutcome,
     VaguePauseRefusal,
+    RollbackCapacityUnchecked,
 }
 /// An observation. Evaluation never advances the simulation.
 #[derive(Clone)]

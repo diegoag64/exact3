@@ -132,6 +132,7 @@ pub fn cases() -> Vec<Case> {
         seed,
     };
     let huge = [u32::MAX.to_le_bytes(), u32::MAX.to_le_bytes()].concat();
+    let decoded = [32768u32.to_le_bytes(), 32768u32.to_le_bytes()].concat();
     let mut truncated = grid();
     truncated.truncate(truncated.len() - 5);
     let row = |i: usize| catalogue::HEADER + i * catalogue::ROW;
@@ -243,6 +244,13 @@ pub fn cases() -> Vec<Case> {
             Some(ReadSeed::WrappingSize),
         ),
         case(
+            "palette decoded overflow",
+            Picture,
+            set(paletted(), 8, &decoded),
+            Refused::Overflow,
+            Some(ReadSeed::DecodedSizeUnchecked),
+        ),
+        case(
             "truncated",
             Picture,
             truncated,
@@ -332,6 +340,44 @@ pub fn cases() -> Vec<Case> {
             set(catalogue(), row(3) + 8, &60u32.to_le_bytes()),
             Refused::Rect,
             None,
+        ),
+        case(
+            "catalogue decoded overflow",
+            Catalogue,
+            set(
+                set(
+                    set(catalogue(), 16, &u32::MAX.to_le_bytes()),
+                    row(0) + 48,
+                    &(1u32 << 31).to_le_bytes(),
+                ),
+                row(0) + 52,
+                &(1u32 << 31).to_le_bytes(),
+            ),
+            Refused::Overflow,
+            Some(ReadSeed::DecodedSizeUnchecked),
+        ),
+        case(
+            "catalogue arrival capacity",
+            Catalogue,
+            set(
+                set(
+                    set(
+                        set(
+                            set(catalogue(), 16, &u32::MAX.to_le_bytes()),
+                            row(0) + 32,
+                            &[0],
+                        ),
+                        row(0) + 48,
+                        &536_870_912u32.to_le_bytes(),
+                    ),
+                    row(0) + 52,
+                    &1u32.to_le_bytes(),
+                ),
+                row(0) + 56,
+                &[1, 0, 0, 0, 1, 0, 0, 0],
+            ),
+            Refused::Overflow,
+            Some(ReadSeed::DecodedSizeUnchecked),
         ),
     ]
 }

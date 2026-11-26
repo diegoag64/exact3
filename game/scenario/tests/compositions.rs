@@ -99,3 +99,40 @@ fn seeded_vague_rollback_pause_refusal_is_refused() {
         .run::<Game>();
     assert_ne!(report.lines[0].seen, "world is paused at tick 0; resume it by setting the game's declared pause argument to false before advancing");
 }
+
+/// A rollback that cannot hold one expected row per tick is refused through
+/// the scenario report, before it advances, with the stopping save retained.
+#[test]
+fn rollback_counts_that_cannot_be_held_return_a_report() {
+    let start = Start::new(&Args::default(), 3, Identity::default());
+    let forms = [
+        Step::rollback(u64::MAX),
+        Step::rollback_with(u64::MAX, Vec::new()),
+        Step::checkpoint_restore(u64::MAX),
+    ];
+    for step in forms {
+        let report = Scenario::new("rollback capacity", start.clone())
+            .step(step)
+            .run::<Game>();
+        assert_eq!(report.lines[0].status, Status::Failed, "{report}");
+        assert!(
+            report.lines[0].seen.contains("smaller rollback count"),
+            "{report}"
+        );
+        assert_eq!(report.stopped_at, Tick(0));
+        assert!(!report.stopping_save.is_empty());
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_unchecked_rollback_capacity_is_refused() {
+    let start = Start::new(&Args::default(), 3, Identity::default());
+    let ran = std::panic::catch_unwind(|| {
+        Scenario::new("rollback capacity seed", start)
+            .inject(ScenarioFault::RollbackCapacityUnchecked)
+            .step(Step::rollback(u64::MAX))
+            .run::<Game>()
+    });
+    assert!(ran.is_err(), "the unchecked mutation did not panic");
+}

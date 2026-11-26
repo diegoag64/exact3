@@ -14,6 +14,23 @@ use exact_game_core::data::{
 };
 use exact_game_scene::{Bundle, Hole, KeyPath, Node as Made, Part, Row, Schema, Source, Table};
 use std::collections::{BTreeMap, HashMap};
+#[cfg(debug_assertions)]
+use std::{cell::Cell, rc::Rc};
+
+/// Development counts for the work a bake performs before it returns.
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BakeWork {
+    pub instances: u64,
+    pub shape_nodes: u64,
+}
+
+#[cfg(debug_assertions)]
+#[derive(Default)]
+struct Counts {
+    instances: Cell<u64>,
+    shape_nodes: Cell<u64>,
+}
 
 /// The bundle of a verdict with no refusal. Refused: a verdict with one; and a
 /// bundle whose rows, includes expanded, would hold past [`ROWS_HELD`] bytes,
@@ -21,6 +38,36 @@ use std::collections::{BTreeMap, HashMap};
 /// encoding would pass [`exact_game_scene::HELD`].
 pub fn bake(desc: &Desc, verdict: &Verdict) -> Result<Bundle, String> {
     baked(desc, verdict, Bake::default(), ROWS_HELD)
+}
+
+/// [`bake`] and its development work counts.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn bake_counted(desc: &Desc, verdict: &Verdict) -> (Result<Bundle, String>, BakeWork) {
+    counted(desc, verdict, Bake::default())
+}
+
+#[cfg(debug_assertions)]
+fn counted(desc: &Desc, verdict: &Verdict, mut seed: Bake) -> (Result<Bundle, String>, BakeWork) {
+    let work = Rc::new(Counts::default());
+    seed.work = Some(work.clone());
+    let result = baked(desc, verdict, seed, ROWS_HELD);
+    let counted = BakeWork {
+        instances: work.instances.get(),
+        shape_nodes: work.shape_nodes.get(),
+    };
+    (result, counted)
+}
+
+/// [`bake`] under a ceiling on the encoded bytes its carried schemas hold.
+///
+#[doc(hidden)]
+pub fn bake_schema_within(desc: &Desc, verdict: &Verdict, held: u64) -> Result<Bundle, String> {
+    let seed = Bake {
+        schema_held: held,
+        ..Bake::default()
+    };
+    baked(desc, verdict, seed, ROWS_HELD)
 }
 
 /// [`bake`] under a ceiling of `held` bytes of rows, for the check of the charge.
@@ -54,11 +101,85 @@ pub fn bake_uncharged(desc: &Desc, verdict: &Verdict, held: u64) -> Result<Bundl
     baked(desc, verdict, uncharged, held)
 }
 
+/// [`bake_counted`] with empty include trees expanded.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn bake_empty_expanded_counted(
+    desc: &Desc,
+    verdict: &Verdict,
+) -> (Result<Bundle, String>, BakeWork) {
+    counted(
+        desc,
+        verdict,
+        Bake {
+            expand_empty: true,
+            ..Bake::default()
+        },
+    )
+}
+
+/// [`bake_counted`] with every enum variant's record scanned outside the shape
+/// memo: excess work retained for the counted law's seeded refusal.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn bake_variants_scanned_counted(
+    desc: &Desc,
+    verdict: &Verdict,
+) -> (Result<Bundle, String>, BakeWork) {
+    counted(
+        desc,
+        verdict,
+        Bake {
+            variants_scanned: true,
+            ..Bake::default()
+        },
+    )
+}
+
+/// [`bake_schema_within`] without its schema ceiling.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn bake_schema_unchecked(desc: &Desc, verdict: &Verdict, held: u64) -> Result<Bundle, String> {
+    let seed = Bake {
+        schema_held: held,
+        shape_unchecked: true,
+        ..Bake::default()
+    };
+    baked(desc, verdict, seed, ROWS_HELD)
+}
+
 /// How a bake is broken on purpose: none, in a bake a tool runs.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone)]
 struct Bake {
     texts: bool,
     uncharged: bool,
+    schema_held: u64,
+    #[cfg(debug_assertions)]
+    expand_empty: bool,
+    #[cfg(debug_assertions)]
+    shape_unchecked: bool,
+    #[cfg(debug_assertions)]
+    variants_scanned: bool,
+    #[cfg(debug_assertions)]
+    work: Option<Rc<Counts>>,
+}
+
+impl Default for Bake {
+    fn default() -> Self {
+        Self {
+            texts: false,
+            uncharged: false,
+            schema_held: exact_game_scene::HELD as u64,
+            #[cfg(debug_assertions)]
+            expand_empty: false,
+            #[cfg(debug_assertions)]
+            shape_unchecked: false,
+            #[cfg(debug_assertions)]
+            variants_scanned: false,
+            #[cfg(debug_assertions)]
+            work: None,
+        }
+    }
 }
 
 fn baked(desc: &Desc, verdict: &Verdict, seed: Bake, held: u64) -> Result<Bundle, String> {
@@ -69,7 +190,10 @@ fn baked(desc: &Desc, verdict: &Verdict, seed: Bake, held: u64) -> Result<Bundle
         desc,
         parts: &verdict.parts,
         by_name: HashMap::new(),
+        emits: Vec::new(),
         schemas: BTreeMap::new(),
+        shape_sizes: vec![None; desc.description.nodes.len()],
+        schema_bytes: 0,
         seed,
         charged: 0,
         held,
@@ -79,6 +203,11 @@ fn baked(desc: &Desc, verdict: &Verdict, seed: Bake, held: u64) -> Result<Bundle
             b.by_name.insert(p.name.as_str(), i);
         }
     }
+    let mut emits = vec![None; verdict.parts.len()];
+    for i in 0..verdict.parts.len() {
+        emitting(i, &verdict.parts, &b.by_name, &mut emits);
+    }
+    b.emits = emits.into_iter().map(Option::unwrap).collect();
     let mut parts = Vec::new();
     let mut tables = Vec::new();
     for (i, p) in verdict.parts.iter().enumerate() {
@@ -119,8 +248,11 @@ struct Baker<'a> {
     desc: &'a Desc,
     parts: &'a [CheckedPart],
     by_name: HashMap<&'a str, usize>,
+    emits: Vec<bool>,
     /// Sorted by id, as the bundle holds them.
     schemas: BTreeMap<u64, Schema>,
+    shape_sizes: Vec<Option<u64>>,
+    schema_bytes: u64,
     seed: Bake,
     /// The bytes of rows charged, and the ceiling they may reach.
     charged: u64,
@@ -160,19 +292,111 @@ struct Expansion<'a> {
     paths: Vec<KeyPath>,
 }
 
+/// Whether each checked part makes an entity, visiting each include once.
+fn emitting(
+    i: usize,
+    parts: &[CheckedPart],
+    by_name: &HashMap<&str, usize>,
+    memo: &mut [Option<bool>],
+) -> bool {
+    if let Some(emits) = memo[i] {
+        return emits;
+    }
+    let emits = !parts[i].entities.is_empty()
+        || parts[i]
+            .uses
+            .iter()
+            .any(|used| emitting(by_name[used.part.as_str()], parts, by_name, memo));
+    memo[i] = Some(emits);
+    emits
+}
+
 impl<'a> Baker<'a> {
     /// A carried schema's id: a column's, or a listed record's from its node.
-    fn carry(&mut self, id: u64, node: u32) -> u64 {
+    fn carry(&mut self, id: u64, node: u32) -> Result<u64, String> {
+        if self.schemas.contains_key(&id) {
+            return Ok(id);
+        }
+        let bytes = self.shape_size(node).ok_or_else(|| {
+            format!("schema {id:#018x} is too large to count; write a shallower or smaller record")
+        })?;
+        let total = self.schema_bytes.checked_add(bytes).ok_or_else(|| {
+            format!(
+                "the bundle's schemas exceed {} bytes; write shallower or smaller records",
+                self.seed.schema_held
+            )
+        })?;
+        #[cfg(debug_assertions)]
+        let unchecked = self.seed.shape_unchecked;
+        #[cfg(not(debug_assertions))]
+        let unchecked = false;
+        if total > self.seed.schema_held && !unchecked {
+            return Err(format!(
+                "the bundle's schemas would hold {total} bytes, past {}, the ceiling of a bundle; write shallower or smaller records",
+                self.seed.schema_held
+            ));
+        }
         let desc = self.desc;
-        self.schemas.entry(id).or_insert_with(|| {
-            let mut w = Writer::new();
-            shape(desc, node).encode(&mut w);
+        let mut w = Writer::new();
+        shape(desc, node).encode(&mut w);
+        self.schemas.insert(
+            id,
             Schema {
                 id,
                 shape: w.into_bytes(),
+            },
+        );
+        self.schema_bytes = total;
+        Ok(id)
+    }
+
+    /// Exact encoded bytes of an expanded wire shape, memoized before the
+    /// shape is constructed.
+    fn shape_size(&mut self, node: u32) -> Option<u64> {
+        if let Some(size) = self.shape_sizes[node as usize] {
+            return Some(size);
+        }
+        #[cfg(debug_assertions)]
+        if let Some(work) = &self.seed.work {
+            work.shape_nodes.set(work.shape_nodes.get() + 1);
+        }
+        let add_members =
+            |this: &mut Self, members: &[exact_game_core::authoring::Member], mut size: u64| {
+                for member in members {
+                    size = size
+                        .checked_add(4)?
+                        .checked_add(this.shape_size(member.node)?)?;
+                }
+                Some(size)
+            };
+        let described = self.desc.node(node).clone();
+        let size = match described {
+            Node::Leaf(_) | Node::Str(_) => Some(1),
+            Node::Seq { item, .. } | Node::Option(item) => self.shape_size(item)?.checked_add(1),
+            Node::Array { item, .. } => self.shape_size(item)?.checked_add(5),
+            Node::Record(.., members) => add_members(self, &members, 13),
+            Node::Enum(_, _, variants) => {
+                let mut size = 13u64;
+                for variant in variants {
+                    #[cfg(debug_assertions)]
+                    if self.seed.variants_scanned {
+                        if let Some(work) = &self.seed.work {
+                            work.shape_nodes.set(work.shape_nodes.get() + 1);
+                        }
+                        let Node::Record(.., members) = self.desc.node(variant.node).clone() else {
+                            return None;
+                        };
+                        size = add_members(self, &members, size.checked_add(8)?)?;
+                        continue;
+                    }
+                    let variant = self.shape_size(variant.node)?.checked_sub(5)?;
+                    size = size.checked_add(variant)?;
+                }
+                Some(size)
             }
-        });
-        id
+        }?;
+        self.shape_sizes[node as usize] = Some(size);
+        Some(size)
     }
 
     fn record_id(&self, node: u32) -> u64 {
@@ -189,7 +413,7 @@ impl<'a> Baker<'a> {
         let prefab = p.kind == PartKind::Prefab;
         let params = p.node.map_or(0, |n| self.record_id(n));
         if let Some(n) = p.node {
-            self.carry(params, n);
+            self.carry(params, n)?;
         }
         let mut made = Expansion {
             insts: Vec::new(),
@@ -211,7 +435,7 @@ impl<'a> Baker<'a> {
                     .iter()
                     .find(|c| c.id == *column);
                 let node = node.and_then(|c| c.node).expect("a checked column");
-                self.carry(*column, node);
+                self.carry(*column, node)?;
                 let val = self.value(&made, inst, checked, 0);
                 for (_, path, source) in val.holes {
                     let row = rows.len() as u32;
@@ -302,6 +526,10 @@ impl<'a> Baker<'a> {
         env: Option<(usize, &'a Checked)>,
         own: bool,
     ) -> usize {
+        #[cfg(debug_assertions)]
+        if let Some(work) = &self.seed.work {
+            work.instances.set(work.instances.get() + 1);
+        }
         let p = &self.parts[i];
         let at = made.insts.len();
         made.insts.push(Inst {
@@ -319,6 +547,13 @@ impl<'a> Baker<'a> {
                     .parent
                     .map_or(parent, |e| Some(made.insts[at].nodes[e as usize]));
                 let t = self.by_name[u.part.as_str()];
+                #[cfg(debug_assertions)]
+                let expand_empty = self.seed.expand_empty;
+                #[cfg(not(debug_assertions))]
+                let expand_empty = false;
+                if !self.emits[t] && !expand_empty {
+                    continue;
+                }
                 let path = format!("{prefix}{}", u.key);
                 let env = u.record.as_ref().map(|r| (at, r));
                 let inner = self.expand(made, t, under, &format!("{path}/"), &path, env, false);
@@ -446,7 +681,7 @@ impl<'a> Baker<'a> {
     fn table(&mut self, p: &CheckedPart) -> Result<Table, String> {
         let node = p.node.expect("a checked table's row type");
         let row = self.record_id(node);
-        self.carry(row, node);
+        self.carry(row, node)?;
         let mut keyed: Vec<(u64, usize)> = p
             .rows
             .iter()

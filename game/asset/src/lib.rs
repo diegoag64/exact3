@@ -28,6 +28,10 @@ pub use catalogue::{Catalogue, Cells, Entry, Place};
 pub use facts::{resolve, Fact, Facts, FACT_NAMES};
 pub use record::{Rect, Refused, Sampling};
 
+/// The most decoded bytes one picture may hold: the bake's 16,384-pixel square
+/// ceiling. Catalogue admission applies it before arrival reserves a row.
+pub const PICTURE_BYTES: u64 = 1 << 30;
+
 /// Declares a game's assets once, beside its identity:
 ///
 /// ```ignore

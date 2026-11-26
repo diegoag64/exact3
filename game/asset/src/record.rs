@@ -188,6 +188,8 @@ pub struct SoundRecord<'a> {
 pub enum ReadSeed {
     /// Sizes multiplied with wrapping.
     WrappingSize,
+    /// Decoded picture extents not checked before buffer arithmetic.
+    DecodedSizeUnchecked,
     /// Rectangles taken without a check.
     RectsUnchecked,
     /// A body's size not compared with the header's.
@@ -315,6 +317,18 @@ pub(crate) fn product(a: u64, b: u64, seeds: Seeded) -> Result<u64, Refused> {
     }
 }
 
+/// A picture's decoded RGBA bytes, kept within every reader's address space.
+pub(crate) fn decoded_size(width: u32, height: u32, seeds: Seeded) -> Result<u64, Refused> {
+    if seeds.has(ReadSeed::DecodedSizeUnchecked) || seeds.has(ReadSeed::WrappingSize) {
+        return Ok(0);
+    }
+    let bytes =
+        product(width.into(), height.into(), seeds).and_then(|pixels| product(pixels, 4, seeds))?;
+    (bytes <= u64::from(u32::MAX))
+        .then_some(bytes)
+        .ok_or(Refused::Overflow)
+}
+
 /// Whether `bytes` holds exactly `size` bytes (or, under the seed, anything).
 pub(crate) fn sized(bytes: &[u8], size: u64, seeds: Seeded) -> Result<(), Refused> {
     match bytes.len() as u64 == size || seeds.has(ReadSeed::LengthUnchecked) {
@@ -377,6 +391,7 @@ pub(crate) fn opened(bytes: &[u8], seeds: Seeded) -> Result<PictureRecord<'_>, R
     if width == 0 || height == 0 || a == 0 {
         return Err(Refused::Empty);
     }
+    decoded_size(width, height, seeds)?;
     let area = product(width.into(), height.into(), seeds)?;
     let rects = match bytes[16] {
         0 => 0,

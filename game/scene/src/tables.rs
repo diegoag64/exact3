@@ -6,7 +6,17 @@
 
 use crate::refusal as no;
 use crate::Scenes;
-use exact_game_core::data::{self, fnv1a, Data, Named};
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+use exact_game_core::data::Hasher;
+use exact_game_core::data::{self, fnv1a, Named};
+use exact_game_core::Data;
+
+#[derive(Clone, Data)]
+struct KeyTexts {
+    digest: u64,
+    #[data(owned)]
+    texts: Vec<String>,
+}
 
 /// A table's row type: a record the game lists for tools (K8).
 pub trait TableRow: Data + Named {}
@@ -33,8 +43,37 @@ impl Scenes {
     /// false for bytes that are not key texts, or a second time.
     #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
     pub fn name_keys(&self, texts: &[u8]) -> bool {
-        let read = data::decode::<Vec<String>>(texts);
-        read.is_ok_and(|texts| self.resolved.texts.set(texts).is_ok())
+        self.name_keys_checked(texts, true)
+    }
+
+    /// [`name_keys`](Self::name_keys) without comparing the bundle identity: a
+    /// reader broken on purpose for the publication check's seeded refusal.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn name_keys_unchecked(&self, texts: &[u8]) -> bool {
+        self.name_keys_checked(texts, false)
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    fn name_keys_checked(&self, texts: &[u8], checked: bool) -> bool {
+        let Ok(KeyTexts { digest, texts }) = data::decode::<KeyTexts>(texts) else {
+            return false;
+        };
+        let ours = *self.resolved.text_bundle.get_or_init(|| {
+            let mut hash = Hasher::new();
+            hash.bytes(&data::encode(self.bundle()));
+            hash.finish()
+        });
+        if checked && digest != ours {
+            #[cfg(debug_assertions)]
+            if self.resolved.text_mismatch.set(()).is_ok() {
+                eprintln!(
+                    "scene key texts name another bundle; key names are unavailable; fix: bake the scene again"
+                );
+            }
+            return false;
+        }
+        self.resolved.texts.set(texts).is_ok()
     }
 }
 
@@ -42,9 +81,9 @@ impl Scenes {
 /// paths, which a bundle holds only as ids. Not in the bundle's digest, and
 /// read by no delivery build.
 #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
-pub fn key_texts<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<u8> {
+pub fn key_texts<'a>(digest: u64, texts: impl IntoIterator<Item = &'a str>) -> Vec<u8> {
     let texts: Vec<String> = texts.into_iter().map(str::to_owned).collect();
-    data::encode(&texts)
+    data::encode(&KeyTexts { digest, texts })
 }
 
 impl Tables<'_> {
