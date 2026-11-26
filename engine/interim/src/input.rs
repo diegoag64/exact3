@@ -1436,3 +1436,12 @@ impl<S: Answering> Interim<S> {
 #[cfg(test)]
 #[path = "scroll_checks.rs"]
 mod scroll_checks;
+
+impl ClockArm {
+    pub(super) fn posted_owner(&self, event: &Event) -> Option<u64> {
+        let Event::Clock { by_ms } = event else {
+            return None;
+        };
+        self.wakes.as_deref()?[wake_slot(*by_ms)?].map(|(arm, _)| arm.owner)
+    }
+}

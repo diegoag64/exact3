@@ -15,6 +15,7 @@ const INPUTS: &[(&str, &[&str])] = &[
         ],
     ),
     ("Question", &["Find", "SetToken", "Site", "Sources", "Text"]),
+    ("SessionActivity", &["Running", "Suspended"]),
     ("Reply", &["Called", "Drawn", "Failed", "Response"]),
 ];
 
@@ -155,6 +156,7 @@ enum StepKind {
     ReadDeadline,
     CaptureArm,
     PostWake,
+    PostSessionActivity,
     Resize,
 }
 
@@ -206,6 +208,14 @@ const MAPPING: &[(&str, Coverage)] = &[
     ("Deadlines::deadline", Step(ReadDeadline)),
     ("Deadlines::armed_deadline", Step(CaptureArm)),
     ("Deadlines::post_deadline", Step(PostWake)),
+    (
+        "SessionLifecycle::post_session_activity",
+        Step(PostSessionActivity),
+    ),
+    (
+        "SessionLifecycle::post_viewport",
+        Awaited("the lifecycle conformance suite posts and presents both viewport samples"),
+    ),
     ("Calls::take_calls", Step(TakeCalls)),
     (
         "DialogCommands::acknowledge_dialogs",

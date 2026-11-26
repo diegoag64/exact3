@@ -55,6 +55,12 @@ const ABSENT: &[&str] = &[
     "InputBindings",
     "entry_coverage",
 ];
+const LIFECYCLE: &[&str] = &[
+    "post_session_activity",
+    "exact_engine_interim9lifecycle",
+    "ImageLifecycle",
+    "image_has_presented",
+];
 const BACK_GUARD: &[&str] = &[
     "guard_reader",
     "enabled_back_guard",
@@ -85,6 +91,7 @@ fn absent(symbols: &str) -> Result<(), Vec<&'static str>> {
         .iter()
         .chain(SCROLL_ADMISSION)
         .chain(BACK_GUARD)
+        .chain(LIFECYCLE)
         .copied()
         .filter(|s| symbols.lines().filter(code).any(|l| l.contains(s)))
         .collect();
@@ -932,6 +939,15 @@ fn unselected_routed_products_have_no_matching_dialog_symbols() {
     }
     for (product, binary) in [("ordinary", ordinary), ("image", image)] {
         let seen = symbols(binary);
+        let lifecycle: Vec<_> = seen
+            .lines()
+            .filter(|line| LIFECYCLE.iter().any(|name| line.contains(name)))
+            .collect();
+        if !lifecycle.is_empty() {
+            failures.push(format!(
+                "the unselected routed {product} links {lifecycle:?}"
+            ));
+        }
         let linked = linked_dialogs(&seen);
         if !linked.is_empty() {
             let code: Vec<_> = seen
@@ -1300,4 +1316,19 @@ fn guard_only_routed_products_leave_dialog_commands_unlinked() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn the_link_check_refuses_the_session_lifecycle_receiver() {
+    let receiver = "t __RNvNtC1_20exact_engine_interim9lifecycle21post_session_activity";
+    assert_eq!(
+        absent(receiver),
+        Err(vec![
+            "post_session_activity",
+            "exact_engine_interim9lifecycle"
+        ])
+    );
+    for symbol in ["ImageLifecycle", "image_has_presented"] {
+        assert_eq!(absent(symbol), Err(vec![symbol]));
+    }
 }

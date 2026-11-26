@@ -1,15 +1,20 @@
 use contract_syntax::{File, Node, parse};
-use exact_engine_api::{Metrics, Platform};
+use exact_engine_api::{Metrics, Platform, SessionLifecycle};
 use exact_engine_calls::CapturedAppSources;
-use exact_engine_interim::{Calling, DEFAULT_VIEWPORT, Links};
+use exact_engine_interim::{Calling, DEFAULT_VIEWPORT, Lifecycle, Links};
 use exact_explore_runner::{HostPolicy, Prepared};
 use exact_model::{PressMode, fixtures::Fixture};
 
 use crate::Subject;
 
-pub type Shipping = Calling<CapturedAppSources<true, true>>;
+type ClockOnly = Calling<CapturedAppSources<true, true>>;
+pub type Shipping = Lifecycle<ClockOnly>;
 
 pub(crate) fn open(plan: &[u8], session: u64) -> Shipping {
+    Lifecycle::select(open_clock(plan, session))
+}
+
+fn open_clock(plan: &[u8], session: u64) -> ClockOnly {
     struct TextMetrics;
     impl Platform for TextMetrics {
         fn measure(&self, text: &str, size: f32, _: f32) -> Metrics {
@@ -20,7 +25,7 @@ pub(crate) fn open(plan: &[u8], session: u64) -> Shipping {
             }
         }
     }
-    Shipping::from_plan_inputs::<true>(
+    Calling::from_plan_inputs::<true>(
         plan,
         session,
         Box::new(TextMetrics),
@@ -112,6 +117,15 @@ impl Harness {
     }
 
     pub fn subject(&self, mode: PressMode) -> Subject<'_> {
-        Subject::open(self, mode, open)
+        Subject::open(
+            self,
+            mode,
+            open,
+            Some(SessionLifecycle::post_session_activity),
+        )
+    }
+
+    pub fn clock_subject(&self, mode: PressMode) -> Subject<'_, ClockOnly> {
+        Subject::open(self, mode, open_clock, None)
     }
 }

@@ -1018,6 +1018,7 @@ grow = [
   [2, "Report the original reply refusal while the runner still settles the failed request."],
   [60, "Keep each dialog presentation's opening revision in a vector searched by node, so a dismissal closes the presentation it was shown."],
   [11, "Queue composition with the captured construction and the displayed field's identity."],
+  [648, "Select session suspension at the door: refuse a completion before it is spent, journal transitions, queue posted viewports in input order, admit suspension after the first applied publication, and run an image or canvas product through its own publisher."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.
@@ -2205,6 +2206,7 @@ interface = "engine/api"
 ceiling = 850
 grow = [
   [11, "Drive the second authored mutation slot and compile its seeded fixture through the same boundary."],
+  [43, "Drive session activity on the interim boundary, and compare the selected receiver with the direct clock boundary."],
 ]
 
 [[piece]]

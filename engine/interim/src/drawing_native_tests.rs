@@ -261,3 +261,12 @@ fn seeded_native_callbacks_cannot_alias_the_mounted_flight() {
         ],
     );
 }
+
+#[test]
+fn suspension_allows_native_canvas_dialog_acknowledgements() {
+    check_suspended_canvas_receipts(|engine, receipt| {
+        engine
+            .acknowledge_canvas_dialogs(receipt)
+            .map_or_else(|verdict| verdict, |_| Verdict::Accepted)
+    });
+}

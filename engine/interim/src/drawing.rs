@@ -1072,3 +1072,62 @@ mod tests;
 #[cfg(exact_canvas_images)]
 #[path = "drawing_images.rs"]
 mod images;
+
+impl<S: Answering> lifecycle::LifecycleCore for Drawing<S> {
+    type Source = S;
+
+    fn core(&mut self) -> &mut Interim<S> {
+        self
+    }
+
+    fn apply_posted_viewport(&mut self, viewport: Viewport) -> Verdict {
+        let verdict = self.core.interim().resize_at_recorded_key(viewport, None).0;
+        if verdict == Verdict::Accepted {
+            self.committed_inputs();
+        }
+        verdict
+    }
+}
+
+impl<S: Answering> Draws for Lifecycle<Drawing<S>> {
+    fn take_draws(&mut self) -> Result<Vec<DrawRequest<Self::Capability>>, String> {
+        if self.suspended() {
+            return Ok(Vec::new());
+        }
+        self.engine.take_draws()
+    }
+
+    fn take_draw_retirements(&mut self) -> Vec<u64> {
+        self.engine.take_draw_retirements()
+    }
+
+    fn draw_failure(&self, node: Node) -> Option<&DrawFailure> {
+        self.engine.draw_failure(node)
+    }
+
+    fn take_canvas_revision(&mut self) -> Result<Option<CanvasPublication>, String> {
+        self.engine.take_canvas_revision()
+    }
+
+    fn acknowledge_canvas(&mut self, shown: &CanvasAcknowledgement) -> Verdict {
+        let verdict = self.engine.acknowledge_canvas(shown);
+        self.presented |= verdict == Verdict::Accepted;
+        verdict
+    }
+
+    fn refuse_canvas(&mut self, shown: &CanvasAcknowledgement) -> Verdict {
+        self.engine.refuse_canvas(shown)
+    }
+}
+
+#[cfg(exact_native)]
+impl<S: Answering> Lifecycle<Drawing<S>> {
+    pub fn acknowledge_canvas_dialogs(
+        &mut self,
+        shown: &CanvasAcknowledgement,
+    ) -> Result<Vec<DialogCommand>, Verdict> {
+        let commands = self.engine.acknowledge_canvas_dialogs(shown)?;
+        self.presented = true;
+        Ok(commands)
+    }
+}

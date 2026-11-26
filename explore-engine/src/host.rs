@@ -34,6 +34,7 @@ pub(crate) struct Host<E: Boundary> {
     identity: ShownIdentity,
     pub(super) controls: BTreeMap<String, Node>,
     clock: bool,
+    activity: SessionActivity,
     timer: Option<(u64, u64)>,
     pub content: String,
     pub turn: u64,
@@ -50,6 +51,7 @@ impl<E: Boundary> Host<E> {
             identity,
             controls: BTreeMap::new(),
             clock,
+            activity: SessionActivity::Running,
             timer: None,
             content: String::new(),
             turn: 0,
@@ -86,6 +88,19 @@ impl<E: Boundary> Host<E> {
         self.run_if_posted(posted)
     }
 
+    pub(crate) fn post_activity(
+        &mut self,
+        activity: SessionActivity,
+        post: fn(&mut E, SessionActivity) -> Verdict,
+    ) -> Verdict {
+        let verdict = post(&mut self.engine, activity);
+        if verdict == Verdict::Accepted {
+            self.activity = activity;
+        }
+        self.present();
+        verdict
+    }
+
     pub(crate) fn run(&mut self) -> Verdict {
         let verdict = self.engine.run();
         self.present();
@@ -114,7 +129,7 @@ impl<E: Boundary> Host<E> {
             .collect();
         let mut output: Vec<_> = calls.into_iter().map(Work::Source).collect();
         assert!(self.engine.take_work().is_empty(), "unexpected HTTP work");
-        if self.clock {
+        if self.clock && self.activity == SessionActivity::Running {
             let arm = self.current_arm();
             let timer = arm.map(|(arm, serial)| (arm.time.at_ms.to_bits(), serial));
             if timer != self.timer
@@ -176,7 +191,7 @@ impl<E: Boundary> Host<E> {
             }
             Work::Clock { arm, .. } => {
                 let mut captured = *arm;
-                if current && self.holds_timer(work) {
+                if self.activity == SessionActivity::Running && current && self.holds_timer(work) {
                     let posted = self
                         .post(&format!("timer-{failed}-{refuse}"), Some(value.to_string()))
                         .expect("authored payload control");

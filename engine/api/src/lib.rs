@@ -667,3 +667,40 @@ pub trait InsetViewport: Engine {
     /// work. `Idle` means the host has no revision to take for this sample.
     fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict;
 }
+
+/// The host's activity for a session, applied between turns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionActivity {
+    #[default]
+    Running,
+    Suspended,
+}
+
+/// The optional session activity receiver. While suspended, posted input waits and
+/// the carrier retains each completion the door refuses as `Suspended`.
+pub trait SessionLifecycle: Engine {
+    /// Before the first publication is acknowledged, suspension returns
+    /// `OutOfOrder`. During suspension, the host can take and settle committed
+    /// revisions through their publisher without running a turn or issuing effects.
+    fn post_session_activity(&mut self, activity: SessionActivity) -> Verdict;
+    /// Post one viewport sample in input order. Invalid samples are `AppRefused`,
+    /// a full viewport queue is `QueueFull`, and admitted samples are `Queued`.
+    fn post_viewport(&mut self, viewport: Viewport) -> Verdict;
+}
+
+/// An input handled by the selected session activity receiver.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SessionInput {
+    Activity(SessionActivity),
+    Reply(Ticket),
+    Wake { arm: ArmedDeadline, now_ms: f64 },
+}
+
+/// An activity or admission refusal between regular turns. Merge these records in
+/// order before the turn with index `after_turns` when replaying the session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionRecord {
+    pub after_turns: u64,
+    pub input: SessionInput,
+    pub verdict: Verdict,
+}

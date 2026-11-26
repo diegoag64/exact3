@@ -173,6 +173,21 @@ finding = []
 
 [[row]]
 configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native", "exact_canvas_draw", "exact_typography+exact_canvas_draw", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
+id = "f-session-activity"
+family = "F"
+kind = "host fact"
+protocol = ["exact_engine_api::SessionLifecycle::post_session_activity", "exact_engine_api::SessionLifecycle::post_viewport"]
+compares = { session = false, generation = false, owner = false }
+in_turn = "exclusive borrow"
+status = "interface"
+interim = "selected lifecycle"
+shell = "no lifecycle receiver"
+evidence = "engine/interim/src/lifecycle.rs: post_session_activity, post_viewport; engine/api/tests/completions/lifecycle.rs: reply_replays_through_the_same_suspension_door, posted_viewport_samples_keep_their_place_among_suspended_inputs"
+scope = "A host posts activity and viewport samples to the selected session. Issued replies and wakes stay with the carrier while suspended. Viewport samples wait in input order."
+finding = []
+
+[[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native", "exact_canvas_draw", "exact_typography+exact_canvas_draw", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
 id = "f-image"
 family = "F"
 kind = "host fact"

@@ -152,7 +152,7 @@ fn clock_contract(
                 .chain([(&*row.control, true)])
             {
                 let mut model = app.model();
-                let mut engine = harness.subject(PressMode::Posted);
+                let mut engine = harness.clock_subject(PressMode::Posted);
                 let commands = row.commands(app, tail);
                 let (last, prefix) = commands.split_last().expect("clock delivery");
                 for command in prefix {
@@ -430,4 +430,162 @@ fn refusing_a_second_send_keeps_the_first_reply_live() {
     assert_eq!(actual.verdict, expected.verdict);
     assert_eq!(actual.observation.state, expected.observation.state);
     assert_eq!(actual.observation.state[&0], 1);
+}
+
+#[test]
+fn session_suspension_schedule_and_control_agree() {
+    let row = support::comparisons()
+        .into_iter()
+        .find(|row| row.name == "session-suspend-resume")
+        .unwrap();
+    let mut matched = 0;
+    let mut suspended = 0;
+    for app in row.fixtures.iter().copied() {
+        for (label, tail) in [("schedule", &row.schedule), ("control", &row.control)] {
+            let prepared = Prepared::compile(app).unwrap();
+            let harness = Harness::new(&prepared).unwrap();
+            let mut model = app.model();
+            let mut engine = harness.subject(PressMode::Posted);
+            for command in row.commands(app, tail) {
+                let expected = model.step(command.clone());
+                let actual = engine.try_step(command.clone()).unwrap();
+                assert_eq!(actual.verdict, expected.verdict, "{app:?} {command:?}");
+                assert_eq!(actual.observation.state, expected.observation.state);
+                assert_eq!(actual.observation.queued, expected.observation.queued);
+                assert!(engine.problems().is_empty(), "{:?}", engine.problems());
+                if actual.verdict == Verdict::Suspended {
+                    suspended += 1;
+                }
+            }
+            assert_eq!(engine.observe().state[&0], 1);
+            println!("{} {app:?} {label} AGREE", row.name);
+            matched += 1;
+        }
+    }
+    assert_eq!((matched, suspended), (4, 4));
+}
+
+#[test]
+fn armed_timer_reload_has_no_live_plan_replacement_input() {
+    let row = support::contracts()
+        .into_iter()
+        .find(|row| row.name == "armed-timer-reload")
+        .unwrap();
+    assert_eq!(row.fixtures, [Fixture::Timer]);
+    let app = row.fixtures[0];
+    let prepared = Prepared::compile(app).unwrap();
+    let harness = Harness::new(&prepared).unwrap();
+    let mut model = app.model();
+    let mut engine = harness.subject(PressMode::Posted);
+    let commands = row.commands(app, &row.schedule);
+    let (setup, schedule) = commands.split_at(app.setup().len());
+    for command in setup {
+        let expected = model.step(command.clone());
+        let actual = engine.try_step(command.clone()).unwrap();
+        assert_eq!(actual.verdict, expected.verdict);
+        assert_eq!(actual.observation.state, expected.observation.state);
+    }
+    assert_eq!(model.observe().capabilities.len(), 1);
+    let before = engine.observe();
+    let recorded = engine.records();
+    let [reload, wake] = schedule else {
+        panic!("reload with one captured wake");
+    };
+    assert_eq!(*reload, Command::Reload);
+    let reloaded = model.step(reload.clone());
+    assert_eq!(reloaded.verdict, Verdict::Accepted);
+    assert_eq!(reloaded.observation.generation, before.generation + 1);
+    let refused = engine.try_step(reload.clone()).unwrap_err();
+    assert!(refused.lacks.contains("no code reload"));
+    assert_eq!(engine.observe(), before);
+    assert_eq!(engine.records(), recorded);
+    let stale = model.step(wake.clone());
+    assert_eq!(stale.verdict, Verdict::StaleGeneration);
+    assert_eq!(stale.observation.state, before.state);
+    let fired = engine.try_step(wake.clone()).unwrap();
+    assert_eq!(fired.verdict, Verdict::Accepted);
+    assert_eq!(fired.observation.state[&0], 1);
+    assert_control_agrees(&row, app, &harness);
+}
+
+#[test]
+fn ordered_stream_messages_have_no_numbered_receiver() {
+    let row = support::contracts()
+        .into_iter()
+        .find(|row| row.name == "ordered-stream-message")
+        .unwrap();
+    assert_eq!(row.fixtures, [Fixture::Subscription]);
+    let app = row.fixtures[0];
+    let prepared = Prepared::compile(app).unwrap();
+    let harness = Harness::new(&prepared).unwrap();
+    let mut model = app.model();
+    let mut engine = harness.subject(PressMode::Posted);
+    let commands = row.commands(app, &row.schedule);
+    let (setup, schedule) = commands.split_at(app.setup().len());
+    for command in setup {
+        let expected = model.step(command.clone());
+        let actual = engine.try_step(command.clone()).unwrap();
+        assert_eq!(actual.verdict, expected.verdict);
+        assert_eq!(actual.observation.state, expected.observation.state);
+    }
+    let before = engine.observe();
+    let recorded = engine.records();
+    let [out_of_order, first, second] = schedule else {
+        panic!("reject a gap and then accept two numbered messages in order");
+    };
+    for (command, verdict) in [
+        (out_of_order, Verdict::OutOfOrder),
+        (first, Verdict::Accepted),
+        (second, Verdict::Accepted),
+    ] {
+        assert_eq!(model.step(command.clone()).verdict, verdict);
+        let refused = engine.try_step(command.clone()).unwrap_err();
+        assert!(refused.lacks.contains("no numbered stream receiver"));
+        assert_eq!(engine.observe(), before);
+        assert_eq!(engine.records(), recorded);
+    }
+    assert_eq!(model.observe().state[&0], 11);
+    assert_eq!(model.observe().state[&1], 12);
+    assert_control_agrees(&row, app, &harness);
+}
+
+fn assert_control_agrees(row: &support::Finding, app: Fixture, harness: &Harness) {
+    let mut engine = harness.subject(PressMode::Posted);
+    let mut model = app.model();
+    for command in row.commands(app, &row.control) {
+        let expected = model.step(command.clone());
+        let actual = engine.try_step(command.clone()).unwrap();
+        assert_eq!(actual.verdict, expected.verdict, "{command:?}");
+        assert_eq!(actual.observation.state, expected.observation.state);
+        assert!(engine.problems().is_empty(), "{:?}", engine.problems());
+    }
+    assert_eq!(engine.observe().state[&0], 1);
+}
+
+#[test]
+fn declared_stream_transport_is_refused_during_build() {
+    let source = |scheme| {
+        format!(
+            r#"
+shape Update
+  message: string
+source updates() as shape Update
+  url "{scheme}://example.test/updates"
+
+component App
+  resource value = updates() as shape Update else empty()
+  view
+    text value.message
+"#
+        )
+    };
+    let build = |scheme| {
+        let file = contract_syntax::parse(&source(scheme)).unwrap();
+        let checked = contract_types::check(&file, contract_lower::tags::style).unwrap();
+        let analysis = contract_analyze::check(&checked).unwrap();
+        contract_lower::lower(&checked, &analysis, None)
+    };
+    assert_eq!(build("https").unwrap().fetches.len(), 1);
+    let refused = build("wss").unwrap_err();
+    assert!(format!("{refused:?}").contains("the URL's scheme is `https` or `http`, not `wss`"));
 }

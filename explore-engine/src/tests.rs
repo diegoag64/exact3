@@ -48,7 +48,12 @@ fn rejects_reply_without_issued_capability() {
     assert_eq!(response.observation.state[&0], 1);
     let observed = harness.compare(&prepared, &case);
     assert!(observed.differences.is_empty(), "{observed:?}");
-    let seeded = Subject::open(&harness, PressMode::Posted, Seed::<FOREIGN_ACCEPTED>::open);
+    let seeded = Subject::open(
+        &harness,
+        PressMode::Posted,
+        Seed::<FOREIGN_ACCEPTED>::open,
+        None,
+    );
     let report = harness.compare_on(&prepared, &case, seeded);
     assert_eq!(report.differences.len(), 1, "{report:?}");
     assert_eq!(report.differences[0].kind, "verdict/WrongSession/Accepted");
@@ -88,7 +93,7 @@ fn detects_wrong_call_arguments_with_unchanged_call_count() {
     let control = harness.compare(&prepared, &case);
     assert_eq!(control.compared, 2);
     assert!(control.differences.is_empty(), "{control:?}");
-    let seeded = Subject::open(&harness, PressMode::Posted, Seed::<WRONG_ARGS>::open);
+    let seeded = Subject::open(&harness, PressMode::Posted, Seed::<WRONG_ARGS>::open, None);
     let report = harness.compare_on(&prepared, &case, seeded);
     assert_eq!(report.differences.len(), 1, "{report:?}");
     assert_eq!(report.differences[0].kind, "calls");
@@ -106,7 +111,7 @@ fn replay_checks_deadlines_writes_and_publication_independently() {
             control.differences.is_empty() && control.compared > 0,
             "{control:?}"
         );
-        let seeded = Subject::open(&harness, PressMode::Posted, Seed::<KIND>::open);
+        let seeded = Subject::open(&harness, PressMode::Posted, Seed::<KIND>::open, None);
         let report = harness.compare_on(&prepared, &case, seeded);
         assert_eq!(report.differences.len(), 1, "{report:?}");
         assert_eq!(report.differences[0].kind, expected);
@@ -442,8 +447,8 @@ fn replay_rejects_inert_and_always_accepting_engines() {
         if real.compared == 0 || !real.differences.is_empty() {
             continue;
         }
-        let inert = Subject::open(&harness, PressMode::Posted, Seed::<INERT>::open);
-        let accepts = Subject::open(&harness, PressMode::Posted, Seed::<ACCEPTS>::open);
+        let inert = Subject::open(&harness, PressMode::Posted, Seed::<INERT>::open, None);
+        let accepts = Subject::open(&harness, PressMode::Posted, Seed::<ACCEPTS>::open, None);
         for (count, report) in refused.iter_mut().zip([
             harness.compare_on(&prepared, &case, inert),
             harness.compare_on(&prepared, &case, accepts),

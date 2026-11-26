@@ -76,6 +76,11 @@ pub fn independent() -> Vec<Finding> {
     rows("independent").collect()
 }
 
+#[allow(dead_code)]
+pub fn comparisons() -> Vec<Finding> {
+    rows("comparison").collect()
+}
+
 fn rows(key: &str) -> impl Iterator<Item = Finding> {
     let table: toml::Value = include_str!("../../findings.toml").parse().unwrap();
     table

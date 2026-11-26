@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub struct Subject<'a, E: Boundary = Shipping> {
     harness: &'a Harness,
     build: fn(&[u8], u64) -> E,
+    post_activity: Option<fn(&mut E, exact_engine_api::SessionActivity) -> Verdict>,
     model: Model<Fixture>,
     observed: Observation,
     host: Option<Host<E>>,
@@ -33,7 +34,12 @@ pub struct Subject<'a, E: Boundary = Shipping> {
 }
 
 impl<'a, E: Boundary> Subject<'a, E> {
-    fn open(harness: &'a Harness, mode: PressMode, build: fn(&[u8], u64) -> E) -> Self {
+    fn open(
+        harness: &'a Harness,
+        mode: PressMode,
+        build: fn(&[u8], u64) -> E,
+        post_activity: Option<fn(&mut E, exact_engine_api::SessionActivity) -> Verdict>,
+    ) -> Self {
         let model = Model::new(harness.app, 100, mode);
         let observed = model.observe();
         let host = Host::new(
@@ -43,6 +49,7 @@ impl<'a, E: Boundary> Subject<'a, E> {
         Self {
             harness,
             build,
+            post_activity,
             model,
             observed,
             host: Some(host),
@@ -84,7 +91,9 @@ impl<'a, E: Boundary> Subject<'a, E> {
             _ => false,
         };
         let lacks = match command {
-            Command::Suspend | Command::Resume => "Engine has no suspend or resume entry",
+            Command::Suspend | Command::Resume if self.post_activity.is_none() => {
+                "Engine has no selected lifecycle receiver"
+            }
             Command::Life {
                 life: Life::HiddenPaused,
                 ..
@@ -226,9 +235,17 @@ impl<'a, E: Boundary> Subject<'a, E> {
                     Err(verdict) => verdict,
                 })
             }
+            Command::Suspend | Command::Resume => {
+                let activity = if *command == Command::Suspend {
+                    exact_engine_api::SessionActivity::Suspended
+                } else {
+                    exact_engine_api::SessionActivity::Running
+                };
+                Ok(host.post_activity(activity, self.post_activity.expect("selected lifecycle")))
+            }
             Command::Drain => {
                 let verdict = host.run();
-                if verdict != Verdict::Idle {
+                if !matches!(verdict, Verdict::Idle | Verdict::Suspended) {
                     self.queue.pop_front();
                 }
                 Ok(verdict)

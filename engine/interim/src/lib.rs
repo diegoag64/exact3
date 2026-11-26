@@ -1373,3 +1373,8 @@ mod agenda;
 mod posted_sequence_tests;
 
 mod typed_input;
+
+mod lifecycle;
+pub use lifecycle::Lifecycle;
+#[doc(hidden)]
+pub use lifecycle::{LifecycleCore, LifecycleDialogs, LifecyclePublisher};

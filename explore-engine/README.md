@@ -29,7 +29,9 @@ both sides. A second send to the same Contract mutation slot cancels the
 first request. The model's independent-request fixtures still accept both
 replies on those schedules. The `[[independent]]` controls replay the
 separate-slot program, where both legs agree. The trapped one-shot's replay
-also compares its verdict and control with the model.
+also compares its verdict and control with the model. The selected lifecycle
+receiver is compared with the model for suspension. The clock contracts
+also exercise the clock door without the lifecycle receiver.
 
 ```sh
 cargo test -p exact-explore-engine -- --nocapture

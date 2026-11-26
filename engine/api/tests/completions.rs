@@ -11,6 +11,8 @@ mod harness;
 mod images;
 #[path = "completions/inventory.rs"]
 mod inventory;
+#[path = "completions/lifecycle.rs"]
+mod lifecycle;
 #[cfg(exact_native)]
 #[path = "completions/native.rs"]
 mod native;
@@ -170,6 +172,7 @@ fn completion_matrix() {
             "input" if row.id == "e-dialog-acknowledgement" => ("dialogs", [true, true, false]),
             "input policy" => ("policy", [false, true, true]),
             "host fact" if row.id == "f-presented-dialogs" => ("dialogs", [false, false, false]),
+            "host fact" if row.id == "f-session-activity" => ("activity", [false, false, false]),
             "host fact" => ("images", [true, true, true]),
             "input" | "browser event"
                 if row
@@ -228,6 +231,13 @@ fn completion_matrix() {
                     events::completion_known_current_inputs_and_shown_records_have_no_session_identity();
                     events::captured_shown_refuses_an_equal_revision_from_another_session_or_construction();
                 }
+                "activity" => {
+                    lifecycle::reply_replays_through_the_same_suspension_door();
+                    lifecycle::suspension_before_open_keeps_boot_and_its_first_publication_available();
+                    lifecycle::the_publication_door_settles_an_inflight_revision_while_suspended();
+                    lifecycle::the_image_companion_settles_its_own_flight_while_suspended();
+                    lifecycle::posted_viewport_samples_keep_their_place_among_suspended_inputs();
+                }
                 "input" => events::completion_known_current_inputs_and_shown_records_have_no_session_identity(),
                 _ => unreachable!(),
             }
@@ -249,7 +259,7 @@ fn completion_matrix() {
     }
     assert_eq!(
         tested.len(),
-        6 + 5 * usize::from(cfg!(exact_native)) + usize::from(cfg!(exact_canvas_draw)),
+        7 + 5 * usize::from(cfg!(exact_native)) + usize::from(cfg!(exact_canvas_draw)),
     );
 }
 

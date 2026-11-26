@@ -178,8 +178,6 @@ fn fixture_controls_take_the_representable_families() {
 #[test]
 fn unsupported_lifecycle_and_stream_steps_leave_explorer_records_unchanged() {
     for (app, command, why) in [
-        (Fixture::Counter, Command::Suspend, "suspend"),
-        (Fixture::Counter, Command::Resume, "resume"),
         (
             Fixture::RetiredReply,
             Command::Life {

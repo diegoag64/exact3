@@ -1404,3 +1404,85 @@ component App
         }
     }
 }
+
+#[test]
+fn suspension_allows_the_canvas_composite_to_settle_its_flight() {
+    check_suspended_canvas_receipts(Draws::acknowledge_canvas);
+}
+
+fn check_suspended_canvas_receipts(
+    acknowledge: impl Fn(&mut Lifecycle<Drawing>, &CanvasAcknowledgement) -> Verdict,
+) {
+    let bytes = contract::compile(include_str!("../../api/tests/completions/drawing.contract"))
+        .unwrap()
+        .encode();
+    for refused in [false, true] {
+        let core = Calling::<Declared>::new(
+            &bytes,
+            7,
+            Box::new(Fixed),
+            DEFAULT_VIEWPORT,
+            Interim::required_links(&bytes).unwrap(),
+        )
+        .unwrap();
+        let canvas = Drawing::new(core, DrawSession::new(7).advance(), &["rectangle"], 2.).unwrap();
+        let mut engine = Lifecycle::select(canvas);
+        engine.open("/").unwrap();
+        assert_eq!(
+            engine.post_session_activity(SessionActivity::Suspended),
+            Verdict::OutOfOrder
+        );
+        let draw = engine.take_draws().unwrap().remove(0);
+        assert_eq!(
+            engine.deliver(
+                &draw.capability,
+                Reply::Drawn(Ok(DrawList {
+                    lists: vec![],
+                    wants_frame: false
+                }))
+            ),
+            Verdict::Accepted
+        );
+        let first = engine.take_canvas_revision().unwrap().unwrap();
+        assert_eq!(
+            acknowledge(&mut engine, &first.acknowledgement),
+            Verdict::Accepted
+        );
+        let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
+            test_id: "unrelated".into(),
+        }) else {
+            panic!("missing the publication control");
+        };
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let pending = engine.take_canvas_revision().unwrap().unwrap();
+        assert_eq!(
+            engine.post_session_activity(SessionActivity::Suspended),
+            Verdict::Accepted
+        );
+        let before = engine.turns(0);
+        assert!(engine.take_canvas_revision().unwrap().is_none());
+        let receipt = &pending.acknowledgement;
+        let verdict = if refused {
+            engine.refuse_canvas(receipt)
+        } else {
+            acknowledge(&mut engine, receipt)
+        };
+        assert_eq!(verdict, Verdict::Accepted);
+        assert_eq!(engine.refuse_canvas(receipt), Verdict::OutOfOrder);
+        assert_eq!(engine.turns(0), before);
+        if refused {
+            let next = engine.take_canvas_revision().unwrap().unwrap();
+            assert_eq!(next.scene.header.base, 0);
+            assert_eq!(
+                acknowledge(&mut engine, &next.acknowledgement),
+                Verdict::Accepted
+            );
+        }
+        assert_eq!(
+            engine.post_session_activity(SessionActivity::Running),
+            Verdict::Accepted
+        );
+        assert_eq!(engine.run(), Verdict::Idle);
+    }
+}

@@ -21,7 +21,7 @@ deliver 1 0 value 1
 [[contract]]
 name = "spent-timer-uses-owner-refusal"
 class = "interface-coarser-than-model"
-reason = "A previously captured wake for a retired arm returns OwnerGone under the clock contract."
+reason = "Without the lifecycle receiver, a captured wake for a spent arm returns OwnerGone."
 fixtures = [5]
 difference = "verdict/Consumed/OwnerGone"
 law = "OneShot"
@@ -341,11 +341,22 @@ deliver 1 0 value -1
 end
 '''
 
-[[finding]]
+[[comparison]]
 name = "session-suspend-resume"
 class = "boundary-gap"
-reason = "An app host cannot pause and resume delivery when it enters and leaves the background."
-fixtures = []
+reason = "The carrier keeps the issued completion across suspension and retries it after resume."
+fixtures = [1, 5]
+schedule = '''
+suspend
+suspend
+deliver 1 0 value 1
+drain
+resume
+deliver 1 0 value 1
+'''
+control = '''
+deliver 1 0 value 1
+'''
 
 [[finding]]
 name = "owner-pause"
@@ -353,11 +364,18 @@ class = "boundary-gap"
 reason = "A presenter has no input to pause work while keeping an owner in a hidden view."
 fixtures = []
 
-[[finding]]
+[[contract]]
 name = "armed-timer-reload"
 class = "boundary-gap"
-reason = "A development host cannot replace code and retire the old wake while keeping session state."
-fixtures = []
+reason = "The interim has no live replacement of a delivered plan while the captured wake is armed."
+fixtures = [5]
+schedule = '''
+reload
+deliver 1 0 value 1
+'''
+control = '''
+deliver 1 0 value 1
+'''
 
 [[gap]]
 name = "durable-work-reload"
@@ -371,11 +389,21 @@ class = "boundary-gap"
 reason = "A relaunching host has no input to import a saved checkpoint and reconnect pending operations."
 fixtures = []
 
-[[finding]]
+[[contract]]
 name = "ordered-stream-message"
 class = "boundary-gap"
-reason = "A stream carrier has no numbered message delivery input."
-fixtures = []
+reason = "The interim has no numbered delivery input for a stream carrier."
+fixtures = [4]
+schedule = '''
+deliver 1 1 value 10
+deliver 1 0 value 1
+deliver 1 1 value 10
+'''
+control = '''
+call post 3 1
+drain
+deliver 2 0 value 1
+'''
 
 # The earlier alternatives and the decided trace for each schedule.
 

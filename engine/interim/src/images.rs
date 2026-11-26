@@ -1334,3 +1334,7 @@ impl ScopedImageScene {
         }
     }
 }
+
+#[path = "image_lifecycle.rs"]
+mod lifecycle;
+pub use lifecycle::ImageLifecycle;
