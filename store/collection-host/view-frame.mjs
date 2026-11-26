@@ -12,10 +12,10 @@ function snapshot(bytes, record, prior) {
     const start = cursor;
     cursor += count;
     if (cursor > bytes.length) throw TypeError('truncated collection receipt');
-    return bytes.subarray(start, cursor);
+    return start;
   }
-  const byte = () => layout.getUint8(take(1).byteOffset - bytes.byteOffset);
-  const count = () => layout.getUint32(take(4).byteOffset - bytes.byteOffset);
+  const byte = () => layout.getUint8(take(1));
+  const count = () => layout.getUint32(take(4));
   function key() {
     for (let left = count(); left; left--) {
       switch (byte()) {
@@ -118,7 +118,7 @@ function answer(reply) {
   return bytes;
 }
 
-export function viewFrame(source, report = error => { throw error; }) {
+export function viewFrame(source) {
   let lease, flight, presented, opening, seen = 0n, base = 0n, generation = 0n;
   function clear() {
     lease = flight = presented = opening = undefined;
@@ -137,9 +137,7 @@ export function viewFrame(source, report = error => { throw error; }) {
     lease = record.lease;
     return bytes;
   }
-  const channel = source.view(reply => {
-    try { receive(reply); } catch (error) { report(error); }
-  }, clear);
+  const channel = source.view(receive, clear);
   return {
     async open(demand) {
       if (opening || lease !== undefined) throw Error('close the current lease before opening another');

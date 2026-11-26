@@ -15,6 +15,9 @@ exact-store-api = { path = "../api" }
 exact-store-files = { path = "../files" }
 exact-store-web = { path = "../web" }
 
+[build-dependencies]
+exact-collection-api = { path = "../collection-api" }
+
 [dev-dependencies]
 exact-store-memory = { path = "../memory" }
 

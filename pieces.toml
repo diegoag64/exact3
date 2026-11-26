@@ -1714,6 +1714,7 @@ grow = [
   [-4, "The page's owner under an explorer of its own (LLP 1172.026.004.001 §1; INTERFACE.md, \"The owner in the page\", \"The check of every interleaving\"): `owner.mjs` is 166 lines where it was 170, with one end of a grant from any state, every wait the owner's to end, no remembered ask and no query of the lock, and the lock released by the owner and not by what a grant awaits. The explorer and its seeds are tests."],
   [4, "The owner under its widened explorer (LLP 1172.026.004.001 §1; INTERFACE.md, \"The owner in the page\"): `owner.mjs` is 170 lines where it was 166, of a ceiling of 170 that the browser unit counts. Two lines make a hidden page a page without the focus, whatever `hasFocus()` reads while it is hidden, so a hidden owner says `owned` and yields to a focused page at once where it kept the store for the grace; two hand a throw of the page's own `change` to `reportError` and let the owner go on, where it rejected `end()` and `destroy()` and could end the owner's asking. Within lines that were there: one grace for a page told twice that it is hidden, every wait woken at a worker's end, and a destroy whose second worker does not start answered as the host's failure."],
   [2, "The owner's last edges (INTERFACE.md, \"The owner in the page\"): `owner.mjs` is 172 lines where it was 170, of the 172 the browser unit counts. One line answers a `call` whose message the worker's `postMessage` throws at as the host's failure, where the promise was rejected, its entry kept until the worker's end and a relaxed commit that was never posted marked; one answers a destroy cut by a freeze or a `pagehide` between two sendings as unknown, where it answered the `Busy` it had. Within lines that were there: a message is posted before its reply is owed, and a throw of the page's `change` that `reportError` does not take is thrown from a timer."],
+  [6, "Select compact relocations for the WebAssembly workers."],
 ]
 
 [[piece]]
@@ -2182,7 +2183,10 @@ seeded = "cargo test -p exact-collection-host --test seeds"
 interface = "store/collection-host/INTERFACE.md"
 interim = "store/collection-host/tests"
 ceiling = 320
-grow = [[266, "Carry page tickets, view leases and frame credit on grant-bound channels, and apply receipts or surface size refusals on the page."]]
+grow = [
+  [266, "Carry page tickets, view leases and frame credit on grant-bound channels, and apply receipts or surface size refusals on the page."],
+  [9, "Select compact relocations and admit the descriptor during the build, with frame error capture moved to the test fixture."],
+]
 
 [[piece]]
 path = "store/collection-host/src"

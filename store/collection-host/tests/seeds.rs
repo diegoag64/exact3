@@ -1,5 +1,13 @@
 use std::{fs, process::Command};
 
+struct Remove(std::path::PathBuf);
+
+impl Drop for Remove {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 struct Seed {
     name: &'static str,
     test: &'static str,
@@ -87,12 +95,6 @@ fn mutate(original: &str, seed: &Seed) -> String {
 fn seeded_native_checks_refuse_each_named_fault() {
     let path = std::env::temp_dir().join(format!("exact-collection-seeds-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
-    struct Remove(std::path::PathBuf);
-    impl Drop for Remove {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
     let _guard = Remove(path.clone());
     let original = include_str!("../src/queue.rs");
     let tests = include_str!("queue.rs").replace("exact_collection_host::queue", "self::queue");
@@ -128,4 +130,66 @@ fn seeded_native_checks_refuse_each_named_fault() {
         );
         eprintln!("{}: {}", seed.name, seed.words);
     }
+}
+
+#[test]
+#[ignore = "the collection browser row builds this isolated Cargo fixture"]
+fn seeded_bad_descriptor_fails_to_build() {
+    let target = std::env::current_exe().unwrap();
+    let path = target
+        .parent()
+        .unwrap()
+        .join(format!("collection-admission-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let _guard = Remove(path.clone());
+    let fixture = path.join("collection-host");
+    fs::create_dir_all(fixture.join("src")).unwrap();
+    fs::create_dir(path.join("web-host")).unwrap();
+    fs::write(
+        path.join("web-host/build.rs"),
+        include_str!("../../web-host/build.rs"),
+    )
+    .unwrap();
+    fs::write(fixture.join("build.rs"), include_str!("../build.rs")).unwrap();
+    fs::write(fixture.join("src/lib.rs"), "").unwrap();
+    let api = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../collection-api");
+    fs::write(
+        fixture.join("Cargo.toml"),
+        format!(
+            "[workspace]\n[package]\nname = \"collection-admission\"\nedition = \"2021\"\n\
+             [build-dependencies]\nexact-collection-api = {{ path = {api:?} }}\n"
+        ),
+    )
+    .unwrap();
+    let seed = Seed {
+        name: "unknown_collection",
+        test: "seeded_bad_descriptor_fails_to_build",
+        edits: &[("collections: &[1]", "collections: &[999]")],
+        words: "declare collection 999 listed by source 1",
+    };
+    let schema = include_str!("../src/schema.rs");
+    let schema_path = fixture.join("src/schema.rs");
+    let check = || {
+        Command::new(env!("CARGO"))
+            .current_dir(&fixture)
+            .env("CARGO_TARGET_DIR", path.join("build"))
+            .args(["check", "--offline", "--quiet"])
+            .output()
+            .unwrap()
+    };
+    fs::write(&schema_path, schema).unwrap();
+    let valid = check();
+    assert!(
+        valid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    fs::write(schema_path, mutate(schema, &seed)).unwrap();
+    let wrong = check();
+    let diagnostic = String::from_utf8_lossy(&wrong.stderr);
+    assert!(
+        !wrong.status.success() && diagnostic.contains(seed.words),
+        "bad descriptor binding still builds or fails for the wrong reason: {diagnostic}"
+    );
+    eprintln!("{}", seed.words);
 }

@@ -229,18 +229,18 @@ test('same-build store and collection publications report Brotli bytes', async (
     product('web', 'exact_store_web_host')]);
   let lines = 0;
   for (const script of scripts) lines += (await Bun.file(script).text()).trimEnd().split('\n').length;
-  expect(lines).toBeLessThanOrEqual(586);
-  // Same-build Brotli reading plus 512 bytes.
-  const ratchet = 141801;
-  const withinLimit = bytes => {
-    if (bytes > ratchet) throw Error(`combined publication exceeds ${ratchet} Brotli bytes: ${bytes}`);
+  expect(lines).toBeLessThanOrEqual(584);
+  const withinLimit = (name, bytes, limit) => {
+    if (bytes > limit) throw Error(`${name} publication exceeds ${limit} Brotli bytes: ${bytes}`);
   };
-  expect(() => withinLimit(ratchet + 1)).toThrow('combined publication exceeds');
-  withinLimit(collection);
+  for (const [name, bytes, limit] of [['store-only', store, 62513], ['combined', collection, 125401]]) {
+    expect(() => withinLimit(name, limit + 1, limit)).toThrow(`${name} publication exceeds`);
+    withinLimit(name, bytes, limit);
+  }
   const module = await WebAssembly.compile(await Bun.file(product('web')).arrayBuffer());
   const exports = WebAssembly.Module.exports(module).map(({name}) => name);
   for (const name of ['get', 'get_many', 'range', 'commit', 'space', 'backpressure_count', 'session_new']) {
     expect(exports).not.toContain(name);
   }
-  console.log(`collection publication: store=${store} B combined=${collection} B additional=${collection - store} B; script=${lines} lines`);
+  console.log(`collection publication: store=${store} B combined=${collection} B additional=${collection - store} B; script=${lines} lines; frame=${await brotli(scripts[1])} B`);
 });

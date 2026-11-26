@@ -78,9 +78,12 @@ async function presenter(prefix, source) {
   const work = {calls: 0, replies: 0, pushes: 0};
   const frame = viewFrame({
     view(receive, ended) {
+      function deliver(reply) {
+        try { receive(reply); } catch (error) { failed = error; }
+      }
       const view = source.view(reply => {
         const bytes = value(reply);
-        if (bytes[1] !== 8) return receive(reply);
+        if (bytes[1] !== 8) return deliver(reply);
         work.pushes++;
         const layout = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         if (layout.getBigUint64(2) !== view.key) {
@@ -91,7 +94,7 @@ async function presenter(prefix, source) {
           generation = layout.getBigUint64(18);
           arrivals.push(bytes);
         }
-        receive(reply);
+        deliver(reply);
       }, ended);
       return {...view, async call(...args) {
         sent++;
@@ -104,7 +107,7 @@ async function presenter(prefix, source) {
         return reply;
       }};
     },
-  }, error => { failed = error; });
+  });
   async function run(op, bytes) {
     const demand = bytes;
     switch (op) {
