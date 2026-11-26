@@ -7,6 +7,12 @@ pub(crate) const STATIC: Id = Id {
     severity: Severity::Error,
     title: "The route needs an active region",
 };
+pub(crate) const REGION_FALLBACK: Id = Id {
+    name: "web.region-fallback",
+    class: Class::Finding,
+    severity: Severity::Warning,
+    title: "The full route session is published",
+};
 pub(crate) const REPEATED: Id = Id {
     name: "web.repeated-active-site",
     class: Class::Finding,

@@ -28,6 +28,7 @@ pub(super) fn script(
     runner: &Runner<()>,
     has_timers: bool,
     emitted: Option<&BTreeMap<NodesId, bool>>,
+    literal_build: bool,
 ) -> Result<Option<String>, String> {
     if has_timers {
         return Ok(None);
@@ -70,7 +71,7 @@ pub(super) fn script(
                 return Ok(None);
             }
             written.extend(active::access(plan, action.body, Opcode::StoreSlot));
-            handlers.push((site, action.body));
+            handlers.push((site, action));
         }
     }
     if handlers.is_empty() {
@@ -82,7 +83,7 @@ pub(super) fn script(
             && crate::derive::scalar_may_refuse(
                 plan,
                 derive.body,
-                handlers.iter().map(|&(_, body)| body),
+                handlers.iter().map(|(_, action)| action.body),
             )
     }) {
         return Ok(None);
@@ -102,8 +103,8 @@ pub(super) fn script(
     }
     let mut bindings = vec![];
     let mut reached = written.clone();
-    for (_, code) in &handlers {
-        reached.extend(active::access(plan, *code, Opcode::LoadSlot));
+    for (_, action) in &handlers {
+        reached.extend(active::access(plan, action.body, Opcode::LoadSlot));
     }
     for &view in &visible {
         let site = runner.site_of(view).unwrap().0;
@@ -164,10 +165,17 @@ pub(super) fn script(
             }
         }
     }
-    let has_url_prelude = !urls.is_empty();
-    if has_url_prelude {
-        js.push_str(&crate::routes::prelude(plan, true));
-        js.push_str("const d=routeURL(location.pathname+location.search,true),routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];");
+    let has_url_prelude = literal_build || !urls.is_empty();
+    if literal_build {
+        js.push_str(&super::literal::opening(plan));
+    }
+    if !urls.is_empty() {
+        if literal_build {
+            js.push_str("const d=coldAddress,routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];");
+        } else {
+            js.push_str(&crate::routes::prelude(plan, true));
+            js.push_str("const d=routeURL(location.pathname+location.search,true),routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];");
+        }
         js.push_str(&crate::routes::href_helper(plan)?);
         for (site, value) in urls {
             js.push_str(&format!(
@@ -208,16 +216,20 @@ pub(super) fn script(
         js.push_str(&format!("case {i}:s{i}=v;break;"));
     }
     js.push_str("}}if(read().some((v,i)=>v!==saved[i]))render();return 'Accepted';}catch(error){restore(saved);turn.error=error;return 'CommitRefused';}}function render(){");
-    for (index, (_, code)) in bindings.iter().enumerate() {
-        let value = crate::expr::lower(plan, *code, &scope)?;
+    for (index, (site, code)) in bindings.iter().enumerate() {
+        let value = crate::expr::lower(plan, *code, &scope)
+            .map_err(|why| format!("Cannot lower the text binding on node {} ({why})", site.0))?;
         js.push_str(&format!("const v{index}=String({value});"));
     }
     for (index, (site, _)) in bindings.iter().enumerate() {
         js.push_str(&format!("if(!n{}.firstChild)n{}.append(document.createTextNode(''));if(n{}.firstChild.data!==v{index})n{}.firstChild.data=v{index};",site.0,site.0,site.0,site.0));
     }
     js.push('}');
-    for (site, code) in handlers {
-        let body = crate::expr::lower(plan, code, &scope)?;
+    for (site, action) in handlers {
+        let mut scope = scope.clone();
+        scope.turns = literal_build && action.writes.len > 1;
+        let body = crate::expr::lower(plan, action.body, &scope)
+            .map_err(|why| format!("Cannot lower action {} ({why})", plan.str(action.name)))?;
         js.push_str(&format!("r.querySelector('[data-k=\"n{}\"]').onclick=e=>{{e.stopPropagation();turn(()=>{{{body}}});}};",site.0));
     }
     let finite = crate::expr::finite_helper(plan);

@@ -27,7 +27,6 @@
   "synchronous-history-failure/release": "synchronous push and replace failures reconcile without effects or records",
   "cold-link-and-traversal/release": "cold link and following traversal work without precommit",
   "no-precommit-options/release": "product never passes the precommit option",
-  "no-navigation-api/release": "fallback installs no router that needs the Navigation API",
   "late reload/dev/1/window/rows": "the reloaded page settles its late offsets",
   "late reload/dev/1/element/rows": "the reloaded page settles its late offsets",
   "late reload/dev/1/element/pane": "the reloaded page settles its late offsets",

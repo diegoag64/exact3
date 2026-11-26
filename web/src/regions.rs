@@ -4,6 +4,8 @@ use exact_plan::{Code, Opcode, RegionKind, Stdlib, Value};
 use exact_runner::{vm, Runner};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+#[path = "literal_regions.rs"]
+pub(crate) mod literal;
 #[path = "local_delivery.rs"]
 mod local_delivery;
 #[path = "scalar_region.rs"]
@@ -12,6 +14,7 @@ mod scalar;
 type Files = BTreeMap<String, Vec<u8>>;
 pub(crate) struct Document {
     pub activation: std::ops::Range<usize>,
+    pub shape_bytes: usize,
     pub view: std::ops::Range<usize>,
     pub edits: Vec<Edit>,
     pub sites: BTreeMap<exact_plan::NodesId, bool>,
@@ -65,6 +68,7 @@ impl Edit {
 }
 
 struct Handoff {
+    literal_build: bool,
     redirects: bool,
     timers: bool,
     covering: bool,
@@ -105,6 +109,7 @@ fn continuation(
     edits.push(&view);
     edits.sort_by_key(|edit| edit.range.start);
     let Handoff {
+        literal_build,
         redirects,
         timers,
         covering,
@@ -144,7 +149,10 @@ fn continuation(
         "regionViews.set(routeURL(destination).row.name,regionFactory(regionInitial[0]));",
         "const source=view();",
     ));
-    if redirects {
+    if literal_build {
+        js.push_str(literal::PREPARE_CONTINUATION);
+        js.push_str("signal.throwIfAborted();");
+    } else if redirects {
         js.push_str(concat!(
             "return async (signal,fetchCode)=>{const {apply,url}=await regionPrepare(destination,regionOwner(source),signal,fetchCode);",
             "return controller=>{signal.throwIfAborted();if(url!==destination)controller.redirect(url);"
@@ -160,10 +168,19 @@ fn continuation(
     }
     js.push_str(concat!(
         "const setup=regionSetup;regionSetup=null;for(const start of setup)start();",
-        "published=nav;routeCapture();patch(r,source);stamp();",
-        "return ()=>{traversing='link';try{",
+        "published=nav;routeCapture();patch(r,source);",
     ));
-    js.push_str(if redirects {
+    if literal_build {
+        // The full literal session scopes its record at the first stamp.
+        // Carry the focus and scroll just captured in that same write.
+        js.push_str("writeRecord({...record,scope:routeScope,router:nav});");
+    } else {
+        js.push_str("stamp();");
+    }
+    js.push_str("return ()=>{traversing='link';try{");
+    js.push_str(if literal_build {
+        "paint();"
+    } else if redirects {
         "turn(apply);"
     } else {
         "routeInput(destination,r.querySelector('[data-route-navigate]'));"
@@ -200,6 +217,14 @@ pub(crate) fn can_defer(plan: &Plan) -> bool {
 // The continuation uses the existing route session unchanged. Owned visits,
 // stored values and asynchronous sources retain their existing lowering.
 pub(crate) fn eligible(plan: &Plan) -> bool {
+    supports_deferred_regions(plan)
+        && plan
+            .routes
+            .iter()
+            .any(|r| r.render == exact_plan::RenderPolicy::Request)
+}
+
+fn supports_deferred_regions(plan: &Plan) -> bool {
     plan.router.is_some()
         && plan.resources.is_empty()
         && plan.mutations.is_empty()
@@ -215,10 +240,6 @@ pub(crate) fn eligible(plan: &Plan) -> bool {
                         | exact_plan::TypeKind::Bool
                 ) && exact_runner::vm::is_literal(plan, plan.code(s.init))
         })
-        && plan
-            .routes
-            .iter()
-            .any(|r| r.render == exact_plan::RenderPolicy::Request)
 }
 
 // The cold scalar view uses the baked markup for keyed stack views.
@@ -366,6 +387,7 @@ fn writes_router(plan: &Plan, op: &vm::Instruction) -> bool {
 /// One cold document owns a region; the continuation owns navigation thereafter.
 pub(crate) fn split(
     plan: &Plan,
+    literal_build: bool,
     documents: &[(String, String)],
     links: &BTreeMap<String, Vec<String>>,
     scripts: &BTreeMap<String, Document>,
@@ -405,11 +427,12 @@ pub(crate) fn split(
         let selected = selection(plan, &runner);
         let mut selected_plan = Plan::new(plan);
         let mut template_arms = selected.clone();
-        // Short-circuit specialization applies to cold entries. Preserve deferred
-        // template addresses so other entries retain their delivered bytes.
-        for &(id, short_circuit) in name_guards(plan) {
-            if short_circuit {
-                template_arms.remove(&(id as u32));
+        if !literal_build {
+            // Preserve the delivered request template addresses.
+            for &(id, short_circuit) in name_guards(plan) {
+                if short_circuit {
+                    template_arms.remove(&(id as u32));
+                }
             }
         }
         selected_plan.facts.route_arms = Some(template_arms);
@@ -426,7 +449,8 @@ pub(crate) fn split(
             .clone_from(&plan.facts.authored_tab_keys);
         let mut local = Census::default();
         local.length_stops = census.length_stops.clone();
-        local.member_tables = Some(String::new());
+        local.literal_regions = literal_build;
+        local.member_tables = (!literal_build).then(String::new);
         local.row_markup.clone_from(&census.row_markup);
         local.mixed = true;
         local.scheme_cookie = census.scheme_cookie.clone();
@@ -439,11 +463,17 @@ pub(crate) fn split(
         let helpers = page.view_helpers.definitions(false, false)?;
         let row_tables = crate::markup::row::tables(&mut local);
         let tables = local.member_tables.as_deref().unwrap_or_default();
-        let view = format!("(()=>{{{tables}{row_tables}{helpers}return ({view});}})()");
+        let code = &local.region_view_code;
+        let view = format!("(()=>{{{tables}{row_tables}{helpers}{code}return ({view});}})()");
         templates.insert(name.clone(), chunk(&mut region_files, &view));
         selections.insert(name, selected);
     }
-    let paths = serde_json::to_string(&templates).unwrap();
+    let paths = if literal_build {
+        let entries: Vec<_> = templates.iter().collect();
+        format!("new Map({})", serde_json::to_string(&entries).unwrap())
+    } else {
+        serde_json::to_string(&templates).unwrap()
+    };
     let mut hints = BTreeSet::new();
     let redirects = navigation(plan, &mut hints);
     let hints = if hints.is_empty() {
@@ -453,19 +483,22 @@ pub(crate) fn split(
     };
     let factory =
         crate::routes::select_template(include_str!("region-factory.js"), "redirect", redirects);
+    let factory = crate::routes::select_template(&factory, "literal", literal_build);
     let factory: String = factory.lines().map(str::trim).collect();
-    let load =
-        format!("const regionPaths={paths},regionViews=new Map(),regionLoads=new Map();{factory}");
-    let view = if active::walk(plan, codes_for(plan, true, &BTreeSet::new()))
-        .iter()
-        .any(|op| writes_router(plan, op))
-    {
-        // A routed press can reach a view that a link has not requested.
-        format!("()=>{{const local=regionViews.get(routeTop()[1]);return local?local():({full_view})();}}")
+    let view = if literal_build {
+        literal::continuation_view(&paths, &factory)
     } else {
-        "()=>{const name=routeTop()[1];if(!regionViews.has(name))throw Error('Region not loaded: '+name);return regionViews.get(name)();}".into()
+        let view = if active::walk(plan, codes_for(plan, true, &BTreeSet::new()))
+            .iter()
+            .any(|op| writes_router(plan, op))
+        {
+            // A routed press can reach a view that a link has not requested.
+            format!("()=>{{const local=regionViews.get(routeTop()[1]);return local?local():({full_view})();}}")
+        } else {
+            "()=>{const name=routeTop()[1];if(!regionViews.has(name))throw Error('Region not loaded: '+name);return regionViews.get(name)();}".into()
+        };
+        format!("const regionPaths={paths},regionViews=new Map(),regionLoads=new Map();{factory}const view={view}")
     };
-    let view = format!("{load}const view={view}");
     let slots = resource::slots(plan);
     let excluded = if crate::routes::visit_state(plan) {
         crate::visit_writes::indices(plan, slots, &census.visit_excluded)?
@@ -514,7 +547,13 @@ pub(crate) fn split(
             continue;
         };
         let original = String::from_utf8(files[file].clone()).map_err(|e| e.to_string())?;
-        let before = &original[..document.activation.start];
+        let start = document
+            .activation
+            .start
+            .checked_sub(document.shape_bytes)
+            .ok_or("Document shape table range")?;
+        let activation = start..document.activation.end;
+        let before = &original[..start];
         let after = &original[document.activation.end..];
         let runner = projection::boot(exact_plan::Plan::clone(plan), url).map_err(|d| d.message)?;
         let Value::Record(fields) = top(plan, &runner)? else {
@@ -538,7 +577,11 @@ pub(crate) fn split(
         if !stack_views.is_empty() && (dynamic_url || !plan.query_params.is_empty()) {
             continue;
         }
-        if needs_router(&selected_plan, &timers, &stack_views) {
+        let needs_entry = needs_router(&selected_plan, &timers, &stack_views);
+        if literal_build && (dynamic_url || needs_entry) {
+            return Err("The document needs the full route entry".into());
+        }
+        if needs_entry {
             continue;
         }
         let press = links.get(file).is_some_and(|hrefs| {
@@ -563,21 +606,30 @@ pub(crate) fn split(
                 &runner,
                 !timers.is_empty(),
                 Some(&document.sites),
+                literal_build,
             )?
         };
         if cold.is_none() && !stack_views.is_empty() {
             continue;
+        }
+        if literal_build && cold.as_ref().is_some_and(String::is_empty) {
+            return Err(format!(
+                "A cold activation must keep the navigation door on route {name}"
+            ));
         }
         let entry = cold_entry(press);
         let script = match cold {
             Some(js) if js.is_empty() && (stack_views.is_empty() || !press) => None,
             Some(js) => {
                 let origin = crate::admission::clock::cold_origin(&selected_plan, &timers);
-                Some(format!("<script>(()=>{{const r=document.currentScript.parentElement,regionState={{slots:[]{entry}}};{origin}{js}"))
+                Some(format!(
+                    "<script>(()=>{{const r=document.currentScript.parentElement,regionState={{slots:[]{entry}}};{origin}{js}"
+                ))
             }
             None => Some(emit_dynamic(dynamic_url)?),
         };
-        if script.is_none()
+        if !literal_build
+            && script.is_none()
             && !url.contains('?')
             && !plan.query_params.is_empty()
             && plan.routes.iter().any(|r| plan.str(r.pattern) == url)
@@ -592,13 +644,7 @@ pub(crate) fn split(
             carries_timers |= !timers.is_empty();
             shells.push(shell.clone());
             files.insert(shell.clone(), original.clone().into_bytes());
-            cold_documents.push((
-                shell.clone(),
-                document.activation.clone(),
-                code,
-                source,
-                false,
-            ));
+            cold_documents.push((shell.clone(), activation.clone(), code, source, false));
             let mut rows: Vec<serde_json::Value> =
                 serde_json::from_slice(&files["routes.json"]).map_err(|e| e.to_string())?;
             for row in rows
@@ -621,13 +667,7 @@ pub(crate) fn split(
             carries_timers |= !timers.is_empty();
             // A dynamic URL prelude already installs the rule.
             let needs_cover = joined && !document.covered && !dynamic_url;
-            cold_documents.push((
-                file.clone(),
-                document.activation.clone(),
-                code,
-                source,
-                needs_cover,
-            ));
+            cold_documents.push((file.clone(), activation, code, source, needs_cover));
         } else {
             files.insert(file.clone(), format!("{before}{after}").into_bytes());
         }
@@ -643,6 +683,7 @@ pub(crate) fn split(
             &view,
             &live,
             Handoff {
+                literal_build,
                 redirects,
                 timers: carries_timers,
                 covering,
@@ -651,6 +692,9 @@ pub(crate) fn split(
             plan.fetches.is_empty(),
         )?;
         let kernel = chunk(&mut region_files, &continuation);
+        if literal_build && literal::overlaps(&region_files, files) {
+            return Err("A generated region overlaps an authored artifact".into());
+        }
         for (file, activation, mut code, source, needs_cover) in cold_documents {
             if covering && needs_cover {
                 code.push_str("regionState.needsCover=true;");
@@ -663,6 +707,7 @@ pub(crate) fn split(
                 press,
                 fallback,
                 redirects,
+                literal_build,
             )?;
             let html = &mut files.get_mut(&file).ok_or("Missing cold document")?;
             html.splice(activation, format!("{code}{loader}}})();</script>").bytes());
@@ -716,7 +761,7 @@ pub(crate) fn continues(plan: &Plan, runner: &Runner<()>) -> Result<bool, String
     let stack_views = stack_views(&selected);
     Ok(!stack_views.is_empty()
         || needs_router(&selected, &timers, &stack_views)
-        || !scalar::script(&selected, runner, !timers.is_empty(), None)?
+        || !scalar::script(&selected, runner, !timers.is_empty(), None, false)?
             .is_some_and(|js| js.is_empty()))
 }
 
@@ -1075,6 +1120,7 @@ fn loader(
     press: Option<(&PressRows, usize)>,
     fallback: bool,
     redirects: bool,
+    literal_build: bool,
 ) -> Result<String, String> {
     let single = !redirects && press.is_some_and(|(rows, _)| rows.single);
     let (template, manifest, source_row, aliases) = match press {
@@ -1087,10 +1133,24 @@ fn loader(
         None => (LOADER, full_manifest, None, false),
     };
     let source = loader_template(template, fallback, aliases, single, redirects);
+    let source = crate::routes::select_template(&source, "literal", literal_build);
     let source: String = source.lines().map(str::trim).collect();
-    let mut js = loader_from(&source, kernel, manifest, hints, source_row, redirects)?;
+    let guard = if literal_build {
+        literal::DOOR_GUARD
+    } else {
+        "if(!window.navigation)return;"
+    };
+    let mut js = guard.to_owned();
+    if literal_build {
+        js.extend(include_str!("literal-door.js").lines().map(str::trim));
+    }
+    js.push_str(&loader_from(
+        &source, kernel, manifest, hints, source_row, redirects,
+    )?);
     js.truncate(js.trim_end().len());
-    if press.is_none() {
+    if press.is_none() && literal_build {
+        js.push_str(literal::DOOR_HANDLER);
+    } else if press.is_none() {
         js.push_str("},handler(){if(!activate)throw Error('Region navigation needs precommit handlers');activate();}});};\nnavigation.addEventListener('navigate',regionDoor);");
     }
     js.push('\n');
@@ -1135,17 +1195,27 @@ fn dynamic(
         .authored_tab_keys
         .clone_from(&plan.facts.authored_tab_keys);
     let mut prelude = if dynamic_url {
-        format!("{}const d=routeURL(location.pathname+location.search,true);const routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];let nav;", crate::routes::prelude(plan, false))
+        format!(
+            "{}const d=routeURL(location.pathname+location.search,true);const routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];let nav;",
+            crate::routes::prelude(plan, false)
+        )
     } else {
         let mut entry = String::new();
         exact_runner::instance::value_json(&top(plan, runner)?, &mut entry);
         let entry = entry.replace('<', "\\u003c");
-        format!("const routeEntry={entry};routeEntry[2]=location.pathname+location.search;const routeTop=()=>routeEntry;let nav;")
+        let (opening, address) = if census.literal_regions {
+            (literal::opening(plan), "coldAddress.url")
+        } else {
+            (String::new(), "location.pathname+location.search")
+        };
+        format!(
+            "{opening}const routeEntry={entry};routeEntry[2]={address};const routeTop=()=>routeEntry;let nav;"
+        )
     };
     prelude.push_str(&crate::admission::clock::cold_origin(plan, timers));
     cold_plan.facts.cold_region = Some(crate::plan::ColdRegion {
         prelude,
-        has_url: dynamic_url,
+        has_url: dynamic_url || census.literal_regions,
         slots: Vec::new(),
     });
     let mut lowered = codes(&cold_plan);
@@ -1171,6 +1241,7 @@ fn dynamic(
     let mut local = Census::default();
     local.length_stops = census.length_stops.clone();
     local.title.clone_from(&census.title);
+    local.literal_regions = census.literal_regions;
     local.row_markup.clone_from(&census.row_markup);
     local.scheme_cookie.clone_from(&census.scheme_cookie);
     let mut page = projection::Page::default();
@@ -1178,6 +1249,9 @@ fn dynamic(
     crate::control::activate(&cold_plan, &mut page)?;
     projection::nodes::runtime(&cold_plan, &mut page.activation, false)?;
     crate::markup::row::finish(&mut local, &mut page);
+    if census.literal_regions && !local.refusals.is_empty() {
+        return Err("A literal cold region did not emit".into());
+    }
     let body = page
         .activation
         .strip_prefix("<script>(()=>{")
@@ -1320,8 +1394,7 @@ fn seeded_region_loader_refuses_missing_and_duplicate_hooks() {
             let template = if press { PRESS_LOADER } else { LOADER };
             let single = single && !redirects;
             let source = loader_template(template, true, press, single, redirects);
-            let author_text =
-                "/*region.kernel*//*region.data*//*region.redirects*//*region.hints*//*region.source*/";
+            let author_text = "/*region.kernel*//*region.data*//*region.redirects*//*region.hints*//*region.source*/";
             let source_row = (press && !single).then_some(0);
             assert!(loader_from(
                 &source,
@@ -1386,6 +1459,7 @@ fn seeded_final_continuation_checks_omitted_identifiers() {
             "})();</script>"
         );
         let document = Document {
+            shape_bytes: 0,
             activation: 0..script.len(),
             view: start + "const view=".len()..start + definition.len(),
             edits: Vec::new(),
@@ -1399,6 +1473,7 @@ fn seeded_final_continuation_checks_omitted_identifiers() {
             definition,
             "",
             Handoff {
+                literal_build: false,
                 redirects: false,
                 timers: false,
                 covering: false,

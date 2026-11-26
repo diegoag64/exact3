@@ -2,6 +2,39 @@ use super::*;
 use std::{env, fs};
 
 #[test]
+fn literal_scalar_stages_two_string_writes_and_names_the_direct_lowering_refusal() {
+    let source = r#"routes nav
+  home "/" render=build
+    item "/b" render=build
+component App
+  state first = ""
+  state second = ""
+  action writeBoth
+    first = "A"
+    second = "B"
+  view
+    column
+      if top(nav).name == "home"
+        button press=writeBoth
+          text first
+        text second
+        link href=path("item")
+          text "Item"
+      if top(nav).name == "item"
+        text "Item"
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let runner = projection::boot(compiled.clone(), "/").unwrap();
+    let plan = Plan::new(&compiled);
+    assert_eq!(
+        script(&plan, &runner, false, None, false).unwrap_err(),
+        "Cannot lower action writeBoth (resource action has several writes)"
+    );
+    let script = script(&plan, &runner, false, None, true).unwrap().unwrap();
+    assert!(script.contains(r#"write(0,"A");write(1,"B");"#));
+}
+
+#[test]
 fn publish_a_cold_scalar_bounded_list() {
     let source = r#"routes nav
   home "/" render=build
@@ -30,7 +63,7 @@ component App
     // The publisher currently defers only literal scalar slots. Drive its
     // scalar renderer directly to check the selection it makes when called.
     assert!(!crate::regions::eligible(&plan));
-    let script = script(&plan, &runner, false, None).unwrap().unwrap();
+    let script = script(&plan, &runner, false, None, false).unwrap().unwrap();
     assert!(plan.facts.list_maximum.get());
     let Some(output) = env::var_os("EXACT_COLD_SCALAR_LIST") else {
         return;

@@ -65,4 +65,5 @@
 # The merged route receipt and fragment placement sources count 3 more lines.
 # A scope version replaces the path marker and a refused write restores the in-memory capture.
 # A deferred first capture fills the kept rows when the entry has no stamp.
-lines = 3223
+# Literal precommit prepares the selected view and recovers by document (+26 lines).
+lines = 3249

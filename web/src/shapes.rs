@@ -401,12 +401,15 @@ impl Shapes {
         }
         format!(
             "<script type=\"application/json\">{}</script>",
-            serde_json::to_string(&self.groups)
-                .unwrap()
-                .replace('<', "\\u003c")
+            self.group_data()
         )
     }
-    pub fn runtime(&self, slots: usize) -> String {
+    fn group_data(&self) -> String {
+        serde_json::to_string(&self.groups)
+            .unwrap()
+            .replace('<', "\\u003c")
+    }
+    pub fn runtime(&self, slots: usize, inline: bool) -> String {
         if self.groups.is_empty() {
             return String::new();
         }
@@ -415,7 +418,12 @@ impl Shapes {
         let cases = (0..slots)
             .map(|i| format!("case {i}:return s{i};"))
             .collect::<String>();
-        let mut js=format!("const shapeData=document.currentScript.previousElementSibling,shapeSites=JSON.parse(shapeData.textContent);shapeData.remove();function shapeSlot(i){{switch(i){{{cases}}}throw Error('Unknown shape slot; rebuild the page')}}function shapeDoor(e){{const row=this._row;if(this.dataset.k!==row.key||this.disabled||this.closest('[inert]'))return 'Dropped';return row.action(e,row.site,row.instance)}}");
+        let mut js = if inline {
+            format!("const shapeSites={};", self.group_data())
+        } else {
+            "const shapeData=document.currentScript.previousElementSibling,shapeSites=JSON.parse(shapeData.textContent);shapeData.remove();".into()
+        };
+        js.push_str(&format!("function shapeSlot(i){{switch(i){{{cases}}}throw Error('Unknown shape slot; rebuild the page')}}function shapeDoor(e){{const row=this._row;if(this.dataset.k!==row.key||this.disabled||this.closest('[inert]'))return 'Dropped';return row.action(e,row.site,row.instance)}}"));
         if self.sites.values().any(|site| site.fast) {
             js.push_str("const shapeEnv=[];");
         }

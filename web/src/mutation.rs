@@ -26,6 +26,7 @@ pub(crate) fn script(
         .get_or_init(|| census.length_stops.clone());
     let plan_hover = events::hover(authored.unwrap_or(plan));
     let cold = plan.facts.cold_region.is_some();
+    let detached = census.literal_regions && !census.split_regions;
     let kinds = if cold {
         crate::regions::handlers(plan)
     } else {
@@ -920,10 +921,20 @@ pub(crate) fn script(
     for edit in &mut page.region_edits {
         edit.shift(maximum_start, maximum_code.len());
     }
-    let shape_code = definitions + &shapes.runtime(reached.len()) + &view_functions;
+    let view_code = shapes.runtime(reached.len(), detached) + &view_functions;
+    let view_start = shape_start + definitions.len();
+    let shape_code = definitions + &view_code;
     head.insert_str(shape_start, &shape_code);
     for edit in &mut page.region_edits {
         edit.shift(shape_start, shape_code.len());
+    }
+    if census.literal_regions {
+        if census.split_regions && !view_code.is_empty() {
+            page.region_edits
+                .push(Edit::at(view_start, &view_code, Some(String::new())));
+        } else if detached && !cold {
+            census.region_view_code = view_code;
+        }
     }
     if let Some(cold) = &plan.facts.cold_region {
         if plan.facts.route_href.get() {
@@ -976,7 +987,9 @@ pub(crate) fn script(
     activation.push_str(&js);
     page.activation = activation;
     page.control_hooks = Some(controls);
-    page.shape_data = shapes.data();
+    if !detached {
+        page.shape_data = shapes.data();
+    }
     Ok(())
 }
 

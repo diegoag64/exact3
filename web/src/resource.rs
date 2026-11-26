@@ -1069,7 +1069,11 @@ fn nested(
                         .and_then(|arms| arms.get(&(id as u32)))
                         .is_some_and(|selected| *selected != n)
                 {
-                    return Ok(("[]".into(), scope.clone()));
+                    let empty = (!census.literal_regions).then(|| "[]".to_owned());
+                    return Ok((empty, scope.clone()));
+                }
+                if census.literal_regions && plan.children(None, Some(a)) == (&[][..], &[][..]) {
+                    return Ok((None, scope.clone()));
                 }
                 let inner = match region.kind {
                     RegionKind::Each => scope.with(Some(v.clone()), index.clone(), false),
@@ -1080,9 +1084,12 @@ fn nested(
                 }
                 .in_region(id as u32);
                 let body = nested(plan, None, Some(a), census, &inner, split)?;
-                Ok((body, inner))
+                Ok((Some(body), inner))
             })
             .collect::<Checked<Vec<_>>>()?;
+        if census.literal_regions && arms.iter().all(|(arm, _)| arm.is_none()) {
+            continue;
+        }
         let value = if scope.flat {
             view_arms::emit(
                 plan,
@@ -1097,7 +1104,10 @@ fn nested(
                 &arms,
             )?
         } else {
-            let arms = arms.into_iter().map(|(body, _)| body).collect::<Vec<_>>();
+            let arms = arms
+                .into_iter()
+                .map(|(body, _)| body.unwrap_or_else(|| "[]".into()))
+                .collect::<Vec<_>>();
             let key = || key(&scope.with(Some(v.clone()), index.clone(), false));
             match (region.kind, arms.as_slice()) {
                 (RegionKind::When, [a]) if indexed => format!(

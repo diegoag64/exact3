@@ -15,6 +15,8 @@ pub(crate) struct Census {
     pub input: bool,
     pub(crate) view_functions: crate::shapes::ViewFunctions,
     pub(crate) member_tables: Option<String>,
+    pub(crate) literal_regions: bool,
+    pub(crate) region_view_code: String,
     pub(crate) row_markup: Option<std::rc::Rc<crate::markup::row::Bake>>,
     pub(crate) row_tables: BTreeSet<u32>,
     pub events_multiple: bool,

@@ -53,8 +53,16 @@ fn static_route_proof_preserves_navigation_effects_and_live_inputs() {
         assert_eq!(
             zero_script(&html),
             expected,
-            "{name}: native document proof"
+            "{name}: baked document script"
         );
+        if name == "query" {
+            let rows: Vec<serde_json::Value> =
+                serde_json::from_slice(&std::fs::read(out.join("routes.json")).unwrap()).unwrap();
+            assert!(rows
+                .iter()
+                .any(|row| row["pattern"] == "/" && row["document"] == "index.html"));
+            assert!(!out.join("routes/0.html").exists());
+        }
         assert!(!zero_script(
             &std::fs::read_to_string(out.join("b/index.html")).unwrap()
         ));

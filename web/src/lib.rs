@@ -294,7 +294,7 @@ fn prepare_for(
     drawing_transport: drawing::Transport,
     checked: Option<&Compiled>,
 ) -> Result<Prepared, Vec<Diagnostic>> {
-    let result = prepare_inner(
+    let mut result = prepare_inner(
         options,
         census,
         recording,
@@ -302,6 +302,41 @@ fn prepare_for(
         drawing_transport,
         checked,
     );
+    if census.literal_regions
+        && (result.is_err() || census.regions.is_none() || !census.refusals.is_empty())
+    {
+        // The deferred draft has no publication effects. Re-emit through the
+        // full session with a fresh census so a refusal cannot change its bytes.
+        let previous = std::mem::take(census);
+        let reason = if let Some(((site, _), refusal)) = previous.refusals.first_key_value() {
+            format!("{} ({site})", refusal.message)
+        } else if let Err(refusal) = &result {
+            refusal.message.clone()
+        } else {
+            "The navigation bindings emitted no cold activation".into()
+        };
+        census.asset_cache = previous.asset_cache;
+        #[cfg(test)]
+        {
+            census.omit = previous.omit;
+            census.first_expression_refusal = previous.first_expression_refusal;
+            census.seed_release_omissions = previous.seed_release_omissions;
+        }
+        result = prepare_inner(
+            options,
+            census,
+            recording,
+            ColdEntries::Full,
+            drawing_transport,
+            checked,
+        );
+        if let Ok(prepared) = &mut result {
+            prepared.warnings.push(Diagnostic::new(
+                diagnostic::REGION_FALLBACK,
+                format!("The full route session is published because the cold emission was refused. {reason}"),
+            ));
+        }
+    }
     match (result, census.refusals.is_empty()) {
         (Ok(prepared), true) => Ok(prepared),
         (Err(d), true) => Err(vec![*d]),
@@ -843,16 +878,22 @@ fn prepare_inner(
     plan.facts.authored_tab_keys.clone_from(&all_tabs.authored);
     let mut tabs_by_document = BTreeMap::new();
     let mut document_files = std::collections::BTreeSet::new();
-    let split_regions = options.fragment.is_none()
+    let supports_regions = options.fragment.is_none()
         && snapshot.is_none()
         && !routes::split::selected(&plan)
-        && !plan.facts.drawings.enabled()
+        && !plan.facts.drawings.enabled();
+    let literal_regions = supports_regions
+        && routed
+        && matches!(cold_entries, ColdEntries::Automatic)
+        && regions::literal::admitted(&plan, &routes, census, &all_tabs);
+    let request_regions = supports_regions
         && match cold_entries {
-            ColdEntries::Automatic => regions::can_defer(&plan) && regions::eligible(&plan),
+            ColdEntries::Automatic => regions::eligible(&plan) && regions::can_defer(&plan),
             ColdEntries::Full => false,
             ColdEntries::CompareDeferred => regions::eligible(&plan),
         };
-    census.split_regions = !options.development && split_regions;
+    census.split_regions = !options.development && (request_regions || literal_regions);
+    census.literal_regions = literal_regions;
     let baked_stack = census.split_regions && !regions::stack_views(&plan).is_empty();
     census.route_launch = options.fragment.is_none() && snapshot.is_none();
     let mut control_needs = BTreeMap::new();
@@ -863,7 +904,7 @@ fn prepare_inner(
         census.mode_css.clear();
         let pattern_shell = shells.contains(file) || file == "404.html";
         census.pattern_cover = pattern_shell || !plan.query_params.is_empty() && !url.contains('?');
-        census.defer_cover = !routed || split_regions && (!baked_stack || census.pattern_cover);
+        census.defer_cover = !routed || request_regions && (!baked_stack || census.pattern_cover);
         census.ink_order = "";
         let previous = census
             .refusals
@@ -929,8 +970,8 @@ fn prepare_inner(
                     && !native
                     && publishes_runtime
                     && base_live
-                    && (routes::input(&plan) || split_regions)
-                    && (!split_regions
+                    && (routes::input(&plan) || request_regions)
+                    && (!request_regions
                         || pattern_shell
                         || regions::continues(&plan, &runner).map_err(projection::unsupported)?);
                 let current;
@@ -1140,6 +1181,11 @@ fn prepare_inner(
                     file.clone(),
                     regions::Document {
                         activation: html.len() - page.activation.len()..html.len(),
+                        shape_bytes: if literal_regions {
+                            page.shape_data.len()
+                        } else {
+                            0
+                        },
                         view,
                         edits: page.region_edits,
                         sites: page.region_sites,
@@ -1175,6 +1221,7 @@ fn prepare_inner(
     if census.split_regions {
         let shells = regions::split(
             &plan,
+            literal_regions,
             &routes,
             &region_links,
             &region_scripts,

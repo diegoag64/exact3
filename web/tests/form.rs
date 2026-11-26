@@ -381,6 +381,146 @@ fn standalone_form_and_static_items_keep_their_script_bounds() {
 }
 
 #[test]
+#[ignore = "publishes the automatically selected form for the browser check"]
+fn route_loading_publication() {
+    let (app, out, development, _): (PathBuf, PathBuf, bool, bool) =
+        serde_json::from_str(&std::env::var("EXACT_ROUTE_LOADING_BUILD").unwrap()).unwrap();
+    let result = build(&options(&app, &out, development));
+    assert_eq!(result.exit_code, 0, "{:#?}", result.findings);
+    println!("ROUTE_LOADING_JSON={}", result.result);
+}
+
+#[test]
+fn a_literal_form_entry_defers_other_route_views() {
+    use exact_static_web::{build_with_cold_entries, ColdEntries};
+
+    const DESCRIPTION: &str = "Description 000";
+    const SOURCE: &str = r#"routes nav
+  home "/" render=build
+    form "/form" render=build
+  notfound render=build
+component App
+  state draft = ""
+  state feedback = ""
+  action follow(url: string)
+    nav = go(nav, url)
+  action edit(value: string)
+    draft = value
+  action submitDraft
+    feedback = draft.trim().length > 0 ? "Saved" : "Enter a value"
+  view
+    main navigationKey=`${top(nav).id}` navigate=follow
+      link href="/"
+        text "Home"
+      link href="/form"
+        text "Form"
+      if top(nav).name == "home"
+        h1 "Page 000"
+        text "Description 000"
+        text "Reference 000"
+      if top(nav).name == "form"
+        input value=draft input=edit submit=submitDraft aria-label="Draft"
+        button press=submitDraft
+          text "Save"
+        text feedback
+      if top(nav).name == "notfound"
+        text "Missing"
+"#;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let app = scratch.path();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"name":"Page scaling","app":{"id":"com.example.pages","name":"Page scaling"}}"#,
+    )
+    .unwrap();
+    std::fs::write(app.join("app.contract"), SOURCE).unwrap();
+    let out = app.join("deferred");
+    let release = build(&options(app, &out, false));
+    assert_eq!(release.exit_code, 0, "{:#?}", release.findings);
+
+    let html = std::fs::read_to_string(out.join("form/index.html")).unwrap();
+    let script = inline_script(&html);
+    assert!(
+        !script.contains(DESCRIPTION),
+        "the form entry carries the home view"
+    );
+    assert!(
+        script.len() <= 11_096,
+        "the form script with cold address validation and document recovery is {} B",
+        script.len()
+    );
+    let template = release.result["regions"]["templates"]["home"]
+        .as_str()
+        .unwrap();
+    let template = std::fs::read_to_string(out.join(template.trim_start_matches('/'))).unwrap();
+    assert!(template.contains(DESCRIPTION));
+    let home = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(inline_script(&home).is_empty());
+
+    let full_out = app.join("full");
+    let full = build_with_cold_entries(&options(app, &full_out, false), ColdEntries::Full);
+    assert_eq!(full.exit_code, 0, "{:#?}", full.findings);
+    let html = std::fs::read_to_string(full_out.join("form/index.html")).unwrap();
+    assert!(inline_script(&html).contains(DESCRIPTION));
+
+    let fragment_out = app.join("fragment");
+    let mut fragment_options = options(app, &fragment_out, false);
+    fragment_options.fragment = Some("form-example".into());
+    let fragment = build(&fragment_options);
+    assert_eq!(fragment.exit_code, 0, "{:#?}", fragment.findings);
+    assert!(fragment.result["regions"].is_null());
+    let fragment = std::fs::read_to_string(fragment_out.join("form/index.html")).unwrap();
+    let fragment_script = inline_script(&fragment);
+    assert!(fragment_script.contains(DESCRIPTION));
+    assert!(!fragment_script.contains("scope:routeScope,...old,...fields"));
+
+    let cases = [
+        (
+            "parameterized build route",
+            SOURCE
+                .replace("\"/form\"", "\"/form/:id\"")
+                .replace("href=\"/form/:id\"", "href=\"/form/sample\""),
+            false,
+        ),
+        (
+            "element scroller",
+            SOURCE.replace(
+                "        text feedback",
+                "        text feedback\n        scroll height=100 overflow=\"auto\"\n          text \"Tall\" height=200",
+            ),
+            false,
+        ),
+        ("development", SOURCE.to_string(), true),
+    ];
+    for (index, (name, source, development)) in cases.into_iter().enumerate() {
+        let out = app.join(format!("variant-{index}"));
+        let full_out = app.join(format!("full-variant-{index}"));
+        std::fs::write(app.join("app.contract"), source).unwrap();
+        let automatic = build(&options(app, &out, development));
+        let full =
+            build_with_cold_entries(&options(app, &full_out, development), ColdEntries::Full);
+        assert_eq!(automatic.exit_code, full.exit_code, "{name}");
+        if name == "parameterized build route" {
+            assert_eq!(automatic.exit_code, 1);
+            assert_eq!(automatic.findings[0].message, full.findings[0].message);
+            assert!(automatic.findings[0].message.contains("has parameters"));
+            continue;
+        }
+        assert_eq!(automatic.exit_code, 0, "{name}: {:#?}", automatic.findings);
+        assert!(automatic.result["regions"].is_null(), "{name}");
+        for file in full.result["files"].as_array().unwrap() {
+            let path = file["file"].as_str().unwrap();
+            assert_eq!(
+                std::fs::read(out.join(path)).unwrap(),
+                std::fs::read(full_out.join(path)).unwrap(),
+                "{name}: {path}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_small_emitter_names_every_refused_operation_on_the_same_node() {
     let scratch = tempfile::tempdir().unwrap();
     let app = scratch.path();

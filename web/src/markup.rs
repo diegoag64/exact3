@@ -26,6 +26,13 @@ impl Node {
             children: vec![],
         }
     }
+    fn links_allowed(&self, allowed: &impl Fn(&str) -> bool) -> bool {
+        self.attrs.get("href").is_none_or(|href| allowed(href))
+            && self
+                .children
+                .iter()
+                .all(|child| child.links_allowed(allowed))
+    }
     fn html(
         &self,
         site: Option<usize>,
@@ -85,6 +92,10 @@ pub(crate) struct Content {
     nodes: Vec<Node>,
 }
 impl Content {
+    pub(crate) fn links_allowed(&self, allowed: impl Fn(&str) -> bool) -> bool {
+        self.nodes.iter().all(|node| node.links_allowed(&allowed))
+    }
+
     pub(crate) fn html(&self, site: Option<usize>, mut links: Option<&mut Vec<String>>) -> String {
         let mut serial = 0;
         self.nodes

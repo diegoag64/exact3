@@ -37,7 +37,7 @@ pub(super) fn emit(
     key: impl FnOnce(&Scope) -> Result<String, String>,
     item: &str,
     index: Option<&str>,
-    arms: &[(String, Scope)],
+    arms: &[(Option<String>, Scope)],
 ) -> Result<String, String> {
     let joined = crate::routes::joined(plan);
     let env = environment(plan, scope);
@@ -50,37 +50,41 @@ pub(super) fn emit(
             params.clone()
         }
     };
-    let mut render = |expr: &str, arm: &Scope| {
+    let mut render = |expr: &Option<String>, arm: &Scope, args: &str| {
+        let Some(expr) = expr else {
+            return "[]".to_owned();
+        };
         let names = environment(plan, arm);
         let mut params = vec!["k".to_owned()];
         params.extend(names);
-        census
+        let name = census
             .view_functions
-            .declare(&params.join(","), &format!("return {expr}"))
+            .declare(&params.join(","), &format!("return {expr}"));
+        format!("{name}(k{args})")
     };
     let got = match (kind, arms) {
         (RegionKind::When, [(yes, yes_scope)]) => {
-            let yes = render(yes, yes_scope);
-            format!("({subject}?{yes}(k{}):[])", frame("undefined", "undefined"))
+            let yes = render(yes, yes_scope, &frame("undefined", "undefined"));
+            format!("({subject}?{yes}:[])")
         }
         (RegionKind::When, [(yes, yes_scope), (no, no_scope)]) => {
-            let yes = render(yes, yes_scope);
-            let no = render(no, no_scope);
             let args = frame("undefined", "undefined");
-            format!("({subject}?{yes}(k{args}):{no}(k{args}))")
+            let yes = render(yes, yes_scope, &args);
+            let no = render(no, no_scope, &args);
+            format!("({subject}?{yes}:{no})")
         }
         (RegionKind::Match, [(some, some_scope), (none, none_scope)]) => {
-            let some = render(some, some_scope);
-            let none = render(none, none_scope);
             let some_args = if joined {
                 frame(item, "undefined")
             } else {
                 format!("{params},{item}")
             };
             let none_args = frame("undefined", "undefined");
+            let some = render(some, some_scope, &some_args);
+            let none = render(none, none_scope, &none_args);
             let select = census.view_functions.declare(
                 &format!("k{params},{item}"),
-                &format!("return {item}===null?{none}(k{none_args}):{some}(k{some_args})"),
+                &format!("return {item}===null?{none}:{some}"),
             );
             format!("{select}(k{params},{subject})")
         }
@@ -132,6 +136,7 @@ pub(super) fn emit(
             } else {
                 format!("'r{id}:'+key")
             };
+            let arm = arm.as_deref().unwrap_or("[]");
             let row = census.view_functions.declare(
                 &format!("{pattern},key,[parentKey{layout}]"),
                 &format!("const k={instance};{frames}return {arm}"),

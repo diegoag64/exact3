@@ -396,6 +396,7 @@ fn navigation_helpers(
     deferred: bool,
     startup: bool,
     fragments: bool,
+    literal_regions: bool,
 ) -> Result<String, String> {
     let authored = plan
         .handlers
@@ -420,7 +421,9 @@ fn navigation_helpers(
             ),
             (
                 "/*listener*/",
-                if deferred {
+                if literal_regions {
+                    "const regionLink=event=>{if(regionNative)return true;"
+                } else if deferred {
                     "const regionLink=event=>{"
                 } else {
                     "navigation.addEventListener('navigate',event=>{"
@@ -450,13 +453,21 @@ fn navigation_helpers(
         js = href_helper(plan)? + &js;
     }
     let prepare = deferred && crate::regions::redirects(plan);
-    if prepare {
+    if literal_regions {
+        js.push_str("const name=routeURL(destination).row.name;let paint;");
+    } else if prepare {
         js.push_str("let apply;");
     }
     js.push_str("  event.intercept({focusReset:'manual',");
     js.push_str(mode);
     if deferred {
-        if prepare {
+        if literal_regions {
+            js.push_str(concat!(
+                "async precommitHandler(){try{const factory=await regionLoad(name,event.signal);",
+                "event.signal.throwIfAborted();paint=regionPrepareView(name,factory,destination);",
+                "routeCapture();}catch(error){regionFallback(event,error);}},"
+            ));
+        } else if prepare {
             js.push_str("async precommitHandler(controller){await regionLoad(routeURL(destination).row.name);const draft=await regionPrepare(destination,owner,event.signal);event.signal.throwIfAborted();if(draft.url!==destination)controller.redirect(draft.url);apply=draft.apply;routeCapture();},");
         } else {
             js.push_str(concat!(
@@ -466,7 +477,9 @@ fn navigation_helpers(
         }
     }
     js.push_str("handler(){traversing='link';try{");
-    js.push_str(if prepare {
+    js.push_str(if literal_regions {
+        "paint();}catch(error){regionFallback(event,error);"
+    } else if prepare {
         "turn(apply);"
     } else {
         "routeInput(destination,owner);"
@@ -787,10 +800,23 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             let body = script.strip_suffix(end).ok_or("route script wrapper")?;
             let scroll = !scroll_kinds(plan).is_empty();
             let fragments = census.list_windows.fragments;
-            let helpers =
-                navigation_helpers(&selected, scroll, false, page.startup_boundary, fragments)?;
+            let helpers = navigation_helpers(
+                &selected,
+                scroll,
+                false,
+                page.startup_boundary,
+                fragments,
+                false,
+            )?;
             if census.split_regions {
-                let deferred = navigation_helpers(&selected, scroll, true, false, fragments)?;
+                let deferred = navigation_helpers(
+                    &selected,
+                    scroll,
+                    true,
+                    false,
+                    fragments,
+                    census.literal_regions,
+                )?;
                 page.region_edits.push(crate::regions::Edit::at(
                     body.len(),
                     &helpers,

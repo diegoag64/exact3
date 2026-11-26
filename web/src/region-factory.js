@@ -3,7 +3,30 @@ function regionFactory(code){
   if(typeof factory!=='function')throw Error('Region response needs a callable factory');
   return factory;
 }
-function regionCode(path){
+/*literal{*/function regionLoad(name,signal){
+  return regionViews.get(name)??fetch(regionPaths.get(name),{signal}).then(response=>{
+    if(response.status!==200)throw Error('Region HTTP '+response.status);
+    return response.text();
+  }).then(regionFactory);
+}
+function regionPrepareView(name,factory,destination){
+  const previous=nav,mode=traversing;
+  let next,rows;
+  try{
+    traversing='link';
+    nav=next=routeMove('go',nav,destination);
+    rows=factory();
+    if(!Array.isArray(rows))throw Error('Region view needs rows');
+  }finally{nav=previous;traversing=mode;}
+  return ()=>{
+    regionCandidate=[name,rows];
+    try{
+      if(turn(()=>{nav=next;})!=='Accepted')throw turn.error;
+      regionViews.set(name,factory);
+    }finally{regionCandidate=null;}
+  };
+}
+/*}else{*/function regionCode(path){
   return fetch(path).then(response=>{
     if(!response.ok)throw Error('Region HTTP '+response.status);
     return response.text();
@@ -20,3 +43,4 @@ function regionLoad(name/*redirect{*/,fetchCode=regionCode/*}else{*//*}redirect*
   }
   return regionLoads.get(name);
 }
+/*}literal*/
