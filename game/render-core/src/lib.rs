@@ -61,6 +61,7 @@ mod layers;
 mod looks;
 mod mirror;
 mod order;
+mod phases;
 mod pixel;
 mod poses;
 mod post;
@@ -80,9 +81,9 @@ pub use frame::{
 pub use gpu::{HANDLE_BASE, LINEAR_FORMAT, MAX_READS, TARGET_FORMAT};
 pub use looks::{list, Place};
 pub use producer::{
-    Batch, Blend, Changes, Draw, GeometryId, OrderedChange, Pass, PayloadId, Pipeline, PipelineId,
-    PixelView, Placed, PoseRange, Posed, Producer, Records, Registrar, Reported, Role, Sampled,
-    Seen, INPUT_GROUP, PRODUCER_GROUP,
+    Batch, Blend, Changes, Draw, Fitted, FrameAt, GeometryId, OrderedChange, Pass, PayloadId,
+    Pipeline, PipelineId, PixelView, Placed, PoseRange, Posed, Producer, Records, Registrar,
+    Reported, Role, Sampled, Seen, INPUT_GROUP, PRODUCER_GROUP,
 };
 pub use records::Record;
 pub use renderer::{RenderCounters, RenderFault, Renderer};

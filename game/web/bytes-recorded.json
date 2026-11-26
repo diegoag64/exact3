@@ -24,7 +24,8 @@
     "grow": [
       {"bytes": 611, "for": "a live frame's wire and the ring's kept plans"},
       {"bytes": 3651, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"},
-      {"bytes": 1341, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+      {"bytes": 1341, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
+      {"bytes": 567, "for": "the sun's shadows and blended panes: a record store's revision and a forgotten view heard by every producer"}
     ]
   },
   "sounding-nightly": {
@@ -44,7 +45,8 @@
     "grow": [
       {"bytes": 618, "for": "a live frame's wire and the ring's kept plans"},
       {"bytes": 4781, "for": "touching pairs in pages, one collision source, a character's body and ground that carries"},
-      {"bytes": 1167, "for": "a session's history: a held move is saved, hashed and consumed by one rule"}
+      {"bytes": 1167, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
+      {"bytes": 610, "for": "the sun's shadows and blended panes: a record store's revision and a forgotten view heard by every producer"}
     ]
   },
   "belfry-stable": {

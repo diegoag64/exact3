@@ -11,6 +11,8 @@ use exact_gpu_device::Frame;
 /// The largest difference of a channel between two pictures of one frame.
 const BAND: u8 = 2;
 const KEPT: &str = include_str!("example.hex");
+/// The shadowed example's first picture.
+const SHADOWED: &str = include_str!("shadowed.hex");
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -25,17 +27,22 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// How far a picture is from the kept one, by the largest channel difference.
-fn from_kept(picture: &[u8]) -> u8 {
-    let kept = unhex(KEPT);
+/// How far a picture is from a kept one, by the largest channel difference.
+fn from_kept(picture: &[u8], kept: &str) -> u8 {
+    let kept = unhex(kept);
     assert_eq!(kept.len(), picture.len(), "the kept picture's size");
     let pixels = picture.iter().zip(&kept);
     pixels.map(|(a, b)| a.abs_diff(*b)).max().unwrap()
 }
 
+/// Each example's two frames on a device of their own, since each is a
+/// renderer's.
 fn pictures(frames: &[Frame]) -> Option<Vec<Vec<u8>>> {
-    let mut gpu = device::device()?;
-    Some(device::draw(&mut gpu, frames))
+    let mut pictures = Vec::new();
+    for pair in frames.chunks(2) {
+        pictures.extend(device::draw(&mut device::device()?, pair));
+    }
+    Some(pictures)
 }
 
 #[test]
@@ -44,11 +51,13 @@ fn the_example_is_its_kept_picture() {
     let Some(pictures) = pictures(&frames) else {
         return eprintln!("not run: no adapter");
     };
-    assert_eq!(pictures.len(), 2);
+    assert_eq!(pictures.len(), 4);
     if std::env::var_os("LIT3D_KEEP").is_some() {
-        let lines: Vec<String> = pictures[0].chunks(48).map(hex).collect();
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/example.hex");
-        std::fs::write(path, lines.join("\n") + "\n").unwrap();
+        for (n, name) in [(0, "example"), (2, "shadowed")] {
+            let lines: Vec<String> = pictures[n].chunks(48).map(hex).collect();
+            let path = format!("{}/tests/{name}.hex", env!("CARGO_MANIFEST_DIR"));
+            std::fs::write(path, lines.join("\n") + "\n").unwrap();
+        }
     }
     if let Ok(path) = std::env::var("LIT3D_RECORD") {
         let rows: Vec<String> = frames
@@ -61,10 +70,15 @@ fn the_example_is_its_kept_picture() {
             .collect();
         std::fs::write(path, format!("[{}]", rows.join(","))).unwrap();
     }
-    let band = from_kept(&pictures[0]);
+    let band = from_kept(&pictures[0], KEPT);
     assert!(
         band <= BAND,
         "the first picture is {band} from the kept one"
+    );
+    let band = from_kept(&pictures[2], SHADOWED);
+    assert!(
+        band <= BAND,
+        "the shadowed example's first picture is {band} from the kept one"
     );
 }
 
@@ -76,9 +90,39 @@ fn seeded_shading_change_is_refused_by_the_kept_picture() {
     let Some(pictures) = pictures(&scene::frames_with(solids)) else {
         return;
     };
-    let band = from_kept(&pictures[0]);
+    let band = from_kept(&pictures[0], KEPT);
     eprintln!("seeded: the first picture is {band} from the kept one");
     assert!(band > BAND);
+}
+
+/// How far the shadowed example's first picture is from the kept one, with a
+/// seeded fault.
+#[cfg(debug_assertions)]
+fn shadowed_band(fault: exact_game_3d::SolidsFault) -> Option<u8> {
+    let mut solids = scene::shadowed_solids();
+    solids.inject(fault);
+    let pictures = pictures(&scene::frames_of::<true>(solids))?;
+    let band = from_kept(&pictures[0], SHADOWED);
+    eprintln!("seeded {fault:?}: the shadowed picture is {band} from the kept one");
+    Some(band)
+}
+
+/// The casters' depth bias keeps curved solids from shadowing themselves at
+/// their edges: the shadowed picture without it is refused.
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_casters_unbiased_are_refused_by_the_kept_picture() {
+    if let Some(band) = shadowed_band(exact_game_3d::SolidsFault::CastersUnbiased) {
+        assert!(band > BAND);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_receiver_unmoved_is_refused_by_the_kept_picture() {
+    if let Some(band) = shadowed_band(exact_game_3d::SolidsFault::ReceiverUnmoved) {
+        assert!(band > BAND);
+    }
 }
 
 /// The frames a host draws, the same from one build to the next: two builds of

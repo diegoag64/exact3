@@ -78,7 +78,7 @@ refusals! {
     geometry_vertices(name: &'static str, bytes: usize, stride: usize) = "E0222": "`{name}` registered geometry of {bytes} bytes of vertices of {stride} bytes each: pass whole vertices of the layout, and at least one";
     geometry_empty_indices(name: &'static str) = "E0223": "`{name}` registered geometry of no index: pass `None` to draw the vertices in order";
     geometry_index(name: &'static str, highest: u32, count: u32) = "E0224": "`{name}` registered geometry of an index {highest} past its {count} vertices: index the vertices given";
-    pipeline_stage(name: &'static str, role: &'static str, verb: &'static str) = "E0225": "`{name}` registered a pipeline of role {role} with{verb} a fragment stage: a colour pipeline has one (`Pipeline::fragment`) and a depth-only pipeline has none";
+    pipeline_stage(name: &'static str, role: &'static str, verb: &'static str) = "E0225": "`{name}` registered a pipeline of role {role} with{verb} a fragment stage: a colour pipeline has one (`Pipeline::fragment`)";
     pose_access() = "E0226": "pose access requires Registrar::poses: request poses at registration";
     payload_size(producer: &'static str, actual: usize, registered: usize) = "E0227": "`{producer}` wrote a payload record of {actual} bytes and registered {registered}: register the size it writes (`Registrar::payload`)";
     foreign_renderer() = "E0228": "token belongs to another renderer: allocate or register it with this renderer";

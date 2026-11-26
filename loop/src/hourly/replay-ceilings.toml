@@ -50,6 +50,7 @@ grow = [
   [288, "The Navigation and Forms row runs the guard-only Back test after the UIKit journey on the simulator path."],
   [101, "The Duo Lab census preparation and live publication row change the cold shared build-directory schedule."],
   [263, "The joined browser rows extend the warm replay to 10795.326 seconds."],
+  [8, "The lit crate, render core, post and 2D rows extend the cold replay."],
 ]
 
 [shared_writers]

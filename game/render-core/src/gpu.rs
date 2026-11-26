@@ -540,22 +540,25 @@ impl Gpu {
             None => Vec::new(),
         };
         let mut samplers = Vec::new();
-        for (binding, filter) in &registered.samplers {
+        for &(binding, filter, compare) in &registered.samplers {
             let sampler = self.handle();
             let desc = SamplerDesc {
                 address: AddressMode::ClampToEdge,
-                mag: *filter,
-                min: *filter,
+                mag: filter,
+                min: filter,
                 mipmap: Filter::Nearest,
-                compare: None,
+                compare,
             };
             w.push(Command::CreateSampler(sampler, desc));
             entries.push(BindingLayout {
-                binding: *binding,
+                binding,
                 visibility: Stages::Fragment,
-                kind: BindingKind::Sampler,
+                kind: match compare {
+                    Some(_) => BindingKind::ComparisonSampler,
+                    None => BindingKind::Sampler,
+                },
             });
-            samplers.push((*binding, sampler));
+            samplers.push((binding, sampler));
         }
         if let Some(pixel) = pixel {
             pixel.make_uniform(self, w, i, &mut entries);
@@ -678,8 +681,8 @@ impl Gpu {
                 false => Compare::GreaterEqual,
             },
             stencil: StencilState::default(),
-            bias_constant: 0,
-            bias_slope: Scalar::new(0.0),
+            bias_constant: pipeline.bias.0,
+            bias_slope: Scalar::new(f32::from_bits(pipeline.bias.1)),
         };
         let (mut attributes, mut offset) = (Vec::new(), 0);
         for (location, format) in pipeline.layout.iter().enumerate() {

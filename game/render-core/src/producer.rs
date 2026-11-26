@@ -14,7 +14,7 @@ use crate::RenderCounters;
 use exact_game_core::data::KeySet;
 use exact_game_core::math::Pose;
 use exact_game_core::{Look, LookChange, Looks, Owner, ViewId};
-use exact_gpu_device::{Filter, VertexFormat};
+use exact_gpu_device::{Compare, Filter, VertexFormat};
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -56,8 +56,13 @@ pub trait Producer: 'static {
     fn view_moving(&self, _view: ViewId) -> bool {
         false
     }
-    #[doc(hidden)]
+    /// A view is gone (`Renderer::forget`): drops what is kept under it.
     fn forget_view(&mut self, _view: ViewId) {}
+    /// At each frame of a lit view, before its passes: fits the depth passes the
+    /// producer declared ([`Registrar::depth_passes`]) to the camera the view
+    /// draws with at that frame. A pass given no camera is not drawn; then none
+    /// is, and the scene pass reads none.
+    fn fit(&mut self, _at: &FrameAt, _out: &mut Fitted<'_>) {}
     /// Draws its batches for one pass in one role. It is called for a pass it
     /// takes part in ([`Registrar::passes`]): once for the world's records, and
     /// once for the view's overlay when that has any.
@@ -103,7 +108,8 @@ pub enum Blend {
 pub enum Sampled {
     /// A colour texture, as `texture_2d<f32>`.
     Color,
-    /// A depth texture, as `texture_depth_2d`.
+    /// A depth texture, as `texture_depth_2d`: its texels read by `textureLoad`
+    /// and compared in the shader.
     Depth,
 }
 
@@ -139,6 +145,11 @@ pub struct Pipeline {
     pub linear: bool,
     /// Whether back-facing triangles are discarded.
     pub cull_back: bool,
+    /// The depth bias it writes with: a constant, and a slope scale's bits.
+    pub(crate) bias: (i32, u32),
+    /// Whether its batches are drawn in a pass's blended phase
+    /// ([`Pipeline::back_to_front`]).
+    pub(crate) back_to_front: bool,
 }
 
 impl Pipeline {
@@ -159,7 +170,26 @@ impl Pipeline {
             samples: Vec::new(),
             linear: false,
             cull_back: false,
+            bias: (0, 0),
+            back_to_front: false,
         }
+    }
+
+    /// Draws in each pass's blended phase, after every batch that is not, one
+    /// record at a time with the records of every producer's such batches,
+    /// farthest from the pass's camera first by their poses' origins. A
+    /// producer that has one declares the phase ([`Registrar::back_to_front`]);
+    /// a frame not of a schedule draws its batches in their order.
+    pub fn back_to_front(mut self) -> Pipeline {
+        self.back_to_front = true;
+        self
+    }
+
+    /// Writes depth moved by a constant and a slope scale, as the device's
+    /// depth bias: negative moves it away from the camera, depth being reversed.
+    pub fn depth_bias(mut self, constant: i32, slope: f32) -> Pipeline {
+        self.bias = (constant, slope.to_bits());
+        self
     }
 
     /// Draws into a target of [`crate::LINEAR_FORMAT`]: a pass whose target is
@@ -268,7 +298,7 @@ pub(crate) struct Registered {
     pub pose_order_y: bool,
     /// Each texture: its binding, its size, and its pixels as RGBA bytes.
     pub textures: Vec<(u32, [u32; 2], Vec<u8>)>,
-    pub samplers: Vec<(u32, Filter)>,
+    pub samplers: Vec<(u32, Filter, Option<Compare>)>,
     pub arrays: Vec<Array>,
     pub layers: Option<&'static crate::layers::LayerHooks>,
     pub geometry: Vec<Geometry>,
@@ -278,6 +308,10 @@ pub(crate) struct Registered {
     pub passes: Vec<&'static str>,
     pub pixel: Option<(PixelInit, PixelConfig)>,
     pub post: Option<&'static crate::post::PostHooks>,
+    /// The depth passes it declared, and their size.
+    pub depth: Option<(&'static [&'static str], [u32; 2])>,
+    /// What installs its depth passes and its blended phase, once declared.
+    pub admit: [Option<crate::phases::Admit>; 2],
 }
 
 /// An array texture a producer registered.
@@ -412,7 +446,15 @@ impl Registrar<'_> {
 
     /// A sampler at a binding of the producer's group.
     pub fn sampler(&mut self, binding: u32, filter: Filter) {
-        self.registered.samplers.push((binding, filter));
+        self.registered.samplers.push((binding, filter, None));
+    }
+
+    /// A sampler at a binding of the producer's group that compares depth, as
+    /// `sampler_comparison`: a texel passes where the depth given is at least
+    /// its own (depth being reversed, as near or nearer).
+    pub fn comparison_sampler(&mut self, binding: u32, filter: Filter) {
+        let compare = Some(Compare::GreaterEqual);
+        self.registered.samplers.push((binding, filter, compare));
     }
 
     /// Vertices of a layout, and the indices that draw them, or `None` to draw
@@ -441,19 +483,15 @@ impl Registrar<'_> {
     /// A pipeline. A producer may register several for one role and choose among
     /// them by batch; a role with none is one it takes no part in.
     ///
+    /// A depth-only pipeline's fragment stage, when it has one, writes nothing
+    /// and may discard (a cut-out's shape).
+    ///
     /// # Panics
-    /// When a colour pipeline has no fragment stage, or a depth-only one has one.
+    /// When a colour pipeline has no fragment stage.
     pub fn pipeline(&mut self, pipeline: Pipeline) -> PipelineId {
-        if (pipeline.role == Role::Color) != pipeline.fragment.is_some() {
-            crate::refusal::pipeline_stage(
-                self.registered.name,
-                crate::refusal::role_name(pipeline.role),
-                if pipeline.fragment.is_some() {
-                    ""
-                } else {
-                    "out"
-                },
-            );
+        if pipeline.role == Role::Color && pipeline.fragment.is_none() {
+            let role = crate::refusal::role_name(pipeline.role);
+            crate::refusal::pipeline_stage(self.registered.name, role, "out");
         }
         self.registered.pipelines.push(pipeline);
         PipelineId(self.registered.pipelines.len() as u32 - 1)
@@ -484,6 +522,36 @@ impl Registrar<'_> {
     /// pass of a role it has a pipeline for.
     pub fn passes(&mut self, names: &[&'static str]) {
         self.registered.passes.extend(names);
+    }
+
+    /// Declares depth-only passes the producer is drawn in, each a target of
+    /// `size` under its name, run ahead of a lit view's scene pass at each frame
+    /// from the camera [`Producer::fit`] gives it. The scene pass reads them, in
+    /// this order, so at most [`crate::MAX_READS`]. One producer of a renderer
+    /// declares depth passes; any producer with a depth-only pipeline that names
+    /// no passes is drawn in them too.
+    pub fn depth_passes(&mut self, names: &'static [&'static str], size: [u32; 2]) {
+        assert!(
+            names.len() <= crate::MAX_READS && !size.contains(&0),
+            "declare at most four depth passes, of a positive size"
+        );
+        self.registered.depth = Some((names, size));
+        self.registered.admit[0] = Some(crate::phases::admit_depth);
+    }
+
+    /// Draws the batches of its pipelines made [`Pipeline::back_to_front`] in
+    /// each pass's blended phase, whose records follow their poses
+    /// ([`Draw::ordered_by_pose`]).
+    ///
+    /// The phase draws every producer's such records one at a time, farthest
+    /// first by one key: the depth of the origin of the record's pose through
+    /// the pass's camera at the frame's phase. Ties keep the order the
+    /// producers drew them in. A record larger than the distance between two
+    /// origins, or one that spans another, can be drawn in the wrong order:
+    /// split it, or give it a layer of its own where one exists. The order is
+    /// kept until the camera, such a record or its pose changes.
+    pub fn back_to_front(&mut self) {
+        self.registered.admit[1] = Some(crate::phases::admit_blended);
     }
 
     /// Enables linear scenes and their encoded pass for this post producer.
@@ -994,6 +1062,8 @@ pub(crate) struct CheckedBatch {
     pub range: (u32, u32, i32),
     pub spans: Vec<(u32, u32)>,
     pub scope: Scope,
+    /// Drawn in the blended phase, not with the batches that are not.
+    pub deferred: bool,
 }
 
 /// One pass, as one producer draws into it.
@@ -1120,8 +1190,35 @@ impl Pass<'_> {
                 range: (first, count, batch.base_vertex),
                 spans,
                 scope: self.scope,
+                deferred: pipeline.back_to_front,
             });
         }
+    }
+}
+
+/// A frame of a lit view, as [`Producer::fit`] is given it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct FrameAt {
+    pub view: ViewId,
+    /// The camera the view draws with at this frame: its pose and its lens
+    /// between the last two ticks at the frame's phase.
+    pub camera: exact_game_core::Camera,
+    /// The view's size in pixels.
+    pub pixels: [u32; 2],
+    pub phase: f32,
+}
+
+/// Where [`Producer::fit`] writes the camera of each depth pass it declared.
+pub struct Fitted<'a> {
+    pub(crate) cameras: &'a mut [Option<[f32; 16]>],
+}
+
+impl Fitted<'_> {
+    /// Draws the depth pass declared `n`th from `matrix`: world to clip space,
+    /// column by column, depth reversed (1 nearest).
+    pub fn camera(&mut self, n: usize, matrix: [f32; 16]) {
+        self.cameras[n] = Some(matrix);
     }
 }
 
@@ -1138,6 +1235,11 @@ pub struct Posed<'a> {
 }
 
 impl Posed<'_> {
+    /// Its owner's pose at the two ticks the frame lies between.
+    pub fn pair(&self) -> (Pose, Pose) {
+        (self.pair)(self.record.pose)
+    }
+
     /// Slot `at` of the run of poses the record is drawn with, at the frame's
     /// phase.
     ///

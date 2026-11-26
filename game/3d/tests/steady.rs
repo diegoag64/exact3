@@ -115,10 +115,7 @@ fn override_one(faults: &[SolidsFault]) -> Result<(), String> {
     for fault in faults {
         producer.inject(*fault);
     }
-    let args = Args {
-        count: 0,
-        moving: false,
-    };
+    let args = Args::default();
     let (mut sim, mut view, mut renderer) = prepare_with(args, producer);
     let cube = Entity {
         index: 1,
@@ -197,10 +194,7 @@ fn mirror_by_pose(faults: &[SolidsFault]) -> Result<(), String> {
     for fault in faults {
         producer.inject(*fault);
     }
-    let args = Args {
-        count: 0,
-        moving: false,
-    };
+    let args = Args::default();
     let (mut sim, mut view, mut renderer) = prepare_with(args, producer);
     let cube = Entity {
         index: 1,

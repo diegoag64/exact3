@@ -38,3 +38,43 @@ fn the_example_costs() {
         }
     }
 }
+
+/// L8's reading: with nothing culled on the CPU, the draws and the vertices
+/// each pass of a shadowed frame of the example asks for, at 1,000 and 8,000
+/// solids beside its own: the three cascades, the scene, the effects and the
+/// pass after them, in that order.
+#[test]
+#[ignore]
+fn the_passes_draw() {
+    use exact_gpu_device::Command;
+    for count in [1_000, 8_000] {
+        let args = Args {
+            count,
+            ..Args::default()
+        };
+        let solids = scene::shadowed_solids();
+        let (sim, view, mut renderer) = scene::prepare_as::<true>(args, solids);
+        let frame = draw(&sim, &view, &mut renderer, 1.0, true);
+        let mut passes: Vec<(u64, u64)> = Vec::new();
+        for command in &frame.commands {
+            match command {
+                Command::BeginRenderPass(_) => passes.push((0, 0)),
+                Command::DrawIndexed(indices, _, instances) => {
+                    let pass = passes.last_mut().expect("a draw inside a pass");
+                    let n = (indices.end - indices.start) as u64;
+                    pass.0 += 1;
+                    pass.1 += n * (instances.end - instances.start) as u64;
+                }
+                Command::Draw(vertices, instances) => {
+                    let pass = passes.last_mut().expect("a draw inside a pass");
+                    let n = (vertices.end - vertices.start) as u64;
+                    pass.0 += 1;
+                    pass.1 += n * (instances.end - instances.start) as u64;
+                }
+                _ => {}
+            }
+        }
+        let total: u64 = passes.iter().map(|p| p.1).sum();
+        println!("{count} solids: (draws, vertices) by pass {passes:?}; {total} vertices");
+    }
+}

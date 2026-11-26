@@ -4,7 +4,7 @@
 // A release build runs the refusal alone: the counts are development-only.
 #![cfg_attr(not(debug_assertions), allow(dead_code))]
 
-use exact_game_3d::{Environment, Material, MaterialId, Shape, ShapeId, Solid, Solids};
+use exact_game_3d::{Environment, Material, MaterialId, Shape, ShapeId, Solid, Solids, Sun};
 use exact_game_3d::{Fog, SolidsFault};
 use exact_game_core::math::{Pose, Vec3};
 use exact_game_core::*;
@@ -31,11 +31,13 @@ pub struct Sky {
 components! { saved: [Team], resources: [Sky] }
 
 /// `count` entities, each a plane of its own material; the first `teams` wear a
-/// team's colour.
+/// team's colour. `refused`: from the start, a sun and an environment with a
+/// negative ambient.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Data)]
 pub struct Args {
     count: u32,
     teams: u32,
+    refused: bool,
 }
 
 struct Many;
@@ -49,7 +51,10 @@ impl Game for Many {
             .list(list())
     }
     fn setup(w: &mut World, args: &Args) {
-        w.insert_resource(Sky::default());
+        w.insert_resource(Sky {
+            on: args.refused,
+            ambient: -(args.refused as u32 as f32),
+        });
         for n in 0..args.count {
             let entity = w.spawn(Transform(Pose::IDENTITY));
             if n < args.teams {
@@ -61,6 +66,9 @@ impl Game for Many {
     fn present(w: &Read, p: &mut Present, _: &Settings) {
         p.global(|out| {
             let sky = *out.resource::<Sky>(w);
+            if sky.ambient < 0.0 {
+                out.instance("sun").look(Sun::new(-Vec3::Y, 1000.0));
+            }
             if sky.on {
                 let environment = Environment {
                     ambient: sky.ambient,
@@ -179,6 +187,7 @@ fn one_override(count: u32, faults: &[SolidsFault]) -> (u64, u64, u64) {
         Args {
             count,
             teams: count,
+            ..Args::default()
         },
         faults,
     );
@@ -223,7 +232,11 @@ fn seeded_ownership_scan_is_refused() {
 /// the material's and the solid's; then two.
 #[cfg(debug_assertions)]
 fn overridden_from_the_start(faults: &[SolidsFault]) -> Result<(), String> {
-    let args = Args { count: 1, teams: 1 };
+    let args = Args {
+        count: 1,
+        teams: 1,
+        ..Args::default()
+    };
     let mut setup = Setup::new(args, faults);
     let live = setup.renderer.counters().payloads_live;
     let wrote = setup.step(|w| {
@@ -255,7 +268,13 @@ fn seeded_shared_payload_allocated_late_is_refused() {
 /// An environment that arrives with a negative ambient is refused before the
 /// producer writes anything: no record, no payload.
 fn refused_environment(faults: &[SolidsFault]) -> (String, u64, u64) {
-    let mut setup = Setup::new(Args { count: 1, teams: 0 }, faults);
+    let mut setup = Setup::new(
+        Args {
+            count: 1,
+            ..Args::default()
+        },
+        faults,
+    );
     let was = setup.renderer.counters();
     let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         setup.step(|w| {
@@ -287,6 +306,57 @@ fn a_refused_environment_changes_nothing() {
 #[test]
 fn seeded_light_checked_late_is_refused() {
     let (message, records, payloads) = refused_environment(&[SolidsFault::LightsCheckedLate]);
+    assert!(message.contains("an `Environment`"), "{message}");
+    assert_ne!((records, payloads), (0, 0));
+}
+
+/// A world whose first present holds a sun and an environment with a negative
+/// ambient: the first sync is refused before the producer allocates or holds
+/// anything, the lights' payload included.
+fn refused_first(faults: &[SolidsFault]) -> (String, u64, u64) {
+    let args = Args {
+        refused: true,
+        ..Args::default()
+    };
+    let mut sim = Sim::new::<Many>(args, 1, Identity::default()).unwrap();
+    let size = Size {
+        width: 16.0,
+        height: 16.0,
+    };
+    let mut view = View::new(ViewId(0), size, 1.0).lit();
+    let mut solids = Solids::new();
+    solids.shape(Shape::plane(0.5, 0.5));
+    for fault in faults {
+        solids.inject(*fault);
+    }
+    let mut renderer = Renderer::new(Default::default(), 1, 1);
+    renderer.add(solids);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        renderer.advance(&mut sim, &mut [&mut view], 1, &Settings::default());
+    }));
+    let message = match refused.unwrap_err().downcast::<String>() {
+        Ok(message) => *message,
+        Err(error) => error.downcast_ref::<&str>().unwrap().to_string(),
+    };
+    let now = renderer.counters();
+    eprintln!(
+        "{message}: {} records and {} payloads written",
+        now.records_written, now.payloads_written
+    );
+    (message, now.records_written, now.payloads_written)
+}
+
+#[test]
+fn a_refused_first_sync_allocates_nothing() {
+    let (message, records, payloads) = refused_first(&[]);
+    assert!(message.contains("an `Environment`"), "{message}");
+    assert_eq!((records, payloads), (0, 0));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_lights_allocated_before_their_check_are_refused() {
+    let (message, records, payloads) = refused_first(&[SolidsFault::LightsCheckedLate]);
     assert!(message.contains("an `Environment`"), "{message}");
     assert_ne!((records, payloads), (0, 0));
 }

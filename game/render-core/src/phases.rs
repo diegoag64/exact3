@@ -1,0 +1,331 @@
+//! What a producer declares beside its looks (LLP 1183.007 L3, L7): depth passes
+//! fitted at each frame of a lit view and run ahead of its scene pass
+//! ([`crate::Registrar::depth_passes`]), and the blended phase that ends each
+//! pass of a scheduled frame ([`crate::Registrar::back_to_front`]). Each is
+//! reached only through what its declaration installs ([`admit_depth`],
+//! [`admit_blended`]): a page that declares one links that one alone.
+//!
+//! The blended phase draws every producer's deferred records one at a time,
+//! farthest first by one key: the depth of the origin of the record's pose
+//! through the pass's camera at the frame's phase. Ties keep the order the
+//! producers drew them in. A pane larger than the distance between two origins,
+//! or an emitter that spans a pane, can be ordered wrongly: split it, or give
+//! it a layer of its own where one exists. The order is kept until the camera,
+//! a record of its producers or its place, or a deferred record's pose changes,
+//! and, while one of those poses is between two ticks, until the phase does;
+//! a producer's revision that wraps drops every order kept under it.
+
+use crate::frame::Plan;
+use crate::gpu::{Writer, MAX_READS};
+use crate::poses::{mix, Scope, ViewKey};
+use crate::producer::{Fitted, FrameAt, Registered, Role};
+use crate::{PassTarget, RenderFault, Renderer, ScheduledPass};
+use exact_game_core::{Sim, Tick, View};
+use exact_gpu_device::{Frame, PresentTarget};
+
+pub(crate) type Admit = fn(&mut Renderer, &Registered);
+pub(crate) type Draw =
+    fn(&mut Renderer, &Sim, &View, f32, PresentTarget, &[ScheduledPass]) -> Frame;
+
+/// Installed by the producer that declares depth passes: its slot, and a post
+/// producer's frame through its schedule with the depth passes merged.
+pub(crate) fn admit_depth(r: &mut Renderer, _: &Registered) {
+    assert!(
+        r.depth.is_none(),
+        "one producer of a renderer declares depth passes"
+    );
+    r.depth = Some(r.slots.len());
+    r.merged = Some(|r, sim, view, phase, target, passes| {
+        let merged = merge(r, view, phase, passes);
+        let passes = merged.as_deref().unwrap_or(passes);
+        (r.post.expect("a post producer").1.draw)(r, sim, view, phase, target, passes)
+    });
+}
+
+/// Installed by a producer that declares the blended phase.
+pub(crate) fn admit_blended(r: &mut Renderer, _: &Registered) {
+    if r.blended.is_none() {
+        let draw: Phase = |r, w, at, plans| {
+            let (draw, mut kept) = r.blended.take().expect("a blended phase");
+            kept.draw(r, w, at, plans);
+            r.blended = Some((draw, kept));
+        };
+        r.blended = Some((draw, Box::new(Kept::default())));
+    }
+}
+
+/// The passes a lit view's frame runs: its schedule, with the declared depth
+/// passes ahead of its scene pass, each from the camera its producer fitted to
+/// the view's camera at `phase`, and read by the scene pass. `None` when the
+/// view has no float scene or the producer fitted no pass.
+fn merge(
+    r: &mut Renderer,
+    view: &View,
+    phase: f32,
+    passes: &[ScheduledPass],
+) -> Option<Vec<ScheduledPass>> {
+    let slot = r.depth?;
+    let linear =
+        |p: &ScheduledPass| p.role == Role::Color && matches!(p.target, PassTarget::Linear(..));
+    let scene = passes.iter().position(linear)?;
+    let id = r.id(view);
+    let seat = r.seats.get(ViewKey(id))?;
+    let camera = crate::view::camera_at(&seat.camera?, seat.before.as_ref(), phase);
+    let at = FrameAt {
+        view: id,
+        camera,
+        pixels: seat.pixels,
+        phase,
+    };
+    let (names, size) = r.slots[slot]
+        .registered
+        .depth
+        .expect("declared depth passes");
+    let mut cameras = [None; MAX_READS];
+    let cameras = &mut cameras[..names.len()];
+    r.slots[slot].producer.fit(&at, &mut Fitted { cameras });
+    if cameras.iter().all(Option::is_none) {
+        return None;
+    }
+    assert!(
+        cameras.iter().all(Option::is_some) && passes[scene].reads.is_empty(),
+        "a producer fits every depth pass it declared or none, and a scene pass with depth passes reads no other"
+    );
+    let mut merged = passes[..scene].to_vec();
+    for (name, camera) in names.iter().zip(cameras.iter()) {
+        let pass = ScheduledPass::depth_only().named(name);
+        merged.push(
+            pass.target(PassTarget::Depth(name, size))
+                .camera(camera.unwrap()),
+        );
+    }
+    merged.push(passes[scene].reads(names));
+    merged.extend_from_slice(&passes[scene + 1..]);
+    Some(merged)
+}
+
+/// A pass as a frame draws it: the view, the pass's place in the schedule, its
+/// camera, the frame's phase and the generation drawn.
+pub(crate) type At<'a> = (u32, usize, &'a [f32; 16], f32, usize);
+
+/// What draws a pass's batches with its blended phase.
+pub(crate) type Phase = fn(&mut Renderer, &mut Writer, At<'_>, &[Plan]);
+
+/// The blended phase, as the renderer holds it.
+pub(crate) trait Blended {
+    /// Draws a pass's batches: those not deferred in the order planned, then
+    /// each record of the deferred ones, one draw each, in the phase's order.
+    fn draw(&mut self, r: &mut Renderer, w: &mut Writer, at: At<'_>, plans: &[Plan]);
+    /// Drops the orders kept for a view.
+    fn forget(&mut self, view: u32);
+    /// Records visited to order them, the sorts, the orders kept, and the
+    /// batches compared, spans visited and allocations made to find whether an
+    /// order holds.
+    #[cfg(debug_assertions)]
+    fn work(&self) -> [u64; 6];
+}
+
+/// A deferred batch as an order was found from it: its producer, pipeline,
+/// geometry and range, scope, the first instance of its spans and the end of
+/// their last, and the producer's revision. While the revision holds, the
+/// producer's lists do, and the records a batch draws are one run of its
+/// scope's list: the run's ends are its spans.
+type Deferred = (usize, (u32, u32, (u32, u32, i32)), Scope, (u32, u32), u64);
+
+/// The order one pass of one view drew its deferred records in, and what it
+/// was found from.
+struct Order {
+    view: u32,
+    pass: usize,
+    matrix: [f32; 16],
+    batches: Vec<Deferred>,
+    /// While a pose was between two ticks, the tick and phase it holds at.
+    moving: Option<(Tick, f32)>,
+    /// Each record's batch and instance, farthest first.
+    drawn: Vec<(u32, u32)>,
+}
+
+#[derive(Default)]
+struct Kept {
+    orders: Vec<Order>,
+    /// The pass's deferred batches, each as its plan and place in it; kept
+    /// from frame to frame for its room.
+    deferred: Vec<(u32, u32)>,
+    /// As `Blended::work` returns it, but for the orders kept.
+    #[cfg(debug_assertions)]
+    work: [u64; 5],
+}
+
+fn deferred(r: &Renderer, plans: &[Plan], (p, b): (u32, u32)) -> Deferred {
+    let (plan, batch) = (&plans[p as usize], &plans[p as usize].batches[b as usize]);
+    let drawn = (batch.pipeline, batch.geometry, batch.range);
+    let ends = batch.spans.first().zip(batch.spans.last());
+    let ends = ends.map_or((0, 0), |(first, last)| (first.0, last.1));
+    let revision = r.slots[plan.producer].store.revision;
+    (plan.producer, drawn, batch.scope, ends, revision)
+}
+
+impl Blended for Kept {
+    fn draw(&mut self, r: &mut Renderer, w: &mut Writer, at: At<'_>, plans: &[Plan]) {
+        let (view, pass, _, _, now) = at;
+        for plan in plans {
+            let mut emit = r.gpu.emit(w, view, plan.producer, now);
+            for batch in plan.batches.iter().filter(|batch| !batch.deferred) {
+                emit.batch(
+                    batch.pipeline,
+                    batch.geometry,
+                    batch.indexed,
+                    batch.range,
+                    &batch.spans,
+                );
+                r.counters.draws += batch.spans.len() as u64;
+            }
+        }
+        #[cfg(debug_assertions)]
+        let room = self.deferred.capacity();
+        self.deferred.clear();
+        for (p, plan) in plans.iter().enumerate() {
+            let deferred = plan.batches.iter().enumerate().filter(|(_, b)| b.deferred);
+            (self.deferred).extend(deferred.map(|(b, _)| (p as u32, b as u32)));
+        }
+        #[cfg(debug_assertions)]
+        {
+            self.work[4] += u64::from(self.deferred.capacity() != room);
+        }
+        if self.deferred.is_empty() {
+            return;
+        }
+        // A revision below one an order was found at has wrapped since.
+        let wrapped = |o: &Order| o.batches.iter().any(|d| r.slots[d.0].store.revision < d.4);
+        let across = r.fault(RenderFault::BlendedKeptAcrossWrap);
+        self.orders.retain(|o| across || !wrapped(o));
+        let found = self
+            .orders
+            .iter()
+            .position(|o| (o.view, o.pass) == (view, pass));
+        let again = r.fault(RenderFault::BlendedEachFrame);
+        let kept = found.filter(|n| !again && self.holds(*n, r, at, plans));
+        let n = match kept {
+            Some(n) => n,
+            None => {
+                if let Some(n) = found {
+                    self.orders.swap_remove(n);
+                }
+                let order = self.order(r, at, plans);
+                self.orders.push(order);
+                self.orders.len() - 1
+            }
+        };
+        let drawn = &self.orders[n].drawn;
+        let batch = |b: u32| {
+            let (p, b) = self.deferred[b as usize];
+            let plan = &plans[p as usize];
+            (plan.producer, &plan.batches[b as usize])
+        };
+        let mut at = 0;
+        while at < drawn.len() {
+            let producer = batch(drawn[at].0).0;
+            let mut emit = r.gpu.emit(w, view, producer, now);
+            while at < drawn.len() && batch(drawn[at].0).0 == producer {
+                let (b, instance) = drawn[at];
+                let checked = batch(b).1;
+                let span = [(instance, instance + 1)];
+                emit.batch(
+                    checked.pipeline,
+                    checked.geometry,
+                    checked.indexed,
+                    checked.range,
+                    &span,
+                );
+                r.counters.draws += 1;
+                at += 1;
+            }
+        }
+    }
+
+    fn forget(&mut self, view: u32) {
+        self.orders.retain(|order| order.view != view);
+    }
+
+    #[cfg(debug_assertions)]
+    fn work(&self) -> [u64; 6] {
+        let [ordered, sorts, compared, spans, made] = self.work;
+        let kept = self.orders.len() as u64;
+        [ordered, sorts, kept, compared, spans, made]
+    }
+}
+
+impl Kept {
+    /// Whether the order kept at `n` holds for a pass drawn at `at`: by the
+    /// batches' descriptors, not their spans.
+    fn holds(&mut self, n: usize, r: &Renderer, at: At<'_>, plans: &[Plan]) -> bool {
+        let (_, _, matrix, phase, _) = at;
+        #[cfg(debug_assertions)]
+        {
+            let cloned = r.fault(RenderFault::BlendedSpansCloned);
+            for &(p, b) in self.deferred.iter().filter(|_| cloned) {
+                self.work[3] += plans[p as usize].batches[b as usize].spans.clone().len() as u64;
+                self.work[4] += 1;
+            }
+            self.work[2] += self.deferred.len() as u64;
+        }
+        let order = &self.orders[n];
+        let now = self.deferred.iter().map(|&d| deferred(r, plans, d));
+        order.matrix == *matrix
+            && order.moving.is_none_or(|at| at == (r.tick, phase))
+            && now.eq(order.batches.iter().copied())
+    }
+
+    /// The deferred records' order: by where each pose's origin lands in depth
+    /// through `matrix` at `phase` (reversed depth: farther is lower).
+    fn order(&mut self, r: &mut Renderer, at: At<'_>, plans: &[Plan]) -> Order {
+        let (view, pass, matrix, phase, _) = at;
+        let (mut drawn, mut moving) = (Vec::new(), false);
+        for (b, &(p, i)) in self.deferred.iter().enumerate() {
+            let plan = &plans[p as usize];
+            let batch = &plan.batches[i as usize];
+            for instance in batch.spans.iter().flat_map(|&(start, end)| start..end) {
+                let slot = r.slots[plan.producer].store.watch(instance);
+                let (before, after) = r.poses.pair(slot);
+                moving |= before.translation != after.translation;
+                let p = mix(before, after, phase).translation;
+                let row = |r: usize| {
+                    matrix[r] * p.x + matrix[4 + r] * p.y + matrix[8 + r] * p.z + matrix[12 + r]
+                };
+                let (depth, w) = (row(2), row(3));
+                // Behind a perspective camera is farthest; an order of the bits
+                // that is the order of the numbers.
+                let bits = if w > 0.0 {
+                    (depth / w).to_bits()
+                } else {
+                    f32::MIN.to_bits()
+                };
+                let key = bits ^ if bits >> 31 == 0 { 1 << 31 } else { u32::MAX };
+                drawn.push((key, b as u32, instance));
+                #[cfg(debug_assertions)]
+                {
+                    self.work[0] += 1;
+                }
+            }
+        }
+        if !r.fault(RenderFault::BlendedUnsorted) {
+            exact_game_core::data::shared_sort_by_key_with(&mut drawn, &mut r.sort, |d| d.0 as u64);
+            #[cfg(debug_assertions)]
+            {
+                self.work[1] += 1;
+            }
+        }
+        Order {
+            view,
+            pass,
+            matrix: *matrix,
+            batches: self
+                .deferred
+                .iter()
+                .map(|&d| deferred(r, plans, d))
+                .collect(),
+            moving: moving.then_some((r.tick, phase)),
+            drawn: drawn.into_iter().map(|(_, b, i)| (b, i)).collect(),
+        }
+    }
+}

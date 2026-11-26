@@ -118,7 +118,8 @@ fn frame(
     } else {
         &schedule
     };
-    let frame = (renderer.post.unwrap().1.draw)(renderer, sim, view, phase, target, passes);
+    let draw = renderer.merged.unwrap_or(renderer.post.unwrap().1.draw);
+    let frame = draw(renderer, sim, view, phase, target, passes);
     renderer.seats.get_mut(ViewKey(id)).unwrap().schedule = schedule;
     frame
 }
@@ -136,8 +137,6 @@ fn prepare(renderer: &mut Renderer, writer: &mut Writer, id: ViewId, passes: &[S
 }
 
 fn forget(renderer: &mut Renderer, view: ViewId, seat: &Seat) {
-    let post = renderer.post.unwrap().0;
-    renderer.slots[post].producer.forget_view(view);
     if !seat.schedule.is_empty() {
         renderer.retired_post_views.push(view.0);
     }

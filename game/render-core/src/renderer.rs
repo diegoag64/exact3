@@ -209,6 +209,19 @@ pub enum RenderFault {
     LayerQueueShrinks,
     /// A rebuild writes each layer in whole rows, whatever the bound.
     RebuildWholeRows,
+    /// A blended phase draws its records in the order their batches gave them.
+    BlendedUnsorted,
+    /// A blended phase orders its records again at every frame.
+    BlendedEachFrame,
+    /// A blended phase clones each deferred batch's spans to find whether its
+    /// order holds.
+    BlendedSpansCloned,
+    /// A blended phase keeps its orders when a producer's revision wraps.
+    BlendedKeptAcrossWrap,
+    /// A record moved in its list by its pose leaves the revision.
+    RekeyUnrevised,
+    /// Not a fault: each producer's revision is set two short of its limit.
+    RevisionNearItsLimit,
 }
 
 /// One producer, what it registered and its records.
@@ -261,7 +274,7 @@ pub struct Renderer {
     /// its tick and its look store's serial.
     pub(crate) lifetime: Option<Lifetime>,
     revision: Revision,
-    tick: Tick,
+    pub(crate) tick: Tick,
     pub(crate) serial: u64,
     /// The rows of the simulation's looks that a producer was given.
     known: OrderedSet<(Owner, u64)>,
@@ -282,6 +295,13 @@ pub struct Renderer {
     pub(crate) retired_post_views: Vec<u32>,
     /// What a producer that registered an array installed.
     layers: Option<&'static crate::layers::LayerHooks>,
+    /// The producer that declared depth passes, and the post producer's frame
+    /// with them merged.
+    pub(crate) depth: Option<usize>,
+    pub(crate) merged: Option<crate::phases::Draw>,
+    /// What draws a pass with its blended phase, and the phase, once a
+    /// producer declares it.
+    pub(crate) blended: Option<(crate::phases::Phase, Box<dyn crate::phases::Blended>)>,
 }
 
 impl Renderer {
@@ -315,6 +335,9 @@ impl Renderer {
             pixel: None,
             retired_post_views: Vec::new(),
             layers: None,
+            depth: None,
+            merged: None,
+            blended: None,
         }
     }
 
@@ -386,6 +409,12 @@ impl Renderer {
             (hooks.admit)(&self.slots, &registered);
             self.layers = Some(hooks);
         }
+        if let Some(admit) = registered.admit[0] {
+            admit(self, &registered);
+        }
+        if let Some(admit) = registered.admit[1] {
+            admit(self, &registered);
+        }
         if let Some((init, cfg)) = registered.pixel {
             init(registered.owner as usize, cfg, &mut self.pixel);
         }
@@ -430,6 +459,9 @@ impl Renderer {
         self.gpu.faults = self.faults;
         for slot in &mut self.slots {
             slot.store.faults = self.faults;
+            if fault == RenderFault::RevisionNearItsLimit {
+                slot.store.revision = u64::MAX - 2;
+            }
         }
         self.poses.seed_sets(
             self.fault(RenderFault::AllocatingPoseSets),
@@ -1111,6 +1143,15 @@ impl Renderer {
         sim.advance_views(views, n, settings, &mut read)
     }
 
+    /// Records the blended phase visited to order them, its sorts, the orders
+    /// it keeps, and the batches it compared, spans it visited and allocations
+    /// it made to find whether an order holds; development builds only.
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn blended_work(&self) -> [u64; 6] {
+        self.blended.as_ref().map_or([0; 6], |b| b.1.work())
+    }
+
     /// As [`Renderer::advance`], with `around` called before and after each tick
     /// ([`Sim::advance_around`]): a host with a tape presents what one without presents.
     /// It is apart from `advance`, and generic over `around`, so a host with no tape
@@ -1153,6 +1194,12 @@ impl Renderer {
         };
         if let Some((_, hooks)) = self.post {
             (hooks.forget)(self, view, &seat);
+        }
+        for slot in &mut self.slots {
+            slot.producer.forget_view(view);
+        }
+        if let Some((_, blended)) = &mut self.blended {
+            blended.forget(view.0);
         }
         let mut rows = Rows::new();
         for (owner, look) in seat.known.iter() {

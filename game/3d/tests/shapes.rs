@@ -1,7 +1,7 @@
 //! The primitives' geometry, and what the producer refuses. No device.
 #![cfg(not(target_arch = "wasm32"))]
 
-use exact_game_3d::{AlphaMode, Material, Shape, Solids, Sun, Vertex};
+use exact_game_3d::{AlphaMode, Material, Shadows, Shape, Solids, Sun, Vertex};
 use exact_game_core::math::Vec3;
 use exact_game_core::Settings;
 use exact_game_render_core::Renderer;
@@ -96,7 +96,7 @@ fn refusal(make: impl FnOnce() + std::panic::UnwindSafe) -> String {
 /// primitive.
 #[test]
 fn turned_primitives_close_at_every_segment_count() {
-    for segments in [3, 4, 5, 7, 8, 12, 16, 24, 31, 64, 256] {
+    for segments in 3..=256 {
         let shapes = [
             ("sphere", Shape::sphere(0.7, segments)),
             ("cylinder", Shape::cylinder(0.4, 0.9, segments)),
@@ -119,14 +119,17 @@ fn seeded_open_seam_is_refused() {
 }
 
 #[test]
-fn a_blended_material_is_refused_by_name() {
-    let message = refusal(|| {
-        Solids::new().material(Material::new([1.0; 3]).alpha(AlphaMode::Blended));
-    });
-    assert!(
-        message.contains("blended") && message.contains("AlphaMode::CutOut"),
-        "{message}"
-    );
+fn cascades_out_of_their_range_are_refused() {
+    for shadows in [
+        Shadows::new().cascades(0),
+        Shadows::new().cascades(4),
+        Shadows::new().size(8),
+        Shadows::new().distance(0.0),
+        Shadows::new().distance(f32::NAN),
+    ] {
+        let message = refusal(move || Solids::new().shadows(shadows));
+        assert!(message.contains("give one to three"), "{message}");
+    }
 }
 
 #[test]
@@ -220,4 +223,49 @@ fn a_second_sun_and_a_view_s_own_are_refused() {
     assert!(message.contains("two owners declare a `Sun`"), "{message}");
     let message = refusal(advance::<Suns<true>>);
     assert!(message.contains("a view declares a `Sun`"), "{message}");
+}
+
+/// A world whose sun casts shadows.
+struct Casting;
+
+impl exact_game_core::Game for Casting {
+    type Args = ();
+    fn registration() -> exact_game_core::Registration {
+        exact_game_core::Registration::new().list(exact_game_3d::list())
+    }
+    fn setup(_: &mut exact_game_core::World, _: &()) {}
+    fn tick(_: &mut exact_game_core::World, _: &exact_game_core::Input, _: &()) {}
+    fn present(_: &exact_game_core::Read, p: &mut exact_game_core::Present, _: &Settings) {
+        p.global(|out| {
+            out.instance("sun")
+                .look(Sun::new(-Vec3::Y, 1.0).shadows(true));
+        });
+    }
+    fn view(_: &exact_game_core::Read, _: &mut exact_game_core::ViewTick) {}
+}
+
+/// A sun that casts, under a producer given no cascades, is refused with its
+/// fix.
+#[test]
+fn a_casting_sun_without_cascades_is_refused() {
+    let message = refusal(advance::<Casting>);
+    assert!(message.contains("`Solids::shadows`"), "{message}");
+}
+
+/// A blended material, under a producer not told it draws panes, is refused
+/// when the producer is added, with its fix; told, it is added.
+#[test]
+fn a_blended_material_without_panes_is_refused() {
+    let solids = |panes: bool| {
+        let mut solids = Solids::new();
+        solids.shape(Shape::plane(1.0, 1.0));
+        solids.material(Material::new([1.0; 3]).alpha(AlphaMode::Blended));
+        if panes {
+            solids.panes();
+        }
+        Renderer::new(Default::default(), 1, 1).add(solids);
+    };
+    let message = refusal(move || solids(false));
+    assert!(message.contains("`Solids::panes`"), "{message}");
+    solids(true);
 }

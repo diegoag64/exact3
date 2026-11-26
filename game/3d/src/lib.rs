@@ -15,10 +15,18 @@
 //!
 //! Every owner of a material shares its payload; a solid that overrides a
 //! parameter ([`Override`]) has one of its own. The crate saves nothing.
+//!
+//! The sun casts shadows when it says so ([`Sun::shadows`]) and the producer
+//! was given cascades ([`Solids::shadows`]): up to three depth passes, each
+//! fitted at every frame to a slice of the depth the view's camera sees at that
+//! frame, snapped to its texels so a still scene's shadows stand still.
 #![forbid(unsafe_code)]
 
+mod cascade;
+mod panes;
 mod producer;
 mod shapes;
+mod text;
 
 use exact_game_core::components;
 use exact_game_core::math::Vec3;
@@ -43,8 +51,12 @@ pub enum AlphaMode {
     Opaque,
     /// A fragment whose alpha is below the threshold is not drawn.
     CutOut(f32),
-    /// Covers what is behind by its alpha. Refused until the core draws blended
-    /// surfaces back to front (LLP 1183.007 L7).
+    /// Covers what is behind by its alpha, drawn after every opaque surface,
+    /// farthest first by its owner's place, and written to no depth: a pane. It
+    /// casts no shadow. Panes are ordered by their owners' places alone: one
+    /// larger than the distance between two places, or one through another,
+    /// can be drawn in the wrong order; split it. A producer draws panes once
+    /// told it does ([`Solids::panes`]).
     Blended,
 }
 
@@ -72,6 +84,8 @@ pub enum AlphaMode {
 ///     emissive: [0.0; 3],
 ///     alpha: AlphaMode::Opaque,
 ///     double_sided: false,
+///     casts: true,
+///     receives: true,
 /// };
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,11 +102,15 @@ pub struct Material {
     pub alpha: AlphaMode,
     /// Whether its back faces are drawn, lit from their own side.
     pub double_sided: bool,
+    /// Whether it casts the sun's shadow. A blended material never does.
+    pub casts: bool,
+    /// Whether the sun's shadow falls on it.
+    pub receives: bool,
 }
 
 impl Material {
     /// An opaque, single-sided dielectric of `base` colour, roughness one half,
-    /// giving off nothing.
+    /// giving off nothing, which casts and receives shadows.
     pub fn new(base: [f32; 3]) -> Material {
         Material {
             base: [base[0], base[1], base[2], 1.0],
@@ -101,6 +119,8 @@ impl Material {
             emissive: [0.0; 3],
             alpha: AlphaMode::Opaque,
             double_sided: false,
+            casts: true,
+            receives: true,
         }
     }
 
@@ -126,6 +146,16 @@ impl Material {
 
     pub fn double_sided(mut self, double_sided: bool) -> Material {
         self.double_sided = double_sided;
+        self
+    }
+
+    pub fn casts(mut self, casts: bool) -> Material {
+        self.casts = casts;
+        self
+    }
+
+    pub fn receives(mut self, receives: bool) -> Material {
+        self.receives = receives;
         self
     }
 }
@@ -174,8 +204,9 @@ pub struct Sun {
     pub colour: [f32; 3],
     /// On a surface facing it, in lux.
     pub illuminance: f32,
-    /// Whether it casts shadows. Accepted, and nothing casts one until the sun's
-    /// cascades exist (LLP 1183.007 L3).
+    /// Whether it casts shadows, which the producer draws through the cascades
+    /// it was given ([`Solids::shadows`]); a producer given none refuses a sun
+    /// that casts.
     pub shadows: bool,
 }
 
@@ -199,6 +230,49 @@ impl Sun {
     pub fn shadows(mut self, shadows: bool) -> Sun {
         self.shadows = shadows;
         self
+    }
+}
+
+/// The sun's cascades: how many (one to three), each's side in texels, and how
+/// far from the camera they reach, in metres. Made by [`Shadows::new`] and its
+/// methods, so it can gain a field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Shadows {
+    pub cascades: u32,
+    pub size: u32,
+    pub distance: f32,
+}
+
+impl Shadows {
+    /// Three cascades of 2,048 texels a side, reaching 50 metres.
+    pub fn new() -> Shadows {
+        Shadows {
+            cascades: 3,
+            size: 2048,
+            distance: 50.0,
+        }
+    }
+
+    pub fn cascades(mut self, cascades: u32) -> Shadows {
+        self.cascades = cascades;
+        self
+    }
+
+    pub fn size(mut self, size: u32) -> Shadows {
+        self.size = size;
+        self
+    }
+
+    pub fn distance(mut self, distance: f32) -> Shadows {
+        self.distance = distance;
+        self
+    }
+}
+
+impl Default for Shadows {
+    fn default() -> Shadows {
+        Shadows::new()
     }
 }
 

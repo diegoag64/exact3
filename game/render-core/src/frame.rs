@@ -272,9 +272,9 @@ struct Facts {
     before: Option<Camera>,
 }
 
-struct Plan {
-    producer: usize,
-    batches: Vec<CheckedBatch>,
+pub(crate) struct Plan {
+    pub producer: usize,
+    pub batches: Vec<CheckedBatch>,
 }
 
 impl Renderer {
@@ -732,17 +732,23 @@ impl Renderer {
             if let Some(pixel) = &self.pixel {
                 pixel.begin_pass(id, &mut w, &math, pass, n);
             }
-            for plan in &planned[n] {
-                let mut emit = self.gpu.emit(&mut w, id.0, plan.producer, now);
-                for batch in &plan.batches {
-                    emit.batch(
-                        batch.pipeline,
-                        batch.geometry,
-                        batch.indexed,
-                        batch.range,
-                        &batch.spans,
-                    );
-                    self.counters.draws += batch.spans.len() as u64;
+            // A blended phase is a scheduled frame's: an ordinary frame draws
+            // every batch in its order.
+            if let Some(draw) = self.blended.as_ref().filter(|_| LIT).map(|b| b.0) {
+                draw(self, &mut w, (id.0, n, &matrix, phase, now), &planned[n]);
+            } else {
+                for plan in &planned[n] {
+                    let mut emit = self.gpu.emit(&mut w, id.0, plan.producer, now);
+                    for batch in &plan.batches {
+                        emit.batch(
+                            batch.pipeline,
+                            batch.geometry,
+                            batch.indexed,
+                            batch.range,
+                            &batch.spans,
+                        );
+                        self.counters.draws += batch.spans.len() as u64;
+                    }
                 }
             }
             w.push(Command::EndRenderPass);

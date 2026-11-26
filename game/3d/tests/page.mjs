@@ -1,6 +1,7 @@
-// The example's frames built natively and in a page under both toolchains, drawn
-// by the browser's ring: equal encoded frames, digest for digest, and pictures
-// within LLP 1183 D14's band of the native ones and of the kept picture.
+// The example's frames, with no shadow and then with the sun's, built natively
+// and in a page under both toolchains, drawn by the browser's ring: equal encoded
+// frames, digest for digest, and pictures within LLP 1183 D14's band of the
+// native ones and of the kept pictures.
 // `--seed host-constant` builds the pages with a shader constant of their own,
 // which the check must refuse.
 import assert from 'node:assert/strict';
@@ -38,14 +39,22 @@ await run(['cargo', 'build', '--release', '--manifest-path', 'gpu/Cargo.toml', '
 await copyFile('gpu/target/lit-ring/wasm32-unknown-unknown/release/exact_gpu_ring_fixture.wasm', `${dist}/fixture.wasm`);
 for (const name of ['command-reader.mjs', 'reply-schema.mjs', 'page.mjs', 'ring.mjs']) await copyFile(`gpu/ring/${name}`, `${dist}/${name}`);
 await copyFile('gpu/web/shared/replies.mjs', `${dist}/shared/replies.mjs`);
-const kept = (await readFile('game/3d/tests/example.hex', 'utf8')).replace(/\s/g, '');
-await writeFile(`${dist}/kept.hex`, kept);
+for (const name of ['example', 'shadowed']) {
+  const kept = (await readFile(`game/3d/tests/${name}.hex`, 'utf8')).replace(/\s/g, '');
+  await writeFile(`${dist}/${name}.hex`, kept);
+}
 await writeFile(`${dist}/index.html`, '<!doctype html><canvas id="target" width="64" height="48"></canvas>');
 await writeFile(`${dist}/check.mjs`, `import { make, decodeReplies } from './page.mjs';
 const hex = s => Uint8Array.from(s.match(/../g), x => parseInt(x, 16));
 const hash = bytes => { let h = 0xcbf29ce484222325n; for (const b of bytes) h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n); return h.toString(16); };
 const band = (a, b) => a.length !== b.length ? Infinity : Math.max(...a.map((v, p) => Math.abs(v - b[p])));
+// Each example's two frames are a renderer's, drawn on a device of their own.
 async function pictures(frames) {
+  const read = [];
+  for (let at = 0; at < frames.length; at += 2) read.push(...await drawn(frames.slice(at, at + 2)));
+  return read;
+}
+async function drawn(frames) {
   const device = await make(document.querySelector('#target')), read = [];
   try {
     for (const [n, bytes] of frames.entries()) {
@@ -75,14 +84,16 @@ export async function check(name) {
     const a = hash(frame), b = hash(hex(native[i].frame)); digests.push(a);
     if (a !== b) failures.push(name + ' frame digest ' + i + ': ' + a + ' != ' + b);
   }
-  const drawn = await pictures(frames), kept = hex(await (await fetch('./kept.hex')).text());
-  for (const [i, picture] of drawn.entries()) {
+  const read = await pictures(frames), kept = [];
+  for (const [i, picture] of read.entries()) {
     const d = band(picture, hex(native[i].picture)); bands.push(d);
     if (d > 2) failures.push(name + ' picture ' + i + ' is ' + d + ' from native');
   }
-  const k = band(drawn[0], kept);
-  if (k > 2) failures.push(name + ' first picture is ' + k + ' from the kept one');
-  return { digests, bands, kept: k, failures };
+  for (const [i, file] of [[0, 'example'], [2, 'shadowed']]) {
+    const k = band(read[i], hex(await (await fetch('./' + file + '.hex')).text())); kept.push(k);
+    if (k > 2) failures.push(name + ' picture ' + i + ' is ' + k + ' from the kept ' + file);
+  }
+  return { digests, bands, kept, failures };
 }
 `);
 const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(request) {

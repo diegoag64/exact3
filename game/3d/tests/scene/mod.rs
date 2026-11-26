@@ -4,7 +4,8 @@
 
 use exact_game_2d::{Atlas, Sprite, Sprites};
 use exact_game_3d::{
-    AlphaMode, Environment, Fill, Material, MaterialId, Shape, ShapeId, Solid, Solids, Sun, Vertex,
+    AlphaMode, Environment, Fill, Material, MaterialId, Shadows, Shape, ShapeId, Solid, Solids,
+    Sun, Vertex,
 };
 use exact_game_core::math::{Pose, Quat, Vec2, Vec3};
 use exact_game_core::*;
@@ -17,13 +18,27 @@ use exact_gpu_device::{
 /// The view's size in pixels.
 pub const SIZE: [u32; 2] = [64, 48];
 
-/// How many solids beside the example's own, and whether every solid turns each
-/// tick.
+/// How many solids beside the example's own, and whether every solid turns
+/// each tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Data)]
 pub struct Args {
     pub count: u32,
     pub moving: bool,
 }
+
+/// The shadowed example's own: how far its sun is turned from the example's,
+/// for `present`. The unshadowed example registers none.
+pub mod shade {
+    use exact_game_core::*;
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Data)]
+    pub struct Shade {
+        pub turn: f32,
+    }
+
+    components! { resources: [Shade] }
+}
+pub use shade::Shade;
 
 /// The shapes and materials the producer is given, in this order.
 pub const PLANE: ShapeId = ShapeId(0);
@@ -73,6 +88,13 @@ pub fn solids() -> Solids {
     solids
 }
 
+/// The shadowed example's producer: the example's, with the sun's cascades.
+pub fn shadowed_solids() -> Solids {
+    let mut solids = solids();
+    solids.shadows(Shadows::new());
+    solids
+}
+
 /// What each entity is: the sprite's first, then the example's solids, then
 /// the extra ones.
 const PLACED: [(ShapeId, MaterialId, [f32; 3]); 6] = [
@@ -93,20 +115,28 @@ pub struct Team {
 
 components! { saved: [Team] }
 
-pub struct Example;
+/// The example, its sun casting shadows when `SHADED`.
+pub struct Example<const SHADED: bool>;
 
-impl Game for Example {
+impl<const SHADED: bool> Game for Example<SHADED> {
     type Args = Args;
     fn registration() -> Registration {
-        Registration::new()
+        let registration = Registration::new()
             .list(exact_game_2d::list())
             .list(exact_game_3d::list())
             .list(exact_game_render_core::list())
             .list(exact_game_post::grade_list())
             .list(exact_game_post::tone_map_list())
-            .list(list())
+            .list(list());
+        match SHADED {
+            true => registration.list(shade::list()),
+            false => registration,
+        }
     }
     fn setup(w: &mut World, args: &Args) {
+        if SHADED {
+            w.insert_resource(Shade { turn: 0.0 });
+        }
         let at = |x: f32, y: f32, z: f32| {
             Transform(Pose {
                 translation: Vec3::new(x, y, z),
@@ -140,7 +170,12 @@ impl Game for Example {
     }
     fn present(w: &Read, p: &mut Present, _: &Settings) {
         p.global(|out| {
-            let sun = Sun::new(Vec3::new(-0.4, -1.0, -0.3), 100_000.0).shadows(true);
+            let turn = if SHADED {
+                out.resource::<Shade>(w).turn
+            } else {
+                0.0
+            };
+            let sun = Sun::new(Vec3::new(-0.4 + turn, -1.0, -0.3), 100_000.0).shadows(SHADED);
             out.instance("sun").look(sun);
             let fill = Fill::new(Vec3::new(0.6, -0.3, 0.5), 15_000.0);
             out.instance("fill").look(Fill {
@@ -194,8 +229,20 @@ pub fn prepare(args: Args) -> (Sim, View, Renderer) {
     prepare_with(args, solids())
 }
 
-pub fn prepare_with(args: Args, solids: Solids) -> (Sim, View, Renderer) {
-    let mut sim = Sim::new::<Example>(args, 1, Identity::default()).unwrap();
+/// As `prepare`, with the producer given.
+pub fn prepare_with(
+    args: Args,
+    solids: impl exact_game_render_core::Producer,
+) -> (Sim, View, Renderer) {
+    prepare_as::<false>(args, solids)
+}
+
+/// As `prepare_with`, of the example shadowed or not.
+pub fn prepare_as<const SHADED: bool>(
+    args: Args,
+    solids: impl exact_game_render_core::Producer,
+) -> (Sim, View, Renderer) {
+    let mut sim = Sim::new::<Example<SHADED>>(args, 1, Identity::default()).unwrap();
     let size = Size {
         width: SIZE[0] as f32,
         height: SIZE[1] as f32,
@@ -239,17 +286,23 @@ pub fn draw(sim: &Sim, view: &View, renderer: &mut Renderer, phase: f32, create:
 }
 
 /// The example's frames, in the order a host draws them: the first, and one
-/// half a tick into the next.
+/// half a tick into the next; then the same with the sun's shadows.
 pub fn frames() -> Vec<Frame> {
-    frames_with(solids())
+    let mut frames = frames_with(solids());
+    frames.extend(frames_of::<true>(shadowed_solids()));
+    frames
 }
 
 pub fn frames_with(solids: Solids) -> Vec<Frame> {
+    frames_of::<false>(solids)
+}
+
+pub fn frames_of<const SHADED: bool>(solids: Solids) -> Vec<Frame> {
     let args = Args {
         count: 0,
         moving: true,
     };
-    let (mut sim, mut view, mut renderer) = prepare_with(args, solids);
+    let (mut sim, mut view, mut renderer) = prepare_as::<SHADED>(args, solids);
     let first = draw(&sim, &view, &mut renderer, 1.0, true);
     renderer.advance(&mut sim, &mut [&mut view], 1, &Settings::default());
     let half = draw(&sim, &view, &mut renderer, 0.5, false);

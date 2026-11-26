@@ -209,6 +209,8 @@ struct Row {
     part: u32,
     ordered_by_pose: bool,
     pending_view: bool,
+    /// Drawn in a blended phase, whose order a move of its pose changes.
+    watched: bool,
     born: u64,
     /// The next world record of the same entity index, or `NONE`.
     next: u32,
@@ -236,6 +238,9 @@ pub(crate) struct Store {
     pub track_poses: bool,
     pub owner_changes: Vec<(Scope, Owner, u32, Option<u32>, bool)>,
     pub pose_order: Option<fn(u64, &Pose) -> u64>,
+    /// Advances when a record is written, removed or moved in its list, or a
+    /// watched one's pose moves (counted where the move is ordered).
+    pub revision: u64,
     #[cfg(debug_assertions)]
     pub order_keys_evaluated: u64,
     serial: u64,
@@ -273,6 +278,7 @@ impl Store {
             track_poses: false,
             owner_changes: Vec::new(),
             pose_order: None,
+            revision: 0,
             #[cfg(debug_assertions)]
             order_keys_evaluated: 0,
             serial: 1,
@@ -310,6 +316,11 @@ impl Store {
         return self.faults >> _fault as u32 & 1 != 0;
         #[cfg(not(debug_assertions))]
         false
+    }
+
+    /// What `writes` moves in a list advance the revision by.
+    fn revised(&self, writes: u64) -> u64 {
+        writes * !self.seeded(RenderFault::RekeyUnrevised) as u64
     }
 
     /// The index of a key's record.
@@ -395,6 +406,22 @@ impl Store {
             let row = self.rows[index as usize].as_ref().expect("an ordered row");
             (&row.owner, &row.record)
         })
+    }
+
+    /// The pose slot of the record instance `at` of the draw order draws, which
+    /// is watched from now: a move of its pose advances the revision.
+    ///
+    /// # Panics
+    /// When the record does not follow its pose (`Draw::ordered_by_pose`).
+    pub fn watch(&mut self, at: u32) -> u32 {
+        let index = u32::from_le_bytes(self.order.get(at).try_into().expect("an order entry"));
+        let row = self.rows[index as usize].as_mut().expect("an ordered row");
+        assert!(
+            row.ordered_by_pose,
+            "a record drawn back to front follows its pose: draw it `ordered_by_pose`"
+        );
+        row.watched = true;
+        row.record.pose
     }
 
     /// The instances that draw a scope's records with keys in `keys`.
@@ -535,6 +562,7 @@ impl Store {
             self.name(&record, poses, key.0, true);
         }
         let (scope, owner) = (key.0, key.1);
+        self.revision = self.revision.wrapping_add(1);
         self.rows[index as usize] = Some(Row {
             scope,
             owner,
@@ -542,6 +570,7 @@ impl Store {
             part: key.2,
             ordered_by_pose: ordered,
             pending_view: false,
+            watched: false,
             born: self.serial,
             next,
         });
@@ -603,6 +632,7 @@ impl Store {
                 let Some(row) = self.rows.get_mut(index as usize).and_then(Option::as_mut) else {
                     continue;
                 };
+                self.revision = self.revision.wrapping_add(row.watched as u64);
                 if row.born == serial || !row.ordered_by_pose {
                     continue;
                 }
@@ -625,6 +655,7 @@ impl Store {
                 row.record.sort = sort;
                 writes += 1;
             }
+            self.revision = self.revision.wrapping_add(self.revised(writes));
             return (bytes, writes);
         }
         let sk = ScopeKey(scope);
@@ -645,6 +676,7 @@ impl Store {
                 continue;
             }
             row.pending_view = false;
+            self.revision = self.revision.wrapping_add(row.watched as u64);
             if row.born == serial || !row.ordered_by_pose {
                 continue;
             }
@@ -668,6 +700,7 @@ impl Store {
             row.record.sort = sort;
             writes += 1;
         }
+        self.revision = self.revision.wrapping_add(self.revised(writes));
         (bytes, writes)
     }
 
@@ -680,6 +713,7 @@ impl Store {
     ) -> Option<(Record, u64)> {
         let index = self.unlink(key)?;
         let row = self.rows[index as usize].take().expect("a keyed row");
+        self.revision = self.revision.wrapping_add(1);
         if self.track_poses {
             self.owner_changes
                 .push((key.0, key.1.clone(), row.record.pose, None, false));

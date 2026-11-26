@@ -16,13 +16,14 @@ fn sunlit(lux: f32, faults: &[SolidsFault]) -> Option<(Vec<u8>, Vec<f32>)> {
     draw(light, Material::new([1.0; 3]).roughness(1.0), faults)
 }
 
-/// The shading model's number for that plane. The model is glTF 2.0's
-/// metallic-roughness model (its appendix B): a dielectric mixes the diffuse
-/// term base / pi and the microfacet lobe by the Fresnel term, so diffuse light
-/// is what the surface does not reflect. At roughness one and normal incidence
-/// the distribution is 1 / pi, the height-correlated visibility 1/4 and Fresnel
-/// 0.04, so 100,000 (0.96 / pi + 0.01 / pi) = 30,876.1 candela a square metre.
-const SUNLIT: f32 = 100_000.0 * (0.96 + 0.01) / std::f32::consts::PI;
+/// The shading model's number for that plane. Its glossy lobe is glTF 2.0's
+/// metallic-roughness model's (its appendix B); its diffuse term base / pi is
+/// weighed by what a dielectric lets in on the way in and on the way out,
+/// (1 - F(n.l)) (1 - F(n.v)). At roughness one and normal incidence the
+/// distribution is 1 / pi, the height-correlated visibility 1/4 and Fresnel
+/// 0.04, so 100,000 (0.96 0.96 / pi + 0.01 / pi) = 29,654.8 candela a square
+/// metre.
+const SUNLIT: f32 = 100_000.0 * (0.96 * 0.96 + 0.01) / std::f32::consts::PI;
 
 /// Within a twentieth of a percent: half precision holds 30,876 to within 8.
 fn reads_sunlit(float: &[f32]) -> bool {
@@ -99,9 +100,9 @@ fn seeded_ambient_unattenuated_is_refused() {
 }
 
 /// A smooth metal under a sky of 1,000 candela everywhere, seen along its normal.
-/// At the least roughness (0.045) and `n·v = 1` the split-sum fit gives
-/// 0.969744 F0 + 0.0055062, and F0 is the base colour: the stated triple is
-/// (878.28, 587.35, 296.43), read within four steps of half precision at each.
+/// At the least roughness (0.045) and `n·v = 1` the glossy pair (`glossy.rs`)
+/// gives F0 + 0, its whole held at one, and F0 is the base colour: the stated
+/// triple is (900, 600, 300), read within four steps of half precision at each.
 const METAL: [f32; 3] = [0.9, 0.6, 0.3];
 
 fn metal(faults: &[SolidsFault]) -> Option<[f32; 3]> {
@@ -121,7 +122,7 @@ fn metal(faults: &[SolidsFault]) -> Option<[f32; 3]> {
 /// it in every channel.
 fn reads_metal(read: [f32; 3]) -> bool {
     (0..3).all(|c| {
-        let stated = 1000.0 * (METAL[c] * 0.969744 + 0.0055062);
+        let stated = 1000.0 * METAL[c];
         let step = 2f32.powi(stated.log2().floor() as i32 - 10);
         (read[c] - stated).abs() <= 4.0 * step
     })
@@ -151,14 +152,6 @@ fn a_metal_reads_its_base_colour_at_normal_incidence() {
 #[test]
 fn seeded_metal_as_dielectric_is_refused() {
     if let Some(read) = metal_read(&[SolidsFault::MetalAsDielectric]) {
-        assert!(!reads_metal(read), "{read:?}");
-    }
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn seeded_metal_without_the_fit_is_refused() {
-    if let Some(read) = metal_read(&[SolidsFault::GlossyUnfitted]) {
         assert!(!reads_metal(read), "{read:?}");
     }
 }

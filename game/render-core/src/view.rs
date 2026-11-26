@@ -62,6 +62,13 @@ fn lens(now: Lens, before: Lens, phase: f32) -> Lens {
     }
 }
 
+/// A camera between `before` and `now` at `phase`, as a view draws it.
+pub(crate) fn camera_at(now: &Camera, before: Option<&Camera>, phase: f32) -> Camera {
+    let before = before.unwrap_or(now);
+    let lens = lens(now.lens, before.lens, phase);
+    Camera::new(before.pose.lerp(now.pose, phase), lens)
+}
+
 impl ViewMath {
     /// The view of a camera that was `before` at the tick before and is `now`, at
     /// a phase between them, on a view of `pixels`.

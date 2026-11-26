@@ -1,7 +1,8 @@
 //! The producer that draws solids, and the payloads its shader reads.
 //!
 //! Every payload is 128 bytes, eight `vec4f` slots. A material's: base colour and
-//! alpha; emissive and metallic; roughness and the cut-out threshold; five free.
+//! alpha; emissive and metallic; roughness, the cut-out threshold and whether it
+//! declines the sun's shadow; the rest free.
 //! The world's lights: toward the sun and its illuminance; the sun's colour and
 //! its disc's radius; toward the fill and its illuminance; the fill's colour;
 //! zenith and the ambient scale; horizon and the fog's density; ground and the
@@ -12,21 +13,29 @@
 //! for the lanes after this one; word 1 its shape (the low 24 bits) and whether
 //! its payload is its own ([`OWN`]).
 
+use crate::cascade::{Parts, NAMES, PARTS};
+use crate::panes::{Panes, PANES};
 use crate::shapes::{Shape, LAYOUT};
-use crate::{AlphaMode, Environment, Fill, Material, MaterialId, Override, ShapeId, Solid, Sun};
+use crate::{AlphaMode, Environment, Fill, Material, MaterialId, Override, Shadows, ShapeId};
+use crate::{Solid, Sun};
 use exact_game_core::math::{Pose, Vec3};
-use exact_game_core::{Look, Owner};
+use exact_game_core::{Camera, Look, Owner, ViewId};
 use exact_game_render_core::{
-    Batch, Changes, Draw, GeometryId, Pass, PassTarget, PayloadId, Pipeline, PipelineId, Placed,
-    Producer, Records, Registrar, Reported, Role, VertexFormat, ViewMath,
+    Batch, Changes, Draw, Filter, Fitted, FrameAt, GeometryId, Pass, PassTarget, PayloadId,
+    Pipeline, PipelineId, Placed, Posed, Producer, Records, Registrar, Reported, Role,
+    VertexFormat, ViewMath,
 };
 
 const PAYLOAD: usize = 128;
-const WGSL: &str = include_str!("lit.wgsl");
-/// The sort key's top byte: what draws a record. Classes 0 to 7 are solids (bit
-/// 0 double-sided, bit 1 cut-out, bit 2 [`MIRRORED`]); the sky's record, which
-/// names the lights' payload, is class 8.
-const SKY: u64 = 8;
+const WGSL: &str = crate::text::shader!("lit.wgsl");
+/// The sort key's top byte: what draws a record. Classes 0 to 31 are solids (bit
+/// 0 double-sided, bit 1 cut-out, bit 2 [`MIRRORED`], bit 3 [`NO_CAST`], bit 4
+/// [`BLENDED`]); the sky's record, which names the lights' payload, is class 32.
+const SKY: u64 = 32;
+/// The class bit of a solid whose material casts no shadow.
+const NO_CAST: u64 = 8;
+/// The class bit of a blended solid, drawn in the blended phase.
+const BLENDED: u64 = 16;
 /// The class bit of a solid whose owner's pose reverses handedness. Such a solid
 /// is drawn from its shape's triangles with their order reversed, so its fronts
 /// stay counter-clockwise on the screen: culling, `front_facing` and the normal
@@ -49,9 +58,12 @@ const UNIT: f32 = 1e-3;
 /// solid is in a [`MIRRORED`] class while its pose's scale has an odd number of
 /// negative components.
 fn handed(sort: u64, pose: &Pose) -> u64 {
-    let s = pose.scale;
-    let mirrored = (s.x < 0.0) ^ (s.y < 0.0) ^ (s.z < 0.0);
-    sort & !(MIRRORED << 56) | (mirrored as u64 * MIRRORED) << 56
+    sort & !(MIRRORED << 56) | (mirrors(pose.scale) as u64 * MIRRORED) << 56
+}
+
+/// Whether a scale reverses handedness: an odd count of negative components.
+fn mirrors(s: Vec3) -> bool {
+    (s.x < 0.0) ^ (s.y < 0.0) ^ (s.z < 0.0)
 }
 
 /// The rule a seed puts in its place: every solid is drawn as unmirrored.
@@ -97,8 +109,52 @@ pub enum SolidsFault {
     /// A material's shared payload is allocated at its first use without an
     /// override.
     SharedAtPlainUse,
-    /// A light's values are checked after its record and state change.
+    /// A light's values are checked after its record and state change, and the
+    /// lights' payload is allocated before any is checked.
     LightsCheckedLate,
+    /// A normal is divided by its pose's scale.
+    NormalOverScale,
+    /// A solid whose scale changes handedness is drawn between ticks at the
+    /// mixed pose.
+    FlipInterpolated,
+    /// The direct term takes a view's cosine as 0.1 where it is less.
+    GrazingFloor,
+    /// The glossy pair's terms are each held at zero alone, not the whole to
+    /// one and the added term to the whole.
+    PairClampedApart,
+    /// The glossy pair is the one fitted to n·v 0.02 alone, its terms each
+    /// held at zero.
+    PairToOldEdge,
+    /// A solid whose scale changes handedness is drawn and reported between
+    /// ticks at the later tick's whole pose.
+    FlipWhole,
+    /// A cascade is fitted where the camera is, not at whole texels.
+    CascadeUnsnapped,
+    /// A cascade reaches no farther toward the sun than its sphere.
+    CascadeAtTheView,
+    /// A cascade's box is its sphere's, a half percent wider, at every size.
+    CascadeFixedPadding,
+    /// A point is read from the cascades after the finest: what a seam steps
+    /// to.
+    FinestSkipped,
+    /// A cut-out is drawn whole into depth.
+    CutOutWholeInDepth,
+    /// A blended solid is drawn into the cascades.
+    PaneCasts,
+    /// The cascades are fitted again at every frame.
+    RefitEachFrame,
+    /// A forgotten view's fit is kept.
+    FitsKept,
+    /// A cascade's casters are drawn with no depth bias.
+    CastersUnbiased,
+    /// The cascades are read through a comparison that does not filter.
+    ShadowUnfiltered,
+    /// A receiver is compared where it is, not moved out along its normal.
+    ReceiverUnmoved,
+    /// A material that declines to cast is drawn into the cascades.
+    DeclinedCasts,
+    /// A material that declines the sun's shadow receives it.
+    DeclinedReceives,
 }
 
 /// A shape as it is drawn: where its indices, as given and reversed, and its
@@ -112,20 +168,28 @@ struct Held {
 }
 
 /// What it registered.
-#[derive(Clone, Copy)]
 struct Drawn {
-    /// By class: opaque, opaque double-sided, cut-out, cut-out double-sided.
-    colour: [PipelineId; 4],
-    /// Single-sided, double-sided.
-    depth: [PipelineId; 2],
+    /// Pipelines by kind: opaque, opaque double-sided, cut-out, cut-out
+    /// double-sided, a pane, a pane double-sided; depth's the first four.
+    pipelines: Vec<PipelineId>,
+    /// Where each run of kinds starts: colour's first four, depth's and the
+    /// panes'; without the sun's shadow, and in the cascades and reading them.
+    at: [[usize; 3]; 2],
     sky: PipelineId,
     solids: GeometryId,
     triangle: GeometryId,
     /// The handedness rule the core runs, and sync with it.
     rule: fn(u64, &Pose) -> u64,
-    /// Bit `c` for each class `c` of 0 to 3 a material is in: the only classes,
-    /// and their mirrored ones, drawn.
-    classes: u8,
+    /// Bit `c` for each class `c` a material is in, mirrored or not: the only
+    /// classes drawn, and their mirrored ones.
+    classes: u32,
+}
+
+/// What a view's cascades were last fitted to, and the fit.
+struct Fit {
+    view: ViewId,
+    to: (Camera, [u32; 2], Vec3),
+    matrices: Option<[[f32; 16]; 3]>,
 }
 
 /// The producer that draws [`Solid`] looks under the world's [`Sun`], [`Fill`]
@@ -139,7 +203,13 @@ pub struct Solids {
     sun: Option<(Owner, Sun)>,
     fill: Option<(Owner, Fill)>,
     environment: Option<(Owner, Environment)>,
-    faults: u32,
+    /// The cascades, and what draws them.
+    shadows: Option<(Shadows, &'static Parts)>,
+    /// What draws panes, once told it draws them.
+    panes: Option<&'static Panes>,
+    fits: Vec<Fit>,
+    fitted: u64,
+    faults: u64,
     /// Material rows read to sync changed solids.
     visits: u64,
 }
@@ -161,8 +231,116 @@ impl Solids {
             sun: None,
             fill: None,
             environment: None,
+            shadows: None,
+            panes: None,
+            fits: Vec::new(),
+            fitted: 0,
             faults: 0,
             visits: 0,
+        }
+    }
+
+    /// Cascades fitted: each a view's at a frame whose camera, view size or sun
+    /// differed from its last.
+    #[doc(hidden)]
+    pub fn fitted(&self) -> u64 {
+        self.fitted
+    }
+
+    /// Gives the producer the sun's cascades, before it is added to a renderer.
+    ///
+    /// # Panics
+    /// When the producer is in a renderer already, or the cascades are not one
+    /// to three, of a side of 16 texels or more, reaching a positive distance.
+    pub fn shadows(&mut self, shadows: Shadows) {
+        self.unregistered("shadows", 0);
+        assert!(
+            (1..=3).contains(&shadows.cascades)
+                && shadows.size >= 16
+                && shadows.distance.is_finite()
+                && shadows.distance > 0.0,
+            "the sun has {} cascades of {} texels reaching {} m: give one to three, of 16 \
+             texels or more, reaching a positive distance",
+            shadows.cascades,
+            shadows.size,
+            shadows.distance
+        );
+        self.shadows = Some((shadows, &PARTS));
+    }
+
+    /// Lets the producer draw panes, before it is added to a renderer: solids of
+    /// a blended material ([`AlphaMode::Blended`]), in the view's blended phase.
+    /// A producer not told refuses a blended material; it links neither.
+    ///
+    /// # Panics
+    /// When the producer is in a renderer already.
+    pub fn panes(&mut self) {
+        self.unregistered("panes", 0);
+        self.panes = Some(&PANES);
+    }
+
+    /// The cascades, and what draws them, when given.
+    pub(crate) fn shadowed(&self) -> Option<(Shadows, &'static Parts)> {
+        self.shadows
+    }
+
+    /// Views whose cascades the producer keeps a fit of.
+    #[doc(hidden)]
+    pub fn kept(&self) -> usize {
+        self.fits.len()
+    }
+
+    /// Drops a forgotten view's fit.
+    pub(crate) fn forget_fit(&mut self, view: ViewId) {
+        if !self.fault(SolidsFault::FitsKept) {
+            self.fits.retain(|fit| fit.view != view);
+        }
+    }
+
+    /// Fits the cascades to a view's camera at a frame, when the sun casts.
+    pub(crate) fn fit_cascades(&mut self, at: &FrameAt, out: &mut Fitted<'_>) {
+        let Some((shadows, _)) = self.shadows else {
+            return;
+        };
+        let Some((_, sun)) = self.sun.as_ref().filter(|(_, sun)| sun.shadows) else {
+            return;
+        };
+        let to = (at.camera, at.pixels, (-sun.direction).normalize_or_zero());
+        let seeds = (
+            !self.fault(SolidsFault::CascadeUnsnapped),
+            !self.fault(SolidsFault::CascadeAtTheView),
+            !self.fault(SolidsFault::CascadeFixedPadding),
+        );
+        let again = self.fault(SolidsFault::RefitEachFrame);
+        let fit = match self.fits.iter().position(|fit| fit.view == at.view) {
+            Some(n) => &mut self.fits[n],
+            None => {
+                self.fits.push(Fit {
+                    view: at.view,
+                    to,
+                    matrices: None,
+                });
+                self.fitted += 1;
+                let fit = self.fits.last_mut().expect("pushed");
+                let aspect = at.pixels[0] as f32 / at.pixels[1] as f32;
+                fit.matrices = crate::cascade::fit(&at.camera, aspect, to.2, &shadows, seeds);
+                fit
+            }
+        };
+        if fit.to != to || again {
+            let aspect = at.pixels[0] as f32 / at.pixels[1] as f32;
+            fit.matrices = crate::cascade::fit(&at.camera, aspect, to.2, &shadows, seeds);
+            fit.to = to;
+            self.fitted += 1;
+        }
+        for (n, matrix) in fit
+            .matrices
+            .iter()
+            .flatten()
+            .take(shadows.cascades as usize)
+            .enumerate()
+        {
+            out.camera(n, *matrix);
         }
     }
 
@@ -231,18 +409,11 @@ impl Solids {
     /// Gives the producer a material, before it is added to a renderer.
     ///
     /// # Panics
-    /// When the producer is in a renderer already, a parameter is outside its
-    /// range or not finite, or the material is blended.
+    /// When the producer is in a renderer already, or a parameter is outside its
+    /// range or not finite.
     pub fn material(&mut self, material: Material) -> MaterialId {
         let id = self.materials.len() as u32;
         self.unregistered("material", id);
-        if let AlphaMode::Blended = material.alpha {
-            panic!(
-                "material {id} is blended: blended surfaces need the core's back-to-front phase \
-                 (LLP 1183.007 L7), which it does not have yet; use `AlphaMode::Opaque` or \
-                 `AlphaMode::CutOut`"
-            );
-        }
         let cutoff = match material.alpha {
             AlphaMode::CutOut(cutoff) => cutoff,
             _ => 0.0,
@@ -256,11 +427,36 @@ impl Solids {
     /// breaks nothing.
     #[doc(hidden)]
     pub fn inject(&mut self, fault: SolidsFault) {
-        self.faults |= 1 << fault as u32;
+        self.faults |= 1 << fault as u64;
     }
 
-    fn fault(&self, fault: SolidsFault) -> bool {
-        cfg!(debug_assertions) && self.faults & 1 << fault as u32 != 0
+    /// A colour pipeline of a kind, drawing with the fragment stage `entry`.
+    pub(crate) fn colour(&self, kind: usize, entry: &'static str) -> Pipeline {
+        let pipeline = Pipeline::new(Role::Color, "lit_vertex", &LAYOUT);
+        self.cull(pipeline.fragment(entry).linear(), kind)
+    }
+
+    /// A depth-only pipeline of one of the first four kinds: a cut-out's
+    /// discards where its colour pipeline does.
+    pub(crate) fn depth(&self, kind: usize) -> Pipeline {
+        let mut pipeline = Pipeline::new(Role::DepthOnly, "lit_vertex", &LAYOUT);
+        if kind >= 2 && !self.fault(SolidsFault::CutOutWholeInDepth) {
+            pipeline = pipeline.fragment("lit_cutout_depth");
+        }
+        self.cull(pipeline, kind)
+    }
+
+    /// A pipeline of a kind that culls its back faces unless the kind is
+    /// double-sided.
+    fn cull(&self, pipeline: Pipeline, kind: usize) -> Pipeline {
+        match kind & 1 == 1 && !self.fault(SolidsFault::CullAlways) {
+            true => pipeline,
+            false => pipeline.cull_back(),
+        }
+    }
+
+    pub(crate) fn fault(&self, fault: SolidsFault) -> bool {
+        cfg!(debug_assertions) && self.faults & 1 << fault as u64 != 0
     }
 
     fn unregistered(&self, what: &str, id: u32) {
@@ -272,8 +468,13 @@ impl Solids {
 
     /// The shader text: the crate's, with each seeded fault's change made.
     fn text(&self) -> String {
-        #[allow(unused_mut)]
         let mut text = WGSL.to_owned();
+        if let Some((shadows, parts)) = self.shadows {
+            (parts.text)(&mut text, shadows.cascades);
+        }
+        if let Some(panes) = self.panes {
+            (panes.text)(&mut text, self.shadows.is_some());
+        }
         #[cfg(all(exact_3d_seed_host, target_arch = "wasm32"))]
         {
             text = text.replace("3.14159265;", "3.1415926;");
@@ -282,18 +483,18 @@ impl Solids {
         for (fault, from, to) in [
             (
                 SolidsFault::ColourAfterEncoding,
-                "c += lit_direct(n, v, l[0].xyz, l[1].rgb * l[0].w, base, metallic, alpha);",
+                "c += lit_direct(n, v, l[0].xyz, l[1].rgb * l[0].w, base, metallic, alpha) * sun;",
                 "c += pow(lit_direct(n, v, l[0].xyz, vec3f(l[0].w), base, metallic, alpha), \
-                 vec3f(1.0 / 2.4)) * l[1].rgb;",
+                 vec3f(1.0 / 2.4)) * l[1].rgb * sun;",
             ),
             (
                 SolidsFault::DiffuseWithoutPi,
-                "let diffuse = (1.0 - metallic) * (1.0 - fd) * base / LIT_PI;",
-                "let diffuse = (1.0 - metallic) * (1.0 - fd) * base;",
+                "let diffuse = (1.0 - metallic) * into * base / LIT_PI;",
+                "let diffuse = (1.0 - metallic) * into * base;",
             ),
             (
                 SolidsFault::DiffuseUnattenuated,
-                "let diffuse = (1.0 - metallic) * (1.0 - fd) * base / LIT_PI;",
+                "let diffuse = (1.0 - metallic) * into * base / LIT_PI;",
                 "let diffuse = (1.0 - metallic) * base / LIT_PI;",
             ),
             (
@@ -326,6 +527,88 @@ impl Solids {
                 "let f0 = mix(vec3f(0.04), base, metallic);",
                 "let f0 = vec3f(0.04);",
             ),
+            (
+                SolidsFault::NormalOverScale,
+                "normal * vec3f(s.y * s.z, s.x * s.z, s.x * s.y) * outward",
+                "normal / s",
+            ),
+            (
+                SolidsFault::DeclinedReceives,
+                "if (lit_payloads[in.material].v[2].z != 0.0) {",
+                "if (false) {",
+            ),
+            (
+                SolidsFault::FinestSkipped,
+                "for (var i = 0u; i < LIT_CASCADES; i++) {",
+                "for (var i = 1u; i < LIT_CASCADES; i++) {",
+            ),
+            (
+                SolidsFault::ReceiverUnmoved,
+                "let lean = 1.5 + sqrt(1.0 - cosine * cosine);",
+                "let lean = 0.0;",
+            ),
+            (
+                SolidsFault::FlipInterpolated,
+                "let pose = lit_pose(record.pose);",
+                "let pose = exact_pose(record.pose);",
+            ),
+            (
+                SolidsFault::GrazingFloor,
+                "let nv = max(dot(n, v), 1e-4);",
+                "let nv = max(dot(n, v), 0.1);",
+            ),
+            (
+                SolidsFault::PairClampedApart,
+                "let e = clamp(dot(r, LIT_E * p), 0.0, 1.0);",
+                "let e = dot(r, LIT_E * p);",
+            ),
+            (
+                SolidsFault::PairClampedApart,
+                "let b = clamp(k * k * k * k * k * dot(r, LIT_B * p), 0.0, e);",
+                "let b = max(k * k * k * k * k * dot(r, LIT_B * p), 0.0);",
+            ),
+            (
+                SolidsFault::PairClampedApart,
+                "return vec2f(e - b, b);",
+                "return vec2f(max(e - b, 0.0), b);",
+            ),
+            (
+                SolidsFault::PairToOldEdge,
+                "let e = clamp(dot(r, LIT_E * p), 0.0, 1.0);",
+                "let e = dot(r, LIT_E * p);",
+            ),
+            (
+                SolidsFault::PairToOldEdge,
+                "let b = clamp(k * k * k * k * k * dot(r, LIT_B * p), 0.0, e);",
+                "let b = max(k * k * k * k * k * dot(r, LIT_B * p), 0.0);",
+            ),
+            (
+                SolidsFault::PairToOldEdge,
+                "return vec2f(e - b, b);",
+                "return vec2f(max(e - b, 0.0), b);",
+            ),
+            (
+                SolidsFault::PairToOldEdge,
+                "const LIT_E = mat4x4f(",
+                "const LIT_E = mat4x4f(1.46717, -1.93106, 2.69265, -1.28295, -3.38518, 12.88923, \
+                 -17.44724, 5.78917, 5.48483, -20.65887, 23.68640, -5.97623, -2.53396, 9.03558, \
+                 -5.40193, -2.75730); const LIT_E_FITTED = mat4x4f(",
+            ),
+            (
+                SolidsFault::PairToOldEdge,
+                "const LIT_B = mat4x4f(",
+                "const LIT_B = mat4x4f(1.31251, -4.31749, 5.13868, -2.09535, -1.58067, 9.95377, \
+                 -16.00008, 7.59229, 2.37555, -13.27417, 13.89978, -2.92677, -1.12609, 8.07251, \
+                 -1.85354, -1.19942); const LIT_B_FITTED = mat4x4f(",
+            ),
+            (
+                SolidsFault::FlipWhole,
+                "pose.scale = s1;",
+                "pose.scale = s1; let p = &exact_pose_now; \
+                 pose.translation = vec3f((*p)[i * 10u], (*p)[i * 10u + 1u], (*p)[i * 10u + 2u]); \
+                 pose.rotation = normalize(vec4f((*p)[i * 10u + 3u], (*p)[i * 10u + 4u], \
+                 (*p)[i * 10u + 5u], (*p)[i * 10u + 6u]));",
+            ),
         ] {
             if self.fault(fault) {
                 assert!(text.contains(from), "the seed {fault:?} finds its line");
@@ -333,6 +616,20 @@ impl Solids {
             }
         }
         text
+    }
+
+    /// A solid's pose between two ticks as `lit_pose` draws it: mixed at the
+    /// phase, with the later tick's scale where its handedness changed.
+    fn drawn(&self, posed: &Posed<'_>) -> Pose {
+        let (before, now) = posed.pair();
+        let mut pose = posed.pose;
+        if mirrors(before.scale) != mirrors(now.scale) {
+            pose.scale = now.scale;
+            if self.fault(SolidsFault::FlipWhole) {
+                pose = now;
+            }
+        }
+        pose
     }
 
     /// The bytes of the world's lights.
@@ -412,17 +709,14 @@ impl Solids {
         }
     }
 
-    /// Syncs one kind of light, and the sky's record when `sky` names the
-    /// lights' payload. Every value, its scope and its owner's uniqueness are
-    /// checked before anything changes; then rows that go are taken first, so a
-    /// light that moves from one owner to another is never two.
-    fn light<L: Look + Clone>(
+    /// Refuses a changed light of one kind: its value, its scope, and an owner
+    /// beside the one that holds it. Run for every kind before anything changes.
+    fn check<L: Look>(
         changes: &Changes<'_>,
-        out: &mut Records<'_>,
-        held: &mut Option<(Owner, L)>,
-        sky: Option<PayloadId>,
-        (name, check, late): (&str, fn(&L), bool),
-    ) -> bool {
+        out: &Records<'_>,
+        held: &Option<(Owner, L)>,
+        (name, check): (&str, fn(&L)),
+    ) {
         let goes = |owner: &Owner| changes.of::<L>().any(|(by, v)| by == owner && v.is_none());
         let mut coming: Option<&Owner> = None;
         for (owner, value) in changes.of::<L>() {
@@ -433,15 +727,25 @@ impl Solids {
                 out.view().is_none(),
                 "a view declares a `{name}`: declare it in the world's present (`Present::global`)"
             );
-            if !late {
-                check(value);
-            }
+            check(value);
             let kept = held.as_ref().map(|(by, _)| by).filter(|by| !goes(by));
             if let Some(by) = kept.or(coming).filter(|by| *by != owner) {
                 panic!("two owners declare a `{name}` ({by:?} and {owner:?}): declare one a world");
             }
             coming = Some(owner);
         }
+    }
+
+    /// Syncs one kind of light, checked, and the sky's record when `sky` names
+    /// the lights' payload. Rows that go are taken first, so a light that moves
+    /// from one owner to another is never two.
+    fn light<L: Look + Clone>(
+        changes: &Changes<'_>,
+        out: &mut Records<'_>,
+        held: &mut Option<(Owner, L)>,
+        sky: Option<PayloadId>,
+        (check, late): (fn(&L), bool),
+    ) -> bool {
         let mut changed = false;
         for (owner, _) in changes.of::<L>().filter(|(_, value)| value.is_none()) {
             if held.as_ref().is_some_and(|(by, _)| by == owner) {
@@ -491,7 +795,10 @@ fn check_environment(env: &Environment) {
 
 /// The class a material's solids are drawn in, before their handedness.
 fn class(m: &Material) -> u64 {
-    (matches!(m.alpha, AlphaMode::CutOut(_)) as u64) << 1 | m.double_sided as u64
+    let cut = matches!(m.alpha, AlphaMode::CutOut(_)) as u64;
+    let blended = matches!(m.alpha, AlphaMode::Blended);
+    let cast = !m.casts as u64 * NO_CAST;
+    (blended as u64 * BLENDED) | cast | cut << 1 | m.double_sided as u64
 }
 
 /// Refuses a parameter out of its range.
@@ -526,7 +833,7 @@ fn encode(m: &Material) -> [u8; PAYLOAD] {
         m.metallic,
         m.roughness,
         cutoff,
-        0.0,
+        !m.receives as u32 as f32,
         0.0,
     ]);
     bytes(&slots)
@@ -589,56 +896,90 @@ impl Producer for Solids {
         let corners = [-1.0f32, -1.0, 3.0, -1.0, -1.0, 3.0];
         let corners = corners.iter().flat_map(|f| f.to_le_bytes()).collect();
         let triangle = r.geometry(&[VertexFormat::Float32x2], corners, None);
-        let cull = |pipeline: Pipeline, double: bool| match double {
-            true if !self.fault(SolidsFault::CullAlways) => pipeline,
-            _ => pipeline.cull_back(),
-        };
-        let colour = [0, 1, 2, 3].map(|class| {
-            let fragment = ["lit_opaque", "lit_cutout"][class >> 1];
-            let pipeline = Pipeline::new(Role::Color, "lit_vertex", &LAYOUT).fragment(fragment);
-            r.pipeline(cull(pipeline.linear(), class & 1 == 1))
-        });
-        let depth = [false, true].map(|double| {
-            r.pipeline(cull(
-                Pipeline::new(Role::DepthOnly, "lit_vertex", &LAYOUT),
-                double,
-            ))
-        });
+        let classes = self.materials.iter().fold(0, |c, (m, _)| c | 1 << class(m));
+        assert!(
+            self.panes.is_some() || classes >> BLENDED == 0,
+            "a material is blended and the producer draws no panes: tell it it does \
+             (`Solids::panes`) before it is added"
+        );
+        // Colour by kind, then depth by kind, without the sun's shadow; then
+        // the cascades' and the panes', where given.
+        let mut pipelines = Vec::new();
+        for kind in 0..4 {
+            let entry = ["lit_opaque", "lit_cutout"][kind / 2];
+            pipelines.push(r.pipeline(self.colour(kind, entry)));
+        }
+        for kind in 0..4 {
+            pipelines.push(r.pipeline(self.depth(kind)));
+        }
+        let mut at = [[0, 4, 0]; 2];
+        if let Some((shadows, parts)) = self.shadows {
+            let filter = match self.fault(SolidsFault::ShadowUnfiltered) {
+                true => Filter::Nearest,
+                false => Filter::Linear,
+            };
+            at[1] = [pipelines.len(), pipelines.len() + 4, 0];
+            (parts.declare)(self, r, (&shadows, filter), &mut pipelines);
+        }
+        if let Some(panes) = self.panes {
+            (panes.declare)(self, r, &mut pipelines, &mut at);
+        }
         let sky = Pipeline::new(Role::Color, "lit_sky_vertex", &[VertexFormat::Float32x2])
             .fragment("lit_sky_fragment")
             .depth_write(false)
             .linear();
         self.drawn = Some(Drawn {
-            colour,
-            depth,
+            pipelines,
+            at,
             sky: r.pipeline(sky),
             solids,
             triangle,
             rule,
-            classes: self.materials.iter().fold(0, |c, (m, _)| c | 1 << class(m)),
+            classes,
         });
     }
 
+    fn fit(&mut self, at: &FrameAt, out: &mut Fitted<'_>) {
+        if let Some((_, parts)) = self.shadows {
+            (parts.fit)(self, at, out);
+        }
+    }
+
+    fn forget_view(&mut self, view: ViewId) {
+        if let Some((_, parts)) = self.shadows {
+            (parts.forget)(self, view);
+        }
+    }
+
     fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
+        let late = self.fault(SolidsFault::LightsCheckedLate);
+        if !late {
+            Self::check(changes, out, &self.sun, ("Sun", check_sun));
+            Self::check(changes, out, &self.fill, ("Fill", check_fill));
+            let environment = ("Environment", check_environment as fn(&Environment));
+            Self::check(changes, out, &self.environment, environment);
+        }
+        let casts = changes
+            .of::<Sun>()
+            .any(|(_, sun)| sun.is_some_and(|sun| sun.shadows));
+        assert!(
+            !casts || self.shadows.is_some(),
+            "a `Sun` casts shadows and the producer has no cascades: give it some \
+             (`Solids::shadows`), or declare the sun with `shadows(false)`"
+        );
         let light = *self.light.get_or_insert_with(|| out.payload(&[0; PAYLOAD]));
         assert_eq!(
             light.index(),
             0,
             "the lights' payload is the producer's first, which the shader reads at 0"
         );
-        let late = self.fault(SolidsFault::LightsCheckedLate);
-        let sun = ("Sun", check_sun as fn(&Sun), late);
+        let sun = (check_sun as fn(&Sun), late);
         let mut lit = Self::light(changes, out, &mut self.sun, None, sun);
-        let fill = ("Fill", check_fill as fn(&Fill), late);
+        let fill = (check_fill as fn(&Fill), late);
         lit |= Self::light(changes, out, &mut self.fill, None, fill);
-        let environment = ("Environment", check_environment as fn(&Environment), late);
-        lit |= Self::light(
-            changes,
-            out,
-            &mut self.environment,
-            Some(light),
-            environment,
-        );
+        let environment = (check_environment as fn(&Environment), late);
+        let sky = Some(light);
+        lit |= Self::light(changes, out, &mut self.environment, sky, environment);
         if lit && !self.fault(SolidsFault::LightsUnwritten) {
             out.update_payload(light, &self.lights());
         }
@@ -649,7 +990,7 @@ impl Producer for Solids {
                 }
             }
         }
-        let rule = self.drawn.expect("a registered producer").rule;
+        let rule = self.drawn.as_ref().expect("a registered producer").rule;
         for (owner, solid) in changes.of::<Solid>() {
             let had = out.record(owner, SOLID_PART);
             let mut own = had
@@ -712,17 +1053,31 @@ impl Producer for Solids {
     }
 
     fn draw(&self, role: Role, pass: &mut Pass<'_>) {
-        let drawn = self.drawn.expect("a registered producer");
+        let drawn = self.drawn.as_ref().expect("a registered producer");
         let colour = role == Role::Color;
         if colour && !matches!(pass.target(), PassTarget::Linear(..)) {
             // Solids draw only into a lit view's float scene.
             return;
         }
-        let drawn_classes = (0..8u64).filter(|class| drawn.classes >> (class & 3) & 1 != 0);
-        for class in drawn_classes {
-            let pipeline = match colour {
-                true => drawn.colour[class as usize & 3],
-                false => drawn.depth[class as usize & 1],
+        // In one of the sun's cascades; in a scene pass that reads them.
+        let sun = NAMES.contains(&pass.name()) as usize;
+        let lit = (colour && pass.reads(NAMES[0])) as usize;
+        let casting = self.fault(SolidsFault::PaneCasts);
+        let classes = (0..SKY).filter(|class| drawn.classes >> (class & !MIRRORED) & 1 != 0);
+        for class in classes {
+            let blended = class & BLENDED != 0;
+            let declined = class & NO_CAST != 0 && !self.fault(SolidsFault::DeclinedCasts);
+            if !colour && (blended && !casting || sun == 1 && declined) {
+                continue;
+            }
+            let kind = match blended {
+                true => 4 | class as usize & 1,
+                false => class as usize & 3,
+            };
+            let pipeline = match (colour, kind >= 4) {
+                (true, false) => drawn.pipelines[drawn.at[lit][0] + kind],
+                (true, true) => drawn.pipelines[drawn.at[lit][2] + kind - 4],
+                (false, _) => drawn.pipelines[drawn.at[sun][1] + (kind & 3)],
             };
             for (shape, (_, held)) in self.shapes.iter().enumerate() {
                 let first = class << 56 | (shape as u64) << 32;
@@ -732,8 +1087,9 @@ impl Producer for Solids {
                 };
                 let batch = Batch::new(pipeline, drawn.solids)
                     .range(start, held.count)
-                    .base_vertex(held.base_vertex);
-                pass.draw(batch.keys(first..first + (1 << 32)));
+                    .base_vertex(held.base_vertex)
+                    .keys(first..first + (1 << 32));
+                pass.draw(batch);
             }
         }
         if colour {
@@ -751,7 +1107,8 @@ impl Producer for Solids {
             }
             let shape = posed.record.words[1] & SHAPE;
             let (low, high) = self.shapes[shape as usize].1.bounds;
-            let place = |at: Vec3| view.project(posed.pose.transform(at));
+            let pose = self.drawn(posed);
+            let place = |at: Vec3| view.project(pose.transform(at));
             let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
             for corner in 0..8 {
                 let pick = |bit: u32, low: f32, high: f32| match corner >> bit & 1 {

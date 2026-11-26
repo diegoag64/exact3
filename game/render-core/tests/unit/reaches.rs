@@ -138,6 +138,64 @@ fn seeded_keys_listed_from_the_map_alone_are_refused() {
     let error = keys_listed(true).unwrap_err();
     assert!(error.contains("the world's keys listed"), "{error}");
 }
+/// Three records ordered by their poses, keyed 0, 10 and 20; the first's pose
+/// moves it to 25. The spans of keys 10 to 20 and the revision, before and
+/// after.
+#[cfg(debug_assertions)]
+#[allow(clippy::type_complexity)]
+fn rekeyed(seed: bool) -> [(Vec<(u32, u32)>, u64); 2] {
+    use super::{Draw, Store};
+    use crate::poses::Instances;
+    use crate::renderer::RenderFault;
+    use exact_game_core::math::{Pose, Vec3};
+    use exact_game_core::{Entity, Owner};
+    let (mut store, mut poses) = (Store::new(8), Instances::default());
+    store.pose_order = Some(|_, pose| pose.translation.x as u64);
+    if seed {
+        store.faults |= 1 << RenderFault::RekeyUnrevised as u32;
+    }
+    for n in 0..3 {
+        let owner = Owner::Entity(Entity {
+            index: n,
+            generation: 0,
+        });
+        let draw = Draw::new(10 * n as u64).ordered_by_pose(true);
+        store.set((None, owner, 0), &draw, &mut poses, false);
+    }
+    let read = |store: &Store| (store.spans(None, &(10..21)), store.revision);
+    store.reorder(None, |_| Pose::IDENTITY, false);
+    let before = read(&store);
+    let moved = Pose {
+        translation: Vec3::new(25.0, 0.0, 0.0),
+        ..Pose::IDENTITY
+    };
+    store.moved(None, 0, &moved, false);
+    store.reorder(None, |_| moved, false);
+    [before, read(&store)]
+}
+
+/// A record its pose moves in its list advances the revision, watched or not:
+/// a kept order holds by the revision, and the spans it drew move with it.
+#[cfg(debug_assertions)]
+#[test]
+fn a_record_moved_in_its_list_advances_the_revision() {
+    let [before, after] = rekeyed(false);
+    assert!(
+        before.0 != after.0 && after.1 > before.1,
+        "{before:?} {after:?}"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_move_that_leaves_the_revision_is_refused() {
+    let [before, after] = rekeyed(true);
+    assert!(
+        before.0 != after.0 && after.1 == before.1,
+        "{before:?} {after:?}"
+    );
+}
+
 /// A release store carries no fault word: its size is what the fields a release
 /// build declares take, laid out largest alignment first with padding only at the
 /// end, so a field added to every release store is seen here at any width.
@@ -154,7 +212,7 @@ fn a_release_store_carries_no_fault_word() {
         + 2 * size_of::<bool>()
         + size_of::<Vec<(Scope, Owner, u32, Option<u32>, bool)>>()
         + size_of::<Option<fn(u64, &Pose) -> u64>>()
-        + size_of::<u64>()
+        + 2 * size_of::<u64>()
         + size_of::<Vec<(u32, Pose)>>()
         + size_of::<KeyMap<ScopeKey, Vec<u32>>>()
         + size_of::<OrderedMap<Key, u32>>()
@@ -165,9 +223,10 @@ fn a_release_store_carries_no_fault_word() {
     assert_eq!(size_of::<Store>(), size);
 }
 
-/// The release store's size where a pointer is eight bytes.
+/// The release store's size where a pointer is eight bytes: with its revision,
+/// which a blended phase's kept order reads.
 #[cfg(all(not(debug_assertions), target_pointer_width = "64"))]
 #[test]
-fn a_release_store_takes_1_120_bytes_where_a_pointer_is_eight() {
-    assert_eq!(std::mem::size_of::<super::Store>(), 1_120);
+fn a_release_store_takes_1_128_bytes_where_a_pointer_is_eight() {
+    assert_eq!(std::mem::size_of::<super::Store>(), 1_128);
 }
