@@ -1,7 +1,7 @@
 check = "cargo test --release -p exact-store-file-host --features observe --test collection -- sync_reading::first_sync_hourly --exact --ignored --nocapture"
 
 gate = false
-hourly_seconds = 499.58
+hourly_seconds = 317.54
 package = "exact-collection"
 paths = ["store/file-host/tests/comparison/vfs.rs"]
 requires = ["test \"$(uname -s)\" = Darwin || test \"$(uname -s)\" = Linux"]

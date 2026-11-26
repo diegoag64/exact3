@@ -95,12 +95,36 @@ fn seeded_first_sync_clock() {
     println!("{error}");
 }
 
+#[test]
+fn first_sync_due_refill_goes_first() {
+    let mut schedule = Schedule::default();
+    assert_eq!(schedule.next(Duration::ZERO).unwrap().input, Input::Demand);
+    assert_eq!(schedule.next(Duration::ZERO).unwrap().input, Input::Edit);
+    let now = Duration::from_millis(750);
+    for at in [250, 500, 750] {
+        assert_eq!(
+            schedule.next(now),
+            Some(Due {
+                input: Input::Demand,
+                at: Duration::from_millis(at),
+            })
+        );
+    }
+    assert_eq!(
+        schedule.next(now),
+        Some(Due {
+            input: Input::Edit,
+            at: Duration::from_millis(500),
+        })
+    );
+}
+
 #[derive(Default)]
 pub(super) struct Schedule([Duration; 2]);
 
 impl Schedule {
     pub(super) fn next(&mut self, now: Duration) -> Option<Due> {
-        let index = usize::from(self.0[1] < self.0[0]);
+        let index = usize::from(self.0[0] > now);
         let at = self.0[index];
         if at > now {
             return None;
@@ -119,5 +143,83 @@ impl Due {
             replied,
             latency: replied - self.at,
         }
+    }
+}
+
+pub(super) fn drive<T>(
+    state: &mut T,
+    now: impl Fn(&T) -> Duration,
+    mut service: impl FnMut(&mut T, Due),
+    mut background: impl FnMut(&mut T) -> bool,
+) -> Duration {
+    let mut schedule = Schedule::default();
+    let mut rested = None;
+    loop {
+        let at = rested.unwrap_or_else(|| now(state));
+        if let Some(due) = schedule.next(at) {
+            service(state, due);
+            rested = None;
+        } else if rested.is_some() {
+            return at;
+        } else if !background(state) {
+            rested = Some(now(state));
+        }
+    }
+}
+
+#[test]
+fn first_sync_checks_the_queue_between_slices() {
+    const SLICE: Duration = Duration::from_millis(8);
+
+    #[derive(Default)]
+    struct Timeline {
+        elapsed: Duration,
+        slices: u32,
+        samples: Vec<Sample>,
+    }
+
+    let measure = |slices, seed| {
+        let mut timeline = Timeline::default();
+        let rest = drive(
+            &mut timeline,
+            |time| time.elapsed,
+            |time, due| time.samples.push(due.reply(time.elapsed, time.elapsed)),
+            |time| {
+                let before = time.elapsed.as_millis();
+                time.slices += 1;
+                time.elapsed += SLICE;
+                if seed && before / 250 != time.elapsed.as_millis() / 250 {
+                    time.slices += 2;
+                    time.elapsed += 2 * SLICE;
+                }
+                time.slices < slices
+            },
+        );
+        verify(&timeline.samples, rest).unwrap();
+        for sample in &timeline.samples {
+            let delayed = sample.issued - sample.due.at;
+            if delayed > SLICE {
+                return Err(format!(
+                    "{:?} due at {} ms started {} ms late, beyond one {} ms slice",
+                    sample.due.input,
+                    sample.due.at.as_millis(),
+                    delayed.as_millis(),
+                    SLICE.as_millis()
+                ));
+            }
+        }
+        Ok((timeline.slices, timeline.samples.len(), rest))
+    };
+
+    for slices in [128, 1_024] {
+        let (ran, inputs, rest) = measure(slices, false).unwrap();
+        assert_eq!((ran, rest), (slices, SLICE * slices));
+        println!("{ran} slices, {inputs} scheduled inputs in {rest:?}");
+        let refusal = measure(slices, true).unwrap_err();
+        assert_eq!(
+            refusal,
+            "Demand due at 250 ms started 22 ms late, beyond one 8 ms slice"
+        );
+        println!("{refusal}");
     }
 }

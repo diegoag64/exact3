@@ -1,5 +1,5 @@
 use super::{
-    sync_clock::{self, Due, Input, Sample, Schedule},
+    sync_clock::{self, Due, Input, Sample},
     sync_data::{archive, retired_row, token, Case, GRANT, RETIRED, VISIBLE},
     sync_reopen::{self, Archive, Ledger},
     sync_store::{SessionStore, StoreTime},
@@ -166,6 +166,9 @@ struct Driver<S> {
     apply: Duration,
     min_packet: usize,
     max_packet: usize,
+    bulk: usize,
+    barrier: Option<Duration>,
+    slice_due: bool,
 }
 
 impl<S: Store> Driver<S> {
@@ -188,10 +191,13 @@ impl<S: Store> Driver<S> {
             apply: Duration::ZERO,
             min_packet: usize::MAX,
             max_packet: 0,
+            bulk: 0,
+            barrier: None,
+            slice_due: false,
         }
     }
 
-    fn fill(&mut self, count: usize, durability: Durability) -> Range<usize> {
+    fn fill(&mut self, count: usize, durability: Durability) {
         let rows = self.case.next(self.ledger.cursor, count);
         assert!(!rows.is_empty());
         let start = Instant::now();
@@ -227,13 +233,13 @@ impl<S: Store> Driver<S> {
             }
         );
         let counts = self.engine.store().take();
-        assert_eq!(counts.commits, 1);
+        assert_eq!((counts.commits, counts.maintenance), (1, 0));
         let packet = 4 + 2 * counts.submitted + counts.submitted_bytes;
         self.min_packet = self.min_packet.min(packet);
         self.max_packet = self.max_packet.max(packet);
         sync_work::page(&mut self.work, counts, rows.len()).unwrap();
-        self.ledger.accept_page(rows.clone());
-        rows
+        self.ledger.accept_page(rows);
+        self.slice_due = true;
     }
 
     fn edit(&mut self) -> Instant {
@@ -260,7 +266,10 @@ impl<S: Store> Driver<S> {
         assert_eq!((ack.seq, ack.durability), (input.seq, Durability::Strict));
         self.ledger.head = ack.seq;
         self.ledger.edit = Some((at, ack.seq, changed));
-        sync_work::point(&mut self.work, self.engine.store().take()).unwrap();
+        let counts = self.engine.store().take();
+        assert_eq!(counts.maintenance, 0);
+        sync_work::point(&mut self.work, counts).unwrap();
+        self.slice_due = true;
         replied
     }
 
@@ -274,12 +283,9 @@ impl<S: Store> Driver<S> {
     }
 
     fn demand(&mut self, due_ms: u128) -> Instant {
-        let visible = if due_ms == 0 {
-            self.fill(VISIBLE, Durability::Relaxed)
-        } else {
-            self.case
-                .target(self.ledger.cursor, (due_ms / 250).is_multiple_of(2))
-        };
+        let visible = self
+            .case
+            .target(self.ledger.cursor, (due_ms / 250).is_multiple_of(2));
         let demand = self.case.demand(visible.clone());
         let previous = self.consumer.answer().unwrap().rows.len();
         let receipt = self
@@ -327,6 +333,51 @@ impl<S: Store> Driver<S> {
             .unwrap();
         presented
     }
+
+    fn maintenance(&mut self) -> bool {
+        let more = self.engine.store().debt();
+        let counts = self.engine.store().take();
+        assert_eq!(counts.maintenance, 1);
+        self.work
+            .record("store maintenance slice", counts, Limit::default())
+            .unwrap();
+        more
+    }
+
+    fn background(&mut self, started: Instant) -> bool {
+        if self.ledger.cursor == self.case.rows && self.barrier.is_none() {
+            self.engine.store().barrier();
+            self.barrier = Some(started.elapsed());
+            let counts = self.engine.store().take();
+            assert_eq!((counts.commits, counts.barriers), (1, 1));
+            self.work
+                .record("strict barrier", counts, Limit::default())
+                .unwrap();
+        } else if self.slice_due {
+            // Keep the next bulk batch behind the owed work. The queue can
+            // still present a demand or attempt a strict edit between slices.
+            self.slice_due = self.maintenance();
+        } else if self.ledger.cursor != self.case.rows {
+            self.bulk += 1;
+            let durability = if self.bulk.is_multiple_of(10) {
+                Durability::Strict
+            } else {
+                Durability::Relaxed
+            };
+            let count = if self.bulk == 2 { 1 } else { self.case.chunk() };
+            self.fill(count, durability);
+        } else {
+            match self.ledger.archive {
+                Archive::Loaded => hole(&mut self.engine, &mut self.ledger, &mut self.work),
+                Archive::Detached(_) => {
+                    reclaim(&mut self.engine, &mut self.ledger, &mut self.work);
+                }
+                Archive::Drained => return self.maintenance(),
+            }
+            self.slice_due = true;
+        }
+        true
+    }
 }
 
 fn present<S: Store>(
@@ -370,73 +421,25 @@ pub(super) fn run<S: Store, Io>(
     let mut driver = Driver::new(case, setup(open()));
     driver.engine.store().observe(&meter);
     let setup_time = driver.engine.store().time();
-    let mut schedule = Schedule::default();
+    driver.engine.store().schedule_maintenance();
     let mut samples = Vec::new();
-    let mut bulk = 1_usize;
-    let mut barrier = None;
-    let mut marked = false;
-    let mut more_reclaim = false;
     let started = Instant::now();
-    // The first batch makes a runway before the first input arrives. Both
-    // inputs are already due, including any time spent waiting for that batch.
-    let first = case.chunk() - VISIBLE - if case.reverse { 1 } else { 2 };
+    // One initial batch gives the first demand a runway. Its time is charged
+    // to the first inputs, and every later fill and slice passes the queue.
+    let first = case.chunk() - if case.reverse { 1 } else { 2 };
     driver.fill(first, Durability::Relaxed);
-    let rest = loop {
-        if let Some(due) = schedule.next(started.elapsed()) {
-            samples.push(driver.service(started, due));
-            continue;
-        }
-        if driver.ledger.cursor != case.rows {
-            bulk += 1;
-            let durability = if bulk.is_multiple_of(10) {
-                Durability::Strict
-            } else {
-                Durability::Relaxed
-            };
-            let count = if bulk == 2 { 1 } else { case.chunk() };
-            driver.fill(count, durability);
-            continue;
-        }
-        if barrier.is_none() {
-            driver.engine.store().barrier();
-            barrier = Some(started.elapsed());
-            let counts = driver.engine.store().take();
-            assert_eq!((counts.commits, counts.barriers), (1, 1));
-            driver
-                .work
-                .record("strict barrier", counts, Limit::default())
-                .unwrap();
-            continue;
-        }
-        if !marked {
-            hole(&mut driver.engine, &mut driver.ledger, &mut driver.work);
-            marked = true;
-            more_reclaim = true;
-            continue;
-        }
-        if more_reclaim {
-            more_reclaim = reclaim(&mut driver.engine, &mut driver.ledger, &mut driver.work);
-            continue;
-        }
-        let no_debt = !driver.engine.store().debt();
-        assert!(!driver.engine.reclaim().unwrap());
-        if no_debt {
-            driver.engine.maintain().unwrap();
-        }
-        let replied = started.elapsed();
-        driver
-            .work
-            .record("rest probe", driver.engine.store().take(), Limit::default())
-            .unwrap();
-        if no_debt {
-            // Include anything that became due while the last probe was busy.
-            if let Some(due) = schedule.next(replied) {
-                samples.push(driver.service(started, due));
-            } else {
-                break replied;
-            }
-        }
-    };
+    driver.bulk = 1;
+    let rest = sync_clock::drive(
+        &mut driver,
+        |_| started.elapsed(),
+        |driver, due| samples.push(driver.service(started, due)),
+        |driver| {
+            let before = driver.work.maintenance;
+            let more = driver.background(started);
+            assert!(driver.work.maintenance - before <= 1);
+            more
+        },
+    );
     sync_clock::verify(&samples, rest).unwrap();
     driver.work.through_rest(entry_bytes(case));
     assert!(driver.min_packet <= 4_096 && driver.max_packet > 4_096);
@@ -450,9 +453,9 @@ pub(super) fn run<S: Store, Io>(
     let input_bytes = (0..case.rows).map(|at| case.body_bytes(at)).sum();
     Run {
         work: driver.work,
-        bulk,
+        bulk: driver.bulk,
         samples,
-        barrier: barrier.unwrap(),
+        barrier: driver.barrier.unwrap(),
         rest,
         apply: driver.apply,
         source: driver.source,

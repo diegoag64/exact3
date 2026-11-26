@@ -12,6 +12,7 @@ pub(super) struct SessionStore<S> {
     store: RefCell<FaultStore<Counted<S>>>,
     time: Cell<StoreTime>,
     page_reads_before_abort: Cell<Option<usize>>,
+    maintenance_on_queue: Cell<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -26,6 +27,7 @@ impl<S> SessionStore<S> {
             store: RefCell::new(FaultStore::new(Counted::new(store))),
             time: Cell::default(),
             page_reads_before_abort: Cell::default(),
+            maintenance_on_queue: Cell::default(),
         }
     }
 
@@ -53,6 +55,10 @@ impl<S> SessionStore<S> {
         let store = self.store.borrow();
         store.inner().publication_attempt();
         store.inner().receipt(bytes);
+    }
+
+    pub fn schedule_maintenance(&self) {
+        self.maintenance_on_queue.set(true);
     }
 }
 
@@ -114,6 +120,10 @@ impl<S: Store> Store for SessionStore<S> {
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
+        if self.maintenance_on_queue.get() {
+            // The collection facade leaves slices to the queue, like the web carrier.
+            return Ok(false);
+        }
         let start = Instant::now();
         let reply = self.store.get_mut().maintain();
         self.time.get_mut().maintenance += start.elapsed();
