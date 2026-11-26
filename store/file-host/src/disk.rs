@@ -422,7 +422,12 @@ impl FileLayer for Disk {
     fn write(&mut self, n: u32, at: u64, b: &[u8]) -> Result<(), FileError> {
         match self {
             Self::One(d) => d.write(n, at, b),
-            Self::Two(v) => v.borrow_mut().write(n, at, b),
+            Self::Two(v) => {
+                let mut volume = v.borrow_mut();
+                // Seal the preceding strict group only after this write passed admission.
+                volume.seal().map_err(file_error)?;
+                volume.write(n, at, b)
+            }
         }
     }
     fn truncate(&mut self, n: u32, len: u64) -> Result<(), FileError> {

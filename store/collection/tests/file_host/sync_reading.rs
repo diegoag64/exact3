@@ -1,12 +1,13 @@
 use super::{
     sync_clock::Input,
     sync_data::Case,
+    sync_meter::{Calls, Metered},
     sync_run::{self, Run},
 };
 use exact_store_api::{
     Batch, Durability, Operation, Range, Refusal, Space, Store, StoreDirectory, Value,
 };
-use exact_store_file_host::{Directory, Handle, Io as FileIo};
+use exact_store_file_host::{Directory, Handle, NativeDirectory};
 use exact_store_sqlite::{Sqlite, SqliteDirectory};
 use std::{
     cell::{Cell, RefCell},
@@ -139,7 +140,7 @@ fn seed_checkpoint(db: &rusqlite::Connection, sql: &str) {
     assert_eq!(busy, 0, "seed checkpoint was busy");
 }
 
-fn sqlite(case: Case, chunk: usize, dir: &Path, seed: Option<&str>) -> (Run<FileIo>, SqliteCalls) {
+fn sqlite(case: Case, chunk: usize, dir: &Path, seed: Option<&str>) -> (Run<Calls>, SqliteCalls) {
     let meter = vfs::Meter::new();
     let calls = RefCell::new(SqliteCalls::default());
     let measuring = Cell::new(false);
@@ -154,23 +155,28 @@ fn sqlite(case: Case, chunk: usize, dir: &Path, seed: Option<&str>) -> (Run<File
         .unwrap();
         (name, db)
     });
+    let io = |_: &MeasuredSqlite<'_>| meter.take();
     let result = sync_run::run_with_chunk(
         case,
         chunk,
         || {
             let store = SqliteDirectory::open_exclusive(dir, 1).unwrap();
             meter.take_wal_work();
-            MeasuredSqlite {
-                store,
-                meter: &meter,
-                calls: &calls,
-                measuring: &measuring,
-                seed: seed.as_ref().map(|(name, db)| (*name, db)),
-            }
+            Metered::new(
+                MeasuredSqlite {
+                    store,
+                    meter: &meter,
+                    calls: &calls,
+                    measuring: &measuring,
+                    seed: seed.as_ref().map(|(name, db)| (*name, db)),
+                },
+                &io,
+                false,
+            )
         },
-        |_| {
+        |store| {
             measuring.set(!measuring.get());
-            meter.take()
+            store.take()
         },
     );
     (result, calls.into_inner())
@@ -316,19 +322,50 @@ fn percentiles(mut samples: Vec<Duration>) -> [f64; 4] {
     ]
 }
 
-fn report(case: Case, backend: &str, pass: &str, run: Run<FileIo>) {
-    let label = case.label();
+fn report(case: Case, backend: &str, pass: &str, chunk: usize, run: Run<Calls>) {
+    let mut label = case.label();
+    if chunk != case.chunk() {
+        label.push_str(&format!("-p{chunk}"));
+    }
     let work = &run.work;
     println!(
         "TOTAL,{label},{backend},{pass},{:.6},{:.6},{:.2},{:.5},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6}",
         ms(run.barrier), ms(run.rest), case.rows as f64 / run.rest.as_secs_f64(),
-        run.io.write_bytes as f64 / run.input_bytes as f64,
-        run.input_bytes, run.live_bytes, run.io.write_bytes, run.io.read_calls, run.io.read_bytes,
+        run.io.total.write_bytes as f64 / run.input_bytes as f64,
+        run.input_bytes, run.live_bytes, run.io.total.write_bytes, run.io.total.read_calls, run.io.total.read_bytes,
         run.min_packet, run.max_packet, run.bulk,
         work.actual.seeks, work.limit.seeks, work.actual.returned, work.limit.returned,
         work.actual.submitted, work.limit.submitted,
         work.commits, work.barriers, work.maintenance, work.receipts,
         ms(run.source), ms(run.apply), ms(run.store.commit), ms(run.store.maintenance),
+    );
+    if backend == "native" {
+        println!(
+            "PAGE,{label},{backend},{pass},{},{},{},{}",
+            run.bulk, run.io.page_barriers, run.io.page_renames, run.io.page_directory_syncs
+        );
+    }
+    let longest = run.io.longest;
+    let io = longest.io;
+    println!(
+        "CALL,{label},{backend},{pass},{},{:.6},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        longest.name,
+        ms(longest.elapsed),
+        io.read_calls,
+        io.read_bytes,
+        io.write_calls,
+        io.write_bytes,
+        io.sync_calls,
+        io.renames,
+        io.directory_syncs,
+        run.io.total.sync_calls,
+        run.io.total.renames,
+        run.io.total.directory_syncs,
+        run.io.total.maintenance_slices,
+        run.max_record,
+        run.held_pages,
+        run.most_slices,
+        run.slice_bound
     );
     println!(
         "POINT,{label},{backend},{pass},{},{},{}",
@@ -363,30 +400,43 @@ fn report(case: Case, backend: &str, pass: &str, run: Run<FileIo>) {
 #[ignore = "launched in a fresh process by first_sync_readings"]
 fn first_sync_reading_child() {
     let case = std::env::var(CASE).expect("run first_sync_readings to select a reading");
-    let [backend, rows, shape, keys, direction, pass]: [&str; 6] =
-        case.split(',').collect::<Vec<_>>().try_into().unwrap();
+    let fields: Vec<_> = case.split(',').collect();
+    let ([backend, rows, shape, keys, direction, pass], page) = fields.split_at(6) else {
+        panic!("expected backend, rows, shape, key order, direction and pass")
+    };
+    let (backend, pass) = (*backend, *pass);
     let case = Case {
         rows: rows.parse().unwrap(),
         mixed: shape.parse().unwrap(),
         scattered: keys.parse().unwrap(),
         reverse: direction.parse().unwrap(),
     };
+    let default_chunk = if backend == "sqlite-narrow" {
+        narrow_chunk(case)
+    } else {
+        case.chunk()
+    };
+    let chunk = page.first().map_or(default_chunk, |n| n.parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let run = match backend {
         "files" => {
             let directory = Directory::default();
-            sync_run::run(
+            sync_run::run_queued(
                 case,
-                || directory.open(dir.path(), 1).unwrap(),
-                Handle::take_io,
+                chunk,
+                || {
+                    Metered::new(
+                        directory.open(dir.path(), 1).unwrap(),
+                        &Handle::take_io,
+                        false,
+                    )
+                },
+                Metered::take,
+                None,
             )
         }
+        "native" => native(case, chunk, false),
         "sqlite" | "sqlite-narrow" => {
-            let chunk = if backend == "sqlite" {
-                case.chunk()
-            } else {
-                narrow_chunk(case)
-            };
             let (result, calls) = sqlite(case, chunk, dir.path(), None);
             let SqliteCalls {
                 largest: (name, elapsed, largest),
@@ -400,11 +450,93 @@ fn first_sync_reading_child() {
             let n = maintenance.len();
             let [_, _, p99, max] = percentiles(maintenance);
             println!("SQLITE,{},{pass},{name},{:.6},{},{:.6},{:.6},{n},{p99:.6},{max:.6},{peak_wal},{commit_checkpoints},{max_units},{:.6},{:.6}", case.label(), ms(elapsed), largest.checkpoints, ms(largest.wal_sync), ms(largest.database_sync), ms(wal_sync), ms(database_sync));
-            result
+            Ok(result)
         }
         _ => panic!("unknown first sync backend {backend}"),
     };
-    report(case, backend, pass, run);
+    let run = match run {
+        Ok(run) => run,
+        Err(busy) => {
+            let bound = exact_store_web::Options::default().replay_bytes as usize;
+            assert!(
+                backend == "native" && case.mixed && chunk == case.chunk() && busy.record > bound,
+                "page within the reading's replay budget did not reach rest: {busy:?}"
+            );
+            println!(
+                "BLOCKED,{},{backend},{pass},{chunk},{},{},{},{},{},{bound}",
+                case.label(),
+                busy.cursor,
+                busy.page_rows,
+                busy.packet,
+                busy.record,
+                busy.slices
+            );
+            return;
+        }
+    };
+    if chunk == 240 && case.mixed {
+        assert!(
+            run.max_record + 4096 + 32 <= exact_store_web::Options::default().replay_bytes as usize
+        );
+    }
+    report(case, backend, pass, chunk, run);
+}
+
+fn native(
+    case: Case,
+    chunk: usize,
+    count_engine: bool,
+) -> Result<Run<Calls>, sync_run::BusyAtRest> {
+    let dir = tempfile::tempdir().unwrap();
+    let directory = NativeDirectory::new(1, Default::default());
+    drop(directory.create(dir.path(), 1, 1).unwrap());
+    sync_run::run_queued(
+        case,
+        chunk,
+        || {
+            let store = Metered::new(
+                directory.open(dir.path(), 1).unwrap(),
+                &Handle::take_io,
+                true,
+            );
+            if count_engine {
+                return store.count_engine_slices();
+            }
+            store
+        },
+        Metered::take,
+        Some(sync_run::NativeWorker {
+            held: |s: &Metered<Handle>, bytes| s.inner.commit_held(bytes),
+            accepted_page: Metered::accepted_page,
+            slice_bound: |s| s.inner.held_slice_bound(),
+        }),
+    )
+}
+
+#[test]
+#[ignore = "count every engine slice of three native fills on real files"]
+fn counted_native_first_sync() {
+    for (rows, mixed, chunk) in [
+        (3_000, true, 240),
+        (8_000, false, 1_000),
+        (24_000, true, 240),
+    ] {
+        let case = Case {
+            rows,
+            mixed,
+            scattered: true,
+            reverse: false,
+        };
+        let run = native(case, chunk, true).unwrap();
+        assert!(run.held_pages > 0 && run.most_slices > 0);
+        assert!(run.most_slices <= run.slice_bound);
+        let outside = run.io.total.maintenance_slices - run.work.maintenance as u64;
+        assert_eq!(outside, 0);
+        println!(
+            "{rows} rows, {} held pages, {outside} commit slices, {} worker slices, at most {} per held page (bound {}), rest {:?}",
+            run.held_pages, run.work.maintenance, run.most_slices, run.slice_bound, run.rest
+        );
+    }
 }
 
 fn peak_bytes(report: &str) -> Option<u64> {
@@ -423,10 +555,10 @@ fn peak_bytes(report: &str) -> Option<u64> {
     }
 }
 
-fn read(case: Case, backend: &str, pass: usize) -> Result<(), String> {
+fn read(case: Case, backend: &str, pass: usize, chunk: usize) -> Result<(), String> {
     let label = case.label();
     let selection = format!(
-        "{backend},{},{},{},{},{pass}",
+        "{backend},{},{},{},{},{pass},{chunk}",
         case.rows, case.mixed, case.scattered, case.reverse
     );
     let flag = if cfg!(target_os = "macos") {
@@ -457,14 +589,19 @@ fn read(case: Case, backend: &str, pass: usize) -> Result<(), String> {
     let rss = peak_bytes(&stderr).ok_or_else(|| format!("no peak resident memory: {stderr}"))?;
     for line in stdout.lines().filter(|line| {
         line.starts_with("TOTAL,")
+            || line.starts_with("BLOCKED,")
+            || line.starts_with("SQLITE,")
+            || line.starts_with("CALL,")
+            || line.starts_with("PAGE,")
             || line.starts_with("POINT,")
             || line.starts_with("LATENCY,")
             || line.starts_with("SAMPLE,")
-            || line.starts_with("SQLITE,")
     }) {
         println!("{line}");
     }
-    assert!(stdout.lines().any(|line| line.starts_with("TOTAL,")));
+    assert!(stdout
+        .lines()
+        .any(|line| line.starts_with("TOTAL,") || line.starts_with("BLOCKED,")));
     println!("RSS,{label},{backend},{pass},{rss}");
     Ok(())
 }
@@ -473,9 +610,9 @@ fn readings(sizes: &[(usize, bool)], passes: usize) {
     let mut failures = Vec::new();
     for pass in 0..passes {
         let order = if pass % 2 == 0 {
-            ["files", "sqlite"]
+            ["files", "sqlite", "native"]
         } else {
-            ["sqlite", "files"]
+            ["native", "sqlite", "files"]
         };
         for &(rows, mixed) in sizes {
             for scattered in [false, true] {
@@ -486,10 +623,12 @@ fn readings(sizes: &[(usize, bool)], passes: usize) {
                         scattered,
                         reverse,
                     };
-                    for backend in order {
-                        if let Err(error) = read(case, backend, pass + 1) {
-                            eprintln!("{error}");
-                            failures.push(error);
+                    for chunk in std::iter::once(case.chunk()).chain(mixed.then_some(240)) {
+                        for backend in order {
+                            if let Err(error) = read(case, backend, pass + 1, chunk) {
+                                eprintln!("{error}");
+                                failures.push(error);
+                            }
                         }
                     }
                 }
@@ -515,6 +654,7 @@ fn first_sync_hourly() {
         ],
         1,
     );
+    counted_native_first_sync();
     first_sync_sqlite_checkpoint_law();
     first_sync_sqlite_cut_before_checkpoint();
 }

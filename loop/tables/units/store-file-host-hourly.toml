@@ -8,7 +8,7 @@ paths = ["store/file-host", "store/conformance", "store/collection", "store/coll
 
 package = "exact-store-file-host"
 
-reason = "The Unix trial compares the numbered native files with modeled recovery, runs 200 byte-store schedules and collection work laws, and checks 1,000 killed writers."
+reason = "The Unix trial compares the numbered native files with modeled recovery, runs 200 byte-store schedules, checks collection work and a paced fill of 512,000 native rows, and checks 1,000 killed writers."
 
 builds = "Both commands compile the native file host and its tests into the declared build directory."
 exclusive = ["build-directory"]

@@ -8,10 +8,10 @@ autotests = false
 autoexamples = false
 
 [features]
-observe = []
+observe = ["exact-store-web/observe"]
 powercut-native = ["powercut"]
 powercut = ["dep:exact-store-reader"]
-profile-reads = ["observe", "exact-store-web/observe", "rustix/mm", "rustix/param"]
+profile-reads = ["observe", "rustix/mm", "rustix/param"]
 size-probe = []
 file-size = ["size-probe"]
 sqlite-size = ["size-probe", "dep:exact-store-sqlite"]

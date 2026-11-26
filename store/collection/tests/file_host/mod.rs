@@ -19,6 +19,8 @@ mod sync_clock;
 mod sync_data;
 mod sync_interrupt;
 #[cfg(feature = "observe")]
+mod sync_meter;
+#[cfg(feature = "observe")]
 mod sync_reading;
 mod sync_reopen;
 mod sync_run;

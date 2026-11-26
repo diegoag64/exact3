@@ -10,6 +10,7 @@ use exact_collection::Engine;
 use exact_collection_api::*;
 use exact_store_api::Store;
 use std::{
+    collections::VecDeque,
     ops::Range,
     time::{Duration, Instant},
 };
@@ -153,11 +154,38 @@ pub(super) struct Run<Io> {
     pub live_bytes: usize,
     pub min_packet: usize,
     pub max_packet: usize,
+    pub max_record: usize,
+    pub held_pages: usize,
+    pub most_slices: usize,
+    pub slice_bound: usize,
+}
+
+#[derive(Debug)]
+pub(super) struct BusyAtRest {
+    pub cursor: usize,
+    pub page_rows: usize,
+    pub packet: usize,
+    pub record: usize,
+    pub slices: usize,
+}
+
+pub(super) struct NativeWorker<S> {
+    pub held: fn(&S, usize) -> bool,
+    pub accepted_page: fn(&S),
+    pub slice_bound: fn(&S) -> u64,
+}
+
+struct PageOffer {
+    rows: Range<usize>,
+    input: Batch,
+    capture: u64,
+    slices: usize,
+    bound: usize,
+    last_offer: Option<usize>,
 }
 
 struct Driver<S> {
     case: Case,
-    chunk: usize,
     engine: Session<S>,
     ledger: Ledger,
     consumer: Consumer,
@@ -170,10 +198,28 @@ struct Driver<S> {
     bulk: usize,
     barrier: Option<Duration>,
     slice_due: bool,
+    chunk: usize,
+    worker: Option<NativeWorker<S>>,
+    page: Option<PageOffer>,
+    edits: VecDeque<(Due, Duration)>,
+    refills: VecDeque<Due>,
+    edit_bytes: usize,
+    samples: Vec<Sample>,
+    max_record: usize,
+    held_pages: usize,
+    most_slices: usize,
+    slice_bound: usize,
+    idle: bool,
+    blocked: Option<BusyAtRest>,
 }
 
 impl<S: Store> Driver<S> {
-    fn new(case: Case, chunk: usize, mut engine: Session<S>) -> Self {
+    fn new(
+        case: Case,
+        mut engine: Session<S>,
+        chunk: usize,
+        worker: Option<NativeWorker<S>>,
+    ) -> Self {
         let demand = demand(Anchor::Start);
         let receipt = engine.open_for(GRANT, demand.clone()).unwrap();
         let lease = receipt.lease;
@@ -183,7 +229,6 @@ impl<S: Store> Driver<S> {
         engine.store().take();
         Self {
             case,
-            chunk,
             engine,
             ledger: Ledger::default(),
             consumer,
@@ -196,6 +241,19 @@ impl<S: Store> Driver<S> {
             bulk: 0,
             barrier: None,
             slice_due: false,
+            chunk,
+            worker,
+            page: None,
+            edits: VecDeque::new(),
+            refills: VecDeque::new(),
+            edit_bytes: 0,
+            samples: Vec::new(),
+            max_record: 0,
+            held_pages: 0,
+            most_slices: 0,
+            slice_bound: 0,
+            idle: false,
+            blocked: None,
         }
     }
 
@@ -223,10 +281,75 @@ impl<S: Store> Driver<S> {
                 },
             )
             .unwrap();
+        self.page = Some(PageOffer {
+            rows,
+            input,
+            capture: self.ledger.head,
+            slices: 0,
+            bound: 0,
+            last_offer: None,
+        });
+        self.offer();
+    }
+
+    fn held(&self, bytes: usize) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|worker| self.engine.store().observe(|s| (worker.held)(s, bytes)))
+    }
+
+    fn offer(&mut self) {
+        let mut page = self.page.take().unwrap();
+        assert!(
+            page.last_offer.is_none_or(|last| page.slices > last),
+            "bulk was offered twice without a slice"
+        );
+        // A person's edit may have advanced the source. The page and its ticket
+        // still describe the same fetch and keep the original conflict stamp.
+        page.input.seq = self.ledger.head + 1;
         let start = Instant::now();
-        let ack = accepted(self.engine.source_grant(GRANT).apply(&input));
+        let reply = self.engine.source_grant(GRANT).apply(&page.input);
         self.apply += start.elapsed();
-        assert_eq!((ack.seq, ack.durability), (input.seq, durability));
+        let counts = self.engine.store().take();
+        let packet = 4 + 2 * counts.submitted + counts.submitted_bytes;
+        self.max_record = self.max_record.max(32 + counts.submitted_bytes);
+        self.min_packet = self.min_packet.min(packet);
+        self.max_packet = self.max_packet.max(packet);
+        assert_eq!((counts.commits, counts.maintenance), (1, 0));
+        sync_work::page(&mut self.work, counts, page.rows.len()).unwrap();
+        if reply == ApplyReply::Refused(Refusal::Busy) && self.worker.is_some() {
+            if self.idle && page.last_offer.is_some() {
+                self.blocked = Some(BusyAtRest {
+                    cursor: self.ledger.cursor,
+                    page_rows: page.rows.len(),
+                    packet,
+                    record: 32 + counts.submitted_bytes,
+                    slices: page.slices,
+                });
+                return;
+            }
+            if page.last_offer.is_none() {
+                self.held_pages += 1;
+                let worker = self.worker.as_ref().unwrap();
+                page.bound = self
+                    .engine
+                    .store()
+                    .observe(worker.slice_bound)
+                    .try_into()
+                    .unwrap();
+                self.slice_bound = self.slice_bound.max(page.bound);
+            }
+            page.last_offer = Some(page.slices);
+            self.page = Some(page);
+            return;
+        }
+        self.idle = false;
+        let ack = accepted(reply);
+        assert_eq!(
+            (ack.seq, ack.durability),
+            (page.input.seq, page.input.durability)
+        );
+        let rows = page.rows;
         assert_eq!(
             ack.counts,
             Counts {
@@ -234,17 +357,15 @@ impl<S: Store> Driver<S> {
                 ..Counts::default()
             }
         );
-        let counts = self.engine.store().take();
-        assert_eq!((counts.commits, counts.maintenance), (1, 0));
-        let packet = 4 + 2 * counts.submitted + counts.submitted_bytes;
-        self.min_packet = self.min_packet.min(packet);
-        self.max_packet = self.max_packet.max(packet);
-        sync_work::page(&mut self.work, counts, rows.len()).unwrap();
-        self.ledger.accept_page(rows);
+        if let Some(worker) = &self.worker {
+            self.engine.store().observe(worker.accepted_page);
+        }
+        self.ledger.accept_captured(rows, page.capture);
+        self.most_slices = self.most_slices.max(page.slices);
         self.slice_due = true;
     }
 
-    fn edit(&mut self) -> Instant {
+    fn edit(&mut self) -> Option<Instant> {
         let at = if self.case.reverse {
             self.case.rows - 1
         } else {
@@ -257,6 +378,13 @@ impl<S: Store> Driver<S> {
         );
         let ack = self.engine.source_grant(GRANT).apply(&input);
         let replied = Instant::now();
+        let counts = self.engine.store().take();
+        self.edit_bytes = 4 + 2 * counts.submitted + counts.submitted_bytes;
+        sync_work::point(&mut self.work, counts).unwrap();
+        if ack == ApplyReply::Refused(Refusal::Busy) && self.worker.is_some() {
+            assert!(!self.idle, "edit still busy after maintenance reached rest");
+            return None;
+        }
         let ack = accepted(ack);
         assert_eq!(
             ack.counts,
@@ -268,20 +396,43 @@ impl<S: Store> Driver<S> {
         assert_eq!((ack.seq, ack.durability), (input.seq, Durability::Strict));
         self.ledger.head = ack.seq;
         self.ledger.edit = Some((at, ack.seq, changed));
-        let counts = self.engine.store().take();
         assert_eq!(counts.maintenance, 0);
-        sync_work::point(&mut self.work, counts).unwrap();
+        self.idle = false;
         self.slice_due = true;
-        replied
+        Some(replied)
     }
 
-    fn service(&mut self, start: Instant, due: Due) -> Sample {
+    fn service(&mut self, start: Instant, due: Due) {
+        if self.blocked.is_some() {
+            return;
+        }
         let issued = start.elapsed();
-        let reply = match due.input {
-            Input::Edit => self.edit(),
-            Input::Demand => self.demand(due.at.as_millis()),
-        };
-        due.reply(issued, reply.duration_since(start))
+        match due.input {
+            Input::Demand => {
+                self.refills.push_back(due);
+                if self.ledger.cursor > 0 {
+                    self.refill(start);
+                }
+            }
+            Input::Edit => {
+                if self.ledger.cursor > 0 && self.edits.is_empty() {
+                    if let Some(reply) = self.edit() {
+                        self.samples
+                            .push(due.reply(issued, reply.duration_since(start)));
+                        return;
+                    }
+                }
+                self.edits.push_back((due, issued));
+            }
+        }
+    }
+
+    fn refill(&mut self, start: Instant) {
+        let due = self.refills.pop_front().unwrap();
+        let issued = start.elapsed();
+        let reply = self.demand(due.at.as_millis());
+        self.samples
+            .push(due.reply(issued, reply.duration_since(start)));
     }
 
     fn demand(&mut self, due_ms: u128) -> Instant {
@@ -338,6 +489,15 @@ impl<S: Store> Driver<S> {
 
     fn maintenance(&mut self) -> bool {
         let more = self.engine.store().debt();
+        self.idle = !more;
+        if let Some(page) = &mut self.page {
+            page.slices += 1;
+            assert!(
+                page.slices <= page.bound,
+                "bulk exceeded {} slices",
+                page.bound
+            );
+        }
         let counts = self.engine.store().take();
         assert_eq!(counts.maintenance, 1);
         self.work
@@ -347,7 +507,28 @@ impl<S: Store> Driver<S> {
     }
 
     fn background(&mut self, started: Instant) -> bool {
-        if self.ledger.cursor == self.case.rows && self.barrier.is_none() {
+        if self.blocked.is_some() {
+            return false;
+        }
+        if self.ledger.cursor > 0 && !self.refills.is_empty() {
+            self.refill(started);
+        } else if let Some(&(due, issued)) = self.edits.front().filter(|_| self.ledger.cursor > 0) {
+            if !self.held(self.edit_bytes) {
+                if let Some(reply) = self.edit() {
+                    self.samples
+                        .push(due.reply(issued, reply.duration_since(started)));
+                    self.edits.pop_front();
+                    return true;
+                }
+            }
+            self.maintenance();
+        } else if let Some(page) = &self.page {
+            if page.last_offer == Some(page.slices) || self.held(0) {
+                self.maintenance();
+            } else {
+                self.offer();
+            }
+        } else if self.ledger.cursor == self.case.rows && self.barrier.is_none() && !self.held(4) {
             self.engine.store().barrier();
             self.barrier = Some(started.elapsed());
             let counts = self.engine.store().take();
@@ -355,10 +536,13 @@ impl<S: Store> Driver<S> {
             self.work
                 .record("strict barrier", counts, Limit::default())
                 .unwrap();
-        } else if self.slice_due {
+        } else if self.slice_due || (self.ledger.cursor == self.case.rows && self.barrier.is_none())
+        {
             // Keep the next bulk batch behind the owed work. The queue can
             // still present a demand or attempt a strict edit between slices.
-            self.slice_due = self.maintenance();
+            let more = self.maintenance();
+            self.slice_due =
+                more && (self.worker.is_none() || self.ledger.cursor == self.case.rows);
         } else if self.ledger.cursor != self.case.rows {
             self.bulk += 1;
             let durability = if self.bulk.is_multiple_of(10) {
@@ -367,6 +551,7 @@ impl<S: Store> Driver<S> {
                 Durability::Relaxed
             };
             let count = if self.bulk == 2 { 1 } else { self.chunk };
+            self.idle = false;
             self.fill(count, durability);
         } else {
             match self.ledger.archive {
@@ -429,21 +614,40 @@ pub(super) fn run_with_chunk<S: Store, Io>(
     open: impl Fn() -> S,
     meter: impl Fn(&S) -> Io,
 ) -> Run<Io> {
-    let mut driver = Driver::new(case, chunk, setup(open()));
+    run_queued(case, chunk, open, meter, None).unwrap_or_else(|busy| {
+        panic!("page at row {} still busy at rest: {} rows, {} request bytes, {} record bytes, {} slices",
+            busy.cursor, busy.page_rows, busy.packet, busy.record, busy.slices)
+    })
+}
+
+pub(super) fn run_queued<S: Store, Io>(
+    case: Case,
+    chunk: usize,
+    open: impl Fn() -> S,
+    meter: impl Fn(&S) -> Io,
+    worker: Option<NativeWorker<S>>,
+) -> Result<Run<Io>, BusyAtRest> {
+    let mut driver = Driver::new(case, setup(open()), chunk, worker);
     driver.engine.store().observe(&meter);
     let setup_time = driver.engine.store().time();
     driver.engine.store().schedule_maintenance();
-    let mut samples = Vec::new();
     let started = Instant::now();
     // One initial batch gives the first demand a runway. Its time is charged
     // to the first inputs, and every later fill and slice passes the queue.
-    let first = chunk.max(VISIBLE + 2) - if case.reverse { 1 } else { 2 };
+    let runway = chunk.max(VISIBLE + 2);
+    // The following one-row page must land on a 100-byte body in either direction.
+    let runway = if case.mixed {
+        runway - runway % 2
+    } else {
+        runway
+    };
+    let first = runway - if case.reverse { 1 } else { 2 };
     driver.fill(first, Durability::Relaxed);
     driver.bulk = 1;
     let rest = sync_clock::drive(
         &mut driver,
         |_| started.elapsed(),
-        |driver, due| samples.push(driver.service(started, due)),
+        |driver, due| driver.service(started, due),
         |driver| {
             let before = driver.work.maintenance;
             let more = driver.background(started);
@@ -451,6 +655,10 @@ pub(super) fn run_with_chunk<S: Store, Io>(
             more
         },
     );
+    if let Some(blocked) = driver.blocked {
+        return Err(blocked);
+    }
+    let samples = driver.samples;
     sync_clock::verify(&samples, rest).unwrap();
     driver.work.through_rest(entry_bytes(case));
     assert!(driver.min_packet <= 4_096 && driver.max_packet > 4_096);
@@ -462,7 +670,7 @@ pub(super) fn run_with_chunk<S: Store, Io>(
     assert_eq!(cursor, case.rows);
     let live_bytes = sync_reopen::verify(&reopened, case, &driver.ledger);
     let input_bytes = (0..case.rows).map(|at| case.body_bytes(at)).sum();
-    Run {
+    Ok(Run {
         work: driver.work,
         bulk: driver.bulk,
         samples,
@@ -479,7 +687,11 @@ pub(super) fn run_with_chunk<S: Store, Io>(
         live_bytes,
         min_packet: driver.min_packet,
         max_packet: driver.max_packet,
-    }
+        max_record: driver.max_record,
+        held_pages: driver.held_pages,
+        most_slices: driver.most_slices,
+        slice_bound: driver.slice_bound,
+    })
 }
 
 #[test]
@@ -505,6 +717,11 @@ fn first_sync_controls() {
             |_| (),
         );
         for (backend, result) in [("files", files), ("sqlite", sqlite)] {
+            assert!(result.max_record > 0);
+            assert_eq!(
+                (result.held_pages, result.most_slices, result.slice_bound),
+                (0, 0, 0)
+            );
             println!(
                 "{} {backend}: {:?} / {:?} seeks, returns, writes in {:?} (barrier {:?}), {} bulk, {} inputs, {}/{} input/live bytes, packets {}–{} bytes, source {:?}, apply {:?}, commit {:?}, maintenance {:?}, io {:?}",
                 case.label(), result.work.actual, result.work.limit, result.rest, result.barrier, result.bulk,

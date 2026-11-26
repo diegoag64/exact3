@@ -5,4 +5,4 @@ hourly_seconds = 490
 package = "exact-collection"
 paths = ["store/file-host/tests/comparison/vfs.rs"]
 requires = ["test \"$(uname -s)\" = Darwin || test \"$(uname -s)\" = Linux"]
-reason = "Both native stores run first sync beside scheduled input. SQLite also counts checkpoints per call and recovers a cut before checkpointing."
+reason = "Format 1, format 2 and SQLite run first sync beside scheduled input. Format 2 bounds slices per held page. SQLite counts checkpoints per call and recovers a cut before checkpointing."

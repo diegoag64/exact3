@@ -125,3 +125,7 @@ fn strict_and_relaxed_io_do_not_walk_retained_rows() {
 }
 
 mod native;
+
+#[cfg(feature = "observe")]
+#[path = "native/pace.rs"]
+mod pace;

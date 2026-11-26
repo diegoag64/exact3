@@ -8,6 +8,8 @@ mod debt;
 mod disk;
 #[cfg(test)]
 mod fault;
+#[cfg(test)]
+mod held_tests;
 
 // The browser's accounting unit is also the file format's tear unit.
 mod pool {
@@ -32,6 +34,7 @@ pub struct Io {
     pub sync_calls: u64,
     pub renames: u64,
     pub directory_syncs: u64,
+    pub maintenance_slices: u64,
 }
 
 struct Locked(Disk);
@@ -74,7 +77,11 @@ impl Directory {
     }
 
     fn engine(&self, disk: &Disk) -> Result<WebDirectory<Locked>, Refusal> {
-        WebDirectory::with_options(Locked(disk.clone()), self.options)
+        let engine = WebDirectory::with_options(Locked(disk.clone()), self.options)?;
+        Ok(match disk {
+            Disk::One(_) => engine,
+            Disk::Two(_) => engine.with_commit_slice_limit(0),
+        })
     }
 
     fn open_disk(&self, disk: Disk, dir: &Path, epoch: Epoch) -> Result<Handle, Refusal> {
@@ -92,7 +99,8 @@ impl Directory {
             .open_read(dir, epoch, Some(manifests))
             .map_err(|error| error.refusal)?;
         let mut debt = Debt::default();
-        debt.open(store.written(), disk.held());
+        let size = disk.held();
+        debt.open(store.written(), size);
         // The worker serves no file request on open. The first maintenance or
         // accepted commit supplies one; an unserved request keeps idle work alive.
         Ok(Handle {
@@ -101,6 +109,10 @@ impl Directory {
             debt: RefCell::new(debt),
             options: self.options,
             host_failure: None,
+            #[cfg(any(test, feature = "observe"))]
+            slices: Default::default(),
+            #[cfg(any(test, feature = "observe"))]
+            peak_size: size,
         })
     }
 }
@@ -136,12 +148,50 @@ pub struct Handle {
     debt: RefCell<Debt>,
     options: Options,
     host_failure: Option<Refusal>,
+    #[cfg(any(test, feature = "observe"))]
+    slices: std::cell::Cell<u64>,
+    #[cfg(any(test, feature = "observe"))]
+    peak_size: u64,
 }
 
 impl Handle {
     #[cfg(any(test, feature = "observe"))]
     pub fn take_io(&self) -> Io {
-        self.disk.take_io()
+        let mut io = self.disk.take_io();
+        io.maintenance_slices = self.slices.replace(0);
+        io
+    }
+
+    /// Whether a native commit with this many request bytes must wait for another
+    /// maintenance call. Pass zero to check the full debt after a replay-bound refusal.
+    pub fn commit_held(&self, request_bytes: usize) -> bool {
+        matches!(self.disk, Disk::Two(_)) && self.debt.borrow().state(request_bytes) == 1
+    }
+
+    #[cfg(any(test, feature = "observe"))]
+    pub fn pace(&self) -> exact_store_web::Pace {
+        self.store.written()
+    }
+
+    /// Slice budget for a held page in the default first-sync workload. One
+    /// extent of charged arrivals and one refused flush are paid at the
+    /// highest rate since open, with one final call for each figure.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn held_slice_bound(&self) -> u64 {
+        let charge = u128::from(debt::rate(self.peak_size))
+            * (u128::from(self.options.backpressure_bytes) + u128::from(debt::THIRD));
+        (charge.div_ceil(pool::UNIT as u128) + 2)
+            .try_into()
+            .unwrap_or(u64::MAX)
+    }
+
+    fn charge_size(&mut self) -> u64 {
+        let size = self.disk.held();
+        #[cfg(any(test, feature = "observe"))]
+        {
+            self.peak_size = self.peak_size.max(size);
+        }
+        size
     }
 
     fn waiting(&mut self, bytes: usize) -> Result<(), Refusal> {
@@ -149,6 +199,18 @@ impl Handle {
             self.maintain()?;
         }
         Ok(())
+    }
+
+    fn try_commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
+        let answer = self.store.commit(batch, durability);
+        if answer == Err(Refusal::Busy) {
+            let pace = self.store.written();
+            let size = self.charge_size();
+            self.debt
+                .get_mut()
+                .refuse(pace, size, share(batch, &self.options));
+        }
+        answer
     }
 
     fn seal_pending(&mut self) -> Result<(), Refusal> {
@@ -186,40 +248,36 @@ impl Store for Handle {
 
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
         self.host_status()?;
-        if let Disk::Two(v) = &self.disk {
-            v.borrow().admit(batch, durability)?;
-        }
-        self.seal_pending()?;
-        // The worker's light-commit threshold charges a count and two lengths per edit.
+        // The worker charges a count and two lengths per edit in the request.
         let bytes = 4 + batch
             .entries()
             .map(|(key, value)| 8 + key.len() + value.map_or(0, <[u8]>::len))
             .sum::<usize>();
-        // The browser admits one retry after a busy answer and the work it owes.
-        for attempt in 0..2 {
+        if let Disk::Two(v) = &self.disk {
+            if self.commit_held(bytes) {
+                return Err(Refusal::Busy);
+            }
+            v.borrow().admit(batch, durability)?;
+            self.try_commit(batch, durability)?;
+        } else {
             self.waiting(bytes)?;
-            match self.store.commit(batch, durability) {
-                Ok(()) => break,
-                Err(Refusal::Busy) if attempt == 0 => {
-                    let pace = self.store.written();
-                    self.debt
-                        .get_mut()
-                        .refuse(pace, self.disk.held(), share(batch, &self.options));
-                    if self.debt.get_mut().state(0) != 1 {
-                        return Err(Refusal::Busy);
-                    }
-                    self.waiting(0)?;
+            if let Err(error) = self.try_commit(batch, durability) {
+                if error != Refusal::Busy || self.debt.get_mut().state(0) != 1 {
+                    return Err(error);
                 }
-                Err(error) => return Err(error),
+                // The browser admits one retry after a busy answer and its debt.
+                self.waiting(0)?;
+                self.store.commit(batch, durability)?;
             }
         }
         if let Err(e) = self.disk.head() {
             self.host_failure = Some(e.clone());
             return Err(e);
         }
+        let size = self.charge_size();
         self.debt
             .get_mut()
-            .charge(self.store.written(), self.disk.held(), bytes);
+            .charge(self.store.written(), size, bytes);
         // Native publication and the trailing floor belong to the worker's next step.
         if matches!(self.disk, Disk::Two(_)) {
             return Ok(());
@@ -242,6 +300,10 @@ impl Store for Handle {
     fn maintain(&mut self) -> Result<bool, Refusal> {
         self.host_status()?;
         self.seal_pending()?;
+        #[cfg(any(test, feature = "observe"))]
+        {
+            self.slices.update(|n| n + 1);
+        }
         let more = self.store.maintain();
         let served = if more.is_ok() {
             self.disk.serve(&self.store)

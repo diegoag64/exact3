@@ -36,11 +36,12 @@ impl Default for Ledger {
 
 impl Ledger {
     pub fn accept_page(&mut self, rows: ops::Range<usize>) {
+        self.accept_captured(rows, self.head);
+    }
+
+    pub fn accept_captured(&mut self, rows: ops::Range<usize>, stamp: u64) {
         self.cursor += rows.len();
-        assert!(self
-            .pages
-            .insert(rows.start, (rows.end, self.head))
-            .is_none());
+        assert!(self.pages.insert(rows.start, (rows.end, stamp)).is_none());
         self.head += 1;
     }
 

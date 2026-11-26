@@ -1,0 +1,190 @@
+//! Real store calls between setup and rest, including the I/O of the longest call.
+use exact_store_api::{Batch, Durability, Range, Refusal, Space, Store, Value};
+use exact_store_file_host::Io;
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Call {
+    pub name: &'static str,
+    pub elapsed: Duration,
+    pub io: Io,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Calls {
+    pub total: Io,
+    pub longest: Call,
+    pub page_barriers: u64,
+    pub page_renames: u64,
+    pub page_directory_syncs: u64,
+}
+
+pub(super) struct Metered<'a, S> {
+    pub inner: S,
+    meter: &'a dyn Fn(&S) -> Io,
+    native: bool,
+    calls: Cell<Calls>,
+    last_commit: Cell<Io>,
+    count_engine: bool,
+}
+
+impl<'a, S> Metered<'a, S> {
+    pub fn new(inner: S, meter: &'a dyn Fn(&S) -> Io, native: bool) -> Self {
+        meter(&inner);
+        Self {
+            inner,
+            meter,
+            native,
+            calls: Cell::default(),
+            last_commit: Cell::default(),
+            count_engine: false,
+        }
+    }
+
+    pub fn count_engine_slices(mut self) -> Self {
+        self.count_engine = true;
+        self
+    }
+
+    fn begin_slices(&self) {
+        if self.count_engine {
+            exact_store_web::observe::write::start(|_, _| {});
+        }
+    }
+
+    fn end_slices(&self, expected: u64) {
+        if self.count_engine {
+            use exact_store_web::observe::write::{finish, Cause};
+            let reading = finish();
+            assert_eq!(
+                reading.work[Cause::InlineSlice as usize].calls,
+                0,
+                "engine ran an inline maintenance slice"
+            );
+            assert_eq!(
+                reading.work[Cause::Slice as usize].calls,
+                expected,
+                "engine ran maintenance inside the wrong call"
+            );
+        }
+    }
+
+    pub fn accepted_page(&self) {
+        let io = self.last_commit.take();
+        let mut calls = self.calls.get();
+        calls.page_barriers += io.sync_calls;
+        calls.page_renames += io.renames;
+        calls.page_directory_syncs += io.directory_syncs;
+        self.calls.set(calls);
+    }
+
+    pub fn take(&self) -> Calls {
+        self.calls.take()
+    }
+
+    fn record(&self, name: &'static str, elapsed: Duration) {
+        let io = (self.meter)(&self.inner);
+        if self.native {
+            assert_eq!(
+                io.maintenance_slices,
+                u64::from(name == "maintain"),
+                "{name} ran maintenance outside its slice"
+            );
+            if name == "held" {
+                assert_eq!(
+                    (
+                        io.write_bytes,
+                        io.sync_calls,
+                        io.renames,
+                        io.directory_syncs
+                    ),
+                    (0, 0, 0, 0),
+                    "held commit changed files"
+                );
+            }
+        }
+        if matches!(name, "strict" | "relaxed") {
+            self.last_commit.set(io);
+        }
+        let mut calls = self.calls.get();
+        let Io {
+            read_calls,
+            read_bytes,
+            write_calls,
+            write_bytes,
+            sync_calls,
+            renames,
+            directory_syncs,
+            maintenance_slices,
+        } = io;
+        calls.total.read_calls += read_calls;
+        calls.total.read_bytes += read_bytes;
+        calls.total.write_calls += write_calls;
+        calls.total.write_bytes += write_bytes;
+        calls.total.sync_calls += sync_calls;
+        calls.total.renames += renames;
+        calls.total.directory_syncs += directory_syncs;
+        calls.total.maintenance_slices += maintenance_slices;
+        if elapsed > calls.longest.elapsed {
+            calls.longest = Call { name, elapsed, io };
+        }
+        self.calls.set(calls);
+    }
+}
+
+impl<S: Store> Store for Metered<'_, S> {
+    fn get(&self, key: &[u8]) -> Result<Option<Value>, Refusal> {
+        let start = Instant::now();
+        let reply = self.inner.get(key);
+        self.record("get", start.elapsed());
+        reply
+    }
+    fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
+        let start = Instant::now();
+        let reply = self.inner.get_many(keys);
+        self.record("get_many", start.elapsed());
+        reply
+    }
+    fn range(
+        &self,
+        range: Range<'_>,
+        visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> Result<(), Refusal> {
+        let start = Instant::now();
+        let reply = self.inner.range(range, visit);
+        self.record("range", start.elapsed());
+        reply
+    }
+    fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
+        let start = Instant::now();
+        self.begin_slices();
+        let reply = self.inner.commit(batch, durability);
+        self.end_slices(0);
+        let elapsed = start.elapsed();
+        let name = match (&reply, durability, batch.entries().next()) {
+            (Err(Refusal::Busy), _, _) => "held",
+            (_, Durability::Strict, None) => "barrier",
+            (_, Durability::Strict, _) => "strict",
+            (_, Durability::Relaxed, _) => "relaxed",
+        };
+        self.record(name, elapsed);
+        reply
+    }
+    fn maintain(&mut self) -> Result<bool, Refusal> {
+        let start = Instant::now();
+        self.begin_slices();
+        let reply = self.inner.maintain();
+        self.end_slices(1);
+        self.record("maintain", start.elapsed());
+        reply
+    }
+    fn space(&self) -> Result<Space, Refusal> {
+        let start = Instant::now();
+        let reply = self.inner.space();
+        self.record("space", start.elapsed());
+        reply
+    }
+}
