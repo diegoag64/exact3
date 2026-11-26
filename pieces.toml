@@ -2196,3 +2196,18 @@ seeded = "cargo test -p exact-collection-host --test seeds"
 interface = "store/collection-host/src/queue.rs"
 ceiling = 750
 grow = [[162, "Forward page capture and coverage, schedule view reads, and deliver engine receipts and size refusals under the owning grant."]]
+
+[[piece]]
+path = "store/file-host"
+exception = "trial"
+reason = "Test-only comparison of the web store on numbered native files with the native SQLite store."
+
+[[piece]]
+path = "store/conformance/tests/file_host"
+exception = "trial"
+reason = "The file-host leg runs the existing conformance inputs at an exclusive native lease."
+
+[[piece]]
+path = "store/collection/tests/file_host"
+exception = "trial"
+reason = "The file-host leg checks and measures the collection engine on a real native filesystem."

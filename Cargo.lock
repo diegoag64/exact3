@@ -1547,6 +1547,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-store-file-host"
+version = "0.1.0"
+dependencies = [
+ "exact-collection",
+ "exact-collection-api",
+ "exact-store-api",
+ "exact-store-conformance",
+ "exact-store-faults",
+ "exact-store-files",
+ "exact-store-memory",
+ "exact-store-reader",
+ "exact-store-sqlite",
+ "exact-store-web",
+ "rusqlite",
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
 name = "exact-store-files"
 version = "0.1.0"
 

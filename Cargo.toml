@@ -87,6 +87,7 @@ members = [
     "store/collection-host",
     "store/conformance",
     "store/faults",
+    "store/file-host",
     "store/files",
     "store/memory",
     "store/reader",

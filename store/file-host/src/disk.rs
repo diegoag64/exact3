@@ -1,0 +1,320 @@
+use exact_store_api::Refusal;
+use exact_store_files::{FileInventory, FileLayer, FileNumber, FileRequests, Refusal as FileError};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions, TryLockError},
+    io,
+    os::unix::fs::FileExt,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+struct Numbered {
+    file: File,
+    len: u64,
+}
+
+struct Volume {
+    dir: PathBuf,
+    lease: File,
+    numbers: BTreeMap<FileNumber, Numbered>,
+    held: u64,
+    #[cfg(any(test, feature = "observe"))]
+    io: crate::Io,
+    #[cfg(test)]
+    fault: Option<crate::fault::Fault>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Disk(Rc<RefCell<Volume>>);
+
+impl Disk {
+    pub fn open(dir: &Path) -> Result<Self, Refusal> {
+        fs::create_dir_all(dir).map_err(host_error)?;
+        // Keep the lease inode across destroy so all processes lock the same object.
+        let lease = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(".writer"))
+            .map_err(host_error)?;
+        match lease.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(Refusal::Busy),
+            Err(TryLockError::Error(error)) => return Err(host_error(error)),
+        }
+        let mut numbers = BTreeMap::new();
+        let mut held = 0;
+        for entry in fs::read_dir(dir).map_err(host_error)? {
+            let entry = entry.map_err(host_error)?;
+            let name = entry.file_name();
+            let Some(number) = name
+                .to_str()
+                .and_then(|name| name.parse::<FileNumber>().ok())
+            else {
+                continue;
+            };
+            if name != number.to_string().as_str()
+                || !entry.file_type().map_err(host_error)?.is_file()
+            {
+                return Err(Refusal::HostFailure(
+                    "numbered store files must be regular files with canonical names".into(),
+                ));
+            }
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(entry.path())
+                .map_err(host_error)?;
+            let len = file.metadata().map_err(host_error)?.len();
+            held += len;
+            numbers.insert(number, Numbered { file, len });
+        }
+        Ok(Self(Rc::new(RefCell::new(Volume {
+            dir: dir.to_path_buf(),
+            lease,
+            numbers,
+            held,
+            #[cfg(any(test, feature = "observe"))]
+            io: crate::Io::default(),
+            #[cfg(test)]
+            fault: None,
+        }))))
+    }
+
+    pub fn create(&self, number: FileNumber) -> Result<(), Refusal> {
+        let mut volume = self.0.borrow_mut();
+        if volume.numbers.contains_key(&number) {
+            return Ok(());
+        }
+        let file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(volume.dir.join(number.to_string()))
+            .map_err(host_error)?;
+        #[cfg(test)]
+        if let Some(fault) = &volume.fault {
+            fault.create(number);
+        }
+        volume.numbers.insert(number, Numbered { file, len: 0 });
+        Ok(())
+    }
+
+    pub fn remove(&self, number: FileNumber) -> Result<(), Refusal> {
+        let mut volume = self.0.borrow_mut();
+        if let Some(numbered) = volume.numbers.get(&number) {
+            fs::remove_file(volume.dir.join(number.to_string())).map_err(host_error)?;
+            #[cfg(test)]
+            if let Some(fault) = &volume.fault {
+                fault.remove(number);
+            }
+            volume.held -= numbered.len;
+            volume.numbers.remove(&number);
+        }
+        Ok(())
+    }
+
+    pub fn serve(&self, requests: &impl FileRequests) -> Result<bool, Refusal> {
+        let (remove, create) = self.pending(requests);
+        if let Some(number) = remove {
+            self.remove(number)?;
+        } else if let Some(number) = create {
+            self.create(number)?;
+        }
+        let (remove, create) = self.pending(requests);
+        Ok(remove.is_some() || create.is_some())
+    }
+
+    fn pending(&self, requests: &impl FileRequests) -> (Option<FileNumber>, Option<FileNumber>) {
+        let volume = self.0.borrow();
+        let has = |number: &FileNumber| volume.numbers.contains_key(number);
+        (
+            requests.finished().iter().copied().find(has),
+            requests
+                .needed()
+                .iter()
+                .copied()
+                .find(|number| !has(number)),
+        )
+    }
+
+    pub fn held(&self) -> u64 {
+        self.0.borrow().held
+    }
+
+    pub fn available(&self) -> io::Result<u64> {
+        let volume = self.0.borrow();
+        let stat = rustix::fs::fstatvfs(&volume.lease)?;
+        Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+    }
+
+    #[cfg(any(test, feature = "observe"))]
+    pub fn take_io(&self) -> crate::Io {
+        std::mem::take(&mut self.0.borrow_mut().io)
+    }
+
+    #[cfg(test)]
+    pub fn fault(&self, fault: crate::fault::Fault) {
+        self.0.borrow_mut().fault = Some(fault);
+    }
+}
+
+impl Volume {
+    fn file(&self, number: FileNumber) -> Result<&File, FileError> {
+        self.numbers
+            .get(&number)
+            .map(|number| &number.file)
+            .ok_or(FileError::NotFound)
+    }
+
+    fn length(&mut self, number: FileNumber, len: u64) {
+        let file = self
+            .numbers
+            .get_mut(&number)
+            .expect("length of an open file");
+        self.held = self.held - file.len + len;
+        file.len = len;
+    }
+}
+
+impl FileInventory for Disk {
+    fn present(&self) -> Vec<FileNumber> {
+        self.0.borrow().numbers.keys().copied().collect()
+    }
+}
+
+impl FileLayer for Disk {
+    fn len(&mut self, file: FileNumber) -> Result<u64, FileError> {
+        let volume = self.0.borrow();
+        #[cfg(test)]
+        if let Some(fault) = &volume.fault {
+            fault.step(crate::fault::Call::Len, |files| files.len(file).map(drop));
+        }
+        Ok(volume.file(file)?.metadata().map_err(file_error)?.len())
+    }
+
+    fn read(&mut self, file: FileNumber, at: u64, out: &mut [u8]) -> Result<(), FileError> {
+        let volume = self.0.borrow_mut();
+        #[cfg(any(test, feature = "observe"))]
+        let mut volume = volume;
+        #[cfg(test)]
+        if let Some(fault) = &volume.fault {
+            if let Some(error) =
+                fault.step(crate::fault::Call::Read, |files| files.read(file, at, out))
+            {
+                let prefix = out.len() / 2;
+                let _ = volume
+                    .file(file)?
+                    .read_at(&mut out[..prefix], at)
+                    .map_err(file_error)?;
+                return Err(error);
+            }
+        }
+        let mut read = 0;
+        while read < out.len() {
+            let result = volume
+                .file(file)?
+                .read_at(&mut out[read..], at + read as u64);
+            #[cfg(any(test, feature = "observe"))]
+            {
+                volume.io.read_calls += 1;
+                volume.io.read_bytes += result.as_ref().copied().unwrap_or(0) as u64;
+            }
+            match result {
+                Ok(0) => return Err(FileError::ShortRead),
+                Ok(bytes) => read += bytes,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(file_error(error)),
+            }
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, file: FileNumber, at: u64, bytes: &[u8]) -> Result<(), FileError> {
+        let mut volume = self.0.borrow_mut();
+        #[cfg(test)]
+        let (bytes, refusal) = volume
+            .fault
+            .as_ref()
+            .map_or((bytes, None), |fault| fault.write(file, at, bytes));
+        let mut written = 0;
+        while written < bytes.len() {
+            let result = volume
+                .file(file)?
+                .write_at(&bytes[written..], at + written as u64);
+            #[cfg(any(test, feature = "observe"))]
+            {
+                volume.io.write_calls += 1;
+                volume.io.write_bytes += result.as_ref().copied().unwrap_or(0) as u64;
+            }
+            match result {
+                Ok(0) => return Err(file_error(io::ErrorKind::WriteZero.into())),
+                Ok(count) => {
+                    written += count;
+                    let len = volume.numbers[&file].len.max(at + written as u64);
+                    volume.length(file, len);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(file_error(error)),
+            }
+        }
+        #[cfg(test)]
+        if let Some(error) = refusal {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn truncate(&mut self, file: FileNumber, len: u64) -> Result<(), FileError> {
+        let mut volume = self.0.borrow_mut();
+        #[cfg(test)]
+        if let Some(error) = volume.fault.as_ref().and_then(|fault| {
+            fault.step(crate::fault::Call::Truncate, |files| {
+                files.truncate(file, len)
+            })
+        }) {
+            return Err(error);
+        }
+        volume.file(file)?.set_len(len).map_err(file_error)?;
+        volume.length(file, len);
+        Ok(())
+    }
+
+    fn flush(&mut self, file: FileNumber) -> Result<(), FileError> {
+        let volume = self.0.borrow_mut();
+        #[cfg(any(test, feature = "observe"))]
+        let mut volume = volume;
+        #[cfg(test)]
+        if let Some(error) = volume
+            .fault
+            .as_ref()
+            .and_then(|fault| fault.step(crate::fault::Call::Flush, |files| files.flush(file)))
+        {
+            return Err(error);
+        }
+        #[cfg(any(test, feature = "observe"))]
+        {
+            volume.io.sync_calls += 1;
+        }
+        volume.file(file)?.sync_all().map_err(file_error)
+    }
+}
+
+fn file_error(error: io::Error) -> FileError {
+    match error.kind() {
+        io::ErrorKind::NotFound => FileError::NotFound,
+        io::ErrorKind::UnexpectedEof => FileError::ShortRead,
+        io::ErrorKind::StorageFull => FileError::NoSpace,
+        _ => FileError::Host(error.to_string()),
+    }
+}
+
+pub(crate) fn host_error(error: io::Error) -> Refusal {
+    match error.kind() {
+        io::ErrorKind::StorageFull => Refusal::Full,
+        _ => Refusal::HostFailure(error.to_string()),
+    }
+}

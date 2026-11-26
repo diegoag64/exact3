@@ -1,0 +1,63 @@
+[package]
+name = "exact-store-file-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+autoexamples = false
+
+[features]
+observe = []
+size-probe = []
+file-size = ["size-probe"]
+sqlite-size = ["size-probe", "dep:exact-store-sqlite"]
+system-size = ["size-probe", "dep:rusqlite"]
+
+[target.'cfg(unix)'.dependencies]
+exact-store-api = { path = "../api" }
+exact-store-files = { path = "../files" }
+exact-store-web = { path = "../web" }
+exact-store-sqlite = { path = "../sqlite", optional = true }
+rustix = { version = "1", features = ["fs"] }
+rusqlite = { version = "0.41.1", optional = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+exact-collection = { path = "../collection" }
+exact-collection-api = { path = "../collection-api" }
+exact-store-conformance = { path = "../conformance" }
+exact-store-faults = { path = "../faults" }
+exact-store-memory = { path = "../memory" }
+exact-store-reader = { path = "../reader" }
+exact-store-sqlite = { path = "../sqlite" }
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+tempfile = "3"
+
+[[test]]
+name = "files"
+path = "tests/files.rs"
+
+[[test]]
+name = "conformance"
+path = "../conformance/tests/file_host/mod.rs"
+
+[[test]]
+name = "process"
+path = "tests/process.rs"
+
+[[test]]
+name = "collection"
+path = "../collection/tests/file_host/mod.rs"
+
+[[test]]
+name = "comparison"
+path = "tests/comparison/main.rs"
+harness = false
+required-features = ["observe"]
+
+[[bin]]
+name = "exact-file-host-size"
+path = "examples/size.rs"
+required-features = ["size-probe"]
+test = false
+bench = false
