@@ -12,7 +12,12 @@ impl Game for Empty {
 fn check(mode: u8, seed: bool) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
         let mut s = Sim::new::<Empty>(0, 0, Identity::default()).unwrap();
-        s.trace_fault = if seed { mode } else { 0 };
+        #[cfg(debug_assertions)]
+        {
+            s.trace_fault = if seed { mode } else { 0 };
+        }
+        #[cfg(not(debug_assertions))]
+        assert!(!seed);
         let press = |t| InputEvent {
             at: Tick(t),
             player: Player(0),
@@ -32,8 +37,23 @@ fn check(mode: u8, seed: bool) -> bool {
         if mode == 6 {
             drop(recording);
             let _next = s.record_inputs();
-            s.restore(&pressed).unwrap();
-            assert!(s.inputs_queued(0).unwrap().is_empty());
+            s.step(1);
+            s.set_args(2u32);
+            let state = |s: &Sim| {
+                (
+                    s.tick(),
+                    s.hash(),
+                    s.save(),
+                    s.world().revision(),
+                    s.input_cursor(),
+                )
+            };
+            let before = state(&s);
+            assert!(matches!(
+                s.restore(&pressed),
+                Err(Refused::RestoreOtherRecording)
+            ));
+            assert_eq!(state(&s), before);
             return;
         }
         if mode == 5 {
@@ -61,9 +81,15 @@ fn check(mode: u8, seed: bool) -> bool {
     .is_ok()
 }
 #[test]
+fn queued_logs_preserve_their_recording_and_restore_cursor() {
+    for mode in 1..=6 {
+        assert!(check(mode, false), "trace mode {mode} failed");
+    }
+}
+#[cfg(debug_assertions)]
+#[test]
 fn queued_log_seeds_follow_the_same_acceptance_path() {
     for mode in 1..=6 {
-        assert!(check(mode, false));
         assert!(!check(mode, true), "trace seed {mode} escaped");
     }
 }

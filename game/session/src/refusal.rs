@@ -129,6 +129,7 @@ refusals! { pub(crate),
     load_duplicate_resource(id: u64) = "E0167": "the save's header names resource {id:#018x} twice; write each resource once";
     load_content_section(id: u64) = "E0168": "the content resource {id:#018x} has a non-empty value section; write its digest in the header and leave its section empty";
     load_unknown_capability(name: String) = "E0155": "the save holds state of the capability `{name}`, which this game does not register";
+    load_duplicate_capability(name: String) = "E0176": "the save names capability `{name}` twice; write each capability once";
     load_unknown_storage(id: u64, storage: u8) = "E0156": "{id:#018x} is stored in form {storage}, which this build does not read";
     load_mismatch(what: &'static str, saved: u32, current: u32) = "E0157": "the save's {what} is {saved}; the game registers {current}";
     load_links(index: u32, generation: u32, rule: Refusal) = "E0158": "the save's parent relation is broken at {index}v{generation}: {rule}; a save this engine wrote holds no such row";
@@ -139,6 +140,7 @@ refusals! { pub(crate),
     refused_input_before_now(at: u64, now: u64) = "E0161": "an input for tick {at} cannot be admitted at tick {now}: stamp it with a tick that has not run";
     refused_restore_confirmed(checkpoint: u64, confirmed: u64) = "E0162": "a checkpoint at tick {checkpoint} is at or before the confirmed tick {confirmed}: what left the world then cannot be taken back; open the checkpoint as a new history";
     refused_restore_other() = "E0163": "the checkpoint belongs to another history: `open` it, or restore the simulation it was taken from";
+    refused_restore_recording() = "E0175": "the checkpoint belongs to another recording: finish or drop the recording first, or restore a checkpoint taken during it";
     refused_confirm_ahead(through: u64, now: u64) = "E0164": "tick {through} has not run (the next is {now}), so it cannot be confirmed";
     refused_delivery_other() = "E0165": "the delivery was made for another history: make one with `Delivery::new` for this simulation's lifetime";
     refused_arguments(error: Refusal) = "E0166": "an event of arguments does not decode as the game's `Args` ({error}): queue the bytes `data::encode` gives for a value of that type, or call `set_args`";
@@ -202,6 +204,7 @@ pub(crate) fn load_error(error: LoadError) -> Refusal { match error {
     LoadError::DuplicateResource { id } => load_duplicate_resource(id),
     LoadError::ContentSection { id } => load_content_section(id),
     LoadError::UnknownCapability { name } => load_unknown_capability(name),
+    LoadError::DuplicateCapability { name } => load_duplicate_capability(name),
     LoadError::UnknownStorage { id, storage } => load_unknown_storage(id, storage),
     LoadError::ResourceClass { id, name, saved_content } => match saved_content { true => load_saved_content(id, name), false => load_saved_resource(id, name) },
     LoadError::Mismatch { what, saved, current } => load_mismatch(what, saved, current),
@@ -217,6 +220,7 @@ pub(crate) fn refused_error(error: Refused) -> Refusal { match error {
     Refused::InputBeforeNow { at, now } => refused_input_before_now(at.0, now.0),
     Refused::RestoreConfirmed { checkpoint, confirmed } => refused_restore_confirmed(checkpoint.0, confirmed.0),
     Refused::RestoreOtherHistory => refused_restore_other(),
+    Refused::RestoreOtherRecording => refused_restore_recording(),
     Refused::ConfirmAhead { through, now } => refused_confirm_ahead(through.0, now.0),
     Refused::DeliveryOtherHistory => refused_delivery_other(),
     Refused::Arguments(e) => refused_arguments(decode_error(e)),

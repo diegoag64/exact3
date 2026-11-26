@@ -11,6 +11,10 @@
 
 #![forbid(unsafe_code)]
 
+/// The canonical source bytes a world may hold across active and pending content.
+/// Each digest counts once; scene bundles share this ceiling with the input door.
+pub const CONTENT_BYTES: usize = 1 << 28;
+
 mod about;
 mod codec;
 mod fixed;

@@ -189,9 +189,27 @@ fn encode_fields(fields: &[Field], w: &mut Writer) {
 
 fn decode_fields(r: &mut Reader, depth: u32) -> Result<Vec<Field>, DecodeError> {
     let mut out = Vec::new();
+    let mut low = 0u64;
+    let mut tags = crate::KeySet::new();
     for _ in 0..r.count()? {
+        let at = r.position();
+        let tag = r.u32()?;
+        let unique = if tag < 64 {
+            let mask = 1u64 << tag;
+            let unique = low & mask == 0;
+            low |= mask;
+            unique
+        } else {
+            tags.insert(tag)
+        };
+        if !unique {
+            return Err(DecodeError::Invalid {
+                at,
+                what: "unique field tags; give each field its own tag",
+            });
+        }
         out.push(Field {
-            tag: r.u32()?,
+            tag,
             name: "",
             shape: Shape::within(r, depth)?,
             default: None,
@@ -659,7 +677,14 @@ impl Conv<'_, '_> {
 }
 
 /// The holes, sorted by path, whose step at `depth` is `step`.
-fn within<'h, 'p>(holes: &'h [Hole<'p>], depth: usize, step: u32) -> &'h [Hole<'p>] {
+fn within<'h, 'p, const HOLES: bool>(
+    holes: &'h [Hole<'p>],
+    depth: usize,
+    step: u32,
+) -> &'h [Hole<'p>] {
+    if !HOLES {
+        return &[];
+    }
     let lo = holes.partition_point(|h| h.0[depth] < step);
     &holes[lo..lo + holes[lo..].partition_point(|h| h.0[depth] == step)]
 }
@@ -679,6 +704,7 @@ impl Shape {
     /// (`Conv::count`). The work is the value's bytes, and at each place holes
     /// are under, two searches of them: zero-width items that hold no hole are
     /// walked once, whatever their count.
+    #[inline]
     pub fn convert<'s>(
         &self,
         now: &'s Shape,
@@ -693,7 +719,11 @@ impl Shape {
             met: 0,
             hollow,
         };
-        self.conv::<true>(now, r, holes, 0, c, placed)
+        if holes.is_empty() {
+            self.conv::<true, false>(now, r, holes, 0, c, placed)
+        } else {
+            self.conv::<true, true>(now, r, holes, 0, c, placed)
+        }
     }
 
     /// Finds holes in this build's own layout without linking schema conversion.
@@ -713,10 +743,10 @@ impl Shape {
             met: 0,
             hollow,
         };
-        self.conv::<false>(self, r, holes, 0, c, placed)
+        self.conv::<false, true>(self, r, holes, 0, c, placed)
     }
 
-    fn conv<'s, const EVOLVE: bool>(
+    fn conv<'s, const EVOLVE: bool, const HOLES: bool>(
         &self,
         now: &'s Shape,
         r: &mut Reader,
@@ -732,7 +762,7 @@ impl Shape {
             at: start,
             what: "a hole at a place the value has",
         };
-        if let Some(&(_, hole)) = holes.first().filter(|h| h.0.len() == depth) {
+        if let Some(&(_, hole)) = holes.first().filter(|h| HOLES && h.0.len() == depth) {
             if holes.len() > 1 {
                 return Err(misplaced);
             }
@@ -740,7 +770,7 @@ impl Shape {
                 Bytes::Write(w) => w.as_bytes().len(),
                 Bytes::Locate => start,
                 Bytes::Filled => {
-                    now.conv::<EVOLVE>(now, r, &[], depth, c, placed)?;
+                    now.conv::<EVOLVE, HOLES>(now, r, &[], depth, c, placed)?;
                     start
                 }
             };
@@ -757,9 +787,9 @@ impl Shape {
         }
         let mut under = 0;
         let mut item = |old: &Shape, new: &'s Shape, step: u32, r: &mut Reader, c: &mut Conv| {
-            let here = within(holes, depth, step);
+            let here = within::<HOLES>(holes, depth, step);
             under += here.len();
-            old.conv::<EVOLVE>(new, r, here, depth + 1, c, placed)
+            old.conv::<EVOLVE, HOLES>(new, r, here, depth + 1, c, placed)
         };
         match (self, now) {
             (Shape::Option(a), Shape::Option(b)) => {
@@ -782,6 +812,10 @@ impl Shape {
                 }
                 if a.least().max(b.least()) > 0 || r.fault() == CodecFault::CountUnbounded {
                     (0..n).try_for_each(|i| item(a, b, i, r, c))?;
+                } else if !HOLES {
+                    if n > 0 {
+                        item(a, b, 0, r, c)?;
+                    }
                 } else {
                     // Items of no width that hold no hole are alike: one is walked.
                     let held = holes.iter().map(|h| h.0[depth]).take_while(|i| *i < n);
@@ -793,7 +827,9 @@ impl Shape {
                 }
             }
             (Shape::Record(a), Shape::Record(b)) if a.id == b.id => {
-                under = fields::<EVOLVE>(a.id, &a.fields, &b.fields, r, holes, depth, c, placed)?;
+                under = fields::<EVOLVE, HOLES>(
+                    a.id, &a.fields, &b.fields, r, holes, depth, c, placed,
+                )?;
             }
             (Shape::Enum(a), Shape::Enum(b)) if a.id == b.id => {
                 let v = Self::variant(a, r)?;
@@ -804,7 +840,16 @@ impl Shape {
                     c.write(&tag.to_le_bytes());
                 }
                 let ty = variant_id(ty, tag);
-                under = fields::<EVOLVE>(ty, &v.fields, &found.fields, r, holes, depth, c, placed)?;
+                under = fields::<EVOLVE, HOLES>(
+                    ty,
+                    &v.fields,
+                    &found.fields,
+                    r,
+                    holes,
+                    depth,
+                    c,
+                    placed,
+                )?;
             }
             (a, b) if a == b && LEAVES.contains(a) => {
                 a.skip(r)?;
@@ -824,7 +869,7 @@ impl Shape {
 /// A record's or a variant's fields, read in the order `old` wrote them and
 /// written in `now`'s; the holes under them, counted.
 #[allow(clippy::too_many_arguments)]
-fn fields<'s, const EVOLVE: bool>(
+fn fields<'s, const EVOLVE: bool, const HOLES: bool>(
     ty: u64,
     old: &[Field],
     now: &'s [Field],
@@ -837,10 +882,10 @@ fn fields<'s, const EVOLVE: bool>(
     if !EVOLVE {
         let mut under = 0;
         for f in now {
-            let here = within(holes, depth, f.tag);
+            let here = within::<HOLES>(holes, depth, f.tag);
             under += here.len();
             f.shape
-                .conv::<false>(&f.shape, r, here, depth + 1, c, placed)?;
+                .conv::<false, HOLES>(&f.shape, r, here, depth + 1, c, placed)?;
         }
         return Ok(under);
     }
@@ -855,10 +900,10 @@ fn fields<'s, const EVOLVE: bool>(
         for (i, f) in now.iter().enumerate() {
             match next.next_if(|(_, t)| **t == i) {
                 Some((o, _)) => {
-                    let here = within(holes, depth, f.tag);
+                    let here = within::<HOLES>(holes, depth, f.tag);
                     under += here.len();
                     o.shape
-                        .conv::<EVOLVE>(&f.shape, r, here, depth + 1, c, placed)?;
+                        .conv::<EVOLVE, HOLES>(&f.shape, r, here, depth + 1, c, placed)?;
                 }
                 None => c.absent(ty, f)?,
             }
@@ -872,7 +917,7 @@ fn fields<'s, const EVOLVE: bool>(
     let mut parts = Vec::with_capacity(old.len());
     for (o, t) in old.iter().zip(&to) {
         let (mut w, mut p) = (Writer::new(), Vec::new());
-        let here = within(holes, depth, o.tag);
+        let here = within::<HOLES>(holes, depth, o.tag);
         under += here.len();
         let sub = &mut Conv {
             bytes: &mut Bytes::Write(&mut w),
@@ -880,7 +925,7 @@ fn fields<'s, const EVOLVE: bool>(
             hollow: c.hollow,
         };
         o.shape
-            .conv::<EVOLVE>(&now[*t].shape, r, here, depth + 1, sub, &mut p)?;
+            .conv::<EVOLVE, HOLES>(&now[*t].shape, r, here, depth + 1, sub, &mut p)?;
         (c.met, c.hollow) = (sub.met, sub.hollow);
         parts.push((*t, w, p));
     }
@@ -892,10 +937,12 @@ fn fields<'s, const EVOLVE: bool>(
             Some((_, w, p)) => {
                 let base = out.as_bytes().len();
                 out.raw(w.as_bytes());
-                placed.extend(p.iter().map(|h| Placed {
-                    at: h.at + base,
-                    ..*h
-                }));
+                if HOLES {
+                    placed.extend(p.iter().map(|h| Placed {
+                        at: h.at + base,
+                        ..*h
+                    }));
+                }
             }
             None => {
                 let given = f

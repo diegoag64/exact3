@@ -197,7 +197,7 @@ impl Seed {
 /// check's values hold together. A bake that would write more is refused
 /// before it is expanded, and supplied bytes past it are refused before they
 /// are decoded.
-pub const HELD: usize = 1 << 28;
+pub use exact_game_core::data::CONTENT_BYTES as HELD;
 
 impl Data for Scenes {
     fn encode(&self, w: &mut Writer) {

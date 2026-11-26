@@ -67,4 +67,9 @@ pub(crate) enum Fault {
     CrashUnmarked,
     ContentDropped,
     CrashMarkerOptional,
+    KeepRefusedCatchUp,
+    KeepRefusedFrame,
+    UnboundedStall,
+    LateAdmission,
+    RetryStalledPlayback,
 }

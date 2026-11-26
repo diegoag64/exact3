@@ -90,6 +90,7 @@ pub(crate) fn load(e: LoadError) -> Fragment {
         LoadError::DuplicateResource { id } => ("E0167", vec![(*id).into()]),
         LoadError::ContentSection { id } => ("E0168", vec![(*id).into()]),
         LoadError::UnknownCapability { name } => ("E0155", vec![name.clone().into()]),
+        LoadError::DuplicateCapability { name } => ("E0176", vec![name.clone().into()]),
         LoadError::UnknownStorage { id, storage } => {
             ("E0156", vec![(*id).into(), (*storage).into()])
         }
@@ -147,6 +148,7 @@ pub(crate) fn refused(e: Refused) -> Fragment {
             confirmed,
         } => ("E0162", vec![checkpoint.0.into(), confirmed.0.into()]),
         Refused::RestoreOtherHistory => ("E0163", vec![]),
+        Refused::RestoreOtherRecording => ("E0175", vec![]),
         Refused::ConfirmAhead { through, now } => ("E0164", vec![through.0.into(), now.0.into()]),
         Refused::DeliveryOtherHistory => ("E0165", vec![]),
         Refused::Arguments(d) => ("E0166", vec![inner(decode(d.clone()))]),

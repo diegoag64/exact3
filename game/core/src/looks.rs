@@ -568,6 +568,16 @@ impl Looks {
     pub(crate) fn retire(&mut self) {
         self.rows.retire();
         self.instances.retire();
+        for row in &mut self.retired {
+            row.value.clear();
+            if let Some(before) = &mut row.before {
+                before.clear();
+            }
+        }
+        self.retired.clear();
+    }
+    #[cfg(debug_assertions)]
+    pub(crate) fn bulk_retire(&mut self) {
         self.retired.clear();
     }
     pub(crate) fn record_declaration(

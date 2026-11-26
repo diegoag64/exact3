@@ -784,14 +784,14 @@ mod signed {
 
     /// Arguments whose `decode` refuses what its `encode` writes.
     #[derive(Clone, Default)]
-    pub struct Lopsided;
+    pub struct Lopsided(pub bool);
 
     impl Data for Lopsided {
         fn encode(&self, w: &mut data::Writer) {
-            w.u8(2);
+            w.u8(if self.0 { 2 } else { 0 });
         }
         fn decode(r: &mut data::Reader) -> Result<Self, data::DecodeError> {
-            r.bool().map(|_| Lopsided)
+            r.bool().map(Lopsided)
         }
         fn shape() -> data::Shape {
             data::Shape::Bool
@@ -861,9 +861,9 @@ fn seeded_arguments_that_are_kept_as_they_were_given_are_refused() {
 #[test]
 fn arguments_that_do_not_decode_from_their_own_bytes_are_refused_when_they_are_set() {
     use signed::{Lopsided, Uneven};
-    let mut sim = Sim::new::<Uneven>(Lopsided, 1, Identity::default()).unwrap();
+    let mut sim = Sim::new::<Uneven>(Lopsided(false), 1, Identity::default()).unwrap();
     let held = sim.save();
-    let refused = catch_unwind(AssertUnwindSafe(|| sim.set_args(Lopsided)));
+    let refused = catch_unwind(AssertUnwindSafe(|| sim.set_args(Lopsided(true))));
     let said = refused.unwrap_err().downcast_ref::<String>().cloned();
     let said = said.unwrap_or_default();
     assert!(said.contains("`Args::decode` refuses (") && said.contains("a bool"));

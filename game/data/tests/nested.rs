@@ -3,7 +3,8 @@
 //! through real derives at depths 3 and 24, each level adding a defaulted field
 //! around its child over one saved byte. The bound, stated before the run: the byte
 //! is read at most `2 * depth` times and the decode allocates at most `2 * depth`
-//! times (a plan and its offsets a level). Decoding to step over a field reads it `2^depth` times.
+//! times (field offsets and default bytes a level). Decoding to step over a field
+//! reads it `2^depth` times.
 
 use exact_game_core::data::{CodecFault, DecodeError, Reader, SavedField, Shape, Wire, Writer};
 use exact_game_core::Data;

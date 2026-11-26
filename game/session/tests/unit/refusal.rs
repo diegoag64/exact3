@@ -166,6 +166,7 @@ fn every_core_error_variant_matches_its_display_verbatim() {
             confirmed: Tick(10),
         },
         Refused::RestoreOtherHistory,
+        Refused::RestoreOtherRecording,
         Refused::ConfirmAhead {
             through: Tick(9),
             now: Tick(3),

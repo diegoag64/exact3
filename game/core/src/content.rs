@@ -11,6 +11,7 @@ use std::{any::Any, cell::RefCell, collections::VecDeque, rc::Rc};
 pub struct Content(
     Rc<RefCell<OrderedMap<u64, Rc<[u8]>>>>,
     #[cfg(debug_assertions)] Rc<std::cell::Cell<u64>>,
+    #[cfg(debug_assertions)] bool,
 );
 impl Default for Content {
     fn default() -> Self {
@@ -18,6 +19,8 @@ impl Default for Content {
             Rc::new(RefCell::new(OrderedMap::new())),
             #[cfg(debug_assertions)]
             Rc::default(),
+            #[cfg(debug_assertions)]
+            false,
         )
     }
 }
@@ -27,6 +30,12 @@ fn hash(bytes: &[u8]) -> u64 {
     h.finish()
 }
 impl Content {
+    /// Disables resolved-value sharing for the load's counted acceptance check.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn seed_duplicate_resolutions(&mut self) {
+        self.2 = true;
+    }
     /// Counts world resource constructions for this source's start/load checks.
     #[cfg(debug_assertions)]
     #[doc(hidden)]
@@ -108,8 +117,13 @@ type Load = fn(
     &[crate::save::Entry],
     &crate::input::Pending,
 ) -> Result<Initialised, Fragment>;
-type Prepare =
-    fn(Option<&Content>, &Schema, &Work, &crate::input::Pending) -> Result<Rc<dyn Any>, Fragment>;
+type Prepare = fn(
+    Option<&Content>,
+    &Schema,
+    &Work,
+    &crate::input::Pending,
+    &[Resolved],
+) -> Result<Rc<dyn Any>, Fragment>;
 #[derive(Clone, Copy)]
 pub(crate) struct ContentOps {
     pub init: Initialise<(u64, u64)>,
@@ -118,11 +132,14 @@ pub(crate) struct ContentOps {
     pub edit: fn(&mut Sim, u64, u64, Tick) -> Result<(), Refused>,
     pub refuse_insert: fn(&'static str) -> !,
 }
+type CheckSource =
+    fn(&Schema, Option<&Content>, &[(u64, u64)], &crate::input::Pending) -> Result<(), Fragment>;
 #[derive(Clone, Copy)]
 pub(crate) struct SuppliedOps {
+    pub check: CheckSource,
     pub prepare: Prepare,
     pub source: fn(&dyn Any) -> &Content,
-    pub queue: fn(&mut Option<Rc<dyn Any>>, Tick, Resolved),
+    pub queue: fn(&mut Sim, Tick, Resolved) -> Result<(), Refused>,
     pub admit: fn(&mut Option<Rc<dyn Any>>, &mut crate::World),
 }
 #[derive(Clone)]
@@ -148,21 +165,73 @@ impl Session {
 }
 fn supplied_ops() -> SuppliedOps {
     SuppliedOps {
-        prepare: |source, schema, work, pending| {
+        check: check_source,
+        prepare: |source, schema, work, pending, initial| {
             let mut session = Session {
                 source: source.expect("initialisers checked the source").clone(),
                 queued: VecDeque::new(),
             };
-            for (tick, id, digest) in pending.content() {
-                session.queue(
-                    tick,
-                    resolve_edit(schema, work, Some(&session.source), id, digest)?,
+            let mut values = OrderedMap::new();
+            for value in initial.iter().filter(|value| {
+                schema
+                    .registration
+                    .initialisers
+                    .iter()
+                    .any(|init| init.supplied && init.id == schema.resources[value.slot].id)
+            }) {
+                values.insert(
+                    (schema.resources[value.slot].id, value.digest),
+                    value.clone(),
                 );
+            }
+            for (tick, id, digest) in pending.content() {
+                let key = (id, digest);
+                let reuse = true;
+                #[cfg(debug_assertions)]
+                let reuse = reuse && !session.source.2;
+                if !reuse || !values.contains_key(&key) {
+                    values.insert(
+                        key,
+                        resolve_edit(schema, work, Some(&session.source), id, digest)?,
+                    );
+                }
+                session
+                    .queued
+                    .push_back((tick, values.get(&key).unwrap().clone()));
             }
             Ok(Rc::new(session))
         },
         source: |value| &session(value).source,
-        queue: |value, at, resolved| session_mut(value).queue(at, resolved),
+        queue: |sim, at, resolved| {
+            let enforce = true;
+            #[cfg(debug_assertions)]
+            let enforce = enforce
+                && !sim
+                    .world
+                    .resources
+                    .fault(crate::ContentFault::UnlimitedSource);
+            if enforce {
+                let schema = &sim.world.schema;
+                let active = schema
+                    .registration
+                    .initialisers
+                    .iter()
+                    .filter(|i| i.supplied)
+                    .map(|i| {
+                        let slot = schema.resources.iter().position(|r| r.id == i.id).unwrap();
+                        sim.world.resources.content_digest(slot)
+                    });
+                check_bytes(
+                    sim.content_source(),
+                    active
+                        .chain(sim.input.pending.content().map(|(_, _, d)| d))
+                        .chain([resolved.digest]),
+                )
+                .map_err(Refused::Content)?;
+            }
+            session_mut(&mut sim.content).queue(at, resolved);
+            Ok(())
+        },
         admit: |value, world| {
             if session(&**value.as_ref().unwrap())
                 .queued
@@ -324,6 +393,48 @@ fn resolved<R: Resource>(value: R, schema: &Schema, work: &Work) -> Resolved {
         value: Rc::new(value),
     }
 }
+fn check_source(
+    schema: &Schema,
+    source: Option<&Content>,
+    starts: &[(u64, u64)],
+    pending: &crate::input::Pending,
+) -> Result<(), Fragment> {
+    let active = starts
+        .iter()
+        .filter(|(id, _)| {
+            schema
+                .registration
+                .initialisers
+                .iter()
+                .any(|i| i.id == *id && i.supplied)
+        })
+        .map(|(_, d)| *d);
+    check_bytes(source, active.chain(pending.content().map(|(_, _, d)| d)))
+}
+
+fn check_bytes(
+    source: Option<&Content>,
+    digests: impl Iterator<Item = u64>,
+) -> Result<(), Fragment> {
+    // Active and pending supplied sources share the scene bundle ceiling. A
+    // digest counts once even when several resources resolve its bytes.
+    if let Some(source) = source {
+        let mut seen = crate::data::OrderedSet::new();
+        let mut bytes = 0usize;
+        for digest in digests {
+            if seen.insert(digest) {
+                if let Some(value) = source.0.borrow().get(&digest) {
+                    bytes = bytes.saturating_add(value.len());
+                    if bytes > crate::data::CONTENT_BYTES {
+                        return Err(content_limit());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn initialise(
     schema: &Schema,
     args: &dyn Any,
@@ -331,6 +442,9 @@ fn initialise(
     starts: &[(u64, u64)],
     pending: &crate::input::Pending,
 ) -> Result<Initialised, Fragment> {
+    if let Some(ops) = schema.registration.supplied_ops {
+        (ops.check)(schema, source, starts, pending)?;
+    }
     let work = Work::default();
     let values = schema
         .registration
@@ -345,7 +459,7 @@ fn initialise(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let content = match schema.registration.supplied_ops {
-        Some(ops) => Some((ops.prepare)(source, schema, &work, pending)?),
+        Some(ops) => Some((ops.prepare)(source, schema, &work, pending, &values)?),
         None => {
             refuse_pending(schema, pending)?;
             None
@@ -451,6 +565,15 @@ impl Sim {
                 value,
             });
         }
+        if let Some(value) = self.content.as_ref().and_then(|s| {
+            session(&**s)
+                .queued
+                .iter()
+                .rev()
+                .find(|(_, v)| v.digest == digest && schema.resources[v.slot].id == id)
+        }) {
+            return Ok(value.1.clone());
+        }
         resolve_edit(
             schema,
             &self.world.resources.content_work,
@@ -462,8 +585,7 @@ impl Sim {
     }
     fn queue_content(&mut self, id: u64, digest: u64, at: Tick) -> Result<(), Refused> {
         let value = self.resolve_content(id, digest)?;
-        (self.world.schema.registration.supplied_ops.unwrap().queue)(&mut self.content, at, value);
-        Ok(())
+        (self.world.schema.registration.supplied_ops.unwrap().queue)(self, at, value)
     }
     #[cfg(debug_assertions)]
     #[doc(hidden)]
@@ -529,3 +651,20 @@ macro_rules! delivery_debug {
     };
 }
 delivery_debug!(crate::SimError => InitialContent, crate::Refused => Content, crate::LoadError => Content);
+
+fn content_limit() -> Fragment {
+    let what =
+        "at most 256 MiB of distinct active and pending content bytes; split content or reduce pending edits";
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    {
+        Fragment::new(
+            format!("offset 0 does not hold {what}"),
+            "E0121",
+            vec![0usize.into(), what.into()],
+        )
+    }
+    #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+    {
+        Fragment::delivery("E0121", vec![0usize.into(), what.into()])
+    }
+}

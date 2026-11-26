@@ -179,6 +179,49 @@ impl Pending {
         r.finish()?;
         Ok((pending, moves))
     }
+    /// Checks the live door's temporal and press limits before installing saved input.
+    pub(crate) fn validate(&self, now: Tick, moves: &[InputEvent]) -> Result<(), DecodeError> {
+        let invalid = |what| DecodeError::Invalid { at: 0, what };
+        let mut names = Vec::new();
+        for press in &self.presses {
+            names.push((press.0, press.1.as_str()));
+        }
+        let mut previous = now;
+        for event in &self.queue {
+            if event.at < previous {
+                return Err(invalid("pending ticks in ascending order, none before the saved tick; queue through Sim::input"));
+            }
+            previous = event.at;
+            if let InputKind::Pressed(name) = &event.kind {
+                names.push((event.player, name.as_str()));
+            }
+        }
+        crate::data::shared_sort_by(&mut names, Ord::cmp);
+        names.dedup();
+        let mut count = 0;
+        let mut player = None;
+        for (next, _) in names {
+            if player != Some(next) {
+                count = 0;
+                player = Some(next);
+            }
+            count += 1;
+            if count > PlayerInput::MAX_ACTIONS {
+                return Err(invalid("at most 256 buffered or queued actions per player; consume or reduce pending presses"));
+            }
+        }
+        if moves.iter().any(|e| {
+            e.at < now
+                || !matches!(&e.kind,
+            InputKind::Pointer(p) if p.phase == PointerPhase::Move)
+        }) {
+            return Err(invalid(
+                "held pointer moves for an unrun tick; queue other input through Sim::input",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn hash_encode(&self, w: &mut Writer) {
         self.held.encode(w);
         self.queue.encode(w);
@@ -193,6 +236,21 @@ impl Pending {
             InputKind::Content { resource, digest } => Some((e.at, resource, digest)),
             _ => None,
         })
+    }
+    pub(crate) fn migrate_content(&mut self, steps: &[crate::data::Migration]) {
+        self.queue.retain_mut(|event| {
+            if let InputKind::Content { resource, .. } = &mut event.kind {
+                for step in steps {
+                    if step.source() == *resource && !step.is_typed() {
+                        let Some(id) = step.destination() else {
+                            return false;
+                        };
+                        *resource = id;
+                    }
+                }
+            }
+            true
+        });
     }
     pub(crate) fn argument_ticks(&self) -> impl Iterator<Item = Tick> + '_ {
         self.queue
@@ -213,6 +271,12 @@ impl Pending {
 }
 
 impl crate::Sim {
+    /// Whether input waits for a tick, including a contact's held move. This reads
+    /// the queues in constant work; held actions alone do not request another tick.
+    pub fn input_waits(&self) -> bool {
+        !self.input.pending.queue.is_empty() || !self.input.moves.is_empty()
+    }
+
     /// Each contact's last pointer move for the next tick, which a host holds here until
     /// a tick runs and then queues (LLP 1183.008.000 W2). It is pending state of the world:
     /// a save, a checkpoint and a fork hold it, and a load or a restore gives it back,

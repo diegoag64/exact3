@@ -313,6 +313,7 @@ pub enum ContentFault {
     AdmitComputed,
     TrustResolver,
     BuildBeforeResolve,
+    UnlimitedSource,
 }
 
 /// What a derived component is computed from, and how.
@@ -461,6 +462,10 @@ pub trait Capability: 'static {
 }
 
 /// A game's lists in order, its tick rate and its capabilities.
+/// Records with one data name and one layout are one wire record, including
+/// distinct Rust types. Development registration refuses conflicting layouts;
+/// give one type its own `#[data(name = "…")]`. Saving capabilities follows name order; running them
+/// follows registration order.
 #[derive(Clone)]
 pub struct Registration {
     pub(crate) lists: Vec<&'static List>,
@@ -473,6 +478,8 @@ pub struct Registration {
     pub(crate) load_hook: Option<crate::save::LoadHook>,
     pub(crate) initialisers: Vec<Initialiser>,
     pub(crate) supplied_ops: Option<SuppliedOps>,
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) load_work: Rc<crate::save::LoadWork>,
     #[cfg(debug_assertions)]
     pub(crate) content_fault: Option<ContentFault>,
     #[cfg(debug_assertions)]
@@ -508,6 +515,8 @@ impl Registration {
             load_hook: None,
             initialisers: Vec::new(),
             supplied_ops: None,
+            #[cfg(all(test, debug_assertions))]
+            load_work: Default::default(),
             #[cfg(debug_assertions)]
             content_fault: None,
             #[cfg(debug_assertions)]
@@ -717,6 +726,8 @@ pub(crate) struct Schema {
     pub resource_bases: Vec<(ListId, u32)>,
     /// The slots of resources, by id.
     pub resources_by_id: Vec<usize>,
+    /// Capability slots in saved name order; execution keeps registration order.
+    pub capabilities_by_name: Vec<usize>,
     /// Resource slots declared as content, by id.
     pub content: Vec<usize>,
     /// The list each capability registered, and the capability's name.
@@ -817,6 +828,8 @@ impl Schema {
                 owners.push((list, name));
             }
         }
+        let mut capabilities_by_name: Vec<usize> = (0..named.len()).collect();
+        crate::data::shared_sort_by(&mut capabilities_by_name, |a, b| named[*a].cmp(named[*b]));
         let mut saved = Vec::new();
         for (i, c) in columns.iter().enumerate() {
             if c.class == Class::Saved {
@@ -858,9 +871,64 @@ impl Schema {
             resources,
             resource_bases,
             resources_by_id,
+            capabilities_by_name,
             content,
             owners,
         })
+    }
+
+    /// A name and layout denote one wire record, even for different Rust types.
+    /// Conflicting layouts need an explicit `#[data(name = "…")]` on one type.
+    pub(crate) fn check_layouts(&self, args: Shape) -> Result<(), SimError> {
+        fn visit<'a>(
+            shape: &'a Shape,
+            seen: &mut crate::data::OrderedMap<u64, (&'static str, &'a Shape)>,
+        ) -> Result<(), SimError> {
+            let (id, name) = match shape {
+                Shape::Record(r) => (r.id, r.name),
+                Shape::Enum(e) => (e.id, e.name),
+                Shape::Seq(s, _) | Shape::Array(s, _) | Shape::Option(s) => return visit(s, seen),
+                _ => return Ok(()),
+            };
+            if let Some((other, previous)) = seen.get(&id) {
+                if *previous != shape {
+                    let (mut a, mut b) = (Writer::new(), Writer::new());
+                    previous.encode(&mut a);
+                    shape.encode(&mut b);
+                    if a.as_bytes() != b.as_bytes() {
+                        return Err(SimError::DuplicateId { name, other });
+                    }
+                }
+            } else {
+                seen.insert(id, (name, shape));
+            }
+            match shape {
+                Shape::Record(r) => {
+                    for field in &r.fields {
+                        visit(&field.shape, seen)?;
+                    }
+                }
+                Shape::Enum(e) => {
+                    for field in e.variants.iter().flat_map(|v| &v.fields) {
+                        visit(&field.shape, seen)?;
+                    }
+                }
+                _ => unreachable!(),
+            }
+            Ok(())
+        }
+        let mut shapes = vec![args];
+        for &slot in &self.saved {
+            if let Some(shape) = (self.columns[slot].kind)(self.registration.page_rows).shape() {
+                shapes.push(shape);
+            }
+        }
+        shapes.extend(self.resources.iter().map(|resource| (resource.shape)()));
+        let mut seen = crate::data::OrderedMap::new();
+        for shape in &shapes {
+            visit(shape, &mut seen)?;
+        }
+        Ok(())
     }
 
     /// Who writes a list's components through the engine's door.

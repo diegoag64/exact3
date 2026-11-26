@@ -126,7 +126,7 @@ export function assertKindCeilings(kinds, allow = {}) {
 }
 /** The refusal tables a page's refusals.json holds, in its order: the engine's, its own game's (its description's `refusals`) and the audio crate's last. */
 export const refusalSources = game => [
-  ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 71], ['game/2d/src/refusal.rs', 35],
+  ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 73], ['game/2d/src/refusal.rs', 35],
   ['game/render-core/src/refusal.rs', 62], ['game/collide/src/refusal.rs', 17], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 45], ['game/replay/src/refusal.rs', 119],
   ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 18], ['game/input/src/refusal.rs', 3], ['game/input/src/errors.rs', 8],

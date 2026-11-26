@@ -59,6 +59,13 @@ fn after(
     then: impl FnOnce(&mut Session) -> Check,
 ) -> Result<Admitted, String> {
     let _recording = session.read(|sim| sim.record_inputs())?;
+    after_recorded(session, then)
+}
+
+fn after_recorded(
+    session: &mut Session,
+    then: impl FnOnce(&mut Session) -> Check,
+) -> Result<Admitted, String> {
     then(session)?;
     session.advance(2)?;
     let queued = session.read(|sim| sim.inputs_queued(0))?;
@@ -92,11 +99,12 @@ fn rewound(seed: Option<Seed>, later: bool) -> Check {
     let mut session = session(seed, script::bindings())?;
     key(&mut session, "KeyD", true)?;
     session.advance(1)?;
+    let _recording = session.read(|sim| sim.record_inputs())?;
     session.hold()?;
     session.advance(u64::from(later))?;
     session.rebind(rebound())?;
     session.advance(1)?;
-    let got = after(&mut session, |s| Ok(s.rewind()?))?;
+    let got = after_recorded(&mut session, |s| Ok(s.rewind()?))?;
     expect(
         "after a rewind across a rebinding",
         got,
@@ -127,10 +135,11 @@ fn a_world_reconciled_twice_admits_nothing_the_second_time() {
     let mut session = session(None, script::bindings()).unwrap();
     key(&mut session, "KeyD", true).unwrap();
     session.advance(1).unwrap();
+    let _recording = session.read(|sim| sim.record_inputs()).unwrap();
     session.hold().unwrap();
     session.rebind(rebound()).unwrap();
     session.advance(1).unwrap();
-    let got = after(&mut session, |s| {
+    let got = after_recorded(&mut session, |s| {
         s.rewind()?;
         let held = s.held().to_vec();
         Ok(s.resume(held)?)
@@ -146,6 +155,7 @@ fn twice(seed: Option<Seed>, back: Bindings) -> Check {
     let mut session = session(seed, script::bindings())?;
     key(&mut session, "KeyD", true)?;
     session.advance(1)?;
+    let _recording = session.read(|sim| sim.record_inputs())?;
     session.hold()?;
     session.advance(1)?;
     session.rebind(rebound())?;
@@ -155,7 +165,7 @@ fn twice(seed: Option<Seed>, back: Bindings) -> Check {
     session.rebind(rebound())?;
     session.rebind(script::bindings())?;
     session.advance(1)?;
-    let got = after(&mut session, |s| {
+    let got = after_recorded(&mut session, |s| {
         s.rewind()?;
         Ok(s.device(D::Focus(true))?)
     })?;
@@ -178,6 +188,7 @@ fn a_rewind_to_one_checkpoint_twice_releases_each_time() {
     let mut session = session(None, script::bindings()).unwrap();
     key(&mut session, "KeyD", true).unwrap();
     session.advance(1).unwrap();
+    let _recording = session.read(|sim| sim.record_inputs()).unwrap();
     session.hold().unwrap();
     session.advance(1).unwrap();
     session.rebind(rebound()).unwrap();
@@ -189,13 +200,13 @@ fn a_rewind_to_one_checkpoint_twice_releases_each_time() {
     let want = (vec![at(1, 0, released("right"))], vec![]);
     expect(
         "the first rewind",
-        after(&mut session, focus).unwrap(),
+        after_recorded(&mut session, focus).unwrap(),
         want.clone(),
     )
     .unwrap();
     expect(
         "the second rewind",
-        after(&mut session, focus).unwrap(),
+        after_recorded(&mut session, focus).unwrap(),
         want,
     )
     .unwrap();
@@ -213,10 +224,11 @@ fn a_load_then_a_rewind_releases_nothing_of_the_world_replaced() {
     session.advance(1).unwrap();
     session.load(&save).unwrap();
     session.device(D::Focus(true)).unwrap();
+    let _recording = session.read(|sim| sim.record_inputs()).unwrap();
     session.hold().unwrap();
     session.advance(2).unwrap();
     session.device(D::Focus(true)).unwrap();
-    let got = after(&mut session, |s| {
+    let got = after_recorded(&mut session, |s| {
         s.rewind()?;
         Ok(s.device(D::Focus(true))?)
     });
@@ -228,10 +240,11 @@ fn a_load_then_a_rewind_releases_nothing_of_the_world_replaced() {
 fn unseen(seed: Option<Seed>) -> Check {
     let mut session = session(seed, script::bindings())?;
     session.advance(1)?;
+    let _recording = session.read(|sim| sim.record_inputs())?;
     session.hold()?;
     key(&mut session, "KeyD", true)?;
     session.advance(2)?;
-    let got = after(&mut session, |s| {
+    let got = after_recorded(&mut session, |s| {
         s.rewind()?;
         s.advance(1)?;
         key(s, "KeyD", false)
@@ -268,6 +281,7 @@ fn axis(seed: Option<Seed>) -> Check {
     session.device(D::Pad(0, Pad::Joined(Player(0))))?;
     session.device(D::Pad(0, Pad::Axis(GamepadAxis::LeftX, 0.5)))?;
     session.advance(1)?;
+    let _recording = session.read(|sim| sim.record_inputs())?;
     session.hold()?;
     session.rebind(script::bindings())?;
     session.advance(1)?;
@@ -278,7 +292,7 @@ fn axis(seed: Option<Seed>) -> Check {
     if *x == 0.0 || *x == 1.0 {
         return Err(format!("the stick alone holds {stick:?}"));
     }
-    let got = after(&mut session, |s| Ok(s.rewind()?))?;
+    let got = after_recorded(&mut session, |s| Ok(s.rewind()?))?;
     let want = (vec![at(1, 0, value.clone())], stick.clone());
     expect("after a rewind across an axis rebound", got, want)
 }
@@ -351,12 +365,13 @@ fn a_rewind_releases_only_the_player_rebound() {
         .device(D::Pad(0, Pad::Button(GamepadButton::South, true)))
         .unwrap();
     session.advance(1).unwrap();
+    let _recording = session.read(|sim| sim.record_inputs()).unwrap();
     session.hold().unwrap();
     let mut other = exact_game_drift::bindings();
     other.bind_action(Player(1), "gust", "GamepadEast").unwrap();
     session.rebind(other).unwrap();
     session.advance(1).unwrap();
-    let got = after(&mut session, |s| Ok(s.rewind()?)).unwrap();
+    let got = after_recorded(&mut session, |s| Ok(s.rewind()?)).unwrap();
     let right = (Player(0), InputKind::Pressed("right".into()));
     let want = (vec![at(1, 1, released("gust"))], vec![right]);
     expect("after a rewind across one player's rebinding", got, want).unwrap();
@@ -472,11 +487,12 @@ fn views(seed: Option<Seed>) -> Check {
     session.attach(ViewId(1), [300.0, 200.0], SCALE)?;
     session.device(pointer(0, [10.0, 20.0], PointerPhase::Down))?;
     session.advance(1)?;
+    let _recording = session.read(|sim| sim.record_inputs())?;
     session.hold()?;
     session.device(pointer(0, [30.0, 40.0], PointerPhase::Up))?;
     session.device(pointer(1, [5.0, 6.0], PointerPhase::Move))?;
     session.advance(1)?;
-    let got = after(&mut session, |s| Ok(s.rewind()?))?;
+    let got = after_recorded(&mut session, |s| Ok(s.rewind()?))?;
     let cancel = Pointer {
         position: [30 * 64, 40 * 64],
         view_size: [544 * 64; 2],

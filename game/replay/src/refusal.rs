@@ -104,8 +104,8 @@ refusals! {
     search_version() = "E0990": "chain version differs; use comparable chain versions";
     frontier_tick(tick: u64) = "E0991": "frontier frames must name the frontier tick {tick}; stamp the frame there";
     frame_conflict(frame: Fragment, tick: u64) = "E0992": "conflicting {frame} frame at tick {tick}; resend the original frame";
-    stalled() = "E0993": "resimulation stalled";
-    window_full() = "E0994": "recording window is full; confirm retained ticks before advancing";
+    stalled(tick: u64, end: u64) = "E0993": "playback stalled at tick {tick} before end {end}; record a resume at the stalled tick or end the capsule there";
+    window_full() = "E0994": "rollback window is full; resume the stalled tick or confirm retained ticks before advancing";
     confirmed(tick: u64) = "E0995": "tick {tick} is confirmed; send an unconfirmed frame";
     future(tick: u64, now: u64) = "E0996": "tick {tick} is in the future at {now}; send a past or present frame";
     outside_window(tick: u64, window: u64, now: u64) = "E0997": "tick {tick} is outside the {window}-tick window at {now}; increase the window";

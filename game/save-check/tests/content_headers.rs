@@ -82,3 +82,80 @@ fn seeded_content_header_bypass_is_refused() {
     assert!(accept::<true, true>().is_err());
     assert!(accept::<false, true>().is_err());
 }
+
+mod supplied {
+    use super::*;
+    pub struct Earlier;
+    impl Game for Earlier {
+        type Args = ();
+        fn registration() -> Registration {
+            Registration::new()
+                .list(old::list())
+                .supplied::<old::Library>(|v, _| Ok(v))
+        }
+        fn setup(_: &mut World, _: &()) {}
+        fn tick(_: &mut World, _: &Input, _: &()) {}
+    }
+    pub struct Current<const DROP: bool>;
+    impl<const D: bool> Game for Current<D> {
+        type Args = ();
+        fn registration() -> Registration {
+            let r = if D {
+                Registration::new()
+            } else {
+                Registration::new()
+                    .list(list())
+                    .supplied::<Library>(|v, _| Ok(v))
+            };
+            r.continues(
+                NOW,
+                OLD,
+                if D {
+                    vec![dropped(old::Library::ID)]
+                } else {
+                    vec![renamed(old::Library::ID, Library::ID)]
+                },
+            )
+        }
+        fn setup(_: &mut World, _: &()) {}
+        fn tick(_: &mut World, _: &Input, _: &()) {}
+    }
+    fn check<const D: bool>() {
+        let source = Content::default();
+        let a = source.add(data::encode(&old::Library(7)));
+        let b = source.add(data::encode(&old::Library(9)));
+        let mut old =
+            Sim::new_with::<Earlier>((), 0, OLD, &source, &[(old::Library::ID, a)]).unwrap();
+        old.input(InputEvent {
+            at: Tick(1),
+            player: Player(0),
+            kind: InputKind::Content {
+                resource: old::Library::ID,
+                digest: b,
+            },
+        })
+        .unwrap();
+        let saved = old.save();
+        let mut plain = Sim::load_with::<Current<D>>(&saved, &source).unwrap();
+        let mut reported = Sim::load_reported_with::<Current<D>>(&saved, Some(&source))
+            .unwrap()
+            .0;
+        assert_eq!(plain.save(), reported.save());
+        plain.step(2);
+        reported.step(2);
+        assert_eq!(plain.hash(), reported.hash());
+        if !D {
+            assert_eq!(plain.world().resource::<Library>().0, 9);
+        }
+        let again = Sim::load_with::<Current<D>>(&plain.save(), &source).unwrap();
+        assert_eq!(again.hash(), plain.hash());
+    }
+    #[test]
+    fn rename_reaches_queued_content() {
+        check::<false>();
+    }
+    #[test]
+    fn drop_reaches_queued_content() {
+        check::<true>();
+    }
+}

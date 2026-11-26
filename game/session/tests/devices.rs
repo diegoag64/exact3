@@ -155,6 +155,13 @@ fn after(
     then: impl FnOnce(&mut Session) -> Check,
 ) -> Result<(Vec<InputEvent>, u64), String> {
     let _recording = session.read(|sim| sim.record_inputs())?;
+    after_recorded(session, then)
+}
+
+fn after_recorded(
+    session: &mut Session,
+    then: impl FnOnce(&mut Session) -> Check,
+) -> Result<(Vec<InputEvent>, u64), String> {
     then(session)?;
     session.advance(2)?;
     Ok((admitted(session)?, session.hash()?))
@@ -244,11 +251,12 @@ fn rewind(seed: Option<Seed>) -> Check {
     let mut session = session(seed, script::bindings())?;
     key(&mut session, true)?;
     session.advance(1)?;
+    let _recording = session.read(|sim| sim.record_inputs())?;
     session.hold()?;
     session.advance(2)?;
     session.device(D::Key("KeyA".into(), true))?;
     session.advance(1)?;
-    let (got, hash) = after(&mut session, |s| {
+    let (got, hash) = after_recorded(&mut session, |s| {
         s.rewind()?;
         s.advance(1)?;
         key(s, false)

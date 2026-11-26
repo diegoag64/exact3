@@ -6,7 +6,7 @@ mod both;
 use both::*;
 use exact_game_core::data::{self, Data, DecodeError, Reader as DataReader, Shape, Writer};
 use exact_game_core::{Game, Input, InputEvent, InputKind, Player, Pointer, PointerPhase};
-use exact_game_core::{Present, Read, Registration, Settings, Tick, ViewTick, World as Ticked};
+use exact_game_core::{Registration, Tick, World as Ticked};
 use exact_game_native::{Event, Note, Options, Start, World, VIEW};
 use exact_game_session::{Seed as Shared, MOST};
 use exact_game_web::Session as Shell;
@@ -741,77 +741,14 @@ fn seeded_four_a_default_identity_is_refused() {
 
 // A held window run makes one world.
 
-/// How many times each counted game's setup and producers ran: one row a test.
-#[derive(Clone)]
-struct CountedArgs {
-    game: exact_game_web_sounding::Args,
-    witness: Arc<[AtomicU64; 2]>,
-}
-
-impl Default for CountedArgs {
-    fn default() -> Self {
-        CountedArgs {
-            game: Default::default(),
-            witness: Arc::new([AtomicU64::new(0), AtomicU64::new(0)]),
-        }
-    }
-}
-
-impl Data for CountedArgs {
-    fn encode(&self, writer: &mut Writer) {
-        self.game.encode(writer);
-    }
-
-    fn decode(reader: &mut DataReader) -> Result<Self, DecodeError> {
-        Ok(CountedArgs {
-            game: exact_game_web_sounding::Args::decode(reader)?,
-            ..Default::default()
-        })
-    }
-
-    fn shape() -> Shape {
-        exact_game_web_sounding::Args::shape()
-    }
-
-    fn skip(reader: &mut DataReader) -> Result<(), DecodeError> {
-        exact_game_web_sounding::Args::skip(reader)
-    }
-}
-
-/// Sounding, counting its setup in the witness its arguments own.
-struct Counted;
-impl Game for Counted {
-    type Args = CountedArgs;
-    fn registration() -> Registration {
-        Sounding::registration()
-    }
-    fn setup(w: &mut Ticked, args: &Self::Args) {
-        args.witness[0].fetch_add(1, Ordering::Relaxed);
-        Sounding::setup(w, &args.game)
-    }
-    fn tick(w: &mut Ticked, input: &Input, args: &Self::Args) {
-        Sounding::tick(w, input, &args.game)
-    }
-    fn present(w: &Read, p: &mut Present, settings: &Settings) {
-        Sounding::present(w, p, settings)
-    }
-    fn view(w: &Read, v: &mut ViewTick) {
-        Sounding::view(w, v)
-    }
-}
-
 /// `--window --held --ticks 3` through the window's world thread, on a display
-/// that records: the game's setup and its producers each run once.
+/// that records: one session makes its producers and encodes the expected world.
 fn held_once(seed: Option<exact_game_native::Seed>) -> Check {
-    let witness = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
-    let counted = CountedArgs {
-        game: args(0),
-        witness: witness.clone(),
-    };
-    let start = Start::<Counted>::new(Sounding::identity(), counted);
+    let witness = Arc::new(AtomicU64::new(0));
+    let start = Start::<Sounding>::new(Sounding::identity(), args(0));
     let producer_witness = witness.clone();
     let start = start.seed(SEED).producers(move |renderer| {
-        producer_witness[1].fetch_add(1, Ordering::Relaxed);
+        producer_witness.fetch_add(1, Ordering::Relaxed);
         Sounding::producers(renderer);
     });
     let options = Options {
@@ -820,10 +757,16 @@ fn held_once(seed: Option<exact_game_native::Seed>) -> Check {
         bindings: None,
         size: POINTS,
     };
+    let save = std::env::temp_dir().join(format!(
+        "exact-game-held-once-{}-{}.save",
+        std::process::id(),
+        seed.is_some()
+    ));
     let command = exact_game_native::Command {
         held: true,
         window: true,
         ticks: 3,
+        save: Some(save.clone()),
         seed,
         ..Default::default()
     };
@@ -840,11 +783,20 @@ fn held_once(seed: Option<exact_game_native::Seed>) -> Check {
         matches!(note, Note::Closed(_)),
         "the held run ended with {note:?}"
     );
-    let [setups, producers] = [0, 1].map(|at| witness[at].load(Ordering::Relaxed));
+    let bytes = std::fs::read(&save).map_err(|e| e.to_string())?;
+    std::fs::remove_file(&save).map_err(|e| e.to_string())?;
+    std::fs::remove_file(exact_game_native::held::devices(&save)).map_err(|e| e.to_string())?;
+    let loaded = exact_game_core::Sim::load::<Sounding>(&bytes).map_err(|e| e.to_string())?;
+    let worlds = witness.load(Ordering::Relaxed);
+    ensure!(worlds == 1, "a held window run made {worlds} worlds");
+    let mut expected = exact_game_core::Sim::new::<Sounding>(args(0), SEED, Sounding::identity())
+        .map_err(|e| e.to_string())?;
+    expected.advance(3, &Default::default());
     ensure!(
-        setups == 1 && producers == 1,
-        "a held window run ran the game's setup {setups} times and its producers {producers}"
+        loaded.hash() == expected.hash(),
+        "the held run did not encode the expected world: {note:?}"
     );
+
     Ok(())
 }
 
@@ -858,7 +810,7 @@ fn a_held_window_run_makes_one_world() {
 fn seeded_a_held_window_run_that_makes_a_world_first_is_refused() {
     refused(
         held_once(Some(exact_game_native::Seed::HeldMakesTwice)),
-        "setup 2 times",
+        "made 2 worlds",
     );
 }
 

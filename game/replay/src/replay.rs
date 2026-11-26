@@ -44,7 +44,7 @@ pub fn replay_recording<G: Game>(capsule: &Capsule, identity: Identity) -> Resul
                 replay.sim.input(event.clone()).map_err(cause::call)?;
             }
         }
-        replay.sim.step(1);
+        replay.step_tick()?;
         recorder.observe(&replay.sim)?;
     }
     recorder.finish()
@@ -274,8 +274,7 @@ impl Replay {
                     self.sim.input(e.clone()).map_err(cause::call)?;
                 }
             }
-            self.sim.step(1);
-            self.ticks_stepped += 1;
+            self.step_tick()?;
             if r.hash.is_some_and(|h| h != self.sim.hash())
                 || r.emitted.is_some_and(|h| h != self.sim.emitted_digest())
             {
@@ -289,6 +288,22 @@ impl Replay {
                 let (tick, sim) = (self.sim.tick(), &mut self.sim);
                 self.keeper.offer(tick, || sim.checkpoint());
             }
+        }
+        Ok(())
+    }
+    /// A recorded tick must run: a pause without a resume cannot reach the end.
+    fn step_tick(&mut self) -> Result<(), Error> {
+        let tick = self.sim.tick();
+        self.sim.step(1);
+        self.ticks_stepped += 1;
+        if self.sim.tick() == tick {
+            let error = refusal::stalled(tick.0, self.capsule.end_tick().0);
+            self.halted = Some(error.clone());
+            if fault!(self, RetryStalledPlayback) {
+                self.sim.step(1);
+                self.ticks_stepped += 1;
+            }
+            return Err(error);
         }
         Ok(())
     }

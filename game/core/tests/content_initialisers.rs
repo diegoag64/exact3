@@ -27,6 +27,7 @@ impl<const FAULT: u8> Game for Supplied<FAULT> {
             2 => registration.content_seeded(ContentFault::DecodeOnAdmit),
             3 => registration.content_seeded(ContentFault::ResolveOnRestore),
             4 => registration.content_seeded(ContentFault::RebuildOnOpen),
+            5 => registration.content_seeded(ContentFault::UnlimitedSource),
             _ => registration,
         };
         registration
@@ -590,4 +591,156 @@ fn metadata_checks_refuse_wrong_rate_and_computed_ids() {
     assert!(accepts(r.tick_rate(), r.supplied_ids()));
     assert!(!accepts(60, r.supplied_ids()));
     assert!(!accepts(r.tick_rate(), r.supplied_ids().chain([Seen::ID])));
+}
+
+#[cfg(debug_assertions)]
+fn shared_pending(n: u64, seed: bool) -> bool {
+    let (mut source, a, b) = source(1024);
+    let mut sim = start::<0>(&source, a);
+    for tick in 1..=n {
+        edit(&mut sim, Blob::ID, b, tick).unwrap();
+    }
+    let save = sim.save();
+    if seed {
+        source.seed_duplicate_resolutions();
+    }
+    let mut accepts = true;
+    for loaded in [
+        Sim::load_with::<Supplied<0>>(&save, &source).unwrap(),
+        Sim::load_reported_with::<Supplied<0>>(&save, Some(&source))
+            .unwrap()
+            .0,
+    ] {
+        let count = loaded.content_work().resolutions;
+        eprintln!("content events {n}: {count} resolutions including one starting digest");
+        accepts &= count == 2;
+        assert_eq!(loaded.hash(), sim.hash());
+    }
+    accepts
+}
+#[test]
+#[cfg(debug_assertions)]
+fn repeated_pending_content_is_resolved_once_per_digest() {
+    for n in [16, 4096] {
+        assert!(shared_pending(n, false));
+    }
+}
+#[test]
+#[cfg(debug_assertions)]
+fn seeded_repeated_decodes_exceed_the_content_bound() {
+    for n in [16, 4096] {
+        assert!(!shared_pending(n, true));
+    }
+}
+#[test]
+fn accepted_content_above_the_old_load_budget_loads() {
+    let (source, a, b) = source(33 << 20);
+    let mut sim = start::<0>(&source, a);
+    edit(&mut sim, Blob::ID, b, 1).unwrap();
+    for loaded in [
+        Sim::load_with::<Supplied<0>>(&sim.save(), &source).unwrap(),
+        Sim::load_reported_with::<Supplied<0>>(&sim.save(), Some(&source))
+            .unwrap()
+            .0,
+    ] {
+        assert_eq!(loaded.save(), sim.save());
+    }
+}
+
+fn ceiling<const F: u8>() {
+    let source = Content::default();
+    let a = source.add(encode(&Blob(vec![17; data::CONTENT_BYTES - 4])));
+    let b = source.add(encode(&Blob(vec![29])));
+    let mut sim = start::<F>(&source, a);
+    let before = sim.save();
+    let hash = sim.hash();
+    let result = edit(&mut sim, Blob::ID, b, 1);
+    if result.is_ok() {
+        assert!(Sim::load_with::<Supplied<0>>(&sim.save(), &source).is_err());
+        assert!(Sim::load_reported_with::<Supplied<0>>(&sim.save(), Some(&source)).is_err());
+    }
+    assert!(
+        matches!(result, Err(Refused::Content(e)) if e.data.code == "E0121"),
+        "an admitted edit crosses the content ceiling"
+    );
+    assert_eq!(sim.hash(), hash);
+    assert_eq!(sim.save(), before);
+    edit(&mut sim, Blob::ID, a, 1).unwrap();
+    for loaded in [
+        Sim::load_with::<Supplied<0>>(&sim.save(), &source).unwrap(),
+        Sim::load_reported_with::<Supplied<0>>(&sim.save(), Some(&source))
+            .unwrap()
+            .0,
+    ] {
+        assert_eq!(loaded.save(), sim.save());
+    }
+}
+
+#[test]
+fn content_at_the_ceiling_refuses_an_edit_without_changing_the_save() {
+    ceiling::<0>();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "an admitted edit crosses the content ceiling")]
+fn seeded_unbounded_content_door_is_refused() {
+    ceiling::<5>();
+}
+
+mod shared_digest {
+    use super::*;
+    #[derive(Clone, Data)]
+    struct Twin(#[data(owned)] Vec<u8>);
+    components! { resources: [Twin] }
+    struct Build;
+    impl Game for Build {
+        type Args = ();
+        fn registration() -> Registration {
+            Registration::new()
+                .list(super::list())
+                .list(list())
+                .supplied::<Blob>(|v, _| Ok(v))
+                .supplied::<Twin>(|v, _| Ok(v))
+        }
+        fn setup(_: &mut World, _: &()) {}
+        fn tick(_: &mut World, _: &Input, _: &()) {}
+    }
+    #[test]
+    fn several_resources_count_the_same_source_bytes_once() {
+        let source = Content::default();
+        let digest = source.add(encode(&Blob(vec![17; 129 << 20])));
+        let mut sim = Sim::new_with::<Build>(
+            (),
+            0,
+            Identity::default(),
+            &source,
+            &[(Blob::ID, digest), (Twin::ID, digest)],
+        )
+        .unwrap();
+        for id in [Blob::ID, Twin::ID] {
+            edit(&mut sim, id, digest, 1).unwrap();
+        }
+        let pending = source.add(encode(&Blob(vec![
+            29;
+            data::CONTENT_BYTES - (129 << 20) - 8
+        ])));
+        for id in [Blob::ID, Twin::ID] {
+            edit(&mut sim, id, pending, 2).unwrap();
+        }
+        let before = sim.save();
+        let extra = source.add(encode(&Blob(vec![31])));
+        assert!(
+            matches!(edit(&mut sim, Blob::ID, extra, 3), Err(Refused::Content(e)) if e.data.code == "E0121")
+        );
+        assert_eq!(sim.save(), before);
+        for loaded in [
+            Sim::load_with::<Build>(&sim.save(), &source).unwrap(),
+            Sim::load_reported_with::<Build>(&sim.save(), Some(&source))
+                .unwrap()
+                .0,
+        ] {
+            assert_eq!(loaded.save(), sim.save());
+        }
+    }
 }

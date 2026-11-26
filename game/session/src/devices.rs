@@ -130,6 +130,16 @@ impl Devices {
 
     /// Keeps what a raw event of connection `id` leaves held, and gives the hub it.
     fn raw(&mut self, id: ConnectionId, raw: RawEvent, at: Tick) {
+        if let RawEvent::Pointer(pointer) = &raw {
+            let foreign = self
+                .held
+                .iter()
+                .any(|held| matches!(held, Held::Contact(owner) if owner.view != pointer.view));
+            if foreign && !self.seeded(Seed::ForeignContact) {
+                self.read(*pointer);
+                return;
+            }
+        }
         self.keep(id, &raw);
         let on_keys = id.0 > MOUSE.0 && self.seeded(Seed::PadOnKeys);
         let id = [id, KEYS][usize::from(on_keys)];

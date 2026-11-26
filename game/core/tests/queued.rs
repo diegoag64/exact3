@@ -59,18 +59,37 @@ fn queued_inputs_keep_enqueue_tick_target_order_and_restore_cursor() {
 
 #[test]
 fn a_new_recording_excludes_an_earlier_recorders_snapshot() {
-    let mut s = Sim::new::<Empty>(1, 0, Identity::default()).unwrap();
-    s.hold_confirmation();
-    let first = s.record_inputs();
-    s.input(InputEvent {
-        at: Tick(4),
-        player: Player(0),
-        kind: InputKind::Pressed("jump".into()),
-    })
-    .unwrap();
-    let checkpoint = s.checkpoint();
-    drop(first);
-    let _second = s.record_inputs();
-    s.restore(&checkpoint).unwrap();
-    assert!(s.inputs_queued(0).unwrap().is_empty());
+    for has_input in [false, true] {
+        let mut s = Sim::new::<Empty>(1, 0, Identity::default()).unwrap();
+        s.hold_confirmation();
+        let first = s.record_inputs();
+        if has_input {
+            s.input(InputEvent {
+                at: Tick(4),
+                player: Player(0),
+                kind: InputKind::Pressed("jump".into()),
+            })
+            .unwrap();
+        }
+        let checkpoint = s.checkpoint();
+        drop(first);
+        let _second = s.record_inputs();
+        s.step(1);
+        s.set_args(2u32);
+        let state = |s: &Sim| {
+            (
+                s.tick(),
+                s.hash(),
+                s.save(),
+                s.world().revision(),
+                s.input_cursor(),
+            )
+        };
+        let before = state(&s);
+        assert!(matches!(
+            s.restore(&checkpoint),
+            Err(Refused::RestoreOtherRecording)
+        ));
+        assert_eq!(state(&s), before);
+    }
 }

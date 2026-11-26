@@ -122,6 +122,7 @@ pub enum MigrationFault {
     SkipRename,
     OrdinaryOnly,
     KeepIdentity,
+    ShapeOnlyQueued,
 }
 
 impl LoadReport {
@@ -178,12 +179,72 @@ impl LoadReport {
         }
         found
     }
+    /// Counts each removed top-level field once, retaining first-visit report order.
+    /// Returns the comparisons and entries visited for development cost checks.
+    pub fn removed_fields(&mut self, id: u64, fields: &[crate::Field]) -> u64 {
+        let mut indices = crate::KeyMap::new();
+        for (index, field) in self.fields.iter().enumerate() {
+            if field.id == id {
+                indices.insert(field.tag, index);
+            }
+        }
+        #[cfg(debug_assertions)]
+        let visited = self.fields.len() + fields.len();
+        for field in fields {
+            let index = match indices.get(field.tag) {
+                Some(index) => *index,
+                None => {
+                    let index = self.fields.len();
+                    self.fields.push(FieldChange {
+                        id,
+                        tag: field.tag,
+                        ..Default::default()
+                    });
+                    indices.insert(field.tag, index);
+                    index
+                }
+            };
+            self.fields[index].removed += 1;
+        }
+        #[cfg(debug_assertions)]
+        {
+            indices.comparisons() + visited as u64
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            0
+        }
+    }
     /// Adds one containing row to the field's counts.
     pub fn field(&mut self, id: u64, tag: u32, changed: bool, defaulted: bool, removed: bool) {
+        self.field_counted(id, tag, changed, defaulted, removed);
+    }
+    /// Accumulates one field and returns development-only comparisons for cost checks.
+    #[doc(hidden)]
+    pub fn field_counted(
+        &mut self,
+        id: u64,
+        tag: u32,
+        changed: bool,
+        defaulted: bool,
+        removed: bool,
+    ) -> u64 {
         if !(changed || defaulted || removed) {
-            return;
+            return 0;
         }
-        let at = if let Some(at) = self.fields.iter().position(|f| (f.id, f.tag) == (id, tag)) {
+        #[allow(unused_mut)]
+        let mut work = 0;
+        #[cfg(debug_assertions)]
+        {
+            work += 1;
+        }
+        let at = if let Some(at) = self.fields.iter().position(|f| {
+            #[cfg(debug_assertions)]
+            {
+                work += 1;
+            }
+            (f.id, f.tag) == (id, tag)
+        }) {
             at
         } else {
             self.fields.push(FieldChange {
@@ -197,5 +258,10 @@ impl LoadReport {
         f.changed += u64::from(changed);
         f.defaulted += u64::from(defaulted);
         f.removed += u64::from(removed);
+        work
     }
 }
+
+#[cfg(all(test, debug_assertions))]
+#[path = "../tests/migration/work.rs"]
+mod work_tests;

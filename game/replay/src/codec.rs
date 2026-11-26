@@ -34,6 +34,10 @@ impl Part {
 }
 #[derive(Default)]
 pub(crate) struct CodecOptions {
+    #[cfg(all(test, debug_assertions))]
+    pub checkpoint_work: Option<Rc<Cell<u64>>>,
+    #[cfg(all(test, debug_assertions))]
+    pub checkpoint_insertion: bool,
     #[cfg(test)]
     pub fault: crate::Fault,
     #[cfg(test)]
@@ -305,10 +309,20 @@ impl Capsule {
                     let tick = Sim::inspect(&p.bytes)
                         .map_err(|e| refusal::checkpoint(cause::load(e)))?
                         .tick;
-                    match checkpoints.binary_search_by_key(&tick, |(t, _)| *t) {
-                        Ok(_) => return Err(refusal::duplicate_checkpoint()),
-                        Err(at) => checkpoints.insert(at, (tick, p.bytes)),
+                    #[cfg(all(test, debug_assertions))]
+                    if _options.checkpoint_insertion {
+                        let at = checkpoints.partition_point(|(t, _)| *t < tick);
+                        if let Some(work) = &_options.checkpoint_work {
+                            work.set(work.get() + (checkpoints.len() - at + 1) as u64);
+                        }
+                        checkpoints.insert(at, (tick, p.bytes));
+                        continue;
                     }
+                    #[cfg(all(test, debug_assertions))]
+                    if let Some(work) = &_options.checkpoint_work {
+                        work.set(work.get() + 1);
+                    }
+                    checkpoints.push((tick, p.bytes));
                 }
                 41 if p.required && p.bytes.is_empty() && !crashed => crashed = true,
                 40 if !p.required && pending.is_none() && crashed => {
@@ -320,6 +334,16 @@ impl Capsule {
                 }
                 _ => {}
             }
+        }
+        data::shared_sort_by(&mut checkpoints, |a, b| {
+            #[cfg(all(test, debug_assertions))]
+            if let Some(work) = &_options.checkpoint_work {
+                work.set(work.get() + 1);
+            }
+            a.0.cmp(&b.0)
+        });
+        if checkpoints.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(refusal::duplicate_checkpoint());
         }
         let mut take = |tag: u16| {
             headers[tag as usize]
@@ -355,3 +379,11 @@ impl Capsule {
         Ok(capsule)
     }
 }
+
+#[cfg(all(test, debug_assertions))]
+#[path = "../tests/codec/checkpoint_order.rs"]
+mod checkpoint_order;
+
+#[cfg(test)]
+#[path = "../tests/codec/saved_input_gate.rs"]
+mod saved_input_gate;

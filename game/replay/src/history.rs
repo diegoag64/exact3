@@ -291,7 +291,7 @@ pub(crate) fn play(sim: &mut Sim, records: &[Record], to: Tick) -> Result<u64, E
         let tick = sim.tick();
         sim.step(1);
         if sim.tick() == tick {
-            return Err(refusal::stalled());
+            return Err(refusal::stalled(tick.0, to.0));
         }
         steps += 1;
     }

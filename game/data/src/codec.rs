@@ -183,6 +183,8 @@ pub enum CodecFault {
     SavedOrder,
     /// The shell decodes a field the plan did not find from wherever the reader is.
     IgnoreMissing,
+    /// A synthesized field bypasses its codec and returns its raw default.
+    RawDefault,
     /// A conversion walks each item a count claims, the count unchecked.
     CountUnbounded,
     /// A conversion compares a count with the bytes that remain.

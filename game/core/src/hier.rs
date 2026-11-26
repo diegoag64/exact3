@@ -67,8 +67,8 @@ pub struct WorldMatrix(pub [[f32; 4]; 4]);
 pub(crate) struct Epochs {
     /// By entity index; zero for no break since the epochs started over.
     pub(crate) at: Vec<u32>,
-    /// The latest serial given out.
     serial: u32,
+    pending: crate::present::PendingBreaks,
     /// The revision at which the epochs last started over.
     pub(crate) started: Revision,
 }
@@ -976,7 +976,7 @@ pub(crate) fn apply_breaks(w: &mut World, epochs: &mut Epochs) {
             while let Some(x) = at {
                 w.hier.count(|c| c.broken += 1);
                 epochs.set(x, epochs.serial);
-                w.breaks.get_mut().push(x);
+                epochs.pending.push(w.breaks.get_mut(), x);
                 at = after(w, x, root).filter(|_| !alone);
             }
         }

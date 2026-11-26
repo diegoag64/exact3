@@ -45,7 +45,7 @@ pub struct Recorder {
     pub(crate) rule: Option<Box<Rule>>,
     /// Hashes taken, and the bytes of rows they encoded (counted in development builds).
     pub(crate) work: [u64; 2],
-    /// The world's input log, held while the recorder records; none once detached.
+    /// The recording's identity and log, retained while detached.
     recording: Option<InputRecording>,
     lifetime: Lifetime,
     /// The most bytes a capsule it exports may encode to: [`MAX_CAPSULE_BYTES`].
@@ -189,29 +189,50 @@ impl Recorder {
     /// poisoned world's), it reads nothing. A detached recorder refuses to record (E0514),
     /// and exports what it holds.
     pub fn detach(&mut self, sim: Option<&Sim>) {
-        if let Some(sim) = sim.filter(|_| self.recording.is_some()) {
+        if let Some(sim) = sim.filter(|_| {
+            self.recording
+                .as_ref()
+                .is_some_and(InputRecording::is_attached)
+        }) {
             if let Err(e) = self.take(sim) {
                 self.full.get_or_insert(e);
             }
         }
-        self.recording = None;
+        match sim {
+            Some(_) => {
+                if let Some(recording) = &mut self.recording {
+                    recording.detach();
+                }
+            }
+            None => self.recording = None,
+        }
     }
-    /// Records again after a detach, from the world as it is; refuses a world of another
-    /// history (E0960).
+    /// Resumes the same recording and input log after a detach; refuses a world of
+    /// another history (E0960).
     pub fn attach(&mut self, sim: &Sim) -> Result<(), Error> {
         if *sim.lifetime() != self.lifetime {
             return Err(refusal::recorder_history());
         }
-        self.recording = Some(sim.record_inputs());
-        self.seen = sim.input_cursor();
+        match &mut self.recording {
+            Some(recording) => recording.attach(),
+            None => {
+                self.recording = Some(sim.record_inputs());
+                self.seen = sim.input_cursor();
+            }
+        }
         Ok(())
     }
     /// Refuses a recorder that is full or detached.
     pub(crate) fn recording(&self) -> Result<(), Error> {
-        match (&self.full, &self.recording) {
+        match (
+            &self.full,
+            self.recording
+                .as_ref()
+                .is_some_and(InputRecording::is_attached),
+        ) {
             (Some(e), _) => Err(e.clone()),
-            (None, None) => Err(refusal::detached()),
-            (None, Some(_)) => Ok(()),
+            (None, false) => Err(refusal::detached()),
+            (None, true) => Ok(()),
         }
     }
     /// Hashes taken, and the bytes of rows they encoded: the rows written since the last

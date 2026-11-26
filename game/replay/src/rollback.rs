@@ -70,6 +70,10 @@ impl Rollback {
         (self.checkpoints.len(), self.frames.len())
     }
     #[cfg(test)]
+    pub(crate) fn frames_at(&self, tick: Tick) -> &[Frame] {
+        self.frames.get(tick.0).expect("retained frame")
+    }
+    #[cfg(test)]
     pub(crate) fn boundary_hash(&self, tick: Tick) -> u64 {
         self.checkpoints
             .get(tick.0)
@@ -82,12 +86,27 @@ impl Rollback {
     pub fn sim(&self) -> &Sim {
         &self.sim
     }
+    fn admit_slot(&self, adds: bool, advance: bool) -> Result<(), Error> {
+        // Only a completed advance prunes the oldest slot before returning.
+        if self.frames.len() as u64 + u64::from(adds) > self.window
+            && (!advance || self.sim.tick() < self.frontier)
+            && !fault!(self, UnboundedStall)
+        {
+            return Err(refusal::window_full());
+        }
+        Ok(())
+    }
     fn merged(
         &self,
         tick: Tick,
+        advance: bool,
         incoming: impl IntoIterator<Item = Frame>,
     ) -> Result<Vec<Frame>, Error> {
-        let mut frames = self.frames.get(tick.0).cloned().unwrap_or_default();
+        let kept = self.frames.get(tick.0);
+        if !fault!(self, LateAdmission) {
+            self.admit_slot(kept.is_none(), advance)?;
+        }
+        let mut frames = kept.cloned().unwrap_or_default();
         for frame in incoming {
             frame.validate()?;
             if frame.tick() != tick {
@@ -123,12 +142,18 @@ impl Rollback {
         let mut probe = kept.expect("retained boundary").open();
         Self::queue(&mut probe, frames)
     }
-    fn step(&mut self) -> Result<(), Error> {
+    fn step(&mut self, staged: &mut Vec<Checkpoint>) -> Result<(), Error> {
         let tick = self.sim.tick();
         // A stalled attempt queued this tick's frames; restart before queueing again.
         if self.sim.is_paused() {
             self.sim
-                .restore(self.checkpoints.get(tick.0).expect("stalled checkpoint"))
+                .restore(
+                    staged
+                        .last()
+                        .filter(|c| c.tick() == tick)
+                        .or_else(|| self.checkpoints.get(tick.0))
+                        .expect("stalled checkpoint"),
+                )
                 .map_err(cause::call)?;
         }
         let mut frames = self.frames.get(tick.0).cloned().unwrap_or_default();
@@ -149,24 +174,23 @@ impl Rollback {
         Self::queue(&mut self.sim, &frames)?;
         self.sim.step(1);
         if self.sim.tick() > tick {
-            self.checkpoints
-                .set(self.sim.tick().0, self.sim.checkpoint());
+            staged.push(self.sim.checkpoint());
         }
         Ok(())
     }
-    fn catch_up(&mut self) -> Result<u64, Error> {
+    fn catch_up(&mut self, staged: &mut Vec<Checkpoint>) -> Result<u64, Error> {
         let start = self.sim.tick();
         #[cfg(test)]
         let mut stalls = 0;
         while self.sim.tick() < self.frontier {
             let before = self.sim.tick();
-            self.step()?;
+            self.step(staged)?;
             if self.sim.tick() == before {
                 #[cfg(test)]
                 {
                     stalls += 1;
                     if stalls > 1 {
-                        return Err(refusal::stalled());
+                        return Err(refusal::stalled(before.0, self.frontier.0));
                     }
                 }
                 if !fault!(self, SpinOnPause) {
@@ -175,6 +199,46 @@ impl Rollback {
             }
         }
         Ok(self.sim.tick().0 - start.0)
+    }
+    /// Keeps the old world and the one replaced frame until catch-up succeeds. New
+    /// checkpoints are staged, so a refusal copies no retained history back.
+    fn accept(&mut self, tick: Tick, frames: Vec<Frame>, advance: bool) -> Result<u64, Error> {
+        let before = self.sim.checkpoint();
+        let frontier = self.frontier;
+        let previous = self.frames.insert(tick.0, frames);
+        let rewind = tick < self.sim.tick() && !fault!(self, SkipRestore);
+        let mut staged = Vec::new();
+        let run = (|| {
+            if advance {
+                self.frontier = Tick(tick.0 + 1);
+            }
+            if rewind {
+                self.sim
+                    .restore(self.checkpoints.get(tick.0).expect("rollback checkpoint"))
+                    .map_err(cause::call)?;
+            }
+            let ticks = self.catch_up(&mut staged)?;
+            self.admit_slot(false, advance)?;
+            Ok(ticks)
+        })();
+        if run.is_err() && !fault!(self, KeepRefusedCatchUp) {
+            self.sim.restore(&before).map_err(cause::call)?;
+            self.frontier = frontier;
+            if !fault!(self, KeepRefusedFrame) {
+                match previous {
+                    Some(frames) => self.frames.set(tick.0, frames),
+                    None => self.frames.erase(tick.0),
+                }
+            }
+            return run;
+        }
+        if rewind {
+            self.checkpoints.retain(|t, _| t <= tick.0);
+        }
+        for checkpoint in staged {
+            self.checkpoints.set(checkpoint.tick().0, checkpoint);
+        }
+        run
     }
     fn paused_behind(&self) -> Option<Tick> {
         (self.sim.tick() < self.frontier).then_some(self.frontier)
@@ -199,11 +263,9 @@ impl Rollback {
         {
             return Err(refusal::window_full());
         }
-        let frames = self.merged(tick, frames)?;
+        let frames = self.merged(tick, true, frames)?;
         self.validate(tick, &frames)?;
-        self.frames.set(tick.0, frames);
-        self.frontier = Tick(tick.0 + 1);
-        self.catch_up()?;
+        self.accept(tick, frames, true)?;
         if fault!(self, RecordSpeculative) {
             if let Some(r) = &mut self.recorder {
                 let frames = self.frames.get(tick.0).expect("frontier frames").clone();
@@ -246,7 +308,7 @@ impl Rollback {
             }
             return Err(refusal::outside_window(tick.0, self.window, now.0));
         }
-        let merged = self.merged(tick, [frame])?;
+        let merged = self.merged(tick, false, [frame])?;
         if self
             .frames
             .get(tick.0)
@@ -258,24 +320,17 @@ impl Rollback {
             });
         }
         self.validate(tick, &merged)?;
-        self.frames.set(tick.0, merged);
-        if tick < now && !fault!(self, SkipRestore) {
-            #[cfg(test)]
-            if fault!(self, KeepPending) {
-                let mut abandoned = self.sim.checkpoint().open();
-                let mut delivery = Delivery::new(abandoned.lifetime());
-                self.stale_output.extend(
-                    abandoned
-                        .deliver(&mut delivery, Policy::Live)
-                        .map_err(cause::call)?,
-                );
-            }
-            self.sim
-                .restore(self.checkpoints.get(tick.0).expect("rollback checkpoint"))
-                .map_err(cause::call)?;
-            self.checkpoints.retain(|t, _| t <= tick.0);
+        #[cfg(test)]
+        if tick < now && !fault!(self, SkipRestore) && fault!(self, KeepPending) {
+            let mut abandoned = self.sim.checkpoint().open();
+            let mut delivery = Delivery::new(abandoned.lifetime());
+            self.stale_output.extend(
+                abandoned
+                    .deliver(&mut delivery, Policy::Live)
+                    .map_err(cause::call)?,
+            );
         }
-        let resimulated_ticks = self.catch_up()?;
+        let resimulated_ticks = self.accept(tick, merged, false)?;
         if fault!(self, ForgetFrontier) {
             self.frontier = self.sim.tick();
         }

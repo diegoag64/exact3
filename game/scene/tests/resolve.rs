@@ -367,3 +367,31 @@ fn under_its_own_schema_a_resolve_copies_no_byte_and_validates_every_row() {
     }
     let _ = scenes;
 }
+
+#[test]
+fn a_duplicate_saved_field_tag_is_refused_by_scene_conversion() {
+    use exact_game_core::data::{Reader, Shape};
+
+    let mut bundle = baked_a();
+    resolved::<reordered::G>(&bundle, resolve::<reordered::Authored>)
+        .expect("the original bundle converts");
+    let schema = bundle
+        .schemas
+        .iter_mut()
+        .find(|schema| {
+            schema.id == exact_game_core::data::fnv1a(<a::Spot as Named>::NAME.as_bytes())
+        })
+        .expect("the saved component's shape");
+    let Shape::Record(mut shape) = Shape::decode(&mut Reader::new(&schema.shape)).unwrap() else {
+        panic!("the saved component is a record")
+    };
+    shape.fields[1].tag = shape.fields[0].tag;
+    let mut bytes = Writer::new();
+    Shape::Record(shape).encode(&mut bytes);
+    schema.shape = bytes.into_bytes();
+    let error = resolved::<reordered::G>(&bundle, resolve::<reordered::Authored>)
+        .err()
+        .expect("a bundle with duplicate field tags must not resolve");
+    assert_eq!(error.data.code, "E0709");
+    assert!(error.to_string().contains("a schema"), "{error}");
+}

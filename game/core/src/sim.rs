@@ -125,6 +125,8 @@ pub enum Refused {
     RestoreConfirmed { checkpoint: Tick, confirmed: Tick },
     /// A checkpoint of another history was given to `restore`.
     RestoreOtherHistory,
+    /// The checkpoint was not captured under the active input recording.
+    RestoreOtherRecording,
     /// A tick that has not run cannot be confirmed.
     ConfirmAhead { through: Tick, now: Tick },
     /// A delivery made for another history was given to `deliver`.
@@ -156,6 +158,10 @@ impl fmt::Display for Refused {
             Self::RestoreOtherHistory => f.write_str(
                 "the checkpoint belongs to another history: `open` it, or restore the \
                  simulation it was taken from",
+            ),
+            Self::RestoreOtherRecording => f.write_str(
+                "the checkpoint belongs to another recording: finish or drop the recording first, \
+                 or restore a checkpoint taken during it",
             ),
             Self::ConfirmAhead { through, now } => write!(
                 f,
@@ -232,22 +238,15 @@ fn log_usage(log: &QueuedLog) -> (usize, usize) {
 #[derive(Default)]
 struct Trace {
     active: bool,
+    generation: usize,
     serial: usize,
-    start: usize,
+    next_generation: usize,
     log: QueuedLog,
 }
-/// Owns input tracing. Dropping it disables tracing and releases the live log.
-/// Only one recorder may own a simulation's trace at a time.
-pub struct InputRecording(Rc<RefCell<Trace>>);
-impl Drop for InputRecording {
-    fn drop(&mut self) {
-        let mut trace = self.0.borrow_mut();
-        trace.active = false;
-        trace.log = Rc::default();
-    }
-}
+#[path = "input_recording.rs"]
+mod input_recording;
+pub use input_recording::InputRecording;
 
-/// Everything a rollback goes back to, sharing pages with the world it came from.
 struct State {
     store: Capture,
     resources: ResourceCapture,
@@ -262,6 +261,7 @@ struct State {
     content_args: Rc<dyn Any>,
     capabilities: Vec<Box<dyn Any>>,
     queued_log: QueuedLog,
+    recording: usize,
     pub(crate) args_paused: bool,
     folded: bool,
 }
@@ -323,8 +323,7 @@ impl Checkpoint {
     }
 }
 
-/// One game's simulation, with no host: stepped, hashed, saved, restored, rolled
-/// back, forked and presented.
+/// One game's simulation and its history, driven without a host.
 ///
 /// # A panic poisons it
 ///
@@ -337,9 +336,8 @@ impl Checkpoint {
 /// looks are still read. A host opens its last checkpoint as a new history
 /// ([`Checkpoint::open`]): a checkpoint taken before is untouched.
 ///
-/// A panic out of `present` or `view` poisons nothing, since neither changes what
-/// is saved: the look store starts over at the next present, which runs every
-/// scope, and a view keeps the overlay and the camera it had.
+/// A panic in `present` or `view` poisons nothing: looks start over at the next
+/// present, and a view retains its overlay and camera.
 pub struct Sim {
     #[cfg(test)]
     trace_fault: u8,
@@ -377,7 +375,8 @@ pub struct Sim {
     looks: Looks,
     /// The pose epochs, which presentation reads and a tick does not.
     pub(crate) epochs: Epochs,
-    pub(crate) scopes: Scopes,
+    /// Presentation storage stays apart from the fields a checkpoint captures.
+    pub(crate) scopes: Box<Scopes>,
     /// Shapes preceding the declared boolean pause field in `Args`, if any.
     pause: Option<Vec<Shape>>,
     paused: bool,
@@ -416,6 +415,9 @@ impl Sim {
         let mut registration = G::registration();
         registration.capabilities.clear();
         let schema = Schema::new(registration).unwrap_or_else(|error| panic!("{error}"));
+        schema
+            .check_layouts(G::Args::shape())
+            .unwrap_or_else(|error| panic!("{error}"));
         Description {
             arguments: G::Args::shape(),
             columns: schema
@@ -476,7 +478,12 @@ impl Sim {
     ) -> Result<Sim, SimError> {
         let schema = Rc::new(Schema::new(G::registration())?);
         #[cfg(debug_assertions)]
+        schema.check_layouts(G::Args::shape())?;
+        #[cfg(debug_assertions)]
         crate::content::observe_construction(&schema, content);
+        let args = data::decode::<G::Args>(&data::encode(&args)).map_err(|_| SimError::Shape {
+            what: "Args::decode must accept Args::encode; fix the argument codec",
+        })?;
         let resources = schema
             .registration
             .content_ops
@@ -537,7 +544,7 @@ impl Sim {
             tools: Default::default(),
             looks: Looks::default(),
             epochs: Epochs::default(),
-            scopes: Scopes::default(),
+            scopes: Box::default(),
         })
     }
 
@@ -587,7 +594,6 @@ impl Sim {
         crate::hier::apply_breaks(&mut self.world, &mut self.epochs);
     }
 
-    /// The world as presentation reads it.
     fn read(&self) -> Read<'_> {
         Read {
             world: &self.world,
@@ -918,13 +924,17 @@ impl Sim {
             !trace.active,
             "input recording already owned; finish that recorder first"
         );
+        trace.next_generation = trace
+            .next_generation
+            .checked_add(1)
+            .expect("recordings exhausted");
+        trace.generation = trace.next_generation;
         trace.active = true;
-        trace.start = trace.serial;
-        #[cfg(test)]
+        #[cfg(all(test, debug_assertions))]
         if self.trace_fault == 6 {
-            trace.start = 0;
+            trace.generation = 1;
         }
-        InputRecording(self.trace.clone())
+        InputRecording::new(self.trace.clone())
     }
     fn trace_input(&self, event: &InputEvent) {
         let mut trace = self.trace.borrow_mut();
@@ -1032,7 +1042,9 @@ impl Sim {
     }
 
     fn state(&mut self) -> State {
-        let queued_log = self.trace.borrow().log.clone();
+        let trace = self.trace.borrow();
+        let (queued_log, recording) = (trace.log.clone(), trace.active.then_some(trace.generation));
+        drop(trace);
         #[cfg(test)]
         let queued_log = if self.trace_fault == 5 {
             Rc::new((*queued_log).clone())
@@ -1040,6 +1052,7 @@ impl Sim {
             queued_log
         };
         State {
+            recording: recording.unwrap_or(0),
             queued_log,
             store: self.world.store.capture(),
             resources: self.world.resources.capture(),
@@ -1115,9 +1128,9 @@ impl Sim {
                 log
             };
             self.trace.borrow_mut().log = log;
-            let start = self.trace.borrow().start;
+            // The recording check excludes every other recording's log.
             Rc::make_mut(&mut self.trace.borrow_mut().log)
-                .retain(|(cursor, tick, _)| *cursor > start && tick.0 >= self.confirmed);
+                .retain(|(_, tick, _)| tick.0 >= self.confirmed);
         }
         let args = std::mem::replace(&mut self.args, state.args.clone());
         self.content_args = state.content_args.clone();
@@ -1161,14 +1174,18 @@ impl Sim {
         }
     }
 
-    /// Goes back to a checkpoint of this history. The confirmed tick stays where it
-    /// is, and a checkpoint at or before it is refused.
+    /// Restores this history; refuses confirmed checkpoints or another recording's.
     #[track_caller]
     pub fn restore(&mut self, checkpoint: &Checkpoint) -> Result<(), Refused> {
         self.whole();
         if checkpoint.lifetime != self.lifetime {
             return Err(Refused::RestoreOtherHistory);
         }
+        let trace = self.trace.borrow();
+        if trace.active && checkpoint.state.recording != trace.generation {
+            return Err(Refused::RestoreOtherRecording);
+        }
+        drop(trace);
         if checkpoint.state.tick < self.confirmed {
             let confirmed = Tick(self.confirmed - 1);
             return Err(Refused::RestoreConfirmed {
@@ -1472,15 +1489,12 @@ impl Sim {
 
 #[path = "around.rs"]
 mod around;
-
-#[cfg(test)]
-#[path = "queued_tests.rs"]
-mod queued_tests;
-
 #[cfg(test)]
 #[path = "tests/present_reset.rs"]
 mod present_reset;
-
 #[cfg(test)]
 #[path = "tests/present_transaction.rs"]
 mod present_transaction;
+#[cfg(test)]
+#[path = "queued_tests.rs"]
+mod queued_tests;

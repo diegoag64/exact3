@@ -9,6 +9,9 @@ use exact_game_core::{Player, Pointer, PointerPhase, Read, Registration, Sim, Ti
 use exact_game_replay::{Capsule, Error, History, Policy, Recorder, Replay, Supply};
 use exact_game_session::{Bindings, DeviceEvent, Origin, Seed, Session, Tape};
 
+#[path = "admit/transaction.rs"]
+mod transaction;
+
 #[derive(Clone, Copy, Default, Data)]
 struct Trail(u64);
 components! { resources: [Trail] }

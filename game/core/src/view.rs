@@ -279,6 +279,7 @@ pub struct KeptView {
     published: Option<Tick>,
     configured: Option<Tick>,
     rig: Option<Box<dyn RigSlot>>,
+    shot: Option<Shot>,
     camera: Option<Camera>,
     before: Option<Camera>,
     moving: bool,
@@ -488,6 +489,7 @@ impl View {
         self.kept.published = None;
         self.kept.moving = false;
         self.kept.tick = None;
+        self.kept.shot = None;
         self.kept.cut = true;
     }
     #[cfg(all(test, debug_assertions))]
@@ -500,10 +502,19 @@ impl View {
         let stale = stale && self.fault != Some(tests::Fault::StaleGeneration);
         #[cfg(all(test, debug_assertions))]
         let stale = stale || self.fault == Some(tests::Fault::OverCut);
+        let ready = self.kept.configured.is_some() && !self.unfinished;
+        #[cfg(all(test, debug_assertions))]
+        let ready = ready || self.fault == Some(tests::Fault::PrematureAttach);
         if self.kept.lifetime.as_ref() == Some(sim.lifetime()) && !stale {
-            return false;
+            #[cfg(all(test, debug_assertions))]
+            if !ready && self.fault == Some(tests::Fault::RetryCut) {
+                self.cut_rig();
+                self.kept.configured = None;
+            }
+            return !ready;
         }
         self.cut_rig();
+        self.kept.configured = None;
         self.kept.lifetime = Some(sim.lifetime().clone());
         self.kept.generation = Some(sim.presentation.clone());
         true
@@ -533,6 +544,7 @@ impl View {
             self.kept.rig.as_mut()?.step(read, &at);
         }
         self.kept.tick = Some(at.tick);
+        self.kept.shot = Some(shot);
         Some(shot)
     }
     fn validate_camera(&self, camera: Camera) {
@@ -697,6 +709,7 @@ impl ViewTick<'_> {
             }
             kept.rig = Some(Box::new(make()));
             kept.tick = None;
+            kept.shot = None;
         }
         kept.rig.as_mut().unwrap().any().downcast_mut().unwrap()
     }
@@ -704,6 +717,7 @@ impl ViewTick<'_> {
     pub fn clear_rig(&mut self) {
         self.view.kept.rig = None;
         self.view.kept.tick = None;
+        self.view.kept.shot = None;
     }
     /// Cuts this run's hand-set camera.
     pub fn cut_camera(&mut self) {
@@ -717,7 +731,12 @@ impl ViewTick<'_> {
 
     pub(crate) fn finish(self, read: &Read, settings: &Settings, step: bool) -> Run {
         let shot = if step {
-            self.view.shot(read, settings)
+            let fresh = self.view.shot(read, settings);
+            #[cfg(all(test, debug_assertions))]
+            if self.view.fault == Some(tests::Fault::ForgetShot) {
+                self.view.kept.shot = None;
+            }
+            fresh.or(self.view.kept.shot)
         } else {
             None
         };
@@ -749,6 +768,22 @@ impl ViewTick<'_> {
 #[cfg(all(test, debug_assertions))]
 #[path = "tests/rig.rs"]
 pub(crate) mod tests;
+
+#[cfg(all(test, debug_assertions))]
+mod machine_tests {
+    include!("../tests/view_machine.rs");
+    #[test]
+    fn seeded_view_machine_failures_are_refused() {
+        let set = |v: &mut View| v.fault = Some(super::tests::Fault::ForgetShot);
+        assert!(catch_unwind(AssertUnwindSafe(|| hand_camera(set))).is_err());
+        let set = |v: &mut View| v.fault = Some(super::tests::Fault::RetryCut);
+        assert!(catch_unwind(AssertUnwindSafe(|| overlay_retry(set))).is_err());
+        for route in 0..2 {
+            let set = |v: &mut View| v.fault = Some(super::tests::Fault::PrematureAttach);
+            assert!(catch_unwind(AssertUnwindSafe(|| initialization(route, set))).is_err());
+        }
+    }
+}
 
 #[cfg(test)]
 mod ordered_tests {

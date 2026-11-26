@@ -4,6 +4,9 @@ include!("../../tests/rig/rig.rs");
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Fault {
+    ForgetShot,
+    RetryCut,
+    PrematureAttach,
     PresentedOnly,
     Reinstall,
     DropHand,

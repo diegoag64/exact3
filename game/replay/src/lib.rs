@@ -81,3 +81,7 @@ mod refusals;
 #[cfg(test)]
 #[path = "../tests/round.rs"]
 mod round;
+
+#[cfg(test)]
+#[path = "../tests/rollback_refusal.rs"]
+mod rollback_refusal;

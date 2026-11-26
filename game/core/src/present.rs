@@ -11,6 +11,25 @@ use exact_game_store::{Class, Count, Entity, Fault, Revision, Stored, Work};
 pub use exact_game_store::{Key, PresentFault, PresentWork};
 use std::panic::Location;
 
+/// One pending notification per index, replaced when that index is reused.
+#[derive(Default)]
+pub(crate) struct PendingBreaks(Vec<usize>);
+impl PendingBreaks {
+    pub fn push(&mut self, breaks: &mut Vec<Entity>, entity: Entity) {
+        let index = entity.index as usize;
+        if self.0.len() <= index {
+            self.0.resize(index + 1, usize::MAX);
+        }
+        let slot = self.0[index];
+        if let Some(old) = breaks.get_mut(slot).filter(|e| e.index == entity.index) {
+            *old = entity;
+        } else {
+            self.0[index] = breaks.len();
+            breaks.push(entity);
+        }
+    }
+}
+
 /// The person's settings, the same in every view. A change reruns every scope.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -82,6 +101,8 @@ pub enum PresentSeed {
     WrongMembers,
     /// The cleanup after a retried present leaves what an aborted one prepared.
     KeepSpares,
+    /// Removed rows and runs drop their values as a batch.
+    BulkRetirement,
 }
 
 /// What one scope declared the last time it ran.
@@ -127,6 +148,8 @@ pub(crate) struct Scopes {
     targets: Vec<u32>,
     /// A staged value has a destructor to run after publication.
     drops: bool,
+    /// Published values still need retiring before staging can be reused.
+    pending_cleanup: bool,
     tick: crate::Tick,
     outside: Dependencies,
     outside_staging: Dependencies,
@@ -165,6 +188,7 @@ impl Group {
 pub(crate) struct Run {
     scope: (u32, u32),
     live: bool,
+    interrupted: bool,
     pub rows: Vec<Declaration>,
     reads: Dependencies,
     keys: Vec<RowKey>,
@@ -197,6 +221,7 @@ impl Run {
     /// Stages a value, and compares it with the row its declaration last named
     /// while both are at hand, so the judge need not read either again.
     fn stage<L: Look>(&mut self, owner: Owner, value: L, looks: Judge) {
+        let interrupted = std::mem::replace(&mut self.interrupted, true);
         self.drops |= std::mem::needs_drop::<L>();
         let at = self.declare((owner, L::ID), || Box::new(Buffer::<L>(None)));
         let (_, stored, resolved) = &mut self.rows[at];
@@ -208,6 +233,7 @@ impl Run {
         } else {
             *stored = boxed(value);
         }
+        self.interrupted = interrupted;
     }
 
     fn declare(&mut self, key: RowKey, empty: fn() -> Erased) -> usize {
@@ -367,6 +393,8 @@ impl Present<'_> {
     }
 
     fn finish_scope(&mut self, index: usize) {
+        #[cfg(debug_assertions)]
+        let bulk = self.scopes.seeded(PresentSeed::BulkRetirement);
         let (group, key) = self.scopes.staging[index].scope;
         let group = group as usize;
         let retain = self.scopes.fault(PresentFault::RetainDeclarations);
@@ -402,7 +430,10 @@ impl Present<'_> {
         let removed = !run.live;
         if removed {
             *entry = None;
-            self.scopes.staging.release(index);
+            #[cfg(debug_assertions)]
+            if bulk {
+                self.scopes.staging.release(index);
+            }
         }
         if key != u32::MAX {
             if removed {
@@ -568,7 +599,6 @@ impl Present<'_> {
                     run.writer = Writer::default();
                     run.key_peak = 0;
                 }
-                contract(&mut run.rows, run.used);
                 contract(&mut run.keys, run.used);
                 let (own, other) = (run.reads.own.len(), run.reads.other.len());
                 run.reads.contract(own, other);
@@ -895,6 +925,9 @@ impl Present<'_> {
                     },
                 );
                 drop(recording);
+                recorder
+                    .aborted
+                    .set(recorder.aborted.get() || run.interrupted);
                 std::mem::swap(&mut *recorder.reads.borrow_mut(), &mut run.reads);
                 self.work.add(Count::LookRowsWritten, run.used as u64);
                 self.scopes.drops |= self.scopes.staging[stage].drops;
@@ -970,6 +1003,9 @@ impl Present<'_> {
         let recording = Recording(recorder);
         scope(&mut GlobalOut { run, looks });
         drop(recording);
+        recorder
+            .aborted
+            .set(recorder.aborted.get() || run.interrupted);
         std::mem::swap(&mut *recorder.reads.borrow_mut(), &mut run.reads);
         self.work.add(Count::LookRowsWritten, run.used as u64);
         self.scopes.drops |= self.scopes.staging[stage].drops;
@@ -1002,6 +1038,7 @@ impl Present<'_> {
             *run = Run::default();
         }
         run.live = live;
+        run.interrupted = false;
         run.scope = (group as u32, key);
         (run.same, run.declared, run.published) = (run.published, run.used, false);
         run.used = 0;
@@ -1027,6 +1064,9 @@ pub(crate) fn present(
     call: impl FnOnce(&Read, &mut Present, &Settings),
     proof_breaks: Option<Vec<Entity>>,
 ) -> PresentReport {
+    if scopes.pending_cleanup {
+        scopes.cleanup(looks);
+    }
     let w = read.world;
     let work = w.store.work().clone();
     let probes = work.counters();
@@ -1190,8 +1230,8 @@ pub(crate) fn present(
     scopes.reset = read.epochs.started;
     scopes.settings = Some(*settings);
     scopes.stale = false;
-    looks.retire();
-    scopes.staging.retire();
+    scopes.active.reverse();
+    scopes.pending_cleanup = true;
     if !scopes.fault(PresentFault::RetainDeclarations) {
         scopes.outside_staging.clear();
         scopes
@@ -1207,20 +1247,7 @@ pub(crate) fn present(
         );
         contract(&mut scopes.outside_epochs, scopes.outside.other.len());
     }
-    // What publication put in the staged buffers is dropped now, game code and all,
-    // with what an aborted preparation cloned and left in a row no run declares.
-    let drops = scopes.drops && !scopes.seeded(PresentSeed::KeepStaged);
-    let spares = !scopes.seeded(PresentSeed::KeepSpares);
-    for &i in scopes.active.iter().filter(|_| drops) {
-        let run = &mut scopes.staging[i];
-        for (_, value, resolved) in run.rows.iter_mut().filter(|_| run.drops) {
-            value.clear();
-            if spares {
-                drop(resolved.spare.take());
-            }
-        }
-        run.drops = false;
-    }
+    scopes.cleanup(looks);
     if !scopes.fault(PresentFault::RetainStorage) {
         let mut reserve = scopes.groups.iter().map(|g| g.scopes.pages.len()).sum();
         for g in &mut scopes.groups {
@@ -1244,6 +1271,41 @@ pub(crate) fn present(
 }
 
 impl Scopes {
+    fn cleanup(&mut self, looks: &mut Looks) {
+        #[cfg(debug_assertions)]
+        if self.seeded(PresentSeed::BulkRetirement) {
+            looks.bulk_retire();
+            self.staging.retire();
+        }
+        looks.retire();
+        // Buffers take their values before dropping them. An unwinding destructor
+        // leaves the remaining values and their active scopes available to retry.
+        let drops = self.drops && !self.seeded(PresentSeed::KeepStaged);
+        let spares = !self.seeded(PresentSeed::KeepSpares);
+        let retain = self.fault(PresentFault::RetainDeclarations);
+        while let Some(&i) = self.active.last() {
+            let run = &mut self.staging[i];
+            if drops && run.drops {
+                for (_, value, resolved) in &mut run.rows {
+                    value.clear();
+                    if spares {
+                        drop(resolved.spare.take());
+                    }
+                }
+                run.drops = false;
+            }
+            if !retain {
+                contract(&mut run.rows, run.used);
+            }
+            if !run.live {
+                self.staging.release(i);
+            }
+            self.active.pop();
+        }
+        self.staging.retire();
+        self.pending_cleanup = false;
+    }
+
     fn fault(&self, _fault: PresentFault) -> bool {
         #[cfg(debug_assertions)]
         return self.faults.get() & (1 << _fault as u32) != 0;
@@ -1376,3 +1438,7 @@ mod present_table;
 #[cfg(test)]
 #[path = "tests/present_prepare.rs"]
 mod prepare_tests;
+
+#[cfg(test)]
+#[path = "tests/present_machine.rs"]
+mod machine_tests;

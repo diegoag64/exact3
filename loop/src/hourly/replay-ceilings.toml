@@ -53,6 +53,7 @@ grow = [
   [8, "The lit crate, render core, post and 2D rows extend the cold replay."],
   [6, "The ring, page host and comparison trial rows extend the cold replay."],
   [35, "The measured collection browser row adds the native page and view schedules to the cold replay."],
+  [6, "The core, data, replay, session, save-check and scene crates' rows extend the cold replay."],
 ]
 
 [shared_writers]

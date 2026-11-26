@@ -128,7 +128,7 @@ struct Plan {
 /// longer declares is refused, and an absent field takes its default or is refused.
 #[derive(Default)]
 pub struct Cursor {
-    plan: Option<Box<Plan>>,
+    plan: Option<Plan>,
     next: usize,
 }
 
@@ -145,14 +145,14 @@ impl Cursor {
         let mut at = vec![NONE; slots.len()].into_boxed_slice();
         walk(r, ty, &saved, slots, &mut at)?;
         let end = r.position();
-        self.plan = Some(Box::new(Plan { at, end, ty, slots }));
+        self.plan = Some(Plan { at, end, ty, slots });
         Ok(())
     }
 
     /// Puts the reader at the next field of a plan; false when the record lacks it.
     #[inline(never)]
     fn seek(&mut self, r: &mut Reader) -> bool {
-        let Some(plan) = self.plan.as_deref() else {
+        let Some(plan) = self.plan.as_ref() else {
             return true;
         };
         self.next += 1;
@@ -166,7 +166,7 @@ impl Cursor {
     #[inline(never)]
     fn require(&mut self, r: &mut Reader) -> Done {
         if !self.seek(r) && r.fault() != CodecFault::IgnoreMissing {
-            let plan = self.plan.as_deref().expect("only a plan lacks a field");
+            let plan = self.plan.as_ref().expect("only a plan lacks a field");
             let tag = plan.slots[self.next - 1].tag;
             return Err(DecodeError::MissingField { ty: plan.ty, tag });
         }
@@ -186,14 +186,27 @@ impl Cursor {
         if self.seek(r) {
             T::decode(r)
         } else {
-            Ok(T::default())
+            if r.fault() == CodecFault::RawDefault {
+                return Ok(T::default());
+            }
+            crate::decode(&self.default_bytes())
         }
+    }
+
+    #[inline(never)]
+    fn default_bytes(&self) -> Vec<u8> {
+        let plan = self.plan.as_ref().expect("only a plan lacks a field");
+        let mut w = Writer::new();
+        (plan.slots[self.next - 1]
+            .default
+            .expect("a defaulted field"))(&mut w);
+        w.into_bytes()
     }
 
     /// Leaves the reader after the record's saved bytes.
     #[inline(never)]
     pub fn finish(&self, r: &mut Reader) {
-        if let Some(plan) = self.plan.as_deref() {
+        if let Some(plan) = self.plan.as_ref() {
             if r.fault() != CodecFault::NoFinish {
                 r.seek(plan.end);
             }
