@@ -204,18 +204,8 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
     read = performance.now();
   });
 
-  // The debt (LLP 1172.026.004 §5). While the module says a commit owes maintenance, the
-  // worker makes maintenance calls of its own, each with its pool step, whose refusal the
-  // next reply carries. The commit is applied first and its reply `held` behind them. Only
-  // a commit the module says waits stays behind a held reply; any other request is served
-  // between two calls, a message arriving there, so it waits for one call and sees every
-  // commit posted before it. A store left alone settles: once no request has arrived for
-  // `rest` milliseconds the worker makes the same calls, whatever the debt, until one owes
-  // nothing more or is refused, and a request that arrives ends them.
-  // An open over logs past two thirds of a bound owes the calls too: they begin behind its
-  // reply, after the request posted with it, `ahead`, which an open that was refused has
-  // not. `retry` is 1 behind a refused call and 2 once one more was tried. Where the module
-  // says 2, work is in flight: one call is made when no request waits, a commit included.
+  // INTERFACE.md describes maintenance debt and request ordering.
+  // `retry` is 1 after a refused call and 2 once the retry has run.
   const waiting = [], turn = new MessageChannel();
   let serving = false, alone = false, settled = true, timer, retry = 0, ahead, held, tried;
   // A call of the worker's own that throws was cut short inside the module: the failure
