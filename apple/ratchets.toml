@@ -2,8 +2,8 @@
 # apple/ledger.toml attributes these bytes by group. The shared list-maximum code
 # in 03bfc8d0 changes attribution within these totals.
 # Formatted with swift-format; applier_lines excludes host shell, image decoding, accessibility, reports and wake files.
-applier_lines = 5677 # Split Applier into lifecycle, take and apply files, format all Swift sources with swift-format, and replace acceptance #if blocks with generated Links.swift hooks.
-swift_lines = 7677 # Format all apple/swift sources with swift-format and count every Swift file in apple/swift consistently.
+applier_lines = 5715 # A held press captures its target on enqueue and an ordinary press reads its revision after native dispatch declines.
+swift_lines = 7715 # The press dispatcher takes the target fields directly, without a closure that retains the snapshot.
 
 # Hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry.
 # Link cuts on the runner path for the router, collection and Canvas bring the ceiling to the owed figure.

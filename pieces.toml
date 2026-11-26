@@ -622,6 +622,9 @@ grow = [
   [223, "Settle dialogs in the image companion, project Back guards from changed entries, and observe UIKit work."],
   [18, "Keep the last UIKit candidate through Return and retire repeated notifications for the text a postponed assignment supersedes."],
   [207, "Select resident dialogs and guards, settle covered dismissals and Back completions, hold covered presses, and count native work."],
+  [8, "Capture the shown target and authority for held dialog presses and share the ordinary press witness."],
+  [16, "Validate the captured node and share link, dialog action and shown press dispatch with ordinary presses."],
+  [14, "Capture the target on enqueue and defer the ordinary target until link and dialog action dispatch decline."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its

@@ -43,6 +43,9 @@ ios_16_viewless_tag_under_synthesized_control = 'On iOS 16, query a tagged viewl
 [canvas_dialog_commands]
 native_composite_dialog_commands = "Select the Canvas dialog carrier before open, release commands with the composite acknowledgement, and report the presented stack through the Canvas session."
 
+[held_dialog_press]
+uikit_publication_rebinds_a_held_control_before_release = "Hold a UIKit press, let the applier itself rebind its mounted control to a different node, and require the door to drop the old press. The applier serializes takes behind acknowledgement and removes retired control views. The simulator regression advances the acknowledgement and rebinds the view at the SessionView boundary."
+
 [back_guard_selection]
 unused_executable_identity = "Run current_device_products_stay_within_their_ceilings. Notes, Apple Images and Apple List must match current main after UUID normalization. The guard constructors change shared Rust code generation even when the linker drops their symbols."
 guarded_navigation_unwind = "Run current_device_products_stay_within_their_ceilings. The guarded Navigation device product exceeds its recorded unwind section by 16 bytes."

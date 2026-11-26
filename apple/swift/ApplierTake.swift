@@ -276,7 +276,9 @@ extension SessionView {
       #if DIALOG_COMMANDS
         let held = self.heldDialogPresses
         self.heldDialogPresses = []
-        if accepted { held.forEach { $0() } }
+        if accepted {
+          for release in held { release() }
+        }
       #endif
       if accepted { self.notifyCanvasImageMountAcknowledged() }
       DispatchQueue.main.async { [weak self] in
@@ -293,6 +295,12 @@ extension SessionView {
   }
 
   @objc func press(_ control: UIControl) {
+    guard let snapshot = snapshot,
+      seeded("accepts-removed-control") || views[UInt32(clamping: control.tag)] === control,
+      let n = snapshot.node(UInt32(control.tag)),
+      !snapshot.inert(n.node),
+      n.flags & SceneFlag.disabled == 0
+    else { return }
     #if DIALOG_COMMANDS
       #if RESIDENT
         let waitsForDialogCommands = usesDialogCommands
@@ -306,32 +314,57 @@ extension SessionView {
           refuse("finish presenting the dialog before pressing again")
           return
         }
+        let target = pressTarget(n.node, n.generation, in: snapshot)
+        guard let shown = snapshot.shown(target) else { return }
         heldDialogPresses.append { [weak self, weak control] in
           guard let self, let control, control.window != nil else { return }
           if let front = self.dialogues.owner(), front !== self.dialogues.hostController() {
             guard let view = front.viewIfLoaded, control.isDescendant(of: view) else { return }
           }
-          self.press(control)
+          let captured = shown.target
+          let node = self.snapshot.flatMap { snapshot -> UInt32? in
+            guard let node = snapshot.node(captured.node), node.generation == captured.generation,
+              !snapshot.inert(node.node), node.flags & SceneFlag.disabled == 0
+            else { return nil }
+            return node.node
+          }
+          self.dispatchPress(node, captured: captured, shown: shown)
         }
         return
       }
     #endif
-    guard let snapshot = snapshot,
-      seeded("accepts-removed-control") || views[UInt32(clamping: control.tag)] === control,
-      let n = snapshot.node(UInt32(control.tag)),
-      !snapshot.inert(n.node),
-      n.flags & SceneFlag.disabled == 0
-    else { return }
-    if followHref(n.node) { return }
-    #if ALERTS
-      if dialogues.activate(n.node) { return }
-    #endif
+    dispatchPress(n.node, generation: n.generation, snapshot: snapshot)
+  }
+
+  @inline(__always)
+  private func pressTarget(
+    _ node: UInt32, _ generation: UInt32, in snapshot: Snapshot
+  ) -> ExactSceneTarget {
     var target = ExactSceneTarget(
-      revision: snapshot.header.revision,
-      node: n.node,
-      generation: n.generation
+      revision: snapshot.header.revision, node: node, generation: generation
     )
     if seeded("press-without-generation") { target.generation = 0 }
+    return target
+  }
+
+  @inline(__always)
+  private func dispatchPress(
+    _ node: UInt32?, generation: UInt32 = 0, snapshot: Snapshot? = nil,
+    captured: ExactSceneTarget? = nil, shown: CapturedPress? = nil
+  ) {
+    if let node {
+      if followHref(node) { return }
+      #if ALERTS
+        if dialogues.activate(node) { return }
+      #endif
+    }
+    let target: ExactSceneTarget
+    if let captured {
+      target = captured
+    } else {
+      guard let node, let snapshot else { return }
+      target = pressTarget(node, generation, in: snapshot)
+    }
     #if DEVELOPMENT
       pressSink?(target)
       #if RESIDENT
@@ -339,15 +372,18 @@ extension SessionView {
       #endif
     #endif
     #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
-      if let shown = snapshot.shown(target) { deliverPress(shown) }
+      if let input = shown ?? snapshot?.shown(target) { deliverPress(input) }
     #elseif !CAPTURED_SESSION
       guard let session = session else { return }
+      var target = target
       if !exact_session_press(session, &target) { refuse(sessionError()) }
       runPosted()
     #endif
   }
 
   #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
+    private typealias CapturedPress = ShownTarget
+
     func deliverPress(_ shown: ShownTarget) {
       guard let session else { return }
       var target = shown.target
@@ -390,6 +426,8 @@ extension SessionView {
       }
     }
   #else
+    private typealias CapturedPress = Never
+
     func runPosted() {
       #if FIELD
         postedRuns += 1

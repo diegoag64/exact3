@@ -14,6 +14,113 @@ fn navigation_fixture_selects_native_links_chrome_and_viewport() {
     assert!(exact_apple_tool::selection::navigation_chrome(&p));
 }
 #[test]
+fn held_dialog_press_fixture_selects_dialog_commands() {
+    let held = contract::compile_path(&root().join("apple/tool/tests/alerts/held_press.contract"))
+        .unwrap();
+    assert!(exact_engine_interim::dialog_commands_required(&held));
+}
+
+#[test]
+#[ignore = "holds and releases a real UIKit press in development and release"]
+fn held_dialog_press_uses_the_pressed_node() -> Result<()> {
+    hourly::catalogue(true)?;
+    let mut scene = serde_json::to_value(exact_scene::Revision::default()).unwrap();
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../scene/tables/scene.json")).unwrap();
+    for table in schema["tables"].as_array().unwrap() {
+        if table["feature"] == "native" || table["rows"] == "typography" {
+            scene[table["rows"].as_str().unwrap()] = serde_json::json!([]);
+        }
+    }
+    let scene = scene.to_string();
+    let source = root().join("apple/tool/tests/alerts/held_press.contract");
+    let products = [("development", true), ("release", false)]
+        .into_iter()
+        .map(|(profile, development)| {
+            build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                "apple-alerts",
+                &source,
+            )
+            .map(|product| (profile, product))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut device =
+        Simulator::named_for_automation(&format!("held-press-{}", std::process::id()))?;
+    let result = (|| -> Result<_> {
+        let mut failures = Vec::new();
+        for (profile, product) in products {
+            device.install(&product)?;
+            let documents = device.documents(&product)?;
+            let report = documents.join("held-press.json");
+            for (leg, counts, location, dialog_open, runs) in [
+                ("control", "Counts 1|1|0|0|0", "/", true, &[][..]),
+                ("retired", "Counts 2|0|0|1|0", "/", true, &[false, true]),
+                ("reused-node", "Counts 2|0|0|1|0", "/", true, &[false, true]),
+                (
+                    "retired-batch",
+                    "Counts 2|0|0|1|0",
+                    "/",
+                    true,
+                    &[false, false, false, false, false, false, false, false, true],
+                ),
+                ("ordinary-action", "Counts 1|0|0|0|1", "/", false, &[]),
+                ("held-action", "Counts 1|0|0|0|1", "/", false, &[]),
+                ("ordinary-link", "Counts 1|0|0|0|0", "/detail", true, &[]),
+                ("held-link", "Counts 1|0|0|0|0", "/detail", true, &[]),
+            ] {
+                let runs = serde_json::json!(runs);
+                match fs::remove_file(&report) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(format!(
+                            "{profile} {leg}: remove the previous held-press report: {error}"
+                        )
+                        .into());
+                    }
+                }
+                let pid = device.start(
+                    &product,
+                    &[
+                        "--alerts-suite",
+                        "--held-press",
+                        leg,
+                        "--held-press-scene",
+                        &scene,
+                    ],
+                )?;
+                let row = device.tree_in(&documents, "held-press.json", pid);
+                device.stop(pid)?;
+                let row = row?;
+                eprintln!("{profile} {leg}: {row}");
+                if row["pid"] != pid
+                    || row["error"] != ""
+                    || row["counts"] != counts
+                    || row["runs"] != runs
+                    || row["location"] != format!("Location {location}")
+                    || row["dialogOpen"] != dialog_open
+                {
+                    failures.push(format!(
+                        "{profile} {leg}: {row}; expected PID {pid}, {counts}, {runs}, Location {location}, dialog open {dialog_open}"
+                    ));
+                }
+            }
+        }
+        Ok(failures)
+    })();
+    let deleted = device.delete();
+    let failures = result?;
+    deleted?;
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[test]
 #[ignore = "compares native navigation and viewport on an owned simulator"]
 fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
     hourly::catalogue(true)?;
@@ -147,7 +254,9 @@ fn cover_with_native_bar_awaits_single_safe_area_inset() -> Result<()> {
                 "{row}"
             );
             assert!(native > 0.0 && added == authored && authored > 0.0, "{row}");
-            eprintln!("awaited {AWAITED}: development={development}; UIKit={native}pt, author={authored}pt, marker moved {added}pt");
+            eprintln!(
+                "awaited {AWAITED}: development={development}; UIKit={native}pt, author={authored}pt, marker moved {added}pt"
+            );
         }
         Ok(())
     })();
