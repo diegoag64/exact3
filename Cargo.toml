@@ -82,6 +82,8 @@ members = [
     "session/verify/api",
     "session/ios",
     "store/api",
+    "store/collection",
+    "store/collection-api",
     "store/conformance",
     "store/faults",
     "store/files",

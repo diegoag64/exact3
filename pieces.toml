@@ -2124,3 +2124,20 @@ seeded = "cargo test -p exact-explore-engine --lib rejects_reply_without_issued_
 interface = "engine/api"
 ceiling = 850
 grow = []
+
+[[piece]]
+path = "store/collection-api"
+check = "cargo test -p exact-collection-api"
+seeded = "cargo test -p exact-collection-api seeded_"
+interface = "store/collection-api/src/lib.rs"
+ceiling = 650
+grow = []
+
+[[piece]]
+path = "store/collection"
+check = "cargo test -p exact-collection window_matches_reference"
+seeded = "cargo test -p exact-collection seeded_"
+interface = "store/collection-api/src/lib.rs"
+interim = "store/collection/tests/model"
+ceiling = 2400
+grow = []

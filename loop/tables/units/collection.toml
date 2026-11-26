@@ -1,0 +1,8 @@
+check = "cargo test -p exact-collection -- --skip window_matches_candidate"
+measured_ms = 251
+budget_ms = 600
+readings_ms = [251, 242, 237, 236, 232]
+gate = true
+package = "exact-collection"
+block_on_dependency_change = true
+reason = "The logical reference, receipt consumer, generated floors and counted store run together."

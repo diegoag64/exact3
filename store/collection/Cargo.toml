@@ -1,0 +1,13 @@
+[package]
+name = "exact-collection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-collection-api = { path = "../collection-api" }
+exact-store-api = { path = "../api" }
+
+[dev-dependencies]
+exact-store-memory = { path = "../memory" }

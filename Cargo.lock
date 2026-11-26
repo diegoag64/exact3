@@ -755,6 +755,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-collection"
+version = "0.1.0"
+dependencies = [
+ "exact-collection-api",
+ "exact-store-api",
+ "exact-store-memory",
+]
+
+[[package]]
+name = "exact-collection-api"
+version = "0.1.0"
+
+[[package]]
 name = "exact-color"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,33 @@
+//! Descriptor, ordered keys and binary records for LLP 1172.026.005.
+#![forbid(unsafe_code)]
+
+#[macro_use]
+mod wire;
+mod descriptor;
+mod records;
+mod validate;
+
+pub use descriptor::*;
+pub use records::*;
+pub use wire::{decode, encode, Record};
+
+/// Wire failures distinguish malformed framing from unknown schema and invalid projections.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Invalid {
+    Version,
+    Length,
+    Tag,
+    Trailing,
+    Number,
+    Text,
+    Source,
+    Collection,
+    Shape,
+    Projection,
+    Span,
+    Page,
+}
+
+fn require(condition: bool, error: Invalid) -> Result<(), Invalid> {
+    condition.then_some(()).ok_or(error)
+}
