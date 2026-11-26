@@ -435,7 +435,7 @@ where
                         identity,
                         target.revision,
                         generation,
-                        press.clone(),
+                        press.clone().into(),
                         stamp,
                     );
                     if verdict == Verdict::Queued {

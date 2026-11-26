@@ -416,6 +416,38 @@ pub struct ShownIdentity {
     pub construction: Construction,
 }
 
+/// Input posted by the trusted host against a displayed target.
+pub struct ShownInput {
+    event: Event,
+    secure_at_capture: bool,
+}
+
+impl ShownInput {
+    /// Keep the editor's capture-time privacy policy with delayed native text.
+    /// The engine also protects text when the displayed field is secure at posting.
+    #[cfg(exact_native)]
+    pub fn text(node: Node, text: String, secure_at_capture: bool) -> Self {
+        Self {
+            event: Event::Text { node, text },
+            secure_at_capture,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn into_parts(self) -> (Event, bool) {
+        (self.event, self.secure_at_capture)
+    }
+}
+
+impl From<Event> for ShownInput {
+    fn from(event: Event) -> Self {
+        Self {
+            event,
+            secure_at_capture: false,
+        }
+    }
+}
+
 /// A presentation carrier that captures the engine construction with its displayed target.
 pub trait ShownInputs: Engine {
     /// Capture the construction before handing out displayed targets. The first capture
@@ -428,7 +460,7 @@ pub trait ShownInputs: Engine {
         identity: ShownIdentity,
         revision: u64,
         generation: u32,
-        input: Event,
+        input: impl Into<ShownInput>,
     ) -> Verdict;
 }
 

@@ -57,6 +57,7 @@ impl<S: Answering> Interim<S> {
         event: Event,
         shown: Option<ShownIdentity>,
         time: InputTime,
+        secure_at_capture: bool,
     ) -> Verdict {
         #[cfg(exact_native)]
         if let Event::Native {
@@ -93,7 +94,7 @@ impl<S: Answering> Interim<S> {
             Ok(arrival) => arrival,
             Err(verdict) => return verdict,
         };
-        self.push_posted(event, arrival, shown);
+        self.push_posted(event, arrival, shown, secure_at_capture);
         Verdict::Queued
     }
 
@@ -103,14 +104,16 @@ impl<S: Answering> Interim<S> {
         event: Event,
         arrival: Stamp<S>,
         shown: Option<ShownIdentity>,
+        _secure_at_capture: bool,
     ) {
         #[cfg(not(exact_native))]
         let secure = false;
         #[cfg(exact_native)]
-        let secure = self
-            .input_slots
-            .capture
-            .is_some_and(|capture| capture(self, record::Capture::Input(&event)));
+        let secure = _secure_at_capture
+            || self
+                .input_slots
+                .capture
+                .is_some_and(|capture| capture(self, &event));
         if self.uses_posted_stamps() {
             self.sync_posted_stamps();
             #[cfg(exact_native)]
@@ -142,12 +145,13 @@ impl<S: Answering> Interim<S> {
         identity: ShownIdentity,
         revision: u64,
         generation: u32,
-        input: Event,
+        input: ShownInput,
         at_ms: Option<f64>,
     ) -> Verdict {
         if let Err(verdict) = self.check_shown(identity) {
             return verdict;
         }
+        let (input, secure_at_capture) = input.into_parts();
         #[cfg(exact_native)]
         if self.input_slots.submit.is_none() && matches!(&input, Event::Submit { .. }) {
             return Verdict::AppRefused;
@@ -160,6 +164,7 @@ impl<S: Answering> Interim<S> {
             },
             Some(identity),
             InputTime::Host(at_ms),
+            secure_at_capture,
         )
     }
 
@@ -268,9 +273,10 @@ macro_rules! shown_inputs {
 
         #[inline]
         fn post_shown(
-            &mut self, identity: ShownIdentity, revision: u64, generation: u32, input: Event,
+            &mut self, identity: ShownIdentity, revision: u64, generation: u32,
+            input: impl Into<ShownInput>,
         ) -> Verdict {
-            self.queue_shown(identity, revision, generation, input, None)
+            self.queue_shown(identity, revision, generation, input.into(), None)
         }
     } };
 }
@@ -281,10 +287,10 @@ shown_inputs!(impl<S: CapturesShown> ShownInputs for Calling<S>);
 shown_inputs!(impl<S: CapturesShown> ShownInputs for Drawing<S>);
 
 #[cfg(exact_native)]
-fn captured_field(event: &Event) -> Option<(Node, Option<u32>)> {
+fn captured_field(event: &Event, fields: bool) -> Option<(Node, Option<u32>)> {
     use exact_scene::{NativeEvent, Observed};
     match event {
-        Event::Text { node, .. } => Some((*node, None)),
+        Event::Text { node, .. } => fields.then_some((*node, None)),
         Event::Native { target, kind, .. } => match kind {
             NativeEvent::Key => Some((target.node, Some(target.generation))),
             NativeEvent::Activate
@@ -298,7 +304,7 @@ fn captured_field(event: &Event) -> Option<(Node, Option<u32>)> {
         },
         Event::Observed { record, .. } => match Observed::of(record.kind)? {
             Observed::Value | Observed::Composition => {
-                Some((record.node, Some(record.node_generation)))
+                fields.then_some((record.node, Some(record.node_generation)))
             }
             Observed::Scroll | Observed::Navigation | Observed::Focus => None,
             #[cfg(exact_canvas_images)]
@@ -307,7 +313,7 @@ fn captured_field(event: &Event) -> Option<(Node, Option<u32>)> {
         Event::Shown {
             generation, input, ..
         } => {
-            let (node, inner_generation) = captured_field(input)?;
+            let (node, inner_generation) = captured_field(input, fields)?;
             Some((node, inner_generation.or(Some(*generation))))
         }
         Event::Press { .. } | Event::Back | Event::Scroll { .. } | Event::Clock { .. } => None,
@@ -318,9 +324,18 @@ fn captured_field(event: &Event) -> Option<(Node, Option<u32>)> {
 impl<S: Answering> Interim<S> {
     #[cfg(exact_native)]
     pub(super) fn captures_secure_field(&mut self, event: &Event) -> bool {
-        let Some((node, generation)) = captured_field(event) else {
+        let Some((node, generation)) = captured_field(event, self.selected_text().is_some()) else {
             return false;
         };
+        #[cfg(test)]
+        if self.native_seed() == crate::native_tests::Seed::CaptureAgain {
+            self.read_secure_field(node, generation);
+        }
+        self.read_secure_field(node, generation)
+    }
+
+    #[cfg(exact_native)]
+    fn read_secure_field(&mut self, node: Node, generation: Option<u32>) -> bool {
         let shown = self.scene.snapshot();
         #[cfg(test)]
         {
@@ -461,7 +476,7 @@ impl<S: CapturesShown> Interim<S> {
             }
             #[cfg(exact_native)]
             Event::Native { .. } => {
-                return self.dispatch_native_published(publisher, target, input, resolve)
+                return self.dispatch_native_published(publisher, target, input, resolve);
             }
             _ => return Verdict::Dropped,
         };
@@ -490,6 +505,43 @@ impl<S: CapturesShown> Interim<S> {
 
 #[cfg(exact_native)]
 impl<S: Answering> Interim<S> {
+    pub(super) fn lost_field_observation(&mut self, event: &Event) -> bool {
+        use exact_scene::Observed;
+        let Event::Observed { record, .. } = event else {
+            return false;
+        };
+        if !matches!(
+            Observed::of(record.kind),
+            Some(Observed::Value | Observed::Composition)
+        ) {
+            return false;
+        }
+        #[cfg(test)]
+        if self.native_seed() == crate::native_tests::Seed::LiveObservationOnly {
+            return false;
+        }
+        let generation = record.node_generation;
+        #[cfg(test)]
+        {
+            self.input_slots.capture_reads[0] += 1;
+        }
+        self.scene
+            .snapshot()
+            .item(record.node)
+            .is_none_or(|item| item.node.generation != generation)
+            || self.runner.as_ref().is_some_and(|runner| {
+                #[cfg(test)]
+                {
+                    self.input_slots.capture_reads[2] += 1;
+                }
+                runner
+                    .kernel()
+                    .arena()
+                    .key_of(record.node)
+                    .is_none_or(|key| key.generation != generation)
+            })
+    }
+
     pub(super) fn host_back(&mut self) -> Verdict {
         let Some(runner) = &mut self.runner else {
             return Verdict::Ended;
@@ -547,16 +599,17 @@ impl<S: Answering> Interim<S> {
                             {
                                 return Verdict::Dropped;
                             }
-                            let secure = secure
-                                || (*kind == exact_scene::NativeEvent::Key
-                                    && companion.secure_field(*target));
-                            if secure && engine.input_slots.capture.is_none() {
+                            let has_field_policy = engine.selected_text().is_some();
+                            let companion_secure = *kind == exact_scene::NativeEvent::Key
+                                && (!secure || !has_field_policy)
+                                && companion.secure_field(*target);
+                            if companion_secure && !has_field_policy {
                                 return Verdict::AppRefused;
                             }
                             return engine.dispatch_posted(
                                 *input,
                                 Self::input_event,
-                                secure,
+                                secure || companion_secure,
                                 publisher,
                             );
                         }
@@ -587,7 +640,7 @@ impl<S: Answering> Interim<S> {
                         return Verdict::Dropped;
                     }
                     if matches!(&*input, Event::Text { .. }) && companion.secure_field(target) {
-                        if engine.input_slots.capture.is_none() {
+                        if engine.selected_text().is_none() {
                             return Verdict::AppRefused;
                         }
                         secure = true;

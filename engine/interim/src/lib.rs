@@ -750,7 +750,7 @@ impl<S: Answering> Interim<S> {
         if self.refuses_raw_clock(&event) {
             return Verdict::AppRefused;
         }
-        self.enqueue_input(event, None, time)
+        self.enqueue_input(event, None, time, false)
     }
     fn run_posted(
         &mut self,
@@ -848,18 +848,14 @@ impl<S: Answering> Interim<S> {
         #[cfg(exact_native)]
         let event = match (event, self.selected_text()) {
             (Event::Text { node, text }, Some(receive)) => {
-                return receive(self, cause, node, text, shown_secure)
+                return receive(self, cause, node, text, shown_secure);
             }
             (event, _) => event,
         };
         #[cfg(exact_native)]
-        let capture = self.input_slots.capture.filter(|_| shown_secure);
-        #[cfg(exact_native)]
-        let cause = {
-            let mut cause = cause;
-            if let Some(capture) = capture {
-                capture(self, record::Capture::Cause(&mut cause));
-            }
+        let cause = if shown_secure || self.lost_field_observation(&cause) {
+            record::mask_capture(cause)
+        } else {
             cause
         };
         #[cfg(exact_native)]
@@ -945,8 +941,8 @@ impl<S: Answering> Interim<S> {
             }
         });
         #[cfg(exact_native)]
-        if let Some(capture) = capture {
-            capture(self, record::Capture::Writes);
+        if shown_secure {
+            self.mask_capture_writes();
         }
         #[cfg(exact_native)]
         if let (Verdict::Accepted, Some((node, generation)), Some(fields)) =

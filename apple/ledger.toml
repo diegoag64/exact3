@@ -123,8 +123,8 @@
 # Pending edits keep bound echoes from replacing newer typing across blur and retire
 # when marked posts settle. Notes adds 4,390 Swift bytes and 512 executable bytes over the main control.
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 89133 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
-"linker-synthesized" = 40371 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"headers-alignment-and-linkedit" = 89125 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
+"linker-synthesized" = 40363 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "resource:Info.plist" = 1312
 "resource:fixtures.json" = 2
 "resource:hello.plan" = 4669 # The save guard checks resource status, note identity and draft ownership before sending a rename.
@@ -138,7 +138,7 @@
 "rust:cssparser" = 25892 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:dtoa" = 112
 "rust:exact_apple_session" = 3488 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
-"rust:exact_apple_shown" = 1636 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:exact_apple_shown" = 1640 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:exact_color" = 10120 # why: Dialog commands and Back guards reach both host arrangements (engine host +2.6 to 3.0 KB moved from the interim engine; navigation text +5.3 KB). Presence retirement is reached through an installed hook: -38 KB where the growth was, with +1.5 KB of adapter methods left in every product and +6.5 KB of runner code in products that link the presence pump through the clock advance, both awaited by the next presence cut. Swift sources were reformatted (+75 to +440 B a product). The Hello executable crosses one 16 KB page.
 "rust:exact_engine_api" = 868 # why: authored inert: every input asks one rule, and a routed scroll is decided from a temporary projection (the list product; a cut is in flight)
 "rust:exact_engine_host" = 8612 # why: Dialog commands and Back guards reach both host arrangements (engine host +2.6 to 3.0 KB moved from the interim engine; navigation text +5.3 KB). Presence retirement is reached through an installed hook: -38 KB where the growth was, with +1.5 KB of adapter methods left in every product and +6.5 KB of runner code in products that link the presence pump through the clock advance, both awaited by the next presence cut. Swift sources were reformatted (+75 to +440 B a product). The Hello executable crosses one 16 KB page.
@@ -153,7 +153,7 @@
 "rust:exact_num" = 12244 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_plan" = 48512 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_route" = 17412 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
-"rust:exact_runner" = 963688 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:exact_runner" = 963700 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:exact_scene" = 77184 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_textflow" = 7064 # why: A plan with a Back guard and no dialog command installs its own guard reader instead of the dialog command carrier: the navigation executable is one 16 KB page smaller. Every other product moves by under 150 B where the host run-time selection reads the separate guard arm.
 "rust:gimli" = 28088
@@ -188,10 +188,10 @@
 # Compact unwind shrinks by 1,072 bytes.
 "build-source-paths" = 78
 "headers-alignment-and-linkedit" = 85501 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
-"linker-synthesized" = 35556 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"linker-synthesized" = 35548 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "resource:Info.plist" = 1317
 "resource:hello.plan" = 3117
-"rust-unnamed-data" = 559537 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust-unnamed-data" = 559521 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:___rust" = 472
 "rust:addr2line" = 10620
 "rust:alloc" = 307200 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
@@ -200,7 +200,7 @@
 "rust:core" = 549965 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:cssparser" = 25892 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:dtoa" = 112
-"rust:exact_apple_inputs" = 1880 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:exact_apple_inputs" = 1872 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:exact_apple_session" = 1816 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_color" = 10120 # why: Dialog commands and Back guards reach both host arrangements (engine host +2.6 to 3.0 KB moved from the interim engine; navigation text +5.3 KB). Presence retirement is reached through an installed hook: -38 KB where the growth was, with +1.5 KB of adapter methods left in every product and +6.5 KB of runner code in products that link the presence pump through the clock advance, both awaited by the next presence cut. Swift sources were reformatted (+75 to +440 B a product). The Hello executable crosses one 16 KB page.
 "rust:exact_engine_api" = 868 # why: authored inert: every input asks one rule, and a routed scroll is decided from a temporary projection (the list product; a cut is in flight)
@@ -216,7 +216,7 @@
 "rust:exact_num" = 12244 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_plan" = 48560 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_route" = 508 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
-"rust:exact_runner" = 1107056 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:exact_runner" = 1107088 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:exact_scene" = 60988 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_textflow" = 7068 # why: authored inert: every input asks one rule, and a routed scroll is decided from a temporary projection (the list product; a cut is in flight)
 "rust:gimli" = 28088
@@ -259,21 +259,21 @@
 # The non-generic target walk removes the shared closure and restores the image, companion and runner attribution.
 # Delivered image reuse and same-turn flight retention reduce the linked Swift group.
 "build-source-paths" = 132
-"headers-alignment-and-linkedit" = 76110 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"headers-alignment-and-linkedit" = 76122 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "linker-synthesized" = 39183 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "resource:Info.plist" = 1406
 "resource:assets/sample.png" = 307
 "resource:hello.plan" = 3390
-"rust-unnamed-data" = 574404 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust-unnamed-data" = 574372 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:___rust" = 472
 "rust:addr2line" = 10620
-"rust:alloc" = 307960 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:alloc" = 307956 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:arcstr" = 196
 "rust:compiler_builtins" = 1324
 "rust:core" = 479353 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:cssparser" = 25888 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:dtoa" = 112
-"rust:exact_apple_images_shown" = 10356 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:exact_apple_images_shown" = 10364 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:exact_apple_session" = 1604 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_apple_shown" = 484 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_color" = 10104 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
@@ -291,7 +291,7 @@
 "rust:exact_num" = 12212 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_plan" = 48356 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_route" = 500 # why: Held input is admitted by keyed reads of the live tree; the runner steps one scheduled occurrence; a keyed row write finds its row by index; the status role has its UIKit row
-"rust:exact_runner" = 936844 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:exact_runner" = 936860 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:exact_scene" = 33896 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_scene_images" = 54660 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_textflow" = 7060 # why: Layout asks the platform only about changed controls and the solver is compiled once; a refused turn restores seeks, timers and language; focus facts travel with a revision
@@ -331,8 +331,8 @@
 # Removing the clock carrier and changing outlined groups saves one executable page.
 # The non-generic target walk restores 12 interim bytes within the same executable size.
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 74277 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
-"linker-synthesized" = 31625 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"headers-alignment-and-linkedit" = 74269 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
+"linker-synthesized" = 31617 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "resource:Info.plist" = 1319
 "resource:hello.plan" = 2389
 "rust-unnamed-data" = 546987 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
@@ -345,7 +345,7 @@
 "rust:cssparser" = 25892 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:dtoa" = 112
 "rust:exact_apple_session" = 1364 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
-"rust:exact_apple_shown" = 1488 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:exact_apple_shown" = 1492 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:exact_color" = 10120 # why: Dialog commands and Back guards reach both host arrangements (engine host +2.6 to 3.0 KB moved from the interim engine). Presence retirement is reached through an installed hook, with +1.5 KB of adapter methods left in every product and +6.5 KB of runner code in products that link the presence pump through the clock advance, both awaited by the next presence cut. Swift sources were reformatted.
 "rust:exact_engine_api" = 868 # why: authored inert: every input asks one rule, and a routed scroll is decided from a temporary projection (the list product; a cut is in flight)
 "rust:exact_engine_host" = 5220 # why: Dialog commands and Back guards reach both host arrangements (engine host +2.6 to 3.0 KB moved from the interim engine). Presence retirement is reached through an installed hook, with +1.5 KB of adapter methods left in every product and +6.5 KB of runner code in products that link the presence pump through the clock advance, both awaited by the next presence cut. Swift sources were reformatted.
@@ -360,7 +360,7 @@
 "rust:exact_num" = 12244 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_plan" = 48484 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_route" = 508 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
-"rust:exact_runner" = 938756 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:exact_runner" = 938768 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:exact_scene" = 40884 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_textflow" = 7064 # why: A plan with a Back guard and no dialog command installs its own guard reader instead of the dialog command carrier: the navigation executable is one 16 KB page smaller. Every other product moves by under 150 B where the host run-time selection reads the separate guard arm.
 "rust:gimli" = 28088
@@ -396,7 +396,7 @@
 # Field admission and the specialized runner change the measured groups.
 # The non-generic target walk restores 12 interim bytes within the same executable size.
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 73737 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"headers-alignment-and-linkedit" = 73721 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "linker-synthesized" = 37374 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "resource:Info.plist" = 1317
 "resource:hello.plan" = 3506
@@ -410,7 +410,7 @@
 "rust:cssparser" = 25892 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:dtoa" = 112
 "rust:exact_apple_session" = 2348 # why: A plan with a Back guard and no dialog command installs its own guard reader instead of the dialog command carrier: the navigation executable is one 16 KB page smaller. Every other product moves by under 150 B where the host run-time selection reads the separate guard arm.
-"rust:exact_apple_shown" = 1636 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:exact_apple_shown" = 1640 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:exact_color" = 10116 # why: Dialog commands and Back guards reach both host arrangements (engine host +2.6 to 3.0 KB moved from the interim engine). Presence retirement is reached through an installed hook, with +1.5 KB of adapter methods left in every product and +6.5 KB of runner code in products that link the presence pump through the clock advance, both awaited by the next presence cut. Swift sources were reformatted.
 "rust:exact_engine_api" = 688 # why: authored inert: every input asks one rule, and a routed scroll is decided from a temporary projection (the list product; a cut is in flight)
 "rust:exact_engine_host" = 8612 # why: Dialog commands and Back guards reach both host arrangements (engine host +2.6 to 3.0 KB moved from the interim engine). Presence retirement is reached through an installed hook, with +1.5 KB of adapter methods left in every product and +6.5 KB of runner code in products that link the presence pump through the clock advance, both awaited by the next presence cut. Swift sources were reformatted.
@@ -425,7 +425,7 @@
 "rust:exact_num" = 12204 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_plan" = 48380 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_route" = 17416 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
-"rust:exact_runner" = 872492 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:exact_runner" = 872504 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:exact_scene" = 78328 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_textflow" = 7064 # why: A plan with a Back guard and no dialog command installs its own guard reader instead of the dialog command carrier: the navigation executable is one 16 KB page smaller. Every other product moves by under 150 B where the host run-time selection reads the separate guard arm.
 "rust:gimli" = 28088
@@ -458,17 +458,17 @@
 # field-policy, key, or hover receiver selected.
 [navigation]
 "build-source-paths" = 132
-"headers-alignment-and-linkedit" = 84706 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
-"linker-synthesized" = 48505 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"headers-alignment-and-linkedit" = 83966 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
+"linker-synthesized" = 48521 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "resource:Info.plist" = 1410
 "resource:hello.plan" = 6120
-"rust-unnamed-data" = 584262 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust-unnamed-data" = 584454 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:___rust" = 472
 "rust:addr2line" = 10620
-"rust:alloc" = 343672 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:alloc" = 343676 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:arcstr" = 196
 "rust:compiler_builtins" = 1324
-"rust:core" = 561457 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:core" = 561497 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:cssparser" = 25932 # why: Installing a presence backend supplies the clock pump and the retirement as function pointers, so a product that installs none links no backend: Notes, Images and List are three 16 KB pages smaller (about 45 KB of presence code each), Hello and Navigation one page smaller. Small per-crate movements under 150 B follow the changed inlining.
 "rust:dtoa" = 112
 "rust:exact_apple_images_shown" = 7500 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
@@ -478,10 +478,10 @@
 "rust:exact_engine_api" = 1152 # why: Dialog commands and Back guards reach both host arrangements (engine host +2.6 to 3.0 KB moved from the interim engine; navigation text +5.3 KB). Presence retirement is reached through an installed hook: -38 KB where the growth was, with +1.5 KB of adapter methods left in every product and +6.5 KB of runner code in products that link the presence pump through the clock advance, both awaited by the next presence cut. Swift sources were reformatted (+75 to +440 B a product). The Hello executable crosses one 16 KB page.
 "rust:exact_engine_host" = 13368 # why: A plan with a Back guard and no dialog command installs its own guard reader instead of the dialog command carrier: the navigation executable is one 16 KB page smaller. Every other product moves by under 150 B where the host run-time selection reads the separate guard arm.
 "rust:exact_engine_images" = 7260 # why: A plan with a Back guard and no dialog command installs its own guard reader instead of the dialog command carrier: the navigation executable is one 16 KB page smaller. Every other product moves by under 150 B where the host run-time selection reads the separate guard arm.
-"rust:exact_engine_interim" = 69648 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:exact_engine_interim" = 70128 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:exact_grants" = 14028 # why: A plan with a Back guard and no dialog command installs its own guard reader instead of the dialog command carrier: the navigation executable is one 16 KB page smaller. Every other product moves by under 150 B where the host run-time selection reads the separate guard arm.
 "rust:exact_js_value" = 4736 # why: Dialog commands and Back guards reach both host arrangements (engine host +2.6 to 3.0 KB moved from the interim engine; navigation text +5.3 KB). Presence retirement is reached through an installed hook: -38 KB where the growth was, with +1.5 KB of adapter methods left in every product and +6.5 KB of runner code in products that link the presence pump through the clock advance, both awaited by the next presence cut. Swift sources were reformatted (+75 to +440 B a product). The Hello executable crosses one 16 KB page.
-"rust:exact_kernel" = 973044 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:exact_kernel" = 973048 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:exact_loader" = 332
 "rust:exact_location" = 15084 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_model" = 56
@@ -489,7 +489,7 @@
 "rust:exact_num" = 12064 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_plan" = 48584 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_route" = 17324 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
-"rust:exact_runner" = 968880 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
+"rust:exact_runner" = 968888 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:exact_scene" = 108508 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_scene_images" = 81572 # why: Layout scratch tables are released when a layout ends, and held data-call retirement is reached through its first hold.
 "rust:exact_textflow" = 8696 # why: UIKit's dialog presenter and Back guard (Navigation: 43 KB of text and its Swift metadata); entry-binding maintenance leaves products with no router (List)
@@ -505,7 +505,7 @@
 "rust:percent_encoding" = 336
 "rust:rustc_demangle" = 17068
 "rust:serde_core" = 24 # why: Held input is admitted by keyed reads of the live tree; the runner steps one scheduled occurrence; a keyed row write finds its row by index; the status role has its UIKit row
-"rust:serde_json" = 38292 # why: Installing a presence backend supplies the clock pump and the retirement as function pointers, so a product that installs none links no backend: Notes, Images and List are three 16 KB pages smaller (about 45 KB of presence code each), Hello and Navigation one page smaller. Small per-crate movements under 150 B follow the changed inlining.
+"rust:serde_json" = 38288 # why: Delayed native field text carries a secure-at-capture bit in its queue stamp; stale observations record no payload.
 "rust:slotmap" = 2552 # why: Layout asks the platform only about changed controls and the solver is compiled once; a refused turn restores seeks, timers and language; focus facts travel with a revision
 "rust:smallvec" = 5712 # why: Dialog commands and Back guards reach both host arrangements (engine host +2.6 to 3.0 KB moved from the interim engine; navigation text +5.3 KB). Presence retirement is reached through an installed hook: -38 KB where the growth was, with +1.5 KB of adapter methods left in every product and +6.5 KB of runner code in products that link the presence pump through the clock advance, both awaited by the next presence cut. Swift sources were reformatted (+75 to +440 B a product). The Hello executable crosses one 16 KB page.
 "rust:smol_str" = 1224

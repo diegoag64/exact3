@@ -1083,6 +1083,7 @@ impl<S: Answering> Interim<S> {
             },
             arrival,
             None,
+            false,
         );
         Verdict::Queued
     }

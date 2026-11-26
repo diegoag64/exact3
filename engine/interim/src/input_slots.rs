@@ -13,7 +13,7 @@ type Hover<S> = fn(&mut Interim<S>, Target, bool) -> Verdict;
 type Dispatch<S> = fn(&mut Interim<S>, Event, bool) -> Verdict;
 type Admit<S> = fn(&mut Interim<S>, Target) -> Result<(), Verdict>;
 type Text<S> = fn(&mut Interim<S>, Event, u32, String, bool) -> Verdict;
-type Capture<S> = fn(&mut Interim<S>, record::Capture<'_>) -> bool;
+type Capture<S> = fn(&mut Interim<S>, &Event) -> bool;
 type HoverPolicy<S> = fn(&Runner<S>, u32) -> bool;
 pub type KeyBound = fn(NativeEvent, usize) -> Result<(), &'static str>;
 
@@ -43,7 +43,7 @@ pub(super) struct InputSlots<S: Answering> {
     #[cfg(all(test, debug_assertions))]
     pub(super) live_reads: std::cell::Cell<[usize; 3]>,
     #[cfg(test)]
-    pub(super) capture_reads: [usize; 2],
+    pub(super) capture_reads: [usize; 3],
     #[cfg(test)]
     pub(super) allow_blocked_hover: bool,
 }
@@ -67,7 +67,7 @@ impl<S: Answering> Default for InputSlots<S> {
             #[cfg(all(test, debug_assertions))]
             live_reads: Default::default(),
             #[cfg(test)]
-            capture_reads: [0; 2],
+            capture_reads: [0; 3],
             #[cfg(test)]
             allow_blocked_hover: false,
         }
@@ -104,7 +104,7 @@ impl<S: Answering> Interim<S> {
     pub fn install_field_policy(&mut self) {
         self.input_slots.field = Some(field_policy);
         self.input_slots.text = Some(Self::run_selected_text);
-        self.input_slots.capture = Some(Self::capture_field_text);
+        self.input_slots.capture = Some(Self::captures_secure_field);
         self.input_slots
             .fields
             .get_or_insert_with(|| Box::<field_edit_queue::BoundFields>::default());
@@ -156,6 +156,7 @@ impl<S: Answering> Interim<S> {
 
     pub fn install_key_receiver(&mut self) {
         self.readers().key = Some(Self::key);
+        self.input_slots.capture = Some(Self::captures_secure_field);
     }
 
     #[doc(hidden)]
@@ -232,13 +233,15 @@ impl<S: Answering> Interim<S> {
                 } else {
                     recorded
                 };
-                let verdict = self.turn(cause(recorded), |me| receive(me, target, value));
+                #[cfg(test)]
+                let shown_secure = shown_secure
+                    && self.native_seed() != crate::native_tests::Seed::TextOnlyPrivacy;
+                let deliver = |me: &mut Self| receive(me, target, value);
                 if shown_secure {
-                    if let Some(capture) = self.input_slots.capture {
-                        capture(self, record::Capture::Writes);
-                    }
+                    self.private_turn(cause(recorded), deliver)
+                } else {
+                    self.turn(cause(recorded), deliver)
                 }
-                verdict
             }
             NativeEvent::HoverEnter | NativeEvent::HoverLeave => {
                 let Some(receive) = self.input_slots.hover else {

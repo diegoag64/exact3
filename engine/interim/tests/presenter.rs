@@ -222,11 +222,21 @@ fn observations_validate_identity_value_and_record_refusals() {
             5 => record.value_count += 1,
             _ => value[0] = 255,
         }
-        let bad = Event::Observed { record, value };
-        e.post(bad.clone());
+        assert_eq!(
+            e.post(Event::Observed {
+                record,
+                value: value.clone(),
+            }),
+            Verdict::Queued
+        );
         assert_ne!(e.run(), Verdict::Accepted);
         let t = e.turns(0).pop().unwrap();
-        assert_eq!(t.cause, Cause::Event(bad));
+        if cfg!(exact_native) && matches!(mutation, 2 | 4) {
+            record.value_offset = 0;
+            record.value_count = 0;
+            value.clear();
+        }
+        assert_eq!(t.cause, Cause::Event(Event::Observed { record, value }));
         assert!(t.writes.is_empty());
     }
     observe(

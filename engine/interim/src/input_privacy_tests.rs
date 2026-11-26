@@ -145,6 +145,12 @@ fn sample(input: Input, timing: Timing, forget_privacy: bool) -> Vec<(u64, Surfa
             engine.post(observed(Observed::Value, Phase::Completed))
         }
         Input::RawText => engine.post(text),
+        Input::Text => engine.post_shown(
+            shown,
+            editor.revision,
+            editor.generation,
+            ShownInput::text(editor.node, SECRET.into(), false),
+        ),
         #[cfg(exact_canvas_draw)]
         Input::CanvasInputOnly => unreachable!("the Canvas product uses the ordinary queue"),
         Input::Key => engine.post_shown(
@@ -306,6 +312,12 @@ fn secure_value_privacy_matrix() {
         cells,
         failures.join(", ")
     );
+    for rows in [8, 64] {
+        for field_policy in [false, true] {
+            stale_node_observation(Seed::None, rows, field_policy);
+        }
+    }
+    secure_key_receiver(Seed::None);
 }
 
 #[test]
@@ -320,11 +332,147 @@ fn privacy_matrix_recognizes_text_and_observation_seeds() {
 }
 
 #[test]
-#[ignore = "awaited: dropped value and composition observations with a stale node generation omit captured bytes"]
+fn deferred_secure_change_posted_after_reveal_keeps_text_out_of_the_turn() {
+    deferred_secure_change(false);
+}
+
+#[test]
+#[should_panic(expected = "accepted deferred edit exposed [Cause, New]")]
+fn seeded_queue_without_capture_privacy_exposes_deferred_text() {
+    deferred_secure_change(true);
+}
+
+fn deferred_secure_change(forget_privacy: bool) {
+    let plan = contract::compile(r#"component App
+  state saved = ""
+  state revealed = false
+  action finish(value: string)
+    saved = value
+  action reveal
+    revealed = true
+  view
+    column
+      input type=(revealed ? "text" : "password") value=saved change=finish testId="editor" aria-label="Editor"
+      button "Reveal" press=reveal testId="reveal"
+"#).unwrap().encode();
+    let mut engine = Captured::from_captured_plan::<false>(
+        &plan,
+        TARGET,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::ALL,
+    )
+    .unwrap();
+    engine.install_field_policy();
+    engine.open("/").unwrap();
+    publish(&mut engine);
+    let editor = find_target(&mut engine, "editor");
+    let identity = engine.shown_identity();
+    assert!(engine
+        .scene
+        .snapshot()
+        .row::<exact_scene::FieldHints>(editor.node)
+        .is_some_and(|(hint, _)| hint.secure != 0));
+    let reveal = find_target(&mut engine, "reveal");
+    assert_eq!(
+        engine.post_shown(
+            identity,
+            reveal.revision,
+            reveal.generation,
+            Event::Press { node: reveal.node }
+        ),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    publish(&mut engine);
+    let current = find_target(&mut engine, "editor");
+    assert!(current.revision > editor.revision);
+    assert_eq!(current.generation, editor.generation);
+    assert!(engine
+        .scene
+        .snapshot()
+        .row::<exact_scene::FieldHints>(editor.node)
+        .is_some_and(|(hint, _)| hint.secure == 0));
+    let start = engine.turns(0).len();
+    assert_eq!(
+        engine.post_shown(
+            identity,
+            editor.revision,
+            editor.generation + 1,
+            ShownInput::text(editor.node, SECRET.into(), true),
+        ),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Dropped);
+    assert_eq!(engine.turns(0).len(), start);
+    assert_eq!(engine.state(&["saved".into()]).unwrap(), ["\"\""]);
+    let edit = ShownInput::text(editor.node, SECRET.into(), true);
+    let reads = engine.input_slots.capture_reads;
+    assert_eq!(
+        engine.post_shown(identity, editor.revision, editor.generation, edit),
+        Verdict::Queued
+    );
+    assert_eq!(engine.input_slots.capture_reads, reads);
+    let carried = engine.take_posted().unwrap();
+    assert!(engine.restore_posted(carried).is_ok());
+    if forget_privacy {
+        engine.forget_shown_privacy();
+    }
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(
+        engine.state(&["saved".into()]).unwrap(),
+        [format!("\"{SECRET}\"")]
+    );
+    assert!(
+        engine
+            .detail(engine.turns(0).last().unwrap().index)
+            .is_none(),
+        "exercise the turn without a source map"
+    );
+    let exposed: Vec<_> = turn_cells(&engine, start)
+        .into_iter()
+        .filter_map(|(_, surface, json)| leaks(surface, &json).then_some(surface))
+        .collect();
+    assert!(
+        exposed.is_empty(),
+        "accepted deferred edit exposed {exposed:?}"
+    );
+    assert_eq!(
+        engine.post_shown(
+            identity,
+            current.revision,
+            current.generation,
+            ShownInput::text(current.node, "public edit".into(), false),
+        ),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let turn = engine.turns(0).pop().unwrap();
+    assert!(serde_json::to_string(&turn.cause)
+        .unwrap()
+        .contains("public edit"));
+    assert_eq!(turn.writes[0].value, "\"public edit\"");
+}
+
+#[test]
+#[ignore = "covered by the hourly native privacy matrix"]
 fn stale_node_generation_keeps_observation_bytes_out_of_the_cause() {
+    stale_node_observation(Seed::None, 0, true);
+}
+
+#[test]
+#[should_panic(expected = "dropped observation exposed [(Value, Cause), (Composition, Cause)]")]
+fn seeded_live_type_only_exposes_stale_field_observations() {
+    stale_node_observation(Seed::LiveObservationOnly, 0, true);
+}
+
+fn stale_node_observation(seed: Seed, rows: usize, field_policy: bool) {
     let mut exposed = Vec::new();
+    let mut causes = Vec::new();
     for kind in [Observed::Value, Observed::Composition] {
-        let (mut engine, _, editor) = subject(Input::StaleObservation, 0);
+        let (mut engine, _, editor) =
+            subject_with_field_policy(Input::StaleObservation, rows, field_policy);
+        engine.seed_native(seed);
         let start = engine.turns(0).len();
         let mut record = Observation::new(
             engine.scene.session(),
@@ -337,6 +485,7 @@ fn stale_node_generation_keeps_observation_bytes_out_of_the_cause() {
             Phase::Completed as u32,
         );
         record.value_count = SECRET.len() as u32;
+        let started = std::time::Instant::now();
         assert_eq!(
             engine.post(Event::Observed {
                 record,
@@ -345,23 +494,49 @@ fn stale_node_generation_keeps_observation_bytes_out_of_the_cause() {
             Verdict::Queued
         );
         assert_eq!(engine.run(), Verdict::Dropped, "{kind:?}");
+        let counts = engine.input_slots.capture_reads;
+        eprintln!(
+            "{rows} retained rows, {kind:?}, field policy {field_policy}: node, hint and live mount reads {counts:?}, {:?}",
+            started.elapsed()
+        );
         assert_eq!(engine.state(&["saved".into()]).unwrap(), ["\"initial\""]);
         for (_, surface, cell) in turn_cells(&engine, start) {
             if leaks(surface, &cell) {
                 exposed.push((kind, surface));
             }
         }
+        causes.push((kind, engine.turns(0).pop().unwrap().cause, counts));
     }
     assert!(
         exposed.is_empty(),
         "dropped observation exposed {exposed:?}"
     );
+    for (kind, cause, counts) in causes {
+        assert_eq!(counts, [1 + usize::from(field_policy), 0, 0]);
+        let Cause::Event(Event::Observed { record, value }) = cause else {
+            panic!("a dropped observation still records its kind");
+        };
+        assert_eq!(record.kind, kind as u32);
+        assert_eq!((record.value_offset, record.value_count), (0, 0));
+        assert!(value.is_empty());
+    }
 }
 
 #[test]
-#[ignore = "awaited: the key-only selection masks writes from an accepted secure field key"]
+#[ignore = "covered by the hourly native privacy matrix"]
 fn key_receiver_alone_keeps_secure_writes_out_of_the_record() {
+    secure_key_receiver(Seed::None);
+}
+
+#[test]
+#[should_panic(expected = "key-only selection exposed [New]")]
+fn seeded_text_only_privacy_exposes_secure_key_writes() {
+    secure_key_receiver(Seed::TextOnlyPrivacy);
+}
+
+fn secure_key_receiver(seed: Seed) {
     let (mut engine, shown, editor) = subject_with_field_policy(Input::Key, 0, false);
+    engine.seed_native(seed);
     let start = engine.turns(0).len();
     assert_eq!(
         engine.post_shown(
@@ -540,30 +715,31 @@ fn privacy_matrix_detects_a_lost_capture_bit() {
 #[test]
 fn captured_field_reads_one_node_and_one_hint() {
     for rows in [8, 64] {
-        for seed in [Seed::None, Seed::CaptureAgain] {
-            let (mut engine, shown, field) = subject(Input::Text, rows);
-            engine.seed_native(seed);
-            let start = std::time::Instant::now();
-            assert_eq!(
-                engine.post_shown(
-                    shown,
-                    field.revision,
-                    field.generation,
-                    Event::Text {
+        for input in [Input::Text, Input::Key] {
+            for seed in [Seed::None, Seed::CaptureAgain] {
+                let (mut engine, shown, field) =
+                    subject_with_field_policy(input, rows, matches!(input, Input::Text));
+                engine.seed_native(seed);
+                let event = match input {
+                    Input::Key => key(field, format!("{SECRET}\nKeyA\nfalse\nfalse")),
+                    _ => Event::Text {
                         node: field.node,
-                        text: SECRET.into()
+                        text: SECRET.into(),
                     },
-                ),
-                Verdict::Queued
-            );
-            assert_eq!(engine.run(), Verdict::Accepted);
-            let counts = engine.input_slots.capture_reads;
-            eprintln!(
-                "{rows} retained rows, {seed:?}: node and hint reads {counts:?}, {:?}",
-                start.elapsed()
-            );
-            let meets_bound = counts == [1, 1];
-            assert_eq!(meets_bound, seed == Seed::None);
+                };
+                let start = std::time::Instant::now();
+                assert_eq!(
+                    engine.post_shown(shown, field.revision, field.generation, event),
+                    Verdict::Queued
+                );
+                assert_eq!(engine.run(), Verdict::Accepted);
+                let counts = engine.input_slots.capture_reads;
+                eprintln!(
+                    "{rows} retained rows, {input:?}, {seed:?}: node, hint and live mount reads {counts:?}, {:?}",
+                    start.elapsed()
+                );
+                assert_eq!(counts == [1, 1, 0], seed == Seed::None);
+            }
         }
     }
 }

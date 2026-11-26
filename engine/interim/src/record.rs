@@ -80,13 +80,6 @@ pub(super) fn declarations(json: &str, app: &Path) -> Declarations {
 }
 
 #[cfg(exact_native)]
-pub(super) enum Capture<'a> {
-    Input(&'a Event),
-    Cause(&'a mut Event),
-    Writes,
-}
-
-#[cfg(exact_native)]
 pub(super) fn mask_capture(mut event: Event) -> Event {
     clear_capture(&mut event);
     event
@@ -110,22 +103,6 @@ fn clear_capture(event: &mut Event) {
 }
 
 impl<S: Answering> Interim<S> {
-    #[cfg(exact_native)]
-    pub(super) fn capture_field_text(&mut self, capture: Capture<'_>) -> bool {
-        match capture {
-            Capture::Input(event) => {
-                #[cfg(test)]
-                if self.native_seed() == crate::native_tests::Seed::CaptureAgain {
-                    self.captures_secure_field(event);
-                }
-                return self.captures_secure_field(event);
-            }
-            Capture::Cause(event) => clear_capture(event),
-            Capture::Writes => self.mask_capture_writes(),
-        }
-        true
-    }
-
     /// The record masks a secure field's captured input and its own turn's writes.
     /// A later turn's record of app state is not masked.
     #[cfg(exact_native)]

@@ -284,7 +284,7 @@ impl<const KIND: u8> ShownInputs for Seed<KIND> {
         id: ShownIdentity,
         revision: u64,
         generation: u32,
-        input: Event,
+        input: impl Into<exact_engine_api::ShownInput>,
     ) -> Verdict {
         self.result(
             |e| e.post_shown(id, revision, generation, input),

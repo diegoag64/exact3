@@ -378,7 +378,7 @@ impl<S: Answering> Interim<S> {
             "run captured deadline inputs before moving the host queue"
         );
         #[cfg(exact_native)]
-        let fields = self.input_slots.capture.is_some();
+        let fields = self.selected_text().is_some();
         #[cfg(not(exact_native))]
         let fields = false;
         if S::CAPTURES_SHOWN || fields {
@@ -404,7 +404,7 @@ impl<S: Answering> Interim<S> {
     #[inline(always)]
     pub(super) fn uses_posted_stamps(&self) -> bool {
         #[cfg(exact_native)]
-        let captures_secure = self.input_slots.capture.is_some() || self.publication.is_some();
+        let captures_secure = self.selected_text().is_some() || self.publication.is_some();
         #[cfg(not(exact_native))]
         let captures_secure = false;
         S::Clock::SELECTED || S::CAPTURES_SHOWN || captures_secure
@@ -528,13 +528,13 @@ impl<S: Answering> Interim<S> {
         identity: ShownIdentity,
         revision: u64,
         generation: u32,
-        event: Event,
+        input: impl Into<ShownInput>,
         at_ms: f64,
     ) -> Verdict
     where
         S: CapturesShown,
     {
-        self.queue_shown(identity, revision, generation, event, Some(at_ms))
+        self.queue_shown(identity, revision, generation, input.into(), Some(at_ms))
     }
 
     #[inline(always)]

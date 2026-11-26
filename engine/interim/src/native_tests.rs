@@ -35,6 +35,8 @@ pub(super) enum Seed {
     KeyLength,
     KeyRecord,
     CaptureAgain,
+    LiveObservationOnly,
+    TextOnlyPrivacy,
     ReaderWalk,
     #[cfg(debug_assertions)]
     RebuildReaderCoverage,
