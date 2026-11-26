@@ -6,6 +6,8 @@ use exact_apple_tool::{
 };
 use std::fs;
 
+#[path = "images/links.rs"]
+mod links;
 #[path = "images/network.rs"]
 mod network;
 #[path = "images/reuse.rs"]
@@ -186,6 +188,9 @@ fn loader_product(
     if development {
         args.extend(["-D".into(), "DEVELOPMENT".into()]);
     }
+    let links = out.join("Links.swift");
+    fs::write(&links, links::loader_links(development)).map_err(|error| error.to_string())?;
+    args.push(links.display().to_string());
     for file in [
         "apple/swift/ImageLoader.swift",
         "apple/swift/ImageView.swift",
@@ -238,3 +243,6 @@ mod bytes;
 
 #[path = "images/accessibility.rs"]
 mod accessibility;
+
+#[path = "images/report_identity.rs"]
+mod report_identity;

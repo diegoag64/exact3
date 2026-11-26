@@ -561,3 +561,6 @@ impl<S: Answering> ImageSession<S> {
         }) || self.base.field_edit_queued(target)
     }
 }
+
+#[cfg(all(test, not(exact_apple_canvas)))]
+mod report_identity_tests;
