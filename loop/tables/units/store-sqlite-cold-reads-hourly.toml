@@ -6,4 +6,4 @@ paths = ["store/collection/tests/reading/sqlite.rs"]
 
 package = "exact-store-sqlite"
 
-reason = "Production cold reads stay within the page budgets and refuse discarded overflow and unnecessary body seeks. Small writes match format 1 page counts. Release medians guard strict small writes with and without side values and warm small-value reads and relaxed writes."
+reason = "Production cold reads stay within the page budgets and refuse discarded overflow and unnecessary body seeks. Small writes match format 1 page counts. Release medians guard strict small writes, warm small-value reads and relaxed writes, and warm mixed-value ranges and gathers."

@@ -162,6 +162,10 @@ fn seeded_damaged_cells_are_refused_by_every_read() {
                 matches!(result, Err(Refusal::CannotRecover(_))),
                 "range accepted {seed}"
             );
+            assert_eq!(
+                store.db.transaction_state(Some("main")).unwrap(),
+                TransactionState::None
+            );
         }
         println!("rejected damaged cell: {seed}");
         store

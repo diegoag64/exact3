@@ -6,6 +6,7 @@ use exact_store_api::{
     validate_key, Batch, Bound, Durability, Epoch, Range, Refusal, Space, Store, StoreDirectory,
     Value, MAX_KEY_BYTES, RESERVED_PREFIX as EPOCH_KEY,
 };
+use rusqlite::types::ValueRef;
 use rusqlite::TransactionBehavior::Immediate;
 use rusqlite::{
     params, Connection, ErrorCode, FileControl, OpenFlags, OptionalExtension, Params, Row,
@@ -24,10 +25,12 @@ const STAGED: [&str; 4] = [
 ];
 const WAL: &str = "store.sqlite-wal";
 const SIDECARS: [&str; 3] = [WAL, "store.sqlite-shm", "store.sqlite-journal"];
-const RW: OpenFlags = OpenFlags::SQLITE_OPEN_READ_WRITE;
+// Rusqlite's Connection is not Sync, so the handle needs no per-connection mutex.
+const RW: OpenFlags = OpenFlags::SQLITE_OPEN_READ_WRITE.union(OpenFlags::SQLITE_OPEN_NO_MUTEX);
 const CREATE_KEYS: &str = "CREATE TABLE kv (k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID";
 const CREATE_BODIES: &str = "CREATE TABLE bodies (id INTEGER PRIMARY KEY, v BLOB NOT NULL)";
 const KEY_GET: &str = "SELECT v FROM kv WHERE k = ?1";
+const BODY_GET: &str = "SELECT v FROM bodies WHERE id = ?1";
 const PUT: &str = "INSERT OR REPLACE INTO kv (k,v) VALUES (?1,?2)";
 const PUT_INLINE: &str = "INSERT INTO kv (k,v) VALUES (?1,?2)
     ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE typeof(kv.v)='blob'";
@@ -577,28 +580,23 @@ fn bound<'a>(bound: Bound<&'a [u8]>, open: &'a [u8]) -> (&'a [u8], bool) {
     }
 }
 
-macro_rules! value_query {
-    ($columns:literal, $($tail:literal),+) => {
-        concat!(
-            "SELECT ", $columns,
-            "CASE WHEN typeof(kv.v)='integer' THEN (SELECT v FROM bodies WHERE id=kv.v)",
-            " ELSE kv.v END FROM kv",
-            $($tail),+
-        )
-    };
-}
-
-const GET: &str = value_query!("", " WHERE k = ?1");
+const GET: &str =
+    "SELECT CASE WHEN typeof(kv.v)='integer' THEN (SELECT v FROM bodies WHERE id=kv.v)
+    ELSE kv.v END FROM kv WHERE k = ?1";
 
 macro_rules! range_query {
-    ($order:literal) => {
-        value_query!(
-            "k,",
-            " WHERE k BETWEEN ?1 AND ?2 AND k <> ?3 ",
+    ($order:literal, $value:literal) => {
+        concat!(
+            "SELECT k,",
+            $value,
+            " FROM kv WHERE k BETWEEN ?1 AND ?2 AND k <> ?3 ",
             "AND (?4 OR k <> ?1) AND (?5 OR k <> ?2) ORDER BY ",
             $order,
             " LIMIT ?6"
         )
+    };
+    ($order:literal) => {
+        range_query!($order, "v")
     };
 }
 
@@ -618,8 +616,28 @@ fn visit_rows(
     let mut stmt = db.prepare_cached(sql).refusal()?;
     let args = params![lo.0, hi.0, EPOCH_KEY, !lo.1, !hi.1, limit];
     let mut rows = stmt.query(args).refusal()?;
+    let mut body = None;
     while let Some(row) = rows.next().refusal()? {
-        if !visit(blob(row, 0)?, blob(row, 1)?) {
+        let key = blob(row, 0)?;
+        let more = match row.get_ref(1).refusal()? {
+            ValueRef::Blob(value) => visit(key, value),
+            ValueRef::Integer(id) => {
+                // The paused key cursor keeps its read transaction open, including
+                // while the visitor reads on this connection.
+                let stmt = match &mut body {
+                    Some(stmt) => stmt,
+                    slot @ None => slot.insert(db.prepare_cached(BODY_GET).refusal()?),
+                };
+                let mut bodies = stmt.query([id]).refusal()?;
+                let row = bodies
+                    .next()
+                    .refusal()?
+                    .ok_or_else(|| damaged("referenced body is missing"))?;
+                visit(key, blob(row, 0)?)
+            }
+            _ => return Err(damaged("store value has an invalid cell type")),
+        };
+        if !more {
             break;
         }
     }

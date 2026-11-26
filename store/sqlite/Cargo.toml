@@ -17,3 +17,6 @@ tempfile = "3"
 # `extra_check` is on wherever the workspace is built whole: the tests take it,
 # so that this crate's own row reads the store as that build makes it.
 rusqlite = { version = "0.41.1", features = ["trace", "extra_check"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

@@ -3,6 +3,7 @@ use exact_store_api::Operation;
 
 mod exclusive;
 mod format;
+mod range_cost;
 
 fn put(key: u8, value: Vec<u8>) -> Operation {
     Operation::Put(vec![key], value)
@@ -158,62 +159,78 @@ fn strict_empty_commit_syncs_after_relaxed_writes() {
 
 #[test]
 fn a_range_keeps_one_committed_state_across_a_real_write() {
-    let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path();
-    let mut reader = SqliteDirectory.open(dir, 1).unwrap();
-    reader
-        .commit(
-            &Batch::new([put(1, vec![11]), put(2, vec![22; 2048])]).unwrap(),
-            Durability::Relaxed,
-        )
-        .unwrap();
-    let mut writer = SqliteDirectory.open(dir, 2).unwrap();
-    let changes = Batch::new([Operation::Delete(vec![2]), put(3, vec![33; 2048])]).unwrap();
-    let mut snapshot = Vec::new();
-    reader
-        .range(
-            Range {
+    for reverse in [false, true] {
+        for limit in [1, 10] {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = temp.path();
+            let mut reader = SqliteDirectory.open(dir, 1).unwrap();
+            let before = [(1, vec![11]), (2, vec![22; 2048]), (3, vec![33; 2048])];
+            reader
+                .commit(
+                    &Batch::new(before.iter().map(|(key, value)| put(*key, value.clone())))
+                        .unwrap(),
+                    Durability::Relaxed,
+                )
+                .unwrap();
+            let mut writer = SqliteDirectory.open(dir, 2).unwrap();
+            let changes = Batch::new([
+                Operation::Delete(vec![2]),
+                put(3, vec![44; 2048]),
+                put(4, vec![55; 2048]),
+            ])
+            .unwrap();
+            let window = Range {
                 lo: Bound::Unbounded,
                 hi: Bound::Unbounded,
-                reverse: false,
-                limit: 10,
-            },
-            &mut |key, _| {
-                if snapshot.is_empty() {
-                    writer.commit(&changes, Durability::Strict).unwrap();
-                    assert_eq!(reader.get(&[2]), Ok(Some(vec![22; 2048])));
-                    assert_eq!(
-                        reader.get_many(&[&[2], &[3]]),
-                        Ok(vec![Some(vec![22; 2048]), None])
-                    );
-                    let mut nested = Vec::new();
-                    reader
-                        .range(
-                            Range {
-                                lo: Bound::Unbounded,
-                                hi: Bound::Unbounded,
-                                reverse: false,
-                                limit: 10,
-                            },
-                            &mut |key, _| {
-                                nested.push(key.to_vec());
-                                true
-                            },
-                        )
-                        .unwrap();
-                    assert_eq!(nested, [vec![1], vec![2]]);
-                    reader.space().unwrap();
-                }
-                snapshot.push(key.to_vec());
-                true
-            },
-        )
-        .unwrap();
-    assert_eq!(snapshot, [vec![1], vec![2]]);
-    assert_eq!(
-        reader.get_many(&[&[1], &[2], &[3]]).unwrap(),
-        [Some(vec![11]), None, Some(vec![33; 2048])]
-    );
+                reverse,
+                limit,
+            };
+            let mut expected = before.to_vec();
+            if reverse {
+                expected.reverse();
+            }
+            let mut snapshot = Vec::new();
+            reader
+                .range(window, &mut |key, value| {
+                    if snapshot.is_empty() {
+                        writer.commit(&changes, Durability::Strict).unwrap();
+                        assert_eq!(reader.get(&[2]), Ok(Some(vec![22; 2048])));
+                        assert_eq!(
+                            reader.get_many(&[&[2], &[3], &[4]]),
+                            Ok(vec![Some(vec![22; 2048]), Some(vec![33; 2048]), None])
+                        );
+                        let mut nested = Vec::new();
+                        reader
+                            .range(
+                                Range {
+                                    limit: 10,
+                                    ..window
+                                },
+                                &mut |key, value| {
+                                    nested.push((key[0], value.to_vec()));
+                                    true
+                                },
+                            )
+                            .unwrap();
+                        assert_eq!(nested, expected);
+                        reader.space().unwrap();
+                    }
+                    snapshot.push((key[0], value.to_vec()));
+                    limit != 1
+                })
+                .unwrap();
+            assert_eq!(snapshot, expected[..limit.min(expected.len())]);
+            assert_eq!(
+                reader.get_many(&[&[1], &[2], &[3], &[4]]).unwrap(),
+                [
+                    Some(vec![11]),
+                    None,
+                    Some(vec![44; 2048]),
+                    Some(vec![55; 2048])
+                ]
+            );
+        }
+    }
 }
 
 #[cfg(debug_assertions)]
