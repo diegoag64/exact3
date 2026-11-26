@@ -5,11 +5,11 @@ use crate::{
     storage::{order_key, order_prefix, primary_from_position, visit_order},
     tickets::{TicketEdits, Tickets},
 };
+use exact_collection_api::ordered::Set;
 use exact_collection_api::{
     Batch, Collection, Counts, Coverage, DeltaEdit, Descriptor, Page, Position, Refusal, Row,
 };
 use exact_store_api::{Bound, Range, Store};
-use std::collections::BTreeSet;
 
 pub(crate) struct Apply<'a, S> {
     store: &'a S,
@@ -140,19 +140,22 @@ impl<'a, S: Store> Apply<'a, S> {
             Some(&mut runs),
             writes,
         )?;
-        let mut supplied = BTreeSet::new();
+        let mut supplied = Set::new();
         let capture = ticket.captured_seq;
         for row in &page.rows {
             writes.visit()?;
             let point = Point::put(collection, row)?;
-            let (_, position) = point.put.as_ref().expect("page put");
+            let (_, position) = point
+                .put
+                .as_ref()
+                .unwrap_or_else(|| crate::invariant("page put"));
             let at = collection
                 .position_key(position)
                 .map_err(|_| Refusal::WrongPage)?;
             if !position.order.starts_with(&ticket.span.prefix)
                 || at < span.lo
                 || at >= span.hi
-                || !supplied.insert(point.key.clone())
+                || !supplied.add(point.key.clone())
             {
                 return Err(Refusal::WrongPage);
             }

@@ -88,7 +88,10 @@ impl<S: Store> Engine<'_, S> {
         complete: bool,
         strict: bool,
     ) {
-        let jobs = self.jobs.get_mut(&id).expect("selected collection");
+        let jobs = self
+            .jobs
+            .get_mut(&id)
+            .unwrap_or_else(|| crate::invariant("selected collection"));
         if complete {
             jobs.remove(&generation);
             if jobs.is_empty() {
@@ -160,7 +163,7 @@ impl Slice {
             let hi = match &slice.cursor.search {
                 Search::Found(point) => point.cut(),
                 Search::End => job.span.hi.as_slice(),
-                _ => unreachable!("located the segment end"),
+                _ => crate::invariant("located the segment end"),
             };
             if lo < hi
                 && !slice.take_rows(

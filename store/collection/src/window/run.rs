@@ -1,18 +1,16 @@
 use super::read::{Reader, Side};
 use crate::storage::PrimaryRecord;
+use exact_collection_api::ordered::{Map, Set};
 use exact_collection_api::*;
 use exact_store_api::Store;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 const ROW_CAP: usize = 256;
 const BYTE_CAP: usize = 4 * 1024 * 1024;
 const LEAD: usize = 128;
 const REFILL_AT: usize = 64;
 
-pub(super) type Rows = BTreeMap<Vec<u8>, Arc<Held>>;
+pub(super) type Rows = Map<Vec<u8>, Arc<Held>>;
 
 pub(super) struct Held {
     pub key: Vec<u8>,
@@ -50,7 +48,7 @@ pub struct View {
     pub high: Edge,
     forward: bool,
     pub(super) rows: Arc<Rows>,
-    pub(super) keys: Arc<BTreeSet<Vec<u8>>>,
+    pub(super) keys: Arc<Set<Vec<u8>>>,
 }
 
 impl View {
@@ -106,7 +104,7 @@ pub(super) fn read(
     reader: &Reader<'_, '_, impl Store>,
     demand: &Demand,
     prior: Option<&View>,
-    dirty: Option<&BTreeSet<Vec<u8>>>,
+    dirty: Option<&Set<Vec<u8>>>,
     coverage_changed: bool,
     head: u64,
 ) -> Result<View, Refusal> {
@@ -222,7 +220,9 @@ pub(super) fn read(
 
 fn near(position: &[u8], forward: bool) -> Vec<u8> {
     let mut cut = position.to_vec();
-    *cut.last_mut().expect("position discriminator") = if forward { 2 } else { 0 };
+    *cut.last_mut()
+        .unwrap_or_else(|| crate::invariant("position discriminator")) =
+        if forward { 2 } else { 0 };
     cut
 }
 

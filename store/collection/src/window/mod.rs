@@ -7,10 +7,10 @@ mod run;
 use self::read::Reader;
 pub use self::run::View;
 use crate::{Engine, ViewObserver};
+use exact_collection_api::ordered::Set;
 use exact_collection_api::*;
 use exact_store_api::Store;
 use std::any::Any;
-use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub(super) struct Window {
@@ -21,10 +21,13 @@ pub(super) struct Window {
 
 impl Window {
     fn active_mut(&mut self) -> &mut Lease {
-        let lease = self.lease.as_deref_mut().expect("active lease");
+        let lease = self
+            .lease
+            .as_deref_mut()
+            .unwrap_or_else(|| crate::invariant("active lease"));
         (lease as &mut dyn Any)
             .downcast_mut()
-            .expect("window lease")
+            .unwrap_or_else(|| crate::invariant("window lease"))
     }
 }
 
@@ -39,7 +42,7 @@ struct Lease {
     flight: Option<(u64, u64, Option<u64>)>,
     revision: u64,
     head: Option<u64>,
-    dirty: BTreeSet<Vec<u8>>,
+    dirty: Set<Vec<u8>>,
     refresh: bool,
     coverage: bool,
 }
@@ -74,7 +77,7 @@ impl<S: Store> Engine<'_, S> {
             flight: None,
             revision: 0,
             head: None,
-            dirty: BTreeSet::new(),
+            dirty: Set::new(),
             refresh: false,
             coverage: false,
         };

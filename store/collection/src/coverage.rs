@@ -9,11 +9,11 @@ use crate::{
     storage::{family_key, read_head},
     store_refusal,
 };
+use exact_collection_api::ordered::{Map, Set};
 use exact_collection_api::{
     Collection, CollectionId, Coverage, Cut, Position, Refusal, Span, Value,
 };
 use exact_store_api::{validate_key, Bound, Range, Store};
-use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Cover {
@@ -127,18 +127,18 @@ fn versioned(cut: &[u8], version: u64) -> Vec<u8> {
     [cut, &version.to_be_bytes()].concat()
 }
 
-type Points = BTreeMap<Vec<u8>, Cover>;
-type OpenJobs = BTreeMap<u64, Job>;
+type Points = Map<Vec<u8>, Cover>;
+type OpenJobs = Map<u64, Job>;
 
 #[derive(Default)]
-pub(crate) struct Marks(BTreeMap<CollectionId, Staged>);
+pub(crate) struct Marks(Map<CollectionId, Staged>);
 
 #[derive(Default)]
 struct Staged {
     counter: Option<u64>,
     jobs: OpenJobs,
     points: Points,
-    retired: BTreeSet<Vec<u8>>,
+    retired: Set<Vec<u8>>,
     holes: Spans,
 }
 
@@ -156,7 +156,7 @@ impl Marks {
     ) -> Result<(), Refusal> {
         let id = collection.id;
         let open = jobs.get(&id);
-        let staged = self.0.entry(id).or_default();
+        let staged = self.0.get_or_insert(id, Staged::default);
         let counter = match staged.counter {
             Some(n) => n,
             None => read_head(
@@ -198,7 +198,7 @@ impl Marks {
                 left.loaded_edits(&prefix, &span, version, writes)?;
             if let Some(runs) = runs {
                 runs.push((span.lo.clone(), low.generation));
-                for (key, cover) in &points {
+                for (key, cover) in points.iter() {
                     let (cut, _) = split_version(&key[prefix.len()..])?;
                     if runs
                         .last()
@@ -212,7 +212,7 @@ impl Marks {
                 staged.points.remove(&key);
                 if stored || staged.retired.contains(&key) {
                     writes.mark(key.clone(), None)?;
-                    staged.retired.insert(key);
+                    staged.retired.add(key);
                 } else {
                     writes.forget_mark(&key);
                 }
@@ -238,10 +238,10 @@ impl Marks {
         self.0.get(&collection.id).is_some_and(|staged| {
             let prefix = collection
                 .prefix_key(&position.order[..collection.prefix_len])
-                .expect("validated prefix");
+                .unwrap_or_else(|_| crate::invariant("validated prefix"));
             let at = collection
                 .position_key(position)
-                .expect("validated position");
+                .unwrap_or_else(|_| crate::invariant("validated position"));
             staged.holes.contains(&prefix, &at)
         })
     }
@@ -299,7 +299,7 @@ impl<S: Store> Query<'_, S> {
             .into_iter()
             .flatten()
             .find_map(|jobs| {
-                jobs.range((Bound::Excluded(after_version), Bound::Unbounded))
+                jobs.range((Bound::Excluded(&after_version), Bound::Unbounded))
                     .rev()
                     .find(|(_, job)| job.span.covers(prefix, cut, before))
             })
@@ -339,7 +339,7 @@ impl<S: Store> Query<'_, S> {
         let staged = self.staged.and_then(|marks| {
             marks
                 .points
-                .range::<[u8], _>((Bound::Included(start.as_slice()), limit))
+                .range::<[u8]>((Bound::Included(start.as_slice()), limit))
                 .next_back()
         });
         let point = match (found, staged) {
@@ -365,7 +365,7 @@ impl<S: Store> Query<'_, S> {
             Bound::Included(lo.as_slice()),
             Bound::Included(hi.as_slice()),
         );
-        let mut by_version = BTreeMap::new();
+        let mut by_version = Map::new();
         let mut invalid = None;
         self.store
             .range(
@@ -392,12 +392,12 @@ impl<S: Store> Query<'_, S> {
         }
         if let Some(staged) = self.staged {
             by_version.retain(|key, _| !staged.retired.contains(key));
-            for (key, &cover) in staged.points.range::<[u8], _>(bounds) {
+            for (key, &cover) in staged.points.range::<[u8]>(bounds) {
                 writes.visit()?;
-                by_version.entry(key.clone()).or_insert((cover, false)).0 = cover;
+                by_version.get_or_insert(key.clone(), || (cover, false)).0 = cover;
             }
         }
-        let mut effective = BTreeMap::new();
+        let mut effective = Map::new();
         let mut retired = Vec::new();
         for (key, (cover, stored)) in by_version {
             let suffix = key.strip_prefix(prefix).ok_or(Refusal::DamagedStore)?;

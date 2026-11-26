@@ -4,16 +4,16 @@ use crate::{
     storage::{order_key, primary_key, read_primary, PrimaryRecord},
     store_refusal,
 };
+use exact_collection_api::ordered::Map;
 use exact_collection_api::{
     Collection, Counts, Identity, Invalid, Position, Refusal, Row, Size, Value,
 };
 use exact_store_api::{
     Batch as StoreBatch, Bound, Operation, Store, ENTRY_HEADER_BYTES, MAX_BATCH_BYTES,
 };
-use std::collections::BTreeMap;
 
 pub(crate) struct Writes {
-    entries: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    entries: Map<Vec<u8>, Option<Vec<u8>>>,
     submitted: usize,
     packet: usize,
     probe: Option<Probe>,
@@ -27,7 +27,7 @@ struct Probe {
 impl Writes {
     pub(crate) fn new(limit: Option<usize>) -> Self {
         Self {
-            entries: BTreeMap::new(),
+            entries: Map::new(),
             submitted: 0,
             packet: 4,
             probe: limit.map(|limit| Probe {
@@ -108,7 +108,7 @@ impl Writes {
 
     pub(crate) fn orders(&self, bounds: (Bound<&[u8]>, Bound<&[u8]>)) -> Vec<Vec<u8>> {
         self.entries
-            .range::<[u8], _>(bounds)
+            .range::<[u8]>(bounds)
             .filter(|(_, value)| value.is_some())
             .map(|(key, _)| key.clone())
             .collect()
@@ -222,7 +222,7 @@ impl<'schema, 'row> Point<'schema, 'row> {
         };
         let generation = match &old {
             Some(record) if record.position == position => {
-                old_generation.expect("queried previous position")
+                old_generation.unwrap_or_else(|| crate::invariant("queried previous position"))
             }
             _ => coverage::at_row(store, jobs, collection, &position)?,
         };
@@ -265,7 +265,7 @@ fn row_error(error: Invalid) -> Refusal {
     }
 }
 
-pub(crate) type Rows = BTreeMap<Vec<u8>, Option<PrimaryRecord>>;
+pub(crate) type Rows = Map<Vec<u8>, Option<PrimaryRecord>>;
 
 pub(crate) fn gather<'a>(
     store: &impl Store,
@@ -273,13 +273,9 @@ pub(crate) fn gather<'a>(
     collection: &Collection<'_>,
     key: &[u8],
 ) -> Result<&'a mut Option<PrimaryRecord>, Refusal> {
-    use std::collections::btree_map::Entry;
-    Ok(match rows.entry(key.to_vec()) {
-        Entry::Occupied(entry) => entry.into_mut(),
-        Entry::Vacant(entry) => {
-            let values = store.get_many(&[key]).map_err(store_refusal)?;
-            let [value] = values.try_into().map_err(|_| Refusal::DamagedStore)?;
-            entry.insert(read_primary(collection, key, value)?)
-        }
+    rows.get_or_try_insert(key, || {
+        let values = store.get_many(&[key]).map_err(store_refusal)?;
+        let [value] = values.try_into().map_err(|_| Refusal::DamagedStore)?;
+        Ok((key.to_vec(), read_primary(collection, key, value)?))
     })
 }

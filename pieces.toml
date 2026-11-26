@@ -2141,6 +2141,7 @@ interface = "store/collection-api/src/lib.rs"
 ceiling = 650
 grow = [
   [194, "Page validation, descriptor validation and one cut order keep the wire paths explicit."],
+  [386, "Share the ordered container across collection ports and the engine."],
 ]
 
 [[piece]]
@@ -2152,6 +2153,7 @@ interim = "store/collection/tests/model"
 ceiling = 2400
 grow = [
   [82, "One bounded packet staging pass, visible put counts, host fencing, and a single retirement pass."],
+  [26, "Use borrowed ordered ranges throughout staging and share traps for internal invariants."],
 ]
 
 [[piece]]
@@ -2162,6 +2164,7 @@ interface = "store/collection/src/window/mod.rs"
 ceiling = 950
 grow = [
   [-2, "Gather the entering records directly and fence if a view read loses the store."],
+  [5, "Keep ordered run and dirty-key state in the shared container and trap on internal invariants."],
 ]
 
 [[piece]]

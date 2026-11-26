@@ -1,5 +1,5 @@
+use crate::ordered::Set;
 use crate::*;
-use std::collections::BTreeSet;
 
 macro_rules! port {
     ($tag:literal $name:ident, |$record:pat_param, $schema:pat_param| $check:expr) => {
@@ -47,7 +47,7 @@ fn validate_page(
     require(ticket.collection == collection.id, Invalid::Page)?;
     schema.bound(ticket.source, ticket.collection)?;
     let (lo, hi) = collection.span_keys(&ticket.span)?;
-    let mut supplied = BTreeSet::new();
+    let mut supplied = Set::new();
     for row in &page.rows {
         let position = collection.position(row)?;
         require(
@@ -56,10 +56,7 @@ fn validate_page(
         )?;
         let bytes = collection.position_key(&position)?;
         require(lo <= bytes && bytes < hi, Invalid::Page)?;
-        require(
-            supplied.insert(collection.key(&position.key)?),
-            Invalid::Page,
-        )?;
+        require(supplied.add(collection.key(&position.key)?), Invalid::Page)?;
     }
     Ok(())
 }

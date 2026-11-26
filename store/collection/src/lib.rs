@@ -11,6 +11,7 @@ pub use window::View;
 mod tickets;
 mod window;
 
+use exact_collection_api::ordered::Map;
 use exact_collection_api::{
     Ack, Advance, ApplyReply, Batch, CollectionId, Coverage, Cut, Descriptor, DescriptorError,
     Durability, Refusal, Resume, Row, SourceId, SourceState, Span, Ticket, Value,
@@ -420,7 +421,7 @@ impl<'a, S: Store> Engine<'a, S> {
         self.commit(batch, durability)?;
         tickets.publish(self.tickets.get_mut());
         for (id, new) in jobs {
-            self.jobs.entry(id).or_default().extend(new);
+            self.jobs.get_or_insert(id, Map::new).extend(new);
         }
         Ok(())
     }
@@ -442,6 +443,17 @@ impl<'a, S: Store> Engine<'a, S> {
             Err(error) => Err(store_refusal(error)),
         }
     }
+}
+
+#[cold]
+fn invariant(message: &str) -> ! {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = message;
+        core::arch::wasm32::unreachable()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    panic!("{message}");
 }
 
 fn store_refusal(error: StoreRefusal) -> Refusal {

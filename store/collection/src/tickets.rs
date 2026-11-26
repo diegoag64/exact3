@@ -1,11 +1,11 @@
 use crate::coverage::{SpanKeys, Spans};
+use exact_collection_api::ordered::{Map, Set};
 use exact_collection_api::{CollectionId, Refusal, Ticket};
-use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(crate) struct Tickets {
     nonce: u64,
-    books: BTreeMap<CollectionId, Book>,
+    books: Map<CollectionId, Book>,
     #[cfg(debug_assertions)]
     pub(crate) visits: std::cell::Cell<(usize, usize)>,
 }
@@ -14,12 +14,12 @@ pub(crate) struct Tickets {
 struct Book {
     live: Live,
     removed: Removals,
-    stamps: BTreeSet<(u64, Vec<u8>)>,
+    stamps: Set<(u64, Vec<u8>)>,
 }
 
-type Live = BTreeMap<u64, (Ticket, SpanKeys)>;
-type Removals = BTreeMap<Vec<u8>, u64>;
-type Stamps = BTreeMap<Vec<u8>, (u64, Option<u64>)>;
+type Live = Map<u64, (Ticket, SpanKeys)>;
+type Removals = Map<Vec<u8>, u64>;
+type Stamps = Map<Vec<u8>, (u64, Option<u64>)>;
 
 impl Book {
     fn prune(&mut self) {
@@ -30,10 +30,13 @@ impl Book {
         };
         while self
             .stamps
-            .first()
-            .is_some_and(|(stamp, _)| *stamp <= capture)
+            .first_key_value()
+            .is_some_and(|((stamp, _), ())| *stamp <= capture)
         {
-            let (_, key) = self.stamps.pop_first().expect("old removal");
+            let (_, key) = self
+                .stamps
+                .pop_first()
+                .unwrap_or_else(|| crate::invariant("old removal"));
             self.removed.remove(&key);
         }
     }
@@ -43,7 +46,7 @@ impl Book {
             self.stamps.remove(&(prior, key.clone()));
         }
         self.removed.insert(key.clone(), stamp);
-        self.stamps.insert((stamp, key));
+        self.stamps.add((stamp, key));
     }
 }
 
@@ -69,8 +72,7 @@ impl Tickets {
         self.nonce = self.nonce.checked_add(1).ok_or(Refusal::Exhausted)?;
         ticket.nonce = self.nonce;
         self.books
-            .entry(ticket.collection)
-            .or_default()
+            .get_or_insert(ticket.collection, Book::default)
             .live
             .insert(ticket.nonce, (ticket.clone(), keys));
         Ok(ticket)
@@ -118,8 +120,8 @@ impl Tickets {
 
 #[derive(Default)]
 pub(crate) struct TicketEdits {
-    retirements: BTreeMap<CollectionId, Option<Spans>>,
-    removed: BTreeMap<CollectionId, Stamps>,
+    retirements: Map<CollectionId, Option<Spans>>,
+    removed: Map<CollectionId, Stamps>,
 }
 
 impl TicketEdits {
@@ -157,8 +159,7 @@ impl TicketEdits {
             Some(span) => {
                 if let Some(spans) = self
                     .retirements
-                    .entry(id)
-                    .or_insert_with(|| Some(Spans::default()))
+                    .get_or_insert(id, || Some(Spans::default()))
                 {
                     spans.add(span);
                 }
@@ -178,8 +179,7 @@ impl TicketEdits {
         let prior = self.stamp(tickets, id, &key);
         if prior.is_none_or(|(prior, _)| stamp > prior) {
             self.removed
-                .entry(id)
-                .or_default()
+                .get_or_insert(id, Stamps::new)
                 .insert(key, (stamp, prior.and_then(|(_, original)| original)));
         }
     }
@@ -211,7 +211,7 @@ impl TicketEdits {
     }
 
     pub(crate) fn publish(self, tickets: &mut Tickets) {
-        for (&id, spans) in &self.retirements {
+        for (&id, spans) in self.retirements.iter() {
             if let Some(book) = tickets.books.get_mut(&id) {
                 #[cfg(debug_assertions)]
                 tickets.visits.set((
@@ -225,7 +225,10 @@ impl TicketEdits {
             }
         }
         for (id, removes) in self.removed {
-            let book = tickets.books.get_mut(&id).expect("staged remove book");
+            let book = tickets
+                .books
+                .get_mut(&id)
+                .unwrap_or_else(|| crate::invariant("staged remove book"));
             if let Some(capture) = oldest(&book.live) {
                 for (key, (stamp, original)) in removes {
                     if stamp > capture {

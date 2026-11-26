@@ -28,7 +28,9 @@ impl ViewObserver for Lease {
     fn notice(&mut self, schema: &Descriptor<'_>, tickets: &Tickets, input: ViewNotice<'_>) {
         let lease = self;
         let id = lease.selection.0;
-        let collection = schema.collection(id).expect("open collection");
+        let collection = schema
+            .collection(id)
+            .unwrap_or_else(|_| crate::invariant("open collection"));
         if lease.demand.collection != id
             || collection.prefix_key(&lease.demand.prefix).ok().as_ref() != Some(&lease.selection.1)
         {
@@ -71,7 +73,7 @@ impl ViewObserver for Lease {
         };
         for (key, value) in batch.entries() {
             if lease.view.keys.contains(key) {
-                lease.dirty.insert(key.to_vec());
+                lease.dirty.add(key.to_vec());
                 lease.refresh = true;
             }
             if let Anchor::At(at) = &mut lease.demand.anchor {

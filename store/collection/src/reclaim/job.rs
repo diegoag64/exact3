@@ -5,11 +5,11 @@ use crate::{
     storage::family_key,
     store_refusal,
 };
+use exact_collection_api::ordered::Map;
 use exact_collection_api::{CollectionId, Descriptor, Refusal, Wire};
 use exact_store_api::{Bound, Range, Store};
-use std::collections::BTreeMap;
 
-pub(crate) type Jobs = BTreeMap<CollectionId, BTreeMap<u64, Job>>;
+pub(crate) type Jobs = Map<CollectionId, Map<u64, Job>>;
 
 #[derive(Clone)]
 pub(crate) struct Job {
@@ -91,7 +91,7 @@ pub(crate) fn load(
         let id = collection.id;
         let start = family_key(id, 4, false);
         let end = family_key(id, 5, false);
-        let mut jobs = BTreeMap::new();
+        let mut jobs = Map::new();
         let mut refusal = None;
         store
             .range(

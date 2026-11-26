@@ -4,6 +4,8 @@
 #[macro_use]
 mod wire;
 mod descriptor;
+#[doc(hidden)]
+pub mod ordered;
 mod records;
 mod schema;
 mod validate;

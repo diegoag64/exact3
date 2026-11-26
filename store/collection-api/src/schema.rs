@@ -1,5 +1,5 @@
+use crate::ordered::{Map, Set};
 use crate::{CollectionId, Descriptor, SourceId};
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// An engine opening error identifies the declaration or store to correct.
@@ -56,13 +56,13 @@ impl Descriptor<'_> {
     pub fn validate(&self) -> Result<(), DescriptorError> {
         use DescriptorError::*;
 
-        let mut collections = BTreeSet::new();
+        let mut collections = Set::new();
         for collection in self.collections {
             let id = collection.id;
-            if !collections.insert(id) {
+            if !collections.add(id) {
                 return Err(DuplicateCollection(id));
             }
-            let mut fields = BTreeMap::new();
+            let mut fields = Map::new();
             for field in collection.fields {
                 if fields.insert(field.number, field.nullable).is_some() {
                     return Err(DuplicateField(id, field.number));
@@ -88,10 +88,10 @@ impl Descriptor<'_> {
             }
         }
 
-        let mut sources = BTreeSet::new();
-        let mut owners = BTreeMap::new();
+        let mut sources = Set::new();
+        let mut owners = Map::new();
         for source in self.sources {
-            if !sources.insert(source.id) {
+            if !sources.add(source.id) {
                 return Err(DuplicateSource(source.id));
             }
             for &id in source.collections {
@@ -103,7 +103,11 @@ impl Descriptor<'_> {
                 }
             }
         }
-        if let Some(id) = collections.into_iter().find(|id| !owners.contains_key(id)) {
+        if let Some(id) = collections
+            .into_iter()
+            .map(|(id, ())| id)
+            .find(|id| !owners.contains(id))
+        {
             return Err(MissingOwner(id));
         }
         Ok(())
