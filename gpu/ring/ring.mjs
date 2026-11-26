@@ -1,5 +1,5 @@
 import { replySchema } from './reply-schema.mjs';
-import { readCommand,frameMagic,frameVersion,textureUsage } from './command-reader.mjs';
+import { readCommand,frameMagic,frameVersion,textureUsage,mipCommands } from './command-reader.mjs';
 
 const visitCommand=readCommand;
 const fail = why => { throw Error(`${why}; fix: validate a complete frame in the current generation`); };
@@ -76,7 +76,7 @@ const format=v=>v.name.toLowerCase().replace('srgb','-srgb');
 const scalar=v=>{const b=new ArrayBuffer(4),d=new DataView(b);d.setUint32(0,v,true);return d.getFloat32(0,true);};
 const blend=b=>({srcFactor:choice(b.src),dstFactor:choice(b.dst),operation:choice(b.operation)});
 const stencil=f=>({compare:choice(f.compare),failOp:choice(f.fail),depthFailOp:choice(f.depth_fail),passOp:choice(f.pass)});
-const createKind=c=>c?.name.startsWith('Create')?c.name.slice(6):null;
+const createKind=c=>mipCommands&&c?.name==='CreateMipTexture'?'Texture':c?.name.startsWith('Create')?c.name.slice(6):null;
 
 /** Instantiates a compiled encoder and creates its session. Captured exports read
  * frames in place; draw consumes or owns them before returning to the caller.
@@ -247,7 +247,7 @@ export class RingDevice {
       case 'CreateRenderPipeline':get('PipelineLayout',c.desc.layout);get('ShaderModule',c.desc.shader);break;
       case 'Destroy':{const entry=get(c.kind.name,c.handle);this.#insert(overlay,c.kind.name,c.handle.index,{...entry,retired:true});break;}
       case 'WriteBuffer':get('Buffer',c.buffer);number(c.offset);break;
-      case 'WriteTexture':get('Texture',c.texture);break;
+      case 'WriteTexture':case mipCommands&&'WriteTextureMip':get('Texture',c.texture);break;
       case 'BeginRenderPass':
         if(s.pass)fail('nested render pass');
         for(const a of c.desc.colors){get('TextureView',a.view);if(a.resolve)get('TextureView',a.resolve);}
@@ -257,7 +257,7 @@ export class RingDevice {
       case 'ReadTexture':get('Texture',c.texture);break;
       case 'Present':get('Texture',c.target.texture??c.target.image.texture);if(c.target.image&&c.target.image.generation!==this.#epoch)fail('stale generation');break;
     }
-    if(s.pass&&['Destroy','WriteBuffer','WriteTexture','ReadTexture','Present'].includes(c.name))fail('command inside render pass');
+    if(s.pass&&['Destroy','WriteBuffer','WriteTexture',...(mipCommands?['WriteTextureMip']:[]),'ReadTexture','Present'].includes(c.name))fail('command inside render pass');
     if(kind)this.#insert(overlay,kind,c.handle.index,{generation:this.#epoch,desc:c.desc});
   }
   #preflight(frame) {
@@ -270,10 +270,19 @@ export class RingDevice {
       if(c.source)this.#arena(frame,c.source);
       if(c.name==='CreateRenderPipeline'){this.#arena(frame,c.desc.vertex_entry);if(c.desc.fragment_entry)this.#arena(frame,c.desc.fragment_entry);}
       if(c.name==='CreateBuffer'&&number(c.desc.size)>limits.maxBufferSize)fail('buffer exceeds device limit');
-      if(c.name==='CreateTexture') {
+      if(c.name==='CreateTexture'||mipCommands&&c.name==='CreateMipTexture') {
+        if(mipCommands) { c.desc.mips=c.levels??1;
+        if(c.desc.mips<1||c.desc.mips>Math.floor(Math.log2(Math.max(c.desc.size.width,c.desc.size.height)))+1||(c.desc.mips>1&&c.desc.samples.tag!==1))fail('texture mip count; fix: supply a single-sample mip chain'); }
         textureUsage(c.desc.usage,globalThis.GPUTextureUsage);textures.set(c.handle.index,c.desc);
         if(c.desc.size.width>limits.maxTextureDimension2D||c.desc.size.height>limits.maxTextureDimension2D)fail('texture exceeds device limit');
         const most=limits.maxTextureArrayLayers;if(c.desc.layers>most)fail(`texture array layers exceed the device's ${most}; fix: ask for at most ${most} layers`);
+      }
+      if(mipCommands&&c.name==='WriteTextureMip') {
+        const d=texture(c.texture),r=c.region,side=n=>Math.max(1,Math.floor(n/2**c.mip));
+        if(!(d.usage&2)||d.samples.tag!==1||d.format.name==='Depth32Float')fail('texture write usage; fix: use a single sample color COPY_DST texture');
+        const bpp=d.format.name==='R8Unorm'?1:d.format.name==='Rgba16Float'?8:4;
+        if(c.mip>=(d.mips??1)||c.layer>=Math.max(1,d.layers)||!r.width||!r.height||r.x+r.width>side(d.size.width)||r.y+r.height>side(d.size.height))fail('texture mip bounds; fix: write inside an allocated level and layer');
+        if(c.bytes_per_row<r.width*bpp||c.bytes.length<c.bytes_per_row*(r.height-1)+r.width*bpp)fail('texture mip rows; fix: supply complete rows');
       }
       if(c.name==='ReadTexture') {
         const d=texture(c.texture),bpp=d.format.name==='R8Unorm'?1:d.format.name==='Rgba16Float'?8:4;
@@ -471,7 +480,7 @@ export class RingDevice {
         if(d.usage&2)this.#uploadPool(buffer,size);
         return buffer;
       }
-      case 'CreateTexture':return this.#raw.createTexture({size:{...d.size,depthOrArrayLayers:d.layers||1},format:format(d.format),sampleCount:d.samples.tag,usage:textureUsage(d.usage,globalThis.GPUTextureUsage)});
+      case 'CreateTexture':case mipCommands&&'CreateMipTexture':return this.#raw.createTexture({size:{...d.size,depthOrArrayLayers:d.layers||1},...(mipCommands?{mipLevelCount:c.levels??1}:{}),format:format(d.format),sampleCount:d.samples.tag,usage:textureUsage(d.usage,globalThis.GPUTextureUsage)});
       case 'CreateTextureView':{const t=this.#lookup('Texture',c.texture,staged);return t.value.createView(t.desc.layers?{dimension:'2d-array'}:undefined);}
       case 'CreateSampler':return this.#raw.createSampler({addressModeU:choice(d.address),addressModeV:choice(d.address),addressModeW:choice(d.address),magFilter:choice(d.mag),minFilter:choice(d.min),mipmapFilter:choice(d.mipmap),compare:d.compare?choice(d.compare):undefined});
       case 'CreateShaderModule':return this.#raw.createShaderModule({code:text(c.source)});
@@ -527,7 +536,7 @@ export class RingDevice {
           else this.#raw.queue.writeBuffer(target,offset,bytes);
           work.written=(work.written??0)+bytes.length;break;
         }
-        case 'WriteTexture':flush();this.#raw.queue.writeTexture({texture:get('Texture',c.texture),origin:{x:c.region.x,y:c.region.y,z:c.layer}},this.#arena(frame,c.bytes),{bytesPerRow:c.bytes_per_row},{width:c.region.width,height:c.region.height});work.written=(work.written??0)+c.bytes.length;break;
+        case 'WriteTexture':case mipCommands&&'WriteTextureMip':flush();this.#raw.queue.writeTexture({texture:get('Texture',c.texture),...(mipCommands?{mipLevel:c.mip??0}:{}),origin:{x:c.region.x,y:c.region.y,z:c.layer}},this.#arena(frame,c.bytes),{bytesPerRow:c.bytes_per_row},{width:c.region.width,height:c.region.height});work.written=(work.written??0)+c.bytes.length;break;
         case 'BeginRenderPass':{
           const d=c.desc;passId=d.pass;
           s.pass=commandEncoder().beginRenderPass(c.resolved ??= {colorAttachments:d.colors.map(a=>({view:get('TextureView',a.view),resolveTarget:a.resolve?get('TextureView',a.resolve):undefined,loadOp:choice(a.load),storeOp:choice(a.store),clearValue:a.load.value?.map(scalar)})),depthStencilAttachment:d.depth?{view:get('TextureView',d.depth.view),depthLoadOp:choice(d.depth.load),depthStoreOp:choice(d.depth.store),depthClearValue:d.depth.load.value===undefined?undefined:scalar(d.depth.load.value)}:undefined});

@@ -26,6 +26,9 @@ use exact_game_render_core::{
     VertexFormat, ViewMath,
 };
 
+#[path = "models.rs"]
+pub(crate) mod models;
+
 const PAYLOAD: usize = 128;
 const WGSL: &str = crate::text::shader!("lit.wgsl");
 /// The sort key's top byte: what draws a record. Classes 0 to 31 are solids (bit
@@ -195,6 +198,7 @@ struct Fit {
 /// The producer that draws [`Solid`] looks under the world's [`Sun`], [`Fill`]
 /// and [`Environment`].
 pub struct Solids {
+    models: Option<(models::Attached, &'static models::Hooks)>,
     shapes: Vec<(Shape, Held)>,
     materials: Vec<(Material, Option<PayloadId>)>,
     drawn: Option<Drawn>,
@@ -224,6 +228,7 @@ impl Solids {
     /// A producer with no shape and no material.
     pub fn new() -> Solids {
         Solids {
+            models: None,
             shapes: Vec::new(),
             materials: Vec::new(),
             drawn: None,
@@ -474,6 +479,9 @@ impl Solids {
         }
         if let Some(panes) = self.panes {
             (panes.text)(&mut text, self.shadows.is_some());
+        }
+        if let Some((models, hooks)) = &self.models {
+            (hooks.text)(models, &mut text);
         }
         #[cfg(all(exact_3d_seed_host, target_arch = "wasm32"))]
         {
@@ -868,6 +876,10 @@ impl Producer for Solids {
         r.look::<Environment>();
         r.shader(self.text());
         r.payload(PAYLOAD);
+        if let Some((mut models, hooks)) = self.models.take() {
+            (hooks.register)(&mut models, self, r);
+            self.models = Some((models, hooks));
+        }
         if self.fault(SolidsFault::RewriteEachSync) {
             r.poses();
         }
@@ -877,7 +889,7 @@ impl Producer for Solids {
         };
         r.pose_order(rule);
         assert!(
-            !self.shapes.is_empty(),
+            !self.shapes.is_empty() || self.models.is_some(),
             "a `Solids` producer has no shape: give it one (`Solids::shape`) before it is added"
         );
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
@@ -891,6 +903,10 @@ impl Producer for Solids {
             held.reversed = indices.len() as u32;
             let reversed = shape.indices.chunks(3).flat_map(|t| [t[0], t[2], t[1]]);
             indices.extend(reversed.collect::<Vec<_>>());
+        }
+        if vertices.is_empty() {
+            vertices.resize(28, 0);
+            indices.extend([0; 3]);
         }
         let solids = r.geometry(&LAYOUT, vertices, Some(indices));
         let corners = [-1.0f32, -1.0, 3.0, -1.0, -1.0, 3.0];
@@ -991,6 +1007,9 @@ impl Producer for Solids {
             }
         }
         let rule = self.drawn.as_ref().expect("a registered producer").rule;
+        if let Some((models, hooks)) = &self.models {
+            (hooks.sync)(models, changes, out, rule);
+        }
         for (owner, solid) in changes.of::<Solid>() {
             let had = out.record(owner, SOLID_PART);
             let mut own = had
@@ -1062,6 +1081,9 @@ impl Producer for Solids {
         // In one of the sun's cascades; in a scene pass that reads them.
         let sun = NAMES.contains(&pass.name()) as usize;
         let lit = (colour && pass.reads(NAMES[0])) as usize;
+        if let Some((models, hooks)) = &self.models {
+            (hooks.draw)(models, role, pass, sun, lit);
+        }
         let casting = self.fault(SolidsFault::PaneCasts);
         let classes = (0..SKY).filter(|class| drawn.classes >> (class & !MIRRORED) & 1 != 0);
         for class in classes {
@@ -1101,6 +1123,9 @@ impl Producer for Solids {
     /// The rectangle around a solid's box where its owner's pose puts it, and its
     /// base colour as linear bytes. Neither the sky nor a light is reported.
     fn report(&self, view: &ViewMath, out: &mut Reported<'_>) {
+        if let Some((models, hooks)) = &self.models {
+            (hooks.report)(models, self, view, out);
+        }
         out.each(|posed| {
             if posed.record.sort >> 56 >= SKY {
                 return None;
@@ -1137,5 +1162,10 @@ impl Producer for Solids {
             });
             Some(Placed::new(rect, depth).tint(tint))
         });
+    }
+
+    fn layer(&mut self, binding: u32, layer: u32) -> &mut [u8] {
+        let (models, hooks) = self.models.as_mut().expect("registered model pool");
+        (hooks.layer)(models, binding, layer)
     }
 }

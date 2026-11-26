@@ -1,4 +1,66 @@
 use super::*;
+
+#[test]
+#[cfg(debug_assertions)]
+fn mip_levels_and_each_write_are_bounded() {
+    let texture = Handle::new(0, 1);
+    let mut frame = Frame {
+        commands: vec![
+            Command::CreateMipTexture(
+                texture,
+                TextureDesc {
+                    size: Size {
+                        width: 8,
+                        height: 8,
+                    },
+                    format: Format::Rgba8UnormSrgb,
+                    usage: TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING,
+                    samples: SampleCount::One,
+                    layers: 2,
+                },
+                4,
+            ),
+            Command::WriteTextureMip(
+                texture,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 2,
+                    height: 2,
+                },
+                ByteRange {
+                    offset: 0,
+                    length: 16,
+                },
+                8,
+                1,
+                2,
+            ),
+        ],
+        bytes: vec![128; 16],
+    };
+    let table = ResourceTable::new(1, Capabilities::default());
+    assert!(validate(&frame, &table).is_ok());
+    for (mip, width, layer) in [(4, 1, 0), (2, 3, 0), (2, 2, 2)] {
+        frame.commands[1] = Command::WriteTextureMip(
+            texture,
+            Rect {
+                x: 0,
+                y: 0,
+                width,
+                height: 1,
+            },
+            ByteRange {
+                offset: 0,
+                length: 16,
+            },
+            16,
+            layer,
+            mip,
+        );
+        assert!(validate(&frame, &table).is_err());
+    }
+}
 fn retained(n: u32) -> ResourceTable {
     let mut table = ResourceTable::new(1, Capabilities::default());
     let frame = Frame {

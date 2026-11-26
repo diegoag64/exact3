@@ -14,7 +14,7 @@ use crate::RenderCounters;
 use exact_game_core::data::KeySet;
 use exact_game_core::math::Pose;
 use exact_game_core::{Look, LookChange, Looks, Owner, ViewId};
-use exact_gpu_device::{Compare, Filter, VertexFormat};
+use exact_gpu_device::{AddressMode, Compare, Filter, Format, SamplerDesc, VertexFormat};
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -293,12 +293,14 @@ pub(crate) struct Registered {
     pub looks: Vec<(u64, &'static str)>,
     pub shader: String,
     pub payload: usize,
+    pub initial: Option<Box<crate::records::Payloads>>,
+    pub arrival: bool,
     pub wants_poses: bool,
     pub pose_order: Option<fn(u64, &Pose) -> u64>,
     pub pose_order_y: bool,
     /// Each texture: its binding, its size, and its pixels as RGBA bytes.
     pub textures: Vec<(u32, [u32; 2], Vec<u8>)>,
-    pub samplers: Vec<(u32, Filter, Option<Compare>)>,
+    pub samplers: Vec<(u32, SamplerDesc)>,
     pub arrays: Vec<Array>,
     pub layers: Option<&'static crate::layers::LayerHooks>,
     pub geometry: Vec<Geometry>,
@@ -320,6 +322,25 @@ pub(crate) struct Array {
     pub name: &'static str,
     pub size: [u32; 2],
     pub layers: u32,
+    pub format: Format,
+    pub levels: u32,
+    pub length: fn(&Array) -> usize,
+}
+
+impl Array {
+    pub fn mip(&self, level: u32) -> ([u32; 2], usize) {
+        let size = self.size.map(|s| s.checked_shr(level).unwrap_or(0).max(1));
+        let offset = (0..level)
+            .map(|l| {
+                self.size
+                    .map(|s| (s >> l).max(1) as usize)
+                    .iter()
+                    .product::<usize>()
+                    * 4
+            })
+            .sum();
+        (size, offset)
+    }
 }
 
 impl Registered {
@@ -432,29 +453,104 @@ impl Registrar<'_> {
     /// When `layers` or a side of `size` is zero; and, when the producer is added,
     /// when an array of it or of a producer added before has the same name.
     pub fn array(&mut self, binding: u32, name: &'static str, size: [u32; 2], layers: u32) {
-        if layers == 0 || size.contains(&0) {
+        self.array_levels::<false>(binding, name, size, layers, Format::Rgba8Unorm, 1);
+    }
+
+    /// An RGBA array with explicit colour space and levels. The producer keeps
+    /// each layer as concatenated mip levels, largest first, without padding.
+    #[inline(never)]
+    pub fn mip_array(
+        &mut self,
+        binding: u32,
+        name: &'static str,
+        size: [u32; 2],
+        layers: u32,
+        format: Format,
+        levels: u32,
+    ) {
+        self.array_levels::<true>(binding, name, size, layers, format, levels);
+    }
+
+    fn array_levels<const MIPS: bool>(
+        &mut self,
+        binding: u32,
+        name: &'static str,
+        size: [u32; 2],
+        layers: u32,
+        format: Format,
+        levels: u32,
+    ) {
+        if layers == 0
+            || size.contains(&0)
+            || (MIPS
+                && (levels == 0
+                    || levels > u32::BITS - size[0].max(size[1]).leading_zeros()
+                    || !matches!(format, Format::Rgba8Unorm | Format::Rgba8UnormSrgb)))
+        {
             crate::refusal::layer_array(name, layers, size[0], size[1]);
         }
-        self.registered.layers = Some(&crate::layers::LAYERS);
+        if MIPS || self.registered.layers.is_none() {
+            self.registered.layers = Some(if MIPS {
+                &crate::layers::MIPS
+            } else {
+                &crate::layers::LAYERS
+            });
+        }
         self.registered.arrays.push(Array {
             binding,
             name,
             size,
             layers,
+            format,
+            levels,
+            length: if MIPS {
+                |a| a.mip(a.levels).1
+            } else {
+                |a| a.size[0] as usize * a.size[1] as usize * 4
+            },
         });
     }
 
     /// A sampler at a binding of the producer's group.
     pub fn sampler(&mut self, binding: u32, filter: Filter) {
-        self.registered.samplers.push((binding, filter, None));
+        self.sampler_address(binding, filter, AddressMode::ClampToEdge, Filter::Nearest);
+    }
+
+    /// A sampler whose addressing and mip filter the producer chooses.
+    #[inline]
+    pub fn sampler_address(
+        &mut self,
+        binding: u32,
+        filter: Filter,
+        address: AddressMode,
+        mipmap: Filter,
+    ) {
+        self.registered.samplers.push((
+            binding,
+            SamplerDesc {
+                address,
+                mag: filter,
+                min: filter,
+                mipmap,
+                compare: None,
+            },
+        ));
     }
 
     /// A sampler at a binding of the producer's group that compares depth, as
     /// `sampler_comparison`: a texel passes where the depth given is at least
     /// its own (depth being reversed, as near or nearer).
     pub fn comparison_sampler(&mut self, binding: u32, filter: Filter) {
-        let compare = Some(Compare::GreaterEqual);
-        self.registered.samplers.push((binding, filter, compare));
+        self.registered.samplers.push((
+            binding,
+            SamplerDesc {
+                address: AddressMode::ClampToEdge,
+                mag: filter,
+                min: filter,
+                mipmap: Filter::Nearest,
+                compare: Some(Compare::GreaterEqual),
+            },
+        ));
     }
 
     /// Vertices of a layout, and the indices that draw them, or `None` to draw

@@ -8,6 +8,8 @@
 mod encode;
 #[path = "../tests/common/game.rs"]
 mod game;
+#[path = "../tests/models/mod.rs"]
+mod models;
 
 use exact_game_asset_bake::{bake, Memo, Seeds};
 
@@ -15,4 +17,9 @@ use exact_game_asset_bake::{bake, Memo, Seeds};
 pub extern "C" fn outputs() -> u64 {
     let baked = bake(&game::game(40, None), &Memo::default(), Seeds::default());
     baked.map_or(0, |b| game::outputs(&b))
+}
+
+#[no_mangle]
+pub extern "C" fn model_outputs() -> u64 {
+    models::verdicts()
 }

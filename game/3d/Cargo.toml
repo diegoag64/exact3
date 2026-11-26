@@ -8,16 +8,32 @@ license.workspace = true
 [dependencies]
 exact-game-core.workspace = true
 exact-game-render-core.workspace = true
+exact-game-asset.workspace = true
+exact-gpu-device.workspace = true
 
 [dev-dependencies]
 exact-game-2d.workspace = true
 exact-game-post.workspace = true
-exact-gpu-device.workspace = true
 exact-gpu-wgpu.workspace = true
 pollster.workspace = true
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+exact-game-asset-bake.workspace = true
+
 [[example]]
 name = "lit3d_wasm"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "models_wasm"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "sampling_wasm"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "model_setup_wasm"
 crate-type = ["cdylib"]
 
 [lints.rust]

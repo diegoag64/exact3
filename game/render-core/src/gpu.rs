@@ -149,6 +149,7 @@ pub(crate) struct Gpu {
     generation: u32,
     /// Layer writes asked for and not yet written whole, in the order asked.
     pub writes: Vec<LayerWrite>,
+    pub external: bool,
     /// Writes rows of layers into a frame, once a producer's array is made.
     pub layer_write: Option<fn(&mut crate::Renderer, &mut Writer)>,
     /// The bytes a frame writes into layers, at most.
@@ -199,6 +200,7 @@ impl Gpu {
         Gpu {
             generation,
             writes: Vec::new(),
+            external: false,
             layer_write: None,
             bound: LAYER_BYTES,
             #[cfg(debug_assertions)]
@@ -283,6 +285,7 @@ impl Gpu {
         slots: &mut [Slot],
         mut pixel: Option<&mut dyn PixelHook>,
     ) {
+        self.external = false;
         if self.base.is_none() {
             let layout = self.handle();
             let entries = vec![
@@ -543,20 +546,14 @@ impl Gpu {
             None => Vec::new(),
         };
         let mut samplers = Vec::new();
-        for &(binding, filter, compare) in &registered.samplers {
+        for (binding, desc) in &registered.samplers {
+            let binding = *binding;
             let sampler = self.handle();
-            let desc = SamplerDesc {
-                address: AddressMode::ClampToEdge,
-                mag: filter,
-                min: filter,
-                mipmap: Filter::Nearest,
-                compare,
-            };
-            w.push(Command::CreateSampler(sampler, desc));
+            w.push(Command::CreateSampler(sampler, desc.clone()));
             entries.push(BindingLayout {
                 binding,
                 visibility: Stages::Fragment,
-                kind: match compare {
+                kind: match desc.compare {
                     Some(_) => BindingKind::ComparisonSampler,
                     None => BindingKind::Sampler,
                 },
@@ -569,8 +566,15 @@ impl Gpu {
         let mut geometry = Vec::new();
         for registered in &mut registered.geometry {
             // A buffer made again is written whole.
+            if let Some(arrival) = &registered.arrival {
+                arrival.replay(&mut registered.vertices, registered.indices.as_mut());
+            } else {
+                registered.vertices.mark_all();
+                if let Some(indices) = &mut registered.indices {
+                    indices.mark_all();
+                }
+            }
             let mut buffer = |mirror: &mut Mirror, usage| {
-                mirror.mark_all();
                 let size = mirror.len() as u64 * mirror.stride() as u64;
                 (self.buffer(w, size, usage), size)
             };

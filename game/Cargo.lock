@@ -479,6 +479,8 @@ name = "exact-game-3d"
 version = "0.1.0"
 dependencies = [
  "exact-game-2d",
+ "exact-game-asset",
+ "exact-game-asset-bake",
  "exact-game-core",
  "exact-game-post",
  "exact-game-render-core",

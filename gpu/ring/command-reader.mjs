@@ -1,5 +1,6 @@
 // Generated from Rust wire declarations; run the frames generator.
 export function textureUsage(bits,api){let out=0;for(const [bit,name] of [[1,"COPY_SRC"],[2,"COPY_DST"],[4,"TEXTURE_BINDING"],[8,"RENDER_ATTACHMENT"],[16,"TRANSIENT_ATTACHMENT"]])if(bits&bit){if(!api?.[name])throw Error('unsupported TransientAttachments; fix: use a device granting the capability or remove TRANSIENT');out|=api[name];}return out;}
+export const mipCommands=typeof EXACT_GPU_MIPS==='undefined'||EXACT_GPU_MIPS;
 function read0(r){return {index:r.u32(),generation:r.u32()};}
 function read1(r){return {size:r.u64(),usage:r.u32()};}
 function read3(r){return {width:r.u32(),height:r.u32()};}
@@ -220,6 +221,16 @@ function Present(r,s){
   const c={tag:25,name:'Present',target:read57(r)};
   s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
 }
+function CreateMipTexture(r,s){
+  if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
+  const c={tag:26,name:'CreateMipTexture',handle:read0(r),desc:read2(r),levels:r.u32()};
+  s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
+}
+function WriteTextureMip(r,s){
+  if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
+  const c={tag:27,name:'WriteTextureMip',texture:read0(r),region:read46(r),bytes:read11(r),bytes_per_row:r.u32(),layer:r.u32(),mip:r.u32()};
+  s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
+}
 const commandReaders=[];
 commandReaders[0]=CreateBuffer;
 commandReaders[1]=CreateTexture;
@@ -247,6 +258,8 @@ commandReaders[22]=DrawIndexedIndirect;
 commandReaders[23]=EndRenderPass;
 commandReaders[24]=ReadTexture;
 commandReaders[25]=Present;
+if(mipCommands)commandReaders[26]=CreateMipTexture;
+if(mipCommands)commandReaders[27]=WriteTextureMip;
 Object.freeze(commandReaders);
 export function readCommand(tag,r,s){const read=commandReaders[tag];if(!read)r.fail('unknown wire tag');return read(r,s); }
 export const frameMagic="EGPU",frameVersion=5;

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Live {
     Buffer(BufferDesc),
-    Texture(TextureDesc),
+    Texture(TextureDesc, u32),
     View(Handle<Texture>),
     Sampler,
     Shader,
@@ -143,7 +143,7 @@ impl TableView<'_> {
     }
     fn texture(&self, h: &Handle<Texture>) -> Result<&TextureDesc, String> {
         match self.get(Kind::Texture, h)? {
-            Live::Texture(d) => Ok(d),
+            Live::Texture(d, _) => Ok(d),
             _ => unreachable!(),
         }
     }
@@ -204,7 +204,7 @@ pub fn create_key(c: &Command) -> Option<(Kind, u32)> {
     use Command::*;
     Some(match c {
         CreateBuffer(h, _) => (Kind::Buffer, h.index),
-        CreateTexture(h, _) => (Kind::Texture, h.index),
+        CreateTexture(h, _) | CreateMipTexture(h, _, _) => (Kind::Texture, h.index),
         CreateTextureView(h, _) => (Kind::TextureView, h.index),
         CreateSampler(h, _) => (Kind::Sampler, h.index),
         CreateShaderModule(h, _, _) => (Kind::ShaderModule, h.index),
@@ -328,7 +328,11 @@ impl Validator<'_> {
                 )?;
                 self.table.add(Kind::Buffer, h, Live::Buffer(d.clone()))?;
             }
-            CreateTexture(h, d) => {
+            CreateTexture(h, d) | CreateMipTexture(h, d, _) => {
+                let levels = match c {
+                    CreateMipTexture(_, _, levels) => *levels,
+                    _ => 1,
+                };
                 require(
                     d.size.width > 0 && d.size.height > 0 && d.usage.0 != 0 && d.usage.0 & !31 == 0,
                     "invalid texture descriptor; fix: supply size and supported usages",
@@ -350,7 +354,14 @@ impl Validator<'_> {
                         "ungranted TransientAttachments; fix: request the capability",
                     )?;
                 }
-                self.table.add(Kind::Texture, h, Live::Texture(d.clone()))?;
+                require(
+                    levels > 0
+                        && levels <= u32::BITS - d.size.width.max(d.size.height).leading_zeros()
+                        && (levels == 1 || d.samples == SampleCount::One),
+                    "texture mip count; fix: supply one level through the full single-sample mip chain",
+                )?;
+                self.table
+                    .add(Kind::Texture, h, Live::Texture(d.clone(), levels))?;
             }
             CreateTextureView(h, t) => {
                 self.table.texture(t)?;
@@ -500,9 +511,22 @@ impl Validator<'_> {
                 self.table
                     .buffer(h, BufferUsage::COPY_DST, *offset, data.len() as u64)?;
             }
-            WriteTexture(h, region, bytes, pitch, layer) => {
+            WriteTexture(h, region, bytes, pitch, layer)
+            | WriteTextureMip(h, region, bytes, pitch, layer, _) => {
+                let mip = match c {
+                    WriteTextureMip(_, _, _, _, _, mip) => *mip,
+                    _ => 0,
+                };
                 let data = arena(self.frame, *bytes)?;
                 let d = self.table.texture(h)?;
+                let levels = match self.table.get(Kind::Texture, h)? {
+                    Live::Texture(_, levels) => *levels,
+                    _ => unreachable!(),
+                };
+                require(
+                    mip < levels,
+                    "texture mip level; fix: write an allocated level",
+                )?;
                 self.table.layer(
                     *layer < d.layers.max(1),
                     "texture write layer; fix: write a layer below the texture's count",
@@ -519,11 +543,11 @@ impl Validator<'_> {
                         && region
                             .x
                             .checked_add(region.width)
-                            .is_some_and(|e| e <= d.size.width)
+                            .is_some_and(|e| e <= (d.size.width >> mip).max(1))
                         && region
                             .y
                             .checked_add(region.height)
-                            .is_some_and(|e| e <= d.size.height),
+                            .is_some_and(|e| e <= (d.size.height >> mip).max(1)),
                     "texture write bounds; fix: keep region inside texture",
                 )?;
                 let row = region.width as u64 * d.format.bytes_per_pixel() as u64;

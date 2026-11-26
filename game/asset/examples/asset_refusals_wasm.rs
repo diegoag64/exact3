@@ -6,8 +6,15 @@
 
 #[path = "../tests/common/hostile.rs"]
 mod hostile;
+#[path = "../tests/models/mod.rs"]
+mod models;
 
 #[no_mangle]
 pub extern "C" fn verdicts() -> u64 {
     hostile::verdicts()
+}
+
+#[no_mangle]
+pub extern "C" fn model_verdicts() -> u64 {
+    models::verdicts()
 }

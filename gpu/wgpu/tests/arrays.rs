@@ -32,9 +32,9 @@ fn desc(layers: u32, usage: TextureUsage) -> TextureDesc {
 
 /// Writes a colour into each layer of an array of `layers`, then draws layer
 /// `sampled` over a 4 by 4 target and reads it back.
-fn drawn(device: &mut WgpuDevice, layers: u32, sampled: u32) -> Result<Vec<u8>, String> {
+fn frame(layers: u32, sampled: u32, shader: &str) -> Frame {
     let colours = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
-    let mut bytes: Vec<u8> = SHADER.replace("LAYER", &sampled.to_string()).into();
+    let mut bytes: Vec<u8> = shader.replace("LAYER", &sampled.to_string()).into();
     let source = ByteRange {
         offset: 0,
         length: bytes.len() as u32,
@@ -150,7 +150,12 @@ fn drawn(device: &mut WgpuDevice, layers: u32, sampled: u32) -> Result<Vec<u8>, 
             into: 1,
         },
     ]);
-    let pixels = submit(device, Frame { commands, bytes })?;
+    Frame { commands, bytes }
+}
+
+fn drawn(device: &mut WgpuDevice, layers: u32, sampled: u32) -> Result<Vec<u8>, String> {
+    let pixels = submit(device, frame(layers, sampled, SHADER))?;
+    let colours = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
     let wanted = colours[sampled as usize].repeat(16);
     match pixels == wanted {
         true => Ok(pixels),
@@ -199,6 +204,72 @@ fn layers_draw(seed: u8) -> Result<(), String> {
         drawn(&mut device, layers, sampled)?;
     }
     Ok(())
+}
+
+fn mip_frame(seed: u8) -> Frame {
+    let shader = SHADER
+        .replace("p.xy / 4.0", "vec2f(2.25, 0.25)")
+        .replace("LAYER, 0.0", "LAYER, 1.0");
+    let mut frame = frame(2, 1, &shader);
+    if let Command::CreateTexture(h, d) = &frame.commands[0] {
+        frame.commands[0] = Command::CreateMipTexture(*h, d.clone(), 3);
+    }
+    for c in &mut frame.commands {
+        if let Command::CreateSampler(_, d) = c {
+            d.address = if seed == 2 {
+                AddressMode::ClampToEdge
+            } else {
+                AddressMode::Repeat
+            };
+        }
+    }
+    let offset = frame.bytes.len() as u32;
+    frame
+        .bytes
+        .extend([255, 0, 0, 255, 0, 255, 0, 255].repeat(2));
+    let at = frame
+        .commands
+        .iter()
+        .position(|c| matches!(c, Command::BeginRenderPass(_)))
+        .unwrap();
+    frame.commands.insert(
+        at,
+        Command::WriteTextureMip(
+            h(0),
+            Rect {
+                x: 0,
+                y: 0,
+                width: 2,
+                height: 2,
+            },
+            ByteRange { offset, length: 16 },
+            8,
+            1,
+            if seed == 1 { 0 } else { 1 },
+        ),
+    );
+    frame
+}
+
+#[test]
+fn a_mip_is_sampled_from_its_layer_with_repeating_addressing() {
+    let mut device = device().expect("a device for the mip check");
+    assert_eq!(
+        submit(&mut device, mip_frame(0)).unwrap(),
+        [255, 0, 0, 255].repeat(16)
+    );
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn writing_the_wrong_mip_or_clamping_the_sampler_is_refused_by_pixels() {
+    for seed in [1, 2] {
+        let mut device = device().expect("a device for the mip check");
+        assert_ne!(
+            submit(&mut device, mip_frame(seed)).unwrap(),
+            [255, 0, 0, 255].repeat(16)
+        );
+    }
 }
 
 #[test]

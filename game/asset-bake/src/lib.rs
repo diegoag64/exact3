@@ -14,8 +14,12 @@
 
 mod bake;
 mod disk;
+pub mod gltf;
+mod gltf_accessor;
+mod gltf_json;
 pub mod inflate;
 pub mod layout;
+pub mod model_picture;
 pub mod png;
 pub mod settings;
 pub mod wav;

@@ -68,7 +68,7 @@ pub(crate) struct Payloads {
 }
 
 impl Payloads {
-    fn new(stride: usize) -> Payloads {
+    pub(crate) fn new(stride: usize) -> Payloads {
         Payloads {
             mirror: Mirror::new(&vec![0; stride.max(4)]),
             free: KeySet::new(),
@@ -138,9 +138,10 @@ pub(crate) struct Geometry {
     pub layout: Vec<VertexFormat>,
     pub vertices: Mirror,
     pub indices: Option<Mirror>,
+    pub arrival: Option<Box<dyn crate::arrival::GeometryArrival>>,
     /// The lowest and the highest index of each range of indices a batch has
     /// drawn: indices do not change, so a range is read once.
-    reaches: RefCell<KeyMap<(u32, u32), (u32, u32)>>,
+    pub(crate) reaches: RefCell<KeyMap<(u32, u32), (u32, u32)>>,
 }
 
 impl Geometry {
@@ -170,7 +171,14 @@ impl Geometry {
             layout: layout.to_vec(),
             vertices: Mirror::of(stride, vertices),
             indices: indices.map(|indices| Mirror::of(4, bytes(indices))),
+            arrival: None,
             reaches: RefCell::new(KeyMap::new()),
+        }
+    }
+
+    pub fn remember(&mut self, which: usize, first: u32, count: u32) {
+        if let Some(arrival) = &mut self.arrival {
+            arrival.remember(which, first, count);
         }
     }
 

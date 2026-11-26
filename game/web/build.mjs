@@ -101,6 +101,7 @@ export function assertNoNames(wasm, names, held) {
 /** The list a game registers to sound (`exact_game_audio::list()`), as its sidecar names it; and the prefix of the post capability's. */
 export const AUDIO_LIST = 'exact-game-audio::exact_game_audio', POST_LISTS = 'exact-game-post::';
 /** The page's sound glue is written under `SOUND`, and its picture glue under `ASSETS`, which the build sets: a silent game's bundles drop the one, and a game with no pictures the other. */
+export const frameMipCommands = names => names.some(name => /(?:Registrar>?::mip_array|Renderer>?::write_layer_mip)/.test(name));
 export const soundGate = (source, sounds, assets = false) => source.replace(/\bSOUND\b/g, String(sounds)).replace(/\bASSETS\b/g, String(assets));
 /** A page's HTML begins, as it is parsed, its host module's fetch and its worker, which the first `open` takes when it is
  * the worker it would start (`host.mjs`), and which ends at `pagehide` if none took it; an error before then is kept for
@@ -323,15 +324,7 @@ export async function build(argv = process.argv) {
     else shippedJsLines += lines;
   }
   const jsLines = shippedJsLines + buildJsLines;
-  // Rust 946 and shipped JavaScript 402 (never grows for a silent game); sound adds what only a game that sounds links
-  // or fetches, Rust 685 and JavaScript 175; pictures from files, Rust 120 and JavaScript 45. The optional durable
-  // store and its shared host and worker seams add 236 JavaScript lines. The build reads each game
-  // from its description (pages.mjs: 101 lines, including the separate store selection);
-  // its 511 lines check exports, bundle modules and hold each page to its own record. A start begun early adds JavaScript 21 (the
-  // worker taken from the page's head, the device asked for as the worker loads, the start's timing marks) and this file 9 (the
-  // head, the marks, this note); what nothing of it leaves running or unheard adds JavaScript 35 and this file 5 (the head's place).
-  // A close that waits on no network adds JavaScript 3; the head read as HTML reads it adds this file 4 (the reader's import,
-  // its ceiling, this note) and the reader, head.mjs, of 100 lines at most.
+  // Capability and build ceilings count their source even when a page omits them.
   const ceilings = [946 + 685 + 120, 402 + 175 + 45 + 236 + 21 + 35 + 3, 511 + 9 + 5 + 4];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
@@ -413,6 +406,9 @@ export async function build(argv = process.argv) {
   };
   if (game.store) baseSources['./store.mjs'] = await readFile('game/web/store.mjs', 'utf8');
   // A game that sounds fetches these beside its page; a silent one bundles none (the seed `sound-eager` gives it them).
+  // These entry points are kept out of line so the compiler's links name frames that can carry mips.
+  const mips = development || frameMipCommands(functionsOf(inspectWasm(compiler)).names);
+  baseSources['./ring/command-reader.mjs'] = baseSources['./ring/command-reader.mjs'].replaceAll('EXACT_GPU_MIPS', String(mips));
   const { soundSeed } = await import('./tests/inject.mjs'), soundFiles = ['sound.mjs', 'sound-worker.mjs', 'worklet.mjs'], gated = heard || seed === 'sound-eager';
   if (gated) for (const name of soundFiles) baseSources[`./${name}`] = soundSeed(name, await readFile(`game/web/${name}`, 'utf8'), seed);
   const html = startEarly(await readFile(game.html ? join(game.dir, game.html) : 'game/web/index.html', 'utf8'));

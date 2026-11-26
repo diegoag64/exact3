@@ -297,7 +297,9 @@ variants!(Command {
     DrawIndirect(buffer:Handle<Buffer>, offset:u64)=21,
     DrawIndexedIndirect(buffer:Handle<Buffer>, offset:u64)=22,
     EndRenderPass=23, ReadTexture {texture:Handle<Texture>, into:ReadbackId}=24,
-    Present {target:PresentTarget}=25
+    Present {target:PresentTarget}=25,
+    CreateMipTexture(handle:Handle<Texture>, desc:TextureDesc, levels:u32)=26,
+    WriteTextureMip(texture:Handle<Texture>, region:Rect, bytes:ByteRange, bytes_per_row:u32, layer:u32, mip:u32)=27
 });
 record!(Frame { commands:Vec<Command>, bytes:Vec<u8> });
 macro_rules! copies { ($($t:ty),*) => { $(impl Copy for $t {})* }; }

@@ -149,6 +149,7 @@ pub struct Renderer {
     pub(crate) retired_post_views: Vec<u32>,
     /// What a producer that registered an array installed.
     layers: Option<&'static crate::layers::LayerHooks>,
+    arrival: bool,
     /// The producer that declared depth passes, and the post producer's frame
     /// with them merged.
     pub(crate) depth: Option<usize>,
@@ -189,6 +190,7 @@ impl Renderer {
             pixel: None,
             retired_post_views: Vec::new(),
             layers: None,
+            arrival: false,
             depth: None,
             merged: None,
             blended: None,
@@ -261,7 +263,9 @@ impl Renderer {
         }
         if let Some(hooks) = registered.layers {
             (hooks.admit)(&self.slots, &registered);
-            self.layers = Some(hooks);
+            if hooks.mips || self.layers.is_none() {
+                self.layers = Some(hooks);
+            }
         }
         if let Some(admit) = registered.admit[0] {
             admit(self, &registered);
@@ -283,6 +287,17 @@ impl Renderer {
             self.producer_of.set(*id, self.slots.len() as u32);
         }
         let mut store = Store::new(registered.payload);
+        if let Some(payloads) = registered.initial.take() {
+            self.counters.bytes_uploaded +=
+                payloads.mirror.len() as u64 * registered.payload as u64;
+            self.counters.payloads_written += payloads.mirror.len() as u64;
+            #[cfg(debug_assertions)]
+            {
+                self.counters.payloads_live += payloads.mirror.len() as u64;
+            }
+            store.payloads = *payloads;
+        }
+        self.arrival |= registered.arrival;
         store.track_poses = registered.wants_poses;
         store.pose_order = registered.pose_order;
         self.slots.push(Slot {
@@ -1176,6 +1191,7 @@ impl Renderer {
             self.counters.layer_bytes += self.gpu.layer_bytes;
         }
         self.gpu = Gpu::new(generation);
+        self.gpu.external = self.arrival;
         (self.gpu.faults, self.gpu.bound) = (self.faults, bound);
         // The producers keep what was written: every layer is written again, in
         // rectangles whose rows fit the bound.

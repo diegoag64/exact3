@@ -84,6 +84,15 @@ impl Shelf {
         Catalogue::checked(&s.catalogue)?.find(picture)
     }
 
+    /// Catalogue rows for registration, in handle order. No record is required
+    /// to reserve its geometry or texture place.
+    pub fn entries(&self) -> Vec<Entry> {
+        let s = self.0.borrow();
+        Catalogue::checked(&s.catalogue).map_or_else(Vec::new, |c| {
+            (0..c.len()).filter_map(|i| c.entry(i)).collect()
+        })
+    }
+
     /// Names the array a producer keeps `handle`, of `size` pixels, in as its
     /// own texture: the picture is written into it as it arrives, and into
     /// every other array a producer keeps it in. A producer asks as it is
@@ -209,6 +218,8 @@ pub struct Arrival {
     above: Vec<u8>,
     bound: u32,
     seeds: Seeded,
+    raw: bool,
+    sealed: bool,
     /// Rows decoded, for a check that a steady frame does no asset work.
     #[doc(hidden)]
     pub rows: u64,
@@ -274,7 +285,66 @@ impl Arrival {
             seeds: Seeded::default(),
             rows: 0,
             visits: 0,
+            raw: false,
+            sealed: false,
         })
+    }
+
+    /// A rigid model group's arrival, with picture dependencies discovered from
+    /// its checked records. It shares digest checks and catalogue placement with
+    /// picture arrival. Records are taken in handle order after all are present.
+    pub fn models(
+        shelf: &Shelf,
+        catalogue: Vec<u8>,
+        group: u64,
+        bound: u32,
+    ) -> Result<Self, Refused> {
+        if bound < 256 {
+            return Err(Refused::Bound);
+        }
+        let c = Catalogue::read(&catalogue)?;
+        let wanted = (0..c.len())
+            .filter_map(|i| c.entry(i))
+            .filter(|e| e.group == group && e.kind == crate::Kind::Model)
+            .map(|entry| Wanted { entry, bytes: None })
+            .collect();
+        shelf.0.borrow_mut().catalogue = catalogue;
+        Ok(Self {
+            shelf: shelf.clone(),
+            wanted,
+            at: 0,
+            row: 0,
+            staging: vec![],
+            above: vec![],
+            bound,
+            seeds: Seeded::default(),
+            rows: 0,
+            visits: 0,
+            raw: true,
+            sealed: false,
+        })
+    }
+
+    /// Takes the next checked model or mip record once the whole dependency set
+    /// is present. The producer transfers its bytes under the arrival bound.
+    pub fn take_record(&mut self) -> Option<(Entry, Vec<u8>)> {
+        if !self.raw {
+            return None;
+        }
+        if !self.sealed {
+            if self.wanted.iter().any(|w| w.bytes.is_none()) {
+                return None;
+            }
+            self.sealed = true;
+        }
+        let row = self.wanted.get_mut(self.at)?;
+        let bytes = row.bytes.take()?;
+        self.at += 1;
+        Some((row.entry, bytes))
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.at == self.wanted.len()
     }
 
     /// Arrival with a check broken.
@@ -289,7 +359,14 @@ impl Arrival {
 
     /// The bytes a step writes, at most.
     pub fn bound(&mut self, bytes: u32) {
-        (self.bound, self.staging) = (bytes, staging(&self.wanted, bytes));
+        (self.bound, self.staging) = (
+            bytes,
+            if self.raw {
+                vec![]
+            } else {
+                staging(&self.wanted, bytes)
+            },
+        );
     }
 
     /// The digests of the records not yet given, in the order they are written.
@@ -315,6 +392,9 @@ impl Arrival {
         h.bytes(&bytes);
         if h.finish() != digest && !self.seeds.has(ReadSeed::DigestUnchecked) {
             return Err(refused(Refused::Digest));
+        }
+        if self.raw {
+            return self.model_record(&rows, bytes);
         }
         let p = record::opened(&bytes, Seeded::default()).map_err(refused)?;
         let mut visits = p.data(Seeded::default()).map_err(refused)?;
@@ -344,6 +424,9 @@ impl Arrival {
     /// the rectangle there and its rows. True once every record of `start` is
     /// written; the shelf then says so.
     pub fn step(&mut self, write: Write<'_>) -> Result<bool, Missed> {
+        if self.raw {
+            return Err((Refused::Kind, 0));
+        }
         let whole = self.seeds.has(ReadSeed::WrittenWhole);
         let mut room = [self.bound as usize, usize::MAX][usize::from(whole)];
         while let Some(w) = self.wanted.get(self.at) {
@@ -400,5 +483,67 @@ impl Arrival {
         let done = self.at == self.wanted.len();
         self.shelf.0.borrow_mut().arrived = done;
         Ok(done)
+    }
+}
+
+impl Arrival {
+    fn model_record(&mut self, rows: &[usize], bytes: Vec<u8>) -> Result<(), Missed> {
+        let first = self.wanted[rows[0]].entry;
+        let refused = |why| (why, first.handle);
+        let mut dependencies = Vec::new();
+        let (size, cells, visits) = match first.kind {
+            crate::Kind::Model => {
+                let m = crate::model::ModelRecord::read(&bytes).map_err(refused)?;
+                let n = m.counts();
+                let shelf = self.shelf.0.borrow();
+                let c = Catalogue::checked(&shelf.catalogue).ok_or(refused(Refused::Unlike))?;
+                for i in 0..n[5] {
+                    let e = c
+                        .find(m.picture(i).ok_or(refused(Refused::Index))?)
+                        .ok_or(refused(Refused::Absent))?;
+                    if e.kind != crate::Kind::ModelPicture {
+                        return Err(refused(Refused::Kind));
+                    }
+                    dependencies.push(e);
+                }
+                (
+                    [n[0], n[1]],
+                    crate::Cells::Grid([n[2], n[3]]),
+                    u64::from(n[0]) + u64::from(n[1]),
+                )
+            }
+            crate::Kind::ModelPicture => {
+                let p = crate::model_picture::Mips::read(&bytes).map_err(refused)?;
+                if first.border != u32::from(p.srgb) {
+                    return Err(refused(Refused::Unlike));
+                }
+                ([p.size; 2], crate::Cells::Grid([p.levels(), 1]), 0)
+            }
+            _ => return Err(refused(Refused::Kind)),
+        };
+        for &i in rows {
+            let e = self.wanted[i].entry;
+            if e.kind != first.kind
+                || e.size != size
+                || e.cells != cells
+                || e.bytes as usize != bytes.len()
+            {
+                return Err((Refused::Unlike, e.handle));
+            }
+        }
+        self.visits += visits;
+        for &i in rows {
+            self.wanted[i].bytes = Some(bytes.clone());
+        }
+        for entry in dependencies {
+            let key = |e: &Entry| (e.kind != crate::Kind::Model, e.handle);
+            if let Err(i) = self
+                .wanted
+                .binary_search_by_key(&key(&entry), |w| key(&w.entry))
+            {
+                self.wanted.insert(i, Wanted { entry, bytes: None });
+            }
+        }
+        Ok(())
     }
 }

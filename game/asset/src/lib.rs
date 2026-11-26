@@ -21,6 +21,8 @@
 mod arrival;
 pub mod catalogue;
 mod facts;
+pub mod model;
+pub mod model_picture;
 pub mod record;
 
 pub use arrival::{Arrival, Found, Missed, Owned, Placed, Shelf, Target, KEPT, START};
@@ -68,6 +70,27 @@ pub struct Picture(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Data)]
 #[data(name = "exact.asset.sound")]
 pub struct Sound(pub u64);
+
+/// A rigid model's path hash. The bake checks the file and its picture references.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Data)]
+#[data(name = "exact.asset.model")]
+pub struct Model(pub u64);
+
+impl Model {
+    pub const fn named(path: &str) -> Self {
+        Self(fnv1a(path.as_bytes()))
+    }
+}
+
+impl RollKey for Model {
+    fn words(&self) -> [u64; 2] {
+        path_words(self.0)
+    }
+}
+
+impl Asset for Model {
+    const KIND: Kind = Kind::Model;
+}
 
 impl Picture {
     pub const fn named(path: &str) -> Picture {
@@ -182,6 +205,9 @@ pub enum Kind {
     /// A picture a producer keeps as its own texture: a declaration's kind,
     /// never a row's (its row is a picture's).
     Texture = 4,
+    Model = 5,
+    /// A model's mip chain, internal to the catalogue; never a declaration.
+    ModelPicture = 6,
 }
 
 /// A handle type `assets!` accepts.

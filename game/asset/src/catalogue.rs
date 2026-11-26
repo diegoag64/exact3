@@ -13,7 +13,7 @@
 //! | 8 | 8 | the record's digest |
 //! | 16 | 8 | its group's hash |
 //! | 24 | 4 | the record's bytes |
-//! | 28 | 1 | kind: 1 picture, 2 sound |
+//! | 28 | 1 | kind: 1 picture, 2 sound, 5 rigid model |
 //! | 29 | 1 | place: 0 the nearest array, 1 the linear array, 2 its producer's own texture, 3 none (a sound) |
 //! | 30 | 1 | sampling: 0 nearest, 1 linear |
 //! | 31 | 1 | rectangles: 0 a grid, 1 named |
@@ -22,8 +22,8 @@
 //! | 34 | 2 | zero |
 //! | 36 | 4 | layer, among its group's in its array, from zero (`u32::MAX` for its own texture) |
 //! | 40 | 8 | origin in the layer, x and y |
-//! | 48 | 8 | width and height; a sound's samples and channels |
-//! | 56 | 8 | a grid's columns and rows; the first named rectangle and the count; a sound's rate and zero |
+//! | 48 | 8 | width and height; a sound's samples and channels; a model's vertices and indices |
+//! | 56 | 8 | a grid's columns and rows; the first named rectangle and the count; a sound's rate and zero; a model's parts and materials |
 //!
 //! A named rectangle is a record's ([`RECT`] bytes), its place in layer pixels.
 //! The rows of named rectangles take them in row order, each after the last.
@@ -133,7 +133,12 @@ impl<'a> Catalogue<'a> {
     pub fn entry(&self, i: usize) -> Option<Entry> {
         let row = self.rows.get(i.checked_mul(ROW)?..)?.get(..ROW)?;
         let words = |at: usize| u32_at(row, at);
-        let kind = [Kind::Picture, Kind::Sound][(row[28] == 2) as usize];
+        let kind = match row[28] {
+            2 => Kind::Sound,
+            5 => Kind::Model,
+            6 => Kind::ModelPicture,
+            _ => Kind::Picture,
+        };
         let place = [Place::Nearest, Place::Linear, Place::Own, Place::Unplaced];
         let sampling = [Sampling::Nearest, Sampling::Linear][(row[30] & 1) as usize];
         let (a, b) = (words(56), words(60));
@@ -315,6 +320,34 @@ fn check_row(c: &Catalogue, row: &[u8], next: u64, seeds: Seeded) -> Result<u64,
         return Err(Refused::Field);
     }
     let ([x, y], [width, height], [a, b]) = ([w(40), w(44)], [w(48), w(52)], [w(56), w(60)]);
+    if kind == 6 {
+        let valid = [place, sampling, form, keepers] == [3, 1, 0, 0]
+            && [x, y] == [0; 2]
+            && width == height
+            && crate::model_picture::CLASSES.contains(&width)
+            && a == u32::BITS - width.leading_zeros()
+            && b == 1
+            && border <= 1
+            && w(24) == 16 + (width * width * 4 - 1) / 3 * 4;
+        return if valid { Ok(next) } else { Err(Refused::Field) };
+    }
+    if kind == 5 {
+        let size = 40
+            + u64::from(width) * 36
+            + u64::from(height) * 4
+            + u64::from(a) * 48
+            + u64::from(b) * 96;
+        let valid = [place, sampling, form, border, keepers] == [3, 0, 0, 0, 0]
+            && [w(36), x, y] == [0; 3]
+            && width > 0
+            && height > 0
+            && height.is_multiple_of(3)
+            && (1..=256).contains(&a)
+            && (1..=65535).contains(&b)
+            && size <= u64::from(w(24))
+            && w(24) as usize <= crate::model::MAX_BYTES;
+        return if valid { Ok(next) } else { Err(Refused::Field) };
+    }
     let fields = match kind {
         1 => place <= 2 && sampling <= 1 && form <= 1,
         2 => {

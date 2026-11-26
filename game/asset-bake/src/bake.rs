@@ -84,6 +84,7 @@ fn kind_of(path: &str) -> Option<Kind> {
     match () {
         _ if lower.ends_with(".png") => Some(Kind::Picture),
         _ if lower.ends_with(".wav") => Some(Kind::Sound),
+        _ if lower.ends_with(".glb") || lower.ends_with(".gltf") => Some(Kind::Model),
         _ => None,
     }
 }
@@ -95,6 +96,8 @@ fn kind_name(kind: Kind) -> &'static str {
         "a sound (`Sound`)",
         "a picture's rectangle (`Rectangle`)",
         "a picture its producer keeps whole (`Texture`)",
+        "a rigid model (`Model`)",
+        "a model's picture",
     ][kind as usize]
 }
 
@@ -174,17 +177,18 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
             Err(r) => refused.push(r),
             Ok(Err(f)) => faults_at(p, f, &mut refused),
             Ok(Ok(s))
-                if *kind == Kind::Sound
+                if (*kind == Kind::Sound || *kind == Kind::Model)
                     && (s.grid.is_some()
                         || !s.rects.is_empty()
                         || s.filter.is_some()
                         || s.whole.is_some()) =>
             {
-                let fault = Fault::new(
-                    "A-setting",
-                    "gives a sound a picture's setting".into(),
-                    "keep `group` alone",
-                );
+                let message = if *kind == Kind::Model {
+                    "gives a model a picture's setting"
+                } else {
+                    "gives a sound a picture's setting"
+                };
+                let fault = Fault::new("A-setting", message.into(), "keep `group` alone");
                 refused.push(fault.at(at(p), 0));
             }
             Ok(Ok(s))
@@ -199,8 +203,14 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
         }
     }
     let kind = |k: u8| {
-        let kinds = [Kind::Picture, Kind::Sound, Kind::Rectangle, Kind::Texture];
-        kinds[usize::from(k.clamp(1, 4)) - 1]
+        let kinds = [
+            Kind::Picture,
+            Kind::Sound,
+            Kind::Rectangle,
+            Kind::Texture,
+            Kind::Model,
+        ];
+        kinds[usize::from(k.clamp(1, 5)) - 1]
     };
     let names: Vec<Name> = (inputs.declared.iter())
         .map(|a| Name {
@@ -222,7 +232,12 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
         for f in &a.facts {
             let bit = FACT_NAMES.iter().position(|n| n == f);
             let k = kind(a.kind);
-            let fits = |b: usize| (b == 2) == (k == Kind::Sound) && !a.code && k != Kind::Rectangle;
+            let fits = |b: usize| {
+                (b == 2) == (k == Kind::Sound)
+                    && !a.code
+                    && k != Kind::Rectangle
+                    && k != Kind::Model
+            };
             let message = match bit {
                 None => format!("`facts({f})` is not a fact"),
                 Some(b) if !fits(b) => {
@@ -336,13 +351,49 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
             _ => n.text,
         })
         .collect();
+    let mut images = BTreeSet::new();
+    for path in named
+        .iter()
+        .filter(|p| assets.get(*p).is_some_and(|a| a.0 == Kind::Model))
+    {
+        let refs = crate::gltf::references(assets[path].1, path);
+        match refs {
+            Err(why) => refused.push(
+                Fault::new(
+                    "A-model",
+                    why.into(),
+                    "export binary glTF (.glb) with PNG pictures",
+                )
+                .at(at(path), 0),
+            ),
+            Ok(refs) => {
+                for picture in refs {
+                    if !assets.contains_key(picture.path.as_str()) {
+                        let message = format!("model names missing PNG `{}`", picture.path);
+                        refused.push(
+                            Fault::new(
+                                "A-model-picture",
+                                message,
+                                "export its PNG beside the model",
+                            )
+                            .at(at(path), 0),
+                        );
+                    }
+                    images.insert(picture);
+                }
+            }
+        }
+    }
+    if !refused.is_empty() {
+        return Err(refused);
+    }
     let mut notes: Vec<String> = (assets.keys())
-        .filter(|p| !named.contains(*p))
+        .filter(|p| !named.contains(*p) && !images.iter().any(|i| i.path == **p))
         .map(|p| format!("{}: nothing names this file; it is not written", at(p)))
         .collect();
     let mut work = Work::default();
     let (mut made_now, mut memo_out) = (Vec::new(), Memo::default());
-    let mut held: Vec<(&str, Kind, Settings, Made)> = Vec::new();
+    let mut held: Vec<(String, Kind, Settings, Made)> = Vec::new();
     for p in &named {
         let Some(&(kind, bytes)) = assets.get(p) else {
             continue;
@@ -360,6 +411,9 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
             );
             let mut h = Hasher::new();
             h.bytes(shape.as_bytes());
+            if kind == Kind::Model {
+                h.bytes(p.as_bytes());
+            }
             h.bytes(bytes);
             h.finish()
         };
@@ -368,7 +422,11 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
         // and its reader accepts them: a file cut short is made again.
         let sound = |r: &[u8]| record::sound(r).is_ok();
         let whole = |m: &&Made| {
-            let reads = [record::picture(&m.record).is_ok(), sound(&m.record)][kind as usize - 1];
+            let reads = match kind {
+                Kind::Model => exact_game_asset::model::ModelRecord::read(&m.record).is_ok(),
+                Kind::Sound => sound(&m.record),
+                _ => record::picture(&m.record).is_ok(),
+            };
             seeds.has(Seed::RecordTrusted) || (hash(&m.record) == m.digest && reads)
         };
         let memo = memo.0.get(&key).filter(whole);
@@ -376,7 +434,14 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
             Some(m) => m.clone(),
             None => {
                 work.decoded += 1;
-                let made = make(kind, bytes, &s, sampling, manifest.layer, seeds);
+                let made = if kind == Kind::Model {
+                    crate::gltf::bake(bytes, p).map(|m| {
+                        if m.ignored_slots { notes.push(format!("{}: only base colour pictures are drawn; the other material slots are retained", at(p))); }
+                        (m.record, [0, 0])
+                    })
+                } else {
+                    make(kind, bytes, &s, sampling, manifest.layer, seeds)
+                };
                 let (mut record, source) = match made {
                     Ok(m) => m,
                     Err(fault) => {
@@ -400,7 +465,48 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
             }
         };
         memo_out.0.insert(key, made.clone());
-        held.push((p, kind, s, made));
+        held.push(((*p).to_string(), kind, s, made));
+    }
+    for picture in &images {
+        let bytes = assets[picture.path.as_str()].1;
+        let mut key = Hasher::new();
+        key.bytes(b"model-picture-1");
+        key.bytes(&[u8::from(picture.srgb)]);
+        key.bytes(bytes);
+        let key = key.finish();
+        work.hashed += 1;
+        let cached = memo.0.get(&key).filter(|m| {
+            hash(&m.record) == m.digest
+                && exact_game_asset::model_picture::Mips::read(&m.record).is_ok()
+        });
+        let made = match cached {
+            Some(m) => m.clone(),
+            None => {
+                work.decoded += 1;
+                match crate::model_picture::bake(bytes, picture.srgb, seeds) {
+                    Ok(record) => {
+                        let digest = hash(&record);
+                        work.made += 1;
+                        made_now.push(digest);
+                        Made {
+                            digest,
+                            record: record.into(),
+                            source: [0, 0],
+                        }
+                    }
+                    Err(f) => {
+                        refused.push(f.at(at(&picture.path), 0));
+                        continue;
+                    }
+                }
+            }
+        };
+        memo_out.0.insert(key, made.clone());
+        let settings = Settings {
+            group: Some("model-pictures".into()),
+            ..Settings::default()
+        };
+        held.push((picture.name(), Kind::ModelPicture, settings, made));
     }
     if !refused.is_empty() {
         return Err(refused);
@@ -467,11 +573,73 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
     let mut entries = Vec::new();
     let mut rects_of: BTreeMap<u64, Vec<Rect>> = BTreeMap::new();
     let mut placed = places.iter();
+    let mut model_layers: [Vec<u64>; 6] = std::array::from_fn(|_| Vec::new());
     for (p, kind, s, m) in &held {
         let handle = fnv1a(p.as_bytes());
         let group = fnv1a(groups[group_of(s)].as_bytes());
         let (digest, bytes) = (m.digest, m.record.len() as u32);
         let entry = match (*kind, record::picture(&m.record), record::sound(&m.record)) {
+            (Kind::ModelPicture, _, _) => {
+                let r =
+                    exact_game_asset::model_picture::Mips::read(&m.record).expect("checked mips");
+                let class = exact_game_asset::model_picture::CLASSES
+                    .iter()
+                    .position(|n| *n == r.size)
+                    .expect("checked class");
+                let layers = &mut model_layers[class + 3 * usize::from(!r.srgb)];
+                let layer = match layers.iter().position(|d| *d == digest) {
+                    Some(i) => i,
+                    None => {
+                        layers.push(digest);
+                        layers.len() - 1
+                    }
+                } as u32;
+                if layers.len() as u32 > manifest.limit {
+                    refused.push(
+                        Fault::new(
+                            "A-budget",
+                            "model picture layers exceed the target limit".into(),
+                            "use fewer pictures or raise the manifest limit",
+                        )
+                        .at(at(p), 0),
+                    );
+                }
+                Entry {
+                    handle,
+                    digest,
+                    group,
+                    bytes,
+                    kind: Kind::ModelPicture,
+                    place: Place::Unplaced,
+                    sampling: Sampling::Linear,
+                    border: u32::from(r.srgb),
+                    layer,
+                    origin: [0, 0],
+                    size: [r.size; 2],
+                    cells: Cells::Grid([r.levels(), 1]),
+                    keepers: 0,
+                }
+            }
+            (Kind::Model, _, _) => {
+                let r =
+                    exact_game_asset::model::ModelRecord::read(&m.record).expect("checked model");
+                let n = r.counts();
+                Entry {
+                    handle,
+                    digest,
+                    group,
+                    bytes,
+                    kind: Kind::Model,
+                    place: Place::Unplaced,
+                    sampling: Sampling::Nearest,
+                    border: 0,
+                    layer: 0,
+                    origin: [0, 0],
+                    size: [n[0], n[1]],
+                    cells: Cells::Grid([n[2], n[3]]),
+                    keepers: 0,
+                }
+            }
             (Kind::Sound, _, Ok(r)) => Entry {
                 handle,
                 digest,
@@ -682,6 +850,9 @@ fn make(
         )
     };
     match kind {
+        Kind::Model | Kind::ModelPicture => {
+            crate::gltf::bake(bytes, "").map(|m| (m.record, [0, 0]))
+        }
         Kind::Sound | Kind::Rectangle | Kind::Texture => {
             let w = wav::decode(bytes).map_err(decode)?;
             Ok((record::write_sound(w.rate, w.channels, &w.samples), [0, 0]))
@@ -715,7 +886,7 @@ fn make(
 
 /// The facts the declarations ask for, and no others: a path declared more
 /// than once has the union of what each of its declarations asks.
-fn facts(inputs: &Inputs, held: &[(&str, Kind, Settings, Made)], seeds: Seeds) -> Vec<u8> {
+fn facts(inputs: &Inputs, held: &[(String, Kind, Settings, Made)], seeds: Seeds) -> Vec<u8> {
     let mut rows: Vec<Fact> = Vec::new();
     for a in inputs
         .declared
@@ -767,7 +938,7 @@ fn facts(inputs: &Inputs, held: &[(&str, Kind, Settings, Made)], seeds: Seeds) -
 /// largest records.
 #[allow(clippy::too_many_arguments)]
 fn ledger(
-    held: &[(&str, Kind, Settings, Made)],
+    held: &[(String, Kind, Settings, Made)],
     entries: &[Entry],
     groups: &[&str],
     used: &[[u32; 2]],
@@ -778,12 +949,36 @@ fn ledger(
 ) -> String {
     let layer_bytes = u64::from(manifest.layer).pow(2) * 4;
     let mut rows: BTreeMap<(u8, String), [u64; 3]> = BTreeMap::new();
+    let mut model_pictures = BTreeSet::new();
+    let mut dependencies: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
     for (p, kind, s, m) in held {
         let e = entries
             .iter()
             .find(|e| e.handle == fnv1a(p.as_bytes()))
             .expect("an entry");
+        if *kind == Kind::ModelPicture && !model_pictures.insert(e.digest) {
+            continue;
+        }
+        let group = s.group.clone().unwrap_or("start".into());
+        let model = (*kind == Kind::Model)
+            .then(|| exact_game_asset::model::ModelRecord::read(&m.record).expect("checked model"));
+        if let Some(model) = model {
+            dependencies
+                .entry(group.clone())
+                .or_default()
+                .extend((0..model.counts()[5]).filter_map(|i| model.picture(i)));
+        }
+        let model_gpu = model.map_or(0, |m| {
+            u64::from(e.size[0]) * 36 + u64::from(e.size[1]) * 8 + u64::from(m.counts()[2]) * 128
+        });
         let cpu = match kind {
+            Kind::Model => {
+                model_gpu
+                    + model.map_or(0, |m| {
+                        u64::from(m.counts()[2]) * 48 + u64::from(m.counts()[4]) * 80
+                    })
+            }
+            Kind::ModelPicture => m.record.len() as u64 - 16,
             Kind::Picture => u64::from(e.size[0]) * u64::from(e.size[1]) * 4,
             Kind::Sound | Kind::Rectangle | Kind::Texture => u64::from(e.size[0]) * 2,
         };
@@ -792,12 +987,23 @@ fn ledger(
             true => e.keepers.min(1),
             false => e.keepers,
         };
-        let gpu = cpu * u64::from(keepers);
-        let group = s.group.clone().unwrap_or("start".into());
+        let gpu = if *kind == Kind::ModelPicture {
+            cpu
+        } else if *kind == Kind::Model {
+            model_gpu
+        } else {
+            cpu * u64::from(keepers)
+        };
         for key in [
             (
                 0,
-                ["picture", "sound"][(*kind == Kind::Sound) as usize].to_string(),
+                match kind {
+                    Kind::Model => "model",
+                    Kind::ModelPicture => "model-picture",
+                    Kind::Sound => "sound",
+                    _ => "picture",
+                }
+                .to_string(),
             ),
             (1, group),
         ] {
@@ -805,12 +1011,31 @@ fn ledger(
             *row = [row[0] + m.record.len() as u64, row[1] + cpu, row[2] + gpu];
         }
     }
+    for (group, handles) in dependencies {
+        let mut digests = BTreeSet::new();
+        let row = rows.entry((1, group)).or_default();
+        for handle in handles {
+            let e = entries
+                .iter()
+                .find(|e| e.handle == handle)
+                .expect("picture dependency");
+            if digests.insert(e.digest) {
+                let bytes = u64::from(e.bytes);
+                row[0] += bytes;
+                row[1] += bytes - 16;
+                row[2] += bytes - 16;
+            }
+        }
+    }
     for (g, u) in groups.iter().zip(used) {
         let layers = u64::from(u[0] + u[1]) * layer_bytes;
         rows.entry((1, g.to_string())).or_default()[2] += layers;
         rows.entry((0, "picture".into())).or_default()[2] += layers;
     }
-    let mut largest: Vec<(usize, &str)> = held.iter().map(|h| (h.3.record.len(), h.0)).collect();
+    let mut largest: Vec<(usize, &str)> = held
+        .iter()
+        .map(|h| (h.3.record.len(), h.0.as_str()))
+        .collect();
     largest.sort_unstable_by(|a, b| b.cmp(a));
     let named = largest
         .iter()

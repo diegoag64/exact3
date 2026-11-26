@@ -182,6 +182,7 @@ macro_rules! named_cases {
     };
 }
 macro_rules! variants {
+    (@ignore $field:ident) => { _ };
     ($name:ident { $($variant:ident $(($($field:ident : $ty:ty),*))? $({$($key:ident : $kind:ty),*})? = $tag:literal),* $(,)? }) => {
         #[doc = concat!(stringify!($name), " is a closed wire choice; unknown tags are refused by decode.")]
         #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,7 +195,11 @@ macro_rules! variants {
                     format!("[{}, {:?}, [{}]]", $tag, stringify!($variant), fields.join(","))
                 }),*].join(","))
             }
-            fn put(&self, out: &mut Vec<u8>) { match self { $(Self::$variant $(($($field),*))? $({$($key),*})? => { ($tag as u32).put(out); $($($field.put(out);)*)? $($($key.put(out);)*)? }),* } }
+            fn put(&self, out: &mut Vec<u8>) {
+                let tag: u32 = match self { $(Self::$variant $(( $(crate::wire::variants!(@ignore $field)),* ))? $({$($key: _),*})? => $tag),* };
+                tag.put(out);
+                match self { $(Self::$variant $(($($field),*))? $({$($key),*})? => { $($($field.put(out);)*)? $($($key.put(out);)*)? }),* }
+            }
             fn get(r: &mut crate::wire::Reader<'_>) -> Result<Self, DecodeError> {
                 match <u32 as crate::wire::Wire>::get(r)? { $($tag => Ok(Self::$variant $(( $(<$ty as crate::wire::Wire>::get(r)?),* ))? $({$($key:<$kind as crate::wire::Wire>::get(r)?),*})?)),*, _ => Err(DecodeError(stringify!($name))) }
             }
@@ -373,6 +378,7 @@ impl Frame {
             match command {
                 Command::WriteBuffer { bytes, .. }
                 | Command::WriteTexture(_, _, bytes, _, _)
+                | Command::WriteTextureMip(_, _, bytes, _, _, _)
                 | Command::CreateShaderModule(_, bytes, _) => check(*bytes)?,
                 Command::CreateRenderPipeline(_, desc) => {
                     check(desc.vertex_entry)?;
@@ -401,6 +407,7 @@ mod live_tests {
         match command {
             Command::WriteBuffer { bytes, .. }
             | Command::WriteTexture(_, _, bytes, _, _)
+            | Command::WriteTextureMip(_, _, bytes, _, _, _)
             | Command::CreateShaderModule(_, bytes, _) => vec![bytes],
             Command::CreateRenderPipeline(_, desc) => {
                 let mut ranges = vec![&mut desc.vertex_entry];

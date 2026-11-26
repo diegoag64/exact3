@@ -160,6 +160,10 @@ impl Mirror {
         self.dirty = Dirty::default();
         self.dirty.mark(0, self.len());
     }
+
+    pub fn mark_range(&mut self, start: u32, end: u32) {
+        self.dirty.mark(start, end);
+    }
 }
 
 /// The capacity, in elements, of a buffer that must hold `needed`: a power of two,

@@ -14,6 +14,7 @@ pub(crate) struct LayerWrite {
     pub slot: u32,
     pub array: u32,
     pub layer: u32,
+    pub mip: u32,
     pub rect: [u32; 4],
     pub row: u32,
 }
@@ -32,14 +33,23 @@ type MakeArrays = fn(
 
 /// What a producer that registers an array installs ([`crate::Registrar::array`]).
 pub(crate) struct LayerHooks {
+    pub mips: bool,
     pub make: MakeArrays,
     pub rebuild: fn(&mut Gpu, &[Slot]),
     pub admit: fn(&[Slot], &Registered),
 }
 
 pub(crate) static LAYERS: LayerHooks = LayerHooks {
-    make: make_arrays,
-    rebuild: rewrite_layers,
+    mips: false,
+    make: make_arrays::<false>,
+    rebuild: rewrite_layers::<false>,
+    admit,
+};
+
+pub(crate) static MIPS: LayerHooks = LayerHooks {
+    mips: true,
+    make: make_arrays::<true>,
+    rebuild: rewrite_layers::<true>,
     admit,
 };
 
@@ -56,25 +66,31 @@ fn admit(slots: &[Slot], registered: &Registered) {
 }
 
 /// Makes a producer's arrays and binds each in its group.
-fn make_arrays(
+fn make_arrays<const MIPS: bool>(
     gpu: &mut Gpu,
     w: &mut Writer,
     registered: &Registered,
     entries: &mut Vec<BindingLayout>,
     textures: &mut Vec<(u32, Handle<Texture>, Handle<TextureView>)>,
 ) -> Vec<Handle<Texture>> {
-    gpu.layer_write = Some(write_layers);
+    if MIPS || gpu.layer_write.is_none() {
+        gpu.layer_write = Some(write_layers::<MIPS>);
+    }
     let mut arrays = Vec::new();
     for array in &registered.arrays {
         let (texture, view) = (gpu.handle(), gpu.handle());
         let desc = TextureDesc {
             size: extent(array.size),
-            format: Format::Rgba8Unorm,
+            format: array.format,
             usage: TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
             samples: SampleCount::One,
             layers: array.layers,
         };
-        w.push(Command::CreateTexture(texture, desc));
+        w.push(if !MIPS || array.levels == 1 {
+            Command::CreateTexture(texture, desc)
+        } else {
+            Command::CreateMipTexture(texture, desc, array.levels)
+        });
         w.push(Command::CreateTextureView(view, texture));
         entries.push(BindingLayout {
             binding: array.binding,
@@ -89,23 +105,26 @@ fn make_arrays(
 
 /// After a rebuilt device: every layer of every producer, written again from what
 /// the producer kept, in rectangles as wide as the bound lets a row be.
-fn rewrite_layers(gpu: &mut Gpu, slots: &[Slot]) {
+fn rewrite_layers<const MIPS: bool>(gpu: &mut Gpu, slots: &[Slot]) {
     let widest = match gpu.fault(RenderFault::RebuildWholeRows) {
         true => u32::MAX,
         false => gpu.bound / 4,
     };
     for (slot, s) in slots.iter().enumerate() {
         for (array, a) in s.registered.arrays.iter().enumerate() {
-            let [width, height] = a.size;
-            for layer in 0..a.layers {
-                for x in (0..width).step_by(widest.min(width) as usize) {
-                    gpu.writes.push(LayerWrite {
-                        slot: slot as u32,
-                        array: array as u32,
-                        layer,
-                        rect: [x, 0, widest.min(width - x), height],
-                        row: 0,
-                    });
+            for mip in 0..if MIPS { a.levels } else { 1 } {
+                let [width, height] = if MIPS { a.mip(mip).0 } else { a.size };
+                for layer in 0..a.layers {
+                    for x in (0..width).step_by(widest.min(width) as usize) {
+                        gpu.writes.push(LayerWrite {
+                            slot: slot as u32,
+                            array: array as u32,
+                            layer,
+                            mip,
+                            rect: [x, 0, widest.min(width - x), height],
+                            row: 0,
+                        });
+                    }
                 }
             }
         }
@@ -116,7 +135,7 @@ fn rewrite_layers(gpu: &mut Gpu, slots: &[Slot]) {
 /// written the bound, and lets go of each write it finishes. A frame that writes
 /// layer bytes changes what every view shows: the epoch advances before the frame
 /// is stamped, so a view drawn before them draws again.
-fn write_layers(renderer: &mut Renderer, w: &mut Writer) {
+fn write_layers<const MIPS: bool>(renderer: &mut Renderer, w: &mut Writer) {
     let (gpu, slots) = (&mut renderer.gpu, &mut renderer.slots);
     let mut wrote = false;
     let (mut room, whole) = (gpu.bound, gpu.fault(RenderFault::LayerWriteWhole));
@@ -137,12 +156,17 @@ fn write_layers(renderer: &mut Renderer, w: &mut Writer) {
             }
             break;
         }
-        let stride = array.size[0] as usize;
+        let (size, mip_offset) = if MIPS {
+            array.mip(write.mip)
+        } else {
+            (array.size, 0)
+        };
+        let stride = size[0] as usize;
         let pixels = slot.producer.layer(array.binding, write.layer);
         let offset = u32::try_from(w.bytes.len()).expect("a frame's bytes fit 4 GiB");
         for row in write.row..write.row + rows {
             let from = if first { y } else { y + row };
-            let at = (from as usize * stride + x as usize) * 4;
+            let at = mip_offset + (from as usize * stride + x as usize) * 4;
             w.bytes.extend_from_slice(&pixels[at..at + pitch as usize]);
         }
         let region = Rect {
@@ -154,13 +178,11 @@ fn write_layers(renderer: &mut Renderer, w: &mut Writer) {
         let length = rows * pitch;
         let bytes = ByteRange { offset, length };
         let texture = gpu.array(write.slot, write.array);
-        w.push(Command::WriteTexture(
-            texture,
-            region,
-            bytes,
-            pitch,
-            write.layer,
-        ));
+        w.push(if MIPS && write.mip > 0 {
+            Command::WriteTextureMip(texture, region, bytes, pitch, write.layer, write.mip)
+        } else {
+            Command::WriteTexture(texture, region, bytes, pitch, write.layer)
+        });
         (room, w.written) = (room.saturating_sub(length), w.written + length as u64);
         #[cfg(debug_assertions)]
         {
@@ -215,6 +237,31 @@ impl Renderer {
     /// it, `rgba` is not the rectangle's pixels, a row is past the bound, or the
     /// producer keeps no whole layer.
     pub fn write_layer(&mut self, name: &'static str, layer: u32, rect: [u32; 4], rgba: &[u8]) {
+        self.write_level::<false>(name, layer, 0, rect, rgba);
+    }
+
+    /// Writes one allocated mip level, subject to the same bounds and replay
+    /// rules as [`Self::write_layer`]. Refuses a level outside the array.
+    #[inline(never)]
+    pub fn write_layer_mip(
+        &mut self,
+        name: &'static str,
+        layer: u32,
+        mip: u32,
+        rect: [u32; 4],
+        rgba: &[u8],
+    ) {
+        self.write_level::<true>(name, layer, mip, rect, rgba);
+    }
+
+    fn write_level<const MIPS: bool>(
+        &mut self,
+        name: &'static str,
+        layer: u32,
+        mip: u32,
+        rect: [u32; 4],
+        rgba: &[u8],
+    ) {
         let [x, y, width, height] = rect;
         let found = self.slots.iter().enumerate().find_map(|(slot, s)| {
             let array = s.registered.arrays.iter().position(|a| a.name == name);
@@ -224,25 +271,29 @@ impl Renderer {
         let Some((slot, array)) = found else { refuse() };
         let s = &mut self.slots[slot];
         let a = &mut s.registered.arrays[array];
+        if MIPS && mip >= a.levels {
+            refuse();
+        }
+        let (size, mip_offset) = if MIPS { a.mip(mip) } else { (a.size, 0) };
         let inside = |at: u32, len: u32, side: u32| {
             len > 0 && at.checked_add(len).is_some_and(|end| end <= side)
         };
         let pitch = width as usize * 4;
         if !(layer < a.layers
-            && inside(x, width, a.size[0])
-            && inside(y, height, a.size[1])
+            && inside(x, width, size[0])
+            && inside(y, height, size[1])
             && rgba.len() == pitch * height as usize
             && pitch <= self.gpu.bound as usize)
         {
             refuse();
         }
-        let (binding, size) = (a.binding, a.size);
+        let binding = a.binding;
         let pixels = s.producer.layer(binding, layer);
-        if pixels.len() != size[0] as usize * size[1] as usize * 4 {
+        if pixels.len() != (a.length)(a) {
             crate::refusal::layer_array(name, a.layers, size[0], size[1]);
         }
         for (row, from) in rgba.chunks_exact(pitch).enumerate() {
-            let at = ((y as usize + row) * size[0] as usize + x as usize) * 4;
+            let at = mip_offset + ((y as usize + row) * size[0] as usize + x as usize) * 4;
             pixels[at..at + pitch].copy_from_slice(from);
         }
         let (slot, array) = (slot as u32, array as u32);
@@ -250,6 +301,7 @@ impl Renderer {
             slot,
             array,
             layer,
+            mip,
             rect,
             row: 0,
         };
@@ -279,7 +331,7 @@ impl Renderer {
 
     /// Whether rows of layers are asked for and not yet in a frame.
     pub fn writing(&self) -> bool {
-        !self.gpu.writes.is_empty()
+        self.gpu.external || !self.gpu.writes.is_empty()
     }
 
     /// The writes the queue of layer writes has room for, for a check that it does

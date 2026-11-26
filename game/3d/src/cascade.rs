@@ -29,7 +29,7 @@ pub(crate) static NAMES: [&str; 3] = ["sun.0", "sun.1", "sun.2"];
 
 /// The depth bias a cascade's casters are drawn with: none constant, and a
 /// slope's worth and a half away from the sun.
-const BIAS: (i32, f32) = (0, -1.5);
+pub(crate) const BIAS: (i32, f32) = (0, -1.5);
 
 /// What a producer given cascades reaches: the shader text it adds; the depth
 /// passes it declares, its comparison sampler, and its colour pipelines that

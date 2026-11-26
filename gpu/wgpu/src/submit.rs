@@ -30,7 +30,7 @@ impl WgpuDevice {
         for (index, c) in frame.commands.iter().enumerate() {
             let fits = match c {
                 Command::CreateBuffer(_, d) => d.size <= limits.max_buffer_size,
-                Command::CreateTexture(h, d) => {
+                Command::CreateTexture(h, d) | Command::CreateMipTexture(h, d, _) => {
                     textures.insert(h.index, d);
                     let limit = limits.max_texture_array_layers;
                     if d.layers > limit {
