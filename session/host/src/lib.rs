@@ -443,6 +443,10 @@ pub trait Host: Send {
     fn about(&self) -> &About;
     /// Act on one record and answer it.
     fn send(&mut self, record: Record) -> Answer;
+    /// Launch a replay candidate from private captured files, when the carrier holds them.
+    fn replay_copy(&self, _dir: &std::path::Path) -> Result<Option<Box<dyn Host>>, String> {
+        Ok(None)
+    }
     /// Act on one record and report how the enclosing session should journal it.
     fn send_journaled(&mut self, record: Record) -> JournalReceipt {
         JournalReceipt::keep(self.send(record))

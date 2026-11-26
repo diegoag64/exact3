@@ -33,9 +33,11 @@ use std::sync::{
 };
 
 mod journal;
+mod replay;
 mod style;
 mod undo;
 use journal::Sent;
+use replay::ReplayLaunch;
 use undo::{AcceptedEdit, SavedSplice, UndoEdit};
 
 pub use exact_session_host::Hosts;
@@ -171,10 +173,12 @@ struct ReplayScope {
 
 pub(crate) struct Held {
     host: Launched,
+    launch: ReplayLaunch,
+    replay_dir: Option<tempfile::TempDir>,
     at: Revisions,
     /// Each event sent since launch.
     journal: Vec<Sent>,
-    /// Zero-based index of the earliest secure type still in the journal.
+    /// Zero-based index of the earliest secure type on the current replay baseline.
     first_secure_type: Option<usize>,
     /// `points[n]`: the digest of the journal's first `n` events, and what they reached.
     points: Vec<(u64, PointReached)>,
@@ -338,8 +342,12 @@ impl Held {
                 previous: self.edits.last().and_then(|edit| edit.head),
             });
         }
-        if matches!(sent, Sent::SecureType) {
-            self.first_secure_type.get_or_insert(self.journal.len());
+        match sent {
+            Sent::SecureType => {
+                self.first_secure_type.get_or_insert(self.journal.len());
+            }
+            Sent::ReopenedToken(..) => self.first_secure_type = None,
+            _ => {}
         }
         self.journal.push(sent);
     }
@@ -480,13 +488,16 @@ impl Held {
                     continue;
                 }
                 let record = Self::replay_record(event, &released)?;
-                let answer = match event {
-                    Sent::Styled(_, _, Some(place)) => host.replay_style_at(record, place),
-                    Sent::Inverse(_, index) => {
-                        host.send_inverse(record, &self.edits[*index].saved().splice)
+                let receipt = match event {
+                    Sent::Styled(_, _, Some(place)) => {
+                        JournalReceipt::keep(host.replay_style_at(record, place))
                     }
-                    _ => host.send(record),
+                    Sent::Inverse(_, index) => JournalReceipt::keep(
+                        host.send_inverse(record, &self.edits[*index].saved().splice),
+                    ),
+                    _ => host.send_journaled(record),
                 };
+                let answer = event.replayed(i, receipt)?;
                 if !answer
                     .result
                     .as_ref()
@@ -535,13 +546,20 @@ impl Held {
 
     fn reopen_by_records(&mut self, n: usize) -> Result<String, String> {
         self.ensure_replayable(n)?;
-        let reached_at = self.reached_at(n);
-        let relaunched = self.host.send(Record::Relaunch);
-        match relaunched.result {
-            Ok(Answered::Relaunched) => {}
-            Err(diagnostic) => return Err(diagnostic.message),
-            result => return Err(format!("The host did not relaunch: {result:?}")),
+        let (dir, mut candidate) = self.launch.candidate(&self.host)?;
+        let result = self.replay_records(n, &mut candidate);
+        if result.is_ok() {
+            let mut retired = std::mem::replace(&mut self.host, candidate);
+            retired.send(Record::Close);
+            self.replay_dir = Some(dir);
+        } else {
+            candidate.send(Record::Close);
         }
+        result
+    }
+
+    fn replay_records(&mut self, n: usize, candidate: &mut Launched) -> Result<String, String> {
+        let reached_at = self.reached_at(n);
         let PointReached::Observed(wanted) = &self.points[reached_at].1 else {
             unreachable!("a checkpoint observation");
         };
@@ -551,28 +569,30 @@ impl Held {
                 continue;
             }
             let record = Held::replay_record(sent, &released)?;
-            let answer = match sent {
-                Sent::Styled(_, _, Some(place)) => self
-                    .host
-                    .staged_at()
-                    .ok_or("The carrier cannot replay a selected style edit")?
-                    .replay_style_at(record, place),
-                _ => self.host.send(record),
+            let receipt = match sent {
+                Sent::Styled(_, _, Some(place)) => JournalReceipt::keep(
+                    candidate
+                        .staged_at()
+                        .ok_or("The carrier cannot replay a selected style edit")?
+                        .replay_style_at(record, place),
+                ),
+                _ => candidate.send_journaled(record),
             };
+            let answer = sent.replayed(i, receipt)?;
             match answer.result {
                 Ok(answer) if sent.admits(&answer) => {}
                 Ok(answer) => return Err(format!("event {i} replays refused: {answer:?}")),
                 Err(d) => return Err(format!("event {i} replays refused: {}", d.message)),
             }
-            let (_, reached) = Held::observe(&mut self.host)?;
+            let (_, reached) = Held::observe(candidate)?;
             remember_releases(&mut released, &reached.1);
         }
-        self.host.send(Record::Cancelled);
-        let (mut at, reached) = Held::observe(&mut self.host)?;
+        candidate.send(Record::Cancelled);
+        let (mut at, reached) = Held::observe(candidate)?;
         remember_releases(&mut released, &reached.1);
         let mut differs = (&reached != wanted).then(|| format!("{reached:?}, not {wanted:?}"));
         for (_, test_id, texts) in self.reads.iter().filter(|r| r.0 == n) {
-            let answer = self.host.send(Record::Texts(test_id.clone()));
+            let answer = candidate.send(Record::Texts(test_id.clone()));
             at = answer.at;
             match answer.result {
                 Ok(Answered::Texts(t)) if t == *texts => {}
@@ -585,7 +605,7 @@ impl Held {
             ));
         }
         self.at = at;
-        if self.host.about().host == exact_session_host::ENGINE {
+        if candidate.about().host == exact_session_host::ENGINE {
             self.aliases = RestoredReleases::verified(&wanted.1, &reached.1);
         }
         self.released = released;
@@ -843,7 +863,7 @@ impl Held {
 
 /// The hosts a session holds, under its directory.
 pub(crate) struct Running {
-    hosts: Hosts,
+    hosts: Arc<Hosts>,
     dir: PathBuf,
     /// The app's Contract, beside the design file token edits write; `None` for a session
     /// outside an app's `.exact` directory.
@@ -883,7 +903,7 @@ impl Running {
         let (dir, held, sent) = (dir.to_path_buf(), BTreeMap::new(), 0);
         let app = app.map(|app| app.join("app.contract"));
         Running {
-            hosts,
+            hosts: Arc::new(hosts),
             dir,
             app,
             held,
@@ -973,8 +993,16 @@ impl Running {
                 crate::digest(0, name.as_bytes())
             };
             let points = vec![(initial, PointReached::Observed(Reached::default()))];
+            let launch = ReplayLaunch {
+                hosts: self.hosts.clone(),
+                carrier: carrier.into(),
+                app: app.to_owned(),
+                scratch: self.dir.clone(),
+            };
             let mut held = Held {
                 host,
+                launch,
+                replay_dir: None,
                 at,
                 journal,
                 first_secure_type: None,
@@ -1361,7 +1389,7 @@ impl Running {
     /// Move one host to its open worker; the session retains every other host.
     pub(crate) fn detach(&mut self, name: &str) -> (Self, PathBuf) {
         let mut task = Self::new(
-            self.hosts.clone(),
+            (*self.hosts).clone(),
             &self.dir,
             self.app.as_deref().and_then(Path::parent),
             None,

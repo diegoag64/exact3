@@ -13,10 +13,11 @@ use exact_scene::Snapshot;
 use exact_session::api::{Answer as Said, Code, Op};
 use exact_session::client::Client;
 use exact_session_host::{
-    About, Answer, Answered, CapabilityInfo, Diagnostic, Host, Record, Revisions, Work,
+    About, Answer, Answered, CapabilityInfo, Diagnostic, Host, JournalDisposition, JournalReceipt,
+    Record, Revisions, Verdict, Work,
 };
 use exact_session_host::{Applied, Through, ENGINE};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The one answer of `$kind` that `$op` should give, or a refusal.
 macro_rules! said {
@@ -37,9 +38,11 @@ pub struct Interim {
     /// The copy of the app it runs, and that copy's source as launched.
     copy: std::path::PathBuf,
     source: Vec<u8>,
+    original_design: Option<(PathBuf, Vec<u8>)>,
     declared_manifest: bool,
     /// Each record with an effect it took since launch, which a typed edit replays.
     journal: Vec<(Record, Option<exact_session_host::Verdict>)>,
+    first_secure_type: Option<usize>,
 }
 
 type Done<T> = Result<T, Box<Diagnostic>>;
@@ -50,6 +53,10 @@ impl Interim {
         let copy = dir.join("app");
         exact_session::copy_app(app, &copy)
             .map_err(|e| format!("copy {} to {}: {e}", app.display(), dir.display()))?;
+        Self::start(copy)
+    }
+
+    fn start(copy: PathBuf) -> Result<Self, String> {
         let source = std::fs::read(copy.join("app.contract")).map_err(|e| e.to_string())?;
         let declared_manifest = copy.join("app.json").is_file();
         let session = &exact_session::default_dir(&copy).map_err(|e| e.to_string())?;
@@ -78,7 +85,9 @@ impl Interim {
             copy,
             source,
             declared_manifest,
+            original_design: None,
             journal,
+            first_secure_type: None,
         })
     }
 
@@ -114,11 +123,10 @@ impl Interim {
     /// A press, a typing or a Back, run as one turn.
     fn input(&self, event: Event) -> Done<Answered> {
         let verdict = said!(self, Op::Input(event), Said::Verdict);
-        let through = Through::Engine("the session's own engine has no platform".into());
-        Ok(Answered::Input { verdict, through })
+        Ok(engine_input(verdict))
     }
 
-    fn act(&mut self, record: Record) -> Done<Answered> {
+    fn act(&mut self, record: Record, disposition: &mut JournalDisposition) -> Done<Answered> {
         let published = matches!(&record, Record::PublishedSite(_));
         Ok(match record {
             Record::Build => {
@@ -131,8 +139,28 @@ impl Interim {
                 node: self.target(&id)?,
             })?,
             Record::Type { test_id, text } => {
-                let node = self.target(&test_id)?;
-                self.input(Event::Text { node, text })?
+                match self.call(Op::Type {
+                    test_id: test_id.clone(),
+                    text,
+                })? {
+                    Said::Typed(Some(secure)) => {
+                        if secure {
+                            *disposition = JournalDisposition::SecureType;
+                        }
+                        engine_input(Verdict::Accepted)
+                    }
+                    Said::Typed(None) => {
+                        return Err(explained(
+                            ids::SESSION_NO_TARGET,
+                            format!("no eligible field has test id `{test_id}`"),
+                        ))
+                    }
+                    Said::Verdict(verdict) => {
+                        *disposition = JournalDisposition::Omit;
+                        engine_input(verdict)
+                    }
+                    _ => return Err(other()),
+                }
             }
             Record::Back => self.input(Event::Back)?,
             Record::Scroll { test_id, motion } => {
@@ -241,8 +269,24 @@ impl Interim {
                         format!("`{name}`: use set-token web to supply a dial range"),
                     ));
                 }
+                let initial = if self.original_design.is_none() {
+                    let sources = exact_session::authored::Sources::read(&self.copy)
+                        .map_err(|e| explained(ids::SESSION_REFUSED, e))?;
+                    sources
+                        .app_design()
+                        .map_err(|e| explained(ids::SESSION_REFUSED, e))?
+                        .map(|(path, text)| {
+                            (
+                                path.strip_prefix(sources.root()).unwrap_or(path).to_owned(),
+                                text.as_bytes().to_vec(),
+                            )
+                        })
+                } else {
+                    None
+                };
                 match self.call(Op::Sync(Question::SetToken { name, value }))? {
                     Said::Answered(_) => {
+                        self.original_design = self.original_design.take().or(initial);
                         self.about.design = exact_session_host::revision(&self.copy)
                             .map_err(|e| explained(ids::CLI_INTERNAL, e))?;
                         Answered::TokenSet(Applied::Kept)
@@ -295,6 +339,8 @@ impl Interim {
                 self.write(&self.source.clone())?;
                 self.relaunch()?;
                 self.journal.clear();
+                self.first_secure_type = None;
+                self.original_design = None;
                 Answered::Relaunched
             }
             Record::Close => {
@@ -333,6 +379,14 @@ impl Interim {
         property: &str,
         value: &exact_session_host::StyleChange,
     ) -> Done<Answered> {
+        if let Some(index) = self.first_secure_type {
+            return Err(explained(
+                ids::SESSION_REFUSED,
+                format!(
+                    "event {index} is secure field input; reopen a checkpoint before it to edit"
+                ),
+            ));
+        }
         let edit =
             exact_session::edit::check_in_capture(&self.copy, ENGINE, test_id, property, value);
         let edit = edit.map_err(|r| {
@@ -368,7 +422,7 @@ impl Interim {
                 }
                 _ => {}
             }
-            let answered = self.act(record)?;
+            let answered = self.act(record, &mut JournalDisposition::Keep)?;
             if let Some(expected) = expected {
                 if !matches!(answered, Answered::Replied(verdict) if verdict == expected) {
                     return Err(explained(
@@ -410,7 +464,41 @@ impl Host for Interim {
     }
 
     fn send(&mut self, record: Record) -> Answer {
+        self.send_journaled(record).answer
+    }
+
+    fn replay_copy(&self, dir: &Path) -> Result<Option<Box<dyn Host>>, String> {
+        if self.declared_manifest && !self.copy.join("app.json").is_file() {
+            return Err(
+                "captured app.json is missing; restore it or close and reopen the engine host"
+                    .into(),
+            );
+        }
+        if self.original_design.is_some()
+            && exact_session_host::revision(&self.copy)? != self.about.design
+        {
+            return Err(
+                "the captured app changed since its last edit; restore it before reopening".into(),
+            );
+        }
+        let copy = dir.join("app");
+        exact_session::copy_app(&self.copy, &copy).map_err(|e| e.to_string())?;
+        std::fs::write(copy.join("app.contract"), &self.source).map_err(|e| e.to_string())?;
+        if let Some((path, bytes)) = &self.original_design {
+            if path.is_absolute() {
+                return Err(
+                    "the engine's design is outside the captured app; choose a design inside it"
+                        .into(),
+                );
+            }
+            std::fs::write(copy.join(path), bytes).map_err(|e| e.to_string())?;
+        }
+        Self::start(copy).map(|host| Some(Box::new(host) as Box<dyn Host>))
+    }
+
+    fn send_journaled(&mut self, record: Record) -> JournalReceipt {
         let closing = record == Record::Close;
+        let typing = matches!(record, Record::Type { .. });
         let effect = matches!(
             record,
             Record::Open(_)
@@ -425,9 +513,14 @@ impl Host for Interim {
         );
         let kept = effect.then(|| record.clone());
         let before = matches!(record, Record::Reply { .. }).then(|| self.client.checkpoint());
-        let result = self.act(record);
-        let applied = result.is_ok() && before.is_none_or(|at| self.client.checkpoint() != at);
-        if let (Some(record), true) = (kept, applied) {
+        let mut disposition = JournalDisposition::Keep;
+        let result = self.act(record, &mut disposition);
+        let applied = result.as_ref().is_ok_and(Answered::admits_event)
+            && disposition == JournalDisposition::Keep
+            && before.is_none_or(|at| self.client.checkpoint() != at);
+        if disposition == JournalDisposition::SecureType {
+            self.first_secure_type.get_or_insert(self.journal.len());
+        } else if let (Some(record), true) = (kept, applied) {
             let verdict = match &result {
                 Ok(Answered::Replied(verdict)) => Some(*verdict),
                 _ => None,
@@ -438,9 +531,20 @@ impl Host for Interim {
             true => self.present().and(result),
             false => result,
         };
+        if typing && result.is_err() && disposition != JournalDisposition::SecureType {
+            disposition = JournalDisposition::Omit;
+        }
         let at = self.at;
-        Answer { at, result }
+        JournalReceipt {
+            answer: Answer { at, result },
+            disposition,
+        }
     }
+}
+
+fn engine_input(verdict: Verdict) -> Answered {
+    let through = Through::Engine("the session's own engine has no platform".into());
+    Answered::Input { verdict, through }
 }
 
 fn explained(id: Id, message: impl Into<String>) -> Box<Diagnostic> {
@@ -455,3 +559,6 @@ fn other() -> Box<Diagnostic> {
 
 #[cfg(test)]
 mod reply_tests;
+
+#[cfg(test)]
+mod reader_sequences_tests;

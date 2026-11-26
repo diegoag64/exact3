@@ -83,6 +83,11 @@ pub enum Op {
     /// Post one input and run it, before the session takes another request: the posted
     /// verdict when it is not `Queued`, else the turn's.
     Input(Event),
+    /// Dispatch text to the current eligible field with this test id.
+    Type {
+        test_id: String,
+        text: String,
+    },
     /// Released work not yet answered or cancelled.
     Outstanding,
     /// Refused when `within_ms` is over [`LONGEST_WAIT_MS`]. With a host, evaluated over
@@ -205,6 +210,8 @@ pub enum Answer {
     Handles(Vec<WorkHandle>),
     OpenDone(OpenVerdict),
     Verdict(Verdict),
+    /// Whether the field that accepted text was secure, or no eligible field matched.
+    Typed(Option<bool>),
     Answered(Answered),
     Work(Vec<Work<CapabilityInfo>>),
     Tickets(Vec<Ticket>),

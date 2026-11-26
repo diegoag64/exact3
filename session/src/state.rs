@@ -443,6 +443,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 let queued = queued || self.run_refused_input;
                 Answer::Verdict(if queued { self.engine.run() } else { posted })
             }
+            Op::Type { test_id, text } => match self.engine.dispatch_type(&test_id, text) {
+                Ok(secure) => Answer::Typed(secure),
+                Err(verdict) => Answer::Verdict(verdict),
+            },
             Op::Resize(viewport) => Answer::Verdict(self.engine.resize(viewport)),
             Op::Refuse(shown) => Answer::Verdict(self.engine.refuse(shown)),
             Op::Acknowledge(shown) => Answer::Verdict(self.engine.acknowledge(shown)),

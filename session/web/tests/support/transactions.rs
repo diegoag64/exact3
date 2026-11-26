@@ -265,7 +265,7 @@ fn transaction(case: &str, token: bool) {
         "order-malformed" => {
             source = inject(
                 source,
-                "      emit({at,result:{Ok:result},offer:awaitingEdit?.id,offer_url});",
+                "      emit({at,result:{Ok:result},offer:awaitingEdit?.id,offer_url,...receipt});",
                 r#"      if(result.style_set&&!act.malformed){
         act.malformed=true;
         if(await evaluate(surface+".style('edit','opacity')")!=='0.5')throw Error('fixture offer never painted');

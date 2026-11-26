@@ -732,6 +732,14 @@ pub fn revision() -> Revision {
 }
 
 impl exact_session::Carries for Stub {
+    fn dispatch_type(
+        &mut self,
+        _: &str,
+        _: String,
+    ) -> Result<Option<bool>, exact_engine_api::Verdict> {
+        Err(exact_engine_api::Verdict::Ended)
+    }
+
     fn replay_event(
         &mut self,
         event: Event,

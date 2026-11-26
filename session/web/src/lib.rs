@@ -3,7 +3,8 @@
 use exact_session::authored::{Shift, Sources};
 use exact_session_host::selection::Candidate as SelectionCandidate;
 use exact_session_host::{
-    About, Answer, Answered, Diagnostic, Host, InPlaceStyle, Record, Revisions,
+    About, Answer, Answered, Diagnostic, Host, InPlaceStyle, JournalDisposition, JournalReceipt,
+    Record, Revisions,
 };
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -534,6 +535,7 @@ impl Web {
         record: &Record,
         mut candidate: Candidate<'_>,
         checked_write: bool,
+        disposition: &mut JournalDisposition,
     ) -> Result<Answer, String> {
         let measuring = matches!(record, Record::SetStyle { .. } | Record::SetToken { .. });
         let stage = || {
@@ -683,6 +685,20 @@ impl Web {
                 .and_then(|_| self.input.flush())
                 .map_err(|error| error.to_string())?;
             let reply = self.read()?;
+            let capture = reply.get("typeCapture");
+            if let Some(capture) = capture {
+                *disposition = match (capture["secure"].as_bool(), capture["accepted"].as_bool()) {
+                    (Some(true), Some(true)) => JournalDisposition::SecureType,
+                    (Some(true), Some(false)) => JournalDisposition::Omit,
+                    (Some(false), Some(_)) => JournalDisposition::Keep,
+                    _ => {
+                        return Err(
+                            "The web helper returned an invalid type capture; reopen the page"
+                                .into(),
+                        )
+                    }
+                };
+            }
             if reply["staleSelection"] == true {
                 return Ok(Answer {
                     at: self.at,
@@ -708,6 +724,11 @@ impl Web {
             let edit_id = reply["offer"].as_u64();
             let candidate_port = reply["candidate_port"].as_u64();
             let url = reply["offer_url"].as_str().map(str::to_owned);
+            if matches!(record, Record::Type { .. }) && capture.is_none() {
+                return Err(
+                    "The web helper did not report its type capture; reopen the page".into(),
+                );
+            }
             let answer: Answer =
                 serde_json::from_value(reply).map_err(|error| format!("Web answer: {error}"))?;
             if matches!(
@@ -909,6 +930,25 @@ impl Host for Web {
         &self.about
     }
     fn send(&mut self, record: Record) -> Answer {
+        self.send_journaled(record).answer
+    }
+
+    fn send_journaled(&mut self, record: Record) -> JournalReceipt {
+        let typing = matches!(record, Record::Type { .. });
+        let mut disposition = JournalDisposition::Keep;
+        let answer = self.send_record(record, &mut disposition);
+        if typing && answer.result.is_err() && disposition != JournalDisposition::SecureType {
+            disposition = JournalDisposition::Omit;
+        }
+        JournalReceipt {
+            answer,
+            disposition,
+        }
+    }
+}
+
+impl Web {
+    fn send_record(&mut self, record: Record, disposition: &mut JournalDisposition) -> Answer {
         if self.closed {
             return self.refused(
                 exact_diag::ids::CLI_INTERNAL,
@@ -938,7 +978,7 @@ impl Host for Web {
         if matches!(record, Record::SetStyle { .. }) {
             return self.offer_style(record, None);
         }
-        self.answer_edit(record, Candidate::Replay, false)
+        self.answer_record(record, Candidate::Replay, false, disposition)
     }
 }
 impl exact_session_host::InPlaceStyle for Web {
@@ -1187,7 +1227,22 @@ impl Web {
         candidate: Candidate<'_>,
         checked_write: bool,
     ) -> Answer {
-        match self.exchange(&record, candidate, checked_write) {
+        self.answer_record(
+            record,
+            candidate,
+            checked_write,
+            &mut JournalDisposition::Keep,
+        )
+    }
+
+    fn answer_record(
+        &mut self,
+        record: Record,
+        candidate: Candidate<'_>,
+        checked_write: bool,
+        disposition: &mut JournalDisposition,
+    ) -> Answer {
+        match self.exchange(&record, candidate, checked_write, disposition) {
             Ok(answer) => {
                 if matches!(answer.result, Ok(Answered::Closed)) {
                     if record != Record::Close {
@@ -1243,7 +1298,12 @@ impl Drop for Web {
     fn drop(&mut self) {
         if !self.closed {
             if self
-                .exchange(&Record::Close, Candidate::Replay, false)
+                .exchange(
+                    &Record::Close,
+                    Candidate::Replay,
+                    false,
+                    &mut JournalDisposition::Keep,
+                )
                 .is_err()
             {
                 let _ = self.child.kill();

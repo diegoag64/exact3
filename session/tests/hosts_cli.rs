@@ -20,8 +20,7 @@ use support::{Scratch, Seed};
 /// A mutation of the interim host's answers.
 #[derive(Clone, Copy, PartialEq)]
 enum Mutation {
-    /// Answers a relaunch and keeps the running app: a reopen that replays without
-    /// relaunching.
+    /// Answers a relaunch while the candidate already has unrecorded work.
     KeepsOnRelaunch,
     /// Answers a close and keeps answering.
     AnswersAfterClose,
@@ -48,7 +47,13 @@ impl Host for Named {
 
     fn send(&mut self, record: Record) -> Answer {
         let ignored = match (self.mutation, &record) {
-            (Some(Mutation::KeepsOnRelaunch), Record::Relaunch) => Some(Answered::Relaunched),
+            (Some(Mutation::KeepsOnRelaunch), Record::Relaunch) => {
+                assert!(matches!(
+                    self.host.send(Record::Open("/notes/99".into())).result,
+                    Ok(Answered::Opened(Ok(_)))
+                ));
+                Some(Answered::Relaunched)
+            }
             (Some(Mutation::AnswersAfterClose), Record::Close) => Some(Answered::Closed),
             _ => None,
         };
@@ -138,8 +143,17 @@ fn held(
 /// A client of the interim host's own session, under the copy of the app it runs: it reads
 /// the end of the stream once that session has closed, whatever became of its files.
 fn inner(dir: &Path, host: &str) -> Client {
-    let inner = exact_session::default_dir(&dir.join(host).join("app")).unwrap();
-    Client::connect(&inner).expect("the host's own session answers")
+    let candidates = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".replay-"))
+        .map(|entry| entry.path().join(host));
+    std::iter::once(dir.join(host))
+        .chain(candidates)
+        .map(|root| root.join("app"))
+        .filter(|app| app.is_dir())
+        .find_map(|app| Client::connect(&exact_session::default_dir(&app).unwrap()).ok())
+        .expect("the host's own session answers")
 }
 
 /// `host`'s app has ended: its session answers no request.

@@ -1296,3 +1296,5 @@ impl<S: Answering> Interim<S> {
 
 #[cfg(test)]
 mod posted_sequence_tests;
+
+mod typed_input;

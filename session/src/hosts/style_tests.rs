@@ -1,6 +1,6 @@
 use super::super::*;
 use exact_session_host::{lease::Holder, About, InPlaceStyle, ReplayHost, Unrouted};
-use std::fs;
+use std::{fs, sync::atomic::AtomicBool};
 
 const SOURCE: &str = "component App\n  view\n    column padding=12 testId=\"sample\"\n";
 
@@ -195,7 +195,7 @@ struct PlainSave {
     source: PathBuf,
     value: String,
     route: String,
-    refuse_relaunch: bool,
+    refuse_relaunch: Arc<AtomicBool>,
 }
 
 const EXTERNAL: &str = "component App\n  view\n    column padding=12 testId=\"sample\"\n      text \"External save\"\n";
@@ -219,7 +219,7 @@ impl Host for PlainSave {
                 self.route = url.clone();
                 Answered::Opened(Ok(url))
             }
-            Record::Relaunch if std::mem::take(&mut self.refuse_relaunch) => {
+            Record::Relaunch if self.refuse_relaunch.swap(false, Ordering::Relaxed) => {
                 return Answer {
                     at: Revisions::default(),
                     result: Err(Box::new(Diagnostic::new(
@@ -248,6 +248,7 @@ impl Host for PlainSave {
 }
 
 fn plain_save(app: &App, refuse_relaunch: bool) -> Running {
+    let refuse_relaunch = Arc::new(AtomicBool::new(refuse_relaunch));
     let hosts = Hosts::default().carrier(
         "test",
         Arc::new(move |app, _| {
@@ -261,7 +262,7 @@ fn plain_save(app: &App, refuse_relaunch: bool) -> Running {
                 source: app.join("app.contract"),
                 value: "12".into(),
                 route: "/".into(),
-                refuse_relaunch,
+                refuse_relaunch: refuse_relaunch.clone(),
             }))
         }),
     );

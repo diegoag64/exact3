@@ -84,6 +84,42 @@ async function inputBox(verb,id){
   const box=await input(verb,id);
   for(const type of ['mousePressed','mouseReleased'])await call('Input.dispatchMouseEvent',{type,...box,button:'left',clickCount:1});
 }
+async function typeText(text){
+  const capture=await call('Runtime.evaluate',{expression:`(()=>{
+    let secure;
+    const cleanup=()=>{
+      document.removeEventListener('beforeinput',capture,true);
+      document.removeEventListener('input',capture,true);
+    };
+    const capture=event=>{
+      if(!event.isTrusted)return;
+      cleanup();
+      const node=event.target;
+      secure=node instanceof HTMLInputElement&&node.type==='password';
+    };
+    document.addEventListener('beforeinput',capture,true);
+    document.addEventListener('input',capture,true);
+    return ()=>{
+      cleanup();
+      return secure;
+    };
+  })()`});
+  const objectId=capture.result?.objectId;
+  if(!objectId)throw Error('Could not observe the browser input target');
+  let secure;
+  try{
+    if(text)await call('Input.insertText',{text});
+    else for(const type of ['rawKeyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8});
+  }finally{
+    try{
+      const read=await call('Runtime.callFunctionOn',{objectId,functionDeclaration:'function(){return this()}',returnByValue:true});
+      secure=read.result?.value;
+    }finally{
+      await call('Runtime.releaseObject',{objectId});
+    }
+  }
+  return secure;
+}
 async function beginReplacement(name,edit,revision){
   if(replacement||awaitingEdit)throw Error('Settle the previous offer before reopening');
   if(name!=='reopen-a'&&name!=='reopen-b')throw Error('The replacement publication has no slot');
@@ -302,7 +338,7 @@ function readSelected(host,{expected,property},revision){
     throw Error('The presentation changed while reading the selection; read it again');
   return host.readSelected(expected,property);
 }
-async function act(record){
+async function act(record,receipt){
   const [op,value]=typeof record==='string'?[record,undefined]:Object.entries(record)[0];
   if(op==='close'){await stop();return 'closed';}
   if(op==='relaunch'){generation++;server.resetPublication();await fresh();return 'relaunched';}
@@ -329,6 +365,7 @@ async function act(record){
   if(op==='set_token'&&value.publication.reopen)return reopenEdit(value.publication.reopen,value.publication.revision,value.offer);
   if(op==='set_token'||op==='set_style')return keepEdit(op,value);
   const kind=op==='type'?'input':'click',before=(await evaluate(surface+'.frame()')).input?.[kind]?.serial||0;
+  let secureType;
   switch(op){
     case 'scroll': {
       const position=await input('scroll',value.test_id,value.motion);
@@ -342,8 +379,7 @@ async function act(record){
       await inputBox('type',value.test_id);
       await call('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:process.platform==='darwin'?4:2,commands:['selectAll']});
       await call('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65});
-      if(value.text)await call('Input.insertText',{text:value.text});
-      else for(const type of ['rawKeyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8});
+      secureType=await typeText(value.text);
       break;
     }
     case 'back': {
@@ -382,6 +418,7 @@ async function act(record){
   }
   const frame=await evaluate(surface+'.frame()');
   if(op!=='back'&&(!frame.input?.[kind]?.trusted||frame.input[kind].serial<=before))throw Error('Input did not take the platform path; dispatch trusted browser input');
+  if(op==='type')receipt.typeCapture={secure:secureType,accepted:frame.verdict==='Accepted'};
   return {input:{verdict:frame.verdict,through:'platform'}};
 }
 async function serve(initial){
@@ -483,6 +520,7 @@ try{
   emit({port:resources()});
   const lines=createInterface({input:process.stdin,crlfDelay:Infinity})[Symbol.asyncIterator]();
   for await(const line of {[Symbol.asyncIterator]:()=>lines}){
+    let receipt;
     try{
       const record=JSON.parse(line);
       if(record?.reload_edit){
@@ -515,7 +553,8 @@ try{
         continue;
       }
       if(record.select_node){emit(await selectNode(record.select_node));continue;}
-      const result=await act(record);
+      if(record.type)receipt={};
+      const result=await act(record,receipt);
       let offer_url;
       if(result.token_set||result.style_set)({at,url:offer_url}=await editFrame(record));
       else await recoverRefusal(lines);
@@ -524,11 +563,11 @@ try{
         emit({at,result:{Ok:result},offer:awaitingEdit.id,offer_url,candidate_port:server.address().port});
         continue;
       }
-      emit({at,result:{Ok:result},offer:awaitingEdit?.id,offer_url});
+      emit({at,result:{Ok:result},offer:awaitingEdit?.id,offer_url,...receipt});
       if(closing)break;
     }catch(error){
-      if(error instanceof InputRefusal)emit({inputRefusal:error.message,missingInput:error.missing,at});
-      else emit({error:String(error),at,recoveryPending:error.recoveryPending||undefined,staleSelection:error.staleSelection||undefined});
+      if(error instanceof InputRefusal)emit({inputRefusal:error.message,missingInput:error.missing,at,...receipt});
+      else emit({error:String(error),at,recoveryPending:error.recoveryPending||undefined,staleSelection:error.staleSelection||undefined,...receipt});
     }
   }
 }catch(error){emit({error:String(error)});process.exitCode=1;}

@@ -134,6 +134,8 @@ pub trait Resolved {
 pub trait Carries: Engine {
     /// Drain the calls released since the last drain.
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
+    /// Dispatch a development carrier's typing and report the accepting field's policy.
+    fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict>;
     /// Execute an ordinary journaled event and restore its original recording.
     fn replay_event(
         &mut self,
@@ -158,6 +160,10 @@ impl<S: Answering> Carries for Interim<S>
 where
     Interim<S>: Engine<Capability = exact_engine_interim::Capability>,
 {
+    fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict> {
+        self.type_from_host(test_id, text)
+    }
+
     fn replay_event(
         &mut self,
         event: Event,
@@ -200,6 +206,10 @@ impl<const CLOCK: bool, const SHOWN: bool> SessionCalls for CapturedAppSources<C
 }
 
 impl<S: SessionCalls> Carries for Calling<S> {
+    fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict> {
+        self.type_from_host(test_id, text)
+    }
+
     fn replay_event(
         &mut self,
         event: Event,

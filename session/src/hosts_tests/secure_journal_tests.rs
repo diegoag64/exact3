@@ -9,13 +9,17 @@ enum AfterSecure {
     ObservationFails,
     RecoveryPending,
     ReplaySecure,
+    ReplayOmit,
 }
 
+#[derive(Clone)]
 struct Typing {
     about: About,
     display: String,
     relaunches: Arc<AtomicUsize>,
+    replaying: bool,
     ready_calls: Arc<AtomicUsize>,
+    replayed: Arc<AtomicUsize>,
     discard_secure_disposition: bool,
     after_secure: AfterSecure,
     observation_fails: bool,
@@ -24,9 +28,9 @@ struct Typing {
 impl Typing {
     fn is_secure(&self, test_id: &str) -> bool {
         test_id == "secure"
-            || (test_id == "plain"
+            || (test_id == "reclassified"
                 && matches!(self.after_secure, AfterSecure::ReplaySecure)
-                && self.relaunches.load(Relaxed) != 0)
+                && self.replaying)
     }
 
     fn answer(&mut self, record: Record) -> Answer {
@@ -46,6 +50,7 @@ impl Typing {
             Record::Cancelled => Answered::Cancelled(vec![]),
             Record::Relaunch => {
                 self.relaunches.fetch_add(1, Relaxed);
+                self.replaying = true;
                 self.display.clear();
                 Answered::Relaunched
             }
@@ -102,8 +107,16 @@ impl Host for Typing {
     }
 
     fn send_journaled(&mut self, record: Record) -> JournalReceipt {
+        if self.replaying && matches!(record, Record::Open(_) | Record::Type { .. }) {
+            self.replayed.fetch_add(1, Relaxed);
+        }
         let disposition = match &record {
             Record::Type { test_id, .. } => match test_id.as_str() {
+                "reclassified"
+                    if matches!(self.after_secure, AfterSecure::ReplayOmit) && self.replaying =>
+                {
+                    JournalDisposition::Omit
+                }
                 id if self.is_secure(id) && !self.discard_secure_disposition => {
                     JournalDisposition::SecureType
                 }
@@ -122,8 +135,10 @@ impl Host for Typing {
         );
         if accepted && disposition == JournalDisposition::SecureType {
             match self.after_secure {
-                AfterSecure::Succeed | AfterSecure::RecoveryPending | AfterSecure::ReplaySecure => {
-                }
+                AfterSecure::Succeed
+                | AfterSecure::RecoveryPending
+                | AfterSecure::ReplaySecure
+                | AfterSecure::ReplayOmit => {}
                 AfterSecure::SettlementFails => {
                     answer.result = Err(Box::new(Diagnostic::new(
                         ids::SESSION_REFUSED,
@@ -186,11 +201,14 @@ impl InPlaceStyle for Typing {
     }
 
     fn replay_checkpoint(&mut self, replay: &mut ReplayHost<'_>) -> Result<(), String> {
+        let mut candidate = self.clone();
         assert!(matches!(
-            self.send(Record::Relaunch).result,
+            candidate.send(Record::Relaunch).result,
             Ok(Answered::Relaunched)
         ));
-        replay(self)
+        replay(&mut candidate)?;
+        *self = candidate;
+        Ok(())
     }
 
     fn replay_style_at(&mut self, _: Record, _: &Place) -> Answer {
@@ -268,8 +286,9 @@ fn typing_session(
     form: Form,
     after_secure: AfterSecure,
 ) -> Running {
-    typing_session_with_ready(
+    typing_session_with_counts(
         relaunches,
+        Arc::default(),
         Arc::default(),
         discard_secure_disposition,
         form,
@@ -277,9 +296,10 @@ fn typing_session(
     )
 }
 
-fn typing_session_with_ready(
+fn typing_session_with_counts(
     relaunches: Arc<AtomicUsize>,
     ready_calls: Arc<AtomicUsize>,
+    replayed: Arc<AtomicUsize>,
     discard_secure_disposition: bool,
     form: Form,
     after_secure: AfterSecure,
@@ -289,7 +309,9 @@ fn typing_session_with_ready(
             about: Staged::new().about,
             display: String::new(),
             relaunches: relaunches.clone(),
+            replaying: false,
             ready_calls: ready_calls.clone(),
+            replayed: replayed.clone(),
             discard_secure_disposition,
             after_secure,
             observation_fails: false,
@@ -568,7 +590,10 @@ fn check_failed_after_acceptance(form: Form, window: AfterSecure, prefix: usize)
                 _ => "the host did not answer its URL and requests",
             }
         ),
-        AfterSecure::Succeed | AfterSecure::RecoveryPending | AfterSecure::ReplaySecure => {
+        AfterSecure::Succeed
+        | AfterSecure::RecoveryPending
+        | AfterSecure::ReplaySecure
+        | AfterSecure::ReplayOmit => {
             unreachable!()
         }
     }
@@ -722,9 +747,10 @@ fn plain_style_refuses_before_dispatch_when_rollback_crosses_a_secure_marker() {
     for prefix in [2, 16] {
         let relaunches = Arc::new(AtomicUsize::new(0));
         let ready_calls = Arc::new(AtomicUsize::new(0));
-        let mut running = typing_session_with_ready(
+        let mut running = typing_session_with_counts(
             relaunches.clone(),
             ready_calls.clone(),
+            Arc::default(),
             false,
             Form::Plain,
             AfterSecure::Succeed,
@@ -770,9 +796,10 @@ fn in_place_reopen_refuses_a_secure_checkpoint_before_ready() {
     for prefix in [2, 16] {
         let relaunches = Arc::new(AtomicUsize::new(0));
         let ready_calls = Arc::new(AtomicUsize::new(0));
-        let mut running = typing_session_with_ready(
+        let mut running = typing_session_with_counts(
             relaunches.clone(),
             ready_calls.clone(),
+            Arc::default(),
             false,
             Form::InPlace,
             AfterSecure::RecoveryPending,
@@ -797,43 +824,348 @@ fn in_place_reopen_refuses_a_secure_checkpoint_before_ready() {
 }
 
 #[test]
-#[ignore = "replay must define which checkpoints to invalidate when capture changes"]
 fn successful_replay_cannot_keep_clear_input_reclassified_as_secure() {
-    let mut failures = Vec::new();
     for form in [Form::Plain, Form::InPlace] {
-        let relaunches = Arc::new(AtomicUsize::new(0));
-        let mut running =
-            typing_session(relaunches.clone(), false, form, AfterSecure::ReplaySecure);
-        record(&mut running, Record::Open("/".into()))
-            .result
-            .unwrap();
-        record(&mut running, typing("plain", SAMPLE))
-            .result
-            .unwrap();
-        let plain = running.checkpoint("staged");
-        assert_eq!(
-            running.check_host_journal("staged", 1, SAMPLE),
-            Err("the outer journal retained the typed sample")
-        );
-        match running.reopen("staged", &plain) {
-            Err(refusal) => assert_eq!(refusal.code, Code::NotReproduced),
-            Ok(_) => {
-                assert_eq!(relaunches.load(Relaxed), 1);
-                let held = running.held.get_mut("staged").unwrap();
-                assert!(matches!(
-                    held.host.send(Record::Texts("status".into())).result,
-                    Ok(Answered::Texts(texts)) if texts == ["Masked"]
-                ));
-                let retained = running.check_host_journal("staged", 1, SAMPLE);
-                let digest_unchanged = running.checkpoint("staged") == plain;
-                if retained.is_err() || digest_unchanged {
-                    failures.push((form, retained, digest_unchanged));
+        for (seed, expected) in [
+            (AfterSecure::ReplaySecure, JournalDisposition::SecureType),
+            (AfterSecure::ReplayOmit, JournalDisposition::Omit),
+        ] {
+            for index in [2, 16] {
+                let relaunches = Arc::new(AtomicUsize::new(0));
+                let replayed = Arc::new(AtomicUsize::new(0));
+                let mut running = typing_session_with_counts(
+                    relaunches.clone(),
+                    Arc::default(),
+                    replayed.clone(),
+                    false,
+                    form,
+                    seed,
+                );
+                record(&mut running, Record::Open("/".into()))
+                    .result
+                    .unwrap();
+                for _ in 1..index {
+                    record(&mut running, typing("plain", "Ordinary"))
+                        .result
+                        .unwrap();
                 }
+                record(&mut running, typing("reclassified", SAMPLE))
+                    .result
+                    .unwrap();
+                record(&mut running, typing("plain", "Following"))
+                    .result
+                    .unwrap();
+                let latest = running.checkpoint("staged");
+                let held = &running.held["staged"];
+                let journal = format!("{:?}", held.journal);
+                let checkpoints: Vec<_> = (0..=held.journal.len())
+                    .map(|n| held.checkpoint(n))
+                    .collect();
+                assert_eq!(
+                    running.check_host_journal("staged", index, SAMPLE),
+                    Err("the outer journal retained the typed sample")
+                );
+
+                let start = Instant::now();
+                let refusal = running.reopen("staged", &latest).unwrap_err();
+                assert_eq!(refusal.code, Code::NotReproduced);
+                assert_eq!(
+                    refusal.message,
+                    format!("replay event {index} changed journal disposition from Keep to {expected:?}")
+                );
+                assert_eq!(relaunches.load(Relaxed), 1);
+                assert_eq!(replayed.load(Relaxed), index + 1);
+                assert_eq!(running.checkpoint("staged"), latest);
+                let shown = record(&mut running, Record::Texts("status".into()));
+                assert!(
+                    matches!(&shown.result, Ok(Answered::Texts(texts)) if texts == &["Following"]),
+                    "{form:?} live text after refused replay: {shown:?}"
+                );
+                let held = &running.held["staged"];
+                assert_eq!(format!("{:?}", held.journal), journal);
+                for (n, checkpoint) in checkpoints.iter().enumerate() {
+                    assert_eq!(&held.checkpoint(n), checkpoint);
+                }
+                println!(
+                    "{form:?}: {expected:?} refused at event {index} after one relaunch and {} replayed events in {:?}",
+                    replayed.load(Relaxed),
+                    start.elapsed()
+                );
             }
         }
     }
-    assert!(
-        failures.is_empty(),
-        "successful replay kept the old entry or digest: {failures:?}"
-    );
 }
+
+const JOURNAL_APP: &str = r#"routes nav
+  home "/"
+component App
+  state ordinary = ""
+  state password = ""
+  state revealed = false
+  state guard = 0
+  action keepOrdinary(value: string)
+    ordinary = value
+  action keepPassword(value: string)
+    password = value
+    revealed = true
+    guard = 1 / (value == "abort-input" ? 0 : 1)
+  view
+    column
+      input value=ordinary input=keepOrdinary testId="plain" aria-label="Plain"
+      input type=(revealed ? "text" : "password") value=password input=keepPassword testId="secure" aria-label="Password"
+      text ordinary testId="ordinary"
+      text (revealed ? "Revealed" : "Masked") testId="status"
+"#;
+
+struct CountedCarrier {
+    carrier: Box<dyn Host>,
+    relaunches: Arc<AtomicUsize>,
+    keep_types: bool,
+}
+
+impl Host for CountedCarrier {
+    fn about(&self) -> &About {
+        self.carrier.about()
+    }
+
+    fn send(&mut self, record: Record) -> Answer {
+        self.send_journaled(record).answer
+    }
+
+    fn send_journaled(&mut self, record: Record) -> JournalReceipt {
+        if record == Record::Relaunch {
+            self.relaunches.fetch_add(1, Relaxed);
+        }
+        let mut receipt = self.carrier.send_journaled(record);
+        if self.keep_types && receipt.disposition == JournalDisposition::SecureType {
+            receipt.disposition = JournalDisposition::Keep;
+        }
+        receipt
+    }
+}
+
+fn check_real_carrier(
+    name: &'static str,
+    prefix: usize,
+    keep_types: bool,
+    launch: fn(&Path, &Path) -> Result<Box<dyn Host>, String>,
+) -> Result<(), &'static str> {
+    let root = std::env::temp_dir().join(format!(
+        "ex-journal-{}-{name}-{prefix}-{keep_types}",
+        std::process::id()
+    ));
+    let app = root.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("app.contract"), JOURNAL_APP).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"name":"Journal","app":{"id":"test.journal","name":"Journal"}}"#,
+    )
+    .unwrap();
+    let relaunches = Arc::new(AtomicUsize::new(0));
+    let counter = relaunches.clone();
+    let hosts = Hosts::default().carrier(
+        name,
+        Arc::new(move |app, dir| {
+            Ok(Box::new(CountedCarrier {
+                carrier: launch(app, dir)?,
+                relaunches: counter.clone(),
+                keep_types,
+            }))
+        }),
+    );
+    let host_dir = root.join("hosts");
+    std::fs::create_dir_all(&host_dir).unwrap();
+    let mut running = Running::new(hosts, &host_dir, Some(&app), None);
+    let send = |running: &mut Running, record: Record| {
+        let Said::Host(answer) = running
+            .record(name, serde_json::to_value(record).unwrap())
+            .unwrap()
+        else {
+            panic!("expected a host record");
+        };
+        serde_json::from_value::<Answer>(answer).unwrap().result
+    };
+    let accepted = |answer| {
+        assert!(
+            matches!(
+                answer,
+                Ok(Answered::Input {
+                    verdict: Verdict::Accepted,
+                    ..
+                })
+            ),
+            "{answer:?}"
+        );
+    };
+    let visible = |running: &mut Running, id: &str, expected: &str| {
+        let answer = send(running, Record::Texts(id.into()));
+        assert!(
+            matches!(&answer, Ok(Answered::Texts(texts)) if texts == &[expected]),
+            "{answer:?}"
+        );
+    };
+
+    assert!(matches!(
+        send(&mut running, Record::Open("/".into())),
+        Ok(Answered::Opened(Ok(_)))
+    ));
+    let untyped = running.checkpoint(name);
+    for step in 1..prefix {
+        accepted(send(
+            &mut running,
+            typing("plain", &format!("ordinary-{step}")),
+        ));
+    }
+    let plain = running.checkpoint(name);
+    let (index, digest) = api::parse_checkpoint(&plain).unwrap();
+    assert_eq!(index as usize, prefix);
+    assert!(matches!(
+        running.held[name].journal.last(),
+        Some(Sent::Record(Record::Type { test_id, .. })) if test_id == "plain"
+    ));
+    running.reopen(name, &plain).unwrap();
+    assert_eq!(relaunches.load(Relaxed), 1);
+    visible(
+        &mut running,
+        "ordinary",
+        &format!("ordinary-{}", prefix - 1),
+    );
+    visible(&mut running, "status", "Masked");
+
+    let aborted = send(&mut running, typing("secure", "abort-input"));
+    assert!(
+        matches!(
+            aborted,
+            Ok(Answered::Input {
+                verdict: Verdict::CommitRefused,
+                ..
+            })
+        ),
+        "{aborted:?}"
+    );
+    assert_eq!(running.checkpoint(name), plain);
+    visible(&mut running, "status", "Masked");
+
+    let start = Instant::now();
+    accepted(send(&mut running, typing("secure", SAMPLE)));
+    let capture = start.elapsed();
+    let secure = running.checkpoint(name);
+    visible(&mut running, "status", "Revealed");
+    let stored = running.check_host_journal(name, prefix, SAMPLE);
+    if stored.is_ok() {
+        let held = &running.held[name];
+        let journal = format!("{:?}", held.journal);
+        let digest_input = held.journal[prefix].digest_input();
+        assert_eq!(digest_input.as_bytes(), b"SecureType");
+        assert!(held
+            .journal
+            .iter()
+            .all(|entry| !entry.digest_input().contains(SAMPLE)));
+        assert_eq!(
+            secure,
+            api::checkpoint(index + 1, crate::digest(digest, b"SecureType"))
+        );
+        let start = Instant::now();
+        let refusal = running.reopen(name, &secure).unwrap_err();
+        let reopen = start.elapsed();
+        assert_eq!(refusal.code, Code::NotReproduced);
+        assert!(refusal.message.contains(&format!("event {index}")));
+        assert_eq!(relaunches.load(Relaxed), 1);
+        assert_eq!(running.checkpoint(name), secure);
+        assert_eq!(format!("{:?}", running.held[name].journal), journal);
+        visible(&mut running, "status", "Revealed");
+        visible(
+            &mut running,
+            "ordinary",
+            &format!("ordinary-{}", prefix - 1),
+        );
+        assert!(send(&mut running, typing("missing", SAMPLE)).is_err());
+        assert_eq!(running.checkpoint(name), secure);
+        assert_eq!(format!("{:?}", running.held[name].journal), journal);
+        if name == "engine" {
+            let capture = host_dir.join("engine/app/app.contract");
+            let refusal = running
+                .held
+                .get_mut(name)
+                .unwrap()
+                .host
+                .send(Record::SetStyle {
+                    test_id: "status".into(),
+                    property: "opacity".into(),
+                    value: "0.5".into(),
+                })
+                .result
+                .unwrap_err();
+            assert!(refusal
+                .message
+                .contains(&format!("event {index} is secure field input")));
+            assert_eq!(std::fs::read_to_string(capture).unwrap(), JOURNAL_APP);
+            visible(&mut running, "status", "Revealed");
+        }
+        println!(
+            "{name} event {index}: capture {capture:?}, {} digest bytes, secure reopen {reopen:?}, 0 relaunches",
+            digest_input.len()
+        );
+        accepted(send(&mut running, typing("secure", "now-plain")));
+        assert!(matches!(
+            running.held[name].journal.last(),
+            Some(Sent::Record(Record::Type { text, .. })) if text == "now-plain"
+        ));
+        running.reopen(name, &plain).unwrap();
+        visible(&mut running, "status", "Masked");
+        running.reopen(name, &untyped).unwrap();
+        visible(&mut running, "status", "Masked");
+    }
+    assert!(matches!(
+        running.record(name, serde_json::to_value(Record::Close).unwrap()),
+        Ok(Said::Closed(_))
+    ));
+    std::fs::remove_dir_all(root).unwrap();
+    stored
+}
+
+fn launch_web(app: &Path, dir: &Path) -> Result<Box<dyn Host>, String> {
+    Ok(Box::new(exact_session_web::Web::launch_at(app, dir)?))
+}
+
+fn launch_engine(app: &Path, dir: &Path) -> Result<Box<dyn Host>, String> {
+    Ok(Box::new(exact_session_host_interim::Interim::launch(
+        app, dir,
+    )?))
+}
+
+#[test]
+fn web_carrier_keeps_secure_typing_out_of_the_outer_journal() {
+    for prefix in [2, 16] {
+        assert_eq!(check_real_carrier("web", prefix, false, launch_web), Ok(()));
+    }
+}
+
+#[test]
+fn engine_carrier_keeps_secure_typing_out_of_the_outer_journal() {
+    for prefix in [2, 16] {
+        assert_eq!(
+            check_real_carrier("engine", prefix, false, launch_engine),
+            Ok(())
+        );
+    }
+}
+
+#[test]
+fn seeded_real_carriers_keep_secure_typing_in_the_outer_journal() {
+    for (name, launch) in [
+        ("web", launch_web as fn(&Path, &Path) -> _),
+        ("engine", launch_engine),
+    ] {
+        for prefix in [2, 16] {
+            assert_eq!(
+                check_real_carrier(name, prefix, true, launch),
+                Err("the outer journal retained the typed sample")
+            );
+        }
+    }
+}
+
+#[path = "reader_sequences_tests.rs"]
+mod reader_sequences;

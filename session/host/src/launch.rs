@@ -273,6 +273,13 @@ impl Host for Launched {
         }
     }
 
+    fn replay_copy(&self, dir: &Path) -> Result<Option<Copy>, String> {
+        if let Self::Plain(host) = self {
+            return host.replay_copy(dir);
+        }
+        Ok(None)
+    }
+
     fn send_journaled(&mut self, record: Record) -> JournalReceipt {
         match self {
             Self::Plain(host) => host.send_journaled(record),

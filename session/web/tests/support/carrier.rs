@@ -43,7 +43,8 @@ impl Running {
       if(e.isTrusted&&(kind!=='click'||e.target.closest('button')))self.witness++;
     },true);
     navigation.addEventListener('navigate',e=>{if(e.isTrusted&&e.navigationType==='traverse'&&e.destination.index<navigation.currentEntry.index)self.witness++;});`});"#);
-        let reply = "      emit({at,result:{Ok:result},offer:awaitingEdit?.id,offer_url});";
+        let reply =
+            "      emit({at,result:{Ok:result},offer:awaitingEdit?.id,offer_url,...receipt});";
         assert_eq!(source.matches(reply).count(), 1);
         source = source.replace(reply, &format!(r#"      writeFileSync(join(dir,'witness.json'),JSON.stringify(booted&&!closing?await evaluate('self.witness'):0));
 {reply}"#));
@@ -278,7 +279,12 @@ impl Running {
         }
         let answer = self
             .host
-            .exchange(&Record::Close, Candidate::Replay, false)
+            .exchange(
+                &Record::Close,
+                Candidate::Replay,
+                false,
+                &mut JournalDisposition::Keep,
+            )
             .unwrap();
         assert!(matches!(answer.result, Ok(Answered::Closed)));
         if alive(self.resources["browser"].as_u64().unwrap()) {
@@ -618,3 +624,95 @@ fn input_admission_refuses_the_hidden_control_seed() {
 
 #[path = "transactions.rs"]
 mod transactions;
+
+#[test]
+fn reader_b3_trusted_input_survives_a_stopped_beforeinput() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"name":"Input","app":{"id":"test.input","name":"Input"}}"#,
+    )
+    .unwrap();
+    let source = r#"component App
+  state draft = ""
+  action edit(text: string)
+    draft = text
+  view
+    column
+      input value=draft input=edit testId="plain" aria-label="Plain"
+      input type="password" value=draft input=edit testId="pin" aria-label="PIN"
+      text (draft == "" ? "Ready" : "Changed") testId="status"
+"#;
+    for retained in [2, 16] {
+        std::fs::write(
+            app.path().join("app.contract"),
+            source.to_owned() + &"      text \"Retained\"\n".repeat(retained),
+        )
+        .unwrap();
+        let mut running = Running::app("", app.path());
+        assert!(matches!(
+            running.host.send(Record::Open("/".into())).result,
+            Ok(Answered::Opened(Ok(_)))
+        ));
+        running.probe("self.stopped=0;addEventListener('beforeinput',e=>{self.stopped++;e.stopPropagation()},true);true");
+        let start = std::time::Instant::now();
+        let mut failures = Vec::new();
+        for (id, text, expected) in [
+            ("plain", "meeting notes", JournalDisposition::Keep),
+            ("pin", "0731", JournalDisposition::SecureType),
+        ] {
+            let receipt = running.host.send_journaled(Record::Type {
+                test_id: id.into(),
+                text: text.into(),
+            });
+            assert_eq!(
+                running.probe(&format!(
+                    "document.querySelector('[data-testid={id}]').value"
+                )),
+                json!(text),
+            );
+            if !matches!(
+                receipt.answer.result,
+                Ok(Answered::Input {
+                    verdict: exact_session_host::Verdict::Accepted,
+                    ..
+                })
+            ) || receipt.disposition != expected
+            {
+                failures.push(format!(
+                    "{id}: {:?}, {:?}",
+                    receipt.disposition, receipt.answer
+                ));
+            }
+        }
+        assert_eq!(running.probe("[self.stopped,self.witness]"), json!([2, 2]));
+        assert!(failures.is_empty(), "{failures:?}");
+
+        eprintln!(
+            "browser typing with {retained} retained labels: two trusted edits and two receipts in {:?}",
+            start.elapsed()
+        );
+    }
+
+    let release = tempfile::tempdir().unwrap();
+    let out = release.path().join("site");
+    let built = exact_static_web::build(&exact_static_web::Build {
+        app: app.path().to_owned(),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/reader_input_release.mjs");
+    let result = std::process::Command::new("bun")
+        .arg(script)
+        .arg(out.join("index.html"))
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}

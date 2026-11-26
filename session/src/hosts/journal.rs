@@ -54,6 +54,21 @@ impl Sent {
             answer.admits_event()
         }
     }
+
+    pub(super) fn replayed(&self, index: usize, receipt: JournalReceipt) -> Result<Answer, String> {
+        let expected = if matches!(self, Self::SecureType) {
+            JournalDisposition::SecureType
+        } else {
+            JournalDisposition::Keep
+        };
+        if receipt.disposition != expected {
+            return Err(format!(
+                "replay event {index} changed journal disposition from {expected:?} to {:?}",
+                receipt.disposition
+            ));
+        }
+        Ok(receipt.answer)
+    }
 }
 
 impl Held {
