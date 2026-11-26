@@ -3,6 +3,7 @@
 
 pub(crate) mod active;
 pub(crate) use active::events;
+mod address_check;
 pub(crate) mod admission;
 mod app_data;
 mod baked_arms;
@@ -339,7 +340,11 @@ fn prepare_for(
     }
     match (result, census.refusals.is_empty()) {
         (Ok(prepared), true) => Ok(prepared),
-        (Err(d), true) => Err(vec![*d]),
+        (Err(d), true) => {
+            let mut errors = std::mem::take(&mut census.address_refusals);
+            errors.push(*d);
+            Err(errors)
+        }
         (result, false) => {
             let app = options.app.canonicalize().unwrap();
             let compiled;
@@ -521,6 +526,12 @@ fn prepare_inner(
         compiled_here = (compiled, map);
         &compiled_here
     };
+    let mut addresses = address_check::diagnostics(compiled, map, &app)
+        .map_err(|why| refusal(INPUT, why, "Repair the plan expression or URL template"))?;
+    if let Some(last) = addresses.pop() {
+        census.address_refusals = addresses;
+        return Err(last.into());
+    }
     let mut compiled = compiled.clone();
     admission::authored_data(&manifest)?;
     admission::omit_native_hatch_props(&mut compiled);

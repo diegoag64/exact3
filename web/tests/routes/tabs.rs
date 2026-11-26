@@ -487,6 +487,9 @@ fn routes_tabs_script_cost() {
         "route_scroll.rs",
         "route-retained-scroll.js",
         "visit_writes.rs",
+        "address_check.rs",
+        "address_payloads.rs",
+        "expr_alternatives.rs",
     ]
     .iter()
     .map(|p| {

@@ -127,11 +127,17 @@ pub(super) fn call(
     stack: &mut Vec<Entry>,
     id: u32,
     traps: &mut bool,
+    analysed: Option<&Entry>,
 ) -> Checked<Entry> {
     let f = Stdlib::from_wire(id as u8).ok_or("resource standard function")?;
     let args = stack.split_off(stack.len().checked_sub(f.arity()).ok_or("call arguments")?);
-    let constant: Option<Vec<Value>> = args.iter().map(|a| a.value.clone()).collect();
-    let folded = constant.and_then(|args| fold_function(plan, f, &args));
+    let folded = match analysed {
+        Some(value) => value.value.clone(),
+        None => {
+            let constant: Option<Vec<Value>> = args.iter().map(|arg| arg.value.clone()).collect();
+            constant.and_then(|args| fold_function(plan, f, &args))
+        }
+    };
     if let Some(folded) = folded.and_then(known) {
         return Ok(folded);
     }

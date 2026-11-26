@@ -190,6 +190,7 @@ buttons that can use it. An authored button color supplies its own ink.
 | `web.static-required`: settlement and provenance | Repair a runner settlement failure or restore a node's plan site and compiler source range before projection. |
 | `web.static-required`: route enumeration | Declare supported build routes. A parameterized route can publish to a host configured to match patterns (LLP 1172.011 E14). |
 | `web.repeated-active-site` | For a repeated active site without per-instance lowering, move the named site outside its loop. Routed and live-resource rows can use keyed instances. The refusal carries the active site’s source range. |
+| `web.credential-in-address` | Give password, payment card and one-time-code fields their own actions and slots. Send them in request bodies and keep them out of route addresses, request URLs and URL-valued node properties. The refusal points to both the address and the credential field. |
 | `web.input-invalid` | Give every declared snapshot URL a matching route pattern besides notfound. Repair malformed JSON, a missing name, invalid lang, Contract source, unresolved source graph, an input outside the app tree or duplicate route output. Restore source text needed for development provenance. |
 | `web.environment`: inputs | Supply an existing readable app, manifest and source inputs. |
 | `web.environment`: output | Choose a new destination; restore parent-directory write access or disk space for staging, artifact writes and publication. Correct a system clock before the Unix epoch. |

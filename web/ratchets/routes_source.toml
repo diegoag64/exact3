@@ -65,5 +65,9 @@
 # The merged route receipt and fragment placement sources count 3 more lines.
 # A scope version replaces the path marker and a refused write restores the in-memory capture.
 # A deferred first capture fills the kept rows when the entry has no stamp.
+# Check carried values and locate address sinks before publication (+373 lines).
+# Payload edges, credential alternatives and lexical carriage are checked before emission.
+# Walk every payload receiver, include delegated range limits and cap each credential expansion.
+# Report each credential and mutation source once across actions.
 # Literal precommit prepares the selected view and recovers by document (+26 lines).
-lines = 3249
+lines = 4247

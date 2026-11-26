@@ -29,7 +29,28 @@ pub(crate) fn range(map: &contract::SourceMap, node: usize, app: &Path) -> Resul
     let (file, (first, last)) = map
         .node(node)
         .ok_or_else(|| format!("Node {node} has no compiler source range"))?;
-    location(file, [first.line, first.col, last.line, last.end_col], app)
+    location(
+        map,
+        file,
+        [first.line, first.col, last.line, last.end_col],
+        app,
+    )
+}
+
+pub(crate) fn write(
+    map: &contract::SourceMap,
+    action: usize,
+    pc: usize,
+    app: &Path,
+) -> Option<Range> {
+    let (file, (first, last)) = map.write(((action as u64) << 32) | pc as u64)?;
+    location(
+        map,
+        file,
+        [first.line, first.col, last.line, last.end_col],
+        app,
+    )
+    .ok()
 }
 
 pub(crate) fn declared(
@@ -38,7 +59,7 @@ pub(crate) fn declared(
     app: &Path,
 ) -> Result<Option<Range>, String> {
     map.declared(name)
-        .map(|(file, s)| location(file, [s.line, s.col, s.line, s.end_col], app))
+        .map(|(file, s)| location(map, file, [s.line, s.col, s.line, s.end_col], app))
         .transpose()
 }
 
@@ -49,7 +70,13 @@ pub(crate) fn dialog_call(
     app: &Path,
 ) -> Option<Range> {
     let (file, span) = action_dialog_call(map, action, &mut index)?;
-    location(file, [span.line, span.col, span.line, span.end_col], app).ok()
+    location(
+        map,
+        file,
+        [span.line, span.col, span.line, span.end_col],
+        app,
+    )
+    .ok()
 }
 
 fn action_dialog_call<'a>(
@@ -105,8 +132,18 @@ fn action_dialog_call<'a>(
 }
 
 /// One-based `[line, col, end_line, end_col]` of `file` as bytes, the end exclusive.
-fn location(file: &Path, at: [u32; 4], app: &Path) -> Result<Range, String> {
-    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+fn location(
+    map: &contract::SourceMap,
+    file: &Path,
+    at: [u32; 4],
+    app: &Path,
+) -> Result<Range, String> {
+    let (_, text) = map
+        .compiled_sources()
+        .find(|(path, _)| *path == file)
+        .ok_or(
+            "The source range is outside the compiled source set; recompile the current inputs",
+        )?;
     let offset = |line: u32, col: u32| {
         let lines = text
             .split_inclusive('\n')
@@ -117,7 +154,7 @@ fn location(file: &Path, at: [u32; 4], app: &Path) -> Result<Range, String> {
     let file = file
         .strip_prefix(app.parent().unwrap_or(app))
         .map_err(|_| "Source lies outside the app tree")?;
-    Ok(Range::in_text(file.to_string_lossy(), &text, start, end))
+    Ok(Range::in_text(file.to_string_lossy(), text, start, end))
 }
 
 /// Read the same plan-bound compiler table installed by the engine's development host.

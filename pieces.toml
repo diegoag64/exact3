@@ -415,6 +415,9 @@ grow = [
   [345, "Join standalone stack and local frames, check reachable values before publication, and settle refused or cancelled input. The web piece counts 32327 source lines."],
   [10, "Keep the Rust enum decoder check blocking while the JavaScript comparisons run hourly."],
   [1, "A deferred first capture copies the kept rows when the entry has no stamp."],
+  [405, "Refuse credential values carried into route addresses, request URLs and URL-valued properties before emission."],
+  [572, "Trace delivered and shown values to addresses, fold credential alternatives, and report ranges from the compiled text. The web piece has 39084 counted lines with the merged compact resource recovery."],
+  [8463, "Record the existing 8354-line ceiling gap and 109 lines for all receivers, bounded credential alternatives and declaration findings. The web piece has 39193 counted lines."],
 ]
 
 [[piece]]

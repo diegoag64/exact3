@@ -1056,3 +1056,65 @@ fn with_dial_range(
     draft.insert_str(end, &format!(" in {low}..{high}{step}"));
     Ok(draft)
 }
+
+#[cfg(test)]
+#[test]
+fn seeded_address_ranges_follow_live_edit_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    let old = "component App\n  view\n    text \"Ready\"\n";
+    let edited = r#"routes nav
+  home "/"
+    item "/items/:id"
+component App
+  state draft = ""
+  action edit(value: string)
+    draft = value
+    nav = push(nav, path("item", value))
+  view
+    column
+      text top(nav).url
+      input type="password" value=draft input=edit aria-label="Credential"
+"#;
+    std::fs::write(
+        app.join("app.json"),
+        include_str!("../tests/routes/history-app.json"),
+    )
+    .unwrap();
+    std::fs::write(app.join("app.contract"), old).unwrap();
+
+    let host = Design::read(&app).unwrap();
+    let entry = host.app.join("app.contract");
+    let checked = contract::compile_path_source_mapped(&entry, edited).unwrap();
+    for checked in [None, Some(&checked)] {
+        let errors = prepare_design(
+            &host,
+            &host.current,
+            edited,
+            &host.imported,
+            &mut crate::census::Census::default(),
+            checked,
+        )
+        .err()
+        .expect("the edit must refuse publication");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let error = &errors[0];
+        assert_eq!(error.id, "web.credential-in-address");
+        for (range, text) in [
+            (
+                error.range.as_ref().unwrap(),
+                r#"nav = push(nav, path("item", value))"#,
+            ),
+            (
+                &error.related[0].range,
+                r#"input type="password" value=draft input=edit aria-label="Credential""#,
+            ),
+        ] {
+            assert_eq!(range.file, "app/app.contract");
+            assert!(range.start > old.len(), "{range:?}");
+            assert_eq!(&edited[range.start..range.end], text);
+        }
+        assert_eq!(std::fs::read_to_string(&entry).unwrap(), old);
+    }
+}

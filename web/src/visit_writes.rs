@@ -1,9 +1,16 @@
 //! Sensitive controls and build-time value dependencies (LLP 1172.007.000 D5).
-use crate::{plan::Plan, projection::props};
+use crate::{
+    address_check::{self, Sink},
+    plan::Plan,
+    projection::props,
+};
 use exact_kernel::{NodeType, PropId};
-use exact_plan::{Code, Opcode, RegionKind, Stdlib};
+use exact_plan::{Code, Opcode, RegionKind, Stdlib, StrId};
 use exact_runner::vm::instructions;
-use std::cell::OnceCell;
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 pub(crate) fn indices(
     plan: &Plan,
@@ -47,7 +54,7 @@ fn sensitive(plan: &Plan, site: usize, node: &exact_plan::NodesRow) -> bool {
             _ => true,
         }
     };
-    let property = |id, test: fn(&str) -> bool| {
+    let property = |id, test: &dyn Fn(&str) -> bool| {
         props::binding(plan, site, id).is_some_and(|binding| {
             let mut scope = props::site_scope(plan, node.parent, node.arm);
             scope.finite_items = true;
@@ -63,28 +70,55 @@ fn sensitive(plan: &Plan, site: usize, node: &exact_plan::NodesRow) -> bool {
             .is_err()
         })
     };
-    if could_be_input && property(PropId::Type, |value| value.eq_ignore_ascii_case("password")) {
+    if could_be_input
+        && property(PropId::Type, &|value| {
+            value.eq_ignore_ascii_case("password")
+        })
+    {
         return true;
     }
     // HTML autofill processing step 8 falls back to the default for a token
     // list ending in off. Excluding it here also covers ambiguous lists.
     // Step 15 records webauthn as a credential type and keeps the preceding
     // autofill field, so username webauthn leaves the username text ordinary.
-    property(PropId::Autocomplete, |value| {
-        value.split_ascii_whitespace().any(|token| {
-            let token = token.to_ascii_lowercase();
-            token.starts_with("cc-")
-                || matches!(
+    property(PropId::Autocomplete, &|value| autofill(value, true))
+}
+
+fn autofill(value: &str, sensitive: bool) -> bool {
+    value.split_ascii_whitespace().any(|token| {
+        let token = token.to_ascii_lowercase();
+        token.starts_with("cc-")
+            || matches!(
+                token.as_str(),
+                "one-time-code" | "current-password" | "new-password"
+            )
+            || sensitive
+                && matches!(
                     token.as_str(),
-                    "off"
-                        | "one-time-code"
-                        | "current-password"
-                        | "new-password"
-                        | "transaction-currency"
-                        | "transaction-amount"
+                    "off" | "transaction-currency" | "transaction-amount"
                 )
-        })
     })
+}
+
+fn credential<'p>(
+    raw: &'p exact_plan::Plan,
+    probe: &OnceCell<Plan<'p>>,
+    site: usize,
+    node: &exact_plan::NodesRow,
+) -> bool {
+    let property = |id, test: fn(&str) -> bool| {
+        props::binding(raw, site, id).is_some_and(|binding| {
+            if let Some(value) = crate::routes::split::literal_value(raw, binding.expr) {
+                return test(value);
+            }
+            let plan = probe.get_or_init(|| Plan::new(raw));
+            let mut scope = props::site_scope(plan, node.parent, node.arm);
+            scope.finite_items = true;
+            crate::expr::any_finite_alternative(plan, binding.expr, &scope, test)
+        })
+    };
+    property(PropId::Type, |value| value.eq_ignore_ascii_case("password"))
+        || property(PropId::Autocomplete, |value| autofill(value, false))
 }
 
 fn excluded(plan: &Plan) -> Result<Vec<bool>, String> {
@@ -101,70 +135,71 @@ fn excluded(plan: &Plan) -> Result<Vec<bool>, String> {
         return Ok(Vec::new());
     }
 
-    let mut graph = Graph::new(plan);
-    for (id, slot) in plan.slots.iter().enumerate() {
-        let value = graph.code(plan, slot.init, 0, graph.scope(slot.owner))?;
-        graph.edge(value, id);
-    }
-    for (id, action) in plan.actions.iter().enumerate() {
-        let (params, frame) = graph.actions[id];
-        if private[id] {
-            for write in action.writes.iter() {
-                graph.edge(graph.secret, plan.write(write).slot.0 as usize);
-            }
-            for i in 0..action.params.len as usize {
-                graph.edge(graph.secret, params + i);
-            }
+    let mut graph = Graph::new(plan, false)?;
+    let secret = graph.value([]);
+    for (id, action) in plan
+        .actions
+        .iter()
+        .enumerate()
+        .filter(|(id, _)| private[*id])
+    {
+        for write in action.writes.iter() {
+            graph.edge(secret, plan.write(write).slot.0 as usize);
         }
-        graph.code(plan, action.body, params, frame)?;
-    }
-    for (id, derive) in plan.derives.iter().enumerate() {
-        let value = graph.code(plan, derive.body, 0, graph.scope(derive.owner))?;
-        graph.edge(value, graph.derives + id);
-    }
-    for (id, resource) in plan.resources.iter().enumerate() {
-        for code in crate::active::resource_inputs(plan, resource) {
-            let value = graph.code(plan, code, 0, graph.clean)?;
-            graph.edge(value, graph.resources + id);
+        let Action { params, frame, .. } = graph.actions[id];
+        for param in params..frame {
+            graph.edge(secret, param);
         }
     }
-    for region in &plan.regions {
-        let outer = graph.scope(region.arm);
-        let bound = if region.kind != RegionKind::When {
-            graph.code(plan, region.subject, 0, outer)?
-        } else {
-            graph.clean
-        };
-        for (i, arm) in region.arms.iter().enumerate() {
-            let scope = graph.scope(Some(arm));
-            graph.edge(outer, scope);
-            if i == 0 {
-                graph.edge(bound, scope);
-            }
-        }
+    graph.walk(plan)?;
+    let mut marked = graph.close(&[secret]);
+    marked.truncate(plan.slots.len());
+    Ok(marked)
+}
+
+#[path = "address_payloads.rs"]
+mod address_payloads;
+
+pub(crate) fn addresses(raw: &exact_plan::Plan) -> Result<Vec<(usize, Sink)>, String> {
+    if !address_payloads::has_credential_events(raw) {
+        return Ok(Vec::new());
     }
-    for node in plan.nodes.iter() {
-        let scope = graph.scope(node.arm);
-        for handler in node.handlers.iter().map(|id| plan.handler(id)) {
-            let (params, frame) = graph.actions[handler.action.0 as usize];
-            for (i, arg) in handler.args.iter().enumerate() {
-                let value = graph.code(plan, plan.arg(arg).expr, 0, scope)?;
-                graph.edge(value, params + i);
-            }
-            graph.edge(scope, frame);
-        }
+    let probe = OnceCell::new();
+    let sites: Vec<_> = raw
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(site, node)| {
+            (address_payloads::control(&node) && credential(raw, &probe, site, &node))
+                .then_some(site)
+        })
+        .collect();
+    if sites.is_empty() {
+        return Ok(Vec::new());
     }
-    for mutation in &plan.mutations {
-        if let Some(action) = mutation.then {
-            let (params, frame) = graph.actions[action.0 as usize];
-            let slot = mutation.slot.0 as usize;
-            graph.edge(slot, frame);
-            if plan.action(action).params.len != 0 {
-                graph.edge(slot, params);
-            }
-        }
+    let plan = probe.get_or_init(|| Plan::new(raw));
+    let fields = address_payloads::seeds(plan, sites);
+    if fields.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(graph.close(plan.slots.len()))
+    let mut graph = Graph::new(plan, true)?;
+    graph.walk(plan)?;
+    address_payloads::attach(&mut graph, plan)?;
+    let mut leaks = BTreeSet::new();
+    for (site, origins) in fields {
+        let seeds: Vec<_> = origins
+            .into_iter()
+            .map(|(action, param)| graph.actions[action].params + param)
+            .collect();
+        let marked = graph.close(&seeds);
+        leaks.extend(
+            graph
+                .sinks
+                .iter()
+                .filter_map(|&(sink, vertex)| marked[vertex].then_some((site, sink))),
+        );
+    }
+    Ok(leaks.into_iter().collect())
 }
 
 // A vertex names a value. Sharing intermediate vertices keeps each operand,
@@ -172,11 +207,20 @@ fn excluded(plan: &Plan) -> Result<Vec<bool>, String> {
 struct Graph {
     edges: Vec<Vec<usize>>,
     clean: usize,
-    secret: usize,
+    carried: bool,
+    sinks: Vec<(Sink, usize)>,
+    url_args: BTreeMap<StrId, Vec<usize>>,
     derives: usize,
     resources: usize,
     arms: usize,
-    actions: Vec<(usize, usize)>,
+    outer_arms: Vec<usize>,
+    actions: Vec<Action>,
+}
+
+struct Action {
+    params: usize,
+    frame: usize,
+    captures: BTreeMap<usize, usize>,
 }
 
 struct Branch {
@@ -189,16 +233,16 @@ struct Branch {
     otherwise: Option<usize>,
     yes: Option<usize>,
     outer: usize,
+    short_circuit: bool,
 }
 
 impl Graph {
-    fn new(plan: &Plan) -> Self {
+    fn new(plan: &Plan, carried: bool) -> Result<Self, String> {
         let derives = plan.slots.len();
         let resources = derives + plan.derives.len();
         let arms = resources + plan.resources.len();
         let clean = arms + plan.arms.len();
-        let secret = clean + 1;
-        let mut next = secret + 1;
+        let mut next = clean + 1;
         let actions = plan
             .actions
             .iter()
@@ -206,18 +250,186 @@ impl Graph {
                 let params = next;
                 let frame = params + action.params.len as usize;
                 next = frame + 1;
-                (params, frame)
+                Action {
+                    params,
+                    frame,
+                    captures: BTreeMap::new(),
+                }
             })
             .collect();
-        Self {
+        let mut graph = Self {
             edges: vec![Vec::new(); next],
             clean,
-            secret,
+            carried,
+            sinks: Vec::new(),
+            url_args: if carried {
+                address_check::url_arguments(plan)?
+            } else {
+                BTreeMap::new()
+            },
             derives,
             resources,
             arms,
+            outer_arms: Vec::new(),
             actions,
+        };
+        if carried {
+            graph.outer_arms = plan
+                .arms
+                .iter()
+                .map(|arm| {
+                    let owner = plan.region(arm.region);
+                    graph.site_scope(plan, owner.parent, owner.arm)
+                })
+                .collect();
         }
+        Ok(graph)
+    }
+
+    fn walk(&mut self, plan: &Plan) -> Result<(), String> {
+        for (id, slot) in plan.slots.iter().enumerate() {
+            let value = self.code(plan, slot.init, 0, self.scope(slot.owner), None)?;
+            self.edge(value, id);
+        }
+        for (id, action) in plan.actions.iter().enumerate() {
+            let Action { params, frame, .. } = self.actions[id];
+            self.code(plan, action.body, params, frame, Some(id))?;
+        }
+        for (id, derive) in plan.derives.iter().enumerate() {
+            let value = self.code(plan, derive.body, 0, self.scope(derive.owner), None)?;
+            self.edge(value, self.derives + id);
+        }
+        for (id, resource) in plan.resources.iter().enumerate() {
+            if self.carried {
+                self.resource_address(plan, id, resource)?;
+            } else {
+                for code in crate::active::resource_inputs(plan, resource) {
+                    let value = self.code(plan, code, 0, self.clean, None)?;
+                    self.edge(value, self.resources + id);
+                }
+            }
+        }
+        for region in &plan.regions {
+            let outer = self.site_scope(plan, region.parent, region.arm);
+            let bound = if region.kind != RegionKind::When {
+                self.code(plan, region.subject, 0, outer, None)?
+            } else {
+                self.clean
+            };
+            for (i, arm) in region.arms.iter().enumerate() {
+                let scope = self.scope(Some(arm));
+                if !self.carried {
+                    self.edge(outer, scope);
+                }
+                if i == 0 {
+                    self.edge(bound, scope);
+                }
+            }
+        }
+        for (site, node) in plan.nodes.iter().enumerate() {
+            let scope = self.site_scope(plan, node.parent, node.arm);
+            for handler in node.handlers.iter().map(|id| plan.handler(id)) {
+                let action = handler.action.0 as usize;
+                let Action { params, frame, .. } = self.actions[action];
+                for (i, arg) in handler.args.iter().enumerate() {
+                    let value = self.code(plan, plan.arg(arg).expr, 0, scope, None)?;
+                    self.edge(value, params + i);
+                }
+                if self.carried {
+                    for (depth, target) in self.actions[action].captures.clone() {
+                        self.edge(self.frame_at(scope, depth), target);
+                    }
+                } else {
+                    self.edge(scope, frame);
+                }
+            }
+            if self.carried {
+                for property in address_check::PROPERTIES {
+                    if let Some(binding) = props::binding(plan, site, property) {
+                        let value = self.code(plan, binding.expr, 0, scope, None)?;
+                        self.sink(Sink::Property { site, property }, [value]);
+                    }
+                }
+            }
+        }
+        if !self.carried {
+            for mutation in &plan.mutations {
+                if let Some(action) = mutation.then {
+                    let Action { params, frame, .. } = self.actions[action.0 as usize];
+                    let slot = mutation.slot.0 as usize;
+                    self.edge(slot, frame);
+                    if plan.action(action).params.len != 0 {
+                        self.edge(slot, params);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn resource_address(
+        &mut self,
+        plan: &Plan,
+        id: usize,
+        resource: &exact_plan::ResourcesRow,
+    ) -> Result<(), String> {
+        let Some(arguments) = self.url_args.get(&resource.source).cloned() else {
+            return Ok(());
+        };
+        let param = if let Some((list, _)) = plan.resource_each(resource) {
+            self.code(plan, list, 0, self.clean, None)?
+        } else {
+            self.clean
+        };
+        let mut url = Vec::new();
+        for (i, arg) in resource.args.iter().enumerate() {
+            if arguments.contains(&i) {
+                url.push(self.code(plan, plan.arg(arg).expr, param, self.clean, None)?);
+            }
+        }
+        self.sink(Sink::Resource(id), url);
+        Ok(())
+    }
+
+    fn site_scope(
+        &self,
+        plan: &Plan,
+        mut parent: Option<exact_plan::NodesId>,
+        mut arm: Option<exact_plan::ArmsId>,
+    ) -> usize {
+        if self.carried {
+            while arm.is_none() {
+                let Some(site) = parent else { break };
+                let node = plan.node(site);
+                parent = node.parent;
+                arm = node.arm;
+            }
+        }
+        self.scope(arm)
+    }
+
+    fn frame_at(&self, mut frame: usize, depth: usize) -> usize {
+        for _ in 0..depth {
+            if frame == self.clean {
+                break;
+            }
+            frame = self.outer_arms[frame - self.arms];
+        }
+        frame
+    }
+
+    fn capture(&mut self, action: usize, depth: usize) -> usize {
+        if let Some(&vertex) = self.actions[action].captures.get(&depth) {
+            return vertex;
+        }
+        let vertex = self.value([]);
+        self.actions[action].captures.insert(depth, vertex);
+        vertex
+    }
+
+    fn sink(&mut self, sink: Sink, values: impl IntoIterator<Item = usize>) {
+        let vertex = self.value(values);
+        self.sinks.push((sink, vertex));
     }
 
     fn scope(&self, arm: Option<exact_plan::ArmsId>) -> usize {
@@ -239,10 +451,15 @@ impl Graph {
         vertex
     }
 
-    fn close(self, slots: usize) -> Vec<bool> {
+    fn close(&self, seeds: &[usize]) -> Vec<bool> {
         let mut marked = vec![false; self.edges.len()];
-        marked[self.secret] = true;
-        let mut pending = vec![self.secret];
+        let mut pending = Vec::new();
+        for &seed in seeds {
+            if !marked[seed] {
+                marked[seed] = true;
+                pending.push(seed);
+            }
+        }
         while let Some(read) = pending.pop() {
             for &write in &self.edges[read] {
                 if !marked[write] {
@@ -251,7 +468,6 @@ impl Graph {
                 }
             }
         }
-        marked.truncate(slots);
         marked
     }
 
@@ -261,6 +477,7 @@ impl Graph {
         code: Code,
         params: usize,
         frame: usize,
+        action: Option<usize>,
     ) -> Result<usize, String> {
         use Opcode::*;
         let mut stack = Vec::new();
@@ -280,19 +497,31 @@ impl Graph {
                     let branch = branches.pop().unwrap();
                     if let std::option::Option::Some(yes) = branch.yes {
                         let no = pop(&mut stack)?;
-                        stack.push(self.value([branch.tested, yes, no]));
+                        let result = if self.carried && branch.short_circuit {
+                            self.clean
+                        } else {
+                            self.value([branch.tested, yes, no])
+                        };
+                        stack.push(result);
                     }
                     control = branch.outer;
-                } else if callbacks.last().is_some_and(|&(end, _)| end == op.pc) {
-                    let (_, list) = callbacks.pop().unwrap();
+                } else if callbacks.last().is_some_and(|&(end, _, _)| end == op.pc) {
+                    let (_, list, kind) = callbacks.pop().unwrap();
                     let body = pop(&mut stack)?;
                     locals.truncate(locals.len().checked_sub(2).ok_or_else(shape)?);
-                    stack.push(self.value([list, body]));
+                    stack.push(if !self.carried {
+                        self.value([list, body])
+                    } else if kind == Filter {
+                        list
+                    } else {
+                        body
+                    });
                 } else {
                     break;
                 }
             }
             let id = op.args[0] as usize;
+            let mut carries = true;
             let arity = match op.op {
                 Number | Bool | Str | None | Unit => {
                     stack.push(self.clean);
@@ -316,11 +545,23 @@ impl Graph {
                     continue;
                 }
                 LoadItem | LoadIndex | LoadBound => {
-                    stack.push(frame);
+                    stack.push(if !self.carried {
+                        frame
+                    } else if op.op == LoadIndex {
+                        self.clean
+                    } else if let std::option::Option::Some(action) = action {
+                        self.capture(action, id)
+                    } else {
+                        self.frame_at(frame, id)
+                    });
                     continue;
                 }
                 PendingMutation | FailedMutation | FailureMutation => {
-                    stack.push(plan.mutations[id].slot.0 as usize);
+                    stack.push(if self.carried {
+                        self.clean
+                    } else {
+                        plan.mutations[id].slot.0 as usize
+                    });
                     continue;
                 }
                 LoadLocal => {
@@ -340,9 +581,21 @@ impl Graph {
                     continue;
                 }
                 Return | Refresh => continue,
-                Some | Unwrap | Field | Neg | Not => 1,
-                Add | Sub | Mul | Div | Rem | Eq | Ne | Lt | Le | Gt | Ge | Concat => 2,
-                Call => Stdlib::from_wire(id as u8).ok_or_else(shape)?.arity(),
+                Some | Unwrap | Field | Neg => 1,
+                Not => {
+                    carries = !self.carried;
+                    1
+                }
+                Add | Sub | Mul | Div | Rem | Concat => 2,
+                Eq | Ne | Lt | Le | Gt | Ge => {
+                    carries = !self.carried;
+                    2
+                }
+                Call => {
+                    let function = Stdlib::from_wire(id as u8).ok_or_else(shape)?;
+                    carries = !self.carried || address_check::carries(function);
+                    function.arity()
+                }
                 Record => plan.types[id].fields.len as usize,
                 List => id,
                 NativeProps => id * 2,
@@ -355,16 +608,53 @@ impl Graph {
                     );
                     continue;
                 }
-                StoreSlot | Send => {
-                    let (slot, arity) = if op.op == StoreSlot {
-                        (id, 1)
+                StoreSlot => {
+                    let value = pop(&mut stack)?;
+                    if let std::option::Option::Some(action) = action.filter(|_| {
+                        self.carried
+                            && plan.router
+                                == std::option::Option::Some(exact_plan::SlotsId(id as u32))
+                    }) {
+                        self.sink(Sink::Route { action, pc: op.pc }, [value]);
                     } else {
-                        (plan.mutations[id].slot.0 as usize, op.args[2] as usize)
-                    };
-                    for _ in 0..arity {
-                        self.edge(pop(&mut stack)?, slot);
+                        self.edge(value, id);
+                        if !self.carried {
+                            self.edge(control, id);
+                        }
                     }
-                    self.edge(control, slot);
+                    continue;
+                }
+                Send => {
+                    let count = op.args[2] as usize;
+                    let start = stack.len().checked_sub(count).ok_or_else(shape)?;
+                    if self.carried {
+                        let source = StrId(op.args[1] as u32);
+                        if let (
+                            std::option::Option::Some(action),
+                            std::option::Option::Some(args),
+                        ) = (action, self.url_args.get(&source))
+                        {
+                            let values = args
+                                .iter()
+                                .map(|i| stack[start..].get(*i).copied().ok_or_else(shape))
+                                .collect::<Result<Vec<_>, _>>()?;
+                            self.sink(
+                                Sink::Mutation {
+                                    action,
+                                    mutation: id,
+                                    source,
+                                },
+                                values,
+                            );
+                        }
+                        stack.truncate(start);
+                    } else {
+                        let slot = plan.mutations[id].slot.0 as usize;
+                        for value in stack.drain(start..) {
+                            self.edge(value, slot);
+                        }
+                        self.edge(control, slot);
+                    }
                     continue;
                 }
                 JumpIfFalse | JumpIfNone => {
@@ -376,12 +666,15 @@ impl Graph {
                         callbacks: callbacks.len(),
                         locals: locals.len(),
                         last_local: locals.last().copied(),
-                        tested,
+                        tested: if self.carried { self.clean } else { tested },
                         otherwise,
                         yes: std::option::Option::None,
                         outer: control,
+                        short_circuit: false,
                     });
-                    control = self.value([control, tested]);
+                    if !self.carried {
+                        control = self.value([control, tested]);
+                    }
                     stack.extend(otherwise);
                     continue;
                 }
@@ -399,20 +692,28 @@ impl Graph {
                     // Short circuit drops its saved left operand in each arm.
                     match branch.locals.checked_sub(locals.len()) {
                         std::option::Option::Some(0) => {}
-                        std::option::Option::Some(1) => locals.extend(branch.last_local),
+                        std::option::Option::Some(1) => {
+                            locals.extend(branch.last_local);
+                            branch.short_circuit = true;
+                        }
                         _ => return Err(shape()),
                     }
                     continue;
                 }
                 Map | Filter => {
                     let list = pop(&mut stack)?;
-                    callbacks.push((id, list));
-                    locals.extend([list, list]);
+                    callbacks.push((id, list, op.op));
+                    locals.extend([list, if self.carried { self.clean } else { list }]);
                     continue;
                 }
             };
             let start = stack.len().checked_sub(arity).ok_or_else(shape)?;
-            let value = self.value(stack.drain(start..));
+            let value = if carries {
+                self.value(stack.drain(start..))
+            } else {
+                stack.truncate(start);
+                self.clean
+            };
             stack.push(value);
         }
         if !callbacks.is_empty() || !branches.is_empty() || stack.len() > 1 {

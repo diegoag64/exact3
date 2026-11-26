@@ -111,19 +111,14 @@ fn publish_history_commit_matrix() {
             "type=(divisor == 0 ? \"text\" : \"password\") value=draft",
         )
         .replace("divisor = 1 / divisor", "divisor = 1 - divisor");
-    let urls = password
-        .replace(
-            "nav = push(nav, \"/items/b\")",
-            "nav = push(nav, path(\"item\", draft))",
-        )
-        .replace(
-            "  action refuse\n    divisor = 1 / divisor",
-            "  action refuse\n    nav = push(nav, path(\"item\", \"b\") + `?q=${draft}`)",
-        )
-        .replace(
-            "      text top(nav).url testId=\"route\"",
-            "      text top(nav).url testId=\"route\"\n      text searchParam(top(nav), \"q\") testId=\"query\"",
-        );
+    let unsafe_resource = include_str!("visit-resource.contract");
+    let resource_url = "  url \"https://routes.example/__visit-argument/{id}\"";
+    assert_eq!(unsafe_resource.matches(resource_url).count(), 1);
+    let resource_body = unsafe_resource.replacen(
+        resource_url,
+        "  url \"https://routes.example/__visit-argument\"\n  method \"POST\"\n  body json",
+        1,
+    );
     let keyed = include_str!("history-commits-expanded-password.contract").replace(
         "      scroll width=320 height=150 overflow=\"auto\" testId=\"scroll\"\n        text \"Element content\" height=2000 width=1200",
         "      for key in [draft] key=key\n        scroll width=320 height=150 overflow=\"auto\" testId=\"scroll\"\n          button press=next testId=\"row-open\"\n            text \"Open\"\n          text \"Element content\" height=2000 width=1200",
@@ -480,7 +475,6 @@ component Stack
             include_str!("visit-write-graph.contract"),
         ),
         ("visit-computed-type", &computed_type),
-        ("visit-url-sinks", &urls),
         ("visit-keyed-records", &keyed),
         ("private-paths-stack", paths),
         ("private-paths-focus", &paths_focus),
@@ -509,10 +503,7 @@ component Stack
             "private-change-value-row",
             include_str!("private-change-value-row.contract"),
         ),
-        (
-            "scalar-password-resource",
-            include_str!("visit-resource.contract"),
-        ),
+        ("scalar-password-resource-body", &resource_body),
         (
             "expanded-password",
             include_str!("history-commits-expanded-password.contract"),

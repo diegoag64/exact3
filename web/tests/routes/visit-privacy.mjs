@@ -204,19 +204,6 @@ async function computedType({page, frame}) {
   assert.equal(await inputValue(page, 'password'), '');
 }
 
-const URL_FIXTURE_VALUE = 'typed-url-value';
-function authoredUrl(button, assertion) {
-  return async ({page}) => {
-    await type(page, 'password', URL_FIXTURE_VALUE);
-    await click(page, button);
-    const found = await page.evaluate(`({url:location.pathname+location.search, router:navigation.currentEntry.getState().router})`);
-    const path = button === 'next' ? '/items/typed-url-value' : '/items/b?q=typed-url-value';
-    assert.equal(found.url, path, 'the route action reaches its authored destination');
-    if (button !== 'next') assert.equal(await page.evaluate("matrix.text('query')"), URL_FIXTURE_VALUE);
-    assert.equal(JSON.stringify(found.router).includes(URL_FIXTURE_VALUE), false, assertion);
-  };
-}
-
 function keyedPath(record) {
   return async ({page, frame}) => {
     await type(page, 'password', 'row-key-value');
@@ -940,23 +927,22 @@ async function refusalAndAbort({page, frame, wait}) {
   assert.deepEqual(await visits(), before, 'an aborted traversal leaves the visit records intact');
 }
 
-async function requestArgument({page, wait}) {
+async function resource({page, wait}) {
   assert.equal(await page.evaluate("matrix.text('visit-marker')"), '/*private-visit{*/');
   await page.evaluate(`(() => {
     const fetchNative = window.fetch;
-    window.fetch = (url, options) => fetchNative.call(window, new URL(url).pathname, options);
+    window.fetch = (url, options) => {
+      const {pathname, search} = new URL(url);
+      return fetchNative.call(window, pathname + search, options);
+    };
   })()`);
   const value = 'resource-password-fixture';
+  const argument = `argument-${value}`;
   await type(page, 'password', value);
-  assert.equal(await wait(page, "matrix.text('answer')==='argument-resource-password-fixture'"), true,
+  assert.equal(await wait(page, `matrix.text('answer')===${JSON.stringify(argument)}`), true,
     'a real resource response confirms the derived argument was used');
   assert.deepEqual(page.errors(), [], 'the browser reports no page errors');
-  return value;
-}
-
-async function resource(context) {
-  const value = await requestArgument(context);
-  assert.equal(await contains(context.page, value), false, 'resource arguments and replies stay outside browser history');
+  assert.equal(await contains(page, value), false, 'resource arguments and replies stay outside browser history');
 }
 
 async function expanded({page, origin, frame, toolbar, wait}) {
@@ -1151,7 +1137,7 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
         error => error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]==='startup ignores the legacy password slot');
     }, deadline);
     test(`history commits sensitive refusal and abort/${mode}`, () => run(refusalAndAbort, mode, scalarOptions), deadline);
-    test(`history commits sensitive resource argument/${mode}`, () => run(resource, mode, {...scalarOptions,fixture:'scalar-password-resource'}), deadline);
+    test(`history commits sensitive resource argument/${mode}`, () => run(resource, mode, {...scalarOptions,fixture:'scalar-password-resource-body'}), deadline);
     test(`history commits expanded-password-records/${mode}`, () => run(expanded, mode, {fixture:'expanded-password',cache:true}), deadline);
     record(writeGraph, mode, graphOptions, `sensitive write graph/${mode}`);
     record(computedType, mode, {...scalarOptions, fixture:'visit-computed-type'}, `sensitive computed type/${mode}`);
@@ -1175,15 +1161,6 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
         seed:html=>stamp(html, 'v[0]=read()[0];')}),
         error=>error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]==='computed type opts out before it resolves');
     }, deadline);
-    for (const [button, label] of [['next','path parameter'],['refuse','query parameter']]) {
-      record(authoredUrl(button, `sensitive values stay out of the ${label}`), mode,
-        {...scalarOptions, fixture:'visit-url-sinks'}, `sensitive authored ${label}/${mode}`);
-    }
-    record(async context => {
-      const value = await requestArgument(context);
-      assert.equal(context.server.visitRequests.some(path=>path.includes(value)), false,
-        'sensitive values stay out of request URLs');
-    }, mode, {fixture:'scalar-password-resource'}, `sensitive authored request URL/${mode}`);
     for (const kind of ['focus','scroll']) {
       record(keyedPath(kind), mode, {fixture:'visit-keyed-records'}, `sensitive keyed ${kind}/${mode}`);
     }

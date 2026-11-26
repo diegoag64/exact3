@@ -1146,7 +1146,7 @@ function serve(site, regions, seed, fixture, continuation) {
   const table = JSON.parse(readFileSync(join(site,'routes.json'), 'utf8'));
   const pending = [];
   const state = {
-    hold:false, requests:[], visitRequests:[], rowData:0, destination:regions?.templates.other,
+    hold:false, requests:[], rowData:0, destination:regions?.templates.other,
     release() {
       this.hold = false;
       for (const request of pending.splice(0)) request();
@@ -1155,9 +1155,9 @@ function serve(site, regions, seed, fixture, continuation) {
   const server = Bun.serve({hostname:'127.0.0.1',port:0, async fetch(request) {
     const {pathname, search} = new URL(request.url);
     if (pathname === '/__outside') return new Response(outside, {headers:{'content-type':'text/html'}});
-    if (pathname.startsWith('/__visit-argument/')) {
-      state.visitRequests.push(pathname);
-      return Response.json({label:decodeURIComponent(pathname.slice('/__visit-argument/'.length))});
+    if (pathname === '/__visit-argument' && search === '' && request.method === 'POST') {
+      const {id} = await request.json();
+      return Response.json({label:id});
     }
     const asset = pathname.startsWith('/regions/') || pathname === '/__hold' || pathname === '/__private-row-data';
     let response;

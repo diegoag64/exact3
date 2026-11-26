@@ -19,6 +19,12 @@ pub(crate) const REPEATED: Id = Id {
     severity: Severity::Error,
     title: "An active plan site needs separate instances",
 };
+pub(crate) const CREDENTIAL_ADDRESS: Id = Id {
+    name: "web.credential-in-address",
+    class: Class::Finding,
+    severity: Severity::Error,
+    title: "A credential value can reach an address",
+};
 pub(crate) const INPUT: Id = Id {
     name: "web.input-invalid",
     class: Class::Finding,

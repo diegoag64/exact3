@@ -108,12 +108,6 @@
   "repeat/release/split/2/element/pane/live": "repeat restore writes each pending pane once",
   "repeat/release/split/2/element/pane/freeze": "repeat restore writes each pending pane once",
   "repeat/release/split/2/element/rows/move": "repeat restore settles every owned offset",
-  "sensitive authored path parameter/dev": "sensitive values stay out of the path parameter",
-  "sensitive authored path parameter/release": "sensitive values stay out of the path parameter",
-  "sensitive authored query parameter/dev": "sensitive values stay out of the query parameter",
-  "sensitive authored query parameter/release": "sensitive values stay out of the query parameter",
-  "sensitive authored request URL/dev": "sensitive values stay out of request URLs",
-  "sensitive authored request URL/release": "sensitive values stay out of request URLs",
   "presentation record replacement without capture/dev": "another writer's replacement of an entry",
   "presentation record replacement without capture/release": "another writer's replacement of an entry"
 }

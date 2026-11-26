@@ -12,6 +12,8 @@ use exact_plan::{Code, Opcode, Stdlib, TypeKind, TypesId, Value};
 use exact_runner::vm::instructions;
 use std::collections::BTreeMap;
 
+#[path = "expr_alternatives.rs"]
+mod alternatives;
 #[path = "expr_analysis.rs"]
 mod analysis;
 #[path = "expr_print.rs"]
@@ -163,6 +165,7 @@ pub(crate) struct Scope {
     pub alternatives: bool,
     pub(crate) dimension_strings: bool,
     pub(crate) finite_items: bool,
+    credential_alternatives: Option<fn(&str) -> bool>,
     pub(crate) command_site: Option<crate::commands::HandlerSite>,
     startup: bool,
     prove_id_text: bool,
@@ -341,6 +344,8 @@ struct Entry {
     failure: bool,
     startup_record: Option<StartupRecord>,
     value: Option<Value>,
+    fragments: Option<std::rc::Rc<Vec<String>>>,
+    credential: alternatives::Evidence,
     id_text: Option<Box<IdText>>,
     choice: Option<Box<(Condition, Entry, Entry)>>,
     negates: Option<Condition>,
@@ -607,33 +612,6 @@ pub(crate) fn id_text(plan: &Plan, code: Code, scope: &Scope) -> Option<IdText> 
         .id_text()
 }
 
-fn item_alternatives(plan: &Plan, scope: &Scope, depth: u64, item: &Entry) -> Option<Entry> {
-    let region = plan.region(scope.frame_region(depth)?);
-    let mut outer = scope.clone();
-    outer.shift += depth as u32 + 1;
-    let Value::List(items) = constant(plan, region.subject, &outer)? else {
-        return None;
-    };
-    let mut values = items.iter().map(|v| known(v.clone()));
-    let mut result = values.next()??;
-    for value in values {
-        let yes = value?;
-        let condition = format!("({}==={})", item.js, yes.js);
-        let mut choice = entry(format!("({condition}?{}:{})", yes.js, result.js), true);
-        choice.choice = Some(Box::new((
-            Condition {
-                js: condition,
-                key: None,
-                taken: None,
-            },
-            yes,
-            result,
-        )));
-        result = choice;
-    }
-    Some(result)
-}
-
 /// Map only the result's finite leaves, leaving its conditions in their original scopes.
 /// The flag records whether lowering emitted a potentially throwing helper.
 pub(crate) fn finite(
@@ -699,6 +677,8 @@ pub(crate) fn finite(
         Ok((visit(&value, false, &mut BTreeMap::new(), map)?, traps))
     }
 }
+
+pub(crate) use alternatives::matches as any_finite_alternative;
 
 fn lower_checked(
     plan: &Plan,
@@ -782,8 +762,11 @@ fn lower_checked(
                                         Some(positive) => (positive, no, yes),
                                         None => (test.condition(), yes, no),
                                     };
-                                    result.choice = Some(Box::new(choice));
-                                    result
+                                    alternatives::choice(
+                                        result,
+                                        choice,
+                                        scope.credential_alternatives.is_some(),
+                                    )
                                 }
                             };
                         }
@@ -836,7 +819,15 @@ fn lower_checked(
             |ty: Option<TypesId>| ty.is_some_and(|t| plan.type_(t).kind == TypeKind::Option);
         let next = (|| -> Checked<Option<Entry>> {
             Ok(match i.op {
-                Opcode::Str => scope.authored_data.string(plan, id, &ops, at),
+                Opcode::Str => scope
+                    .authored_data
+                    .string(plan, id, &ops, at)
+                    .map(|mut value| {
+                        if let Some(test) = scope.credential_alternatives {
+                            value.credential.literal = test(plan.str(exact_plan::StrId(id)));
+                        }
+                        value
+                    }),
                 Opcode::Number => known(Value::Number(i.number)),
                 Opcode::Bool => known(Value::Bool(id != 0)),
                 Opcode::Unit => Some(entry("undefined".into(), true)),
@@ -1077,12 +1068,18 @@ fn lower_checked(
                     }
                     let items: Vec<_> = values.iter().map(|v| v.js.as_str()).collect();
                     let mut list = entry(format!("[{}]", items.join(",")), false);
-                    if scope.finite_items && i.op == Opcode::List {
+                    if scope.credential_alternatives.is_some()
+                        || scope.finite_items && i.op == Opcode::List
+                    {
                         list.value = values
                             .into_iter()
                             .map(|v| v.value)
                             .collect::<Option<Vec<_>>>()
-                            .map(Value::list);
+                            .map(if i.op == Opcode::List {
+                                Value::list
+                            } else {
+                                Value::record
+                            });
                     }
                     Some(list)
                 }
@@ -1122,7 +1119,8 @@ fn lower_checked(
                     let js = scope.item(u64::from(id), joined).ok_or_else(unlowered)?;
                     let item = entry(js, false);
                     Some(if scope.finite_items {
-                        item_alternatives(plan, scope, i.args[0], &item).unwrap_or(item)
+                        alternatives::item_alternatives(plan, scope, i.args[0], &item)
+                            .unwrap_or(item)
                     } else {
                         item
                     })
@@ -1221,6 +1219,10 @@ fn lower_checked(
                         }
                         value
                     };
+                    if scope.credential_alternatives.is_some() && i.op == Opcode::Concat {
+                        value =
+                            alternatives::attach(value, alternatives::concat(&args[0], &args[1]));
+                    }
                     if check_extent {
                         let concat =
                             (i.op == Opcode::Concat).then(|| concat_fits(&args[0].js, &args[1].js));
@@ -1249,9 +1251,14 @@ fn lower_checked(
                             .into(),
                     );
                     }
-                    Some(Entry {
+                    let printed = Entry {
                         projection: Some((record.js.clone(), id)),
                         ..entry(format!("{}[{id}]", record.js), false)
+                    };
+                    Some(if scope.credential_alternatives.is_some() {
+                        alternatives::attach(printed, alternatives::field(&record, id as usize))
+                    } else {
+                        printed
                     })
                 }
                 Opcode::Call if scope.timer_clock && id == Stdlib::PerformanceNow as u32 => {
@@ -1280,9 +1287,19 @@ fn lower_checked(
                             }
                         }
                     }
-                    Some(Entry {
+                    let known = scope
+                        .credential_alternatives
+                        .is_some()
+                        .then(|| alternatives::call(plan, id, &stack))
+                        .flatten();
+                    let printed = Entry {
                         forwards,
-                        ..call(plan, &mut stack, id, traps)?
+                        ..call(plan, &mut stack, id, traps, known.as_ref())?
+                    };
+                    Some(if let Some(known) = known {
+                        alternatives::attach(printed, known)
+                    } else {
+                        printed
                     })
                 }
                 Opcode::Refresh => {

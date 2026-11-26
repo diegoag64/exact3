@@ -701,7 +701,11 @@ fn image_url(source: &str) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn binding(plan: &Plan, site: usize, id: PropId) -> Option<exact_plan::BindingsRow> {
+pub(crate) fn binding(
+    plan: &exact_plan::Plan,
+    site: usize,
+    id: PropId,
+) -> Option<exact_plan::BindingsRow> {
     plan.node(exact_plan::NodesId(site as u32))
         .bindings
         .iter()
