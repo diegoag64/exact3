@@ -3,6 +3,7 @@ use super::format::{checksum, damage, u32_at, u64_at, word};
 use exact_store_api::Refusal;
 
 mod group;
+pub mod parts;
 pub use group::{replay, Group, Replay};
 pub const UNIT: usize = 4096;
 pub const COPY_LIMIT: usize = 65536;

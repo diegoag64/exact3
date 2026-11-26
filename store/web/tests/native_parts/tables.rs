@@ -1,0 +1,270 @@
+//! The part table (§2.4): lookups and rewrites counted in pages at two sizes a hundredfold
+//! apart, refusals of torn and foreign pages, and the root's sums.
+use super::super::table::{Pages, Ref, Sums, Table, PAGE};
+use super::super::{Part, Seed};
+use super::model::{key, Random};
+use exact_store_api::Refusal;
+use std::collections::{BTreeSet, HashMap};
+use std::time::Instant;
+
+/// Pages kept in memory, appended to one file, with the reads and writes counted.
+#[derive(Default)]
+pub(super) struct Memory {
+    pages: HashMap<u64, Vec<u8>>,
+    end: u64,
+    pub reads: Vec<u64>,
+    pub writes: usize,
+}
+
+impl Pages for Memory {
+    fn read(&mut self, at: Ref) -> Result<Vec<u8>, Refusal> {
+        self.reads.push(at.offset);
+        Ok(self.pages.get(&at.offset).cloned().unwrap_or_default())
+    }
+
+    fn write(&mut self, page: &[u8]) -> Result<(u32, u64), Refusal> {
+        assert_eq!(page.len(), PAGE);
+        self.writes += 1;
+        self.end += PAGE as u64;
+        self.pages.insert(self.end, page.to_vec());
+        Ok((7, self.end))
+    }
+}
+
+fn part(n: u64, file: u32, r: &mut Random) -> Part {
+    let deletes = r.below(40);
+    Part {
+        file,
+        offset: n << 18,
+        length: 54_272 + r.below(200_000) as u32,
+        checksum: r.next() as u32,
+        first: key(1, n * 10).to_vec(),
+        last: key(1, n * 10 + 9).to_vec(),
+        rows: 300 + r.below(1000),
+        deletes,
+        stretch: r.below(deletes + 1),
+    }
+}
+
+fn table(parts: &[Part], seed: Seed) -> (Table<Memory>, Ref) {
+    let mut table = Table::new(Memory::default());
+    table.seed = seed;
+    let root = table.rewrite(None, &[], parts).unwrap().expect("a root");
+    (table, root)
+}
+
+fn summed(parts: &[Part]) -> Sums {
+    let mut sums = Sums::default();
+    parts.iter().for_each(|p| sums.add(Sums::of(p)));
+    sums
+}
+
+/// Pages a lookup reads, and of them leaves, for keys spread over the table.
+fn lookups(parts: &[Part], seed: Seed) -> Result<(usize, usize), String> {
+    let (mut table, root) = table(parts, seed);
+    let mut r = Random(parts.len() as u64);
+    let (mut most, mut leaves) = (0, 0);
+    for _ in 0..200 {
+        let p = &parts[r.below(parts.len() as u64) as usize];
+        let key = if r.below(2) == 0 { &p.first } else { &p.last };
+        table.pages.reads.clear();
+        let found = table.lookup(root, key).map_err(|e| e.to_string())?;
+        if found.as_ref() != Some(p) {
+            return Err(format!("a lookup of {key:?} finds {found:?}"));
+        }
+        let reads = std::mem::take(&mut table.pages.reads);
+        let leaf = reads
+            .iter()
+            .filter(|at| table.pages.pages[*at][0] == 0)
+            .count();
+        (most, leaves) = (most.max(reads.len()), leaves.max(leaf));
+    }
+    let height = usize::from(table.pages.pages[&root.offset][0]) + 1;
+    if most != height || leaves != 1 {
+        return Err(format!("{} parts: a lookup reads {most} pages, {leaves} of them leaves, in a table {height} pages high", parts.len()));
+    }
+    Ok((most, height))
+}
+
+fn parts(count: u64) -> Vec<Part> {
+    let mut r = Random(count);
+    (0..count).map(|n| part(n, 1, &mut r)).collect()
+}
+
+#[test]
+fn a_lookup_reads_one_page_a_level_and_one_leaf() {
+    for count in [1_000, 100_000] {
+        let (pages, height) = lookups(&parts(count), Seed::None).unwrap();
+        println!(
+            "{count} parts: a lookup reads {pages} pages, one of them a leaf; height {height}"
+        );
+    }
+}
+
+#[test]
+fn seeded_lookup_that_scans_leaves_is_refused() {
+    println!(
+        "ScanLeaves: {}",
+        lookups(&parts(100_000), Seed::ScanLeaves).unwrap_err()
+    );
+}
+
+/// Replaces `k` adjacent parts and counts the pages written against the pages on the
+/// lookup paths of their keys; then checks the table against the list it should hold.
+fn rewrite(count: u64, k: usize, seed: Seed) -> Result<(usize, u128), String> {
+    let mut list = parts(count);
+    let (mut table, root) = table(&list, seed);
+    let mut r = Random(count + 1);
+    let at = r.below(count - k as u64) as usize;
+    let mut paths = BTreeSet::new();
+    for p in &list[at..at + k] {
+        table.pages.reads.clear();
+        table.lookup(root, &p.first).unwrap();
+        paths.extend(table.pages.reads.drain(..));
+    }
+    let remove: Vec<Vec<u8>> = list[at..at + k].iter().map(|p| p.first.clone()).collect();
+    let insert: Vec<Part> = (at..at + k).map(|n| part(n as u64, 2, &mut r)).collect();
+    list.splice(at..at + k, insert.iter().cloned());
+    table.pages.writes = 0;
+    let started = Instant::now();
+    let root = table
+        .rewrite(Some(root), &remove, &insert)
+        .unwrap()
+        .expect("a root");
+    let micros = started.elapsed().as_micros();
+    let written = table.pages.writes;
+    if written > paths.len() {
+        return Err(format!("{count} parts: changing {k} adjacent parts writes {written} pages where their leaves and ancestors are {}", paths.len()));
+    }
+    if table.parts(root).unwrap() != list || table.sums(root).unwrap() != summed(&list) {
+        return Err(format!(
+            "{count} parts: the rewritten table does not list the parts it should"
+        ));
+    }
+    Ok((written, micros))
+}
+
+#[test]
+fn a_rewrite_writes_the_changed_leaves_and_their_ancestors() {
+    for count in [1_000, 100_000] {
+        for k in [1, 4, 40] {
+            let (written, micros) = rewrite(count, k, Seed::None).unwrap();
+            println!("{count} parts: {k} adjacent replaced, {written} pages written, {micros} µs");
+        }
+    }
+}
+
+#[test]
+fn seeded_rewrite_of_the_whole_table_is_refused() {
+    println!(
+        "WholeTable: {}",
+        rewrite(1_000, 4, Seed::WholeTable).unwrap_err()
+    );
+}
+
+#[test]
+fn edits_keep_the_list_and_the_roots_sums() {
+    let mut r = Random(3);
+    let mut list = parts(2_000);
+    let (mut table, mut root) = table(&list, Seed::None);
+    assert_eq!(table.sums(root).unwrap(), summed(&list));
+    for round in 0..200 {
+        let at = r.below(list.len() as u64) as usize;
+        let k = (r.below(30) as usize).min(list.len() - at);
+        let remove: Vec<Vec<u8>> = list[at..at + k].iter().map(|p| p.first.clone()).collect();
+        let fresh = r.below(40) as usize;
+        let base = 10_000 + round * 100;
+        let insert: Vec<Part> = (0..fresh)
+            .map(|n| part(base + n as u64, 3, &mut r))
+            .collect();
+        list.drain(at..at + k);
+        list.extend(insert.iter().cloned());
+        list.sort_by(|a, b| a.first.cmp(&b.first));
+        root = match table.rewrite(Some(root), &remove, &insert).unwrap() {
+            Some(root) => root,
+            None => break,
+        };
+        assert_eq!(table.parts(root).unwrap(), list, "round {round}");
+        assert_eq!(table.sums(root).unwrap(), summed(&list), "round {round}");
+    }
+    let missing = [key(9, 9).to_vec()];
+    assert!(
+        table.rewrite(Some(root), &missing, &[]).is_err(),
+        "a removal naming no part is refused"
+    );
+}
+
+#[test]
+fn torn_and_foreign_pages_are_refused() {
+    let list = parts(1_000);
+    let (mut table, root) = table(&list, Seed::None);
+    let key = &list[500].first;
+    table.pages.reads.clear();
+    table.lookup(root, key).unwrap();
+    let leaf = *table.pages.reads.last().unwrap();
+    let other = *table
+        .pages
+        .pages
+        .keys()
+        .find(|&&at| at != leaf && table.pages.pages[&at][0] == 0)
+        .unwrap();
+    let kept = table.pages.pages[&leaf].clone();
+    table.pages.pages.get_mut(&leaf).unwrap()[PAGE / 2] ^= 1;
+    let torn = table.lookup(root, key).unwrap_err();
+    let foreign = table.pages.pages[&other].clone();
+    table.pages.pages.insert(leaf, foreign);
+    let foreign = table.lookup(root, key).unwrap_err();
+    table.pages.pages.insert(leaf, kept);
+    assert_eq!(table.lookup(root, key).unwrap().as_ref(), Some(&list[500]));
+    println!("torn: {torn}; foreign: {foreign}");
+}
+
+/// Pages appended to a file of the platform's file system and read back by offset.
+struct Disk(std::fs::File, u64);
+
+impl Pages for Disk {
+    fn read(&mut self, at: Ref) -> Result<Vec<u8>, Refusal> {
+        use std::os::unix::fs::FileExt;
+        let mut page = vec![0; PAGE];
+        let read = self.0.read_exact_at(&mut page, at.offset);
+        read.map_err(|_| crate::format::damage("a page could not be read"))?;
+        Ok(page)
+    }
+
+    fn write(&mut self, page: &[u8]) -> Result<(u32, u64), Refusal> {
+        use std::os::unix::fs::FileExt;
+        let wrote = self.0.write_all_at(page, self.1);
+        wrote.map_err(|_| crate::format::damage("a page could not be written"))?;
+        self.1 += PAGE as u64;
+        Ok((1, self.1 - PAGE as u64))
+    }
+}
+
+#[test]
+fn a_table_in_a_real_file_lists_and_finds_its_parts() {
+    let path = std::env::temp_dir().join(format!("exact-store-parts-{}", std::process::id()));
+    let file = std::fs::File::options()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut table = Table::new(Disk(file, 0));
+    let mut list = parts(5_000);
+    let root = table.rewrite(None, &[], &list).unwrap().unwrap();
+    let remove: Vec<Vec<u8>> = list[100..110].iter().map(|p| p.first.clone()).collect();
+    let insert: Vec<Part> = (100..110).map(|n| part(n, 2, &mut Random(n))).collect();
+    list.splice(100..110, insert.iter().cloned());
+    let root = table
+        .rewrite(Some(root), &remove, &insert)
+        .unwrap()
+        .unwrap();
+    assert_eq!(table.parts(root).unwrap(), list);
+    assert_eq!(table.sums(root).unwrap(), summed(&list));
+    for p in list.iter().step_by(97) {
+        assert_eq!(table.lookup(root, &p.last).unwrap().as_ref(), Some(p));
+    }
+    let length = std::fs::metadata(&path).unwrap().len();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(length, table.pages.1, "every page written is appended once");
+}
