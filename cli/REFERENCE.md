@@ -1686,9 +1686,8 @@ exact answer: Answer one outstanding request with a response file or a failure.
 
 Usage: exact answer [host] <ticket> [--body <path>] [--status <integer>] [--failed <string>]
 
-Delivers a reply to the request with the ticket, as one turn: a response whose
-body is the file (status 200 unless given), or a failure that reached no
-server.
+Delivers the response file (HTTP 200 by default) or a failure to the named ticket.
+Reports settlement and any commit refusal.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <ticket>, required. The request's ticket, from `exact requests`.
@@ -1744,7 +1743,7 @@ Its result, when it passes:
     }
   },
   "additionalProperties": false,
-  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "description": "The delivered reply and the work it released and cancelled.",
   "properties": {
     "cancelled": {
       "description": "Tickets the app let go.",
@@ -1756,6 +1755,25 @@ Its result, when it passes:
     "checkpoint": {
       "description": "`<turns>.<digest>`: what `exact reopen` takes.",
       "type": "string"
+    },
+    "commit": {
+      "additionalProperties": false,
+      "description": "The spent reply's commit was refused.",
+      "properties": {
+        "cause": {
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "CommitRefused"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "verdict"
+      ],
+      "type": "object"
     },
     "released": {
       "items": {

@@ -19,10 +19,11 @@
 # A cancelled composition delivers a changed native field in the routed clock fixture.
 # The editor retains the starting control and binding values to settle cancellation
 # after a turn changes the binding (+143 raw and +45 Brotli against main).
-raw = 24351
+# The search resource preserves its original commit refusal after settlement.
+raw = 24368
 # The routed deadline fixture releases failed traversal requests and consumes superseded receipts.
 # A guarded corrective receipt carries pending arrival work through one shared entry. +46 Brotli bytes.
-brotli = 7747
+brotli = 7752
 helper_lines = 4
 helper_raw = 595
 helper_brotli = 352

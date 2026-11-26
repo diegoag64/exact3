@@ -348,3 +348,46 @@ impl Platform for Mono {
         }
     }
 }
+
+#[test]
+fn a_reply_commit_preserves_a_dependent_source_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app.contract");
+    std::fs::write(
+        &app,
+        r#"
+shape Item
+  title: string
+source load() as shape Item
+  url "https://fixture.example/item"
+component App
+  resource item = load() as shape Item else empty(title="Loading")
+  resource audit = check(item.title) when item.title != "Loading" as shape Item
+  view
+    text item.title testId="title"
+"#,
+    )
+    .unwrap();
+    let mut engine = Interim::new(&app, 7).unwrap();
+    engine.open("/").unwrap();
+    let [work] = engine.take_work().try_into().unwrap();
+    let reply = Reply::Response {
+        status: 200,
+        headers: vec![],
+        body: br#"{"title":"Loaded"}"#.to_vec(),
+    };
+    assert_eq!(
+        engine.deliver(&work.capability, reply.clone()),
+        Verdict::CommitRefused
+    );
+    assert_eq!(texts(&mut engine, "title"), ["Loading"]);
+    assert!(engine.take_work().is_empty());
+    let refusal = engine
+        .detail(1)
+        .and_then(|detail| detail.refusal.as_deref());
+    assert!(
+        refusal.is_some_and(|cause| cause.contains("UnknownSource")),
+        "{refusal:?}"
+    );
+    assert_eq!(engine.deliver(&work.capability, reply), Verdict::Consumed);
+}

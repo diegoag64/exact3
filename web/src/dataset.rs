@@ -284,11 +284,11 @@ pub(crate) fn guard_resource_turn(
     js.push_str(include_str!("resource-turn.js"));
     let mark_failed = "resource.pending=false;resource.failed=true;resource.failure=['error',turn.error.message,'']";
     let recover = if infallible_status_recovery(plan) {
-        format!("turn(()=>{{{mark_failed};}});return 'Accepted';")
+        format!("turn(()=>{{{mark_failed};}});")
     } else {
-        format!("{{const fail=()=>{{{mark_failed}}};turn(fail)==='CommitRefused'&&fail()}}return verdict;")
+        format!("const fail=()=>{{{mark_failed}}};turn(fail)==='CommitRefused'&&fail();")
     };
-    let settle = format!("if(!kind)resource.value=value;}});if(result==='CommitRefused'){recover}");
+    let settle = format!("if(!kind)resource.value=value;}});if(result==='CommitRefused'){{{recover}}}return verdict=result;");
     for (anchor, replacement) in [
         (
             "entry.status='Consumed';resource.pending=false;",

@@ -716,6 +716,12 @@ pub const SEEDS: &[(&str, &str, &str, &str)] = &[
         "return verdict='Accepted';}",
     ),
     (
+        "failure settlement reports the original commit as accepted",
+        "mutation-binding-refused",
+        ",verdict=result):",
+        ",verdict='Accepted'):",
+    ),
+    (
         "a refused reply is delivered again and applied",
         "mutation-binding-refused",
         "if(entry.status!=='Pending')return entry.status;",
@@ -759,9 +765,10 @@ pub fn seeded() -> Vec<Json> {
             let mut payload = payloads(std::slice::from_ref(case)).remove(0);
             for build in ["html", "release"] {
                 let page = payload[build].as_str().unwrap();
-                assert!(
-                    page.contains(from),
-                    "{name}: the seed must change the emitted page"
+                assert_eq!(
+                    page.matches(from).count(),
+                    1,
+                    "{name}: the seed must change exactly one place in the emitted {build} page"
                 );
                 payload[build] = page.replace(from, to).into();
             }

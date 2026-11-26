@@ -261,7 +261,7 @@ impl<D: DataSource> Runner<D> {
         let result = if !held {
             self.run_turn(stream, fetch, outcome)
         } else if let Some(next) = behind.next() {
-            self.fulfill_now(stream, next, None)
+            self.fulfill_now(stream, next, None, None)
         } else {
             Ok(None)
         };
@@ -296,7 +296,9 @@ impl<D: DataSource> Runner<D> {
         let (origin, id) = (self.ticket_origin(stream), self.ticket_id(stream));
         let causes = self.ticket_causes(stream);
         self.mapper_turns.landing = true;
-        let result = self.as_invocation_caused(origin, id, causes, |r| r.fulfill_inner(p, outcome));
+        let result = self.as_invocation_caused(origin, id, causes, |r| {
+            r.fulfill_inner(p, outcome, &mut false)
+        });
         self.mapper_turns.landing = false;
         self.conclude(checkpoint, &result);
         self.as_invocation_caused(origin, id, causes, |r| r.arm_then(result.is_ok()));

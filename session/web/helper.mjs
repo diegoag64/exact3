@@ -411,7 +411,8 @@ async function act(record,receipt){
       if(c.owner!==0||c.kind!=='OneShot'||!frame.capabilities.some(k=>k.ticket===c.ticket))verdict??='UnknownCapability';
       if(verdict)return {replied:verdict};
       const r=value.reply,reply=r.Response?{status:r.Response.status,body:Buffer.from(r.Response.body).toString()}:{kind:r.Failed.kind,message:r.Failed.message};
-      return {replied:await evaluate(`${surface}.reply(${c.ticket},${JSON.stringify(reply)})`)};
+      const answered=await evaluate(`${surface}.reply(${c.ticket},${JSON.stringify(reply)})`);
+      return typeof answered==='string'?{replied:answered}:answered;
     }
     case 'revisions': return 'revisions';
     default: throw Error(`Unknown host record ${op}; use the host record interface`);

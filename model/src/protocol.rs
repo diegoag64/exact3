@@ -307,6 +307,11 @@ verdicts! {
 }
 
 impl Verdict {
+    /// Whether a reply was admitted and spent.
+    pub const fn delivered(self) -> bool {
+        matches!(self, Self::Accepted | Self::CommitRefused)
+    }
+
     pub fn fix(self) -> &'static str {
         match self {
             Self::WrongSession => "Use work issued by the current session.",

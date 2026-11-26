@@ -320,7 +320,10 @@ fn relay(
             }
             _ => {}
         }
-        if let Some(ticket) = op.get("answer").map(|a| a["capability"]["ticket"].clone()) {
+        let answer = ["answer", "answer_report"]
+            .into_iter()
+            .find(|key| op.get(key).is_some());
+        if let Some(ticket) = answer.map(|key| op[key]["capability"]["ticket"].clone()) {
             memory.answered.push(ticket);
         }
         opened |= op.get("open").is_some();
@@ -337,15 +340,15 @@ fn relay(
             Some(Answer::Answered(Answered::Node(Some(node)))) => Some(node),
             _ => None,
         };
-        if seed == Seed::LegacyOwnerBeforeAnswer && op.get("answer").is_some() {
+        if let (Seed::LegacyOwnerBeforeAnswer, Some(key)) = (seed, answer) {
             let first = !std::mem::replace(&mut memory_of.lock().unwrap().ran, true);
             if first {
-                let capability = &mut request["op"]["answer"]["capability"];
+                let capability = &mut request["op"][key]["capability"];
                 capability["owner"] = json!(0);
                 capability["generation"] = json!(1);
             }
         }
-        if seed == Seed::RestoreBeforeAnswer && op.get("answer").is_some() {
+        if seed == Seed::RestoreBeforeAnswer && answer.is_some() {
             let checkpoint = {
                 let mut memory = memory_of.lock().unwrap();
                 let first = !std::mem::replace(&mut memory.ran, true);

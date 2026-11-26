@@ -1307,6 +1307,52 @@ fn a_page_color_scheme_change_refreshes_live_drawing_environments() {
 }
 
 #[test]
+fn a_spent_reply_whose_commit_is_refused_retires_the_previous_clock_arm() {
+    let source = r#"shape Item
+  title: string
+source load() as shape Item
+  url "https://fixture.example/item"
+component App
+  resource item = load() as shape Item else empty(title="Loading")
+  resource audit = check(item.title) when item.title != "Loading" as shape Item
+  state count = 0
+  action tick
+    count = count + 1
+  task timer when true
+    after(10, tick)
+  view
+    column
+      canvas surface=rectangle(2) width=20 height=10
+      text item.title
+      text `${count}`
+"#;
+    let mut engine =
+        drawing_source::<CapturedInputs<true, false>>(source, DrawSession::new(7).advance());
+    first(&mut engine, &mut Snapshot::default());
+    let arm = engine.armed_deadline().unwrap();
+    let [work] = engine.take_work().try_into().expect("one HTTP request");
+    let reply = Reply::Response {
+        status: 200,
+        headers: vec![],
+        body: br#"{"title":"Loaded"}"#.to_vec(),
+    };
+    // The reply is spent and its request settles as failed: that settlement is a commit.
+    assert_eq!(
+        engine.deliver(&work.capability, reply),
+        Verdict::CommitRefused
+    );
+    let before = engine.turns(0);
+    let posted = engine.post_deadline(arm, 10.);
+    let verdict = if posted == Verdict::Queued {
+        engine.run()
+    } else {
+        posted
+    };
+    assert_eq!(verdict, Verdict::OwnerGone);
+    assert_eq!(engine.turns(0), before);
+}
+
+#[test]
 fn viewport_scheme_and_accepted_draw_reply_retire_the_previous_clock_arm() {
     let source = r#"shape Preferences
   prefersColorScheme: string

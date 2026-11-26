@@ -45,8 +45,8 @@ beforeAll(async () => {
       } else if (seed === 'omit JSON framing') {
         html = replaceOnce(html, 'bytes+=comma+keyBytes+5+text.length;', 'bytes+=keyBytes+text.length;');
       } else if (seed === 'accept refused recovery') {
-        html = replaceOnce(html, "turn(fail)==='CommitRefused'&&fail()}return verdict;",
-          "turn(fail)==='CommitRefused'&&fail()}return result==='CommitRefused'?'Accepted':verdict;");
+        html = replaceOnce(html, "}return verdict=result;",
+          "}return verdict=result==='CommitRefused'?'Accepted':result;");
       } else if (seed === 'skip aggregate limit') {
         const check = "if(bytes>$dataLimit)throw Error('Authored data attributes exceed the aggregate byte limit');";
         expect(html.split(check)).toHaveLength(2);
@@ -525,6 +525,7 @@ for (const development of modes) {
     if (JSON.stringify(observed) !== JSON.stringify(['refused', 'empty', null])) {
       throw Error(`refused reply left state and data at ${JSON.stringify(observed)}`);
     }
+    expect(await page.verdict()).toBe('CommitRefused');
     pause.resolve(true);
     await delivered(2);
     expect(await page.paused()).toBe('paused');

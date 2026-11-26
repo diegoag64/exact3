@@ -15,7 +15,9 @@ interface = "model/src/protocol.rs"
 # 2,923 -> 2,953 (+30) buys spending a completion whose commit is refused and
 # reporting its cause on the request (LLP 1172.005 E12), with the outcome's text.
 ceiling = 2953
-grow = []
+grow = [
+  [3, "Classify admission and spending on the shared reply verdict."],
+]
 
 [[piece]]
 path = "explore"
@@ -422,6 +424,7 @@ grow = [
   [1, "Remember non-persisted page retirement for standalone resource replies."],
   [10, "Check a standalone development resource reply's mount at admission and drop the standalone release retirement listener."],
   [4, "Share connected-mount admission across both request printers and select it from resource and mutation rows."],
+  [45, "Select the spent reply verdict from the emitted plan rows and carry the original refusal in a resident browser session."],
 ]
 
 [[piece]]
@@ -775,6 +778,7 @@ grow = [
   [4, "Place between-turn replay records in their own module when typing and resize meet at the file cap."],
   [19, "Compare each replayed event's journal disposition before accepting its outcome."],
   [72, "Replay plain hosts on a candidate and install it only after the checkpoint verifies. The resident typing request carries its accepted field policy."],
+  [105, "Report the reply cause from its own turn and compare delivered replies on hosted replay."],
 ]
 # +4 buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -837,6 +841,7 @@ grow = [
   [8, "The verifier seed forwards admission and journal capture through the real interim door."],
   [3, "Forward captured clock replay through the verifier's interim adapter."],
   [1, "Forward the journal admission through the verifier's seed engine."],
+  [7, "Count spent failures and compare replies independently of commit acceptance."],
 ]
 
 [[piece]]
@@ -892,6 +897,7 @@ grow = [
   [3, "Forward the host journal receipt through each launch form."],
   [48, "Report the engine's capture policy and keep secure text out of the carrier's edit replay journal."],
   [63, "Rebuild captured engine files on a replay candidate and use the accepting field's receipt and host journal admission rule."],
+  [17, "Carry the refused commit cause and preserve the verdict on the hosted reply."],
 ]
 # +113: shared launch registry, Send and host-owned design revisions.
 
@@ -1003,6 +1009,7 @@ grow = [
   [29, "Dispatch resident typing through the eligible field once and remove the separate policy query."],
   [220, "Classify held field input at capture, posting and delivery, including observations, key-only receivers and legacy queue edits."],
   [217, "Clear retired observations, compare edits from legacy queue borrows and select field stamp and delivery work only where needed."],
+  [2, "Report the original reply refusal while the runner still settles the failed request."],
   [60, "Keep each dialog presentation's opening revision in a vector searched by node, so a dismissal closes the presentation it was shown."],
   [11, "Queue composition with the captured construction and the displayed field's identity."],
 ]
@@ -1508,6 +1515,7 @@ grow = [
   [355, "Name sent offers, confirm replay handoff, and recover unacknowledged decisions on the accepted publication."],
   [91, "Read the trusted browser input target at capture and carry its journal disposition beside the settled answer."],
   [5, "Classify a trusted input event when beforeinput did not reach the capture listener."],
+  [1, "Forward the browser's typed refusal answer beside the ordinary reply verdict."],
 ]
 # +29: shared launch entry and revisions of the page's held source and design.
 

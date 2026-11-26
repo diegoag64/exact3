@@ -249,8 +249,15 @@ impl Trace {
             };
             // An automatic host advances as the reply lands, as the engine's
             // `deliver` does: a `then` it refuses is the delivery's verdict.
-            match self.runner.fulfill(ticket, outcome) {
-                Ok(_) if self.automatic && self.runner.land_then().error.is_some() => {
+            let mut refusal = None;
+            match self
+                .runner
+                .fulfill_reporting_refusal(ticket, outcome, &mut refusal)
+            {
+                Ok(_)
+                    if (self.automatic && self.runner.land_then().error.is_some())
+                        || refusal.is_some() =>
+                {
                     "CommitRefused"
                 }
                 Ok(_) => "Accepted",

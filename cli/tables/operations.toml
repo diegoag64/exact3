@@ -814,9 +814,8 @@ output = '''
 verb = "answer"
 summary = "Answer one outstanding request with a response file or a failure."
 description = """
-Delivers a reply to the request with the ticket, as one turn: a response whose
-body is the file (status 200 unless given), or a failure that reached no
-server."""
+Delivers the response file (HTTP 200 by default) or a failure to the named ticket.
+Reports settlement and any commit refusal."""
 handler = "exact_session::cli::answer"
 hosts = ["web", "ios"]
 engine = true
@@ -834,14 +833,24 @@ refused = '{ "type": "object", "description": "Refused once the session answered
 output = '''
 {
   "type": "object",
-  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "description": "The delivered reply and the work it released and cancelled.",
   "additionalProperties": false,
   "required": ["checkpoint", "url", "released", "cancelled"],
   "properties": {
     "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
     "url": { "type": "string" },
     "released": { "type": "array", "items": { "$ref": "#/$defs/released_request" } },
-    "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." }
+    "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." },
+    "commit": {
+      "type": "object",
+      "description": "The spent reply's commit was refused.",
+      "additionalProperties": false,
+      "required": ["verdict"],
+      "properties": {
+        "verdict": { "type": "string", "enum": ["CommitRefused"] },
+        "cause": { "type": "string" }
+      }
+    }
   },
   "$defs": {
     "released_request": {

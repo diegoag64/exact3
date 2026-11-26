@@ -14,7 +14,8 @@
 # Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
 # Resource and mutation recovery restore the prepared state on refusal.
 # The match stages checked values before write validation. The input door delivers native selection edits.
-raw = 31103
-brotli = 7201
-script = 28002
-script_brotli = 6756
+# Failure settlement returns the reply's original verdict.
+raw = 31120
+brotli = 7207
+script = 28019
+script_brotli = 6768

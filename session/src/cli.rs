@@ -7,7 +7,9 @@
 use crate::api::{Answer, Code, Op, Range, Refused, Until};
 use crate::client::Client;
 use exact_diag::{ids, Applicability, Diagnostic, Fix, Id};
-use exact_engine_api::{Answered, CapabilityInfo, Event, Question, Reply, Verdict, Work};
+use exact_engine_api::{
+    Answered, CapabilityInfo, Cause, Event, Question, Reply, Ticket, Verdict, Work,
+};
 use exact_op::{Outcome, Request};
 use exact_session_host::{Answered as Hosted, Record, StyleChange, Through};
 use serde_json::{json, Value};
@@ -295,6 +297,7 @@ fn step(client: &Client, host: &str, record: Record) -> Done {
         .collect();
     let mut position = None;
     let mut now_ms = None;
+    let mut commit_refusal = None;
     let reply_ticket = match &record {
         Record::Reply { capability, .. } => Some(capability.ticket),
         _ => None,
@@ -319,8 +322,14 @@ fn step(client: &Client, host: &str, record: Record) -> Done {
         Hosted::Replied(Verdict::OwnerGone) if reply_ticket.is_some() => {
             return Err(reply_owner_refused(reply_ticket.unwrap(), Some(host)));
         }
-        Hosted::Replied(v) if v != Verdict::Accepted => {
-            return Err(engine_refused("the answer", v))
+        Hosted::Replied(v) if !v.delivered() => return Err(engine_refused("the answer", v)),
+        Hosted::Replied(Verdict::CommitRefused) => {
+            commit_refusal = Some(None);
+            None
+        }
+        Hosted::ReplyCommitRefused { cause } => {
+            commit_refusal = Some(Some(cause));
+            None
         }
         _ => None,
     };
@@ -334,6 +343,9 @@ fn step(client: &Client, host: &str, record: Record) -> Done {
         return Err(internal("the host answered another kind"));
     };
     let mut done = settled(client, url, released, cancelled);
+    if let Some(cause) = commit_refusal {
+        report_commit_refusal(&mut done, cause.as_deref());
+    }
     if let Some(p) = position {
         done.result["position"] = json!(p);
     }
@@ -394,10 +406,14 @@ fn verdict(client: &Client, op: Op) -> Result<Verdict, Diagnostic> {
     ask(client, op, pick!(Answer::Verdict, v => v))
 }
 
-/// What the turns since `from` released and cancelled; a refused turn is a finding.
-fn settle(client: &Client, from: u64) -> Done {
+/// What the turns since `from` released and cancelled.
+fn settle(client: &Client, from: u64, delivered_reply: Option<Ticket>) -> Done {
     let turns = ask(client, Op::Turns(from), pick!(Answer::Turns, t => t))?;
-    if let Some(t) = turns.iter().find(|t| t.verdict != Verdict::Accepted) {
+    if let Some(t) = turns.iter().find(|t| {
+        t.verdict != Verdict::Accepted
+            && !(matches!(t.cause, Cause::Deliver(ticket) if delivered_reply == Some(ticket))
+                && t.verdict.delivered())
+    }) {
         // The record names the cause: the source of a call whose answer was refused.
         let all = ask(
             client,
@@ -418,6 +434,16 @@ fn settle(client: &Client, from: u64) -> Done {
     let cancelled: Vec<u64> = turns.iter().flat_map(|t| t.cancelled.clone()).collect();
     let url = turns.last().map(|t| t.url.clone()).unwrap_or_default();
     Ok(settled(client, url, released, cancelled))
+}
+
+fn report_commit_refusal(outcome: &mut Outcome, cause: Option<&str>) {
+    outcome.result["commit"] = json!({ "verdict": Verdict::CommitRefused });
+    outcome.text.push_str("Commit refused");
+    if let Some(cause) = cause {
+        outcome.result["commit"]["cause"] = json!(cause);
+        outcome.text.push_str(&format!(". {cause}"));
+    }
+    outcome.text.push('\n');
 }
 
 fn settled(client: &Client, url: String, released: Vec<Value>, cancelled: Vec<u64>) -> Outcome {
@@ -448,7 +474,7 @@ fn input(client: &Client, event: Event) -> Done {
     if turns(client)? == from {
         return Err(engine_refused("the input", verdict));
     }
-    settle(client, from)
+    settle(client, from, None)
 }
 
 fn target(request: &Request) -> &str {
@@ -473,7 +499,7 @@ pub fn open(request: &Request) -> Outcome {
             return wait_handle(client, info.handle, crate::api::LONGEST_WAIT_MS);
         }
         match ask(client, Op::Open(url), pick!(Answer::Opened, o => o))? {
-            Ok(_) => settle(client, from),
+            Ok(_) => settle(client, from, None),
             Err(r) => Err(unrouted(r)),
         }
     })
@@ -726,8 +752,19 @@ pub fn answer(request: &Request) -> Outcome {
             return step(client, host, Record::Reply { capability, reply });
         }
         let ticket = capability.ticket;
-        match verdict(client, Op::Answer { capability, reply })? {
-            Verdict::Accepted => settle(client, from),
+        let delivery = ask(
+            client,
+            Op::AnswerReport { capability, reply },
+            pick!(Answer::DeliveryReport, report => report),
+        )?;
+        match delivery.verdict {
+            v if v.delivered() => {
+                let mut outcome = settle(client, from, Some(ticket))?;
+                if v == Verdict::CommitRefused {
+                    report_commit_refusal(&mut outcome, delivery.refusal.as_deref());
+                }
+                Ok(outcome)
+            }
             Verdict::StaleGeneration => Err(record(
                 ids::SESSION_STALE_GENERATION,
                 format!("answering {ticket}: the session abandoned this release by restoring a checkpoint"),

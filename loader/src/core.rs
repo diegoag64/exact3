@@ -212,10 +212,10 @@ impl<C: Clone + std::fmt::Debug> State<C> {
                 }
                 if let Some(f) = self.flights.remove(&id) {
                     #[cfg(test)]
-                    if self.seed == Some(Seed::StoreOnlyAccepted) {
+                    if self.seed == Some(Seed::StoreOnlyDelivered) {
                         let verdict =
                             engine.deliver(&f.capability, f.answer.as_ref().unwrap().0.clone());
-                        if verdict == Verdict::Accepted {
+                        if verdict.delivered() {
                             self.remember(&f);
                         }
                         f.exchange.life.borrow_mut().verdict = Verdict::Consumed;

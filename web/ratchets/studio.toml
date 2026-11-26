@@ -15,7 +15,8 @@
 # The shorter script saves 81 raw bytes and costs 19 Brotli bytes.
 # Native cancellation delivers a selection edit. Page and script each add 37 raw bytes.
 # The native editor remembers its starting field and binding to retain a newer commit on cancellation.
-raw = 33555
-brotli = 7723
-script = 32378
+# The board resource and mutation replies preserve the original commit refusal after settlement.
+raw = 33572
+brotli = 7738
+script = 32395
 script_brotli = 7462

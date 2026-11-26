@@ -6,4 +6,6 @@ gate = true
 
 package = "exact-session-host-interim"
 
+paths = ["session/tests/refused-reply.contract"]
+
 reason = "The interim host's package suite blocks changes to its declared inputs; the conformance check exercises it."

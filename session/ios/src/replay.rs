@@ -59,7 +59,7 @@ enum Outcome {
     Scroll(ScrollPosition, Through),
     Clock(f64),
     Cancelled(Vec<Ticket>),
-    Reply,
+    Reply(Verdict),
     #[cfg(test)]
     Build,
 }
@@ -80,7 +80,7 @@ impl Outcome {
             }
             (Record::Clock { .. }, Answered::Clocked { now_ms }) => Self::Clock(*now_ms),
             (Record::Cancelled, Answered::Cancelled(tickets)) => Self::Cancelled(tickets.clone()),
-            (Record::Reply { .. }, Answered::Replied(_)) => Self::Reply,
+            (Record::Reply { .. }, answer) => Self::Reply(answer.reply_verdict()?),
             _ => return None,
         })
     }

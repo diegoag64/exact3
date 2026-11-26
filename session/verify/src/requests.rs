@@ -3,7 +3,7 @@ use crate::api::{Claim, Evidence, Fact};
 use crate::failure_replay::Candidate;
 use crate::world::{Released, World};
 use crate::{facts, walk, Seed};
-use exact_engine_api::{CallFailureKind, Engine, FailureKind, Verdict, Work};
+use exact_engine_api::{CallFailureKind, Cause, Engine, FailureKind, Ticket, Turn, Verdict, Work};
 use exact_session::test_driver::Failure;
 use exact_session::{Carries, Carrying, Provenance, Resolved};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -18,6 +18,19 @@ const FAILURES: [FailureKind; 5] = [
     FailureKind::Status,
     FailureKind::Decode,
 ];
+
+pub(crate) fn refused_after_delivery(turn: &Turn, ticket: Ticket) -> bool {
+    turn.verdict != Verdict::Accepted
+        && !(matches!(turn.cause, Cause::Deliver(delivered) if delivered == ticket)
+            && turn.verdict.delivered())
+}
+
+/// A refused turn other than a reply the door spent. A spent reply settled its request as
+/// failed, which is part of a session's history whichever request a witness is about.
+pub(crate) fn refused_unspent(turn: &Turn) -> bool {
+    turn.verdict != Verdict::Accepted
+        && !(matches!(turn.cause, Cause::Deliver(_)) && turn.verdict.delivered())
+}
 
 #[derive(Default)]
 pub struct Checks {
@@ -94,8 +107,8 @@ impl Checks {
                         fork.deliver(&work.capability, Failure::Fetch(kind).reply(&work.url));
                     replayed.latest.clear();
                     world.settle(&mut fork, &mut replayed)?;
-                    if verdict != Verdict::Accepted
-                        || fork.turns(before).iter().any(|t| t.verdict != Verdict::Accepted)
+                    if !verdict.delivered()
+                        || fork.turns(before).iter().any(|t| refused_after_delivery(t, *ticket))
                     {
                         return Err(format!(
                             "failure delivery or a consequent turn was refused ({verdict:?})"

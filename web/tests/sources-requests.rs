@@ -430,11 +430,11 @@ fn seeded_requests_scalar_failed_turn_is_spent_once() {
     let seen = page_input(&input(&broken));
     assert_eq!(seen["scans"], 2);
     assert_eq!(seen["frames"][1]["failure"], "source scheduling failed");
-    let retry = "result==='CommitRefused'?failedTurn(apply)";
+    let retry = "?(failedTurn(apply)";
     assert_eq!(broken.matches(retry).count(), 1);
     let seen = page_input(&input(&broken.replace(
         retry,
-        "result==='CommitRefused'?turn(apply({failure:['error',turn.error.message,'']}))",
+        "?(turn(apply({failure:['error',turn.error.message,'']}))",
     )));
     assert_eq!(seen["scans"], 3);
 }

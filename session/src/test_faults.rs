@@ -207,7 +207,7 @@ impl Table {
         true
     }
 
-    /// Deliver once through the supplied door. A refusal leaves the fault armed.
+    /// Deliver once through the supplied door. A refusal at admission leaves the fault armed.
     pub fn deliver(
         &mut self,
         name: &str,

@@ -8,6 +8,7 @@
 use crate::api::{self, Answer, Code, Mount, Op, Refused, Revisions, Until};
 use crate::Carries;
 mod between;
+mod replies;
 #[path = "selection.rs"]
 mod selection;
 use between::Between;
@@ -441,16 +442,12 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 Err(verdict) => Answer::Verdict(verdict),
             },
             Op::Answer { capability, reply } => {
-                let verdict = match self.authorize(&capability) {
-                    Ok(held) => self.land(capability.ticket, held.clone(), reply),
-                    Err(verdict) => {
-                        if verdict == Verdict::OwnerGone && capability.owner == 0 {
-                            self.offer_current(&capability);
-                        }
-                        verdict
-                    }
-                };
-                return Ok(Answer::Verdict(verdict));
+                return Ok(Answer::Verdict(self.answer(capability, reply)));
+            }
+            Op::AnswerReport { capability, reply } => {
+                return Ok(Answer::DeliveryReport(
+                    self.answer_report(capability, reply),
+                ));
             }
             Op::TakeWork => Answer::Work(self.take_work()),
             Op::TakeCancelled => Answer::Tickets(std::mem::take(&mut self.cancelled)),
@@ -650,21 +647,6 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         work
     }
 
-    fn land(&mut self, ticket: Ticket, held: E::Capability, reply: Reply) -> Verdict {
-        let mut saved = None;
-        let landed = self
-            .engine
-            .deliver_recorded(&held, reply, |reply| saved = Some(reply.clone()));
-        match landed {
-            Err(refused) => refused,
-            Ok(verdict) => {
-                self.books.outstanding.remove(&ticket);
-                self.absorb(Some(saved.expect("admitted reply has no journal record")));
-                verdict
-            }
-        }
-    }
-
     /// Journal the turns the last request caused, and take the work they released.
     fn absorb(&mut self, mut reply: Option<Reply>) {
         let turns = self.engine.turns(self.turns());
@@ -785,19 +767,6 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         self.books.outstanding.contains(&ticket)
     }
 
-    pub fn test_delivery(&mut self, ticket: Ticket, reply: Reply) -> Result<Seen, String> {
-        let work = self.books.held[&ticket].1.clone();
-        let answer = self
-            .handle(Op::Answer {
-                capability: work.capability.clone(),
-                reply,
-            })
-            .map_err(|refusal| refusal.message)?;
-        match answer {
-            Answer::Verdict(Verdict::Accepted) => Ok(work),
-            other => Err(format!("the door refused the test failure: {other:?}")),
-        }
-    }
     /// Every call released, by ticket, with how it settled, read from the journal.
     fn calls(&self) -> Vec<api::Called> {
         if !self.books.held.keys().any(|t| self.books.is_call(t)) {

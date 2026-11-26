@@ -16,5 +16,5 @@
     input:hostInput,requests:work.flatMap(w=>{const e=book.get(capabilities.find(c=>c.ticket===w.ticket));return e.status==='Pending'?[{...w,target:e.resource===undefined?hostTargets[1][e.mutation]:hostTargets[0][e.resource]}]:[];}),
     capabilities,cancelled:cancelled.slice()}),
   cancelled:()=>cancelled.splice(0),
-  reply:(ticket,reply)=>complete(capabilities.find(c=>c.ticket===ticket),reply)
+  reply:/*reply.host*/
 };

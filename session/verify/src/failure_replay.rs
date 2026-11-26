@@ -1,7 +1,7 @@
 //! Admission of a failure witness through the authored test driver.
 use crate::api::{Counterexample, Replayed};
 use crate::{facts, replay, walk};
-use exact_engine_api::{Call, CapabilityInfo, Verdict, Work};
+use exact_engine_api::{Call, CapabilityInfo, Work};
 use exact_session::api::{Answer, Op, Range};
 use exact_session::test_driver::{self, Failure};
 use exact_session::Carrying;
@@ -93,7 +93,7 @@ impl Candidate {
             let Answer::Turns(turns) = client.call(Op::Turns(0)).map_err(|r| r.message)? else {
                 return Err("the session did not return its turns".into());
             };
-            if turns.iter().any(|turn| turn.verdict != Verdict::Accepted) {
+            if turns.iter().any(crate::requests::refused_unspent) {
                 return Err("the failure test had a refused turn".into());
             }
             let observed = replay::observe(client, ctx.router)?;

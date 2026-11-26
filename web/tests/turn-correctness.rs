@@ -584,16 +584,16 @@ fn covered_members_fixture_publishes() {
                 false,
             );
         }
-        // Brotli document ceilings for each selected route runtime, including mount admission.
+        // Brotli document ceilings include mount admission and refusal settlement.
         for (name, source, release, dev) in [
             ("member-shared", shared, 12584, 20450),
-            ("member-shared-window", &shared_window, 14538, 22713),
+            ("member-shared-window", &shared_window, 14561, 22713),
             ("member-shared-scroller", &shared_scroller, 13598, 21433), // Task placement adds 12 Brotli bytes.
-            ("member-shared-equal", &shared_equal, 12578, 20484),
+            ("member-shared-equal", &shared_equal, 12591, 20484),
             (
                 "member-routed",
                 include_str!("fixtures/covered-routed.contract"),
-                12679, // Visit slots retain their accepted values and roll back edited cells.
+                12686, // Visit slots retain their accepted values and roll back edited cells.
                 20598,
             ),
             ("member-selector-3", &small_selector, 10367, 17753),

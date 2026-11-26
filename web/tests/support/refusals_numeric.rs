@@ -215,11 +215,7 @@ pub fn check(case: &Case, frames: &[Json]) {
         2
     };
     let refused = ["write", "derive", "key", "argument"].contains(&destination);
-    let verdict = if refused && (!reply || continuation) {
-        "CommitRefused"
-    } else {
-        "Accepted"
-    };
+    let verdict = if refused { "CommitRefused" } else { "Accepted" };
     assert_eq!(
         frames[index]["verdict"], verdict,
         "{} must exercise {destination}",

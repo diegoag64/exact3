@@ -10,4 +10,6 @@ gate = false
 
 package = "exact-session-verify"
 
+paths = ["session/tests/refused-reply.contract"]
+
 reason = "The routed fixture's walk at the default bound (seconds in a debug build) and to depth 12 on the engine a device host builds, Caltrain through the carrier `exact-session` builds from its data crate, and a release `exact-session` (built here) naming a seeded panic in its walk and answering on."

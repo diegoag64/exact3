@@ -471,7 +471,7 @@ impl Ios {
             if let (Verdict::Accepted, Some(probe)) = (verdict, &carrier.idle) {
                 let _ = probe.presented.send(self.at);
             }
-            if matches!(verdict, Verdict::Accepted | Verdict::CommitRefused) {
+            if verdict.delivered() {
                 self.journal
                     .push(replay::Entry::AppCall(call.clone(), reply.clone(), verdict));
                 carrier.next_answer += 1;

@@ -200,7 +200,7 @@ impl Checks {
             self.arrivals += 1;
         }
         let verdict = engine.deliver(&capability, packet);
-        if live {
+        if live && verdict.delivered() {
             let completed = work
                 .pending
                 .remove(&ticket)
@@ -215,7 +215,7 @@ impl Checks {
                 .turns(before_turns)
                 .into_iter()
                 .any(|t| !t.writes.is_empty() || !t.released.is_empty() || !t.cancelled.is_empty());
-            if verdict == Verdict::Accepted || effects || after.key != before.key {
+            if verdict.delivered() || effects || after.key != before.key {
                 let kind = if redirect.is_some() { "duplicate" } else { "retired" };
                 return Err(Fault::Landed(format!(
                     "{kind} reply changed the state for ticket {ticket} ({verdict:?})"
@@ -224,7 +224,7 @@ impl Checks {
             if !retired || !retired_verdict(verdict) {
                 return Err(Fault::Gap(format!("ticket {ticket} settled with {verdict:?}")));
             }
-        } else if verdict != Verdict::Accepted {
+        } else if !verdict.delivered() {
             return Err(Fault::Gap(format!(
                 "the first delivery of ticket {ticket} was {verdict:?}"
             )));
@@ -400,11 +400,11 @@ impl Restart {
             let result = call(Op::Answer { capability: older.capability, reply })?;
             let after = screen();
             let changed = match (result, before, after) {
-                (Answer::Verdict(Verdict::Accepted), Ok(before), Ok(after)) if before != after => Some(format!(
+                (Answer::Verdict(verdict), Ok(before), Ok(after)) if verdict.delivered() && before != after => Some(format!(
                     "a retired reply changed the visible state after restore from {} to {}: {:?} became {:?}",
                     self.older, self.newer, before, after,
                 )),
-                (Answer::Verdict(Verdict::Accepted), _, _) => Some(format!("the session accepted a retired reply for {} after it restored and opened {}", self.target, self.newer)),
+                (Answer::Verdict(verdict), _, _) if verdict.delivered() => Some(format!("the session accepted a retired reply for {} after it restored and opened {}", self.target, self.newer)),
                 (Answer::Verdict(Verdict::StaleGeneration), Ok(before), Ok(after)) if before == after => None,
                 (result, _, _) => return Err(format!("the restore replay did not settle as an unchanged refusal: {result:?}")),
             };

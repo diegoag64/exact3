@@ -410,3 +410,37 @@ fn an_absent_style_property_has_an_empty_expected_spelling() {
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     assert_eq!(run(&["close"])["verdict"], "pass");
 }
+
+#[test]
+fn answer_reports_a_spent_commit_refusal_as_settled() {
+    let scratch = Scratch::new("refused-reply-cli");
+    let app = scratch.0.join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        include_str!("refused-reply.contract"),
+    )
+    .unwrap();
+    let dir = exact_session::default_dir(&app).unwrap();
+    let make = exact_session::interim_for(&app, &dir);
+    exact_session::start_for(Some(&app), &dir, make, Default::default()).unwrap();
+    let opened = exact(&app, &["open", "/"]).unwrap();
+    assert_eq!(opened["verdict"], "pass", "{opened}");
+    let answer = exact(&app, &["answer", "1", "--failed", "network failed"]).unwrap();
+    let requests = exact(&app, &["requests"]).unwrap();
+    exact_session::close(&dir).unwrap();
+
+    assert_eq!(answer["verdict"], "pass", "{answer}");
+    assert_eq!(answer["result"]["commit"]["verdict"], "CommitRefused");
+    assert!(
+        answer["result"]["commit"]["cause"]
+            .as_str()
+            .is_some_and(|cause| cause.contains("NonFiniteValue")),
+        "{answer}"
+    );
+    assert_eq!(
+        requests["result"]["outstanding"],
+        serde_json::json!([]),
+        "{requests}"
+    );
+}

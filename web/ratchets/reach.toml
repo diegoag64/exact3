@@ -8,7 +8,8 @@
 # Failed-source projection restores the accepted state when preparation refuses.
 # Mounted row content publishes in the accepted event task.
 # A key change also places the accepted mounted band in that task.
-raw = 26122
-brotli = 7775
-script = 25517
-script_brotli = 7617
+# The page resource preserves its original commit refusal after settlement.
+raw = 26139
+brotli = 7777
+script = 25534
+script_brotli = 7624

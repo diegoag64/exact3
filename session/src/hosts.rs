@@ -1180,7 +1180,7 @@ impl Running {
             | Record::Scroll { .. }
             | Record::Clock { .. } => held.event(Sent::Record(record)),
             Record::Reply { capability, reply } => match held.release_position(&capability) {
-                Some(n) => held.event(Sent::Reply(n, reply)),
+                Some(n) => held.reply(n, reply),
                 None => Ok(held.send(Record::Reply { capability, reply })),
             },
             Record::Texts(id) => {

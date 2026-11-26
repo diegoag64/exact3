@@ -256,6 +256,7 @@ fn secure_platform_reply_cells() {
             | Answered::Requests(_)
             | Answered::Cancelled(_)
             | Answered::Replied(_)
+            | Answered::ReplyCommitRefused { .. }
             | Answered::Inspected { .. }
             | Answered::PublishedSite { .. }
             | Answered::SelectionRead(_)

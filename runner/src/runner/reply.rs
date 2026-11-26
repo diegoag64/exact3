@@ -53,10 +53,30 @@ impl<D: DataSource> Runner<D> {
         outcome: Outcome,
         timing: Option<crate::CompletionTiming>,
     ) -> Result<Option<CommitReceipt>, RunnerError> {
+        self.fulfill_reported(ticket, outcome, timing, None)
+    }
+
+    /// Fulfill a reply and retain its original refusal if a separate commit settles the failure.
+    pub fn fulfill_reporting_refusal(
+        &mut self,
+        ticket: u64,
+        outcome: Outcome,
+        refusal: &mut Option<RunnerError>,
+    ) -> Result<Option<CommitReceipt>, RunnerError> {
+        self.fulfill_reported(ticket, outcome, None, Some(refusal))
+    }
+
+    fn fulfill_reported(
+        &mut self,
+        ticket: u64,
+        outcome: Outcome,
+        timing: Option<crate::CompletionTiming>,
+        refusal: Option<&mut Option<RunnerError>>,
+    ) -> Result<Option<CommitReceipt>, RunnerError> {
         // A let-go request's reply: it has ended, and an abort names it no more.
         self.retired_fetches.retain(|r| r.1 != ticket);
         let answering = std::mem::replace(&mut self.churn.answering, true);
-        let out = self.arrived(|r| r.fulfill_now(ticket, outcome, timing));
+        let out = self.arrived(|r| r.fulfill_now(ticket, outcome, timing, refusal));
         self.churn.answering = answering;
         out
     }
@@ -66,6 +86,7 @@ impl<D: DataSource> Runner<D> {
         ticket: u64,
         outcome: Outcome,
         timing: Option<crate::CompletionTiming>,
+        refusal: Option<&mut Option<RunnerError>>,
     ) -> Result<Option<CommitReceipt>, RunnerError> {
         self.hear_aborted();
         if let Some(message) = self.failed_tickets.remove(&ticket) {
@@ -151,7 +172,10 @@ impl<D: DataSource> Runner<D> {
         // D12), with every cause the request has (LLP 1133.035 D16 item 6).
         let (origin, id) = (self.ticket_origin(ticket), self.ticket_id(ticket));
         let causes = self.ticket_causes(ticket);
-        let result = self.as_invocation_caused(origin, id, causes, |r| r.fulfill_inner(p, outcome));
+        let mut attempted_commit = false;
+        let result = self.as_invocation_caused(origin, id, causes, |r| {
+            r.fulfill_inner(p, outcome, &mut attempted_commit)
+        });
         self.conclude(checkpoint, &result);
         // Its `then` is armed under the same origin, invocation and causes.
         self.as_invocation_caused(origin, id, causes, |r| r.arm_then(result.is_ok()));
@@ -160,7 +184,7 @@ impl<D: DataSource> Runner<D> {
         if let (Some(handles), Err(_)) = (handles, &result) {
             self.dispose(handles, "its commit was refused");
         }
-        if let Err(e) = &result {
+        if let Err(e) = result {
             // A one-shot reply is spent whatever refused its commit: the host
             // delivers it once, so left in flight by the rollback it would be
             // pending forever (a mutation's write shown, a resource's
@@ -172,15 +196,17 @@ impl<D: DataSource> Runner<D> {
             // whose earlier turns may have written.
             if self.holds(ticket) {
                 // Its own turn over its budget: asked again (`overrun.rs`).
-                if self.hold_overrun_reply(ticket, target, e) {
+                if self.hold_overrun_reply(ticket, target, &e) {
                     return Ok(None);
                 }
-                return self.release_failed_as_asked(
-                    ticket,
-                    target,
-                    crate::failure::Failure::of(e),
-                );
+                let failure = crate::failure::Failure::of(&e);
+                // A reply that could not be parsed has only the failure settlement's commit.
+                if let Some(refusal) = refusal.filter(|_| attempted_commit) {
+                    *refusal = Some(e);
+                }
+                return self.release_failed_as_asked(ticket, target, failure);
             }
+            return Err(e);
         }
         result.map(Some)
     }
@@ -222,7 +248,9 @@ impl<D: DataSource> Runner<D> {
         // tool's, frame after frame.
         let (origin, id) = (self.ticket_origin(ticket), self.ticket_id(ticket));
         let causes = self.ticket_causes(ticket);
-        let result = self.as_invocation_caused(origin, id, causes, |r| r.fulfill_inner(p, outcome));
+        let result = self.as_invocation_caused(origin, id, causes, |r| {
+            r.fulfill_inner(p, outcome, &mut false)
+        });
         // What the mapper staged answering this frame (LLP 1016.000 D7):
         // addressed for the commit, or left staged by a frame that failed.
         // The commit's answers may have sent too; their batches are not the mapper's.
@@ -258,6 +286,7 @@ impl<D: DataSource> Runner<D> {
         &mut self,
         p: PendingReq,
         outcome: Outcome,
+        attempted_commit: &mut bool,
     ) -> Result<CommitReceipt, RunnerError> {
         let name = self.target_name(p.target);
         let turn = std::mem::take(&mut self.mapper_turns.landing);
@@ -365,6 +394,7 @@ impl<D: DataSource> Runner<D> {
                 self.count_stream_messages(p.ticket, messages);
             }
             self.continue_answer(&p);
+            *attempted_commit = true;
             return self.update();
         };
         let value = match parsed {
@@ -383,6 +413,7 @@ impl<D: DataSource> Runner<D> {
                     self.count_stream_messages(p.ticket, messages);
                 }
                 self.mapper_turn(p.ticket, request);
+                *attempted_commit = true;
                 return self.update();
             }
             Answer::Later(request) if message && !request.stream => {
@@ -438,6 +469,7 @@ impl<D: DataSource> Runner<D> {
                             .continue_at(p.ticket, next, p.sent || !failed_end);
                     }
                 }
+                *attempted_commit = true;
                 return self.update();
             }
         };
@@ -462,6 +494,7 @@ impl<D: DataSource> Runner<D> {
             self.count_stream_messages(p.ticket, messages);
             self.sync_pending_flags();
         }
+        *attempted_commit = true;
         match p.target {
             Target::Resource(i) => {
                 let shown = self.resources[i].state.take();

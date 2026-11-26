@@ -205,11 +205,9 @@ fn seeded_short_resource_recovery_leaves_the_reply_pending() {
         .unwrap();
     let mut payloads = refusals::payloads(std::slice::from_ref(case));
     let release = payloads[0]["release"].as_str().unwrap();
-    let anchor = "turn(fail)==='CommitRefused'&&fail()}return verdict;";
+    let anchor = "turn(fail)==='CommitRefused'&&fail();";
     assert_eq!(release.matches(anchor).count(), 1);
-    payloads[0]["release"] = release
-        .replace(anchor, "turn(fail)}return 'Accepted';")
-        .into();
+    payloads[0]["release"] = release.replace(anchor, "turn(fail);").into();
 
     let record = refusals::hostless(&payloads);
     assert!(

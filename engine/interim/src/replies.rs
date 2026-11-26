@@ -204,16 +204,21 @@ impl<S: Answering> Interim<S> {
                 }
             };
             // `land_then` advances the runner: it is called once, as before.
-            match runner.fulfill(ticket, outcome) {
-                Ok(landed) => match (runner.land_then().error, landed) {
+            let mut refusal = None;
+            let result = runner.fulfill_reporting_refusal(ticket, outcome, &mut refusal);
+            let settled = refusal.is_some();
+            match result {
+                Ok(landed) => match (refusal.or(runner.land_then().error), landed) {
                     (Some(e), _) => {
                         me.at.refusal = Some(format!("{e:?}"));
+                        // The failure settlement committed, so an arm from before it is stale.
+                        me.retire_after_commit(settled);
                         Verdict::CommitRefused
                     }
                     (None, None) => Verdict::Cancelled,
                     (None, Some(_)) => Verdict::Accepted,
                 },
-                result => committed(&mut me.at.refusal, result),
+                result => committed(&mut me.at.refusal, refusal.map_or(result, Err)),
             }
         })
     }

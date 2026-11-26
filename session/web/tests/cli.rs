@@ -79,6 +79,40 @@ fn released(resources: &Value) {
             .is_ok()
     );
 }
+
+#[test]
+fn hosted_answer_reports_the_spent_reply_cause() {
+    let app = tempfile::Builder::new()
+        .prefix("exwr-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"name":"Reply fixture","app":{"id":"org.exact.fixture.reply","name":"Reply fixture"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        include_str!("../../tests/refused-reply.contract"),
+    )
+    .unwrap();
+    let dir = exact_session::default_dir(app.path()).unwrap();
+    let _cleanup = Cleanup(vec![dir]);
+    let run = |words: &[&str]| exact(app.path(), words).unwrap();
+    let opened = run(&["open", "web", "/"]);
+    assert_eq!(opened["result"]["released"][0]["ticket"], 1, "{opened}");
+    let answered = run(&["answer", "web", "1", "--failed", "network failed"]);
+    assert_eq!(answered["verdict"], "pass", "{answered}");
+    let commit = &answered["result"]["commit"];
+    assert_eq!(commit["verdict"], "CommitRefused", "{answered}");
+    assert_eq!(
+        commit["cause"], "NonFiniteValue { name: \"score\" }",
+        "{answered}"
+    );
+    let requests = run(&["requests", "web"]);
+    assert_eq!(requests["result"]["outstanding"], serde_json::json!([]));
+}
+
 #[test]
 fn notes_cli_web() {
     assert!(Command::new(env!("CARGO"))

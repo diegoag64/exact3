@@ -190,6 +190,93 @@ fn a_trapped_press_returns_the_engines_commit_refusal() {
 }
 
 #[test]
+fn trapped_replies_report_the_models_commit_verdict() {
+    check_trapped_replies(|verdict| verdict).unwrap();
+}
+
+#[test]
+fn seeded_trapped_replies_reporting_acceptance_are_refused() {
+    use exact_model::Verdict;
+
+    let differences = check_trapped_replies(|verdict| match verdict {
+        Verdict::CommitRefused => Verdict::Accepted,
+        other => other,
+    })
+    .unwrap_err();
+    assert_eq!(differences.len(), 21, "{differences:?}");
+    assert!(
+        differences
+            .iter()
+            .all(|difference| difference.ends_with("expected CommitRefused, got Accepted"))
+    );
+}
+
+fn check_trapped_replies(
+    reported: impl Fn(exact_model::Verdict) -> exact_model::Verdict,
+) -> Result<(), Vec<String>> {
+    use exact_model::{Answer, Completion, Verdict};
+
+    let mut differences = vec![];
+    let mut refusals = 0;
+    let mut agreements = 0;
+    for app in [
+        Fixture::RetiredReply,
+        Fixture::MutationRefetch,
+        Fixture::Overlap,
+        Fixture::Durable,
+        Fixture::Unrecoverable,
+        Fixture::DurableOrdered,
+    ] {
+        let prepared = Prepared::compile(app).unwrap();
+        let harness = Harness::new(&prepared).unwrap();
+        let cases = (1..=2).flat_map(|ticket| {
+            [Answer::Value(1), Answer::Value(-1), Answer::Failed(503)]
+                .into_iter()
+                .map(move |answer| (true, ticket, answer))
+        });
+        for (refuse, ticket, answer) in cases.chain([(false, 1, Answer::Value(1))]) {
+            let mut model = app.model();
+            let mut engine = harness.subject(PressMode::Posted);
+            let delivery = Command::Deliver {
+                ticket,
+                completion: Completion {
+                    sequence: 0,
+                    answer,
+                },
+            };
+            for step in app
+                .setup()
+                .into_iter()
+                .chain(refuse.then_some(Command::RefuseNext))
+            {
+                model.step(step.clone());
+                engine.step(step);
+            }
+            let expected = model.step(delivery.clone()).verdict;
+            let actual = reported(engine.step(delivery.clone()).verdict);
+            refusals += usize::from(expected == Verdict::CommitRefused);
+            if expected == actual {
+                agreements += usize::from(expected == Verdict::CommitRefused);
+            } else {
+                differences.push(format!(
+                    "{app:?} {delivery:?}: expected {expected:?}, got {actual:?}"
+                ));
+            }
+        }
+    }
+    assert_eq!(refusals, 21);
+    println!(
+        "{agreements}/{refusals} admitted refusal schedules agree; {} differences in 42 schedules",
+        differences.len()
+    );
+    if differences.is_empty() {
+        Ok(())
+    } else {
+        Err(differences)
+    }
+}
+
+#[test]
 fn active_sender_can_stay_active_with_an_input_queued() {
     let app = Fixture::Counter;
     let prepared = Prepared::compile(app).unwrap();

@@ -23,10 +23,14 @@ component App
 "#;
 
 fn with_host(name: &str, check: impl FnOnce(&mut Interim)) {
+    with_source(name, SOURCE, check);
+}
+
+fn with_source(name: &str, source: &str, check: impl FnOnce(&mut Interim)) {
     let root = std::env::temp_dir().join(format!("ih-{name}-{}", std::process::id()));
     let app = root.join("source");
     std::fs::create_dir_all(&app).unwrap();
-    std::fs::write(app.join("app.contract"), SOURCE).unwrap();
+    std::fs::write(app.join("app.contract"), source).unwrap();
     let mut host = Interim::launch(&app, &root.join("host")).unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(&mut host)));
     host.send(Record::Close).result.unwrap();
@@ -172,4 +176,35 @@ fn a_typed_edit_replays_delivered_work_and_remints_outstanding_work() {
             matches!(host.send(Record::Texts("answer".into())).result, Ok(Answered::Texts(text)) if text == ["42"])
         );
     });
+}
+
+#[test]
+fn spent_commit_refusal_is_journaled_once() {
+    with_source(
+        "spent",
+        include_str!("../../../tests/refused-reply.contract"),
+        |host| {
+            host.send(Record::Open("/".into())).result.unwrap();
+            let work = take(host);
+            let reply = Record::Reply {
+                capability: work.capability,
+                reply: Reply::Failed {
+                    kind: exact_engine_api::FailureKind::Network,
+                    message: "network failed".into(),
+                },
+            };
+            let result = host.send(reply.clone()).result.unwrap();
+            assert!(
+                matches!(&result, Answered::ReplyCommitRefused { cause } if cause.contains("NonFiniteValue")),
+                "{result:?}"
+            );
+            assert_eq!(host.journal.last().unwrap().1, Some(Verdict::CommitRefused));
+            let before = host.journal.len();
+            assert!(matches!(
+                host.send(reply).result,
+                Ok(Answered::Replied(Verdict::Consumed))
+            ));
+            assert_eq!(host.journal.len(), before);
+        },
+    );
 }

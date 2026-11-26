@@ -190,7 +190,7 @@ impl Checks {
             self.work.3 += 1;
         }
         let verdict = fork.engine.deliver(capability, reply);
-        if retired.is_none() && verdict == Verdict::Accepted {
+        if retired.is_none() && verdict.delivered() {
             fork.released.calls.held.remove(&ticket);
         }
         fork.world.settle(fork.engine, fork.released)?;
@@ -201,7 +201,7 @@ impl Checks {
             let effects = turns
                 .iter()
                 .any(|t| !t.writes.is_empty() || !t.released.is_empty() || !t.cancelled.is_empty());
-            if verdict == Verdict::Accepted || effects || after != before {
+            if verdict.delivered() || effects || after != before {
                 return Err(Fault::Landed(format!(
                     "{kind} app-call reply changed the state for ticket {ticket} ({verdict:?})"
                 )));
@@ -210,7 +210,7 @@ impl Checks {
                 return Err(Fault::Gap(format!("{kind} app-call reply was {verdict:?}")));
             }
             fork.key = Some(after);
-        } else if verdict != Verdict::Accepted {
+        } else if !verdict.delivered() {
             return Err(Fault::Gap(format!("live app-call reply was {verdict:?}")));
         }
         Ok(())
@@ -292,7 +292,7 @@ where
         newer.deliver(capability, reply)
     };
     let turns = newer.turns(before);
-    if verdict == Verdict::Accepted
+    if verdict.delivered()
         || turns
             .iter()
             .any(|t| !t.writes.is_empty() || !t.released.is_empty() || !t.cancelled.is_empty())

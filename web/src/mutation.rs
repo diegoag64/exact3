@@ -65,11 +65,14 @@ pub(crate) fn script(
     {
         return Err("mutation routes".into());
     }
+    let mut reply_source = false;
     for action in &plan.actions {
         let ops = instructions(plan.code(action.body))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("{e:?}"))?;
-        if ops.iter().any(|i| i.op == Opcode::Send)
+        let sends = ops.iter().any(|i| i.op == Opcode::Send);
+        reply_source |= sends;
+        if sends
             && ops.iter().any(|i| {
                 i.op == Opcode::StoreSlot
                     && plan.mutations.iter().any(|m| m.slot.0 == i.args[0] as u32)
@@ -294,6 +297,7 @@ pub(crate) fn script(
             census.record(format!("resource {i}"), "script");
             continue;
         }
+        reply_source = true;
         if crate::resource::sources::keyed(plan) {
             js.push_str(&crate::resource::sources::keyed_row(plan, row)?);
             js.push(',');
@@ -374,10 +378,13 @@ pub(crate) fn script(
         Default::default()
     };
     js.push_str(&range_validation);
+    // The resident browser helper reads the cause on the host wire.
+    let reply_cause = development && census.session_selection && reply_source;
     let runtime = if plan.facts.cold_region.is_some() {
         include_str!("region-turn.js").to_owned()
     } else {
-        let template = crate::resource::request_mount(include_str!("mutation.js"), plan)?;
+        let template = reply_recovery(include_str!("mutation.js"), reply_source, reply_cause)?;
+        let template = crate::resource::request_mount(&template, plan)?;
         let template = crate::commands::turn_template(plan, &template)?;
         let template = late_checkpoint(&template, late)?;
         transaction_with_requests(
@@ -906,7 +913,7 @@ pub(crate) fn script(
         });
         js.push_str(&crate::shapes::arguments(
             plan,
-            host_runtime(plan, visit, census)?,
+            host_runtime(plan, visit, census, reply_cause)?,
             crate::shapes::HOST,
         )?);
         if routed {
@@ -1153,7 +1160,7 @@ fn local_request_rows(plan: &Plan) -> Checked<()> {
 }
 
 const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";
-fn host_runtime(plan: &Plan, visit: bool, census: &Census) -> Checked<String> {
+fn host_runtime(plan: &Plan, visit: bool, census: &Census, reply_cause: bool) -> Checked<String> {
     let window = crate::window_mode::enabled(plan);
     let modes = crate::mode::retained(plan);
     let leaves = modes && crate::leaf_updates::enabled(plan);
@@ -1196,7 +1203,7 @@ fn host_runtime(plan: &Plan, visit: bool, census: &Census) -> Checked<String> {
         "  mounted:sites=>[...r.querySelectorAll('[data-site]')]."
     });
     runtime.push_str(include_str!("host-dev-mount.js"));
-    runtime.push_str(include_str!("host-dev-end.js"));
+    runtime.push_str(&host_reply(include_str!("host-dev-end.js"), reply_cause)?);
     if census.session_selection {
         runtime.push_str(include_str!("host-dev-selection.js"));
     }
@@ -1322,11 +1329,52 @@ fn unread_router(plan: &Plan, router: exact_plan::SlotsId) -> bool {
     })
 }
 
+fn host_reply(template: &str, reply_cause: bool) -> Checked<String> {
+    let reply = if reply_cause {
+        concat!(
+            "(ticket,reply)=>{let refusal;reply.refused=error=>{refusal=error;};",
+            "const replied=complete(capabilities.find(c=>c.ticket===ticket),reply);",
+            "if(replied!=='CommitRefused')return replied;",
+            "const error=refusal??turn.error;",
+            "return {reply_commit_refused:{cause:error.message??JSON.stringify(error)}};}"
+        )
+    } else {
+        "(ticket,reply)=>complete(capabilities.find(c=>c.ticket===ticket),reply)"
+    };
+    crate::active::events::replace_once(template, "/*reply.host*/", reply)
+}
+
+fn reply_recovery(template: &str, reply_source: bool, reply_cause: bool) -> Checked<String> {
+    let recovery = "turn(apply({failure:['error',turn.error.message,'']}))";
+    let observe = if reply_cause {
+        "reply.refused?.(turn.error),"
+    } else {
+        ""
+    };
+    let with_verdict = format!("({observe}{recovery},verdict=result)");
+    crate::active::events::replace_once(
+        template,
+        "/*reply.recovery*/",
+        if reply_source {
+            &with_verdict
+        } else {
+            recovery
+        },
+    )
+}
+
 // Local turns omit delivery and scheduling from the same turn template.
 const DELIVERY_MARKERS: [&str; 3] = ["/*delivery{*/", "/*}else{*/", "/*}delivery*/"];
 #[cfg(test)]
 pub(crate) fn transaction_template(source: &str, local: bool) -> Checked<String> {
-    transaction_with_requests(source, local, false, None, false, None)
+    transaction_with_requests(
+        &reply_recovery(source, true, false)?,
+        local,
+        false,
+        None,
+        false,
+        None,
+    )
 }
 
 fn transaction_with_requests(

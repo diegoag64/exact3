@@ -301,6 +301,10 @@ pub enum Answered {
     Cancelled(Vec<Ticket>),
     /// The completion door's verdict.
     Replied(Verdict),
+    /// A delivered reply whose commit was refused, with the engine's recorded cause.
+    ReplyCommitRefused {
+        cause: String,
+    },
     /// The node's source range and winning tokens, and the name of the file the range is in.
     Inspected {
         file: String,
@@ -330,11 +334,21 @@ pub enum Answered {
 }
 
 impl Answered {
+    pub fn reply_verdict(&self) -> Option<Verdict> {
+        match self {
+            Self::Replied(verdict) => Some(*verdict),
+            Self::ReplyCommitRefused { .. } => Some(Verdict::CommitRefused),
+            _ => None,
+        }
+    }
+
     /// Whether this answer admits an external event to a replay journal.
     pub fn admits_event(&self) -> bool {
         match self {
             Self::Opened(opened) => opened.is_ok(),
-            Self::Replied(verdict) => *verdict == Verdict::Accepted,
+            Self::Replied(_) | Self::ReplyCommitRefused { .. } => {
+                self.reply_verdict().is_some_and(Verdict::delivered)
+            }
             _ => true,
         }
     }

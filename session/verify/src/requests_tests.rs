@@ -229,3 +229,69 @@ fn seeded_a_second_replay_of_the_same_failure_witness_is_refused() {
     assert!(why.contains("expected (40, 40, 40); counted (40, 40, 80)"), "{why}");
     println!("{why}");
 }
+
+#[test]
+fn a_spent_commit_refusal_completes_the_http_probes() {
+    use exact_session::built_carrier;
+
+    let dir = replay::Dir(replay::fresh().unwrap());
+    let app = dir.0.join("app.contract");
+    std::fs::write(&app, include_str!("../../tests/refused-reply.contract")).unwrap();
+    let compiled = Compiled::new(&app).unwrap();
+    let plan = compiled.plan();
+    let projection = Projection::new(plan).unwrap();
+    let journal = Journal::default();
+    let ctx = walk::Context::new("", &journal, &projection, plan);
+    let options = Options { depth: 1, budget: 1, ..Options::default() };
+    let make = || Interim::compiled(&compiled, crate::SESSION);
+    let walked = walk::walk(&make, &mut World::new(None), &["/".into()], &ctx, &options).unwrap();
+    let results = walked.results.claim(&walked.walked, &dir.0, built_carrier(), &ctx, false);
+    assert_eq!(
+        (walked.requests.outcomes, walked.requests.gap.is_none(), results.verdict()),
+        (5, true, "held"),
+        "failure gap {:?}; result probe {results}",
+        walked.requests.gap
+    );
+}
+
+#[test]
+fn a_spent_commit_refusal_completes_the_app_call_probes() {
+    let dir = replay::Dir(replay::fresh().unwrap());
+    let app = dir.0.join("app.contract");
+    let source = include_str!("../../tests/refused-reply.contract");
+    let fetch = "source load() as shape Item\n  url \"https://fixture.example/item\"\n\n";
+    assert_eq!(source.matches(fetch).count(), 1);
+    let source = source.replacen(fetch, "", 1);
+    std::fs::write(&app, source).unwrap();
+    let compiled = Compiled::new(&app).unwrap();
+    let plan = compiled.plan();
+    let projection = Projection::new(plan).unwrap();
+    let journal = Journal::default();
+    let ctx = walk::Context::new("", &journal, &projection, plan);
+    let options = Options { depth: 1, budget: 1, ..Options::default() };
+    let make = || {
+        exact_engine_interim::Calling::<exact_engine_calls::AppSources>::compiled(
+            &compiled,
+            crate::SESSION,
+        )
+    };
+    let answer = |_: &str, _: &[u8]| {
+        Reply::Called(Ok(
+            exact_plan::Value::record(vec![exact_plan::Value::from("Loaded")]).to_bytes()
+        ))
+    };
+    let walked =
+        walk::walk(&make, &mut World::new(Some(Box::new(answer))), &["/".into()], &ctx, &options)
+            .unwrap();
+    let requests = &walked.requests.app;
+    let results = &walked.results.app;
+    assert_eq!(
+        (requests.outcomes, requests.gap.is_none(), results.gap.is_none()),
+        (3, true, true),
+        "failure gap {:?}; ordering gap {:?}",
+        requests.gap,
+        results.gap
+    );
+    assert!(results.coverage().starts_with("1 app-call schedules, 1 late, 1 duplicate"));
+    assert!(results.violation.is_none(), "{:?}", results.violation);
+}

@@ -185,20 +185,3 @@ impl DoorSubject for Laws<'_> {
         self.0.state_key()
     }
 }
-
-#[allow(dead_code)]
-/// Shrink through the same acceptance path, skipping unsupported deletions.
-pub fn minimize(mut schedule: Schedule, same_failure: impl Fn(&Schedule) -> bool) -> Schedule {
-    let mut index = 0;
-    while index < schedule.commands.len() {
-        let mut smaller = schedule.clone();
-        smaller.commands.remove(index);
-        if same_failure(&smaller) {
-            schedule = smaller;
-            index = 0;
-        } else {
-            index += 1;
-        }
-    }
-    schedule
-}

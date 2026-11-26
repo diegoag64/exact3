@@ -30,6 +30,7 @@ enum Mutation {
     DropsDraft,
     /// Claims replay while keeping the state, for the declared-answer check.
     SaysReplayed,
+    ReportsAcceptedOnReplay,
 }
 
 /// The interim host under a table host name, stating that name and the verbs it refuses.
@@ -90,6 +91,17 @@ impl Host for Named {
             (mutation, self.relaunched, &mut answer.result)
         {
             url.push_str("?drifted");
+        }
+        if mutation == Some(Mutation::ReportsAcceptedOnReplay)
+            && self.relaunched
+            && answer
+                .result
+                .as_ref()
+                .ok()
+                .and_then(Answered::reply_verdict)
+                == Some(exact_session_host::Verdict::CommitRefused)
+        {
+            answer.result = Ok(Answered::Replied(exact_session_host::Verdict::Accepted));
         }
         answer
     }
@@ -692,4 +704,66 @@ fn the_carrier_keeps_connections_with_a_small_descriptor_budget() {
         client.call(Op::Url).unwrap();
     }
     drop((clients, ballast));
+}
+
+#[test]
+fn a_spent_host_reply_replays_with_its_commit_verdict() {
+    spent_reply_replay(None, true);
+}
+
+#[test]
+fn seeded_replay_that_reports_acceptance_for_spent_refusal_is_refused() {
+    spent_reply_replay(Some(Mutation::ReportsAcceptedOnReplay), false);
+}
+
+fn spent_reply_replay(mutation: Option<Mutation>, replays: bool) {
+    let scratch = Scratch::new(if replays {
+        "host-spent"
+    } else {
+        "host-spent-seed"
+    });
+    let app = scratch.0.join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        include_str!("refused-reply.contract"),
+    )
+    .unwrap();
+    let dir = exact_session::default_dir(&app).unwrap();
+    let make = exact_session::interim_for(&app, &dir);
+    let hosts = Hosts::default().with("web", named(&app, "web", &[], mutation));
+    exact_session::start_for(Some(&app), &dir, make, hosts).unwrap();
+    let run = |words: &[&str]| support::exact(&app, words).unwrap();
+    let opened = run(&["open", "web", "/"]);
+    assert_eq!(opened["verdict"], "pass", "{opened}");
+    let answered = run(&["answer", "web", "1", "--failed", "network failed"]);
+    let point = checkpoint(&answered);
+    let reopened = run(&["reopen", "web", &point]);
+    let requests = run(&["requests", "web"]);
+    exact_session::close(&dir).unwrap();
+
+    assert_eq!(answered["verdict"], "pass", "{answered}");
+    assert_eq!(
+        answered["result"]["commit"]["verdict"], "CommitRefused",
+        "{answered}"
+    );
+    assert!(
+        answered["result"]["commit"]["cause"]
+            .as_str()
+            .is_some_and(|cause| cause.contains("NonFiniteValue")),
+        "{answered}"
+    );
+    assert_eq!(exact_session::api::parse_checkpoint(&point).unwrap().0, 2);
+    assert_eq!(requests["result"]["outstanding"], json!([]), "{requests}");
+    if replays {
+        assert_eq!(reopened["verdict"], "pass", "{reopened}");
+        assert_eq!(checkpoint(&reopened), point);
+    } else {
+        assert_ne!(reopened["verdict"], "pass", "{reopened}");
+        let message = reopened["findings"][0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("replayed as Accepted") && message.contains("expected CommitRefused"),
+            "{reopened}"
+        );
+    }
 }

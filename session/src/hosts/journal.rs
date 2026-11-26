@@ -16,7 +16,7 @@ pub(super) enum Sent {
     ReopenedToken(Record, usize),
     Inverse(Record, usize),
     /// A completion to the request released `n`th since launch.
-    Reply(usize, Completion),
+    Reply(usize, Completion, Verdict),
     Carrier,
     Selection(Option<Identity>),
 }
@@ -67,6 +67,17 @@ impl Sent {
                 receipt.disposition
             ));
         }
+        if let (Self::Reply(_, _, expected), Ok(answer)) = (self, &receipt.answer.result) {
+            match answer.reply_verdict() {
+                Some(verdict) if verdict == *expected => {}
+                Some(verdict) => {
+                    return Err(format!(
+                        "reply in event {index} replayed as {verdict:?}, expected {expected:?}"
+                    ));
+                }
+                None => return Err(format!("reply in event {index} replayed as {answer:?}")),
+            }
+        }
         Ok(receipt.answer)
     }
 }
@@ -89,14 +100,7 @@ impl Held {
             Sent::Record(record) | Sent::Styled(record, ..) | Sent::Inverse(record, _) => {
                 Ok(record.clone())
             }
-            Sent::Reply(n, reply) => {
-                let unknown = format!("the host released no request {n}");
-                let capability = released.get(*n).ok_or(unknown)?.clone();
-                Ok(Record::Reply {
-                    capability,
-                    reply: reply.clone(),
-                })
-            }
+            Sent::Reply(n, reply, _) => Self::reply_record(released, *n, reply.clone()),
             Sent::Selection(_) | Sent::ReopenedToken(..) => {
                 unreachable!("this event has no carrier replay record")
             }
@@ -105,6 +109,37 @@ impl Held {
             Sent::SeededSecureType(_) => Self::replay_record(&Sent::SecureType, released),
             Sent::SecureType => Err("secure field input cannot be replayed".into()),
         }
+    }
+
+    fn reply_record(
+        released: &[CapabilityInfo],
+        position: usize,
+        reply: Completion,
+    ) -> Result<Record, String> {
+        let capability = released
+            .get(position)
+            .ok_or_else(|| format!("the host released no request {position}"))?
+            .clone();
+        Ok(Record::Reply { capability, reply })
+    }
+
+    pub(super) fn reply(&mut self, position: usize, reply: Completion) -> Result<Answer, String> {
+        let record = Self::reply_record(&self.released, position, reply.clone())?;
+        let JournalReceipt {
+            answer,
+            disposition,
+        } = self.send_journaled(record);
+        let verdict = answer
+            .result
+            .as_ref()
+            .ok()
+            .and_then(Answered::reply_verdict)
+            .filter(|verdict| verdict.delivered());
+        if let (JournalDisposition::Keep, Some(verdict)) = (disposition, verdict) {
+            let reached = self.reached()?;
+            self.publish(Sent::Reply(position, reply, verdict), reached);
+        }
+        Ok(answer)
     }
 
     /// Send an event and, unless it was refused, journal it with what it reached.

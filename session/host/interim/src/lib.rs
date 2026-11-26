@@ -229,7 +229,15 @@ impl Interim {
             Record::Requests => Answered::Requests(self.outstanding()?),
             Record::Cancelled => Answered::Cancelled(said!(self, Op::TakeCancelled, Said::Tickets)),
             Record::Reply { capability, reply } => {
-                Answered::Replied(said!(self, Op::Answer { capability, reply }, Said::Verdict))
+                let report = said!(
+                    self,
+                    Op::AnswerReport { capability, reply },
+                    Said::DeliveryReport
+                );
+                match report.refusal {
+                    Some(cause) => Answered::ReplyCommitRefused { cause },
+                    None => Answered::Replied(report.verdict),
+                }
             }
             Record::SelectNode(_) | Record::Selected { .. } => {
                 return Err(Box::new(
@@ -424,7 +432,7 @@ impl Interim {
             }
             let answered = self.act(record, &mut JournalDisposition::Keep)?;
             if let Some(expected) = expected {
-                if !matches!(answered, Answered::Replied(verdict) if verdict == expected) {
+                if answered.reply_verdict() != Some(expected) {
                     return Err(explained(
                         ids::SESSION_REFUSED,
                         format!("the replayed reply answered {answered:?}, expected {expected:?}"),
@@ -521,10 +529,7 @@ impl Host for Interim {
         if disposition == JournalDisposition::SecureType {
             self.first_secure_type.get_or_insert(self.journal.len());
         } else if let (Some(record), true) = (kept, applied) {
-            let verdict = match &result {
-                Ok(Answered::Replied(verdict)) => Some(*verdict),
-                _ => None,
-            };
+            let verdict = result.as_ref().ok().and_then(Answered::reply_verdict);
             self.journal.push((record, verdict));
         }
         let result = match result.is_ok() && !closing {

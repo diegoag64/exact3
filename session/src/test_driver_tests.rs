@@ -178,3 +178,40 @@ fn an_aborted_test_reports_its_unused_failure() {
     )
     .unwrap();
 }
+
+#[test]
+fn a_spent_reply_uses_up_the_fault_arm_when_its_commit_is_refused() {
+    let dir = Dir::fresh().unwrap();
+    let source = include_str!("../tests/refused-reply.contract");
+    std::fs::write(dir.0.join("app.contract"), source).unwrap();
+    let tests = parse(&dir.0, source).unwrap();
+    run(
+        &dir.0,
+        crate::built_carrier(),
+        &tests[0],
+        |client, result| {
+            assert!(result.failures.is_empty(), "{result:?}");
+            assert_eq!(result.hits.len(), 1, "{result:?}");
+            let Answer::Record(before) = call(client, Op::Record(Range::Since(None)))? else {
+                return Err("the session did not return its test record".into());
+            };
+            let checkpoint = client.checkpoint();
+            assert!(
+                before
+                    .last()
+                    .unwrap()
+                    .commit
+                    .to_string()
+                    .contains("NonFiniteValue"),
+                "{before:?}"
+            );
+            call(client, Op::Reopen(checkpoint))?;
+            let Answer::Record(after) = call(client, Op::Record(Range::Since(None)))? else {
+                return Err("the session did not replay its test record".into());
+            };
+            assert_eq!(before.last().unwrap().commit, after.last().unwrap().commit);
+            Ok(())
+        },
+    )
+    .unwrap();
+}

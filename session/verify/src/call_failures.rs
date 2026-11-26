@@ -1,10 +1,10 @@
 //! Probe the app-call reply family's failures through the same door as the carrier.
 use crate::failure_replay::Candidate;
-use crate::requests::Target;
+use crate::requests::{refused_after_delivery, Target};
 use crate::walk::{self, Context, Inspect, Seen};
 use crate::world::{same_call, CallReleases, World};
 use crate::{facts, Seed};
-use exact_engine_api::{Call, CallFailureKind, Engine, Verdict};
+use exact_engine_api::{Call, CallFailureKind, Engine};
 use exact_session::test_driver::Failure;
 use exact_session::{Carries, Provenance, Resolved};
 
@@ -94,8 +94,8 @@ impl Checks {
                     {
                         self.work.2 += released.calls.answered;
                     }
-                    if verdict != Verdict::Accepted
-                        || engine.turns(before).iter().any(|t| t.verdict != Verdict::Accepted)
+                    if !verdict.delivered()
+                        || engine.turns(before).iter().any(|t| refused_after_delivery(t, ticket))
                     {
                         return Err(format!("failure delivery was {verdict:?}"));
                     }

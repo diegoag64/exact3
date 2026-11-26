@@ -14,7 +14,7 @@ pub(crate) enum Seed {
     LoseReleasedCancellation,
     RememberStored,
     LoseOversizedInvalidation,
-    StoreOnlyAccepted,
+    StoreOnlyDelivered,
 }
 
 #[derive(Default)]
@@ -688,13 +688,13 @@ fn slice_comparison_refuses_unexpected_failures_on_either_side() {
 fn seeded_slice_comparison_accepts_shared_failure() {
     refused(slice_failure_check(true), "refuse every unexpected failure");
 }
-fn server_store_check(seed: bool, method: &str) -> Result<(), String> {
+fn server_store_check(seed: bool, method: &str, door: Verdict) -> Result<(), String> {
     let (mut l, mut e, mut w) = warmed();
-    l.state.seed = seed.then_some(Seed::StoreOnlyAccepted);
-    e.refusal = Some(Verdict::Cancelled);
+    l.state.seed = seed.then_some(Seed::StoreOnlyDelivered);
+    e.refusal = Some(door);
     let x = issue(&mut l, &mut e, &mut w, method, true, 1);
     l.complete(&x, answer("max-age=2", "changed"), 1);
-    if l.pump(&mut e, &mut w, 1)[0].1 != Verdict::Cancelled {
+    if l.pump(&mut e, &mut w, 1)[0].1 != door {
         return Err("door must refuse the completion".into());
     }
     e.ask("GET", false);
@@ -712,14 +712,17 @@ fn server_store_check(seed: bool, method: &str) -> Result<(), String> {
 #[test]
 fn storage_follows_server_answers_despite_door_refusal() {
     for method in ["GET", "PATCH"] {
-        server_store_check(false, method).unwrap();
+        for verdict in [Verdict::Cancelled, Verdict::CommitRefused] {
+            server_store_check(false, method, verdict).unwrap();
+        }
     }
 }
 #[test]
-fn seeded_storage_waits_for_door_acceptance() {
+fn seeded_storage_waits_for_delivery() {
     for method in ["GET", "PATCH"] {
+        server_store_check(true, method, Verdict::CommitRefused).unwrap();
         refused(
-            server_store_check(true, method),
+            server_store_check(true, method, Verdict::Cancelled),
             "despite the door's refusal",
         );
     }

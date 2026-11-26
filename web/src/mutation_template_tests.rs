@@ -103,6 +103,44 @@ fn seeded_local_control_selection_requires_the_declared_delivery_alternatives() 
 }
 
 #[test]
+fn seeded_reply_recovery_requires_one_template_point() {
+    let source = include_str!("mutation.js");
+    let anchor = "/*reply.recovery*/";
+    for reply_source in [false, true] {
+        for reply_cause in [false, true] {
+            let runtime = super::reply_recovery(source, reply_source, reply_cause).unwrap();
+            assert_eq!(runtime.contains(",verdict=result):"), reply_source);
+            assert_eq!(
+                runtime.contains("reply.refused?.(turn.error)"),
+                reply_source && reply_cause
+            );
+        }
+        for replacement in [String::new(), anchor.repeat(2)] {
+            let seed = source.replacen(anchor, &replacement, 1);
+            assert!(super::reply_recovery(&seed, reply_source, false)
+                .unwrap_err()
+                .contains(anchor));
+        }
+    }
+}
+
+#[test]
+fn seeded_host_reply_requires_one_template_point() {
+    let source = include_str!("host-dev-end.js");
+    let anchor = "/*reply.host*/";
+    for reply_source in [false, true] {
+        let runtime = super::host_reply(source, reply_source).unwrap();
+        assert_eq!(runtime.contains("reply_commit_refused"), reply_source);
+        for replacement in [String::new(), anchor.repeat(2)] {
+            let seed = source.replacen(anchor, &replacement, 1);
+            assert!(super::host_reply(&seed, reply_source)
+                .unwrap_err()
+                .contains(anchor));
+        }
+    }
+}
+
+#[test]
 fn seeded_routed_turn_disallows_absent_and_duplicate_template_points() {
     let plan = contract::compile("component App\n  view\n    text \"Gate\"\n").unwrap();
     let runtime = transaction_template(include_str!("mutation.js"), false).unwrap();

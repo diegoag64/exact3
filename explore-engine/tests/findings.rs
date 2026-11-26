@@ -4,62 +4,13 @@ mod support;
 use exact_explore_engine::Harness;
 use exact_explore_runner::Prepared;
 use exact_model::{Command, Schedule};
-use support::{check, extends, findings, minimize};
-
-#[test]
-fn named_engine_defect_still_reproduces_and_control_passes() {
-    let mut checked = 0;
-    for row in findings()
-        .into_iter()
-        .filter(|row| row.class == "engine-defect")
-    {
-        for &app in &row.fixtures {
-            let runner = Prepared::compile(app).unwrap();
-            let harness = Harness::new(&runner).unwrap();
-            let schedule = |tail| Schedule {
-                scenario: app as u16,
-                seed: 0,
-                commands: row.commands(app, tail),
-            };
-            let case = schedule(&row.schedule);
-            let control = schedule(&row.control);
-            let observes = |schedule: &Schedule| {
-                let comparison = harness.compare(&runner, schedule);
-                comparison.differences.iter().any(|diff| {
-                    diff.step + 1 == schedule.commands.len()
-                        && Some(diff.kind.as_str()) == row.difference.as_deref()
-                })
-            };
-            assert!(
-                observes(&case),
-                "{} {app:?}: {:?}",
-                row.name,
-                harness.compare(&runner, &case)
-            );
-            assert_eq!(
-                minimize(case.clone(), observes),
-                case,
-                "{} {app:?}",
-                row.name
-            );
-            let control = harness.compare(&runner, &control);
-            assert!(
-                control.differences.is_empty() && control.compared > 0,
-                "{}: {control:?}",
-                row.name
-            );
-            checked += 1;
-        }
-    }
-    println!("{checked} minimized trapped replies and controls");
-    assert_eq!(checked, 6);
-}
+use support::{check, extends, findings};
 
 #[test]
 fn finding_kind_does_not_authorize_an_unrelated_schedule() {
     let row = findings()
         .into_iter()
-        .find(|row| row.class == "engine-defect")
+        .find(|row| row.name == "timer-drop-uses-owner-refusal")
         .unwrap();
     let app = row.fixtures[0];
     let kind = row.difference.as_deref().unwrap();
@@ -68,8 +19,8 @@ fn finding_kind_does_not_authorize_an_unrelated_schedule() {
     extension.insert(extension.len() - 1, Command::Delay);
     assert!(row.matches(app, kind, &extension));
     let mut unrelated = extension;
-    unrelated.retain(|step| *step != Command::RefuseNext);
-    // A fault with the same verdict pair and final input lacks the actual refusal trigger.
+    unrelated.retain(|step| *step != Command::Drop(1));
+    // A fault with the same verdict pair and final input lacks the actual cancellation.
     assert!(!row.matches(app, kind, &unrelated));
     let mut later = original.clone();
     later.push(Command::Drain);

@@ -55,6 +55,11 @@ pub enum Op {
         capability: CapabilityInfo,
         reply: Completion,
     },
+    /// Deliver a completion and return its commit refusal cause with the verdict.
+    AnswerReport {
+        capability: CapabilityInfo,
+        reply: Completion,
+    },
     TakeWork,
     TakeCancelled,
     TakeRevision,
@@ -193,6 +198,13 @@ pub struct Reply {
     pub result: Result<Answer, Refused>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DeliveryReport {
+    pub verdict: Verdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+}
+
 /// One answer per op; a sync's refusal and a posted verdict are both `Verdict`.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -210,6 +222,7 @@ pub enum Answer {
     Handles(Vec<WorkHandle>),
     OpenDone(OpenVerdict),
     Verdict(Verdict),
+    DeliveryReport(DeliveryReport),
     /// Whether the field that accepted text was secure, or no eligible field matched.
     Typed(Option<bool>),
     Answered(Answered),
