@@ -8,7 +8,7 @@ use std::path::Path;
 use super::{Key, PAGE_SIZE};
 
 const PAGE: usize = PAGE_SIZE as usize;
-const INDEX_MAX_LOCAL: usize = ((PAGE - 12) * 64 / 255) - 23;
+pub(super) const INDEX_MAX_LOCAL: usize = ((PAGE - 12) * 64 / 255) - 23;
 const INDEX_MIN_LOCAL: usize = ((PAGE - 12) * 32 / 255) - 23;
 
 #[derive(Default)]

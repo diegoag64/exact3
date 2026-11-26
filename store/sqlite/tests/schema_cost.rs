@@ -12,6 +12,8 @@ mod matrix;
 mod meter;
 #[path = "schema_cost/search.rs"]
 mod search;
+#[path = "schema_cost/sidecar.rs"]
+mod sidecar;
 
 use std::time::Instant;
 

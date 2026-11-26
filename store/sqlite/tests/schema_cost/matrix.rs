@@ -1,12 +1,14 @@
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use exact_store_api::{StoreDirectory, RESERVED_PREFIX};
+use exact_store_api::{StoreDirectory, MAX_KEY_BYTES, RESERVED_PREFIX};
 use exact_store_sqlite::SqliteDirectory;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-use super::meter::{Counts, Meter};
+use super::meter::{statement_count, Counts, Meter};
+use super::sidecar::{self, Threshold};
 use super::{
     body_key, key, key_order, milliseconds, value, Key, Order, LARGE, PAGE_SIZE, SMALL, WINDOW,
 };
@@ -17,8 +19,7 @@ const SETTINGS: &str = "PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA che
 const GET: &str = "SELECT v FROM kv WHERE k = ?1";
 const PUT: &str = "INSERT OR REPLACE INTO kv (k,v) VALUES (?1,?2)";
 const DELETE: &str = "DELETE FROM kv WHERE k = ?1";
-const RANGE_VALUES: &str = "SELECT k,v FROM kv WHERE k BETWEEN ?1 AND ?2 AND k <> ?3 AND (?4 OR k <> ?1) AND (?5 OR k <> ?2) ORDER BY k ASC LIMIT ?6";
-const RANGE_KEYS: &str = "SELECT k FROM kv WHERE k BETWEEN ?1 AND ?2 AND k <> ?3 AND (?4 OR k <> ?1) AND (?5 OR k <> ?2) ORDER BY k ASC LIMIT ?6";
+const RANGE_FILTER: &str = " WHERE k BETWEEN ?1 AND ?2 AND k <> ?3 AND (?4 OR k <> ?1) AND (?5 OR k <> ?2) ORDER BY k ASC LIMIT ?6";
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"EXST");
 const WAL_LIMIT: u64 = 32 + 256 * (PAGE_SIZE + 24);
 const MAX_FILE_BYTES: u64 = 1_000_000_000;
@@ -69,6 +70,7 @@ impl Shape {
 enum Schema {
     A,
     B,
+    C(Threshold),
 }
 
 impl Schema {
@@ -76,6 +78,27 @@ impl Schema {
         match self {
             Self::A => CREATE_A,
             Self::B => CREATE_B,
+            Self::C(_) => sidecar::CREATE,
+        }
+    }
+
+    fn read(self, db: &Connection, key: &[u8], joined: bool) -> Option<Vec<u8>> {
+        match self {
+            Self::C(_) if joined => read_sql(db, &sidecar::joined_get(), key),
+            Self::C(_) => sidecar::read(db, key),
+            _ => read_sql(db, GET, key),
+        }
+    }
+
+    fn range_sql(self, values: bool) -> String {
+        match (self, values) {
+            (Self::C(_), true) => format!(
+                "SELECT k,{}{}{RANGE_FILTER}",
+                sidecar::PROJECT_VALUE,
+                sidecar::JOIN
+            ),
+            (_, true) => format!("SELECT k,v FROM kv{RANGE_FILTER}"),
+            (_, false) => format!("SELECT k FROM kv{RANGE_FILTER}"),
         }
     }
 }
@@ -178,6 +201,7 @@ fn compare_store_schemas() {
         verify_meter(meter);
         let root = tempfile::tempdir().unwrap();
         println!("SQLITE\t{}\t{PAGE_SIZE}", rusqlite::version());
+        verify_thresholds(&root.path().join("threshold.sqlite"));
         for shape in [
             Shape::Bytes100,
             Shape::Bytes500,
@@ -188,7 +212,12 @@ fn compare_store_schemas() {
             for &rows in shape.sizes() {
                 for order in [Order::Sequential, Order::Permuted] {
                     let fixture = Fixture::new(shape, order, rows);
-                    for schema in [Schema::A, Schema::B] {
+                    for schema in [
+                        Schema::A,
+                        Schema::B,
+                        Schema::C(Threshold::Zero),
+                        Schema::C(Threshold::Typical),
+                    ] {
                         let path = root.path().join("base.sqlite");
                         read_fixture(meter, &path, schema, &fixture);
                         fs::remove_file(path).unwrap();
@@ -266,14 +295,16 @@ fn verify_meter(meter: &Meter) {
     let path = dir.path().join("verify.sqlite");
     let mut writer = create(&path, Schema::A);
     settle(&writer);
+    let statements = statement_count(&mut writer);
     let entry = Entry {
         key: body_key(0),
         length: LARGE,
         pattern: 0,
     };
     meter.reset();
-    change(&mut writer, [entry.binding()], []);
+    change(&mut writer, Schema::A, [entry.binding()], [], false);
     let (counts, _) = meter.take();
+    assert_eq!(statements.load(Ordering::Relaxed), 5);
     let length = fs::metadata(path.with_file_name("verify.sqlite-wal"))
         .unwrap()
         .len();
@@ -283,7 +314,10 @@ fn verify_meter(meter: &Meter) {
     assert_eq!(counts.db_write.bytes, 0);
     let reader = cold(&path);
     meter.reset();
-    assert_eq!(read(&reader, &entry.key), Some(entry.bytes()));
+    assert_eq!(
+        Schema::A.read(&reader, &entry.key, false),
+        Some(entry.bytes())
+    );
     let (counts, _) = meter.take();
     assert!(counts.wal_read.pages >= 4);
     assert!(counts.wal_read.bytes >= LARGE as u64);
@@ -296,25 +330,117 @@ fn verify_meter(meter: &Meter) {
     close(writer);
 }
 
+fn verify_thresholds(path: &Path) {
+    let schema = Schema::C(Threshold::Typical);
+    let mut db = create(path, schema);
+    let inline = Threshold::Typical.bytes();
+    let local = key(0);
+    let moved = key(1);
+    let entries = [(local, value(inline, 0)), (moved, value(inline + 1, 1))];
+    change(&mut db, schema, entries.clone(), [], false);
+    assert_eq!(
+        scalar::<i64>(&db, "SELECT max(mx_payload) FROM dbstat WHERE name='kv'"),
+        1002
+    );
+    assert_eq!(key_overflow(&db), 0);
+    for (key, value) in entries {
+        assert_eq!(sidecar::old_id(&db, &key).is_some(), value.len() > inline);
+        assert_eq!(schema.read(&db, &key, true), Some(value));
+    }
+    // Refuse a deliberately oversize inline cell through the same page check.
+    let tx = db.transaction().unwrap();
+    tx.execute(PUT, params![key(2), value(inline + 1, 2)])
+        .unwrap();
+    assert_eq!(key_overflow(&tx), 1, "974 B is the last local value");
+    tx.rollback().unwrap();
+    assert_eq!(key_overflow(&db), 0);
+    assert_eq!(schema.read(&db, &key(2), false), None);
+
+    let longest = vec![0x61_u8; MAX_KEY_BYTES];
+    let tx = db.transaction().unwrap();
+    sidecar::put(&tx, &longest, &[], Threshold::Zero, false);
+    assert_eq!(key_overflow(&tx), 1, "even an empty value spills");
+    sidecar::put(&tx, &longest, &[1], Threshold::Zero, false);
+    assert_eq!(key_overflow(&tx), 1, "an integer reference still spills");
+    let id = sidecar::old_id(&tx, &longest).unwrap();
+    let error = tx
+        .execute(
+            "INSERT INTO bodies SELECT id,v FROM bodies WHERE id=?1",
+            [id],
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ConstraintViolation)
+    );
+    tx.rollback().unwrap();
+    assert_eq!(schema.read(&db, &longest, true), None);
+    sidecar::check_links(&db, 1);
+    println!(
+        "LIMITS\t{}\t{inline}\t{MAX_KEY_BYTES}",
+        Threshold::Zero.bytes()
+    );
+
+    for (label, sql, bindings) in [
+        ("key-get", sidecar::KEY_GET.to_owned(), 1),
+        ("body-get", sidecar::BODY_GET.to_owned(), 1),
+        ("joined-get", sidecar::joined_get(), 1),
+        ("joined-range", schema.range_sql(true), 6),
+    ] {
+        let mut plan = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let details: Vec<String> = plan
+            .query_map(
+                rusqlite::params_from_iter(std::iter::repeat_n(rusqlite::types::Null, bindings)),
+                |row| row.get(3),
+            )
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        println!("PLAN\t{label}\t{}", details.join(" | "));
+    }
+    settle(&db);
+    close(db);
+    fs::remove_file(path).unwrap();
+}
+
+fn key_overflow(db: &Connection) -> i64 {
+    scalar(
+        db,
+        "SELECT count(*) FROM dbstat WHERE name='kv' AND pagetype='overflow'",
+    )
+}
+
+fn count_refs(fixture: &Fixture, threshold: Threshold, after_delete: bool) -> i64 {
+    (0..fixture.rows())
+        .filter(|row| !after_delete || row % 4 >= 2)
+        .filter(|&row| fixture.shape.len(row) > threshold.bytes())
+        .count() as i64
+}
+
 fn fill(path: &Path, schema: Schema, fixture: &Fixture) -> u64 {
     let mut db = create(path, schema);
     change(
         &mut db,
+        schema,
         (0..WINDOW).map(|index| fixture.thin(index).binding()),
         [],
+        false,
     );
     let chunk = fixture.shape.rows_per_fill_commit();
     for start in (0..fixture.rows()).step_by(chunk) {
         bound_wal(&db, path);
         let entries =
             (start..(start + chunk).min(fixture.rows())).map(|row| fixture.entry(row).binding());
-        change(&mut db, entries, []);
+        change(&mut db, schema, entries, [], false);
     }
     settle(&db);
     assert_eq!(
         scalar::<i64>(&db, "SELECT count(*) FROM kv") as usize,
         fixture.rows() + WINDOW + 1
     );
+    if let Schema::C(threshold) = schema {
+        sidecar::check_links(&db, count_refs(fixture, threshold, false));
+    }
     close(db);
     let size = fs::metadata(path).unwrap().len();
     assert!(size <= MAX_FILE_BYTES, "fixture exceeds the 1 GB cutoff");
@@ -332,8 +458,8 @@ fn bound_wal(db: &Connection, path: &Path) {
     }
 }
 
-fn read(db: &Connection, key: &[u8]) -> Option<Vec<u8>> {
-    db.prepare_cached(GET)
+fn read_sql(db: &Connection, sql: &str, key: &[u8]) -> Option<Vec<u8>> {
+    db.prepare_cached(sql)
         .unwrap()
         .query_row([key], |row| row.get(0))
         .optional()
@@ -342,23 +468,33 @@ fn read(db: &Connection, key: &[u8]) -> Option<Vec<u8>> {
 
 fn change(
     db: &mut Connection,
+    schema: Schema,
     puts: impl IntoIterator<Item = (Key, Vec<u8>)>,
     deletes: impl IntoIterator<Item = Key>,
+    replace_body: bool,
 ) {
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
-    let mut epoch = read(&tx, RESERVED_PREFIX).unwrap();
+    let mut epoch = read_sql(&tx, GET, RESERVED_PREFIX).unwrap();
     assert_eq!(epoch.len(), 9);
     epoch[8] ^= 1;
     {
         let mut put = tx.prepare_cached(PUT).unwrap();
         let mut delete = tx.prepare_cached(DELETE).unwrap();
         for (key, value) in puts {
-            put.execute(params![key, value]).unwrap();
+            if let Schema::C(threshold) = schema {
+                sidecar::put(&tx, &key, &value, threshold, replace_body);
+            } else {
+                put.execute(params![key, value]).unwrap();
+            }
         }
         for key in deletes {
-            assert_eq!(delete.execute([key]).unwrap(), 1);
+            if matches!(schema, Schema::C(_)) {
+                sidecar::delete(&tx, &key, &mut delete);
+            } else {
+                assert_eq!(delete.execute([key]).unwrap(), 1);
+            }
         }
         put.execute(params![RESERVED_PREFIX, epoch]).unwrap();
     }
@@ -388,9 +524,15 @@ fn read_fixture(meter: &Meter, path: &Path, schema: Schema, fixture: &Fixture) {
     for (operation, target, answer) in [
         ("get-present", present.key, Some(present)),
         ("get-absent", absent, None),
+        ("get-present-joined", present.key, Some(present)),
+        ("get-absent-joined", absent, None),
     ] {
+        let joined = operation.ends_with("-joined");
+        if joined && !matches!(schema, Schema::C(_)) {
+            continue;
+        }
         let got = read_window(meter, path, schema, fixture, operation, |db| {
-            read(db, &target)
+            schema.read(db, &target, joined)
         });
         assert_eq!(got, answer.map(Entry::bytes), "{operation}");
     }
@@ -398,10 +540,20 @@ fn read_fixture(meter: &Meter, path: &Path, schema: Schema, fixture: &Fixture) {
         ("gather-adjacent", &adjacent),
         ("gather-scattered", &scattered),
         ("gather-arrival", &arrival),
+        ("gather-adjacent-joined", &adjacent),
+        ("gather-scattered-joined", &scattered),
+        ("gather-arrival-joined", &arrival),
     ] {
+        let joined = operation.ends_with("-joined");
+        if joined && !matches!(schema, Schema::C(_)) {
+            continue;
+        }
         let got = read_window(meter, path, schema, fixture, operation, |db| {
             let tx = db.unchecked_transaction().unwrap();
-            let got = entries.iter().map(|entry| read(&tx, &entry.key)).collect();
+            let got = entries
+                .iter()
+                .map(|entry| schema.read(&tx, &entry.key, joined))
+                .collect();
             tx.commit().unwrap();
             got
         });
@@ -415,6 +567,7 @@ fn read_fixture(meter: &Meter, path: &Path, schema: Schema, fixture: &Fixture) {
         let got = read_window(meter, path, schema, fixture, operation, |db| {
             range(
                 db,
+                schema,
                 entries.first().unwrap().key,
                 entries.last().unwrap().key,
                 values,
@@ -442,12 +595,26 @@ fn read_fixture(meter: &Meter, path: &Path, schema: Schema, fixture: &Fixture) {
     };
     let mut removed: Vec<_> = large.iter().map(|entry| entry.key).collect();
     removed.sort_unstable();
-    for (operation, puts, deletes, needs_large) in [
+    let old_small = Entry {
+        length: SMALL,
+        ..fixture.thin(0)
+    };
+    let new_small = Entry {
+        pattern: old_small.pattern + 1,
+        ..old_small
+    };
+    let large_setup = if fixture.shape.has_large() {
+        &[][..]
+    } else {
+        &large[..]
+    };
+    let small_setup = &[old_small][..];
+    let mut writes = vec![
         (
             "put-1-small",
             vec![fixture.inserted(0, 1, SMALL)],
             vec![],
-            false,
+            &[][..],
         ),
         (
             "put-1000-small",
@@ -455,7 +622,7 @@ fn read_fixture(meter: &Meter, path: &Path, schema: Schema, fixture: &Fixture) {
                 .map(|i| fixture.inserted(i, 1000, SMALL))
                 .collect(),
             vec![],
-            false,
+            &[],
         ),
         (
             "put-64-large",
@@ -463,35 +630,82 @@ fn read_fixture(meter: &Meter, path: &Path, schema: Schema, fixture: &Fixture) {
                 .map(|i| fixture.inserted(i, WINDOW, LARGE))
                 .collect(),
             vec![],
-            false,
+            &[],
         ),
-        ("overwrite-1-large", vec![overwrite], vec![], true),
-        ("delete-64-large", vec![], removed, true),
-    ] {
-        let initial = if needs_large && !fixture.shape.has_large() {
-            &large[..]
-        } else {
-            &[]
-        };
-        let (counts, elapsed) = write_window(
+        ("overwrite-1-large", vec![overwrite], vec![], large_setup),
+        ("delete-64-large", vec![], removed, large_setup),
+        ("small-over-small", vec![new_small], vec![], small_setup),
+        (
+            "small-over-large",
+            vec![Entry {
+                length: SMALL,
+                ..overwrite
+            }],
+            vec![],
+            large_setup,
+        ),
+        (
+            "large-over-small",
+            vec![Entry {
+                length: LARGE,
+                ..new_small
+            }],
+            vec![],
+            small_setup,
+        ),
+        (
+            "large-over-large-replace",
+            vec![overwrite],
+            vec![],
+            large_setup,
+        ),
+        ("delete-1-small", vec![], vec![old_small.key], small_setup),
+        ("delete-1-large", vec![], vec![overwritten.key], large_setup),
+    ];
+    let old_500 = [Entry {
+        length: 500,
+        ..old_small
+    }];
+    if matches!(fixture.shape, Shape::Bytes500) {
+        // Keep the original 100-byte probes and also commit 500-byte values.
+        for (operation, count) in [("put-1-500", 1), ("put-1000-500", 1000)] {
+            let puts = (0..count)
+                .map(|index| fixture.inserted(index, count, 500))
+                .collect();
+            writes.push((operation, puts, vec![], &[]));
+        }
+        writes.push((
+            "overwrite-1-500",
+            vec![Entry {
+                length: 500,
+                ..new_small
+            }],
+            vec![],
+            &old_500,
+        ));
+    }
+    for (operation, puts, deletes, initial) in writes {
+        write_window(
             meter,
             path,
-            operation,
-            &puts,
-            &deletes,
-            initial,
-            fixture.entry(0),
+            schema,
+            fixture,
+            WriteCase {
+                operation,
+                puts: &puts,
+                deletes: &deletes,
+                initial,
+            },
         );
-        print_io(schema, fixture, operation, counts, elapsed);
     }
 
     let db = cold(path);
-    let free_before = scalar::<i64>(&db, "PRAGMA freelist_count");
+    let before = page_use(&db, schema);
     close(db);
-    let after = delete_half(path, fixture);
+    let (remaining, after) = delete_half(path, schema, fixture);
     println!(
-        "SIZE\t{schema:?}\t{:?}\t{:?}\t{rows}\t{filled}\t{}\t{free_before}\t{}",
-        fixture.shape, fixture.order, after.0, after.1
+        "SIZE\t{schema:?}\t{:?}\t{:?}\t{rows}\t{filled}\t{remaining}\t{}\t{}\t{}\t{}",
+        fixture.shape, fixture.order, before.0, after.0, before.1, after.1
     );
 }
 
@@ -504,9 +718,8 @@ fn assert_values(got: Vec<Option<Vec<u8>>>, expected: &[Entry]) {
 
 type RangeEntry = (Key, usize, Option<u8>, Option<u8>);
 
-fn range(db: &Connection, first: Key, last: Key, values: bool) -> Vec<RangeEntry> {
-    let sql = if values { RANGE_VALUES } else { RANGE_KEYS };
-    let mut statement = db.prepare_cached(sql).unwrap();
+fn range(db: &Connection, schema: Schema, first: Key, last: Key, values: bool) -> Vec<RangeEntry> {
+    let mut statement = db.prepare_cached(&schema.range_sql(values)).unwrap();
     let mut cursor = statement
         .query(params![
             first,
@@ -549,7 +762,8 @@ fn read_window<T>(
     operation: &str,
     run: impl FnOnce(&Connection) -> T,
 ) -> T {
-    let db = cold(path);
+    let mut db = cold(path);
+    let statements = statement_count(&mut db);
     meter.reset();
     let start = Instant::now();
     let result = run(&db);
@@ -561,36 +775,63 @@ fn read_window<T>(
         counts.db_read.pages > 0,
         "{operation} did not reach the VFS"
     );
-    print_io(schema, fixture, operation, counts, elapsed);
+    print_io(
+        schema,
+        fixture,
+        operation,
+        counts,
+        statements.load(Ordering::Relaxed),
+        elapsed,
+    );
     close(db);
     result
+}
+
+struct WriteCase<'a> {
+    operation: &'a str,
+    puts: &'a [Entry],
+    deletes: &'a [Key],
+    initial: &'a [Entry],
 }
 
 fn write_window(
     meter: &Meter,
     base: &Path,
-    operation: &str,
-    puts: &[Entry],
-    deletes: &[Key],
-    initial: &[Entry],
-    control: Entry,
-) -> (Counts, f64) {
+    schema: Schema,
+    fixture: &Fixture,
+    case: WriteCase<'_>,
+) {
+    let WriteCase {
+        operation,
+        puts,
+        deletes,
+        initial,
+    } = case;
     let path = base.with_file_name("write.sqlite");
     fs::copy(base, &path).unwrap();
     if !initial.is_empty() {
         let mut db = cold(&path);
-        change(&mut db, initial.iter().copied().map(Entry::binding), []);
+        change(
+            &mut db,
+            schema,
+            initial.iter().copied().map(Entry::binding),
+            [],
+            false,
+        );
         settle(&db);
         close(db);
     }
 
     let mut db = cold(&path);
     let bindings: Vec<_> = puts.iter().copied().map(Entry::binding).collect();
+    let statements = statement_count(&mut db);
     meter.reset();
     let start = Instant::now();
-    change(&mut db, bindings, deletes.iter().copied());
+    let replace = operation == "large-over-large-replace";
+    change(&mut db, schema, bindings, deletes.iter().copied(), replace);
     let elapsed = milliseconds(start);
     let (counts, _) = meter.take();
+    let statement_total = statements.load(Ordering::Relaxed);
     assert!(counts.wal_write.pages > 0);
     assert_eq!(
         counts.db_write.bytes, 0,
@@ -606,18 +847,29 @@ fn write_window(
 
     let db = cold(&path);
     for entry in puts {
-        assert_eq!(read(&db, &entry.key), Some(entry.bytes()));
+        assert_eq!(schema.read(&db, &entry.key, false), Some(entry.bytes()));
     }
     for key in deletes {
-        assert_eq!(read(&db, key), None);
+        assert_eq!(schema.read(&db, key, false), None);
     }
-    assert_eq!(read(&db, &control.key), Some(control.bytes()));
+    let control = fixture.entry(0);
+    assert_eq!(schema.read(&db, &control.key, false), Some(control.bytes()));
     close(db);
     fs::remove_file(path).unwrap();
-    (counts, elapsed)
+    print_io(schema, fixture, operation, counts, statement_total, elapsed);
 }
 
-fn delete_half(path: &Path, fixture: &Fixture) -> (u64, i64) {
+fn page_use(db: &Connection, schema: Schema) -> (i64, i64) {
+    let free = scalar(db, "PRAGMA freelist_count");
+    let side = if matches!(schema, Schema::C(_)) {
+        scalar(db, "SELECT count(*) FROM dbstat WHERE name='bodies'")
+    } else {
+        0
+    };
+    (free, side)
+}
+
+fn delete_half(path: &Path, schema: Schema, fixture: &Fixture) -> (u64, (i64, i64)) {
     let mut db = cold(path);
     for start in (0..fixture.rows()).step_by(512) {
         bound_wal(&db, path);
@@ -626,21 +878,31 @@ fn delete_half(path: &Path, fixture: &Fixture) -> (u64, i64) {
             .map(|row| fixture.entry(row).key)
             .collect();
         keys.sort_unstable();
-        change(&mut db, [], keys);
+        change(&mut db, schema, [], keys, false);
     }
     settle(&db);
     assert_eq!(
         scalar::<i64>(&db, "SELECT count(*) FROM kv") as usize,
         fixture.rows() / 2 + WINDOW + 1
     );
-    let free = scalar(&db, "PRAGMA freelist_count");
+    if let Schema::C(threshold) = schema {
+        sidecar::check_links(&db, count_refs(fixture, threshold, true));
+    }
+    let pages = page_use(&db, schema);
     close(db);
-    (fs::metadata(path).unwrap().len(), free)
+    (fs::metadata(path).unwrap().len(), pages)
 }
 
-fn print_io(schema: Schema, fixture: &Fixture, operation: &str, io: Counts, ms: f64) {
+fn print_io(
+    schema: Schema,
+    fixture: &Fixture,
+    operation: &str,
+    io: Counts,
+    statements: usize,
+    ms: f64,
+) {
     println!(
-        "IO\t{schema:?}\t{:?}\t{:?}\t{}\t{operation}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{ms:.3}",
+        "IO\t{schema:?}\t{:?}\t{:?}\t{}\t{operation}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{statements}\t{ms:.3}",
         fixture.shape,
         fixture.order,
         fixture.rows(),
@@ -665,7 +927,7 @@ fn attribute_gets(
 ) {
     let db = cold(path);
     let sql = match schema {
-        Schema::A => "SELECT rootpage FROM sqlite_schema WHERE name='kv'",
+        Schema::A | Schema::C(_) => "SELECT rootpage FROM sqlite_schema WHERE name='kv'",
         Schema::B => "SELECT rootpage FROM sqlite_schema WHERE name='sqlite_autoindex_kv_1'",
     };
     let root: u32 = scalar(&db, sql);
@@ -685,7 +947,7 @@ fn attribute_gets(
         let db = cold(path);
         meter.reset();
         meter.trace_db_pages();
-        let result = read(&db, &key);
+        let result = schema.read(&db, &key, false);
         let (counts, trace) = meter.take();
         close(db);
         assert_eq!(result.is_some(), case == "present");
@@ -699,6 +961,9 @@ fn attribute_gets(
                 trace.iter().filter(|&&page| page == 1).count()
             );
             assert_eq!(attribution.other_cell_pages, search.other_chain_pages());
+        }
+        if matches!(schema, Schema::C(_)) {
+            assert_eq!(search.spilled, 0, "short keys in C stay local");
         }
         println!(
             "SEEK\t{schema:?}\t{:?}\t{case}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",

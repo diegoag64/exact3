@@ -3,12 +3,30 @@
 include!("../../../collection/tests/reading/sqlite.rs");
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use rusqlite::trace::{TraceEvent, TraceEventCodes};
+use rusqlite::Connection;
 
 use super::PAGE_SIZE;
 
 const WAL_HEADER: u64 = 32;
 const FRAME_HEADER: u64 = 24;
 const FRAME_SIZE: u64 = PAGE_SIZE + FRAME_HEADER;
+
+pub fn statement_count(db: &mut Connection) -> Arc<AtomicUsize> {
+    let total = Arc::new(AtomicUsize::new(0));
+    let count = total.clone();
+    db.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(move |_: TraceEvent<'_>| {
+            count.fetch_add(1, Ordering::Relaxed);
+        }),
+    )
+    .unwrap();
+    total
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Traffic {
