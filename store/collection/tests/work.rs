@@ -125,6 +125,7 @@ fn check_sample(n: u32, scan_instead_of_get: bool) -> Result<(), &'static str> {
             seeks: 4,
             returned: 4,
             submitted: 2,
+            order_submitted: 0,
             seek_bytes: 20,
             returned_bytes: 20,
             submitted_bytes: 25,

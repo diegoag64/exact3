@@ -9,7 +9,7 @@ mod validate;
 
 pub use descriptor::*;
 pub use records::*;
-pub use wire::{decode, encode, Record};
+pub use wire::{decode, encode, Record, Wire};
 
 /// Wire failures distinguish malformed framing from unknown schema and invalid projections.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

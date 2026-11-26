@@ -11,3 +11,7 @@ exact-store-api = { path = "../api" }
 
 [dev-dependencies]
 exact-store-memory = { path = "../memory" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+exact-store-sqlite = { path = "../sqlite" }
+tempfile = "3"

@@ -120,6 +120,13 @@ fn edge_case(kind: EdgeKind) -> Drive {
 
 pub fn descriptor_cases() -> usize {
     let mut run = Drive::new();
+    let (count, steps) = descriptor_steps();
+    run.run(steps);
+    count
+}
+
+pub fn descriptor_steps() -> (usize, Vec<Step>) {
+    let mut steps = Vec::new();
     let mut count = 0;
     for &Source {
         id: source,
@@ -213,18 +220,18 @@ pub fn descriptor_cases() -> usize {
                     (Commit::Accept, ApplyReplyKind::Accepted),
                     (Commit::Accept, ApplyReplyKind::Repeated),
                 ] {
-                    run.step(Step::Apply(batch.clone(), commit, outcome));
+                    steps.push(Step::Apply(batch.clone(), commit, outcome));
                 }
-                run.step(Step::Resume(
+                steps.push(Step::Resume(
                     source,
                     Resume {
                         head,
                         tokens: tokens.clone(),
                     },
                 ));
-                run.step(Step::Lookup(id, extract(&changed), Some(changed.clone())));
+                steps.push(Step::Lookup(id, extract(&changed), Some(changed.clone())));
                 head += 1;
-                run.step(Step::Apply(
+                steps.push(Step::Apply(
                     Batch {
                         source,
                         seq: head,
@@ -238,12 +245,12 @@ pub fn descriptor_cases() -> usize {
                     Commit::Accept,
                     ApplyReplyKind::Accepted,
                 ));
-                run.step(Step::Lookup(id, extract(&changed), None));
+                steps.push(Step::Lookup(id, extract(&changed), None));
                 count += 1;
             }
         }
     }
-    count
+    (count, steps)
 }
 
 pub fn tied() -> (ReferenceFixture, Demand) {

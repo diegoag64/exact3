@@ -360,6 +360,8 @@ fn all_numbering_refusals_and_acknowledgements_round_trip() {
         Refusal::SchemaChanged,
         Refusal::OversizeDemand(size),
         Refusal::LeaseExists,
+        Refusal::AwaitingMarks,
+        Refusal::AwaitingPages,
     ];
     for (code, refusal) in refusals.into_iter().enumerate() {
         let generated_code = match &refusal {
@@ -393,6 +395,8 @@ fn all_numbering_refusals_and_acknowledgements_round_trip() {
                 limit: _,
             }) => 22,
             Refusal::LeaseExists => 23,
+            Refusal::AwaitingMarks => 24,
+            Refusal::AwaitingPages => 25,
         };
         assert_eq!(packet(&refusal)[2], generated_code);
         assert_eq!(code, generated_code as usize);

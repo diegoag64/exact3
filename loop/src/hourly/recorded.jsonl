@@ -562,3 +562,7 @@
 {"command":"cargo test -p exact-collection --test acceptance window_matches_candidate -- --exact --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-collection -- --skip window_matches_candidate","seconds":0.251,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d -- --skip the_glossy_pair_is_within_its_bound_of_the_lobe_s_integral --skip seeded_pair_fitted_to_the_old_edge_is_refused --skip seeded_pair_clamped_term_by_term_is_refused --skip seeded_published_pair_is_refused --skip turned_primitives_close_at_every_segment_count --skip the_rust_lobe_is_the_shader_s --skip seeded_grazing_view_floored_in_the_shader_is_refused --skip seeded_lobe_changed_in_the_shader_is_refused","seconds":8.632,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-collection --test acceptance window_matches_candidate_marks -- --exact","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-collection --test acceptance window_matches_candidate_pages -- --exact","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-collection --test acceptance window_matches_candidate_run -- --exact","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-collection --test acceptance point_work::large_point_work -- --exact --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}

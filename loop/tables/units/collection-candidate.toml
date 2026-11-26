@@ -1,5 +1,8 @@
 check = "cargo test -p exact-collection --test acceptance window_matches_candidate -- --exact --nocapture"
-gate = false
+measured_ms = 142
+budget_ms = 300
+readings_ms = [136, 136, 137, 142, 127]
+gate = true
 package = "exact-collection"
-awaited = { reason = "The collection interface has a logical reference and the storage core is pending.", until = "The storage core joins the reference schedule.", diagnostic = "error: collection candidate awaits the storage core" }
-reason = "The candidate seat must fail by name until the storage core joins."
+block_on_dependency_change = true
+reason = "The generated point edits compare the engine with the logical reference on the map and on exclusive SQLite, through reopen."

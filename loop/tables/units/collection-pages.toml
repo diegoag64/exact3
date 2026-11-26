@@ -1,0 +1,5 @@
+check = "cargo test -p exact-collection --test acceptance window_matches_candidate_pages -- --exact"
+gate = false
+package = "exact-collection"
+awaited = { reason = "The engine accepts point edits.", until = "Slice 6 joins page tickets and replacements.", diagnostic = "error: collection pages await slice 6" }
+reason = "The page comparison waits for capture and replacement."

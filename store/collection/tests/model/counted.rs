@@ -8,6 +8,7 @@ pub struct Counts {
     pub seeks: usize,
     pub returned: usize,
     pub submitted: usize,
+    pub order_submitted: usize,
     pub seek_bytes: usize,
     pub returned_bytes: usize,
     pub submitted_bytes: usize,
@@ -30,6 +31,11 @@ impl<S> Counted<S> {
             store,
             counts: Cell::default(),
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn into_inner(self) -> S {
+        self.store
     }
 
     pub fn counts(&self) -> Counts {
@@ -116,6 +122,8 @@ impl<S: Store> Store for Counted<S> {
             }
             for (key, value) in batch.entries() {
                 c.submitted += 1;
+                c.order_submitted +=
+                    usize::from(key.starts_with(b"C\x01") && key.get(6) == Some(&2));
                 c.submitted_bytes += ENTRY_HEADER_BYTES + key.len() + value.map_or(0, <[u8]>::len);
             }
         });

@@ -1,0 +1,5 @@
+check = "cargo test -p exact-collection --test acceptance window_matches_candidate_run -- --exact"
+gate = false
+package = "exact-collection"
+awaited = { reason = "The reference drives the window and anchors.", until = "Slice 7 joins the candidate window.", diagnostic = "error: collection window and anchors await slice 7" }
+reason = "The candidate window comparison waits for the bounded run and anchors."

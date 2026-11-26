@@ -1,0 +1,5 @@
+check = "cargo test -p exact-collection --test acceptance window_matches_candidate_marks -- --exact"
+gate = false
+package = "exact-collection"
+awaited = { reason = "Point edits use generation zero, where physical and visible rows agree.", until = "Slice 5 joins marks and reclaims detached rows, with the visible-state count seed.", diagnostic = "error: collection marks and visible-state count seed await slice 5" }
+reason = "Coverage, detached rows and their counts wait for marks."

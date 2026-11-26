@@ -2136,7 +2136,7 @@ grow = []
 
 [[piece]]
 path = "store/collection"
-check = "cargo test -p exact-collection window_matches_reference"
+check = "cargo test -p exact-collection -- --skip window_matches_candidate_"
 seeded = "cargo test -p exact-collection seeded_"
 interface = "store/collection-api/src/lib.rs"
 interim = "store/collection/tests/model"

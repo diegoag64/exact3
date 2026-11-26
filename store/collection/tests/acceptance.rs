@@ -1,5 +1,17 @@
 use exact_collection_api::*;
 
+#[path = "model/bounds.rs"]
+mod bounds;
+#[allow(dead_code)]
+#[path = "model/counted.rs"]
+mod counted;
+#[path = "model/durable.rs"]
+mod durable;
+#[path = "model/point.rs"]
+mod point;
+#[path = "model/point_work.rs"]
+mod point_work;
+
 #[path = "model/drive.rs"]
 mod drive;
 #[path = "model/generate.rs"]
@@ -117,9 +129,20 @@ fn seeded_generated_floors() {
 
 #[test]
 fn window_matches_candidate() {
-    if let Err(reason) = tied_receipt(|_, _, _| Err("collection candidate awaits the storage core"))
-    {
-        eprintln!("error: {reason}");
-        panic!("{reason}");
-    }
+    point::compare_backends();
+}
+
+#[test]
+fn window_matches_candidate_marks() {
+    panic!("error: collection marks and visible-state count seed await slice 5");
+}
+
+#[test]
+fn window_matches_candidate_pages() {
+    panic!("error: collection pages await slice 6");
+}
+
+#[test]
+fn window_matches_candidate_run() {
+    panic!("error: collection window and anchors await slice 7");
 }

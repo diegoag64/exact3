@@ -1,0 +1,225 @@
+use crate::{
+    drive::{ApplyReplyKind, Step},
+    durable::{audit_order, Fault, FaultStore},
+    fixture::*,
+    generate::descriptor_steps,
+    order::attach,
+    reference::{Commit, Reference},
+};
+use exact_collection::Engine;
+use exact_collection_api::*;
+use exact_store_api::{Store, StoreDirectory};
+use exact_store_memory::Directories;
+use std::path::Path;
+
+pub fn compare_backends() {
+    let directories = Directories::default();
+    let path = Path::new("point-edits");
+    compare(
+        "map",
+        || directories.open(path, 1).unwrap(),
+        |store| {
+            directories.close(store).unwrap();
+        },
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use exact_store_sqlite::SqliteDirectory;
+        let dir = tempfile::tempdir().unwrap();
+        compare(
+            "SQLite",
+            || SqliteDirectory::open_exclusive(dir.path(), 1).unwrap(),
+            |store| SqliteDirectory.close(store).unwrap(),
+        );
+    }
+}
+
+fn compare<S: Store>(backend: &str, open: impl Fn() -> S, close: impl Fn(S)) {
+    let (fields, mut steps) = descriptor_steps();
+    assert_eq!(fields, 15);
+    append_numbering_cases(&mut steps);
+    let mut reference = Reference::new(&SCHEMA, 1);
+    let mut candidate = Engine::new(&SCHEMA, FaultStore::new(open()));
+    let mut accepted = 0;
+    let mut repeated = 0;
+    let mut refused = 0;
+    let mut aborted = 0;
+    let mut counts = [0; 5];
+    let reopen_at = steps.len() / 2;
+    for (index, step) in steps.into_iter().enumerate() {
+        match step {
+            Step::Apply(batch, commit, _) => {
+                // Encode/decode valid inputs. Keep typed invalid inputs for the core's own refusal.
+                let batch = match encode(&SCHEMA, &batch) {
+                    Ok(bytes) => decode(&SCHEMA, &bytes).unwrap(),
+                    Err(_) => batch,
+                };
+                let expected = reference.apply_with(batch.clone(), commit);
+                let actual = match commit {
+                    Commit::Accept => candidate.apply(&batch),
+                    // A host that aborts before posting leaves the engine untouched.
+                    Commit::Abort => ApplyReply::Refused(Refusal::Aborted),
+                    Commit::Busy => {
+                        candidate.store().fault.set(Fault::Busy);
+                        candidate.apply(&batch)
+                    }
+                    Commit::LoseReply | Commit::HostFailure { .. } => {
+                        unreachable!("point schedule has no lost reply")
+                    }
+                };
+                assert_eq!(roundtrip(&actual), expected, "{backend} step {index}");
+                match actual {
+                    ApplyReply::Accepted(Ack { counts: c, .. }) => {
+                        accepted += 1;
+                        for (sum, n) in counts.iter_mut().zip([
+                            c.inserted,
+                            c.edited,
+                            c.moved,
+                            c.identical,
+                            c.absent,
+                        ]) {
+                            *sum += n;
+                        }
+                    }
+                    ApplyReply::Repeated(_) => repeated += 1,
+                    ApplyReply::Refused(Refusal::Aborted) => aborted += 1,
+                    ApplyReply::Refused(_) => refused += 1,
+                }
+                for Delta { collection, edit } in batch.deltas {
+                    let key = match edit {
+                        DeltaEdit::Put(row) => SCHEMA
+                            .collection(collection)
+                            .ok()
+                            .and_then(|c| attach(c, row).ok())
+                            .map(|p| p.at.position.key),
+                        DeltaEdit::Remove(key) => Some(key),
+                        DeltaEdit::Replace(_) | DeltaEdit::Mark(_) => unreachable!("future slices"),
+                    };
+                    if let Some(key) = key {
+                        compare_lookup(&candidate, &reference, collection, &key);
+                    }
+                }
+            }
+            Step::Resume(source, expected) => {
+                assert_eq!(candidate.resume(source).unwrap(), expected);
+            }
+            Step::Lookup(collection, key, expected) => {
+                assert_eq!(candidate.lookup(collection, &key).unwrap(), expected);
+            }
+            Step::Begin(..)
+            | Step::Cancel
+            | Step::Open(_)
+            | Step::Move(_)
+            | Step::Current
+            | Step::Publish(_)
+            | Step::Deliver
+            | Step::Close => unreachable!("future slices"),
+        }
+        if index == reopen_at {
+            candidate.maintain().unwrap();
+            close(candidate.into_store().into_inner());
+            candidate = Engine::new(&SCHEMA, FaultStore::new(open()));
+            for (&collection, rows) in &reference.state.collections {
+                for key in rows.live.keys() {
+                    compare_lookup(&candidate, &reference, collection, &key.0);
+                }
+            }
+        }
+        for source in SCHEMA.sources {
+            assert_eq!(
+                candidate.resume(source.id).as_ref(),
+                reference.resume(source.id).as_ref().copied(),
+                "{backend} step {index}"
+            );
+        }
+        audit_order(&SCHEMA, candidate.store()).unwrap();
+    }
+    assert!(accepted >= 30 && repeated >= 15 && refused >= 15 && aborted == 15);
+    assert!(counts.into_iter().all(|count| count > 0));
+    println!("{backend}: {fields} field changes, {accepted} accepted, {repeated} repeated, {refused} refused, {aborted} unposted aborts; ack totals {counts:?}");
+    close(candidate.into_store().into_inner());
+}
+
+fn compare_lookup<S: Store>(
+    candidate: &Engine<'_, S>,
+    reference: &Reference<'_>,
+    collection: CollectionId,
+    key: &[Value],
+) {
+    assert_eq!(
+        candidate.lookup(collection, key),
+        reference
+            .lookup(collection, key.to_vec())
+            .map(|value| value.map(|p| p.row.clone())),
+    );
+}
+
+fn append_numbering_cases(steps: &mut Vec<Step>) {
+    // The descriptor schedule leaves CHAT at 20 with tokens from its last Advance at 19.
+    let valid = batch(
+        21,
+        [
+            delta(DeltaEdit::Put(message("tie\0", 0.0))),
+            delta(DeltaEdit::Put(message("tie", 0.0))),
+            delta(DeltaEdit::Put(message("tie\0", -0.0))),
+            delta(DeltaEdit::Remove(key("tie"))),
+            delta(DeltaEdit::Remove(key("tie"))),
+        ],
+    );
+    let mut shape = message("wrong", 0.0);
+    shape.version += 1;
+    let mut fields = message("wrong", 0.0);
+    fields.fields.pop();
+    let mut kind = message("wrong", 0.0);
+    kind.fields[4] = Value::Boolean(false);
+    let mut inputs = vec![
+        Batch {
+            source: 99,
+            ..valid.clone()
+        },
+        Batch {
+            seq: 22,
+            ..valid.clone()
+        },
+        Batch {
+            seq: 0,
+            ..valid.clone()
+        },
+        Batch {
+            state: SourceState::Advance(Advance {
+                expected: vec![],
+                next: vec![42],
+            }),
+            ..valid.clone()
+        },
+    ];
+    for invalid in [
+        Delta {
+            collection: OTHER_MESSAGES,
+            edit: DeltaEdit::Put(message("wrong", 0.0)),
+        },
+        Delta {
+            collection: 99,
+            edit: DeltaEdit::Remove(key("wrong")),
+        },
+        delta(DeltaEdit::Put(shape)),
+        delta(DeltaEdit::Put(fields)),
+        delta(DeltaEdit::Put(kind)),
+        delta(DeltaEdit::Put(message("wrong", f64::INFINITY))),
+        delta(DeltaEdit::Remove(vec![Value::Boolean(true)])),
+    ] {
+        let mut input = valid.clone();
+        input.deltas.push(invalid);
+        inputs.push(input);
+    }
+    inputs.push(valid.clone());
+    inputs.push(Batch {
+        deltas: vec![],
+        ..valid
+    });
+    steps.extend(
+        inputs
+            .into_iter()
+            .map(|input| Step::Apply(input, Commit::Accept, ApplyReplyKind::Accepted)),
+    );
+}

@@ -1,0 +1,75 @@
+use super::{Engine, Prepared};
+use exact_collection_api::*;
+use exact_store_api::{Store, StoreDirectory};
+use exact_store_sqlite::SqliteDirectory;
+
+#[path = "fixture.rs"]
+#[allow(dead_code)]
+mod fixture;
+
+#[test]
+fn abandoning_a_prepared_successor_preserves_every_record() {
+    use fixture::*;
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SqliteDirectory::open_exclusive(dir.path(), 1).unwrap();
+    let mut engine = Engine::new(&SCHEMA, open());
+    let initial = batch(
+        1,
+        [
+            delta(DeltaEdit::Put(message("existing", 0.0))),
+            delta(DeltaEdit::Put(message("move", 0.0))),
+        ],
+    );
+    assert!(matches!(engine.apply(&initial), ApplyReply::Accepted(_)));
+    let mut input = batch(
+        2,
+        [
+            delta(DeltaEdit::Remove(key("existing"))),
+            delta(DeltaEdit::Put(message("move", 1.0))),
+            delta(DeltaEdit::Put(message("new", 0.0))),
+        ],
+    );
+    input.state = SourceState::Advance(Advance {
+        expected: vec![],
+        next: vec![0, 255],
+    });
+    let read = |store: &exact_store_sqlite::Sqlite| {
+        use exact_store_api::{Bound, Range};
+        let mut entries = Vec::new();
+        store
+            .range(
+                Range {
+                    lo: Bound::Unbounded,
+                    hi: Bound::Unbounded,
+                    limit: usize::MAX,
+                    reverse: false,
+                },
+                &mut |k, v| {
+                    entries.push((k.to_vec(), v.to_vec()));
+                    true
+                },
+            )
+            .unwrap();
+        entries
+    };
+    let before = read(engine.store());
+    let Prepared::Commit(staged, _) = engine.prepare(&input).unwrap() else {
+        panic!("successor was not prepared")
+    };
+    assert_eq!(staged.entries().count(), 9);
+    drop(staged);
+    SqliteDirectory.close(engine.into_store()).unwrap();
+    let mut engine = Engine::new(&SCHEMA, open());
+    assert_eq!(read(engine.store()), before);
+    input.deltas.clear();
+    assert!(matches!(engine.apply(&input), ApplyReply::Accepted(_)));
+    assert_eq!(
+        engine.resume(CHAT).unwrap(),
+        Resume {
+            head: 2,
+            tokens: vec![0, 255]
+        }
+    );
+    assert_eq!(engine.lookup(MESSAGES, &key("new")).unwrap(), None);
+    SqliteDirectory.close(engine.into_store()).unwrap();
+}
