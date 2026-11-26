@@ -1,19 +1,19 @@
 use super::log::Log;
 use super::*;
 
-enum Contents {
+pub(super) enum Contents {
     Empty,
     Run([u8; 16]),
     Log(Log),
 }
-struct Entry {
+pub(super) struct Entry {
     file: File,
-    path: PathBuf,
-    version: u64,
+    pub(super) path: PathBuf,
+    pub(super) version: u64,
     staged: bool,
     length: u64,
     synced: bool,
-    contents: Contents,
+    pub(super) contents: Contents,
 }
 impl Entry {
     fn len(&self) -> u64 {
@@ -29,15 +29,18 @@ pub(crate) struct Volume {
     lease: File,
     slots: File,
     selector: Selector,
-    root: Slot,
+    pub(super) root: Slot,
     head_generation: u64,
     serial: u64,
     manifests: [Vec<u8>; 2],
-    files: BTreeMap<u32, Entry>,
+    pub(super) files: BTreeMap<u32, Entry>,
     pub(super) names: Names,
     debris: Vec<PathBuf>,
+    /// A test's free space on the volume.
+    #[cfg(test)]
+    pub(super) free: Option<u64>,
 }
-fn own_name(name: &str) -> bool {
+pub(super) fn own_name(name: &str) -> bool {
     let decimal = |n: &str| n.parse::<u64>().is_ok_and(|id| id.to_string() == n);
     if let Some(stem) = name.strip_suffix(".stage") {
         return stem == "0" || stem.strip_prefix('m').is_some_and(decimal);
@@ -50,7 +53,12 @@ fn own_name(name: &str) -> bool {
         .is_some_and(|(a, b)| decimal(a) && decimal(b))
 }
 impl Volume {
-    pub(super) fn blank(dir: PathBuf, selector: Selector, lease: File) -> Result<Self, Refusal> {
+    pub(super) fn blank(
+        dir: PathBuf,
+        selector: Selector,
+        lease: File,
+        names: Names,
+    ) -> Result<Self, Refusal> {
         let slots = OpenOptions::new()
             .read(true)
             .write(true)
@@ -69,17 +77,25 @@ impl Volume {
             serial: 0,
             manifests: Default::default(),
             files: BTreeMap::new(),
-            names: Names::default(),
+            names,
             debris: Vec::new(),
+            #[cfg(test)]
+            free: None,
         })
     }
-    pub(super) fn load(dir: PathBuf, selector: Selector, lease: File) -> Result<Self, Refusal> {
-        let mut v = Self::blank(dir, selector, lease)?;
+    pub(super) fn load(
+        dir: PathBuf,
+        selector: Selector,
+        lease: File,
+        names: Names,
+    ) -> Result<Self, Refusal> {
+        let mut v = Self::blank(dir, selector, lease, names)?;
         let mut bytes = vec![0; 4 * UNIT];
         v.slots.read_exact_at(&mut bytes, 0).map_err(missing)?;
         let mut roots = bytes[..2 * UNIT]
             .chunks_exact(UNIT)
-            .filter_map(|b| read_slot(b, false))
+            .zip(0..)
+            .filter_map(|(b, i)| read_root(b, i))
             .collect::<Vec<_>>();
         roots.sort_by_key(|s| s.generation);
         let root = roots
@@ -129,7 +145,10 @@ impl Volume {
             file.read_exact_at(&mut hdr, 0).map_err(missing)?;
             let contents = match change_header(&mut hdr, 2, 1)? {
                 3 if version == 0 => Contents::Run(hdr),
-                2 if version != 0 => Contents::Log(Log::load(&fs::read(&path).map_err(missing)?)?),
+                2 if version != 0 => Contents::Log(Log::load(
+                    &fs::read(&path).map_err(missing)?,
+                    identity(selector.incarnation, n, version),
+                )?),
                 _ => return Err(damage("manifest names a file of the wrong kind")),
             };
             v.files.insert(
@@ -154,9 +173,11 @@ impl Volume {
             if name == "0" {
                 continue;
             }
-            if let Some(id) = name
+            // A staging name's serial is spent: the next publication must not reuse it.
+            let stem = name.strip_suffix(".stage").unwrap_or(name);
+            if let Some(id) = stem
                 .strip_prefix('m')
-                .or_else(|| name.rsplit_once('-').map(|v| v.1))
+                .or_else(|| stem.rsplit_once('-').map(|v| v.1))
                 .and_then(|n| n.parse::<u64>().ok())
             {
                 v.serial = v.serial.max(id);
@@ -238,6 +259,10 @@ impl Volume {
         })
     }
     pub fn available(&self) -> io::Result<u64> {
+        #[cfg(test)]
+        if let Some(free) = self.free {
+            return Ok(free);
+        }
         let s = rustix::fs::fstatvfs(&self.lease)?;
         Ok(s.f_bavail.saturating_mul(s.f_frsize))
     }
@@ -251,7 +276,7 @@ impl Volume {
         }
         let version = self.next().map_err(host_error)?;
         let path = self.dir.join(format!("t{n}-{version}"));
-        let file = fresh(&path).map_err(host_error)?;
+        let file = self.names.fresh(&path).map_err(host_error)?;
         self.files.insert(
             n,
             Entry {
@@ -363,6 +388,7 @@ impl Volume {
         Ok(())
     }
     pub fn seal(&mut self) -> io::Result<()> {
+        self.names.check()?;
         if let Some(e) = self.files.get_mut(&self.root.logs[1]) {
             if let Contents::Log(l) = &mut e.contents {
                 l.seal(&e.file, &mut self.names)?;
@@ -374,41 +400,69 @@ impl Volume {
         if n < 2 {
             return self.publish(self.manifests[n as usize].clone());
         }
-        let recovering = matches!(self.files.get(&n).map(|e|&e.contents), Some(Contents::Log(l)) if l.repair.is_some());
-        let version = if recovering { Some(self.next()?) } else { None };
         let e = self.files.get_mut(&n).ok_or(io::ErrorKind::NotFound)?;
         if let Contents::Log(l) = &mut e.contents {
-            if let Some(version) = version {
-                let path = self.dir.join(format!("t{n}-{version}"));
-                let file = fresh(&path)?;
-                l.rewrite(&file, &mut self.names)?;
-                self.debris.push(std::mem::replace(&mut e.path, path));
-                e.file = file;
-                e.version = version;
-                e.staged = true;
-            } else {
-                l.cover(&e.file, &mut self.names)?;
+            if l.repair.is_some() {
+                return self.recover(n);
             }
+            l.cover(&e.file, &mut self.names)?;
         }
         if e.staged && matches!(e.contents, Contents::Log(_)) {
             let path = self.dir.join(format!("l{n}-{}", e.version));
-            self.names.publish(&e.path, &path)?;
+            self.names.publish(&e.file, &e.path, &path)?;
             e.staged = false;
             e.path = path;
         } else {
             self.names.barrier(&e.file)?;
         }
         e.synced = true;
-        if recovering {
-            let manifest = self
-                .manifests
-                .iter()
-                .find(|m| !m.is_empty())
-                .ok_or(io::ErrorKind::InvalidData)?
-                .clone();
-            self.publish(manifest)?;
+        if let Contents::Log(l) = &mut e.contents {
+            l.stream.settled();
         }
         Ok(())
+    }
+    /// Recovery writes the kept prefix to a fresh log, adopted only once a root names it.
+    fn recover(&mut self, n: u32) -> io::Result<()> {
+        let version = self.next()?;
+        let Some(Entry {
+            contents: Contents::Log(l),
+            ..
+        }) = self.files.get(&n)
+        else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        let mut log = l.aside();
+        let path = self.dir.join(format!("t{n}-{version}"));
+        let file = self.names.fresh(&path)?;
+        let id = identity(self.selector.incarnation, n, version);
+        log.rewrite(&file, &mut self.names, id)?;
+        let named = self.dir.join(format!("l{n}-{version}"));
+        self.names.publish(&file, &path, &named)?;
+        log.stream.settled();
+        let manifest = self
+            .manifests
+            .iter()
+            .find(|m| !m.is_empty())
+            .ok_or(io::ErrorKind::InvalidData)?
+            .clone();
+        let entry = Entry {
+            file,
+            path: named,
+            version,
+            staged: false,
+            length: 0,
+            synced: true,
+            contents: Contents::Log(log),
+        };
+        let old = self.files.insert(n, entry).ok_or(io::ErrorKind::NotFound)?;
+        let (retired, root) = (old.path.clone(), self.root.generation);
+        self.debris.push(retired.clone());
+        let published = self.publish(manifest);
+        if published.is_err() && self.root.generation == root {
+            self.debris.retain(|p| *p != retired);
+            self.files.insert(n, old);
+        }
+        published
     }
 }
 impl FileLayer for Volume {
@@ -460,7 +514,11 @@ impl FileLayer for Volume {
         if at == 0 && e.staged {
             let mut bytes = b.to_vec();
             match change_header(&mut bytes, 1, 2).map_err(|e| FileError::Host(e.to_string()))? {
-                2 if b.len() == UNIT => e.contents = Contents::Log(Log::new(b)),
+                2 if b.len() == UNIT => {
+                    let l = Log::new(b, identity(self.selector.incarnation, n, e.version));
+                    bytes = l.first().map_err(file_error)?;
+                    e.contents = Contents::Log(l);
+                }
                 3 => e.contents = Contents::Run(b[..16].try_into().unwrap()),
                 _ => return Err(FileError::Host("expected a log or run header".into())),
             }
@@ -477,12 +535,16 @@ impl FileLayer for Volume {
     fn truncate(&mut self, n: u32, len: u64) -> Result<(), FileError> {
         let e = self.files.get_mut(&n).ok_or(FileError::NotFound)?;
         if let Contents::Log(l) = &mut e.contents {
-            if l.repair.is_none() {
+            let Some(r) = &mut l.repair else {
                 return Err(FileError::Host("cannot truncate a published log".into()));
-            }
+            };
+            // A cut drops the records past it; a later extension adds only zeros.
+            let end = usize::try_from(len).map_err(|_| FileError::NoSpace)?;
+            r.records.retain(|&(at, n)| at + n <= end);
+            r.logical.resize(end, 0);
             l.logical = len;
         } else if e.staged {
-            e.file.set_len(len).map_err(file_error)?;
+            self.names.resize(&e.file, len).map_err(file_error)?;
             e.length = len;
             e.synced = false;
         } else {

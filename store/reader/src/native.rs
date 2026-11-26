@@ -46,9 +46,21 @@ fn decode(partition: u128, selector: &[u8], files: &Image) -> Result<Outcome, Ou
     if slots.len() != 4 * UNIT {
         return refuse(Rule::Manifest);
     }
+    // A root's generation names its slot by parity; it names a manifest and a live log,
+    // and a version exactly where it names a log.
     let mut roots = slots[..2 * UNIT]
         .chunks_exact(UNIT)
-        .filter(|b| fixed(b, 5, UNIT, 96) && u64_at(b, 32) != Some(0))
+        .zip(0..)
+        .filter(|(b, i)| {
+            let at = |o: usize| u64_at(b, o).unwrap_or(0);
+            let log = |j: usize| u32_at(b, 48 + 4 * j).unwrap_or(0);
+            fixed(b, 5, UNIT, 96)
+                && at(32).checked_sub(1).is_some_and(|g| g % 2 == *i)
+                && at(40) != 0
+                && log(1) != 0
+                && (0..2).all(|j| (log(j) == 0) == (at(56 + 8 * j) == 0))
+        })
+        .map(|(b, _)| b)
         .collect::<Vec<_>>();
     roots.sort_by_key(|b| u64_at(b, 32));
     let root = roots
@@ -81,7 +93,10 @@ fn decode(partition: u128, selector: &[u8], files: &Image) -> Result<Outcome, Ou
     }
     for (i, &n) in logs.iter().enumerate().filter(|(_, n)| **n != 0) {
         let version = u64_at(root, 56 + 8 * i).unwrap();
-        virtual_files.insert(n, unpack_log(file(&format!("l{n}-{version}"))?)?);
+        let mut id = root[16..32].to_vec();
+        id.extend(n.to_le_bytes());
+        id.extend(version.to_le_bytes());
+        virtual_files.insert(n, unpack_log(file(&format!("l{n}-{version}"))?, &id)?);
     }
     let mut store = recover(&virtual_files, &m, Seed::Sound)?;
     store.epoch = store.epoch.max(u64_at(selector, 48).unwrap());
@@ -108,7 +123,23 @@ fn field(data: &[u8], mut at: usize, start: usize, count: usize) -> Option<(usiz
     }
     Some((at, b))
 }
-fn entry(data: &[u8], at: usize, origin: usize, tag: &[u8]) -> Option<Record2> {
+/// A frame is summed by CRC-32 (reflected 0xEDB88320), not the CRC-32C its records end in:
+/// under one polynomial a record followed by its own checksum would cancel.
+fn frame_crc(bytes: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for &byte in bytes {
+        c ^= u32::from(byte);
+        for _ in 0..8 {
+            c = if c & 1 == 1 {
+                (c >> 1) ^ 0xEDB8_8320
+            } else {
+                c >> 1
+            };
+        }
+    }
+    !c
+}
+fn entry(data: &[u8], id: &[u8], at: usize, origin: usize, tag: &[u8]) -> Option<Record2> {
     let (cursor, mut h) = field(data, at, at, 32)?;
     if &h[..8] != tag || u64_at(&h, 8)? != origin as u64 {
         return None;
@@ -121,24 +152,30 @@ fn entry(data: &[u8], at: usize, origin: usize, tag: &[u8]) -> Option<Record2> {
     let (next, payload) = field(data, cursor, at, n)?;
     let sum = u32_at(&h, 28)?;
     h.truncate(28);
+    h.extend(id);
     h.extend(&payload);
-    (crc(&h) == sum).then_some(Record2 {
+    (frame_crc(&h) == sum).then_some(Record2 {
         next,
         offset,
         data: payload,
     })
 }
-fn unpack_log(b: &[u8]) -> Result<Vec<u8>, Outcome> {
+/// A log's first unit carries the incarnation, number and version its frames are sealed under.
+fn unpack_log(b: &[u8], id: &[u8]) -> Result<Vec<u8>, Outcome> {
     let mut out = common(
         b.get(..UNIT)
             .ok_or(Outcome::CannotRecover(Rule::FirstUnit))?
             .to_vec(),
         LOG,
     )?;
+    if out[36..64] != *id {
+        return refuse(Rule::FirstUnit);
+    }
+    out[36..64].fill(0);
     let mut groups = BTreeMap::<usize, Vec<usize>>::new();
     let mut floors = BTreeMap::new();
     for at in (UNIT..b.len()).step_by(UNIT) {
-        if let Some(s) = entry(b, at, at, b"ExFloor2") {
+        if let Some(s) = entry(b, id, at, at, b"ExFloor2") {
             floors.insert(at, s.offset);
             continue;
         }
@@ -151,7 +188,7 @@ fn unpack_log(b: &[u8]) -> Result<Vec<u8>, Outcome> {
         else {
             continue;
         };
-        if entry(b, at, origin, b"ExGroup2").is_some() {
+        if entry(b, id, at, origin, b"ExGroup2").is_some() {
             groups.entry(origin).or_default().push(at);
         }
     }
@@ -167,15 +204,28 @@ fn unpack_log(b: &[u8]) -> Result<Vec<u8>, Outcome> {
         if !proven || origin != expected {
             return refuse(Rule::LostFlushed);
         }
-        let second = locations.iter().copied().find(|v| *v != origin);
+        // The copy counts only where the length it holds puts it.
+        let second = locations.iter().copied().find(|&s| {
+            let mut used = 0;
+            while let Some(r) = entry(
+                b,
+                id,
+                s + used,
+                origin,
+                if used == 0 { b"ExGroup2" } else { b"ExEntry2" },
+            ) {
+                used = r.next - s;
+            }
+            s != origin && (origin + used).next_multiple_of(UNIT) == s
+        });
         out.resize(out.len().next_multiple_of(UNIT), 0);
         let start = out.len();
         let mut used = 0;
         proven = true;
         loop {
             let tag = if used == 0 { b"ExGroup2" } else { b"ExEntry2" };
-            let left = entry(b, origin + used, origin, tag);
-            let right = second.and_then(|s| entry(b, s + used, origin, tag));
+            let left = entry(b, id, origin + used, origin, tag);
+            let right = second.and_then(|s| entry(b, id, s + used, origin, tag));
             if let (Some(a), Some(c)) = (&left, &right) {
                 if a.offset != c.offset || a.data != c.data {
                     return refuse(Rule::Sequence);

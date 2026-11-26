@@ -4,7 +4,7 @@ use exact_store_api::Refusal;
 
 mod group;
 pub mod parts;
-pub use group::{replay, Group, Replay};
+pub use group::{identity, replay, Group, Identity, Replay, IDENTITY};
 pub const UNIT: usize = 4096;
 pub const COPY_LIMIT: usize = 65536;
 
@@ -35,6 +35,12 @@ fn version_kind(b: &[u8], version: u8) -> Result<u8, Refusal> {
         return Err(damage("invalid native tear unit"));
     }
     Ok(b[10])
+}
+
+/// A header's version, read only where its checksum holds.
+pub fn header_version(b: &[u8]) -> Option<u16> {
+    (b.get(..8) == Some(b"ExBS\r\n\x1a\0") && u32_at(b, 12) == Some(checksum(&[&b[..12]])))
+        .then(|| u16::from_le_bytes([b[8], b[9]]))
 }
 
 fn header(kind: u8) -> Vec<u8> {
@@ -122,6 +128,16 @@ pub fn read_slot(b: &[u8], head: bool) -> Option<Slot> {
         commit: u64_at(b, 88)?,
     };
     (s.generation > 0 && s.manifest > 0).then_some(s)
+}
+
+/// A root in slot `i`: its generation's parity names the slot, it names a manifest and a
+/// live log, and a version exactly where it names a log. The reader states this again.
+pub fn read_root(b: &[u8], i: u64) -> Option<Slot> {
+    read_slot(b, false).filter(|s| {
+        (s.generation - 1) % 2 == i
+            && s.logs[1] != 0
+            && (0..2).all(|j| (s.logs[j] == 0) == (s.versions[j] == 0))
+    })
 }
 
 /// The manifest payload keeps the format 1 field order and limits.

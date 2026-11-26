@@ -3,8 +3,8 @@ use super::*;
 use crate::disk::{claim, file_error};
 use exact_store_files::{FileLayer, Refusal as FileError};
 use exact_store_web::native::{
-    change_header, manifest_files, read_selector, read_slot, selector_bytes, slot_bytes, Group,
-    Selector, Slot, UNIT,
+    change_header, header_version, identity, manifest_files, read_root, read_selector, read_slot,
+    selector_bytes, slot_bytes, Group, Selector, Slot, UNIT,
 };
 use std::{
     collections::BTreeMap,
@@ -17,7 +17,7 @@ use std::{
 mod log;
 mod names;
 mod volume;
-use names::{fresh, Names};
+use names::Names;
 pub(crate) use volume::Volume;
 
 fn damage(s: &str) -> Refusal {
@@ -36,19 +36,28 @@ fn data_error(e: Refusal) -> io::Error {
 fn active_path(path: &Path, s: Selector) -> PathBuf {
     path.join(format!("{:032x}", s.incarnation))
 }
+/// The first header that holds among format 1's two slots and format 2's four.
 fn legacy_version(dir: &Path) -> Result<Option<u32>, Refusal> {
-    for n in ["0", "1"] {
+    for (n, slots) in [("0", 4), ("1", 1)] {
         let file = match File::open(dir.join(n)) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(host_error(e)),
         };
-        let mut b = [0; 16];
-        if file.read_at(&mut b, 0).map_err(host_error)? == 16 && &b[..8] == b"ExBS\r\n\x1a\0" {
-            return Ok(Some(u16::from_le_bytes([b[8], b[9]]) as u32));
+        for at in (0..slots).map(|i| i * UNIT as u64) {
+            let mut b = [0; 16];
+            let read = file.read_at(&mut b, at).map_err(host_error)?;
+            if let Some(v) = header_version(&b[..read]) {
+                return Ok(Some(v.into()));
+            }
         }
     }
     Ok(None)
+}
+fn incarnation_name(s: &str) -> bool {
+    s.len() == 32
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 pub(super) fn legacy_guard(dir: &Path) -> Result<(), Refusal> {
     if let Some(parent) = dir
@@ -57,41 +66,85 @@ pub(super) fn legacy_guard(dir: &Path) -> Result<(), Refusal> {
     {
         match fs::read(parent.join("selector")) {
             Ok(bytes) if read_selector(&bytes).is_ok_and(|s| active_path(parent, s) == dir) => {
-                return Err(Refusal::UnsupportedFormat { version: 2 })
+                return Err(Refusal::UnsupportedFormat { version: 2 });
             }
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(host_error(e)),
             _ => {}
         }
     }
     let version = legacy_version(dir)?;
-    if dir.join("selector").try_exists().map_err(host_error)? || version == Some(2) {
+    if version == Some(2) {
         return Err(Refusal::UnsupportedFormat { version: 2 });
     }
-    if version.is_none() {
+    for entry in fs::read_dir(dir).map_err(host_error)? {
+        let entry = entry.map_err(host_error)?;
+        let name = entry.file_name();
+        let name = name.to_str().unwrap_or_default();
+        if name.starts_with("selector") || volume::own_name(name) {
+            return Err(Refusal::UnsupportedFormat { version: 2 });
+        }
         // An interrupted creation or lost selector can leave just its incarnation directory.
-        for entry in fs::read_dir(dir).map_err(host_error)? {
-            let entry = entry.map_err(host_error)?;
-            let name = entry.file_name();
-            if name.to_str().is_some_and(|s| {
-                s.len() == 32
-                    && s.bytes()
-                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-            }) && entry.file_type().map_err(host_error)?.is_dir()
-            {
-                return Err(damage("incarnation directory has no partition selector"));
-            }
+        if version.is_none()
+            && incarnation_name(name)
+            && entry.file_type().map_err(host_error)?.is_dir()
+        {
+            return Err(damage("incarnation directory has no partition selector"));
         }
     }
     Ok(())
 }
+/// Only the selector names an incarnation; without one, an incarnation that holds no record
+/// is a creation that did not finish.
+fn abandoned(dir: &Path) -> Result<bool, Refusal> {
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    for e in fs::read_dir(dir).map_err(host_error)? {
+        let e = e.map_err(host_error)?;
+        let name = e.file_name();
+        let name = name.to_str().unwrap_or_default();
+        let len = e.metadata().map_err(host_error)?.len();
+        let record = name.starts_with('r') || (name.starts_with('l') && len > UNIT as u64);
+        if record || !(name == "0" || volume::own_name(name)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 pub struct NativeDirectory {
     partition: u128,
     options: Options,
+    #[cfg(test)]
+    fault: names::Fault,
+    #[cfg(test)]
+    by_name: std::rc::Rc<std::cell::Cell<usize>>,
+    #[cfg(test)]
+    events: std::rc::Rc<std::cell::RefCell<Vec<exact_store_faults::NativeOp>>>,
 }
 
 impl NativeDirectory {
     pub fn new(partition: u128, options: Options) -> Self {
-        Self { partition, options }
+        Self {
+            partition,
+            options,
+            #[cfg(test)]
+            fault: Default::default(),
+            #[cfg(test)]
+            by_name: Default::default(),
+            #[cfg(test)]
+            events: Default::default(),
+        }
+    }
+    fn names(&self) -> Names {
+        #[allow(unused_mut)]
+        let mut names = Names::default();
+        #[cfg(test)]
+        {
+            names.fail = self.fault.clone();
+            names.by_name = self.by_name.clone();
+            names.events = self.events.clone();
+        }
+        names
     }
     fn selected(&self, path: &Path) -> Result<Selector, Refusal> {
         if let Some(version) = legacy_version(path)? {
@@ -124,12 +177,33 @@ impl NativeDirectory {
         }
         let lease = self.lock(path)?;
         if let Some(parent) = path.parent() {
-            Names::default().directory(parent).map_err(host_error)?;
+            self.names().directory(parent).map_err(host_error)?;
         }
-        if fs::read_dir(path).map_err(host_error)?.next().is_some() {
-            return Err(damage(
-                "explicit creation requires an empty partition directory",
-            ));
+        let mut names = self.names();
+        for e in fs::read_dir(path).map_err(host_error)? {
+            let name = e.map_err(host_error)?.file_name();
+            let name = name.to_str().unwrap_or_default();
+            if name != "selector.stage" && !(incarnation_name(name) && abandoned(&path.join(name))?)
+            {
+                return Err(damage(
+                    "explicit creation requires an empty partition directory",
+                ));
+            }
+        }
+        // A creation cut before its selector left only an incarnation without a record.
+        for e in fs::read_dir(path).map_err(host_error)? {
+            let e = e.map_err(host_error)?.path();
+            if e.is_dir() {
+                for f in fs::read_dir(&e).map_err(host_error)? {
+                    names
+                        .retire(&f.map_err(host_error)?.path())
+                        .map_err(host_error)?;
+                }
+                names.rmdir(&e).map_err(host_error)?;
+            } else {
+                names.retire(&e).map_err(host_error)?;
+            }
+            names.directory(path).map_err(host_error)?;
         }
         let s = Selector {
             partition: self.partition,
@@ -140,13 +214,20 @@ impl NativeDirectory {
     }
     fn initialize(&self, path: &Path, s: Selector, lease: File) -> Result<Handle, Refusal> {
         let active = active_path(path, s);
-        fs::create_dir(&active).map_err(host_error)?;
-        let mut names = Names::default();
+        let mut names = self.names();
+        names.mkdir(&active).map_err(host_error)?;
         names.directory(path).map_err(host_error)?;
-        names
-            .bytes(&active.join("0"), &vec![0; 4 * UNIT])
-            .map_err(host_error)?;
-        let volume = Volume::blank(active, s, lease)?;
+        // A root of generation 0 names nothing and identifies the format before any root does.
+        let mut slots = slot_bytes(
+            Slot {
+                incarnation: s.incarnation,
+                ..Slot::default()
+            },
+            false,
+        );
+        slots.resize(4 * UNIT, 0);
+        names.bytes(&active.join("0"), &slots).map_err(host_error)?;
+        let volume = Volume::blank(active, s, lease, self.names())?;
         let handle = self.attach(volume, s.epoch)?;
         names
             .bytes(&path.join("selector"), &selector_bytes(s))
@@ -173,11 +254,11 @@ impl StoreDirectory for NativeDirectory {
                 recorded: s.epoch,
             });
         }
-        let v = Volume::load(active_path(path, s), s, lease)?;
+        let v = Volume::load(active_path(path, s), s, lease, self.names())?;
         let handle = self.attach(v, epoch)?;
         if s.epoch != epoch {
             s.epoch = epoch;
-            Names::default()
+            self.names()
                 .bytes(&path.join("selector"), &selector_bytes(s))
                 .map_err(host_error)?;
         }
@@ -192,7 +273,12 @@ impl StoreDirectory for NativeDirectory {
         let lease = self.lock(path)?;
         let old = self.selected(path)?;
         let active = active_path(path, old);
-        let verified = Volume::load(active.clone(), old, lease.try_clone().map_err(host_error)?)?;
+        let verified = Volume::load(
+            active.clone(),
+            old,
+            lease.try_clone().map_err(host_error)?,
+            self.names(),
+        )?;
         drop(verified);
         let mut incarnation = old.incarnation.checked_add(1).ok_or(Refusal::Full)?;
         while active_path(path, Selector { incarnation, ..old })
@@ -210,13 +296,13 @@ impl StoreDirectory for NativeDirectory {
             },
             lease,
         )?;
-        let mut names = Names::default();
+        let mut names = self.names();
         for e in fs::read_dir(&active).map_err(host_error)? {
             names
                 .retire(&e.map_err(host_error)?.path())
                 .map_err(host_error)?;
         }
-        fs::remove_dir(active).map_err(host_error)?;
+        names.rmdir(&active).map_err(host_error)?;
         names.directory(path).map_err(host_error)?;
         drop(h);
         Ok(())
@@ -225,3 +311,7 @@ impl StoreDirectory for NativeDirectory {
 
 #[cfg(test)]
 mod cuts_tests;
+#[cfg(test)]
+mod fence_tests;
+#[cfg(test)]
+mod names_tests;

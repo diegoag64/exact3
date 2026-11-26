@@ -1621,6 +1621,7 @@ grow = [
   [150, "Build fixed tear and truncate histories, generate boundary records, trace first open, and inject refusals during recovery and its strict commit."],
   [12, "Record the item-level lint reasons for the explorer's inline finding, preserving the public result and replay without a new allocation."],
   [129, "Keep file barriers separate from directory barriers and explore short writes, sector tears and returning names."],
+  [69, "Explore file creation, truncation, directory creation and removal, reused inode numbers, an earlier owner's bytes in newly allocated units, and torn writes beside other pending writes."],
 ]
 
 [[piece]]
@@ -1687,6 +1688,7 @@ grow = [
     [7, "A header whose checksum holds and that states a kind or a byte 11 no writer of this build writes (LLP 1172.026.004.000 §4, step 4): the reader refuses it as format 1 that it does not read, in a slot and in a file the manifest names, where it read a damaged header, with the seed that still reads the slot as torn. The reader is 717 lines."],
     [6, "A manifest lists up to six runs (LLP 1172.026.004.000 §6): the reader reads a list of five or six as it reads four, refuses a count of seven as format 1 that it does not read, and has the seed that reads four. The reader is 723 lines."],
     [253, "Decode the native selector, slots and copied or sealed log groups independently before checking the common records and runs."],
+    [44, "Read a native frame only under its log's identity and its own CRC-32, a copy only at its records' aligned end, and a root slot by the writer's predicate."],
 ]
 
 [[piece]]
@@ -2285,7 +2287,7 @@ check = "cargo test -p exact-store-file-host --test files final_strict_group_is_
 seeded = "cargo test -p exact-store-file-host --test files surviving_records_can_come_from_different_copies"
 interface = "store/web/src/native/mod.rs"
 ceiling = 450
-grow = []
+grow = [[33, "Seal frames under their log's identity and CRC-32, read a copy only at its records' aligned end, read a header's version only under its checksum, and share one root predicate."]]
 
 [[piece]]
 path = "store/file-host/src/native"
@@ -2293,4 +2295,4 @@ check = "cargo test -p exact-store-file-host --lib cut_preserves_promised_prefix
 seeded = "cargo test -p exact-store-file-host --lib cut_preserves_promised_prefix"
 interface = "store/files/src/lib.rs"
 ceiling = 500
-grow = [[427, "Bind logical log offsets to fresh native files, refuse a missing selector over an incarnation, publish under exclusion, maintain four slots and account for the copies."]]
+grow = [[427, "Bind logical log offsets to fresh native files, refuse a missing selector over an incarnation, publish under exclusion, maintain four slots and account for the copies."], [225, "Stop the writer after a failed file operation, rebuild a rejected tail aside, resume an unfinished creation, reserve an owed seal, sync staged files through their writing descriptor, and record directory and truncate operations for the cut model."]]
