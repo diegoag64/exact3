@@ -453,7 +453,7 @@ pub(super) fn emit_field_entries(
             format!("{prefix}text_with_capture")
         }
     });
-    emit_field_capture(header, swift, shown, capture_symbol);
+    emit_field_capture(header, swift, shown, capture_symbol, submit);
     if !submit {
         *swift += "extension SessionView { func rememberFieldDelivery(_ id: UInt32, _ value: String) {}; func settleFieldDelivery(_ id: UInt32, _ field: UITextField) {} }\n";
         return;
@@ -474,6 +474,7 @@ fn emit_field_capture(
     swift: &mut String,
     shown: bool,
     symbol: Option<String>,
+    submit: bool,
 ) {
     let storage = if symbol.is_some() {
         "  var capture = FieldCapture()\n"
@@ -525,6 +526,7 @@ extension SessionView {
 }
 "
     };
+    emit_unposted_field_capture(swift, symbol.is_some() && submit);
     if !shown {
         return;
     }
@@ -541,6 +543,42 @@ extension SessionView {
         *swift += &format!("  if let capture {{ return {symbol}(session, target, identity, bytes, count, capture.isSecure, queued) }}\n");
     }
     *swift += "  return exact_session_text(session, target, identity, bytes, count, queued)\n}\n";
+}
+
+fn emit_unposted_field_capture(swift: &mut String, selected: bool) {
+    *swift += if selected {
+        "private enum UnpostedFieldCapture {
+  static let key = unsafeBitCast(UnpostedFieldCapture.self, to: UnsafeRawPointer.self)
+}
+extension SessionView {
+  func holdUnpostedFieldCapture(_ id: UInt32, _ field: UITextField, _ composition: FieldComposition) {
+    let readers = SceneFlag.fieldInput | SceneFlag.fieldSubmit
+    guard composition.capture.isSecure, let settled = composition.settlementText,
+      let node = snapshot?.node(id), node.flags & readers == readers
+    else { return }
+    worked(\"unposted-capture-check\", id)
+    let value = field.text ?? \"\"
+    guard !settled.utf8.elementsEqual(value.utf8) else { return }
+    objc_setAssociatedObject(field, UnpostedFieldCapture.key, value, .OBJC_ASSOCIATION_COPY_NONATOMIC)
+  }
+  func unpostedFieldCapture(_ field: UITextField, matching value: String) -> FieldCapture? {
+    worked(\"unposted-capture-lookup\", UInt32(clamping: field.tag))
+    let held = objc_getAssociatedObject(field, UnpostedFieldCapture.key) as? String
+    return held?.utf8.elementsEqual(value.utf8) == true ? FieldCapture(isSecure: true) : nil
+  }
+  func clearUnpostedFieldCapture(_ field: UITextField) {
+    objc_setAssociatedObject(field, UnpostedFieldCapture.key, nil, .OBJC_ASSOCIATION_COPY_NONATOMIC)
+  }
+}
+"
+    } else {
+        "extension SessionView {
+  @inline(__always) func holdUnpostedFieldCapture(_ id: UInt32, _ field: UITextField, _ composition: FieldComposition) {}
+  @inline(__always) func unpostedFieldCapture(_ field: UITextField, matching value: String) -> FieldCapture? { nil }
+  @inline(__always) func clearUnpostedFieldCapture(_ field: UITextField) {}
+}
+"
+    };
 }
 
 pub(super) fn emit_installers(

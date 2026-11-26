@@ -44,6 +44,7 @@ extension SessionView {
     guard let field = views[id] as? UITextField,
       let node = snapshot?.node(id), node.flags & SceneFlag.fieldSubmit != 0
     else { return }
+    clearUnpostedFieldCapture(field)
     if fieldValues[id] != nil { dirtyFields[id] = value }
     objc_setAssociatedObject(field, SubmitObservation.key, value, .OBJC_ASSOCIATION_COPY_NONATOMIC)
   }
@@ -74,7 +75,10 @@ extension SessionView {
     func settles(_ capture: FieldCapture?) -> Bool {
       node.flags & (SceneFlag.fieldInput | SceneFlag.fieldChange) == 0
         || (last ?? "").utf8.elementsEqual(value.utf8)
-        || deliverText(shown, value, capture: capture ?? FieldCapture().extending(field))
+        || deliverText(
+          shown, value,
+          capture: capture ?? unpostedFieldCapture(field, matching: value)
+            ?? FieldCapture().extending(field))
     }
     #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
       guard settles(changeDrafts[id]?.heldCapture ?? heldComposition) else { return false }

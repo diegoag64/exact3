@@ -298,6 +298,9 @@ extension FrameObserver {
           }
           reading["editNode"] = edit.tag
           reading["editGeneration"] = h.snapshot?.node(edit.tag)?.generation
+          if walkNext > 0, steps[walkNext - 1]["reconcile-selection"] != nil {
+            reading["compositionStillHeld"] = h.composingFields[UInt32(clamping: edit.tag)] != nil
+          }
           reading["mirroredEdit"] = h.views.values.first(where: {
             $0.accessibilityLabel == "Mirror"
           })
@@ -1063,6 +1066,14 @@ extension FrameObserver {
           guard edit.becomeFirstResponder() else {
             throw NSError(domain: "walk cannot compose", code: 1)
           }
+          if step["continue-readonly"] != nil {
+            guard let node = h.snapshot?.node(edit.tag), node.flags & SceneFlag.fieldReadonly != 0,
+              edit.markedTextRange != nil,
+              edit.delegate?.textField?(
+                edit, shouldChangeCharactersIn: NSRange(location: 0, length: 0),
+                replacementString: value) == true
+            else { throw NSError(domain: "UIKit must permit the marked readonly edit", code: 1) }
+          }
           let action = #selector(SessionView.edit(_:))
           if step["compose-undelivered"] != nil {
             edit.removeTarget(h, action: action, for: .editingChanged)
@@ -1086,9 +1097,29 @@ extension FrameObserver {
           edit.removeTarget(h, action: action, for: .editingChanged)
           edit.unmarkText()
           edit.addTarget(h, action: action, for: .editingChanged)
+          if step["reconcile-selection"] != nil {
+            edit.delegate?.textFieldDidChangeSelection?(edit)
+          }
           if step["commit-marked"] != nil {
+            let id = UInt32(clamping: edit.tag)
+            let restore = step["restore-completion-capture"] != nil
+            let held =
+              restore ? h.compositionCapture(id, extending: FieldCapture()) : FieldCapture()
             walk[walk.count - 1]["committedBuffer"] = edit.text
             edit.sendActions(for: .editingChanged)
+            if let fresh = step["fresh-edit-after-completion"] {
+              walk[walk.count - 1]["reconciliationPending"] = h.composingFields[id] != nil
+              if restore {
+                guard held.isSecure, h.composingFields[id] != nil,
+                  !h.compositionCapture(id, extending: FieldCapture()).isSecure
+                else {
+                  throw NSError(domain: "the seed needs a consumed completion capture", code: 1)
+                }
+                h.retainCompositionCapture(id, held)
+              }
+              edit.text = fresh
+              edit.sendActions(for: .editingChanged)
+            }
           }
         }
         if let value = step["undelivered"] {
@@ -1125,8 +1156,19 @@ extension FrameObserver {
           }
           h.fieldValues[id] = value
         }
+        if let seed = step["unposted-capture-seed"] {
+          guard h.unpostedFieldCapture(field, matching: field.text ?? "")?.isSecure == true else {
+            throw NSError(domain: "the Return seed needs the held buffer", code: 1)
+          }
+          if seed == "drop" { h.clearUnpostedFieldCapture(field) }
+        }
         walk[walk.count - 1]["keepsUIKitReturn"] =
           field.delegate?.textFieldShouldReturn?(field) ?? true
+        if let value = step["inspect-unposted-capture"] {
+          walk[walk.count - 1]["unpostedCapture"] =
+            h.unpostedFieldCapture(field, matching: value) != nil
+          walk[walk.count - 1]["returnRefusal"] = h.failure?.text
+        }
         if omitSettlement { h.fieldValues[id] = baseline }
       }
     #endif

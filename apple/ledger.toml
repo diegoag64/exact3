@@ -123,12 +123,12 @@
 # Pending edits keep bound echoes from replacing newer typing across blur and retire
 # when marked posts settle. Notes adds 4,390 Swift bytes and 512 executable bytes over the main control.
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 98327 # why: Notes links admitted reply settlement for its sources and the ordinary captured UIKit text path for its title field.
+"headers-alignment-and-linkedit" = 98311 # why: A plan with a plain field and no secure field type still compiles the marked-edit sampling and the queued-completion check of the field delegate; its capture storage is the generated twin that holds nothing.
 "linker-synthesized" = 40371 # why: Notes links admitted reply settlement for its sources and the ordinary captured UIKit text path for its title field.
 "resource:Info.plist" = 1312
 "resource:fixtures.json" = 2
 "resource:hello.plan" = 4669 # The save guard checks resource status, note identity and draft ownership before sending a rename.
-"rust-unnamed-data" = 560838 # why: Notes links admitted reply settlement for its sources and the ordinary captured UIKit text path for its title field.
+"rust-unnamed-data" = 560850 # why: A plan with a plain field and no secure field type still compiles the marked-edit sampling and the queued-completion check of the field delegate; its capture storage is the generated twin that holds nothing.
 "rust:___rust" = 472
 "rust:addr2line" = 10620
 "rust:alloc" = 303752 # why: Notes links admitted reply settlement for its sources and the ordinary captured UIKit text path for its title field.
@@ -179,7 +179,7 @@
 "rust:utf8_iter" = 792
 "rust:zerovec" = 188
 "rust:zmij" = 1460
-"swift:ExactHello" = 137679 # why: Notes links admitted reply settlement for its sources and the ordinary captured UIKit text path for its title field.
+"swift:ExactHello" = 137683 # why: A plan with a plain field and no secure field type still compiles the marked-edit sampling and the queued-completion check of the field delegate; its capture storage is the generated twin that holds nothing.
 "system-imports" = 5948 # why: The counted loader, the Canvas wake arm and the queued field question with Return
 
 [list]
@@ -187,11 +187,11 @@
 # when marked posts settle. List adds 4,472 Swift bytes and 456 executable bytes over the main control.
 # Compact unwind shrinks by 1,072 bytes.
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 92420 # why: List links admitted reply settlement for paging and search and the ordinary captured UIKit text path for its search field.
+"headers-alignment-and-linkedit" = 92408 # why: A plan with a plain field and no secure field type still compiles the marked-edit sampling and the queued-completion check of the field delegate; its capture storage is the generated twin that holds nothing.
 "linker-synthesized" = 35620 # why: List links admitted reply settlement for paging and search and the ordinary captured UIKit text path for its search field.
 "resource:Info.plist" = 1317
 "resource:hello.plan" = 3117
-"rust-unnamed-data" = 559362 # why: List links admitted reply settlement for paging and search and the ordinary captured UIKit text path for its search field.
+"rust-unnamed-data" = 559374 # why: A plan with a plain field and no secure field type still compiles the marked-edit sampling and the queued-completion check of the field delegate; its capture storage is the generated twin that holds nothing.
 "rust:___rust" = 472
 "rust:addr2line" = 10620
 "rust:alloc" = 297716 # why: List links admitted reply settlement for paging and search and the ordinary captured UIKit text path for its search field.

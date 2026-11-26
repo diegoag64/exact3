@@ -112,6 +112,7 @@ extension SessionView: UITextFieldDelegate {
     fieldValues[id] = nil
     dirtyFields[id] = nil
     composingFields[id] = nil
+    clearUnpostedFieldCapture(field)
     #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
       changeDrafts[id] = nil
     #endif
@@ -133,6 +134,7 @@ extension SessionView: UITextFieldDelegate {
     else { return }
     worked("field-write", id)
     field.text = value
+    clearUnpostedFieldCapture(field)
     #if DEVELOPMENT
       privateFieldCaptures.remove(id)
     #endif
@@ -207,6 +209,7 @@ extension SessionView: UITextFieldDelegate {
       if self.dirtyFields[id] == nil {
         self.dirtyFields[id] = .some(writesDuringSelection ? nil : composition.settlementText)
       }
+      self.holdUnpostedFieldCapture(id, field, composition)
       self.settleFields()
     }
     if writesDuringSelection {
@@ -387,7 +390,7 @@ extension SessionView: UITextFieldDelegate {
     worked("field-edit-read", id)
     let delivered = field.text ?? ""
     let marked = field.markedTextRange != nil
-    var capture = allowed ? FieldCapture().extending(field) : FieldCapture()
+    var capture = allowed || marked ? FieldCapture().extending(field) : FieldCapture()
     if marked || composingFields[id] != nil {
       capture = compositionCapture(id, extending: capture)
       let repeated = composingFields[id]?.settlementText?.utf8.elementsEqual(delivered.utf8) == true
@@ -422,6 +425,11 @@ extension SessionView: UITextFieldDelegate {
       }
       if !accepted { refuse(sessionError()) }
       if queued {
+        if capture?.isSecure == true, let field = views[target.node] as? UITextField,
+          field.markedTextRange == nil
+        {
+          clearCompositionCapture(target.node)
+        }
         rememberFieldDelivery(target.node, value)
         runPosted(shown: true)
       }

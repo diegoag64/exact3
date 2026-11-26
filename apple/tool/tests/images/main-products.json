@@ -43,9 +43,9 @@
   },
   "notes": {
     "executable_bytes": 4413424,
-    "sha256": "69d6138f225a716ab6af65577f00e17bf121638a882a8e79551ee290b42f1958",
-    "content_sha256": "41dc8b0db088530da506af7b6ceb241398260d43983916738d875c2d78edcbe9",
-    "why": "Notes links admitted reply settlement for its sources and the ordinary captured UIKit text path for its title field.",
+    "sha256": "1744fca301a200cbb6057c1ccdbe95e3ac990edfb15982a5bd8d04bddec5b68d",
+    "content_sha256": "f1ca2700c9d0bb13bbfd0ae8d60ce2d4d507c3e92019c057c8f347a53d340b4d",
+    "why": "A plan with a plain field and no secure field type still compiles the marked-edit sampling and the queued-completion check of the field delegate; its capture storage is the generated twin that holds nothing.",
     "sections": {
       "__DATA,__bss": 984,
       "__DATA,__data": 10712,
@@ -81,7 +81,7 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1700,
       "__TEXT,__swift5_types": 96,
-      "__TEXT,__text": 3777144,
+      "__TEXT,__text": 3777160,
       "__TEXT,__unwind_info": 26768
     }
   },
@@ -131,9 +131,9 @@
   },
   "list": {
     "executable_bytes": 4491920,
-    "sha256": "24139bd8d06faa07cf9b56cd8521cbee940981a59e64f43c64a9902d3131d9c5",
-    "content_sha256": "ad4dcc0414e4a569142f7c865344b10d87cddae993bf521f6800f0862848fa67",
-    "why": "List links admitted reply settlement for paging and search and the ordinary captured UIKit text path for its search field.",
+    "sha256": "ffbd4341dfba2cca8e26f6173a1e03cda60778c327f0f0d09d49a29971d46bc1",
+    "content_sha256": "9ad79f20cf1dc28ccf0f9e97db0050464d59e85fd4d4ada3f0e6c8164dca786b",
+    "why": "A plan with a plain field and no secure field type still compiles the marked-edit sampling and the queued-completion check of the field delegate; its capture storage is the generated twin that holds nothing.",
     "sections": {
       "__DATA,__bss": 216,
       "__DATA,__data": 10776,
@@ -169,7 +169,7 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1054,
       "__TEXT,__swift5_types": 84,
-      "__TEXT,__text": 3870588,
+      "__TEXT,__text": 3870600,
       "__TEXT,__unwind_info": 26040
     }
   },

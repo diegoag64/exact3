@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "secure_completions.rs"]
+mod secure_completions;
+
 const REVEAL_DRAFT: &str = r#"routes nav
   home "/"
 
@@ -10,6 +13,7 @@ component App
   state revealed = false
   state mounted = true
   state disabled = false
+  state readOnly = false
   action store(value: string)
     saved = value
     changes = changes + 1
@@ -25,12 +29,18 @@ component App
     disabled = !disabled
   action mount
     mounted = !mounted
+  action lock
+    revealed = false
+    readOnly = true
+  action unlock
+    revealed = true
+    readOnly = false
   view
     main display="flex" navigationKey=`${top(nav).id}` width="100%" height="100%"
       for entry in stack(nav) key=entry.id
         column navigationKey=`${entry.id}`
           if mounted
-            input type=(revealed ? "text" : "password") value=saved change=store submit=submit disabled=disabled aria-label="Edit"
+            input type=(revealed ? "text" : "password") value=saved change=store submit=submit disabled=disabled readonly=readOnly aria-label="Edit"
           input type="text" value=saved change=store aria-label="Plain"
           input readonly=false aria-label="Other"
           button press=reveal aria-label="Reveal"
@@ -43,6 +53,12 @@ component App
             text "Mount"
           button press=toggle aria-label="Toggle enabled"
             text "Toggle enabled"
+          button press=reveal aria-label="Fill queue"
+            text "Fill queue"
+          button press=lock aria-label="Lock"
+            text "Lock"
+          button press=unlock aria-label="Unlock"
+            text "Unlock"
           text `Model: ${saved} (${changes})`
           text `Returns: ${returns}`
 "#;
@@ -166,6 +182,61 @@ fn secure_field_drafts_keep_their_capture_type() -> Result<()> {
             &input_fixture,
             "phase-field-lifetime",
             |device, product, development| {
+                for size in [1, 8] {
+                    if let Err(error) = secure_completions::same_turn_completion(
+                        device,
+                        product,
+                        development,
+                        size,
+                        false,
+                    ) {
+                        failures.push(format!(
+                            "development={development}, same-turn completion, size={size}: {error}"
+                        ));
+                    }
+                }
+                if development {
+                    match secure_completions::same_turn_completion(device, product, true, 1, true) {
+                        Err(error)
+                            if error
+                                .to_string()
+                                .starts_with("Fresh ordinary edit cause masked:") =>
+                        {
+                            eprintln!("same-turn capture seed: {error}");
+                        }
+                        other => failures.push(format!(
+                            "the same-turn capture seed needs a masked ordinary cause: {other:?}"
+                        )),
+                    }
+                }
+                secure_completions::unmarked_return(device, product, development, &mut failures);
+                for size in [1, 8] {
+                    if let Err(error) = secure_completions::readonly_composition(
+                        device,
+                        product,
+                        development,
+                        size,
+                        false,
+                    ) {
+                        failures.push(format!(
+                            "development={development}, readonly composition, size={size}: {error}"
+                        ));
+                    }
+                }
+                if development {
+                    match secure_completions::readonly_composition(device, product, true, 1, true) {
+                        Err(error)
+                            if error
+                                .to_string()
+                                .starts_with("Readonly completion cause disclosed:") =>
+                        {
+                            eprintln!("readonly capture seed: {error}");
+                        }
+                        other => failures.push(format!(
+                            "the readonly capture seed needs a cause disclosure: {other:?}"
+                        )),
+                    }
+                }
                 for case in [
                     CompositionCase::Reveal,
                     CompositionCase::RepeatSecure,
