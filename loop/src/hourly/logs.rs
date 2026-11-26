@@ -38,7 +38,7 @@ impl Capture {
             (|| -> io::Result<_> {
                 let mut spool = spool.lock().unwrap();
                 let start = spool.seek(SeekFrom::End(0))?;
-                write_output(&mut *spool, output)?;
+                write_output(&mut spool, output)?;
                 Ok(start..spool.stream_position()?)
             })()
             .map_err(|e| e.to_string()),
