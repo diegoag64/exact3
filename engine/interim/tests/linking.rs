@@ -1,3 +1,5 @@
+#[path = "linking/seek.rs"]
+mod seek;
 #[path = "../../../tools/browser/cargo.rs"]
 mod tools;
 use std::{
