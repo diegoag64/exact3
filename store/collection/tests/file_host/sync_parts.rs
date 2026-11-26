@@ -135,6 +135,14 @@ fn below_floor(tables: &[Vec<Part>]) -> Vec<(usize, usize, u32)> {
     short
 }
 
+/// The most one publication of a job writes (LLP 1172.026.004.002.000 §3): parts and table
+/// pages.
+pub(super) const SLICE: u64 = 4 << 20;
+
+/// The most keys and values a job holds at once: the cutter's three parts and a moved part
+/// it joins, at 256 KiB each.
+const HELD: u64 = 1 << 20;
+
 /// A first sync's checks (§4): bytes a body byte where its ids are sequential, an open's
 /// reads, and the floor in every job's output and at rest.
 fn first_sync(rows: usize, scattered: bool, seed: Seed) -> Result<String, String> {
@@ -152,7 +160,7 @@ fn first_sync(rows: usize, scattered: bool, seed: Seed) -> Result<String, String
     let parts: usize = opened.tables.iter().map(Vec::len).sum();
     let live = run.live_bytes as f64;
     let reading = format!(
-        "{rows} rows{}: {ratio:.2} bytes a body byte, peak {:.2} and rest {:.2} of live, {} run files, {} jobs, {} runs, {parts} parts, open read {} table pages, {} short parts written and {} at rest, charge over encoded at most {} bytes, {:?}",
+        "{rows} rows{}: {ratio:.2} bytes a body byte, peak {:.2} and rest {:.2} of live, {} run files, {} jobs, {} runs, {parts} parts, open read {} table pages, {} short parts written and {} at rest, charge over encoded at most {} bytes, {} publications of jobs, the largest {} B (by kind {:?}), a job held at most {} rows and {} B, written by kind {:?}, {:?}",
         if scattered { " scattered" } else { "" },
         opened.peak as f64 / live,
         opened.rest as f64 / live,
@@ -163,8 +171,20 @@ fn first_sync(rows: usize, scattered: bool, seed: Seed) -> Result<String, String
         counts.short,
         short.len(),
         counts.slack,
+        counts.slices,
+        counts.largest,
+        counts.by_kind,
+        counts.held[0],
+        counts.held[1],
+        counts.written,
         started.elapsed(),
     );
+    if counts.largest > SLICE {
+        return Err(format!("{reading}: a publication wrote more than 4 MiB"));
+    }
+    if counts.held[1] > HELD {
+        return Err(format!("{reading}: a job held more than 1 MiB of rows"));
+    }
     if !scattered && ratio > 4.5 {
         return Err(format!("{reading}: more than 4.5 bytes a body byte"));
     }
@@ -198,6 +218,20 @@ fn a_scattered_first_sync_keeps_the_floor() {
 fn seeded_merge_rewriting_every_older_part_is_refused() {
     let refusal = first_sync(64_000, false, Seed::RewriteAll).unwrap_err();
     assert!(refusal.contains("more than 4.5 bytes"), "{refusal}");
+    println!("{refusal}");
+}
+
+#[test]
+fn seeded_merge_publishing_once_at_its_end_is_refused() {
+    let refusal = first_sync(64_000, true, Seed::PublishAtEnd).unwrap_err();
+    assert!(refusal.contains("more than 4 MiB"), "{refusal}");
+    println!("{refusal}");
+}
+
+#[test]
+fn seeded_job_collecting_a_component_is_refused() {
+    let refusal = first_sync(64_000, true, Seed::CollectComponent).unwrap_err();
+    assert!(refusal.contains("held more than"), "{refusal}");
     println!("{refusal}");
 }
 
@@ -345,8 +379,15 @@ fn replaces(rows: usize, seed: Seed, format1: bool) -> (f64, f64, f64, String) {
         parts_in(case, seed, dir.path());
         let mut h = directory.open(dir.path(), 3).unwrap();
         h.take_io();
-        Box::new(move |batch| step(&mut h, batch))
+        Box::new(move |batch| {
+            let written = step(&mut h, batch);
+            let counts = h.layout_counts();
+            LARGEST.with(|l| l.set(l.get().max(counts.largest)));
+            SHORT.with(|l| l.set(l.get().max(counts.short)));
+            written
+        })
     };
+    let largest = || LARGEST.with(std::cell::Cell::take);
     fn step(h: &mut Handle, batch: Option<&Batch>) -> u64 {
         if let Some(batch) = batch {
             h.commit(batch, Durability::Strict).unwrap();
@@ -371,6 +412,8 @@ fn replaces(rows: usize, seed: Seed, format1: bool) -> (f64, f64, f64, String) {
         }
         h.take_io().write_bytes
     }
+    thread_local!(static SHORT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    thread_local!(static LARGEST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
     thread_local!(static BODIES: std::cell::RefCell<Vec<(Vec<u8>, Vec<u8>)>> = Default::default());
     store(None);
     let bodies = BODIES.with(|b| std::mem::take(&mut *b.borrow_mut()));
@@ -386,14 +429,20 @@ fn replaces(rows: usize, seed: Seed, format1: bool) -> (f64, f64, f64, String) {
         });
         pages.push(store(Some(&Batch::new(ops).unwrap())) as f64 / 1e6);
     }
+    let largest = largest();
+    let short = SHORT.with(std::cell::Cell::take);
     let (first, rest) = (pages[0], &pages[1..]);
     let mean = rest.iter().sum::<f64>() / rest.len() as f64;
     let worst = rest.iter().copied().fold(0.0, f64::max);
     let reading = format!(
-        "{} page replaces after {rows} rows: first {first:.3} MB, 64 consecutive mean {mean:.3} and worst {worst:.3} MB, {:?}",
+        "{} page replaces after {rows} rows: first {first:.3} MB, 64 consecutive mean {mean:.3} and worst {worst:.3} MB, the largest publication {largest} B, {short} short parts written, {:?}",
         if format1 { "format 1" } else { "parts" },
         started.elapsed()
     );
+    assert!(format1 || largest <= SLICE, "{reading}");
+    // The floor on real parts (§2.3): every part a job writes but one a family meets it.
+    let floorless = seed == Seed::NoFloor;
+    assert!(format1 || floorless || short == 0, "{reading}");
     (first, mean, worst, reading)
 }
 
@@ -411,6 +460,12 @@ fn seeded_no_gap_cut_fails_the_consecutive_pages() {
     let (_, mean, worst, reading) = replaces(512_000, Seed::NoGapCut, false);
     println!("{reading}");
     assert!(mean > 0.9 || worst > 1.8, "{reading}");
+}
+
+#[test]
+#[ignore = "page replaces at 64,000 rows, hourly"]
+fn page_replaces_at_64_000_rows() {
+    println!("{}", replaces(64_000, Seed::None, false).3);
 }
 
 #[test]
@@ -441,5 +496,22 @@ fn parts_first_sync_readings() {
                 super::sync_reading::read(case, backend, pass, case.chunk()).unwrap();
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "one first-sync reading a backend, at EXACT_PARTS_ROWS rows of EXACT_PARTS_KEYS"]
+fn parts_first_sync_reading_once() {
+    let rows = std::env::var("EXACT_PARTS_ROWS").map_or(64_000, |r| r.parse().unwrap());
+    let keys = std::env::var("EXACT_PARTS_KEYS").unwrap_or_else(|_| "scattered".into());
+    let backends = std::env::var("EXACT_PARTS_BACKENDS").unwrap_or_else(|_| "native,files".into());
+    let case = Case {
+        rows,
+        mixed: false,
+        scattered: keys != "sequential",
+        reverse: keys == "reverse",
+    };
+    for backend in backends.split(',') {
+        super::sync_reading::read(case, backend, 1, case.chunk()).unwrap();
     }
 }

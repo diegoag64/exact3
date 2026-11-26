@@ -41,6 +41,9 @@ pub struct Plan<'a> {
     next: Vec<usize>,
     /// For the log's split: each input's first part above the last log key taken.
     above: Vec<usize>,
+    /// Parts, by file and offset, that are rewritten wherever they lie: a merge in
+    /// progress narrowed them, so their bytes hold rows below their interval.
+    pub fixed: Vec<(u32, u64)>,
     #[cfg(any(test, feature = "observe"))]
     pub(crate) seed: Seed,
     #[cfg(any(test, feature = "observe"))]
@@ -61,6 +64,7 @@ impl<'a> Plan<'a> {
             at: 0,
             next: vec![0; inputs.len()],
             above: vec![0; inputs.len()],
+            fixed: Vec::new(),
             #[cfg(any(test, feature = "observe"))]
             seed: Seed::None,
             #[cfg(any(test, feature = "observe"))]
@@ -103,7 +107,8 @@ impl<'a> Plan<'a> {
         }
         if let [Item::Part(input, index)] = items[..] {
             let part = &self.inputs[input][index];
-            if part.deletes == 0 || remain(part) {
+            let fixed = self.fixed.contains(&(part.file, part.offset));
+            if !fixed && (part.deletes == 0 || remain(part)) {
                 return Some(Step::Move(input, index));
             }
         }

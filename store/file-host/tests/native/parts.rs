@@ -53,10 +53,18 @@ fn agrees(seed: exact_store_web::native::runs::Seed) -> Result<String, String> {
         },
     )
     .with_seed(seed)
-    .with_seal(256 << 10);
+    .with_seal(256 << 10)
+    // Parts a hundredth of their size, so merges stop within and narrow parts.
+    .with_parts(
+        exact_store_web::native::parts::Limits {
+            cap: 2_560,
+            floor: 530,
+        },
+        8 << 10,
+    );
     let mut h = host.create(root.path(), 11, 1).unwrap();
     let mut map = BTreeMap::<Vec<u8>, Vec<u8>>::new();
-    let (mut r, mut checks) = (Random(0x1172_0264), 0);
+    let (mut r, mut checks, mut midway) = (Random(0x1172_0264), 0, 0);
     for batch in 0..400u64 {
         let mut ops = Vec::new();
         for i in 0..1 + r.below(40) {
@@ -120,6 +128,19 @@ fn agrees(seed: exact_store_web::native::runs::Seed) -> Result<String, String> {
                     ));
                 }
             }
+            // A layout with a merge in progress, as the independent reader reads it.
+            if h.layout_counts().merging {
+                midway += 1;
+                let exact_store_reader::Outcome::Store(s) = reference(root.path()) else {
+                    return Err(format!(
+                        "batch {batch}: the reader refused a merge in progress"
+                    ));
+                };
+                let rows: Vec<_> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                if s.rows != rows {
+                    return Err(format!("batch {batch}: the reader read other rows midway"));
+                }
+            }
             checks += 1;
             if !more {
                 break;
@@ -127,11 +148,23 @@ fn agrees(seed: exact_store_web::native::runs::Seed) -> Result<String, String> {
         }
     }
     let counts = h.layout_counts();
-    Ok(format!(
-        "{checks} checks of {} rows; jobs {:?}",
+    let reading = format!(
+        "{checks} checks of {} rows, {midway} of them read midway by the reader; jobs {:?}, {} publications of jobs, {} parts narrowed",
         map.len(),
-        counts.jobs
-    ))
+        counts.jobs,
+        counts.slices,
+        counts.narrowed,
+    );
+    let jobs: u64 = counts.jobs.iter().sum();
+    if counts.slices < jobs + 20 || counts.narrowed < 20 || midway < 20 {
+        return Err(format!("{reading}: too few merges were sliced"));
+    }
+    // The floor on real parts (§2.3), at the scaled limits: every part but one a family
+    // that a publication lists is at least the floor, less what a pair repacks.
+    if counts.short > 0 {
+        return Err(format!("{reading}: {} short parts written", counts.short));
+    }
+    Ok(reading)
 }
 
 #[test]
@@ -139,6 +172,30 @@ fn agrees(seed: exact_store_web::native::runs::Seed) -> Result<String, String> {
 fn every_get_and_range_agrees_with_a_map_through_every_job() {
     let reading = agrees(exact_store_web::native::runs::Seed::None).unwrap();
     println!("{reading}");
+}
+
+#[test]
+fn seeded_slice_listing_its_output_beside_a_whole_straddling_part_is_refused() {
+    let seed = exact_store_web::native::runs::Seed::Unnarrowed;
+    println!("{}", agrees(seed).unwrap_err());
+}
+
+#[test]
+fn seeded_merge_dropping_a_delete_an_older_run_may_hold_is_refused() {
+    let seed = exact_store_web::native::runs::Seed::DropDeletes;
+    println!("{}", agrees(seed).unwrap_err());
+}
+
+#[test]
+fn seeded_cutter_without_a_floor_is_refused() {
+    let seed = exact_store_web::native::runs::Seed::NoFloor;
+    println!("{}", agrees(seed).unwrap_err());
+}
+
+#[test]
+fn seeded_move_decided_by_first_keys_is_refused() {
+    let seed = exact_store_web::native::runs::Seed::FirstKeyOnly;
+    println!("{}", agrees(seed).unwrap_err());
 }
 
 #[test]
@@ -160,6 +217,8 @@ fn size(dir: &Path) -> u64 {
             .sum()
     })
 }
+
+thread_local!(static LARGEST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
 
 /// A bare fill (LLP 1172.026.004.002.000 §1): `rows` 200-byte values under 4-byte keys in
 /// strict batches of 1,000, sequential or scattered, each batch's maintenance run out.
@@ -207,23 +266,28 @@ fn fill(
                 let mut h = h.borrow_mut();
                 h.commit(b, Durability::Strict).unwrap();
                 while h.maintain().unwrap() {}
+                LARGEST.with(|l| l.set(l.get().max(h.layout_counts().largest)));
                 h.take_io().write_bytes
             },
             root.path(),
         );
     }
     let rest = size(root.path());
+    let largest = LARGEST.with(std::cell::Cell::take);
     let (ratio, peak, rest) = (
         written as f64 / live as f64,
         peak as f64 / live as f64,
         rest as f64 / live as f64,
     );
     let reading = format!(
-        "{} bare fill, {rows} rows{}: {ratio:.2} bytes a key-and-value byte, peak {peak:.2} and rest {rest:.2} of live, {:?}",
+        "{} bare fill, {rows} rows{}: {ratio:.2} bytes a key-and-value byte, peak {peak:.2} and rest {rest:.2} of live, the largest publication {largest} B, {:?}",
         if format1 { "format 1" } else { "parts" },
         if scattered { " scattered" } else { "" },
         started.elapsed()
     );
+    // No publication writes more than a slice's bound (LLP 1172.026.004.002.000 §3).
+    let seeded = seed == exact_store_web::native::runs::Seed::PublishAtEnd;
+    assert!(format1 || seeded || largest <= 4 << 20, "{reading}");
     (ratio, peak, rest, reading)
 }
 
@@ -247,6 +311,15 @@ fn seeded_move_that_copies_the_part_is_refused() {
     let (ratio, .., reading) = fill(64_000, false, seed, false);
     println!("{reading}");
     assert!(ratio > 2.3, "{reading}");
+}
+
+#[test]
+#[ignore = "bare fills at 64,000 and 512,000 rows, hourly"]
+fn fills_publish_at_most_4_mib() {
+    for (rows, scattered) in [(64_000, true), (512_000, false), (512_000, true)] {
+        let seed = exact_store_web::native::runs::Seed::None;
+        println!("{}", fill(rows, scattered, seed, false).3);
+    }
 }
 
 #[test]

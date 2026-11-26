@@ -571,6 +571,9 @@ fn parted(root: &[u8], selector: &[u8], m: &Manifest, files: &Image) -> Result<O
             &mut own,
             Seed::Sound,
         )?;
+        // A merge in progress lists a part it stopped within from its first row above
+        // what its output holds: the rows below its interval are not the part's.
+        own.retain(|key, _| part.first <= *key && *key <= part.last);
         let deletes = own.values().filter(|v| v.is_none()).count() as u64;
         let ends = own.first_key_value().map(|e| e.0) == Some(&part.first)
             && own.last_key_value().map(|e| e.0) == Some(&part.last);

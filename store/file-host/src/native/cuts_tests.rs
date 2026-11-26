@@ -491,6 +491,11 @@ fn restart(
     let root = tempfile::tempdir().unwrap();
     for (name, b) in image {
         let path = root.path().join(name);
+        // The model names a directory with a trailing separator.
+        if name.ends_with('/') {
+            fs::create_dir_all(&path).unwrap();
+            continue;
+        }
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, b).unwrap();
     }
@@ -536,6 +541,7 @@ fn explore(
     root: &Path,
     range: std::ops::RangeInclusive<usize>,
     seen: &mut BTreeSet<u64>,
+    key: fn(usize) -> u8,
 ) -> Result<usize, String> {
     let (mut count, mut restarts) = (0, 0);
     let mut error = None;
@@ -553,9 +559,8 @@ fn explore(
             return;
         };
         let n = s.last_commit as usize;
-        let expected: Vec<_> = (1..=n)
-            .map(|i| (vec![i as u8], vec![i as u8; 50]))
-            .collect();
+        let mut expected: Vec<_> = (1..=n).map(|i| (vec![key(i)], vec![i as u8; 50])).collect();
+        expected.sort();
         if !range.contains(&n) || s.rows != expected {
             error = Some(format!(
                 "the reader found {} rows through commit {n}",
@@ -577,7 +582,7 @@ fn explore(
 /// oldest run, run files created and run files retired all occur, with a cut at each
 /// write and sync under every mode the model gives. Answers the images explored and the
 /// work covered.
-fn layout_cuts(seed: exact_store_web::native::runs::Seed) -> Result<String, String> {
+fn layout_cuts(seed: exact_store_web::native::runs::Seed, sliced: bool) -> Result<String, String> {
     let options = Options {
         freeze_bytes: 1,
         level_bytes: 200,
@@ -585,16 +590,29 @@ fn layout_cuts(seed: exact_store_web::native::runs::Seed) -> Result<String, Stri
         ..Default::default()
     };
     let root = tempfile::tempdir().unwrap();
-    let host = NativeDirectory::new(7, options)
+    let mut host = NativeDirectory::new(7, options)
         .with_seed(seed)
         .with_seal(32 << 10);
+    // Sliced, each commit's key lies in the next of four key families, so a merge's
+    // output is parts a slice can stop between.
+    let key: fn(usize) -> u8 = match sliced {
+        true => |n| ((n - 1) % 4 * 5 + (n - 1) / 4 + 1) as u8,
+        false => |n| n as u8,
+    };
+    if sliced {
+        let starts = [6u8, 11, 16].map(|n| vec![n]).to_vec();
+        let limits = exact_store_web::native::parts::Limits::default();
+        host = host.with_families(starts).with_parts(limits, 1);
+    }
     let mut h = host.create(root.path(), 11, 1).unwrap();
     let (mut images, mut seen, mut created, mut retired) = (0, BTreeSet::new(), 0, 0);
     let started = std::time::Instant::now();
     for n in 1..=20u8 {
         let base = Base::take(root.path().to_owned());
         events(&h);
-        put(&mut h, n, Durability::Strict);
+        let row = Operation::Put(vec![key(n.into())], vec![n; 50]);
+        h.commit(&Batch::new([row]).unwrap(), Durability::Strict)
+            .unwrap();
         while h.maintain().map_err(|e| format!("{e:?}"))? {}
         let ops = events(&h);
         for op in &ops {
@@ -607,37 +625,56 @@ fn layout_cuts(seed: exact_store_web::native::runs::Seed) -> Result<String, Stri
         let n = usize::from(n);
         let mut m = base.model();
         for op in &ops {
-            images += explore(&m, root.path(), n - 1..=n, &mut seen)?;
+            images += explore(&m, root.path(), n - 1..=n, &mut seen, key)?;
             m.step(op);
         }
-        images += explore(&m, root.path(), n..=n, &mut seen)?;
+        images += explore(&m, root.path(), n..=n, &mut seen, key)?;
     }
     let counts = h.layout_counts();
-    Ok(format!(
-        "{images} images, {} restarts; jobs {:?}; {created} run files created, {retired} retired; {:?}",
+    let reading = format!(
+        "{images} images, {} restarts; jobs {:?}, {} publications of jobs; {created} run files created, {retired} retired; {:?}",
         seen.len(),
         counts.jobs,
+        counts.slices,
         started.elapsed()
-    ))
+    );
+    let jobs: u64 = counts.jobs.iter().sum();
+    if sliced && counts.slices < jobs + 8 {
+        return Err(format!("{reading}: too few merges were sliced"));
+    }
+    Ok(reading)
 }
 
 #[test]
 #[ignore = "every cut of twenty commits of jobs, hourly"]
 fn every_cut_of_a_layout_publication_keeps_each_acknowledged_row() {
-    let reading = layout_cuts(exact_store_web::native::runs::Seed::None).unwrap();
+    let reading = layout_cuts(exact_store_web::native::runs::Seed::None, false).unwrap();
     println!("{reading}");
+}
+
+#[test]
+#[ignore = "every cut of twenty commits of sliced merges, hourly"]
+fn every_cut_of_a_sliced_merge_keeps_each_acknowledged_row() {
+    let reading = layout_cuts(exact_store_web::native::runs::Seed::None, true).unwrap();
+    println!("{reading}");
+}
+
+#[test]
+fn seeded_slice_root_before_its_appended_file_is_synced_is_refused() {
+    let seed = exact_store_web::native::runs::Seed::SlotBeforeSync;
+    println!("{}", layout_cuts(seed, true).unwrap_err());
 }
 
 #[test]
 fn seeded_root_slot_before_its_appended_file_is_synced_is_refused() {
     let seed = exact_store_web::native::runs::Seed::SlotBeforeSync;
-    println!("{}", layout_cuts(seed).unwrap_err());
+    println!("{}", layout_cuts(seed, false).unwrap_err());
 }
 
 #[test]
 fn seeded_append_below_the_published_end_is_refused() {
     let seed = exact_store_web::native::runs::Seed::AppendBelowEnd;
-    println!("{}", layout_cuts(seed).unwrap_err());
+    println!("{}", layout_cuts(seed, false).unwrap_err());
 }
 
 /// A publication that creates no file (LLP 1172.026.004.002.000 §2.6) makes one barrier a

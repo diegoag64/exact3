@@ -107,6 +107,18 @@ impl<'a> Cutter<'a> {
         }
     }
 
+    /// Goes on from a previous slice of the same job, whose output ends at `last` and
+    /// keeps a small part of each family in `kept`.
+    pub fn resume(&mut self, last: &[u8], kept: &[usize]) {
+        self.last = last.to_vec();
+        self.kept = kept.to_vec();
+    }
+
+    /// The families that keep a small part in the output so far.
+    pub fn kept(&self) -> Vec<usize> {
+        self.kept.clone()
+    }
+
     /// A row the job writes, adding `bytes` as its marginal encoded charge. A part ends
     /// before it at a family's end, where it would pass the cap, and where a part of a
     /// lower run lies wholly between it and the key written before it.
@@ -203,10 +215,12 @@ impl<'a> Cutter<'a> {
             let same =
                 |unit: &Unit| same(unit) && !(self.seed == Seed::FloorOnlyWritten && unit.moved);
             let left = at.checked_sub(1).filter(|&left| same(&self.held[left]));
+            // A unit that waits for its right neighbour ends this pass; the units before
+            // it that nothing may take are still released.
             let right = match (self.held.get(at + 1), &self.open) {
                 (Some(next), _) => same(next).then_some(at + 1),
-                (None, Some(open)) if open.family == family => return,
-                (None, None) if !done => return,
+                (None, Some(open)) if open.family == family => break,
+                (None, None) if !done => break,
                 (None, _) => None,
             };
             let crosses = |side: usize| self.held[at.max(side)].gap;

@@ -8,9 +8,13 @@
 //! listed again at its address. The level rules, the join of three, the run limit, the
 //! delete figure and what a job drops are format 1's, read from the tables' sums.
 //!
-//! Not in this slice: cleaning by copy (a run file is unlinked only once nothing reachable
-//! lies in it), the rule for scattered keys, merges published in bounded slices, and large
-//! values. One append stream serves every job; a file is sealed at 16 MiB.
+//! A job reads its inputs through cursors and writes its output as it goes, holding the
+//! rows of at most the cutter's three parts. A merge between levels is published in slices
+//! (`slice`); a flush is published whole.
+//!
+//! Not built: cleaning by copy (a run file is unlinked only once nothing reachable lies in
+//! it), the rule for scattered keys, and large values. One append stream serves every job;
+//! a file is sealed at 16 MiB.
 //!
 //! A host whose [`RunFiles::layout`] answers `None` keeps format 1 throughout: every call
 //! goes to the [`WebStore`] as it is.
@@ -27,6 +31,7 @@ use std::rc::Rc;
 
 mod policy;
 mod read;
+mod slice;
 mod write;
 
 /// A run file is sealed before an append would carry it past this.
@@ -101,8 +106,15 @@ pub(crate) struct Parts {
     frozen_last: Option<u64>,
     /// The last commit the runs hold.
     commit: u64,
+    /// A merge published in slices, between two of its slices.
+    merging: Option<slice::Merging>,
     /// Where a run file is sealed.
     seal: u64,
+    /// Where a check stops a merge's slice; zero for three sixteenths of the seal.
+    #[cfg(any(test, feature = "observe"))]
+    slice: u64,
+    #[cfg(any(test, feature = "observe"))]
+    limits: super::parts::Limits,
     /// Parts opened for reading, by file and offset.
     opened: RefCell<BTreeMap<(u32, u64), Rc<crate::run::Run>>>,
     wide: Rc<crate::format::Wide>,
@@ -127,8 +139,16 @@ pub struct Counts {
     pub reads: [u64; 2],
     /// Jobs by kind, as `written`.
     pub jobs: [u64; 4],
-    /// The most one maintenance call appended.
+    /// The most one publication appended, and the most one of each kind of job's did.
     pub largest: u64,
+    pub by_kind: [u64; 4],
+    /// Publications of jobs: a merge publishes one a slice.
+    pub slices: u64,
+    /// The most rows, and bytes of keys and values, a job held at once.
+    pub held: [u64; 2],
+    /// Parts a slice listed with a narrowed interval, and whether a merge is in progress.
+    pub narrowed: u64,
+    pub merging: bool,
     /// The most a written part's summed charge exceeded its encoded length: the floor's
     /// slack against the real encoder.
     pub slack: i64,
@@ -159,6 +179,20 @@ pub enum Seed {
     OpenReadsLeaves,
     /// A part search takes the next part at a boundary key.
     NextAtBoundary,
+    /// A merge publishes once, at its end.
+    PublishAtEnd,
+    /// A job collects a component's rows before it writes them.
+    CollectComponent,
+    /// A slice lists its output while its inputs still list the part its stop lies within
+    /// whole.
+    Unnarrowed,
+    /// A job drops every delete, though a run older than its output may hold the key.
+    DropDeletes,
+    /// The plan decides overlap by a part's first key, as a move decided block by block
+    /// would by each block's.
+    FirstKeyOnly,
+    /// The cutter applies no floor.
+    NoFloor,
 }
 
 /// What a host gives the layout beside its files: the key families, and in a
@@ -171,6 +205,13 @@ pub struct Config {
     /// Where a run file is sealed, for a check's short history; zero for 16 MiB.
     #[cfg(any(test, feature = "observe"))]
     pub seal: u64,
+    /// The bytes after which a merge's slice stops, for a check's short history; zero for
+    /// three sixteenths of the seal.
+    #[cfg(any(test, feature = "observe"))]
+    pub slice: u64,
+    /// The part limits, scaled down for a check's short history.
+    #[cfg(any(test, feature = "observe"))]
+    pub limits: super::parts::Limits,
 }
 
 /// A store whose runs are part tables where its host gives a layout.
@@ -197,7 +238,12 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             open: None,
             frozen_last: None,
             commit: layout.commit,
+            merging: None,
             seal: SEAL,
+            #[cfg(any(test, feature = "observe"))]
+            slice: 0,
+            #[cfg(any(test, feature = "observe"))]
+            limits: config.limits,
             opened: RefCell::default(),
             wide: Rc::new(crate::format::Wide::new()),
             pages: RefCell::default(),
@@ -209,6 +255,10 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         #[cfg(any(test, feature = "observe"))]
         if config.seal != 0 {
             parts.seal = config.seal;
+        }
+        #[cfg(any(test, feature = "observe"))]
+        if config.slice != 0 {
+            parts.slice = config.slice;
         }
         for &root in &layout.tables {
             let sums = parts.root_sums(store.files.get_mut(), root)?;
@@ -417,7 +467,7 @@ fn ready(files: &mut impl FileLayer, file: FileNumber) -> Result<bool, Refusal> 
 }
 
 /// The frozen memtable's keys, as the plan reads them.
-struct Frozen<'a>(Vec<(&'a [u8], Option<&'a [u8]>)>);
+pub(crate) struct Frozen<'a>(Vec<(&'a [u8], Option<&'a [u8]>)>);
 
 impl super::parts::Keys for Frozen<'_> {
     fn count(&self) -> usize {

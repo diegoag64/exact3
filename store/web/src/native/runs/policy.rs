@@ -27,6 +27,17 @@ impl Parts {
     /// merge that is due, and with none due it takes every run.
     pub(crate) fn flush_job(&self, options: &Options) -> Option<Job> {
         let runs = self.list.len();
+        // A flush in progress goes on; beside a merge, only a run of its own.
+        if let Some(job) = self.merging() {
+            if job.frozen {
+                return Some(job);
+            }
+            return (runs < options.list_runs).then_some(Job {
+                frozen: true,
+                from: 0,
+                to: 0,
+            });
+        }
         let to = match (runs < options.list_runs, self.small(options)) {
             (true, _) => 0,
             (false, 0) if self.merge_job(options).is_some() => return None,
@@ -45,6 +56,9 @@ impl Parts {
     /// the join of the newest level's leading runs once they are three, or two where one
     /// of them owes.
     pub(crate) fn merge_job(&self, options: &Options) -> Option<Job> {
+        if let Some(job) = self.merging() {
+            return (!job.frozen).then_some(job);
+        }
         let last = self.list.len().checked_sub(1)?;
         let deletes = options.level_deletes;
         let owes = |at: usize| {

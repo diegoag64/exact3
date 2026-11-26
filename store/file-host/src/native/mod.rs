@@ -159,6 +159,18 @@ impl NativeDirectory {
         self.parts.seal = bytes;
         self
     }
+
+    /// Cuts parts at `limits` and stops a merge's slice once it has appended `slice`
+    /// bytes, for a check's short history.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn with_parts(
+        mut self,
+        limits: exact_store_web::native::parts::Limits,
+        slice: u64,
+    ) -> Self {
+        (self.parts.limits, self.parts.slice) = (limits, slice);
+        self
+    }
     fn names(&self) -> Names {
         #[allow(unused_mut)]
         let mut names = Names::default();

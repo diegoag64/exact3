@@ -341,6 +341,31 @@ pub(crate) fn search<'p>(
     part.filter(|p| key <= p.last.as_slice())
 }
 
+/// `bounds` within `part`'s listed interval.
+fn clamp<'k>(
+    (lo, hi): (Bound<&'k [u8]>, Bound<&'k [u8]>),
+    part: &'k Part,
+) -> (Bound<&'k [u8]>, Bound<&'k [u8]>) {
+    let lo = match lo {
+        Bound::Included(key) | Bound::Excluded(key) if key >= part.first.as_slice() => lo,
+        _ => Bound::Included(part.first.as_slice()),
+    };
+    let hi = match hi {
+        Bound::Included(key) | Bound::Excluded(key) if key <= part.last.as_slice() => hi,
+        _ => Bound::Included(part.last.as_slice()),
+    };
+    (lo, hi)
+}
+
+/// Whether `key` lies below the lower bound `lo`.
+fn below(lo: Bound<&[u8]>, key: &[u8]) -> bool {
+    match lo {
+        Bound::Included(lo) => key < lo,
+        Bound::Excluded(lo) => key <= lo,
+        Bound::Unbounded => false,
+    }
+}
+
 pub(crate) fn window<'a, F>(files: &'a mut F, part: &Part) -> Window<'a, F> {
     Window {
         files,
@@ -448,20 +473,23 @@ impl Chain {
                 self.next += 1;
             }
             let (run, part, cursor) = self.open.as_mut().expect("an open part");
+            // A part is read within its listed interval: a merge in progress narrows a
+            // part whose lower rows its output already holds.
+            let within = clamp(bounds, part);
             if cursor.lacks() {
                 cursor.load(
                     run,
                     &mut window(files, part),
-                    bounds,
+                    within,
                     #[cfg(test)]
                     Defect::None,
                 )?;
                 continue;
             }
             match cursor.entry() {
-                Some((key, _)) if !bounds.contains(&key) => cursor.advance(),
-                Some(_) => break,
-                None => self.open = None,
+                Some((key, _)) if within.contains(&key) => break,
+                Some((key, _)) if self.reverse != below(within.0, key) => cursor.advance(),
+                _ => self.open = None,
             }
         }
         Ok(())
