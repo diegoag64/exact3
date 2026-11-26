@@ -224,13 +224,6 @@ fn swift_preprocessor_flags_do_not_grow() {
     let swift_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("swift");
     let mut total_directives = 0;
     let mut all_flags = BTreeSet::new();
-    let acceptance_free = [
-        "Applier.swift",
-        "ApplierTake.swift",
-        "ApplierApply.swift",
-        "Href.swift",
-        "ImageHost.swift",
-    ];
     for entry in fs::read_dir(&swift_dir).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_none_or(|e| e != "swift") {
@@ -240,26 +233,24 @@ fn swift_preprocessor_flags_do_not_grow() {
         let source = fs::read_to_string(&path).unwrap();
         let (directives, flags) = extract_flags(&source);
         total_directives += directives;
-        if acceptance_free.contains(&name) {
-            let forbidden: Vec<_> = flags
-                .iter()
-                .filter(|f| f.ends_with("_ACCEPTANCE") || f.ends_with("_FIXTURE"))
-                .cloned()
-                .collect();
-            assert!(
-                forbidden.is_empty(),
-                "{name} must route acceptance hooks through Links.swift instead of {forbidden:?}"
-            );
-        }
+        let forbidden: Vec<_> = flags
+            .iter()
+            .filter(|f| f.ends_with("_ACCEPTANCE") || f.ends_with("_FIXTURE"))
+            .cloned()
+            .collect();
+        assert!(
+            forbidden.is_empty(),
+            "{name} must route acceptance hooks through Links.swift instead of {forbidden:?}"
+        );
         all_flags.extend(flags);
     }
     assert!(
-        total_directives <= 595,
-        "apple/swift has {total_directives} #if/#elseif directives, ceiling 595; use generated Links.swift hooks instead of new #if matrices"
+        total_directives <= 568,
+        "apple/swift has {total_directives} #if/#elseif directives, ceiling 568; use generated Links.swift hooks instead of new #if matrices"
     );
     assert!(
-        all_flags.len() <= 66,
-        "apple/swift uses {} distinct preprocessor flags, ceiling 66; use generated Links.swift hooks",
+        all_flags.len() <= 53,
+        "apple/swift uses {} distinct preprocessor flags, ceiling 53; use generated Links.swift hooks",
         all_flags.len()
     );
     // W1 seeded refusal: an added acceptance flag in ApplierTake is detected.
@@ -304,7 +295,7 @@ fn production_seeded_faults_do_not_grow() {
         .filter(|path| path.extension().is_some_and(|e| e == "swift"))
         .map(|path| count_seeded_calls(&fs::read_to_string(path).unwrap()))
         .sum();
-    const CEILING: usize = 268;
+    const CEILING: usize = 265;
     assert!(
         total <= CEILING,
         "apple/swift has {total} runtime seeded(...) branches, ceiling {CEILING}; keep new W1 seeded mutations in tests or boundary doubles"

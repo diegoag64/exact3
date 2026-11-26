@@ -375,8 +375,8 @@ extension SessionView {
       if let input = shown ?? snapshot?.shown(target) { deliverPress(input) }
     #elseif !CAPTURED_SESSION
       guard let session = session else { return }
-      var target = target
-      if !exact_session_press(session, &target) { refuse(sessionError()) }
+      var press = target
+      if !exact_session_press(session, &press) { refuse(sessionError()) }
       runPosted()
     #endif
   }

@@ -13,7 +13,7 @@ struct ScrollReport {
 final class ScrollReports {
   var pending: [UInt32: ScrollReport] = [:]
   var observer: CFRunLoopObserver?
-  #if OBSERVATION || LIST_ACCEPTANCE
+  #if OBSERVATION || ACCEPTANCE
     var posted = 0
   #endif
 
@@ -81,7 +81,7 @@ extension SessionView: UIScrollViewDelegate {
     _ session: UnsafeMutableRawPointer, _ identity: UInt64, _ target: inout ExactSceneTarget,
     _ offset: Double
   ) -> Bool {
-    #if OBSERVATION || LIST_ACCEPTANCE
+    #if OBSERVATION || ACCEPTANCE
       reports.posted += 1
     #endif
     #if RESIDENT

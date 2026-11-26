@@ -4,7 +4,7 @@ use std::fmt::Write;
 ///
 /// Unselected features and acceptance suites compile to `@inline(__always)` empty
 /// methods so `-Osize -whole-module-optimization` removes their call sites without
-/// scattering `#if` guards through `SessionView`.
+/// scattering `#if` guards through `apple/swift/`.
 pub(super) struct SwiftHooks {
     pub appearance: bool,
     pub heading: bool,
@@ -12,6 +12,7 @@ pub(super) struct SwiftHooks {
     pub typography: bool,
     pub button: bool,
     pub field: bool,
+    pub field_input: bool,
     pub vectors: bool,
     pub hrefs: bool,
     pub images: bool,
@@ -23,7 +24,13 @@ pub(super) struct SwiftHooks {
     pub scroll: bool,
     pub viewport: bool,
     pub clock: bool,
+    pub alerts: bool,
+    pub captured_shown: bool,
+    pub captured_clock: bool,
+    pub canvas_field_events: bool,
     pub resident: bool,
+    pub development: bool,
+    pub observation: bool,
     pub tabs_acceptance: bool,
     pub navigation_acceptance: bool,
     pub appearance_acceptance: bool,
@@ -36,6 +43,11 @@ pub(super) struct SwiftHooks {
     pub vector_acceptance: bool,
     pub scene_admission_acceptance: bool,
     pub canvas_acceptance: bool,
+    pub captured_input_acceptance: bool,
+    pub nested_paging_fixture: bool,
+    pub dialog_access_fixture: bool,
+    pub nav_pop_acceptance: bool,
+    pub native_callback_acceptance: bool,
 }
 
 impl SwiftHooks {
@@ -49,8 +61,14 @@ impl SwiftHooks {
             || self.list_acceptance
             || self.image_accessibility_acceptance
             || self.accessibility_acceptance
+            || self.vector_acceptance
             || self.scene_admission_acceptance
             || self.canvas_acceptance
+            || self.captured_input_acceptance
+            || self.nested_paging_fixture
+            || self.dialog_access_fixture
+            || self.nav_pop_acceptance
+            || self.native_callback_acceptance
     }
 
     pub(super) fn emit(&self, out: &mut String) {
@@ -102,6 +120,7 @@ impl SwiftHooks {
         self.emit_feature_hooks(out);
         self.emit_acceptance_hooks(out);
         out.push_str("}\n");
+        self.emit_host_hooks(out);
     }
 
     fn emit_feature_hooks(&self, out: &mut String) {
@@ -157,6 +176,32 @@ impl SwiftHooks {
         if !(self.scene_admission_acceptance && self.viewport) {
             out.push_str("  @inline(__always) func captureViewportFrame(_ revision: UInt64) {}\n");
         }
+        if self.field {
+            let listens = self.field_input
+                || self.development
+                || self.navigation_acceptance
+                || self.captured_input_acceptance;
+            let _ = writeln!(
+                out,
+                "  @inline(__always) func listensToFieldEdits() -> Bool {{ {listens} }}"
+            );
+            if self.field_input || self.captured_input_acceptance {
+                out.push_str("  @inline(__always) func deliverFieldInput(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ delivered: String) {\n");
+                if self.captured_shown || self.canvas_field_events {
+                    out.push_str("    guard let shown = snapshot?.shown(target) else { settleFields(); return }\n");
+                    out.push_str("    deliverText(shown, delivered)\n");
+                } else {
+                    out.push_str("    var target = target\n");
+                    out.push_str("    let bytes = Array(delivered.utf8)\n");
+                    out.push_str("    let queued = bytes.withUnsafeBufferPointer { exact_session_text(session, &target, $0.baseAddress, $0.count) }\n");
+                    out.push_str("    if !queued { refuse(sessionError()) }\n");
+                    out.push_str("    runPosted()\n");
+                }
+                out.push_str("  }\n");
+            } else {
+                out.push_str("  @inline(__always) func deliverFieldInput(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ delivered: String) {}\n");
+            }
+        }
     }
 
     fn emit_acceptance_hooks(&self, out: &mut String) {
@@ -201,6 +246,11 @@ impl SwiftHooks {
         } else {
             out.push_str("  @inline(__always) func attachAcceptanceSuites() {}\n");
         }
+        if self.navigation_acceptance && self.development {
+            out.push_str("  @inline(__always) func allowZeroScrollSeed() -> Bool { seeded(\"chrome-zero-scroll\") }\n");
+        } else {
+            out.push_str("  @inline(__always) func allowZeroScrollSeed() -> Bool { false }\n");
+        }
         if self.navigation_acceptance {
             out.push_str("  func notifyLateScrollFrame() { acceptanceSuite(NavigationChecks.self)?.captureFirstLateScrollFrame() }\n");
             out.push_str("  func notifyExternalHrefCompleted(_ destination: String, _ opened: Bool) { acceptanceSuite(NavigationChecks.self)?.externalCompleted(destination, opened) }\n");
@@ -227,9 +277,10 @@ impl SwiftHooks {
             if self.image_acceptance {
                 out.push_str("  func configureImageMountProbe(_ view: SceneImageView) {\n");
                 out.push_str(
-                    "    view.mountProbe = acceptanceSuite(ImageProductChecks.self)?.mountProbe\n",
+                    "    let probe = acceptanceSuite(ImageProductChecks.self)?.mountProbe\n",
                 );
-                out.push_str("    view.mountProbe?.configured(view)\n");
+                out.push_str("    view.mountProbe = probe\n");
+                out.push_str("    probe?.configured(view)\n");
                 out.push_str("  }\n");
             } else {
                 out.push_str("  @inline(__always) func configureImageMountProbe(_ view: SceneImageView) {}\n");
@@ -242,6 +293,9 @@ impl SwiftHooks {
             out.push_str("    acceptanceSuites.append(created)\n");
             out.push_str("    return created\n");
             out.push_str("  }\n");
+            out.push_str(
+                "  func prepareAcceptanceTraitsOnMount() { canvasPixels.prepareTraitsOnMount() }\n",
+            );
             out.push_str("  func seedCanvasRevision(_ revision: inout Revision) {\n");
             out.push_str("    if canvasPixels.refuseNextDrawing(revision) { revision = Revision(exact_revision_wrong_base(revision.raw)!) }\n");
             out.push_str("  }\n");
@@ -250,6 +304,9 @@ impl SwiftHooks {
                 "  func notifyCanvasRefused(_ error: Error) { canvasPixels.refused(error) }\n",
             );
         } else {
+            if self.has_acceptance() {
+                out.push_str("  @inline(__always) func prepareAcceptanceTraitsOnMount() {}\n");
+            }
             out.push_str(
                 "  @inline(__always) func seedCanvasRevision(_ revision: inout Revision) {}\n",
             );
@@ -267,6 +324,174 @@ impl SwiftHooks {
             out.push_str("  func notifyCanvasImageMountAcknowledged() { canvasPixels.acknowledgedImageMount() }\n");
         } else {
             out.push_str("  @inline(__always) func notifyCanvasImageMountAcknowledged() {}\n");
+        }
+    }
+
+    fn emit_host_hooks(&self, out: &mut String) {
+        out.push_str("extension ScreenController {\n");
+        if self.tabs_acceptance {
+            out.push_str("  @inline(__always) func shouldAttachTransport() -> Bool { false }\n");
+        } else {
+            out.push_str("  @inline(__always) func shouldAttachTransport() -> Bool {\n");
+            if self.list_acceptance {
+                out.push_str(
+                    "    if CommandLine.arguments.contains(\"--list-suite\") { return false }\n",
+                );
+            }
+            if self.captured_input_acceptance {
+                out.push_str("    if CommandLine.arguments.contains(\"--captured-inputs-suite\") { return false }\n");
+            }
+            out.push_str("    return !CommandLine.arguments.contains(\"--notes-suite\")\n");
+            out.push_str("  }\n");
+        }
+        if self.has_acceptance() {
+            if self.dialog_access_fixture {
+                out.push_str("  func runAcceptanceAfterAppear() {\n");
+                out.push_str("    guard let session = sessions.first else { return }\n");
+                out.push_str("    dialogAccessAudit(\"launch\", [])\n");
+                out.push_str("    presentUnrelatedAccessory(self, session)\n");
+                out.push_str("  }\n");
+            } else {
+                out.push_str("  @inline(__always) func runAcceptanceAfterAppear() {}\n");
+            }
+            if self.vector_acceptance || self.captured_input_acceptance {
+                out.push_str("  func attachScreenAcceptanceSuites(in area: CGRect) {\n");
+                if self.vector_acceptance {
+                    out.push_str("    if CommandLine.arguments.contains(\"--vectors-suite\"), let first = sessions.first { acceptanceChecks.append(VectorProductChecks(first)) }\n");
+                }
+                if self.captured_input_acceptance {
+                    out.push_str("    if CommandLine.arguments.contains(\"--captured-inputs-suite\") { Task { @MainActor in await capturedInputChecks(view, frame: area) } }\n");
+                }
+                out.push_str("  }\n");
+            } else {
+                out.push_str(
+                    "  @inline(__always) func attachScreenAcceptanceSuites(in area: CGRect) {}\n",
+                );
+            }
+        }
+        out.push_str("}\n");
+        if self.has_acceptance() {
+            out.push_str("extension SceneDelegate {\n");
+            if self.scene_admission_acceptance || self.canvas_acceptance {
+                out.push_str("  func configureAcceptanceWindow(_ window: UIWindow) {\n");
+                if self.scene_admission_acceptance {
+                    out.push_str("    if CommandLine.arguments.contains(\"--scene-admission\") { window.tintColor = UIColor(red: 27.0 / 255, green: 110.0 / 255, blue: 71.0 / 255, alpha: 1) }\n");
+                }
+                if self.canvas_acceptance {
+                    out.push_str("    if Bundle.main.url(forResource: \"canvas-witness\", withExtension: \"json\", subdirectory: \"assets\") != nil { window.overrideUserInterfaceStyle = .light }\n");
+                }
+                out.push_str("  }\n");
+            } else {
+                out.push_str(
+                    "  @inline(__always) func configureAcceptanceWindow(_ window: UIWindow) {}\n",
+                );
+            }
+            out.push_str("}\n");
+        }
+        if self.alerts {
+            out.push_str("extension DialogHost {\n");
+            if self.alerts_acceptance {
+                out.push_str("  @inline(__always) func allowsRetiredAlertHandler() -> Bool { CommandLine.arguments.contains(\"--retired-alert-handler\") }\n");
+            } else {
+                out.push_str(
+                    "  @inline(__always) func allowsRetiredAlertHandler() -> Bool { false }\n",
+                );
+            }
+            if self.dialog_access_fixture {
+                out.push_str("  func auditDialogDetached(_ host: SessionView) { auditDialogTree(\"detached\", host) }\n");
+                out.push_str("  func auditDialogInnerCover(_ content: SceneContent) { auditDialogTree(\"inner-cover\", content) }\n");
+                out.push_str("  func auditDialogFocus(_ phase: String, _ labels: [String]) { dialogAccessAudit(phase, labels) }\n");
+            } else {
+                out.push_str(
+                    "  @inline(__always) func auditDialogDetached(_ host: SessionView) {}\n",
+                );
+                out.push_str(
+                    "  @inline(__always) func auditDialogInnerCover(_ content: SceneContent) {}\n",
+                );
+                out.push_str("  @inline(__always) func auditDialogFocus(_ phase: String, _ labels: [String]) {}\n");
+            }
+            out.push_str("}\n");
+        }
+        if self.images {
+            out.push_str("extension SceneImageView {\n");
+            if self.image_acceptance {
+                out.push_str("  @inline(__always) func notifyImageMountRemoved(cancelled: Bool) { (mountProbe as? ImageMountProbe)?.removed(self, cancelled: cancelled) }\n");
+                out.push_str("  @inline(__always) func notifyImageMountRequested(from: CGSize, to: CGSize, replacing: Bool) { (mountProbe as? ImageMountProbe)?.requested(self, from: from, to: to, replacing: replacing) }\n");
+            } else {
+                out.push_str(
+                    "  @inline(__always) func notifyImageMountRemoved(cancelled: Bool) {}\n",
+                );
+                out.push_str("  @inline(__always) func notifyImageMountRequested(from: CGSize, to: CGSize, replacing: Bool) {}\n");
+            }
+            out.push_str("}\n");
+        }
+        if self.clock {
+            out.push_str("extension Wake {\n");
+            if self.captured_clock {
+                if self.captured_input_acceptance || self.canvas_acceptance {
+                    out.push_str(
+                        "  func interceptWake(_ host: SessionView, next: WakeArm) -> Bool {\n",
+                    );
+                    out.push_str("    let canvasSeed = CommandLine.arguments.contains(\"--unscoped-canvas-wake\")\n");
+                    out.push_str("    guard canvasSeed || CommandLine.arguments.contains(\"--relabel-wake\"), let current = self.arm, current !== next else { return false }\n");
+                    out.push_str("    self.fire(host, current, now: canvasSeed ? max(current.due, hostNow()) : current.due)\n");
+                    out.push_str("    return true\n");
+                    out.push_str("  }\n");
+                    out.push_str("  @inline(__always) func allowsRetiredWakeDrain() -> Bool { CommandLine.arguments.contains(\"--retired-wake-drains\") }\n");
+                } else {
+                    out.push_str("  @inline(__always) func interceptWake(_ host: SessionView, next: WakeArm) -> Bool { false }\n");
+                    out.push_str(
+                        "  @inline(__always) func allowsRetiredWakeDrain() -> Bool { false }\n",
+                    );
+                }
+                if self.captured_input_acceptance {
+                    out.push_str("  @inline(__always) func clearInstalledWake() { installedHandler = nil }\n");
+                } else {
+                    out.push_str("  @inline(__always) func clearInstalledWake() {}\n");
+                }
+            } else if self.canvas_acceptance {
+                out.push_str("  @inline(__always) func allowsUnscopedCanvasWake() -> Bool { CommandLine.arguments.contains(\"--unscoped-canvas-wake\") }\n");
+            } else {
+                out.push_str(
+                    "  @inline(__always) func allowsUnscopedCanvasWake() -> Bool { false }\n",
+                );
+            }
+            if (self.captured_clock && self.captured_input_acceptance) || self.canvas_acceptance {
+                out.push_str("  func recordInstalledWake(_ host: SessionView, _ handler: @escaping () -> Void) {\n");
+                if self.captured_clock && self.captured_input_acceptance {
+                    out.push_str("    installedHandler = handler\n");
+                }
+                if self.canvas_acceptance {
+                    out.push_str("    host.canvasPixels.captureWake(handler)\n");
+                }
+                out.push_str("  }\n");
+            } else {
+                out.push_str("  @inline(__always) func recordInstalledWake(_ host: SessionView, _ handler: @escaping () -> Void) {}\n");
+            }
+            if self.canvas_acceptance {
+                out.push_str("  @inline(__always) func keepsCanvasClockOwnership() -> Bool { CommandLine.arguments.contains(\"--keep-canvas-clock-ownership\") }\n");
+            } else {
+                out.push_str(
+                    "  @inline(__always) func keepsCanvasClockOwnership() -> Bool { false }\n",
+                );
+            }
+            out.push_str("}\n");
+        }
+        if self.observation && self.has_acceptance() {
+            out.push_str("extension FrameObserver {\n");
+            if self.nested_paging_fixture {
+                out.push_str("  func readPagingFixture(_ controller: ScreenController) -> Bool { acceptanceObject(PagingWitness.self, create: PagingWitness.init).read(self, controller) }\n");
+            } else {
+                out.push_str("  @inline(__always) func readPagingFixture(_ controller: ScreenController) -> Bool { false }\n");
+            }
+            if self.scene_admission_acceptance {
+                out.push_str("  func readSceneAdmission(_ controller: ScreenController, _ name: String) -> Bool { acceptanceObject(SceneAdmissionObserver.self, create: SceneAdmissionObserver.init).read(self, controller, name) }\n");
+                out.push_str("  func mergeSceneAdmissionObservation(into data: inout [String: Any], _ controller: ScreenController) { data.merge(acceptanceObject(SceneAdmissionObserver.self, create: SceneAdmissionObserver.init).observation(controller)) { kept, _ in kept } }\n");
+            } else {
+                out.push_str("  @inline(__always) func readSceneAdmission(_ controller: ScreenController, _ name: String) -> Bool { false }\n");
+                out.push_str("  @inline(__always) func mergeSceneAdmissionObservation(into data: inout [String: Any], _ controller: ScreenController) {}\n");
+            }
+            out.push_str("}\n");
         }
     }
 }

@@ -205,3 +205,19 @@ extension FrameObserver {
         ]
     }
 }
+
+private final class NativeCallbackCaptureBox {
+  var value: (shown: NativeTarget, retired: NativeTarget)?
+}
+
+extension FrameObserver {
+  var nativeCallbackCapture: (shown: NativeTarget, retired: NativeTarget)? {
+    get {
+      acceptanceObject(NativeCallbackCaptureBox.self, create: NativeCallbackCaptureBox.init).value
+    }
+    set {
+      acceptanceObject(NativeCallbackCaptureBox.self, create: NativeCallbackCaptureBox.init).value =
+        newValue
+    }
+  }
+}

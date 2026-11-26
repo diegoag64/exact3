@@ -468,6 +468,16 @@ fn build_at(
         && (matches!(app, "apple-navigation" | "navigation-inset-work")
             || app.starts_with("navigation-late-scroll-"));
     let scene_admission_acceptance = simulator && app == "scene-admission";
+    let nested_paging_fixture = simulator
+        && matches!(
+            app,
+            "nested-paging" | "nested-paging-direct" | "nested-paging-placements"
+        );
+    let dialog_access_fixture =
+        simulator && ["dialog-access", "sheet-access", "nested-sheet-access"].contains(&app);
+    let nav_pop_acceptance = simulator && (app == "phase-urls" || app.starts_with("phase-urls-"));
+    let native_callback_acceptance =
+        simulator && (app == "native-callbacks" || app.starts_with("native-callbacks-"));
     let mut has_acceptance = false;
     let standalone_canvas = if standalone_drawers.is_empty() {
         None
@@ -820,6 +830,7 @@ fn build_at(
         if test_identifiers {
             sources.push(root().join("apple/swift/TestIdentifiers.swift"));
         }
+        let ordinary_resident = resident.is_some_and(|(_, _, kind)| !kind.draws());
         let hooks = swift_hooks::SwiftHooks {
             appearance,
             heading,
@@ -827,6 +838,7 @@ fn build_at(
             typography,
             button,
             field,
+            field_input: field_input || resident.is_some_and(|(_, _, kind)| kind.draws()),
             vectors,
             hrefs,
             images,
@@ -838,7 +850,15 @@ fn build_at(
             scroll,
             viewport,
             clock,
+            alerts,
+            captured_shown: ordinary_resident || selected_inputs.is_some_and(|s| s.shown),
+            captured_clock: ordinary_resident
+                || canvas_product.is_some_and(|c| c.clock)
+                || selected_inputs.is_some_and(|s| s.clock),
+            canvas_field_events,
             resident: resident.is_some(),
+            development,
+            observation: simulator || notes_checks,
             tabs_acceptance: development && app == "apple-tabs",
             navigation_acceptance,
             appearance_acceptance,
@@ -853,6 +873,11 @@ fn build_at(
             vector_acceptance: vectors && development && app.starts_with("apple-vectors"),
             scene_admission_acceptance,
             canvas_acceptance: canvas_product.is_some_and(|product| simulator && product.fixture),
+            captured_input_acceptance: captured_input_checks,
+            nested_paging_fixture,
+            dialog_access_fixture,
+            nav_pop_acceptance,
+            native_callback_acceptance,
         };
         has_acceptance = hooks.has_acceptance();
         hooks.emit(&mut registry);
@@ -1068,7 +1093,6 @@ fn build_at(
             (reports, "REPORTS"),
             (image_reports, "IMAGE_REPORTS"),
             (clock, "CLOCK"),
-            (captured_input_checks, "CAPTURED_INPUT_ACCEPTANCE"),
             (
                 sources.iter().any(|p| p.ends_with("TransportHost.swift")),
                 "TRANSPORT",
@@ -1099,12 +1123,7 @@ fn build_at(
             (status_announcements, "STATUS_ANNOUNCEMENTS"),
             (authored_inert, "AUTHORED_INERT"),
             (colour_scopes, "COLOUR_SCOPES"),
-            (navigation_acceptance, "NAVIGATION_ACCEPTANCE"),
             (development && app == "apple-tabs", "TABS_ACCEPTANCE"),
-            (
-                (development || simulator) && app == "apple-alerts",
-                "ALERTS_ACCEPTANCE",
-            ),
             (images, "IMAGES"),
             (image_control_hit, "IMAGE_CONTROL_HIT"),
             (vectors, "VECTORS"),
@@ -1114,11 +1133,6 @@ fn build_at(
             ),
             (accessibility, "ACCESSIBILITY"),
             (test_identifiers, "TEST_IDENTIFIERS"),
-            (
-                images && development && app == "apple-images",
-                "IMAGE_ACCEPTANCE",
-            ),
-            (list_checks, "LIST_ACCEPTANCE"),
             (navigation, "NAVIGATION"),
             (routed_paint, "ROUTED_PAINT"),
             (app == "notes", "NOTES"),
@@ -1146,35 +1160,28 @@ fn build_at(
         sources.push(root().join("apple/swift/Observation.swift"));
     }
     if simulator {
-        let paging_fixture = matches!(
-            app,
-            "nested-paging" | "nested-paging-direct" | "nested-paging-placements"
-        );
-        if paging_fixture {
+        if nested_paging_fixture {
             sources.extend(
                 ["Witness.swift", "PlacementWitness.swift"]
                     .map(|file| root().join("apple/tool/tests/nested_paging").join(file)),
             );
-            args.extend(strings(&["-D", "NESTED_PAGING_FIXTURE"]));
         }
         if app == "scene-admission" || (canvas && development) {
             sources.push(root().join("apple/tool/tests/scene_admission/ScrollGeometry.swift"));
         }
-        if app == "scene-admission" {
+        if scene_admission_acceptance {
             sources.push(root().join("apple/tool/tests/scene_admission/Read.swift"));
-            args.extend(strings(&["-D", "SCENE_ADMISSION_ACCEPTANCE"]));
         }
-        if ["dialog-access", "sheet-access", "nested-sheet-access"].contains(&app) {
+        if dialog_access_fixture {
             sources.push(root().join("apple/tool/tests/dialog_access/Witness.swift"));
-            args.extend(strings(&["-D", "DIALOG_ACCESS_FIXTURE"]));
         }
         if navigation && resident.is_none() {
             sources.push(root().join("apple/tool/tests/navigation/Walk.swift"));
         }
-        if app == "phase-urls" || app.starts_with("phase-urls-") {
+        if nav_pop_acceptance {
             args.extend(strings(&["-D", "NAV_POP_ACCEPTANCE"]));
         }
-        if app == "native-callbacks" || app.starts_with("native-callbacks-") {
+        if native_callback_acceptance {
             sources.push(root().join("apple/tool/tests/navigation/NativeCallbacks.swift"));
             args.extend(strings(&["-D", "NATIVE_CALLBACK_ACCEPTANCE"]));
         }

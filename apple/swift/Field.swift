@@ -26,7 +26,7 @@ extension SessionView: UITextFieldDelegate {
       #endif
     }
   #endif
-  #if CANVAS_FIELD_EVENTS || FIELD_KEYS || FIELD_INPUT || CAPTURED_INPUT_ACCEPTANCE
+  #if CANVAS_FIELD_EVENTS || FIELD_KEYS || FIELD_INPUT || ACCEPTANCE
     func textFieldDidEndEditing(_ field: UITextField) {
       if seeded("field-forgets-pending-on-blur") { dirtyFields[UInt32(clamping: field.tag)] = nil }
       #if FIELD_KEYS
@@ -57,9 +57,9 @@ extension SessionView: UITextFieldDelegate {
   #endif
   func installField(_ field: UITextField) {
     field.delegate = self
-    #if FIELD_INPUT || DEVELOPMENT || NAVIGATION_ACCEPTANCE || CAPTURED_INPUT_ACCEPTANCE
+    if listensToFieldEdits() {
       field.addTarget(self, action: #selector(edit(_:)), for: .editingChanged)
-    #endif
+    }
     #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
       field.addTarget(self, action: #selector(finishFieldChange(_:)), for: .editingDidEnd)
     #endif
@@ -394,22 +394,7 @@ extension SessionView: UITextFieldDelegate {
         hostWitness.delivered()
       #endif
     #endif
-    #if FIELD_INPUT || CAPTURED_INPUT_ACCEPTANCE
-      #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
-        guard let shown = snapshot.shown(target) else {
-          settleFields()
-          return
-        }
-        deliverText(shown, delivered)
-      #else
-        let bytes = Array(delivered.utf8)
-        let queued = bytes.withUnsafeBufferPointer {
-          exact_session_text(session, &target, $0.baseAddress, $0.count)
-        }
-        if !queued { refuse(sessionError()) }
-        runPosted()
-      #endif
-    #endif
+    deliverFieldInput(session, target, delivered)
   }
   #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
     @discardableResult func deliverText(_ shown: ShownTarget, _ value: String) -> Bool {

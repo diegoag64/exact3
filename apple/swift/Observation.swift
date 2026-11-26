@@ -20,21 +20,18 @@ func rect(_ r: CGRect) -> [Double] { [r.minX, r.minY, r.width, r.height].map(Dou
         private var viewportArmed = false
       #endif
     #endif
-    #if SCENE_ADMISSION_ACCEPTANCE
-      let sceneAdmission = SceneAdmissionObserver()
-    #endif
-    #if NESTED_PAGING_FIXTURE
-      let paging = PagingWitness()
+    #if ACCEPTANCE
+      var acceptanceState: [AnyObject] = []
+      func acceptanceObject<T: AnyObject>(_: T.Type, create: () -> T) -> T {
+        if let existing = acceptanceState.first(where: { $0 is T }) as? T { return existing }
+        let created = create()
+        acceptanceState.append(created)
+        return created
+      }
     #endif
     #if NAVIGATION && !RESIDENT
       var walk: [[String: Any]] = [], walkStart = CACurrentMediaTime(), walkKeyboard: WalkKeyboard?,
         walkNext = 0
-      #if NAV_POP_ACCEPTANCE
-        var retiredNavigation: UINavigationController?
-      #endif
-      #if NATIVE_CALLBACK_ACCEPTANCE
-        var nativeCallbackCapture: (shown: NativeTarget, retired: NativeTarget)?
-      #endif
     #endif
     init(controller: ScreenController) { self.controller = controller }
     deinit {
@@ -71,8 +68,8 @@ func rect(_ r: CGRect) -> [Double] { [r.minX, r.minY, r.width, r.height].map(Dou
       ticks += 1
       // Later ticks give the system time to present before the checks screenshot from outside.
       guard ticks >= 3, let controller = controller, let name = argument("--tree") else { return }
-      #if NESTED_PAGING_FIXTURE
-        if paging.read(self, controller) { return }
+      #if ACCEPTANCE
+        if readPagingFixture(controller) { return }
       #endif
       #if VIEWPORT && DEVELOPMENT
         if CommandLine.arguments.contains("--safe-area-work") {
@@ -83,8 +80,8 @@ func rect(_ r: CGRect) -> [Double] { [r.minX, r.minY, r.width, r.height].map(Dou
       #if NAVIGATION && !RESIDENT
         if navigationWalk(controller) { return }
       #endif
-      #if SCENE_ADMISSION_ACCEPTANCE
-        if sceneAdmission.read(self, controller, name) { return }
+      #if ACCEPTANCE
+        if readSceneAdmission(controller, name) { return }
       #endif
       let freeing = CommandLine.arguments.contains("--free-first") && controller.sessions.count == 2
       if freeing && before.isEmpty {
@@ -112,8 +109,8 @@ func rect(_ r: CGRect) -> [Double] { [r.minX, r.minY, r.width, r.height].map(Dou
       #if NAVIGATION && !RESIDENT
         if !walk.isEmpty { data["walk"] = walk }
       #endif
-      #if SCENE_ADMISSION_ACCEPTANCE
-        data.merge(sceneAdmission.observation(controller)) { kept, _ in kept }
+      #if ACCEPTANCE
+        mergeSceneAdmissionObservation(into: &data, controller)
       #endif
       data.merge(proxy) { kept, _ in kept }
       writeRecord(name, data)
@@ -207,7 +204,7 @@ func rect(_ r: CGRect) -> [Double] { [r.minX, r.minY, r.width, r.height].map(Dou
       }
     }
   #endif
-  #if SCENE_ADMISSION_ACCEPTANCE || (VIEWPORT && DEVELOPMENT)
+  #if ACCEPTANCE || (VIEWPORT && DEVELOPMENT)
     extension SessionView {
       func safeAreaGeometry(_ window: UIWindow) -> [String: Any] {
         let scroll = views.values.first { $0 is UIScrollView }

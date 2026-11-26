@@ -1259,3 +1259,21 @@ extension FrameObserver {
     }
   #endif
 }
+
+#if NAV_POP_ACCEPTANCE
+  private final class RetiredNavigationBox {
+    var controller: UINavigationController?
+  }
+
+  extension FrameObserver {
+    var retiredNavigation: UINavigationController? {
+      get {
+        acceptanceObject(RetiredNavigationBox.self, create: RetiredNavigationBox.init).controller
+      }
+      set {
+        acceptanceObject(RetiredNavigationBox.self, create: RetiredNavigationBox.init).controller =
+          newValue
+      }
+    }
+  }
+#endif

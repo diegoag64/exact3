@@ -9,7 +9,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
   weak var host: SessionView?
   let storage = UIView()
   var controllers: [UInt32: UIViewController] = [:]
-  #if DEVELOPMENT || ALERTS_ACCEPTANCE
+  #if DEVELOPMENT || ACCEPTANCE
     var handlerPresentations: [Bool] = []
   #endif
   var handlers: [UInt32: (AlertDelivery) -> Void] = [:]
@@ -282,12 +282,8 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
           #else
             let valid = validTarget
           #endif
-          #if ALERTS_ACCEPTANCE
-            guard valid || CommandLine.arguments.contains("--retired-alert-handler") else { return }
-          #else
-            guard valid else { return }
-          #endif
-          #if DEVELOPMENT || ALERTS_ACCEPTANCE
+          guard valid || self.allowsRetiredAlertHandler() else { return }
+          #if DEVELOPMENT || ACCEPTANCE
             self.handlerPresentations.append(alert?.presentingViewController != nil)
           #endif
           let close = { [weak self, weak alert] (timing: AlertClose) in
@@ -409,9 +405,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
       #endif
       removePresented(id)
       host.worked("dialog-retirement", id)
-      #if DIALOG_ACCESS_FIXTURE
-        if closing[id] != nil { auditDialogTree("detached", host) }
-      #endif
+      if closing[id] != nil { auditDialogDetached(host) }
       dismiss(id, controller, throughPresenter: true)
       if let target = closing[id] { retire(target) }
       actionShapes[id] = nil
@@ -489,11 +483,9 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         #if DIALOG_COMMANDS && DEVELOPMENT
           self.repeatPresentation(id, controller)
         #endif
-        #if DIALOG_ACCESS_FIXTURE
-          if let content = owner?.viewIfLoaded as? SceneContent {
-            auditDialogTree("inner-cover", content)
-          }
-        #endif
+        if let content = owner?.viewIfLoaded as? SceneContent {
+          self.auditDialogInnerCover(content)
+        }
       }
     } else {
       owner.present(controller, animated: false)
@@ -509,9 +501,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
   private func focusSheet(_ phase: String, _ target: UIView?) {
     guard host?.seeded("skips-native-sheet-focus") != true else { return }
     UIAccessibility.post(notification: .screenChanged, argument: target)
-    #if DIALOG_ACCESS_FIXTURE
-      dialogAccessAudit(phase, target?.accessibilityLabel.map { [$0] } ?? [])
-    #endif
+    auditDialogFocus(phase, target?.accessibilityLabel.map { [$0] } ?? [])
   }
   private func dismiss(
     _ id: UInt32, _ controller: UIViewController, throughPresenter: Bool = false,
@@ -719,7 +709,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
       requestClose(id)
     }
   }
-  #if DEVELOPMENT || ALERTS_ACCEPTANCE
+  #if DEVELOPMENT || ACCEPTANCE
     func texts(_ id: UInt32) -> [String]? {
       if let alert = controllers[id] as? UIAlertController {
         guard alert.presentingViewController != nil else { return [] }
@@ -738,7 +728,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
       return nil
     }
   #endif
-  #if DEVELOPMENT || ALERTS_ACCEPTANCE || NATIVE_CALLBACK_ACCEPTANCE
+  #if DEVELOPMENT || ACCEPTANCE
     func press(_ id: UInt32, deliver: AlertDelivery? = nil, finished: @escaping () -> Void = {})
       throws -> Bool
     {

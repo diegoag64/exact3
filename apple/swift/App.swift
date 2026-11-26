@@ -42,17 +42,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     #else
       let window = UIWindow(windowScene: scene)
     #endif
-    #if SCENE_ADMISSION_ACCEPTANCE
-      if CommandLine.arguments.contains("--scene-admission") {
-        window.tintColor = UIColor(red: 27.0 / 255, green: 110.0 / 255, blue: 71.0 / 255, alpha: 1)
-      }
-    #endif
-    #if CANVAS_ACCEPTANCE
-      if Bundle.main.url(
-        forResource: "canvas-witness", withExtension: "json", subdirectory: "assets") != nil
-      {
-        window.overrideUserInterfaceStyle = .light
-      }
+    #if ACCEPTANCE
+      configureAcceptanceWindow(window)
     #endif
     window.rootViewController = controller
     self.window = window
@@ -111,8 +102,15 @@ final class ScreenController: UIViewController {
   #if RESIDENT
     var listener: ResidentListener?
   #endif
-  #if VECTOR_ACCEPTANCE
-    var vectorChecks: VectorProductChecks?
+  #if ACCEPTANCE
+    var acceptanceChecks: [AnyObject] = []
+    private var appearedForAcceptance = false
+    override func viewDidAppear(_ animated: Bool) {
+      super.viewDidAppear(animated)
+      guard !appearedForAcceptance else { return }
+      appearedForAcceptance = true
+      runAcceptanceAfterAppear()
+    }
   #endif
   private var count = 1
   #if OBSERVATION
@@ -122,16 +120,6 @@ final class ScreenController: UIViewController {
     view = UIView()
     view.backgroundColor = .systemBackground
   }
-  #if DIALOG_ACCESS_FIXTURE
-    private var checkedDialogAccess = false
-    override func viewDidAppear(_ animated: Bool) {
-      super.viewDidAppear(animated)
-      guard !checkedDialogAccess, let session = sessions.first else { return }
-      checkedDialogAccess = true
-      dialogAccessAudit("launch", [])
-      presentUnrelatedAccessory(self, session)
-    }
-  #endif
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     let area = view.safeAreaLayoutGuide.layoutFrame
@@ -150,21 +138,15 @@ final class ScreenController: UIViewController {
     for i in 0..<count {
       let session = SessionView(frame: slot(i, of: area), identity: UInt64(i + 1))
       sessions.append(session)
-      #if CANVAS_ACCEPTANCE
-        session.canvasPixels.prepareTraitsOnMount()
+      #if ACCEPTANCE
+        session.prepareAcceptanceTraitsOnMount()
       #endif
       view.addSubview(session)
       #if !RESIDENT
         session.open(location)
       #endif
-      #if TRANSPORT && !TABS_ACCEPTANCE
-        #if LIST_ACCEPTANCE
-          if CommandLine.arguments.contains("--list-suite") { continue }
-          #if CAPTURED_INPUT_ACCEPTANCE
-            if CommandLine.arguments.contains("--captured-inputs-suite") { continue }
-          #endif
-        #endif
-        if !CommandLine.arguments.contains("--notes-suite") {
+      #if TRANSPORT
+        if shouldAttachTransport() {
           carriers.append(TransportOwner(session))
         }
       #endif
@@ -176,15 +158,8 @@ final class ScreenController: UIViewController {
         }
       }
     #endif
-    #if VECTOR_ACCEPTANCE
-      if CommandLine.arguments.contains("--vectors-suite"), let first = sessions.first {
-        vectorChecks = VectorProductChecks(first)
-      }
-    #endif
-    #if CAPTURED_INPUT_ACCEPTANCE
-      if CommandLine.arguments.contains("--captured-inputs-suite") {
-        Task { @MainActor in await capturedInputChecks(view, frame: area) }
-      }
+    #if ACCEPTANCE
+      attachScreenAcceptanceSuites(in: area)
     #endif
     handled(location)
     #if NOTES && DEVELOPMENT && !RESIDENT

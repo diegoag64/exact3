@@ -825,7 +825,7 @@ extension SessionView {
     guard let (target, frame) = placement(id) else { return }
     if let object = views[id] {
       #if ALERTS && FIELD
-        if adoptedPromptFields.contains(id) && !seeded("moves-adopted-field") { return }
+        if adoptedPromptFields.contains(id) { return }
       #endif
       if (ordering && !seeded("skips-order")) || object.superview !== target {
         worked("parented", id)

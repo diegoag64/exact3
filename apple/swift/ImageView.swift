@@ -18,8 +18,8 @@ final class SceneImageView: UIImageView {
   private var identity = UUID()
   private var source = "", kind: UInt32 = 0, fit: UInt32 = 0
   private var pixels = CGSize.zero, natural = CGSize.zero
-  #if IMAGE_ACCEPTANCE
-    weak var mountProbe: ImageMountProbe?
+  #if ACCEPTANCE
+    weak var mountProbe: AnyObject?
   #endif
   #if DEVELOPMENT
     private var seed = ""
@@ -61,11 +61,7 @@ final class SceneImageView: UIImageView {
     }
   #endif
   private func cancelImageRequest() {
-    #if IMAGE_ACCEPTANCE
-      if !source.isEmpty {
-        mountProbe?.removed(self, cancelled: interest != nil)
-      }
-    #endif
+    if !source.isEmpty { notifyImageMountRemoved(cancelled: interest != nil) }
     identity = UUID()
     if !seeded("image-stale-response"), let (url, ticket) = interest { loader?.cancel(url, ticket) }
     interest = nil
@@ -146,11 +142,9 @@ final class SceneImageView: UIImageView {
       width: max(1, ceil((points.width > 0 ? points.width : 512) * scale)),
       height: max(1, ceil((points.height > 0 ? points.height : 512) * scale)))
     guard changed || size != pixels else { return }
-    #if IMAGE_ACCEPTANCE
-      if kind == 0 {
-        mountProbe?.requested(self, from: pixels, to: size, replacing: interest != nil)
-      }
-    #endif
+    if kind == 0 {
+      notifyImageMountRequested(from: pixels, to: size, replacing: interest != nil)
+    }
     pixels = size
     identity = UUID()
     let expected = identity

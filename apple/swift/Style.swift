@@ -59,7 +59,7 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
     if let hover = view.gestureRecognizers?.first(where: { $0 is SceneHover }) as? SceneHover,
       let host = hover.host, let node = host.snapshot?.node(UInt32(clamping: view.tag))
     {
-      if event?.type == .hover && !host.seeded("hover-box-passes-pointer") {
+      if event?.type == .hover {
         #if VISUAL_STYLE
           return inside && cssCanReceive(view) ? view : nil
         #else

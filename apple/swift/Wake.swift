@@ -16,8 +16,8 @@ func hostNow() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_
   final class Wake {
     private(set) var timer: DispatchSourceTimer?
     private(set) var arm: WakeArm?
-    #if CAPTURED_INPUT_ACCEPTANCE
-      private(set) var installedHandler: (() -> Void)?
+    #if ACCEPTANCE
+      var installedHandler: (() -> Void)?
     #endif
     var armedAt: Double? { arm?.due }
     private(set) var wakes = 0
@@ -39,24 +39,11 @@ func hostNow() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_
       let source = DispatchSource.makeTimerSource(queue: .main)
       let handler = { [weak self, weak host] in
         guard let self, let host else { return }
-        #if CAPTURED_INPUT_ACCEPTANCE || CANVAS_ACCEPTANCE
-          let canvasSeed = CommandLine.arguments.contains("--unscoped-canvas-wake")
-          if canvasSeed || CommandLine.arguments.contains("--relabel-wake"), let current = self.arm,
-            current !== next
-          {
-            self.fire(host, current, now: canvasSeed ? max(current.due, hostNow()) : current.due)
-            return
-          }
-        #endif
+        if self.interceptWake(host, next: next) { return }
         self.fire(host, next, now: hostNow())
       }
       source.setEventHandler(handler: handler)
-      #if CAPTURED_INPUT_ACCEPTANCE
-        installedHandler = handler
-      #endif
-      #if CANVAS_ACCEPTANCE
-        host.canvasPixels.captureWake(handler)
-      #endif
+      recordInstalledWake(host, handler)
       arm = next
       timer = source
       source.schedule(
@@ -66,11 +53,7 @@ func hostNow() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_
     }
     func fire(_ host: SessionView, _ token: WakeArm, now: Double) {
       let current = arm === token
-      #if CAPTURED_INPUT_ACCEPTANCE || CANVAS_ACCEPTANCE
-        guard current || CommandLine.arguments.contains("--retired-wake-drains") else { return }
-      #else
-        guard current else { return }
-      #endif
+      guard current || allowsRetiredWakeDrain() else { return }
       guard let session = host.session else { return }
       if current { cancel() }
       var ran = false
@@ -88,15 +71,11 @@ func hostNow() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_
       timer?.cancel()
       timer = nil
       arm = nil
-      #if CAPTURED_INPUT_ACCEPTANCE
-        installedHandler = nil
-      #endif
+      clearInstalledWake()
     }
     func dispose() {
       cancel()
-      #if CANVAS_ACCEPTANCE
-        if CommandLine.arguments.contains("--keep-canvas-clock-ownership") { return }
-      #endif
+      if keepsCanvasClockOwnership() { return }
       #if CANVAS
         live = false
       #endif
@@ -124,19 +103,15 @@ func hostNow() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_
       let source = DispatchSource.makeTimerSource(queue: .main)
       let handler = { [weak self, weak host, weak source] in
         guard let self, let host else { return }
-        #if CANVAS_ACCEPTANCE
-          if CommandLine.arguments.contains("--unscoped-canvas-wake") {
-            self.fire(host)
-            return
-          }
-        #endif
+        if self.allowsUnscopedCanvasWake() {
+          self.fire(host)
+          return
+        }
         guard let source, self.timer === source, host.session == session else { return }
         self.fire(host)
       }
       source.setEventHandler(handler: handler)
-      #if CANVAS_ACCEPTANCE
-        host.canvasPixels.captureWake(handler)
-      #endif
+      recordInstalledWake(host, handler)
       timer = source
       armedAt = at
       source.schedule(
@@ -158,9 +133,10 @@ func hostNow() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_
       armedAt = nil
     }
     func dispose() {
-      #if CANVAS_ACCEPTANCE
-        if CommandLine.arguments.contains("--keep-canvas-clock-ownership") { return cancel() }
-      #endif
+      if keepsCanvasClockOwnership() {
+        cancel()
+        return
+      }
       cancel()
       live = false
     }
