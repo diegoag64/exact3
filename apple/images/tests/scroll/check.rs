@@ -340,7 +340,15 @@ fn core_also_drops_the_middle_offset_after_rows_are_replaced() {
         current.item(first.node).unwrap().node.generation,
         first.generation
     );
-    assert!(unsafe { exact_session_scrolled(raw, 28, &first, 115.) });
+    assert!(unsafe {
+        exact_session_scrolled(
+            raw,
+            snapshot.header.session,
+            snapshot.header.generation,
+            &first,
+            115.,
+        )
+    });
     let engine = base.engine().unwrap();
     assert!(dropped(engine.turns(0).last().unwrap(), first));
     assert_eq!(

@@ -136,7 +136,7 @@ impl CapturedInputs {
             reports,
             "scrolled",
             "bool",
-            "void *, uint64_t, const ExactSceneTarget *, double",
+            "void *, uint64_t, uint32_t, const ExactSceneTarget *, double",
         );
         emit(
             native && self.shown,

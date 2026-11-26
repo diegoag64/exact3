@@ -48,11 +48,18 @@ pub unsafe extern "C" fn exact_host_routes(bytes: *const u8, len: usize) -> bool
 pub unsafe extern "C" fn exact_host_scrolled(
     raw: *mut c_void,
     session: u64,
+    _publication_generation: u32,
     target: *const exact_apple_images::Target,
     offset: f64,
 ) -> bool {
     #[cfg(exact_apple_canvas)]
-    return exact_apple_images::inputs::exact_session_scrolled(raw, session, target, offset);
+    return exact_apple_images::inputs::exact_session_scrolled(
+        raw,
+        session,
+        _publication_generation,
+        target,
+        offset,
+    );
     #[cfg(not(exact_apple_canvas))]
     exact_apple_images::scroll(raw, session, target, offset)
 }

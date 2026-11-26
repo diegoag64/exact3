@@ -43,7 +43,7 @@ void *exact_revision_fixture(const uint8_t *, size_t);
 const uint32_t *exact_snapshot_all(const void *, size_t *);
 
 bool exact_session_development_sites(void *, const uint8_t *, size_t);
-bool exact_session_scrolled(void *, uint64_t, const ExactSceneTarget *, double);
+bool exact_session_scrolled(void *, uint64_t, uint32_t, const ExactSceneTarget *, double);
 typedef double (*ExactNow)(void);
 typedef struct ExactArmedDeadline ExactArmedDeadline;
 typedef struct ExactShownIdentity ExactShownIdentity;

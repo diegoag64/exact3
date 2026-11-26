@@ -392,15 +392,22 @@ macro_rules! host_entries {
         /// # Safety
         /// Call on the owning thread with a live, exclusive session of this constructor family
         /// and a readable, aligned target record outside the session's storage.
+        /// Pass the publication generation captured with the target.
         #[export_name = concat!($prefix, "scrolled")]
-        pub unsafe extern "C" fn scrolled(raw: *mut c_void, session: u64, target: *const Target, offset: f64) -> bool {
+        pub unsafe extern "C" fn scrolled(
+            raw: *mut c_void,
+            session: u64,
+            publication_generation: u32,
+            target: *const Target,
+            offset: f64,
+        ) -> bool {
             let s = &mut *raw.cast::<Session<$e>>();
             let t = *target;
             let value = offset.to_string().into_bytes();
             let record = Observation {
                 session,
                 revision: t.revision,
-                generation: 1,
+                generation: publication_generation,
                 node: t.node,
                 node_generation: t.generation,
                 interaction: 0,

@@ -6,6 +6,7 @@ import UIKit
 struct ScrollReport {
   weak var view: UIScrollView?
   let session: UInt64
+  let publicationGeneration: UInt32
   let target: ExactSceneTarget
   let offset: Double
 }
@@ -42,7 +43,8 @@ extension SessionView: UIScrollViewDelegate {
     let header = snapshot.header
     let target = ExactSceneTarget(revision: header.revision, node: id, generation: node.generation)
     reports.pending[id] = ScrollReport(
-      view: scroll, session: header.session, target: target,
+      view: scroll, session: header.session, publicationGeneration: header.generation,
+      target: target,
       offset: mainAxis(scroll).offset)
     guard reports.observer == nil else { return }
     let observer = CFRunLoopObserverCreateWithHandler(
@@ -68,34 +70,36 @@ extension SessionView: UIScrollViewDelegate {
         }
         if seeded("reports-only-at-end"), offset < mainAxis(scroll).maximum - 0.5 { continue }
         if seeded("reports-reset-offset") {
-          _ = postScroll(session, report.session, &target, 0)
+          _ = postScroll(session, report.session, report.publicationGeneration, &target, 0)
         }
       #endif
       sent = true
-      if !postScroll(session, report.session, &target, offset) { refuse(sessionError()) }
+      if !postScroll(session, report.session, report.publicationGeneration, &target, offset) {
+        refuse(sessionError())
+      }
     }
     if sent { take() }
   }
 
   private func postScroll(
-    _ session: UnsafeMutableRawPointer, _ identity: UInt64, _ target: inout ExactSceneTarget,
-    _ offset: Double
+    _ session: UnsafeMutableRawPointer, _ identity: UInt64, _ publicationGeneration: UInt32,
+    _ target: inout ExactSceneTarget, _ offset: Double
   ) -> Bool {
     #if OBSERVATION || ACCEPTANCE
       reports.posted += 1
     #endif
     #if RESIDENT
       if argument("--host-seed") == "uses-core-scroll-target" {
-        return exact_session_scrolled(session, identity, &target, offset)
+        return exact_session_scrolled(session, identity, publicationGeneration, &target, offset)
       }
-      return exact_host_scrolled(session, identity, &target, offset)
+      return exact_host_scrolled(session, identity, publicationGeneration, &target, offset)
     #elseif IMAGE_REPORTS
       if seeded("uses-core-scroll-target") {
-        return exact_session_scrolled(session, identity, &target, offset)
+        return exact_session_scrolled(session, identity, publicationGeneration, &target, offset)
       }
       return exact_images_scrolled(session, identity, &target, offset)
     #else
-      return exact_session_scrolled(session, identity, &target, offset)
+      return exact_session_scrolled(session, identity, publicationGeneration, &target, offset)
     #endif
   }
 }

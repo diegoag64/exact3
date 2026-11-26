@@ -18,11 +18,13 @@ use {
 /// Session is live and exclusive; target is readable. Posts the offset a scroll view shows
 /// along its main axis, aimed at the node as presented, and runs its turn. The caller
 /// coalesces: one report a frame for each scroller, its newest offset.
+/// Pass the publication generation captured with the target.
 #[cfg(any(not(target_os = "ios"), exact_apple_canvas))]
 #[cfg_attr(exact_apple_canvas, no_mangle)]
 pub unsafe extern "C" fn exact_session_scrolled(
     raw: *mut c_void,
     session: u64,
+    publication_generation: u32,
     target: *const Target,
     offset: f64,
 ) -> bool {
@@ -32,7 +34,7 @@ pub unsafe extern "C" fn exact_session_scrolled(
     let record = Observation {
         session,
         revision: t.revision,
-        generation: 1,
+        generation: publication_generation,
         node: t.node,
         node_generation: t.generation,
         interaction: 0,

@@ -437,3 +437,188 @@ fn assert_private_turn(session: &mut SelectedSession, payload: &str) -> serde_js
     );
     turn.clone()
 }
+
+#[cfg(exact_native)]
+fn scroll_session(
+    dialogs: bool,
+    rows: u32,
+) -> (SelectedSession, Acknowledgement, exact_scene::Target) {
+    let source = include_str!("scroll_generation.contract");
+    let command = r#"showModal("details")"#;
+    assert_eq!(source.matches(command).count(), 1);
+    let source = if dialogs {
+        source.to_owned()
+    } else {
+        source.replacen(command, "edges = edges", 1)
+    };
+    let range = "range(12)";
+    assert_eq!(source.matches(range).count(), 1);
+    let source = source.replacen(range, &format!("range({rows})"), 1);
+    let plan = contract::compile(&source).unwrap().encode();
+    let mut engine = E::from_plan_inputs::<true>(
+        &plan,
+        3,
+        Box::new(Measured),
+        exact_engine_interim::DEFAULT_VIEWPORT,
+        Interim::required_links(&plan).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(engine.select_dialog_commands().unwrap(), dialogs);
+    let mut session = Session::prepared::<true>(engine).unwrap();
+    let revision = session.take().unwrap();
+    let h = revision.header;
+    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    acknowledge_scroll(&mut session, ack, dialogs);
+    let Ok(Answered::Node(Some(id))) = session.engine().unwrap().sync(Question::Find {
+        test_id: "list".into(),
+    }) else {
+        panic!("list was not shown");
+    };
+    let list = revision.nodes.iter().find(|node| node.node == id).unwrap();
+    let target = exact_scene::Target::new(h.revision, id, list.generation);
+    (session, ack, target)
+}
+
+#[cfg(exact_native)]
+fn acknowledge_scroll(session: &mut SelectedSession, ack: Acknowledgement, dialogs: bool) {
+    let engine = session.engine().unwrap();
+    if dialogs {
+        assert!(engine.engine.acknowledge_dialogs(ack).unwrap().is_empty());
+    } else {
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    }
+}
+
+#[cfg(exact_native)]
+fn report_scroll(
+    session: &mut SelectedSession,
+    ack: Acknowledgement,
+    target: &exact_scene::Target,
+    offset: f64,
+) -> bool {
+    unsafe {
+        captured::both::scrolled(
+            (session as *mut SelectedSession).cast(),
+            ack.session,
+            ack.generation,
+            target,
+            offset,
+        )
+    }
+}
+
+#[cfg(exact_native)]
+fn one_scroll_turn(turns: &[Turn]) -> Result<&Turn, usize> {
+    match turns {
+        [turn] => Ok(turn),
+        _ => Err(turns.len()),
+    }
+}
+
+#[cfg(exact_native)]
+fn list_scroll(dialogs: bool) {
+    for rows in [12, 96] {
+        let (mut session, ack, target) = scroll_session(dialogs, rows);
+        assert_eq!(ack.generation == 1, !dialogs);
+        let engine = session.engine().unwrap();
+        assert_eq!(engine.engine.state(&["edges".into()]).unwrap(), ["0"]);
+        let before = engine.turns(0).len();
+        let start = std::time::Instant::now();
+        assert!(
+            report_scroll(&mut session, ack, &target, f64::from(48 * rows - 240)),
+            "{}",
+            String::from_utf8_lossy(session.error_output())
+        );
+        let elapsed = start.elapsed();
+        let engine = session.engine().unwrap();
+        let turns = engine.turns(0);
+        let turn = one_scroll_turn(&turns[before..])
+            .unwrap_or_else(|count| panic!("one scroll report ran {count} turns, expected one"));
+        assert_eq!(turn.verdict, Verdict::Accepted);
+        assert!(matches!(
+            turn.cause,
+            Cause::Event(Event::Observed { record, .. })
+                if (record.generation, record.revision, record.node, record.node_generation)
+                    == (ack.generation, target.revision, target.node, target.generation)
+        ));
+        assert_eq!(engine.engine.state(&["edges".into()]).unwrap(), ["1"]);
+        assert!(
+            session.take().is_some(),
+            "the end action publishes its result"
+        );
+        assert!(
+            session.take().is_none(),
+            "one report has one result to publish"
+        );
+        eprintln!(
+            "dialogs={dialogs}, {rows} rows: one report, one turn, one revision, {elapsed:?}"
+        );
+    }
+}
+
+#[test]
+#[cfg(exact_native)]
+fn list_scroll_without_dialog_commands_reaches_the_end() {
+    list_scroll(false);
+}
+
+#[test]
+#[cfg(exact_native)]
+fn list_scroll_with_dialog_commands_reaches_the_end() {
+    list_scroll(true);
+}
+
+#[test]
+#[cfg(exact_native)]
+fn list_scroll_work_bound_refuses_duplicate_delivery() {
+    for rows in [12, 96] {
+        let (mut session, stamp, target) = scroll_session(true, rows);
+        let before = session.engine().unwrap().turns(0).len();
+        let offset = f64::from(48 * rows - 240);
+        let started = std::time::Instant::now();
+        assert!(report_scroll(&mut session, stamp, &target, offset));
+        assert!(report_scroll(&mut session, stamp, &target, offset));
+        let turns = session.engine().unwrap().turns(0);
+        assert!(matches!(one_scroll_turn(&turns[before..]), Err(2)));
+        eprintln!(
+            "{rows} rows: duplicate delivery exceeded the one-turn bound in {:?}",
+            started.elapsed()
+        );
+    }
+}
+
+#[test]
+#[cfg(exact_native)]
+fn list_scroll_from_a_replaced_publication_is_refused() {
+    let (first, old, target) = scroll_session(true, 12);
+    drop(first);
+    let (mut session, current, replacement) = scroll_session(true, 12);
+    assert_eq!(old.session, current.session);
+    assert_ne!(old.generation, current.generation);
+    assert_eq!(
+        target, replacement,
+        "only the publication generation changed"
+    );
+    assert!(!report_scroll(&mut session, old, &target, 336.));
+    assert_eq!(
+        session.error_output(),
+        b"turn StaleGeneration; inspect the engine record"
+    );
+    let engine = session.engine().unwrap();
+    let turns = engine.turns(0);
+    let turn = turns.last().unwrap();
+    assert_eq!(turn.verdict, Verdict::StaleGeneration);
+    assert!(turn.writes.is_empty());
+    assert_eq!(engine.engine.state(&["edges".into()]).unwrap(), ["0"]);
+    assert!(session.take().is_none());
+    assert!(report_scroll(&mut session, current, &replacement, 336.));
+    assert_eq!(
+        session
+            .engine()
+            .unwrap()
+            .engine
+            .state(&["edges".into()])
+            .unwrap(),
+        ["1"]
+    );
+}
