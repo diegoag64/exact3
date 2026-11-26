@@ -38,7 +38,7 @@ async function acceptance(seed = false) {
     };
     const device = new RingDevice(raw), access = testAccess(device);
     access.objects.set('Texture', new Map([[1, { generation: 1, value: {},
-      desc: { size: { width: 1280, height: 720 }, format: { name: 'Rgba8Unorm' }, usage: 1 } }]]));
+      desc: { size: { width: 1280, height: 720 }, format: { name: 'Rgba8Unorm' }, usage: 1, samples: { tag: 1, name: 'One' }, layers: 0 } }]]));
     access.surfaces.set(0, { context, canvas: { width: 1280, height: 720 } });
     for (let i = 0; i < n; i++) {
       const token = {};

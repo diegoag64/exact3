@@ -505,7 +505,8 @@ impl Shape {
     }
 
     /// Reads one value of this shape from each reader and reports the first place
-    /// they differ: the field tags leading to it in `path`, and both values as text.
+    /// they differ: field and variant tags and sequence indices in `path`, and both
+    /// values as text. Options add no step; a changed variant names the enum itself.
     pub fn first_difference(
         &self,
         a: &mut Reader,
@@ -559,7 +560,12 @@ impl Shape {
                     };
                     return differ(text(va), text(vb));
                 }
-                within(&va.fields, a, b, path)
+                path.push(va.tag);
+                let found = within(&va.fields, a, b, path)?;
+                if found.is_none() {
+                    path.pop();
+                }
+                Ok(found)
             }
             _ => {
                 let (mut x, mut y) = (String::new(), String::new());
@@ -570,19 +576,36 @@ impl Shape {
         }
     }
 
-    /// The names of the fields a path of tags passes through, joined by dots.
-    /// A tag with no named field (an index into a sequence) is written as a number.
+    /// Names a difference path's fields and variants, joined by dots, entering
+    /// options without a step. Sequence indices and unnamed payload fields are
+    /// numbers: `choices.1.Named.hp` or `choice.Tuple.0`.
     pub fn path_names(&self, path: &[u32]) -> String {
         let (mut shape, mut out) = (self, String::new());
+        let mut payload = None;
         for (i, tag) in path.iter().enumerate() {
             out.push_str(if i == 0 { "" } else { "." });
-            let fields = match shape {
-                Shape::Record(record) => &record.fields[..],
-                Shape::Seq(item, _) | Shape::Array(item, _) => {
-                    shape = item;
-                    &[]
+            while let Shape::Option(item) = shape {
+                shape = item;
+            }
+            let fields = if let Some(fields) = payload.take() {
+                fields
+            } else {
+                match shape {
+                    Shape::Enum(e) => {
+                        if let Some(v) = e.variants.iter().find(|v| v.tag == *tag) {
+                            label(&mut out, v.name, v.tag);
+                            payload = Some(&v.fields[..]);
+                            continue;
+                        }
+                        &[]
+                    }
+                    Shape::Record(record) => &record.fields[..],
+                    Shape::Seq(item, _) | Shape::Array(item, _) => {
+                        shape = item;
+                        &[]
+                    }
+                    _ => &[],
                 }
-                _ => &[],
             };
             match fields.iter().find(|f| f.tag == *tag) {
                 Some(f) => {

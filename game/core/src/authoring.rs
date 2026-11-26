@@ -322,8 +322,8 @@ mod described {
             }
             for r in list.resources {
                 let sort = [Sort::Resource, Sort::Content][reg.content.contains(&r.id) as usize];
-                let node = d.node(&(r.shape)(), About::Plain);
-                d.column(i, r.id, [r.name, r.name], sort, Some(node));
+                let node = d.node(&(r.shape)(), (r.about)());
+                d.column(i, r.id, [r.name, r.short], sort, Some(node));
             }
         }
         let mut listed = Tools::default();

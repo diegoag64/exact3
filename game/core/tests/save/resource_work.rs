@@ -29,6 +29,8 @@ impl<const N: usize, const SCAN: bool> Game for Resources<N, SCAN> {
             .map(|id| ResourceEntry {
                 id: id as u64 + 1,
                 name: "resource",
+                short: "resource",
+                about: crate::data::About::plain,
                 shape: || Shape::U8,
                 decode: |_| unreachable!("the fixture holds absent resource values"),
             })
@@ -124,6 +126,8 @@ impl<const N: usize> Game for Earlier<N> {
         Registration::new().list(listed(vec![ResourceEntry {
             id: WIDE,
             name: "load-work.Wide",
+            short: "Wide",
+            about: crate::data::About::plain,
             shape: shape::<N>,
             decode: |r| Ok(Rc::new(Wide(r.take(N)?.to_vec()))),
         }]))

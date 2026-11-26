@@ -3,6 +3,7 @@ import { readCommand,frameMagic,frameVersion,textureUsage,mipCommands } from './
 
 const visitCommand=readCommand;
 const fail = why => { throw Error(`${why}; fix: validate a complete frame in the current generation`); };
+const submission = id => { if(typeof id!=='bigint'||id<0n||id>0xffffffffffffffffn)fail('submission identity must be u64 bigint'); };
 const number = value => { const n=Number(value); if(!Number.isSafeInteger(n)) fail('integer exceeds JavaScript range'); return n; };
 const bytesOf = input => input instanceof Uint8Array ? input : ArrayBuffer.isView(input) ? new Uint8Array(input.buffer,input.byteOffset,input.byteLength) : new Uint8Array(input);
 const equal = (a,b) => { if(a.length!==b.length)return false;for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false;return true; };
@@ -114,7 +115,7 @@ export class RingDevice {
   }
   /** Refuses bytes and foreign tokens. Faults may report a frame that ran part-way. */
   submit_encoded(id,token) {
-    this.#live();const encoded=this.#encoded.get(token);
+    this.#live();submission(id);const encoded=this.#encoded.get(token);
     if(!encoded){this.#reply(id,{name:'Refused',refusal:{command_index:0,reason:'foreign encoder token; fix: use submit_bytes for external frames'}});return;}
     this.#enqueue(id,encoded.bytes,encoded);
   }
@@ -173,7 +174,7 @@ export class RingDevice {
   }
   poll(){this.#live();this.#advance();const replies=this.#replies;this.#replies=[];return encodeReplies(replies);}
   #enqueue(id,input,encoded){this.#live();
-    if(typeof id!=='bigint'||id<0n||id>0xffffffffffffffffn)fail('submission identity must be u64 bigint');
+    submission(id);
     if(this.#dead){this.#reply(id,{name:'Refused',refusal:{command_index:0,reason:'device lost; fix: recover and rebuild resources'}});return;}
     const work=this.#available.pop()??{objects:new Map()};
     work.id=id;work.bytes=bytesOf(input);work.encoded=encoded;
@@ -242,7 +243,13 @@ export class RingDevice {
     }
     switch(c.name) {
       case 'CreateTextureView':get('Texture',c.texture);break;
-      case 'CreateBindGroup':get('BindGroupLayout',c.layout);for(const e of c.entries){const r=e.resource;get(r.name==='Texture'?'TextureView':r.name,r.view??r.handle);}break;
+      case 'CreateBindGroup':
+        const layout=get('BindGroupLayout',c.layout).desc;
+        for(const e of c.entries) {
+          const r=e.resource,entry=get(r.name==='Texture'?'TextureView':r.name,r.view??r.handle);
+          const binding=layout.find(x=>x.binding===e.binding)?.kind.tag;
+          if(r.name==='Buffer'&&(!r.size||r.offset+r.size>entry.desc.size||(binding<2&&!(entry.desc.usage&(16<<binding)))))fail('buffer binding; fix: supply usage and a positive range');
+        }break;
       case 'CreatePipelineLayout':for(const h of c.groups)get('BindGroupLayout',h);break;
       case 'CreateRenderPipeline':get('PipelineLayout',c.desc.layout);get('ShaderModule',c.desc.shader);break;
       case 'Destroy':{const entry=get(c.kind.name,c.handle);this.#insert(overlay,c.kind.name,c.handle.index,{...entry,retired:true});break;}
@@ -255,10 +262,15 @@ export class RingDevice {
         for(const h of c.desc.reads)get('Texture',h);s.pass=true;break;
       case 'EndRenderPass':if(!s.pass)fail('render pass absent');s.pass=false;break;
       case 'ReadTexture':get('Texture',c.texture);break;
-      case 'Present':get('Texture',c.target.texture??c.target.image.texture);if(c.target.image&&c.target.image.generation!==this.#epoch)fail('stale generation');break;
+      case 'Present':{
+        const image=c.target.image;
+        get('Texture',c.target.texture??image.texture);
+        if(image&&(image.generation!==this.#epoch||!image.producer_completion))fail('completed image; fix: supply generation and completion');
+        break;
+      }
     }
     if(s.pass&&['Destroy','WriteBuffer','WriteTexture',...(mipCommands?['WriteTextureMip']:[]),'ReadTexture','Present'].includes(c.name))fail('command inside render pass');
-    if(kind)this.#insert(overlay,kind,c.handle.index,{generation:this.#epoch,desc:c.desc});
+    if(kind)this.#insert(overlay,kind,c.handle.index,{generation:this.#epoch,desc:c.desc??c.entries});
   }
   #preflight(frame) {
     const textures=new Map(),limits=this.#raw.limits;
@@ -286,7 +298,12 @@ export class RingDevice {
       }
       if(c.name==='ReadTexture') {
         const d=texture(c.texture),bpp=d.format.name==='R8Unorm'?1:d.format.name==='Rgba16Float'?8:4;
+        if(!(d.usage&1)||d.samples.tag!==1||d.layers!==0)fail('readback usage; fix: use a single sample COPY_SRC texture that is no array');
         if(Math.ceil(d.size.width*bpp/256)*256*d.size.height>limits.maxBufferSize)fail('readback exceeds buffer limit');
+      }
+      if(c.name==='Present') {
+        const d=texture(c.target.texture??c.target.image.texture);
+        if(d.format.name==='Depth32Float'||d.samples.tag!==1||d.layers!==0)fail('present format; fix: present a single sample color texture that is no array');
       }
       if(c.name==='Present'&&c.target.name==='Surface') {
         const s=this.#surfaces.get(c.target.surface),d=texture(c.target.texture);
@@ -327,7 +344,7 @@ export class RingDevice {
   #stage(c,frame,staged,scopes,index) {
     this.#raw.pushErrorScope('out-of-memory');this.#raw.pushErrorScope('internal');this.#raw.pushErrorScope('validation');
     try {
-      const value=this.#create(c,frame,staged),entry={value,desc:c.desc,generation:this.#epoch};this.#insert(staged,createKind(c),c.handle.index,entry);
+      const value=this.#create(c,frame,staged),entry={value,desc:c.desc??c.entries,generation:this.#epoch};this.#insert(staged,createKind(c),c.handle.index,entry);
       // A pipeline compiles beside the frame's other creations; the frame waits for it as for their checks.
       // A pipeline refused as its device is lost is the loss: its refusal waits for the queue's next answer, before which
       // the device's notice comes and refuses the frame as lost. It waits as `settled` does, on the device's one loss handler.

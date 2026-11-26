@@ -234,12 +234,15 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
     }
     for ty in &sections.resources {
         let name = quote!(<#ty as #core::data::Named>::NAME);
+        let short = written(ty);
         impls.push(component(ty, &name, resources.len(), quote!(Saved)));
         impls.push(quote! {
             impl #core::Saved for #ty {}
             impl #core::Resource for #ty {}
         });
-        resources.push(quote!(#core::ResourceEntry::of::<#ty>(#core::data::shown(#name))));
+        resources.push(
+            quote!(#core::ResourceEntry::of::<#ty>(#core::data::shown(#name), #tools #short)),
+        );
     }
     let cues = &sections.cues;
     // A list with tracks names what keeps their deadlines (LLP 1183.008.004 G5).

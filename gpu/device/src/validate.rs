@@ -408,16 +408,19 @@ impl Validator<'_> {
                         (
                             BindingResource::Buffer(b, o, s),
                             BindingKind::Uniform | BindingKind::StorageRead,
-                        ) => self.table.buffer(
-                            b,
-                            if *kind == BindingKind::Uniform {
-                                BufferUsage::UNIFORM
-                            } else {
-                                BufferUsage::STORAGE
-                            },
-                            *o,
-                            *s,
-                        )?,
+                        ) => {
+                            require(*s > 0, "empty binding; fix: supply a positive buffer size")?;
+                            self.table.buffer(
+                                b,
+                                if *kind == BindingKind::Uniform {
+                                    BufferUsage::UNIFORM
+                                } else {
+                                    BufferUsage::STORAGE
+                                },
+                                *o,
+                                *s,
+                            )?;
+                        }
                         (
                             BindingResource::Texture(v),
                             BindingKind::Texture

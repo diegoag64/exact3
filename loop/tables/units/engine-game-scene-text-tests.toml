@@ -1,7 +1,7 @@
 check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-scene-text --lib --test acceptance --test values --test names --test refusals --test delivery --test bake"
-measured_ms = 611
-budget_ms = 1300
-readings_ms = [555, 523, 598, 552, 611]
+measured_ms = 868
+budget_ms = 1738
+readings_ms = [665, 674, 868, 806, 639]
 
 gate = true
 

@@ -397,18 +397,31 @@ pub struct LookEntry {
 pub struct ResourceEntry {
     pub id: u64,
     pub name: &'static str,
+    /// The Rust type's short name, for tools and excluded from delivery.
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub short: &'static str,
+    /// Declared defaults, units and capacities, without constructing the resource.
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub about: fn() -> crate::data::About,
     pub shape: fn() -> Shape,
     pub decode: fn(&mut Reader) -> Result<Rc<dyn AnyResource>, DecodeError>,
 }
 
 impl ResourceEntry {
-    pub const fn of<R: Resource>(name: &'static str) -> Self {
+    pub const fn of<R: Resource>(
+        name: &'static str,
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))] short: &'static str,
+    ) -> Self {
         fn decode<R: Resource>(r: &mut Reader) -> Result<Rc<dyn AnyResource>, DecodeError> {
             Ok(Rc::new(R::decode(r)?))
         }
         ResourceEntry {
             id: R::ID,
             name,
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            short,
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            about: R::about,
             shape: R::shape,
             decode: decode::<R>,
         }

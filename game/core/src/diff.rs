@@ -17,6 +17,8 @@ pub enum Section {
     /// The tick or the seed.
     Clock,
     Arguments,
+    /// The sealed arguments used to reconstruct content, apart from live arguments.
+    ContentArguments,
     Allocator,
     /// A component, by id.
     Component(u64),
@@ -245,6 +247,14 @@ fn compare(
     if let Some(found) = shaped(Section::Arguments, &pa.args_shape, pa.args, pb.args)? {
         return Ok(Some(found));
     }
+    if let Some(found) = shaped(
+        Section::ContentArguments,
+        &pa.args_shape,
+        pa.content_args,
+        pb.content_args,
+    )? {
+        return Ok(Some(found));
+    }
     if pa.allocator != pb.allocator {
         let (ra, rb) = (
             &mut Reader::new(pa.allocator),
@@ -321,8 +331,9 @@ fn compare(
 
 /// Where two saves first differ, or `None` when they hold the same state.
 ///
-/// Compares identity, schema, clock, arguments, allocator, components and resources
-/// in id order, then inputs, messages, cues, emitted digest and capabilities.
+/// Compares identity, schema, clock, live and sealed content arguments, allocator,
+/// components and resources in id order, then inputs, messages, cues, emitted
+/// digest and capabilities. Sealed arguments can differ while world hashes agree.
 pub fn first_difference(a: &[u8], b: &[u8]) -> Result<Option<Difference>, LoadError> {
     compare(a, b, true, None, &[])
 }
