@@ -1,0 +1,496 @@
+use super::log::Log;
+use super::*;
+
+enum Contents {
+    Empty,
+    Run([u8; 16]),
+    Log(Log),
+}
+struct Entry {
+    file: File,
+    path: PathBuf,
+    version: u64,
+    staged: bool,
+    length: u64,
+    synced: bool,
+    contents: Contents,
+}
+impl Entry {
+    fn len(&self) -> u64 {
+        match &self.contents {
+            Contents::Log(l) => l.logical,
+            _ => self.length,
+        }
+    }
+}
+
+pub(crate) struct Volume {
+    pub(super) dir: PathBuf,
+    lease: File,
+    slots: File,
+    selector: Selector,
+    root: Slot,
+    head_generation: u64,
+    serial: u64,
+    manifests: [Vec<u8>; 2],
+    files: BTreeMap<u32, Entry>,
+    pub(super) names: Names,
+    debris: Vec<PathBuf>,
+}
+fn own_name(name: &str) -> bool {
+    let decimal = |n: &str| n.parse::<u64>().is_ok_and(|id| id.to_string() == n);
+    if let Some(stem) = name.strip_suffix(".stage") {
+        return stem == "0" || stem.strip_prefix('m').is_some_and(decimal);
+    }
+    if let Some(id) = name.strip_prefix(['r', 'm']) {
+        return decimal(id);
+    }
+    name.strip_prefix(['t', 'l'])
+        .and_then(|n| n.split_once('-'))
+        .is_some_and(|(a, b)| decimal(a) && decimal(b))
+}
+impl Volume {
+    pub(super) fn blank(dir: PathBuf, selector: Selector, lease: File) -> Result<Self, Refusal> {
+        let slots = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.join("0"))
+            .map_err(missing)?;
+        if slots.metadata().map_err(host_error)?.len() != 4 * UNIT as u64 {
+            return Err(damage("invalid slots file length"));
+        }
+        Ok(Self {
+            dir,
+            lease,
+            slots,
+            selector,
+            root: Slot::default(),
+            head_generation: 0,
+            serial: 0,
+            manifests: Default::default(),
+            files: BTreeMap::new(),
+            names: Names::default(),
+            debris: Vec::new(),
+        })
+    }
+    pub(super) fn load(dir: PathBuf, selector: Selector, lease: File) -> Result<Self, Refusal> {
+        let mut v = Self::blank(dir, selector, lease)?;
+        let mut bytes = vec![0; 4 * UNIT];
+        v.slots.read_exact_at(&mut bytes, 0).map_err(missing)?;
+        let mut roots = bytes[..2 * UNIT]
+            .chunks_exact(UNIT)
+            .filter_map(|b| read_slot(b, false))
+            .collect::<Vec<_>>();
+        roots.sort_by_key(|s| s.generation);
+        let root = roots
+            .pop()
+            .ok_or_else(|| damage("no valid native root slot"))?;
+        if root.incarnation != selector.incarnation
+            || roots
+                .last()
+                .is_some_and(|r| r.generation == root.generation)
+        {
+            return Err(damage("root does not identify the selected incarnation"));
+        }
+        v.root = root;
+        // Head generation is used only to replace the older advertisement.
+        v.head_generation = bytes[2 * UNIT..]
+            .chunks_exact(UNIT)
+            .filter_map(|b| read_slot(b, true))
+            .map(|s| s.generation)
+            .max()
+            .unwrap_or(0);
+        let name = v.dir.join(format!("m{}", root.manifest));
+        let mut manifest = fs::read(&name).map_err(missing)?;
+        let (generation, runs, logs, first) = manifest_files(&manifest)?;
+        if logs != root.logs
+            || first.checked_sub(1) != Some(root.commit)
+            || logs[1] == 0
+            || generation == 0
+        {
+            return Err(damage("root disagrees with its manifest"));
+        }
+        change_header(&mut manifest, 2, 1)?;
+        v.manifests[((generation - 1) % 2) as usize] = manifest;
+        let mut named = vec![name, v.dir.join("0")];
+        for (n, version) in runs
+            .into_iter()
+            .map(|n| (n, 0))
+            .chain(logs.into_iter().zip(root.versions).filter(|(n, _)| *n != 0))
+        {
+            let path = v.path(n, version);
+            named.push(path.clone());
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .map_err(missing)?;
+            let mut hdr = [0; 16];
+            file.read_exact_at(&mut hdr, 0).map_err(missing)?;
+            let contents = match change_header(&mut hdr, 2, 1)? {
+                3 if version == 0 => Contents::Run(hdr),
+                2 if version != 0 => Contents::Log(Log::load(&fs::read(&path).map_err(missing)?)?),
+                _ => return Err(damage("manifest names a file of the wrong kind")),
+            };
+            v.files.insert(
+                n,
+                Entry {
+                    length: file.metadata().map_err(missing)?.len(),
+                    synced: true,
+                    file,
+                    path,
+                    version,
+                    staged: false,
+                    contents,
+                },
+            );
+        }
+        for e in fs::read_dir(&v.dir).map_err(missing)? {
+            let e = e.map_err(missing)?;
+            let name = e.file_name();
+            let name = name
+                .to_str()
+                .ok_or_else(|| damage("noncanonical native file name"))?;
+            if name == "0" {
+                continue;
+            }
+            if let Some(id) = name
+                .strip_prefix('m')
+                .or_else(|| name.rsplit_once('-').map(|v| v.1))
+                .and_then(|n| n.parse::<u64>().ok())
+            {
+                v.serial = v.serial.max(id);
+            }
+            if !e.file_type().map_err(missing)?.is_file() || !own_name(name) {
+                return Err(damage("unrecognized file in the native store directory"));
+            }
+            if !named.contains(&e.path()) {
+                v.debris.push(e.path());
+            }
+        }
+        Ok(v)
+    }
+    fn path(&self, n: u32, v: u64) -> PathBuf {
+        self.dir.join(if v == 0 {
+            format!("r{n}")
+        } else {
+            format!("l{n}-{v}")
+        })
+    }
+    fn next(&mut self) -> io::Result<u64> {
+        self.serial = self
+            .serial
+            .checked_add(1)
+            .ok_or(io::ErrorKind::StorageFull)?;
+        Ok(self.serial)
+    }
+    pub fn present(&self) -> Vec<u32> {
+        [0, 1]
+            .into_iter()
+            .chain(self.files.keys().copied())
+            .collect()
+    }
+    pub fn has(&self, n: u32) -> bool {
+        n < 2 || self.files.contains_key(&n)
+    }
+    pub fn held(&self) -> u64 {
+        // Free space on the volume already excludes replaced and pinned files.
+        self.files.values().map(Entry::len).sum()
+    }
+    pub fn admit(&self, batch: &Batch, mode: Durability) -> Result<(), Refusal> {
+        let Some(Entry {
+            contents: Contents::Log(log),
+            ..
+        }) = self.files.get(&self.root.logs[1])
+        else {
+            return Err(damage("root has no live log"));
+        };
+        let delta =
+            log.stream
+                .reservation(log.logical, log.physical, batch, mode == Durability::Strict);
+        if delta > self.available().map_err(host_error)? {
+            return Err(Refusal::Full);
+        }
+        Ok(())
+    }
+    pub fn space(&self, retired: &[u32]) -> Result<Space, Refusal> {
+        let mut disk = 64u64;
+        for entry in fs::read_dir(&self.dir).map_err(host_error)? {
+            let length = entry
+                .map_err(host_error)?
+                .metadata()
+                .map_err(host_error)?
+                .len();
+            disk = disk.checked_add(length).ok_or(Refusal::Full)?;
+        }
+        let reclaimable =
+            retired
+                .iter()
+                .filter_map(|n| self.files.get(n))
+                .try_fold(0u64, |total, e| {
+                    let len = e.file.metadata().map_err(host_error)?.len();
+                    total.checked_add(len).ok_or(Refusal::Full)
+                })?;
+        Ok(Space {
+            disk,
+            reclaimable,
+            allowance: Some(disk.saturating_add(self.available().map_err(host_error)?)),
+        })
+    }
+    pub fn available(&self) -> io::Result<u64> {
+        let s = rustix::fs::fstatvfs(&self.lease)?;
+        Ok(s.f_bavail.saturating_mul(s.f_frsize))
+    }
+    #[cfg(any(test, feature = "observe"))]
+    pub fn take_io(&mut self) -> Io {
+        std::mem::take(&mut self.names.io)
+    }
+    pub fn create(&mut self, n: u32) -> Result<(), Refusal> {
+        if self.has(n) {
+            return Ok(());
+        }
+        let version = self.next().map_err(host_error)?;
+        let path = self.dir.join(format!("t{n}-{version}"));
+        let file = fresh(&path).map_err(host_error)?;
+        self.files.insert(
+            n,
+            Entry {
+                file,
+                path,
+                version,
+                staged: true,
+                synced: false,
+                length: 0,
+                contents: Contents::Empty,
+            },
+        );
+        Ok(())
+    }
+    pub fn remove(&mut self, n: u32) -> Result<(), Refusal> {
+        if let Some(e) = self.files.get(&n) {
+            self.names.retire(&e.path).map_err(host_error)?;
+            self.files.remove(&n);
+        }
+        Ok(())
+    }
+    fn publish(&mut self, mut manifest: Vec<u8>) -> io::Result<()> {
+        change_header(&mut manifest, 1, 2).map_err(data_error)?;
+        let (_, runs, logs, first) = manifest_files(&manifest).map_err(data_error)?;
+        for n in runs {
+            let run = self.files.get_mut(&n).ok_or(io::ErrorKind::NotFound)?;
+            if !run.synced {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            if run.staged {
+                let path = self.dir.join(format!("r{n}"));
+                self.names.name_synced(&run.path, &path)?;
+                run.path = path;
+                run.version = 0;
+                run.staged = false;
+            }
+        }
+        let id = self.next()?;
+        self.names
+            .bytes(&self.dir.join(format!("m{id}")), &manifest)?;
+        let mut root = Slot {
+            incarnation: self.selector.incarnation,
+            generation: self
+                .root
+                .generation
+                .checked_add(1)
+                .ok_or(io::ErrorKind::StorageFull)?,
+            manifest: id,
+            logs,
+            commit: first.saturating_sub(1),
+            ..Slot::default()
+        };
+        for (i, n) in logs.into_iter().enumerate() {
+            if n != 0 {
+                let e = self.files.get(&n).ok_or(io::ErrorKind::NotFound)?;
+                if e.staged {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                root.versions[i] = e.version;
+            }
+        }
+        let offset = (root.generation - 1) % 2 * UNIT as u64;
+        self.names
+            .put(&self.slots, offset, &slot_bytes(root, false))?;
+        self.names.barrier(&self.slots)?;
+        if self.root.manifest != 0 {
+            self.debris
+                .push(self.dir.join(format!("m{}", self.root.manifest)));
+        }
+        self.root = root;
+        if root.logs[1] != 0 {
+            self.head()?;
+        }
+        self.cleanup()
+    }
+    fn cleanup(&mut self) -> io::Result<()> {
+        while let Some(p) = self.debris.last() {
+            self.names.retire(p)?;
+            self.debris.pop();
+        }
+        Ok(())
+    }
+    pub fn head(&mut self) -> io::Result<()> {
+        let generation = self
+            .head_generation
+            .checked_add(1)
+            .ok_or(io::ErrorKind::StorageFull)?;
+        let mut h = Slot {
+            generation,
+            ..self.root
+        };
+        for (i, n) in h.logs.into_iter().enumerate() {
+            if n == 0 {
+                continue;
+            }
+            let e = self.files.get(&n).ok_or(io::ErrorKind::NotFound)?;
+            let Contents::Log(l) = &e.contents else {
+                return Err(io::ErrorKind::InvalidData.into());
+            };
+            h.ends[i] = l.physical;
+            h.commit = l.last;
+        }
+        self.names.put(
+            &self.slots,
+            (2 + (generation - 1) % 2) * UNIT as u64,
+            &slot_bytes(h, true),
+        )?;
+        self.head_generation = generation;
+        Ok(())
+    }
+    pub fn seal(&mut self) -> io::Result<()> {
+        if let Some(e) = self.files.get_mut(&self.root.logs[1]) {
+            if let Contents::Log(l) = &mut e.contents {
+                l.seal(&e.file, &mut self.names)?;
+            }
+        }
+        Ok(())
+    }
+    fn flush_file(&mut self, n: u32) -> io::Result<()> {
+        if n < 2 {
+            return self.publish(self.manifests[n as usize].clone());
+        }
+        let recovering = matches!(self.files.get(&n).map(|e|&e.contents), Some(Contents::Log(l)) if l.repair.is_some());
+        let version = if recovering { Some(self.next()?) } else { None };
+        let e = self.files.get_mut(&n).ok_or(io::ErrorKind::NotFound)?;
+        if let Contents::Log(l) = &mut e.contents {
+            if let Some(version) = version {
+                let path = self.dir.join(format!("t{n}-{version}"));
+                let file = fresh(&path)?;
+                l.rewrite(&file, &mut self.names)?;
+                self.debris.push(std::mem::replace(&mut e.path, path));
+                e.file = file;
+                e.version = version;
+                e.staged = true;
+            } else {
+                l.cover(&e.file, &mut self.names)?;
+            }
+        }
+        if e.staged && matches!(e.contents, Contents::Log(_)) {
+            let path = self.dir.join(format!("l{n}-{}", e.version));
+            self.names.publish(&e.path, &path)?;
+            e.staged = false;
+            e.path = path;
+        } else {
+            self.names.barrier(&e.file)?;
+        }
+        e.synced = true;
+        if recovering {
+            let manifest = self
+                .manifests
+                .iter()
+                .find(|m| !m.is_empty())
+                .ok_or(io::ErrorKind::InvalidData)?
+                .clone();
+            self.publish(manifest)?;
+        }
+        Ok(())
+    }
+}
+impl FileLayer for Volume {
+    fn len(&mut self, n: u32) -> Result<u64, FileError> {
+        if n < 2 {
+            return Ok(self.manifests[n as usize].len() as u64);
+        }
+        Ok(self.files.get(&n).ok_or(FileError::NotFound)?.len())
+    }
+    fn read(&mut self, n: u32, at: u64, out: &mut [u8]) -> Result<(), FileError> {
+        let at = usize::try_from(at).map_err(|_| FileError::ShortRead)?;
+        let end = at.checked_add(out.len()).ok_or(FileError::ShortRead)?;
+        #[cfg(any(test, feature = "observe"))]
+        {
+            self.names.io.read_calls += 1;
+            self.names.io.read_bytes += out.len() as u64;
+        }
+        let bytes = if n < 2 {
+            &self.manifests[n as usize][..]
+        } else {
+            let e = self.files.get(&n).ok_or(FileError::NotFound)?;
+            match &e.contents {
+                Contents::Log(l) => l.view(),
+                _ => {
+                    e.file.read_exact_at(out, at as u64).map_err(file_error)?;
+                    if let Contents::Run(header) = &e.contents {
+                        if at < 16 {
+                            let limit = end.min(16);
+                            out[..limit - at].copy_from_slice(&header[at..limit]);
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+        };
+        out.copy_from_slice(bytes.get(at..end).ok_or(FileError::ShortRead)?);
+        Ok(())
+    }
+    fn write(&mut self, n: u32, at: u64, b: &[u8]) -> Result<(), FileError> {
+        if n < 2 {
+            if at != 0 {
+                return Err(FileError::Host("manifest needs a complete write".into()));
+            }
+            self.manifests[n as usize] = b.to_vec();
+            return Ok(());
+        }
+        let e = self.files.get_mut(&n).ok_or(FileError::NotFound)?;
+        e.synced = false;
+        if at == 0 && e.staged {
+            let mut bytes = b.to_vec();
+            match change_header(&mut bytes, 1, 2).map_err(|e| FileError::Host(e.to_string()))? {
+                2 if b.len() == UNIT => e.contents = Contents::Log(Log::new(b)),
+                3 => e.contents = Contents::Run(b[..16].try_into().unwrap()),
+                _ => return Err(FileError::Host("expected a log or run header".into())),
+            }
+            self.names.put(&e.file, 0, &bytes)
+        } else if let Contents::Log(l) = &mut e.contents {
+            l.append(&e.file, &mut self.names, at, b)
+        } else {
+            self.names.put(&e.file, at, b)
+        }
+        .map_err(file_error)?;
+        e.length = e.length.max(at + b.len() as u64);
+        Ok(())
+    }
+    fn truncate(&mut self, n: u32, len: u64) -> Result<(), FileError> {
+        let e = self.files.get_mut(&n).ok_or(FileError::NotFound)?;
+        if let Contents::Log(l) = &mut e.contents {
+            if l.repair.is_none() {
+                return Err(FileError::Host("cannot truncate a published log".into()));
+            }
+            l.logical = len;
+        } else if e.staged {
+            e.file.set_len(len).map_err(file_error)?;
+            e.length = len;
+            e.synced = false;
+        } else {
+            return Err(FileError::Host("cannot truncate a published run".into()));
+        }
+        Ok(())
+    }
+    fn flush(&mut self, n: u32) -> Result<(), FileError> {
+        self.flush_file(n).map_err(file_error)
+    }
+}

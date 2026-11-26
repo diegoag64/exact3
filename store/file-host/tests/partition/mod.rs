@@ -1,0 +1,31 @@
+//! The acceptance harness explicitly creates each path it introduces.
+use exact_store_api::{Epoch, Refusal, StoreDirectory};
+use file_host::{Handle, NativeDirectory};
+use std::{
+    cell::RefCell,
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+
+#[derive(Default)]
+pub struct Directory {
+    created: RefCell<BTreeSet<PathBuf>>,
+}
+impl StoreDirectory for Directory {
+    type Handle = Handle;
+    fn open(&self, path: &Path, epoch: Epoch) -> Result<Handle, Refusal> {
+        let native = NativeDirectory::new(1, Default::default());
+        if self.created.borrow().contains(path) {
+            return native.open(path, epoch);
+        }
+        let h = native.create(path, 1, epoch)?;
+        self.created.borrow_mut().insert(path.to_path_buf());
+        Ok(h)
+    }
+    fn close(&self, h: Handle) -> Result<(), Refusal> {
+        NativeDirectory::new(1, Default::default()).close(h)
+    }
+    fn destroy(&self, path: &Path) -> Result<(), Refusal> {
+        NativeDirectory::new(1, Default::default()).destroy(path)
+    }
+}

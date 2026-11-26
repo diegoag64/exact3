@@ -102,3 +102,8 @@ a replay view by losing a new synced file's name and by unlinking a frozen
 log that a later manifest retires. They compare with unchanged replay views
 at the same cuts. The half-batch seed substitutes a subset comparison for
 the equality required by the ledger.
+
+Use `--native --fs ext4` for the short format 2 run. Before the controller observes
+the first successful creation, a missing selector must refuse open. The checker
+reports this cut as an absent partition. Once creation is acknowledged, loss of
+the selector is a recovery finding.

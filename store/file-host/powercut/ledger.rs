@@ -60,6 +60,11 @@ pub(crate) struct Ledger {
 }
 
 impl Ledger {
+    #[cfg(feature = "powercut-native")]
+    pub(crate) fn before_first_creation(&self) -> bool {
+        self.promised == 0 && self.actions.iter().all(|a| matches!(a, Action::Open(_)))
+    }
+
     pub(crate) fn parse(lines: &str) -> Option<Self> {
         let mut actions = Vec::new();
         let mut promised = 0;

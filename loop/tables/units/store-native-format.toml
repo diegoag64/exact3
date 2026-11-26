@@ -1,0 +1,10 @@
+check = "cargo test --release -p exact-store-file-host --features observe --test files native::"
+measured_ms = 729
+budget_ms = 1500
+readings_ms = [729, 705, 722, 633, 691]
+
+gate = true
+
+paths = ["store/file-host/src", "store/file-host/tests/native", "store/file-host/tests/fixtures/format-2", "store/web/src/native", "store/reader/src/native.rs"]
+
+reason = "The native writer and independent reader recover a copied strict group, refuse witnessed damage, agree through compaction, and keep the barrier and byte bounds."

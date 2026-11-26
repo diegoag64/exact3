@@ -36,3 +36,29 @@ pub trait FileRequests {
 pub trait FileInventory {
     fn present(&self) -> Vec<FileNumber>;
 }
+
+/// The native host keeps a new file under a staging name until publication.
+pub trait NativeNames {
+    type Name;
+    type Error;
+    fn sync_file(&mut self, name: &Self::Name) -> Result<(), Self::Error>;
+    fn rename(&mut self, from: &Self::Name, to: &Self::Name) -> Result<(), Self::Error>;
+    fn sync_parent(&mut self, name: &Self::Name) -> Result<(), Self::Error>;
+    fn unlink(&mut self, name: &Self::Name) -> Result<(), Self::Error>;
+}
+
+/// Publish complete staging bytes before a root or selector may refer to them.
+pub fn publish_name<H: NativeNames>(
+    host: &mut H,
+    from: &H::Name,
+    to: &H::Name,
+) -> Result<(), H::Error> {
+    host.sync_file(from)?;
+    host.rename(from, to)?;
+    host.sync_parent(to)
+}
+
+pub fn retire_name<H: NativeNames>(host: &mut H, name: &H::Name) -> Result<(), H::Error> {
+    host.unlink(name)?;
+    host.sync_parent(name)
+}

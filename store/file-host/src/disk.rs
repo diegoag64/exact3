@@ -27,11 +27,15 @@ struct Volume {
 }
 
 #[derive(Clone)]
-pub(crate) struct Disk(Rc<RefCell<Volume>>);
+pub(crate) struct Legacy(Rc<RefCell<Volume>>);
 
-impl Disk {
+impl Legacy {
     pub fn open(dir: &Path) -> Result<Self, Refusal> {
         fs::create_dir_all(dir).map_err(host_error)?;
+        // Both formats exclude creation on this inode before either creates its own files.
+        let creation = File::open(dir).map_err(host_error)?;
+        claim(&creation)?;
+        crate::native::legacy_guard(dir)?;
         // Keep the lease inode across destroy so all processes lock the same object.
         let lease = OpenOptions::new()
             .read(true)
@@ -113,30 +117,9 @@ impl Disk {
         Ok(())
     }
 
-    pub fn serve(&self, requests: &impl FileRequests) -> Result<bool, Refusal> {
-        let (remove, create) = self.pending(requests);
-        if let Some(number) = remove {
-            self.remove(number)?;
-        } else if let Some(number) = create {
-            self.create(number)?;
-        }
-        let (remove, create) = self.pending(requests);
-        Ok(remove.is_some() || create.is_some())
+    fn has(&self, n: FileNumber) -> bool {
+        self.0.borrow().numbers.contains_key(&n)
     }
-
-    fn pending(&self, requests: &impl FileRequests) -> (Option<FileNumber>, Option<FileNumber>) {
-        let volume = self.0.borrow();
-        let has = |number: &FileNumber| volume.numbers.contains_key(number);
-        (
-            requests.finished().iter().copied().find(has),
-            requests
-                .needed()
-                .iter()
-                .copied()
-                .find(|number| !has(number)),
-        )
-    }
-
     pub fn held(&self) -> u64 {
         self.0.borrow().held
     }
@@ -176,13 +159,13 @@ impl Volume {
     }
 }
 
-impl FileInventory for Disk {
+impl FileInventory for Legacy {
     fn present(&self) -> Vec<FileNumber> {
         self.0.borrow().numbers.keys().copied().collect()
     }
 }
 
-impl FileLayer for Disk {
+impl FileLayer for Legacy {
     fn len(&mut self, file: FileNumber) -> Result<u64, FileError> {
         let volume = self.0.borrow();
         #[cfg(test)]
@@ -300,7 +283,7 @@ impl FileLayer for Disk {
 }
 
 #[cfg(target_os = "android")]
-fn claim(lease: &File) -> Result<(), Refusal> {
+pub(super) fn claim(lease: &File) -> Result<(), Refusal> {
     use rustix::{
         fs::{flock, FlockOperation},
         io::Errno,
@@ -315,7 +298,7 @@ fn claim(lease: &File) -> Result<(), Refusal> {
 }
 
 #[cfg(not(target_os = "android"))]
-fn claim(lease: &File) -> Result<(), Refusal> {
+pub(super) fn claim(lease: &File) -> Result<(), Refusal> {
     match lease.try_lock() {
         Ok(()) => Ok(()),
         Err(fs::TryLockError::WouldBlock) => Err(Refusal::Busy),
@@ -323,7 +306,7 @@ fn claim(lease: &File) -> Result<(), Refusal> {
     }
 }
 
-fn file_error(error: io::Error) -> FileError {
+pub(super) fn file_error(error: io::Error) -> FileError {
     match error.kind() {
         io::ErrorKind::NotFound => FileError::NotFound,
         io::ErrorKind::UnexpectedEof => FileError::ShortRead,
@@ -336,5 +319,137 @@ pub(crate) fn host_error(error: io::Error) -> Refusal {
     match error.kind() {
         io::ErrorKind::StorageFull => Refusal::Full,
         _ => Refusal::HostFailure(error.to_string()),
+    }
+}
+
+use crate::native::Volume as Native;
+#[derive(Clone)]
+pub(crate) enum Disk {
+    One(Legacy),
+    Two(Rc<RefCell<Native>>),
+}
+impl Disk {
+    pub fn open(dir: &Path) -> Result<Self, Refusal> {
+        Legacy::open(dir).map(Self::One)
+    }
+    pub fn serve(&self, requests: &impl FileRequests) -> Result<bool, Refusal> {
+        let (remove, create) = self.pending(requests);
+        if let Some(number) = remove {
+            self.remove(number)?;
+        } else if let Some(number) = create {
+            self.create(number)?;
+        }
+        let (remove, create) = self.pending(requests);
+        Ok(remove.is_some() || create.is_some())
+    }
+
+    fn pending(&self, requests: &impl FileRequests) -> (Option<FileNumber>, Option<FileNumber>) {
+        let has = |number: &FileNumber| self.has(*number);
+        (
+            requests.finished().iter().copied().find(has),
+            requests
+                .needed()
+                .iter()
+                .copied()
+                .find(|number| !has(number)),
+        )
+    }
+
+    pub fn has(&self, n: u32) -> bool {
+        match self {
+            Self::One(d) => d.has(n),
+            Self::Two(v) => v.borrow_mut().has(n),
+        }
+    }
+    pub fn held(&self) -> u64 {
+        match self {
+            Self::One(d) => d.held(),
+            Self::Two(v) => v.borrow_mut().held(),
+        }
+    }
+    pub fn available(&self) -> io::Result<u64> {
+        match self {
+            Self::One(d) => d.available(),
+            Self::Two(v) => v.borrow_mut().available(),
+        }
+    }
+    pub fn create(&self, n: u32) -> Result<(), Refusal> {
+        match self {
+            Self::One(d) => d.create(n),
+            Self::Two(v) => v.borrow_mut().create(n),
+        }
+    }
+    pub fn remove(&self, n: u32) -> Result<(), Refusal> {
+        match self {
+            Self::One(d) => d.remove(n),
+            Self::Two(v) => v.borrow_mut().remove(n),
+        }
+    }
+    #[cfg(any(test, feature = "observe"))]
+    pub fn take_io(&self) -> crate::Io {
+        match self {
+            Self::One(d) => d.take_io(),
+            Self::Two(v) => v.borrow_mut().take_io(),
+        }
+    }
+    #[cfg(test)]
+    pub fn fault(&self, f: crate::fault::Fault) {
+        let Self::One(d) = self else { unreachable!() };
+        d.fault(f)
+    }
+}
+impl FileInventory for Disk {
+    fn present(&self) -> Vec<u32> {
+        match self {
+            Self::One(d) => d.present(),
+            Self::Two(v) => v.borrow().present(),
+        }
+    }
+}
+impl FileLayer for Disk {
+    fn len(&mut self, n: u32) -> Result<u64, FileError> {
+        match self {
+            Self::One(d) => d.len(n),
+            Self::Two(v) => v.borrow_mut().len(n),
+        }
+    }
+    fn read(&mut self, n: u32, at: u64, out: &mut [u8]) -> Result<(), FileError> {
+        match self {
+            Self::One(d) => d.read(n, at, out),
+            Self::Two(v) => v.borrow_mut().read(n, at, out),
+        }
+    }
+    fn write(&mut self, n: u32, at: u64, b: &[u8]) -> Result<(), FileError> {
+        match self {
+            Self::One(d) => d.write(n, at, b),
+            Self::Two(v) => v.borrow_mut().write(n, at, b),
+        }
+    }
+    fn truncate(&mut self, n: u32, len: u64) -> Result<(), FileError> {
+        match self {
+            Self::One(d) => d.truncate(n, len),
+            Self::Two(v) => v.borrow_mut().truncate(n, len),
+        }
+    }
+    fn flush(&mut self, n: u32) -> Result<(), FileError> {
+        match self {
+            Self::One(d) => d.flush(n),
+            Self::Two(v) => v.borrow_mut().flush(n),
+        }
+    }
+}
+
+impl Disk {
+    pub fn head(&self) -> Result<(), Refusal> {
+        if let Self::Two(v) = self {
+            v.borrow_mut().head().map_err(host_error)?;
+        }
+        Ok(())
+    }
+    pub fn seal(&self) -> Result<(), Refusal> {
+        if let Self::Two(v) = self {
+            v.borrow_mut().seal().map_err(host_error)?;
+        }
+        Ok(())
     }
 }

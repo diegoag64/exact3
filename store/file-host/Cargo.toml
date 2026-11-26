@@ -9,6 +9,7 @@ autoexamples = false
 
 [features]
 observe = []
+powercut-native = ["powercut"]
 powercut = ["dep:exact-store-reader"]
 profile-reads = ["observe", "exact-store-web/observe", "rustix/mm", "rustix/param"]
 size-probe = []
@@ -75,3 +76,11 @@ bench = false
 name = "store-probe"
 path = "examples/store_probe.rs"
 required-features = ["profile-reads"]
+
+[[test]]
+name = "native_conformance"
+path = "tests/native_conformance.rs"
+
+[[test]]
+name = "native_collection"
+path = "tests/native_collection.rs"

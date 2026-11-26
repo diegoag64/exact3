@@ -30,6 +30,8 @@ pub struct Io {
     pub write_calls: u64,
     pub write_bytes: u64,
     pub sync_calls: u64,
+    pub renames: u64,
+    pub directory_syncs: u64,
 }
 
 struct Locked(Disk);
@@ -149,6 +151,14 @@ impl Handle {
         Ok(())
     }
 
+    fn seal_pending(&mut self) -> Result<(), Refusal> {
+        if let Err(error) = self.disk.seal() {
+            self.host_failure = Some(error.clone());
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn host_status(&self) -> Result<(), Refusal> {
         self.host_failure.clone().map_or(Ok(()), Err)
     }
@@ -176,6 +186,10 @@ impl Store for Handle {
 
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
         self.host_status()?;
+        if let Disk::Two(v) = &self.disk {
+            v.borrow().admit(batch, durability)?;
+        }
+        self.seal_pending()?;
         // The worker's light-commit threshold charges a count and two lengths per edit.
         let bytes = 4 + batch
             .entries()
@@ -199,9 +213,17 @@ impl Store for Handle {
                 Err(error) => return Err(error),
             }
         }
+        if let Err(e) = self.disk.head() {
+            self.host_failure = Some(e.clone());
+            return Err(e);
+        }
         self.debt
             .get_mut()
             .charge(self.store.written(), self.disk.held(), bytes);
+        // Native publication and the trailing floor belong to the worker's next step.
+        if matches!(self.disk, Disk::Two(_)) {
+            return Ok(());
+        }
         let after_commit = self.disk.serve(&self.store).and_then(|_| {
             if self.debt.get_mut().state(bytes) == 1 {
                 self.waiting(0)
@@ -219,6 +241,7 @@ impl Store for Handle {
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
         self.host_status()?;
+        self.seal_pending()?;
         let more = self.store.maintain();
         let served = if more.is_ok() {
             self.disk.serve(&self.store)
@@ -238,6 +261,12 @@ impl Store for Handle {
     }
 
     fn space(&self) -> Result<Space, Refusal> {
+        if let Disk::Two(v) = &self.disk {
+            return v.borrow().space(self.store.finished());
+        }
         self.store.space()
     }
 }
+
+mod native;
+pub use native::NativeDirectory;

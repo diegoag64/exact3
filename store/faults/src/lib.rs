@@ -133,3 +133,6 @@ impl Random {
         (x.wrapping_mul(0x2545f4914f6cdd1d) % n as u64) as usize
     }
 }
+
+mod native;
+pub use native::{NativeCut, NativeOp};

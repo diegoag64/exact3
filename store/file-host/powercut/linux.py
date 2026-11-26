@@ -198,6 +198,8 @@ def maintenance_trace(trace, ledger):
     numbered = {}
     retirement = {}
     publication = None
+    new_run = False
+    run_publication = None
     for line in trace.read_text().splitlines():
         stamp, _, call = line.partition(" ")
         if not stamp[:1].isdigit():
@@ -205,6 +207,15 @@ def maintenance_trace(trace, ledger):
         clock = trace_clock(stamp)
         if any(start <= clock <= end for start, end in destroying):
             continue
+        if re.search(r'rename(?:at)?\(.*"/[^"]*/store/[0-9a-f]{32}/r\d+"\) += 0', call):
+            new_run = True
+        if re.match(r"fdatasync\(\d+<[^>]+/store/[0-9a-f]{32}/0>\) += 0", call):
+            run_publication = clock if new_run else None
+            new_run = False
+        retired = re.match(r'unlink(?:at)?\([^"]*"[^"]+/store/[0-9a-f]{32}/([rl])(\d+)(?:-\d+)?"[^)]*\) += 0', call)
+        if run_publication and retired:
+            kind, number = retired.groups()
+            retirement.setdefault(run_publication, []).append((int(number), "log" if kind == "l" else "run"))
         header = re.match(r'pwrite64\(\d+<[^>]+/store/(\d+)>, "ExBS\\r\\n\\32\\0\\1\\0\\([23])', call)
         if header:
             number, kind = map(int, header.groups())

@@ -1607,6 +1607,7 @@ grow = [
   [200, "Explore crashes in recovery and verify sector tears and flush groups."],
   [150, "Build fixed tear and truncate histories, generate boundary records, trace first open, and inject refusals during recovery and its strict commit."],
   [12, "Record the item-level lint reasons for the explorer's inline finding, preserving the public result and replay without a new allocation."],
+  [129, "Keep file barriers separate from directory barriers and explore short writes, sector tears and returning names."],
 ]
 
 [[piece]]
@@ -1671,6 +1672,7 @@ grow = [
     [9, "Format 1 reserves counts of runs of 5 to 7 (LLP 1172.026.004.000 §6): the reader refuses a slot that states one under a right checksum as a format it does not read, where it read the slot as torn, with the seed that still does."],
     [7, "A header whose checksum holds and that states a kind or a byte 11 no writer of this build writes (LLP 1172.026.004.000 §4, step 4): the reader refuses it as format 1 that it does not read, in a slot and in a file the manifest names, where it read a damaged header, with the seed that still reads the slot as torn. The reader is 717 lines."],
     [6, "A manifest lists up to six runs (LLP 1172.026.004.000 §6): the reader reads a list of five or six as it reads four, refuses a count of seven as format 1 that it does not read, and has the seed that reads four. The reader is 723 lines."],
+    [253, "Decode the native selector, slots and copied or sealed log groups independently before checking the common records and runs."],
 ]
 
 [[piece]]
@@ -1709,6 +1711,7 @@ grow = [
     [68, "What a job does for each entry of a slice (LLP 1172.026.004 §5): the least key of the inputs and the inputs that hold it from one pass over the inputs it has, one comparison an entry as a block is read with the block after held once behind it, and a key's checksum kept beside its entry so that the block it is written to takes its filter bits from it (43 lines, less the three passes and the second sum they replace). The other 25 are the two seeds the law refuses, a job that orders in three passes and one that sums each key again, the seeds of a read that holds no block below the block after it and of one that takes a first key below the key that names its block, and the three spans by which the instrument reads the comparison, the filter and the delete rule's asks."],
     [272, "Run reads use the existing wide checksum and bounded reusable range buffers, and a range skips runs above its bounds and merges its inputs in one pass. The native checksum boundary and opt-in read profile are counted here."],
     [266, "Opt-in real-file write profiling counts input and output bytes and times checksums, syncs and slices by compaction job."],
+    [2, "Select the native codec only on Unix targets."],
 ]
 
 [[piece]]
@@ -2248,3 +2251,19 @@ reason = "The file-host leg runs the existing conformance inputs at an exclusive
 path = "store/collection/tests/file_host"
 exception = "trial"
 reason = "The file-host leg checks and measures the collection engine on a real native filesystem."
+
+[[piece]]
+path = "store/web/src/native"
+check = "cargo test -p exact-store-file-host --test files final_strict_group_is_required"
+seeded = "cargo test -p exact-store-file-host --test files surviving_records_can_come_from_different_copies"
+interface = "store/web/src/native/mod.rs"
+ceiling = 450
+grow = []
+
+[[piece]]
+path = "store/file-host/src/native"
+check = "cargo test -p exact-store-file-host --lib cut_preserves_promised_prefix"
+seeded = "cargo test -p exact-store-file-host --lib cut_preserves_promised_prefix"
+interface = "store/files/src/lib.rs"
+ceiling = 500
+grow = [[427, "Bind logical log offsets to fresh native files, refuse a missing selector over an incarnation, publish under exclusion, maintain four slots and account for the copies."]]

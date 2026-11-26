@@ -3,7 +3,11 @@
 mod ledger;
 
 use exact_store_api::{Bound, Durability, Range, Refusal, Store, StoreDirectory};
-use exact_store_file_host::{Directory, Handle};
+#[cfg(not(feature = "powercut-native"))]
+use exact_store_file_host::Directory;
+use exact_store_file_host::Handle;
+#[cfg(feature = "powercut-native")]
+use exact_store_file_host::NativeDirectory as Directory;
 use exact_store_reader::Outcome;
 use ledger::{batch, Edit, Ledger, Rows};
 use std::{
@@ -16,11 +20,15 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn directory() -> Directory {
-    Directory::with_options(exact_store_web::Options {
+    let options = exact_store_web::Options {
         freeze_bytes: 64 * 1024,
         slice_bytes: 16 * 1024,
         ..Default::default()
-    })
+    };
+    #[cfg(feature = "powercut-native")]
+    return Directory::new(1, options);
+    #[cfg(not(feature = "powercut-native"))]
+    Directory::with_options(options)
 }
 
 fn receipt(record: &str) -> Result<()> {
@@ -85,6 +93,14 @@ fn write(path: &Path, mut state: u64, commits: u32) -> Result<()> {
         return Err("write requires a nonzero seed and at least six commits".into());
     }
     let directory = directory();
+    #[cfg(feature = "powercut-native")]
+    let mut store = {
+        receipt("O 1")?;
+        let h = directory.create(path, 1, 1)?;
+        receipt("o 1")?;
+        h
+    };
+    #[cfg(not(feature = "powercut-native"))]
     let mut store = open(&directory, path, 1)?;
     for seq in 1..=commits {
         if seq == commits / 3 || seq == 2 * (commits / 3) {
@@ -127,6 +143,32 @@ fn write(path: &Path, mut state: u64, commits: u32) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "powercut-native")]
+fn independent(path: &Path) -> Result<Outcome> {
+    let selector = match fs::read(path.join("selector")) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(Outcome::CannotRecover(exact_store_reader::Rule::Missing))
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let Some(name) = exact_store_reader::native_directory(1, &selector) else {
+        return Ok(Outcome::CannotRecover(exact_store_reader::Rule::Manifest));
+    };
+    let mut files = std::collections::BTreeMap::new();
+    for entry in fs::read_dir(path.join(name))? {
+        let e = entry?;
+        files.insert(
+            e.file_name()
+                .into_string()
+                .map_err(|_| "invalid file name")?,
+            fs::read(e.path())?,
+        );
+    }
+    Ok(exact_store_reader::read_native(1, &selector, &files))
+}
+
+#[cfg(not(feature = "powercut-native"))]
 fn independent(path: &Path) -> Result<Outcome> {
     let mut files = std::collections::BTreeMap::new();
     match fs::read_dir(path) {
@@ -183,6 +225,15 @@ fn check_epoch(path: &Path, epoch: u64) {
 }
 
 fn inspect(path: &Path, ledger: &Ledger) -> Result<()> {
+    #[cfg(feature = "powercut-native")]
+    if !path.join("selector").try_exists()? && ledger.before_first_creation() {
+        if !matches!(directory().open(path, 0), Err(Refusal::CannotRecover(_))) {
+            println!("FINDING reopen missing-selector-opened");
+        } else {
+            println!("ABSENT creation has no published selector");
+        }
+        return Ok(());
+    }
     let (expected, epoch, commit) = match independent(path)? {
         Outcome::New => (Rows::new(), 0, 0),
         Outcome::Store(read) => (

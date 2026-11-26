@@ -114,7 +114,7 @@ class Lima:
     def guest(self, *args):
         return self.ssh("python3", f"{ROOT}/guest_run.py", *args)
 
-    def build(self):
+    def build(self, native):
         sysroot = self.run(["rustc", "--print", "sysroot"], stdout=subprocess.PIPE, text=True).strip()
         linker = Path(sysroot) / "lib/rustlib/aarch64-apple-darwin/bin/rust-lld"
         settings = os.environ.copy()
@@ -127,7 +127,7 @@ class Lima:
         )
         self.run([
             "cargo", "build", "--locked", "--release", "--target", TARGET, "-p",
-            "exact-store-file-host", "--features", "powercut", "--bin", BIN,
+            "exact-store-file-host", "--features", "powercut-native" if native else "powercut", "--bin", BIN,
         ], cwd=REPO, env=settings)
 
     def deploy(self):
@@ -357,11 +357,14 @@ def main():
     parser.add_argument("--seed", type=int, default=1172026004)
     parser.add_argument("--method", choices=("both", "a", "b", "probe", "seeds"), default="both")
     parser.add_argument("--fs", choices=("both", "ext4", "f2fs", "f2fs-barrier"), default="both")
+    parser.add_argument("--native", action="store_true", help="exercise the format 2 partition host")
     parser.add_argument("--daily", action="store_true")
     parser.add_argument("--seed-sync", type=int, help="skip the specified writer fsync with strace")
     args = parser.parse_args()
     if args.commits < 6 or args.cuts < 1 or not 0 < args.seed < 2**64:
         parser.error("use at least six commits, one cut, and a nonzero unsigned 64-bit seed")
+    if args.native and (args.seed_sync or args.method == "seeds"):
+        parser.error("the injected syscall and file-loss controls require the numbered format 1 host")
     if args.seed_sync and (args.method != "a" or args.fs == "both"):
         parser.error("select method A and one filesystem for the sync seed")
     state = Path(os.environ.get("LIMA_HOME", Path.home() / ".lima")) / VM
@@ -384,7 +387,7 @@ def main():
         print(f"Recordings: {results.relative_to(REPO)}", flush=True)
         table = []
         try:
-            lima.build()
+            lima.build(args.native)
             lima.start()
             lima.deploy()
             if args.method in ("both", "b", "probe"):
