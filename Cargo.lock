@@ -773,6 +773,18 @@ name = "exact-collection-api"
 version = "0.1.0"
 
 [[package]]
+name = "exact-collection-host"
+version = "0.1.0"
+dependencies = [
+ "exact-collection",
+ "exact-collection-api",
+ "exact-store-api",
+ "exact-store-files",
+ "exact-store-memory",
+ "exact-store-web",
+]
+
+[[package]]
 name = "exact-color"
 version = "0.1.0"
 dependencies = [

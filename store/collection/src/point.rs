@@ -80,7 +80,12 @@ pub(crate) fn stage(
     input: &Batch,
     writes: &mut Writes,
 ) -> Result<Counts, Refusal> {
-    let points = input
+    let points = points(schema, input)?;
+    stage_points(store, input.seq, &points, writes)
+}
+
+fn points<'a>(schema: &'a Descriptor<'_>, input: &'a Batch) -> Result<Vec<Point<'a>>, Refusal> {
+    input
         .deltas
         .iter()
         .map(|Delta { collection, edit }| {
@@ -89,11 +94,66 @@ pub(crate) fn stage(
                 .map_err(|_| Refusal::WrongCollection)?;
             Point::new(collection, edit)
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut rows = gather(store, &points)?;
+        .collect()
+}
+
+pub(crate) fn packet_bytes(batch: &StoreBatch) -> usize {
+    4 + batch
+        .entries()
+        .map(|(key, value)| 8 + key.len() + value.map_or(0, <[u8]>::len))
+        .sum::<usize>()
+}
+
+pub(crate) fn fits_packet(
+    schema: &Descriptor<'_>,
+    store: &impl Store,
+    input: &Batch,
+    limit: usize,
+    mut bytes: usize,
+) -> Result<bool, Refusal> {
+    if bytes > limit {
+        return Ok(false);
+    }
+    let points = points(schema, input)?;
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for point in points {
+        groups.entry(point.key.clone()).or_default().push(point);
+    }
+    for group in groups.values() {
+        // The final put's text and byte fields survive whole in the primary record.
+        if let Some((row, _, _)) = group.last().and_then(|point| point.put.as_ref()) {
+            let room = row.fields.iter().try_fold(limit - bytes, |room, field| {
+                let payload = match field {
+                    exact_collection_api::Value::Text(value) => value.len(),
+                    exact_collection_api::Value::Bytes(value) => value.len(),
+                    _ => 0,
+                };
+                room.checked_sub(payload)
+            });
+            if room.is_none() {
+                return Ok(false);
+            }
+        }
+        let mut writes = Writes::default();
+        stage_points(store, input.seq, group, &mut writes)?;
+        bytes += packet_bytes(&writes.finish()?) - 4;
+        if bytes > limit {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn stage_points(
+    store: &impl Store,
+    seq: u64,
+    points: &[Point<'_>],
+    writes: &mut Writes,
+) -> Result<Counts, Refusal> {
+    let mut rows = gather(store, points)?;
     let mut counts = Counts::default();
 
-    for point in &points {
+    for point in points {
         let previous = rows
             .get_mut(point.key.as_slice())
             .expect("gathered primary");
@@ -130,7 +190,7 @@ pub(crate) fn stage(
                 identity,
                 position: position.clone(),
                 generation: INITIAL_GENERATION,
-                stamp: input.seq,
+                stamp: seq,
             };
             let encoded = record.encode().map_err(|error| match error {
                 Invalid::Number => Refusal::WrongNumber,

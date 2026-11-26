@@ -102,12 +102,12 @@ impl<'a, S: Store> Engine<'a, S> {
             .ok_or(Refusal::WrongSource)
     }
 
-    fn prepare(&self, input: &Batch) -> Result<Prepared, Refusal> {
+    fn begin(&self, input: &Batch) -> Result<(u64, Option<point::Writes>), Refusal> {
         self.check_source(input.source)?;
         let head_key = head_key(input.source);
         let head = read_head(self.store.get(&head_key).map_err(definite_refusal)?)?;
         if input.seq <= head {
-            return Ok(Prepared::Repeated(head));
+            return Ok((head, None));
         }
         let successor = head + 1;
         if input.seq != successor {
@@ -127,6 +127,25 @@ impl<'a, S: Store> Engine<'a, S> {
                 writes.put(key, next.clone());
             }
         }
+        Ok((successor, Some(writes)))
+    }
+
+    /// Price the inner packet in completed primary-key groups until it passes the light limit.
+    /// A group owns its primary and order keys, so later groups cannot shrink its price.
+    pub fn fits_packet(&self, input: &Batch, limit: usize) -> Result<bool, Refusal> {
+        let (_, writes) = self.begin(input)?;
+        let Some(writes) = writes else {
+            return Ok(true);
+        };
+        let bytes = point::packet_bytes(&writes.finish()?);
+        point::fits_packet(self.schema, &self.store, input, limit, bytes)
+    }
+
+    fn prepare(&self, input: &Batch) -> Result<Prepared, Refusal> {
+        let (successor, writes) = self.begin(input)?;
+        let Some(mut writes) = writes else {
+            return Ok(Prepared::Repeated(successor));
+        };
         let counts = point::stage(self.schema, &self.store, input, &mut writes)?;
         let batch = writes.finish()?;
         Ok(Prepared::Commit(

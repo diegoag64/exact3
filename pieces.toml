@@ -2147,3 +2147,20 @@ interface = "store/collection-api/src/lib.rs"
 interim = "store/collection/tests/model"
 ceiling = 2400
 grow = []
+
+[[piece]]
+path = "store/collection-host"
+check = "cargo test -p exact-collection-host"
+seeded = "cargo test -p exact-collection-host seeded_ -- --ignored"
+interface = "store/collection-host/INTERFACE.md"
+interim = "store/collection-host/tests"
+ceiling = 320
+grow = []
+
+[[piece]]
+path = "store/collection-host/src"
+check = "cargo test -p exact-collection-host"
+seeded = "cargo test -p exact-collection-host seeded_ -- --ignored"
+interface = "store/collection-host/src/queue.rs"
+ceiling = 750
+grow = []
