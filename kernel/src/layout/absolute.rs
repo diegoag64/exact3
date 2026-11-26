@@ -40,12 +40,13 @@ pub(super) fn same_reach(a: &taffy::tree::LayoutOutput, b: &taffy::tree::LayoutO
     a.size == b.size && reach(a) == reach(b)
 }
 
+#[cfg(test)]
 impl Changes {
-    pub(super) fn clear(&mut self) {
-        self.before.clear();
-        self.made.clear();
-        self.repositioned.clear();
-        self.dirtied.clear();
+    pub(super) fn scratch_capacity(&self) -> usize {
+        self.before.capacity()
+            + self.made.capacity()
+            + self.repositioned.capacity()
+            + self.dirtied.capacity()
     }
 }
 

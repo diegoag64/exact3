@@ -545,6 +545,8 @@ pub struct Runner<D: DataSource> {
     churn: query::Churn,
     /// The agent's preferred answers of native modules' sources (LLP 1124 D7).
     extensions: modules::Extensions,
+    /// Cleanup installed by the first data-code hold tied to a request.
+    data_call_retirement: Option<fn(&mut Self)>,
     /// The installed backend's pump. The flag asks it to publish clock recovery.
     presence_clock: Option<PresenceClock<D>>,
     /// The installed backend's cleanup after module requests are retired.
@@ -980,6 +982,7 @@ impl<D: DataSource> Runner<D> {
             churn: Default::default(),
             activities: activities::Activities::default(),
             extensions: Default::default(),
+            data_call_retirement: None,
             presence_clock: None,
             presence_retirement: None,
             delivery,

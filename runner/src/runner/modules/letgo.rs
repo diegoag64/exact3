@@ -52,6 +52,7 @@ impl<D: DataSource> Runner<D> {
         };
         let ticket = (self.extensions.sent.iter()).find(|(_, (_, m))| *m == n);
         if let Some((&ticket, _)) = ticket {
+            self.data_call_retirement = Some(Self::let_go_data_calls);
             self.extensions.letgo.held.insert(token, ticket);
         }
     }
@@ -59,7 +60,7 @@ impl<D: DataSource> Runner<D> {
     /// Each held data-code call whose request is no longer in flight:
     /// retired with its ticket, its reply answered with its `stopped`
     /// (a scan let go is stopped, LLP 1133.035 §6), else its `cancel`.
-    pub(super) fn let_go_data_calls(&mut self) {
+    fn let_go_data_calls(&mut self) {
         let gone: Vec<u64> = (self.extensions.letgo.held.iter())
             .filter(|(_, t)| !self.pending.iter().any(|p| p.ticket == **t))
             .map(|(token, _)| *token)

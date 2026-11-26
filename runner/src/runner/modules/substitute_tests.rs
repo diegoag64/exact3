@@ -4,9 +4,13 @@
 //! A scroll dispatch, which polls every module's substitute, parses none
 //! once they are read, and a runner booted on another plan reads that plan's.
 use super::SUBSTITUTE_PARSES;
+use crate as runner_crate;
 use crate::{Answer, DataError, DataSource, Event, Outcome, Runner, ScrollEvent, Store};
 use exact_kernel::{Kernel, NodeType};
 use exact_plan::{asm::Asm, builder::PlanBuilder, EventKind, Opcode, Plan, TypeKind, Value};
+
+#[path = "retirement_tests.rs"]
+mod retirement_tests;
 
 struct Source;
 

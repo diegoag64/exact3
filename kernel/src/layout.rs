@@ -130,9 +130,6 @@ pub struct LayoutTree {
     // Invalidation sources since the last layout: true where the node's own
     // style changed (its parent's questions change), false for content only.
     deferred: IdMap<NodeId, bool>,
-    // Each walked box's boundary during one layout's choice (outer None:
-    // hidden or not under the root); empty between layouts.
-    walks: IdMap<NodeId, Option<Option<NodeId>>>,
     offers: IdMap<NodeId, Offer>,
     /// Each table row's or row group's displacement as publication last
     /// placed what it holds by (`table::displacement`), by slot.
@@ -387,7 +384,6 @@ impl LayoutTree {
             slots: IdMap::default(),
             alert_prefixes: IdMap::default(),
             deferred: IdMap::default(),
-            walks: IdMap::default(),
             offers: IdMap::default(),
             displacements: IdMap::default(),
             #[cfg(test)]
@@ -419,7 +415,6 @@ impl LayoutTree {
         if self.slots.capacity() > 2 * self.slots.len().max(64) {
             self.slots.shrink_to_fit();
             self.deferred.shrink_to_fit();
-            self.walks.shrink_to_fit();
             self.offers.shrink_to_fit();
         }
     }
@@ -505,7 +500,6 @@ impl LayoutTree {
         self.field_minima.remove(&node);
         self.remove_button(node);
         self.deferred.remove(&node);
-        self.walks.remove(&node);
         if let Some(slot) = self.slots.remove(&node) {
             for anon in self.tables.forget(slot) {
                 self.remove(anon);
@@ -767,9 +761,8 @@ impl LayoutTree {
             )
             && arena.exclusion_slots.is_empty()
             && arena.flow.is_empty();
-        // Both scratch maps keep their capacity from layout to layout.
-        let mut deferred = std::mem::take(&mut self.deferred);
-        let mut walks = std::mem::take(&mut self.walks);
+        let deferred = std::mem::take(&mut self.deferred);
+        let mut walks = IdMap::default();
         // Decide every source before marking any. Ordinary invalidation walks
         // first: one stopping at a box a local walk had already cleared would
         // leave that box's ancestors clean.
@@ -817,13 +810,11 @@ impl LayoutTree {
         for (node, boundary) in contained {
             self.taffy.mark_dirty_to(node, boundary);
         }
-        deferred.clear();
-        walks.clear();
-        deferred.extend(others);
-        self.deferred = deferred;
-        self.walks = walks;
+        // Keep only sources still waiting for another root. Clearing the old
+        // hash table would write its retained capacity on the next small edit.
+        self.deferred = others.into_iter().collect();
         if self.deferred.is_empty() {
-            self.absolute.clear();
+            self.absolute = absolute::Changes::default();
         }
         // An unrelated source may have invalidated the root (a list whose
         // rows moved, a change no box contains): the root pass that follows

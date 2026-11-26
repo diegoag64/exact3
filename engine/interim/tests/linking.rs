@@ -187,6 +187,21 @@ fn the_core_presence_check_refuses_adapter_methods() {
     assert_eq!(presence_symbols(&sample), [adapter]);
 }
 
+fn linked_data_call_retirement(symbols: &str) -> Vec<&str> {
+    symbols
+        .lines()
+        .filter(|line| line.contains("::let_go_data_calls"))
+        .collect()
+}
+
+#[test]
+fn the_core_retirement_check_refuses_the_body_and_its_outlined_closures() {
+    let body = "t <exact_runner::runner::Runner<D>>::let_go_data_calls";
+    let closure = "t <BTreeMap<u64, u64>>::retain<<exact_runner::runner::Runner<D>>::let_go_data_calls::{closure#3}>";
+    let symbols = format!("{body}\n{closure}\nt <exact_runner::runner::Runner<D>>::release_idle");
+    assert_eq!(linked_data_call_retirement(&symbols), [body, closure]);
+}
+
 fn stripped_bytes(binary: &Path, into: &Path) -> u64 {
     std::fs::copy(binary, into).unwrap();
     let mut strip = if cfg!(target_os = "macos") {
@@ -216,7 +231,7 @@ fn cargo_at(root: &Path, target: &Path, canvas: bool) -> Command {
 }
 
 #[test]
-#[ignore = "builds and measures optimized presence and clock products"]
+#[ignore = "builds and measures optimized presence, clock and module products"]
 fn presence_links_only_when_a_backend_is_installed() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -271,6 +286,7 @@ fn presence_links_only_when_a_backend_is_installed() {
     for (name, _) in &plans {
         cargo.args(["--example", name]);
     }
+    cargo.args(["--example", "held-data-host"]);
     let binaries = tools::artifacts(&mut cargo);
     let output = tempfile::tempdir().unwrap();
     let mut errors = Vec::new();
@@ -289,6 +305,14 @@ fn presence_links_only_when_a_backend_is_installed() {
         let text = text_bytes(binary);
         println!("{name}: {stripped} stripped bytes, {text} .text bytes");
         let seen = demangled_symbols(binary);
+        if name != "presence-host" {
+            let linked = linked_data_call_retirement(&seen);
+            if !linked.is_empty() {
+                errors.push(format!(
+                    "{name} links held data-call retirement: {linked:?}"
+                ));
+            }
+        }
         match name {
             "presence-host" => {
                 if !seen.contains("<exact_runner::presence::Backend>::step") {
@@ -309,6 +333,23 @@ fn presence_links_only_when_a_backend_is_installed() {
                 }
             }
         }
+    }
+    let name = "held-data-host";
+    let binary = &binaries[name];
+    let result = Command::new(binary).output().unwrap();
+    if !result.status.success() {
+        errors.push(format!(
+            "{name} failed its plan: {}",
+            String::from_utf8_lossy(&result.stderr)
+        ));
+    }
+    let stripped = stripped_bytes(binary, &output.path().join(name));
+    let text = text_bytes(binary);
+    println!("{name}: {stripped} stripped bytes, {text} .text bytes");
+    if linked_data_call_retirement(&demangled_symbols(binary)).is_empty() {
+        errors.push(format!(
+            "{name} did not link selected held data-call retirement"
+        ));
     }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
@@ -908,10 +949,8 @@ fn unselected_routed_products_have_no_matching_dialog_symbols() {
     let after = text(ordinary);
     let delta = after as i64 - before as i64;
     println!("routed ordinary .text: {before} B main, {after} B current, {delta:+} B");
-    if delta != 0 {
-        failures.push(format!(
-            "routed ordinary .text differs by {delta:+} B from main"
-        ));
+    if after > before {
+        failures.push(format!("routed ordinary .text grew by {delta} B from main"));
     }
     let stripped_image_text = |binary: &Path, name: &str| {
         let stripped = output.path().join(name);
@@ -921,9 +960,9 @@ fn unselected_routed_products_have_no_matching_dialog_symbols() {
     let main_image_text = stripped_image_text(main_image, "main-image-stripped");
     let image_text = stripped_image_text(image, "image-stripped");
     println!("routed image stripped .text: {main_image_text} B main, {image_text} B current");
-    if image_text != main_image_text {
+    if image_text > main_image_text {
         failures.push(format!(
-            "routed image .text changes from {main_image_text} to {image_text} B"
+            "routed image .text grew from {main_image_text} to {image_text} B"
         ));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

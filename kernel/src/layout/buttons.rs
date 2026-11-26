@@ -128,6 +128,11 @@ impl ButtonWork {
         self.records.len()
     }
 
+    #[cfg(test)]
+    pub(super) fn scratch_capacity(&self) -> usize {
+        self.dirty.capacity() + self.widths_changed.capacity()
+    }
+
     fn queue(&mut self, node: NodeId, check: ButtonCheck) {
         merge_check(&mut self.pending, node, check as u32);
     }
@@ -451,7 +456,7 @@ impl LayoutTree {
             work.wake(root);
         }
         let mut pending = std::mem::take(&mut work.pending);
-        for node in work.dirty.drain() {
+        for node in std::mem::take(&mut work.dirty) {
             if let Some(&slot) = self.slots.get(&node) {
                 compare_button_ancestors(&mut pending, arena, slot);
             }
@@ -643,7 +648,7 @@ impl LayoutTree {
         let Some(work) = &mut self.button_work else {
             return;
         };
-        for node in work.widths_changed.drain() {
+        for node in std::mem::take(&mut work.widths_changed) {
             let slot = self.slots[&node];
             let index = work.controls[&node];
             let width = work.records[index as usize].1.parent_width;

@@ -99,6 +99,52 @@ fn buttons(n: u32) -> Vec<Op> {
     ops
 }
 
+fn scratch_after_publications(n: u32, seed: bool) -> [usize; 3] {
+    let mut kernel = Kernel::with_monospace();
+    let offer = Offer::definite(320.0, 800.0);
+    kernel.apply(0, 1, &buttons(n)).unwrap();
+    kernel.compute_layout(1, offer).unwrap();
+    if seed {
+        kernel.tree_mut().deferred.reserve(n as usize);
+    }
+    let count = |kernel: &Kernel| {
+        let tree = kernel.tree();
+        tree.deferred.capacity()
+            + tree.absolute.scratch_capacity()
+            + tree.button_work.as_ref().unwrap().scratch_capacity()
+    };
+    let mut sizes = [count(&kernel), 0, 0];
+    for (size, (epoch, text)) in sizes[1..].iter_mut().zip([(2, "a"), (3, "b")]) {
+        kernel
+            .apply(0, epoch, &[set_text(n * 2 + 2, text)])
+            .unwrap();
+        let start = Instant::now();
+        kernel.compute_layout(1, offer).unwrap();
+        *size = count(&kernel);
+        eprintln!(
+            "{n} buttons, edit {epoch}: {size} scratch entries, {:?}",
+            start.elapsed()
+        );
+    }
+    sizes
+}
+
+#[test]
+fn publication_retires_dense_layout_scratch() {
+    let within_bound = |sizes: [usize; 3]| sizes.iter().all(|&size| size == 0);
+    let cases = [10, 100, 1000].map(|n| {
+        (
+            n,
+            scratch_after_publications(n, false),
+            scratch_after_publications(n, true),
+        )
+    });
+    eprintln!("scratch bucket counts (buttons, normal, seed): {cases:?}");
+    assert!(cases.iter().all(|&(n, normal, seed)| {
+        within_bound(normal) && !within_bound(seed) && seed[0] >= n as usize && seed[1..] == [0, 0]
+    }));
+}
+
 fn unrelated_edit(kind: HostKind, n: u32, seed: bool) -> Option<String> {
     let host = Host::new(kind);
     let mut kernel = Kernel::new(Box::new(host.clone()));
