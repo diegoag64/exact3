@@ -1,5 +1,6 @@
 use super::{
-    check_stored, compare, digest, symbol_differences, symbols, word, Artifact, Image, Symbol,
+    check_stored, compare, digest, require_no_turn_record_readers, symbol_differences, symbols,
+    word, Artifact, Image, Symbol,
 };
 use std::{fmt::Write, fs, path::Path, process::Command, time::Instant};
 
@@ -85,6 +86,26 @@ const MAP_HEADER: &str = "# Symbols:\n# Address\tSize\tFile  Name\n";
 const MAIN_ROW: &str = "0x1000\t0x4\t[  1] _main\n";
 const ANON_ROWS: &str = "0x1004\t0x2\t[  1] l003\n0x1006\t0x2\t[  1] l007\n";
 const RENUMBERED_ROWS: &str = "0x1004\t0x2\t[  1] l019\n0x1006\t0x2\t[  1] l1008\n";
+
+#[test]
+fn only_live_turn_record_readers_refuse_a_device_release() {
+    let main = format!("{MAP_HEADER}{MAIN_ROW}");
+    let readers = [
+        "_exact_session_drive",
+        "_exact_clock_shown_drive",
+        "_exact_app_calls_exchange",
+    ];
+    for reader in readers {
+        let live = format!("{main}0x1004\t0x2\t[  1] {reader}\n");
+        let failure = require_no_turn_record_readers("Notes", live.as_bytes()).unwrap_err();
+        assert!(failure.contains(&format!(
+            "device release links turn-record readers {reader}"
+        )));
+        let dead = format!("{main}# Dead Stripped Symbols:\n<<dead>>\t0x2\t[  1] {reader}\n");
+        require_no_turn_record_readers("Notes", dead.as_bytes()).unwrap();
+    }
+    assert!(require_no_turn_record_readers("Notes", b"").is_err());
+}
 
 fn synthetic_executable() -> Vec<u8> {
     const HEADER: usize = 32;

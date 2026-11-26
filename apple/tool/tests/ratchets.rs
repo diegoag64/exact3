@@ -276,8 +276,17 @@ fn check_device_products(
     let mut failures = Vec::new();
     let recorded: std::collections::BTreeMap<String, exact_apple_tool::ledger::Ledger> =
         toml::from_str(include_str!("../../ledger.toml")).unwrap();
-    for app in ["hello", "notes", "images", "list", "navigation"] {
+    for &app in DEVICE_PRODUCTS {
         let product: build::Product = serde_json::from_value(evidence[app].clone()).unwrap();
+        match product_link_map(&product)
+            .and_then(|map| identity::require_no_turn_record_readers(app, &map).map_err(Into::into))
+        {
+            Ok(()) => eprintln!("{app}: device release link map has no turn-record reader"),
+            Err(error) => paired_failures.push(error.to_string()),
+        }
+        if app == "reference" {
+            continue;
+        }
         let swift = product.ledger.get("swift:ExactHello").copied().unwrap_or(0);
         let comparison = recorded
             .get(app)
@@ -305,6 +314,9 @@ fn check_device_products(
             failures.push(error);
         }
     }
+    if let Err(error) = development_turn_record_control() {
+        paired_failures.push(error.to_string());
+    }
     if let Err(error) = unchanged_native_tab_bundle() {
         paired_failures.push(error.to_string());
     }
@@ -320,6 +332,36 @@ fn check_device_products(
     finish_device_checks(paired_failures, failures, recording, |batch| {
         record_device_products(batch, rows, &evidence)
     })
+}
+
+fn product_link_map(product: &build::Product) -> Result<Vec<u8>> {
+    let directory = product
+        .bundle
+        .parent()
+        .ok_or("product has no build directory")?;
+    let path = directory.join("link.map");
+    fs::read(&path)
+        .map_err(|error| format!("read {}: {error}; rebuild the product", path.display()).into())
+}
+
+fn development_turn_record_control() -> Result<()> {
+    let control = build::build_app(
+        Options {
+            simulator: false,
+            development: true,
+            reference: false,
+        },
+        "notes",
+    )?;
+    let readers = identity::turn_record_readers(&product_link_map(&control)?)?;
+    if !readers.contains(&"_exact_clock_shown_drive") {
+        return Err("Notes development link map lacks _exact_clock_shown_drive; restore the turn-record reader control".into());
+    }
+    eprintln!(
+        "notes: device development link map retains {}",
+        readers.join(", ")
+    );
+    Ok(())
 }
 
 #[test]

@@ -190,7 +190,7 @@ fn current_main_attribution_is_used_and_still_refuses_group_growth() {
         );
         evidence[name] = json!({"executable_bytes":size.executable_bytes,"bundle_bytes":size.bundle_bytes,"ledger":ledger});
     }
-    let mut main = recorded["hello"].clone();
+    let mut main: Ledger = serde_json::from_value(evidence["hello"]["ledger"].clone()).unwrap();
     let group = "rust:exact_num";
     *main.get_mut(group).unwrap() += 1;
     *main.get_mut(ledger::UNOWNED).unwrap() -= 1;

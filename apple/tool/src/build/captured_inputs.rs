@@ -463,3 +463,89 @@ fn compile_clock_check_refuses_divergent_flags_and_archives() {
 #[cfg(test)]
 #[path = "guard_selection_tests.rs"]
 mod guard_selection;
+
+#[cfg(test)]
+mod turn_record_selection {
+    use super::*;
+
+    fn emit(clock: bool, companion: bool, inspect: bool, development: bool) -> (String, String) {
+        let mut header = String::new();
+        let mut swift = String::new();
+        CapturedInputs { clock, shown: true }.emit(
+            &mut header,
+            &mut swift,
+            LinkSelection {
+                native: true,
+                reports: companion,
+                development,
+                inspect,
+                companion,
+                accessible: companion,
+            },
+        );
+        (header, swift)
+    }
+
+    fn drive_links((header, swift): &(String, String)) -> (bool, bool) {
+        (
+            header.lines().any(|line| line.contains("_drive(")),
+            swift
+                .lines()
+                .any(|line| line.starts_with("let exact_session_drive = ")),
+        )
+    }
+
+    #[test]
+    fn captured_products_select_turn_record_inspection_only_outside_device_release() {
+        for clock in [false, true] {
+            for companion in [false, true] {
+                for (simulator, development) in [(false, false), (true, false), (false, true)] {
+                    let selected = emit(clock, companion, simulator, development);
+                    let (header, swift) = &selected;
+                    assert!(
+                        header.contains("_open(") && swift.contains("let exact_session_open = ")
+                    );
+                    assert_eq!(header.contains("_deadline("), clock);
+                    assert_eq!(swift.contains("let exact_images_sizes = "), companion);
+                    let wanted = simulator || development;
+                    assert_eq!(
+                        drive_links(&selected),
+                        (wanted, wanted),
+                        "drive declaration and Swift binding: clock={clock}, companion={companion}, simulator={simulator}, development={development}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn canvas_clock_links_do_not_emit_a_turn_record_reader() {
+        use super::super::canvas::{self, CanvasProduct};
+
+        for clock in [false, true] {
+            let canvas = CanvasProduct {
+                archive: Default::default(),
+                rust_flags: String::new(),
+                rust_features: String::new(),
+                drawers: Vec::new(),
+                fixture: false,
+                images: false,
+                clock,
+                field_events: false,
+                field_change: false,
+                field_submit: false,
+                field_keys: false,
+                hover: false,
+                accessibility_hidden: false,
+                prompt_fields: false,
+            };
+            let mut header = canvas::header();
+            let mut swift = String::new();
+            canvas.emit_clock(&mut header, &mut swift);
+            assert!(header.contains("#define ExactCanvas"));
+            assert_eq!(header.contains("exact_canvas_deadline("), clock);
+            assert_eq!(swift.contains("let exact_session_deadline = "), clock);
+            assert_eq!(drive_links(&(header, swift)), (false, false));
+        }
+    }
+}

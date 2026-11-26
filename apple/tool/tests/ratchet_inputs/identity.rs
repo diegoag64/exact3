@@ -265,6 +265,29 @@ fn symbols(map: &[u8]) -> Comparison<Vec<Symbol<'_>>> {
     Ok(symbols)
 }
 
+pub(super) fn turn_record_readers(map: &[u8]) -> Comparison<Vec<&'static str>> {
+    let entries = [
+        "_exact_session_drive",
+        "_exact_clock_shown_drive",
+        "_exact_app_calls_exchange",
+    ];
+    Ok(symbols(map)?
+        .into_iter()
+        .filter_map(|row| entries.into_iter().find(|name| row.name == name.as_bytes()))
+        .collect())
+}
+
+pub(super) fn require_no_turn_record_readers(app: &str, map: &[u8]) -> Comparison<()> {
+    let readers = turn_record_readers(map).map_err(|error| format!("{app}: {error}"))?;
+    if !readers.is_empty() {
+        return Err(format!(
+            "{app}: device release links turn-record readers {}; keep inspection in simulator and development links",
+            readers.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 // In the link map (man ld, -map), the linker prints unnamed atoms as l%03u.
 fn is_anonymous_label(name: &[u8]) -> bool {
     let Some(digits) = name.strip_prefix(b"l") else {

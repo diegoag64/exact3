@@ -9,8 +9,8 @@ swift_lines = 7632 # Keep the issuing publication's generation with each capture
 # Link cuts on the runner path for the router, collection and Canvas bring the ceiling to the owed figure.
 [device.hello]
 owed = 3781968
-executable_bytes = 3922216 # why: Installing a presence backend supplies the clock pump and the retirement as function pointers, so a product that installs none links no backend: Notes, Images and List are three 16 KB pages smaller (about 45 KB of presence code each), Hello and Navigation one page smaller. Small per-crate movements under 150 B follow the changed inlining.
-bundle_bytes = 3923970 # why: Installing a presence backend supplies the clock pump and the retirement as function pointers, so a product that installs none links no backend: Notes, Images and List are three 16 KB pages smaller (about 45 KB of presence code each), Hello and Navigation one page smaller. Small per-crate movements under 150 B follow the changed inlining.
+executable_bytes = 3905832 # why: Reorder cleanup is linked only by a plan that has a reorder, and Hello has none, so its executable holds no cleanup code.
+bundle_bytes = 3907586 # why: Reorder cleanup is linked only by a plan that has a reorder, and Hello has none, so its executable holds no cleanup code.
 
 [device.reference]
 executable_bytes = 91880 # Measured stripped device reference; no growth allowance.
