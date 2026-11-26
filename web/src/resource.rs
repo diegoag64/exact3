@@ -1264,6 +1264,20 @@ pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<Str
     Ok(each)
 }
 
+pub(crate) fn request_mount(template: &str, plan: &Plan) -> Checked<String> {
+    let requests = !plan.mutations.is_empty()
+        || plan
+            .resources
+            .iter()
+            .any(|row| !sources::platform(plan, row));
+    let admission = if requests {
+        "if(!r.isConnected)return 'OwnerGone';"
+    } else {
+        ""
+    };
+    crate::active::events::replace_once(template, "/*resource.mount*/", admission)
+}
+
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Checked<()> {
     if crate::routes::enabled(plan) || census.development && plan.router.is_some() {
         crate::routes::script(plan, page, census)?;
@@ -1360,7 +1374,8 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     });
     js.push_str(&children(plan, None, None, census)?);
     js.push_str(if guarded { ";" } else { ")} " });
-    let runtime = crate::bindings::data_resource_patch(plan, RUNTIME)?;
+    let template = request_mount(RUNTIME, plan)?;
+    let runtime = crate::bindings::data_resource_patch(plan, &template)?;
     let template = crate::head::simple_patch(plan, &runtime, census)?;
     let mut runtime = each_runtime(plan, &template, false)?;
     if extended {

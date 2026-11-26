@@ -7,7 +7,7 @@ async function compare(p,mutate=s=>s){
   const document={createElement(tag){return new Node(tag,this)}};
   const root=document.body=new Node('body',document);document.currentScript={parentElement:root};
   const fetches=[];
-  const context=vm.createContext({document,crypto,console,AbortController,DOMException,
+  const context=vm.createContext({document,crypto,console,AbortController,DOMException,addEventListener(){},
     fetch(url,options){fetches.push({url,options});return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('scheduled failure','AbortError'))));}});
   const html=mutate(p.html);vm.runInContext(html.split('<script>')[1].split('</script>')[0],context);
   const x=root.exact;let at=0,oldRows=new Map();

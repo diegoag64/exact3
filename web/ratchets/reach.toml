@@ -3,11 +3,12 @@
 # Accepted pages rearm through their retained tail key. A settled exit rearms the spent tail.
 # Named view functions reduce repeated source traversal during activation.
 [reach]
+# Ticket admission checks the mount before applying the reply.
 # Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
 # Failed-source projection restores the accepted state when preparation refuses.
 # Mounted row content publishes in the accepted event task.
 # A key change also places the accepted mounted band in that task.
-raw = 26085
-brotli = 7770
-script = 25480
-script_brotli = 7609
+raw = 26122
+brotli = 7775
+script = 25517
+script_brotli = 7617

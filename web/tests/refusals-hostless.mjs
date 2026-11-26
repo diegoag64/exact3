@@ -13,6 +13,7 @@ class Text {
 }
 class Element {
   constructor(tag,document){this.tagName=tag.toUpperCase();this.ownerDocument=document;this.childNodes=[];this.attrs={};this.dataset={};this.parentElement=null;this._value='';}
+  get isConnected(){return this===this.ownerDocument.body||this.parentElement?.isConnected===true;}
   get children(){return this.childNodes.filter(n=>n instanceof Element);}
   get firstChild(){return this.childNodes[0]??null;}
   get firstElementChild(){return this.children[0]??null;}

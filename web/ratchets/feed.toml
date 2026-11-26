@@ -2,8 +2,9 @@
 # Waking uses the prior gate state: -6 raw/-3 Brotli script, -6 raw/+4 Brotli document.
 # An absent initial gate state distinguishes a first evaluation from a closed gate.
 # Pages without live resources retain their ceilings and exact output bytes.
+# Standalone resource replies require a connected mount.
 [feed]
-raw = 7695
-brotli = 2192
-script = 6554
-script_brotli = 1953
+raw = 7732
+brotli = 2205
+script = 6591
+script_brotli = 1969

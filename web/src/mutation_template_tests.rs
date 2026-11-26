@@ -1,6 +1,21 @@
 use super::{local_request_rows, route_turn, transaction_template, DELIVERY_MARKERS};
 
 #[test]
+fn seeded_mount_admission_requires_one_template_point() {
+    let compiled = contract::compile("component App\n  view\n    text \"Mount\"\n").unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let anchor = "/*resource.mount*/";
+    for template in [include_str!("mutation.js"), include_str!("resource.js")] {
+        for replacement in [String::new(), anchor.repeat(2)] {
+            let seed = template.replacen(anchor, &replacement, 1);
+            assert!(crate::resource::request_mount(&seed, &plan)
+                .unwrap_err()
+                .contains(anchor));
+        }
+    }
+}
+
+#[test]
 fn seeded_late_checkpoint_requires_both_template_points_once() {
     let template = include_str!("mutation.js");
     for anchor in ["/*control.late-save*/", "/*control.late-restore*/"] {

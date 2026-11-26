@@ -3,6 +3,7 @@ let modalEffects=0;
 class Node {
   constructor(tag){this.tagName=tag.toUpperCase();this.childNodes=[];this.attrs={};this.dataset={};this.parentElement=null;}
   get id(){return this.attrs.id??'';}
+  get isConnected(){return roots.includes(this)||this.parentElement?.isConnected===true;}
   querySelectorAll(){return this.children.flatMap(n=>[...(n.id?[n]:[]),...n.querySelectorAll()]);}
   showModal(){this.open=true;modalEffects++;}
   get children(){return this.childNodes.filter(n=>n instanceof Node);}

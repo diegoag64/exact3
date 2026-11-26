@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {createServer} from 'node:http';
 import {chromium} from 'playwright-core';
+import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {documentFor} from './routes-publication.mjs';
 const root=resolve(import.meta.dir,'../..');
 async function until(read,want){for(let i=0;i<100;i++){if(await read()===want)return;await Bun.sleep(10)}expect(await read()).toBe(want)}
@@ -314,3 +315,137 @@ test('numeric request bytes match the runner through a typed local server',async
     console.info('request values: 12 raw Chrome/runner bodies; typed server rejects float-spelled Int and wrong scalar/list types');
   } finally {server.stop(true);await browser?.close();rmSync(dir,{recursive:true,force:true});}
 },180000);
+
+const pending = { status: 'Pending', answer: '', pending: 'true', wrote: false };
+const arrived = { status: 'Consumed', answer: 'Arrived', pending: 'false', wrote: true };
+
+test.each(['release', 'development'])('a resource reply requires a live %s mount', async mode => {
+  const dir = mkdtempSync(resolve(tmpdir(), 'exact-resource-late-'));
+  let html, request, reply, browser;
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(incoming) {
+      if (new URL(incoming.url).pathname === '/rows') {
+        request.resolve();
+        return reply.promise;
+      }
+      return new Response(html, { headers: { 'Content-Type': 'text/html' } });
+    },
+  });
+  try {
+    const build = Bun.spawn([
+      'cargo', 'test', '-q', '-p', 'exact-static-web', '--test', 'resource_reuse',
+      'publish_late_resource', '--', '--ignored', '--exact',
+    ], {
+      cwd: root,
+      env: {...process.env, CARGO_INCREMENTAL: '0', EXACT_LATE_RESOURCE_ORIGIN: server.url.origin,
+        EXACT_LATE_RESOURCE_DIR: dir},
+      stdout: 'inherit', stderr: 'inherit',
+    });
+    expect(await build.exited).toBe(0);
+    browser = await suiteBrowser();
+
+    async function deliver(document, lifetime, retained = 0) {
+      html = document;
+      request = Promise.withResolvers();
+      reply = Promise.withResolvers();
+      const page = await browser.newPage();
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      try {
+        page.setDefaultTimeout(5000);
+        await page.goto(server.url.href);
+        await Promise.race([request.promise, page.waitForEvent('close', { timeout: 5000 })]);
+        const before = await page.evaluate(({ lifetime, retained }) => {
+          const answer = document.querySelector('[data-testid=answer]');
+          let mount = answer;
+          while (mount && !mount.exact?.deliveries) mount = mount.parentElement;
+          if (!mount) throw Error('resource did not mount');
+          if (mount.querySelector('[data-testid=mount-marker]').textContent !== '/*resource.mount*/') {
+            throw Error('the authored mount marker changed');
+          }
+          const connected = Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get;
+          let reads = 0;
+          if (retained) {
+            mount.append(...Array.from({ length: retained }, () => document.createElement('i')));
+            Object.defineProperty(mount, 'isConnected', {
+              get() { reads++; return connected.call(this); },
+            });
+          }
+          let wrote = false;
+          const changes = new MutationObserver(() => { wrote = true; });
+          changes.observe(mount, { attributes: true, childList: true, characterData: true, subtree: true });
+          window.resourceMount = mount;
+          window.mountWork = () => ({ reads, connected: connected.call(mount) });
+          window.readResource = () => ({
+            status: mount.exact.status(0),
+            answer: mount.querySelector('[data-testid=answer]').textContent,
+            pending: mount.querySelector('[data-testid=pending]').textContent,
+            wrote: wrote || changes.takeRecords().length > 0,
+          });
+          if (lifetime === 'retired' || lifetime === 'persisted') {
+            dispatchEvent(new PageTransitionEvent('pagehide', { persisted: lifetime === 'persisted' }));
+          } else {
+            const parent = mount.parentNode;
+            mount.remove();
+            if (lifetime === 'moved') parent.appendChild(mount);
+          }
+          return window.readResource();
+        }, { lifetime, retained });
+        const started = performance.now();
+        reply.resolve(Response.json('Arrived'));
+        await page.waitForFunction(() => window.resourceMount.exact.deliveries.length === 1);
+        const after = await page.evaluate(() => ({
+          connected: window.mountWork().connected,
+          ...window.resourceMount.exact.deliveries[0],
+          ...window.readResource(),
+        }));
+        if (retained) {
+          const { reads } = await page.evaluate(() => window.mountWork());
+          expect(reads, 'mount connectivity reads per reply').toBe(1);
+          console.info('LATE_RESOURCE_WORK=' + JSON.stringify({
+            mode, retained, reads, ms: performance.now() - started,
+          }));
+        }
+        expect(errors).toEqual([]);
+        return { before, after };
+      } finally {
+        await page.close();
+      }
+    }
+
+    const document = readFileSync(resolve(dir, 'sites', 'late', mode, 'index.html'), 'utf8');
+    const seen = {};
+    for (const lifetime of ['detached', 'moved', 'persisted', 'retired']) {
+      seen[lifetime] = await deliver(document, lifetime);
+    }
+    console.info('LATE_RESOURCE=' + JSON.stringify({ mode, ...seen }));
+    const outcome = (before, connected, kind, verdict, state = before) => ({
+      before, after: { connected, ticket: 1, kind, verdict, ...state },
+    });
+    const detached = outcome(pending, false, 'Response', 'OwnerGone');
+    const moved = outcome(pending, true, 'Response', 'Accepted', arrived);
+    const retired = mode === 'release'
+      ? moved
+      : outcome({ ...pending, status: 'OwnerGone' }, true, 'Refused', 'OwnerGone');
+    expect(seen).toEqual({ detached, moved, persisted: moved, retired });
+    for (const retained of [2, 32]) {
+      expect(await deliver(document, 'detached', retained)).toEqual(detached);
+    }
+
+    const predicate = "if(!r.isConnected)return 'OwnerGone';";
+    const removed = seed(document, predicate, '');
+    const seeded = await deliver(removed, 'detached');
+    expect(seeded).toEqual(outcome(pending, false, 'Response', 'Accepted', arrived));
+    expect(() => expect(seeded).toEqual(detached)).toThrow('toEqual');
+    console.info('LATE_RESOURCE_SEED=' + JSON.stringify({ mode, ...seeded }));
+    const extraRead = seed(document, predicate, 'void r.isConnected;' + predicate);
+    await expect(deliver(extraRead, 'detached', 32)).rejects.toThrow('mount connectivity reads per reply');
+  } finally {
+    reply?.resolve(new Response(null, { status: 503 }));
+    await browser?.close();
+    server.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 180000);

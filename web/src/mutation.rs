@@ -377,7 +377,8 @@ pub(crate) fn script(
     let runtime = if plan.facts.cold_region.is_some() {
         include_str!("region-turn.js").to_owned()
     } else {
-        let template = crate::commands::turn_template(plan, include_str!("mutation.js"))?;
+        let template = crate::resource::request_mount(include_str!("mutation.js"), plan)?;
+        let template = crate::commands::turn_template(plan, &template)?;
         let template = late_checkpoint(&template, late)?;
         transaction_with_requests(
             &template,

@@ -29,6 +29,7 @@ console.log(JSON.stringify(results));
 
 async function run(html) {
   const root = new Node('body');
+  root.isConnected = true;
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
   const document = {
     currentScript: { parentElement: root },

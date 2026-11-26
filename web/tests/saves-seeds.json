@@ -409,7 +409,7 @@
     "edits": [
       {
         "to": "if(true)",
-        "from": "if(e.data!==''||node._press&&node.value!==node.model)",
+        "from": "if(e.data!==''||node._press&&edited)",
         "count": 1
       }
     ]

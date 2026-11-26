@@ -2,6 +2,7 @@
 # mutations that refresh it, and a text input. Set at the first measured size.
 # The `main` landmark and the expression and node tables' printing: raw falls, Brotli +8 / +10.
 [studio]
+# A connected mount is required before accepting a web request reply.
 # Zero-specificity heading margins and pressable sizing in the reset stylesheet.
 # Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
 # Declared input caches and controlled model reconciliation in the accepted canvas cut.
@@ -14,7 +15,7 @@
 # The shorter script saves 81 raw bytes and costs 19 Brotli bytes.
 # Native cancellation delivers a selection edit. Page and script each add 37 raw bytes.
 # The native editor remembers its starting field and binding to retain a newer commit on cancellation.
-raw = 33518
-brotli = 7702
-script = 32341
-script_brotli = 7459
+raw = 33555
+brotli = 7723
+script = 32378
+script_brotli = 7462

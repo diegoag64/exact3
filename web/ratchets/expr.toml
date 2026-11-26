@@ -5,8 +5,9 @@
 # A scalar equality prints `===`, as its table row states: +1 raw; the script's
 # Brotli moves +33 on that one byte while the document's does not move.
 [expr]
+# A connected mount is required before consuming the resource ticket.
 # Record-field decimal caches and kept lexical arguments add 604 raw and 205 Brotli document bytes.
-raw = 19399
-brotli = 4246
-script = 19062
-script_brotli = 4135
+raw = 19436
+brotli = 4261
+script = 19099
+script_brotli = 4187

@@ -129,6 +129,36 @@ fn closing_a_pending_query_retires_its_ticket_before_reopening() {
 
 #[test]
 #[ignore = "builds the native-browser request fixture on its local server origin"]
+fn publish_late_resource() {
+    let origin = std::env::var("EXACT_LATE_RESOURCE_ORIGIN").unwrap();
+    let directory = std::env::var_os("EXACT_LATE_RESOURCE_DIR").unwrap();
+    let source = format!(
+        r#"source load() as shape string
+  url "{origin}/rows"
+component App
+  resource answer = load() as shape string
+  view
+    column
+      text answer testId="answer"
+      text `${{pending(answer)}}` testId="pending"
+      text "/*resource.mount*/" testId="mount-marker"
+"#
+    );
+    let failures: Vec<_> = differential::publish(
+        std::path::Path::new(&directory),
+        "late",
+        &source,
+        [],
+        &["release", "development"],
+    )
+    .into_iter()
+    .flatten()
+    .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+#[ignore = "builds the native-browser request fixture on its local server origin"]
 fn publish_resource_reuse() {
     let origin = std::env::var("EXACT_RESOURCE_REUSE_ORIGIN").unwrap();
     let directory = std::env::var_os("EXACT_RESOURCE_REUSE_DIR").unwrap();

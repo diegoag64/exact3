@@ -4,6 +4,7 @@
 # +14 raw and +2 Brotli over the row (+6 over 346) bind the default clock's setTimeout and
 # clearTimeout, which throw when called as methods of another object.
 [clock]
+# Ticket admission checks the mount before applying the reply.
 # Scoped redo and corrective receipts compose with document-owned roots.
 # Scoped entry reads retain unrelated state and reset incompatible scroller positions.
 # Cold ancestors bind their declared captures and literal tables omit capture helpers.
@@ -18,10 +19,10 @@
 # A cancelled composition delivers a changed native field in the routed clock fixture.
 # The editor retains the starting control and binding values to settle cancellation
 # after a turn changes the binding (+143 raw and +45 Brotli against main).
-raw = 24314
+raw = 24351
 # The routed deadline fixture releases failed traversal requests and consumes superseded receipts.
 # A guarded corrective receipt carries pending arrival work through one shared entry. +46 Brotli bytes.
-brotli = 7734
+brotli = 7747
 helper_lines = 4
 helper_raw = 595
 helper_brotli = 352

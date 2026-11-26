@@ -22,6 +22,7 @@ class Node {
 let {html,steps,mutation,ids,replyBody} = JSON.parse(await Bun.stdin.text());
 if(typeof mutation==='number')html=seed(html,...seeds[mutation].slice(1));
 const root=new Node('body'),requests=[],pending=[];
+root.isConnected=true;
 const document={currentScript:{parentElement:root},createElement:tag=>new Node(tag),head:{insertAdjacentHTML(){}},addEventListener(){}};
 const navigation={currentEntry:{key:'0',index:0,getState(){return this.state}},entries(){return[this.currentEntry]},updateCurrentEntry({state}){this.currentEntry.state=state},addEventListener(){}};
 const context=vm.createContext({structuredClone,navigation,URL,URLSearchParams,document,console,crypto,AbortController,Promise,queueMicrotask,setTimeout,clearTimeout,
