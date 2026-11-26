@@ -566,4 +566,6 @@
 {"command":"cargo test -p exact-collection --test acceptance window_matches_candidate_pages -- --exact","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-collection --test acceptance window_matches_candidate_run -- --exact","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-collection --test acceptance point_work::large_point_work -- --exact --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-collection --test reading -- hourly --exact --ignored --nocapture","seconds":229.34,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-collection --test reading -- controls --exact --ignored --nocapture","seconds":4.622,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"bun test gpu/ring/tests/blocks.test.mjs gpu/ring/tests/session.test.mjs gpu/ring/tests/bytes.test.mjs gpu/ring/tests/uploads.test.mjs gpu/ring/tests/upload-fixes.test.mjs gpu/ring/tests/upload-confirmation.test.mjs gpu/ring/tests/upload-allocations.test.mjs gpu/ring/tests/presentation.test.mjs gpu/ring/tests/replay.test.mjs","seconds":5.622,"build_seconds":0.0,"evidence":"apportioned"}
