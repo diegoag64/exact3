@@ -20,6 +20,7 @@ pub struct Counts {
     pub receipts: usize,
     pub receipt_bytes: usize,
     pub primary_seeks: usize,
+    pub gathers: usize,
     pub primary_bytes: usize,
     pub cut_reads: usize,
     pub order_reads: usize,
@@ -29,6 +30,7 @@ pub struct Counts {
 pub struct Counted<S> {
     store: S,
     counts: Cell<Counts>,
+    commit_reads: Cell<Counts>,
 }
 
 impl<S> Counted<S> {
@@ -36,6 +38,7 @@ impl<S> Counted<S> {
         Self {
             store,
             counts: Cell::default(),
+            commit_reads: Cell::default(),
         }
     }
 
@@ -76,6 +79,17 @@ impl<S> Counted<S> {
         self.counts.take()
     }
 
+    pub fn delivery_reads(&self) -> Counts {
+        let mut reads = self.counts();
+        let at_commit = self.commit_reads.get();
+        reads.seeks -= at_commit.seeks;
+        reads.returned -= at_commit.returned;
+        reads.primary_seeks -= at_commit.primary_seeks;
+        reads.order_reads -= at_commit.order_reads;
+        reads.gathers -= at_commit.gathers;
+        reads
+    }
+
     pub fn publication_attempt(&self) {
         self.count(|c| c.publication_attempts += 1);
     }
@@ -105,6 +119,7 @@ impl<S: Store> Store for Counted<S> {
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
         self.count(|c| {
             c.seeks += keys.len();
+            c.gathers += 1;
             c.seek_bytes += keys.iter().map(|key| key.len()).sum::<usize>();
             c.primary_seeks += keys.iter().filter(|key| family(key) == Some(1)).count();
         });
@@ -153,7 +168,9 @@ impl<S: Store> Store for Counted<S> {
                 c.submitted_bytes += ENTRY_HEADER_BYTES + key.len() + value.map_or(0, <[u8]>::len);
             }
         });
-        self.store.commit(batch, durability)
+        let result = self.store.commit(batch, durability);
+        self.commit_reads.set(self.counts());
+        result
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {

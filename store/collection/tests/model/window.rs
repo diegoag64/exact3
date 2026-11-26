@@ -7,6 +7,16 @@ const LEAD: usize = 128;
 
 impl Reference<'_> {
     pub fn window(&self, demand: &Demand, filling: [bool; 2]) -> Result<Answer, Refusal> {
+        self.window_with_targets(demand, filling, [None; 2])
+            .map(|(answer, _)| answer)
+    }
+
+    pub fn window_with_targets(
+        &self,
+        demand: &Demand,
+        filling: [bool; 2],
+        targets: [Option<usize>; 2],
+    ) -> Result<(Answer, bool), Refusal> {
         let Demand {
             collection,
             prefix,
@@ -70,22 +80,28 @@ impl Reference<'_> {
             Ok(center) => center,
             Err(Some((cut, forward))) => {
                 let edge = edge_at_gap(cut, forward);
-                return Ok(Answer {
-                    head,
-                    anchor: None,
-                    low: edge.clone(),
-                    high: edge,
-                    rows: vec![],
-                });
+                return Ok((
+                    Answer {
+                        head,
+                        anchor: None,
+                        low: edge.clone(),
+                        high: edge,
+                        rows: vec![],
+                    },
+                    false,
+                ));
             }
             Err(None) => {
-                return Ok(Answer {
-                    head,
-                    anchor: None,
-                    low: end(false),
-                    high: end(true),
-                    rows: vec![],
-                })
+                return Ok((
+                    Answer {
+                        head,
+                        anchor: None,
+                        low: end(false),
+                        high: end(true),
+                        rows: vec![],
+                    },
+                    false,
+                ))
             }
         };
         let mut first = center;
@@ -122,15 +138,24 @@ impl Reference<'_> {
             }
         }
         let forward = *velocity_rows_per_second >= 0.0;
-        for (forward, count) in [(forward, LEAD), (!forward, visible)] {
+        let mut clipped = false;
+        for (forward, extra) in [(forward, LEAD), (!forward, visible)] {
+            let visible_side = if forward {
+                last - center
+            } else {
+                center - first
+            };
+            let count = targets[usize::from(forward)]
+                .map_or(extra, |total| total.saturating_sub(visible_side));
             for _ in 0..count {
                 let edge = if forward { last } else { first };
-                if last - first + 1 == ROW_CAP || !view.continues(edge, forward) {
+                if !view.continues(edge, forward) {
                     break;
                 }
                 let next = if forward { edge + 1 } else { edge - 1 };
                 let charge = presented_bytes(view.sorted[next]);
-                if bytes + charge > BYTE_CAP {
+                if last - first + 1 == ROW_CAP || bytes + charge > BYTE_CAP {
+                    clipped = true;
                     break;
                 }
                 bytes += charge;
@@ -160,16 +185,19 @@ impl Reference<'_> {
                 end(forward)
             }
         };
-        Ok(Answer {
-            head,
-            anchor: Some(view.sorted[center].at.clone()),
-            low: edge(first, false, filling[0]),
-            high: edge(last, true, filling[1]),
-            rows: view.sorted[first..=last]
-                .iter()
-                .map(|&row| row.clone())
-                .collect(),
-        })
+        Ok((
+            Answer {
+                head,
+                anchor: Some(view.sorted[center].at.clone()),
+                low: edge(first, false, filling[0]),
+                high: edge(last, true, filling[1]),
+                rows: view.sorted[first..=last]
+                    .iter()
+                    .map(|&row| row.clone())
+                    .collect(),
+            },
+            clipped,
+        ))
     }
 
     pub fn receipt(
@@ -256,7 +284,7 @@ impl View<'_> {
             }
         };
         let row = self.sorted.get(index);
-        let to = approach(row.copied(), forward);
+        let to = through(row.copied(), forward);
         if let Some(gap) = self.gap(&from, &to, forward) {
             return Ok(Err(Some((gap, forward))));
         }
@@ -264,7 +292,7 @@ impl View<'_> {
             return Ok(Ok(index));
         }
         if matches!(anchor, Anchor::At(_)) && index > 0 {
-            let preceding = approach(Some(self.sorted[index - 1]), false);
+            let preceding = through(Some(self.sorted[index - 1]), false);
             if let Some(gap) = self.gap(&from, &preceding, false) {
                 return Ok(Err(Some((gap, false))));
             }
@@ -319,7 +347,7 @@ impl View<'_> {
         };
         let row = next.and_then(|i| self.sorted.get(i)).copied();
         let near = approach(Some(self.sorted[index]), !forward);
-        (near, approach(row, forward), row)
+        (near, through(row, forward), row)
     }
 
     fn gap<'a>(&'a self, from: &'a Cut, to: &Cut, forward: bool) -> Option<Cut> {
@@ -349,6 +377,10 @@ impl View<'_> {
         }
         compare(cursor, to).is_lt().then(|| cursor.clone())
     }
+}
+
+fn through(row: Option<&Presented>, forward: bool) -> Cut {
+    approach(row, if row.is_some() { !forward } else { forward })
 }
 
 fn approach(row: Option<&Presented>, forward: bool) -> Cut {

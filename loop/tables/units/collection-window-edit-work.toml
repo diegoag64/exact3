@@ -1,5 +1,5 @@
-check = "cargo test -p exact-collection --test acceptance window_candidate::window_in_run_edit_work -- --exact --ignored --nocapture"
+check = "cargo test --release -p exact-collection --test acceptance window_candidate::window_in_run_edit_work -- --exact --ignored --nocapture"
 gate = false
 package = "exact-collection"
-awaited = { reason = "A changed run currently rereads its bounded order locators while reusing the bodies.", until = "Retained order locators receive point changes and only entering positions are read.", diagnostic = "error: collection window rereads retained order locators after one edit" }
-reason = "An in-run body edit is charged as one changed row under the window law."
+paths = ["store/collection", "store/collection-api", "store/api", "store/memory", "store/sqlite"]
+reason = "The map and exclusive SQLite count point edits against four collection sizes and two key arrangements."

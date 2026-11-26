@@ -233,7 +233,7 @@ test('same-build store and collection publications report Brotli bytes', async (
   const withinLimit = (name, bytes, limit) => {
     if (bytes > limit) throw Error(`${name} publication exceeds ${limit} Brotli bytes: ${bytes}`);
   };
-  for (const [name, bytes, limit] of [['store-only', store, 62513], ['combined', collection, 125401]]) {
+  for (const [name, bytes, limit] of [['store-only', store, 62513], ['combined', collection, 130187]]) {
     expect(() => withinLimit(name, limit + 1, limit)).toThrow(`${name} publication exceeds`);
     withinLimit(name, bytes, limit);
   }

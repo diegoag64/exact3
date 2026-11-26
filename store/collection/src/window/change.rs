@@ -1,10 +1,10 @@
 use super::{Lease, View, Window};
 use crate::{
-    storage::{family_key, primary_key, PrimaryRecord},
+    storage::{family_key, primary_from_position, primary_key, PrimaryRecord},
     tickets::Tickets,
     Engine, ViewNotice, ViewObserver,
 };
-use exact_collection_api::*;
+use exact_collection_api::{ordered::Set, *};
 use exact_store_api::Store;
 use std::sync::Arc;
 
@@ -71,26 +71,23 @@ impl ViewObserver for Lease {
             Anchor::At(at) => primary_key(collection, &at.identity.key).ok(),
             _ => None,
         };
+        let entering: Set<_> = batch
+            .entries()
+            .filter_map(|(key, value)| {
+                let position = value.and(key.strip_prefix(order.as_slice()))?.get(8..)?;
+                (low.as_slice() < position && position < high.as_slice())
+                    .then(|| primary_from_position(collection, position).expect("staged position"))
+            })
+            .collect();
         for (key, value) in batch.entries() {
-            if lease.view.keys.contains(key) {
-                lease.dirty.add(key.to_vec());
+            if lease.view.keys.contains(key)
+                || entering.contains(key)
+                || lease.points.contains(key)
+                || tracked.as_deref() == Some(key)
+            {
                 lease.refresh = true;
+                lease.record(key, value, tracked.as_deref() == Some(key));
             }
-            if let Anchor::At(at) = &mut lease.demand.anchor {
-                if tracked.as_deref() == Some(key) {
-                    lease.refresh = true;
-                    if let Some(record) = value.and_then(|bytes| PrimaryRecord::decode(bytes).ok())
-                    {
-                        if record.position.order.starts_with(&lease.demand.prefix) {
-                            at.position = record.position;
-                        }
-                    }
-                }
-            }
-            lease.refresh |= key
-                .strip_prefix(order.as_slice())
-                .and_then(|key| key.get(8..))
-                .is_some_and(|pos| low.as_slice() <= pos && pos <= high.as_slice());
         }
     }
 }
@@ -107,7 +104,51 @@ fn update_tickets(lease: &mut Lease, collection: &Collection<'_>, tickets: &Tick
             != (edge.state == EdgeState::Loading)
         {
             lease.refresh = true;
+            lease.coverage = true;
         }
+    }
+}
+
+pub(super) struct Point {
+    pub position: Option<Position>,
+    pub body: Body,
+}
+
+pub(super) enum Body {
+    Deleted,
+    Ready(Vec<u8>),
+    Gather,
+}
+
+impl Lease {
+    fn record(&mut self, key: &[u8], value: Option<&[u8]>, tracked: bool) {
+        let mut position = None;
+        if let Some(old) = self.points.remove(key) {
+            if let Body::Ready(bytes) = old.body {
+                self.point_bytes -= bytes.len();
+            }
+            position = old.position;
+        }
+        if let Some(bytes) = value {
+            let record = PrimaryRecord::decode(bytes).expect("staged primary");
+            if record.position.order.starts_with(&self.demand.prefix) {
+                position = Some(record.position);
+            }
+        }
+        if tracked {
+            if let (Anchor::At(anchor), Some(position)) = (&mut self.demand.anchor, &position) {
+                anchor.position.clone_from(position);
+            }
+        }
+        let body = match value {
+            None => Body::Deleted,
+            Some(bytes) if self.point_bytes + bytes.len() <= super::run::BYTE_CAP => {
+                self.point_bytes += bytes.len();
+                Body::Ready(bytes.to_vec())
+            }
+            Some(_) => Body::Gather,
+        };
+        self.points.insert(key.to_vec(), Point { position, body });
     }
 }
 
@@ -124,8 +165,11 @@ pub(super) fn diff(old: &View, next: &View) -> Edits {
         }
     }
     for (pos, row) in next.rows.iter() {
-        if let Some(i) = working.iter().position(|(_, old)| old.key == row.key) {
-            if working[i].1.value.at != row.value.at {
+        if let Some(old_position) = old.keys.get(&row.key) {
+            if old.rows[old_position].value.at != row.value.at {
+                let i = working
+                    .binary_search_by(|(other, _)| other.cmp(&old_position))
+                    .expect("retained position");
                 let (_, old) = working.remove(i);
                 let to = working.partition_point(|(other, _)| other < &pos);
                 working.insert(to, (pos, old));

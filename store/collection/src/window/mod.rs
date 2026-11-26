@@ -7,7 +7,7 @@ mod run;
 use self::read::Reader;
 pub use self::run::View;
 use crate::{Engine, ViewObserver};
-use exact_collection_api::ordered::Set;
+use exact_collection_api::ordered::Map;
 use exact_collection_api::*;
 use exact_store_api::Store;
 use std::any::Any;
@@ -42,7 +42,8 @@ struct Lease {
     flight: Option<(u64, u64, Option<u64>)>,
     revision: u64,
     head: Option<u64>,
-    dirty: Set<Vec<u8>>,
+    points: Map<Vec<u8>, change::Point>,
+    point_bytes: usize,
     refresh: bool,
     coverage: bool,
 }
@@ -65,7 +66,7 @@ impl<S: Store> Engine<'_, S> {
             .serial
             .checked_add(1)
             .ok_or(Refusal::Exhausted)?;
-        let (view, selection) = self.prepare_view(&demand, None, false)?;
+        let (view, selection) = self.prepare_view(&demand, None, false, false)?;
         let mut lease = Lease {
             grant,
             id,
@@ -77,7 +78,8 @@ impl<S: Store> Engine<'_, S> {
             flight: None,
             revision: 0,
             head: None,
-            dirty: Set::new(),
+            points: Map::new(),
+            point_bytes: 0,
             refresh: false,
             coverage: false,
         };
@@ -93,11 +95,29 @@ impl<S: Store> Engine<'_, S> {
         let prior = self.lease(lease)?;
         let reader = Reader::new(self, &demand)?;
         let selection = (demand.collection, reader.keys.prefix.clone());
-        if prior.selection == selection {
-            if let (Anchor::At(new), Anchor::At(old)) = (&mut demand.anchor, &prior.demand.anchor) {
-                if new.identity == old.identity {
-                    new.position.clone_from(&old.position);
-                }
+        let key = match &demand.anchor {
+            Anchor::At(at) if prior.selection == selection => Some(crate::storage::primary_key(
+                reader.collection,
+                &at.identity.key,
+            )?),
+            _ => None,
+        };
+        if let (Anchor::At(new), Some(key)) = (&mut demand.anchor, key) {
+            let position = prior
+                .points
+                .get(&key)
+                .and_then(|point| point.position.as_ref())
+                .or_else(|| match &prior.demand.anchor {
+                    Anchor::At(old) if old.identity == new.identity => Some(&old.position),
+                    _ => prior
+                        .view
+                        .keys
+                        .get(&key)
+                        .and_then(|pos| prior.view.rows.get(pos))
+                        .map(|row| &row.value.at.position),
+                });
+            if let Some(position) = position {
+                new.position.clone_from(position);
             }
         }
         if prior.demand == demand {
@@ -121,12 +141,17 @@ impl<S: Store> Engine<'_, S> {
             lease.generation = generation;
             return Ok(None);
         }
-        let (view, selection) = self.prepare_view(&demand, Some(prior), !prior.refresh)?;
+        let (view, selection) = self.prepare_view(&demand, Some(prior), !prior.refresh, false)?;
         let lease = self.window.active_mut();
         lease.demand = demand;
         lease.generation = generation;
         lease.settle(view, selection, true)?;
         lease.issue(None).map(Some)
+    }
+
+    /// Reads the accepted demand generation while frame credit is spent.
+    pub fn demand_generation(&self, lease: u64) -> Result<u64, Refusal> {
+        Ok(self.lease(lease)?.generation)
     }
 
     /// Reads the last accepted run without accessing the byte store.
@@ -146,7 +171,7 @@ impl<S: Store> Engine<'_, S> {
         if active.flight.is_some() || !active.refresh {
             return Ok(None);
         }
-        let (view, selection) = self.prepare_view(&active.demand, Some(active), false)?;
+        let (view, selection) = self.prepare_view(&active.demand, Some(active), false, true)?;
         let active = self.window.active_mut();
         let changed = active.settle(view, selection, false)?;
         changed.then(|| active.issue(None)).transpose()
@@ -166,7 +191,14 @@ impl<S: Store> Engine<'_, S> {
         }
         let repair = !accepted && base != prior_base;
         let pending = (active.refresh || superseded || repair)
-            .then(|| self.prepare_view(&active.demand, Some(active), superseded && !active.refresh))
+            .then(|| {
+                self.prepare_view(
+                    &active.demand,
+                    Some(active),
+                    superseded && !active.refresh,
+                    !superseded,
+                )
+            })
             .transpose()?;
         let active = self.window.active_mut();
         active.flight = None;
@@ -189,6 +221,7 @@ impl<S: Store> Engine<'_, S> {
         demand: &Demand,
         lease: Option<&Lease>,
         reuse: bool,
+        stationary: bool,
     ) -> Result<(View, (CollectionId, Vec<u8>)), Refusal> {
         let reader = Reader::new(self, demand)?;
         let selection = (demand.collection, reader.keys.prefix.clone());
@@ -202,14 +235,7 @@ impl<S: Store> Engine<'_, S> {
         let head = prior
             .and_then(|lease| lease.head)
             .map_or_else(|| self.head(reader.source), Ok)?;
-        let view = self.fence(run::read(
-            &reader,
-            demand,
-            prior.map(|lease| &lease.view),
-            prior.map(|lease| &lease.dirty),
-            prior.is_some_and(|lease| lease.coverage),
-            head,
-        ))?;
+        let view = self.fence(run::read(&reader, demand, prior, stationary, head))?;
         Ok((view, selection))
     }
 
@@ -249,7 +275,8 @@ impl Lease {
             self.head = None;
         }
         self.selection = selection;
-        self.dirty.clear();
+        self.points.clear();
+        self.point_bytes = 0;
         self.refresh = false;
         self.coverage = false;
         self.remember();

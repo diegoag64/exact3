@@ -1,3 +1,6 @@
+#[path = "window_schedules.rs"]
+mod schedules;
+
 use crate::{
     consumer::{Answer, Consumer},
     counted::Counted,
@@ -335,16 +338,20 @@ fn mark(span: Span, coverage: Coverage) -> Delta {
 
 #[test]
 fn window_work_short() {
-    work_sizes([1_000, 8_000]);
+    for size in [1_000, 8_000] {
+        let directories = Directories::default();
+        let store = directories.open(Path::new("window-work"), 1).unwrap();
+        check_work(store, size, "sequential", 1, WorkSeed::None).unwrap();
+    }
 }
 
 #[test]
 #[ignore = "large retained window controls"]
 fn window_work_large() {
-    work_sizes([64_000, 512_000]);
+    work_sizes([1_000, 8_000, 64_000, 512_000]);
 }
 
-fn work_sizes(sizes: [u32; 2]) {
+fn work_sizes(sizes: [u32; 4]) {
     for size in sizes {
         for (distribution, multiplier) in [("sequential", 1), ("scattered", 7919)] {
             let directories = Directories::default();
@@ -574,6 +581,7 @@ fn check_work<S: Store>(
     );
     present_work(&mut engine, &mut consumer, &jump, receipt);
     let counts = engine.store().take();
+    assert_eq!(counts.seeks, 0, "a body edit read the store");
     println!(
         "{n} {distribution} {} in-run update e=1 g=0 {}/{} {bytes} bytes",
         std::any::type_name::<S>(),
@@ -911,6 +919,77 @@ fn window_refusal_keeps_interest_and_base() {
 }
 
 #[test]
+fn window_demand_generation_exposes_deferred_supersession() {
+    let memory = Directories::default();
+    let store = memory.open(Path::new("window-generation"), 1).unwrap();
+    let mut trace = Trace::new(store);
+    trace.apply(std::iter::once(mark(all(), Coverage::Loaded)).chain((0..200).map(put)));
+    let start = demand(Anchor::Start);
+    let first = trace.open(&start);
+    let lease = first.lease;
+    trace.present(&start, first);
+
+    let end = demand(Anchor::End);
+    let outstanding = trace.move_to(&end).unwrap();
+    assert_eq!(
+        trace.engine.demand_generation(lease).unwrap(),
+        outstanding.generation
+    );
+    assert_eq!(trace.move_to(&end), None);
+    assert_eq!(
+        trace.engine.demand_generation(lease).unwrap(),
+        outstanding.generation
+    );
+    let mut wrong = end.clone();
+    wrong.velocity_rows_per_second = f64::INFINITY;
+    assert_eq!(
+        trace.engine.move_to(lease, wrong),
+        Err(Refusal::WrongNumber)
+    );
+    assert_eq!(
+        trace.engine.demand_generation(lease).unwrap(),
+        outstanding.generation
+    );
+    assert_eq!(trace.move_to(&start), None);
+    let generation = trace.engine.demand_generation(lease).unwrap();
+    assert_eq!(generation, outstanding.generation + 1);
+    let base = trace.consumer.base();
+    let mut seeded = trace.consumer.clone();
+    seeded
+        .apply(
+            outstanding.clone(),
+            (0, lease, outstanding.generation),
+            &end,
+            outstanding.next,
+        )
+        .expect("the seed uses the obsolete generation");
+    assert_ne!(
+        seeded.base(),
+        base,
+        "the obsolete number admits the superseded receipt"
+    );
+    refused(
+        trace.consumer.apply(
+            outstanding.clone(),
+            (0, lease, generation),
+            &end,
+            outstanding.next,
+        ),
+        "receipt is superseded",
+    );
+    assert_eq!(trace.consumer.base(), base);
+    let fresh = trace.engine.return_credit(lease, base).unwrap().unwrap();
+    assert_eq!(fresh.generation, generation);
+    trace.present(&start, fresh);
+    assert_eq!(trace.engine.demand_generation(lease).unwrap(), generation);
+    trace.engine.close(lease).unwrap();
+    assert_eq!(
+        trace.engine.demand_generation(lease),
+        Err(Refusal::LostAuthority)
+    );
+}
+
+#[test]
 fn window_filling_keeps_the_usable_run() {
     let memory = Directories::default();
     let store = memory.open(Path::new("window-filling"), 1).unwrap();
@@ -975,21 +1054,306 @@ fn window_receipt_bytes() {
 }
 
 #[test]
-#[ignore = "the retained-locator law awaits incremental extension"]
+#[ignore = "four sizes on map and exclusive SQLite"]
 fn window_in_run_edit_work() {
+    edit_work_sizes([1_000, 8_000, 64_000, 512_000]);
+}
+
+fn edit_work_sizes(sizes: impl IntoIterator<Item = u32>) {
+    for n in sizes {
+        for (arrangement, multiplier) in [("sequential", 1), ("scattered", 7919)] {
+            let memory = Directories::default();
+            let store = memory.open(Path::new("edit-work"), 1).unwrap();
+            edit_work(store, n, arrangement, multiplier, false);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let dir = tempfile::tempdir().unwrap();
+                let store =
+                    exact_store_sqlite::SqliteDirectory::open_exclusive(dir.path(), 1).unwrap();
+                edit_work(store, n, arrangement, multiplier, false);
+            }
+        }
+    }
+}
+
+#[test]
+fn seeded_window_point_work() {
     let memory = Directories::default();
-    let store = memory.open(Path::new("window-edit-work"), 1).unwrap();
-    let mut trace = Trace::new(store);
-    trace.apply(std::iter::once(mark(all(), Coverage::Loaded)).chain((0..350).map(put)));
-    let ready = demand(Anchor::Start);
-    let receipt = trace.open(&ready);
-    trace.present(&ready, receipt);
-    let mut edited = row(25);
-    edited.fields[4] = Value::Text("edit".into());
-    trace.apply([delta(DeltaEdit::Put(edited))]);
-    trace.engine.store().take();
-    let receipt = trace.take().unwrap();
-    trace.present(&ready, receipt);
-    let counts = trace.engine.store().take();
-    assert!(check_count(counts, 1, 0).is_ok(), "error: collection window rereads retained order locators after one edit ({} seeks, {} entries)", counts.seeks, counts.returned);
+    let store = memory.open(Path::new("point-work-seeds"), 1).unwrap();
+    edit_work(store, 1_000, "sequential", 1, true);
+}
+
+fn edit_work<S: Store>(store: S, n: u32, arrangement: &str, multiplier: u32, seeded: bool) {
+    use std::time::Instant;
+    let mut engine = Engine::new(&SCHEMA, Counted::new(store)).unwrap();
+    let mut seq = 1;
+    let row = |i| work_row(i, n, multiplier);
+    let mut submit = |engine: &mut Engine<'_, Counted<S>>, deltas| {
+        let input = batch(seq, deltas);
+        let reply = engine.source_grant(0).apply(&input);
+        assert!(matches!(reply, ApplyReply::Accepted(_)), "{reply:?}");
+        seq += 1;
+    };
+    submit(&mut engine, vec![mark(all(), Coverage::Loaded)]);
+    for start in (0..n).step_by(2_000) {
+        submit(
+            &mut engine,
+            (start..n.min(start + 2_000))
+                .map(|i| delta(DeltaEdit::Put(row(i))))
+                .collect(),
+        );
+    }
+    let middle = n / 2;
+    let put = |row| delta(DeltaEdit::Put(row));
+    let move_row = |i, to| {
+        let mut row = row(i);
+        row.fields[2] = Value::Number(to);
+        put(row)
+    };
+    let edit = |i| {
+        let mut row = row(i);
+        row.fields[4] = Value::Text("new body".into());
+        put(row)
+    };
+    let center = demand(Anchor::At(at_row(row(middle))));
+    let mut end = demand(Anchor::End);
+    end.velocity_rows_per_second = -500.0;
+    for (name, demand, deltas, e, enters) in [
+        ("body", &center, vec![edit(middle + 10)], 1, false),
+        (
+            "insert",
+            &center,
+            vec![put(message("new", f64::from(middle) + 5.5))],
+            2,
+            false,
+        ),
+        (
+            "remove",
+            &center,
+            vec![delta(DeltaEdit::Remove(
+                at_row(row(middle + 20)).identity.key,
+            ))],
+            2,
+            true,
+        ),
+        (
+            "move within",
+            &center,
+            vec![move_row(middle + 30, f64::from(middle) + 3.5)],
+            1,
+            false,
+        ),
+        (
+            "move out",
+            &center,
+            vec![move_row(middle + 40, f64::from(n) - 0.5)],
+            2,
+            true,
+        ),
+        (
+            "move in",
+            &center,
+            vec![move_row(4, f64::from(middle) + 6.5)],
+            2,
+            false,
+        ),
+        (
+            "16 bodies",
+            &center,
+            (middle + 50..middle + 66).map(edit).collect(),
+            16,
+            false,
+        ),
+        (
+            "end arrival",
+            &end,
+            vec![put(message("tail", f64::from(n)))],
+            2,
+            false,
+        ),
+    ] {
+        let mut consumer = Consumer::default();
+        let initial = engine.open(demand.clone()).unwrap();
+        let lease = initial.lease;
+        present_work(&mut engine, &mut consumer, demand, initial);
+        let base = consumer.clone();
+        let prior = &base.answer().unwrap().rows;
+        engine.store().take();
+        let start = Instant::now();
+        submit(&mut engine, deltas);
+        let receipt = engine.take_receipt(lease).unwrap().unwrap();
+        let bytes = encode(&SCHEMA, &receipt).unwrap().len();
+        present_work(&mut engine, &mut consumer, demand, receipt.clone());
+        let elapsed = start.elapsed();
+        let counts = engine.store().delivery_reads();
+        engine.store().take();
+        println!(
+            "{n} {arrangement} {} {name} e={e} g=0 {}/{} {:?}, {bytes} bytes",
+            std::any::type_name::<S>(),
+            counts.seeks,
+            counts.returned,
+            elapsed
+        );
+        engine.close(lease).unwrap();
+        let cold = engine.open(demand.clone()).unwrap();
+        let expected = answer(demand, cold.clone());
+        engine.close(cold.lease).unwrap();
+        check_point_work(
+            name,
+            counts,
+            e,
+            enters,
+            prior,
+            &expected,
+            consumer.answer().unwrap(),
+            &receipt,
+            bytes,
+        )
+        .unwrap();
+        if seeded {
+            seed_point_work(&engine, demand, name, e, enters, base, &expected, receipt);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn seed_point_work<S: Store>(
+    engine: &Engine<'_, Counted<S>>,
+    demand: &Demand,
+    name: &str,
+    e: usize,
+    enters: bool,
+    base: Consumer,
+    expected: &Answer,
+    mut receipt: Receipt,
+) {
+    use exact_collection::storage::{order_key, primary_key};
+    use exact_store_api::{Bound, Range};
+    let collection = SCHEMA.collection(MESSAGES).unwrap();
+    let prior = &base.answer().unwrap().rows;
+    let unchanged = prior[0].clone();
+    engine.store().take();
+    let Changes::Edit(edits) = &mut receipt.changes else {
+        unreachable!()
+    };
+    let why = match name {
+        "body" => {
+            let first = order_key(collection, &prior[0].at.position, 0).unwrap();
+            let last = order_key(collection, &prior.last().unwrap().at.position, 0).unwrap();
+            engine
+                .store()
+                .range(
+                    Range {
+                        lo: Bound::Included(&first),
+                        hi: Bound::Included(&last),
+                        reverse: false,
+                        limit: prior.len(),
+                    },
+                    &mut |_, _| true,
+                )
+                .unwrap();
+            assert_eq!(engine.store().counts().order_reads, prior.len());
+            "body edit read the store"
+        }
+        "insert" => {
+            let key = primary_key(collection, &unchanged.at.identity.key).unwrap();
+            assert!(engine.store().get(&key).unwrap().is_some());
+            "insert refetched a retained body"
+        }
+        "remove" => {
+            let before = edits.len();
+            edits.retain(|edit| !matches!(edit, Edit::Insert(_)));
+            assert_eq!(edits.len() + 1, before);
+            "remove left the run short without reading an entering position"
+        }
+        "move within" => {
+            edits.push(Edit::Delete(Delete {
+                index: 0,
+                identity: unchanged.at.identity.clone(),
+            }));
+            edits.push(Edit::Insert(Insert {
+                index: 0,
+                row: unchanged,
+            }));
+            "move deleted an unchanged neighbour"
+        }
+        _ => return,
+    };
+    let mut actual = base.clone();
+    actual
+        .apply(
+            roundtrip(&receipt),
+            (0, receipt.lease, receipt.generation),
+            demand,
+            receipt.next,
+        )
+        .unwrap();
+    if name == "remove" {
+        assert_eq!(actual.answer().unwrap().rows.len() + 1, expected.rows.len());
+    }
+    refused(
+        check_point_work(
+            name,
+            engine.store().take(),
+            e,
+            enters,
+            prior,
+            expected,
+            actual.answer().unwrap(),
+            &receipt,
+            bytes_for(&receipt),
+        ),
+        why,
+    );
+}
+
+fn bytes_for(receipt: &Receipt) -> usize {
+    encode(&SCHEMA, receipt).unwrap().len()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_point_work(
+    name: &str,
+    counts: crate::counted::Counts,
+    e: usize,
+    enters: bool,
+    prior: &Run,
+    expected: &Answer,
+    actual: &Answer,
+    receipt: &Receipt,
+    bytes: usize,
+) -> Result<(), &'static str> {
+    if matches!(name, "body" | "16 bodies") && counts.seeks != 0 {
+        return Err("body edit read the store");
+    }
+    if counts.primary_seeks > usize::from(enters) {
+        return Err("insert refetched a retained body");
+    }
+    if actual != expected || (enters && counts.order_reads == 0) {
+        return Err("remove left the run short without reading an entering position");
+    }
+    let Changes::Edit(edits) = &receipt.changes else {
+        return Err("point commit reset its base");
+    };
+    for edit in edits {
+        if let Edit::Delete(Delete { identity, .. }) = edit {
+            if expected.rows.iter().any(|r| &r.at.identity == identity) {
+                return Err("move deleted an unchanged neighbour");
+            }
+        }
+    }
+    check_count(counts, e, 0)?;
+    check_edit_count(receipt, e);
+    let largest = prior
+        .iter()
+        .chain(&expected.rows)
+        .map(|row| {
+            let mut data = Vec::new();
+            row.write(&mut data).unwrap();
+            data.len()
+        })
+        .max()
+        .unwrap();
+    assert!(bytes <= 128 + 8 * largest + 2 * e * (largest + 32));
+    Ok(())
 }

@@ -1,8 +1,13 @@
-use super::run::{end, Held, Rows};
+use super::{
+    change::Body,
+    run::{end, Held, Rows},
+    Lease,
+};
 use crate::{
     coverage::{at_encoded, cut_prefix, split_version, SpanKeys},
     storage::{
         decode_cut, order_prefix, primary_from_position, primary_key, read_primary, visit_order,
+        PrimaryRecord,
     },
     store_refusal, Engine,
 };
@@ -22,6 +27,7 @@ pub(super) struct Reader<'a, 'schema, S> {
 pub(super) struct Side {
     pub positions: Vec<(Vec<u8>, u64)>,
     pub stop: Option<Edge>,
+    pub target: Option<usize>,
 }
 
 type LocatedRow = (Vec<u8>, Arc<Held>);
@@ -117,7 +123,11 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
             }
             at = next;
         }
-        Ok(Side { positions, stop })
+        Ok(Side {
+            positions,
+            stop,
+            target: None,
+        })
     }
 
     fn next_cut(&self, at: &[u8], boundary: &[u8], forward: bool) -> Result<Vec<u8>, Refusal> {
@@ -182,6 +192,58 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
             },
             cut: decode_cut(self.collection, self.prefix, at)?,
         })
+    }
+
+    pub fn patch(&self, lease: &Lease) -> Result<Rows, Refusal> {
+        let mut held = lease.view.rows.as_ref().clone();
+        for (key, _) in lease.points.iter() {
+            if let Some(position) = lease.view.keys.get(key) {
+                held.remove(position);
+            }
+        }
+        let missing: Vec<_> = lease
+            .points
+            .iter()
+            .filter_map(|(key, point)| matches!(point.body, Body::Gather).then_some(key.as_slice()))
+            .collect();
+        let mut fetched = if missing.is_empty() {
+            Vec::new()
+        } else {
+            self.engine
+                .store
+                .get_many(&missing)
+                .map_err(store_refusal)?
+        }
+        .into_iter();
+        let low = self.cut(&lease.view.low.cut)?;
+        let high = self.cut(&lease.view.high.cut)?;
+        for (key, point) in lease.points.iter() {
+            let record = match &point.body {
+                Body::Deleted => continue,
+                Body::Ready(bytes) => {
+                    PrimaryRecord::decode(bytes).map_err(|_| Refusal::DamagedStore)?
+                }
+                Body::Gather => read_primary(
+                    self.collection,
+                    key,
+                    fetched.next().ok_or(Refusal::DamagedStore)?,
+                )?
+                .ok_or(Refusal::DamagedStore)?,
+            };
+            if record.position.order.starts_with(self.prefix) {
+                let position = self.position(&record.position)?;
+                if low < position && position < high {
+                    held.insert(position, Arc::new(Held::new(key.clone(), record)?));
+                }
+            }
+        }
+        Ok(held)
+    }
+
+    pub fn cut(&self, cut: &Cut) -> Result<Vec<u8>, Refusal> {
+        self.collection
+            .cut_key(self.prefix, cut)
+            .map_err(|_| Refusal::WrongKey)
     }
 
     pub fn gather(

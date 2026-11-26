@@ -1,12 +1,15 @@
-use super::read::{Reader, Side};
+use super::{
+    read::{Reader, Side},
+    Lease,
+};
 use crate::storage::PrimaryRecord;
-use exact_collection_api::ordered::{Map, Set};
+use exact_collection_api::ordered::Map;
 use exact_collection_api::*;
 use exact_store_api::Store;
-use std::sync::Arc;
+use std::{ops::Bound, sync::Arc};
 
 const ROW_CAP: usize = 256;
-const BYTE_CAP: usize = 4 * 1024 * 1024;
+pub(super) const BYTE_CAP: usize = 4 * 1024 * 1024;
 const LEAD: usize = 128;
 const REFILL_AT: usize = 64;
 
@@ -47,8 +50,9 @@ pub struct View {
     pub low: Edge,
     pub high: Edge,
     forward: bool,
+    limited: bool,
     pub(super) rows: Arc<Rows>,
-    pub(super) keys: Arc<Set<Vec<u8>>>,
+    pub(super) keys: Arc<Map<Vec<u8>, Vec<u8>>>,
 }
 
 impl View {
@@ -93,6 +97,7 @@ impl View {
         }
         Some(Self {
             anchor: Some(held.value.at.clone()),
+            limited: true,
             ..self.clone()
         })
     }
@@ -103,33 +108,42 @@ type Slot = (Vec<u8>, u64);
 pub(super) fn read(
     reader: &Reader<'_, '_, impl Store>,
     demand: &Demand,
-    prior: Option<&View>,
-    dirty: Option<&Set<Vec<u8>>>,
-    coverage_changed: bool,
+    lease: Option<&Lease>,
+    stationary: bool,
     head: u64,
 ) -> Result<View, Refusal> {
     let forward = demand.velocity_rows_per_second >= 0.0;
-    let mut held = prior.map_or_else(Rows::new, |run| run.rows.as_ref().clone());
-    held.retain(|_, row| dirty.is_none_or(|dirty| !dirty.contains(&row.key)));
-    let center = match &demand.anchor {
-        Anchor::Start => seek(reader, reader.keys.lo.clone(), true, false)?,
-        Anchor::End => seek(reader, reader.keys.hi.clone(), false, false)?,
-        Anchor::At(at) => {
-            let local = (!coverage_changed)
-                .then(|| {
-                    held.iter()
-                        .find(|(_, row)| row.value.at.identity == at.identity)
-                })
-                .flatten();
-            if let Some((pos, row)) = local {
-                Ok((pos.clone(), row.generation))
-            } else if let Some((pos, row)) = reader.locate(at)? {
-                let generation = row.generation;
-                held.insert(pos.clone(), row);
-                Ok((pos, generation))
-            } else {
-                let cut = near(&reader.position(&at.position)?, false);
-                seek(reader, cut, true, true)?
+    let mut held = lease.map_or_else(|| Ok(Rows::new()), |lease| reader.patch(lease))?;
+    let cached = lease
+        .filter(|lease| stationary && !lease.coverage)
+        .map(|lease| &lease.view);
+    let local = cached
+        .map(|view| local_anchor(reader, demand, view, &held))
+        .transpose()?
+        .flatten();
+    let use_cached = local.is_some();
+    let center = if let Some(center) = local {
+        Ok(center)
+    } else {
+        match &demand.anchor {
+            Anchor::Start => seek(reader, reader.keys.lo.clone(), true, false)?,
+            Anchor::End => seek(reader, reader.keys.hi.clone(), false, false)?,
+            Anchor::At(at) => {
+                let held_anchor = held
+                    .iter()
+                    .find(|(_, row)| row.value.at.identity == at.identity)
+                    .filter(|_| lease.is_some_and(|lease| !lease.coverage))
+                    .map(|(pos, row)| (pos.clone(), row.generation));
+                if let Some(anchor) = held_anchor {
+                    Ok(anchor)
+                } else if let Some((pos, row)) = reader.locate(at)? {
+                    let generation = row.generation;
+                    held.insert(pos.clone(), row);
+                    Ok((pos, generation))
+                } else {
+                    let cut = near(&reader.position(&at.position)?, false);
+                    seek(reader, cut, true, true)?
+                }
             }
         }
     };
@@ -142,6 +156,7 @@ pub(super) fn read(
                 low: gap.clone().unwrap_or_else(|| end(false)),
                 high: gap.unwrap_or_else(|| end(true)),
                 forward,
+                limited: false,
                 rows: Arc::default(),
                 keys: Arc::default(),
             })
@@ -158,11 +173,11 @@ pub(super) fn read(
         } else {
             visible_cap
         };
-        reader.scan(
-            near(&center.0, forward_side),
-            forward_side,
-            amount.saturating_add(extra).min(ROW_CAP) + 1,
-        )
+        let target = amount.saturating_add(extra).min(ROW_CAP);
+        if let Some(view) = cached.filter(|_| use_cached) {
+            return extend(reader, view, &held, &center.0, forward_side, amount, target);
+        }
+        reader.scan(near(&center.0, forward_side), forward_side, target + 1)
     };
     let sides = [side(false, amounts[0])?, side(true, amounts[1])?];
     let visible = [0, 1].map(|i| amounts[i].min(sides[i].positions.len()));
@@ -172,8 +187,10 @@ pub(super) fn read(
         } else {
             visible.iter().sum::<usize>() + 1
         };
-        visible[side]
-            .saturating_add(extra)
+        sides[side]
+            .target
+            .unwrap_or_else(|| visible[side].saturating_add(extra))
+            .max(visible[side])
             .min(sides[side].positions.len())
             .min(ROW_CAP.max(visible[side]))
     });
@@ -206,16 +223,105 @@ pub(super) fn read(
             bodies.remove(&pos.0).ok_or(Refusal::DamagedStore)?,
         );
     }
-    let keys = rows.values().map(|held| held.key.clone()).collect();
+    let keys = rows
+        .iter()
+        .map(|(position, held)| (held.key.clone(), position.clone()))
+        .collect();
     Ok(View {
         head,
         anchor: Some(origin.0),
         low,
         high,
         forward,
+        limited: count != lengths || cached.is_some_and(|view| use_cached && view.limited),
         rows: Arc::new(rows),
         keys: Arc::new(keys),
     })
+}
+
+fn local_anchor(
+    reader: &Reader<'_, '_, impl Store>,
+    demand: &Demand,
+    view: &View,
+    rows: &Rows,
+) -> Result<Option<Slot>, Refusal> {
+    let found = match &demand.anchor {
+        Anchor::Start if view.low.state == EdgeState::End => rows.iter().next(),
+        Anchor::End if view.high.state == EdgeState::End => rows.iter().next_back(),
+        Anchor::At(at) => {
+            let cut = reader.position(&at.position)?;
+            if reader.cut(&view.low.cut)? >= cut || cut >= reader.cut(&view.high.cut)? {
+                return Ok(None);
+            }
+            rows.iter()
+                .find(|(_, row)| row.value.at.identity == at.identity)
+                .or_else(|| rows.range((Bound::Included(&cut), Bound::Unbounded)).next())
+                .or_else(|| {
+                    (view.high.state == EdgeState::End)
+                        .then(|| rows.iter().next_back())
+                        .flatten()
+                })
+        }
+        _ => None,
+    };
+    Ok(found.map(|(position, row)| (position.clone(), row.generation)))
+}
+
+fn extend(
+    reader: &Reader<'_, '_, impl Store>,
+    view: &View,
+    rows: &Rows,
+    center: &[u8],
+    forward: bool,
+    visible: usize,
+    mut target: usize,
+) -> Result<Side, Refusal> {
+    let edge = if forward { &view.high } else { &view.low };
+    let open = matches!(edge.state, EdgeState::Loaded | EdgeState::Filling);
+    let retained = if open && view.limited {
+        let old = view.anchor.as_ref().ok_or(Refusal::DamagedStore)?;
+        let position = reader.position(&old.position)?;
+        let retained = view.rows.range(side_bounds(&position, forward)).count();
+        target = retained.max(visible.min(ROW_CAP));
+        Some(target)
+    } else {
+        None
+    };
+    let range = rows.range(side_bounds(center, forward));
+    let mut range = range;
+    let mut positions: Vec<_> = std::iter::from_fn(|| {
+        if forward {
+            range.next()
+        } else {
+            range.next_back()
+        }
+    })
+    .take(target + 1)
+    .map(|(pos, row)| (pos.clone(), row.generation))
+    .collect();
+    let mut stop = (!open).then(|| edge.clone());
+    if open && positions.len() < target {
+        let next = reader.scan(
+            reader.cut(&edge.cut)?,
+            forward,
+            target + 1 - positions.len(),
+        )?;
+        positions.extend(next.positions);
+        stop = next.stop;
+    }
+    Ok(Side {
+        positions,
+        stop,
+        target: retained,
+    })
+}
+
+fn side_bounds(at: &[u8], forward: bool) -> (Bound<&[u8]>, Bound<&[u8]>) {
+    if forward {
+        (Bound::Excluded(at), Bound::Unbounded)
+    } else {
+        (Bound::Unbounded, Bound::Excluded(at))
+    }
 }
 
 fn near(position: &[u8], forward: bool) -> Vec<u8> {

@@ -344,3 +344,51 @@ pub fn tied() -> (ReferenceFixture, Demand) {
 }
 
 type ReferenceFixture = crate::reference::Reference<'static>;
+
+#[derive(Debug)]
+pub enum WindowStep {
+    Demand(u32),
+    Reverse,
+    Body(u32),
+    Insert(u32),
+    Remove(u32),
+    Relocate(u32),
+    DropAnchor,
+    Mark(u32, Coverage),
+    Capture(u32),
+    LatePage,
+    Cancel,
+    Reclaim,
+    Take,
+    Credit,
+    Reopen(u32),
+}
+
+pub fn window_steps(seed: u64, count: usize) -> impl Iterator<Item = WindowStep> {
+    let mut state = seed.wrapping_add(1).wrapping_mul(0x9e3779b97f4a7c15);
+    (0..count).map(move |_| {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        let bits = state.wrapping_mul(0x2545f4914f6cdd1d);
+        let pick = (bits >> 32) as u32;
+        match bits % 32 {
+            0..=7 => WindowStep::Demand(pick),
+            8 => WindowStep::Reverse,
+            9..=11 => WindowStep::Body(pick),
+            12..=13 => WindowStep::Insert(pick),
+            14 => WindowStep::Remove(pick),
+            15..=16 => WindowStep::Relocate(pick),
+            17 => WindowStep::DropAnchor,
+            18 => WindowStep::Mark(pick, Coverage::Hole),
+            19 => WindowStep::Mark(pick, Coverage::Loaded),
+            20 => WindowStep::Capture(pick),
+            21 => WindowStep::LatePage,
+            22 => WindowStep::Cancel,
+            23 => WindowStep::Reclaim,
+            24..=26 => WindowStep::Take,
+            27..=30 => WindowStep::Credit,
+            _ => WindowStep::Reopen(pick),
+        }
+    })
+}
