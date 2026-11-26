@@ -8,6 +8,7 @@ pub use exact_model::{CapabilityInfo, Source, Ticket, Verdict};
 pub use exact_scene::text::{Measurement, StyledPlatform};
 pub use exact_scene::{Acknowledgement, Metrics, Observation, Revision};
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU64;
 /// Viewport and body font size, in points.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Viewport {
@@ -80,13 +81,51 @@ pub enum Event {
     },
 }
 /// Milliseconds on the session clock at input admission.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "f64", into = "f64")]
-pub struct Arrival(f64);
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(try_from = "ArrivalRecord", into = "ArrivalRecord")]
+pub struct Arrival {
+    // Finite readings have nonzero complemented bits, leaving room for Option's tag.
+    ingress_bits: NonZeroU64,
+    observed_ms: f64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum ArrivalRecord {
+    Ingress(f64),
+    Observed { ingress_ms: f64, observed_ms: f64 },
+}
 
 impl Arrival {
     pub fn ms(self) -> f64 {
-        self.0
+        f64::from_bits(!self.ingress_bits.get())
+    }
+
+    #[doc(hidden)]
+    pub fn observed_ms(self) -> Option<f64> {
+        (!self.observed_ms.is_nan()).then_some(self.observed_ms)
+    }
+
+    #[doc(hidden)]
+    pub fn with_observation(mut self, observed_ms: f64) -> Result<Self, &'static str> {
+        Self::try_from(observed_ms)?;
+        self.observed_ms = observed_ms;
+        Ok(self)
+    }
+}
+
+impl std::fmt::Debug for Arrival {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Arrival")
+            .field("ingress_ms", &self.ms())
+            .field("observed_ms", &self.observed_ms())
+            .finish()
+    }
+}
+
+impl PartialEq for Arrival {
+    fn eq(&self, other: &Self) -> bool {
+        self.ms() == other.ms() && self.observed_ms() == other.observed_ms()
     }
 }
 
@@ -97,9 +136,38 @@ impl TryFrom<f64> for Arrival {
 
     fn try_from(ms: f64) -> Result<Self, Self::Error> {
         if ms.is_finite() && ms >= 0. {
-            Ok(Self(ms))
+            Ok(Self {
+                ingress_bits: NonZeroU64::new(!ms.to_bits()).expect("finite arrival"),
+                observed_ms: f64::NAN,
+            })
         } else {
             Err("supply a finite reading on the session clock")
+        }
+    }
+}
+
+impl TryFrom<ArrivalRecord> for Arrival {
+    type Error = &'static str;
+
+    fn try_from(record: ArrivalRecord) -> Result<Self, Self::Error> {
+        match record {
+            ArrivalRecord::Ingress(ms) => Self::try_from(ms),
+            ArrivalRecord::Observed {
+                ingress_ms,
+                observed_ms,
+            } => Self::try_from(ingress_ms)?.with_observation(observed_ms),
+        }
+    }
+}
+
+impl From<Arrival> for ArrivalRecord {
+    fn from(arrival: Arrival) -> Self {
+        match arrival.observed_ms() {
+            Some(observed_ms) => Self::Observed {
+                ingress_ms: arrival.ms(),
+                observed_ms,
+            },
+            None => Self::Ingress(arrival.ms()),
         }
     }
 }
@@ -319,12 +387,33 @@ pub trait Engine {
     fn info(capability: &Self::Capability) -> CapabilityInfo;
     /// Queue input. A refusal leaves the queue unchanged.
     fn post(&mut self, event: Event) -> Verdict;
-    /// Run the oldest queued input as one turn; `Idle` when none waits.
+    /// Queue a worker input with its enqueue time or with no worker clock.
+    /// An engine without a separate worker receiver returns the event to its adapter.
+    #[doc(hidden)]
+    fn post_worker(&mut self, event: Event, _arrival: Option<Arrival>) -> Result<Verdict, Event> {
+        Err(event)
+    }
+    /// Run due live work within the queued head's time and the live clock, then dispatch the head.
+    /// Return `Idle` when none waits.
     fn run(&mut self) -> Verdict;
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict>;
     /// The completion door: `Accepted` commits; `Cancelled`, `Consumed`, `UnknownCapability`
     /// and `WrongSession` commit nothing.
     fn deliver(&mut self, capability: &Self::Capability, reply: Reply) -> Verdict;
+    /// Replay the admitted reply at its recorded arrival and observation.
+    #[doc(hidden)]
+    fn replay_delivery(
+        &mut self,
+        capability: &Self::Capability,
+        reply: Reply,
+        arrival: Option<Arrival>,
+    ) -> Verdict {
+        if arrival.is_some() {
+            Verdict::AppRefused
+        } else {
+            self.deliver(capability, reply)
+        }
+    }
     /// Drain released HTTP work, in order. Other protocols drain apart ([`Calls`]).
     fn take_work(&mut self) -> Vec<Work<Self::Capability>>;
     /// Drain cancellations: stop carrying these tickets.
@@ -332,6 +421,19 @@ pub trait Engine {
     /// Drain earlier input, then lay out at `viewport` for the next revision. A nonpositive or
     /// nonfinite component is `AppRefused`, with no layout and nothing published.
     fn resize(&mut self, viewport: Viewport) -> Verdict;
+    /// Resize and return the scheduling key. When replaying, supply the recorded key.
+    #[doc(hidden)]
+    fn resize_recorded(
+        &mut self,
+        viewport: Viewport,
+        recorded: Option<Arrival>,
+    ) -> (Verdict, Option<Arrival>) {
+        if recorded.is_some() {
+            (Verdict::AppRefused, None)
+        } else {
+            (self.resize(viewport), None)
+        }
+    }
     /// The host presented this revision (R13): the next change is against it. Until then
     /// `take_revision` returns nothing and changes coalesce. A revision that was not taken, or
     /// another session or generation: `OutOfOrder`, `WrongSession`, `StaleGeneration`.

@@ -60,6 +60,48 @@ enum Due {
 }
 
 impl<D: DataSource> Runner<D> {
+    /// Read the attached clock without advancing the runner.
+    #[doc(hidden)]
+    pub fn read_live_clock(&mut self) -> Option<f64> {
+        let sample = (self.clock.sample.as_mut()?)();
+        (sample.is_finite() && sample <= MAX_CLOCK_MS).then(|| sample.max(self.now_ms))
+    }
+
+    /// Keep one live observation across the commits of a posted input.
+    #[doc(hidden)]
+    pub fn begin_live_input(
+        &mut self,
+        recorded: Option<f64>,
+        ingress: Option<f64>,
+    ) -> Option<(f64, impl FnOnce(&mut Self, bool) + use<D>)> {
+        let previous = self.now_ms;
+        let replay = recorded.is_some() && !self.clock_live();
+        if let Some(recorded) = recorded {
+            self.now_ms = self.now_ms.max(recorded);
+        } else if self.clock_live() {
+            self.sample();
+        } else {
+            return None;
+        }
+        if replay {
+            self.clock.sample = Some(Box::new(|| 0.));
+        }
+        let started = std::mem::replace(&mut self.clock.started, self.now_ms);
+        let arrived = std::mem::replace(&mut self.clock.arrived, Arrival::Held);
+        let instant = std::mem::replace(&mut self.clock.instant, ingress);
+        Some((self.now_ms, move |runner: &mut Self, turned: bool| {
+            if !turned {
+                runner.now_ms = previous;
+            }
+            runner.clock.started = started;
+            runner.clock.arrived = arrived;
+            runner.clock.instant = instant;
+            if replay {
+                runner.clock.sample = None;
+            }
+        }))
+    }
+
     /// Read the earliest eligible time for [`Self::step_scheduled`].
     /// Reading the deadline leaves the clock, pending work and journal intact.
     pub fn next_scheduled_due_ms(&self) -> Option<f64> {

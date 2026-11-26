@@ -13,3 +13,5 @@ exact-engine-interim = { path = "../interim" }
 exact-engine-slice = { path = "../slice" }
 contract = { path = "../../contract/cli" }
 exact-scene = { path = "../../scene" }
+exact-runner = { path = "../../runner" }
+exact-plan = { path = "../../plan" }

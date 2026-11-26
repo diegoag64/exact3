@@ -132,6 +132,37 @@ impl<S: Answering> Interim<S> {
         reply: Reply,
         admitted: impl FnOnce(&Reply),
     ) -> Result<Verdict, Verdict> {
+        self.deliver_with_observation(capability, reply, None, admitted)
+    }
+
+    /// Replay a recorded reply with the live observation captured for that turn.
+    #[doc(hidden)]
+    pub fn replay_delivery(
+        &mut self,
+        capability: &Capability,
+        reply: Reply,
+        arrival: Option<Arrival>,
+    ) -> Verdict {
+        if arrival.is_some_and(|arrival| {
+            !S::Clock::SELECTED
+                || arrival.ms() > exact_runner::MAX_CLOCK_MS
+                || arrival
+                    .observed_ms()
+                    .is_some_and(|at| at > exact_runner::MAX_CLOCK_MS)
+        }) {
+            return Verdict::AppRefused;
+        }
+        self.deliver_with_observation(capability, reply, arrival, |_| {})
+            .unwrap_or_else(|verdict| self.record_delivery(capability.ticket, verdict, None))
+    }
+
+    fn deliver_with_observation(
+        &mut self,
+        capability: &Capability,
+        reply: Reply,
+        recorded: Option<Arrival>,
+        admitted: impl FnOnce(&Reply),
+    ) -> Result<Verdict, Verdict> {
         let ticket = capability.ticket;
         let verdict = match self.replies.as_deref() {
             Some(book) => book.admit(self.scene.session(), capability, &self.at.issued),
@@ -144,7 +175,12 @@ impl<S: Answering> Interim<S> {
             verdict => return Err(verdict),
         }
         admitted(&reply);
-        Ok(self.land_reply(ticket, reply))
+        let verdict = if S::Clock::SELECTED {
+            self.with_input_observation(recorded, |me| me.land_reply(ticket, reply))
+        } else {
+            self.land_reply(ticket, reply)
+        };
+        Ok(verdict)
     }
 
     #[inline(never)]

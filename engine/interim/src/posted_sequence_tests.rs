@@ -247,7 +247,7 @@ where
             .iter()
             .any(|entry| entry.shown.is_some() || entry.secure || entry.wake);
         let access = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            mutate(self.engine.posted())
+            mutate(&mut self.engine.posted())
         }));
         assert_eq!(access.is_err(), blocked, "I1: legacy borrow guard");
         if blocked {

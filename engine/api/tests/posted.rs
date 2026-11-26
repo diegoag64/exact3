@@ -26,6 +26,33 @@ const APP: &str = r#"component App
       button "Add" press=add testId="add"
 "#;
 
+#[test]
+fn compact_arrival_records_keep_the_scalar_and_observed_wire_forms() {
+    for ms in [0., -0., f64::MAX] {
+        let ingress = Arrival::try_from(ms).unwrap();
+        let observed = ingress.with_observation(ms).unwrap();
+        for (arrival, sample) in [(ingress, None), (observed, Some(ms))] {
+            let json = serde_json::to_string(&arrival).unwrap();
+            assert_eq!(json.starts_with('{'), sample.is_some());
+            let decoded: Arrival = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, arrival);
+            assert_eq!(decoded.ms().to_bits(), ms.to_bits());
+            assert_eq!(
+                decoded.observed_ms().map(f64::to_bits),
+                sample.map(f64::to_bits)
+            );
+        }
+    }
+    assert_eq!(
+        Arrival::try_from(0.).unwrap(),
+        Arrival::try_from(-0.).unwrap()
+    );
+    assert!(Arrival::try_from(0.)
+        .unwrap()
+        .with_observation(f64::NAN)
+        .is_err());
+}
+
 fn presented<E: Engine>(engine: &mut E) -> (u64, u32, Node) {
     engine.open("/").unwrap();
     let revision = engine.take_revision().unwrap().unwrap();
@@ -69,7 +96,7 @@ fn check<E: Engine + ShownInputs, S: CapturesShown>(
     assert_eq!(engine.run(), Verdict::Accepted);
     assert_eq!(engine.run(), Verdict::Accepted);
     assert_eq!(engine.run(), Verdict::Idle);
-    check_turns(engine, revision, generation, &press, expected);
+    check_turns(engine, Some((revision, generation)), &press, expected);
 }
 
 fn queue_pair<E: Engine + ShownInputs, S: CapturesShown>(
@@ -109,21 +136,21 @@ fn carry<S: Answering>(engine: &mut Interim<S>) {
 
 fn check_turns(
     engine: &impl Engine,
-    revision: u64,
-    generation: u32,
+    shown: Option<(u64, u32)>,
     press: &Event,
     time: [Option<f64>; 2],
 ) {
     let turns = engine.turns(1);
     assert_eq!(turns.len(), 2);
-    assert_eq!(
-        turns[0].cause,
-        Cause::Event(Event::Shown {
+    let first = shown.map_or_else(
+        || press.clone(),
+        |(revision, generation)| Event::Shown {
             revision,
             generation,
             input: Box::new(press.clone()),
-        })
+        },
     );
+    assert_eq!(turns[0].cause, Cause::Event(first));
     assert_eq!(turns[1].cause, Cause::Event(press.clone()));
     assert_eq!(
         [
@@ -212,7 +239,8 @@ where
     assert_eq!(image.run(), Verdict::Accepted);
     assert_eq!(image.run(), Verdict::Accepted);
     assert_eq!(image.run(), Verdict::Idle);
-    check_turns(&*image, revision, generation, &press, expected);
+    let core_target = (!cfg!(exact_native)).then_some((revision, generation));
+    check_turns(&*image, core_target, &press, expected);
 }
 
 #[cfg(exact_canvas_draw)]
@@ -288,7 +316,7 @@ fn clockless_core_carries_only_the_event() {
 }
 
 #[test]
-fn a_real_live_clock_is_only_read_by_dispatch() {
+fn a_real_live_clock_is_read_once_at_ingress() {
     let plan = contract::compile(APP).unwrap().encode();
     let mut core = Interim::<CapturedInputs<true, false>>::from_captured_plan::<true>(
         &plan,
@@ -302,18 +330,29 @@ fn a_real_live_clock_is_only_read_by_dispatch() {
     let origin = std::time::Instant::now();
     let reads = std::rc::Rc::new(std::cell::Cell::new(0));
     let count = reads.clone();
+    let ingress = std::rc::Rc::new(std::cell::Cell::new(0.));
+    let sample = ingress.clone();
     assert_eq!(
         core.live_clock(Box::new(move || {
             count.set(count.get() + 1);
-            origin.elapsed().as_secs_f64() * 1000.
+            let at = origin.elapsed().as_secs_f64() * 1000.;
+            sample.set(at);
+            at
         })),
         Verdict::Accepted
     );
     assert_eq!(core.post(Event::Press { node }), Verdict::Queued);
     let transfer = core.take_posted().unwrap();
     assert!(core.restore_posted(transfer).is_ok());
-    assert_eq!(reads.get(), 0);
+    assert_eq!(reads.get(), 1);
+    let admitted = ingress.get();
     assert_eq!(core.run(), Verdict::Accepted);
-    assert_eq!(reads.get(), 3);
-    assert_eq!(core.turns(1)[0].arrival.map(Arrival::ms), Some(0.));
+    assert_eq!(reads.get(), 2);
+    assert_eq!(core.turns(1)[0].arrival.map(Arrival::ms), Some(admitted));
+    let arrival = core.turns(1)[0].arrival.unwrap();
+    assert_eq!(arrival.observed_ms(), Some(ingress.get()));
+    let encoded = serde_json::to_value(arrival).unwrap();
+    assert_eq!(serde_json::from_value::<Arrival>(encoded).unwrap(), arrival);
+    let legacy: Arrival = serde_json::from_str("3.0").unwrap();
+    assert_eq!((legacy.ms(), legacy.observed_ms()), (3., None));
 }

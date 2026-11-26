@@ -145,6 +145,18 @@ impl<D: DataSource> Runner<D> {
     pub fn set_live_clock(&mut self, sample: Option<Box<dyn FnMut() -> f64>>) {
         if sample.is_none() && self.clock_live() {
             self.sample();
+        }
+        self.install_clock_sample(sample);
+    }
+
+    /// Remove a replay's sample tape after its last recorded read.
+    #[doc(hidden)]
+    pub fn finish_clock_replay(&mut self) {
+        self.install_clock_sample(None);
+    }
+
+    fn install_clock_sample(&mut self, sample: Option<Box<dyn FnMut() -> f64>>) {
+        if sample.is_none() && self.clock_live() {
             self.clock.takeover = Some(self.now_ms);
         } else if sample.is_some() {
             self.clock.takeover = None;
@@ -824,7 +836,12 @@ impl<D: DataSource> Runner<D> {
         // A polled module source whose period passed (LLP 1133.009 D10 item
         // 7): asked once, at the clock the advance landed on.
         if !stopped_on_request {
-            match self.poll() {
+            let polled = if D::selects_timer_index() && live && one {
+                self.poll_one_due(now_ms)
+            } else {
+                self.poll()
+            };
+            match polled {
                 Ok(polled) => receipts.extend(polled.into_iter().map(|receipt| Timed {
                     at_ms: self.now_ms,
                     receipt,
@@ -953,3 +970,9 @@ mod tests {
 
 #[cfg(test)]
 mod checked_schedules;
+
+impl Clock {
+    pub(super) fn change_key(&self, now: f64) -> f64 {
+        self.instant.unwrap_or(now)
+    }
+}

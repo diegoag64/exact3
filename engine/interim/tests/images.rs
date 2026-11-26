@@ -367,3 +367,68 @@ fn image_wrapper_reserves_publication_for_its_scene() {
     shown.apply(&frame).unwrap();
     assert_eq!(host.acknowledge(stamp), Verdict::Accepted);
 }
+
+#[cfg(exact_native)]
+#[test]
+fn captured_wake_reaches_the_image_engine() {
+    use exact_engine_interim::CapturedInputs;
+    use std::{cell::Cell, rc::Rc};
+
+    let plan = contract::compile(
+        "component App\n  state count = 0\n  action tick\n    count = count + 1\n  task alarm mount\n    after(5, tick)\n  view\n    column\n      image \"symbol:star\"\n      text `${count}`\n",
+    ).unwrap();
+    let mut engine = Interim::<CapturedInputs<true, true>>::from_captured_plan::<true>(
+        &plan.encode(),
+        83,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::ALL,
+    )
+    .unwrap();
+    engine.open("/").unwrap();
+    let time = Rc::new(Cell::new(0.));
+    let read = time.clone();
+    assert_eq!(
+        engine.live_clock(Box::new(move || read.get())),
+        Verdict::Accepted
+    );
+    let mut images = Imaged::new(engine, 83).unwrap();
+    let shown = images.take_revision().unwrap().unwrap().header;
+    assert_eq!(
+        images.acknowledge(Acknowledgement::new(
+            shown.session,
+            shown.revision,
+            shown.generation
+        )),
+        Verdict::Accepted
+    );
+    let before = images.engine.turns(0).len() as u64;
+    let arm = images.engine.armed_deadline().unwrap();
+    assert_eq!(arm.time.at_ms, 5.);
+    time.set(5.);
+    assert_eq!(images.engine.post_deadline(arm, 5.), Verdict::Queued);
+    let verdict = images.run();
+    let idle = images.run();
+    let deadline = images.engine.deadline().map(|due| due.at_ms);
+    let count = images.engine.state(&["count".into()]).unwrap();
+    let turns = images.engine.turns(before);
+    assert_eq!(
+        (verdict, idle, deadline, count.as_slice()),
+        (
+            Verdict::Accepted,
+            Verdict::Idle,
+            None,
+            ["1".to_string()].as_slice()
+        )
+    );
+    let [turn] = turns.as_slice() else {
+        panic!("one clock firing, got {} turns", turns.len())
+    };
+    assert_eq!(turn.verdict, Verdict::Accepted);
+    assert!(
+        matches!(&turn.cause, Cause::ClockFired(firing) if firing.step.unwrap().scheduled_ms == Some(5.))
+    );
+    assert_eq!(turn.arrival.map(Arrival::ms), Some(5.));
+    assert_eq!(images.engine.post_deadline(arm, 10.), Verdict::OwnerGone);
+    assert_eq!(images.engine.turns(before).len(), 1);
+}

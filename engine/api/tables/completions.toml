@@ -39,14 +39,14 @@ id = "q-http"
 explorer = ["generation-ticket-alias", "mutation-refetch-generation-ticket-alias", "restored-request-ticket-alias"]
 family = "Q"
 kind = "one-shot reply"
-protocol = ["exact_engine_api::Engine::deliver", "exact_engine_api::Reply::Response", "exact_engine_api::Reply::Failed"]
+protocol = ["exact_engine_api::Engine::deliver", "exact_engine_api::Engine::replay_delivery", "exact_engine_api::Reply::Response", "exact_engine_api::Reply::Failed"]
 compares = { session = true, generation = true, owner = true }
 in_turn = "exclusive borrow"
 status = "carried"
 interim = "http"
 shell = "http"
 evidence = "engine/interim/src/lib.rs: Engine::deliver; engine/shell/src/lib.rs: Engine::deliver; apple/src/drive.rs"
-scope = "HTTP success and transport failure compare the session, UI engine generation and live answer owner lease before the engine reads the reply."
+scope = "HTTP success and transport failure compare the session, UI engine generation and live answer owner lease before the engine reads the reply. Journal replay uses the same door and supplies the recorded arrival."
 finding = []
 
 [[row]]

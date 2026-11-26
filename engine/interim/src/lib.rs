@@ -11,8 +11,8 @@ pub use input::{ScrollRouterValue, Selected};
 mod posted;
 mod publication;
 mod record;
-pub use posted::PostedTransfer;
 use posted::{ArrivalStamp, InputTime, RetainedTurn, Shown, ShownStamp, Stamp};
+pub use posted::{Posted, PostedTransfer};
 pub use publication::ImagePublicationOwner;
 use publication::{PublicationClaim, Publisher};
 pub use record::{Declaration, Detail, Place};
@@ -734,6 +734,17 @@ impl<S: Answering> Interim<S> {
             .collect()
     }
 
+    fn post_worker_input(
+        &mut self,
+        event: Event,
+        arrival: Option<Arrival>,
+    ) -> Result<Verdict, Event> {
+        if !S::Clock::SELECTED {
+            return Err(event);
+        }
+        Ok(self.post_input(event, InputTime::Worker(arrival)))
+    }
+
     fn post_input(&mut self, event: Event, time: InputTime) -> Verdict {
         #[cfg(exact_native)]
         if matches!(&event, Event::Submit { .. }) {
@@ -757,7 +768,7 @@ impl<S: Answering> Interim<S> {
         input: impl FnOnce(&mut Self, Event, bool) -> Verdict,
         publisher: Publisher,
     ) -> Verdict {
-        self.run_posted_input(input, publisher)
+        self.run_posted_input::<true>(input, publisher)
             .unwrap_or(Verdict::OutOfOrder)
     }
 
@@ -765,16 +776,22 @@ impl<S: Answering> Interim<S> {
         &mut self,
         input: impl Fn(&mut Self, Event, bool) -> Verdict + Copy,
     ) -> Result<(), Verdict> {
-        while self
-            .run_posted_input(input, Publisher::Ordinary)
-            .ok_or(Verdict::OutOfOrder)?
-            != Verdict::Idle
-        {}
-        Ok(())
+        loop {
+            let queued = self.posted_len();
+            let verdict = self
+                .run_posted_input::<true>(input, Publisher::Ordinary)
+                .ok_or(Verdict::OutOfOrder)?;
+            if verdict == Verdict::Idle {
+                return Ok(());
+            }
+            if S::Clock::SELECTED && self.posted_len() == queued {
+                return Err(verdict);
+            }
+        }
     }
 
     // A blocked publisher leaves the event queued. A dispatched verdict may be a refusal.
-    fn run_posted_input(
+    fn run_posted_input<const DRIVE: bool>(
         &mut self,
         input: impl FnOnce(&mut Self, Event, bool) -> Verdict,
         publisher: Publisher,
@@ -787,19 +804,44 @@ impl<S: Answering> Interim<S> {
             )?),
             None => None,
         };
+        let dispatch = |engine: &mut Self, observation| {
+            engine.dispatch_next_posted(input, publisher, _owner, observation)
+        };
+        Some(if DRIVE && S::Clock::SELECTED {
+            self.with_due_work(dispatch)
+        } else {
+            dispatch(self, None)
+        })
+    }
+
+    #[inline(always)]
+    fn dispatch_next_posted(
+        &mut self,
+        input: impl FnOnce(&mut Self, Event, bool) -> Verdict,
+        publisher: Publisher,
+        _owner: Option<Publisher>,
+        observation: Option<f64>,
+    ) -> Verdict {
         #[cfg(exact_native)]
         let mut shown_secure = false;
         let (event, arrival) = match self.pop_posted::<true>(
+            observation,
             #[cfg(exact_native)]
             &mut shown_secure,
             #[cfg(exact_native)]
             _owner,
         ) {
             Some(Ok(event)) => event,
-            Some(Err(verdict)) => return Some(verdict),
-            None => return Some(Verdict::Idle),
+            Some(Err(verdict)) => return verdict,
+            None => return Verdict::Idle,
         };
-        Some(self.with_posted_arrival(arrival, |engine| {
+        if S::Clock::SELECTED && matches!(event, Event::Clock { .. }) {
+            let from = self.turns.len();
+            let verdict = input(self, event, false);
+            self.record_arrival_from(from, arrival);
+            return verdict;
+        }
+        self.with_posted_arrival(arrival, |engine| {
             engine.dispatch_posted(
                 event,
                 input,
@@ -807,7 +849,7 @@ impl<S: Answering> Interim<S> {
                 shown_secure,
                 publisher,
             )
-        }))
+        })
     }
 
     #[cfg_attr(exact_native, inline(never))]
@@ -1068,14 +1110,41 @@ impl<S: Answering> Interim<S> {
     }
 }
 
+macro_rules! clock_journal {
+    ($input:expr) => {
+        fn replay_delivery(
+            &mut self,
+            capability: &Capability,
+            reply: Reply,
+            arrival: Option<Arrival>,
+        ) -> Verdict {
+            Interim::replay_delivery(self.interim(), capability, reply, arrival)
+        }
+
+        fn resize_recorded(
+            &mut self,
+            viewport: Viewport,
+            recorded: Option<Arrival>,
+        ) -> (Verdict, Option<Arrival>) {
+            if let Err(blocked) = self.drain_posted($input) {
+                return (blocked, None);
+            }
+            self.interim().resize_at_recorded_key(viewport, recorded)
+        }
+    };
+}
+
 macro_rules! engine {
-    ($input:path; $($head:tt)*) => { $($head)* {
+    ($input:path $(, $journal:ident)?; $($head:tt)*) => { $($head)* {
     type Capability = Capability;
     fn info(capability: &Capability) -> CapabilityInfo {
         capability.info()
     }
     fn post(&mut self, event: Event) -> Verdict {
         self.post_input(event, InputTime::Host(None))
+    }
+    fn post_worker(&mut self, event: Event, arrival: Option<Arrival>) -> Result<Verdict, Event> {
+        self.post_worker_input(event, arrival)
     }
     fn run(&mut self) -> Verdict {
         self.run_posted($input, Publisher::Ordinary)
@@ -1117,9 +1186,7 @@ macro_rules! engine {
         if !host::valid(viewport) {
             return Verdict::AppRefused;
         }
-        self.viewport = viewport;
-        self.layout()
-            .map_or(Verdict::AppRefused, |_| Verdict::Accepted)
+        self.interim().apply_resize(viewport)
     }
     fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {
         self.interim().acknowledge_dialog_scene(
@@ -1202,11 +1269,12 @@ macro_rules! engine {
     fn turns(&self, from: u64) -> Vec<Turn> {
         self.posted_turns(from)
     }
+    $($journal!($input);)?
 } };
 }
 engine!(Interim::input_event; impl Engine for Interim);
-engine!(Interim::input_event; impl<S: Answering> Engine for Calling<S>);
-engine!(Interim::input_event; impl<const CLOCK: bool, const SHOWN: bool> Engine for Interim<CapturedInputs<CLOCK, SHOWN>> where CapturedInputs<CLOCK, SHOWN>: Answering);
+engine!(Interim::input_event, clock_journal; impl<S: Answering> Engine for Calling<S>);
+engine!(Interim::input_event, clock_journal; impl<const CLOCK: bool, const SHOWN: bool> Engine for Interim<CapturedInputs<CLOCK, SHOWN>> where CapturedInputs<CLOCK, SHOWN>: Answering);
 #[cfg(exact_native)]
 mod viewport;
 
@@ -1300,6 +1368,7 @@ impl<S: Answering> Interim<S> {
     }
 }
 
+mod agenda;
 #[cfg(test)]
 mod posted_sequence_tests;
 

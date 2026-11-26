@@ -24,6 +24,11 @@ const AWAITED: &[(&str, &str, usize)] = &[
 
 const COVERAGE: &[(&str, &str, usize)] = &[
     (
+        "explore-engine/tests/ordering/reader.rs",
+        "sync_keeps_stamps_and_the_legacy_append_gets_its_own",
+        1,
+    ),
+    (
         "engine/api/tests/completions/dialogs/shipped/host.rs",
         "park",
         1,

@@ -452,8 +452,17 @@ impl<S: Answering> Drawing<S> {
         self.core.record_delivery(ticket, verdict, None)
     }
 
-    fn drain_events(&mut self) {
-        while self.run() != Verdict::Idle {}
+    fn drain_events(&mut self) -> Result<(), Verdict> {
+        loop {
+            let queued = self.core.posted_len();
+            let verdict = self.run();
+            if verdict == Verdict::Idle {
+                return Ok(());
+            }
+            if S::Clock::SELECTED && self.core.posted_len() == queued {
+                return Err(verdict);
+            }
+        }
     }
 
     fn scene_generation(&self) -> u32 {
@@ -534,6 +543,10 @@ impl<S: Answering> Engine for Drawing<S> {
         self.core.post(event)
     }
 
+    fn post_worker(&mut self, event: Event, arrival: Option<Arrival>) -> Result<Verdict, Event> {
+        self.core.post_worker(event, arrival)
+    }
+
     fn run(&mut self) -> Verdict {
         // A publication stays addressable while shown or in flight.
         let translate = |revision| {
@@ -608,7 +621,7 @@ impl<S: Answering> Engine for Drawing<S> {
             {
                 return match self
                     .core
-                    .pop_posted::<false>(&mut false, Some(Publisher::Canvas))
+                    .pop_posted::<false>(None, &mut false, Some(Publisher::Canvas))
                     .expect("queued native input")
                 {
                     Ok((event, arrival)) => self.core.with_posted_arrival(arrival, |engine| {
@@ -640,6 +653,7 @@ impl<S: Answering> Engine for Drawing<S> {
                 return match self
                     .core
                     .pop_posted::<false>(
+                        None,
                         #[cfg(exact_native)]
                         &mut secure,
                         #[cfg(exact_native)]
@@ -693,7 +707,7 @@ impl<S: Answering> Engine for Drawing<S> {
                     if target.revision != outer || stale_mount {
                         return self
                             .core
-                            .pop_posted::<false>(&mut false, Some(Publisher::Canvas))
+                            .pop_posted::<false>(None, &mut false, Some(Publisher::Canvas))
                             .expect("queued shown input")
                             .map_or_else(|verdict| verdict, |_| Verdict::Dropped);
                     }
@@ -708,7 +722,7 @@ impl<S: Answering> Engine for Drawing<S> {
                     if verdict != Verdict::Accepted {
                         return self
                             .core
-                            .pop_posted::<false>(&mut false, Some(Publisher::Canvas))
+                            .pop_posted::<false>(None, &mut false, Some(Publisher::Canvas))
                             .expect("queued shown input")
                             .map_or_else(|verdict| verdict, |_| verdict);
                     }
@@ -727,7 +741,7 @@ impl<S: Answering> Engine for Drawing<S> {
     }
 
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
-        self.drain_events();
+        self.drain_events()?;
         self.core.sync(question)
     }
 
@@ -784,7 +798,9 @@ impl<S: Answering> Engine for Drawing<S> {
     }
 
     fn resize(&mut self, viewport: Viewport) -> Verdict {
-        self.drain_events();
+        if let Err(verdict) = self.drain_events() {
+            return verdict;
+        }
         let verdict = self.core.resize(viewport);
         if verdict == Verdict::Accepted {
             self.committed_inputs();
@@ -831,7 +847,9 @@ impl<S: Answering> InsetViewport for Drawing<S> {
         if self.core.viewport == viewport && self.core.held_insets() == insets {
             return Verdict::Idle;
         }
-        self.drain_events();
+        if let Err(verdict) = self.drain_events() {
+            return verdict;
+        }
         let verdict = self.core.interim().stage_viewport(viewport, insets);
         if verdict == Verdict::Accepted {
             #[cfg(exact_app_calls)]

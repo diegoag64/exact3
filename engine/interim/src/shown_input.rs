@@ -82,11 +82,24 @@ impl<S: Answering> Interim<S> {
         if self.posted_len() >= QUEUE_BOUND {
             return Verdict::QueueFull;
         }
+        let mut order = posted::PostedOrder::Arrival;
         let sample = match time {
-            InputTime::Host(at_ms) => self.admit_arrival(at_ms),
-            InputTime::Recorded(None) => self.admit_arrival(None),
+            InputTime::Host(at_ms) => {
+                self.admit_arrival(at_ms, !matches!(event, Event::Clock { .. }))
+            }
+            InputTime::Worker(stamp) => {
+                self.admit_worker_arrival(stamp).map(|(arrival, worker)| {
+                    order = worker;
+                    arrival
+                })
+            }
+            InputTime::Recorded(None) => self.admit_arrival(None, false),
             InputTime::Recorded(Some(at))
-                if S::Clock::SELECTED && (0. ..=exact_runner::MAX_CLOCK_MS).contains(&at.ms()) =>
+                if S::Clock::SELECTED
+                    && at.ms() <= exact_runner::MAX_CLOCK_MS
+                    && at
+                        .observed_ms()
+                        .is_none_or(|ms| ms <= exact_runner::MAX_CLOCK_MS) =>
             {
                 Ok(Stamp::<S>::from_sample(at))
             }
@@ -96,7 +109,7 @@ impl<S: Answering> Interim<S> {
             Ok(arrival) => arrival,
             Err(verdict) => return verdict,
         };
-        self.push_posted(event, arrival, shown, secure_at_capture);
+        self.push_posted(event, arrival, order, shown, secure_at_capture);
         Verdict::Queued
     }
 
@@ -105,6 +118,7 @@ impl<S: Answering> Interim<S> {
         &mut self,
         event: Event,
         arrival: Stamp<S>,
+        order: posted::PostedOrder,
         shown: Option<ShownIdentity>,
         _secure_at_capture: bool,
     ) {
@@ -123,7 +137,8 @@ impl<S: Answering> Interim<S> {
             let scope = posted::InputScope::new(self.publication_owner(), secure);
             let book = self.replies.get_or_insert_with(Default::default);
             let stamps = &mut book.posted_stamps;
-            let stamp = posted::InputStamp::new(arrival, Shown::<S>::from_shown(shown), secure);
+            let mut stamp = posted::InputStamp::new(arrival, Shown::<S>::from_shown(shown), secure);
+            stamp.order = order.into();
             #[cfg(exact_native)]
             let stamp = {
                 if !Self::STATIC_POSTED_STAMPS
@@ -187,6 +202,7 @@ impl<S: Answering> Interim<S> {
     #[inline(always)]
     pub(super) fn pop_posted<const DISPATCH: bool>(
         &mut self,
+        observation: Option<f64>,
         #[cfg(exact_native)] shown_secure: &mut bool,
         #[cfg(exact_native)] publisher: Option<Publisher>,
     ) -> Option<Result<(Event, Stamp<S>), Verdict>> {
@@ -239,6 +255,17 @@ impl<S: Answering> Interim<S> {
             }
         }
         let (arrival, shown) = (stamp.arrival, stamp.shown);
+        let arrival = if let Some(ms) = observation {
+            let ingress =
+                Stamp::<S>::export(arrival.record()).expect("sampled input has an arrival");
+            Stamp::<S>::from_sample(
+                ingress
+                    .with_observation(ms)
+                    .expect("valid live observation"),
+            )
+        } else {
+            arrival
+        };
         if shown.identity().is_some() {
             #[cfg(exact_native)]
             if DISPATCH {
@@ -262,9 +289,14 @@ impl<S: Answering> Interim<S> {
         event: Event,
         arrival: Stamp<S>,
     ) -> Result<(Event, Stamp<S>), Verdict> {
-        let before = self.turns.len();
-        let result = self.admit_core_shown_native(event);
-        self.record_arrival_from(before, arrival);
+        let result = if matches!(&event, Event::Shown { input, .. } if matches!(**input, Event::Submit { .. }))
+        {
+            self.with_input_observation(Stamp::<S>::export(arrival.record()), |engine| {
+                engine.admit_core_shown_native(event)
+            })
+        } else {
+            self.admit_core_shown_native(event)
+        };
         result.map(|event| (event, arrival))
     }
 
@@ -691,12 +723,43 @@ impl<S: Answering> Interim<S> {
             Ok(publisher) => publisher,
             Err(verdict) => return verdict,
         };
-        let mut secure = false;
-        let (event, arrival) = match self.pop_posted::<false>(&mut secure, Some(publisher)) {
-            Some(Ok(record)) => record,
-            Some(Err(verdict)) => return verdict,
-            None => return Verdict::Idle,
+        let dispatch = |engine: &mut Self, observation| {
+            engine.dispatch_next_image_input(
+                companion,
+                publisher,
+                admit_navigation,
+                record_navigation,
+                observation,
+            )
         };
+        if S::Clock::SELECTED {
+            self.with_due_work(dispatch)
+        } else {
+            dispatch(self, None)
+        }
+    }
+
+    fn dispatch_next_image_input(
+        &mut self,
+        companion: &dyn CompanionInput<S>,
+        publisher: Publisher,
+        admit_navigation: impl FnOnce(&Self, &Observation, &[u8]) -> Verdict,
+        record_navigation: impl FnOnce(Observation),
+        observation: Option<f64>,
+    ) -> Verdict {
+        let mut secure = false;
+        let (event, arrival) =
+            match self.pop_posted::<false>(observation, &mut secure, Some(publisher)) {
+                Some(Ok(record)) => record,
+                Some(Err(verdict)) => return verdict,
+                None => return Verdict::Idle,
+            };
+        if S::Clock::SELECTED && matches!(event, Event::Clock { .. }) {
+            let from = self.turns.len();
+            let verdict = self.input_event(event, false);
+            self.record_arrival_from(from, arrival);
+            return verdict;
+        }
         self.with_posted_arrival(arrival, |engine| {
             let event = match event {
                 Event::Shown {

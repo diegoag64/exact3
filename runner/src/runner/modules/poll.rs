@@ -192,6 +192,23 @@ impl<D: DataSource> Runner<D> {
             .reduce(f64::min)
     }
 
+    pub(in crate::runner) fn poll_one_due(
+        &mut self,
+        cutoff: f64,
+    ) -> Result<Vec<CommitReceipt>, RunnerError> {
+        let poll = self
+            .scheduled_polls(cutoff)
+            .min_by(|(_, a), (_, b)| a.total_cmp(b));
+        if let Some((row, at)) = poll {
+            let receipt = self.scheduled(at, |runner| runner.run_poll_row(row))?;
+            return Ok(receipt.into_iter().collect());
+        }
+        if self.stale_due_ms().is_some_and(|at| at <= cutoff) {
+            return self.ask_stale();
+        }
+        Ok(Vec::new())
+    }
+
     /// After an advance: each polled source whose period passed and whose
     /// last ask has landed is asked again, once.
     pub(in crate::runner) fn poll(&mut self) -> Result<Vec<CommitReceipt>, RunnerError> {

@@ -85,12 +85,23 @@ impl std::hash::Hash for LegacyEdit<'_> {
 #[derive(Clone, Copy)]
 pub(super) enum InputTime {
     Host(Option<f64>),
+    Worker(Option<Arrival>),
     Recorded(Option<Arrival>),
+}
+
+#[derive(Clone, Copy, Default)]
+pub enum PostedOrder {
+    #[default]
+    Arrival,
+    // Promotion changes the admitted arrival while preserving which timers precede the post.
+    Worker(f64),
+    Untimed,
 }
 
 #[doc(hidden)]
 pub trait ArrivalStamp: Copy {
     type Record: Default + Clone;
+    type Order: Copy + Default + From<PostedOrder> + Into<PostedOrder>;
     fn from_sample(sample: Arrival) -> Self;
     fn record(self) -> Self::Record;
     fn export(record: Self::Record) -> Option<Arrival>;
@@ -98,6 +109,7 @@ pub trait ArrivalStamp: Copy {
 
 impl ArrivalStamp for () {
     type Record = ();
+    type Order = ();
     fn from_sample(_: Arrival) -> Self {}
     fn record(self) -> Self::Record {}
     fn export(_: Self::Record) -> Option<Arrival> {
@@ -107,6 +119,7 @@ impl ArrivalStamp for () {
 
 impl ArrivalStamp for Arrival {
     type Record = Option<Self>;
+    type Order = PostedOrder;
     fn from_sample(sample: Arrival) -> Self {
         sample
     }
@@ -115,6 +128,16 @@ impl ArrivalStamp for Arrival {
     }
     fn export(record: Self::Record) -> Option<Arrival> {
         record
+    }
+}
+
+impl From<PostedOrder> for () {
+    fn from(_: PostedOrder) -> Self {}
+}
+
+impl From<()> for PostedOrder {
+    fn from(_: ()) -> Self {
+        Self::Arrival
     }
 }
 
@@ -181,8 +204,9 @@ impl InputScope {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct InputStamp<A, I> {
+pub(super) struct InputStamp<A: ArrivalStamp, I> {
     pub(super) arrival: A,
+    pub(super) order: A::Order,
     pub(super) shown: I,
     #[cfg(exact_native)]
     pub(super) scope: InputScope,
@@ -198,10 +222,11 @@ impl<A: ArrivalStamp, I: ShownStamp> Default for InputStamp<A, I> {
     }
 }
 
-impl<A, I> InputStamp<A, I> {
+impl<A: ArrivalStamp, I> InputStamp<A, I> {
     pub(super) fn new(arrival: A, shown: I, _secure: bool) -> Self {
         Self {
             arrival,
+            order: Default::default(),
             shown,
             #[cfg(exact_native)]
             scope: InputScope::new(Publisher::Ordinary, _secure),
@@ -215,13 +240,13 @@ const _: () = assert!(
         == std::mem::size_of::<(Option<ShownIdentity>, bool)>()
 );
 
-pub(super) struct QueueStamps<A, I> {
+pub(super) struct QueueStamps<A: ArrivalStamp, I> {
     pub(super) entries: VecDeque<InputStamp<A, I>>,
     #[cfg(exact_native)]
     pub(super) secure: usize,
 }
 
-impl<A, I> Default for QueueStamps<A, I> {
+impl<A: ArrivalStamp, I> Default for QueueStamps<A, I> {
     fn default() -> Self {
         Self {
             entries: VecDeque::new(),
@@ -231,7 +256,7 @@ impl<A, I> Default for QueueStamps<A, I> {
     }
 }
 
-impl<A, I> QueueStamps<A, I> {
+impl<A: ArrivalStamp, I> QueueStamps<A, I> {
     fn append(&mut self, later: &mut Self) {
         self.entries.append(&mut later.entries);
         #[cfg(exact_native)]
@@ -254,7 +279,7 @@ impl<A, I> QueueStamps<A, I> {
 ///     engine.take_posted().unwrap().records_mut().clear();
 /// }
 /// ```
-pub struct PostedTransfer<A, I> {
+pub struct PostedTransfer<A: ArrivalStamp, I> {
     pub(super) events: VecDeque<Event>,
     pub(super) stamps: QueueStamps<A, I>,
     origin: Construction,
@@ -262,7 +287,47 @@ pub struct PostedTransfer<A, I> {
     shown: usize,
 }
 
-impl<A, I> PostedTransfer<A, I> {
+/// A compatibility borrow of the ordinary input deque.
+pub struct Posted<'a, S: Answering>(&'a mut Interim<S>);
+
+impl<S: Answering> std::ops::Deref for Posted<'_, S> {
+    type Target = VecDeque<Event>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0.at.queue
+    }
+}
+
+impl<S: Answering> std::ops::DerefMut for Posted<'_, S> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0.at.queue
+    }
+}
+
+impl<S: Answering> Posted<'_, S> {
+    pub fn push_back(&mut self, event: Event) {
+        let engine = &mut *self.0;
+        if S::Clock::SELECTED {
+            engine.sync_posted_stamps();
+            let stamp = engine
+                .admit_arrival(None, true)
+                .expect("a valid session clock");
+            engine.push_posted(event, stamp, Default::default(), None, false);
+        } else {
+            engine.at.queue.push_back(event);
+        }
+    }
+}
+
+impl<S: Answering> Extend<Event> for Posted<'_, S> {
+    fn extend<T: IntoIterator<Item = Event>>(&mut self, events: T) {
+        for event in events {
+            self.push_back(event);
+        }
+    }
+}
+
+impl<A: ArrivalStamp, I> PostedTransfer<A, I> {
     pub fn len(&self) -> usize {
         self.events.len()
     }
@@ -463,9 +528,10 @@ impl<S: Answering> Interim<S> {
                 .is_some_and(ClockArm::has_wakes)
     }
 
-    /// Borrow the ordinary event deque. Before dispatch or publication, any newly
-    /// introduced field edits are classified against the current presentation.
-    pub fn posted(&mut self) -> &mut VecDeque<Event> {
+    /// Borrow the event deque for compatibility. Appends keep the earlier arrival records.
+    /// Before dispatch or publication, any newly introduced field edits are classified
+    /// against the current presentation.
+    pub fn posted(&mut self) -> Posted<'_, S> {
         assert!(
             !self.has_posted_wake(),
             "run captured deadline inputs before moving the host queue"
@@ -505,7 +571,7 @@ impl<S: Answering> Interim<S> {
                     .collect(),
             );
         }
-        &mut self.at.queue
+        Posted(self)
     }
 
     #[inline(always)]
@@ -645,7 +711,7 @@ impl<S: Answering> Interim<S> {
     #[cold]
     pub(super) fn restamp_posted(&mut self, len: usize) {
         let arrival = self
-            .admit_arrival(None)
+            .admit_arrival(None, false)
             .expect("an existing clock reading is valid");
         let stamps = &mut self
             .replies
@@ -708,7 +774,10 @@ impl<S: Answering> Interim<S> {
         }
         let from = self.turns.len();
         let previous = self.recorded_arrival();
-        let verdict = self.run_posted(Self::input_event, self.publication_owner());
+        let publisher = self.publication_owner();
+        let verdict = self
+            .run_posted_input::<false>(Self::input_event, publisher)
+            .unwrap_or(Verdict::OutOfOrder);
         #[cfg(exact_native)]
         if let Some(generation) = original_generation {
             for turn in &mut self.turns[from..] {
@@ -769,8 +838,33 @@ impl<S: Answering> Interim<S> {
         self.queue_shown(identity, revision, generation, input.into(), Some(at_ms))
     }
 
+    pub(super) fn admit_worker_arrival(
+        &mut self,
+        stamp: Option<Arrival>,
+    ) -> Result<(Stamp<S>, PostedOrder), Verdict> {
+        let floor = self.admit_arrival(None, false)?;
+        let Some(stamp) = stamp else {
+            return Ok((floor, PostedOrder::Untimed));
+        };
+        if stamp.ms() > exact_runner::MAX_CLOCK_MS {
+            return Err(Verdict::AppRefused);
+        }
+        let floor_ms = Stamp::<S>::export(floor.record())
+            .expect("selected worker arrivals")
+            .ms();
+        Ok(if stamp.ms() < floor_ms {
+            (floor, PostedOrder::Worker(stamp.ms()))
+        } else {
+            (Stamp::<S>::from_sample(stamp), PostedOrder::Arrival)
+        })
+    }
+
     #[inline(always)]
-    pub(super) fn admit_arrival(&self, supplied: Option<f64>) -> Result<Stamp<S>, Verdict> {
+    pub(super) fn admit_arrival(
+        &mut self,
+        supplied: Option<f64>,
+        observe: bool,
+    ) -> Result<Stamp<S>, Verdict> {
         if !S::Clock::SELECTED && supplied.is_some() {
             return Err(Verdict::AppRefused);
         }
@@ -790,7 +884,14 @@ impl<S: Answering> Interim<S> {
         } else {
             0.
         };
-        let ms = supplied.unwrap_or(recent);
+        let ms = supplied.unwrap_or_else(|| {
+            if S::Clock::SELECTED && observe {
+                if let Some(at) = self.runner.as_mut().and_then(Runner::read_live_clock) {
+                    return recent.max(at);
+                }
+            }
+            recent
+        });
         let arrival = Arrival::try_from(ms).map_err(|_| Verdict::AppRefused)?;
         if ms < recent || ms > exact_runner::MAX_CLOCK_MS {
             return Err(Verdict::AppRefused);
@@ -827,10 +928,44 @@ impl<S: Answering> Interim<S> {
         arrival: Stamp<S>,
         run: impl FnOnce(&mut Self) -> Verdict,
     ) -> Verdict {
+        self.with_input_observation(Stamp::<S>::export(arrival.record()), run)
+    }
+
+    #[inline(always)]
+    pub(super) fn with_input_observation<T>(
+        &mut self,
+        recorded: Option<Arrival>,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        if !S::Clock::SELECTED {
+            return run(self);
+        }
+        let observation = self.runner.as_mut().and_then(|runner| {
+            runner.begin_live_input(
+                recorded.and_then(Arrival::observed_ms),
+                recorded.map(Arrival::ms),
+            )
+        });
         let from = self.turns.len();
-        let verdict = run(self);
-        self.record_arrival_from(from, arrival);
-        verdict
+        let result = run(self);
+        let arrival = if let Some((observed_ms, finish)) = observation {
+            finish(
+                self.runner.as_mut().expect("sampled input has a runner"),
+                from < self.turns.len(),
+            );
+            Some(
+                recorded
+                    .unwrap_or_else(|| Arrival::try_from(observed_ms).expect("valid live ingress"))
+                    .with_observation(observed_ms)
+                    .expect("valid live observation"),
+            )
+        } else {
+            recorded
+        };
+        if let Some(arrival) = arrival {
+            self.record_arrival_from(from, Stamp::<S>::from_sample(arrival));
+        }
+        result
     }
 
     #[inline(always)]

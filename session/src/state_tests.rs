@@ -1424,3 +1424,6 @@ fn first_turns_request_reads_and_absorbs_the_factory_open() {
     assert_eq!(turns[0].cause, Cause::Open("/".into()));
     assert_eq!(crate::api::parse_checkpoint(&checkpoint).unwrap().0, 1);
 }
+
+#[path = "state_tests/reader_tests.rs"]
+mod reader;

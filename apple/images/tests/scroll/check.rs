@@ -505,7 +505,7 @@ fn companion_edit_refuses_a_full_engine_queue_at_post() {
     .unwrap();
     let seed = check_full_queue(|host, target, text| {
         let session = host.session();
-        let queued = session.base.engine().unwrap().engine.posted();
+        let mut queued = session.base.engine().unwrap().engine.posted();
         session
             .pending
             .extend(queued.drain(..).map(Pending::Engine));

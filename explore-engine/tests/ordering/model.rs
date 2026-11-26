@@ -6,10 +6,12 @@ enum Job {
     Press(&'static str),
     Timer,
     SecondTimer,
-    EarlyPoll,
-    LatePoll,
+    Poll { period: u32, slot: &'static str },
     Change,
 }
+
+const EARLY_PERIOD: u32 = 5;
+const LATE_PERIOD: u32 = 8;
 
 #[derive(Clone, Copy)]
 struct Item {
@@ -24,8 +26,6 @@ struct Model {
     shown_at: Option<u32>,
     committed_time: u32,
     change_at: i64,
-    early: u32,
-    late: u32,
     count: u32,
     writes: BTreeMap<String, i64>,
     trace: Trace,
@@ -34,7 +34,23 @@ struct Model {
 pub(super) fn decided(schedule: &Schedule) -> Trace {
     let due: &[(u32, Job)] = match schedule.fixture {
         Fixture::Timer => &[(5, Job::Timer)],
-        Fixture::Polls => &[(1, Job::Timer), (5, Job::EarlyPoll), (8, Job::LatePoll)],
+        Fixture::Polls => &[
+            (1, Job::Timer),
+            (
+                EARLY_PERIOD,
+                Job::Poll {
+                    period: EARLY_PERIOD,
+                    slot: "earlyAt",
+                },
+            ),
+            (
+                LATE_PERIOD,
+                Job::Poll {
+                    period: LATE_PERIOD,
+                    slot: "lateAt",
+                },
+            ),
+        ],
         Fixture::Tied => &[(5, Job::Timer), (5, Job::SecondTimer)],
         Fixture::Resize | Fixture::Reply | Fixture::Clockless => &[],
     };
@@ -45,8 +61,6 @@ pub(super) fn decided(schedule: &Schedule) -> Trace {
         shown_at: None,
         committed_time: 0,
         change_at: -1,
-        early: 0,
-        late: 0,
         count: 0,
         writes: BTreeMap::new(),
         trace: Vec::new(),
@@ -98,6 +112,87 @@ pub(super) fn decided(schedule: &Schedule) -> Trace {
     model.trace
 }
 
+pub(super) fn resize_while_ack_is_held() -> Trace {
+    let mut trace = Trace::new();
+    let mut viewport = 390;
+    let mut shown = (viewport, -1);
+    let mut handed_out = Some(shown);
+    trace.push(mark("ack", "held"));
+    trace.push(mark("shown", format!("{}/{}", shown.0, shown.1)));
+
+    let mut posted = VecDeque::from([()]);
+    trace.push("first:Queued".into());
+    trace.push(mark("unsettled", posted.len()));
+
+    let requested = 600;
+    trace.push(mark("resize-width", requested));
+    let Some(()) = posted.pop_front() else {
+        unreachable!("the press was posted before resize");
+    };
+    let pressed_width = viewport;
+    trace.push(mark("firstWidth", pressed_width));
+    trace.push("first:Accepted".into());
+    viewport = requested;
+    trace.push("resize:Accepted".into());
+    trace.push(mark("unsettled", posted.len()));
+    trace.push(mark("publication-held", handed_out.is_some()));
+
+    if handed_out.take().is_some() {
+        trace.push("ack:Accepted".into());
+        shown = (viewport, pressed_width);
+    }
+    trace.push(mark("shown", format!("{}/{}", shown.0, shown.1)));
+    trace
+}
+
+pub(super) fn reply_after_retiring_press_is_posted() -> Trace {
+    let mut trace = reply_and_retirement(false);
+    trace.push("control:run press before delivery".into());
+    trace.extend(reply_and_retirement(true));
+    trace
+}
+
+fn reply_and_retirement(run_press_first: bool) -> Trace {
+    let mut trace = vec![
+        format!("{:?}", Step::Post(1, "first", false)),
+        "first:Queued".into(),
+    ];
+    let mut queued = true;
+    let mut reply_pending = true;
+    let mut cancelled = false;
+    let retire = |trace: &mut Trace, queued: &mut bool, pending: bool| {
+        *queued = false;
+        trace.push(mark("visible", false));
+        trace.push("first:Accepted".into());
+        pending
+    };
+    if run_press_first {
+        trace.push(format!("{:?}", Step::Drive(1)));
+        cancelled = retire(&mut trace, &mut queued, reply_pending);
+        reply_pending = false;
+    }
+
+    trace.push(format!("{:?}", Step::Deliver(5)));
+    let shown = if reply_pending {
+        trace.push("reply:Accepted".into());
+        reply_pending = false;
+        "9"
+    } else {
+        trace.push("reply:Cancelled".into());
+        "retired"
+    };
+    trace.push(mark("queued", usize::from(queued)));
+    trace.push(mark("shown-after-reply", shown));
+
+    trace.push(format!("{:?}", Step::Drive(6)));
+    if queued {
+        cancelled = retire(&mut trace, &mut queued, reply_pending);
+    }
+    trace.push(mark("ticket-cancelled", cancelled));
+    trace.push(mark("shown", if queued { shown } else { "retired" }));
+    trace
+}
+
 impl Model {
     fn arm_change(&mut self) {
         self.due.push(Item {
@@ -106,8 +201,8 @@ impl Model {
         });
     }
 
-    fn commit(&mut self, key: u32) {
-        self.committed_time = self.committed_time.max(key);
+    fn commit(&mut self, sample: u32) {
+        self.committed_time = self.committed_time.max(sample);
     }
 
     fn serve(&mut self, horizon: u32, include_input: bool) {
@@ -131,7 +226,7 @@ impl Model {
             } else {
                 return;
             };
-            self.commit(item.key);
+            self.commit(horizon);
             self.run(item.job);
         }
     }
@@ -154,9 +249,9 @@ impl Model {
             Fixture::Reply => format!("true/{first}/{saw}/{change}"),
             Fixture::Resize => format!("600/{first}/{saw}/{change}"),
             Fixture::Polls => format!(
-                "5/8/{}/{}/{timer}/{}/{}/{first}/{}/{}",
-                self.early,
-                self.late,
+                "{EARLY_PERIOD}/{LATE_PERIOD}/{}/{}/{timer}/{}/{}/{first}/{}/{}",
+                self.poll_value("earlyAt"),
+                self.poll_value("lateAt"),
                 slot("earlyAt"),
                 slot("lateAt"),
                 slot("firstEarly"),
@@ -167,18 +262,21 @@ impl Model {
         }
     }
 
+    fn poll_value(&self, slot: &str) -> i64 {
+        self.writes.get(slot).copied().unwrap_or(0)
+    }
+
     fn run(&mut self, job: Job) {
         let time = self.committed_time;
         match job {
             Job::Timer => self.write("timerAt", time),
             Job::SecondTimer => self.write("secondTimerAt", time),
-            Job::EarlyPoll => {
-                self.early = time;
-                self.write("earlyAt", time);
-            }
-            Job::LatePoll => {
-                self.late = time;
-                self.write("lateAt", time);
+            Job::Poll { period, slot } => {
+                self.write(slot, time);
+                self.due.push(Item {
+                    key: time + period,
+                    job,
+                });
             }
             Job::Change => {
                 self.change_at = i64::from(time);
@@ -194,8 +292,8 @@ impl Model {
                 match self.fixture {
                     Fixture::Resize | Fixture::Reply => self.write("firstSaw", self.change_at),
                     Fixture::Polls => {
-                        self.write("firstEarly", self.early);
-                        self.write("firstLate", self.late);
+                        self.write("firstEarly", self.poll_value("earlyAt"));
+                        self.write("firstLate", self.poll_value("lateAt"));
                     }
                     Fixture::Timer | Fixture::Tied | Fixture::Clockless => {}
                 }

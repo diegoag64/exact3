@@ -1016,6 +1016,8 @@ dependencies = [
  "exact-engine-api",
  "exact-engine-interim",
  "exact-engine-slice",
+ "exact-plan",
+ "exact-runner",
  "exact-scene",
 ]
 
@@ -1042,6 +1044,7 @@ dependencies = [
  "exact-model",
  "exact-plan",
  "exact-scene",
+ "serde_json",
  "syn 2.0.119",
  "toml 0.8.23",
 ]

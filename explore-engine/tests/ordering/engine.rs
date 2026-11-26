@@ -12,6 +12,14 @@ type Timed = Interim<CapturedInputs<true, true>>;
 type Quiet = Interim<CapturedInputs<false, false>>;
 const SESSION: u64 = 7;
 
+fn fixture_reply() -> Reply {
+    Reply::Response {
+        status: 200,
+        headers: vec![],
+        body: br#"{"enabled":true}"#.to_vec(),
+    }
+}
+
 struct TextMetrics;
 impl Platform for TextMetrics {
     fn measure(&self, text: &str, size: f32, _: f32) -> Metrics {
@@ -260,6 +268,33 @@ impl Probe<Timed> {
         assert_eq!(fresh.journal, [(*first).clone(), (*second).clone()]);
         assert_eq!(text(&fresh.shown), text(&self.shown));
     }
+
+    fn replay_journal(&self, plan: &Plan) {
+        let mut fresh = Probe::new(timed(plan));
+        fresh.show();
+        for turn in &self.journal {
+            let verdict = match &turn.cause {
+                Cause::ClockFired(firing) => fresh.engine.replay_clock_step(firing),
+                Cause::Deliver(ticket) => {
+                    let work = fresh
+                        .engine
+                        .take_work()
+                        .into_iter()
+                        .find(|work| Timed::info(&work.capability).ticket == *ticket)
+                        .expect("the replay released the reply's ticket");
+                    fresh
+                        .engine
+                        .replay_delivery(&work.capability, fixture_reply(), turn.arrival)
+                }
+                Cause::Event(event) => fresh.engine.replay_event(event.clone(), turn.arrival),
+                Cause::Open(_) | Cause::Edit(_) => panic!("unexpected ordering turn {turn:?}"),
+            };
+            assert_eq!(verdict, turn.verdict, "replaying {turn:?}");
+            fresh.show();
+        }
+        assert_eq!(fresh.engine.turns(fresh.next), self.journal);
+        assert_eq!(text(&fresh.shown), text(&self.shown));
+    }
 }
 
 fn timed(plan: &Plan) -> Timed {
@@ -273,7 +308,7 @@ fn timed(plan: &Plan) -> Timed {
     .expect("select timed engine")
 }
 
-fn settable_clock(engine: &mut Timed) -> Rc<Cell<f64>> {
+fn settable_clock(engine: &mut impl Deadlines) -> Rc<Cell<f64>> {
     let time = Rc::new(Cell::new(0.));
     let read = time.clone();
     assert_eq!(
@@ -281,6 +316,207 @@ fn settable_clock(engine: &mut Timed) -> Rc<Cell<f64>> {
         Verdict::Accepted
     );
     time
+}
+
+#[test]
+fn an_untimed_post_after_idling_queues_behind_the_due_timer() {
+    let plan = plan(Fixture::Timer);
+    for shown in [false, true] {
+        let run = |arrival: Option<f64>| {
+            let mut probe = Probe::new(timed(&plan));
+            let time = settable_clock(&mut probe.engine);
+            probe.show();
+            time.set(8.);
+            if let Some(arrival) = arrival {
+                let node = probe.node("first");
+                let press = Event::Press { node };
+                let verdict = if shown {
+                    let identity = probe.engine.shown_identity();
+                    let revision = probe.shown.header.revision;
+                    let generation = probe.shown.item(node).unwrap().node.generation;
+                    probe
+                        .engine
+                        .post_shown_at(identity, revision, generation, press, arrival)
+                } else {
+                    probe.engine.post_at(press, arrival)
+                };
+                probe.admission("first", node, verdict);
+            } else if shown {
+                let identity = probe.engine.shown_identity();
+                probe.shown("first", identity);
+            } else {
+                probe.raw("first");
+            }
+            probe.run_inputs();
+            probe.finish_wakes(8.);
+            probe.replay_journal(&plan);
+            probe.trace
+        };
+        let decided = vec![
+            "first:Queued".into(),
+            mark("timerAt", 8),
+            mark("firstAt", 8),
+            "first:Accepted".into(),
+        ];
+        assert_eq!(run(None), decided);
+        let seed = run(Some(0.));
+        assert_eq!(
+            super::trace_diff(&decided, &seed).as_deref(),
+            Some("record 1: expected Some(\"timerAt=8\"), got Some(\"firstAt=8\")")
+        );
+    }
+}
+
+#[test]
+fn a_change_opened_by_due_work_keeps_its_parents_place() {
+    let schedule = Schedule {
+        name: "poll-at-five-change-before-post-at-six",
+        fixture: Fixture::Polls,
+        steps: &[Step::Post(6, "first", false), Step::Drive(10)],
+    };
+    let expected = super::model::decided(&schedule);
+    assert_eq!(observe(&schedule), expected);
+    assert!(
+        expected
+            .windows(2)
+            .any(|pair| pair == ["earlyAt=10", "firstAt=10"])
+    );
+}
+
+#[test]
+fn a_resize_change_keeps_its_key_after_an_earlier_timer_samples_later() {
+    let plan = compile(&include_str!("resize.contract").replace(
+        "  view\n",
+        "  state timerAt = -1\n  action tick\n    timerAt = performanceNow()\n  task timer mount\n    after(3, tick)\n  view\n",
+    ));
+    let mut probe = Probe::new(timed(&plan));
+    let time = settable_clock(&mut probe.engine);
+    probe.show();
+    time.set(5.);
+    assert_eq!(
+        probe.engine.resize(Viewport {
+            width: 600.,
+            ..DEFAULT_VIEWPORT
+        }),
+        Verdict::Accepted
+    );
+    probe.show();
+    time.set(6.);
+    probe.raw("first");
+    time.set(10.);
+    probe.run_inputs();
+    assert_eq!(
+        probe.trace,
+        [
+            "first:Queued",
+            "timerAt=10",
+            "changeAt=10",
+            "firstAt=10",
+            "firstSaw=10",
+            "first:Accepted"
+        ]
+    );
+    assert_eq!(text(&probe.shown), "600/10/10/10");
+}
+
+#[test]
+fn a_posted_change_uses_the_posts_arrival_key() {
+    let plan = compile(&include_str!("timer.contract").replace(
+        "  view\n",
+        r#"  state changeAt = -1
+  state laterAt = -1
+  action changed
+    changeAt = performanceNow()
+  action later
+    laterAt = performanceNow()
+  task changeAfterFirst when firstAt >= 0 key=1
+    change(changed)
+  task laterAfterFirst when firstAt >= 0 key=1
+    after(4, later)
+  view
+"#,
+    ));
+    let mut probe = Probe::new(timed(&plan));
+    let time = settable_clock(&mut probe.engine);
+    probe.show();
+    time.set(1.);
+    probe.raw("first");
+    time.set(6.);
+    probe.raw("second");
+    time.set(10.);
+    probe.run_inputs();
+    assert_eq!(
+        probe.trace,
+        [
+            "first:Queued",
+            "second:Queued",
+            "firstAt=10",
+            "first:Accepted",
+            "changeAt=10",
+            "timerAt=10",
+            "secondAt=10",
+            "second:Accepted",
+        ]
+    );
+    let arrivals: Vec<_> = probe
+        .journal
+        .iter()
+        .filter(|turn| matches!(turn.cause, Cause::Event(_)))
+        .map(|turn| {
+            let arrival = turn.arrival.unwrap();
+            (arrival.ms(), arrival.observed_ms())
+        })
+        .collect();
+    assert_eq!(arrivals, [(1., Some(10.)), (6., Some(10.))]);
+    assert_eq!(probe.engine.deadline().unwrap().at_ms, 14.);
+    time.set(14.);
+    probe.finish_wakes(14.);
+    assert_eq!(probe.trace.last().map(String::as_str), Some("laterAt=14"));
+    probe.replay_journal(&plan);
+}
+
+#[test]
+fn a_drained_press_can_spend_an_arm_before_the_carriers_wake() {
+    let plan = compile(&include_str!("timer.contract").replace(
+        "  view\n",
+        "  state laterAt = -1\n  action later\n    laterAt = performanceNow()\n  task laterWake mount\n    after(9, later)\n  view\n",
+    ));
+    let mut probe = Probe::new(timed(&plan));
+    let time = settable_clock(&mut probe.engine);
+    probe.show();
+    let original = probe.engine.armed_deadline().unwrap();
+    time.set(8.);
+    probe.raw("first");
+    time.set(10.);
+    probe.run_inputs();
+    assert_eq!(
+        probe.trace,
+        ["first:Queued", "timerAt=10", "firstAt=10", "first:Accepted"]
+    );
+    assert_eq!(
+        probe.engine.post_deadline(original, 10.),
+        Verdict::OwnerGone
+    );
+    assert_eq!(probe.engine.deadline().unwrap().at_ms, 9.);
+    probe.finish_wakes(10.);
+    assert_eq!(probe.trace.last().map(String::as_str), Some("laterAt=10"));
+}
+
+#[test]
+fn a_late_live_drive_coalesces_repeats_and_a_seek_visits_each_beat() {
+    let plan = compile(
+        "component App\n  state count = 0\n  state at = -1\n  action tick\n    count = count + 1\n    at = performanceNow()\n  task pulse mount\n    every(5, tick)\n  view\n    text `${count}/${at}`\n",
+    );
+    for live in [false, true] {
+        let mut probe = Probe::new(timed(&plan));
+        if live {
+            settable_clock(&mut probe.engine).set(17.);
+        }
+        probe.finish_wakes(17.);
+        assert_eq!(text(&probe.shown), if live { "1/17" } else { "3/15" });
+        assert_eq!(probe.engine.deadline().unwrap().at_ms, 20.);
+        probe.replay_journal(&plan);
+    }
 }
 
 pub(super) fn observe(schedule: &Schedule) -> Trace {
@@ -305,9 +541,19 @@ pub(super) fn observe(schedule: &Schedule) -> Trace {
             Step::Post(at, id, shown) => {
                 time.set(f64::from(at));
                 if shown {
-                    probe.shown(id, shown_identity.expect("presentation identity"));
+                    let node = probe.node(id);
+                    let verdict = probe.engine.post_shown_at(
+                        shown_identity.expect("presentation identity"),
+                        probe.shown.header.revision,
+                        probe.shown.item(node).unwrap().node.generation,
+                        Event::Press { node },
+                        f64::from(at),
+                    );
+                    probe.admission(id, node, verdict);
                 } else {
-                    probe.raw(id);
+                    let node = probe.node(id);
+                    let verdict = probe.engine.post_at(Event::Press { node }, f64::from(at));
+                    probe.admission(id, node, verdict);
                 }
             }
             Step::ReadQueue => {
@@ -322,14 +568,7 @@ pub(super) fn observe(schedule: &Schedule) -> Trace {
                     .try_into()
                     .expect("one pending HTTP reply");
                 time.set(f64::from(at));
-                let verdict = probe.engine.deliver(
-                    &work.capability,
-                    Reply::Response {
-                        status: 200,
-                        headers: vec![],
-                        body: br#"{"enabled":true}"#.to_vec(),
-                    },
-                );
+                let verdict = probe.engine.deliver(&work.capability, fixture_reply());
                 probe.collect();
                 probe.trace.push(result("reply", verdict));
                 probe.show();
@@ -351,6 +590,9 @@ pub(super) fn observe(schedule: &Schedule) -> Trace {
             }
             Step::ReplayFirst => probe.replay_first(&plan),
         }
+    }
+    if schedule.fixture != Fixture::Resize {
+        probe.replay_journal(&plan);
     }
     probe.trace.push(mark("shown", text(&probe.shown)));
     probe.trace
@@ -617,3 +859,6 @@ fn a_whole_wake_is_refused_as_the_first_prefix() {
     );
     println!("whole-wake replay refused: {mismatch}");
 }
+
+#[path = "reader.rs"]
+mod reader;

@@ -489,3 +489,104 @@ fn image_field_capture_stays_secure_when_an_earlier_turn_reveals_the_field() {
         }
     }
 }
+
+#[test]
+#[ignore = "apple/images/src/lib.rs owns shown input dispatch order"]
+fn a_shown_press_reads_the_already_due_timer() {
+    use std::{cell::Cell, rc::Rc};
+
+    type Timed = captured::both::Source;
+    let plan = contract::compile(
+        r#"component App
+  state count = 0
+  state copied = -1
+  action tick
+    count = 1
+  action press
+    copied = count
+  task alarm mount
+    after(5, tick)
+  view
+    column
+      image "symbol:star"
+      button "Capture" testId="press" press=press
+      text `${copied}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    let mut session = ImageSession::<Timed>::build::<true>(7, || {
+        Calling::from_plan_inputs::<true>(
+            &plan,
+            7,
+            Box::new(Fixed),
+            exact_engine_interim::DEFAULT_VIEWPORT,
+            Links::ALL,
+        )
+    })
+    .unwrap();
+    let revision = unsafe { Box::from_raw(session.take(None).cast::<Revision>()) };
+    let h = revision.header;
+    assert_eq!(
+        session
+            .images
+            .acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    let shown = unsafe { *Box::from_raw(capture(&mut session)) };
+    let engine = session.base.engine().unwrap();
+    let Answered::Node(Some(node)) = engine
+        .sync(Question::Find {
+            test_id: "press".into(),
+        })
+        .unwrap()
+    else {
+        panic!("missing press")
+    };
+    let time = Rc::new(Cell::new(0.));
+    let read = time.clone();
+    assert_eq!(
+        engine.engine.live_clock(Box::new(move || read.get())),
+        Verdict::Accepted
+    );
+    let arm = engine.engine.armed_deadline().unwrap();
+    assert_eq!(arm.time.at_ms, 5.);
+    let before = engine.turns(0).len() as u64;
+    let target = Target::new(
+        h.revision,
+        node,
+        session
+            .images
+            .producer
+            .snapshot()
+            .item(node)
+            .unwrap()
+            .node
+            .generation,
+    );
+    let raw = (&mut session as *mut ImageSession<Timed>).cast();
+    let mut queued = false;
+    time.set(6.);
+    assert!(unsafe { exact_images_press(raw, &target, &shown, &mut queued) } && queued);
+    time.set(10.);
+    assert_eq!(
+        session.run_next::<0>(Some(dispatch_shown)).unwrap().0,
+        Verdict::Accepted
+    );
+    let engine = session.base.engine().unwrap();
+    if let Some(arm) = engine.engine.armed_deadline() {
+        assert_eq!(engine.engine.post_deadline(arm, 10.), Verdict::Queued);
+        assert_eq!(
+            session.run_next::<0>(Some(dispatch_shown)).unwrap().0,
+            Verdict::Accepted
+        );
+    }
+    let engine = session.base.engine().unwrap();
+    let turns = engine.turns(before);
+    let order: Vec<_> = turns
+        .iter()
+        .map(|turn| matches!(turn.cause, Cause::ClockFired(_)))
+        .collect();
+    let copied = engine.engine.state(&["copied".into()]).unwrap();
+    assert_eq!((order, copied), (vec![true, false], vec!["1".into()]));
+}

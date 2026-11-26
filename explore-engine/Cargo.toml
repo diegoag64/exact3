@@ -20,5 +20,6 @@ contract-analyze = { path = "../contract/analyze" }
 
 [dev-dependencies]
 exact-explore = { path = "../explore" }
+serde_json = "1"
 toml = "0.8"
 syn = { version = "2", features = ["full"] }

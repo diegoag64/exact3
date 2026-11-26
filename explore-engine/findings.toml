@@ -378,13 +378,11 @@ host_call = [
 ]
 decided = [
   "Post(1, \"first\", false)", "first:Queued", "Post(6, \"second\", false)", "second:Queued",
-  "Drive(10)", "firstAt=1", "first:Accepted", "timerAt=5", "secondAt=6", "second:Accepted",
-  "shown=1/6/5",
+  "Drive(10)", "firstAt=10", "first:Accepted", "timerAt=10", "secondAt=10", "second:Accepted",
+  "shown=10/10/10",
 ]
 
-[ordering.awaited]
-reason = "Both queued presses run before the intervening timer. All three read the live sample."
-trace = [
+prior = [
   "Post(1, \"first\", false)", "first:Queued", "Post(6, \"second\", false)", "second:Queued",
   "Drive(10)", "firstAt=10", "first:Accepted", "secondAt=10", "second:Accepted", "timerAt=10",
   "shown=10/10/10",
@@ -420,9 +418,7 @@ decided = [
   "changeAt=5", "firstAt=5", "firstSaw=5", "first:Accepted", "shown=600/5/5/5",
 ]
 
-[ordering.awaited]
-reason = "The equal-time press runs before the change opened by resize."
-trace = [
+prior = [
   "Resize(5)", "resize:Accepted", "Post(5, \"first\", false)", "first:Queued", "Drive(5)",
   "firstAt=5", "firstSaw=-1", "first:Accepted", "changeAt=5", "shown=600/5/-1/5",
 ]
@@ -440,13 +436,12 @@ host_call = [
   "shown=5/8/10/10/10/10/10/10/10/10",
 ]
 decided = [
-  "Post(5, \"first\", false)", "first:Queued", "Drive(10)", "timerAt=1", "earlyAt=5", "firstAt=5",
-  "firstEarly=5", "firstLate=0", "first:Accepted", "lateAt=8", "shown=5/8/5/8/1/5/8/5/5/0",
+  "Post(5, \"first\", false)", "first:Queued", "Drive(10)", "timerAt=10", "earlyAt=10",
+  "firstAt=10", "firstEarly=10", "firstLate=0", "first:Accepted", "lateAt=10",
+  "shown=5/8/10/10/10/10/10/10/10/0",
 ]
 
-[ordering.awaited]
-reason = "The press runs before the timer, sees neither poll answer and reads the live sample."
-trace = [
+prior = [
   "Post(5, \"first\", false)", "first:Queued", "Drive(10)", "firstAt=10", "firstEarly=0",
   "firstLate=0", "first:Accepted", "timerAt=10", "earlyAt=10", "lateAt=10",
   "shown=5/8/10/10/10/10/10/10/0/0",
@@ -463,13 +458,11 @@ host_call = [
   "first:Accepted", "shown=10/-1/10",
 ]
 decided = [
-  "Show(1)", "Post(6, \"first\", true)", "first:Queued", "Drive(10)", "timerAt=5", "firstAt=6",
-  "first:Accepted", "shown=6/-1/5",
+  "Show(1)", "Post(6, \"first\", true)", "first:Queued", "Drive(10)", "timerAt=10",
+  "firstAt=10", "first:Accepted", "shown=10/-1/10",
 ]
 
-[ordering.awaited]
-reason = "The shown press runs before the deadline that precedes its ingress. Both read the live sample."
-trace = [
+prior = [
   "Show(1)", "Post(6, \"first\", true)", "first:Queued", "Drive(10)", "firstAt=10",
   "first:Accepted", "timerAt=10", "shown=10/-1/10",
 ]
@@ -497,15 +490,13 @@ host_call = [
   "firstAt=10", "first:Accepted", "shown=10/-1/10",
 ]
 decided = [
-  "Post(1, \"first\", false)", "first:Queued", "ReadQueue", "queued=1", "Drive(10)", "firstAt=1",
-  "first:Accepted", "timerAt=5", "shown=1/-1/5",
+  "Post(1, \"first\", false)", "first:Queued", "ReadQueue", "queued=1", "Drive(10)",
+  "firstAt=10", "first:Accepted", "timerAt=10", "shown=10/-1/10",
 ]
 
-[ordering.awaited]
-reason = "The queue count and order agree. Both handlers read the live sample."
-trace = [
-  "Post(1, \"first\", false)", "first:Queued", "ReadQueue", "queued=1", "Drive(10)", "firstAt=10",
-  "first:Accepted", "timerAt=10", "shown=10/-1/10",
+prior = [
+  "Post(1, \"first\", false)", "first:Queued", "ReadQueue", "queued=1", "Drive(10)", "timerAt=10",
+  "firstAt=10", "first:Accepted", "shown=10/-1/10",
 ]
 
 [[ordering]]

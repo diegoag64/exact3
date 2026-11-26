@@ -1355,3 +1355,76 @@ component App
     assert_eq!(engine.post_deadline(current, 10.), Verdict::Queued);
     assert_eq!(engine.run(), Verdict::Accepted);
 }
+
+#[test]
+#[ignore = "engine/interim/src/drawing.rs owns refused canvas observation order"]
+fn a_tied_timer_precedes_the_refused_canvas_observation() {
+    use exact_scene::{Observed, Phase};
+    use std::{cell::Cell, rc::Rc};
+
+    let source = "component App\n  state count = 0\n  action tick\n    count = count + 1\n  task alarm mount\n    after(5, tick)\n  view\n    column\n      canvas surface=rectangle(2) width=20 height=10\n      text `${count}` testId=\"count\"\n";
+    let mut drawing: Drawing<CapturedInputs<true, true>> =
+        drawing_source(source, DrawSession::new(7).advance());
+    let mut shown = Snapshot::default();
+    first(&mut drawing, &mut shown);
+    let work = request(&mut drawing);
+    let (draw, replies) = carrier();
+    draw.post(DrawWork::Draw(work)).unwrap();
+    let (capability, reply) = replies.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(drawing.deliver(&capability, reply), Verdict::Accepted);
+    let flight = drawing.take_canvas_revision().unwrap().unwrap();
+    let h = flight.scene.header;
+    let item = shown.tables().items.first().unwrap().node;
+    let time = Rc::new(Cell::new(0.));
+    let read = time.clone();
+    assert_eq!(
+        drawing.live_clock(Box::new(move || read.get())),
+        Verdict::Accepted
+    );
+    let arm = drawing.armed_deadline().unwrap();
+    let before = drawing.turns(0).len() as u64;
+    time.set(5.);
+    let record = Observation::new(
+        h.session,
+        h.revision + 10,
+        h.generation,
+        item.node,
+        item.generation,
+        1,
+        Observed::Value as u32,
+        Phase::Completed as u32,
+    );
+    assert_eq!(
+        drawing.post(Event::Observed {
+            record,
+            value: vec![]
+        }),
+        Verdict::Queued
+    );
+    time.set(10.);
+    let Answered::Node(Some(node)) = drawing
+        .sync(Question::Find {
+            test_id: "count".into(),
+        })
+        .unwrap()
+    else {
+        panic!("missing count")
+    };
+    let at_question = drawing.sync(Question::Text { node }).unwrap();
+    if drawing.deadline().is_some() {
+        assert_eq!(drawing.post_deadline(arm, 10.), Verdict::Queued);
+        assert_eq!(drawing.run(), Verdict::Accepted);
+    }
+    let order: Vec<_> = drawing
+        .turns(before)
+        .iter()
+        .map(|turn| (matches!(turn.cause, Cause::ClockFired(_)), turn.verdict))
+        .collect();
+    assert_eq!(
+        (at_question, order.as_slice()),
+        (
+            Answered::Texts(vec!["1".into()]),
+            [(true, Verdict::Accepted), (false, Verdict::Dropped)].as_slice()
+        )
+    );
+}

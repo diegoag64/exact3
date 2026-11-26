@@ -33,11 +33,19 @@ fn methods(source: &str, namespace: &str) -> BTreeSet<String> {
             "Engine::post",
             "Event is enumerated at its receiving variants",
         ),
+        (
+            "Engine::post_worker",
+            "Worker input uses the same inventoried Event variants",
+        ),
         ("Engine::run", "dispatches the already inventoried queue"),
         ("Engine::sync", "closed synchronous questions"),
         ("Engine::take_work", "outbound HTTP work"),
         ("Engine::take_cancelled", "outbound cancellations"),
         ("Engine::resize", "synchronous viewport update"),
+        (
+            "Engine::resize_recorded",
+            "synchronous viewport update in a session journal",
+        ),
         (
             "InsetViewport::resize_with_insets",
             "synchronous viewport update with safe-area insets",

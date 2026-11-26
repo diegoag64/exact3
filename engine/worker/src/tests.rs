@@ -540,3 +540,6 @@ fn a_constructor_panic_reports_all_unrun_sequences_and_closes_admission() {
     assert_eq!(w.post(Event::Back), Err(Verdict::Ended));
     assert_eq!(w.turns(0), Err(Verdict::Ended));
 }
+
+#[path = "tests/reader.rs"]
+mod reader;

@@ -771,6 +771,8 @@ grow = [
   [47, "Replay presentation resets between accepted turns and preserve dropped navigation verdicts."],
   [59, "Digest the secure type marker, index its first occurrence, and refuse a replay that crosses it."],
   [85, "Keep an accepted secure barrier across observation errors and let the UIKit test inspect retained entries through the session actor."],
+  [16, "Recover a direct reply's original arrival and keep the accepted resize key with its viewport."],
+  [4, "Place between-turn replay records in their own module when typing and resize meet at the file cap."],
   [19, "Compare each replayed event's journal disposition before accepting its outcome."],
   [72, "Replay plain hosts on a candidate and install it only after the checkpoint verifies. The resident typing request carries its accepted field policy."],
 ]
@@ -994,6 +996,9 @@ grow = [
   [43, "Retire guard-only acknowledgements at replay and settle deferred dismissals for the covered stack suffix."],
   [407, "Separate the Back publication from the selected command state and measure both selections in ordinary and standalone image products."],
   [55, "Carry trusted text privacy in the shown-input stamp and protect stale field observations and secure key writes."],
+  [262, "Order the captured live queue head against due work, record its distinct live sample, and replay the original ingress and observation."],
+  [206, "Preserve FIFO arrival stamps, bound due work before dispatch, and record and replay the selected live resize and reply samples."],
+  [113, "Bound due work by the live dispatch sample and keep worker enqueue order when the admission floor advances."],
   [17, "Return the committed secure-field fact alongside the typing target in one read-only query."],
   [29, "Dispatch resident typing through the eligible field once and remove the separate policy query."],
   [220, "Classify held field input at capture, posting and delivery, including observations, key-only receivers and legacy queue edits."],
@@ -1049,7 +1054,10 @@ check = "cargo test -p exact-engine-worker"
 seeded = "cargo test -p exact-engine-worker seeded_"
 interface = "engine/worker/src/lib.rs"
 ceiling = 330
-grow = []
+grow = [
+  [44, "Sample a timed post at worker admission and forward the stamp with the queued event."],
+  [1, "Route worker posts through the engine's worker receiver when it is selected."],
+]
 
 [[piece]]
 path = "loop"

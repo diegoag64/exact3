@@ -121,7 +121,9 @@ macro_rules! inset_viewport {
                 if engine.viewport == viewport && engine.held_insets() == insets {
                     return Verdict::Idle;
                 }
-                while self.run() != Verdict::Idle {}
+                if let Err(verdict) = engine.drain_posted(Interim::input_event) {
+                    return verdict;
+                }
                 self.interim().stage_viewport(viewport, insets)
             }
         }

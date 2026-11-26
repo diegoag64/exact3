@@ -496,27 +496,49 @@ impl<S: Answering> Interim<S> {
     fn clock_steps(
         &mut self,
         end: f64,
+        live: bool,
+        posted_wake: bool,
         mut fire: impl FnMut(&mut Self, f64, ClockStep) -> Verdict,
     ) -> Verdict {
-        for _ in 0..10000 {
+        let limit = if posted_wake {
+            10000
+        } else {
+            exact_runner::TIMER_FIRE_LIMIT
+        };
+        for _ in 0..limit {
             let r = self.runner.as_ref().expect("open");
             let now = r.now_ms();
             let scheduled_ms = r.timer_due_ms().filter(|due| *due <= end);
-            let next = scheduled_ms.map_or(end, |due| due.max(now));
+            if scheduled_ms.is_none() && (!posted_wake || now >= end) {
+                return Verdict::Accepted;
+            }
+            let next = if live {
+                scheduled_ms.unwrap_or(end)
+            } else {
+                scheduled_ms.map_or(end, |due| due.max(now))
+            };
             let step = ClockStep {
                 scheduled_ms,
-                by_ms: next - now,
+                by_ms: next.max(now) - now,
             };
             let verdict = fire(self, next, step);
-            if verdict != Verdict::Accepted {
+            if verdict != Verdict::Accepted && (posted_wake || verdict != Verdict::CommitRefused) {
                 return verdict;
             }
-            let r = self.runner.as_ref().expect("open");
-            if r.now_ms() >= end && r.timer_due_ms().is_none_or(|due| due > end) {
-                return verdict;
+            if scheduled_ms.is_none() {
+                return Verdict::Accepted;
             }
         }
-        Verdict::AppRefused
+        let runner = self.runner.as_ref().expect("open");
+        if runner.timer_due_ms().is_none_or(|due| due > end)
+            && (!posted_wake || runner.now_ms() >= end)
+        {
+            Verdict::Accepted
+        } else if posted_wake {
+            Verdict::AppRefused
+        } else {
+            Verdict::CommitRefused
+        }
     }
 
     pub(super) fn clock_step(&mut self, cause: Cause<Firing<S>>, next: f64) -> Verdict {
@@ -939,6 +961,13 @@ impl ClockArm {
 }
 
 impl<S: Answering> Interim<S> {
+    pub(super) fn has_live_clock(&self) -> bool {
+        self.replies
+            .as_ref()
+            .and_then(|book| book.clock.arm())
+            .is_some_and(|clock| clock.live.is_some())
+    }
+
     #[inline(always)]
     pub(super) fn retire_after_commit(&mut self, committed: bool) {
         if S::Clock::SELECTED && committed {
@@ -1012,13 +1041,43 @@ impl<S: Answering> Interim<S> {
             return None;
         }
         let time = self.deadline_time();
+        let book = self.replies.get_or_insert_with(Default::default);
+        book.clock
+            .arm_mut()
+            .expect("captured deadlines are selected")
+            .selected = true;
+        self.lease_deadline(time)
+    }
+
+    pub(super) fn capture_due_arm(
+        &mut self,
+        arrival: f64,
+        observation: &mut Option<f64>,
+    ) -> Option<(ArmedDeadline, f64)> {
+        let runner = self.runner.as_mut()?;
+        let at_ms = runner.timer_due_ms().filter(|at| *at <= arrival)?;
+        let now_ms = runner.now_ms();
+        let live = runner.read_live_clock().unwrap_or(now_ms);
+        *observation = Some(live);
+        let cutoff = arrival.min(live);
+        if at_ms > cutoff {
+            return None;
+        }
+        let arm = self.lease_deadline(Some(Deadline {
+            at_ms,
+            now_ms,
+            tolerance_ms: 0.,
+        }));
+        arm.map(|arm| (arm, cutoff))
+    }
+
+    fn lease_deadline(&mut self, time: Option<Deadline>) -> Option<ArmedDeadline> {
         let session = self.scene.session();
         let book = self.replies.get_or_insert_with(Default::default);
         let clock = book
             .clock
             .arm_mut()
             .expect("captured deadlines are selected");
-        clock.selected = true;
         let Some(time) = time else {
             clock.retire();
             return None;
@@ -1082,6 +1141,7 @@ impl<S: Answering> Interim<S> {
                 by_ms: Some(f64::from_bits(WAKE_TAG | slot as u64)),
             },
             arrival,
+            Default::default(),
             None,
             false,
         );
@@ -1128,42 +1188,60 @@ impl<S: Answering> Interim<S> {
         if let Err(verdict) = self.check_wake(book, &arm, end) {
             return verdict;
         }
+        let arrival = Some(Arrival::try_from(end).expect("admitted wake time"));
+        self.drive_deadline(arm, end, arrival)
+    }
+
+    pub(super) fn drive_deadline(
+        &mut self,
+        arm: ArmedDeadline,
+        end: f64,
+        arrival: Option<Arrival>,
+    ) -> Verdict {
         let samples = self
             .replies
             .as_ref()
             .and_then(|book| book.clock.arm())
             .and_then(|clock| clock.live.clone());
-        let verdict = self.clock_steps(end, |me, cutoff_ms, step| {
-            if let Some(samples) = &samples {
-                *samples.borrow_mut() = Some(Vec::new());
-            }
-            let firing = Firing::<S>::from_firing(ClockFiring {
-                arm,
-                now_ms: cutoff_ms,
-                step: Some(step),
-                live: None,
-                arrival: None,
-            })
-            .expect("a selected deadline records its firing");
-            let verdict = me.clock_step(Cause::ClockFired(firing), cutoff_ms);
-            if let Some(samples) = &samples {
-                let now = me.runner.as_ref().expect("an open runner").now_ms();
-                let Some(Cause::ClockFired(firing)) =
-                    me.turns.last_mut().map(|turn| &mut turn.cause)
-                else {
-                    unreachable!("the firing wrote its turn");
-                };
-                let firing = firing.firing_mut();
-                firing.now_ms = now;
-                firing.live = Some(LiveClockStep {
-                    cutoff_ms,
-                    samples: samples.borrow_mut().take().expect("recording live samples"),
-                });
-            }
-            verdict
-        });
-        self.retire_after_commit(verdict == Verdict::CommitRefused);
-        verdict
+        self.clock_steps(
+            end,
+            samples.is_some(),
+            arrival.is_some(),
+            |me, cutoff_ms, step| {
+                if let Some(samples) = &samples {
+                    *samples.borrow_mut() = Some(Vec::new());
+                }
+                let firing = Firing::<S>::from_firing(ClockFiring {
+                    arm,
+                    now_ms: cutoff_ms,
+                    step: Some(step),
+                    live: None,
+                    arrival,
+                })
+                .expect("a selected deadline records its firing");
+                let from = me.turns.len();
+                let verdict = me.clock_step(Cause::ClockFired(firing), cutoff_ms);
+                me.retire_after_commit(verdict == Verdict::CommitRefused);
+                if let Some(arrival) = arrival {
+                    me.replay_arrival_from(from, arrival);
+                }
+                if let Some(samples) = &samples {
+                    let now = me.runner.as_ref().expect("an open runner").now_ms();
+                    let Some(Cause::ClockFired(firing)) =
+                        me.turns.last_mut().map(|turn| &mut turn.cause)
+                    else {
+                        unreachable!("the firing wrote its turn");
+                    };
+                    let firing = firing.firing_mut();
+                    firing.now_ms = now;
+                    firing.live = Some(LiveClockStep {
+                        cutoff_ms,
+                        samples: samples.borrow_mut().take().expect("recording live samples"),
+                    });
+                }
+                verdict
+            },
+        )
     }
 
     /// Replay one journal step against the new runner's schedule. The old arm remains
@@ -1202,7 +1280,15 @@ impl<S: Answering> Interim<S> {
         let run = |me: &mut Self| {
             let runner = me.runner.as_ref().expect("an open runner");
             let scheduled = runner.timer_due_ms().filter(|due| *due <= cutoff);
-            if scheduled != step.scheduled_ms || cutoff - runner.now_ms() != step.by_ms {
+            let by_ms = cutoff.max(runner.now_ms()) - runner.now_ms();
+            // A presentation read can move the live clock between recorded
+            // turns. The callback's tape still reproduces the observed time.
+            let matches_elapsed = if firing.live.is_some() {
+                (0. ..=by_ms).contains(&step.by_ms)
+            } else {
+                step.by_ms == by_ms
+            };
+            if scheduled != step.scheduled_ms || !matches_elapsed {
                 return Verdict::StaleGeneration;
             }
             let record =
@@ -1233,10 +1319,10 @@ impl<S: Answering> Interim<S> {
         // Seek mode clamps overdue deadlines to its takeover time. Compare in live mode.
         let verdict = run(self);
         let runner = self.runner.as_mut().expect("an open runner");
+        runner.finish_clock_replay();
         let reproduced = observations.borrow().len() == 0
             && extra_reads.get() == 0
             && runner.now_ms() == firing.now_ms;
-        runner.set_live_clock(None);
         if reproduced {
             if let Some(arrival) = firing.arrival {
                 self.replay_arrival_from(from, arrival);

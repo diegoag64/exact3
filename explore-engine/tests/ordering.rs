@@ -143,7 +143,7 @@ fn ordering_schedules_match_their_recorded_traces() {
         if let Err(error) = check_decided(row, &decided) {
             failures.push(format!("{}: {error}", schedule.name));
         }
-        if let Err(error) = check_awaited(&actual, &decided, row.get("awaited")) {
+        if let Err(error) = check_engine(&actual, &decided) {
             failures.push(format!("{}: {error}", schedule.name));
         }
     }
@@ -153,26 +153,35 @@ fn ordering_schedules_match_their_recorded_traces() {
 
 #[test]
 fn probes_match_the_recorded_engine_behavior() {
-    type OrderingProbe = (&'static str, fn() -> Trace);
+    type OrderingProbe = (&'static str, fn() -> Trace, fn() -> Trace);
 
     let table = findings();
     let mut rows = rows(&table, "ordering_probe");
     let mut failures = Vec::new();
     let probes: [OrderingProbe; 2] = [
-        ("resize-while-ack-is-held", engine::resize_while_ack_is_held),
+        (
+            "resize-while-ack-is-held",
+            model::resize_while_ack_is_held,
+            engine::resize_while_ack_is_held,
+        ),
         (
             "reply-after-retiring-press-is-posted",
+            model::reply_after_retiring_press_is_posted,
             engine::reply_after_retiring_press_is_posted,
         ),
     ];
-    for (name, observe) in probes {
+    for (name, decide, observe) in probes {
+        let decided = decide();
         let observed = observe();
-        println!("{name}\n  engine: {observed:?}");
+        println!("{name}\n  engine: {observed:?}\n  decided: {decided:?}");
         let Some(row) = rows.remove(name) else {
             failures.push(format!("{name}: no recorded probe"));
             continue;
         };
-        if let Some(diff) = trace_diff(&read_trace(row, "trace"), &observed) {
+        if let Some(diff) = trace_diff(&read_trace(row, "trace"), &decided) {
+            failures.push(format!("{name}: changed decided probe trace: {diff}"));
+        }
+        if let Some(diff) = trace_diff(&decided, &observed) {
             failures.push(format!("{name}: changed probe trace: {diff}"));
         }
     }
@@ -187,67 +196,25 @@ fn check_decided(row: &toml::Value, decided: &Trace) -> Result<(), String> {
     }
 }
 
-fn check_awaited(
-    actual: &Trace,
-    decided: &Trace,
-    awaited: Option<&toml::Value>,
-) -> Result<(), String> {
-    match (trace_diff(decided, actual), awaited) {
-        (Some(diff), None) => Err(format!("undeclared decided disagreement: {diff}")),
-        (None, Some(_)) => Err("closed decided disagreement: remove its awaited entry".into()),
-        (Some(_), Some(entry)) => {
-            if entry["reason"]
-                .as_str()
-                .is_none_or(|reason| reason.trim().is_empty())
-            {
-                return Err("explain the awaited disagreement".into());
-            }
-            match trace_diff(&read_trace(entry, "trace"), actual) {
-                Some(diff) => Err(format!("changed awaited trace: {diff}")),
-                None => Ok(()),
-            }
-        }
-        (None, None) => Ok(()),
-    }
+fn check_engine(actual: &Trace, decided: &Trace) -> Result<(), String> {
+    trace_diff(decided, actual).map_or(Ok(()), Err)
 }
 
 #[test]
-fn undeclared_closed_and_changed_disagreements_are_refused() {
+fn prior_engine_orders_are_refused() {
     let table = findings();
     let rows = rows(&table, "ordering");
-    let schedule = &SCHEDULES[0];
-    let row = rows[schedule.name];
-    let decided = model::decided(schedule);
-    let mut actual = decided.clone();
-    actual[5] = mark("firstAt", 10);
-    let awaited = toml::Value::Table(toml::Table::from_iter([
-        ("reason".into(), "the press reads the live sample".into()),
-        (
-            "trace".into(),
-            toml::Value::Array(actual.iter().cloned().map(toml::Value::String).collect()),
-        ),
-    ]));
-    let missing = check_awaited(&actual, &decided, None).unwrap_err();
-    assert_eq!(
-        missing,
-        "undeclared decided disagreement: record 5: expected Some(\"firstAt=1\"), got Some(\"firstAt=10\")"
-    );
-    println!("removed finding for {} refused: {missing}", schedule.name);
-
-    let closed = check_awaited(&decided, &decided, Some(&awaited)).unwrap_err();
-    assert_eq!(
-        closed,
-        "closed decided disagreement: remove its awaited entry"
-    );
-    println!("closed finding for {} refused: {closed}", schedule.name);
-
-    let changed =
-        check_awaited(&read_trace(row, "host_call"), &decided, Some(&awaited)).unwrap_err();
-    assert_eq!(
-        changed,
-        "changed awaited trace: record 5: expected Some(\"firstAt=10\"), got Some(\"timerAt=10\")"
-    );
-    println!("changed finding for {} refused: {changed}", schedule.name);
+    let mut refused = 0;
+    for schedule in SCHEDULES {
+        let row = rows[schedule.name];
+        if row.get("prior").is_some() {
+            let error = check_engine(&read_trace(row, "prior"), &model::decided(schedule))
+                .expect_err("the former engine order must fail this schedule");
+            println!("{}: {error}", schedule.name);
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, 5);
 }
 
 #[test]
@@ -255,10 +222,9 @@ fn earlier_rules_are_refused_as_the_decided_trace() {
     let table = findings();
     let rows = rows(&table, "ordering");
     for (schedule, old_rule, record) in [
-        ("two-posts-around-timer", "agenda", 5),
         ("two-posts-around-timer", "host_call", 5),
         ("reply-opens-change", "agenda", 3),
-        ("polls-straddle-post", "host_call", 3),
+        ("polls-straddle-post", "host_call", 5),
         ("shown-time-precedes-timer", "agenda", 4),
         ("queue-read-between-post-and-run", "host_call", 5),
     ] {

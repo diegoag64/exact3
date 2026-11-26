@@ -114,12 +114,24 @@ use StepKind::*;
 const MAPPING: &[(&str, Coverage)] = &[
     ("Engine::info", Step(InspectCapability)),
     ("Engine::post", Step(PressAdmission)),
+    (
+        "Engine::post_worker",
+        Awaited("the worker tests exercise the timed and untimed mailbox"),
+    ),
     ("Engine::run", Step(RunInput)),
     ("Engine::sync", Step(AgentBarrier)),
     ("Engine::deliver", Step(DeliverReply)),
+    (
+        "Engine::replay_delivery",
+        Awaited("session journal replay tests drive this entry"),
+    ),
     ("Engine::take_work", Step(TakeHttp)),
     ("Engine::take_cancelled", Step(TakeCancelled)),
     ("Engine::resize", Step(Resize)),
+    (
+        "Engine::resize_recorded",
+        Awaited("session journal replay tests drive this entry"),
+    ),
     ("Engine::acknowledge", Step(AcknowledgeRevision)),
     (
         "Engine::refuse",

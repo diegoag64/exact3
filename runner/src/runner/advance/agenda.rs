@@ -363,12 +363,13 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub(in crate::runner) fn timer_execution(&self, row: usize) -> f64 {
-        self.clock.timer_time(
-            Class::from(&self.plan.timers[row]),
-            self.timers[row].next_ms,
-            self.timer_cap(row),
-            self.now_ms,
-        )
+        let class = Class::from(&self.plan.timers[row]);
+        let nominal = self.timers[row].next_ms;
+        if D::selects_timer_index() && class.change && self.clock_live() {
+            return nominal;
+        }
+        self.clock
+            .timer_time(class, nominal, self.timer_cap(row), self.now_ms)
     }
 
     pub(super) fn scan_timer(
@@ -432,9 +433,12 @@ impl<D: DataSource> Runner<D> {
                 let capped =
                     !class.change && self.clock_live() && self.clock.waits.contains(class.wait);
                 let mut key = if capped { cap } else { nominal };
-                key.at = self
-                    .clock
-                    .timer_time(class, key.nominal, key.at, self.now_ms);
+                key.at = if class.change && self.clock_live() {
+                    key.nominal
+                } else {
+                    self.clock
+                        .timer_time(class, key.nominal, key.at, self.now_ms)
+                };
                 (key.at.is_finite() && key.at <= cutoff_ms).then_some((key, class.wait == 4))
             })
             .min_by(|(a, idle_a), (b, idle_b)| {

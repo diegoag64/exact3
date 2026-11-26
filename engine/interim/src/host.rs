@@ -234,3 +234,56 @@ pub(super) fn count(work: &std::cell::Cell<[usize; 5]>, column: usize) {
     counts[column] += 1;
     work.set(counts);
 }
+
+impl<S: Answering> Interim<S> {
+    pub(super) fn apply_resize(&mut self, viewport: Viewport) -> Verdict {
+        self.viewport = viewport;
+        self.layout()
+            .map_or(Verdict::AppRefused, |_| Verdict::Accepted)
+    }
+
+    pub(super) fn resize_at_recorded_key(
+        &mut self,
+        viewport: Viewport,
+        recorded: Option<Arrival>,
+    ) -> (Verdict, Option<Arrival>) {
+        let key = recorded.map(Arrival::ms);
+        if !host::valid(viewport)
+            || key.is_some_and(|ms| !S::Clock::SELECTED || ms > exact_runner::MAX_CLOCK_MS)
+        {
+            return (Verdict::AppRefused, None);
+        }
+        let observation = if S::Clock::SELECTED && (viewport != self.viewport || key.is_some()) {
+            self.runner
+                .as_mut()
+                .and_then(|runner| runner.begin_live_input(key, key))
+        } else {
+            None
+        };
+        let Some((ms, finish)) = observation else {
+            return if key.is_some() {
+                (Verdict::AppRefused, None)
+            } else {
+                (self.apply_resize(viewport), None)
+            };
+        };
+        let previous = self.viewport;
+        let verdict = if key.is_some_and(|at| at != ms) {
+            Verdict::AppRefused
+        } else {
+            self.apply_resize(viewport)
+        };
+        let accepted = verdict == Verdict::Accepted;
+        finish(
+            self.runner
+                .as_mut()
+                .expect("sampled resize has an open runner"),
+            accepted,
+        );
+        if !accepted {
+            self.viewport = previous;
+        }
+        let arrival = accepted.then(|| Arrival::try_from(ms).expect("valid resize sample"));
+        (verdict, arrival)
+    }
+}

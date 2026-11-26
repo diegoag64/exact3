@@ -71,7 +71,9 @@ fn a_scroll_and_shown_selection_does_not_install_a_clock() {
         Ok(())
     }
 
-    let source = format!("{SOURCE}      scroll overflow=\"auto\" width=64 height=32 testId=\"scroll\"\n        text \"On screen\"\n");
+    let source = format!(
+        "{SOURCE}      scroll overflow=\"auto\" width=64 height=32 testId=\"scroll\"\n        text \"On screen\"\n"
+    );
     let plan = contract::compile(&source).unwrap().encode();
     let engine = Interim::<CapturedInputs<false, true>>::from_captured_plan::<true>(
         &plan,
@@ -113,7 +115,9 @@ fn a_scroll_and_shown_selection_does_not_install_a_clock() {
 
 #[test]
 fn a_selected_wake_and_scroll_keep_their_queue_order() {
-    let source = format!("{TIMER}      scroll overflow=\"auto\" width=64 height=32 testId=\"scroll\"\n        text \"On screen\"\n");
+    let source = format!(
+        "{TIMER}      scroll overflow=\"auto\" width=64 height=32 testId=\"scroll\"\n        text \"On screen\"\n"
+    );
     let bytes = contract::compile(&source).unwrap().encode();
     for wake_first in [false, true] {
         let engine = Interim::<CapturedInputs<true, true>>::from_captured_plan::<true>(
@@ -190,8 +194,18 @@ fn clocks(real: bool) {
     let after = d.capture();
     unchanged(&before, &after, verdict).unwrap();
     assert_eq!(d.e.state(&["count".into()]).unwrap(), ["0"]);
-    d.usable();
-    assert_eq!(d.e.state(&["count".into()]).unwrap(), ["1"]);
+    if real {
+        let node = node(&mut d.e, "add");
+        assert_eq!(
+            d.e.post_at(Event::Press { node }, deadline.now_ms),
+            Verdict::Queued
+        );
+        assert_eq!(d.e.run(), Verdict::Accepted);
+        assert_eq!(d.e.state(&["count".into()]).unwrap(), ["1"]);
+    } else {
+        d.usable();
+        assert_eq!(d.e.state(&["count".into()]).unwrap(), ["1"]);
+    }
     if real {
         let due = d.e.armed_deadline().unwrap();
         let wait = due.time.at_ms - (1000. + start.elapsed().as_secs_f64() * 1000.);
@@ -387,14 +401,16 @@ fn completion_captured_live_clock_refuses_raw_and_invalid_firings() {
         assert_eq!(d.e.run(), Verdict::Accepted);
     }
     assert_eq!(d.e.run(), Verdict::Idle);
-    let current = d.e.armed_deadline().unwrap();
-    let at = current.time.at_ms;
-    assert_eq!(wake(&mut d.e, current, at), Verdict::Accepted);
     assert_eq!(d.e.state(&["count".into()]).unwrap(), ["1"]);
     assert_eq!(d.e.deadline(), None);
+    no_clock_change(
+        &mut d,
+        |e| wake(e, current, current.time.at_ms),
+        Verdict::OwnerGone,
+    );
     let turns = d.e.turns(0);
-    let Cause::ClockFired(firing) = &turns.last().unwrap().cause else {
-        panic!("the accepted native wake has a recorded clock step");
+    let Cause::ClockFired(firing) = &turns[1].cause else {
+        panic!("the equal-time timer runs before the first queued input");
     };
     super::closed_clock((**firing).clone());
     assert_eq!(d.e.replay_clock_step(firing), Verdict::AppRefused);
@@ -419,12 +435,16 @@ pub(super) fn completion_explorer_restored_timer_instance_alias() {
         (
             "schedule",
             Verdict::StaleGeneration,
-            include_str!("../../../../explore-runner/tests/regression/restored-timer-instance-alias.schedule"),
+            include_str!(
+                "../../../../explore-runner/tests/regression/restored-timer-instance-alias.schedule"
+            ),
         ),
         (
             "control",
             Verdict::Accepted,
-            include_str!("../../../../explore-runner/tests/regression/restored-timer-instance-alias.control"),
+            include_str!(
+                "../../../../explore-runner/tests/regression/restored-timer-instance-alias.control"
+            ),
         ),
     ] {
         let schedule = Schedule::from_text(text).unwrap();

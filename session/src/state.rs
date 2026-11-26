@@ -7,8 +7,10 @@
 //! it and replays the prefix; replay must give the same turn records.
 use crate::api::{self, Answer, Code, Mount, Op, Refused, Revisions, Until};
 use crate::Carries;
+mod between;
 #[path = "selection.rs"]
 mod selection;
+use between::Between;
 use exact_engine_api::{
     Answered, Arrival, CallFailure, CapabilityInfo, Cause, Engine, Event, Question, Reply, Ticket,
     Turn, Verdict, Viewport, Work,
@@ -48,31 +50,6 @@ enum Entry {
     /// An edit the engine recorded as a turn; the session replays its own between turns.
     Edit,
 }
-pub(super) enum Between {
-    Call {
-        op: Op,
-        edit: Option<String>,
-        selected: Option<exact_session_host::selection::Place>,
-    },
-    ResetPresentation,
-}
-
-impl Between {
-    pub(super) fn call(&self) -> Option<&Op> {
-        match self {
-            Self::Call { op, .. } => Some(op),
-            Self::ResetPresentation => None,
-        }
-    }
-
-    fn edit(&self) -> Option<&str> {
-        match self {
-            Self::Call { edit, .. } => edit.as_deref(),
-            Self::ResetPresentation => None,
-        }
-    }
-}
-
 impl Entry {
     fn digest(&self, prefix: u64) -> u64 {
         // Checkpoint identity depends on the replay input, independent of its ingress reading.
@@ -373,8 +350,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             _ => {}
         }
         let edit = matches!(&op, Op::Sync(Question::SetToken { .. }));
-        let host = (edit || matches!(&op, Resize(_) | Acknowledge(_) | Refuse(_) | TakeRevision))
-            .then(|| op.clone());
+        let host =
+            (edit || matches!(&op, Acknowledge(_) | Refuse(_) | TakeRevision)).then(|| op.clone());
         let file = if edit {
             if let Some(app) = &self.app {
                 if contract::design_path(&app.join("app.contract")) != self.design {
@@ -447,7 +424,15 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 Ok(secure) => Answer::Typed(secure),
                 Err(verdict) => Answer::Verdict(verdict),
             },
-            Op::Resize(viewport) => Answer::Verdict(self.engine.resize(viewport)),
+            Op::Resize(viewport) => {
+                let (verdict, arrival) = self.engine.resize_recorded(viewport, None);
+                self.absorb(None);
+                if verdict == Verdict::Accepted {
+                    let record = Between::Resize(Resize(viewport), arrival);
+                    self.between.push((self.journal.len(), record));
+                }
+                return Ok(Answer::Verdict(verdict));
+            }
             Op::Refuse(shown) => Answer::Verdict(self.engine.refuse(shown)),
             Op::Acknowledge(shown) => Answer::Verdict(self.engine.acknowledge(shown)),
             Op::Run => Answer::Verdict(self.engine.run()),
@@ -1266,7 +1251,13 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                         }
                     }
                     Op::Resize(v) => {
-                        engine.resize(*v);
+                        let Between::Resize(_, arrival) = record else {
+                            unreachable!("a viewport record")
+                        };
+                        let (verdict, _) = engine.resize_recorded(*v, *arrival);
+                        if verdict != Verdict::Accepted {
+                            return Err(format!("resize before turn {i} replays as {verdict:?}"));
+                        }
                     }
                     Op::Refuse(recorded) => {
                         if let Some(stamp) =
@@ -1333,7 +1324,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 Entry::Deliver(ticket, Some(reply)) => {
                     let held = books.held.get(ticket).map(|h| &h.0);
                     let capability = held.ok_or(format!("turn {i} answers work never released"))?;
-                    engine.deliver(capability, reply.clone());
+                    let arrival = original_turns.get(i).and_then(|turn| turn.arrival);
+                    engine.replay_delivery(capability, reply.clone(), arrival);
                     books.outstanding.remove(ticket);
                 }
                 Entry::Deliver(_, None) | Entry::Edit => {

@@ -80,6 +80,8 @@ impl<D: DataSource> Runner<D> {
                     t.base = now;
                     t.k = 1;
                     t.next_ms = super::virtual_frame(now, 1);
+                } else if D::selects_timer_index() && row.change && row.interval_ms == 0 {
+                    t.next_ms = self.clock.change_key(now);
                 } else {
                     t.next_ms = now + row.interval_ms as f64;
                 }

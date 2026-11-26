@@ -132,7 +132,7 @@ impl<S: Answering> ImageSession<S> {
         if verdict != Verdict::Queued {
             return self.base.record(Err(post_error(verdict)));
         }
-        let posted = engine.engine.posted();
+        let posted = &mut *engine.engine.posted();
         let event = posted.pop_back().expect("queued input was appended");
         self.pending.extend(posted.drain(..).map(Pending::Engine));
         self.pending.push_back(pending(event));
@@ -150,7 +150,7 @@ impl<S: Answering> ImageSession<S> {
         // Records arriving after the current front stay parked while it runs.
         let ordered = !cfg!(test) || SEED != POP_THEN_POST;
         #[allow(unused_mut)]
-        let mut later = ordered.then(|| std::mem::take(engine.engine.posted()));
+        let mut later = ordered.then(|| std::mem::take(&mut *engine.engine.posted()));
         let result = match pending {
             Pending::Engine(event) => {
                 let verdict = engine.post(event.clone());
@@ -202,7 +202,7 @@ impl<S: Answering> ImageSession<S> {
             }
         };
         if let Some(mut later) = later {
-            let posted = self.base.engine()?.engine.posted();
+            let posted = &mut *self.base.engine()?.engine.posted();
             later.append(posted);
             *posted = later;
         }
@@ -462,7 +462,7 @@ impl<S: Answering> ImageSession<S> {
             if verdict != Verdict::Queued {
                 return Err(post_error(verdict));
             }
-            let queue = engine.engine.posted();
+            let queue = &mut *engine.engine.posted();
             queue
                 .pop_back()
                 .expect("the native reservation was appended");
@@ -500,7 +500,7 @@ fn reserve_input<S: Answering>(
         }
     }
     let verdict = engine.post(event);
-    let queue = engine.engine.posted();
+    let queue = &mut *engine.engine.posted();
     let input = (verdict == Verdict::Queued)
         .then(|| queue.pop_back().expect("the reserved input was appended"));
     queue.truncate(posted);

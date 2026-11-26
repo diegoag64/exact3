@@ -41,7 +41,7 @@ impl<C> Default for Published<C> {
     }
 }
 enum Call<C> {
-    Post(Event),
+    Post(Event, Option<Arrival>),
     Deliver(C, Reply),
     Resize(Viewport),
     Acknowledge(Acknowledgement),
@@ -110,7 +110,9 @@ impl<C> Mailbox<C> {
 pub struct Worker<E: Engine> {
     mailbox: Mailbox<E::Capability>,
     engine: PhantomData<fn() -> E>,
+    sample: Option<Box<dyn Fn() -> f64 + Send + Sync>>,
 }
+type PostAt<E> = fn(&mut E, Event, f64) -> Verdict;
 impl<E: Engine> std::ops::Deref for Worker<E> {
     type Target = Mailbox<E::Capability>;
     fn deref(&self) -> &Self::Target {
@@ -127,6 +129,35 @@ where
         capacity: usize,
         construct: impl FnOnce() -> E + Send + 'static,
         wake: impl Fn() + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
+        Self::start_worker(capacity, construct, wake, None, None)
+    }
+
+    /// Start a worker whose posts carry the host's clock reading at admission.
+    /// `sample` reads the same session clock as the engine and must return promptly.
+    /// `post_at` adapts engines that do not provide their own worker receiver.
+    pub fn start_with_clock(
+        capacity: usize,
+        construct: impl FnOnce() -> E + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
+        sample: impl Fn() -> f64 + Send + Sync + 'static,
+        post_at: PostAt<E>,
+    ) -> std::io::Result<Self> {
+        Self::start_worker(
+            capacity,
+            construct,
+            wake,
+            Some(Box::new(sample)),
+            Some(post_at),
+        )
+    }
+
+    fn start_worker(
+        capacity: usize,
+        construct: impl FnOnce() -> E + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
+        sample: Option<Box<dyn Fn() -> f64 + Send + Sync>>,
+        post_at: Option<PostAt<E>>,
     ) -> std::io::Result<Self> {
         if capacity == 0 {
             return Err(std::io::Error::new(
@@ -171,8 +202,17 @@ where
                             item
                         };
                         let verdict = match call {
-                            Call::Post(event) => {
-                                let v = e.post(event);
+                            Call::Post(event, arrival) => {
+                                let v =
+                                    e.post_worker(event, arrival).unwrap_or_else(|event| {
+                                        match (arrival, post_at) {
+                                            (Some(at), Some(post)) => post(&mut e, event, at.ms()),
+                                            (None, _) => e.post(event),
+                                            _ => {
+                                                unreachable!("a stamped worker post has a receiver")
+                                            }
+                                        }
+                                    });
                                 if v == Verdict::Queued {
                                     e.run()
                                 } else {
@@ -232,12 +272,17 @@ where
         Ok(Self {
             mailbox: Mailbox { shared },
             engine: PhantomData,
+            sample,
         })
     }
     pub fn mailbox(&self) -> Mailbox<E::Capability> {
         self.mailbox.clone()
     }
-    fn enqueue(&self, call: Call<E::Capability>, synchronous: bool) -> Result<Sequence, Verdict> {
+    fn enqueue(
+        &self,
+        mut call: Call<E::Capability>,
+        synchronous: bool,
+    ) -> Result<Sequence, Verdict> {
         let mut s = self.mailbox.shared.state.lock().unwrap();
         while synchronous && s.queue.len() >= s.capacity && !s.stopping {
             s = self.mailbox.shared.ready.wait(s).unwrap();
@@ -250,6 +295,11 @@ where
         let full = full && s.seed != tests::Seed::Unbounded;
         if !synchronous && full {
             return Err(Verdict::QueueFull);
+        }
+        if let Call::Post(_, arrival) = &mut call {
+            if let Some(sample) = &self.sample {
+                *arrival = Some(Arrival::try_from(sample()).map_err(|_| Verdict::AppRefused)?);
+            }
         }
         let sequence = if synchronous {
             0
@@ -273,7 +323,7 @@ where
     /// Nonblocking admission. `QueueFull` enqueues nothing; retry after a host drain.
     /// The notification carries the eventual turn verdict, rather than `Queued`.
     pub fn post(&self, event: Event) -> Result<Sequence, Verdict> {
-        self.enqueue(Call::Post(event), false)
+        self.enqueue(Call::Post(event, None), false)
     }
     pub fn deliver(&self, capability: E::Capability, reply: Reply) -> Result<Sequence, Verdict> {
         self.enqueue(Call::Deliver(capability, reply), false)
