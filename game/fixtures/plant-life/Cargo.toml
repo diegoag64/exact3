@@ -1,0 +1,19 @@
+[package]
+name = "exact-game-plant-life"
+description = "Plant Life: plant seeds, tend crops, harvest fruit, sell it and expand the garden."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+exact-game-core = { workspace = true }
+exact-game-input = { workspace = true }
+
+[dev-dependencies]
+exact-game-render-core = { workspace = true }
+exact-game-scenario = { workspace = true }
+exact-game-web = { workspace = true }
+
+[[example]]
+name = "wasm_drive"
+crate-type = ["cdylib"]

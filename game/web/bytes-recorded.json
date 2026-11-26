@@ -46,7 +46,8 @@
       {"bytes": 1143, "for": "a session's history: a held move is saved, hashed and consumed by one rule"},
       {"bytes": 1168, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 1825, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
-      {"bytes": 2068, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"}
+      {"bytes": 2068, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
+      {"bytes": 620, "for": "a sound placed in the world and a listener found from the pose marks, as landed"}
     ]
   },
   "sounding-stable": {
@@ -67,7 +68,8 @@
       {"bytes": 610, "for": "the sun's shadows and blended panes: a record store's revision and a forgotten view heard by every producer"},
       {"bytes": 774, "for": "a frame's hand-off to the device: pooled uploads"},
       {"bytes": 2246, "for": "the three core lanes: a session awake for queued input, saved state at its edges, presents that finish their cleanup"},
-      {"bytes": 1446, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"}
+      {"bytes": 1446, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
+      {"bytes": 611, "for": "a sound placed in the world and a listener found from the pose marks, as landed"}
     ]
   },
   "belfry-stable": {

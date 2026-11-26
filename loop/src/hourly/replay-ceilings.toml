@@ -56,6 +56,7 @@ grow = [
   [6, "The core, data, replay, session, save-check and scene crates' rows extend the cold replay."],
   [91, "The measured UIKit journal shard adds a secure input and app-call settlement refusal to the cold simulator path."],
   [187, "The native file-host conformance and comparison units extend the warm replay."],
+  [1, "The garden game's rows extend the cold replay."],
 ]
 
 [shared_writers]
@@ -108,6 +109,7 @@ grow = [
   [1, "The collection host browser row builds the collection and store Wasm publications in the shared build directory."],
   [1, "The blocking collection host Wasm check compiles the combined worker in the shared build directory."],
   [1, "The native file-host conformance unit builds the file and process checks in the shared build directory."],
+  [1, "The garden game's rows add writers that each build in their own workspace's build directory."],
 ]
 
 [measured_seconds]
