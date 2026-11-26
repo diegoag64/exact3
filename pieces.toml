@@ -1693,6 +1693,7 @@ grow = [
     [6, "A manifest lists up to six runs (LLP 1172.026.004.000 §6): the reader reads a list of five or six as it reads four, refuses a count of seven as format 1 that it does not read, and has the seed that reads four. The reader is 723 lines."],
     [253, "Decode the native selector, slots and copied or sealed log groups independently before checking the common records and runs."],
     [44, "Read a native frame only under its log's identity and its own CRC-32, a copy only at its records' aligned end, and a root slot by the writer's predicate."],
+    [345, "Read format 2's root slot (LLP 1172.026.004.002.000 §2.6): six table roots, the run-file list, and each table's pages under their checksums; refuse a part outside its listed file or end, two parts that overlap, a family's parts out of key order, and referenced bytes that disagree with the parts; decode every part as a run and let the newest decide a key; with the seed that does not check overlap."],
 ]
 
 [[piece]]
@@ -1745,6 +1746,7 @@ ceiling = 470
 grow = [
     [286, "The document's estimate of 470 (LLP 1172.026.004.002.000 §5) is of the rules alone. The planner is 166 counted lines, the cutter with the floor 201, the types and families 59, and the table 330: both kinds of entry encoded and decoded with their refusals, the lookup, the read of the whole list a writer holds, and the rewrite of changed leaves and ancestors; 35 of them are the switches of the ten seeds the checks refuse."],
     [39, "The part table carries leading and trailing delete counts in leaf entries, child entries and page headers and combines them in key order. The root supplies the longest delete stretch across part and page boundaries. The encoding and decoding share the summary's field order, and the checks retain the within-entry-only seed."],
+    [23, "A lone small unit crosses a gap only when its family already keeps a small part (LLP 1172.026.004.002.000 §3): pairing every straggler across a gap made a sequential first sync write 8.00 bytes a body byte, where it now writes 4.36; with the seed that crosses."],
 ]
 
 [[piece]]
@@ -2294,7 +2296,10 @@ check = "cargo test -p exact-store-file-host --test files final_strict_group_is_
 seeded = "cargo test -p exact-store-file-host --test files surviving_records_can_come_from_different_copies"
 interface = "store/web/src/native/mod.rs"
 ceiling = 450
-grow = [[33, "Seal frames under their log's identity and CRC-32, read a copy only at its records' aligned end, read a header's version only under its checksum, and share one root predicate."]]
+grow = [
+    [33, "Seal frames under their log's identity and CRC-32, read a copy only at its records' aligned end, read a header's version only under its checksum, and share one root predicate."],
+    [81, "Read and write the root slot's layout (LLP 1172.026.004.002.000 §2.6): the table roots, the run-file list with each file's end and referenced bytes, and the layout's commit; a run file's header states its tear unit."],
+]
 
 [[piece]]
 path = "store/file-host/src/native"
@@ -2302,4 +2307,20 @@ check = "cargo test -p exact-store-file-host --lib cut_preserves_promised_prefix
 seeded = "cargo test -p exact-store-file-host --lib cut_preserves_promised_prefix"
 interface = "store/files/src/lib.rs"
 ceiling = 500
-grow = [[427, "Bind logical log offsets to fresh native files, refuse a missing selector over an incarnation, publish under exclusion, maintain four slots and account for the copies."], [225, "Stop the writer after a failed file operation, rebuild a rejected tail aside, resume an unfinished creation, reserve an owed seal, sync staged files through their writing descriptor, and record directory and truncate operations for the cut model."], [2, "Declare the native instruments' test module."]]
+grow = [
+    [427, "Bind logical log offsets to fresh native files, refuse a missing selector over an incarnation, publish under exclusion, maintain four slots and account for the copies."],
+    [225, "Stop the writer after a failed file operation, rebuild a rejected tail aside, resume an unfinished creation, reserve an owed seal, sync staged files through their writing descriptor, and record directory and truncate operations for the cut model."],
+    [2, "Declare the native instruments' test module."],
+    [97, "Publish a layout to the root slot after syncing the appended run files, keep format 1's view of a manifest with no runs at first commit 1, and pass the parts' families, seed and seal to the engine; the cut explorer and the publication counts run over the layout."],
+]
+
+[[piece]]
+path = "store/web/src/native/runs"
+check = "cargo test --release -p exact-store-file-host --features observe --test files native::parts"
+seeded = "cargo test --release -p exact-store-file-host --features observe --test files native::parts::seeded_"
+interface = "store/web/src/native/runs/mod.rs"
+# No interim: format 1's runs serve until a directory opens the native engine. Unix only, never compiled for the web.
+ceiling = 260
+grow = [
+    [1258, "The document's estimate (LLP 1172.026.004.002.000 §5) is 50 lines for the root slot, 90 for reads and 120 for streams, sealing, appends and retirement. Counted: the engine over format 1's log, memtable and freeze, with the layout, the open, the counts and nine seeds, 320; reads, with part search for get and range, a part's blocks through a window on its run file and the table's pages, 454; writes, with the walk of the planner for flush, join, level merge and the oldest merge, the merge of rows into the cutter, a part's encoder, placement under the floor, the rewrite of each family's table on every job, publication and retirement by reachability, 688; level rules read from table sums, 56."],
+]

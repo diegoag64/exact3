@@ -2,9 +2,11 @@
 use super::*;
 use crate::disk::{claim, file_error};
 use exact_store_files::{FileLayer, Refusal as FileError};
+use exact_store_web::native::runs::Layout;
 use exact_store_web::native::{
-    change_header, header_version, identity, manifest_files, read_root, read_selector, read_slot,
-    selector_bytes, slot_bytes, Group, Selector, Slot, UNIT,
+    change_header, header_version, identity, layout_slot_bytes, manifest_files, manifest_logs,
+    read_layout, read_root, read_selector, read_slot, run_headers, selector_bytes, slot_bytes,
+    Group, Selector, Slot, SLOT_FILES, UNIT,
 };
 use std::{
     collections::BTreeMap,
@@ -114,6 +116,7 @@ fn abandoned(dir: &Path) -> Result<bool, Refusal> {
 pub struct NativeDirectory {
     partition: u128,
     options: Options,
+    parts: exact_store_web::native::runs::Config,
     #[cfg(test)]
     fault: names::Fault,
     #[cfg(test)]
@@ -127,6 +130,7 @@ impl NativeDirectory {
         Self {
             partition,
             options,
+            parts: Default::default(),
             #[cfg(test)]
             fault: Default::default(),
             #[cfg(test)]
@@ -134,6 +138,26 @@ impl NativeDirectory {
             #[cfg(test)]
             events: Default::default(),
         }
+    }
+    /// The first key of each key family the store's parts keep apart (LLP
+    /// 1172.026.004.002.000 §2.1), ascending. A store told none has one family.
+    pub fn with_families(mut self, starts: Vec<Vec<u8>>) -> Self {
+        self.parts.families = exact_store_web::native::parts::Families::new(starts);
+        self
+    }
+
+    /// Runs the layout with a seeded mutation its checks refuse.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn with_seed(mut self, seed: exact_store_web::native::runs::Seed) -> Self {
+        self.parts.seed = seed;
+        self
+    }
+
+    /// Seals run files at `bytes`, for a check's short history.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn with_seal(mut self, bytes: u64) -> Self {
+        self.parts.seal = bytes;
+        self
     }
     fn names(&self) -> Names {
         #[allow(unused_mut)]
@@ -237,7 +261,9 @@ impl NativeDirectory {
     fn attach(&self, v: Volume, epoch: Epoch) -> Result<Handle, Refusal> {
         let active = v.dir.clone();
         let disk = Disk::Two(Rc::new(RefCell::new(v)));
-        let h = Directory::with_options(self.options).open_disk(disk, &active, epoch)?;
+        let mut directory = Directory::with_options(self.options);
+        directory.parts = self.parts.clone();
+        let h = directory.open_disk(disk, &active, epoch)?;
         h.disk.head()?;
         Ok(h)
     }

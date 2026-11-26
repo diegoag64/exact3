@@ -267,8 +267,12 @@ fn reference(path: &Path) -> exact_store_reader::Outcome {
     exact_store_reader::read_native(7, selector, &active)
 }
 fn agree(path: &Path, store: &impl Store, commit: u64) {
-    let exact_store_reader::Outcome::Store(s) = reference(path) else {
-        panic!("independent reader refused {commit}")
+    let s = match reference(path) {
+        exact_store_reader::Outcome::Store(s) => s,
+        other => panic!(
+            "independent reader refused {commit}: {other:?} in {:?}",
+            image(path).keys().collect::<Vec<_>>()
+        ),
     };
     assert_eq!(s.last_commit, commit);
     let mut rows = Vec::new();
@@ -1037,3 +1041,5 @@ fn a_frame_never_takes_another_logs_record_under_its_header() {
     assert!(failures.is_empty(), "{failures:#?}");
     assert!(read.is_some() && read == written, "{read:?} {written:?}");
 }
+
+mod parts;

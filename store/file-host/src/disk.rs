@@ -444,6 +444,34 @@ impl FileLayer for Disk {
     }
 }
 
+impl exact_store_web::native::runs::RunFiles for Disk {
+    fn layout(&self) -> Option<exact_store_web::native::runs::Layout> {
+        match self {
+            Self::One(_) => None,
+            Self::Two(v) => Some(v.borrow().layout.clone()),
+        }
+    }
+    fn publish_layout(
+        &mut self,
+        layout: &exact_store_web::native::runs::Layout,
+        slot: FileNumber,
+    ) -> Result<(), FileError> {
+        match self {
+            Self::One(_) => Err(FileError::Host("format 1 lists no parts".into())),
+            Self::Two(v) => v
+                .borrow_mut()
+                .publish_layout(layout, slot)
+                .map_err(file_error),
+        }
+    }
+    fn create_run(&mut self, n: FileNumber) -> Result<(), FileError> {
+        match self {
+            Self::One(_) => Err(FileError::Host("format 1 lists no parts".into())),
+            Self::Two(v) => v.borrow_mut().create_run(n).map_err(file_error),
+        }
+    }
+}
+
 impl Disk {
     pub fn head(&self) -> Result<(), Refusal> {
         if let Self::Two(v) = self {

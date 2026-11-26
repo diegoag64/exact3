@@ -21,7 +21,8 @@ use exact_store_api::{
     Batch, Durability, Epoch, Range, Refusal, Space, Store, StoreDirectory, Value,
 };
 use exact_store_files::FileRequests;
-use exact_store_web::{Host, Options, WebDirectory, WebStore};
+use exact_store_web::native::runs::{Config, Native};
+use exact_store_web::{Host, Options, WebDirectory};
 use std::{cell::RefCell, path::Path};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -68,11 +69,15 @@ impl Host for Locked {
 #[derive(Default)]
 pub struct Directory {
     options: Options,
+    parts: Config,
 }
 
 impl Directory {
     pub fn with_options(options: Options) -> Self {
-        Self { options }
+        Self {
+            options,
+            ..Self::default()
+        }
     }
 
     fn engine(&self, disk: &Disk) -> Result<WebDirectory<Locked>, Refusal> {
@@ -94,13 +99,14 @@ impl Directory {
         let engine = self.engine(&disk)?;
         disk.create(0)?;
         disk.create(1)?;
-        let manifests = engine.read_manifests(dir)?;
+        let manifests = exact_store_web::native::runs::opening(engine.read_manifests(dir)?, &disk);
         if let Some(first) = manifests.first_log() {
             disk.create(first)?;
         }
         let store = engine
             .open_read(dir, epoch, Some(manifests))
             .map_err(|error| error.refusal)?;
+        let store = Native::new(store, self.parts.clone())?;
         let mut debt = Debt::default();
         let size = disk.held();
         debt.open(store.written(), size);
@@ -146,7 +152,7 @@ impl StoreDirectory for Directory {
 }
 
 pub struct Handle {
-    store: WebStore<Disk>,
+    store: Native<Disk>,
     disk: Disk,
     debt: RefCell<Debt>,
     options: Options,
@@ -191,6 +197,19 @@ impl Handle {
             Err(Refusal::Busy) => true,
             Err(_) => false,
         }
+    }
+
+    /// What the part layout counted of its work, where the host lists parts.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn layout_counts(&self) -> exact_store_web::native::runs::Counts {
+        self.store.counts()
+    }
+
+    #[cfg(any(test, feature = "observe"))]
+    pub fn layout_tables(
+        &mut self,
+    ) -> Result<Vec<Vec<exact_store_web::native::parts::Part>>, Refusal> {
+        self.store.tables()
     }
 
     #[cfg(any(test, feature = "observe"))]

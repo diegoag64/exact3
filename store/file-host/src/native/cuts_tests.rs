@@ -325,12 +325,12 @@ fn flush_publication_pays_for_its_new_and_retired_names() {
                 _ => {}
             }
         }
-        // Freeze publishes a log and manifest. Flush publishes a run and manifest.
-        // Each publication also syncs one root, then retires its old manifest.
-        // The flush retires the frozen log as well.
+        // Freeze publishes a log and manifest, syncs one root and retires the old
+        // manifest. The flush creates its run file, syncs what it appended and then the
+        // root alone (LLP 1172.026.004.002.000 §2.6), and retires the frozen log.
         assert_eq!(
             (syncs, renamed, directories, retired),
-            (6, 4, 7, 3),
+            (6, 3, 5, 2),
             "freeze and flush barriers"
         );
         println!("freeze and flush {size} entries: {syncs} file syncs, {renamed} renames, {directories} directory syncs, {retired} unlinks in {:?}",t.elapsed());
@@ -474,4 +474,263 @@ fn an_earlier_logs_bytes_in_new_units_never_return() {
     let ops = host.events.take();
     let images = schedule(&base, &ops, 1..=2, 2, false).unwrap();
     println!("{images} cuts over an earlier version's units kept only submitted rows");
+}
+
+/// Whether `path` names a run file.
+fn run_file(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with('r'))
+}
+
+/// A restart from `image`: the writer recovers `expected` and, once its maintenance has
+/// served the open's requests, leaves no run file its layout does not name.
+fn restart(
+    image: &BTreeMap<String, Vec<u8>>,
+    expected: &[(Vec<u8>, Vec<u8>)],
+) -> Result<(), String> {
+    let root = tempfile::tempdir().unwrap();
+    for (name, b) in image {
+        let path = root.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b).unwrap();
+    }
+    let host = NativeDirectory::new(7, Default::default());
+    let mut h = host
+        .open(root.path(), 1)
+        .map_err(|e| format!("the writer refused the surviving root: {e:?}"))?;
+    while h.maintain().map_err(|e| format!("{e:?}"))? {}
+    let mut actual = Vec::new();
+    let all = Range {
+        lo: exact_store_api::Bound::Unbounded,
+        hi: exact_store_api::Bound::Unbounded,
+        limit: usize::MAX,
+        reverse: false,
+    };
+    h.range(all, &mut |k, v| {
+        actual.push((k.to_vec(), v.to_vec()));
+        true
+    })
+    .map_err(|e| format!("{e:?}"))?;
+    if actual != expected {
+        return Err("the restarted writer recovered other rows".into());
+    }
+    let Disk::Two(v) = &h.disk else {
+        unreachable!()
+    };
+    let named: Vec<u32> = v.borrow().layout.files.iter().map(|f| f.number).collect();
+    let active = host.active(root.path()).unwrap();
+    for e in fs::read_dir(active).unwrap() {
+        let name = e.unwrap().file_name().to_string_lossy().into_owned();
+        let number = name.strip_prefix('r').and_then(|n| n.parse().ok());
+        if number.is_some_and(|n| !named.contains(&n)) {
+            return Err(format!("open left {name}, which no root reaches"));
+        }
+    }
+    Ok(())
+}
+
+/// Each image the model gives for a cut now: the reader finds a prefix of the rows ending
+/// in `range`, and a restart from the first two images not seen before agrees.
+fn explore(
+    m: &NativeCut,
+    root: &Path,
+    range: std::ops::RangeInclusive<usize>,
+    seen: &mut BTreeSet<u64>,
+) -> Result<usize, String> {
+    let (mut count, mut restarts) = (0, 0);
+    let mut error = None;
+    m.images(root, |image| {
+        if error.is_some() {
+            return;
+        }
+        count += 1;
+        let Some((selector, files)) = selected(&image) else {
+            error = Some("the selector was lost".to_string());
+            return;
+        };
+        let Outcome::Store(s) = read_native(7, &selector, &files) else {
+            error = Some("the reader refused a cut image".to_string());
+            return;
+        };
+        let n = s.last_commit as usize;
+        let expected: Vec<_> = (1..=n)
+            .map(|i| (vec![i as u8], vec![i as u8; 50]))
+            .collect();
+        if !range.contains(&n) || s.rows != expected {
+            error = Some(format!(
+                "the reader found {} rows through commit {n}",
+                s.rows.len()
+            ));
+            return;
+        }
+        // Two restarts a cut keep the explorer's time in bounds; the reader sees every image.
+        if restarts < 2 && seen.insert(digest(&image)) {
+            restarts += 1;
+            error = restart(&image, &expected).err();
+        }
+    });
+    error.map_or(Ok(count), Err)
+}
+
+/// The layout's crash explorer (LLP 1172.026.004.002.000 §4): rows committed one by one
+/// under a small level size and seal, so flushes, joins, level merges, merges into the
+/// oldest run, run files created and run files retired all occur, with a cut at each
+/// write and sync under every mode the model gives. Answers the images explored and the
+/// work covered.
+fn layout_cuts(seed: exact_store_web::native::runs::Seed) -> Result<String, String> {
+    let options = Options {
+        freeze_bytes: 1,
+        level_bytes: 200,
+        level_ratio: std::num::NonZeroU64::new(2).unwrap(),
+        ..Default::default()
+    };
+    let root = tempfile::tempdir().unwrap();
+    let host = NativeDirectory::new(7, options)
+        .with_seed(seed)
+        .with_seal(32 << 10);
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    let (mut images, mut seen, mut created, mut retired) = (0, BTreeSet::new(), 0, 0);
+    let started = std::time::Instant::now();
+    for n in 1..=20u8 {
+        let base = Base::take(root.path().to_owned());
+        events(&h);
+        put(&mut h, n, Durability::Strict);
+        while h.maintain().map_err(|e| format!("{e:?}"))? {}
+        let ops = events(&h);
+        for op in &ops {
+            match op {
+                NativeOp::Rename(_, _, to) if run_file(to) => created += 1,
+                NativeOp::Unlink(path) if run_file(path) => retired += 1,
+                _ => {}
+            }
+        }
+        let n = usize::from(n);
+        let mut m = base.model();
+        for op in &ops {
+            images += explore(&m, root.path(), n - 1..=n, &mut seen)?;
+            m.step(op);
+        }
+        images += explore(&m, root.path(), n..=n, &mut seen)?;
+    }
+    let counts = h.layout_counts();
+    Ok(format!(
+        "{images} images, {} restarts; jobs {:?}; {created} run files created, {retired} retired; {:?}",
+        seen.len(),
+        counts.jobs,
+        started.elapsed()
+    ))
+}
+
+#[test]
+#[ignore = "every cut of twenty commits of jobs, hourly"]
+fn every_cut_of_a_layout_publication_keeps_each_acknowledged_row() {
+    let reading = layout_cuts(exact_store_web::native::runs::Seed::None).unwrap();
+    println!("{reading}");
+}
+
+#[test]
+fn seeded_root_slot_before_its_appended_file_is_synced_is_refused() {
+    let seed = exact_store_web::native::runs::Seed::SlotBeforeSync;
+    println!("{}", layout_cuts(seed).unwrap_err());
+}
+
+#[test]
+fn seeded_append_below_the_published_end_is_refused() {
+    let seed = exact_store_web::native::runs::Seed::AppendBelowEnd;
+    println!("{}", layout_cuts(seed).unwrap_err());
+}
+
+/// A publication that creates no file (LLP 1172.026.004.002.000 §2.6) makes one barrier a
+/// run file it appended to and one for the slot, with no rename and no directory sync
+/// beyond a retirement's; one append stream begins a run file only once the open one
+/// holds half its seal. Answers the publications seen and the run files created.
+fn publications(seed: exact_store_web::native::runs::Seed) -> Result<String, String> {
+    let options = Options {
+        freeze_bytes: 1,
+        level_bytes: 200,
+        level_ratio: std::num::NonZeroU64::new(2).unwrap(),
+        ..Default::default()
+    };
+    let seal = 64 << 10;
+    let root = tempfile::tempdir().unwrap();
+    let host = NativeDirectory::new(7, options)
+        .with_seed(seed)
+        .with_seal(seal);
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    let slots = fs::metadata(host.active(root.path()).unwrap().join("0"))
+        .unwrap()
+        .ino();
+    events(&h);
+    let (mut runs, mut created, mut ends) = (BTreeSet::new(), 0, Vec::<(u64, u64)>::new());
+    let mut early = 0;
+    let mut plain = 0;
+    for n in 1..=40u8 {
+        put(&mut h, n, Durability::Strict);
+        events(&h);
+        loop {
+            let more = h.maintain().map_err(|e| format!("{e:?}"))?;
+            let ops = events(&h);
+            let (mut appended, mut renames, mut dirs, mut unlinks, mut syncs) =
+                (BTreeSet::new(), 0, 0, 0, 0);
+            let mut slot = false;
+            for op in &ops {
+                match op {
+                    NativeOp::Rename(id, _, to) => {
+                        renames += 1;
+                        if run_file(to) {
+                            runs.insert(*id);
+                            created += 1;
+                            early += usize::from(ends.last().is_some_and(|e| e.1 < seal / 2));
+                            ends.push((*id, 0));
+                        }
+                    }
+                    NativeOp::Write(id, at, b) if runs.contains(id) && *at >= UNIT => {
+                        appended.insert(*id);
+                        if let Some(e) = ends.iter_mut().find(|e| e.0 == *id) {
+                            e.1 = e.1.max((at + b.len()) as u64);
+                        }
+                    }
+                    NativeOp::Sync(id) => {
+                        syncs += 1;
+                        slot |= *id == slots;
+                    }
+                    NativeOp::Directory(_) => dirs += 1,
+                    NativeOp::Unlink(_) => unlinks += 1,
+                    _ => {}
+                }
+            }
+            if slot && !appended.is_empty() && renames == 0 {
+                plain += 1;
+                if syncs != appended.len() + 1 || dirs != unlinks {
+                    return Err(format!(
+                        "a publication appending to {} files made {syncs} barriers and {} directory syncs",
+                        appended.len(),
+                        dirs - unlinks
+                    ));
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+    }
+    let reading = format!("{plain} publications created no file; {created} run files created");
+    if plain == 0 || early > 0 {
+        return Err(format!(
+            "{reading}, {early} before the open one held half its seal"
+        ));
+    }
+    Ok(reading)
+}
+
+#[test]
+fn a_publication_that_creates_no_file_renames_nothing() {
+    let seed = exact_store_web::native::runs::Seed::None;
+    println!("{}", publications(seed).unwrap());
+}
+
+#[test]
+fn seeded_fresh_file_each_publication_is_refused() {
+    let seed = exact_store_web::native::runs::Seed::FreshFile;
+    println!("{}", publications(seed).unwrap_err());
 }
