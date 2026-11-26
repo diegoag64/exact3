@@ -540,47 +540,56 @@ fn case_with_coverage(
     json!({"name":format!("schema-{}",sequence.iter().map(usize::to_string).collect::<Vec<_>>().join("-")),"revisions":revisions})
 }
 #[test]
+fn schema_operations_cover_single_records() {
+    let ops = operations();
+    compare_schema_sequences(&ops, (0..ops.len()).map(|first| vec![first]));
+}
+
+#[test]
 fn schema_operations_cover_records_and_every_ordered_pair() {
     let ops = operations();
+    let n = ops.len();
+    let sequences = (0..n).flat_map(|first| {
+        (0..n)
+            .map(move |second| vec![first, second])
+            .chain(std::iter::once(vec![first]))
+    });
+    compare_schema_sequences(&ops, sequences);
+}
+
+fn compare_schema_sequences(ops: &[Operation], sequences: impl IntoIterator<Item = Vec<usize>>) {
     let started = Instant::now();
     let mut count = 0;
     let mut failures = vec![];
     let mut counts = vec![0usize; ops.len()];
-    for first in 0..ops.len() {
-        for second in 0..=ops.len() {
-            let seq = if second == ops.len() {
-                vec![first]
-            } else {
-                vec![first, second]
-            };
-            let c = case_with_coverage(&ops, &seq, |index| counts[index] += 1);
-            let mut held = Snapshot::default();
-            let reader = super::reader::Reader::new();
-            let mut domain = std::collections::BTreeSet::new();
-            for step in c["revisions"].as_array().unwrap() {
-                if step.get("header").is_some() {
-                    domain.extend(held.all_reading_order());
-                    let revision: Revision = serde_json::from_value(step.clone()).unwrap();
-                    held.apply(&revision).unwrap();
-                    domain.extend(held.all_reading_order());
-                    let accepted = unsafe {
-                        exact_apple_session::exact_snapshot_apply(
-                            reader.0,
-                            (&revision as *const Revision).cast(),
-                        )
-                    };
-                    if !accepted {
-                        failures.push(format!("{:?}: Apple reader refuses a valid revision", seq));
-                    }
-                    failures.extend(
-                        super::reader::compare(reader.0, &held, &domain)
-                            .into_iter()
-                            .map(|e| format!("{:?}: {e}", seq)),
-                    );
+    for seq in sequences {
+        let c = case_with_coverage(ops, &seq, |index| counts[index] += 1);
+        let mut held = Snapshot::default();
+        let reader = super::reader::Reader::new();
+        let mut domain = std::collections::BTreeSet::new();
+        for step in c["revisions"].as_array().unwrap() {
+            if step.get("header").is_some() {
+                domain.extend(held.all_reading_order());
+                let revision: Revision = serde_json::from_value(step.clone()).unwrap();
+                held.apply(&revision).unwrap();
+                domain.extend(held.all_reading_order());
+                let accepted = unsafe {
+                    exact_apple_session::exact_snapshot_apply(
+                        reader.0,
+                        (&revision as *const Revision).cast(),
+                    )
+                };
+                if !accepted {
+                    failures.push(format!("{:?}: Apple reader refuses a valid revision", seq));
                 }
+                failures.extend(
+                    super::reader::compare(reader.0, &held, &domain)
+                        .into_iter()
+                        .map(|e| format!("{:?}: {e}", seq)),
+                );
             }
-            count += 1;
         }
+        count += 1;
     }
     for (op, count) in ops.iter().zip(counts) {
         assert!(

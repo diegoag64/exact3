@@ -557,3 +557,4 @@
 {"command":"bun test --timeout 120000 web/tests/row-markup-browser.test.mjs","build_prepare":"bun install --frozen-lockfile && CARGO_INCREMENTAL=0 cargo build --locked -p exact-cli -p exact-web-bake --bin exact --bin exact-web-bake","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"prepare: bun install --frozen-lockfile && cargo build -p exact-cli --bin exact\ncheck: bun test web/tests/height-drag-browser.test.mjs","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-durable","seconds":0.474,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-apple-tool --test simulator schema_operations_cover_single_records","seconds":0.189,"build_seconds":0.0,"evidence":"apportioned"}

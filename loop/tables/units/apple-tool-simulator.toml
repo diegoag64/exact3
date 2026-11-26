@@ -3,8 +3,8 @@ measured_ms = 13439
 budget_ms = 26900
 readings_ms = [13439, 12563, 12363, 12006, 12390]
 
-gate = true
+gate = false
 
 paths = ["apple", "scene"]
 
-reason = "Every single operation and ordered pair compares the Apple C reader with the scene Snapshot. This hostless product executes table revisions without compiling apps, evaluating kernel layout or running the engine."
+reason = "Every single operation and ordered pair compares the Apple C reader with the scene Snapshot. The full product runs hourly because its ordered pairs consume too much of the blocking allowance."
