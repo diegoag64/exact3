@@ -145,8 +145,8 @@ fn inputs(
             let carried = !inputs.iter().enumerate().any(other) && !(oldest && delete);
             let share = shares.entry((name, table(low))).or_default();
             let block = [1, (last - first + 1) as u64, bytes];
-            for whole in 0..1 + usize::from(carried) {
-                (0..3).for_each(|field| share[whole][field] += block[field]);
+            for whole in share.iter_mut().take(1 + usize::from(carried)) {
+                (0..3).for_each(|field| whole[field] += block[field]);
             }
         }
     }

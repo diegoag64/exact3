@@ -44,5 +44,5 @@ fn a_light_request_holds_434_entries_at_the_most() {
     request[..4].copy_from_slice(&held.to_le_bytes());
     let batch = Packet::new(&request).batch().unwrap();
     assert_eq!((batch.entries().count(), request.len()), (434, 4_088));
-    assert!(434 * 128 <= THIRD / SMALL);
+    const { assert!(434 * 128 <= THIRD / SMALL) };
 }

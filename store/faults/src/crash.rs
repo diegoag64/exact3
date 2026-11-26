@@ -83,15 +83,16 @@ impl Crash {
                     order.swap(i, rng.below(i + 1));
                 }
                 save(&mut order.iter().filter_map(|&i| {
-                    (rng.below(2) != 0).then(|| {
-                        let op = &self.ops[i].1;
-                        let modes = (0..op.units())
-                            .map(|unit| {
-                                b'0' + rng.below(usize::from(op.last_mode(unit) - b'0' + 1)) as u8
-                            })
-                            .collect();
-                        (i, modes)
-                    })
+                    if rng.below(2) == 0 {
+                        return None;
+                    }
+                    let op = &self.ops[i].1;
+                    let modes = (0..op.units())
+                        .map(|unit| {
+                            b'0' + rng.below(usize::from(op.last_mode(unit) - b'0' + 1)) as u8
+                        })
+                        .collect();
+                    Some((i, modes))
                 }));
             }
         }

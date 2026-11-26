@@ -1285,7 +1285,7 @@ fn flips(c: &mut Cases) {
         for at in (0..36).chain(each(36..4096)) {
             let (region, want) = match at {
                 0..8 => ("a log's magic", Outcome::NotAByteStore),
-                0..16 => ("a log's header", cannot(Rule::Header)),
+                8..16 => ("a log's header", cannot(Rule::Header)),
                 16..36 => ("a log's epoch record", cannot(Rule::FirstUnit)),
                 _ => ("a log's first unit's zeros", cannot(Rule::FirstUnit)),
             };

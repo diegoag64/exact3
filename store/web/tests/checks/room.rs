@@ -494,7 +494,7 @@ fn stated_later(defect: Defect) -> Result<(), String> {
         Refusal::Busy,
     )?;
     owed.host(ROOMY);
-    let mut freezes = |owed: &mut Owed, wanted: Option<u64>| {
+    let freezes = |owed: &mut Owed, wanted: Option<u64>| {
         let froze = owed.store.maintain() == Ok(true) && owed.store.state.frozen.is_some();
         let figure = owed.store.space().unwrap().allowance;
         if !froze || figure != wanted {
@@ -738,7 +738,7 @@ fn refused_for_room(defect: Defect) -> Result<u32, &'static str> {
     if !store.written().owes {
         return Err(UNOWED);
     }
-    serve(&disk, &mut store, true);
+    serve(&disk, &store, true);
     assert_eq!(store.maintain(), Ok(true));
     if store.state.frozen.is_none() || store.rewrite.is_none() {
         return Err(UNBEGUN);

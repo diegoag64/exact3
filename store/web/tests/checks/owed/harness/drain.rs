@@ -163,7 +163,7 @@ impl Case {
         }
         self.versions[at as usize] += 1;
         self.edits += 1;
-        self.commit(edits, self.edits % 20 == 0);
+        self.commit(edits, self.edits.is_multiple_of(20));
     }
 
     /// One strict commit that deletes the outbox's first `deletes` entries, or as many

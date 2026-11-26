@@ -302,7 +302,7 @@ fn emptied(shape: Shape, defect: Defect) -> Result<Emptied, (Stuck, String)> {
         Batch::new(rows.map(|row| Operation::Delete(key(row)))).unwrap()
     };
     for first in (0..rows).step_by(batch as usize) {
-        let mut pending = vec![first..first + batch];
+        let mut pending: Vec<_> = std::iter::once(first..first + batch).collect();
         while let Some(part) = pending.pop() {
             match attempt(&mut store, &volume, &delete(part.clone()), mode, &mut low) {
                 Tried::Took => {}

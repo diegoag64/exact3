@@ -170,7 +170,7 @@ fn seeded_reader_that_skips_a_page_checksum_opens_a_run_with_a_damaged_page() {
     // byte of the page, which is in its checksum.
     let flipped =
         |case: &&crate::cases_tests::Case| case.name.starts_with("a flipped bit in page 0 of");
-    let named = cases().iter().filter(flipped).last();
+    let named = cases().iter().rfind(flipped);
     let failed = refuses(
         Seed::SkipsPageChecksum,
         &named.unwrap().name,

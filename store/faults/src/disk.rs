@@ -164,7 +164,7 @@ impl Files {
     }
 
     pub fn crash(&self) -> Crash {
-        self.0.borrow().crash()
+        Disk::crash(&self.0.borrow().files)
     }
 
     pub(super) fn bytes(&self, id: FileNumber, range: std::ops::Range<usize>) -> Option<Vec<u8>> {
@@ -183,10 +183,10 @@ impl Files {
 }
 
 impl Disk {
-    fn crash(&self) -> Crash {
+    fn crash(files: &BTreeMap<FileNumber, File>) -> Crash {
         let mut base = Image::new();
         let mut ops = Vec::new();
-        for (&id, file) in &self.files {
+        for (&id, file) in files {
             base.insert(id, file.durable.clone());
             ops.extend(file.pending.iter().cloned().map(|op| (id, op)));
             if !file.flushed {
@@ -216,9 +216,8 @@ impl Disk {
     }
 
     fn record(&mut self, kind: Option<Call>) {
-        if self.trace.is_some() {
-            let point = (self.call, kind, self.crash());
-            self.trace.as_mut().unwrap().push(point);
+        if let Some(trace) = &mut self.trace {
+            trace.push((self.call, kind, Self::crash(&self.files)));
         }
     }
 

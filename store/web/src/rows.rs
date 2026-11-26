@@ -240,7 +240,7 @@ impl Rows {
         self.handles.reserve_exact(leaves * LEAF);
         self.leaves.reserve_exact(leaves);
         for &(_, handle) in &from {
-            if self.handles.len() % LEAF == 0 {
+            if self.handles.len().is_multiple_of(LEAF) {
                 self.leaves.push(((self.handles.len() / LEAF) as u32, 0));
             }
             self.handles.push(handle);

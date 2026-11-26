@@ -314,7 +314,8 @@ fn run_with(blocks: &[Vec<Entry>], (shape, deletes, last): (u64, u64, u64), gap:
         }
         // Each page of this level: its entries, and for each entry the block or page it
         // names with where in this page its filter or checksum is stated.
-        let mut level: Vec<(Vec<u8>, Vec<(usize, usize)>)> = vec![(Vec::new(), Vec::new())];
+        type Page = (Vec<u8>, Vec<(usize, usize)>);
+        let mut level: Vec<Page> = vec![(Vec::new(), Vec::new())];
         for (key, at, length, held) in &named {
             let size = 14 + held.len() + key.len();
             if level.last().unwrap().0.len() + size + 4 > 4096 {

@@ -108,7 +108,7 @@ fn commit(rig: &mut Rig, watch: &mut Watch, edits: Vec<Operation>) {
     rig.cost.deletes += batch.entries().filter(|edit| edit.1.is_none()).count() as u64;
     rig.commits += 1;
     let modes = [Durability::Relaxed, Durability::Strict];
-    let mode = modes[usize::from(rig.commits % 20 == 0)];
+    let mode = modes[usize::from(rig.commits.is_multiple_of(20))];
     while let Err(refusal) = rig.store.commit(&batch, mode) {
         assert_eq!(refusal, Refusal::Busy);
         watch.call(rig);

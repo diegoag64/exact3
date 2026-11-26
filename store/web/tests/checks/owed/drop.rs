@@ -161,7 +161,7 @@ fn commit(rig: &mut Rig, tally: &mut Tally, edits: Vec<Operation>, freed: u64) {
     rig.cost.deletes += batch.entries().count() as u64;
     rig.commits += 1;
     let modes = [Durability::Relaxed, Durability::Strict];
-    let mode = modes[usize::from(rig.commits % 20 == 0)];
+    let mode = modes[usize::from(rig.commits.is_multiple_of(20))];
     loop {
         let answer = watched(rig, tally, |rig| rig.store.commit(&batch, mode));
         tally.live -= [0, freed][usize::from(answer.is_ok())];
@@ -337,10 +337,10 @@ fn line(rows: u64, per: u64, drop: &Dropped) -> String {
         oldest.len(),
         oldest,
         tally.most,
-        format!("{}.{:03}", tally.ratio / 1000, tally.ratio % 1000),
+        format_args!("{}.{:03}", tally.ratio / 1000, tally.ratio % 1000),
         tally.peak.0,
         tally.peak.1,
-        format!("{}.{:03}", drop.ratio / 1000, drop.ratio % 1000),
+        format_args!("{}.{:03}", drop.ratio / 1000, drop.ratio % 1000),
         ["over", "under"][usize::from(drop.ratio <= 1500)],
         drop.runs,
         window(&drop.behind),

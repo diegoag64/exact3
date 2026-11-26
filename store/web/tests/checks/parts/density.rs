@@ -110,7 +110,8 @@ fn units(shape: Shape) -> [f64; 6] {
         block.len() / 1_024,
     );
     let idle = timed(&mut || u64::from(span(Part::Blocks).0.is_some()), 1);
-    (compares(), taken());
+    compares();
+    taken();
     [order, sum, decode, encode, copy, idle]
 }
 

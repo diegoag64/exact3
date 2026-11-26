@@ -313,7 +313,7 @@ impl<H: Host> WebDirectory<H> {
         let mut files = self.host.files(dir)?;
         let present = files.present();
         if !present.contains(&0) || !present.contains(&1) {
-            return Err(Refusal::Busy.into());
+            return Err(Refusal::Busy);
         }
         let latest = self.latest(&mut files)?;
         let Some((slot, state)) = latest else {

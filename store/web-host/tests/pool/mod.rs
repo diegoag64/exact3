@@ -129,6 +129,10 @@ fn scripts(seeds: u64) -> impl Iterator<Item = (u64, Vec<Step>)> {
     })
 }
 
+#[allow(
+    clippy::result_large_err,
+    reason = "The pool checks pass through the explorer's replay line and report inline."
+)]
 fn explored<const SEED: usize, const PIECES: usize>(
     seeds: u64,
     limits: Limits,
@@ -341,10 +345,8 @@ fn cycle(
     if rig.short.get() != 0 {
         return Err("the pool was too small".into());
     }
-    if retry {
-        if rig.retried.get() != Some(1) {
-            return Err(format!("the pool refused {:?} steps", rig.retried.get()));
-        }
+    if retry && rig.retried.get() != Some(1) {
+        return Err(format!("the pool refused {:?} steps", rig.retried.get()));
     }
     if fail_at.is_none() || retry {
         // The calls after the cycle's last take the steps it left, a refused one among them.
@@ -1300,8 +1302,7 @@ fn charged(limit: u64, stated: u64) -> Result<u32, String> {
     let mut store = rig.open_in(&rig.rewriting(4096), 1);
     met("an open")?;
     let store = store.as_mut().map_err(|error| format!("open: {error:?}"))?;
-    let mut admitted = 0;
-    for key in 0..=u8::MAX {
+    for (admitted, key) in (0..=u8::MAX).enumerate() {
         let row = Operation::Put(vec![key], vec![key; 600]);
         let batch = Batch::new([row]).unwrap();
         for attempt in 0.. {
@@ -1309,7 +1310,7 @@ fn charged(limit: u64, stated: u64) -> Result<u32, String> {
             met("a commit")?;
             match result {
                 Ok(()) => break,
-                Err(Refusal::Full) => return Ok(admitted),
+                Err(Refusal::Full) => return Ok(admitted as u32),
                 Err(Refusal::Busy) if attempt < 8 => {}
                 Err(refusal) => return Err(format!("a commit was refused: {refusal:?}")),
             }
@@ -1321,7 +1322,6 @@ fn charged(limit: u64, stated: u64) -> Result<u32, String> {
                 }
             }
         }
-        admitted += 1;
     }
     Err("the store never answered full".into())
 }

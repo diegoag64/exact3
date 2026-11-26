@@ -563,7 +563,7 @@ impl Sim {
             })
         };
         let batch = Batch::new((from..to).flat_map(deleted)).unwrap();
-        let strict = (posted + 1) % self.shape.strict == 0;
+        let strict = (posted + 1).is_multiple_of(self.shape.strict);
         let durability = [Durability::Relaxed, Durability::Strict][usize::from(strict)];
         (to, Ask::Drop(to - from), (batch, durability))
     }
@@ -1026,7 +1026,8 @@ fn table(cases: &[(u64, Shape)]) -> Vec<Result<Count, String>> {
     let mut sizes: Vec<(u64, u64)> = cases.iter().map(|case| (case.0, case.1.fill)).collect();
     sizes.sort_unstable();
     sizes.dedup();
-    let stores: Vec<((u64, u64), Vec<Vec<u8>>)> = std::thread::scope(|scope| {
+    type FilledStore = ((u64, u64), Vec<Vec<u8>>);
+    let stores: Vec<FilledStore> = std::thread::scope(|scope| {
         let fills: Vec<_> = sizes
             .iter()
             .map(|&(rows, fill)| scope.spawn(move || ((rows, fill), filled_files(rows, fill))))

@@ -234,7 +234,7 @@ impl<F: FileLayer> Reader<'_, F> {
         pos: &mut u64,
         count: usize,
     ) -> Result<Option<std::ops::Range<usize>>, Refusal> {
-        if *pos % UNIT == 0 && *pos != start {
+        if pos.is_multiple_of(UNIT) && *pos != start {
             if !self.hold(keep, *pos + CONTINUATION as u64)? {
                 return Ok(None);
             }

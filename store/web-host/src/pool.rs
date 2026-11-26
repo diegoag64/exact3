@@ -106,13 +106,10 @@ pub(crate) fn failed(error: FileRefusal) -> Refusal {
 }
 
 impl<F: FileLayer> State<F> {
-    #[cfg(test)]
-    fn seeded(&self, seed: Seed) -> bool {
-        self.seed == seed
-    }
-
-    #[cfg(not(test))]
-    fn seeded(&self, _: Seed) -> bool {
+    fn seeded(&self, _seed: Seed) -> bool {
+        #[cfg(test)]
+        return self.seed == _seed;
+        #[cfg(not(test))]
         false
     }
 
@@ -353,7 +350,7 @@ impl<F: FileLayer> Pool<F> {
         files: usize,
         epoch: Epoch,
         steps: usize,
-    ) -> Result<(WebStore<Self>, Result<bool, Refusal>, bool), OpenFailure> {
+    ) -> Result<Opened<Self>, OpenFailure> {
         self.scan(files)?;
         // The manifests are read once: the worker holds both slots through the open.
         let read = dir.read_manifests(Path::new(""))?;
@@ -400,6 +397,8 @@ impl<F: FileLayer> Pool<F> {
         Ok(self.serve(true, &mut asked, usize::MAX, |_| Ok(())))
     }
 }
+
+type Opened<F> = (WebStore<F>, Result<bool, Refusal>, bool);
 
 /// Finished files to take back and needed files to hand out.
 pub(crate) struct Asked<'a>(pub &'a [FileNumber], pub &'a [FileNumber]);

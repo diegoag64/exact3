@@ -201,6 +201,7 @@ fn verify(
 /// What a block is read with: the first key of the block after it, a job's tables and
 /// what its cursor has read ahead.
 type Source<'a> = (Option<&'a [u8]>, Option<&'a Wide>, Option<&'a mut Ahead>);
+type EntryVisitor<'a> = dyn FnMut(usize, &[u8], Option<&[u8]>, u32) + 'a;
 
 /// Which leaf entry a path is stood on: the first, the last, or the last whose first key
 /// is at or below a key.
@@ -877,7 +878,7 @@ impl Run {
         block: &Entry<'_>,
         (next, wide, ahead): Source<'_>,
         bytes: &mut [u8],
-        visit: &mut dyn FnMut(usize, &[u8], Option<&[u8]>, u32),
+        visit: &mut EntryVisitor<'_>,
         #[cfg(test)] defect: Defect,
     ) -> Result<(), Refusal> {
         let (file, at) = (self.file.number, block.offset);

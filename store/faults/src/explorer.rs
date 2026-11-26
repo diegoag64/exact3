@@ -50,6 +50,10 @@ pub fn generated(seed: u64, count: u16) -> Vec<Step> {
         .collect()
 }
 
+#[allow(
+    clippy::result_large_err,
+    reason = "The public finding carries its replay line and report inline."
+)]
 pub fn explore<S: Subject>(seed: u64, script: &[Step], limits: Limits) -> Result<Report, Finding> {
     let (mut checkpoint, mut checked) = (None, BTreeSet::new());
     drive::<S>(seed, script, |point, crash, oracle, report| {
@@ -97,6 +101,10 @@ pub fn explore<S: Subject>(seed: u64, script: &[Step], limits: Limits) -> Result
 }
 
 /// Rebuilds the crash from a counterexample and the original script.
+#[allow(
+    clippy::result_large_err,
+    reason = "The replay visitor returns the explorer's finding without another allocation."
+)]
 pub fn replay<S: Subject>(script: &[Step], line: &str) -> Option<Finding> {
     let mut fields = line.split_ascii_whitespace();
     let seed = fields.next()?.strip_prefix("seed=")?.parse().ok()?;
@@ -325,6 +333,10 @@ fn points<'a>(
         })
 }
 
+#[allow(
+    clippy::result_large_err,
+    reason = "The explorer and visitor pass the same inline finding through on failure."
+)]
 fn drive<S: Subject>(
     seed: u64,
     script: &[Step],

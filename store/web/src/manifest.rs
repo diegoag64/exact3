@@ -115,6 +115,7 @@ fn decode(bytes: &[u8], end: usize, count: usize, logs: usize) -> Option<Manifes
     Some(state)
 }
 
+#[allow(clippy::large_enum_variant, reason = "Avoid slot allocation.")]
 enum Slot {
     Valid(Manifest),
     Torn,

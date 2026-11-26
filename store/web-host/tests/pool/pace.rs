@@ -319,7 +319,7 @@ impl Session {
                     let taken = runs.len() - after.0.len() + 1;
                     let from = runs.iter().zip(&after.0).position(|(a, b)| a != b);
                     let inputs = &runs[from.unwrap_or(0)..][..taken];
-                    [b'M', b'J'][usize::from(inputs.iter().all(|run| *run < level))] as char
+                    b"MJ"[usize::from(inputs.iter().all(|run| *run < level))] as char
                 }
                 _ => '?',
             };

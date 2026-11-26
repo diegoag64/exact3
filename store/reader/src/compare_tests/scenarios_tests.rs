@@ -206,6 +206,10 @@ fn full_bench(disk: Files, fill: std::rc::Rc<full_schedule::Fill>) -> FullBench 
 /// Every image the full-disk schedule leaves: the reader and the store agree on the next
 /// open with room, and with still no room the stopped handle reads the reader's rows.
 /// Returns the refusals, the distinct images and the stopped handles compared.
+#[allow(
+    clippy::result_large_err,
+    reason = "The full-disk seed inspects the comparison's inline recovery observations."
+)]
 pub(super) fn full(
     read: impl Fn(&crate::Files) -> Outcome,
 ) -> Result<(usize, usize, usize), Difference> {

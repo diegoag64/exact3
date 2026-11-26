@@ -100,14 +100,14 @@ impl<F: FileLayer> WebStore<F> {
         }
         let mut live = edits(&self.rows, range).peekable();
         let mut frozen = edits(&self.frozen, range).peekable();
-        let mut disk: [Option<Cursor>; FORMAT_RUNS] = std::array::from_fn(|at| {
-            Some(Cursor::new(range.reverse, true, [None, None], 0)).filter(|_| at < self.runs.len())
-        });
+        let mut cursors: [Cursor; FORMAT_RUNS] =
+            std::array::from_fn(|_| Cursor::new(range.reverse, true, [None, None], 0));
+        let disk = &mut cursors[..self.runs.len().min(FORMAT_RUNS)];
         let bounds = (range.lo, range.hi);
         // The deletes of each run passed since the last row returned.
         let mut passed = [0; FORMAT_RUNS];
         while range.limit > 0 {
-            for (run, cursor) in self.runs.iter().zip(disk.iter_mut().flatten()) {
+            for (run, cursor) in self.runs.iter().zip(disk.iter_mut()) {
                 loop {
                     {
                         let mut files = self.files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
@@ -131,7 +131,7 @@ impl<F: FileLayer> WebStore<F> {
             // Sources are in precedence order: the memtables, then the runs newest first.
             let mut entries = [None; 2 + FORMAT_RUNS];
             (entries[0], entries[1]) = (live.peek().copied(), frozen.peek().copied());
-            for (entry, cursor) in entries[2..].iter_mut().zip(disk.iter().flatten()) {
+            for (entry, cursor) in entries[2..].iter_mut().zip(disk.iter()) {
                 *entry = cursor.entry();
             }
             let keys = entries.map(|entry| entry.map(|(key, _)| key));
@@ -172,9 +172,7 @@ impl<F: FileLayer> WebStore<F> {
                 frozen.next();
             }
             let runs = self.runs.iter().zip(&mut passed);
-            for ((cursor, matched), (run, passed)) in
-                disk.iter_mut().flatten().zip(&matches[2..]).zip(runs)
-            {
+            for ((cursor, matched), (run, passed)) in disk.iter_mut().zip(&matches[2..]).zip(runs) {
                 if *matched {
                     // A run whose deletes a range passes in a stretch owes its merge down.
                     let delete = cursor.entry().is_some_and(|entry| entry.1.is_none());

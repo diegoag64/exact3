@@ -21,13 +21,15 @@ enum Defect {
 use exact_store_memory::Memory;
 use std::cell::Cell;
 
+type AfterGet<'a> = Box<dyn FnOnce() -> Result<(), Refusal> + 'a>;
+
 struct Wrong<'a> {
     defect: Defect,
     directories: &'a Directories,
     dir: std::path::PathBuf,
     memory: Memory,
     visiting: Cell<bool>,
-    after_get: std::cell::RefCell<Option<Box<dyn FnOnce() -> Result<(), Refusal> + 'a>>>,
+    after_get: std::cell::RefCell<Option<AfterGet<'a>>>,
     reclaimed: Cell<u64>,
 }
 

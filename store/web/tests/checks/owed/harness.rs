@@ -117,7 +117,7 @@ fn arrive_behind(
             rig.reopen();
         }
         keys[1..].clone_from_slice(&[outbox(rows + edit - 1), outbox(rows + edit)]);
-        if rig.commits % 1_000 == 0 {
+        if rig.commits.is_multiple_of(1_000) {
             rig.sample(&keys);
         }
     }
@@ -296,14 +296,13 @@ fn table(rows: u64, edits: u64) {
     let (next, lines) = (AtomicUsize::new(0), std::sync::Mutex::new(Vec::new()));
     std::thread::scope(|scope| {
         for _ in 0..6 {
-            scope.spawn(|| loop {
-                let Some(&at) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) else {
-                    break;
-                };
-                let (case, rule) = (&cases[at / 2], rules[at % 2]);
-                let cost = (case.1)(rule);
-                let text = format!("{} | {}", case.0, line(rows, rule, &cost));
-                lines.lock().unwrap().push((at, text, cost));
+            scope.spawn(|| {
+                while let Some(&at) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let (case, rule) = (&cases[at / 2], rules[at % 2]);
+                    let cost = (case.1)(rule);
+                    let text = format!("{} | {}", case.0, line(rows, rule, &cost));
+                    lines.lock().unwrap().push((at, text, cost));
+                }
             });
         }
     });

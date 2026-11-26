@@ -275,16 +275,12 @@ impl Rig {
         self.settle();
         self.store.options = options;
         for commit in 0..6 {
-            self.commit(
-                (commit * 10..commit * 10 + 10).map(|row| row),
-                43,
-                commit == 5,
-            );
+            self.commit(commit * 10..commit * 10 + 10, 43, commit == 5);
             self.store.maintain().unwrap();
         }
         let space = self.store.space().unwrap();
         let runs: Vec<_> = self.store.runs.iter().map(|run| run.file.number).collect();
-        let (volume, peak) = (self.volume.clone(), self.peak);
+        let volume = self.volume.clone();
         drop(self.store);
         let directory = WebDirectory::with_options(volume.clone(), options).unwrap();
         volume.read_trace.replace(Some(Vec::new()));
@@ -314,7 +310,6 @@ impl Rig {
             time,
             disk,
             space,
-            peak,
         }
     }
 }
@@ -332,7 +327,6 @@ struct Opened {
     time: std::time::Duration,
     disk: u64,
     space: Space,
-    peak: Peak,
 }
 
 /// A store loaded from empty to `rows` rows and then churned once over, in `shape`, with

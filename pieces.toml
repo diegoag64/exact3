@@ -1571,6 +1571,7 @@ ceiling = 700
 grow = [
   [200, "Explore crashes in recovery and verify sector tears and flush groups."],
   [150, "Build fixed tear and truncate histories, generate boundary records, trace first open, and inject refusals during recovery and its strict commit."],
+  [12, "Record the item-level lint reasons for the explorer's inline finding, preserving the public result and replay without a new allocation."],
 ]
 
 [[piece]]

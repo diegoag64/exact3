@@ -19,7 +19,7 @@ pub(super) fn filter_of(keys: &[&[u8]]) -> [u8; 16] {
     let mut filter = [0; 16];
     for key in keys {
         let hash = checksum(&[key]);
-        let (start, step) = (hash % 65_536, hash / 65_536 | 1);
+        let (start, step) = (hash % 65_536, (hash / 65_536) | 1);
         for probe in 0..6 {
             let bit = (start + probe * step) % 128;
             filter[bit as usize / 8] |= 1 << (bit % 8);

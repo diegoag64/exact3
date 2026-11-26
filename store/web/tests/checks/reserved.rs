@@ -205,32 +205,31 @@ fn a_reserved_count_of_runs_refuses_the_open_and_the_destroy_whatever_the_other_
 #[test]
 fn seeded_store_that_reads_a_reserved_count_of_runs_as_torn_is_refused() {
     let seed = Defect::ReservedRunsTorn;
-    for count in [7] {
-        assert_eq!(
-            open_is_refused(count, 1, Beside::Nothing, seed),
-            Err(NO_MANIFEST)
-        );
-        assert_eq!(
-            open_is_refused(count, 1, Beside::Older, seed),
-            Err(ROLLED_BACK)
-        );
-        assert_eq!(
-            open_is_refused(count, 1, Beside::Newer, seed),
-            Err(ROLLED_BACK)
-        );
-        assert_eq!(
-            destroy_is_refused(count, 1, Beside::Nothing, seed),
-            Err(DESTROY)
-        );
-        assert_eq!(
-            destroy_is_refused(count, 1, Beside::Older, seed),
-            Err(DESTROYED)
-        );
-        assert_eq!(
-            destroy_is_refused(count, 1, Beside::Newer, seed),
-            Err(DESTROYED)
-        );
-    }
+    let count = 7;
+    assert_eq!(
+        open_is_refused(count, 1, Beside::Nothing, seed),
+        Err(NO_MANIFEST)
+    );
+    assert_eq!(
+        open_is_refused(count, 1, Beside::Older, seed),
+        Err(ROLLED_BACK)
+    );
+    assert_eq!(
+        open_is_refused(count, 1, Beside::Newer, seed),
+        Err(ROLLED_BACK)
+    );
+    assert_eq!(
+        destroy_is_refused(count, 1, Beside::Nothing, seed),
+        Err(DESTROY)
+    );
+    assert_eq!(
+        destroy_is_refused(count, 1, Beside::Older, seed),
+        Err(DESTROYED)
+    );
+    assert_eq!(
+        destroy_is_refused(count, 1, Beside::Newer, seed),
+        Err(DESTROYED)
+    );
 }
 
 /// What an open answers over a slot that is torn: the runs it lists and the files it
@@ -249,7 +248,8 @@ pub(super) fn torn(
 #[test]
 fn a_reserved_count_under_a_wrong_checksum_or_counts_that_do_not_fit_are_torn() {
     let no_manifest = Refusal::CannotRecover("neither manifest identifies the files".into());
-    let edits: [(&str, usize, u32, fn(&mut Vec<u8>)); 5] = [
+    type SlotEdit = (&'static str, usize, u32, fn(&mut Vec<u8>));
+    let edits: [SlotEdit; 5] = [
         ("a bit of the generation", 7, 1, |bytes| bytes[20] ^= 1),
         ("a bit of the checksum", 7, 1, |bytes| bytes[172] ^= 1),
         ("a byte after the checksum", 7, 1, |bytes| bytes[183] = 1),

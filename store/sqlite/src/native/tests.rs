@@ -27,7 +27,7 @@ fn seeded_foreign_and_future_formats_are_refused() {
         );
         assert_eq!(SqliteDirectory.destroy(dir), Err(Refusal::NotAByteStore));
         assert_eq!(fs::read(&path).unwrap(), bytes);
-        assert_eq!(fs::read(&dir.join(LOCK)).unwrap(), b"");
+        assert_eq!(fs::read(dir.join(LOCK)).unwrap(), b"");
         assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
     }
     fs::remove_file(&path).unwrap();

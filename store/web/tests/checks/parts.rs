@@ -227,7 +227,8 @@ fn rest(
         if let Some(grain) = probed {
             CLOCK.set(Some(Clock::new(grain)));
         }
-        (compares(), taken());
+        compares();
+        taken();
         let start = Instant::now();
         let more = store.maintain().unwrap();
         let whole = start.elapsed().as_nanos() as u64;

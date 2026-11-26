@@ -185,7 +185,7 @@ impl Rig {
         let modes = [Durability::Relaxed, Durability::Strict];
         while let Err(refusal) = self
             .store
-            .commit(&batch, modes[usize::from(self.commits % 20 == 0)])
+            .commit(&batch, modes[usize::from(self.commits.is_multiple_of(20))])
         {
             assert_eq!(refusal, Refusal::Busy);
             self.call();
@@ -352,10 +352,10 @@ fn arrive(
                 }
                 *version += 1;
                 rig.commit(edits);
-                if rig.commits % reopen == 0 {
+                if rig.commits.is_multiple_of(reopen) {
                     rig.reopen();
                 }
-                if rig.commits % every == 0 {
+                if rig.commits.is_multiple_of(every) {
                     rig.sample(&keys);
                 }
             }
@@ -366,7 +366,7 @@ fn arrive(
                 |at: u64| [name('r', at), name('t', at), scattered(at, 0)].map(Operation::Delete);
             for from in (base..base + thread).step_by(100) {
                 rig.commit((from..from + 100).flat_map(deleted).collect());
-                if rig.commits % every == 0 {
+                if rig.commits.is_multiple_of(every) {
                     rig.sample(&keys);
                 }
             }
@@ -376,7 +376,7 @@ fn arrive(
                 keys = [name('q', 0), name('q', turn), name('q', turn + 1)];
                 let edits = vec![queued(WINDOW + turn), Operation::Delete(name('q', turn))];
                 rig.commit(edits);
-                if rig.commits % every == 0 {
+                if rig.commits.is_multiple_of(every) {
                     rig.sample(&keys);
                 }
             }
@@ -392,7 +392,7 @@ fn arrive(
                     Operation::Put(beside, Vec::new()),
                 ];
                 rig.commit(edits);
-                if rig.commits % every == 0 {
+                if rig.commits.is_multiple_of(every) {
                     rig.sample(&keys);
                 }
             }
@@ -405,7 +405,7 @@ fn arrive(
             };
             for from in (base..base + thread).step_by(100) {
                 rig.commit((from..from + 100).map(edit).collect());
-                if rig.commits % every == 0 {
+                if rig.commits.is_multiple_of(every) {
                     rig.sample(&keys);
                 }
             }
@@ -417,7 +417,7 @@ fn arrive(
             for turn in 0..deleted {
                 keys = [row(turn), row(turn), row(deleted)];
                 rig.commit(vec![Operation::Delete(row(turn))]);
-                if rig.commits % every == 0 {
+                if rig.commits.is_multiple_of(every) {
                     rig.sample(&keys);
                 }
             }

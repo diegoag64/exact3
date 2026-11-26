@@ -60,6 +60,10 @@ impl Observed {
 }
 
 #[derive(Debug, Eq, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Recovery checks match the two inline observations directly."
+)]
 enum Difference {
     ReaderInput,
     StoreInput,
@@ -362,12 +366,20 @@ fn refusal(refused: Refusal) -> Outcome {
     Outcome::CannotRecover(rule)
 }
 
+#[allow(
+    clippy::result_large_err,
+    reason = "Uses the comparison's inline difference."
+)]
 fn observe(original: &Image, image: &Image) -> Result<Observed, Difference> {
     observe_points(original, image, None).map(|(observed, _)| observed)
 }
 
 /// The store's recovery of an image, and the first point read that differs from `wanted`,
 /// the reader's rows.
+#[allow(
+    clippy::result_large_err,
+    reason = "Uses the comparison's inline difference."
+)]
 fn observe_points(
     original: &Image,
     image: &Image,
@@ -466,6 +478,10 @@ fn reader_files(image: &Image) -> crate::Files {
         .collect()
 }
 
+#[allow(
+    clippy::result_large_err,
+    reason = "Seeded comparisons inspect both recovery observations inline."
+)]
 fn compare_inputs(
     original: &Image,
     reader_image: &Image,
@@ -494,6 +510,10 @@ fn compare_inputs(
     point.map_or(Ok(()), Err)
 }
 
+#[allow(
+    clippy::result_large_err,
+    reason = "Propagates the comparison's inline difference on failure."
+)]
 fn compare(image: &Image) -> Result<(), Difference> {
     if std::env::var_os("EXACT_STORE_COUNT_COMPARISONS").is_some() {
         println!("compared image");

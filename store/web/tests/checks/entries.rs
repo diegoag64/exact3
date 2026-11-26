@@ -60,7 +60,8 @@ fn merged(
     let keys = (all * rows * super::run_law::key_bytes(0).len()) as u64;
     let chosen = [Chosen::Join(inputs), Chosen::Flush(inputs)][usize::from(frozen)];
     assert!(store.choose_job(chosen));
-    (super::parts::compares(), super::parts::taken());
+    super::parts::compares();
+    super::parts::taken();
     while {
         volume.serve(&store);
         store.maintain().unwrap()
@@ -171,7 +172,7 @@ fn seeded_read_that_holds_no_block_below_the_next_is_refused() {
 #[test]
 fn a_block_whose_first_key_is_not_the_key_that_names_it_is_refused() {
     assert_eq!(read([*b"bd", *b"fh"], None, Defect::None), Ok(()));
-    for key in [b'a', b'c'] {
+    for key in *b"ac" {
         assert_eq!(read([*b"bd", *b"fh"], Some(key), Defect::None), bounds());
     }
 }
@@ -263,8 +264,8 @@ fn shown(store: &WebStore<Volume>) -> Vec<String> {
 /// join's, with each key chosen once: for E entries read from I inputs of B blocks, D
 /// keys among them and an output of O blocks, at most E + (I - 1) D + (I + 2) (B + O)
 /// + I pairs of keys are put in order; and the bytes summed are at most the files read
-/// and written, the key of each entry read from a run, and the key of each entry that
-/// the memtable alone holds.
+///   and written, the key of each entry read from a run, and the key of each entry that
+///   the memtable alone holds.
 fn flushed(
     runs: usize,
     slice: usize,
@@ -312,7 +313,8 @@ fn flushed(
     let alone = count(&|row| (from..HOLDERS).all(|at| holds(row, at) == (at == HOLDERS - 1)));
     let keys = count(&|row| (from..HOLDERS).any(|holder| holds(row, holder)));
     assert!(store.choose_job(Chosen::Flush(runs)));
-    (super::parts::compares(), super::parts::taken());
+    super::parts::compares();
+    super::parts::taken();
     let mut calls = 0;
     while {
         volume.serve(&store);
