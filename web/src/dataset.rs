@@ -120,7 +120,7 @@ fn attribute(plan: &Plan, name: &str, value: Entry) -> Checked<Option<String>> {
             None => {
                 return Err(format!(
                     "{name} needs text, a number or a boolean without NUL"
-                ))
+                ));
             }
         },
         None => {
@@ -282,16 +282,90 @@ pub(crate) fn guard_resource_turn(
     ));
     js.push_str(include_str!("finite.js"));
     js.push_str(include_str!("resource-turn.js"));
-    let settle = "if(!kind)resource.value=value;});if(result==='CommitRefused'){const fail=()=>{resource.pending=false;resource.failed=true;resource.failure=['error',turn.error.message,'']};turn(fail)==='CommitRefused'&&fail()}return verdict;";
+    let mark_failed = "resource.pending=false;resource.failed=true;resource.failure=['error',turn.error.message,'']";
+    let recover = if infallible_status_recovery(plan) {
+        format!("turn(()=>{{{mark_failed};}});return 'Accepted';")
+    } else {
+        format!("{{const fail=()=>{{{mark_failed}}};turn(fail)==='CommitRefused'&&fail()}}return verdict;")
+    };
+    let settle = format!("if(!kind)resource.value=value;}});if(result==='CommitRefused'){recover}");
     for (anchor, replacement) in [
-        ("entry.status='Consumed';resource.pending=false;", "entry.status='Consumed';const result=turn(()=>{resource.pending=false;"),
-        ("if(!kind)resource.value=value;gates();render();return 'Accepted';", settle),
-        ("if(resource.enabled)ask(index,before[index]===false);else cancel(resource);", "effects.push(()=>{if(resource.enabled)ask(index,before[index]===false);else cancel(resource);});"),
+        (
+            "entry.status='Consumed';resource.pending=false;",
+            "entry.status='Consumed';const result=turn(()=>{resource.pending=false;",
+        ),
+        (
+            "if(!kind)resource.value=value;gates();render();return 'Accepted';",
+            settle.as_str(),
+        ),
+        (
+            "if(resource.enabled)ask(index,before[index]===false);else cancel(resource);",
+            "effects.push(()=>{if(resource.enabled)ask(index,before[index]===false);else cancel(resource);});",
+        ),
         ("gates();render();", "turn(()=>{});"),
     ] {
         runtime = crate::active::events::replace_once(&runtime, anchor, replacement)?;
     }
     Ok(runtime)
+}
+
+fn infallible_status_recovery(plan: &Plan) -> bool {
+    // Recovery restores the last accepted inputs and changes only status.
+    // An ungated source has no gate evaluation that could refuse that change.
+    if plan.resources.len() != 1 || !plan.resources[0].gate.is_empty() {
+        return false;
+    }
+    let inputs = plan
+        .view_bindings()
+        .filter(|b| {
+            b.kind != exact_plan::BindingKind::Prop
+                || b.id != exact_kernel::PropId::Text as u16
+                || !status_text(plan, b.expr)
+        })
+        .map(|b| b.expr)
+        .chain(plan.regions.iter().flat_map(|r| [r.subject, r.key]))
+        .chain(plan.derives.iter().map(|d| d.body))
+        .chain(
+            plan.view_handlers()
+                .flat_map(|h| crate::active::handler_codes(plan, h)),
+        )
+        .collect();
+    !crate::active::walk(plan, inputs).iter().any(|i| {
+        matches!(
+            i.op,
+            Opcode::PendingResource | Opcode::FailedResource | Opcode::FailureResource
+        )
+    })
+}
+
+fn status_text(plan: &Plan, code: Code) -> bool {
+    use Opcode::{
+        BindLocal, Call, DropLocal, FailedResource, FailureResource, Field, Jump, JumpIfNone,
+        LoadLocal, PendingResource, Pop, Return, Str, Unwrap,
+    };
+    let mut instructions = exact_runner::vm::instructions(plan.code(code)).map(Result::unwrap);
+    let Some(status) = instructions.next() else {
+        return false;
+    };
+    match status.op {
+        PendingResource | FailedResource => {
+            instructions
+                .next()
+                .is_some_and(|i| i.op == Call && i.args[0] == Stdlib::ToString as u64)
+                && instructions.map(|i| i.op).eq([Return])
+        }
+        // An option match that reads the failure code or prints a literal.
+        FailureResource => {
+            let tail: Vec<_> = instructions.collect();
+            tail.iter().map(|i| i.op).eq([
+                JumpIfNone, Unwrap, BindLocal, LoadLocal, Field, DropLocal, Jump, Pop, Str, Return,
+            ]) && tail[0].args[0] == tail[7].pc as u64
+                && tail[3].args[0] == 0
+                && tail[4].args[0] == 0
+                && tail[6].args[0] == tail[9].pc as u64
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

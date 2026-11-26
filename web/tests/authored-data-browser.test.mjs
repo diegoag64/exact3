@@ -45,8 +45,8 @@ beforeAll(async () => {
       } else if (seed === 'omit JSON framing') {
         html = replaceOnce(html, 'bytes+=comma+keyBytes+5+text.length;', 'bytes+=keyBytes+text.length;');
       } else if (seed === 'accept refused recovery') {
-        html = replaceOnce(html, "resource.failure=['error',turn.error.message,''];}):result;",
-          "resource.failure=['error',turn.error.message,''];})&&'Accepted':result;");
+        html = replaceOnce(html, "turn(fail)==='CommitRefused'&&fail()}return verdict;",
+          "turn(fail)==='CommitRefused'&&fail()}return result==='CommitRefused'?'Accepted':verdict;");
       } else if (seed === 'skip aggregate limit') {
         const check = "if(bytes>$dataLimit)throw Error('Authored data attributes exceed the aggregate byte limit');";
         expect(html.split(check)).toHaveLength(2);

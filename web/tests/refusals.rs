@@ -195,6 +195,35 @@ fn refused_reply_releases_its_resource() {
 fn refused_reply_and_failure_settle_their_work() {
     strict(&["resource-both-refused", "mutation-both-refused"]);
 }
+
+#[test]
+fn seeded_short_resource_recovery_leaves_the_reply_pending() {
+    let product = refusals::product();
+    let case = product
+        .iter()
+        .find(|case| case.name == "resource-both-refused")
+        .unwrap();
+    let mut payloads = refusals::payloads(std::slice::from_ref(case));
+    let release = payloads[0]["release"].as_str().unwrap();
+    let anchor = "turn(fail)==='CommitRefused'&&fail()}return verdict;";
+    assert_eq!(release.matches(anchor).count(), 1);
+    payloads[0]["release"] = release
+        .replace(anchor, "turn(fail)}return 'Accepted';")
+        .into();
+
+    let record = refusals::hostless(&payloads);
+    assert!(
+        differences(&record).iter().any(|difference| {
+            difference["build"] == "release"
+                && difference["actual"]["errors"] == serde_json::json!([])
+                && difference["actual"]["texts"]["pending"] == "true"
+                && difference["expected"]["texts"]["pending"] == "false"
+        }),
+        "{}",
+        record
+    );
+}
+
 #[test]
 #[ignore = "The scalar shape wording costs 34 Brotli bytes on saves, above the 10-byte limit."]
 fn refused_shape_message() {
