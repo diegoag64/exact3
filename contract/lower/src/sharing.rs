@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 // an unusually deep dependency stays substituted instead of spending them.
 const MAX_SHARED_DEPTH: usize = 48;
 
-pub(super) struct Sharing {
-    thunks: Vec<Thunk>,
+pub(super) struct Sharing<'a> {
+    thunks: &'a [Thunk],
     by_span: BTreeMap<Span, Vec<usize>>,
     rows: Vec<Option<(DerivesId, Ty, usize)>>,
     active: BTreeSet<usize>,
@@ -27,8 +27,8 @@ pub(super) struct Sharing {
     pub(super) svg_fold: SvgFold,
 }
 
-impl Sharing {
-    pub fn new(ex: &contract_syntax::Expanded) -> Self {
+impl<'a> Sharing<'a> {
+    pub fn new(ex: &'a contract_syntax::Expanded) -> Self {
         let thunks = &ex.thunks;
         let mut by_span = BTreeMap::<_, Vec<usize>>::new();
         for (i, thunk) in thunks.iter().enumerate() {
@@ -45,7 +45,7 @@ impl Sharing {
         }
         Self {
             svg_fold: SvgFold::default(),
-            thunks: thunks.to_vec(),
+            thunks,
             by_span,
             rows: vec![None; thunks.len()],
             active: BTreeSet::new(),
@@ -192,7 +192,7 @@ impl Lowerer<'_> {
             }
             return Ok(Some((*row, ty.clone())));
         }
-        let thunk = self.sharing.thunks[i].clone();
+        let thunk = &self.sharing.thunks[i];
         let (arm, instance) = (self.sharing.arm, self.sharing.instance);
         self.sharing.active.insert(i);
         self.sharing.body_depths.push(0);
@@ -211,7 +211,7 @@ impl Lowerer<'_> {
         self.b.set_derive_unsettled(row, owner);
         if let Some(sites) = &mut self.sites {
             sites.derives.push(crate::sites::Declared {
-                name: thunk.name,
+                name: thunk.name.clone(),
                 span: thunk.span,
                 instance: thunk.instance,
                 component: None,

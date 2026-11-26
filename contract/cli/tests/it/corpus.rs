@@ -1443,8 +1443,9 @@ fn deep_expressions_are_refused_by_name_on_a_small_stack() {
             Some("nest more than 64"),
         ),
     ];
-    // Every pass recurses over the tree; all of it fits a 2 MB thread, as
-    // the test harness gives, even unoptimized.
+    // On x86-64 Linux, unoptimized compilation passes at 1,007 KiB for the
+    // 100-term chain and 875 KiB for the 65-derive fixture. Use 2 MiB here
+    // to cover grouping and refusal cases on the same thread.
     std::thread::Builder::new()
         .stack_size(2 << 20)
         .spawn(move || {

@@ -284,138 +284,145 @@ impl Parser<'_> {
                 self.expect_punct(")")?;
                 Ok(e)
             }
-            // `[a, b]`, `[]` (LLP 1088 §9.1). Items may span lines (the
-            // lexer counts bracket depth), and a trailing comma is kept, as
-            // in JavaScript.
-            TokenKind::Punct("[") => {
-                let (mut items, mut deepest) = (Vec::new(), 0);
-                while !self.at_punct("]") {
-                    // `[...xs, x]`: the web's spread.
-                    if self.at_punct(".") {
-                        return self.err(
-                            "syntax-refused-idiom",
-                            "Contract has no spread: write `xs.concat([x])` for `[...xs, x]`",
-                        );
-                    }
-                    items.push(self.expr()?);
-                    deepest = deepest.max(self.last);
-                    if !self.eat_punct(",") {
-                        break;
-                    }
-                }
-                if !self.eat_punct("]") {
-                    return self.err(
-                        "syntax-expected",
-                        format!(
-                            "expected `,` or `]` in a list, found {}",
-                            describe(self.peek_kind())
-                        ),
-                    );
-                }
-                self.built(deepest, span)?;
-                Ok(Expr::List(items, span))
+            TokenKind::Punct("[") => self.list_expression(span),
+            TokenKind::Ident(w) => self.primary_ident(w, span),
+            other => Err(expected_expression(&other, span)),
+        }
+    }
+
+    // Keep the list's temporaries off the stack when parsing other forms.
+    // Items may span lines, and a trailing comma is allowed (LLP 1088 §9.1).
+    #[inline(never)]
+    fn list_expression(&mut self, span: Span) -> R<Expr> {
+        let (mut items, mut deepest) = (Vec::new(), 0);
+        while !self.at_punct("]") {
+            if self.at_punct(".") {
+                return self.err(
+                    "syntax-refused-idiom",
+                    "Contract has no spread: write `xs.concat([x])` for `[...xs, x]`",
+                );
             }
-            // `none(value=1)`: a reserved word names no shape (LLP 1088 D5).
-            TokenKind::Ident(w)
-                if matches!(w.as_str(), "true" | "false" | "none") && self.at_punct("(") =>
-            {
-                Err(SyntaxError {
-                    id: "syntax-keyword-as-value",
-                    message: format!(
-                        "{}, so it names no shape or function",
-                        super::names::reserved_message(&w).replace("; choose another name", "")
-                    ),
-                    span,
-                })
-            }
-            TokenKind::Ident(w) => match w.as_str() {
-                "true" => Ok(Expr::Bool(true, span)),
-                "false" => Ok(Expr::Bool(false, span)),
-                "none" => Ok(Expr::None(span)),
-                "some" => {
-                    self.expect_punct("(")?;
-                    let e = self.expr()?;
-                    // `some(xs, x => …)`: the web's `Array.prototype.some`.
-                    if self.at_punct(",") {
-                        return self.err(
-                            "syntax-refused-idiom",
-                            format!(
-                                "`some(x)` makes an option; {}",
-                                crate::idioms::refusal("some").expect("refused")
-                            ),
-                        );
-                    }
-                    self.expect_punct(")")?;
-                    self.built(self.last, span)?;
-                    Ok(Expr::Some(Box::new(e), span))
-                }
-                "match" => {
-                    let subject = self.expr()?;
-                    let below = self.last;
-                    self.expect_punct("{")?;
-                    self.expect_word("case")?;
-                    self.case_word("some")?;
-                    self.expect_punct("(")?;
-                    let var = self.named_ident(span)?;
-                    self.expect_punct(")")?;
-                    self.expect_punct("=>")?;
-                    let some = self.expr()?;
-                    let below = below.max(self.last);
-                    self.expect_punct(",")?;
-                    self.expect_word("case")?;
-                    self.case_word("none")?;
-                    self.expect_punct("=>")?;
-                    let none = self.expr()?;
-                    self.built(below.max(self.last), span)?;
-                    self.eat_punct(",");
-                    self.expect_punct("}")?;
-                    Ok(Expr::Match {
-                        subject: Box::new(subject),
-                        var,
-                        some: Box::new(some),
-                        none: Box::new(none),
-                        span,
-                    })
-                }
-                // A contextual keyword (`state`, `key`, `refresh`) reads as the
-                // name it is here; a reserved one is never a value (LLP 1088 D5).
-                _ if super::names::is_reserved(&w) => Err(SyntaxError {
-                    id: "syntax-keyword-as-value",
-                    message: format!(
-                        "`{w}` is reserved in Contract (it shapes an expression), so it is not a value"
-                    ),
-                    span,
-                }),
-                _ => {
-                    if self.eat_punct("(") {
-                        let start = self.pos - 2;
-                        let args = self.call_args()?;
-                        if (crate::idioms::is_method(&w) || w == "length") && !args.is_empty() {
-                            let message = crate::idioms::method_form(&w, &args);
-                            let edits = self.method_edits(start, &w, args.len());
-                            self.free.push((w.clone(), SyntaxError { id: "syntax-method-form", message, span }, edits, self.in_block));
-                        }
-                        self.built(self.last, span)?;
-                        Ok(Expr::Call(w, args, span))
-                    } else {
-                        Ok(Expr::Ident(w, span))
-                    }
-                }
-            },
-            other => {
-                // `press={() => add()}`: a JSX handler.
-                let hint = if matches!(other, TokenKind::Punct("{")) {
-                    "; Contract has no `{…}`: a handler names an action (`press=add`, `press=add(item)`) and a value is written directly (`width=10`)"
-                } else {
-                    ""
-                };
-                Err(SyntaxError {
-                    id: "syntax-expected-expression",
-                    message: format!("expected an expression, found {}{hint}", describe(&other)),
-                    span,
-                })
+            items.push(self.expr()?);
+            deepest = deepest.max(self.last);
+            if !self.eat_punct(",") {
+                break;
             }
         }
+        if !self.eat_punct("]") {
+            return self.err(
+                "syntax-expected",
+                format!(
+                    "expected `,` or `]` in a list, found {}",
+                    describe(self.peek_kind())
+                ),
+            );
+        }
+        self.built(deepest, span)?;
+        Ok(Expr::List(items, span))
+    }
+
+    #[inline(never)]
+    fn primary_ident(&mut self, word: String, span: Span) -> R<Expr> {
+        // `none(value=1)`: a reserved word names no shape (LLP 1088 D5).
+        if matches!(word.as_str(), "true" | "false" | "none") && self.at_punct("(") {
+            return Err(SyntaxError {
+                id: "syntax-keyword-as-value",
+                message: format!(
+                    "{}, so it names no shape or function",
+                    super::names::reserved_message(&word).replace("; choose another name", "")
+                ),
+                span,
+            });
+        }
+        match word.as_str() {
+            "true" => Ok(Expr::Bool(true, span)),
+            "false" => Ok(Expr::Bool(false, span)),
+            "none" => Ok(Expr::None(span)),
+            "some" => self.some_expression(span),
+            "match" => self.match_expression(span),
+            // A contextual keyword (`state`, `key`, `refresh`) reads as the
+            // name it is here; a reserved one is never a value (LLP 1088 D5).
+            _ if super::names::is_reserved(&word) => Err(SyntaxError {
+                id: "syntax-keyword-as-value",
+                message: format!(
+                    "`{word}` is reserved in Contract (it shapes an expression), so it is not a value"
+                ),
+                span,
+            }),
+            _ if self.eat_punct("(") => self.call_expression(word, span),
+            _ => Ok(Expr::Ident(word, span)),
+        }
+    }
+
+    #[inline(never)]
+    fn some_expression(&mut self, span: Span) -> R<Expr> {
+        self.expect_punct("(")?;
+        let e = self.expr()?;
+        // `some(xs, x => …)`: the web's `Array.prototype.some`.
+        if self.at_punct(",") {
+            return self.err(
+                "syntax-refused-idiom",
+                format!(
+                    "`some(x)` makes an option; {}",
+                    crate::idioms::refusal("some").expect("refused")
+                ),
+            );
+        }
+        self.expect_punct(")")?;
+        self.built(self.last, span)?;
+        Ok(Expr::Some(Box::new(e), span))
+    }
+
+    #[inline(never)]
+    fn match_expression(&mut self, span: Span) -> R<Expr> {
+        let subject = self.expr()?;
+        let below = self.last;
+        self.expect_punct("{")?;
+        self.expect_word("case")?;
+        self.case_word("some")?;
+        self.expect_punct("(")?;
+        let var = self.named_ident(span)?;
+        self.expect_punct(")")?;
+        self.expect_punct("=>")?;
+        let some = self.expr()?;
+        let below = below.max(self.last);
+        self.expect_punct(",")?;
+        self.expect_word("case")?;
+        self.case_word("none")?;
+        self.expect_punct("=>")?;
+        let none = self.expr()?;
+        self.built(below.max(self.last), span)?;
+        self.eat_punct(",");
+        self.expect_punct("}")?;
+        Ok(Expr::Match {
+            subject: Box::new(subject),
+            var,
+            some: Box::new(some),
+            none: Box::new(none),
+            span,
+        })
+    }
+
+    #[inline(never)]
+    fn call_expression(&mut self, name: String, span: Span) -> R<Expr> {
+        let start = self.pos - 2;
+        let args = self.call_args()?;
+        if (crate::idioms::is_method(&name) || name == "length") && !args.is_empty() {
+            let message = crate::idioms::method_form(&name, &args);
+            let edits = self.method_edits(start, &name, args.len());
+            self.free.push((
+                name.clone(),
+                SyntaxError {
+                    id: "syntax-method-form",
+                    message,
+                    span,
+                },
+                edits,
+                self.in_block,
+            ));
+        }
+        self.built(self.last, span)?;
+        Ok(Expr::Call(name, args, span))
     }
 
     /// Whether an arrow function starts here: `x =>`, `() =>`, `(x) =>` or
@@ -567,6 +574,22 @@ impl Parser<'_> {
         }
         self.built(deepest, span)?;
         Ok(Expr::Template(parts, span))
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn expected_expression(kind: &TokenKind, span: Span) -> SyntaxError {
+    // `press={() => add()}`: a JSX handler.
+    let hint = if matches!(kind, TokenKind::Punct("{")) {
+        "; Contract has no `{…}`: a handler names an action (`press=add`, `press=add(item)`) and a value is written directly (`width=10`)"
+    } else {
+        ""
+    };
+    SyntaxError {
+        id: "syntax-expected-expression",
+        message: format!("expected an expression, found {}{hint}", describe(kind)),
+        span,
     }
 }
 

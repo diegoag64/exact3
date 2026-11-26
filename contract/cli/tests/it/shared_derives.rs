@@ -255,7 +255,13 @@ fn distinct_derive_dependencies_preserve_valid_call_depth() {
         } else {
             source.clone()
         };
-        let plan = contract::compile(&source).unwrap();
+        // Leave 256 KiB above the 1 MiB unoptimized stack target for this chain.
+        let plan = std::thread::Builder::new()
+            .stack_size(1280 << 10)
+            .spawn(move || contract::compile(&source).unwrap())
+            .unwrap()
+            .join()
+            .unwrap();
         let mut depths = vec![0; plan.derives.len()];
         for (i, row) in plan.derives.iter().enumerate() {
             if row.unsettled {

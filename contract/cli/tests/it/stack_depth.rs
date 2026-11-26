@@ -1,4 +1,4 @@
-//! A 2 MiB debug-thread depth regression and a manual pass-by-pass probe.
+//! Depth regressions on small debug threads and a manual pass-by-pass probe.
 
 fn nested_view_source(sites: usize) -> String {
     let mut source = String::from("component App\n  view\n");
@@ -276,8 +276,8 @@ fn recursive_empty_slot_fills_are_bounded() {
     );
 }
 
-// Run in a separate test process for each pass/depth: a stack overflow aborts
-// the process, so a caller can binary-search the last successful depth.
+// Run in a separate test process for each stack size: a stack overflow aborts
+// the process, so a caller can binary-search the smallest passing size.
 #[test]
 #[ignore = "manual stack-depth probe"]
 fn probe_view_pass_on_a_small_stack() {
@@ -288,6 +288,24 @@ fn probe_view_pass_on_a_small_stack() {
     let stack_kib: usize =
         std::env::var("EXACT_STACK_KIB").map_or(2048, |value| value.parse().unwrap());
     let source = match std::env::var("EXACT_STACK_KIND").as_deref() {
+        Ok("derive") => {
+            let fixture = include_str!("../../../corpus/derive-form/depth.contract");
+            assert!((1..=65).contains(&sites));
+            if sites == 65 {
+                fixture.to_owned()
+            } else {
+                let declarations = fixture.lines().take(4 + sites).collect::<Vec<_>>();
+                format!(
+                    "{}\n  view\n    text `${{d{}}}` testId=\"last\"\n",
+                    declarations.join("\n"),
+                    sites - 1
+                )
+            }
+        }
+        Ok("operator") => format!(
+            "component App\n  state n = 1\n  derive d = {}\n  view\n    main\n      text `${{d}}` testId=\"out\"\n",
+            vec!["n"; sites].join(" + ")
+        ),
         Ok("match") => nested_branch_source(sites, "match", false),
         Ok("when") => nested_branch_source(sites, "when", false),
         Ok("slot") => deep_slot_fill_source(),
@@ -306,6 +324,12 @@ fn probe_view_pass_on_a_small_stack() {
                         .unwrap();
                 });
             };
+            if pass == "compile" {
+                small(&mut || {
+                    contract::compile(&source).unwrap();
+                });
+                return;
+            }
             if pass == "parse" {
                 small(&mut || {
                     contract_syntax::parse(&source).unwrap();
