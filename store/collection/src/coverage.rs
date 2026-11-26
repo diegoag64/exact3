@@ -7,7 +7,7 @@ use crate::{
     storage::{family_key, read_head},
 };
 use exact_collection_api::{
-    Collection, CollectionId, Coverage, Cut, Mark, Position, Refusal, Span, Value,
+    Collection, CollectionId, Coverage, Cut, Position, Refusal, Span, Value,
 };
 use exact_store_api::{validate_key, Bound, Range, Store};
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,12 +71,16 @@ pub(crate) struct SpanKeys {
 }
 
 impl SpanKeys {
-    fn new(collection: &Collection<'_>, span: &Span) -> Result<Self, Refusal> {
+    pub(crate) fn new(collection: &Collection<'_>, span: &Span) -> Result<Self, Refusal> {
         let prefix = prefix_key(collection, &span.prefix)?;
         let lo = cut_key(collection, &span.prefix, &span.lo)?;
         let hi = cut_key(collection, &span.prefix, &span.hi)?;
         if lo >= hi {
             return Err(Refusal::WrongSpan);
+        }
+        let family = cut_prefix(collection.id, &prefix);
+        for cut in [&lo, &hi] {
+            check_key(&versioned(&[family.as_slice(), cut].concat(), u64::MAX))?;
         }
         Ok(Self { prefix, lo, hi })
     }
@@ -124,10 +128,11 @@ impl Marks {
         store: &impl Store,
         jobs: &Jobs,
         collection: &Collection<'_>,
-        mark: &Mark,
+        span: SpanKeys,
+        coverage: Coverage,
+        runs: Option<&mut Vec<(Vec<u8>, u64)>>,
     ) -> Result<(), Refusal> {
         let id = collection.id;
-        let span = SpanKeys::new(collection, &mark.span)?;
         let open = jobs.get(&id);
         let staged = self.0.entry(id).or_default();
         let counter = match staged.counter {
@@ -146,17 +151,15 @@ impl Marks {
         };
         let low = left.cover(id, &span.prefix, &span.lo, false)?;
         let high = left.cover(id, &span.prefix, &span.hi, false)?;
-        let version = if mark.coverage == Coverage::Hole {
+        let version = if coverage == Coverage::Hole {
             counter.checked_add(1).ok_or(Refusal::Exhausted)?
         } else {
             counter
         };
         let low_key = versioned(&[prefix.as_slice(), &span.lo].concat(), version);
         let high_key = versioned(&[prefix.as_slice(), &span.hi].concat(), version);
-        check_key(&low_key)?;
-        check_key(&high_key)?;
 
-        if mark.coverage == Coverage::Hole {
+        if coverage == Coverage::Hole {
             let cover = Cover {
                 generation: version,
                 loaded: false,
@@ -165,6 +168,18 @@ impl Marks {
             staged.jobs.insert(version, Job::new(span, low.generation));
         } else {
             let LoadedEdits { points, retired } = left.loaded_edits(&prefix, &span, version)?;
+            if let Some(runs) = runs {
+                runs.push((span.lo.clone(), low.generation));
+                for (key, cover) in &points {
+                    let (cut, _) = split_version(&key[prefix.len()..])?;
+                    if runs
+                        .last()
+                        .is_none_or(|(_, generation)| *generation != cover.generation)
+                    {
+                        runs.push((cut.to_vec(), cover.generation));
+                    }
+                }
+            }
             for (key, stored) in retired {
                 staged.points.remove(&key);
                 if stored {

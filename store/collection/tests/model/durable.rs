@@ -19,6 +19,7 @@ pub enum Fault {
     LeaveOrder,
     RewriteOrder,
     ScanPrimary,
+    ScanPagePrefix,
     Unknown(bool),
     SkipMaintenance,
     WalkHole,
@@ -114,6 +115,13 @@ impl<S: Store> Store for FaultStore<S> {
             let primary = primary_key(SCHEMA.collection(MESSAGES).unwrap(), &key("0")).unwrap();
             self.inner.get(&primary)?;
         }
+        if matches!(fault, Fault::ScanPagePrefix) && !range.reverse {
+            if let Bound::Included(key) = range.lo {
+                if is_order(key) {
+                    visit_family(&self.inner, &key[..7], usize::MAX, &mut |_, _| true)?;
+                }
+            }
+        }
         let skip = matches!(fault, Fault::SkipOpenJob);
         self.fault.set(fault);
         self.inner.range(range, &mut |key, value| {
@@ -138,6 +146,7 @@ impl<S: Store> Store for FaultStore<S> {
         match self.fault.replace(Fault::None) {
             Fault::None
             | Fault::ScanPrimary
+            | Fault::ScanPagePrefix
             | Fault::WalkHole
             | Fault::ReadRetiredPrimary
             | Fault::SkipOpenJob => self.inner.commit(batch, durability),

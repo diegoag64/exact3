@@ -134,34 +134,33 @@ pub fn compare_limit_cases(
 #[test]
 fn pages_refuse_without_reserving_the_number() {
     let mut engine = engine();
-    for (edit, refusal, remedy) in [(
-        DeltaEdit::Replace(Page {
-            ticket: Ticket {
-                grant: 1,
-                source: CHAT,
-                collection: MESSAGES,
-                span: all(),
-                captured_seq: 0,
-                nonce: 1,
-            },
-            served_position: None,
-            rows: vec![],
-        }),
-        Refusal::AwaitingPages,
-        "send point edits until slice 6 adds pages",
-    )] {
-        let input = batch(
-            1,
-            [delta(DeltaEdit::Put(message("staged", 0.0))), delta(edit)],
-        );
-        assert_eq!(refusal.remedy(), remedy);
-        assert_eq!(
-            roundtrip(&engine.apply(&input)),
-            ApplyReply::Refused(refusal)
-        );
-        assert_eq!(engine.resume(CHAT).unwrap().head, 0);
-        assert_eq!(engine.lookup(MESSAGES, &key("staged")).unwrap(), None);
-    }
+    let edit = DeltaEdit::Replace(Page {
+        ticket: Ticket {
+            grant: 1,
+            source: CHAT,
+            collection: MESSAGES,
+            span: all(),
+            captured_seq: 0,
+            nonce: 1,
+        },
+        served_position: None,
+        rows: vec![],
+    });
+    let input = batch(
+        1,
+        [delta(DeltaEdit::Put(message("staged", 0.0))), delta(edit)],
+    );
+    let refusal = Refusal::StaleTicket;
+    assert_eq!(
+        refusal.remedy(),
+        "recapture the page and reuse the successor"
+    );
+    assert_eq!(
+        roundtrip(&engine.source_grant(1).apply(&input)),
+        ApplyReply::Refused(refusal)
+    );
+    assert_eq!(engine.resume(CHAT).unwrap().head, 0);
+    assert_eq!(engine.lookup(MESSAGES, &key("staged")).unwrap(), None);
     assert!(matches!(
         engine.apply(&batch(1, [])),
         ApplyReply::Accepted(_)

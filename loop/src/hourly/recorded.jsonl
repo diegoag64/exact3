@@ -576,3 +576,5 @@
 {"command":"cargo test --release -p exact-collection --test acceptance window_matches_candidate_marks -- --exact --nocapture","seconds":1.459,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --keep-going","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-store-sqlite --test schema_cost law:: -- --ignored --nocapture --test-threads=1","seconds":40.63,"build_seconds":0.13,"evidence":"measured"}
+{"command":"cargo test -p exact-collection --test acceptance page_work::large_page_work -- --exact --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-collection --test acceptance pages -- --nocapture","seconds":0.549,"build_seconds":0.0,"evidence":"apportioned"}

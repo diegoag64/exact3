@@ -1,5 +1,8 @@
-check = "cargo test -p exact-collection --test acceptance window_matches_candidate_pages -- --exact"
-gate = false
+check = "cargo test --release -p exact-collection --test acceptance pages -- --nocapture"
+measured_ms = 549
+budget_ms = 1100
+readings_ms = [504, 495, 485, 549, 526]
+gate = true
 package = "exact-collection"
-awaited = { reason = "The engine accepts point edits.", until = "Slice 6 joins page tickets and replacements.", diagnostic = "error: collection pages await slice 6" }
-reason = "The page comparison waits for capture and replacement."
+paths = ["store/collection-api", "store/api", "store/memory", "store/sqlite"]
+reason = "Pages agree with the reference across stream edits, several captures, reclaim and reopen on the map and exclusive SQLite."

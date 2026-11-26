@@ -43,23 +43,27 @@ pub fn primary_key(collection: &Collection<'_>, key: &[Value]) -> Result<Vec<u8>
     Ok(bytes)
 }
 
+pub(crate) fn order_prefix(collection: CollectionId, prefix: &[u8], generation: u64) -> Vec<u8> {
+    let mut bytes = family_key(collection, 2, true);
+    bytes.extend(prefix);
+    bytes.extend(generation.to_be_bytes());
+    bytes
+}
+
 /// The order ID and encoded prefix precede the generation and interleaved position bytes.
 pub fn order_key(
     collection: &Collection<'_>,
     position: &Position,
     generation: u64,
 ) -> Result<Vec<u8>, Refusal> {
-    let mut bytes = family_key(collection.id, 2, true);
     let prefix = position
         .order
         .get(..collection.prefix_len)
         .ok_or(Refusal::WrongKey)?;
-    bytes.extend(
-        collection
-            .prefix_key(prefix)
-            .map_err(|_| Refusal::WrongKey)?,
-    );
-    bytes.extend(generation.to_be_bytes());
+    let prefix = collection
+        .prefix_key(prefix)
+        .map_err(|_| Refusal::WrongKey)?;
+    let mut bytes = order_prefix(collection.id, &prefix, generation);
     bytes.extend(
         collection
             .position_key(position)

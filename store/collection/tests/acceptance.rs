@@ -23,12 +23,16 @@ mod drive;
 #[path = "model/generate.rs"]
 mod generate;
 
+#[path = "model/page_candidate.rs"]
+mod candidate_pages;
 #[path = "model/consumer.rs"]
 mod consumer;
 #[path = "model/fixture.rs"]
 mod fixture;
 #[path = "model/order.rs"]
 mod order;
+#[path = "model/page_work.rs"]
+mod page_work;
 #[path = "model/pages.rs"]
 mod pages;
 #[path = "model/price.rs"]
@@ -160,7 +164,7 @@ fn window_matches_candidate_marks() {
 
 #[test]
 fn window_matches_candidate_pages() {
-    panic!("error: collection pages await slice 6");
+    candidate_pages::compare_backends();
 }
 
 #[test]

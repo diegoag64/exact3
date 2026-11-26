@@ -7,7 +7,7 @@ pub(crate) use job::{load, Job, Jobs};
 use crate::{
     coverage::{cut_prefix, split_version, Cover},
     definite_refusal,
-    storage::{family_key, primary_from_position},
+    storage::{order_prefix, primary_from_position},
     Engine,
 };
 use exact_collection_api::{Collection, CollectionId, Refusal};
@@ -292,9 +292,7 @@ impl Slice {
         (lo, hi): (Vec<u8>, Vec<u8>),
         generation: u64,
     ) -> Result<bool, Refusal> {
-        let mut prefix = family_key(collection.id, 2, true);
-        prefix.extend(&job.span.prefix);
-        prefix.extend(generation.to_be_bytes());
+        let prefix = order_prefix(collection.id, &job.span.prefix, generation);
         let lower = [
             prefix.as_slice(),
             self.cursor.position.as_deref().unwrap_or(&lo),

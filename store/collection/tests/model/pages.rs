@@ -7,20 +7,25 @@ use exact_collection_api::*;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-struct Server {
+pub(super) struct Server {
     position: u64,
     rows: BTreeMap<String, Message>,
 }
 
 impl Server {
-    fn put(&mut self, id: &str, sent_at: f64) -> Delta {
+    pub(super) fn put(&mut self, id: &str, sent_at: f64) -> Delta {
         self.position += 1;
         let message = Message::from_row(message(id, sent_at));
         self.rows.insert(id.into(), message.clone());
         delta(DeltaEdit::Put(message.row()))
     }
 
-    fn page(&self, ticket: Ticket) -> Delta {
+    pub(super) fn remove(&mut self, id: &str) {
+        self.position += 1;
+        self.rows.remove(id);
+    }
+
+    pub(super) fn page(&self, ticket: Ticket) -> Delta {
         let collection = SCHEMA.collection(ticket.collection).unwrap();
         let rows = self
             .rows
@@ -81,7 +86,7 @@ fn location(id: &str, time: f64) -> Position {
         .position
 }
 
-fn split() -> (Span, Span) {
+pub(super) fn split() -> (Span, Span) {
     let cut = Cut::Before(location("", 0.0));
     (
         Span {
@@ -117,7 +122,7 @@ fn later_server_page_preserves_local_changes_and_clears_empty_tail() {
     assert_eq!(ticket.captured_seq, 1);
     let in_flight = server.put("late\0", 7.0);
     let replay = server.put("from page", 9.0);
-    server.rows.remove("tail");
+    server.remove("tail");
     let page = server.page(ticket);
     accepted(
         &mut reference,
@@ -181,7 +186,7 @@ fn newer_overlapping_page_retires_older_and_disjoint_pages_can_share_a_key() {
     let older = server.page(reference.begin(MESSAGES, all()).unwrap());
     accepted(&mut reference, 2, [server.put("point", 2.0)]);
     let newer = reference.begin(MESSAGES, all()).unwrap();
-    server.rows.remove("overlap");
+    server.remove("overlap");
     accepted(&mut reference, 3, [server.page(newer)]);
     refusal(&mut reference, batch(4, [older]), Refusal::StaleTicket);
     assert_eq!(lookup(&reference, "overlap"), None);

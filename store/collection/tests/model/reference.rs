@@ -132,6 +132,13 @@ impl<'a> Reference<'a> {
         Ok(())
     }
 
+    pub fn reopen(&mut self, grant: u64) {
+        self.grant = grant;
+        self.nonce = 0;
+        self.state.tickets.clear();
+        prune(&mut self.state);
+    }
+
     pub fn recover(&mut self, grant: u64) -> Option<(Batch, Resume)> {
         let batch = self.frozen.take()?;
         self.grant = grant;

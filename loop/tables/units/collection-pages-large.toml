@@ -1,0 +1,4 @@
+check = "cargo test -p exact-collection --test acceptance page_work::large_page_work -- --exact --ignored --nocapture"
+gate = false
+package = "exact-collection"
+reason = "The replacement work law also runs at 64,000 and 512,000 retained rows, with ticket and remove-stamp counters."

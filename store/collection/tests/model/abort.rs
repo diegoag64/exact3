@@ -53,7 +53,7 @@ fn abandoning_a_prepared_successor_preserves_every_record() {
         entries
     };
     let before = read(engine.store());
-    let Prepared::Commit(staged, _, _) = engine.prepare(&input).unwrap() else {
+    let Prepared::Commit(staged, _, _, _) = engine.prepare(0, &input).unwrap() else {
         panic!("successor was not prepared")
     };
     assert_eq!(staged.entries().count(), 9);
@@ -90,7 +90,7 @@ fn abandoning_prepared_marks_preserves_coverage_jobs_and_counter() {
         coverage: Coverage::Hole,
     }));
     let input = batch(2, [hole.clone(), hole]);
-    let Prepared::Commit(staged, _, jobs) = engine.prepare(&input).unwrap() else {
+    let Prepared::Commit(staged, _, jobs, _) = engine.prepare(0, &input).unwrap() else {
         panic!("mark successor was not prepared");
     };
     assert_eq!(staged.entries().count(), 8);
@@ -114,5 +114,46 @@ fn abandoning_prepared_marks_preserves_coverage_jobs_and_counter() {
     assert_eq!(
         engine.jobs[&MESSAGES].keys().copied().collect::<Vec<_>>(),
         [1, 2]
+    );
+}
+
+#[test]
+fn abandoning_a_prepared_page_preserves_tickets_remove_stamps_and_rows() {
+    use fixture::*;
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = Engine::new(
+        &SCHEMA,
+        SqliteDirectory::open_exclusive(dir.path(), 1).unwrap(),
+    )
+    .unwrap();
+    let ticket = engine.source_grant(1).begin_page(MESSAGES, all()).unwrap();
+    let absent = |id| delta(DeltaEdit::Remove(key(id)));
+    assert!(matches!(
+        engine.apply(&batch(1, [absent("committed")])),
+        ApplyReply::Accepted(_)
+    ));
+    let fill = delta(DeltaEdit::Replace(Page {
+        ticket,
+        served_position: None,
+        rows: vec![message("committed", 0.0), message("aborted", 1.0)],
+    }));
+    let input = batch(2, [absent("aborted"), fill.clone()]);
+    let prepared = engine.prepare(1, &input).unwrap();
+    assert!(matches!(prepared, Prepared::Commit(..)));
+    drop(prepared);
+    assert_eq!(engine.resume(CHAT).unwrap().head, 1);
+    assert_eq!(
+        engine.coverage(MESSAGES, &all().prefix, &Cut::Low, false),
+        Ok(Coverage::Hole)
+    );
+    assert_eq!(engine.lookup(MESSAGES, &key("aborted")).unwrap(), None);
+    assert!(matches!(
+        engine.source_grant(1).apply(&batch(2, [fill])),
+        ApplyReply::Accepted(_)
+    ));
+    assert_eq!(engine.lookup(MESSAGES, &key("committed")).unwrap(), None);
+    assert_eq!(
+        engine.lookup(MESSAGES, &key("aborted")).unwrap(),
+        Some(message("aborted", 1.0))
     );
 }
