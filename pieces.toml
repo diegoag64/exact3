@@ -39,7 +39,9 @@ interface = "model/src/protocol.rs"
 # Headers, branch witnesses and mounted observation probes join the comparison.
 # 1,868 -> 1,797: the exemption for a runner that consumed a refused reply is deleted.
 ceiling = 1797
-grow = []
+grow = [
+  [3, "Admit and cancel a second independent native mutation slot in the copied runner fixture."],
+]
 
 [[piece]]
 path = "location"
@@ -2196,7 +2198,9 @@ check = "cargo test -p exact-explore-engine"
 seeded = "cargo test -p exact-explore-engine --lib rejects_reply_without_issued_capability"
 interface = "engine/api"
 ceiling = 850
-grow = []
+grow = [
+  [11, "Drive the second authored mutation slot and compile its seeded fixture through the same boundary."],
+]
 
 [[piece]]
 path = "store/collection-api"

@@ -125,31 +125,310 @@ fn replay_checks_deadlines_writes_and_publication_independently() {
     check::<MISSING_PUBLICATION>(Fixture::Counter, &tail, "content");
 }
 
-#[test]
-fn hiding_a_sender_keeps_its_root_call_until_authored_cancellation() {
-    let app = Fixture::RetiredReply;
-    let prepared = Prepared::compile(app).unwrap();
-    let harness = Harness::new(&prepared).unwrap();
-    let mut host = Host::new(fixture::open(&harness.plan, 100), false);
-    assert_eq!(host.action(0, false, false), Some(Verdict::Queued));
-    assert_eq!(host.run(), Verdict::Accepted);
-    let issued = host.deliveries().pop().expect("published call");
-    assert_eq!(host.control("retire"), Verdict::Accepted);
-    assert_eq!(host.action(0, false, false), None);
-    assert_eq!(host.deliver(&issued, REPLY, false, true), Verdict::Accepted);
-    assert_eq!(host.state()[&0], 1);
+fn check_child_lifetime(
+    harness: &Harness,
+    app: Fixture,
+    tail: &str,
+    model_verdict: Verdict,
+    drive_visibility: bool,
+    cancel: bool,
+) -> Result<(), String> {
+    let tail = Schedule::from_text(&format!("exact-schedule 2 {} 0\n{tail}", app as u16)).unwrap();
+    let mut model = app.model();
+    let mut engine = harness.subject(PressMode::Posted);
+    let mut visible = true;
+    for command in schedule(app, &tail.commands).commands {
+        let expected = model.step(command.clone());
+        match command {
+            Command::Retire(_) | Command::Life { .. } => {
+                assert_eq!(expected.verdict, Verdict::Accepted);
+                let host = engine.host.as_mut().unwrap();
+                let show = matches!(
+                    command,
+                    Command::Life {
+                        life: Life::Active,
+                        ..
+                    }
+                );
+                assert_eq!(host.controls.contains_key("Ask"), visible);
+                if show != visible && drive_visibility {
+                    assert_eq!(
+                        host.control(if show { "activate" } else { "retire" }),
+                        Verdict::Accepted
+                    );
+                }
+                if host.controls.contains_key("Ask") != show {
+                    return Err(format!(
+                        "{command:?}: published Ask visibility must be {show}"
+                    ));
+                }
+                if cancel && !show {
+                    assert_eq!(host.control("cancelPrimary"), Verdict::Accepted);
+                }
+                visible = show;
+            }
+            Command::Deliver { ticket, completion } => {
+                assert_eq!(expected.verdict, model_verdict);
+                let actual = engine.try_step(command.clone()).unwrap();
+                assert_eq!(engine.not_driven(), None);
+                if actual.verdict != Verdict::Accepted {
+                    return Err(format!(
+                        "{command:?}: root reply returned {:?}",
+                        actual.verdict
+                    ));
+                }
+                let Answer::Value(value) = completion.answer else {
+                    panic!("child-lifetime schedule returns a value");
+                };
+                let host = engine.host.as_ref().unwrap();
+                assert_eq!(
+                    expected.observation.state[&0],
+                    if model_verdict == Verdict::Accepted {
+                        value
+                    } else {
+                        0
+                    }
+                );
+                assert_eq!(actual.observation.state[&0], value);
+                let slot = match (app, ticket) {
+                    (Fixture::RetiredReply, 1) => "primary",
+                    (Fixture::RetiredReply, 2) => "again",
+                    (Fixture::Overlap, 2) => "secondary",
+                    _ => panic!("unexpected child-lifetime reply"),
+                };
+                assert_eq!(
+                    host.effects.writes,
+                    BTreeMap::from([
+                        ("p0".into(), vec![value.to_string()]),
+                        (slot.into(), vec![format!("[{value},0,false,false]")]),
+                    ])
+                );
+                assert_eq!(host.controls.contains_key("Ask"), visible);
+                println!(
+                    "{app:?} {command:?}: model {model_verdict:?}, root wrote {value}, child shown {visible}"
+                );
+            }
+            _ => {
+                let actual = engine.try_step(command.clone()).unwrap();
+                assert_eq!(expected.verdict, actual.verdict, "{command:?}");
+                assert_eq!(
+                    expected.observation.state, actual.observation.state,
+                    "{command:?}"
+                );
+            }
+        }
+        assert!(
+            engine.problems().is_empty(),
+            "{command:?}: {:?}",
+            engine.problems()
+        );
+    }
+    Ok(())
+}
 
-    assert_eq!(host.control("activate"), Verdict::Accepted);
-    assert_eq!(host.action(0, false, false), Some(Verdict::Queued));
-    assert_eq!(host.run(), Verdict::Accepted);
-    let issued = host.deliveries().pop().expect("published call");
-    assert_eq!(host.control("retire"), Verdict::Accepted);
-    assert_eq!(host.control("cancelPrimary"), Verdict::Accepted);
-    assert_eq!(
-        host.deliver(&issued, REPLY, false, true),
-        Verdict::Cancelled
-    );
-    assert_eq!(host.state()[&0], 1);
+#[test]
+fn removing_a_sender_leaves_root_replies_live() {
+    let findings: toml::Value = include_str!("../findings.toml").parse().unwrap();
+    let mut checked = 0;
+    for row in findings["contract"].as_array().unwrap() {
+        let name = row["name"].as_str().unwrap();
+        let model_refusal = match name {
+            "inactive-sender-leaves-root-call" => Verdict::OwnerInactive,
+            "reactivated-sender-keeps-old-root-call" => Verdict::Cancelled,
+            name if name.starts_with("retired-sender-") => Verdict::OwnerGone,
+            _ => continue,
+        };
+        let [app] = row["fixtures"].as_array().unwrap().as_slice() else {
+            panic!("{name} must name one fixture");
+        };
+        let app = Fixture::from_id(app.as_integer().unwrap() as u16).unwrap();
+        let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+        let tail = row["schedule"].as_str().unwrap();
+        check_child_lifetime(&harness, app, tail, model_refusal, true, false)
+            .unwrap_or_else(|reason| panic!("{name}: {reason}"));
+        let control = row["control"].as_str().unwrap();
+        check_child_lifetime(&harness, app, control, Verdict::Accepted, true, false)
+            .unwrap_or_else(|reason| panic!("{name} control: {reason}"));
+        if name == "retired-sender-leaves-root-call" {
+            let skipped = check_child_lifetime(&harness, app, tail, model_refusal, false, false);
+            assert_eq!(
+                skipped.unwrap_err(),
+                "Retire(3): published Ask visibility must be false"
+            );
+            let cancelled = check_child_lifetime(&harness, app, tail, model_refusal, true, true);
+            assert!(
+                cancelled
+                    .unwrap_err()
+                    .ends_with("root reply returned Cancelled")
+            );
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 6);
+}
+
+fn one_mutation_slot(prepared: &Prepared, app: Fixture) -> Harness {
+    use contract_syntax::{Stmt, parse};
+
+    let (action_name, slot) = match app {
+        Fixture::RetiredReply => ("a0", "primary"),
+        Fixture::MutationRefetch => ("requestRead", "secondary"),
+        _ => unreachable!("one-slot schedules use the mutation fixtures"),
+    };
+    let mut file = parse(Prepared::source(app)).unwrap();
+    let action = file.components[0]
+        .actions
+        .iter_mut()
+        .find(|action| action.name == action_name)
+        .unwrap();
+    let Some(Stmt::If {
+        then, otherwise, ..
+    }) = action.body.first_mut()
+    else {
+        panic!("the comparison fixture chooses a slot at {action_name}");
+    };
+    for (branch, expected) in [(&*then, "again"), (&*otherwise, slot)] {
+        let [Stmt::Send { target, .. }] = branch.as_slice() else {
+            panic!("one send per branch of {action_name}");
+        };
+        assert_eq!(target, expected);
+    }
+    let send = std::mem::take(otherwise);
+    action.body.splice(..1, send);
+    Harness::from_file(prepared, app, file).unwrap()
+}
+
+type ReplyState = (Verdict, [i64; 3]);
+
+fn same_slot_trace(
+    harness: &Harness,
+    app: Fixture,
+    tail: &str,
+) -> (Vec<ReplyState>, Vec<ReplyState>) {
+    let tail = Schedule::from_text(&format!("exact-schedule 2 {} 0\n{tail}", app as u16)).unwrap();
+    let mut model = app.model();
+    let mut engine = harness.subject(PressMode::Posted);
+    let mut model_replies = vec![];
+    let mut engine_replies = vec![];
+    for command in schedule(app, &tail.commands).commands {
+        let expected = model.step(command.clone());
+        let actual = engine.try_step(command.clone()).unwrap();
+        assert!(
+            engine.problems().is_empty(),
+            "{command:?}: {:?}",
+            engine.problems()
+        );
+        if matches!(command, Command::Deliver { .. }) {
+            assert_eq!(engine.not_driven(), None, "{command:?}");
+            let read = |response: Response| {
+                (
+                    response.verdict,
+                    [0, 1, 2].map(|slot| response.observation.state[&slot]),
+                )
+            };
+            model_replies.push(read(expected));
+            engine_replies.push(read(actual));
+        } else if command == Command::Drop(1) {
+            assert_eq!(expected.verdict, Verdict::Dropped);
+            assert_eq!(engine.not_driven(), Some("issued call has already settled"));
+        } else {
+            assert_eq!(expected.verdict, actual.verdict, "{command:?}");
+            assert_eq!(
+                expected.observation.state, actual.observation.state,
+                "{command:?}"
+            );
+            if matches!(command, Command::Call { .. } | Command::Drain) {
+                assert_eq!(engine.not_driven(), None, "{command:?}");
+                assert_eq!(
+                    expected.records.last().unwrap().released,
+                    actual.records.last().unwrap().released
+                );
+            }
+        }
+    }
+    (model_replies, engine_replies)
+}
+
+#[test]
+fn original_same_slot_mutation_schedules() {
+    use Verdict::{Accepted, Cancelled};
+
+    let findings: toml::Value = include_str!("../findings.toml").parse().unwrap();
+    for (name, app, pins) in [
+        (
+            "replacement-mutation-releases-one-live-call",
+            Fixture::RetiredReply,
+            [
+                (
+                    vec![(Accepted, [1, 0, 0]), (Accepted, [2, 0, 0])],
+                    vec![(Cancelled, [0, 0, 0]), (Accepted, [1, 0, 0])],
+                ),
+                (
+                    vec![(Cancelled, [0, 0, 0]), (Accepted, [1, 0, 0])],
+                    vec![(Cancelled, [0, 0, 0]), (Accepted, [1, 0, 0])],
+                ),
+            ],
+        ),
+        (
+            "refetch-replaces-occupied-secondary",
+            Fixture::MutationRefetch,
+            [
+                (
+                    vec![
+                        (Accepted, [0, 1, 1]),
+                        (Accepted, [-1, 1, 1]),
+                        (Accepted, [0, 1, 1]),
+                    ],
+                    vec![
+                        (Accepted, [0, 1, 1]),
+                        (Cancelled, [0, 1, 1]),
+                        (Accepted, [1, 1, 1]),
+                    ],
+                ),
+                (
+                    vec![
+                        (Accepted, [0, 1, 1]),
+                        (Accepted, [0, 1, 2]),
+                        (Accepted, [1, 1, 2]),
+                    ],
+                    vec![
+                        (Accepted, [0, 1, 1]),
+                        (Cancelled, [0, 1, 1]),
+                        (Accepted, [1, 1, 1]),
+                    ],
+                ),
+            ],
+        ),
+    ] {
+        let row = findings["contract"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"].as_str() == Some(name))
+            .expect(name);
+        let [alternate] = row["alternatives"].as_array().unwrap().as_slice() else {
+            panic!("{name} must declare both schedules");
+        };
+        let primary = row["schedule"].as_str().unwrap();
+        let prepared = Prepared::compile(app).unwrap();
+        let one_slot = one_mutation_slot(&prepared, app);
+        for (tail, pin) in [primary, alternate.as_str().unwrap()]
+            .into_iter()
+            .zip(&pins)
+        {
+            let actual = same_slot_trace(&one_slot, app, tail);
+            assert_eq!(&actual, pin, "{name}");
+            println!("{name}: model {:?}, engine {:?}", actual.0, actual.1);
+        }
+
+        // Replacing the intended same-slot program with the separate-slot control
+        // changes the actual first reply and is refused by the same trace pin.
+        let independent = Harness::new(&prepared).unwrap();
+        let seed = same_slot_trace(&independent, app, primary);
+        assert_eq!(seed.0, pins[0].0, "{name}: unchanged model schedule");
+        assert_eq!(seed.1, seed.0, "{name}: both independent replies ran");
+        assert_ne!(seed, pins[0], "{name}: slot-splitting seed escaped");
+    }
 }
 
 #[test]
@@ -325,5 +604,99 @@ impl<const KIND: u8> Deadlines for Seed<KIND> {
     }
     fn post_deadline(&mut self, arm: ArmedDeadline, now: f64) -> Verdict {
         self.result(|e| e.post_deadline(arm, now), Self::verdict())
+    }
+}
+
+#[test]
+fn child_device_facts_share_root_resources() {
+    use contract_syntax::parse;
+
+    let source = |viewport: &str, extra: &str| {
+        format!(
+            r#"shape Viewport
+  width: number
+shape Page
+  onLine: bool
+
+component App
+  view
+    column
+      Child(id="first")
+      Child(id="second")
+
+component Child
+  props
+    id: string
+  resource viewport = {viewport}() as shape Viewport
+  resource page = exactPage() as shape Page
+{extra}  view
+    text `${{viewport.width}}/${{page.onLine}}` testId=id
+"#
+        )
+    };
+    let file = parse(&source("exactViewport", "")).unwrap();
+    let checked = contract_types::check(&file, contract_lower::tags::style).unwrap();
+    let hoisted: Vec<_> = checked
+        .expanded
+        .root
+        .resources
+        .iter()
+        .map(|resource| (resource.name.as_str(), resource.source.as_str()))
+        .collect();
+    assert_eq!(
+        hoisted,
+        [
+            ("viewport@Child", "exactViewport"),
+            ("page@Child", "exactPage"),
+        ]
+    );
+
+    let analysis = contract_analyze::check(&checked).unwrap();
+    let plan = contract_lower::lower(&checked, &analysis, None).unwrap();
+    assert_eq!(plan.resources.len(), 2, "two children share the two facts");
+    let mut engine = fixture::open(&plan.encode(), 100);
+    engine.open("/").unwrap();
+    let body = |engine: &mut Shipping, id: &str| {
+        let Answered::Node(Some(node)) =
+            engine.sync(Question::Find { test_id: id.into() }).unwrap()
+        else {
+            panic!("missing child {id}");
+        };
+        let Answered::Texts(text) = engine.sync(Question::Text { node }).unwrap() else {
+            panic!("no text for child {id}");
+        };
+        text
+    };
+    for id in ["first", "second"] {
+        assert_eq!(body(&mut engine, id), ["390/true"]);
+    }
+    assert_eq!(
+        engine.resize(Viewport {
+            width: 620.0,
+            ..exact_engine_interim::DEFAULT_VIEWPORT
+        }),
+        Verdict::Accepted
+    );
+    for id in ["first", "second"] {
+        assert_eq!(body(&mut engine, id), ["620/true"]);
+    }
+    assert!(
+        engine.take_calls().is_empty(),
+        "device facts open no app-source call"
+    );
+
+    for (viewport, declaration) in [
+        ("load", ""),
+        ("exactViewport", "  mutation sent as shape string\n"),
+        (
+            "exactViewport",
+            "  task wake mount\n    after(1, step)\n  action step\n    focus(id)\n",
+        ),
+    ] {
+        let file = parse(&source(viewport, declaration)).unwrap();
+        let error = contract_types::check(&file, contract_lower::tags::style)
+            .err()
+            .expect("child work must be refused");
+        assert_eq!(error.id, "type-child-resource", "{error:?}");
     }
 }

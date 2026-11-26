@@ -25,11 +25,15 @@ impl Finding {
         commands
     }
 
+    pub fn schedules(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.schedule.as_str()).chain(self.alternatives.iter().map(String::as_str))
+    }
+
     pub fn matches(&self, app: Fixture, kind: &str, commands: &[Command]) -> bool {
         self.fixtures.contains(&app)
             && [self.difference.as_deref(), self.law.as_deref()].contains(&Some(kind))
-            && std::iter::once(&self.schedule)
-                .chain(&self.alternatives)
+            && self
+                .schedules()
                 .any(|tail| extends(commands, &self.commands(app, tail)))
     }
 }
@@ -56,11 +60,30 @@ fn parse_tail(app: Fixture, tail: &str) -> Vec<Command> {
 }
 
 pub fn findings() -> Vec<Finding> {
+    rows("finding")
+        .chain(rows("contract"))
+        .chain(rows("gap"))
+        .collect()
+}
+
+#[allow(dead_code)]
+pub fn contracts() -> Vec<Finding> {
+    rows("contract").collect()
+}
+
+#[allow(dead_code)]
+pub fn independent() -> Vec<Finding> {
+    rows("independent").collect()
+}
+
+fn rows(key: &str) -> impl Iterator<Item = Finding> {
     let table: toml::Value = include_str!("../../findings.toml").parse().unwrap();
-    table["finding"]
-        .as_array()
-        .unwrap()
-        .iter()
+    table
+        .get(key)
+        .and_then(toml::Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
         .map(|row| {
             let string = |key: &str| {
                 row.get(key)
@@ -104,7 +127,6 @@ pub fn findings() -> Vec<Finding> {
                     .is_none_or(|flag| flag.as_bool().expect("setup flag")),
             }
         })
-        .collect()
 }
 
 // Exercise the model laws through the same subject that the differential check drives.

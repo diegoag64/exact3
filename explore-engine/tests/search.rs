@@ -176,7 +176,7 @@ fn fixture_controls_take_the_representable_families() {
 }
 
 #[test]
-fn lifecycle_reload_and_checkpoint_refuse_without_touching_records() {
+fn unsupported_lifecycle_and_stream_steps_leave_explorer_records_unchanged() {
     for (app, command, why) in [
         (Fixture::Counter, Command::Suspend, "suspend"),
         (Fixture::Counter, Command::Resume, "resume"),
@@ -189,7 +189,6 @@ fn lifecycle_reload_and_checkpoint_refuse_without_touching_records() {
             "pause",
         ),
         (Fixture::Timer, Command::Reload, "reload"),
-        (Fixture::Durable, Command::Reload, "reload"),
         (Fixture::Subscription, reply(1), "stream"),
     ] {
         let prepared = Prepared::compile(app).unwrap();
@@ -204,23 +203,4 @@ fn lifecycle_reload_and_checkpoint_refuse_without_touching_records() {
         assert_eq!(subject.observe(), before);
         assert_eq!(subject.records(), records);
     }
-    let app = Fixture::Durable;
-    let prepared = Prepared::compile(app).unwrap();
-    let harness = Harness::new(&prepared).unwrap();
-    let mut model = app.model();
-    for command in app.setup() {
-        model.step(command);
-    }
-    let mut subject = harness.subject(PressMode::Posted);
-    let before = subject.observe();
-    let image = Command::RestoreFrom(Box::new(model.into_durable()));
-    assert!(
-        subject
-            .try_step(image)
-            .unwrap_err()
-            .lacks
-            .contains("checkpoint")
-    );
-    assert_eq!(subject.observe(), before);
-    assert!(subject.records().is_empty());
 }

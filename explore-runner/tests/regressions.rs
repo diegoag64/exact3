@@ -226,9 +226,12 @@ fn synchronous_drain_checks_every_action_before_changing_anything() {
     let app = Fixture::RetiredReply;
     let prepared = Prepared::compile(app).unwrap();
     for (tail, action) in [
-        ("call post 3 0\n", 2),
-        ("deliver 1 0 value 1\ncall post 3 0\ncall post 3 0\n", 2),
-        ("deliver 1 0 value 1\ncall post 3 0\n", 0),
+        ("call post 3 0\ncall post 3 0\n", 2),
+        (
+            "deliver 1 0 value 1\ncall post 3 0\ncall post 3 0\ncall post 3 0\n",
+            2,
+        ),
+        ("deliver 1 0 value 1\ncall post 3 0\ncall post 3 0\n", 0),
     ] {
         let mut subject = prepared.subject(PressMode::Posted);
         for command in schedule(app, tail).commands {

@@ -314,6 +314,8 @@ impl<S: Subject> RunnerSubject<S> {
             let slots: &[&str] = match (self.prepared.app, action) {
                 (Fixture::Timer, _) => &["timer"],
                 (Fixture::Overlap, 0) => &["primary", "secondary"],
+                (Fixture::RetiredReply, 0) if occupied.contains("primary") => &["again"],
+                (Fixture::MutationRefetch, 1) if occupied.contains("secondary") => &["again"],
                 (_, 0) => &["primary"],
                 _ => &["secondary"],
             };
@@ -512,6 +514,7 @@ impl<S: Subject> DoorSubject for RunnerSubject<S> {
                                 let action = match name.as_str() {
                                     "primary" => "cancelPrimary",
                                     "secondary" => "cancelSecondary",
+                                    "again" => "cancelAgain",
                                     _ => panic!("fixture cancellation needs a declared target"),
                                 };
                                 r.act(action, vec![]).expect("cancel native request");

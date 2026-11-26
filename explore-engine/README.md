@@ -23,10 +23,13 @@ an unrepresentable lifetime or recovery operation count as cannot-take.
 
 The search runs at the runner's bound of 2 and seed 4660 with 80 seeded attempts
 per fixture. It records failed edges and continues the other candidates.
-`findings.toml` keys expected failures by reproducing schedule and classification.
-The trapped one-shot's test requires its discrepant verdict to persist and
-its control to pass. Showing the repair deliberately requires removing the
-finding.
+`findings.toml` keys unresolved findings and declared boundary differences by
+their reproducing schedules. The named tests pin `[[contract]]` rows against
+both sides. A second send to the same Contract mutation slot cancels the
+first request. The model's independent-request fixtures still accept both
+replies on those schedules. The `[[independent]]` controls replay the
+separate-slot program, where both legs agree. The trapped one-shot's replay
+also compares its verdict and control with the model.
 
 ```sh
 cargo test -p exact-explore-engine -- --nocapture
@@ -34,7 +37,10 @@ cargo test -p exact-explore-engine -- --nocapture
 
 The method census parses the host-facing trait declarations, including the
 optional drawing trait, and prints each mapped step and each named gap.
-Adding a trait method or removing a mapping fails the same census.
+Durable reload and checkpoint import are declared gaps. The census requires
+review of those rows when a boundary method, input variant or unmapped
+explorer step is added. A separate test opens a fresh engine at the same
+URL and checks the state and work it publishes.
 
 The ordering check drives eight schedules through the interim. It compares
 journal writes, input verdicts and published text with the decided model.

@@ -1,5 +1,5 @@
 # Schedules and controls follow the fixture setup unless setup is false.
-[[finding]]
+[[contract]]
 name = "timer-drop-uses-owner-refusal"
 class = "interface-coarser-than-model"
 reason = "A previously captured wake for a retired arm returns OwnerGone under the clock contract."
@@ -18,7 +18,7 @@ control = '''
 deliver 1 0 value 1
 '''
 
-[[finding]]
+[[contract]]
 name = "spent-timer-uses-owner-refusal"
 class = "interface-coarser-than-model"
 reason = "A previously captured wake for a retired arm returns OwnerGone under the clock contract."
@@ -43,7 +43,7 @@ control = '''
 deliver 1 0 value 1
 '''
 
-[[finding]]
+[[contract]]
 name = "inactive-timer-uses-owner-refusal"
 class = "interface-coarser-than-model"
 reason = "A previously captured wake for a retired arm returns OwnerGone under the clock contract."
@@ -69,10 +69,10 @@ retire 3
 deliver 1 0 value 1
 '''
 
-[[finding]]
+[[contract]]
 name = "retired-sender-leaves-root-call"
-class = "fixture-does-not-express"
-reason = "Hiding the sender only removes its view and leaves the root-owned mutation alive."
+class = "boundary-gap"
+reason = "The authored visibility action removes the invoking child. The engine's mutation remains root-owned, while the model fixture attaches it to the child."
 fixtures = [1]
 law = "RetiredOwner"
 schedule = '''
@@ -83,10 +83,10 @@ control = '''
 deliver 1 0 value 1
 '''
 
-[[finding]]
+[[contract]]
 name = "retired-sender-leaves-second-root-call"
-class = "fixture-does-not-express"
-reason = "Hiding the sender only removes its view and leaves the root-owned mutation alive."
+class = "boundary-gap"
+reason = "The authored visibility action removes the invoking child. The engine's mutation remains root-owned, while the model fixture attaches it to the child."
 fixtures = [3]
 law = "RetiredOwner"
 schedule = '''
@@ -97,10 +97,10 @@ control = '''
 deliver 2 0 value -1
 '''
 
-[[finding]]
+[[contract]]
 name = "inactive-sender-leaves-root-call"
-class = "fixture-does-not-express"
-reason = "Hiding the sender only removes its view and leaves the root-owned mutation alive."
+class = "boundary-gap"
+reason = "The authored visibility action removes the invoking child. The engine's mutation remains root-owned, while the model fixture attaches it to the child."
 fixtures = [1]
 law = "RetiredOwner"
 schedule = '''
@@ -111,10 +111,10 @@ control = '''
 deliver 1 0 value 1
 '''
 
-[[finding]]
+[[contract]]
 name = "reactivated-sender-keeps-old-root-call"
-class = "fixture-does-not-express"
-reason = "Hiding the sender only removes its view and leaves the root-owned mutation alive."
+class = "boundary-gap"
+reason = "The authored visibility action removes the invoking child. The engine's mutation remains root-owned, while the model fixture attaches it to the child."
 fixtures = [1]
 law = "Cancellation"
 schedule = '''
@@ -127,24 +127,26 @@ life 3 Active
 deliver 1 0 value -1
 '''
 
-[[finding]]
+[[contract]]
 name = "replacement-timer-invalidates-previous-arm"
-class = "fixture-does-not-express"
-reason = "The authored task or mutation replaces the old instance instead of keeping independent work in one slot."
+class = "boundary-gap"
+reason = "The clock boundary exposes a single captured arm and cannot name another individual task for delivery or withdrawal."
 fixtures = [5]
 law = "RefusedCheckpoint"
 schedule = '''
 call post 3 0
 drain
 deliver 1 0 value 1
+deliver 2 0 value -1
 '''
 control = '''
 call post 3 0
 drain
-deliver 2 0 value 1
+deliver 2 0 value -1
 '''
+alternatives = ["call post 3 0\ndrain\ndeliver 1 0 value 1\n"]
 
-[[finding]]
+[[contract]]
 name = "cold-restore-loses-acknowledged-slot"
 class = "boundary-gap"
 reason = "A carrier can reopen the URL, but it has no entry to import kept slots or durable operations."
@@ -160,7 +162,7 @@ deliver 1 0 failed 503
 end
 '''
 
-[[finding]]
+[[contract]]
 name = "cold-restore-loses-primary-durable-work"
 class = "boundary-gap"
 reason = "A carrier can reopen the URL, but it has no entry to import kept slots or durable operations."
@@ -175,7 +177,7 @@ control = '''
 end
 '''
 
-[[finding]]
+[[contract]]
 name = "cold-restore-loses-secondary-durable-work"
 class = "boundary-gap"
 reason = "A carrier that opens with a pending durable read has no checkpoint import to recover it after relaunch."
@@ -197,10 +199,25 @@ end
 restore
 '''
 
-[[finding]]
+[[contract]]
 name = "replacement-mutation-releases-one-live-call"
 class = "fixture-does-not-express"
-reason = "The authored task or mutation replaces the old instance instead of keeping independent work in one slot."
+reason = "A second Contract send to one mutation slot cancels the first request. The model fixture issues independent requests."
+fixtures = [1]
+schedule = '''
+call post 3 0
+drain
+deliver 1 0 value 1
+deliver 2 0 value 1
+'''
+alternatives = [
+  "call post 3 0\ndrain\ndrop 1\ndeliver 1 0 value 1\ndeliver 2 0 value 1\n",
+]
+
+[[independent]]
+name = "independent-primary-mutation-slots"
+class = "fixture-does-not-express"
+reason = "Separate mutation slots allow both requests to run independently."
 fixtures = [1]
 law = "TicketVerdict"
 schedule = '''
@@ -214,27 +231,47 @@ drain
 deliver 2 0 value 1
 '''
 
-[[finding]]
+[[contract]]
 name = "replacement-timer-disarms-previous-task"
-class = "fixture-does-not-express"
-reason = "The authored task or mutation replaces the old instance instead of keeping independent work in one slot."
+class = "boundary-gap"
+reason = "The clock boundary exposes a single captured arm and cannot name another individual task for delivery or withdrawal."
 fixtures = [5]
 law = "TicketVerdict"
 schedule = '''
 call post 3 0
 drain
 drop 1
+deliver 2 0 value -1
 '''
 control = '''
 call post 3 0
 drain
-deliver 2 0 value 1
+deliver 2 0 value -1
 '''
+alternatives = ["call post 3 0\ndrain\ndrop 1\n"]
 
-[[finding]]
+[[contract]]
 name = "refetch-replaces-occupied-secondary"
 class = "fixture-does-not-express"
-reason = "Two authored sends to the same secondary mutation replace its pending reply."
+reason = "A second Contract send to the secondary mutation slot cancels the first read. The model fixture keeps both reads."
+fixtures = [2]
+schedule = '''
+call post 3 1
+call post 3 1
+drain
+drain
+deliver 1 0 failed 503
+deliver 2 0 value -1
+deliver 3 0 value 1
+'''
+alternatives = [
+  "call post 3 1\ncall post 3 1\ndrain\ndrain\ndeliver 1 0 failed 503\ndeliver 2 0 failed 503\ndeliver 3 0 value 1\n",
+]
+
+[[independent]]
+name = "independent-secondary-mutation-slots"
+class = "fixture-does-not-express"
+reason = "Separate mutation slots allow both reads to run after the earlier send fails."
 fixtures = [2]
 law = "RefusedCheckpoint"
 schedule = '''
@@ -256,10 +293,10 @@ drain
 deliver 1 0 failed 503
 '''
 
-[[finding]]
+[[contract]]
 name = "retired-sender-leaves-replacement-root-call"
-class = "fixture-does-not-express"
-reason = "Hiding the sender only removes its view and leaves the root-owned mutation alive."
+class = "boundary-gap"
+reason = "The authored visibility action removes the invoking child. The engine's mutation remains root-owned, while the model fixture attaches it to the child."
 fixtures = [1]
 law = "RetiredOwner"
 schedule = '''
@@ -274,10 +311,10 @@ drain
 deliver 2 0 value -1
 '''
 
-[[finding]]
+[[contract]]
 name = "retired-sender-accepts-negative-reply"
-class = "fixture-does-not-express"
-reason = "Hiding the sender only removes its view and leaves the root-owned mutation alive."
+class = "boundary-gap"
+reason = "The authored visibility action removes the invoking child. The engine's mutation remains root-owned, while the model fixture attaches it to the child."
 fixtures = [1]
 law = "RetiredOwner"
 schedule = '''
@@ -288,7 +325,7 @@ control = '''
 deliver 1 0 value -1
 '''
 
-[[finding]]
+[[contract]]
 name = "cold-restore-loses-acknowledged-answer"
 class = "boundary-gap"
 reason = "A carrier can reopen the URL, but it has no entry to import kept slots or durable operations."
@@ -322,13 +359,13 @@ class = "boundary-gap"
 reason = "A development host cannot replace code and retire the old wake while keeping session state."
 fixtures = []
 
-[[finding]]
+[[gap]]
 name = "durable-work-reload"
 class = "boundary-gap"
 reason = "An updating host cannot install code while preserving a pending durable operation."
 fixtures = []
 
-[[finding]]
+[[gap]]
 name = "durable-checkpoint-import"
 class = "boundary-gap"
 reason = "A relaunching host has no input to import a saved checkpoint and reconnect pending operations."

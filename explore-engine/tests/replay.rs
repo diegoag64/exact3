@@ -104,40 +104,6 @@ fn refusal_after_post_does_not_hide_the_queued_turn() {
 }
 
 #[test]
-fn replacing_a_mutation_releases_new_work_and_cancels_the_old_call() {
-    use exact_model::{Answer, Completion, Verdict};
-    let app = Fixture::RetiredReply;
-    let prepared = Prepared::compile(app).unwrap();
-    let harness = Harness::new(&prepared).unwrap();
-    let mut subject = harness.subject(PressMode::Posted);
-    for command in app.setup() {
-        subject.try_step(command).unwrap();
-    }
-    assert_eq!(
-        subject
-            .step(Command::Call {
-                call: Call::Posted,
-                owner: 3,
-                action: 0
-            })
-            .verdict,
-        Verdict::Queued
-    );
-    assert_eq!(subject.step(Command::Drain).verdict, Verdict::Accepted);
-    let deliver = |ticket| Command::Deliver {
-        ticket,
-        completion: Completion {
-            sequence: 0,
-            answer: Answer::Value(1),
-        },
-    };
-    assert_eq!(subject.step(deliver(1)).verdict, Verdict::Cancelled);
-    assert_eq!(subject.observe().state[&0], 0);
-    assert_eq!(subject.step(deliver(2)).verdict, Verdict::Accepted);
-    assert_eq!(subject.observe().state[&0], 1);
-}
-
-#[test]
 fn ninth_press_gets_its_verdict_from_the_engine() {
     let app = Fixture::Counter;
     let prepared = Prepared::compile(app).unwrap();

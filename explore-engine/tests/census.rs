@@ -5,6 +5,62 @@ use syn::{Item, TraitItem, Visibility};
 
 type Methods = BTreeMap<String, Vec<String>>;
 
+// Event and Question enter through post and sync. Reply enters through deliver.
+// ShownInput wraps Event, so its payload is covered by the same inventory.
+const INPUTS: &[(&str, &[&str])] = &[
+    (
+        "Event",
+        &[
+            "Back", "Clock", "Native", "Observed", "Press", "Scroll", "Shown", "Submit", "Text",
+        ],
+    ),
+    ("Question", &["Find", "SetToken", "Site", "Sources", "Text"]),
+    ("Reply", &["Called", "Drawn", "Failed", "Response"]),
+];
+
+fn enum_items(file: &syn::File, name: &str) -> BTreeSet<String> {
+    let mut declarations = file.items.iter().filter_map(|item| match item {
+        Item::Enum(item) if item.ident == name => Some(item),
+        _ => None,
+    });
+    let declaration = declarations
+        .next()
+        .unwrap_or_else(|| panic!("missing {name}"));
+    assert!(declarations.next().is_none(), "duplicate {name}");
+    declaration
+        .variants
+        .iter()
+        .map(|variant| variant.ident.to_string())
+        .collect()
+}
+
+fn input_changes(api: &syn::File, explorer: &syn::File) -> Vec<String> {
+    let mut errors = vec![];
+    for (input, variants) in INPUTS {
+        let actual = enum_items(api, input);
+        let expected: BTreeSet<_> = variants.iter().map(|name| (*name).to_owned()).collect();
+        for added in actual.difference(&expected) {
+            errors.push(format!("{input}::{added}: new engine input"));
+        }
+        for removed in expected.difference(&actual) {
+            errors.push(format!("{input}::{removed}: engine input removed"));
+        }
+    }
+    let steps: BTreeSet<_> = MAPPING
+        .iter()
+        .filter_map(|(_, coverage)| match coverage {
+            Step(step) => Some(format!("{step:?}")),
+            Awaited(_) => None,
+        })
+        .collect();
+    for added in enum_items(explorer, "StepKind").difference(&steps) {
+        errors.push(format!(
+            "StepKind::{added}: explorer step without a boundary mapping"
+        ));
+    }
+    errors
+}
+
 fn declarations(items: &[Item], methods: &mut Methods) {
     for item in items {
         match item {
@@ -61,7 +117,7 @@ fn sources(dir: &Path, methods: &mut Methods, added_method: bool) {
                     panic!("one Engine declaration");
                 };
                 engine.items.push(syn::parse_quote!(
-                    fn unmapped_for_census(&mut self);
+                    fn reload_preserving_durable_work(&mut self);
                 ));
             }
             declarations(&file.items, methods);
@@ -250,7 +306,7 @@ fn census_refuses_an_added_method_and_a_removed_mapping() {
     let added = compare(&inventory(true), MAPPING);
     assert_eq!(
         added,
-        ["Engine::unmapped_for_census: missing step mapping or named exception"]
+        ["Engine::reload_preserving_durable_work: missing step mapping or named exception"]
     );
     println!("added method refused: {}", added[0]);
 
@@ -263,4 +319,58 @@ fn census_refuses_an_added_method_and_a_removed_mapping() {
         )]
     );
     println!("removed mapping refused: {}", missing[0]);
+}
+
+fn durable_gap_rows(api: &syn::File, explorer: &syn::File, methods: &Methods) -> Vec<String> {
+    let catalog: toml::Value = include_str!("../findings.toml").parse().unwrap();
+    let gaps: BTreeSet<_> = catalog["gap"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        gaps,
+        BTreeSet::from(["durable-checkpoint-import", "durable-work-reload"])
+    );
+    let mut changes = compare(methods, MAPPING);
+    changes.extend(input_changes(api, explorer));
+    changes
+}
+
+#[test]
+fn durable_gaps_match_the_engine_and_explorer_input_lists() {
+    let api = syn::parse_file(include_str!("../../engine/api/src/lib.rs")).unwrap();
+    let explorer = syn::parse_file(include_str!("census.rs")).unwrap();
+    assert_eq!(
+        durable_gap_rows(&api, &explorer, &inventory(false)),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_new_durable_input_requires_revisiting_the_gap() {
+    let mut api = syn::parse_file(include_str!("../../engine/api/src/lib.rs")).unwrap();
+    let mut explorer = syn::parse_file(include_str!("census.rs")).unwrap();
+    for (file, name) in [(&mut api, "Event"), (&mut explorer, "StepKind")] {
+        let input = file
+            .items
+            .iter_mut()
+            .find_map(|item| match item {
+                Item::Enum(item) if item.ident == name => Some(item),
+                _ => None,
+            })
+            .unwrap();
+        input.variants.push(syn::parse_quote!(ImportCheckpoint));
+    }
+    let changes = durable_gap_rows(&api, &explorer, &inventory(true));
+    println!("Durable input seed requires review: {changes:?}");
+    assert_eq!(
+        changes,
+        [
+            "Engine::reload_preserving_durable_work: missing step mapping or named exception",
+            "Event::ImportCheckpoint: new engine input",
+            "StepKind::ImportCheckpoint: explorer step without a boundary mapping",
+        ]
+    );
 }

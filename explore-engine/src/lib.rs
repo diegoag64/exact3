@@ -286,6 +286,7 @@ impl<'a, E: Boundary> Subject<'a, E> {
                     Work::Source(call) => match call.target.as_str() {
                         "primary" => "cancelPrimary",
                         "secondary" => "cancelSecondary",
+                        "again" => "cancelAgain",
                         _ => return Err("no authored control for this cancellation"),
                     },
                     Work::Clock { .. } if host.holds_timer(work) => "disarm",

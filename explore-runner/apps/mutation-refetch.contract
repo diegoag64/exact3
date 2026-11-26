@@ -10,15 +10,21 @@ component App
   state p2 = 0
   state visible = true
   state divisor = 1
-  derive valid = 1 / divisor + (match primary { case some(reply) => 1 / (reply.reject ? 0 : 1), case none => 1 }) + (match secondary { case some(reply) => 1 / (reply.reject ? 0 : 1), case none => 1 })
+  derive valid = 1 / divisor + (match primary { case some(reply) => 1 / (reply.reject ? 0 : 1), case none => 1 }) + (match secondary { case some(reply) => 1 / (reply.reject ? 0 : 1), case none => 1 }) + (match again { case some(reply) => 1 / (reply.reject ? 0 : 1), case none => 1 })
   mutation primary as shape Reply then landed
   mutation secondary as shape Reply then landedSecondary
+  mutation again as shape Reply then landedAgain
   action a0(refuse: bool)
     p1 = p1 + 1
     send primary = mutate()
     divisor = refuse ? 0 : 1
+  action requestRead
+    if pending(secondary)
+      send again = reply()
+    else
+      send secondary = reply()
   action a1(refuse: bool)
-    send secondary = reply()
+    requestRead()
     divisor = refuse ? 0 : 1
   action landed
     match primary
@@ -27,7 +33,7 @@ component App
           p2 = p2 + 1
         else
           p0 = p0 + reply.value
-          send secondary = reply()
+          requestRead()
       case none
         p0 = p0
   action landedSecondary
@@ -39,6 +45,17 @@ component App
           p0 = p0 + reply.value
       case none
         p0 = p0
+  action landedAgain
+    match again
+      case some(reply)
+        if reply.failed
+          p2 = p2 + 1
+        else
+          p0 = p0 + reply.value
+      case none
+        p0 = p0
+  action cancelAgain
+    again = none
   action cancelPrimary
     primary = none
   action cancelSecondary

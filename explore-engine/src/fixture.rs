@@ -1,4 +1,4 @@
-use contract_syntax::{Node, parse};
+use contract_syntax::{File, Node, parse};
 use exact_engine_api::{Metrics, Platform};
 use exact_engine_calls::CapturedAppSources;
 use exact_engine_interim::{Calling, DEFAULT_VIEWPORT, Links};
@@ -41,7 +41,15 @@ pub struct Harness {
 impl Harness {
     pub fn new(prepared: &Prepared) -> Result<Self, String> {
         let app = Fixture::from_id(prepared.subject_id())?;
-        let mut file = parse(Prepared::source(app)).map_err(|error| format!("{error:?}"))?;
+        let file = parse(Prepared::source(app)).map_err(|error| format!("{error:?}"))?;
+        Self::from_file(prepared, app, file)
+    }
+
+    pub(crate) fn from_file(
+        prepared: &Prepared,
+        app: Fixture,
+        mut file: File,
+    ) -> Result<Self, String> {
         let root = file.components.first_mut().ok_or("Fixture needs a root")?;
         let mut controls = String::from("  view\n    column\n");
         for action in &root.actions {
@@ -54,7 +62,12 @@ impl Harness {
                 }
             } else if matches!(
                 name.as_str(),
-                "activate" | "retire" | "cancelPrimary" | "cancelSecondary" | "disarm"
+                "activate"
+                    | "retire"
+                    | "cancelPrimary"
+                    | "cancelSecondary"
+                    | "cancelAgain"
+                    | "disarm"
             ) {
                 controls.push_str(&format!(
                     "      button \"{name}\" press={name} testId=\"{name}\"\n"

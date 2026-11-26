@@ -32,7 +32,7 @@ pub(crate) struct Host<E: Boundary> {
     engine: E,
     shown: Snapshot,
     identity: ShownIdentity,
-    controls: BTreeMap<String, Node>,
+    pub(super) controls: BTreeMap<String, Node>,
     clock: bool,
     timer: Option<(u64, u64)>,
     pub content: String,
