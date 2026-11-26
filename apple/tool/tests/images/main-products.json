@@ -43,9 +43,9 @@
   },
   "notes": {
     "executable_bytes": 4413424,
-    "sha256": "a386acdcd468c5bae3c60b50b9da8ecedf2f86cbee4a8a6916573cb3efaf2ae2",
-    "content_sha256": "884c9e5811f3d97dfacfe63c5eeddbadcac6f942dc7353d0ae96e682c64e16b9",
-    "why": "The field's type protects keys, observations and held text, and a refused apply keeps its batch number.",
+    "sha256": "69d6138f225a716ab6af65577f00e17bf121638a882a8e79551ee290b42f1958",
+    "content_sha256": "41dc8b0db088530da506af7b6ceb241398260d43983916738d875c2d78edcbe9",
+    "why": "Notes links admitted reply settlement for its sources and the ordinary captured UIKit text path for its title field.",
     "sections": {
       "__DATA,__bss": 984,
       "__DATA,__data": 10712,
@@ -81,15 +81,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1700,
       "__TEXT,__swift5_types": 96,
-      "__TEXT,__text": 3776912,
-      "__TEXT,__unwind_info": 26760
+      "__TEXT,__text": 3777144,
+      "__TEXT,__unwind_info": 26768
     }
   },
   "images": {
     "executable_bytes": 4318360,
-    "sha256": "9574fe0e0c92633372a7af873694a50051ae5d71c48e971c49e8a6c497f3a9b0",
-    "content_sha256": "b21bfee6decc475e4b1f325b078b7de3831849109334d824f61675e9b58f41ff",
-    "why": "A refused apply in the image companion keeps its batch number, and the plan links no reorder cleanup.",
+    "sha256": "4b4e792393e961324f69ed0547f9773d2236713134cf24ea7c9c3a674dda5e45",
+    "content_sha256": "aca88e0d31f83e097b1bf315c382951b67a1c934c7c57ac3a650e786bccd18f3",
+    "why": "Images links admitted reply settlement for its photo source and captured button input through the image companion.",
     "sections": {
       "__DATA,__bss": 696,
       "__DATA,__data": 11240,
@@ -125,15 +125,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1412,
       "__TEXT,__swift5_types": 104,
-      "__TEXT,__text": 3707616,
-      "__TEXT,__unwind_info": 26000
+      "__TEXT,__text": 3707916,
+      "__TEXT,__unwind_info": 26024
     }
   },
   "list": {
-    "executable_bytes": 4491984,
-    "sha256": "dd539d5071ab09cf120dc760ca0e7d8e49d878720e7b9c362f44fb36ca6fe75b",
-    "content_sha256": "96e8a8956bde95b569d91b0ce3b1b15e0c898cb0c7fd33c949c7417edc707513",
-    "why": "Scroll reports carry the issuing publication's generation, the field's type protects captured input, due work runs before later input, and a refused apply keeps its batch number.",
+    "executable_bytes": 4491920,
+    "sha256": "24139bd8d06faa07cf9b56cd8521cbee940981a59e64f43c64a9902d3131d9c5",
+    "content_sha256": "ad4dcc0414e4a569142f7c865344b10d87cddae993bf521f6800f0862848fa67",
+    "why": "List links admitted reply settlement for paging and search and the ordinary captured UIKit text path for its search field.",
     "sections": {
       "__DATA,__bss": 216,
       "__DATA,__data": 10776,
@@ -146,7 +146,7 @@
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
       "__DATA_CONST,__const": 130896,
-      "__DATA_CONST,__got": 2640,
+      "__DATA_CONST,__got": 2632,
       "__DATA_CONST,__objc_classlist": 112,
       "__DATA_CONST,__objc_imageinfo": 8,
       "__DATA_CONST,__objc_protolist": 72,
@@ -160,7 +160,7 @@
       "__TEXT,__objc_methname": 9420,
       "__TEXT,__objc_methtype": 6047,
       "__TEXT,__objc_stubs": 2944,
-      "__TEXT,__stubs": 3228,
+      "__TEXT,__stubs": 3216,
       "__TEXT,__swift5_capture": 96,
       "__TEXT,__swift5_entry": 8,
       "__TEXT,__swift5_fieldmd": 160,
@@ -169,15 +169,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1054,
       "__TEXT,__swift5_types": 84,
-      "__TEXT,__text": 3870308,
-      "__TEXT,__unwind_info": 26032
+      "__TEXT,__text": 3870588,
+      "__TEXT,__unwind_info": 26040
     }
   },
   "navigation": {
     "executable_bytes": 4814320,
-    "sha256": "bef1f4887a977ef759737e4de4703a7c4d1a4a1672840160660a9e2def93f4bb",
-    "content_sha256": "cdafa9634c1e6e029ab008eecf72e1a74073e646923be3053b6565c81750e653",
-    "why": "Navigation keeps its batch number on refused applies and links no reorder cleanup because its plan has no reorder.",
+    "sha256": "f53b0b8cf41c1ce1e27a6231a31decea49602563ee561c02134f0b56ef653988",
+    "content_sha256": "b8ccece9c2437a2db1ed41ae9653cbfba681f5dd399c14a12976ab60a9a19db3",
+    "why": "Navigation selects the native captured-input door that checks composition reports against the construction that displayed the field.",
     "sections": {
       "__DATA,__bss": 4920,
       "__DATA,__data": 12024,
@@ -210,7 +210,7 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 2227,
       "__TEXT,__swift5_types": 144,
-      "__TEXT,__text": 4152916,
+      "__TEXT,__text": 4153016,
       "__TEXT,__unwind_info": 30608
     },
     "control_linked_text_bytes": 4265572,
