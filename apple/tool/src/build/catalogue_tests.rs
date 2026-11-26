@@ -22,7 +22,9 @@ fn capture_reuse_catalogue() -> Result<()> {
     assert_eq!(catalogue.entries.len(), count);
     if initial {
         let machine = store::Store::machine()?;
-        if clone_store(&machine.root, &copy)
+        // Leave room for edited archives without evicting the original selection.
+        let keys = catalogue.entries.iter().map(|entry| entry.key.as_str());
+        if clone_store(&machine.root, &copy, keys)
             .map_err(|e| e.to_string())?
             .is_none()
         {
@@ -76,7 +78,11 @@ fn unavailable(reason: &str) -> ! {
 }
 
 #[cfg(target_os = "macos")]
-fn clone_store(source: &Path, destination: &Path) -> std::io::Result<Option<()>> {
+fn clone_store<'a>(
+    source: &Path,
+    destination: &Path,
+    keys: impl IntoIterator<Item = &'a str>,
+) -> std::io::Result<Option<()>> {
     use std::{ffi::CString, io, time::Instant};
     let started = Instant::now();
     let lock = match fs::File::open(source.join("store.lock")) {
@@ -88,16 +94,15 @@ fn clone_store(source: &Path, destination: &Path) -> std::io::Result<Option<()>>
     fs::create_dir(destination)?;
     let mut count = 0;
     let mut bytes = 0;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name.len() != 64 || !name.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit) {
+    for key in keys {
+        let entry = source.join(key);
+        if !entry.try_exists()? {
             continue;
         }
-        let target = destination.join(name);
+        let target = destination.join(key);
         fs::create_dir(&target)?;
         for name in ["archive.a", "sha256"] {
-            let path = entry.path().join(name);
+            let path = entry.join(name);
             let size = match fs::symlink_metadata(&path) {
                 Ok(metadata) if metadata.is_file() => metadata.len(),
                 Ok(_) => return Err(io::Error::other("catalogue entry is not a regular file")),
@@ -133,22 +138,51 @@ fn catalogue_snapshot_clones_only_committed_entries_and_keeps_writes_private() {
     let _cleanup = prebuilt::Building(directory.clone());
     let cache = directory.join("store");
     let copy = directory.join("private");
-    assert!(clone_store(&cache, &copy).unwrap().is_none());
+    let key = "a".repeat(64);
+    assert!(clone_store(&cache, &copy, [key.as_str()])
+        .unwrap()
+        .is_none());
     assert!(!cache.exists());
     assert!(!copy.exists());
 
     let archive = directory.join("source.a");
     fs::write(&archive, b"publisher").unwrap();
-    let key = "a".repeat(64);
+    let unrelated = "b".repeat(64);
     let store = store::Store::new(cache.clone(), 1024);
     assert!(!store
-        .restore(&key, &directory.join("published.a"), || Ok(archive))
+        .restore(&key, &directory.join("published.a"), || Ok(archive.clone()))
+        .unwrap());
+    assert!(!store
+        .restore(&unrelated, &directory.join("unrelated.a"), || Ok(
+            archive.clone()
+        ))
         .unwrap());
     fs::create_dir(cache.join(".pending")).unwrap();
-    clone_store(&cache, &copy).unwrap().unwrap();
+    clone_store(&cache, &copy, [key.as_str()]).unwrap().unwrap();
     assert!(!copy.join(".pending").exists());
     let private = copy.join(&key).join("archive.a");
     assert_eq!(fs::read(&private).unwrap(), b"publisher");
+
+    let private_store = store::Store::new(copy.clone(), 2 * b"publisher".len() as u64);
+    assert!(private_store
+        .restore(&key, &directory.join("warm.a"), || panic!(
+            "original archive was not seeded"
+        ))
+        .unwrap());
+    fs::File::open(private.parent().unwrap())
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+        .unwrap();
+    fs::write(&archive, b"new bytes").unwrap();
+    assert!(!private_store
+        .restore(&"c".repeat(64), &directory.join("new.a"), || Ok(archive))
+        .unwrap());
+    assert!(private_store
+        .restore(&key, &directory.join("restored.a"), || panic!(
+            "unchanged archive was evicted"
+        ))
+        .unwrap());
+
     fs::write(private, b"edited").unwrap();
     assert_eq!(
         fs::read(cache.join(key).join("archive.a")).unwrap(),
