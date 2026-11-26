@@ -9,6 +9,7 @@ autoexamples = false
 
 [features]
 observe = []
+powercut = ["dep:exact-store-reader"]
 profile-reads = ["observe", "exact-store-web/observe", "rustix/mm", "rustix/param"]
 size-probe = []
 file-size = ["size-probe"]
@@ -18,6 +19,7 @@ system-size = ["size-probe", "dep:rusqlite"]
 [target.'cfg(unix)'.dependencies]
 exact-store-api = { path = "../api" }
 exact-store-files = { path = "../files" }
+exact-store-reader = { path = "../reader", optional = true }
 exact-store-web = { path = "../web" }
 exact-store-sqlite = { path = "../sqlite", optional = true }
 rustix = { version = "1", features = ["fs"] }
@@ -61,6 +63,12 @@ name = "exact-file-host-size"
 path = "examples/size.rs"
 required-features = ["size-probe"]
 test = false
+bench = false
+
+[[bin]]
+name = "exact-file-host-powercut"
+path = "powercut/guest.rs"
+required-features = ["powercut"]
 bench = false
 
 [[example]]

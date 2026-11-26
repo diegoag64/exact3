@@ -56,9 +56,12 @@ grow = [
   [6, "The core, data, replay, session, save-check and scene crates' rows extend the cold replay."],
   [91, "The measured UIKit journal shard adds a secure input and app-call settlement refusal to the cold simulator path."],
   [187, "The native file-host conformance and comparison units extend the warm replay."],
+  [142, "The daily power-cut row, apportioned its declared 240 s, builds the Linux guest and extends the cold replay."],
   [1, "The garden game's rows extend the cold replay."],
   [3, "The reused-slot image report fixture brings the cold replay to 11132.219 seconds."],
+  [7, "The daily power-cut row and the reused-slot image report fixture meet on the cold path after the merge: 11281.705 s."],
   [29, "The hourly row that compiles both native stores for Android extends the cold replay."],
+  [1, "The daily power-cut row beside the Android compile row brings the cold replay to 11311.211 seconds."],
 ]
 
 [shared_writers]
@@ -111,6 +114,7 @@ grow = [
   [1, "The collection host browser row builds the collection and store Wasm publications in the shared build directory."],
   [1, "The blocking collection host Wasm check compiles the combined worker in the shared build directory."],
   [1, "The native file-host conformance unit builds the file and process checks in the shared build directory."],
+  [1, "The daily power-cut row cross-builds its Linux guest in the shared build directory."],
   [1, "The garden game's rows add writers that each build in their own workspace's build directory."],
   [1, "The Android native store compile check builds in the shared Cargo directory."],
 ]

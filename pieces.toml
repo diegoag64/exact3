@@ -2231,6 +2231,13 @@ exception = "trial"
 reason = "Test-only measurement of durability barriers and the byte store on numbered native files alongside the native SQLite store."
 
 [[piece]]
+path = "store/file-host/powercut"
+check = "cargo test -p exact-store-file-host --features powercut --bin exact-file-host-powercut"
+seeded = "cargo test -p exact-store-file-host --features powercut --bin exact-file-host-powercut refuses_seeded_half_batch"
+interface = "store/file-host/powercut/guest.rs"
+ceiling = 650
+
+[[piece]]
 path = "store/conformance/tests/file_host"
 exception = "trial"
 reason = "The file-host leg runs the existing conformance inputs at an exclusive native lease."
