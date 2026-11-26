@@ -13,45 +13,57 @@ use exact_store_memory::Directories;
 use std::path::Path;
 
 pub fn compare_backends() {
-    let directories = Directories::default();
-    let path = Path::new("point-edits");
-    compare(
-        "map",
-        || directories.open(path, 1).unwrap(),
-        |store| {
-            directories.close(store).unwrap();
-        },
-    );
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use exact_store_sqlite::SqliteDirectory;
-        let dir = tempfile::tempdir().unwrap();
+    for (shape, schema) in [("messages", &SCHEMA), ("mixed", &MIXED_SCHEMA)] {
+        let directories = Directories::default();
+        let path = Path::new(shape);
         compare(
-            "SQLite",
-            || SqliteDirectory::open_exclusive(dir.path(), 1).unwrap(),
-            |store| SqliteDirectory.close(store).unwrap(),
+            "map",
+            shape,
+            schema,
+            || directories.open(path, 1).unwrap(),
+            |store| directories.close(store).unwrap(),
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use exact_store_sqlite::SqliteDirectory;
+            let dir = tempfile::tempdir().unwrap();
+            compare(
+                "SQLite",
+                shape,
+                schema,
+                || SqliteDirectory::open_exclusive(dir.path(), 1).unwrap(),
+                |store| SqliteDirectory.close(store).unwrap(),
+            );
+        }
     }
 }
 
-fn compare<S: Store>(backend: &str, open: impl Fn() -> S, close: impl Fn(S)) {
-    let (fields, mut steps) = descriptor_steps();
-    assert_eq!(fields, 15);
-    append_numbering_cases(&mut steps);
-    let mut reference = Reference::new(&SCHEMA, 1);
-    let mut candidate = Engine::new(&SCHEMA, FaultStore::new(open()));
+fn compare<S: Store>(
+    backend: &str,
+    shape: &str,
+    schema: &Descriptor<'_>,
+    open: impl Fn() -> S,
+    close: impl Fn(S),
+) {
+    let (cases, mut steps) = descriptor_steps(schema);
+    let fields = cases.fields;
+    if std::ptr::eq(schema, &SCHEMA) {
+        append_numbering_cases(&mut steps);
+    }
+    let mut reference = Reference::new(schema, 1);
+    let mut candidate = Engine::new(schema, FaultStore::new(open())).unwrap();
     let mut accepted = 0;
     let mut repeated = 0;
     let mut refused = 0;
     let mut aborted = 0;
-    let mut counts = [0; 5];
+    let mut counts = [0; 6];
     let reopen_at = steps.len() / 2;
     for (index, step) in steps.into_iter().enumerate() {
         match step {
             Step::Apply(batch, commit, _) => {
                 // Encode/decode valid inputs. Keep typed invalid inputs for the core's own refusal.
-                let batch = match encode(&SCHEMA, &batch) {
-                    Ok(bytes) => decode(&SCHEMA, &bytes).unwrap(),
+                let batch = match encode(schema, &batch) {
+                    Ok(bytes) => decode(schema, &bytes).unwrap(),
                     Err(_) => batch,
                 };
                 let expected = reference.apply_with(batch.clone(), commit);
@@ -63,11 +75,15 @@ fn compare<S: Store>(backend: &str, open: impl Fn() -> S, close: impl Fn(S)) {
                         candidate.store().fault.set(Fault::Busy);
                         candidate.apply(&batch)
                     }
-                    Commit::LoseReply | Commit::HostFailure { .. } => {
+                    Commit::LoseReply { .. } | Commit::HostFailure { .. } => {
                         unreachable!("point schedule has no lost reply")
                     }
                 };
-                assert_eq!(roundtrip(&actual), expected, "{backend} step {index}");
+                assert_eq!(
+                    roundtrip_with(schema, &actual),
+                    expected,
+                    "{backend} step {index}"
+                );
                 match actual {
                     ApplyReply::Accepted(Ack { counts: c, .. }) => {
                         accepted += 1;
@@ -77,6 +93,7 @@ fn compare<S: Store>(backend: &str, open: impl Fn() -> S, close: impl Fn(S)) {
                             c.moved,
                             c.identical,
                             c.absent,
+                            c.removed,
                         ]) {
                             *sum += n;
                         }
@@ -87,7 +104,7 @@ fn compare<S: Store>(backend: &str, open: impl Fn() -> S, close: impl Fn(S)) {
                 }
                 for Delta { collection, edit } in batch.deltas {
                     let key = match edit {
-                        DeltaEdit::Put(row) => SCHEMA
+                        DeltaEdit::Put(row) => schema
                             .collection(collection)
                             .ok()
                             .and_then(|c| attach(c, row).ok())
@@ -106,7 +123,9 @@ fn compare<S: Store>(backend: &str, open: impl Fn() -> S, close: impl Fn(S)) {
             Step::Lookup(collection, key, expected) => {
                 assert_eq!(candidate.lookup(collection, &key).unwrap(), expected);
             }
-            Step::Begin(..)
+            Step::Counts(_)
+            | Step::Probe(..)
+            | Step::Begin(..)
             | Step::Cancel
             | Step::Open(_)
             | Step::Move(_)
@@ -118,25 +137,28 @@ fn compare<S: Store>(backend: &str, open: impl Fn() -> S, close: impl Fn(S)) {
         if index == reopen_at {
             candidate.maintain().unwrap();
             close(candidate.into_store().into_inner());
-            candidate = Engine::new(&SCHEMA, FaultStore::new(open()));
+            candidate = Engine::new(schema, FaultStore::new(open())).unwrap();
             for (&collection, rows) in &reference.state.collections {
                 for key in rows.live.keys() {
                     compare_lookup(&candidate, &reference, collection, &key.0);
                 }
             }
         }
-        for source in SCHEMA.sources {
+        for source in schema.sources {
             assert_eq!(
                 candidate.resume(source.id).as_ref(),
                 reference.resume(source.id).as_ref().copied(),
                 "{backend} step {index}"
             );
         }
-        audit_order(&SCHEMA, candidate.store()).unwrap();
+        audit_order(schema, candidate.store()).unwrap();
     }
-    assert!(accepted >= 30 && repeated >= 15 && refused >= 15 && aborted == 15);
+    assert!(accepted >= 2 * fields && repeated >= fields && refused >= fields && aborted == fields);
     assert!(counts.into_iter().all(|count| count > 0));
-    println!("{backend}: {fields} field changes, {accepted} accepted, {repeated} repeated, {refused} refused, {aborted} unposted aborts; ack totals {counts:?}");
+    println!("{backend} {shape}: {fields} field changes, {accepted} accepted, {repeated} repeated, {refused} refused, {aborted} unposted aborts; ack totals {counts:?}");
+    if std::ptr::eq(schema, &SCHEMA) {
+        crate::bounds::compare_limit_cases(backend, &mut candidate, &mut reference);
+    }
     close(candidate.into_store().into_inner());
 }
 

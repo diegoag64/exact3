@@ -15,6 +15,7 @@ pub struct Counts {
     pub commits: usize,
     pub barriers: usize,
     pub maintenance: usize,
+    pub space: usize,
     pub publication_attempts: usize,
     pub receipts: usize,
     pub receipt_bytes: usize,
@@ -48,6 +49,13 @@ impl<S> Counted<S> {
         self.counts.set(counts);
     }
 
+    fn returned(&self, key: &[u8], value: &[u8]) {
+        self.count(|c| {
+            c.returned += 1;
+            c.returned_bytes += key.len() + value.len();
+        });
+    }
+
     pub fn publication_attempt(&self) {
         self.count(|c| c.publication_attempts += 1);
     }
@@ -68,10 +76,7 @@ impl<S: Store> Store for Counted<S> {
         });
         let value = self.store.get(key)?;
         if let Some(value) = &value {
-            self.count(|c| {
-                c.returned += 1;
-                c.returned_bytes += value.len();
-            });
+            self.returned(key, value);
         }
         Ok(value)
     }
@@ -82,12 +87,11 @@ impl<S: Store> Store for Counted<S> {
             c.seek_bytes += keys.iter().map(|key| key.len()).sum::<usize>();
         });
         let values = self.store.get_many(keys)?;
-        self.count(|c| {
-            for value in values.iter().flatten() {
-                c.returned += 1;
-                c.returned_bytes += value.len();
+        for (key, value) in keys.iter().zip(&values) {
+            if let Some(value) = value {
+                self.returned(key, value);
             }
-        });
+        }
         Ok(values)
     }
 
@@ -105,10 +109,7 @@ impl<S: Store> Store for Counted<S> {
             c.seek_bytes += bytes(range.lo) + bytes(range.hi);
         });
         self.store.range(range, &mut |key, value| {
-            self.count(|c| {
-                c.returned += 1;
-                c.returned_bytes += key.len() + value.len();
-            });
+            self.returned(key, value);
             visit(key, value)
         })
     }
@@ -136,6 +137,7 @@ impl<S: Store> Store for Counted<S> {
     }
 
     fn space(&self) -> Result<Space, Refusal> {
+        self.count(|c| c.space += 1);
         self.store.space()
     }
 }

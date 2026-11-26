@@ -35,6 +35,7 @@ pub fn primary_key(collection: &Collection<'_>, key: &[Value]) -> Result<Vec<u8>
     Ok(bytes)
 }
 
+/// The order ID and encoded prefix precede the generation and interleaved position bytes.
 pub fn order_key(
     collection: &Collection<'_>,
     position: &Position,

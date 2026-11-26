@@ -225,7 +225,7 @@ fn check_atomic(fault: Fault, installed: bool) -> Result<(), &'static str> {
     use exact_store_sqlite::SqliteDirectory;
     let dir = tempfile::tempdir().unwrap();
     let open = || SqliteDirectory::open_exclusive(dir.path(), 1).unwrap();
-    let mut engine = Engine::new(&SCHEMA, FaultStore::new(open()));
+    let mut engine = Engine::new(&SCHEMA, FaultStore::new(open())).unwrap();
     let mut input = batch(1, [delta(DeltaEdit::Put(message("a\0", 1.0)))]);
     input.state = SourceState::Advance(Advance {
         expected: vec![],
@@ -246,7 +246,7 @@ fn check_atomic(fault: Fault, installed: bool) -> Result<(), &'static str> {
     SqliteDirectory
         .close(engine.into_store().into_inner())
         .unwrap();
-    let mut engine = Engine::new(&SCHEMA, open());
+    let mut engine = Engine::new(&SCHEMA, open()).unwrap();
     audit_order(&SCHEMA, engine.store()).unwrap();
     let recovered = engine.resume(CHAT).unwrap();
     let row = engine.lookup(MESSAGES, &key("a\0")).unwrap();
@@ -291,7 +291,7 @@ fn seeded_partial_source_commit() {
 fn check_refused_successor(fault: Fault, refusal: Refusal) -> Result<(), &'static str> {
     let dir = exact_store_memory::Directories::default();
     let store = dir.open(std::path::Path::new("refused"), 1).unwrap();
-    let mut engine = Engine::new(&SCHEMA, FaultStore::new(store));
+    let mut engine = Engine::new(&SCHEMA, FaultStore::new(store)).unwrap();
     let accepted = batch(1, [delta(DeltaEdit::Put(message("old", 0.0)))]);
     assert!(matches!(engine.apply(&accepted), ApplyReply::Accepted(_)));
     audit_order(&SCHEMA, engine.store()).unwrap();
@@ -373,7 +373,7 @@ fn seeded_refusal_binds_successor() {
 fn seeded_move_leaves_old_order_entry() {
     let dir = exact_store_memory::Directories::default();
     let store = dir.open(std::path::Path::new("moved"), 1).unwrap();
-    let mut engine = Engine::new(&SCHEMA, FaultStore::new(store));
+    let mut engine = Engine::new(&SCHEMA, FaultStore::new(store)).unwrap();
     assert!(matches!(
         engine.apply(&batch(1, [delta(DeltaEdit::Put(message("a", 0.0)))])),
         ApplyReply::Accepted(_)
@@ -393,7 +393,7 @@ fn seeded_move_leaves_old_order_entry() {
 fn a_superseded_map_writer_cannot_change_its_prepared_rows() {
     let directory = exact_store_memory::Directories::default();
     let path = std::path::Path::new("superseded");
-    let mut old = Engine::new(&SCHEMA, directory.open(path, 1).unwrap());
+    let mut old = Engine::new(&SCHEMA, directory.open(path, 1).unwrap()).unwrap();
     let original = batch(
         1,
         [
@@ -402,7 +402,7 @@ fn a_superseded_map_writer_cannot_change_its_prepared_rows() {
         ],
     );
     assert!(matches!(old.apply(&original), ApplyReply::Accepted(_)));
-    let mut current = Engine::new(&SCHEMA, directory.open(path, 2).unwrap());
+    let mut current = Engine::new(&SCHEMA, directory.open(path, 2).unwrap()).unwrap();
     let mut rejected = batch(
         2,
         [

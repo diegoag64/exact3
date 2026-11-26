@@ -5,15 +5,14 @@ use exact_collection::{
 };
 use exact_collection_api::*;
 use exact_store_api::{
-    Batch as WriteBatch, Durability as Flush, Operation, Store, StoreDirectory, MAX_BATCH_BYTES,
-    MAX_KEY_BYTES,
+    Batch as WriteBatch, Durability as Flush, Operation, Store, StoreDirectory, MAX_KEY_BYTES,
 };
 use exact_store_memory::Directories;
 use std::path::Path;
 
 fn engine() -> Engine<'static, exact_store_memory::Memory> {
     let directories = Directories::default();
-    Engine::new(&SCHEMA, directories.open(Path::new("bounds"), 1).unwrap())
+    Engine::new(&SCHEMA, directories.open(Path::new("bounds"), 1).unwrap()).unwrap()
 }
 
 #[test]
@@ -47,71 +46,89 @@ fn complete_primary_and_order_keys_have_the_store_limit() {
     audit_order(&SCHEMA, engine.store()).unwrap();
 }
 
-#[test]
-fn byte_limit_charges_overwritten_primary_entries_and_accepts_the_exact_limit() {
-    let mut engine = engine();
-    let descriptor = SCHEMA.collection(MESSAGES).unwrap();
-    let mut row = message("a", 0.0);
-    let position = descriptor.position(&row).unwrap();
-    let primary_len = primary_key(descriptor, &key("a")).unwrap().len();
-    let order_len = order_key(descriptor, &position, 0).unwrap().len();
-    let record = PrimaryRecord {
-        body: row.clone(),
-        identity: Identity {
-            collection: MESSAGES,
-            key: key("a"),
-        },
-        position,
-        generation: 0,
-        stamp: 1,
+pub fn compare_limit_cases(
+    backend: &str,
+    engine: &mut Engine<'_, impl Store>,
+    reference: &mut crate::reference::Reference<'_>,
+) {
+    use crate::{
+        order::attach,
+        price::{order_bytes, Charge, BATCH_LIMIT},
     };
-    let once = 6 + head_key(CHAT).len() + 8 + 6 + order_len;
-    let primary = 6 + primary_len + record.encode().unwrap().len();
-    let padding = MAX_BATCH_BYTES - once - 2 * primary;
-    row.fields[4] = Value::Text(format!("body{}", "x".repeat(padding / 2)));
-    let mut second = row.clone();
-    let Value::Text(text) = &mut second.fields[4] else {
-        unreachable!()
-    };
-    if padding % 2 == 1 {
-        text.push('x');
-    }
-    let valid = batch(
-        1,
-        [
-            delta(DeltaEdit::Put(row.clone())),
-            delta(DeltaEdit::Put(second.clone())),
-        ],
-    );
-    text_one_byte_more(&mut second);
-    let excess = batch(
-        1,
-        [delta(DeltaEdit::Put(row)), delta(DeltaEdit::Put(second))],
-    );
-    assert_eq!(
-        engine.apply(&excess),
-        ApplyReply::Refused(Refusal::OversizeBatch(Size {
-            actual: MAX_BATCH_BYTES as u64 + 1,
-            limit: MAX_BATCH_BYTES as u64,
-        }))
-    );
-    assert_eq!(
-        engine.resume(CHAT).unwrap(),
-        Resume {
-            head: 0,
-            tokens: vec![]
-        }
-    );
-    assert_eq!(engine.lookup(MESSAGES, &key("a")).unwrap(), None);
-    assert!(matches!(engine.apply(&valid), ApplyReply::Accepted(_)));
-    audit_order(&SCHEMA, engine.store()).unwrap();
-}
 
-fn text_one_byte_more(row: &mut Row) {
-    let Value::Text(text) = &mut row.fields[4] else {
-        unreachable!()
-    };
-    text.push('x');
+    let c = SCHEMA.collection(MESSAGES).unwrap();
+    for (id, target) in [
+        ("over", BATCH_LIMIT + 1),
+        ("under", BATCH_LIMIT - 1),
+        ("exact", BATCH_LIMIT),
+    ] {
+        let first = message(id, 0.0);
+        let second = first.clone();
+        let presented = attach(c, first.clone()).unwrap();
+        let mut charge = Charge::new(&SourceState::Keep);
+        charge.put(&presented, None).unwrap();
+        charge
+            .put(&presented, Some((&presented.at.position, false)))
+            .unwrap();
+        let mut padded = first;
+        let Value::Text(body) = &mut padded.fields[4] else {
+            unreachable!()
+        };
+        body.push_str(&"x".repeat(target - charge.bytes()));
+        let before = engine.resume(CHAT).unwrap();
+        let input = batch(
+            before.head + 1,
+            [
+                delta(DeltaEdit::Put(padded)),
+                delta(DeltaEdit::Put(second.clone())),
+            ],
+        );
+        let actual = engine.apply(&input);
+        assert_eq!(
+            actual,
+            reference.apply(input),
+            "{backend} {target}-byte charge"
+        );
+        if target > BATCH_LIMIT {
+            assert_eq!(
+                actual,
+                ApplyReply::Refused(Refusal::OversizeBatch(Size {
+                    actual: target as u64,
+                    limit: BATCH_LIMIT as u64,
+                }))
+            );
+            assert_eq!(engine.resume(CHAT).unwrap(), before);
+            assert_eq!(engine.lookup(MESSAGES, &key(id)).unwrap(), None);
+        } else {
+            assert!(matches!(actual, ApplyReply::Accepted(_)));
+            assert_eq!(engine.resume(CHAT).unwrap().head, before.head + 1);
+            assert_eq!(engine.lookup(MESSAGES, &key(id)).unwrap(), Some(second));
+        }
+    }
+
+    let overhead = order_bytes(&attach(c, message("", 0.0)).unwrap().at.position);
+    for length in [1025, 1024] {
+        let id = "x".repeat(length - overhead);
+        let row = message(&id, 0.0);
+        let before = engine.resume(CHAT).unwrap();
+        let input = batch(before.head + 1, [delta(DeltaEdit::Put(row.clone()))]);
+        let actual = engine.apply(&input);
+        assert_eq!(
+            actual,
+            reference.apply(input),
+            "{backend} {length}-byte complete key"
+        );
+        if length == 1025 {
+            assert_eq!(actual, ApplyReply::Refused(Refusal::WrongKey));
+            assert_eq!(engine.resume(CHAT).unwrap(), before);
+            assert_eq!(engine.lookup(MESSAGES, &key(&id)).unwrap(), None);
+        } else {
+            assert!(matches!(actual, ApplyReply::Accepted(_)));
+            assert_eq!(engine.lookup(MESSAGES, &key(&id)).unwrap(), Some(row));
+        }
+    }
+    audit_order(&SCHEMA, engine.store()).unwrap();
+    println!("{backend}: 4 MiB charge at -1/0/+1 byte and complete keys at 1,024/1,025 bytes");
 }
 
 #[test]
@@ -172,7 +189,7 @@ fn repeat_at_exhaustion_does_not_wrap_to_a_new_head() {
     ])
     .unwrap();
     store.commit(&start, Flush::Strict).unwrap();
-    let mut engine = Engine::new(&SCHEMA, store);
+    let mut engine = Engine::new(&SCHEMA, store).unwrap();
     assert!(matches!(
         engine.apply(&batch(u64::MAX, [])),
         ApplyReply::Accepted(_)
@@ -181,10 +198,7 @@ fn repeat_at_exhaustion_does_not_wrap_to_a_new_head() {
         engine.apply(&batch(u64::MAX - 1, [])),
         ApplyReply::Repeated(u64::MAX)
     );
-    assert_eq!(
-        engine.apply(&batch(0, [])),
-        ApplyReply::Refused(Refusal::Exhausted)
-    );
+    assert_eq!(engine.apply(&batch(0, [])), ApplyReply::Repeated(u64::MAX));
     assert_eq!(
         engine.resume(CHAT).unwrap(),
         Resume {
@@ -225,7 +239,8 @@ fn ordered_bytes_hold_a_second_shape_and_descending_prefix() {
     let mut engine = Engine::new(
         &schema,
         directories.open(Path::new("ordered-bytes"), 1).unwrap(),
-    );
+    )
+    .unwrap();
     let mut reference = Reference::new(&schema, 1);
     let row = |value| Row {
         shape: 1,
@@ -246,7 +261,7 @@ fn ordered_bytes_hold_a_second_shape_and_descending_prefix() {
     assert_eq!(engine.apply(&input), reference.apply(input));
     audit_order(&schema, engine.store()).unwrap();
     let primary = b"C\x01\0\0\0\x07\x01\x01";
-    let order = b"C\x01\0\0\0\x07\x02\0\0\0\x01\xfe\0\0\0\0\0\0\0\0\x01\x01";
+    let order = b"C\x01\0\0\0\x07\x02\0\0\0\x01\xfe\0\0\0\0\0\0\0\0\x01\x01\x01";
     let encoded =
         "01 00000001 00000001 00000006 00000001 0401 00000007 00000001 0401 00000001 0401 00000001 0401 0000000000000000 0000000000000001";
     let bytes = engine.store().get(primary).unwrap().unwrap();
@@ -319,4 +334,299 @@ fn an_identical_put_stamps_the_successor_and_a_repeat_preserves_it() {
         Some(message("same", 0.0))
     );
     audit_order(&SCHEMA, engine.store()).unwrap();
+}
+
+fn check_order_family(
+    order: impl Fn(&Collection<'_>, &Position, u64) -> Vec<u8>,
+    cut: impl Fn(&Collection<'_>, &[Value], &Cut) -> Vec<u8>,
+) -> Result<usize, &'static str> {
+    use crate::order::{compare, contains, position_cmp};
+    use exact_collection::storage::collection_prefix;
+    use exact_store_api::{Bound, Range};
+
+    let samples = [
+        (
+            Scalar::Unsigned,
+            vec![Value::Unsigned(1), Value::Unsigned(256)],
+        ),
+        (Scalar::Signed, vec![Value::Signed(-1), Value::Signed(0)]),
+        (
+            Scalar::Number,
+            vec![Value::Number(-0.5), Value::Number(0.0), Value::Number(1.0)],
+        ),
+        (
+            Scalar::Boolean,
+            vec![Value::Boolean(false), Value::Boolean(true)],
+        ),
+        (
+            Scalar::Text,
+            ["", "\0", "\0é", "é"]
+                .map(|s| Value::Text(s.into()))
+                .to_vec(),
+        ),
+        (
+            Scalar::Bytes,
+            [&[][..], &[0], &[0, 255], &[255]]
+                .map(|b| Value::Bytes(b.into()))
+                .to_vec(),
+        ),
+    ];
+    let dirs = Directories::default();
+    let mut cases = 0;
+    for (scalar, samples) in samples {
+        assert!(samples.is_sorted_by(|a, b| compare(a, b).is_lt()));
+        for descending in [false, true] {
+            let fields = [
+                Field {
+                    number: 1,
+                    scalar: Scalar::Text,
+                    nullable: false,
+                },
+                Field {
+                    number: 2,
+                    scalar,
+                    nullable: false,
+                },
+                Field {
+                    number: 3,
+                    scalar,
+                    nullable: false,
+                },
+            ];
+            let projections = [
+                Projection {
+                    field: 1,
+                    descending: false,
+                },
+                Projection {
+                    field: 2,
+                    descending,
+                },
+            ];
+            let collection = Collection {
+                id: MESSAGES,
+                holding: Holding::Windowed,
+                shape: 1,
+                version: 1,
+                fields: &fields,
+                primary: &[3],
+                order: &projections,
+                prefix_len: 1,
+            };
+            let prefix = key("room\0");
+            let mut positions = Vec::new();
+            for value in &samples {
+                for primary in &samples {
+                    positions.push(Position {
+                        order: vec![prefix[0].clone(), value.clone()],
+                        key: vec![primary.clone()],
+                    });
+                }
+            }
+            positions.sort_by(|a, b| position_cmp(&collection, a, b));
+            let gen = 10u64;
+            let family = [
+                collection_prefix(MESSAGES).as_slice(),
+                &[2],
+                &1u32.to_be_bytes(),
+                &collection.prefix_key(&prefix).unwrap(),
+                &gen.to_be_bytes(),
+            ]
+            .concat();
+            let bounds = |c: &Cut| [family.as_slice(), &cut(&collection, &prefix, c)].concat();
+            let keys: Vec<_> = positions
+                .iter()
+                .map(|p| order(&collection, p, gen))
+                .collect();
+            let mut ordered = vec![bounds(&Cut::Low)];
+            let mut cuts = vec![Cut::Low];
+            for (position, row) in positions.iter().zip(&keys) {
+                let before = Cut::Before(position.clone());
+                let after = Cut::After(position.clone());
+                ordered.extend([bounds(&before), row.clone(), bounds(&after)]);
+                cuts.extend([before, after]);
+            }
+            cuts.push(Cut::High);
+            ordered.push(bounds(&Cut::High));
+            if !ordered.is_sorted_by(|a, b| a < b) {
+                return Err("stored rows and finite cuts do not interleave");
+            }
+
+            let path = format!("order-{scalar:?}-{descending}");
+            let mut store = dirs.open(Path::new(&path), 1).unwrap();
+            let writes = keys.iter().cloned().map(|key| Operation::Put(key, vec![]));
+            store
+                .commit(&WriteBatch::new(writes).unwrap(), Flush::Strict)
+                .unwrap();
+            for (i, lo) in cuts.iter().enumerate() {
+                for hi in &cuts[i + 1..] {
+                    let span = Span {
+                        prefix: prefix.clone(),
+                        lo: lo.clone(),
+                        hi: hi.clone(),
+                    };
+                    let expected: Vec<_> = positions
+                        .iter()
+                        .zip(&keys)
+                        .filter_map(|(p, key)| {
+                            contains(&collection, &span, p).then_some(key.clone())
+                        })
+                        .collect();
+                    let mut actual = Vec::new();
+                    store
+                        .range(
+                            Range {
+                                lo: Bound::Included(&bounds(lo)),
+                                hi: Bound::Excluded(&bounds(hi)),
+                                limit: positions.len(),
+                                reverse: false,
+                            },
+                            &mut |key, value| {
+                                assert!(value.is_empty());
+                                actual.push(key.to_vec());
+                                true
+                            },
+                        )
+                        .unwrap();
+                    if actual != expected {
+                        return Err("byte range differs from the logical half-open span");
+                    }
+                    cases += 1;
+                }
+            }
+        }
+    }
+    Ok(cases)
+}
+
+#[test]
+fn order_family_bounds_select_the_logical_span() {
+    let cases = check_order_family(
+        |c, p, g| order_key(c, p, g).unwrap(),
+        |c, prefix, cut| c.cut_key(prefix, cut).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cases, 2_894);
+}
+
+#[test]
+fn seeded_old_cut_encoding_excludes_its_row() {
+    let error = check_order_family(
+        |c, p, g| {
+            let mut bytes = order_key(c, p, g).unwrap();
+            assert_eq!(bytes.pop(), Some(1));
+            bytes
+        },
+        |c, prefix, cut| match cut {
+            Cut::Low | Cut::High => c.cut_key(prefix, cut).unwrap(),
+            Cut::Before(p) | Cut::After(p) => {
+                let mut bytes = c.position_key(p).unwrap();
+                *bytes.last_mut().unwrap() = u8::from(matches!(cut, Cut::After(_)));
+                bytes
+            }
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error, "stored rows and finite cuts do not interleave");
+}
+
+#[test]
+fn reference_repeats_zero_at_exhaustion() {
+    let mut reference = crate::reference::Reference::new(&SCHEMA, 1);
+    reference.state.heads.get_mut(&CHAT).unwrap().head = u64::MAX;
+    assert_eq!(
+        reference.apply(batch(0, [])),
+        ApplyReply::Repeated(u64::MAX)
+    );
+    assert_eq!(reference.resume(CHAT).unwrap().head, u64::MAX);
+}
+
+#[test]
+fn reference_refuses_a_charge_over_four_mib_without_binding() {
+    let mut reference = crate::reference::Reference::new(&SCHEMA, 1);
+    let mut row = message("large", 0.0);
+    row.fields[4] = Value::Text("x".repeat(4 * 1024 * 1024));
+    assert!(
+        matches!(
+            reference.apply(batch(1, [delta(DeltaEdit::Put(row))])),
+            ApplyReply::Refused(Refusal::OversizeBatch(_))
+        ),
+        "reference accepted a charge over 4 MiB"
+    );
+    assert_eq!(reference.resume(CHAT).unwrap().head, 0);
+}
+
+#[test]
+fn reference_refuses_a_complete_order_key_over_the_limit() {
+    let mut reference = crate::reference::Reference::new(&SCHEMA, 1);
+    // Collection header, order, escaped prefix, generation, lead, time, key terminator and discriminator.
+    let overhead = 7 + 4 + 8 + 8 + 1 + 8 + 2 + 1;
+    let row = |len| delta(DeltaEdit::Put(message(&"x".repeat(len), 0.0)));
+    assert_eq!(
+        reference.apply(batch(1, [row(1025 - overhead)])),
+        ApplyReply::Refused(Refusal::WrongKey),
+        "reference accepted a 1,025-byte order key"
+    );
+    assert_eq!(reference.resume(CHAT).unwrap().head, 0);
+    assert!(matches!(
+        reference.apply(batch(1, [row(1024 - overhead)])),
+        ApplyReply::Accepted(_)
+    ));
+}
+
+#[test]
+fn remove_acknowledgement_reports_the_visible_removal() {
+    let mut engine = engine();
+    assert!(matches!(
+        engine.apply(&batch(1, [delta(DeltaEdit::Put(message("a", 0.0)))])),
+        ApplyReply::Accepted(_)
+    ));
+    let ApplyReply::Accepted(ack) = engine.apply(&batch(2, [delta(DeltaEdit::Remove(key("a")))]))
+    else {
+        panic!("visible remove was refused");
+    };
+    let mut counts = Vec::new();
+    ack.counts.write(&mut counts).unwrap();
+    assert_eq!(
+        counts,
+        [0, 0, 0, 0, 0, 1]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect::<Vec<_>>(),
+        "visible remove must have a sixth count of one"
+    );
+}
+
+#[test]
+fn rejects_a_descriptor_with_two_owners() {
+    let collections = [Collection {
+        id: MESSAGES,
+        ..*SCHEMA.collection(MESSAGES).unwrap()
+    }];
+    let schema = Descriptor {
+        sources: &[
+            Source {
+                id: CHAT,
+                collections: &[MESSAGES],
+            },
+            Source {
+                id: OTHER,
+                collections: &[MESSAGES],
+            },
+        ],
+        collections: &collections,
+    };
+    let dirs = Directories::default();
+    let store = dirs.open(Path::new("two-owners"), 1).unwrap();
+    let refusal = Engine::new(&schema, store)
+        .err()
+        .expect("expected descriptor refusal");
+    assert_eq!(
+        refusal,
+        DescriptorError::DuplicateOwner(MESSAGES, CHAT, OTHER)
+    );
+    assert_eq!(
+        refusal.to_string(),
+        "list collection 7 once across sources 3 and 4"
+    );
 }

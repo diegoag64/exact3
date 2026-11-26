@@ -121,8 +121,12 @@ impl Collection<'_> {
         self.components(prefix, order(projections))
     }
 
-    /// Prefix bytes precede these position bytes when used in a stored key.
+    /// A stored order key places the order prefix and generation before these position bytes.
     pub fn position_key(&self, position: &Position) -> Result<Vec<u8>, Invalid> {
+        self.position_bytes(position, 1)
+    }
+
+    fn position_bytes(&self, position: &Position, discriminator: u8) -> Result<Vec<u8>, Invalid> {
         let (prefix, suffix) = position
             .order
             .split_at_checked(self.prefix_len)
@@ -131,6 +135,7 @@ impl Collection<'_> {
         let mut bytes = vec![1];
         bytes.extend(self.components(suffix, order(&self.order[self.prefix_len..]))?);
         bytes.extend(self.key(&position.key)?);
+        bytes.push(discriminator);
         Ok(bytes)
     }
 
@@ -141,18 +146,20 @@ impl Collection<'_> {
             Cut::High => Ok(vec![2]),
             Cut::Before(position) | Cut::After(position) => {
                 require(position.order.starts_with(prefix), Invalid::Projection)?;
-                let mut bytes = self.position_key(position)?;
-                bytes.push(u8::from(matches!(cut, Cut::After(_))));
-                Ok(bytes)
+                self.position_bytes(position, if matches!(cut, Cut::After(_)) { 2 } else { 0 })
             }
         }
     }
 
     pub fn span(&self, span: &Span) -> Result<(), Invalid> {
-        require(
-            self.cut_key(&span.prefix, &span.lo)? < self.cut_key(&span.prefix, &span.hi)?,
-            Invalid::Span,
-        )
+        self.span_keys(span).map(drop)
+    }
+
+    pub(super) fn span_keys(&self, span: &Span) -> Result<(Vec<u8>, Vec<u8>), Invalid> {
+        let lo = self.cut_key(&span.prefix, &span.lo)?;
+        let hi = self.cut_key(&span.prefix, &span.hi)?;
+        require(lo < hi, Invalid::Span)?;
+        Ok((lo, hi))
     }
 
     fn components(

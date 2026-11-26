@@ -6,8 +6,8 @@ mod point;
 pub mod storage;
 
 use exact_collection_api::{
-    Ack, Advance, ApplyReply, Batch, CollectionId, Durability, Refusal, Resume, Row, SourceId,
-    SourceState, Value,
+    Ack, Advance, ApplyReply, Batch, CollectionId, DescriptorError, Durability, Refusal, Resume,
+    Row, SourceId, SourceState, Value,
 };
 use exact_store_api::{Batch as StoreBatch, Refusal as StoreRefusal, Store};
 use storage::{head_key, primary_key, read_head, read_primary, state_key};
@@ -26,13 +26,17 @@ enum Prepared {
 }
 
 impl<'a, S: Store> Engine<'a, S> {
-    pub fn new(schema: &'a exact_collection_api::Descriptor<'a>, store: S) -> Self {
-        Self {
+    pub fn new(
+        schema: &'a exact_collection_api::Descriptor<'a>,
+        store: S,
+    ) -> Result<Self, DescriptorError> {
+        schema.validate()?;
+        Ok(Self {
             schema,
             store,
             maintenance_owed: false,
             uncertain: false,
-        }
+        })
     }
 
     pub fn store(&self) -> &S {
@@ -102,9 +106,6 @@ impl<'a, S: Store> Engine<'a, S> {
         self.check_source(input.source)?;
         let head_key = head_key(input.source);
         let head = read_head(self.store.get(&head_key).map_err(definite_refusal)?)?;
-        if head == u64::MAX && input.seq == 0 {
-            return Err(Refusal::Exhausted);
-        }
         if input.seq <= head {
             return Ok(Prepared::Repeated(head));
         }

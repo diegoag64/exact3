@@ -1,4 +1,5 @@
 use crate::*;
+use std::collections::BTreeSet;
 
 macro_rules! port {
     ($tag:literal $name:ident, |$record:pat_param, $schema:pat_param| $check:expr) => {
@@ -13,13 +14,17 @@ macro_rules! port {
 }
 
 port!(1 Batch, |batch, schema| {
-    if !schema.sources.iter().any(|source| source.id == batch.source) { return Err(Invalid::Source); }
+    require(
+        schema.sources.iter().any(|source| source.id == batch.source),
+        Invalid::Source,
+    )?;
     for delta in &batch.deltas {
         schema.bound(batch.source, delta.collection)?;
         delta.validate(schema)?;
-        if matches!(&delta.edit, DeltaEdit::Replace(page) if page.ticket.source != batch.source) {
-            return Err(Invalid::Page);
-        }
+        require(
+            !matches!(&delta.edit, DeltaEdit::Replace(page) if page.ticket.source != batch.source),
+            Invalid::Page,
+        )?;
     }
     Ok(())
 });
@@ -29,19 +34,35 @@ port!(2 Delta, |delta, schema| {
         DeltaEdit::Put(row) => collection.position(row).map(drop),
         DeltaEdit::Remove(key) => collection.key(key).map(drop),
         DeltaEdit::Mark(mark) => collection.span(&mark.span),
-        DeltaEdit::Replace(page) => {
-            if page.ticket.collection != delta.collection { return Err(Invalid::Page); }
-            page.ticket.validate(schema)?;
-            for row in &page.rows {
-                let position = collection.position(row)?;
-                if !position.order.starts_with(&page.ticket.span.prefix) {
-                    return Err(Invalid::Projection);
-                }
-            }
-            Ok(())
-        }
+        DeltaEdit::Replace(page) => validate_page(schema, collection, page),
     }
 });
+
+fn validate_page(
+    schema: &Descriptor<'_>,
+    collection: &Collection<'_>,
+    page: &Page,
+) -> Result<(), Invalid> {
+    let ticket = &page.ticket;
+    require(ticket.collection == collection.id, Invalid::Page)?;
+    schema.bound(ticket.source, ticket.collection)?;
+    let (lo, hi) = collection.span_keys(&ticket.span)?;
+    let mut supplied = BTreeSet::new();
+    for row in &page.rows {
+        let position = collection.position(row)?;
+        require(
+            position.order.starts_with(&ticket.span.prefix),
+            Invalid::Page,
+        )?;
+        let bytes = collection.position_key(&position)?;
+        require(lo <= bytes && bytes < hi, Invalid::Page)?;
+        require(
+            supplied.insert(collection.key(&position.key)?),
+            Invalid::Page,
+        )?;
+    }
+    Ok(())
+}
 port!(3 Ticket, |ticket, schema| schema.bound(ticket.source, ticket.collection)?.span(&ticket.span));
 port!(4 Anchor, |anchor, schema| match anchor {
     Anchor::Start | Anchor::End => Ok(()),

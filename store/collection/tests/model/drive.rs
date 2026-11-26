@@ -1,9 +1,11 @@
 use crate::{
     consumer::Consumer,
     fixture::*,
+    order::{attach, contains, LogicalKey},
     reference::{Commit, Reference},
 };
 use exact_collection_api::*;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditKind {
@@ -66,6 +68,10 @@ pub struct Observed {
     pub batches: usize,
     pub edits: [usize; 4],
     pub edges: [[usize; 5]; 2],
+    pub at_anchors: usize,
+    pub gap: usize,
+    pub stale_ticket: usize,
+    pub oversize_demand: usize,
 }
 
 impl Observed {
@@ -97,6 +103,16 @@ impl Observed {
                 }
             }
         }
+        for (name, count) in [
+            ("At anchors", self.at_anchors),
+            ("Gap refusals", self.gap),
+            ("StaleTicket refusals", self.stale_ticket),
+            ("OversizeDemand refusals", self.oversize_demand),
+        ] {
+            if count == 0 {
+                missing.push(format!("{name} below floor 1"));
+            }
+        }
         if missing.is_empty() {
             Ok(())
         } else {
@@ -109,6 +125,8 @@ pub enum Step {
     Apply(Batch, Commit, ApplyReplyKind),
     Resume(SourceId, Resume),
     Lookup(CollectionId, Key, Option<Row>),
+    Counts(Counts),
+    Probe(Demand, Refusal),
     Begin(CollectionId, Span),
     Cancel,
     Open(Demand),
@@ -119,12 +137,13 @@ pub enum Step {
     Close,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum ApplyReplyKind {
     Accepted,
     Repeated,
     Aborted,
     Busy,
+    Refused(Refusal),
 }
 
 struct Lease {
@@ -142,17 +161,45 @@ pub struct Drive {
     lease: Option<Lease>,
     last_lease: u64,
     ticket: Option<Ticket>,
+    issued: BTreeMap<(CollectionId, LogicalKey), Option<Row>>,
+    last_counts: Option<Counts>,
 }
 
 impl Drive {
     pub fn new() -> Self {
+        Self::with_schema(&SCHEMA)
+    }
+
+    pub fn with_schema(schema: &'static Descriptor<'static>) -> Self {
         Self {
-            reference: Reference::new(&SCHEMA, 1),
+            reference: Reference::new(schema, 1),
             observed: Observed::default(),
             lease: None,
             last_lease: 0,
             ticket: None,
+            issued: BTreeMap::new(),
+            last_counts: None,
         }
+    }
+
+    pub fn ticket(&self) -> &Ticket {
+        self.ticket.as_ref().unwrap()
+    }
+
+    pub fn head(&self) -> u64 {
+        self.reference.resume(CHAT).unwrap().head
+    }
+
+    pub fn presented_anchor(&self) -> &Located {
+        self.lease
+            .as_ref()
+            .unwrap()
+            .presented
+            .answer()
+            .unwrap()
+            .anchor
+            .as_ref()
+            .unwrap()
     }
 
     pub fn run(&mut self, steps: impl IntoIterator<Item = Step>) {
@@ -165,12 +212,24 @@ impl Drive {
         match step {
             Step::Apply(batch, commit, expected) => {
                 let original = self.reference.state.clone();
-                let response = roundtrip(&self.reference.apply_with(roundtrip(&batch), commit));
+                let schema = self.reference.schema;
+                self.last_counts = None;
+                let response = roundtrip_with(
+                    schema,
+                    &self
+                        .reference
+                        .apply_with(roundtrip_with(schema, &batch), commit),
+                );
                 match (response, expected) {
                     (ApplyReply::Accepted(ack), ApplyReplyKind::Accepted) => {
                         self.observed.batches += 1;
                         assert_eq!(ack.seq, batch.seq);
                         assert_eq!(ack.durability, batch.durability);
+                        self.last_counts = Some(ack.counts);
+                        self.record_issued(&batch);
+                        if let Some(lease) = self.lease.as_mut() {
+                            track_anchor(&self.reference, &mut lease.demand);
+                        }
                     }
                     (ApplyReply::Repeated(head), ApplyReplyKind::Repeated) => {
                         assert_eq!(head, original.heads[&batch.source].head);
@@ -180,20 +239,23 @@ impl Drive {
                     | (ApplyReply::Refused(Refusal::Busy), ApplyReplyKind::Busy) => {
                         assert_eq!(self.reference.state, original);
                     }
+                    (ApplyReply::Refused(actual), ApplyReplyKind::Refused(expected)) => {
+                        assert_eq!(actual, expected);
+                        assert_eq!(self.reference.state, original);
+                        match actual {
+                            Refusal::Gap(_) => self.observed.gap += 1,
+                            Refusal::StaleTicket => self.observed.stale_ticket += 1,
+                            _ => {}
+                        }
+                    }
                     (reply, expected) => {
                         panic!("source replied {reply:?} for expected {expected:?}")
                     }
                 }
                 let committed = self.reference.resume(batch.source).unwrap();
-                assert_eq!(roundtrip(committed), *committed);
-                for c in SCHEMA.collections {
-                    for (key, (row, _)) in &self.reference.state.collections[&c.id].live {
-                        assert_eq!(
-                            self.reference.lookup(c.id, key.0.clone()).unwrap(),
-                            Some(row)
-                        );
-                    }
-                }
+                assert_eq!(roundtrip_with(schema, committed), *committed);
+                self.check_lookups(|id, key| self.reference.lookup(id, key))
+                    .unwrap();
             }
             Step::Resume(source, expected) => {
                 assert_eq!(roundtrip(self.reference.resume(source).unwrap()), expected)
@@ -201,12 +263,23 @@ impl Drive {
             Step::Lookup(collection, key, expected) => {
                 let actual = self
                     .reference
-                    .lookup(collection, key)
+                    .lookup(collection, key.clone())
                     .unwrap()
                     .map(|p| p.row.clone());
                 assert_eq!(actual, expected);
-                if let Some(actual) = actual {
-                    assert_eq!(Message::from_row(actual.clone()).row(), actual);
+                self.issued.insert((collection, LogicalKey(key)), expected);
+            }
+            Step::Counts(expected) => assert_eq!(self.last_counts.take(), Some(expected)),
+            Step::Probe(demand, expected) => {
+                let original = self.reference.state.clone();
+                let actual = self
+                    .reference
+                    .window(&roundtrip(&demand), [false; 2])
+                    .unwrap_err();
+                assert_eq!(roundtrip(&actual), expected);
+                assert_eq!(self.reference.state, original);
+                if matches!(actual, Refusal::OversizeDemand(_)) {
+                    self.observed.oversize_demand += 1;
                 }
             }
             Step::Begin(collection, span) => {
@@ -218,6 +291,7 @@ impl Drive {
                 let lease = self.lease.as_mut().unwrap();
                 lease.generation += 1;
                 lease.demand = roundtrip(&demand);
+                track_anchor(&self.reference, &mut lease.demand);
             }
             Step::Current => {
                 let lease = self.lease.as_ref().unwrap();
@@ -234,15 +308,77 @@ impl Drive {
         }
     }
 
+    fn record_issued(&mut self, batch: &Batch) {
+        let mut holes = Vec::new();
+        for delta in &batch.deltas {
+            let collection = self.reference.schema.collection(delta.collection).unwrap();
+            match &delta.edit {
+                DeltaEdit::Put(row) => {
+                    let key = attach(collection, row.clone()).unwrap().at.identity.key;
+                    self.issued
+                        .insert((collection.id, LogicalKey(key)), Some(row.clone()));
+                }
+                DeltaEdit::Remove(key) => {
+                    self.issued
+                        .insert((collection.id, LogicalKey(key.clone())), None);
+                }
+                DeltaEdit::Mark(Mark {
+                    span,
+                    coverage: Coverage::Hole,
+                }) => holes.push((collection, span)),
+                DeltaEdit::Mark(Mark {
+                    coverage: Coverage::Loaded,
+                    ..
+                }) => {}
+                // Page schedules supply their own settled lookup expectations.
+                DeltaEdit::Replace(_) => self.issued.retain(|(id, _), _| *id != collection.id),
+            }
+        }
+        for (collection, span) in holes {
+            for ((id, _), expected) in &mut self.issued {
+                if *id == collection.id
+                    && expected.as_ref().is_some_and(|row| {
+                        let at = attach(collection, row.clone()).unwrap().at;
+                        contains(collection, span, &at.position)
+                    })
+                {
+                    *expected = None;
+                }
+            }
+        }
+    }
+
+    fn check_lookups<'a>(
+        &'a self,
+        lookup: impl Fn(CollectionId, Key) -> Result<Option<&'a Presented>, Refusal>,
+    ) -> Result<(), &'static str> {
+        for ((id, key), expected) in &self.issued {
+            let actual = lookup(*id, key.0.clone()).map_err(|_| "lookup refused an issued key")?;
+            match (actual, expected) {
+                (Some(_), None) => return Err("lookup exposed a hidden or absent row"),
+                (actual, expected) if actual.map(|p| &p.row) != expected.as_ref() => {
+                    return Err("lookup differs from the issued row");
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn open(&mut self, demand: Demand) -> Result<(), Refusal> {
         if self.lease.is_some() {
             return Err(Refusal::LeaseExists);
         }
         self.last_lease += 1;
+        let mut demand = roundtrip(&demand);
+        track_anchor(&self.reference, &mut demand);
+        if matches!(demand.anchor, Anchor::At(_)) {
+            self.observed.at_anchors += 1;
+        }
         self.lease = Some(Lease {
             id: self.last_lease,
             generation: 1,
-            demand: roundtrip(&demand),
+            demand,
             presented: Consumer::default(),
             selection: None,
             outstanding: None,
@@ -278,9 +414,9 @@ impl Drive {
         consumer
             .apply(
                 receipt.clone(),
-                self.reference.grant,
-                lease.id,
-                lease.generation,
+                (self.reference.grant, lease.id, lease.generation),
+                &lease.demand,
+                base + 1,
             )
             .unwrap();
         let mut cold = Consumer::default();
@@ -293,9 +429,9 @@ impl Drive {
         );
         cold.apply(
             roundtrip(&cold_receipt),
-            self.reference.grant,
-            lease.id,
-            lease.generation,
+            (self.reference.grant, lease.id, lease.generation),
+            &lease.demand,
+            1,
         )
         .unwrap();
         assert_eq!(consumer.answer(), cold.answer());
@@ -309,11 +445,12 @@ impl Drive {
             return;
         };
         let before = lease.presented.clone();
+        let expected_next = lease.presented.base() + 1;
         let apply = lease.presented.apply(
             receipt.clone(),
-            self.reference.grant,
-            lease.id,
-            lease.generation,
+            (self.reference.grant, lease.id, lease.generation),
+            &lease.demand,
+            expected_next,
         );
         if receipt.generation != lease.generation {
             assert_eq!(apply, Err("receipt is superseded"));
@@ -322,6 +459,16 @@ impl Drive {
             apply.unwrap();
             self.observed.receipt(&receipt);
             lease.selection = Some((receipt.collection, receipt.prefix));
+        }
+    }
+}
+
+fn track_anchor(reference: &Reference<'_>, demand: &mut Demand) {
+    if let Anchor::At(anchor) = &mut demand.anchor {
+        if let Ok(Some(row)) = reference.lookup(demand.collection, anchor.identity.key.clone()) {
+            if row.at.position.order.starts_with(&demand.prefix) {
+                anchor.position = row.at.position.clone();
+            }
         }
     }
 }
@@ -386,9 +533,12 @@ fn superseded_credit_reversal_and_close_keep_the_presented_base() {
     run.step(Step::Open(start));
     let active = run.lease.as_mut().unwrap();
     assert_eq!(
-        active
-            .presented
-            .apply(obsolete, run.reference.grant, active.id, active.generation),
+        active.presented.apply(
+            obsolete,
+            (run.reference.grant, active.id, active.generation),
+            &active.demand,
+            1
+        ),
         Err("receipt is superseded")
     );
     run.run(present());
@@ -402,11 +552,207 @@ fn a_consumer_rejects_the_wrong_base_then_accepts_one_cold_repair() {
     let mut consumer = Consumer::default();
     let missing = reference.receipt(&demand, &answer, Some(&answer), 1);
     assert_eq!(
-        consumer.apply(roundtrip(&missing), 1, 1, 1),
+        consumer.apply(roundtrip(&missing), (1, 1, 1), &demand, 1),
         Err("receipt base differs")
     );
     assert_eq!(consumer, Consumer::default());
     let repair = reference.receipt(&demand, &answer, None, consumer.base());
-    consumer.apply(roundtrip(&repair), 1, 1, 1).unwrap();
+    consumer
+        .apply(roundtrip(&repair), (1, 1, 1), &demand, 1)
+        .unwrap();
     assert_eq!(consumer.answer(), Some(&answer));
+}
+
+#[test]
+fn seeded_foreign_receipt_is_refused() {
+    let (reference, demand) = crate::generate::tied();
+    // Both empty resets validate on the wire.
+    let another_collection = Demand {
+        collection: ARCHIVE,
+        ..demand.clone()
+    };
+    let another_prefix = Demand {
+        prefix: key("different room"),
+        ..demand.clone()
+    };
+    for other in [another_collection, another_prefix] {
+        let answer = reference.window(&other, [false; 2]).unwrap();
+        let receipt = roundtrip(&reference.receipt(&other, &answer, None, 0));
+        let mut consumer = Consumer::default();
+        assert_eq!(
+            consumer.apply(receipt, (1, 1, 1), &demand, 1),
+            Err("receipt selection differs")
+        );
+        assert_eq!(consumer, Consumer::default());
+    }
+}
+
+#[test]
+fn seeded_receipt_revision_jump_is_refused() {
+    let (reference, demand) = crate::generate::tied();
+    let answer = reference.window(&demand, [false; 2]).unwrap();
+    let mut receipt = reference.receipt(&demand, &answer, None, 0);
+    receipt.next += 1;
+    let mut consumer = Consumer::default();
+    assert_eq!(
+        consumer.apply(roundtrip(&receipt), (1, 1, 1), &demand, 1),
+        Err("receipt revision differs")
+    );
+    assert_eq!(consumer, Consumer::default());
+}
+
+#[test]
+fn seeded_lookup_returns_a_hidden_row() {
+    let mut run = Drive::new();
+    let row = message("hidden", 0.0);
+    let hidden = crate::order::attach(SCHEMA.collection(MESSAGES).unwrap(), row.clone()).unwrap();
+    run.run([
+        apply(1, [delta(DeltaEdit::Put(row))]),
+        apply(
+            2,
+            [delta(DeltaEdit::Mark(Mark {
+                span: all(),
+                coverage: Coverage::Hole,
+            }))],
+        ),
+    ]);
+    assert_eq!(
+        run.check_lookups(|collection, key| {
+            if collection == MESSAGES && key == hidden.at.identity.key {
+                Ok(Some(&hidden))
+            } else {
+                run.reference.lookup(collection, key)
+            }
+        }),
+        Err("lookup exposed a hidden or absent row")
+    );
+}
+
+#[test]
+fn seeded_lookup_returns_a_stale_body() {
+    let mut run = Drive::new();
+    let row = message("stale", 0.0);
+    let mut newer = row.clone();
+    newer.fields[4] = Value::Text("changed".into());
+    run.run([
+        apply(1, [delta(DeltaEdit::Put(row.clone()))]),
+        apply(2, [delta(DeltaEdit::Put(newer))]),
+    ]);
+    run.reference
+        .state
+        .collections
+        .get_mut(&MESSAGES)
+        .unwrap()
+        .live
+        .get_mut(&LogicalKey(key("stale")))
+        .unwrap()
+        .0
+        .row = row;
+    assert_eq!(
+        run.check_lookups(|id, key| run.reference.lookup(id, key)),
+        Err("lookup differs from the issued row")
+    );
+}
+
+#[test]
+fn drive_checks_all_six_counts_on_point_page_and_hole_edits() {
+    let mut run = Drive::new();
+    let a = message("a", 1.0);
+    let b = message("b", 2.0);
+    let old = message("omitted", 3.0);
+    run.run([
+        apply(
+            1,
+            [a.clone(), b.clone(), old.clone()].map(|row| delta(DeltaEdit::Put(row))),
+        ),
+        Step::Counts(Counts {
+            inserted: 3,
+            edited: 0,
+            moved: 0,
+            identical: 0,
+            absent: 0,
+            removed: 0,
+        }),
+        apply(2, [delta(DeltaEdit::Remove(key("a")))]),
+        Step::Counts(Counts {
+            inserted: 0,
+            edited: 0,
+            moved: 0,
+            identical: 0,
+            absent: 0,
+            removed: 1,
+        }),
+        apply(3, [delta(DeltaEdit::Remove(key("a")))]),
+        Step::Counts(Counts {
+            inserted: 0,
+            edited: 0,
+            moved: 0,
+            identical: 0,
+            absent: 1,
+            removed: 0,
+        }),
+        Step::Begin(MESSAGES, all()),
+        apply(4, [delta(DeltaEdit::Put(b.clone()))]),
+        Step::Counts(Counts {
+            inserted: 0,
+            edited: 0,
+            moved: 0,
+            identical: 1,
+            absent: 0,
+            removed: 0,
+        }),
+    ]);
+    let mut offered = b.clone();
+    offered.fields[4] = Value::Text("server body protected by later local change".into());
+    let page = Page {
+        ticket: run.ticket().clone(),
+        served_position: None,
+        rows: vec![offered],
+    };
+    run.run([
+        apply(5, [delta(DeltaEdit::Replace(page))]),
+        Step::Counts(Counts {
+            inserted: 0,
+            edited: 0,
+            moved: 0,
+            identical: 0,
+            absent: 0,
+            removed: 1,
+        }),
+        Step::Lookup(MESSAGES, key("b"), Some(b)),
+        Step::Lookup(MESSAGES, key("omitted"), None),
+    ]);
+    let mut moved = message("b", 0.0);
+    moved.fields[4] = Value::Text("moved and edited".into());
+    run.run([
+        apply(6, [delta(DeltaEdit::Put(moved))]),
+        Step::Counts(Counts {
+            inserted: 0,
+            edited: 0,
+            moved: 1,
+            identical: 0,
+            absent: 0,
+            removed: 0,
+        }),
+        apply(
+            7,
+            [
+                delta(DeltaEdit::Put(a)),
+                delta(DeltaEdit::Mark(Mark {
+                    span: all(),
+                    coverage: Coverage::Hole,
+                })),
+            ],
+        ),
+        Step::Counts(Counts {
+            inserted: 1,
+            edited: 0,
+            moved: 0,
+            identical: 0,
+            absent: 0,
+            removed: 0,
+        }),
+        Step::Lookup(MESSAGES, key("a"), None),
+        Step::Lookup(MESSAGES, key("b"), None),
+    ]);
 }

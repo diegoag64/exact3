@@ -2132,7 +2132,9 @@ check = "cargo test -p exact-collection-api"
 seeded = "cargo test -p exact-collection-api seeded_"
 interface = "store/collection-api/src/lib.rs"
 ceiling = 650
-grow = []
+grow = [
+  [194, "Page validation, descriptor validation and one cut order keep the wire paths explicit."],
+]
 
 [[piece]]
 path = "store/collection"

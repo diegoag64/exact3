@@ -27,9 +27,9 @@ impl Consumer {
     pub fn apply(
         &mut self,
         receipt: Receipt,
-        grant: u64,
-        lease: u64,
-        generation: u64,
+        owner: (u64, u64, u64),
+        demand: &Demand,
+        expected_next: u64,
     ) -> Result<(), &'static str> {
         let Receipt {
             grant: from_grant,
@@ -38,18 +38,24 @@ impl Consumer {
             base,
             next,
             head,
-            collection: _,
-            prefix: _,
+            collection,
+            prefix,
             anchor,
             low,
             high,
             changes,
         } = receipt;
-        if (from_grant, from_lease, from_generation) != (grant, lease, generation) {
+        if (from_grant, from_lease, from_generation) != owner {
             return Err("receipt is superseded");
         }
-        if base != self.base || next <= base {
+        if collection != demand.collection || prefix != demand.prefix {
+            return Err("receipt selection differs");
+        }
+        if base != self.base {
             return Err("receipt base differs");
+        }
+        if next != expected_next {
+            return Err("receipt revision differs");
         }
         let rows = match changes {
             Changes::Reset(rows) => rows,

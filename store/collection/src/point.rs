@@ -91,13 +91,7 @@ pub(crate) fn stage(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut rows = gather(store, &points)?;
-    let mut counts = Counts {
-        inserted: 0,
-        edited: 0,
-        moved: 0,
-        identical: 0,
-        absent: 0,
-    };
+    let mut counts = Counts::default();
 
     for point in &points {
         let previous = rows
@@ -146,6 +140,7 @@ pub(crate) fn stage(
             *previous = Some(record);
         } else {
             counts.absent += u32::from(visible.is_none());
+            counts.removed += u32::from(visible.is_some());
             if let Some(key) = old_order {
                 writes.delete(key);
                 writes.delete(point.key.clone());

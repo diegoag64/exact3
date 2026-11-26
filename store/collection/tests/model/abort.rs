@@ -12,7 +12,7 @@ fn abandoning_a_prepared_successor_preserves_every_record() {
     use fixture::*;
     let dir = tempfile::tempdir().unwrap();
     let open = || SqliteDirectory::open_exclusive(dir.path(), 1).unwrap();
-    let mut engine = Engine::new(&SCHEMA, open());
+    let mut engine = Engine::new(&SCHEMA, open()).unwrap();
     let initial = batch(
         1,
         [
@@ -59,7 +59,7 @@ fn abandoning_a_prepared_successor_preserves_every_record() {
     assert_eq!(staged.entries().count(), 9);
     drop(staged);
     SqliteDirectory.close(engine.into_store()).unwrap();
-    let mut engine = Engine::new(&SCHEMA, open());
+    let mut engine = Engine::new(&SCHEMA, open()).unwrap();
     assert_eq!(read(engine.store()), before);
     input.deltas.clear();
     assert!(matches!(engine.apply(&input), ApplyReply::Accepted(_)));

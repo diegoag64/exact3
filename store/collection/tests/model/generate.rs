@@ -2,16 +2,17 @@ use crate::{drive::*, fixture::*, reference::Commit};
 use exact_collection_api::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Missing {
+pub enum Seed {
     None,
-    Batch,
-    Edits(EditKind),
-    Edges(EdgeKind),
+    RefuseBatches,
+    NeverMove,
+    NoHoleEdges,
+    SkipBodyEdit,
 }
 
-pub fn schedule(missing: Missing) -> Drive {
+pub fn schedule(seed: Seed) -> Drive {
     let mut run = Drive::new();
-    if missing == Missing::Batch {
+    if seed == Seed::RefuseBatches {
         let batch = batch(
             1,
             [loaded(), delta(DeltaEdit::Put(message("refused", 0.0)))],
@@ -22,26 +23,30 @@ pub fn schedule(missing: Missing) -> Drive {
         ]);
         return run;
     }
+    run.reference.seed_no_hole = seed == Seed::NoHoleEdges;
     for kind in EditKind::ALL {
-        if missing != Missing::Edits(kind) {
-            let mut edits = edit_case(kind);
-            run.observed.batches += edits.observed.batches;
-            run.observed.edits[kind as usize] += edits.observed.edits[kind as usize];
-            edits.step(Step::Close);
-        }
+        edit_case(&mut run, kind, seed);
+        clear(&mut run);
     }
-
     for kind in EdgeKind::ALL {
-        if missing != Missing::Edges(kind) {
-            let edges = edge_case(kind);
-            run.observed.batches += edges.observed.batches;
-            for side in 0..2 {
-                run.observed.edges[side][kind as usize] +=
-                    edges.observed.edges[side][kind as usize];
-            }
-        }
+        edge_case(&mut run, kind);
     }
+    refusal_cases(&mut run);
     run
+}
+
+fn submit(run: &mut Drive, edits: impl IntoIterator<Item = Delta>) {
+    run.step(apply(run.head() + 1, edits));
+}
+
+fn clear(run: &mut Drive) {
+    submit(
+        run,
+        [delta(DeltaEdit::Mark(Mark {
+            span: all(),
+            coverage: Coverage::Hole,
+        }))],
+    );
 }
 
 fn loaded() -> Delta {
@@ -51,8 +56,7 @@ fn loaded() -> Delta {
     }))
 }
 
-fn edit_case(kind: EditKind) -> Drive {
-    let mut run = Drive::new();
+fn edit_case(run: &mut Drive, kind: EditKind, seed: Seed) {
     let a = message("a", 0.0);
     let b = message("b\0", 0.0);
     let initial = if kind == EditKind::Insert {
@@ -61,51 +65,57 @@ fn edit_case(kind: EditKind) -> Drive {
         vec![
             loaded(),
             delta(DeltaEdit::Put(a.clone())),
-            delta(DeltaEdit::Put(b.clone())),
+            delta(DeltaEdit::Put(b)),
         ]
     };
-    run.run([apply(1, initial), Step::Open(demand(Anchor::Start))]);
+    submit(run, initial);
+    run.step(Step::Open(demand(Anchor::Start)));
     run.run(present());
     let edit = match kind {
         EditKind::Insert => DeltaEdit::Put(a),
         EditKind::Delete => DeltaEdit::Remove(key("b\0")),
-        EditKind::Move => DeltaEdit::Put(message("a", 4.0)),
-        EditKind::Update => {
+        EditKind::Move if seed != Seed::NeverMove => DeltaEdit::Put(message("a", 4.0)),
+        EditKind::Update if seed != Seed::SkipBodyEdit => {
             let mut changed = Message::from_row(a);
             changed.text.push('\0');
             DeltaEdit::Put(changed.row())
         }
+        EditKind::Move | EditKind::Update => DeltaEdit::Put(a),
     };
-    run.step(apply(2, [delta(edit)]));
+    submit(run, [delta(edit)]);
     run.run(present());
-    run.step(Step::Current);
-    run
+    run.run([Step::Current, Step::Close]);
 }
 
-fn edge_case(kind: EdgeKind) -> Drive {
-    let mut run = Drive::new();
+fn edge_case(run: &mut Drive, kind: EdgeKind) {
     match kind {
         EdgeKind::Hole => {
+            clear(run);
             run.step(Step::Open(demand(Anchor::Start)));
             run.run(present());
+            run.step(Step::Close);
         }
         EdgeKind::Loading => {
+            clear(run);
             run.step(Step::Begin(MESSAGES, all()));
             run.step(Step::Open(demand(Anchor::End)));
             run.run(present());
-            run.step(Step::Cancel);
+            run.run([Step::Close, Step::Cancel]);
         }
         EdgeKind::End => {
-            run.run([apply(1, [loaded()]), Step::Open(demand(Anchor::Start))]);
+            clear(run);
+            submit(run, [loaded()]);
+            run.step(Step::Open(demand(Anchor::Start)));
             run.run(present());
+            run.step(Step::Close);
         }
         EdgeKind::Loaded | EdgeKind::Filling => {
-            run.step(apply(
-                1,
+            submit(
+                run,
                 std::iter::once(loaded()).chain(
                     (0..132).map(|n| delta(DeltaEdit::Put(message(&n.to_string(), f64::from(n))))),
                 ),
-            ));
+            );
             for (anchor, velocity) in [(Anchor::Start, 8.0), (Anchor::End, -8.0)] {
                 let mut demand = demand(anchor);
                 demand.velocity_rows_per_second = velocity;
@@ -115,23 +125,76 @@ fn edge_case(kind: EdgeKind) -> Drive {
             }
         }
     }
-    run
 }
 
-pub fn descriptor_cases() -> usize {
-    let mut run = Drive::new();
-    let (count, steps) = descriptor_steps();
-    run.run(steps);
-    count
+fn refusal_cases(run: &mut Drive) {
+    let seq = run.head() + 1;
+    run.step(Step::Apply(
+        batch(seq + 1, []),
+        Commit::Accept,
+        ApplyReplyKind::Refused(Refusal::Gap(seq)),
+    ));
+    run.step(Step::Begin(MESSAGES, all()));
+    let ticket = run.ticket().clone();
+    run.step(Step::Cancel);
+    run.step(Step::Apply(
+        batch(
+            seq,
+            [delta(DeltaEdit::Replace(Page {
+                ticket,
+                served_position: None,
+                rows: vec![],
+            }))],
+        ),
+        Commit::Accept,
+        ApplyReplyKind::Refused(Refusal::StaleTicket),
+    ));
+    submit(
+        run,
+        (0..260).map(|n| delta(DeltaEdit::Put(message(&n.to_string(), f64::from(n))))),
+    );
+    let collection = SCHEMA.collection(MESSAGES).unwrap();
+    let at = crate::order::attach(collection, message("130", 130.0))
+        .unwrap()
+        .at;
+    let mut center = demand(Anchor::At(at));
+    run.step(Step::Open(center.clone()));
+    run.run(present());
+    run.step(Step::Close);
+    center.before = 130;
+    center.after = 129;
+    run.step(Step::Probe(
+        center,
+        Refusal::OversizeDemand(DemandSize {
+            size: Size {
+                actual: 260,
+                limit: 256,
+            },
+            before: 126,
+            after: 129,
+        }),
+    ));
 }
 
-pub fn descriptor_steps() -> (usize, Vec<Step>) {
+pub struct DescriptorCases {
+    pub fields: usize,
+    pub scalars: [usize; 6],
+    pub keys: [usize; 6],
+    pub order_by_direction: [[usize; 6]; 2],
+}
+
+pub fn descriptor_steps(schema: &Descriptor<'_>) -> (DescriptorCases, Vec<Step>) {
     let mut steps = Vec::new();
-    let mut count = 0;
+    let mut coverage = DescriptorCases {
+        fields: 0,
+        scalars: [0; 6],
+        keys: [0; 6],
+        order_by_direction: [[0; 6]; 2],
+    };
     for &Source {
         id: source,
         collections,
-    } in SCHEMA.sources
+    } in schema.sources
     {
         let mut head = 0;
         let mut tokens = vec![];
@@ -145,25 +208,23 @@ pub fn descriptor_steps() -> (usize, Vec<Step>) {
                 primary,
                 order,
                 prefix_len,
-            } = SCHEMA.collection(id).unwrap();
-            match holding {
-                Holding::Windowed => {}
-                Holding::Resident | Holding::Scoped => panic!("fixture needs a windowed holding"),
-            }
-            let row = Message {
-                id: "field\0".into(),
-                thread: "room\0".into(),
-                sent_at: 2.0,
-                from: "a".into(),
-                text: "b".into(),
-            }
-            .row();
-            assert_eq!(
-                (row.shape, row.version, row.fields.len()),
-                (*shape, *version, fields.len())
-            );
-            assert_eq!(order.len(), 2);
-            assert_eq!(*prefix_len, 1);
+            } = schema.collection(id).unwrap();
+            assert_eq!(*holding, Holding::Windowed);
+            assert!(*prefix_len <= order.len());
+            let row = Row {
+                shape: *shape,
+                version: *version,
+                fields: fields.iter().map(|f| sample(f.scalar, false)).collect(),
+            };
+            let extract = |row: &Row| {
+                primary
+                    .iter()
+                    .map(|field| {
+                        let index = fields.iter().position(|f| f.number == *field).unwrap();
+                        row.fields[index].clone()
+                    })
+                    .collect::<Key>()
+            };
             for (
                 slot,
                 Field {
@@ -174,24 +235,20 @@ pub fn descriptor_steps() -> (usize, Vec<Step>) {
             ) in fields.iter().enumerate()
             {
                 let mut changed = row.clone();
-                changed.fields[slot] = match (scalar, nullable) {
-                    (_, true) => Value::Null,
-                    (Scalar::Unsigned, false) => Value::Unsigned(256),
-                    (Scalar::Signed, false) => Value::Signed(-1024),
-                    (Scalar::Number, false) => Value::Number(-10.0),
-                    (Scalar::Boolean, false) => Value::Boolean(true),
-                    (Scalar::Text, false) => Value::Text(format!("field {number}\0é")),
-                    (Scalar::Bytes, false) => Value::Bytes(vec![0, 255, 1]),
+                changed.fields[slot] = if *nullable {
+                    Value::Null
+                } else {
+                    sample(*scalar, true)
                 };
-                let extract = |row: &Row| {
-                    primary
-                        .iter()
-                        .map(|field| {
-                            let index = fields.iter().position(|f| f.number == *field).unwrap();
-                            row.fields[index].clone()
-                        })
-                        .collect::<Key>()
-                };
+                coverage.fields += 1;
+                coverage.scalars[*scalar as usize] += 1;
+                if primary.contains(number) {
+                    coverage.keys[*scalar as usize] += 1;
+                }
+                for component in order.iter().filter(|p| p.field == *number) {
+                    coverage.order_by_direction[usize::from(component.descending)]
+                        [*scalar as usize] += 1;
+                }
                 head += 1;
                 let next = vec![(head & 255) as u8, 0, 255];
                 let batch = Batch {
@@ -229,28 +286,44 @@ pub fn descriptor_steps() -> (usize, Vec<Step>) {
                         tokens: tokens.clone(),
                     },
                 ));
-                steps.push(Step::Lookup(id, extract(&changed), Some(changed.clone())));
+                let key = extract(&changed);
+                steps.push(Step::Lookup(id, key.clone(), Some(changed)));
                 head += 1;
+                let remove = Delta {
+                    collection: id,
+                    edit: DeltaEdit::Remove(key.clone()),
+                };
                 steps.push(Step::Apply(
                     Batch {
                         source,
                         seq: head,
                         state: SourceState::Keep,
                         durability: Durability::Strict,
-                        deltas: vec![Delta {
-                            collection: id,
-                            edit: DeltaEdit::Remove(extract(&changed)),
-                        }],
+                        deltas: vec![remove.clone(), remove],
                     },
                     Commit::Accept,
                     ApplyReplyKind::Accepted,
                 ));
-                steps.push(Step::Lookup(id, extract(&changed), None));
-                count += 1;
+                steps.push(Step::Lookup(id, key, None));
             }
         }
     }
-    (count, steps)
+    (coverage, steps)
+}
+
+fn sample(scalar: Scalar, changed: bool) -> Value {
+    match scalar {
+        Scalar::Unsigned => Value::Unsigned(if changed { 256 } else { 1 }),
+        Scalar::Signed => Value::Signed(if changed { -1024 } else { 256 }),
+        Scalar::Number => Value::Number(if changed { -10.0 } else { 0.5 }),
+        Scalar::Boolean => Value::Boolean(changed),
+        Scalar::Text => Value::Text(if changed { "field\0é" } else { "field\0" }.into()),
+        Scalar::Bytes => Value::Bytes(if changed {
+            vec![0, 255, 1]
+        } else {
+            vec![0, 255]
+        }),
+    }
 }
 
 pub fn tied() -> (ReferenceFixture, Demand) {

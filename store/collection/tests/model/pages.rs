@@ -220,7 +220,8 @@ fn newer_overlapping_page_retires_older_and_disjoint_pages_can_share_a_key() {
 #[test]
 fn gaps_refusals_repeats_and_unknown_outcomes_recover_one_head() {
     for commit in [
-        Commit::LoseReply,
+        Commit::LoseReply { installed: true },
+        Commit::LoseReply { installed: false },
         Commit::HostFailure { installed: false },
         Commit::HostFailure { installed: true },
     ] {
@@ -248,7 +249,7 @@ fn gaps_refusals_repeats_and_unknown_outcomes_recover_one_head() {
         refusal(&mut reference, bad, Refusal::WrongKey);
         let reply = roundtrip(&reference.apply_with(roundtrip(&input), commit));
         let refused = match commit {
-            Commit::LoseReply => Refusal::LostReply,
+            Commit::LoseReply { .. } => Refusal::LostReply,
             Commit::HostFailure { .. } => Refusal::HostFailure,
             Commit::Accept | Commit::Abort | Commit::Busy => unreachable!(),
         };
@@ -259,7 +260,10 @@ fn gaps_refusals_repeats_and_unknown_outcomes_recover_one_head() {
         refusal(&mut reference, batch(1, []), Refusal::LostAuthority);
         let (frozen, recovered) = reference.recover(2).unwrap();
         assert_eq!(frozen, input);
-        if matches!(commit, Commit::HostFailure { installed: false }) {
+        if matches!(
+            commit,
+            Commit::LoseReply { installed: false } | Commit::HostFailure { installed: false }
+        ) {
             assert_eq!((recovered.head, recovered.tokens), (0, vec![]));
             assert_eq!(lookup(&reference, "a"), None);
             accepted(&mut reference, 1, [row]);
@@ -294,11 +298,7 @@ fn malformed_pages_and_aborts_preserve_all_staged_records() {
     }));
     // Earlier changes retire the ticket and update coverage only if the whole batch commits.
     let edits = [delta(DeltaEdit::Remove(key("kept"))), invalid];
-    refusal(
-        &mut reference,
-        roundtrip(&batch(2, edits)),
-        Refusal::WrongPage,
-    );
+    refusal(&mut reference, batch(2, edits), Refusal::WrongPage);
     let valid = Server::default().page(ticket);
     let before = reference.state.clone();
     assert_eq!(
@@ -428,9 +428,13 @@ fn visible_demand_refuses_rows_or_bytes_before_trimming_overscan() {
     view.after = 256;
     assert_eq!(
         reference.window(&view, [false; 2]),
-        Err(Refusal::OversizeDemand(Size {
-            actual: 257,
-            limit: 256
+        Err(Refusal::OversizeDemand(DemandSize {
+            size: Size {
+                actual: 257,
+                limit: 256
+            },
+            before: 0,
+            after: 255,
         }))
     );
     view.after = 254;
@@ -440,28 +444,124 @@ fn visible_demand_refuses_rows_or_bytes_before_trimming_overscan() {
 
     let mut reference = Reference::new(&SCHEMA, 1);
     let big = "x".repeat(2 * 1024 * 1024);
-    let rows = ["a", "b", "c"].into_iter().map(|id| {
+    for (index, id) in ["a", "b", "c"].into_iter().enumerate() {
         let mut m = Message::from_row(message(id, 1.0));
         m.text = big.clone();
-        delta(DeltaEdit::Put(m.row()))
-    });
-    // The reference sizes a view independently of the later storage commit budget.
-    assert!(matches!(
-        reference.apply(batch(
-            1,
-            std::iter::once(mark(all(), Coverage::Loaded)).chain(rows)
-        )),
-        ApplyReply::Accepted(_)
-    ));
+        accepted(
+            &mut reference,
+            index as u64 + 1,
+            [
+                mark(all(), Coverage::Loaded),
+                delta(DeltaEdit::Put(m.row())),
+            ],
+        );
+    }
     view.after = 1;
-    let Err(Refusal::OversizeDemand(Size { actual, limit })) = reference.window(&view, [false; 2])
+    let Err(Refusal::OversizeDemand(DemandSize {
+        size: Size { actual, limit },
+        before,
+        after,
+    })) = reference.window(&view, [false; 2])
     else {
         panic!("visible body bytes exceed the run limit");
     };
     assert_eq!(limit, 4 * 1024 * 1024);
     assert!(actual > limit);
-    view.after = 0;
+    assert_eq!((before, after), (0, 0));
+    view.before = before;
+    view.after = after;
     let answer = reference.window(&view, [false; 2]).unwrap();
     assert_eq!(answer.rows.len(), 1);
     assert_eq!(answer.high.state, EdgeState::Loaded);
+}
+
+#[test]
+fn lease_seeks_last_resolved_position_after_move_and_remove() {
+    use crate::drive::{apply, present, Drive, Step};
+    let mut run = Drive::new();
+    run.step(apply(
+        1,
+        [mark(all(), Coverage::Loaded)].into_iter().chain(
+            [("p", 0.0), ("a", 1.0), ("b", 2.0), ("d", 2.5)]
+                .map(|(id, time)| delta(DeltaEdit::Put(message(id, time)))),
+        ),
+    ));
+    let at = run
+        .reference
+        .lookup(MESSAGES, key("b"))
+        .unwrap()
+        .unwrap()
+        .at
+        .clone();
+    run.step(Step::Open(demand(Anchor::At(at))));
+    run.run(present());
+    run.step(apply(2, [delta(DeltaEdit::Put(message("b", 0.5)))]));
+    run.run(present());
+    run.step(apply(3, [delta(DeltaEdit::Remove(key("b")))]));
+    run.run(present());
+    assert_eq!(
+        run.presented_anchor().identity.key,
+        key("a"),
+        "removed anchor sought its original position"
+    );
+}
+
+#[test]
+fn oversize_window_refusal_carries_a_smaller_demand() {
+    let mut reference = Reference::new(&SCHEMA, 1);
+    accepted(
+        &mut reference,
+        1,
+        std::iter::once(mark(all(), Coverage::Loaded))
+            .chain((0..260).map(|n| delta(DeltaEdit::Put(message(&n.to_string(), f64::from(n)))))),
+    );
+    let mut demand = demand(Anchor::Start);
+    demand.after = 256;
+    let refusal = reference.window(&demand, [false; 2]).unwrap_err();
+    let packet = encode(&SCHEMA, &refusal).unwrap();
+    assert_eq!(
+        packet.len(),
+        27,
+        "missing smaller before/after demand in size refusal"
+    );
+    assert_eq!(&packet[19..], &[0, 0, 0, 0, 0, 0, 0, 255]);
+}
+
+#[test]
+fn byte_refusal_keeps_the_largest_contiguous_demand_on_both_sides() {
+    let mut reference = Reference::new(&SCHEMA, 1);
+    accepted(&mut reference, 1, [mark(all(), Coverage::Loaded)]);
+    for (n, mib) in [1, 1, 0, 1, 3].into_iter().enumerate() {
+        let mut m = Message::from_row(message(&n.to_string(), n as f64));
+        m.text = "x".repeat(mib * 1024 * 1024);
+        accepted(
+            &mut reference,
+            2 + n as u64,
+            [delta(DeltaEdit::Put(m.row()))],
+        );
+    }
+    let anchor = reference
+        .lookup(MESSAGES, key("2"))
+        .unwrap()
+        .unwrap()
+        .at
+        .clone();
+    let mut view = demand(Anchor::At(anchor));
+    view.before = 2;
+    view.after = 2;
+    let Err(Refusal::OversizeDemand(sizing)) = reference.window(&view, [false; 2]) else {
+        panic!("oversize visible bytes were accepted");
+    };
+    assert_eq!(sizing.size.limit, 4 * 1024 * 1024);
+    assert!(sizing.size.actual > sizing.size.limit);
+    assert_eq!((sizing.before, sizing.after), (2, 1));
+    view.before = sizing.before;
+    view.after = sizing.after;
+    let rows = reference.window(&view, [false; 2]).unwrap().rows;
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.at.identity.key.clone())
+            .collect::<Vec<_>>(),
+        ["0", "1", "2", "3"].map(key)
+    );
 }

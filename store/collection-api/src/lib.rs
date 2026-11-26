@@ -5,10 +5,12 @@
 mod wire;
 mod descriptor;
 mod records;
+mod schema;
 mod validate;
 
 pub use descriptor::*;
 pub use records::*;
+pub use schema::DescriptorError;
 pub use wire::{decode, encode, Record, Wire};
 
 /// Wire failures distinguish malformed framing from unknown schema and invalid projections.

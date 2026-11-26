@@ -203,9 +203,11 @@ fn composed_positions_and_cuts_have_the_declared_order() {
             .cut_key(&prefix, &Cut::Before(position.clone()))
             .unwrap();
         let after = COLLECTION.cut_key(&prefix, &Cut::After(position)).unwrap();
-        assert_eq!(before, [key.clone(), vec![0]].concat());
-        assert_eq!(after, [key, vec![1]].concat());
-        bytes.extend([before, after]);
+        assert!(
+            before < key && key < after,
+            "finite cuts do not bracket the row"
+        );
+        bytes.extend([before, key, after]);
     }
     bytes.push(COLLECTION.cut_key(&prefix, &Cut::High).unwrap());
     assert!(bytes.is_sorted_by(|left, right| left < right));
@@ -358,7 +360,11 @@ fn all_numbering_refusals_and_acknowledgements_round_trip() {
         Refusal::LostReply,
         Refusal::HostFailure,
         Refusal::SchemaChanged,
-        Refusal::OversizeDemand(size),
+        Refusal::OversizeDemand(DemandSize {
+            size,
+            before: 8,
+            after: 64,
+        }),
         Refusal::LeaseExists,
         Refusal::AwaitingMarks,
         Refusal::AwaitingPages,
@@ -390,9 +396,14 @@ fn all_numbering_refusals_and_acknowledgements_round_trip() {
             Refusal::LostReply => 19,
             Refusal::HostFailure => 20,
             Refusal::SchemaChanged => 21,
-            Refusal::OversizeDemand(Size {
-                actual: _,
-                limit: _,
+            Refusal::OversizeDemand(DemandSize {
+                size:
+                    Size {
+                        actual: _,
+                        limit: _,
+                    },
+                before: _,
+                after: _,
             }) => 22,
             Refusal::LeaseExists => 23,
             Refusal::AwaitingMarks => 24,
@@ -412,9 +423,210 @@ fn all_numbering_refusals_and_acknowledgements_round_trip() {
             moved: 16_385,
             identical: 65_537,
             absent: u32::MAX,
+            removed: 2,
         },
     };
-    assert_eq!(packet(&ack).len(), 31);
+    assert_eq!(packet(&ack).len(), 35);
     packet(&ApplyReply::Accepted(ack));
     packet(&ApplyReply::Repeated(u64::MAX));
+}
+
+#[test]
+fn seeded_negative_zero_packet_is_noncanonical() {
+    let demand = Demand {
+        collection: 9,
+        prefix: vec![Value::Boolean(true)],
+        anchor: Anchor::Start,
+        before: 0,
+        after: 0,
+        velocity_rows_per_second: -0.0,
+    };
+    let mut bytes = packet(&demand);
+    let bits = bytes.len() - 8;
+    assert_eq!(&bytes[bits..], &[0; 8]);
+    bytes[bits] = 0x80;
+    assert_eq!(
+        decode::<Demand>(&SCHEMA, &bytes),
+        Err(Invalid::Number),
+        "decoder accepted negative zero bits"
+    );
+}
+
+fn bad_page(rows: Vec<Row>) {
+    let position = COLLECTION.position(&row(1, "same", 0)).unwrap();
+    let delta = Delta {
+        collection: 9,
+        edit: DeltaEdit::Replace(Page {
+            ticket: Ticket {
+                grant: 1,
+                source: 8,
+                collection: 9,
+                span: Span {
+                    prefix: vec![Value::Boolean(true)],
+                    lo: Cut::Before(position.clone()),
+                    hi: Cut::After(position),
+                },
+                captured_seq: 0,
+                nonce: 1,
+            },
+            served_position: None,
+            rows,
+        }),
+    };
+    let mut bytes = vec![1, Delta::TAG];
+    delta.write(&mut bytes).unwrap();
+    assert_eq!(decode::<Delta>(&SCHEMA, &bytes), Err(Invalid::Page));
+}
+
+#[test]
+fn seeded_duplicate_page_key_is_refused() {
+    let row = row(1, "same", 0);
+    bad_page(vec![row.clone(), row]);
+}
+
+#[test]
+fn seeded_page_row_outside_finite_span_is_refused() {
+    bad_page(vec![row(1, "same", 1)]);
+}
+
+#[test]
+fn seeded_duplicate_declarations_and_bad_projections_name_the_entry() {
+    use DescriptorError::*;
+    let collection = |override_fields, override_primary, override_order| Collection {
+        fields: override_fields,
+        primary: override_primary,
+        order: override_order,
+        ..COLLECTION
+    };
+    fn test(collections: &[Collection<'_>], expected: DescriptorError) {
+        assert_eq!(
+            Descriptor {
+                sources: SCHEMA.sources,
+                collections
+            }
+            .validate(),
+            Err(expected)
+        );
+    }
+    test(&[COLLECTION, COLLECTION], DuplicateCollection(9));
+    let fields = [
+        Field {
+            number: 10,
+            scalar: Scalar::Text,
+            nullable: false,
+        },
+        Field {
+            number: 10,
+            scalar: Scalar::Signed,
+            nullable: false,
+        },
+    ];
+    test(
+        &[collection(&fields, &[10], COLLECTION.order)],
+        DuplicateField(9, 10),
+    );
+    test(
+        &[collection(FIELDS, &[999], COLLECTION.order)],
+        MissingField(9, 999),
+    );
+    test(
+        &[Collection {
+            order: &[Projection {
+                field: 80,
+                descending: true,
+            }],
+            ..COLLECTION
+        }],
+        NullableProjection(9, 80),
+    );
+    test(
+        &[collection(FIELDS, &[], COLLECTION.order)],
+        EmptyPrimary(9),
+    );
+    test(
+        &[Collection {
+            prefix_len: 4,
+            ..COLLECTION
+        }],
+        InvalidPrefix(9),
+    );
+    let duplicate_sources = [
+        Source {
+            id: 8,
+            collections: &[9],
+        },
+        Source {
+            id: 8,
+            collections: &[],
+        },
+    ];
+    assert_eq!(
+        Descriptor {
+            sources: &duplicate_sources,
+            ..SCHEMA
+        }
+        .validate(),
+        Err(DuplicateSource(8))
+    );
+    let unknown = [Source {
+        id: 8,
+        collections: &[9, 99],
+    }];
+    assert_eq!(
+        Descriptor {
+            sources: &unknown,
+            ..SCHEMA
+        }
+        .validate(),
+        Err(UnknownCollection(8, 99))
+    );
+    assert_eq!(
+        Descriptor {
+            sources: &[],
+            ..SCHEMA
+        }
+        .validate(),
+        Err(MissingOwner(9))
+    );
+    SCHEMA.validate().unwrap();
+}
+
+#[test]
+fn delta_opcode_collection_and_payload_frame_match_the_wire() {
+    let delta = Delta {
+        collection: 9,
+        edit: DeltaEdit::Remove(vec![Value::Bytes(vec![]), Value::Unsigned(1)]),
+    };
+    let bytes = packet(&delta);
+    assert_eq!(
+        bytes,
+        [
+            1, 2, // Packet version and Delta record tag.
+            1, 0, 0, 0, 9, // Remove opcode and collection.
+            0, 0, 0, 18, // Payload length.
+            0, 0, 0, 2, // Two key fields.
+            6, 0, 0, 0, 0, // Empty bytes.
+            1, 0, 0, 0, 0, 0, 0, 0, 1, // Unsigned one.
+        ]
+    );
+}
+
+#[test]
+fn seeded_noncanonical_option_and_length_tags_are_refused() {
+    let only_none = [0];
+    let mut option = only_none.as_slice();
+    assert_eq!(Option::<Vec<u8>>::read(&mut option), Ok(None));
+    assert_eq!(
+        Option::<Vec<u8>>::read(&mut [2].as_slice()),
+        Err(Invalid::Tag)
+    );
+
+    let mut bytes = packet(&Resume {
+        head: 4,
+        tokens: vec![8, 9],
+    });
+    bytes[10..14].copy_from_slice(&1u32.to_be_bytes());
+    assert_eq!(decode::<Resume>(&SCHEMA, &bytes), Err(Invalid::Trailing));
+    bytes[10..14].copy_from_slice(&3u32.to_be_bytes());
+    assert_eq!(decode::<Resume>(&SCHEMA, &bytes), Err(Invalid::Length));
 }

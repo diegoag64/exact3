@@ -25,6 +25,8 @@ mod fixture;
 mod order;
 #[path = "model/pages.rs"]
 mod pages;
+#[path = "model/price.rs"]
+mod price;
 #[path = "model/reference.rs"]
 mod reference;
 #[path = "model/window.rs"]
@@ -32,14 +34,15 @@ mod window;
 
 use consumer::{Answer, Consumer};
 use fixture::*;
-use generate::Missing;
+use generate::Seed;
 
 fn check_receipt(
     consumer: &mut Consumer,
     receipt: Receipt,
     expected: &Answer,
+    demand: &Demand,
 ) -> Result<(), &'static str> {
-    consumer.apply(roundtrip(&receipt), 1, 1, 1)?;
+    consumer.apply(roundtrip(&receipt), (1, 1, 1), demand, 1)?;
     if consumer.answer().map(|a| &a.rows) != Some(&expected.rows) {
         return Err("decoded consumer rows differ from the reference");
     }
@@ -63,19 +66,33 @@ fn tied_receipt(
         [&key("a"), &key("a\0")]
     );
     let receipt = produce(&reference, &demand, &expected)?;
-    check_receipt(&mut Consumer::default(), receipt, &expected)
+    check_receipt(&mut Consumer::default(), receipt, &expected, &demand)
 }
 
 #[test]
 fn window_matches_reference() {
     tied_receipt(|reference, demand, expected| Ok(reference.receipt(demand, expected, None, 0)))
         .unwrap();
-    let observed = generate::schedule(Missing::None).observed;
+    let observed = generate::schedule(Seed::None).observed;
     observed.floors().unwrap();
     println!("{observed:?}");
-    let fields = generate::descriptor_cases();
-    assert_eq!(fields, 15);
-    println!("generated {fields} field mutations across three collections and two sources");
+    for (schema, fields) in [(&SCHEMA, 15), (&MIXED_SCHEMA, 28)] {
+        let (cases, steps) = generate::descriptor_steps(schema);
+        drive::Drive::with_schema(schema).run(steps);
+        assert_eq!(cases.fields, fields);
+        if std::ptr::eq(schema, &MIXED_SCHEMA) {
+            assert_eq!(cases.scalars, [4, 4, 6, 4, 6, 4], "scalar arms below floor");
+            assert_eq!(cases.keys, [2; 6], "primary-key scalar arms below floor");
+            assert_eq!(
+                cases.order_by_direction, [[1; 6]; 2],
+                "order scalar arms below floor in either direction"
+            );
+        }
+        println!(
+            "generated {fields} field changes, scalar arms {:?}",
+            cases.scalars
+        );
+    }
 }
 
 #[test]
@@ -95,7 +112,7 @@ fn seeded_receipt_omits_tied_key() {
 
 #[test]
 fn seeded_generated_floors() {
-    let error = generate::schedule(Missing::Batch)
+    let error = generate::schedule(Seed::RefuseBatches)
         .observed
         .floors()
         .unwrap_err();
@@ -103,28 +120,26 @@ fn seeded_generated_floors() {
         .iter()
         .any(|line| line == "accepted batches below floor 1"));
     println!("{}", error[0]);
-    for kind in drive::EditKind::ALL {
-        let errors = generate::schedule(Missing::Edits(kind))
-            .observed
-            .floors()
-            .unwrap_err();
-        assert_eq!(errors, [format!("{kind:?} receipt edits below floor 1")]);
-        println!("{}", errors[0]);
-    }
-    for kind in drive::EdgeKind::ALL {
-        let errors = generate::schedule(Missing::Edges(kind))
-            .observed
-            .floors()
-            .unwrap_err();
-        assert_eq!(
-            errors,
-            [
-                format!("low {kind:?} edges below floor 1"),
-                format!("high {kind:?} edges below floor 1")
-            ]
-        );
-        println!("{}", errors.join(", "));
-    }
+
+    let errors = generate::schedule(Seed::NeverMove)
+        .observed
+        .floors()
+        .unwrap_err();
+    assert_eq!(errors, ["Move receipt edits below floor 1"]);
+    println!("{}", errors[0]);
+
+    let errors = generate::schedule(Seed::NoHoleEdges)
+        .observed
+        .floors()
+        .unwrap_err();
+    assert_eq!(
+        errors,
+        [
+            "low Hole edges below floor 1",
+            "high Hole edges below floor 1"
+        ]
+    );
+    println!("{}", errors.join(", "));
 }
 
 #[test]
@@ -145,4 +160,13 @@ fn window_matches_candidate_pages() {
 #[test]
 fn window_matches_candidate_run() {
     panic!("error: collection window and anchors await slice 7");
+}
+
+#[test]
+fn move_observations_include_the_associated_body_update() {
+    let observed = generate::schedule(Seed::SkipBodyEdit).observed;
+    assert!(
+        observed.edits[drive::EditKind::Update as usize] > 0,
+        "the move's actual body update was discarded by the tally"
+    );
 }

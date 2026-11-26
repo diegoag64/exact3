@@ -172,3 +172,10 @@ pub fn intersects(collection: &Collection<'_>, a: &Span, b: &Span) -> bool {
         && cut_cmp(collection, &a.lo, &b.hi).is_lt()
         && cut_cmp(collection, &b.lo, &a.hi).is_lt()
 }
+
+pub fn validate_key(collection: &Collection<'_>, key: &[Value]) -> Result<(), Refusal> {
+    if !projection(collection, key, collection.primary.iter().copied()) {
+        return Err(Refusal::WrongKey);
+    }
+    crate::price::primary_bytes(key).map(drop)
+}

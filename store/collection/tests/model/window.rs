@@ -57,6 +57,8 @@ impl Reference<'_> {
             Edge {
                 state: if covered {
                     EdgeState::Loading
+                } else if self.seed_no_hole {
+                    EdgeState::Loaded
                 } else {
                     EdgeState::Hole
                 },
@@ -107,9 +109,15 @@ impl Reference<'_> {
             .sum::<usize>();
         for (used, limit) in [(visible, ROW_CAP), (bytes, BYTE_CAP)] {
             if used > limit {
-                return Err(Refusal::OversizeDemand(Size {
-                    actual: used as u64,
-                    limit: limit as u64,
+                let (before, after) =
+                    view.largest_visible(first, center, last, *velocity_rows_per_second >= 0.0);
+                return Err(Refusal::OversizeDemand(DemandSize {
+                    size: Size {
+                        actual: used as u64,
+                        limit: limit as u64,
+                    },
+                    before,
+                    after,
                 }));
             }
         }
@@ -263,6 +271,39 @@ impl View<'_> {
             return Ok(Ok(index - 1));
         }
         Ok(Err(None))
+    }
+
+    fn largest_visible(
+        &self,
+        first: usize,
+        center: usize,
+        last: usize,
+        forward: bool,
+    ) -> (u32, u32) {
+        let mut right = last;
+        let mut bytes = 4 + self.sorted[center..=right]
+            .iter()
+            .map(|row| presented_bytes(row))
+            .sum::<usize>();
+        let mut best = (0, 0);
+        let score = |(before, after)| (before + after, if forward { after } else { before });
+        for left in (first..=center).rev() {
+            if left != center {
+                bytes += presented_bytes(self.sorted[left]);
+            }
+            while right > center && (right - left + 1 > ROW_CAP || bytes > BYTE_CAP) {
+                bytes -= presented_bytes(self.sorted[right]);
+                right -= 1;
+            }
+            if right - left + 1 > ROW_CAP || bytes > BYTE_CAP {
+                break;
+            }
+            let pair = ((center - left) as u32, (right - center) as u32);
+            if score(pair) > score(best) {
+                best = pair;
+            }
+        }
+        best
     }
 
     fn continues(&self, index: usize, forward: bool) -> bool {

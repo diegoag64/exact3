@@ -28,7 +28,13 @@ pub struct Delta {
     pub edit: DeltaEdit,
 }
 
-choice! { DeltaEdit { 0 Put(Row), 1 Remove(Key), 2 Replace(Page), 3 Mark(Mark) } }
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeltaEdit {
+    Put(Row),
+    Remove(Key),
+    Replace(Page),
+    Mark(Mark),
+}
 record! { Page { ticket: Ticket, served_position: Option<Vec<u8>>, rows: Vec<Row> } }
 record! { Mark { span: Span, coverage: Coverage } }
 choice! { Coverage { 0 Hole, 1 Loaded } }
@@ -60,12 +66,27 @@ record! {
         before: u32, after: u32, velocity_rows_per_second: f64,
     }
 }
-record! { Counts { inserted: u32, edited: u32, moved: u32, identical: u32, absent: u32 } }
+record! {
+    #[derive(Default)]
+    Counts {
+        inserted: u32,
+        edited: u32,
+        moved: u32,
+        identical: u32,
+        absent: u32,
+        removed: u32,
+    }
+}
 record! { Ack { seq: u64, durability: Durability, counts: Counts } }
 choice! { ApplyReply { 0 Accepted(Ack), 1 Repeated(u64), 2 Refused(Refusal) } }
 record! {
     /// An oversize refusal reports bytes or rows in the unit of the named limit.
     Size { actual: u64, limit: u64 }
+}
+
+record! {
+    /// Largest visible request within the row and byte caps, with its limiting size.
+    DemandSize { size: Size, before: u32, after: u32 }
 }
 
 choice! {
@@ -74,7 +95,7 @@ choice! {
         6 WrongSpan, 7 WrongPage, 8 StaleTicket, 9 StatePrecondition, 10 OversizeBatch(Size),
         11 Aborted, 12 Unposted, 13 LostAuthority, 14 Full, 15 Busy, 16 IncompatibleStore,
         17 DamagedStore, 18 Exhausted, 19 LostReply, 20 HostFailure, 21 SchemaChanged,
-        22 OversizeDemand(Size), 23 LeaseExists, 24 AwaitingMarks, 25 AwaitingPages,
+        22 OversizeDemand(DemandSize), 23 LeaseExists, 24 AwaitingMarks, 25 AwaitingPages,
     }
 }
 
@@ -148,18 +169,72 @@ impl Wire for Row {
     }
 }
 
+const PUT: u8 = 0;
+const REMOVE: u8 = 1;
+const REPLACE: u8 = 2;
+const MARK: u8 = 3;
+
+impl DeltaEdit {
+    fn read_payload(opcode: u8, input: &mut &[u8]) -> Result<Self, Invalid> {
+        match opcode {
+            PUT => Ok(Self::Put(Row::read(input)?)),
+            REMOVE => Ok(Self::Remove(Key::read(input)?)),
+            REPLACE => Ok(Self::Replace(Page::read(input)?)),
+            MARK => Ok(Self::Mark(Mark::read(input)?)),
+            _ => Err(Invalid::Tag),
+        }
+    }
+
+    fn write_payload(
+        &self,
+        out: &mut Vec<u8>,
+        collection: Option<CollectionId>,
+    ) -> Result<(), Invalid> {
+        fn write(
+            out: &mut Vec<u8>,
+            opcode: u8,
+            collection: Option<CollectionId>,
+            payload: &impl Wire,
+        ) -> Result<(), Invalid> {
+            opcode.write(out)?;
+            if let Some(collection) = collection {
+                collection.write(out)?;
+                frame(out, |out| payload.write(out))
+            } else {
+                payload.write(out)
+            }
+        }
+
+        match self {
+            Self::Put(row) => write(out, PUT, collection, row),
+            Self::Remove(key) => write(out, REMOVE, collection, key),
+            Self::Replace(page) => write(out, REPLACE, collection, page),
+            Self::Mark(mark) => write(out, MARK, collection, mark),
+        }
+    }
+}
+
+impl Wire for DeltaEdit {
+    fn write(&self, out: &mut Vec<u8>) -> Result<(), Invalid> {
+        self.write_payload(out, None)
+    }
+
+    fn read(input: &mut &[u8]) -> Result<Self, Invalid> {
+        let opcode = u8::read(input)?;
+        Self::read_payload(opcode, input)
+    }
+}
+
 impl Wire for Delta {
     fn write(&self, out: &mut Vec<u8>) -> Result<(), Invalid> {
-        self.edit.write_tagged(out, |out, payload| {
-            self.collection.write(out)?;
-            frame(out, payload)
-        })
+        self.edit.write_payload(out, Some(self.collection))
     }
+
     fn read(input: &mut &[u8]) -> Result<Self, Invalid> {
-        let tag = u8::read(input)?;
+        let opcode = u8::read(input)?;
         let collection = u32::read(input)?;
         let mut payload = framed(input)?;
-        let edit = DeltaEdit::read_tag(tag, &mut payload)?;
+        let edit = DeltaEdit::read_payload(opcode, &mut payload)?;
         finish(payload)?;
         Ok(Self { collection, edit })
     }

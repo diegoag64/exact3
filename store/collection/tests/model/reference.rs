@@ -1,4 +1,7 @@
-use crate::order::*;
+use crate::{
+    order::*,
+    price::{self, Charge},
+};
 use exact_collection_api::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,6 +10,7 @@ pub struct Rows {
     pub live: BTreeMap<LogicalKey, (Presented, u64)>,
     pub intervals: Vec<Span>,
     removed: BTreeMap<LogicalKey, u64>,
+    detached: BTreeMap<LogicalKey, Position>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -21,13 +25,14 @@ pub enum Commit {
     Accept,
     Abort,
     Busy,
-    LoseReply,
+    LoseReply { installed: bool },
     HostFailure { installed: bool },
 }
 
 pub struct Reference<'a> {
     pub schema: &'a Descriptor<'a>,
     pub grant: u64,
+    pub seed_no_hole: bool,
     pub state: State,
     nonce: u64,
     frozen: Option<Batch>,
@@ -56,6 +61,7 @@ impl<'a> Reference<'a> {
         Self {
             schema,
             grant,
+            seed_no_hole: false,
             state: State {
                 heads,
                 collections,
@@ -89,9 +95,7 @@ impl<'a> Reference<'a> {
 
     pub fn lookup(&self, id: CollectionId, key: Key) -> Result<Option<&Presented>, Refusal> {
         let collection = self.collection(id)?;
-        if !projection(collection, &key, collection.primary.iter().copied()) {
-            return Err(Refusal::WrongKey);
-        }
+        validate_key(collection, &key)?;
         Ok(self.state.collections[&id]
             .live
             .get(&LogicalKey(key))
@@ -149,9 +153,6 @@ impl<'a> Reference<'a> {
             return Err(Refusal::LostAuthority);
         }
         let resume = self.resume(batch.source)?;
-        if resume.head == u64::MAX && batch.seq == 0 {
-            return Err(Refusal::Exhausted);
-        }
         if batch.seq <= resume.head {
             return Ok(ApplyReply::Repeated(resume.head));
         }
@@ -167,13 +168,8 @@ impl<'a> Reference<'a> {
             SourceState::Advance(_) => return Err(Refusal::StatePrecondition),
         };
         let mut state = self.state.clone();
-        let mut counts = Counts {
-            inserted: 0,
-            edited: 0,
-            moved: 0,
-            identical: 0,
-            absent: 0,
-        };
+        let mut counts = Counts::default();
+        let mut charge = Charge::new(&batch.state);
         let mut holes = Vec::new();
         for Delta { collection, edit } in &batch.deltas {
             if self.source(*collection)? != batch.source {
@@ -184,14 +180,22 @@ impl<'a> Reference<'a> {
             match edit {
                 DeltaEdit::Put(row) => {
                     let row = attach(c, row.clone())?;
-                    put(rows, row, next, &mut counts);
+                    put(rows, row, next, &mut counts, &mut charge)?;
                 }
                 DeltaEdit::Remove(key) => {
-                    if !projection(c, key, c.primary.iter().copied()) {
-                        return Err(Refusal::WrongKey);
-                    }
+                    validate_key(c, key)?;
                     let key = LogicalKey(key.clone());
-                    if rows.live.remove(&key).is_none() {
+                    let old = rows.live.remove(&key);
+                    let detached = rows.detached.remove(&key);
+                    charge.remove(
+                        &key.0,
+                        old.as_ref()
+                            .map(|(row, _)| &row.at.position)
+                            .or(detached.as_ref()),
+                    )?;
+                    if old.is_some() {
+                        counts.removed += 1;
+                    } else {
                         counts.absent += 1;
                     }
                     if state.tickets.values().any(|t| t.collection == *collection) {
@@ -206,7 +210,7 @@ impl<'a> Reference<'a> {
                     if state.tickets.get(&t.nonce) != Some(t) || t.grant != self.grant {
                         return Err(Refusal::StaleTicket);
                     }
-                    replace(c, rows, page, &mut counts)?;
+                    replace(c, rows, page, &mut counts, &mut charge)?;
                     state.tickets.retain(|_, peer| {
                         peer.collection != *collection || !intersects(c, &t.span, &peer.span)
                     });
@@ -215,6 +219,7 @@ impl<'a> Reference<'a> {
                     if !valid_span(c, span) {
                         return Err(Refusal::WrongSpan);
                     }
+                    charge.coverage(c, &rows.intervals, span, coverage.clone())?;
                     match coverage {
                         Coverage::Loaded => {
                             load(c, rows, span, true);
@@ -232,13 +237,17 @@ impl<'a> Reference<'a> {
             }
             prune(&mut state);
         }
+        charge.finish()?;
         for (c, span) in holes {
-            state
-                .collections
-                .get_mut(&c.id)
-                .unwrap()
-                .live
-                .retain(|_, (row, _)| !contains(c, span, &row.at.position));
+            let rows = state.collections.get_mut(&c.id).unwrap();
+            rows.live.retain(|key, (row, _)| {
+                if contains(c, span, &row.at.position) {
+                    rows.detached.insert(key.clone(), row.at.position.clone());
+                    false
+                } else {
+                    true
+                }
+            });
         }
         state
             .heads
@@ -254,17 +263,17 @@ impl<'a> Reference<'a> {
             }
             Commit::Abort => Err(Refusal::Aborted),
             Commit::Busy => Err(Refusal::Busy),
-            Commit::LoseReply | Commit::HostFailure { .. } => {
+            Commit::LoseReply { .. } | Commit::HostFailure { .. } => {
                 if matches!(
                     commit,
-                    Commit::LoseReply | Commit::HostFailure { installed: true }
+                    Commit::LoseReply { installed: true } | Commit::HostFailure { installed: true }
                 ) {
                     self.state = state;
                 }
                 self.state.tickets.clear();
                 prune(&mut self.state);
                 self.frozen = Some(batch);
-                Err(if matches!(commit, Commit::LoseReply) {
+                Err(if matches!(commit, Commit::LoseReply { .. }) {
                     Refusal::LostReply
                 } else {
                     Refusal::HostFailure
@@ -274,14 +283,30 @@ impl<'a> Reference<'a> {
     }
 }
 
-fn put(rows: &mut Rows, row: Presented, seq: u64, counts: &mut Counts) {
+fn put(
+    rows: &mut Rows,
+    row: Presented,
+    seq: u64,
+    counts: &mut Counts,
+    charge: &mut Charge,
+) -> Result<(), Refusal> {
     let key = LogicalKey(row.at.identity.key.clone());
+    let detached = rows.detached.remove(&key);
+    let old = rows
+        .live
+        .get(&key)
+        .map(|(row, _)| (&row.at.position, false));
+    charge.put(
+        &row,
+        old.or_else(|| detached.as_ref().map(|pos| (pos, true))),
+    )?;
     match rows.live.insert(key, (row.clone(), seq)) {
         None => counts.inserted += 1,
         Some((old, _)) if old.at.position != row.at.position => counts.moved += 1,
         Some((old, _)) if old.row != row.row => counts.edited += 1,
         Some(_) => counts.identical += 1,
     }
+    Ok(())
 }
 
 fn stamp(rows: &mut Rows, key: LogicalKey, seq: u64) {
@@ -307,6 +332,7 @@ fn replace(
     rows: &mut Rows,
     page: &Page,
     counts: &mut Counts,
+    charge: &mut Charge,
 ) -> Result<(), Refusal> {
     let Page {
         ticket,
@@ -318,6 +344,7 @@ fn replace(
     for row in served {
         let row = attach(c, row.clone())?;
         let key = LogicalKey(row.at.identity.key.clone());
+        price::primary_bytes(&key.0)?;
         if !contains(c, &ticket.span, &row.at.position) || !supplied.insert(key.clone()) {
             return Err(Refusal::WrongPage);
         }
@@ -329,7 +356,7 @@ fn replace(
         {
             continue;
         }
-        put(rows, row, capture, counts);
+        put(rows, row, capture, counts, charge)?;
     }
     let omitted: Vec<_> = rows
         .live
@@ -342,9 +369,12 @@ fn replace(
         .map(|(key, _)| key.clone())
         .collect();
     for key in omitted {
-        rows.live.remove(&key);
+        let (old, _) = rows.live.remove(&key).expect("omitted live row");
+        charge.remove(&key.0, Some(&old.at.position))?;
+        counts.removed += 1;
         stamp(rows, key, capture);
     }
+    charge.coverage(c, &rows.intervals, &ticket.span, Coverage::Loaded)?;
     load(c, rows, &ticket.span, true);
     Ok(())
 }

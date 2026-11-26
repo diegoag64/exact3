@@ -12,7 +12,7 @@ use std::{path::Path, time::Instant};
 fn prepared() -> Engine<'static, FaultStore<Counted<exact_store_memory::Memory>>> {
     let directories = Directories::default();
     let store = directories.open(Path::new("point-work"), 1).unwrap();
-    Engine::new(&SCHEMA, FaultStore::new(Counted::new(store)))
+    Engine::new(&SCHEMA, FaultStore::new(Counted::new(store))).unwrap()
 }
 
 fn spend(before: Counts, after: Counts) -> (usize, usize, usize, usize, usize) {
@@ -129,7 +129,8 @@ fn check_work(n: u32, fault: Fault) -> Result<(), &'static str> {
             edited: 0,
             moved: 1,
             identical: 1,
-            absent: 1
+            absent: 1,
+            removed: 1,
         }
     );
     let ((), idle) = measure(&mut engine, n, "rest", |engine| engine.maintain().unwrap());
@@ -190,7 +191,7 @@ fn native_maintenance(fault: Fault, explicit_idle: bool) -> Result<(), &'static 
     use exact_store_sqlite::SqliteDirectory;
     let dir = tempfile::tempdir().unwrap();
     let sqlite = SqliteDirectory::open_exclusive(dir.path(), 1).unwrap();
-    let mut engine = Engine::new(&SCHEMA, FaultStore::new(Counted::new(sqlite)));
+    let mut engine = Engine::new(&SCHEMA, FaultStore::new(Counted::new(sqlite))).unwrap();
     let mut row = fixture::message("crossing", 0.0);
     row.fields[4] = port::Value::Text("x".repeat(2 * 1024 * 1024));
     let crossing = fixture::batch(1, [fixture::delta(port::DeltaEdit::Put(row))]);

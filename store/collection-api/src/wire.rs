@@ -50,25 +50,18 @@ macro_rules! choice {
         pub enum $name { $($variant $(($ty))?),* }
         impl Wire for $name {
             fn write(&self, out: &mut Vec<u8>) -> Result<(), Invalid> {
-                self.write_tagged(out, |out, payload| payload(out))
-            }
-            fn read(input: &mut &[u8]) -> Result<Self, Invalid> {
-                Self::read_tag(u8::read(input)?, input)
-            }
-        }
-        impl $name {
-            fn write_tagged(&self, out: &mut Vec<u8>, write: impl FnOnce(&mut Vec<u8>, &dyn Fn(&mut Vec<u8>) -> Result<(), Invalid>) -> Result<(), Invalid>) -> Result<(), Invalid> {
-                match self { $(choice!(@pattern value $variant $($ty)?) => {
-                    out.push($tag);
-                    write(out, &|_out| {
-                        $(choice!(@value value $ty).write(_out)?;)?
+                match self {
+                    $(choice!(@pattern value $variant $($ty)?) => {
+                        out.push($tag);
+                        $(choice!(@value value $ty).write(out)?;)?
                         Ok(())
-                    })
-                }),* }
+                    }),*
+                }
             }
-            fn read_tag(tag: u8, _input: &mut &[u8]) -> Result<Self, Invalid> {
-                match tag {
-                    $($tag => Ok(Self::$variant $( (<$ty>::read(_input)?) )?),)*
+
+            fn read(input: &mut &[u8]) -> Result<Self, Invalid> {
+                match u8::read(input)? {
+                    $($tag => Ok(Self::$variant $( (<$ty>::read(input)?) )?),)*
                     _ => Err(Invalid::Tag),
                 }
             }
@@ -127,7 +120,12 @@ impl Wire for f64 {
         canonical(*self)?.to_bits().write(out)
     }
     fn read(input: &mut &[u8]) -> Result<Self, Invalid> {
-        canonical(Self::from_bits(u64::read(input)?))
+        let number = Self::from_bits(u64::read(input)?);
+        require(
+            canonical(number)?.to_bits() == number.to_bits(),
+            Invalid::Number,
+        )?;
+        Ok(number)
     }
 }
 
