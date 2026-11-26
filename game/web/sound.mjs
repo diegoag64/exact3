@@ -36,13 +36,20 @@ export async function mixer(context, module, sounds, hz, held, sentence) {
   return { node, port: channel.port2 };
 }
 
-export async function page(request, listen, held) {
-  const [module, { sounds, hz }] = await Promise.all([WebAssembly.compileStreaming(fetch(new URL('./mixer.wasm', import.meta.url))), request('sound', { value: { sounds: true } })]);
+/** The page's sound, returned at once. Its mixer module and the game's sounds are fetched at once; its context is made
+ * after the page's next animation frame, at once while hidden, or when the page hides first, since making one can hold
+ * the page's thread a fifth of a second; closing first makes none. A gesture is the gate's (`host.mjs`), heard from the
+ * start: one made before the context exists opens the output once it does. `ready` resolves to this once the context's
+ * output is linked to the worker, or it was closed before. */
+export function page(request, listen, held, gate) {
   const refusals = [], openings = [], sentence = sentences();
-  let context, node, reported, gestured = false, suspended = false, closed = false;
+  let module, sounds, hz, context, node, linked, told, reported, begin, gestured = gate.gestured, suspended = false, closed = false;
   const send = value => request('sound', { value }, value.port ? [value.port] : []);
+  const loaded = Promise.all([WebAssembly.compileStreaming(fetch(new URL('./mixer.wasm', import.meta.url))), request('sound', { value: { sounds: true } })])
+    .then(([compiled, read]) => { module = compiled; ({ sounds, hz } = read); });
   // The output runs after a gesture, while the page shows and the session is not suspended; nothing else runs or stops it.
   const apply = async () => {
+    if (!node) return;
     const run = gestured && !document.hidden && !suspended && !closed;
     node.port.postMessage({ hidden: !run });
     if (closed) return context.close();
@@ -53,28 +60,41 @@ export async function page(request, listen, held) {
     const opening = { baseLatency: context.baseLatency, outputLatency: context.outputLatency, sampleRate: context.sampleRate }, now = reported = context;
     openings.push(opening); setTimeout(() => { opening.outputLatency = now.outputLatency; }, 200);
   };
+  // The worker opens the output once a gesture was made and a context linked, once a context: with the context's port
+  // when the gesture came first, so no tick between the two is taken from a linked output that is not open.
+  const tell = async port => {
+    const opening = gestured && linked && told !== linked;
+    if (opening) told = linked;
+    if (port || opening) await send({ ...port && { port }, ...opening && { open: linked.sampleRate } });
+    await apply();
+  };
   // A context that the browser closes is opened again, with the sounds it holds; once gestured, each
   // opening begins the stream's history, whether or not the page shows.
   const open = async () => {
     const opened = context = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
     if (opened.state === 'running') await opened.suspend();
-    let port; ({ node, port } = await mixer(opened, module, sounds, hz, held, sentence));
-    node.onrefused = text => { refusals.push(text); console.error(text); };
+    const made = await mixer(opened, module, sounds, hz, held, sentence);
+    if (closed) return opened.close();
+    node = made.node; node.onrefused = text => { refusals.push(text); console.error(text); };
     opened.onstatechange = () => { if (opened.state === 'closed' && !closed) open(); };
-    await send({ port });
-    if (gestured) await send({ open: opened.sampleRate });
-    await apply();
+    linked = opened; await tell(made.port);
   };
-  await open();
-  const gesture = async () => { if (!gestured) { gestured = true; await send({ open: context.sampleRate }); await apply(); } };
-  for (const name of ['pointerdown', 'keydown']) listen(window, name, gesture);
+  const shown = new Promise(go => {
+    if (document.hidden) return go();
+    const frame = requestAnimationFrame(() => go());
+    begin = () => { cancelAnimationFrame(frame); go(); };
+  });
+  gate.wake = () => { if (!gestured) { gestured = true; tell(); } };
+  listen(document, 'visibilitychange', () => { if (document.hidden) begin?.(); });
   listen(document, 'visibilitychange', apply);
-  listen(navigator.mediaDevices ?? window, 'devicechange', () => openings.push({ baseLatency: context.baseLatency, outputLatency: context.outputLatency, device: true }));
-  return {
-    refusals, openings, send, mixer: (on, held) => mixer(on, module, sounds, hz, held, sentence),
+  listen(navigator.mediaDevices ?? window, 'devicechange', () => context && openings.push({ baseLatency: context.baseLatency, outputLatency: context.outputLatency, device: true }));
+  const controller = {
+    refusals, openings, send, mixer: (on, held) => loaded.then(() => mixer(on, module, sounds, hz, held, sentence)),
     get context() { return context; }, get node() { return node; },
-    clock: value => node.port.postMessage({ held: value }),
+    clock: value => { held = value; node?.port.postMessage({ held: value }); },
     suspend: value => { suspended = value; return apply(); },
-    close: () => { closed = true; return apply(); },
+    close: () => { closed = true; begin?.(); return apply(); },
   };
+  controller.ready = Promise.all([loaded, shown]).then(() => closed || open()).then(() => controller);
+  return controller;
 }

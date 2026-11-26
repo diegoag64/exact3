@@ -57,12 +57,28 @@ export const expectations = {
   'sound-suspend': /owner: .*a suspended session's output renders nothing/,
   'sound-close': /owner: .*(closing the game closes its context|timed out)/,
   'sound-hidden-open': /owner: .*an opening while hidden begins its history/,
+  'sound-gesture-early': /early: .*timed out/,
+  'sound-take-closed': /early: .*a cue raised before the context existed is kept for it, not dropped/,
+  'sound-close-waits': /close: .*close did not resolve within 10 s/,
+  'sound-close-import': /close-held-(arrives|fails): .*close did not resolve within 10 s/,
+  'sound-close-unguarded': /close-held-arrives: .*arrives after closing starts nothing/,
+  'sound-console-unheard': /sound-console: .*said once, with its fix/,
+  'sound-import-unheard': /sound-refused: .*said once, with its fix/,
+  'sound-activation-unread': /activated: .*timed out/,
+  'sound-gate-kept': /early: .*the gate, once served, holds no listener/,
   'sound-unhooked': { build: /registers sound \(exact_game_audio::list\(\)\) and its wasm exports no sound hook/ },
   'sound-rollback': { build: /a delivery holds what a check build alone may: sound_hold/ },
   'delivery-linked': { build: /drift makes no reader and its wasm links the delivery queue/ },
   'cap-unwritten': { check: LANTERN, reason: /nightly steer\.hz_zero/ },
   'hook-drops-payload': { check: LANTERN, reason: /stable lantern\.moths_range/ },
   'drop-barrier-case': /unknown message/,
+  // A page's start (game/web/tests/start.mjs): the host takes any early worker, or leaves a failed start's running; the head
+  // is written before a base, or its worker kept when no `open` took it.
+  'early-any': /elsewhere: /,
+  'start-kept': /(broken|absent): .*a start that failed/,
+  'early-before-base': /base: /,
+  'early-unended': /idle: .*a worker no open took ends as the page is hidden/,
+  'head-pattern': /authored: .*opens/,
   'rename-advance-field': /invalid tick count/,
   // A page's description seeded: the first key of its table does nothing, or its start drops an argument; or no frame reaches its canvas.
   'key-does-nothing': { check: BELFRY, reason: /Belfry after ten seconds of its script differs from its pins/ },
@@ -90,9 +106,12 @@ if (import.meta.main) {
   for (const [seed, expected] of Object.entries(expectations).filter(([seed]) => !only.length || only.includes(seed))) {
     const child = Bun.spawn(['bun', expected.check ?? 'game/web/check.mjs', '--seed', seed], { stdout: 'pipe', stderr: 'pipe' });
     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-    const failure = (out + '\n' + err).split('\n').filter(s => s.startsWith('{"status":"FAIL"')).map(s => JSON.parse(s)).at(-1);
+    // The check's failure is the record with a reason that is not its cleanup's; its cleanup, read apart, must have passed.
+    const records = (out + '\n' + err).split('\n').filter(s => s.startsWith('{"status":')).map(s => JSON.parse(s));
+    const failure = records.find(r => r.status === 'FAIL' && r.reason && !('cleanup' in r)), cleanup = records.filter(r => 'cleanup' in r);
     assert.equal(code, 1, `${seed} must fail`);
-    assert(failure?.reason && refusedAsExpected(expected, failure.reason, out + '\n' + err), `${seed} failed outside its acceptance: ${failure?.reason}`);
+    assert(failure && refusedAsExpected(expected, failure.reason, out + '\n' + err), `${seed} failed outside its acceptance: ${failure?.reason}`);
+    assert(cleanup.every(r => r.cleanup === 'PASS'), `${seed}'s check did not clean up: ${JSON.stringify(cleanup)}`);
     results.push({ seed, status: 'REFUSED', reason: failure.reason.split('\n')[0] });
     console.log(JSON.stringify(results.at(-1)));
   }

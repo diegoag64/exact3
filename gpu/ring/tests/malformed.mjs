@@ -61,7 +61,7 @@ async function entry(mode,seed='',steady=false) {
   };seedSession();
   let calls=0,partialCases=0;const restores=[];
   for(const [proto,names] of [[GPUQueue.prototype,['writeBuffer','writeTexture','submit']],
-    [GPUDevice.prototype,['pushErrorScope','popErrorScope','createCommandEncoder','createBuffer','createTexture','createSampler','createShaderModule','createBindGroupLayout','createBindGroup','createPipelineLayout','createRenderPipeline']],
+    [GPUDevice.prototype,['pushErrorScope','popErrorScope','createCommandEncoder','createBuffer','createTexture','createSampler','createShaderModule','createBindGroupLayout','createBindGroup','createPipelineLayout','createRenderPipeline','createRenderPipelineAsync']],
     [GPUTexture.prototype,['createView']],[GPUCommandEncoder.prototype,['beginRenderPass','finish','copyTextureToBuffer','copyTextureToTexture']],
     [GPURenderPassEncoder.prototype,['setPipeline','setBindGroup','setVertexBuffer','setIndexBuffer','setViewport','setScissorRect','draw','drawIndexed','drawIndirect','drawIndexedIndirect','end']]])for(const name of names){const f=proto[name];proto[name]=function(...args){calls++;return f.apply(this,args);};restores.push(()=>proto[name]=f);}
   try {

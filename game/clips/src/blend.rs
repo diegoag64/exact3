@@ -25,12 +25,16 @@ impl Fading {
         self.elapsed >= self.ticks
     }
 
+    /// A step holds the run faded from until the fade is done, by its counts: the
+    /// fraction of two counts past 2^24 can round to one before it is.
     fn weights_at(&self, phase: f32) -> [f32; 2] {
-        let t = match self.done() {
+        let to = match self.done() {
             true => 1.0,
-            false => ((self.elapsed as f32 + phase) / self.ticks as f32).min(1.0),
+            false if self.ease == Curve::Step => 0.0,
+            false => self
+                .ease
+                .ease(((self.elapsed as f32 + phase) / self.ticks as f32).min(1.0)),
         };
-        let to = self.ease.ease(t);
         [1.0 - to, to]
     }
 

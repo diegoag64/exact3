@@ -33,7 +33,7 @@ impl Mix {
                     FromCam::Fixed(cam) => (cam, false),
                 };
                 let b = shots[to];
-                let cam = blend_camera(a_cam, b.camera, curve, el as f32 / dur as f32, short);
+                let cam = blend_camera(a_cam, b.camera, curve, (el, dur), short);
                 Shot::new(cam, a_cut || b.cut, true)
             }
         }
@@ -125,6 +125,18 @@ impl Director {
     }
 
     seeded_fn!();
+
+    /// Sets a running blend's count of elapsed ticks, so a check reaches the end of
+    /// a long blend without stepping through it.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn elapse_to(&mut self, elapsed: u32) {
+        self.h.pull(&mut self.m);
+        if let Some(Mix::Blend(from, to, _, duration, curve)) = self.m.mix {
+            self.m.mix = Some(Mix::Blend(from, to, elapsed, duration, curve));
+        }
+        self.h.push(&self.m);
+    }
 
     fn step_inner(&mut self, w: &Read, at: &RigTick) -> Shot {
         let fb = || self.rigs[0].step(w, at).camera;

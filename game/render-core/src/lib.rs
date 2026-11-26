@@ -55,6 +55,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod faults;
 mod frame;
 mod gpu;
 mod layers;

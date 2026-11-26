@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { uploadChecks } from './session-uploads.mjs';
 import { testSource } from './access.mjs';
 import { encodeFrame } from './frame-codec.mjs';
 import { decodeReplies } from '../../web/shared/replies.mjs';
@@ -7,6 +8,12 @@ import { decodeReplies } from '../../web/shared/replies.mjs';
 globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 };
 let source = await readFile(new URL('../ring.mjs', import.meta.url), 'utf8');
 const seeds = {
+  optionalScopes: ['this.#raw.popErrorScope().then(checked,()=>checked(true));', 'this.#track(this.#raw.popErrorScope().then(checked,()=>checked(true)));'],
+  uploadLoss: ['this.#tasks.clear();this.#available.length=0;', ''],
+  uploadScopeRefusal: ['this.#tasks.add(promise);', 'if(!work)this.#tasks.add(promise);'],
+  remapLate: ['slot.buffer.mapAsync(2).then(slot.ready,slot.failed);', 'this.#track(slot.buffer.mapAsync(2).then(slot.ready,slot.failed));'],
+  heldUploads: ['if(this.#held)buffer.unmap();', 'if(false)buffer.unmap();'],
+  submissionReaders: ['if(work)work.readers++;', 'if(work){work.readers=0;this.#recycle(work);}'],
   privacy: ['#staged', 'staged'],
   publish: ['      if(work.resume)work.resume(work.frame.bytes,work.id,work);', '      for(const [kind,entries] of work.objects)for(const [index,entry] of entries)this.#insert(this.#objects,kind,index,entry);\n      if(work.resume)work.resume(work.frame.bytes,work.id,work);'],
   surfaces: ['if(this.#staged||this.#waiting.length)throw', 'if(false)throw'],
@@ -19,6 +26,15 @@ const seeds = {
   transientMapping: ['usage:textureUsage(d.usage,globalThis.GPUTextureUsage)', 'usage:textureUsage(d.usage,globalThis.GPUTextureUsage)&~32', 'transient'],
   abandon: ['abandon();throw e;', 'throw e;', 'publish'],
   appliedWrites: ['work.written=(work.written??0)+bytes.length', 'work.written=0', 'publish'],
+  // A reaction to the device's loss a call; a drain that waits on queued frames; a frame that does not wait for its
+  // pipelines; a pipeline published as it is made; a pipeline refused as its device is lost refused as its descriptor.
+  subscriptions: ['for(const p of [this.#staged?.checked,...this.#tasks])', 'for(const p of [this.#staged?.checked,...this.#tasks,this.#loss])'],
+  queued: ['||!this.#staged&&!this.#tasks.size', ''],
+  pipelineJoin: ['scopes.push(value.then(made=>', '(value.then(made=>', 'pipelines'],
+  pipelinePublish: ['entry.value=made;return null;', "entry.value=made;this.#insert(this.#objects,'RenderPipeline',c.handle.index,entry);this.#reply(0n,{name:'PipelineReady',handle:{index:c.handle.index,generation:entry.generation}});return null;", 'pipelines'],
+  pipelineLoss: ['e=>answered().then(', 'e=>Promise.resolve().then(', 'pipelines'],
+  // A rejected pipeline's wait a reaction to the loss each time.
+  rejections: ['e=>answered().then(', 'e=>Promise.race([raw.lost,raw.queue.onSubmittedWorkDone()]).then('],
 };
 if (process.argv.includes('--seeds')) {
   const refusals = [];
@@ -42,19 +58,23 @@ await writeFile(new URL('session-release.mjs', built), source.replaceAll("from '
 const { RingDevice: ReleaseDevice } = await import(new URL('session-release.mjs', built).href);
 const { RingDevice, testAccess } = await import(new URL('session-test.mjs', built).href);
 const deferred = () => { let resolve; const promise = new Promise(r => resolve = r); return { promise, resolve }; };
-function gpu() {
-  const loss = deferred(), objects = [], calls = [], state = { live: 1, ends: 0, submits: 0, writes: 0 };
+// The device's loss, counting each reaction added to it, or to what derives from it, while it is pending.
+const counting = state => class extends Promise { then(...a) { state.reactions++; return super.then(...a); } };
+// `notice: 'task'` gives a destroyed device's loss a task later, as a browser does; a pipeline answers when the check says.
+function gpu({ notice = 'now' } = {}) {
+  const loss = deferred(), objects = [], calls = [], pipelines = [], state = { live: 1, ends: 0, submits: 0, writes: 0, reactions: 0, set: [] };
   const raw = {
-    lost: loss.promise, limits: { maxTextureDimension2D: 8192, maxBufferSize: 1e7 }, features: new Set(),
-    destroy() { if (state.live) { state.live = 0; loss.resolve(); } },
+    lost: new (counting(state))(resolve => loss.promise.then(resolve)), limits: { maxTextureDimension2D: 8192, maxBufferSize: 1e7 }, features: new Set(),
+    destroy() { if (state.live) { state.live = 0; if (notice === 'task') setTimeout(loss.resolve); else loss.resolve(); } },
     pushErrorScope() {}, popErrorScope: async () => null,
     createBuffer: desc => object(desc), createTexture: desc => object(desc),
     createShaderModule: desc => object(desc), createPipelineLayout: desc => object(desc), createRenderPipeline: desc => object(desc),
-    createCommandEncoder() { return { beginRenderPass() { return { draw(n) { if (n < 0) throw TypeError('draw count'); }, setPipeline() {}, end() { state.ends++; } }; }, finish() { return {}; } }; },
-    queue: { writeBuffer() { state.writes++; }, submit() { state.submits++; } },
+    createRenderPipelineAsync(desc) { const made = object(desc); return new Promise((resolve, reject) => pipelines.push({ made, resolve: () => resolve(made), reject })); },
+    createCommandEncoder() { return { beginRenderPass() { return { draw(n) { if (n < 0) throw TypeError('draw count'); }, setPipeline(p) { state.set.push(p); }, end() { state.ends++; } }; }, finish() { return {}; } }; },
+    queue: { writeBuffer() { state.writes++; }, submit() { state.submits++; }, onSubmittedWorkDone: () => new Promise(resolve => setTimeout(resolve)) },
   };
-  function object(desc) { const o = { desc, destroyed: false, destroy() { this.destroyed = true; }, createView() { return {}; } }; objects.push(o); calls.push(desc); return o; }
-  return { raw, objects, calls, state };
+  function object(desc) { const o = { desc, size: desc.size, destroyed: false, destroy() { this.destroyed = true; }, createView() { return {}; } }; objects.push(o); calls.push(desc); return o; }
+  return { raw, objects, calls, pipelines, state };
 }
 const handle = index => ({ index, generation: 1 });
 const texture = { name: 'CreateTexture', handle: handle(1), desc: { size: { width: 4, height: 4 }, format: { name: 'Rgba8Unorm' }, usage: 8, samples: { name: 'One' } } };
@@ -64,13 +84,105 @@ function token(d, commands, bytes = new Uint8Array()) {
   const t = Object.freeze({}); testAccess(d).encoded.set(t, { bytes: encodeFrame({ commands, bytes }), arenaLength: bytes.length, staging: commands.some(c => c.name.startsWith('Create')) }); return t;
 }
 async function drain(d) { const out = []; for (let i = 0; i < 30; i++) { await Promise.resolve(); out.push(...decodeReplies(d.poll())); if (!d.pending()) return out; } throw Error('drain did not rest'); }
+// The worker's drain: poll, and while work is pending await `settled()`; a drain that does not rest is refused.
+async function settle(d) {
+  const out = [];
+  for (let turns = 0; d.pending(); turns++) {
+    if (turns > 64) throw Error('drain did not rest');
+    out.push(...decodeReplies(d.poll())); if (d.pending()) await d.settled();
+  }
+  return out;
+}
+const turns = async (n = 16) => { for (let i = 0; i < n; i++) await Promise.resolve(); };
+// A frame that makes a shader, a layout and two pipelines; one that draws with the first, which waits for it.
+const shading = encodeFrame({ commands: [
+  { name: 'CreateShaderModule', handle: handle(10), source: { offset: 0, length: 6 }, requires: 0 },
+  { name: 'CreatePipelineLayout', handle: handle(11), groups: [] },
+  ...[12, 13].map(index => ({ name: 'CreateRenderPipeline', handle: handle(index), desc: { layout: handle(11), shader: handle(10), vertex_entry: { offset: 7, length: 1 }, fragment_entry: null,
+    vertices: [], targets: [], depth: null, topology: { name: 'TriangleList' }, strip_index: null, samples: { name: 'One' }, cull: { name: 'None' }, front: { name: 'Ccw' } } })),
+], bytes: new TextEncoder().encode('shader v') });
+const drawing = encodeFrame({ commands: [texture, view, begin, { name: 'SetPipeline', handle: handle(12) }, { name: 'Draw', vertices: { start: 0, end: 3 }, instances: { start: 0, end: 1 } }, { name: 'EndRenderPass' }], bytes: new Uint8Array() });
+const named = (replies, id) => replies.filter(r => r.submission === id).map(r => r.body.name);
+const reasons = replies => replies.map(r => r.body.reason ?? r.body.refusal?.reason ?? '');
 const canvas = () => ({ width: 4, height: 4, getContext: () => ({ configure() {}, unconfigure() {} }) });
 const checks = {
+  ...uploadChecks({ RingDevice, testAccess }),
   async privacy() {
     const g = gpu(), d = new ReleaseDevice(g.raw);
-    const allowed = ['constructor', 'encode_fixture', 'submit_encoded', 'submit_bytes', 'submit', 'generation', 'adapter', 'lost', 'pending', 'poll', 'attach', 'resize', 'detach', 'recover', 'hold', 'free'].sort();
+    const allowed = ['constructor', 'encode_fixture', 'submit_encoded', 'submit_bytes', 'submit', 'generation', 'adapter', 'lost', 'pending', 'settled', 'poll', 'attach', 'resize', 'detach', 'recover', 'hold', 'free'].sort();
     assert.deepEqual([...Reflect.ownKeys(d), ...Reflect.ownKeys(Object.getPrototypeOf(d))].sort(), allowed, 'session public surface');
     assert(!/testAccess|mutate_encoded/.test(source), 'release has no test access'); d.free();
+  },
+  // A steady page's drains add nothing that outlives them to the device's loss.
+  async subscriptions() {
+    const read = async frames => {
+      const g = gpu(), d = new RingDevice(g.raw);
+      for (let i = 1; i <= frames; i++) { d.submit_encoded(BigInt(i), token(d, [])); await settle(d); }
+      const outstanding = { reactions: g.state.reactions, waiters: testAccess(d).waiters?.size ?? 0 }; d.free(); return outstanding;
+    };
+    const [small, large] = [await read(64), await read(512)];
+    assert.deepEqual(large, small, `the loss's subscriptions after 512 drained frames are those after 64: ${JSON.stringify({ small, large })}`);
+    assert(small.reactions <= 2 && small.waiters === 0, `a steady page keeps one loss handler: ${JSON.stringify(small)}`);
+  },
+  // A pipeline refused on a live device waits for the queue's answer through the device's one loss handler, and nothing of
+  // the wait outlives it, however many attempts are refused.
+  async rejections() {
+    const read = async attempts => {
+      const g = gpu(), d = new RingDevice(g.raw);
+      for (let i = 1; i <= attempts; i++) {
+        d.submit_bytes(BigInt(i), shading); await turns();
+        for (const p of g.pipelines.splice(0)) p.reject(Error('entry point absent'));
+        assert.deepEqual(named(await settle(d), BigInt(i)), ['Refused'], 'each attempt is refused');
+      }
+      const outstanding = { reactions: g.state.reactions, waiters: testAccess(d).waiters.size }; d.free(); return outstanding;
+    };
+    const [small, large] = [await read(64), await read(512)];
+    assert.deepEqual(large, small, `the loss's subscriptions after 512 refused pipeline attempts are those after 64: ${JSON.stringify({ small, large })}`);
+    assert(small.reactions <= 2 && small.waiters === 0, `refused pipelines keep one loss handler: ${JSON.stringify(small)}`);
+  },
+  // Work only queued (nothing staged, no task tracked, no loss) is what the next poll starts: `settled` resolves at once.
+  async queued() {
+    const g = gpu(), d = new RingDevice(g.raw);
+    d.submit_encoded(1n, token(d, [])); await settle(d);
+    testAccess(d).waiting.push({ id: 2n, bytes: encodeFrame({ commands: [], bytes: new Uint8Array() }), encoded: null, objects: new Map(), readers: 0 });
+    const first = await Promise.race([d.settled().then(() => 'settled'), turns().then(() => 'waiting')]);
+    assert.equal(first, 'settled', 'settled resolves at once when frames only wait');
+    assert.deepEqual(named(await settle(d), 2n), ['Committed'], 'and the drain then commits the waiting frame'); d.free();
+  },
+  // A pipeline compiles beside its frame: nothing of the frame, or of a frame that waits on it, is written or published
+  // before every pipeline answers; a refusal unpublishes the frame and frees its handles; a loss is a loss.
+  async pipelines() {
+    const opened = (options) => { const g = gpu(options), d = new RingDevice(g.raw); d.submit_bytes(1n, shading); d.submit_bytes(2n, drawing); return { g, d }; };
+    let { g, d } = opened();
+    await turns(); assert.equal(g.pipelines.length, 2, 'both pipelines are asked for at once');
+    assert.deepEqual(decodeReplies(d.poll()), [], 'nothing replies while the pipelines compile, the error scopes answered');
+    g.pipelines[0].resolve(); await turns();
+    assert.deepEqual(decodeReplies(d.poll()), [], 'one pipeline made publishes nothing while the other compiles');
+    assert.deepEqual([g.state.set.length, g.state.ends, g.state.writes, g.state.submits], [0, 0, 0, 0], 'the frame that draws with it waits');
+    g.pipelines[1].resolve(); let replies = await settle(d);
+    assert.deepEqual(named(replies, 1n), ['PipelineReady', 'PipelineReady', 'Committed'], 'the pipelines are published with their frame');
+    assert(named(replies, 2n).includes('Committed'), 'and the frame that waited draws');
+    assert.equal(g.state.set[0], g.pipelines[0].made, 'with the pipeline made'); d.free();
+    // Refused on a live device: the frame is refused at the pipeline, nothing of it published, and its handles taken again.
+    ({ g, d } = opened()); await turns();
+    g.pipelines[0].resolve(); g.pipelines[1].reject(Error('entry point absent')); replies = await settle(d);
+    const refused = replies.find(r => r.submission === 1n);
+    assert.equal(refused?.body.name, 'Refused', 'a refused pipeline refuses its frame');
+    assert.equal(refused.body.refusal.command_index, 3); assert.match(refused.body.refusal.reason, /^WebGPU validation: entry point absent; fix: /);
+    assert(!named(replies, 1n).includes('PipelineReady') && !named(replies, 2n).includes('Committed') && g.state.set.length === 0, 'nothing of it is published or drawn');
+    assert(g.pipelines[0].made.destroyed, 'the pipeline made beside it is destroyed');
+    d.submit_bytes(3n, shading); await turns(); g.pipelines[2].resolve(); g.pipelines[3].resolve();
+    assert.deepEqual(named(await settle(d), 3n), ['PipelineReady', 'PipelineReady', 'Committed'], 'its handles are taken again'); d.free();
+    // Refused as the device is lost, before the device's notice: the loss, not a refusal of the descriptor.
+    ({ g, d } = opened({ notice: 'task' })); await turns();
+    g.raw.destroy(); g.pipelines[0].reject(Error('device lost')); g.pipelines[1].reject(Error('device lost')); replies = await settle(d);
+    assert(named(replies, 0n).includes('DeviceLost'), 'the loss is replied');
+    assert(!reasons(replies).some(r => /WebGPU validation/.test(r)), `a pipeline refused as its device is lost is the loss: ${reasons(replies).join(' | ')}`);
+    assert(reasons(replies.filter(r => r.submission === 1n)).every(r => /device lost before commit/.test(r)), 'its frame is refused as lost'); d.free();
+    // Made after the loss: nothing published.
+    ({ g, d } = opened()); await turns();
+    g.raw.destroy(); g.pipelines[0].resolve(); g.pipelines[1].resolve(); replies = await settle(d);
+    assert(named(replies, 0n).includes('DeviceLost') && !replies.some(r => ['PipelineReady', 'Committed'].includes(r.body.name)), 'a pipeline made after its device was lost publishes nothing'); d.free();
   },
   async publish() {
     const g = gpu(), d = new RingDevice(g.raw);

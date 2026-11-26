@@ -1,7 +1,7 @@
 //! One retained snapshot per layer; only differing chunks rebuild atlas records.
 use crate::Layer;
 use exact_game_2d::{Atlas, Blend, Order, Sprite, Sprites};
-use exact_game_core::{data::OrderedMap, math::Vec2, Owner};
+use exact_game_core::{data::OrderedMap, math::Vec2, Owner, ViewId};
 use exact_game_render_core::{
     Changes, Pass, Producer, Records, Registrar, Reported, Role, Seen, ViewMath,
 };
@@ -14,7 +14,11 @@ macro_rules! sync_layers {
     ($s:expr, $changes:ident, $out:ident, $look:ty, $tile:ident => $sprite:expr $(, $tiles:path)?) => {
         for (owner, layer) in $changes.of::<$look>() {
             $(let layer = layer.map($tiles);)?
-            let before = $s.layers.remove(owner);
+            let scope = $out.view();
+            #[cfg(debug_assertions)]
+            let scope = if $s.unscoped { None } else { scope };
+            let key = (scope, owner.clone());
+            let before = $s.layers.remove(&key);
             let Some(layer) = layer else {
                 if let Some(before) = before {
                     for base in before.slots.values() {
@@ -63,13 +67,43 @@ macro_rules! sync_layers {
                 look: layer.clone(),
                 slots: exact_game_core::data::OrderedMap::new(),
                 next: 0,
+                free: Vec::new(),
             });
+            #[cfg(debug_assertions)]
+            let recycle = !$s.retain_slots;
+            #[cfg(not(debug_assertions))]
+            let recycle = true;
+            if recycle {
+                for key in &changed {
+                    if layer.cells.chunks.get(key).is_some() {
+                        continue;
+                    }
+                    if let Some(base) = cache.slots.remove(key) {
+                        #[cfg(debug_assertions)]
+                        $s.work.set($s.work.get() + 1);
+                        for part in base..base + 64 {
+                            if let Some(payload) = $out.record(owner, part).and_then(|r| r.payload) {
+                                $s.reports.0.borrow_mut().remove(&payload);
+                            }
+                            $s.sprites
+                                .sprite_part($out, owner, part, None, exact_game_core::math::Vec2::ZERO, 0.0, 0);
+                        }
+                        cache.free.push(base);
+                    }
+                }
+            }
             for key in changed {
+                if recycle && layer.cells.chunks.get(&key).is_none() {
+                    continue;
+                }
                 let base = match cache.slots.get(&key) {
                     Some(base) => *base,
                     None => {
-                        let base = cache.next;
-                        cache.next = base.checked_add(64).expect("E0406");
+                        let base = cache.free.pop().unwrap_or_else(|| {
+                            let base = cache.next;
+                            cache.next = base.checked_add(64).expect("E0406");
+                            base
+                        });
                         cache.slots.insert(key, base);
                         base
                     }
@@ -118,7 +152,7 @@ macro_rules! sync_layers {
                 }
             }
             cache.look = layer.clone();
-            $s.layers.insert(owner.clone(), cache);
+            $s.layers.insert(key, cache);
         }
         };
 }
@@ -150,6 +184,7 @@ pub(crate) struct Cached {
     pub(crate) look: TileLayer,
     pub(crate) slots: OrderedMap<[i32; 2], u32>,
     pub(crate) next: u32,
+    pub(crate) free: Vec<u32>,
 }
 /// Draws changed chunks through the 2D atlas producer. An unused game links none of it.
 /// Retained association between drawn payloads and chunk coordinates.
@@ -160,13 +195,17 @@ type Chunks =
 pub struct Tiles {
     pub(crate) sprites: Sprites,
     pub(crate) reports: ReportIndex,
-    pub(crate) layers: OrderedMap<Owner, Cached>,
+    pub(crate) layers: OrderedMap<(Option<ViewId>, Owner), Cached>,
     #[cfg(debug_assertions)]
     pub(crate) work: std::rc::Rc<std::cell::Cell<u64>>,
     #[cfg(debug_assertions)]
     pub(crate) rebuild_all: bool,
     #[cfg(debug_assertions)]
     pub(crate) forget_removed: bool,
+    #[cfg(debug_assertions)]
+    pub(crate) unscoped: bool,
+    #[cfg(debug_assertions)]
+    pub(crate) retain_slots: bool,
     #[cfg(debug_assertions)]
     pub(crate) ignore_alpha: bool,
     #[cfg(debug_assertions)]
@@ -184,6 +223,10 @@ impl Tiles {
             rebuild_all: false,
             #[cfg(debug_assertions)]
             forget_removed: false,
+            #[cfg(debug_assertions)]
+            unscoped: false,
+            #[cfg(debug_assertions)]
+            retain_slots: false,
             #[cfg(debug_assertions)]
             ignore_alpha: false,
             #[cfg(debug_assertions)]
@@ -206,6 +249,14 @@ impl Tiles {
     #[cfg(debug_assertions)]
     pub fn seed_layer_depth(&mut self, seed: exact_game_2d::LayerDepthSeed) {
         self.sprites.seed_layer_depth(seed);
+    }
+    #[cfg(debug_assertions)]
+    pub fn seed_unscoped(&mut self) {
+        self.unscoped = true;
+    }
+    #[cfg(debug_assertions)]
+    pub fn seed_retain_slots(&mut self) {
+        self.retain_slots = true;
     }
     pub fn report_index(&self) -> ReportIndex {
         self.reports.clone()

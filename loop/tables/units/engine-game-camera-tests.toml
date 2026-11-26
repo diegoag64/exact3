@@ -1,7 +1,7 @@
 check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-camera"
-measured_ms = 402
-budget_ms = 900
-readings_ms = [402, 366, 383, 373, 389]
+measured_ms = 579
+budget_ms = 1200
+readings_ms = [579, 442, 358, 348, 310]
 
 gate = true
 

@@ -1,7 +1,7 @@
 import { parseAst } from 'rolldown/parseAst';
 // Mutations replace release operations in the check copy, never production hooks.
 export function instrument(host, worker, seed, html = '') {
-  host = host.replace('// Test control seam.', "sound: () => sound, rollback: value => request('rollback', { value }), stall: n => request('stall', { n }), ran: () => request('ran'), input: kind => request('input', { kind }), armResume: () => request('armResume'), firstResumed: async () => { for (;;) { const s = await request('stats'); if (s.firstResumed) return s.firstResumed; await new Promise(r => setTimeout(r, 5)); } }, stats: () => request('stats'), lose: () => request('lose'), measure: () => request('measure'), rate: () => request('rate'), wakeTick: () => request('wakeTick'), growNext: () => request('growNext'), resizeTest: (width, height, ratio) => request('resize', { facts: { width, height, ratio } }), rawInput: bytes => request('rawInput', { bytes }),");
+  host = host.replace('// Test control seam.', "sound: () => sound && sound.then(s => s.ready), rollback: value => request('rollback', { value }), stall: n => request('stall', { n }), ran: () => request('ran'), input: kind => request('input', { kind }), armResume: () => request('armResume'), firstResumed: async () => { for (;;) { const s = await request('stats'); if (s.firstResumed) return s.firstResumed; await new Promise(r => setTimeout(r, 5)); } }, stats: () => request('stats'), lose: () => request('lose'), measure: () => request('measure'), rate: () => request('rate'), wakeTick: () => request('wakeTick'), growNext: () => request('growNext'), resizeTest: (width, height, ratio) => request('resize', { facts: { width, height, ratio } }), rawInput: bytes => request('rawInput', { bytes }),");
   if (html) html = html.replace('allowFallback: query.has(\'allow-fallback\'),', 'wasm: query.get(\'wasm\') ?? \'\', table: query.get(\'table\') ?? \'\', rawArgs: query.get(\'raw-args\') ?? \'\', allowFallback: query.has(\'allow-fallback\'),');
   worker = worker.replaceAll("'./ring/", "'../ring/").replace("'./fixture.wasm'", "options.wasm ? './' + options.wasm : '../fixture.wasm'");
   const args = /const args = (encode\(\{.*?\}, argumentsShape\));/;
@@ -129,8 +129,16 @@ const nativeAdvance = advance;
   replace('heard?.take(); };', 'heard?.take(); counts.ran.push([Number(wasm.next_tick(pointer)), performance.timeOrigin + performance.now()]); if (counts.ran.length > 3000) counts.ran.shift(); };');
   // The page's sound glue stands behind the build's `SOUND`, here set: a seed removes the whole statement.
   const hostSwap = (from, to) => { if (!from.test(host)) throw Error(`seed source missing: ${seed}`); host = host.replace(from, to); };
-  if (seed === 'sound-suspend') hostSwap(/\w+ && sound\?\.then\(s => s\.suspend\(value\)\); /, '');
-  if (seed === 'sound-close') hostSwap(/\w+ && await sound\?\.then\(s => s\.close\(\)\); /, '');
+  if (seed === 'sound-suspend') hostSwap(/\w+ && sound\?\.then\(s => s\?\.suspend\(value\)\); /, '');
+  if (seed === 'sound-close') hostSwap(/\w+ && await gate\.heard\?\.close\(\); /, '');
+  // Closing waits for sound's module; a module that arrives after closing starts sound; one that does not load is not said;
+  // the page's activation before `open` is not read; the gate's listeners outlive its gesture.
+  if (seed === 'sound-close-import') hostSwap(/close: async \(\) => \{ /, 'close: async () => { await sound; ');
+  if (seed === 'sound-close-unguarded') hostSwap(/gate\.closed \? null : /, '');
+  if (seed === 'sound-console-unheard') hostSwap(/options\.onError \?\? console\.error/, 'options.onError ?? (() => {})');
+  if (seed === 'sound-import-unheard') hostSwap(/gate\.closed \|\| \(options\.onError \?\? console\.error\)\(/, 'gate.closed || console.debug(');
+  if (seed === 'sound-activation-unread') hostSwap(/gestured: !!navigator\.userActivation\?\.hasBeenActive/, 'gestured: false');
+  if (seed === 'sound-gate-kept') hostSwap(/served\.abort\(\), /, '');
   // The messages the instrumented host and worker add to the page's protocol.
   const messages = { stall: { id: 'integer', n: 'integer' }, ran: { id: 'integer' }, rollback: { id: 'integer', value: 'any' }, stats: { id: 'integer' }, lose: { id: 'integer' }, measure: { id: 'integer' }, rate: { id: 'integer' }, wakeTick: { id: 'integer' }, growNext: { id: 'integer' }, armResume: { id: 'integer' }, rawInput: { id: 'integer', bytes: 'bytes' } };
   return { host, worker, html, messages };
@@ -154,7 +162,11 @@ export function soundSeed(name, source, seed) {
   if (seed === 'sound-refusal' && name === 'worklet.mjs') return swap('if (code === 0 || this.told) return;', 'return;');
   if (seed === 'sound-swap' && name === 'worklet.mjs') return swap('left[i] = f[i]; right[i] = f[n + i];', 'left[i] = f[n + i]; right[i] = f[i];');
   if (seed === 'sound-offset' && name === 'worklet.mjs') return swap('left[i] = f[i]; right[i] = f[n + i];', 'const j = i ? i - 1 : 0; left[i] = f[j]; right[i] = f[n + j];');
-  if (seed === 'sound-hidden-open' && name === 'sound.mjs') return swap('if (gestured) await send({ open: opened.sampleRate });', 'if (gestured && !document.hidden) await send({ open: opened.sampleRate });');
+  if (seed === 'sound-hidden-open' && name === 'sound.mjs') return swap('const opening = gestured && linked && told !== linked;', 'const opening = gestured && !document.hidden && linked && told !== linked;');
+  // A gesture made before the page's sound exists is lost; a cue taken while no output is linked is dropped; closing waits for the context.
+  if (seed === 'sound-gesture-early' && name === 'sound.mjs') return swap('gestured = gate.gestured,', 'gestured = false,');
+  if (seed === 'sound-take-closed' && name === 'sound-worker.mjs') return swap('    if (!port) return;\n', '    if (!port) { wasm.sound_take(sound, session); return; }\n');
+  if (seed === 'sound-close-waits' && name === 'sound.mjs') return swap('close: () => { closed = true; begin?.(); return apply(); },', 'close: async () => { await controller.ready; closed = true; return apply(); },');
   if (seed === 'sound-reopen' && name === 'sound.mjs') return swap("if (opened.state === 'closed' && !closed) open();", '');
   return source;
 }
@@ -196,5 +208,9 @@ export function pageSeed(game, seed) {
 export function deliverySeed(sources, seed) {
   if (seed === 'drop-barrier-case') sources['./worker.mjs'] = sources['./worker.mjs'].replace("case 'barrier': return;", '');
   if (seed === 'rename-advance-field') sources['./worker.mjs'] = sources['./worker.mjs'].replaceAll('data.n', 'data.steps');
-  return ['drop-barrier-case', 'rename-advance-field'].includes(seed);
+  // A host that takes any early worker, or that leaves the worker of a start that failed running (`tests/start.mjs`).
+  const host = (from, to) => { if (!sources['./host.mjs'].includes(from)) throw Error(`seed source missing: ${seed}`); sources['./host.mjs'] = sources['./host.mjs'].replace(from, to); };
+  if (seed === 'early-any') host('if (worker?.url !== url) {', 'if (!worker) {');
+  if (seed === 'start-kept') host('abort.abort(); worker.terminate(); throw error;', 'throw error;');
+  return ['drop-barrier-case', 'rename-advance-field', 'early-any', 'start-kept'].includes(seed);
 }

@@ -3,7 +3,7 @@
 
 use crate::math::{
     basis, check_finite, check_ge0, check_lens, check_quat, clamp_f32, hold_if_empty,
-    look_rotation, ndc_box, pose, project_ndc, safe_lens, smooth_vec3,
+    look_rotation, middle, ndc_box, pose, project_ndc, safe_lens, smooth_vec3,
 };
 use crate::{is_fault, rig_impl, seeded_fn, Hook, RigTick, Shot};
 use exact_game_core::{Camera, Entity, Lens, Read, Size, WorldPose};
@@ -41,7 +41,7 @@ impl Bounds {
             r.y.abs() * hw + u.y.abs() * hh
         };
         let ax = |v: f32, lo: f32, hi: f32, e: f32| match hi - lo <= 2.0 * e {
-            true => 0.5 * (lo + hi),
+            true => middle(lo, hi),
             false => clamp_f32(v, lo + e, hi - e),
         };
         p.x = ax(p.x, self.min.x, self.max.x, ex);
@@ -80,6 +80,11 @@ struct Motion {
 ///
 /// With `look_ahead > 0`, velocity first decays to zero in
 /// `ceil(look_ahead_hl * log2(|v0| / 1e-5))` ticks before `focus` finishes settling.
+///
+/// Where a tick's step is below a float's resolution at the camera's coordinates
+/// (a long half-life far from the origin), the camera moves at that resolution, one
+/// representable step a tick toward its goal, and so settles later than this; it never
+/// jumps to its goal from outside `eps`.
 pub struct Follow {
     target: Entity,
     lens: Lens,
@@ -266,6 +271,11 @@ impl Follow {
             let lead_c = self.clamp(target + self.m.vel * self.look_ahead.0 + extra, at);
             let goal = lead_c - extra;
             let n = smooth_vec3(cur, goal, self.half_life, 1e-4);
+            #[cfg(debug_assertions)]
+            let n = match is_fault!(self, SnapBelowResolution) {
+                true if crate::math::stalls(cur, goal, self.half_life) => goal,
+                _ => n,
+            };
             let vel_on = self.look_ahead.0 > 0.0 && self.m.vel != Vec3::ZERO;
             if n == goal && !vel_on {
                 self.m.tracking = false;

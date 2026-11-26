@@ -2,12 +2,16 @@
 //! with a margin, under orthographic or perspective projection.
 
 use crate::math::{
-    basis, check_ge0, check_lens, check_pos, check_quat, clamp_f32, hold_if_empty, ndc_box, pose,
-    project_ndc, smooth_f32, smooth_vec3,
+    basis, check_finite, check_ge0, check_lens, check_pos, check_quat, clamp_f32, hold_if_empty,
+    middle, ndc_box, pose, project_ndc, smooth_f32, smooth_vec3,
 };
 use crate::{is_fault, rig_impl, seeded_fn, Hook, RigTick, Shot};
 use exact_game_core::{Camera, Lens, Read, Size, Stored, WorldPose};
 use exact_game_math::{tan, Quat, Vec3};
+
+/// What a frame refuses whose camera a float cannot hold: its points are too far
+/// out for the fit's sums.
+const TOO_FAR: &str = "the camera framing these points (frame points nearer the origin)";
 
 fn collect<C: Stored>(w: &Read, out: &mut Vec<Vec3>) -> u64 {
     out.clear();
@@ -49,6 +53,11 @@ struct Motion {
 /// - Orthographic: at tick `max(N_focus, N_height)` using the same formula on focus
 ///   distance `D_f` (`eps_f = max(1e-4, |want_f| * 1e-4)`) and height delta `D_h`
 ///   (`eps_h = max(1e-4, |want_h| * 1e-4)`).
+///
+/// Where a tick's step is below a float's resolution at the camera's coordinates
+/// (a long half-life far from the origin), the camera moves at that resolution, one
+/// representable step a tick toward its goal, and so settles later than this; it never
+/// jumps to its goal from outside `eps`.
 #[derive(Clone)]
 pub struct Frame {
     lens: Lens,
@@ -168,8 +177,9 @@ impl Frame {
         let need_h =
             ((ext[0][1] - ext[0][0]) / (hx * asp)).max((ext[1][1] - ext[1][0]) / hy) * (1.0 + 1e-4);
         let want_h = clamp_f32(need_h, self.limits.0, self.limits.1);
-        let mid = |i: usize| 0.5 * (ext[i][0] + ext[i][1]);
+        let mid = |i: usize| middle(ext[i][0], ext[i][1]);
         let want_f = r * mid(0) + u * mid(1) + b * mid(2);
+        check_finite(&[want_f.x, want_f.y, want_f.z], TOO_FAR);
         let h = self
             .m
             .height
@@ -224,7 +234,7 @@ impl Frame {
         let cb_min = ((m[0] - m[1]) / (ax1 - ax0))
             .max((m[2] - m[3]) / (ay1 - ay0))
             .max(b1 + near);
-        let b_mid = 0.5 * (b0 + b1);
+        let b_mid = middle(b0, b1);
         let pad = (cb_min - b0).max(1.0) * 1e-4;
         let dist = clamp_f32(cb_min + pad - b_mid, self.limits.0, self.limits.1);
         let cb = if is_fault!(self, FrameBreaksLimit) {
@@ -232,9 +242,10 @@ impl Frame {
         } else {
             b_mid + dist
         };
-        let cr = 0.5 * ((m[0] - ax1 * cb) + (m[1] - ax0 * cb));
-        let cu = 0.5 * ((m[2] - ay1 * cb) + (m[3] - ay0 * cb));
+        let cr = middle(m[0] - ax1 * cb, m[1] - ax0 * cb);
+        let cu = middle(m[2] - ay1 * cb, m[3] - ay0 * cb);
         let (want, hl) = (r * cr + u * cu + b * cb, self.half_life);
+        check_finite(&[want.x, want.y, want.z], TOO_FAR);
         let pos = self
             .m
             .focus

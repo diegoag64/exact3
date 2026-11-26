@@ -39,6 +39,10 @@ impl Tiles {
             #[cfg(debug_assertions)]
             forget_removed: false,
             #[cfg(debug_assertions)]
+            unscoped: false,
+            #[cfg(debug_assertions)]
+            retain_slots: false,
+            #[cfg(debug_assertions)]
             ignore_alpha: false,
             #[cfg(debug_assertions)]
             ignore_blend: false,

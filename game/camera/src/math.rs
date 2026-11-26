@@ -17,15 +17,15 @@ pub fn safe_rect(s: Size, i: Insets) -> Rect {
     }
 }
 
-/// Right-handed camera rotation looking along `direction` with world `up`.
-/// Refuses zero, non-finite, or parallel vectors.
+/// Right-handed camera rotation looking along `direction` with world `up`, each of
+/// any finite length. Refuses zero, non-finite, or parallel vectors.
 pub fn look_rotation(d: Vec3, up: Vec3) -> Quat {
     check_finite(&[d.x, d.y, d.z, up.x, up.y, up.z], "look_rotation");
-    let back = (-d).normalize_or_zero();
+    let back = tame(-d).normalize_or_zero();
     if back.length_squared() <= 0.0 {
         crate::refusal::zero_dir();
     }
-    let right = up.cross(back).normalize_or_zero();
+    let right = tame(tame(up).cross(back)).normalize_or_zero();
     if right.length_squared() <= 0.0 {
         crate::refusal::parallel_up();
     }
@@ -33,6 +33,28 @@ pub fn look_rotation(d: Vec3, up: Vec3) -> Quat {
 }
 
 pub(crate) use exact_game_core::data::refusal::clamp_f32;
+
+/// A finite vector as it is when its squared length is a normal finite `f32`, and
+/// otherwise over its largest component: the same direction, at a length a square
+/// holds. Zero stays zero.
+fn tame(v: Vec3) -> Vec3 {
+    let squared = v.length_squared();
+    let largest = v.x.abs().max(v.y.abs()).max(v.z.abs());
+    match (squared.is_finite() && squared >= f32::MIN_POSITIVE) || largest == 0.0 {
+        true => v,
+        false => v / largest,
+    }
+}
+
+/// The middle of two finite numbers, finite: `0.5 * (a + b)`, and the sum of
+/// their halves where that sum overflows.
+pub(crate) fn middle(a: f32, b: f32) -> f32 {
+    let sum = a + b;
+    match sum.is_finite() {
+        true => 0.5 * sum,
+        false => 0.5 * a + 0.5 * b,
+    }
+}
 
 pub(crate) fn pose(translation: Vec3, rotation: Quat) -> Pose {
     Pose {
@@ -66,6 +88,20 @@ pub(crate) fn check_pos(v: f32, what: &'static str) {
 
 pub(crate) fn check_quat(q: Quat, what: &'static str) -> Quat {
     check_finite(&[q.x, q.y, q.z, q.w], what);
+    // A length a square cannot hold is brought near one first, as `tame` does.
+    let squared = q.dot(q);
+    let largest = [q.y, q.z, q.w]
+        .iter()
+        .fold(q.x.abs(), |m, c| m.max(c.abs()));
+    let q = match (squared.is_finite() && squared >= f32::MIN_POSITIVE) || largest == 0.0 {
+        true => q,
+        false => Quat {
+            x: q.x / largest,
+            y: q.y / largest,
+            z: q.z / largest,
+            w: q.w / largest,
+        },
+    };
     if q.length() <= 0.0 {
         crate::refusal::zero_quat(what);
     }
@@ -131,55 +167,117 @@ pub(crate) fn project_ndc(cam: &Camera, s: Size, world: Vec3) -> Option<Vec2> {
     }
 }
 
+/// The fraction of the way a half-life of `hl` ticks moves in one, `1 − 0.5^(1/hl)`.
+/// Past 64 ticks the power rounds away its digits (all of them past about 2.4e7
+/// ticks, where nothing would move), so there it is the series of `1 − e^−x` at
+/// `x = ln 2/hl`, below 0.011, to an `f32`'s precision.
 fn alpha(hl: f32) -> f32 {
-    1.0 - powf(0.5, 1.0 / hl)
+    if hl <= 64.0 {
+        return 1.0 - powf(0.5, 1.0 / hl);
+    }
+    let x = core::f32::consts::LN_2 / hl;
+    x * (1.0 - x * (0.5 - x * (1.0 / 6.0 - x / 24.0)))
 }
 
 pub(crate) fn smooth_f32(cur: f32, tgt: f32, hl: f32, snap: f32) -> f32 {
     smooth_vec3(Vec3::new(cur, 0.0, 0.0), Vec3::new(tgt, 0.0, 0.0), hl, snap).x
 }
 
+/// The next float from `cur` toward `tgt`, or `cur` where it is `tgt`.
+fn onward(cur: f32, tgt: f32) -> f32 {
+    match (tgt > cur, tgt < cur) {
+        (true, _) => cur.next_up(),
+        (_, true) => cur.next_down(),
+        _ => cur,
+    }
+}
+
+/// `cur` a tick of half-life `hl` toward `tgt`, and `tgt` once within
+/// `max(snap, |tgt|·1e-4)` of it. Where the tick's step rounds to no movement
+/// outside that, each component moves to the next float toward its target: below a
+/// float's resolution the value moves at that resolution a tick, never past its
+/// target, and never jumps to it.
 pub(crate) fn smooth_vec3(cur: Vec3, tgt: Vec3, hl: f32, snap: f32) -> Vec3 {
     if cur == tgt || hl <= 0.0 {
         return tgt;
     }
     let e = snap.max(tgt.length() * 1e-4);
     let next = cur + (tgt - cur) * alpha(hl);
-    let done = (tgt - cur).length_squared() <= e * e || (tgt - next).length_squared() <= e * e;
-    if done || next == cur {
-        tgt
-    } else {
-        next
+    if (tgt - cur).length_squared() <= e * e || (tgt - next).length_squared() <= e * e {
+        return tgt;
+    }
+    match next == cur {
+        true => Vec3::new(
+            onward(cur.x, tgt.x),
+            onward(cur.y, tgt.y),
+            onward(cur.z, tgt.z),
+        ),
+        false => next,
     }
 }
 
-pub(crate) fn smooth_angle(cur: f32, tgt: f32, hl: f32, snap: f32) -> f32 {
+/// Whether a tick's step from `cur` toward `tgt` rounds to no movement: where the
+/// seeded snap jumps to its target.
+#[cfg(debug_assertions)]
+pub(crate) fn stalls(cur: Vec3, tgt: Vec3, hl: f32) -> bool {
+    hl > 0.0 && cur + (tgt - cur) * alpha(hl) == cur
+}
+
+/// `a` as the angle in (−π, π] a whole number of turns from it.
+fn wrap(a: f32) -> f32 {
+    let (pi, tau) = (core::f32::consts::PI, core::f32::consts::TAU);
+    let r = a - floor((a + pi) / tau) * tau;
+    r + if r <= -pi { tau } else { 0.0 }
+}
+
+/// An angle a tick of half-life `hl` along the shorter way to `tgt`, as
+/// [`smooth_vec3`] moves a value: `tgt` within `snap`, and the next float that way
+/// where the step rounds to none. Where that float lies past the nearer turn of
+/// `tgt` (the spacing of floats at `cur` is wider than what is left of the way), the
+/// angle cannot come closer and is `tgt`, a whole number of turns away and the same
+/// direction: it rests there, where stepping on would pass it each tick for ever.
+/// `past` is the seed that steps on.
+pub(crate) fn smooth_angle(cur: f32, tgt: f32, hl: f32, snap: f32, past: bool) -> f32 {
     if cur == tgt || hl <= 0.0 {
         return tgt;
     }
-    let (pi, tau) = (core::f32::consts::PI, core::f32::consts::TAU);
-    let wrap = |a: f32| {
-        let r = a - floor((a + pi) / tau) * tau;
-        r + if r <= -pi { tau } else { 0.0 }
-    };
     let d = wrap(tgt - cur);
     let next = cur + d * alpha(hl);
-    if d.abs() <= snap || wrap(tgt - next).abs() <= snap || next == cur {
+    if d.abs() <= snap || wrap(tgt - next).abs() <= snap {
         return tgt;
     }
-    next
+    let next = match (next == cur, d > 0.0) {
+        (true, true) => cur.next_up(),
+        (true, false) => cur.next_down(),
+        (false, _) => next,
+    };
+    let left = wrap(tgt - next);
+    match !past && (left.abs() <= snap || (left > 0.0) != (d > 0.0)) {
+        true => tgt,
+        false => next,
+    }
 }
 
-pub(crate) fn blend_camera(a: Camera, b: Camera, curve: Curve, t: f32, short_arc: bool) -> Camera {
+/// The camera `elapsed` ticks into a blend of `duration` from `a` to `b`, before its
+/// end (`elapsed < duration`): a step holds `a` until then, by the counts, which an
+/// `f32` fraction past 2^24 would round to one first.
+pub(crate) fn blend_camera(
+    a: Camera,
+    b: Camera,
+    curve: Curve,
+    (elapsed, duration): (u32, u32),
+    short_arc: bool,
+) -> Camera {
     use Lens::*;
     a.lens.validate();
     b.lens.validate();
+    let t = elapsed as f32 / duration as f32;
     let w = match curve {
         Curve::Linear => t,
         Curve::EaseIn => t * t,
         Curve::EaseOut => t * (2.0 - t),
         Curve::EaseInOut => t * t * (3.0 - 2.0 * t),
-        Curve::Step => (t >= 1.0) as u8 as f32,
+        Curve::Step => (elapsed >= duration) as u8 as f32,
     };
     let (qa, mut qb) = (a.pose.rotation.unit(), b.pose.rotation.unit());
     let mut dot = qa.dot(qb);
@@ -227,4 +325,24 @@ pub(crate) fn blend_camera(a: Camera, b: Camera, curve: Curve, t: f32, short_arc
         scale: a.pose.scale.lerp(b.pose.scale, w),
     };
     Camera::new(p, lens)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A step blend's count past 2^24, where `elapsed / duration` rounds to one a
+    /// tick early: it holds its first camera until its last tick.
+    #[test]
+    fn a_long_step_blend_holds_its_first_camera_by_its_counts() {
+        let at = |x: f32| {
+            let pose = pose(Vec3::new(x, 0.0, 0.0), Quat::IDENTITY);
+            Camera::new(pose, Lens::orthographic(10.0))
+        };
+        let long = (1u32 << 24) + 1;
+        for elapsed in [long - 2, long - 1] {
+            let cam = blend_camera(at(0.0), at(1.0), Curve::Step, (elapsed, long), true);
+            assert_eq!(cam.pose.translation.x, 0.0, "{elapsed} of {long}");
+        }
+    }
 }

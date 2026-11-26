@@ -9,6 +9,14 @@ export function serve() {
 let wasm, pointer, device, submitFrame, raw, refusals, names, startRefusal, held = true, suspended = false, failed = false;
 let callback, submission = 0n, heard;
 let chain = Promise.resolve();
+// A device is asked for as the worker loads, while the page sends `start`; the first start takes it.
+const ask = async allowFallback => {
+  if (!navigator.gpu) throw Error('WebGPU unavailable; fix: enable WebGPU in a secure browser');
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter || (adapter.info.isFallbackAdapter && !allowFallback)) throw Error('hardware adapter required; fix: enable hardware WebGPU or explicitly allow fallback');
+  return adapter.requestDevice();
+};
+let asked = ask(false); asked.catch(() => {});
 const output = () => new Uint8Array(wasm.memory.buffer, wasm.output(pointer), wasm.output_len(pointer));
 // The refusal table is fetched at the first refusal that needs it, once while it is
 // held; a fetch that fails, or a table that is not an object, is fetched at the next.
@@ -63,7 +71,7 @@ const drain = async () => {
     for (const r of replies) {
       if (['Refused', 'Fault'].includes(r.body.name)) throw Error(r.body.reason ?? r.body.refusal.reason);
     }
-    if (device.pending()) await new Promise(resolve => setTimeout(resolve, 0));
+    if (device.pending()) await device.settled();
   }
   return true;
 };
@@ -107,14 +115,23 @@ async function dispatch(data) {
     case 'start': {
       if (wasm) throw Error('session exists; fix: start a fresh worker');
       const { canvas, facts, options } = data;
-      const request = async () => {
-        if (!navigator.gpu) throw Error('WebGPU unavailable; fix: enable WebGPU in a secure browser');
-        const adapter = await navigator.gpu.requestAdapter();
-        if (!adapter || (adapter.info.isFallbackAdapter && !options.allowFallback)) throw Error('hardware adapter required; fix: enable hardware WebGPU or explicitly allow fallback');
-        raw = await adapter.requestDevice(); return raw;
-      };
-      const module = await WebAssembly.compileStreaming(fetch(new URL('./fixture.wasm', import.meta.url)));
-      const binding = bindEncoder(await request(), module, { request });
+      MARKS && performance.mark('start.start');
+      const request = async () => (raw = await ask(options.allowFallback));
+      // The device asked for as the worker loaded (asked again where the page allows a fallback adapter) answers
+      // while the module is fetched and compiled; a failure of the module is reported before one of the device. A device
+      // is kept once the encoder is bound to it: one that answers a start that failed is destroyed.
+      const first = asked?.catch(error => options.allowFallback ? ask(true) : Promise.reject(error));
+      asked = null; first?.catch(() => {});
+      let binding, answered;
+      try {
+        const module = await WebAssembly.compileStreaming(fetch(new URL('./fixture.wasm', import.meta.url)))
+          .catch(error => { throw Error(`the game's module did not compile (${error.message}); fix: serve the game's wasm beside its worker, as application/wasm`); });
+        MARKS && performance.mark('start.compiled');
+        answered = await (first ?? ask(options.allowFallback));
+        binding = bindEncoder(answered, module, { request });
+      } catch (error) { first?.then(d => d.destroy(), () => {}); answered?.destroy(); throw error; }
+      raw = answered;
+      MARKS && performance.mark('start.device');
       ({ wasm, pointer, device, draw: submitFrame } = binding);
       device.hold(true);
       const args = encode(PAGE_START, argumentsShape);
@@ -123,10 +140,13 @@ async function dispatch(data) {
       if (ASSETS) await assets.make({ wasm, pointer, put, invoke, output, device, decodeReplies }, bytes); else { put(bytes); invoke('make'); }
       /* PAGE_STORE_RESTORE */
       if (SOUND) heard = (await import('./sound-worker.mjs')).worker(wasm, pointer, tickRate);
+      MARKS && performance.mark('start.made');
       invoke('attach', 0, facts.width, facts.height, facts.ratio); [canvas.width, canvas.height] = pixels();
       // A page shows no frame before the device holds its pictures of `start` (LLP 1183.006 B7).
       const arrived = ASSETS ? await assets.arrive(() => device.attach(0, canvas), () => draw(1)) : await device.attach(0, canvas);
+      MARKS && performance.mark('start.attached');
       held = options.held ?? false; device.hold(held); const shown = ASSETS ? arrived : await draw(1, false); watchLoss(); wake();
+      MARKS && performance.mark('start.drawn');
       return { ...state(), ...(ASSETS ? { first: shown.digest, uploads: shown.uploads } : {}), ...(startRefusal ? { storeError: String(await describe(startRefusal)) } : {}), ...(SOUND ? { sound: true } : {}) };
     }
     case 'input':

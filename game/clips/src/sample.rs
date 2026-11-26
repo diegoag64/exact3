@@ -113,13 +113,25 @@ impl Cursor {
         }
     }
 
-    /// The distance travelled by a tick and a phase, and where that leaves the run.
-    fn at(&self, clip: &Clip, (tick, phase): (Tick, f32)) -> (u64, Run) {
-        let ticks = tick.0.saturating_sub(self.start.0);
-        let elapsed = ((ticks as u128) << 16) + fraction(phase) as u128;
-        let d = ((elapsed * self.rate.unsigned_abs() as u128) >> 16) as u64;
-        let start = Run::at(if self.rate < 0 { clip.end() } else { 0 });
-        (d, start.after(clip.end(), self.mode, self.rate >= 0, d))
+    /// The distance travelled by a tick and a phase, nothing before the start, and
+    /// where that leaves the run. The distance reaches 2^111. Where it fits in 64 bits
+    /// (under 2^48 ticks at one tick a tick) the run moves by it; past that, by it
+    /// folded into the clip's period, which leaves the run where it is.
+    fn at(&self, clip: &Clip, (tick, phase): (Tick, f32)) -> (u128, Run) {
+        let elapsed = match tick < self.start {
+            true => 0,
+            false => (u128::from(tick.0 - self.start.0) << 16) + u128::from(fraction(phase)),
+        };
+        let d = (elapsed * u128::from(self.rate.unsigned_abs())) >> 16;
+        let end = clip.end();
+        let along = match (u64::try_from(d), self.mode) {
+            (Ok(d), _) => d,
+            (Err(_), Mode::Once) => end,
+            (Err(_), Mode::Loop) => fold(d, end),
+            (Err(_), Mode::PingPong) => fold(d, 2 * end),
+        };
+        let start = Run::at(if self.rate < 0 { end } else { 0 });
+        (d, start.after(end, self.mode, self.rate >= 0, along))
     }
 
     /// The clip as this run shows it at a tick and a phase.
@@ -134,7 +146,13 @@ impl Cursor {
         if b > a {
             let how = (self.rate >= 0, self.mode);
             let out = &mut |m| out.push(m);
-            travel(clip, &mut run, b - a, how, Some(out), UNSEEDED);
+            let d = u64::try_from(b - a).unwrap_or(u64::MAX);
+            travel(clip, &mut run, d, how, Some(out), UNSEEDED);
         }
     }
+}
+
+/// A distance past 64 bits, in `1..=period` and the same modulo `period`.
+fn fold(d: u128, period: u64) -> u64 {
+    ((d - 1) % u128::from(period)) as u64 + 1
 }

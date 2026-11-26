@@ -81,6 +81,11 @@ struct Motion {
 ///   `N_d = ceil(H_d * log2(D_d / eps_d))` where `eps_d = max(1e-4, target_dist * 1e-4)`.
 /// - `Shot::moving` turns `false` and the shot stops changing bit for bit at tick
 ///   `max(N_yaw, N_pitch, N_d)`.
+///
+/// Where a tick's step is below a float's resolution at the camera's coordinates
+/// (a long half-life far from the origin), the camera moves at that resolution, one
+/// representable step a tick toward its goal, and so settles later than this; it never
+/// jumps to its goal from outside its tolerance.
 #[derive(Clone)]
 pub struct Orbit {
     target: Entity,
@@ -214,8 +219,9 @@ impl Orbit {
         let (pmin, pmax) = self.pitch_range;
         let tp = clamp_f32(raw_p, pmin, pmax);
         let hl_a = if self.m.ready { self.aim_hl } else { 0.0 };
-        self.m.yaw = smooth_angle(self.m.yaw, tyaw, hl_a, 1e-5);
-        self.m.pitch = clamp_f32(smooth_angle(self.m.pitch, tp, hl_a, 1e-5), pmin, pmax);
+        let past = is_fault!(self, StepPastAim);
+        self.m.yaw = smooth_angle(self.m.yaw, tyaw, hl_a, 1e-5, past);
+        self.m.pitch = clamp_f32(smooth_angle(self.m.pitch, tp, hl_a, 1e-5, past), pmin, pmax);
         let rot = (Quat::from_axis_angle(Vec3::Y, self.m.yaw)
             * Quat::from_axis_angle(Vec3::X, self.m.pitch))
         .unit();

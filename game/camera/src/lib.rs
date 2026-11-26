@@ -84,6 +84,8 @@ pub enum CameraFault {
     DirectorSwitchJumps,
     DropCut,
     DropMoving,
+    SnapBelowResolution,
+    StepPastAim,
 }
 
 #[derive(Clone)]

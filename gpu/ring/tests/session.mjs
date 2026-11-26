@@ -5,7 +5,7 @@ import { decodeFrame, encodeFrame } from './tests/frame-codec.mjs';
 import { terminal } from './encoded.mjs';
 const assert = (ok, why) => { if (!ok) throw Error(why); };
 export async function sessionChecks(seed='') {
-  const release = await open(), allowed = ['constructor', 'encode_fixture', 'submit_encoded', 'submit_bytes', 'submit', 'generation', 'adapter', 'lost', 'pending', 'poll', 'attach', 'resize', 'detach', 'recover', 'hold', 'free'].sort();
+  const release = await open(), allowed = ['constructor', 'encode_fixture', 'submit_encoded', 'submit_bytes', 'submit', 'generation', 'adapter', 'lost', 'pending', 'settled', 'poll', 'attach', 'resize', 'detach', 'recover', 'hold', 'free'].sort();
   assert(JSON.stringify([...Reflect.ownKeys(release), ...Reflect.ownKeys(Object.getPrototypeOf(release))].sort()) === JSON.stringify(allowed), 'public session surface');
   const encoded = await release.encode_fixture(1, 15, 0);
   release.submit_encoded(1n, encoded); release.submit_encoded(2n, encoded);

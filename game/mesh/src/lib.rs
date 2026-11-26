@@ -12,6 +12,8 @@
 //! tint for all of them with one payload write.
 #![forbid(unsafe_code)]
 
+mod refusal;
+
 use exact_game_core::data::OrderedMap;
 use exact_game_core::math::{Pose, Quat, Vec3};
 use exact_game_core::{components, Owner};
@@ -85,6 +87,12 @@ pub enum MeshFault {
     MaterialEach,
     /// The last part's upper key overlaps the model bits.
     LastPartWrap,
+    /// A transfer claims its destination before changed owners release theirs.
+    TintBeforeRelease,
+    /// A model is admitted after its record's model bits are full.
+    ModelLimitIgnored,
+    /// Tint targets are checked only after previous claims have been released.
+    TintWithoutPreflight,
 }
 
 /// The bytes of a vertex: three floats and four bytes of colour.
@@ -150,7 +158,7 @@ pub struct Meshes {
     drawn: Option<([PipelineId; 2], GeometryId)>,
     /// Each part tinted by a look, and the look's owner.
     tinted: OrderedMap<(u32, u32), Owner>,
-    faults: [bool; 3],
+    faults: [bool; 6],
 }
 
 /// The sort key of the first record of a part of a model: a part's records are
@@ -194,7 +202,15 @@ impl Meshes {
     /// # Panics
     /// When the model has no part, more than 256, an index past its vertices, or
     /// a part that is empty, not whole triangles or past its indices.
+    /// Raises E1200 when 65,536 models are held: share a model across instances
+    /// or use a second producer.
     pub fn model(&mut self, model: Model) -> ModelId {
+        let limited = self.models.len() >= 65_536;
+        #[cfg(debug_assertions)]
+        let limited = limited && !self.faults[MeshFault::ModelLimitIgnored as usize];
+        if limited {
+            refusal::model_limit(self.models.len(), 65_536);
+        }
         let id = self.models.len() as u32;
         assert!(
             self.drawn.is_none(),
@@ -318,18 +334,69 @@ impl Producer for Meshes {
     }
 
     fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
-        for (owner, tint) in changes.of::<PartTint>() {
-            let was = self.tinted.iter().find(|(_, by)| *by == owner);
-            let was = was.map(|(part, _)| *part);
+        let meshes: Vec<_> = changes.of::<Mesh>().collect();
+        let tints: Vec<_> = changes.of::<PartTint>().collect();
+        #[cfg(not(debug_assertions))]
+        let preflight = true;
+        #[cfg(debug_assertions)]
+        let preflight = !self.faults[MeshFault::TintWithoutPreflight as usize];
+        if preflight {
+            for &(_, mesh) in &meshes {
+                if let Some(mesh) = mesh {
+                    self.held(mesh.model, 0..0);
+                }
+            }
+            let mut owners = OrderedMap::new();
+            let mut targets = OrderedMap::new();
+            for &(owner, tint) in &tints {
+                owners.insert(owner, tint);
+            }
+            for (&owner, &tint) in owners.iter() {
+                let Some(tint) = tint else { continue };
+                self.held(tint.model, tint.part..tint.part + 1);
+                let target = (tint.model.0, tint.part);
+                let changed = self.tinted.get(&target).is_none_or(|by| {
+                    by == owner
+                        || owners.get(&by).is_some_and(|next| {
+                            next.is_none_or(|next| (next.model.0, next.part) != target)
+                        })
+                });
+                let unique = targets.insert(target, owner).is_none();
+                assert!(
+                    changed && unique,
+                    "two `PartTint` looks tint part {} of model {}: declare one a part",
+                    tint.part,
+                    tint.model.0
+                );
+            }
+        }
+        if !self.faults[MeshFault::TintBeforeRelease as usize] {
+            for &(owner, tint) in &tints {
+                let was = self.tinted.iter().find(|(_, by)| *by == owner);
+                let was = was.map(|(part, _)| *part);
+                let now = tint.map(|tint| (tint.model.0, tint.part));
+                if let Some(part) = was.filter(|was| now != Some(*was)) {
+                    self.tinted.remove(&part);
+                    self.tint(out, part, None);
+                }
+            }
+        }
+        for (owner, tint) in tints {
             let now = tint.map(|tint| (tint.model.0, tint.part));
             if let Some((model, part)) = now {
                 self.held(ModelId(model), part..part + 1);
             }
-            // A look that moves to another part, or goes, gives the part it
-            // tinted its own tint back.
-            if let Some(part) = was.filter(|was| now != Some(*was)) {
-                self.tinted.remove(&part);
-                self.tint(out, part, None);
+            #[cfg(debug_assertions)]
+            if self.faults[MeshFault::TintBeforeRelease as usize] {
+                let was = self
+                    .tinted
+                    .iter()
+                    .find(|(_, by)| *by == owner)
+                    .map(|(part, _)| *part);
+                if let Some(part) = was.filter(|was| now != Some(*was)) {
+                    self.tinted.remove(&part);
+                    self.tint(out, part, None);
+                }
             }
             if let (Some(part), Some(tint)) = (now, tint) {
                 if self.tinted.get(&part).is_none() {
@@ -345,7 +412,7 @@ impl Producer for Meshes {
                 self.tint(out, part, Some(tint.tint));
             }
         }
-        for (owner, mesh) in changes.of::<Mesh>() {
+        for (owner, mesh) in meshes {
             // The second word of a record is its model and its part.
             let had = out.record(owner, 0).map(|record| record.words[1] >> 16);
             let keeps = mesh.map_or(0, |mesh| self.held(mesh.model, 0..0).model.parts.len());

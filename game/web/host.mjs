@@ -1,7 +1,12 @@
 import { record } from './record.mjs';
 /** Owns page input and size; all world and device work belongs to the worker. */
 export async function open(canvas, options = {}) {
-  const worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });
+  MARKS && performance.mark('start.open');
+  // The page's HTML starts the worker as it is parsed (`build.mjs` writes that script). The first `open` takes it when
+  // it runs the script this module would, and ends it otherwise.
+  const url = new URL('./worker.mjs', import.meta.url).href, early = document.querySelector('script[data-worker]');
+  let worker = early?.worker; if (early) delete early.worker;
+  if (worker?.url !== url) { worker?.terminate(); worker = new Worker(url, { type: 'module' }); }
   const pending = new Map(), held = new Set(), contacts = new Map(), abort = new AbortController();
   PAGE_KEYS_SETUP
   let sequence = 0, failed = false, facts, media;
@@ -19,8 +24,13 @@ export async function open(canvas, options = {}) {
     const p = pending.get(data.id); if (!p) return;
     pending.delete(data.id); if (data.error) p.reject(Error(data.error)); else p.resolve(data.result);
   };
-  worker.onerror = event => failure(`${event.message}; fix: reload the game`);
+  // The page reports a worker's error once, here: the browser's own report of it is prevented.
+  worker.onerror = event => { event.preventDefault(); failure(`${event.message}; fix: reload the game`); };
   const listen = (target, name, fn) => target.addEventListener(name, fn, { signal: abort.signal });
+  // A game that sounds hears a gesture from here on, or the page's activation before: either opens the output once its
+  // context exists, and the gate's listeners end once it has served. `closed` and `heard` are the page's sound for `close`.
+  const gate = SOUND && { gestured: !!navigator.userActivation?.hasBeenActive, wake: null, closed: false, heard: null }, served = SOUND && new AbortController();
+  if (SOUND && !gate.gestured) for (const name of ['pointerdown', 'keydown']) window.addEventListener(name, () => (served.abort(), gate.gestured = true, gate.wake?.()), { signal: AbortSignal.any([abort.signal, served.signal]) });
   const postInput = kind => request('input', { kind }).catch(failure);
   const cancel = id => { const pointer = contacts.get(id); if (!pointer) return; contacts.delete(id); postInput({ name: 'Pointer', 0: { ...pointer, phase: { name: 'Cancel' } } }); };
   const release = () => { for (const id of contacts.keys()) cancel(id); for (const action of new Set([...held].map(code => keys[code]))) postInput({ name: 'Released', 0: action }); held.clear(); };
@@ -48,10 +58,18 @@ export async function open(canvas, options = {}) {
   facts = size(); const offscreen = canvas.transferControlToOffscreen();
   const { onError: _, ...workerOptions } = options;
   /* PAGE_STORE_OPTIONS */
-  const started = await request('start', { canvas: offscreen, facts, options: workerOptions }, [offscreen]);
+  const starting = request('start', { canvas: offscreen, facts, options: workerOptions }, [offscreen]);
+  // An error before the page took the worker was kept by the script that started it.
+  if (worker.failed) worker.onerror(worker.failed);
+  // A start that fails leaves nothing running: its listeners and its worker, with the device the worker holds, end.
+  const started = await starting.catch(error => { abort.abort(); worker.terminate(); throw error; });
+  MARKS && performance.mark('start.started');
   /* PAGE_STORE_STARTED */
   if (ASSETS) Object.assign(canvas.dataset, { first: started.first, uploads: started.uploads });
-  const sound = SOUND && started.sound ? import('./sound.mjs').then(m => m.page(request, listen, !!options.held)) : null;
+  // Sound's module is fetched at once; its context is made after the page's next animation frame (`sound.mjs`). A game
+  // closed before it arrives starts none of it; a module that does not load is said once while the game is open (`\x3b`
+  // is its sentence's semicolon, which `withoutSound` would read as the statement's end).
+  const sound = SOUND && started.sound ? import('./sound.mjs').then(m => gate.closed ? null : gate.heard = m.page(request, listen, !!options.held, gate), error => void (gate.closed || (said => options.onError ? options.onError(said) : console.error(said))(`the game's sound did not load (${error.message})\x3b fix: serve sound.mjs beside host.mjs, then reload the game`))) : null;
   const resized = () => {
     const next = size(); if (JSON.stringify(next) === JSON.stringify(facts) || !next.width || !next.height) return;
     request('resize', { facts: next }).then(() => { facts = next; }).catch(failure);
@@ -66,12 +84,12 @@ export async function open(canvas, options = {}) {
   return {
     firstFrame: performance.now(),
     advance: n => request('advance', { n }), draw: phase => request('draw', { phase }),
-    clock: value => { SOUND && sound?.then(s => s.clock(value === 'held')); return request('clock', { value }); },
-    suspend: value => { if (value) release(); SOUND && sound?.then(s => s.suspend(value)); return request('suspend', { value }); },
+    clock: value => { SOUND && sound?.then(s => s?.clock(value === 'held')); return request('clock', { value }); },
+    suspend: value => { if (value) release(); SOUND && sound?.then(s => s?.suspend(value)); return request('suspend', { value }); },
     state: () => request('state'), save: () => request('save'), load: bytes => request('load', { bytes }),
     /* PAGE_STORE_API */
     barrier: () => request('barrier'),
     // Test control seam.
-    close: async () => { release(); SOUND && await sound?.then(s => s.close()); abort.abort(); observer.disconnect(); media.removeEventListener('change', ratioChanged); await request('stop'); worker.terminate(); /* PAGE_STORE_CLOSE */ },
+    close: async () => { SOUND && (gate.closed = true); release(); abort.abort(); observer.disconnect(); media.removeEventListener('change', ratioChanged); SOUND && await gate.heard?.close(); await request('stop'); worker.terminate(); /* PAGE_STORE_CLOSE */ },
   };
 }

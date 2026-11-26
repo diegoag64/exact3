@@ -96,7 +96,7 @@ export function bindEncoder(raw,module,options={}) {
  * A direct fault may follow partial execution; browser-refused creations publish nothing.
  */
 export class RingDevice {
-  #raw;#epoch;#validator;#request;#objects;#surfaces;#replies;#waiting;#staged;#tasks;#dead;#closed;#loss;#recovery;
+  #raw;#epoch;#validator;#request;#objects;#surfaces;#replies;#waiting;#staged;#tasks;#dead;#closed;#loss;#recovery;#waiters=new Set();
   #encoded=new WeakMap();
   #plan;#previous;
   #available=[];
@@ -144,9 +144,12 @@ export class RingDevice {
     }
   }
   #watch(raw) {
+    // One handler a device: it wakes whoever waits in `settled`, each of whom removes itself once woken.
     this.#loss=raw.lost.then(()=>{
+      for(const wake of this.#waiters)wake();
       if(this.#raw!==raw||this.#dead||this.#closed)return;
       this.#dead=true;this.#encoded=new WeakMap();this.#plan=this.#previous=null;
+      this.#tasks.clear();this.#available.length=0;
       const pending=[...(this.#staged?[this.#staged]:[]),...this.#waiting];
       this.#staged=null;this.#waiting=[];this.#validator?.finish(false);
       for(const p of pending)this.#reply(p.id,{name:'Refused',refusal:{command_index:0,reason:'device lost before commit; fix: recover and resubmit'}});
@@ -159,6 +162,15 @@ export class RingDevice {
   lost(){this.#live();return this.#loss;}
   pending(){this.#live();return !!(this.#staged||this.#waiting.length||this.#tasks.size||this.#replies.length);}
   #reply(id,body){this.#replies.push({submission:id,generation:this.#epoch,body});}
+  /** Settles when a poll may find more: at once while replies wait, nothing is pending or frames only wait; else when a staged
+   * frame's creations are checked, a tracked task is done, or the device is lost. Never rejects. */
+  settled(){
+    this.#live();if(this.#replies.length||!this.pending()||!this.#staged&&!this.#tasks.size)return Promise.resolve();
+    return new Promise(resolve=>{
+      const wake=()=>{this.#waiters.delete(wake);resolve();};this.#waiters.add(wake);
+      for(const p of [this.#staged?.checked,...this.#tasks])p?.then(wake,wake);
+    });
+  }
   poll(){this.#live();this.#advance();const replies=this.#replies;this.#replies=[];return encodeReplies(replies);}
   #enqueue(id,input,encoded){this.#live();
     if(typeof id!=='bigint'||id<0n||id>0xffffffffffffffffn)fail('submission identity must be u64 bigint');
@@ -305,13 +317,26 @@ export class RingDevice {
   }
   #stage(c,frame,staged,scopes,index) {
     this.#raw.pushErrorScope('out-of-memory');this.#raw.pushErrorScope('internal');this.#raw.pushErrorScope('validation');
-    try {const value=this.#create(c,frame,staged);this.#insert(staged,createKind(c),c.handle.index,{value,desc:c.desc,generation:this.#epoch});}
+    try {
+      const value=this.#create(c,frame,staged),entry={value,desc:c.desc,generation:this.#epoch};this.#insert(staged,createKind(c),c.handle.index,entry);
+      // A pipeline compiles beside the frame's other creations; the frame waits for it as for their checks.
+      // A pipeline refused as its device is lost is the loss: its refusal waits for the queue's next answer, before which
+      // the device's notice comes and refuses the frame as lost. It waits as `settled` does, on the device's one loss handler.
+      if(value instanceof Promise){
+        const raw=this.#raw;entry.value=null;
+        const answered=()=>new Promise(resolve=>{
+          if(this.#raw!==raw||this.#dead)return resolve();
+          const wake=()=>{this.#waiters.delete(wake);resolve();};this.#waiters.add(wake);raw.queue.onSubmittedWorkDone().then(wake,wake);
+        });
+        scopes.push(value.then(made=>{entry.value=made;return null;},e=>answered().then(()=>({command_index:index,reason:`WebGPU validation: ${e.message}; fix: repair this command's descriptor`}))));
+      }
+    }
     finally {for(let n=0;n<3;n++)scopes.push(this.#raw.popErrorScope().then(error=>error?{command_index:index,reason:`WebGPU validation: ${error.message}; fix: repair this command's descriptor`}:null));}
   }
   #waitScopes(work,scopes) {
     if(work.encoded&&!work.owned)work.frame.bytes=work.frame.bytes.slice();
     this.#staged=work;
-    Promise.all(scopes).then(errors=>{work.refusal=errors.filter(Boolean).sort((a,b)=>a.command_index-b.command_index)[0];work.ready=true;},e=>{work.refusal={command_index:0,reason:`${e}; fix: recreate the device`};work.ready=true;});
+    work.checked=Promise.all(scopes).then(errors=>{work.refusal=errors.filter(Boolean).sort((a,b)=>a.command_index-b.command_index)[0];work.ready=true;},e=>{work.refusal={command_index:0,reason:`${e}; fix: recreate the device`};work.ready=true;});
   }
   #advance() {
     if(this.#dead)return;
@@ -360,15 +385,14 @@ export class RingDevice {
   #recycle(work) {
     if(!work.done||work.readers||this.#dead||this.#closed)return;
     work.objects.clear();
-    work.bytes=work.encoded=work.frame=work.resume=work.previous=null;
+    work.bytes=work.encoded=work.frame=work.resume=work.previous=work.checked=null;
     this.#available.push(work);
   }
   #track(promise,work) {
     if(work)work.readers++;
     this.#tasks.add(promise);
     promise.finally(()=>{
-      this.#tasks.delete(promise);
-      if(work){work.readers--;this.#recycle(work);}
+      if(this.#tasks.delete(promise)&&work){work.readers--;this.#recycle(work);}
     });
   }
   #arena(frame,r) {
@@ -413,7 +437,8 @@ export class RingDevice {
         if(error)this.#dropUploads(target);
         else if(--pending===0)for(const slot of slots)slot.confirmed=true;
       };
-      for(let i=0;i<3;i++)this.#track(this.#raw.popErrorScope().then(checked,()=>checked(true)));
+      // Unconfirmed slots are never copied; their optional scopes cannot delay a frame's drain.
+      for(let i=0;i<3;i++)this.#raw.popErrorScope().then(checked,()=>checked(true));
     }
   }
   #mapUpload(slot) {
@@ -463,7 +488,7 @@ export class RingDevice {
         const r=e.resource;return {binding:e.binding,resource:r.name==='Buffer'?{buffer:get('Buffer',r.handle),offset:number(r.offset),size:number(r.size)}:r.name==='Texture'?get('TextureView',r.view):get('Sampler',r.handle)};
       })});
       case 'CreatePipelineLayout':return this.#raw.createPipelineLayout({bindGroupLayouts:c.groups.map(h=>get('BindGroupLayout',h))});
-      case 'CreateRenderPipeline':return this.#raw.createRenderPipeline({
+      case 'CreateRenderPipeline':return this.#raw.createRenderPipelineAsync({
         layout:get('PipelineLayout',d.layout),
         vertex:{module:get('ShaderModule',d.shader),entryPoint:text(d.vertex_entry),buffers:d.vertices.map(v=>({arrayStride:number(v.stride),stepMode:choice(v.step),attributes:v.attributes.map(a=>({format:a.format.name.toLowerCase(),offset:number(a.offset),shaderLocation:a.location}))}))},
         fragment:d.fragment_entry?{module:get('ShaderModule',d.shader),entryPoint:text(d.fragment_entry),targets:d.targets.map(t=>({format:format(t.format),writeMask:t.write_mask,blend:t.blend?{color:blend(t.blend.color),alpha:blend(t.blend.alpha)}:undefined}))}:undefined,

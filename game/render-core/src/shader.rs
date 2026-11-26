@@ -12,7 +12,8 @@ const PRELUDE: [&str; 2] = [
     // The matrix each texture the pass reads was drawn through, in the order the
     // pass names them.
     reads: array<mat4x4f, "#,
-    r#">,
+    exact_game_math::shader_text!(
+        r#">,
 }
 struct ExactRecord {
     pose: u32,
@@ -38,7 +39,7 @@ fn exact_record(instance: u32) -> ExactRecord {
 }
 
 // A slot's pose at the frame's phase between the last two ticks: translation and
-// scale along the line, rotation along the shorter arc.
+// scale by the number mix, rotation along the shorter arc.
 fn exact_pose(slot: u32) -> ExactPose {
     var index = slot;
     if (slot >= 0x80000000u) {
@@ -58,10 +59,14 @@ fn exact_pose(slot: u32) -> ExactPose {
     let s0 = vec3f(exact_pose_before[i + 7u], exact_pose_before[i + 8u], exact_pose_before[i + 9u]);
     let s1 = vec3f(exact_pose_now[i + 7u], exact_pose_now[i + 8u], exact_pose_now[i + 9u]);
     var pose: ExactPose;
-    pose.translation = t0 + (t1 - t0) * phase;
+    pose.translation = exact_pose_mixes(t0, t1, phase);
     pose.rotation = normalize(r0 + (r1 - r0) * phase);
-    pose.scale = s0 + (s1 - s0) * phase;
+    pose.scale = exact_pose_mixes(s0, s1, phase);
     return pose;
+}
+
+fn exact_pose_mixes(a: vec3f, b: vec3f, t: f32) -> vec3f {
+    return vec3f(exact_pose_mix(a.x, b.x, t), exact_pose_mix(a.y, b.y, t), exact_pose_mix(a.z, b.z, t));
 }
 
 // A point of a pose's space, in the world.
@@ -76,6 +81,8 @@ fn exact_clip(world: vec3f) -> vec4f {
     return exact_globals.view_proj * vec4f(world, 1.0);
 }
 "#,
+        exact_game_math::mix::pose::TEXT
+    ),
 ];
 
 /// A shader the renderer assembles: a producer's name, and the whole text.

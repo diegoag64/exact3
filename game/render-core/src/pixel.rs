@@ -92,7 +92,7 @@ pub(crate) trait PixelHook: 'static {
 }
 
 struct PixelClear {
-    pipeline: exact_gpu_device::Handle<RenderPipeline>,
+    pipelines: Vec<(Format, exact_gpu_device::Handle<RenderPipeline>)>,
     layout: exact_gpu_device::Handle<BindGroupLayout>,
     uniforms: Vec<(
         exact_gpu_device::Handle<Buffer>,
@@ -105,6 +105,14 @@ fn pixel_scene(pass: &ScheduledPass) -> bool {
         || (pass.post.is_none()
             && pass.role == Role::Color
             && matches!(pass.target, crate::frame::PassTarget::View))
+}
+
+fn clear_format(pass: &ScheduledPass) -> Format {
+    if matches!(pass.target, crate::PassTarget::Linear(..)) {
+        crate::gpu::LINEAR_FORMAT
+    } else {
+        TARGET_FORMAT
+    }
 }
 
 pub(crate) struct PixelRuntime {
@@ -142,7 +150,7 @@ impl PixelRuntime {
             .map(|(_, pixel)| *pixel)
     }
 
-    fn make_clear(&mut self, gpu: &mut Gpu, w: &mut Writer) {
+    fn make_clear(&mut self, gpu: &mut Gpu, w: &mut Writer, format: Format) {
         const SOURCE: &str = r#"struct Clear { colour: vec4f }
 @group(0) @binding(0) var<uniform> clear: Clear;
 @vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -151,15 +159,20 @@ impl PixelRuntime {
 }
 @fragment fn fragment() -> @location(0) vec4f { return clear.colour; }
 "#;
-        let layout = gpu.handle();
-        w.push(Command::CreateBindGroupLayout(
-            layout,
-            vec![BindingLayout {
-                binding: 0,
-                visibility: Stages::Fragment,
-                kind: BindingKind::Uniform,
-            }],
-        ));
+        let layout = if let Some(clear) = &self.clear {
+            clear.layout
+        } else {
+            let layout = gpu.handle();
+            w.push(Command::CreateBindGroupLayout(
+                layout,
+                vec![BindingLayout {
+                    binding: 0,
+                    visibility: Stages::Fragment,
+                    kind: BindingKind::Uniform,
+                }],
+            ));
+            layout
+        };
         let pipeline_layout = gpu.handle();
         w.push(Command::CreatePipelineLayout(pipeline_layout, vec![layout]));
         let shader: exact_gpu_device::Handle<ShaderModule> = gpu.handle();
@@ -181,7 +194,7 @@ impl PixelRuntime {
                 fragment_entry: Some(fragment_entry),
                 vertices: Vec::new(),
                 targets: vec![ColorTarget {
-                    format: TARGET_FORMAT,
+                    format,
                     blend: None,
                     write_mask: 15,
                 }],
@@ -200,22 +213,36 @@ impl PixelRuntime {
                 front: FrontFace::Ccw,
             },
         ));
-        self.clear = Some(PixelClear {
-            pipeline,
+        let clear = self.clear.get_or_insert_with(|| PixelClear {
+            pipelines: Vec::new(),
             layout,
             uniforms: Vec::new(),
         });
+        clear.pipelines.push((format, pipeline));
     }
 
-    fn prepare_clears(&mut self, gpu: &mut Gpu, w: &mut Writer, count: usize) {
+    fn prepare_clears(&mut self, gpu: &mut Gpu, w: &mut Writer, passes: &[ScheduledPass]) {
+        for pass in passes
+            .iter()
+            .filter(|p| pixel_scene(p) && p.clear_color.is_some())
+        {
+            let format = clear_format(pass);
+            if self
+                .clear
+                .as_ref()
+                .is_none_or(|c| !c.pipelines.iter().any(|p| p.0 == format))
+            {
+                self.make_clear(gpu, w, format);
+            }
+        }
         if self.clear.is_none() {
-            self.make_clear(gpu, w);
+            return;
         }
         let (layout, have) = {
             let clear = self.clear.as_ref().expect("pixel clear prepared");
             (clear.layout, clear.uniforms.len())
         };
-        for _ in have..count {
+        for _ in have..passes.len() {
             let uniform = gpu.buffer(w, 16, BufferUsage::UNIFORM);
             let group = gpu.handle();
             w.push(Command::CreateBindGroup(
@@ -329,8 +356,10 @@ impl PixelHook for PixelRuntime {
         if !self.find(view).is_some_and(|p| p.integer_scale) {
             return;
         }
-        self.prepare_clears(gpu, w, passes.len());
-        let clear = self.clear.as_ref().expect("pixel clear prepared");
+        self.prepare_clears(gpu, w, passes);
+        let Some(clear) = self.clear.as_ref() else {
+            return;
+        };
         for (n, pass) in passes.iter().enumerate() {
             if pixel_scene(pass) {
                 if let Some(colour) = pass.clear_color {
@@ -399,7 +428,13 @@ impl PixelHook for PixelRuntime {
         }));
         if pass.role == Role::Color && pass.clear_color.is_some() {
             let clear = self.clear.as_ref().expect("pixel clear prepared");
-            w.push(Command::SetPipeline(clear.pipeline));
+            let pipeline = clear
+                .pipelines
+                .iter()
+                .find(|p| p.0 == clear_format(pass))
+                .expect("pixel clear target prepared")
+                .1;
+            w.push(Command::SetPipeline(pipeline));
             w.push(Command::SetBindGroup(0, clear.uniforms[n].1));
             w.push(Command::Draw(
                 Span { start: 0, end: 3 },

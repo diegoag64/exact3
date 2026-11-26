@@ -76,153 +76,7 @@ pub struct RenderCounters {
     pub layer_bytes: u64,
 }
 
-/// A behaviour broken on purpose, for a check to refuse (LLP 1177.010 W1). A fault
-/// can be injected in a development build only.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RenderFault {
-    /// A sync writes every pose, changed or not.
-    UploadWhole,
-    /// A slot that did not change keeps the pose it had two syncs ago.
-    StalePose,
-    /// A look instance is given an entity's pose slot.
-    InstanceTakesEntitySlot,
-    /// A frame draws every view's overlay.
-    OverlayOfEveryView,
-    /// A frame holds the renderer's address.
-    AddressInFrame,
-    /// Records are drawn in the order they were made.
-    Unsorted,
-    /// A rebuild keeps the handles of the generation that ended.
-    RebuildKeepsHandles,
-    /// A pose that is removed stays in its slot.
-    KeepsRemovedPose,
-    /// The generations turn at every present, whatever its tick.
-    CountsPresents,
-    /// An advance does not read a simulation that started over before it steps.
-    AdvanceUnread,
-    /// Every view is taken for view zero.
-    AllViewsOne,
-    /// A retired target keeps what was made for it.
-    RetireKeeps,
-    /// A change to the draw order rewrites it from the changed place to its end.
-    OrderToItsEnd,
-    /// A view's overlay is read whole at every sync.
-    OverlayReadWhole,
-    /// Every pass is drawn from the view's camera.
-    PassFromViewCamera,
-    /// A depth-only pipeline writes no depth.
-    DepthOnlyDry,
-    /// Nothing is tested against depth: what is drawn later covers.
-    DepthUntested,
-    /// Break membership scans the sorted list instead of searching it.
-    LinearBreakSearch,
-    /// An alpha-blended pipeline replaces what is there.
-    BlendIgnored,
-    /// A producer's own pose is written into both generations.
-    OwnPosesSnap,
-    /// An advance runs each view once, after its last present.
-    ViewsRunOnce,
-    /// A forgotten view keeps its records.
-    ForgetKeeps,
-    /// A view is drawn and reported upside down.
-    ViewMirrored,
-    SharedDepth,
-    ReadsTwoMatrices,
-    PassNamesIgnored,
-    ReportFixedSchedule,
-    UncheckedAllocation,
-    SharedAsleep,
-    RemovedSpans,
-    PayloadNotUploaded,
-    FrameWhole,
-    PrepareBeforeCheck,
-    TargetAliases,
-    OverlayWakesAll,
-    TieBySlot,
-    PoseScan,
-    AddAlphaChanges,
-    PhysicalPoseComparison,
-    SharedPoseList,
-    ProbeEveryMover,
-    AllocatingPoseSets,
-    EvaluatePoseBeforeLook,
-    DensePoseSets,
-    ScanFreeRuns,
-    AllocateSort,
-    PoseRunSlotBySlot,
-    OmitMapWriteLookups,
-    ExtraPoseLookup,
-    PoseRunRepeatsFirst,
-    /// A changed look's value is searched for by its key.
-    SearchChangedLook,
-    /// A world record of an entity is found through the ordered key index.
-    RecordKeySearch,
-    /// A record that names the payload it named counts that use again.
-    RenameUnchanged,
-    PixelOptionsAsleep,
-    /// A scope's keys are listed from the ordered map alone.
-    KeysFromMap,
-    /// A frame's byte arena starts empty, whatever the last frame wrote.
-    ArenaUnreserved,
-    /// A view's frame reserves what the last frame of any view wrote.
-    ArenaShared,
-    /// A composed schedule omits every effect.
-    PostSkipped,
-    /// A composed schedule runs effects in reverse declaration order.
-    PostReversed,
-    /// A composed schedule discards its targets before every frame.
-    PostTargetsEveryFrame,
-    /// A view with effects asks for a frame while nothing changed.
-    PostAlwaysWantsFrame,
-    /// An effect-free frame scans and sweeps every retained post target.
-    PostSweepEveryFrame,
-    /// Sampling pipelines allocate their retained view list before comparing it.
-    PostInputsAllocateBeforeCompare,
-    /// A producer reads an unsubscribed owner's retained logical pose.
-    CachedOwnerPose,
-    /// Pose upload ranges are split into individual poses.
-    PoseUploadPerRow,
-    /// Run encoding probes each row's presence.
-    PosePresencePerRow,
-    /// Dense sync asks the allocator about each row.
-    PoseAllocatorPerRow,
-    /// A y-only order rule is evaluated for changes to other pose fields.
-    PoseOrderEveryMove,
-    /// Dense absence visits are not counted.
-    UncountedPoseAbsences,
-    /// Latest-generation pending membership reads are not counted.
-    UncountedPoseReads,
-    /// A dense marked page copies unmarked present rows too.
-    PoseDenseAllPresent,
-    /// A cached entity owner resolves without checking its generation.
-    StaleOwnerGeneration,
-    /// A layer write is sent whole in one frame, whatever the bound.
-    LayerWriteWhole,
-    /// A rebuild asks no producer to write its layers again.
-    RebuildAsksNobody,
-    /// A frame that writes layer bytes leaves the epoch, so other views do not redraw.
-    LayerEpochStill,
-    /// Every row of a layer write is taken from the rectangle's first row.
-    LayerRowFirst,
-    /// The queue of layer writes gives back its room as it drains.
-    LayerQueueShrinks,
-    /// A rebuild writes each layer in whole rows, whatever the bound.
-    RebuildWholeRows,
-    /// A blended phase draws its records in the order their batches gave them.
-    BlendedUnsorted,
-    /// A blended phase orders its records again at every frame.
-    BlendedEachFrame,
-    /// A blended phase clones each deferred batch's spans to find whether its
-    /// order holds.
-    BlendedSpansCloned,
-    /// A blended phase keeps its orders when a producer's revision wraps.
-    BlendedKeptAcrossWrap,
-    /// A record moved in its list by its pose leaves the revision.
-    RekeyUnrevised,
-    /// Not a fault: each producer's revision is set two short of its limit.
-    RevisionNearItsLimit,
-}
+pub use crate::faults::RenderFault;
 
 /// One producer, what it registered and its records.
 pub(crate) struct Slot {
@@ -526,6 +380,7 @@ impl Renderer {
     }
 
     fn read(&mut self, sim: &Sim, views: &mut dyn Iterator<Item = &View>) {
+        let over = self.starts_over(sim);
         let looks = sim.looks();
         let same = self.lifetime.as_ref() == Some(sim.lifetime());
         // An emptied store is read from its start; any other second present was missed.
@@ -546,7 +401,7 @@ impl Renderer {
         }
         let world = self.counters;
         for view in views {
-            self.read_view(sim, view);
+            self.read_view(sim, view, over);
         }
         let views = self.counters;
         self.counters.bytes_uploaded += self.poses.finish(
@@ -687,9 +542,19 @@ impl Renderer {
                 self.write_entity_pose(e.index, pose.0, over || broken, wants_poses);
             });
         }
+        let mut unmarked = if self.fault(RenderFault::BreakMarksOnly)
+            || self.fault(RenderFault::BreakSecondTraversal)
+        {
+            &[][..]
+        } else {
+            breaks.as_slice()
+        };
         if !self.fault(RenderFault::UploadWhole) {
             let (per, mut break_at) = (pages.rows(), 0);
             for (number, words, whole) in pages.changed(self.revision) {
+                if !unmarked.is_empty() {
+                    self.settle_breaks(&pages, &mut unmarked, Some((number, &words)), wants_poses);
+                }
                 let page = pages.page(number);
                 // Sixteen changed rows amortize run dispatch on a partial page.
                 let dense = !slot_by_slot
@@ -807,6 +672,32 @@ impl Renderer {
                 }
             }
         }
+        if !unmarked.is_empty() {
+            self.settle_breaks(&pages, &mut unmarked, None, wants_poses);
+        }
+        #[cfg(debug_assertions)]
+        if self.fault(RenderFault::BreakSecondTraversal) && !breaks.is_empty() {
+            let per = pages.rows();
+            let mut changed = pages.changed(self.revision).peekable();
+            for &index in &breaks {
+                let page = index as usize / per;
+                while changed.peek().is_some_and(|(n, _, _)| *n < page) {
+                    changed.next();
+                }
+                let row = index as usize % per;
+                let marked = changed.peek().is_some_and(|(n, words, _)| {
+                    *n == page && words[row / 64] >> (row % 64) & 1 != 0
+                });
+                if !marked {
+                    if cfg!(debug_assertions) {
+                        self.counters.pose_rows_visited += 1;
+                    }
+                    if let Some(pose) = pages.get(index) {
+                        self.write_entity_pose(index, pose.0, true, wants_poses);
+                    }
+                }
+            }
+        }
         self.breaks = breaks;
         drop(pages);
         self.revision = world.revision();
@@ -817,15 +708,51 @@ impl Renderer {
         (self.serial, self.tick) = (looks.serial(), sim.tick());
     }
 
+    // The marked-page loop keeps break-only reads out of its instruction path.
+    #[inline(never)]
+    fn settle_breaks(
+        &mut self,
+        pages: &exact_game_core::Pages<'_, WorldPose>,
+        pending: &mut &[u32],
+        marked: Option<(usize, &[u64; 8])>,
+        wants_poses: bool,
+    ) {
+        while let Some((&index, rest)) = pending.split_first() {
+            if let Some((number, words)) = marked {
+                let per = pages.rows();
+                let start = number * per;
+                if index as usize >= start + per {
+                    break;
+                }
+                let row = (index as usize).wrapping_sub(start);
+                if row < per && words[row / 64] >> (row % 64) & 1 != 0 {
+                    *pending = rest;
+                    continue;
+                }
+            }
+            if cfg!(debug_assertions) {
+                self.counters.pose_rows_visited += 1;
+            }
+            if let Some(pose) = pages.get(index) {
+                self.write_entity_pose(index, pose.0, true, wants_poses);
+            }
+            *pending = rest;
+        }
+    }
+
     /// Reads one view's changed overlay, size and camera.
-    fn read_view(&mut self, sim: &Sim, view: &View) {
+    fn read_view(&mut self, sim: &Sim, view: &View, over: bool) {
         let id = self.id(view);
         let mut seat = self.seats.remove(ViewKey(id)).unwrap_or_default();
+        let breaks = !self.fault(RenderFault::OverlayKeepsHistory)
+            && (over || seat.presentation.as_ref() != view.presentation_generation());
         let before = self.counters;
         let (looks, whole) = (view.looks(), self.fault(RenderFault::OverlayReadWhole));
         let (reset, changed) = self.post.map_or((false, true), |(_, hooks)| {
             (hooks.check)(self, sim, view, &mut seat)
         });
+        let reset = reset || breaks;
+        seat.presentation = view.presentation_generation().cloned();
         let was = (seat.pixels, seat.camera, seat.before);
         seat.pixels = view.size_pixels();
         let moved = self
@@ -834,7 +761,14 @@ impl Renderer {
             .any(|s| s.moved.binary_search_by_key(&Some(id), |m| m.0).is_ok());
         if seat.serial != Some(looks.serial()) || whole || moved || reset {
             let since = seat.serial.filter(|_| !whole && !reset);
-            self.read_looks(Some(id), looks, since, &mut seat.known, false, &sim.world());
+            self.read_looks(
+                Some(id),
+                looks,
+                since,
+                &mut seat.known,
+                breaks,
+                &sim.world(),
+            );
             seat.serial = Some(looks.serial());
         }
         seat.tick = Some(sim.tick());

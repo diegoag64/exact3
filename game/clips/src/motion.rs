@@ -144,7 +144,8 @@ impl Spring {
     }
 
     /// The value and the velocity a second at a tick and a phase, at `hz` ticks a
-    /// second; at the start before it. Evaluated in `f64`: the discriminant is taken
+    /// second; at its start tick and phase and before them, its `value` and
+    /// `velocity` as they are. Evaluated in `f64`: the discriminant is taken
     /// as `(a − ω0)(a + ω0)` of `a = c/2m` and `ω0 = √(k/m)`, so it neither overflows
     /// nor underflows for any `f32` parameters, and the slow root of an over-damped
     /// spring as `−ω0²/(a + β)`, so it does not cancel. Square roots are IEEE's,
@@ -167,12 +168,15 @@ impl Spring {
         if let Err(why) = self.check(hz) {
             why.raise();
         }
-        let whole = now.0.saturating_sub(self.start.0);
-        let part = f64::from(phase) - f64::from(self.phase);
-        let (whole, part) = match whole == 0 && part < 0.0 {
-            true => (0, 0.0),
-            false => (whole, part),
-        };
+        let (whole, part) = (
+            now.0.saturating_sub(self.start.0),
+            f64::from(phase) - f64::from(self.phase),
+        );
+        // At its anchor and before it the spring is its start: no arithmetic, which a
+        // target far from the value would cancel.
+        if now < self.start || (whole == 0 && part <= 0.0) {
+            return (self.value, self.velocity);
+        }
         let t = (whole as f64 + part) / f64::from(hz);
         let (x0, v0) = (
             f64::from(self.value) - f64::from(self.target),

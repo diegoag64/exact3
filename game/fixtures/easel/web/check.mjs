@@ -30,9 +30,14 @@ const CASES = { digest: 'E0835', truncated: 'E0835', absent: 'E0837', version: '
 // frames are made, counted from one, the submission going to the lost device.
 // `always`: as every frame is made.
 // `throws`: at those frames' submission, which throws as the device's does once
-// its loss is seen.
+// its loss is seen. `pipeline`: once the first device's pipelines are made and the
+// queue has answered after them (the frame's other checks with it), the first is
+// refused as the device is lost, before the device's notice of the loss.
 const LOSES = spec => `{const spec=${JSON.stringify(spec)},made=[],lose=()=>made.at(-1).destroy();
 const ask=GPUAdapter.prototype.requestDevice;GPUAdapter.prototype.requestDevice=async function(...a){const d=await ask.apply(this,a);made.push(d);return d;};
+const make=GPUDevice.prototype.createRenderPipelineAsync,asked=[];GPUDevice.prototype.createRenderPipelineAsync=function(...a){
+const made0=make.apply(this,a);if(!spec.pipeline||this!==made[0])return made0;asked.push(made0);if(asked.length>1)return made0;
+return made0.then(async()=>{await Promise.allSettled(asked);await this.queue.onSubmittedWorkDone();lose();throw new GPUPipelineError('the device was lost',{reason:'internal'});});};
 const get=self.fetch;self.fetch=async(url,...rest)=>{if(spec.fetch&&String(url).includes('/assets/records/')&&made.length===1){lose();await new Promise(r=>setTimeout(r,300));}return get(url,...rest);};
 const Instance=WebAssembly.Instance;WebAssembly.Instance=function(m,i){const e=new Instance(m,i).exports;if(!e.arrived)return{exports:e};
 let steps=0,frames=0,opened=false;const x={...e};
@@ -75,6 +80,7 @@ const BOUND = { bound: 1024 };
 const AROUND = steps => ({
   before: { ...BOUND, before: steps }, opened: { ...BOUND, opened: true }, thrown: { ...BOUND, throws: [1] },
   drawn: { ...BOUND, draws: [1] }, twice: { ...BOUND, draws: [1, 2] }, 'twice thrown': { ...BOUND, draws: [1], throws: [2] }, later: { ...BOUND, draws: [2] },
+  pipeline: { ...BOUND, pipeline: true },
 });
 /** Starts a held page served at `origin` whose worker loses the device as `spec` says, then runs `then`: the steps its start's uploads took, and the canvas as shown, by digest. */
 async function presented(browser, origin, spec, then) {

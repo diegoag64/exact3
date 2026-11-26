@@ -42,6 +42,8 @@ import {
   protocolOf,
   AUDIO_LIST,
   assertNoCheckOnly,
+  startEarly,
+  marked,
   assertHeard,
   pageSeams,
   games,
@@ -654,6 +656,7 @@ describe('delivery JavaScript bundling and minification', () => {
       'game/web/build.mjs',
       'game/web/build-ledger.mjs',
       'game/web/pages.mjs',
+      'game/web/head.mjs',
       'game/post/tests/linked.mjs',
       'game/web/host.mjs',
       'game/web/worker.mjs',
@@ -803,7 +806,7 @@ describe('delivery JavaScript bundling and minification', () => {
       assert(table.files.some(f => f.file === 'wire.mjs'), 'development ships wire.mjs');
       const sources = { './host.mjs': await readFile('game/web/host.mjs', 'utf8'), './worker.mjs': await readFile('game/web/worker.mjs', 'utf8') };
       pageSeams(sources, await selectGame(['--game', 'drift']));
-      assert.equal(await readFile(join(dev.dir, 'host.mjs'), 'utf8'), soundGate(sources['./host.mjs'], false));
+      assert.equal(await readFile(join(dev.dir, 'host.mjs'), 'utf8'), marked(soundGate(sources['./host.mjs'], false)));
       assert.equal(await readFile(join(dev.dir, 'ring/ring.mjs'), 'utf8'), await readFile('gpu/ring/ring.mjs', 'utf8'));
     } finally {
       await rm(dev.dir, { recursive: true, force: true });
@@ -831,4 +834,33 @@ test('a delivery holds no check-only export or message: a test\'s rollback is a 
   assert.throws(() => assertNoCheckOnly(['make'], `{sound:{id:"integer"},rollback:{id:"integer"}}`), /rollback/);
   assert.throws(() => assertNoCheckOnly(['make'], `e.sound_confirm(t)`), /sound_confirm/);
   assert.throws(() => assertNoCheckOnly(['make', 'exact_scenario_drive'], ''), /exact_scenario_drive/);
+});
+
+test('a delivery holds none of the start\'s timing marks, which its check and development pages keep', async () => {
+  const source = soundGate(await readFile('game/web/worker.mjs', 'utf8'), false);
+  const sources = { './worker.mjs': source, './schema.mjs': 'export const input = {}, argumentsShape = {}, tickRate = 60, seed = 0n;', './protocol.mjs': 'export const messages = {};' };
+  for (const name of ['refusal.mjs', 'wire.mjs', 'record.mjs']) sources[`./${name}`] = await readFile(`game/web/${name}`, 'utf8');
+  for (const [name, path] of [['ring/ring.mjs', 'gpu/ring/ring.mjs'], ['ring/command-reader.mjs', 'gpu/ring/command-reader.mjs'], ['ring/reply-schema.mjs', 'gpu/ring/reply-schema.mjs'], ['ring/shared/replies.mjs', 'gpu/web/shared/replies.mjs']]) sources[`./${name}`] = await readFile(path, 'utf8');
+  const delivered = (await bundleJs('./worker.mjs', sources)).main.code, checked = (await bundleJs('./worker.mjs', sources, { marks: true })).main.code;
+  assertNoCheckOnly([], delivered);
+  assert.match(checked, /performance\.mark\(`start\.compiled`\)/);
+  // The seed: a delivery bundled with the marks kept.
+  assert.throws(() => assertNoCheckOnly([], checked), /timing marks/);
+});
+
+test('a page\'s HTML starts its worker and its host module\'s fetch as it is parsed', () => {
+  const html = '<!doctype html>\n<html lang="en"><meta charset="utf-8">\n<title>t</title><script type="module">import { open } from \'./host.mjs\';</script></html>';
+  const early = startEarly(html), head = early.indexOf('<script data-worker>');
+  assert(head > early.indexOf('<meta charset="utf-8">') && head < early.indexOf('<title>') && early.includes('<link rel="modulepreload" href="./host.mjs">'));
+  assert.match(early, /u=new URL\('\.\/worker\.mjs',document\.baseURI\)\.href,w=s\.worker=new Worker\(u,\{type:'module'\}\);w\.url=u;/);
+  assert.match(early, /e\.preventDefault\(\);w\.failed=e/, 'an early error is kept for open, which alone reports it');
+  assert.throws(() => startEarly('<!doctype html><title>t</title>'), /no <meta charset="utf-8">/);
+  // After the last base and policy of the head, which govern it as they do the page's own scripts; none in the body counts.
+  const policy = '<meta http-equiv="Content-Security-Policy" content="script-src \'self\'">';
+  for (const head of ['<base href="../">', policy, `${policy}<base href="/x/">`, `<base href="/x/"><meta name="viewport" content="width=1">${policy.toLowerCase()}`]) {
+    const built = startEarly(`<!doctype html><html><meta charset="utf-8">${head}<title>t</title></html>`);
+    assert.equal(built.indexOf('<link rel="modulepreload"'), built.indexOf(head) + head.length, `the head follows ${head}`);
+  }
+  const bodied = startEarly(`<!doctype html><html><head><meta charset="utf-8"></head><body><base href="/y/"></body></html>`);
+  assert(bodied.indexOf('<link rel="modulepreload"') < bodied.indexOf('</head>'), 'a base in the body does not move it');
 });

@@ -40,6 +40,7 @@ impl Game for Scene {
 struct Observed {
     post: Post,
     passes: Rc<RefCell<Vec<ScheduledPass>>>,
+    clear: Option<[f32; 4]>,
 }
 impl Producer for Observed {
     fn register(&mut self, r: &mut Registrar<'_>) {
@@ -64,7 +65,14 @@ impl Producer for Observed {
         r: bool,
         s: bool,
     ) -> Option<Vec<ScheduledPass>> {
-        let passes = self.post.schedule(v, size, r, s)?;
+        let mut passes = self.post.schedule(v, size, r, s)?;
+        if let Some(clear) = self.clear {
+            passes
+                .iter_mut()
+                .find(|p| p.role == Role::Color)
+                .unwrap()
+                .clear_color = Some(clear);
+        }
         self.passes.replace(passes.clone());
         Some(passes)
     }
@@ -96,6 +104,7 @@ fn renderer(post: Post) -> (Renderer, Rc<RefCell<Vec<ScheduledPass>>>) {
     r.add(Observed {
         post,
         passes: passes.clone(),
+        clear: None,
     });
     (r, passes)
 }
@@ -138,6 +147,87 @@ fn depth_demand_changes_without_a_resize() {
             transitions(lit, initial, Post::builtins().lit());
         }
     }
+}
+
+#[test]
+fn integer_scaled_clear_matches_encoded_and_linear_scene_targets() {
+    pixel_clear_check(None);
+}
+#[derive(Clone, Copy)]
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+enum ClearSeed {
+    Format,
+    Omit,
+}
+fn pixel_clear_check(_seed: Option<ClearSeed>) {
+    use exact_game_2d::{PixelArt, Sprites};
+    for lit in [false, true] {
+        let mut sim = Sim::new::<Scene>(Mode(1), 1, Identity::default()).unwrap();
+        let mut view = view(0, lit);
+        let options = PixelArt::new([16, 12]).integer_scale([0, 255, 0, 255]);
+        let mut renderer = Renderer::new(Capabilities::default(), 1, 1);
+        renderer.add(Sprites::without_atlas().pixel_art(options.clone()));
+        renderer.add(Observed {
+            post: Post::builtins().lit(),
+            passes: Default::default(),
+            clear: Some([1.0, 0.0, 0.0, 1.0]),
+        });
+        options.attach(&mut renderer, view.id());
+        renderer.advance(&mut sim, &mut [&mut view], 0, &Settings::default());
+        let mut gpu = pollster::block_on(WgpuDevice::new(Capabilities::default())).unwrap();
+        let frame = lit_scene::draw(&sim, &view, &mut renderer, true);
+        #[cfg(debug_assertions)]
+        let frame = {
+            let mut frame = frame;
+            let mut clears = Vec::new();
+            for command in &mut frame.commands {
+                if let Command::CreateRenderPipeline(handle, pipeline) = command {
+                    let entry = pipeline.vertex_entry;
+                    if &frame.bytes[entry.offset as usize..(entry.offset + entry.length) as usize]
+                        == b"vertex"
+                    {
+                        clears.push(*handle);
+                        if matches!(_seed, Some(ClearSeed::Format)) {
+                            for target in &mut pipeline.targets {
+                                target.format = exact_gpu_device::Format::Rgba8Unorm;
+                            }
+                        }
+                    }
+                }
+            }
+            if matches!(_seed, Some(ClearSeed::Omit)) {
+                let mut clear = false;
+                frame.commands.retain(|command| {
+                    if let Command::SetPipeline(handle) = command {
+                        clear = clears.contains(handle);
+                    }
+                    !(clear && matches!(command, Command::Draw(..)))
+                });
+            }
+            frame
+        };
+        let read = pixels(&mut gpu, &frame);
+        assert_eq!(read.len(), 32 * 32 * 4);
+        let red = read
+            .chunks_exact(4)
+            .filter(|p| p[0] > 0 && p[1] == 0 && p[2] == 0 && p[3] == 255)
+            .count();
+        let green = read
+            .chunks_exact(4)
+            .filter(|p| p[0] == 0 && p[1] > 0 && p[2] == 0 && p[3] == 255)
+            .count();
+        assert_eq!(
+            (red, green),
+            (32 * 24, 32 * 8),
+            "scene and bars each draw their own colour"
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_encoded_clear_in_linear_scene_is_refused() {
+    assert!(std::panic::catch_unwind(|| pixel_clear_check(Some(ClearSeed::Format))).is_err());
 }
 
 // Resource handles are renderer-local identities. Keep their aliasing while
@@ -418,4 +508,10 @@ fn seeded_payload_free_skipped_is_refused() {
 #[test]
 fn seeded_missing_encoded_flag_is_refused() {
     assert!(std::panic::catch_unwind(|| renamed(false)).is_err());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_omitted_scene_clear_is_refused() {
+    assert!(std::panic::catch_unwind(|| pixel_clear_check(Some(ClearSeed::Omit))).is_err());
 }

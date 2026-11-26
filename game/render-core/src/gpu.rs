@@ -379,6 +379,9 @@ impl Gpu {
                     }
                     let buffer = self.buffer(w, strides[b] * want as u64, BufferUsage::STORAGE);
                     self.made[i].buffers[b] = Some((buffer, want));
+                    if !self.fault(RenderFault::RetainedMirrorTails) {
+                        mirror.truncate(wants[b]);
+                    }
                     mirror.mark_all();
                     grown = true;
                 }

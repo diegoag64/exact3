@@ -365,7 +365,9 @@ fn check(p: &Parts) -> Result<(), ClipError> {
             if c.kind == Kind::Frame && (!whole || key.interp != Interp::Step) {
                 return refuse(no::frame());
             }
-            if let (Interp::Cubic { out, into }, Some(next)) = (key.interp, c.keys.get(k + 1)) {
+            // A next key that is not later is refused as the next key.
+            let next = c.keys.get(k + 1).filter(|next| next.tick > key.tick);
+            if let (Interp::Cubic { out, into }, Some(next)) = (key.interp, next) {
                 if let Err(why) = check_cubic(c.kind, key, next, (out, into)) {
                     return refuse(no::cubic(no::four(out), no::four(into), why));
                 }

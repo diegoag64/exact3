@@ -10,6 +10,7 @@ import { assertDeliveryReportComplete, assertMessagesRun } from './tests/message
 import { Steps, limits, deadlineSeeds } from './tests/steps.mjs';
 import { serve } from './build.mjs';
 import { heardChecks } from './tests/heard.mjs';
+import { startChecks, startServed } from './tests/start.mjs';
 
 const seed = process.argv.includes('--seed') ? process.argv[process.argv.indexOf('--seed') + 1] : '';
 assert(!seed || [...seeds, ...deadlineSeeds].includes(seed), 'unknown seeded failure');
@@ -24,7 +25,8 @@ try {
   directory = await mkdtemp(resolve('game/web/dist/run-'));
   const selected = choose({ needs: ['gpu'] });
   assert(!selected.unavailable, selected.unavailable);
-  const served = [], faults = tableFaults(directory); server = serve(0, directory, path => { served.push(path); return faults(path); });
+  const served = [], faults = tableFaults(directory), policed = startServed(directory);
+  server = serve(0, directory, async path => { served.push(path); return await faults(path) ?? await policed(path); });
   const origin = `http://127.0.0.1:${server.port}`;
   console.error(JSON.stringify({ step: 'server', port: server.port, directory: basename(directory) }));
   if (deadlineSeeds.includes(seed)) {
@@ -61,6 +63,12 @@ try {
     assert.equal(JSON.parse(await readFile(`${directory}/bytes.json`, 'utf8')).seed, seed || null, 'a seeded build says so');
     // Whether a panic aborts at once is the built delivery's, whichever toolchain selected it.
     const aborts = await builtAborts(directory);
+    // A page's start under other HTML: where its early worker comes from, a policy, and a start that fails (tests/start.mjs).
+    browser = await steps.launch(selected.executable, `${label}.start`);
+    const start = await steps.group(`${label}.start`, () => startChecks(browser, origin, directory, seed));
+    console.log(JSON.stringify({ delivery: label, start }));
+    assert(start.every(r => r.status === 'PASS'), JSON.stringify(start.filter(r => r.status !== 'PASS')));
+    await steps.close(`${label}.start`);
     browser = await steps.launch(selected.executable, `${label}.fixes`);
     const fixes = await steps.group(`${label}.fixes`, () => fix2Checks(browser, origin));
     console.log(JSON.stringify({ delivery: label, fixes }));
@@ -91,12 +99,12 @@ try {
     assertMessagesRun(JSON.parse(await readFile('game/web/messages.json', 'utf8')), { '': Object.keys(result.messages), sound: Object.keys(sound.record.messages ?? {}) });
     const heard = JSON.parse(await readFile(`${directory}/sounding/bytes.json`, 'utf8'));
     const soundBytes = { files: heard.files, total: heard.total, adds: { raw: heard.total.raw - bytes.total.raw, gzip: heard.total.gzip - bytes.total.gzip, brotli: heard.total.brotli - bytes.total.brotli }, mixer: heard.mixer };
-    return { result, fixes, round, visibility, bytes, version, sound: { ...sound.record, bytes: soundBytes }, elapsedMs: Math.round(performance.now() - begin) };
+    return { result, start, fixes, round, visibility, bytes, version, sound: { ...sound.record, bytes: soundBytes }, elapsedMs: Math.round(performance.now() - begin) };
   };
   const nightly = await runDelivery('release', ['--check', ...(seed ? ['--seed', seed] : [])]);
   const stableRun = await runDelivery('stable', ['--toolchain', 'stable', '--check', ...(seed ? ['--seed', seed] : [])]);
-  const stable = { ...stableRun.result, fixes: stableRun.fixes, round: stableRun.round, visibility: stableRun.visibility, bytes: stableRun.bytes, sound: stableRun.sound, elapsedMs: stableRun.elapsedMs };
-  report = { status: (nightly.result.failures.length || stableRun.result.failures.length) ? 'FAIL' : 'PASS', seed, browser: nightly.version, development: { checks: development.checks, failures: development.failures }, ...nightly.result, fixes: nightly.fixes, round: nightly.round, visibility: nightly.visibility, bytes: nightly.bytes, sound: nightly.sound, nightlyMs: nightly.elapsedMs, stable };
+  const stable = { ...stableRun.result, start: stableRun.start, fixes: stableRun.fixes, round: stableRun.round, visibility: stableRun.visibility, bytes: stableRun.bytes, sound: stableRun.sound, elapsedMs: stableRun.elapsedMs };
+  report = { status: (nightly.result.failures.length || stableRun.result.failures.length) ? 'FAIL' : 'PASS', seed, browser: nightly.version, development: { checks: development.checks, failures: development.failures }, ...nightly.result, start: nightly.start, fixes: nightly.fixes, round: nightly.round, visibility: nightly.visibility, bytes: nightly.bytes, sound: nightly.sound, nightlyMs: nightly.elapsedMs, stable };
   assertDeliveryReportComplete(report);
   if (process.argv.includes('--record')) await writeFile('game/web/measurements.json', JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report));

@@ -8,10 +8,11 @@ export function worker(wasm, session, hz) {
   let port, paused = 0;
   const bytes = () => new Uint8Array(wasm.memory.buffer, wasm.sound_output(sound), wasm.sound_output_len(sound)).slice();
   const count = i => wasm.sound_count(sound, i);
+  // Until the page links its output, the session keeps what is delivered (64 deliveries), for the first take after.
   // A refusal is the session's, in its message, as `invoke` reads one.
   const take = () => {
-    if (wasm.sound_take(sound, session) !== 0) throw Object.assign(Error(''), { bytes: new Uint8Array(wasm.memory.buffer, wasm.message(session), wasm.message_len(session)).slice() });
     if (!port) return;
+    if (wasm.sound_take(sound, session) !== 0) throw Object.assign(Error(''), { bytes: new Uint8Array(wasm.memory.buffer, wasm.message(session), wasm.message_len(session)).slice() });
     const out = bytes(); paused = Number(count(3));
     if (out.length) port.postMessage({ end: Number(wasm.next_tick(session)), paused, bytes: out }, [out.buffer]);
   };

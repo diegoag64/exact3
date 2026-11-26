@@ -15,6 +15,14 @@ export function validName(name) {
   return name;
 }
 
+const plain = value => Object.prototype.toString.call(value) === '[object Object]';
+const named = text => typeof text === 'string' && /^[\w-]+$/.test(text);
+const audible = level => Number.isInteger(level) && level >= 0 && level <= 1000;
+// One rule for what a setter accepts and what a load installs: a host can use only these.
+const settingsValid = value => plain(value) && plain(value.keys) && plain(value.volumes)
+  && Object.entries(value.keys).every(([code, action]) => /^\w+$/.test(code) && named(action))
+  && Object.entries(value.volumes).every(([name, level]) => named(name) && audible(level));
+
 export function pack(save, resume) {
   const tail = new TextEncoder().encode(JSON.stringify(resume));
   const bytes = new Uint8Array(4 + save.length + tail.length);
@@ -28,10 +36,10 @@ export function unpack(bytes) {
   const n = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
   if (n > bytes.length - 4) throw refusal('fault');
   try {
-    return { save: bytes.slice(4, 4 + n), resume: JSON.parse(new TextDecoder().decode(bytes.slice(4 + n))) };
-  } catch {
-    throw refusal('fault');
-  }
+    const resume = JSON.parse(new TextDecoder().decode(bytes.slice(4 + n)));
+    if (resume?.settings === undefined || settingsValid(resume.settings)) return { save: bytes.slice(4, 4 + n), resume };
+  } catch {}
+  throw refusal('fault');
 }
 
 /** Restores a page's settings and save before its worker starts. */
@@ -47,12 +55,7 @@ export async function page(keys, config, supplied) {
   if (storedSettings) {
     let value;
     try { value = JSON.parse(new TextDecoder().decode(storedSettings)); } catch {}
-    const keysValid = value?.keys && !Array.isArray(value.keys)
-      && Object.entries(value.keys).every(([code, action]) => /^\w+$/.test(code) && /^[\w-]+$/.test(action));
-    const volumesValid = value?.volumes && !Array.isArray(value.volumes)
-      && Object.entries(value.volumes).every(([name, level]) =>
-        /^[\w-]+$/.test(name) && Number.isInteger(level) && level >= 0 && level <= 1000);
-    if (!keysValid || !volumesValid) {
+    if (!settingsValid(value)) {
       surfaced = refusal('fault');
       await storage.drop(config.settings);
     } else {
@@ -113,18 +116,15 @@ export async function page(keys, config, supplied) {
         }),
         forget,
         rebind: value => enqueue(async () => {
-          if (!value || Object.entries(value).some(([code, action]) =>
-            !/^\w+$/.test(code) || !/^[\w-]+$/.test(action))) {
-            throw Error('invalid bindings; fix: map codes to actions');
-          }
-          const next = { ...settings(), keys: { ...value } };
+          const next = { ...settings(), keys: plain(value) ? { ...value } : null };
+          if (!settingsValid(next)) throw Error('invalid bindings; fix: map codes to actions');
           await write(stored, next);
           release();
           for (const code of Object.keys(keys)) delete keys[code];
           Object.assign(keys, next.keys);
         }),
         volume: (name, level) => enqueue(async () => {
-          if (!/^[\w-]+$/.test(name) || !Number.isInteger(level) || level < 0 || level > 1000) {
+          if (!named(name) || !audible(level)) {
             throw Error('invalid volume; fix: name it, 0 through 1000');
           }
           const next = settings();

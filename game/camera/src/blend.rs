@@ -123,6 +123,16 @@ impl Blend {
 
     seeded_fn!();
 
+    /// Sets a running blend's count of elapsed ticks, so a check reaches the end of
+    /// a long blend without stepping through it.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn elapse_to(&mut self, elapsed: u32) {
+        self.h.pull(&mut self.m);
+        self.m.elapsed = elapsed;
+        self.h.push(&self.m);
+    }
+
     fn step_inner(&mut self, w: &Read, at: &RigTick) -> Shot {
         let fb = || self.to.step(w, at).camera;
         if let Some(held) = hold_if_empty(at, &mut self.m.last, &mut self.m.was_empty, fb) {
@@ -146,9 +156,11 @@ impl Blend {
                 self.from = None;
                 (to_s.camera, to_s.cut || own_cut, to_s.moving)
             } else {
-                let t = self.m.elapsed as f32 / self.m.duration as f32;
-                let short = !is_fault!(self, BlendLongArc);
-                let cam = blend_camera(from_s.camera, to_s.camera, self.m.curve, t, short);
+                let (counts, short) = (
+                    (self.m.elapsed, self.m.duration),
+                    !is_fault!(self, BlendLongArc),
+                );
+                let cam = blend_camera(from_s.camera, to_s.camera, self.m.curve, counts, short);
                 (cam, from_s.cut || to_s.cut || own_cut, true)
             }
         } else {

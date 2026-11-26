@@ -30,7 +30,7 @@ async function hiddenStart(inFlight, seed = false) {
   const waiting = new Promise(resolve => { reached = resolve; });
   let host = hostSource.replace('PAGE_KEYS_SETUP', 'const keys = {};');
   if (seed) host = host.replace("if (document.hidden) await request('suspend', { value: true });", '');
-  host = 'const SOUND = false, ASSETS = false;\n' + host;
+  host = 'const SOUND = false, ASSETS = false, MARKS = false;\n' + host;
   const server = Bun.serve({ port: 0, fetch: async request => {
     const path = new URL(request.url).pathname;
     if (path === '/gate') { reached(); return new Promise(resolve => { release = () => resolve(new Response('ready')); }); }

@@ -5,7 +5,8 @@ import { DELAY } from '../sound.mjs';
 // The sounding page's acceptance (LLP 1183.000 F2, F8; LLP 1183 D10). Each check runs on a
 // page of its own; each seed names the behaviour it breaks and the check that refuses it.
 export const soundSeeds = ['sound-drop', 'sound-wait', 'sound-simulation', 'sound-fast', 'sound-hidden', 'sound-eager', 'sound-refusal', 'sound-reopen',
-  'sound-swap', 'sound-offset', 'sound-suspend', 'sound-close', 'sound-hidden-open', 'sound-unhooked', 'sound-rollback'];
+  'sound-swap', 'sound-offset', 'sound-suspend', 'sound-close', 'sound-hidden-open', 'sound-unhooked', 'sound-rollback', 'sound-gesture-early', 'sound-take-closed', 'sound-close-waits',
+  'sound-close-import', 'sound-close-unguarded', 'sound-import-unheard', 'sound-console-unheard', 'sound-activation-unread', 'sound-gate-kept'];
 export const soundCfg = { 'sound-drop': 'drop-batch', 'sound-wait': 'wait', 'sound-fast': 'fast', 'sound-simulation': 'simulation', 'sound-unhooked': 'unhooked', 'sound-rollback': 'rollback' };
 const TICK = 800, RATE = 48000;
 
@@ -16,6 +17,56 @@ const prelude = `
   const hide = value => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => value }); document.dispatchEvent(new Event('visibilitychange')); };
   const until = async (read, test, ms = 5000) => { const end = performance.now() + ms; for (;;) { const v = await read(); if (test(v)) return v; if (performance.now() > end) throw Error('timed out: ' + JSON.stringify(v, (k, x) => typeof x === 'bigint' ? String(x) : x)); await sleep(10); } };
 `;
+// The host's listeners by type, which closing leaves none of (`change` is the pixel ratio's media query).
+const HOST = new Set(['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture', 'keydown', 'keyup', 'blur', 'visibilitychange', 'devicechange', 'change']);
+/** Records, from before the page's scripts run, the listeners its own scripts add and have not removed or aborted. */
+async function listening(page) {
+  await page.addInitScript(() => {
+    const held = new Set(), add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener;
+    const capture = options => typeof options === 'boolean' ? options : !!options?.capture;
+    const name = t => t === window ? 'window' : t === document ? 'document' : t instanceof HTMLCanvasElement ? 'canvas' : t === navigator.mediaDevices ? 'media' : 'other';
+    EventTarget.prototype.addEventListener = function (type, fn, options) {
+      // Only the page's own scripts, which the stack names by the page's origin: the driver adds listeners here too.
+      if (!options?.signal?.aborted && Error().stack.includes(location.origin)) {
+        const entry = { target: this, type, fn, capture: capture(options) };
+        held.add(entry); if (options?.signal) add.call(options.signal, 'abort', () => held.delete(entry));
+      }
+      return add.call(this, type, fn, options);
+    };
+    EventTarget.prototype.removeEventListener = function (type, fn, options) {
+      for (const e of held) if (e.target === this && e.type === type && e.fn === fn && e.capture === capture(options)) held.delete(e);
+      return remove.call(this, type, fn, options);
+    };
+    window.listening = () => [...held].map(e => `${name(e.target)}:${e.type}`);
+  });
+}
+const listeners = page => page.evaluate(() => window.listening());
+/** A response held until the check answers it: passed on to the server (`arrives`), or failed (`fails`). */
+async function hold(page, pattern) {
+  let release, asked;
+  const answer = new Promise(resolve => release = resolve), requested = new Promise(resolve => asked = resolve);
+  await page.route(pattern, async route => { asked(); await ((await answer) === 'fails' ? route.abort() : route.continue()); });
+  return { requested, release };
+}
+// A watchdog for a hang, and nothing else.
+const within = (promise, what) => Promise.race([promise, new Promise((_, no) => setTimeout(() => no(Error(`${what}: not within 60 s`)), 60000))]);
+/** What a page starts and says: its requests for sound's mixer, the contexts it makes, its errors and what its status shows. */
+async function watched(page) {
+  const seen = { mixer: [], errors: [] };
+  await listening(page);
+  page.on('request', r => /mixer\.wasm$/.test(r.url()) && seen.mixer.push(r.url()));
+  page.on('pageerror', e => seen.errors.push(String(e)));
+  await page.addInitScript(() => {
+    window.contexts = 0; window.said = [];
+    const Made = window.AudioContext;
+    window.AudioContext = class extends Made { constructor(...a) { super(...a); window.contexts++; } };
+    addEventListener('DOMContentLoaded', () => {
+      const status = document.querySelector('#status');
+      new MutationObserver(() => window.said.push(status.textContent)).observe(status, { childList: true, characterData: true, subtree: true });
+    });
+  });
+  return seen;
+}
 const evaluate = (page, body, arg) => page.evaluate(new Function('arg', `return (async () => { ${prelude} ${body} })()`), arg);
 const plain = value => JSON.parse(JSON.stringify(value, (k, x) => typeof x === 'bigint' ? String(x) : x));
 
@@ -206,7 +257,7 @@ export async function heardChecks(browser, origin, served, only = []) {
   // 5. Before a gesture, hidden, paused: nothing renders from the wall clock, and output resumes.
   await check('lifecycle', async page => {
     await page.goto(`${origin}/sounding/check/index.html`);
-    const before = plain(await evaluate(page, 'await sleep(1000); return { counts: await s.node.counts(), ledger: await s.send({}) };'));
+    const before = plain(await evaluate(page, 'const ledger = await until(() => s.send({}), l => l.dropped >= 1, 15000); return { counts: await s.node.counts(), ledger };'));
     assert.equal(before.counts.frames, '0', 'no sample is rendered before a gesture');
     assert(before.ledger.dropped >= 1, 'cues before the gesture are dropped and counted');
     await page.locator('canvas').click();
@@ -236,6 +287,111 @@ export async function heardChecks(browser, origin, served, only = []) {
     for (const [what, ms] of [['gesture', r.gesture], ['return', r.returned], ['unpause', r.unpaused], ['reopening', r.reopened]]) assert(ms <= 300, `output resumes within 300 ms of the ${what}: ${ms}`);
     assert(r.openings.length === 2 && r.openings.every(o => o.baseLatency > 0), 'each opening reports its latency');
     return { gestureMs: r.gesture, returnMs: r.returned, unpauseMs: r.unpaused, reopenMs: r.reopened, dropped: before.ledger.dropped, openings: r.openings };
+  });
+  // 5a. A gesture made as the page says it is ready, before its context exists, opens the output once it does; a cue
+  // raised before then waits for it and is heard, not dropped. The gesture is a key on the canvas, which the game hears too.
+  await check('early', async page => {
+    await listening(page);
+    await page.addInitScript(() => {
+      let value; Object.defineProperty(window, 'game', { configurable: true, get: () => value, set(started) {
+        value = started; started.then(() => { const canvas = document.querySelector('canvas'); for (const type of ['keydown', 'keyup']) canvas.dispatchEvent(new KeyboardEvent(type, { code: 'Space', bubbles: true })); });
+      } });
+    });
+    await page.goto(`${origin}/sounding/check/index.html`);
+    const r = plain(await evaluate(page, `
+      await until(() => s.context.state, state => state === 'running');
+      return { ledger: await until(() => s.send({}), l => l.cues >= 1, 15000), openings: s.openings.length };
+    `));
+    assert.equal(r.ledger.dropped, 0, `a cue raised before the context existed is kept for it, not dropped: ${r.ledger.dropped} dropped`);
+    // The game runs on, raising cues: wait until the worklet played the ones delivered then, and read what it was delivered since.
+    const read = plain(await evaluate(page, 'const c = await until(s.node.counts, c => arg.every(k => c.keys.includes(k)), 15000); return { played: c.keys, delivered: (await s.send({})).keys };', r.ledger.keys));
+    assert(read.played.every(k => read.delivered.includes(k)), `and the worklet plays only keys delivered: ${JSON.stringify(read)}`);
+    assert.deepEqual((await listeners(page)).filter(l => /^window:(pointerdown|keydown)$/.test(l)), [], 'the gate, once served, holds no listener');
+    return { ledger: { cues: r.ledger.cues, dropped: r.ledger.dropped }, openings: r.openings };
+  });
+  // 5c. Closing a page whose context waits for an animation frame that does not come (one stubbed for the check)
+  // makes none, and ends the worker; a watchdog of ten seconds bounds it.
+  await check('close', async page => {
+    await page.addInitScript(() => { window.requestAnimationFrame = () => 0; });
+    // The page's sound exists, its context waiting for the frame, once it asks for its mixer.
+    const made = page.waitForRequest(/mixer\.wasm$/, { timeout: 60000 });
+    await page.goto(`${origin}/sounding/check/index.html`);
+    await made;
+    const r = await page.evaluate(async () => {
+      const game = await window.game, hidden = document.hidden, begin = performance.now();
+      await Promise.race([game.close(), new Promise((_, no) => setTimeout(() => no(Error('close did not resolve within 10 s')), 10000))]);
+      return { hidden, ms: performance.now() - begin };
+    });
+    assert.equal(r.hidden, false, 'the page shows, so its context waits for a frame');
+    for (let i = 0; i < 200 && page.workers().length; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.deepEqual(page.workers().map(w => w.url()), [], 'closing ends the worker');
+    return { closeMs: r.ms };
+  });
+  // 5d. Closing while sound's module is still on its way does not wait for it: the worker ends and no listener of the
+  // host's remains. The module, once it arrives, starts nothing; one that fails to arrive says nothing of a closed game.
+  for (const arrival of ['arrives', 'fails']) await check(`close-held-${arrival}`, async page => {
+    const seen = await watched(page), held = await hold(page, /\/sounding\/check\/sound\.mjs$/);
+    await page.goto(`${origin}/sounding/check/index.html`);
+    await within(held.requested, 'sound\'s module is asked for');
+    assert((await listeners(page)).includes('canvas:pointerdown'), 'the host listens before it closes');
+    const ms = await page.evaluate(async () => {
+      const game = await window.game, begin = performance.now();
+      await Promise.race([game.close(), new Promise((_, no) => setTimeout(() => no(Error('close did not resolve within 10 s')), 10000))]);
+      return performance.now() - begin;
+    });
+    for (let i = 0; i < 200 && page.workers().length; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.deepEqual(page.workers().map(w => w.url()), [], 'closing ends the worker');
+    assert.deepEqual((await listeners(page)).filter(l => HOST.has(l.split(':').at(-1))), [], 'and leaves no listener of the host');
+    held.release(arrival);
+    // Once the module has arrived or failed, a task and two frames: what its continuation would start has begun.
+    const outcome = await page.evaluate(async () => {
+      const outcome = await import('/sounding/check/sound.mjs').then(() => 'arrived', () => 'failed');
+      await new Promise(resolve => setTimeout(resolve)); await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return outcome;
+    });
+    assert.equal(outcome, arrival === 'arrives' ? 'arrived' : 'failed', 'the held module is answered as the check says');
+    const after = await page.evaluate(() => ({ contexts: window.contexts, said: window.said }));
+    assert.deepEqual([seen.mixer, after.contexts], [[], 0], 'sound\'s module that arrives after closing starts nothing');
+    assert.deepEqual([after.said.filter(s => /sound/.test(s)), seen.errors], [[], []], 'and one that fails says nothing of a closed game');
+    return { closeMs: ms };
+  });
+  // 5e. Sound's module that does not load while the game is open is a refusal said once, with its fix; closing then ends all.
+  for (const callback of [true, false]) await check(callback ? 'sound-refused' : 'sound-console', async page => {
+    const logged = []; page.on('console', message => { if (message.type() === 'error' && /the game.s sound did not load/.test(message.text())) logged.push(message.text()); });
+    if (!callback) await page.route('**/sounding/check/index.html', async route => {
+      const response = await route.fetch(), html = await response.text();
+      const from = 'onError: message => { status.textContent = message; },';
+      assert(html.includes(from), 'the check page supplies an error callback');
+      await route.fulfill({ response, body: html.replace(from, '') });
+    });
+    const seen = await watched(page), held = await hold(page, /\/sounding\/check\/sound\.mjs$/);
+    held.release('fails');
+    await page.goto(`${origin}/sounding/check/index.html`);
+    await page.evaluate(() => window.game);
+    await page.evaluate(() => import('./sound.mjs').catch(() => {}));
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const said = callback ? (await page.evaluate(() => window.said)).filter(s => /sound/.test(s)) : logged;
+    assert(said.length === 1 && /^the game's sound did not load \(.*\); fix: serve sound\.mjs beside host\.mjs/.test(said[0]), `a module that does not load is said once, with its fix: ${JSON.stringify(said)}`);
+    assert.deepEqual(seen.errors, [], 'and nowhere else');
+    await page.evaluate(async () => (await window.game).close());
+    for (let i = 0; i < 200 && page.workers().length; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.deepEqual([page.workers().length, (await listeners(page)).filter(l => HOST.has(l.split(':').at(-1)))], [0, []], 'closing then ends the worker and the host\'s listeners');
+    return { said: said[0] };
+  });
+  // 5f. A page the visitor used before `open` began opens its output with no gesture after; its gate never listens.
+  await check('activated', async page => {
+    await listening(page);
+    const held = await hold(page, /\/sounding\/check\/host\.mjs$/);
+    await page.goto(`${origin}/sounding/check/index.html`, { waitUntil: 'commit' });
+    await within(held.requested, 'the host is asked for');
+    // A key, not a click: a click leaves the driver's own listeners on the window.
+    await page.keyboard.press('KeyA');
+    assert(await page.evaluate(() => navigator.userActivation.hasBeenActive), 'the key before open activates the page');
+    held.release('arrives');
+    await page.waitForFunction(() => window.game);
+    const r = await evaluate(page, 'return (await until(() => [s.context?.state, s.openings.length], ([state, n]) => state === \'running\' && n >= 1))[1];');
+    assert.deepEqual((await listeners(page)).filter(l => /^window:(pointerdown|keydown)$/.test(l)), [], 'the gate, open from the start, holds no listener');
+    return { openings: r };
   });
   // 5b. The session's lifecycle is the sound's: its suspension, its closing, and an opening while hidden.
   await check('owner', async page => {
