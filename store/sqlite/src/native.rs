@@ -118,6 +118,21 @@ fn open(
     exclusive: bool,
     stage: impl Fn(&str),
 ) -> Result<Sqlite, Refusal> {
+    open_with_reserve(dir, epoch, exclusive, stage, |db| {
+        let mut reserved = -1;
+        db.file_control(Some("main"), FileControl::ReserveBytes(&mut reserved))
+            .refusal()?;
+        Ok(reserved)
+    })
+}
+
+fn open_with_reserve(
+    dir: &Path,
+    epoch: Epoch,
+    exclusive: bool,
+    stage: impl Fn(&str),
+    reserve: impl FnOnce(&Connection) -> Result<i32, Refusal>,
+) -> Result<Sqlite, Refusal> {
     fs::create_dir_all(dir).map_err(io_refusal)?;
     let path = dir.join(FILE);
     let lease = open_lease(dir).map_err(io_refusal)?;
@@ -177,14 +192,18 @@ fn open(
     if !valid {
         return Err(damaged("store schema is missing or damaged"));
     }
-    let page_size = u64::from(scalar::<u32>(&db, "PRAGMA page_size")?);
-    let wal_limit = WAL_HEADER + MAX_WAL_PAGES * (FRAME_HEADER + page_size);
-    let mut reserved = -1;
-    db.file_control(Some("main"), FileControl::ReserveBytes(&mut reserved))
-        .refusal()?;
-    let usable = page_size as usize - reserved as usize;
+    let page_size = scalar::<u32>(&db, "PRAGMA page_size")?;
+    let wal_limit = WAL_HEADER + MAX_WAL_PAGES * (FRAME_HEADER + u64::from(page_size));
+    let reserved = reserve(&db)?;
+    let usable = i64::from(page_size) - i64::from(reserved);
+    if reserved < 0 || usable <= 0 {
+        return Err(damaged("store page has invalid reserved bytes"));
+    }
     // SQLite database file format §1.6, index b-tree leaf and interior cells.
     let local_payload = (usable - 12) * 64 / 255 - 23;
+    if local_payload <= 0 {
+        return Err(damaged("store page has no local payload"));
+    }
     let (recorded, _) = read_epoch(&db)?;
     let advance = advancing(epoch, recorded)?;
     set_journal(&db, "PRAGMA journal_mode=WAL", "wal")?;
@@ -202,7 +221,7 @@ fn open(
         durability: Durability::Strict,
         failure: None,
         wal_limit,
-        local_payload,
+        local_payload: local_payload as usize,
         dir: dir.to_owned(),
         exclusive,
         lease,
@@ -562,8 +581,8 @@ macro_rules! value_query {
     ($columns:literal, $($tail:literal),+) => {
         concat!(
             "SELECT ", $columns,
-            "CASE WHEN typeof(kv.v)='integer' THEN bodies.v ELSE kv.v END",
-            " FROM kv LEFT JOIN bodies ON bodies.id=CASE WHEN typeof(kv.v)='integer' THEN kv.v END",
+            "CASE WHEN typeof(kv.v)='integer' THEN (SELECT v FROM bodies WHERE id=kv.v)",
+            " ELSE kv.v END FROM kv",
             $($tail),+
         )
     };

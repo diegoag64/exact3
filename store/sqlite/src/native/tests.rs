@@ -222,7 +222,7 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
     use rusqlite::StatementStatus::{Sort, VmStep};
     use std::time::Instant;
 
-    // A joined point lookup takes at most 40 VM steps. One range seek takes
+    // A point lookup takes at most 40 VM steps. One range seek takes
     // at most 80, including the epoch row and exhaustion, plus 40 per row
     // visited. A small-only commit executes BEGIN, the epoch read and COMMIT,
     // plus one statement per entry, one stamp if strict and one PRAGMA on a mode change.
@@ -251,13 +251,13 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
         let started = Instant::now();
         assert_eq!(store.get(&key).unwrap(), Some(vec![1]));
         let get = steps(&store.db, GET);
-        assert!(get <= 40, "joined point read took {get} VM steps");
+        assert!(get <= 40, "point read took {get} VM steps");
         assert_eq!(
             store.get_many(&[&other, &key, &key]).unwrap(),
             [Some(vec![1]), Some(vec![1]), Some(vec![1])]
         );
         let many = steps(&store.db, GET);
-        assert!(many <= 40 * 3, "joined gather took {many} VM steps");
+        assert!(many <= 40 * 3, "gather took {many} VM steps");
 
         let mut ranges = Vec::new();
         let upper = retained.to_be_bytes();

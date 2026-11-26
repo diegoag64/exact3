@@ -1619,6 +1619,7 @@ grow = [
     [40, "Recover interrupted directory changes under the lease, admit epoch writes under the WAL bound, and stop failed handles"],
     [21, "Hold the sole writer lease through open and close, and truncate an oversized WAL during exclusive maintenance"],
     [104, "Keep overflow values in a side table, read them through ordered joins, and update their references atomically"],
+    [18, "Validate the reserved-byte reply and positive local payload before admitting an open"],
 ]
 
 [[piece]]

@@ -98,6 +98,34 @@ fn format_places_each_record_at_its_local_limit() {
 }
 
 #[test]
+fn seeded_invalid_reserved_bytes_refuse_open_before_epoch_advance() {
+    for exclusive in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let mut store = exclusive::open_mode(exclusive, dir, 1).unwrap();
+        put_bytes(&mut store, &[1], 100);
+        let page_size = scalar::<i32>(&store.db, "PRAGMA page_size").unwrap();
+        SqliteDirectory.close(store).unwrap();
+        let before = fs::read(dir.join(FILE)).unwrap();
+
+        for (reserved, expected) in [
+            (page_size - 104, "store page has no local payload"),
+            (-1, "store page has invalid reserved bytes"),
+            (page_size, "store page has invalid reserved bytes"),
+            (page_size + 1, "store page has invalid reserved bytes"),
+        ] {
+            let refusal = open_with_reserve(dir, 2, exclusive, |_| {}, |_| Ok(reserved)).err();
+            assert_eq!(refusal, Some(damaged(expected)), "reserved {reserved}");
+            println!("reserved {reserved}: {expected}");
+            assert_eq!(fs::read(dir.join(FILE)).unwrap(), before);
+            let store = exclusive::open_mode(exclusive, dir, 1).unwrap();
+            assert_eq!(store.get(&[1]), Ok(Some(vec![17; 100])));
+            SqliteDirectory.close(store).unwrap();
+        }
+    }
+}
+
+#[test]
 fn seeded_damaged_cells_are_refused_by_every_read() {
     let temp = tempfile::tempdir().unwrap();
     let mut store = SqliteDirectory.open(temp.path(), 1).unwrap();

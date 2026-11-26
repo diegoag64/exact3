@@ -21,11 +21,10 @@ pub(super) fn drive(dir: &Path, seed: u64, exclusive: bool) {
     let mut expected = memory.open(dir, epoch).unwrap();
     let mut actual = open(epoch).unwrap();
     let mut generator = Generator::new(seed);
-    // These probes have the same 24-byte keys throughout. Reversing which
-    // values cross the local limit forces both transitions on each schedule.
+    // Rewrite the same 24-byte keys with 974- and 975-byte values on alternating passes.
     let probes = [vec![0x31; 24], vec![0x32; 24]];
     let keys = [&probes[1][..], &probes[0], &probes[1]];
-    let mut crossings = 0;
+    let mut probe_rewrites = 0;
     for index in 0..400 {
         let context = (seed, exclusive, index);
         match generator.next(index) {
@@ -108,10 +107,10 @@ pub(super) fn drive(dir: &Path, seed: u64, exclusive: bool) {
                     "{context:?}"
                 );
             }
-            crossings += usize::from(index != 0);
+            probe_rewrites += usize::from(index != 0);
         }
     }
-    assert_eq!(crossings, 6);
+    assert_eq!(probe_rewrites, 6);
     SqliteDirectory.close(actual).unwrap();
 }
 

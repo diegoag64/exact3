@@ -1,4 +1,4 @@
-check = "cargo test -p exact-store-sqlite --test schema_cost law:: -- --ignored --nocapture --test-threads=1"
+check = "cargo test -p exact-store-sqlite --release --test schema_cost law:: -- --ignored --nocapture --test-threads=1"
 
 gate = false
 
@@ -6,4 +6,4 @@ paths = ["store/collection/tests/reading/sqlite.rs"]
 
 package = "exact-store-sqlite"
 
-reason = "Production cold reads stay within the side-table page budgets and refuse a discarded overflow chain. Small writes match format 1 page counts and stay within its elapsed-time guard."
+reason = "Production cold reads stay within the page budgets and refuse discarded overflow and unnecessary body seeks. Small writes match format 1 page counts. Release medians guard strict small writes with and without side values and warm small-value reads and relaxed writes."

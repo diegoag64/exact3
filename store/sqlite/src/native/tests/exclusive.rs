@@ -38,20 +38,24 @@ fn check_incompatible(
     // A concurrently spawned test process can briefly inherit the descriptor.
     // A genuinely retained lease stays busy through the deadline.
     let deadline = Instant::now() + Duration::from_millis(250);
-    loop {
+    let mut retries = 0;
+    let result = loop {
         match second(dir, 1) {
             Ok(store) => {
-                return SqliteDirectory
+                break SqliteDirectory
                     .close(store)
                     .map_err(|error| error.to_string())
             }
             Err(Refusal::Busy) if Instant::now() < deadline => {
+                retries += 1;
                 std::thread::sleep(Duration::from_millis(1));
             }
-            Err(Refusal::Busy) => return Err("lease remained busy after release".into()),
-            Err(error) => return Err(error.to_string()),
+            Err(Refusal::Busy) => break Err("lease remained busy after release".into()),
+            Err(error) => break Err(error.to_string()),
         }
-    }
+    };
+    println!("lease reopen retries: {retries}");
+    result
 }
 
 #[test]
