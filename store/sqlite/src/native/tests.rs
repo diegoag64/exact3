@@ -1203,16 +1203,23 @@ fn seeded_lease_is_created_before_header_inspection() {
 fn seeded_nested_open_syncs_each_new_directory_into_its_parent() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("outer/inner/store");
+    let absolute = std::path::absolute(&dir).unwrap();
+    let parents = absolute.ancestors().skip(1);
+    #[cfg(target_os = "android")]
+    let parents = parents.take_while(|parent| {
+        use rustix::{fs::Access, io::Errno};
+        let denied = |mode| rustix::fs::access(*parent, mode) == Err(Errno::ACCESS);
+        !(denied(Access::READ_OK) && denied(Access::WRITE_OK))
+    });
+    let expected = parents.count();
+    assert!(expected >= 3, "all three new names need a parent sync");
     let syncs = std::cell::Cell::new(0);
     let mut store = open(&dir, 1, false, |stage| {
         if stage == "parent synced" {
             syncs.set(syncs.get() + 1);
         }
         if stage == "created" {
-            assert_eq!(
-                syncs.get(),
-                std::path::absolute(&dir).unwrap().ancestors().count() - 1
-            );
+            assert_eq!(syncs.get(), expected);
         }
     })
     .unwrap();

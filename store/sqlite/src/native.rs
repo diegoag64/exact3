@@ -1,4 +1,4 @@
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -80,7 +80,7 @@ impl StoreDirectory for SqliteDirectory {
     }
 
     fn close(&self, store: Sqlite) -> Result<(), Refusal> {
-        close(store.db).and_then(|()| store.lease.unlock().map_err(io_refusal))
+        close(store.db).and_then(|()| release_lease(&store.lease))
     }
 
     /// The caller closes all handles before destroying the directory.
@@ -90,7 +90,7 @@ impl StoreDirectory for SqliteDirectory {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(io_refusal(error)),
         };
-        lease.try_lock().map_err(|error| io_refusal(error.into()))?;
+        claim_lease(&lease, LeaseMode::Exclusive)?;
         let outcome = (|| {
             let path = dir.join(FILE);
             validate_staging(dir)?;
@@ -106,7 +106,7 @@ impl StoreDirectory for SqliteDirectory {
             remove_files(dir, SIDECARS.into_iter().chain([FILE]))?;
             sync_directory(dir)
         })();
-        outcome.and(lease.unlock().map_err(io_refusal))
+        outcome.and(release_lease(&lease))
     }
 }
 
@@ -158,7 +158,21 @@ fn open_with_reserve(
             // Another opener may have made directories before acquiring the lease.
             let absolute = std::path::absolute(dir).map_err(io_refusal)?;
             for parent in absolute.ancestors().skip(1) {
-                sync_directory(parent)?;
+                let directory = open_directory(parent);
+                #[cfg(target_os = "android")]
+                if directory
+                    .as_ref()
+                    .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
+                    && rustix::fs::access(parent, rustix::fs::Access::WRITE_OK)
+                        == Err(rustix::io::Errno::ACCESS)
+                {
+                    // Android lets the caller traverse system-owned parents
+                    // where it cannot create directory entries.
+                    break;
+                }
+                directory
+                    .and_then(|file| file.sync_all())
+                    .map_err(io_refusal)?;
                 stage("parent synced");
             }
             let staged = connect(&dir.join(STAGED[0]), RW | OpenFlags::SQLITE_OPEN_CREATE)?;
@@ -167,17 +181,15 @@ fn open_with_reserve(
         sync_directory(dir)
     };
     if exclusive {
-        lease.try_lock().map_err(|error| io_refusal(error.into()))?;
+        claim_lease(&lease, LeaseMode::Exclusive)?;
         prepare()?;
     } else {
-        match lease.try_lock() {
-            Ok(()) => prepare().and(lease.unlock().map_err(io_refusal))?,
-            Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(error)) => return Err(io_refusal(error)),
+        match claim_lease(&lease, LeaseMode::Exclusive) {
+            Ok(()) => prepare().and(release_lease(&lease))?,
+            Err(Refusal::Busy) => {}
+            Err(error) => return Err(error),
         }
-        lease
-            .try_lock_shared()
-            .map_err(|error| io_refusal(error.into()))?;
+        claim_lease(&lease, LeaseMode::Shared)?;
     }
     if !path.try_exists().map_err(io_refusal)? {
         return Err(Refusal::Busy);
@@ -281,25 +293,71 @@ fn advancing(requested: Epoch, recorded: Epoch) -> Result<bool, Refusal> {
 }
 
 fn open_lease(dir: &Path) -> io::Result<File> {
-    // Keep the lease's inode in place across a destroy and a subsequent open.
+    // Keep the lease's inode across destroy and reopen. Android uses flock and other
+    // targets use the standard library's file locks. The lease lasts from open to
+    // close, so keep the store outside containers shared with extensions on iOS
+    // (LLP 1172.026.004.002 P3).
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     options.open(dir.join(LOCK))
 }
 
+enum LeaseMode {
+    Exclusive,
+    Shared,
+}
+
+#[cfg(target_os = "android")]
+fn claim_lease(lease: &File, mode: LeaseMode) -> Result<(), Refusal> {
+    use rustix::fs::{flock, FlockOperation};
+
+    let operation = match mode {
+        LeaseMode::Exclusive => FlockOperation::NonBlockingLockExclusive,
+        LeaseMode::Shared => FlockOperation::NonBlockingLockShared,
+    };
+    flock(lease, operation).map_err(|error| io_refusal(error.into()))
+}
+
+#[cfg(not(target_os = "android"))]
+fn claim_lease(lease: &File, mode: LeaseMode) -> Result<(), Refusal> {
+    let result = match mode {
+        LeaseMode::Exclusive => lease.try_lock(),
+        LeaseMode::Shared => lease.try_lock_shared(),
+    };
+    result.map_err(|error| io_refusal(error.into()))
+}
+
+#[cfg(target_os = "android")]
+fn release_lease(lease: &File) -> Result<(), Refusal> {
+    use rustix::fs::{flock, FlockOperation};
+
+    flock(lease, FlockOperation::Unlock).map_err(|error| io_refusal(error.into()))
+}
+
+#[cfg(not(target_os = "android"))]
+fn release_lease(lease: &File) -> Result<(), Refusal> {
+    lease.unlock().map_err(io_refusal)
+}
+
 fn sync_directory(dir: &Path) -> Result<(), Refusal> {
+    open_directory(dir)
+        .and_then(|file| file.sync_all())
+        .map_err(io_refusal)
+}
+
+fn open_directory(dir: &Path) -> io::Result<File> {
     #[cfg(not(windows))]
-    let directory = File::open(dir);
+    {
+        File::open(dir)
+    }
     #[cfg(windows)]
-    let directory = {
+    {
         use std::os::windows::fs::OpenOptionsExt;
         const BACKUP_SEMANTICS: u32 = 0x0200_0000;
         let mut options = OpenOptions::new();
         options.write(true).custom_flags(BACKUP_SEMANTICS);
         options.open(dir)
-    };
-    let directory = directory.map_err(io_refusal)?;
-    directory.sync_all().map_err(io_refusal)
+    }
 }
 
 fn remove_files(dir: &Path, names: impl IntoIterator<Item = &'static str>) -> Result<(), Refusal> {

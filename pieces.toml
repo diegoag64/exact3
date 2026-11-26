@@ -1653,6 +1653,7 @@ grow = [
     [104, "Keep overflow values in a side table, read them through ordered joins, and update their references atomically"],
     [18, "Validate the reserved-byte reply and positive local payload before admitting an open"],
     [16, "Read range cells once and fetch referenced bodies on the range cursor's snapshot"],
+    [45, "Apply the shared and exclusive leases on Android and sync new store names through the writable directory tree"],
 ]
 
 [[piece]]

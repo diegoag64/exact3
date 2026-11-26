@@ -1,0 +1,40 @@
+check = '''
+set -eu
+rust_libdir=$(rustc --print target-libdir --target aarch64-linux-android)
+if ! ls "$rust_libdir"/libstd-*.rlib >/dev/null 2>&1; then
+    echo "Install the aarch64-linux-android Rust target to check the native stores."
+    exit 77
+fi
+
+sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+if [ -z "$sdk" ]; then
+    case $(uname -s) in
+        Darwin) sdk="$HOME/Library/Android/sdk" ;;
+        *) sdk="$HOME/Android/Sdk" ;;
+    esac
+fi
+ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}
+if [ -n "$ndk" ]; then
+    set -- "$ndk"
+else
+    set -- "$sdk"/ndk/* "$sdk"/ndk-bundle
+fi
+for candidate do
+    for bin in "$candidate"/toolchains/llvm/prebuilt/*/bin; do
+        cc="$bin/aarch64-linux-android28-clang"
+        ar="$bin/llvm-ar"
+        if [ -x "$cc" ] && [ -x "$ar" ]; then
+            CC_aarch64_linux_android="$cc" AR_aarch64_linux_android="$ar" \
+                exec cargo check --locked --target aarch64-linux-android \
+                    -p exact-store-sqlite -p exact-store-file-host
+        fi
+    done
+done
+echo "Install the Android NDK with its arm64 API 28 compiler, or set ANDROID_NDK_HOME."
+exit 77
+'''
+gate = false
+hourly_seconds = 120.0
+unavailable_exit = 77
+paths = ["store/sqlite", "store/file-host"]
+reason = "Compile both native stores for Android, including the bundled SQLite C dependency."

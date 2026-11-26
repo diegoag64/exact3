@@ -17,12 +17,18 @@ pub(super) struct Reading<'a> {
     pub shape: &'a str,
     run: usize,
     json: bool,
+    collection_evicted: bool,
 }
 
 impl Reading<'_> {
     pub fn row(self, phase: &str, start: Instant, io: FileIo, a: u64, b: u64) {
         let ms = super::milliseconds(start);
         if self.json {
+            let phase = if phase == "cold-50" && !self.collection_evicted {
+                "open-50-unverified-cache"
+            } else {
+                phase
+            };
             self.samples(phase, &[super::nanos(start)], io, a, b);
             return;
         }
@@ -52,6 +58,25 @@ impl Reading<'_> {
 struct Shape {
     rows: u32,
     mixed: bool,
+}
+
+impl Shape {
+    fn chunk(self) -> usize {
+        if self.mixed {
+            350
+        } else {
+            1_000
+        }
+    }
+
+    fn payload(self) -> u64 {
+        if self.mixed {
+            let rows = u64::from(self.rows);
+            rows.div_ceil(2) * 104 + (rows / 2) * (16 * 1024 + 4)
+        } else {
+            204 * u64::from(self.rows)
+        }
+    }
 }
 
 fn shape(label: &str) -> Shape {
@@ -169,7 +194,7 @@ fn cold<S: Store>(reading: Reading<'_>, open: impl FnOnce() -> S, take: impl FnO
 
 fn fill<S: Store>(reading: Reading<'_>, store: &mut S, take: impl FnOnce(&S) -> FileIo) {
     let shape = shape(reading.shape);
-    let chunk = if shape.mixed { 350 } else { 1_000 };
+    let chunk = shape.chunk();
     let start = Instant::now();
     for (i, at) in (0..shape.rows).step_by(chunk).enumerate() {
         let edits =
@@ -178,15 +203,117 @@ fn fill<S: Store>(reading: Reading<'_>, store: &mut S, take: impl FnOnce(&S) -> 
     }
     store.commit(&Batch::default(), Durability::Strict).unwrap();
     drain(store);
-    let payload = if shape.mixed {
-        u64::from(shape.rows / 2) * (100 + 16 * 1024 + 8)
-    } else {
-        204 * u64::from(shape.rows)
-    };
-    reading.row("fill", start, take(store), payload, shape.rows as u64);
+    reading.row(
+        "fill",
+        start,
+        take(store),
+        shape.payload(),
+        shape.rows as u64,
+    );
     if !reading.json {
         memory(reading, "rss-fill");
     }
+}
+
+#[cfg(feature = "profile-reads")]
+fn count_io(total: &mut FileIo, io: FileIo) {
+    total.read_calls += io.read_calls;
+    total.read_bytes += io.read_bytes;
+    total.write_calls += io.write_calls;
+    total.write_bytes += io.write_bytes;
+    total.sync_calls += io.sync_calls;
+}
+
+#[cfg(feature = "profile-reads")]
+fn probe_maintenance<S: Store>(
+    reading: Reading<'_>,
+    mut store: S,
+    meter: impl Fn(&S) -> FileIo,
+    path: &Path,
+) {
+    use std::time::Duration;
+
+    let shape = shape(reading.shape);
+    let chunk = shape.chunk();
+    let interval = Duration::from_millis(500);
+    let mut edits = Vec::new();
+    let mut slices = Vec::new();
+    let mut peak = disk(path).0;
+    let mut fill_io = FileIo::default();
+    let mut slice_io = FileIo::default();
+    let mut edit_io = FileIo::default();
+    let mut maintain = |store: &mut S| {
+        let start = Instant::now();
+        let more = store.maintain().unwrap();
+        slices.push(super::nanos(start));
+        count_io(&mut slice_io, meter(store));
+        more
+    };
+    let mut publish_edits = |store: &mut S, edits: &mut Vec<u64>, next_edit: &mut Instant| {
+        let mut peak = 0;
+        while *next_edit <= Instant::now() {
+            let edit = change(shape, 0, edits.len() as u32 + 1);
+            store
+                .commit(&Batch::new([edit]).unwrap(), Durability::Strict)
+                .unwrap();
+            edits.push(super::nanos(*next_edit));
+            count_io(&mut edit_io, meter(store));
+            *next_edit += interval;
+            peak = peak.max(disk(path).0);
+        }
+        peak
+    };
+
+    meter(&store);
+    let start = Instant::now();
+    let mut next_edit = start;
+    for (i, at) in (0..shape.rows).step_by(chunk).enumerate() {
+        let end = shape.rows.min(at + chunk as u32);
+        let batch = Batch::new((at..end).map(|index| {
+            let id = ((u64::from(index) * 7_919) % u64::from(shape.rows)) as u32;
+            put(shape, id)
+        }))
+        .unwrap();
+        store.commit(&batch, durability(i)).unwrap();
+        count_io(&mut fill_io, meter(&store));
+        peak = peak.max(disk(path).0);
+        if i == 0 {
+            // The first chunk creates the row. Offer edits from this point
+            // and count time behind an in-flight fill batch or slice.
+            next_edit = Instant::now();
+        }
+        peak = peak.max(publish_edits(&mut store, &mut edits, &mut next_edit));
+        maintain(&mut store);
+        peak = peak.max(disk(path).0);
+        peak = peak.max(publish_edits(&mut store, &mut edits, &mut next_edit));
+    }
+    store.commit(&Batch::default(), Durability::Strict).unwrap();
+    count_io(&mut fill_io, meter(&store));
+    peak = peak.max(disk(path).0);
+    let rest = Instant::now();
+    while maintain(&mut store) {
+        peak = peak.max(disk(path).0);
+        assert!(
+            rest.elapsed() < Duration::from_secs(120),
+            "maintenance did not settle"
+        );
+    }
+    let rest_ns = super::nanos(rest);
+    let settled = disk(path).0;
+    peak = peak.max(settled);
+    let edit_bytes = if shape.mixed { 104 } else { 204 };
+    let input = shape.payload() + edits.len() as u64 * edit_bytes;
+    count_io(&mut fill_io, slice_io);
+    count_io(&mut fill_io, edit_io);
+    reading.row("scattered-fill", start, fill_io, input, shape.rows.into());
+    reading.samples("fill-strict-edits", &edits, edit_io, 0, 0);
+    reading.samples("fill-maintenance", &slices, slice_io, 0, 0);
+    reading.samples("fill-rest", &[rest_ns], FileIo::default(), peak, settled);
+    let found = store.get(&0_u32.to_be_bytes()).unwrap().unwrap();
+    assert_eq!(
+        &found[found.len() - 4..],
+        &(edits.len() as u32).to_be_bytes()
+    );
 }
 
 fn start_read(_reading: Reading<'_>, take: impl Fn() -> FileIo) -> Instant {
@@ -207,6 +334,10 @@ const READS: [(&str, u32, usize); 7] = [
     ("first-50", 1, 50),
     ("absent", 10_000, 1),
 ];
+
+#[cfg(feature = "profile-reads")]
+const SHORT_READS: [(&str, u32, usize); 2] =
+    [("short-forward", 100, 16), ("short-reverse", 100, 16)];
 
 fn query(store: &impl Store, shape: Shape, phase: &str, n: u32, limit: usize) {
     let id = |n: u32| n.wrapping_mul(2_654_435_761) % shape.rows;
@@ -231,10 +362,10 @@ fn query(store: &impl Store, shape: Shape, phase: &str, n: u32, limit: usize) {
             assert!(found.iter().all(Option::is_some));
             black_box(found);
         }
-        "forward" | "reverse" | "reverse-one" | "first-50" => {
+        "forward" | "reverse" | "reverse-one" | "first-50" | "short-forward" | "short-reverse" => {
             let first = id(n).min(shape.rows - 1_000);
             let last = first + 999;
-            let reverse = phase.starts_with("reverse");
+            let reverse = matches!(phase, "reverse" | "reverse-one" | "short-reverse");
             let mut rows = 0;
             store
                 .range(
@@ -285,14 +416,21 @@ fn probe_read<S: Store>(
         })
         .collect();
     let io = take(store);
+    let phase = format!("{state}-{phase}");
     let runs = if reading.backend == "files" {
         exact_store_web::observe::start();
         (0..count).for_each(query);
-        exact_store_web::observe::finish().runs
+        let profile = exact_store_web::observe::finish();
+        let Reading { shape, run, .. } = reading;
+        println!(
+            r#"{{"kind":"read-profile","shape":"{shape}","session":{run},"phase":"{phase}","ns":{:?},"spans":{:?}}}"#,
+            profile.nanos, profile.spans
+        );
+        profile.runs
     } else {
         0
     };
-    reading.samples(&format!("{state}-{phase}"), &times, io, runs, limit as u64);
+    reading.samples(&phase, &times, io, runs, limit as u64);
 }
 
 fn reads(reading: Reading<'_>, store: &impl Store, take: impl Fn() -> FileIo) {
@@ -414,18 +552,30 @@ fn writes<S: Store>(reading: Reading<'_>, store: &mut S, take: impl Fn(&S) -> Fi
 
 fn byte_work<S: Store>(
     reading: Reading<'_>,
-    open: impl Fn() -> S,
+    open: impl Fn(&Path) -> S,
     meter: impl Fn(&S) -> FileIo + Copy,
     path: &Path,
 ) {
-    let mut store = open();
+    let mut store = open(path);
     meter(&store);
     if reading.shape == "collections" {
         collection::prepare(store);
+        #[cfg(feature = "profile-reads")]
+        let snapshot = reading
+            .json
+            .then(|| super::cache::snapshot(path, "collection first 50"))
+            .flatten();
+        #[cfg(feature = "profile-reads")]
+        let reading = Reading {
+            collection_evicted: snapshot.is_some(),
+            ..reading
+        };
+        #[cfg(feature = "profile-reads")]
+        let path = snapshot.as_ref().map_or(path, tempfile::TempDir::path);
         collection::run(
             reading,
             || {
-                let store = open();
+                let store = open(path);
                 meter(&store);
                 store
             },
@@ -438,11 +588,11 @@ fn byte_work<S: Store>(
     if reading.json {
         let (allocated, apparent) = disk(path);
         reading.samples("disk-rest", &[], FileIo::default(), allocated, apparent);
-        for leg in READS {
+        for leg in READS.into_iter().chain(SHORT_READS) {
             probe_read(reading, "settled", &store, meter, leg, None);
         }
         writes(reading, &mut store, meter, path);
-        for leg in READS {
+        for leg in READS.into_iter().chain(SHORT_READS) {
             probe_read(reading, "written", &store, meter, leg, None);
         }
         store.commit(&Batch::default(), Durability::Strict).unwrap();
@@ -450,14 +600,14 @@ fn byte_work<S: Store>(
         drain(&mut store);
         reading.row("edit-rest", start, meter(&store), 0, 0);
         drop(store);
-        for leg @ (phase, _, _) in READS {
-            if !super::cache::evict(path) {
+        for leg @ (phase, _, _) in READS.into_iter().chain(SHORT_READS) {
+            let Some(snapshot) = super::cache::snapshot(path, phase) else {
                 let unverified = format!("cold-unverified-{phase}");
                 reading.samples(&unverified, &[], FileIo::default(), 0, 0);
                 continue;
-            }
+            };
             let start = Instant::now();
-            let store = open();
+            let store = open(snapshot.path());
             probe_read(
                 reading,
                 "cold-start",
@@ -495,7 +645,7 @@ fn byte_work<S: Store>(
         allocated,
         apparent,
     );
-    let mut store = open();
+    let mut store = open(path);
     reads(reading, &store, || meter(&store));
     memory(reading, "rss-reads");
     writes(reading, &mut store, meter, path);
@@ -525,22 +675,24 @@ fn drive<S: Store>(
     mode: &str,
     reading: Reading<'_>,
     path: &Path,
-    open: impl Fn() -> S,
+    open: impl Fn(&Path) -> S,
     take: impl Fn(&S) -> FileIo + Copy,
 ) {
     match mode {
-        "open" => cold(reading, open, take),
+        "open" => cold(reading, || open(path), take),
         "byte" => byte_work(reading, open, take, path),
         #[cfg(feature = "profile-reads")]
         "probe" => byte_work(reading, open, take, path),
-        "fill" => fill(reading, &mut open(), take),
+        #[cfg(feature = "profile-reads")]
+        "probe-maintenance" => probe_maintenance(reading, open(path), take, path),
+        "fill" => fill(reading, &mut open(path), take),
         "read" => {
-            let store = open();
+            let store = open(path);
             reads(reading, &store, || take(&store));
             memory(reading, "rss-reads");
         }
-        "collection" => collection::run(reading, open, take),
-        "collection-fill" => collection::prepare(open()),
+        "collection" => collection::run(reading, || open(path), take),
+        "collection-fill" => collection::prepare(open(path)),
         _ => panic!("unknown comparison phase {mode}"),
     }
 }
@@ -550,7 +702,8 @@ pub(super) fn dispatch(mode: &str, backend: &str, shape: &str, run: usize, path:
         backend,
         shape,
         run,
-        json: mode == "probe",
+        json: matches!(mode, "probe" | "probe-maintenance"),
+        collection_evicted: false,
     };
     if backend == "files" {
         let directory = Directory::default();
@@ -558,7 +711,7 @@ pub(super) fn dispatch(mode: &str, backend: &str, shape: &str, run: usize, path:
             mode,
             reading,
             path,
-            || directory.open(path, 1).unwrap(),
+            |path| directory.open(path, 1).unwrap(),
             Handle::take_io,
         );
     } else {
@@ -568,7 +721,7 @@ pub(super) fn dispatch(mode: &str, backend: &str, shape: &str, run: usize, path:
             mode,
             reading,
             path,
-            || SqliteDirectory::open_exclusive(path, 1).unwrap(),
+            |path| SqliteDirectory::open_exclusive(path, 1).unwrap(),
             |_| vfs.take(),
         );
     }

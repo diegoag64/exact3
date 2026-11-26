@@ -18,15 +18,15 @@ fn main() {
         [directory, mode, case, layout] if matches!(mode.as_str(), "barrier" | "loaded") => {
             barriers::run(Path::new(directory), case, layout, mode == "loaded");
         }
-        [directory, mode, backend, shape, run] if mode == "store" => {
-            store(Path::new(directory), backend, shape, run.parse().unwrap());
+        [directory, mode, backend, shape, run] if matches!(mode.as_str(), "store" | "maintenance") => {
+            store(Path::new(directory), mode, backend, shape, run.parse().unwrap());
         }
-        _ => panic!("usage: store-probe DIRECTORY barrier|loaded CASE LAYOUT or store-probe DIRECTORY store BACKEND SHAPE SESSION"),
+        _ => panic!("usage: store-probe DIRECTORY barrier|loaded CASE LAYOUT or store-probe DIRECTORY store|maintenance BACKEND SHAPE SESSION"),
     }
 }
 
 #[cfg(unix)]
-fn store(root: &Path, backend: &str, shape: &str, run: usize) {
+fn store(root: &Path, mode: &str, backend: &str, shape: &str, run: usize) {
     assert!(
         matches!(
             shape,
@@ -35,7 +35,12 @@ fn store(root: &Path, backend: &str, shape: &str, run: usize) {
         "unknown store shape: {shape}"
     );
     let temporary = tempfile::tempdir_in(root).unwrap();
-    crate::workload::dispatch("probe", backend, shape, run, temporary.path());
+    let probe = match mode {
+        "store" => "probe",
+        "maintenance" if shape != "collections" => "probe-maintenance",
+        _ => panic!("maintenance needs a byte-store shape"),
+    };
+    crate::workload::dispatch(probe, backend, shape, run, temporary.path());
     #[cfg(target_os = "android")]
     {
         let status = std::fs::read_to_string("/proc/self/status").unwrap();

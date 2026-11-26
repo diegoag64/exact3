@@ -58,6 +58,7 @@ grow = [
   [187, "The native file-host conformance and comparison units extend the warm replay."],
   [1, "The garden game's rows extend the cold replay."],
   [3, "The reused-slot image report fixture brings the cold replay to 11132.219 seconds."],
+  [29, "The hourly row that compiles both native stores for Android extends the cold replay."],
 ]
 
 [shared_writers]
@@ -111,6 +112,7 @@ grow = [
   [1, "The blocking collection host Wasm check compiles the combined worker in the shared build directory."],
   [1, "The native file-host conformance unit builds the file and process checks in the shared build directory."],
   [1, "The garden game's rows add writers that each build in their own workspace's build directory."],
+  [1, "The Android native store compile check builds in the shared Cargo directory."],
 ]
 
 [measured_seconds]

@@ -113,10 +113,10 @@ fn exclusive_store_passes_named_conformance() {
 }
 
 fn check_lease_released(dir: &Path) -> Result<(), &'static str> {
-    match open_lease(dir).unwrap().try_lock() {
+    match claim_lease(&open_lease(dir).unwrap(), LeaseMode::Exclusive) {
         Ok(()) => Ok(()),
-        Err(TryLockError::WouldBlock) => Err("exclusive lease remained busy after open failed"),
-        Err(TryLockError::Error(error)) => panic!("could not probe the lease: {error}"),
+        Err(Refusal::Busy) => Err("exclusive lease remained busy after open failed"),
+        Err(error) => panic!("could not probe the lease: {error}"),
     }
 }
 
@@ -180,7 +180,7 @@ fn seeded_leaked_exclusive_lease_prevents_reopen() {
     let reason = check_stale_open(dir, || {
         let result = SqliteDirectory::open_exclusive(dir, 1);
         let lease = open_lease(dir).unwrap();
-        lease.try_lock().unwrap();
+        claim_lease(&lease, LeaseMode::Exclusive).unwrap();
         retained_lease = Some(lease);
         result
     })
