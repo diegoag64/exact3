@@ -155,8 +155,7 @@ impl Realm {
         if handler == V::UNDEFINED {
             return Err(type_error());
         }
-        self.root(target)?;
-        self.root(handler)?;
+        self.root_all(&[target, handler])?;
         let method = self.get_value(handler, Key::Name(trap.name()), host)?;
         if !matches!(method, V::UNDEFINED | V::NULL) && !self.is_callable(method) {
             return Err(type_error());

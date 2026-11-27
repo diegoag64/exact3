@@ -20,81 +20,25 @@ pub(crate) struct Budget {
     used: Cell<usize>,
     pub limit: usize,
 }
-// Each physical version owns one ticket. Aliases (including a snapshot)
-// clone that ticket. Dropping either side of a split releases its charge.
-struct Family {
+pub(crate) struct Holder {
     budget: Rc<Budget>,
-    extra: Cell<usize>,
+    bytes: usize,
 }
-struct Debt {
-    family: Rc<Family>,
-    weight: Cell<usize>,
+#[cfg(test)]
+impl Holder {
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
 }
-impl Drop for Debt {
+impl Drop for Holder {
     fn drop(&mut self) {
-        let family = &self.family;
-        let refund = if Rc::strong_count(family) <= 2 {
-            family.extra.get()
-        } else {
-            family.extra.get().min(self.weight.get())
-        };
-        family.extra.set(family.extra.get() - refund);
-        family.budget.used.set(family.budget.used.get() - refund);
-    }
-}
-pub(crate) struct Block<T: ?Sized> {
-    pub data: Arc<T>,
-    debt: Rc<Debt>,
-}
-impl<T: ?Sized> Clone for Block<T> {
-    fn clone(&self) -> Self {
-        Self {
-            data: self.data.clone(),
-            debt: self.debt.clone(),
-        }
-    }
-}
-impl<T: ?Sized> Block<T> {
-    pub fn new(data: Arc<T>, budget: &Rc<Budget>) -> Self {
-        Self {
-            data,
-            debt: Rc::new(Debt {
-                family: Rc::new(Family {
-                    budget: budget.clone(),
-                    extra: Cell::new(0),
-                }),
-                weight: Cell::new(0),
-            }),
-        }
-    }
-    fn prepare(&mut self, bytes: usize) -> Run<()> {
-        if Rc::strong_count(&self.debt) == 1 {
-            return Ok(());
-        }
-        let family = &self.debt.family;
-        let budget = &family.budget;
-        let used = budget
-            .used
-            .get()
-            .checked_add(bytes)
-            .filter(|&used| used <= budget.limit)
-            .ok_or_else(|| {
-                Refusal::new("SnapshotBudget", "release a pinned snapshot before writing")
-            })?;
-        budget.used.set(used);
-        family.extra.set(family.extra.get() + bytes);
-        self.debt.weight.set(bytes);
-        self.debt = Rc::new(Debt {
-            family: family.clone(),
-            weight: Cell::new(bytes),
-        });
-        Ok(())
+        self.budget.used.set(self.budget.used.get() - self.bytes);
     }
 }
 
 #[derive(Clone)]
 pub(crate) struct Page {
-    pub block: Block<[u8; PAGE]>,
+    pub block: Arc<[u8; PAGE]>,
     pub class: u8,
     pub next: u16,
     pub live: u16,
@@ -104,7 +48,7 @@ pub(crate) struct Page {
 #[derive(Clone)]
 pub(crate) enum Location {
     Small { page: u32, slot: u16, len: u16 },
-    Large(Block<[u8]>),
+    Large(Arc<[u8]>),
     PlanText(exact_plan::Str),
 }
 #[derive(Clone)]
@@ -121,13 +65,17 @@ pub(crate) struct Entry {
 pub(crate) struct Heap {
     pub budget: Rc<Budget>,
     pub(super) buffer_epoch: u64,
+    pub(super) bounds: std::collections::BTreeMap<u32, crate::BufferBounds>,
     pub entries: Vec<Option<Entry>>,
     pub free_ids: [Vec<u32>; 15],
+    pub free_handle_classes: u16,
     pub live: [usize; 15],
     pub pages: Vec<Option<Page>>,
     pub free: [Vec<(u32, u16)>; 14],
     pub open: [Option<u32>; 14],
     pub committed: usize,
+    #[cfg(test)]
+    pub words_published: usize,
 }
 pub(crate) enum Payload<'a> {
     Bytes(&'a [u8]),
@@ -180,19 +128,62 @@ impl Heap {
                 limit,
             }),
             buffer_epoch: 0,
+            bounds: Default::default(),
             entries: vec![],
             free_ids: Default::default(),
+            free_handle_classes: 0,
             live: [0; 15],
             pages: vec![],
             free: Default::default(),
             open: [None; 14],
             committed: 0,
+            #[cfg(test)]
+            words_published: 0,
+        }
+    }
+    /// Admits a snapshot or fork: one copy of each page a later write would
+    /// copy, the large blocks it copies at admission, and `tables`, the
+    /// tables its clone of the state holds.
+    pub fn reserve_holder(&self, tables: usize) -> Checked<Holder> {
+        let pages = self.pages.iter().flatten().count().saturating_mul(PAGE);
+        let bytes =
+            self.entries
+                .iter()
+                .flatten()
+                .fold(pages.saturating_add(tables), |total, entry| {
+                    match &entry.loc {
+                        Location::Large(block) => total.saturating_add(block.len()),
+                        _ => total,
+                    }
+                });
+        let budget = &self.budget;
+        let used = budget.used.get();
+        if bytes > budget.limit - used {
+            return Err(Refusal::new("SnapshotBudget", "release a snapshot or fork"));
+        }
+        budget.used.set(used + bytes);
+        Ok(Holder {
+            budget: budget.clone(),
+            bytes,
+        })
+    }
+    /// Gives this heap its own copy of every large block it shares, so that
+    /// no write in a turn copies one. A host-backed buffer stays shared; its
+    /// first write pays for the copy.
+    pub(crate) fn unshare_large(&mut self) {
+        for entry in self.entries.iter_mut().flatten() {
+            if let Location::Large(block) = &mut entry.loc {
+                if !entry.host_backing && !block.is_empty() && Arc::strong_count(block) > 1 {
+                    *block = Arc::from(&block[..]);
+                }
+            }
         }
     }
     pub fn charge(&self) -> usize {
         self.committed
             .saturating_add(self.entries.len().saturating_mul(64))
             .saturating_add(self.pages.len().saturating_mul(320))
+            .saturating_add(self.bounds.len().saturating_mul(32))
     }
     pub fn get(&self, v: V) -> Run<&Entry> {
         let (k, id) = v.reference().ok_or_else(type_error)?;
@@ -223,14 +214,13 @@ impl Heap {
     }
     pub(super) fn entry_bytes<'a>(&'a self, entry: &'a Entry) -> Run<&'a [u8]> {
         Ok(match &entry.loc {
-            Location::Large(b) => &b.data,
+            Location::Large(b) => &b,
             Location::PlanText(s) => s.as_bytes(),
             Location::Small { page, slot, len } => {
                 let p = self.page(*page)?;
                 let width = CLASSES.get(p.class as usize).ok_or_else(type_error)?;
                 let start = *slot as usize * width;
                 p.block
-                    .data
                     .get(start..start + *len as usize)
                     .ok_or_else(type_error)?
             }
@@ -252,7 +242,7 @@ impl Heap {
             })
     }
     pub fn additional(&self, len: usize, external: bool, old: Option<V>) -> usize {
-        let ids = if old.is_none() && self.free_ids[class(len, external).unwrap_or(14)].is_empty() {
+        let ids = if old.is_none() && self.free_handle_classes == 0 {
             64
         } else {
             0
@@ -260,7 +250,7 @@ impl Heap {
         let credit = old
             .and_then(|v| self.get(v).ok())
             .and_then(|e| match &e.loc {
-                Location::Large(b) => Some(b.data.len()),
+                Location::Large(b) => Some(b.len()),
                 _ => None,
             })
             .unwrap_or(0);
@@ -289,23 +279,7 @@ impl Heap {
         }
         let Some(c) = class(len, matches!(payload, Payload::Buffer(_))) else {
             let committed = self.committed.checked_add(len).ok_or_else(oom)?;
-            let data = || payload.into_large();
-            let block = match old
-                .and_then(|v| v.reference())
-                .and_then(|(_, id)| self.entries.get_mut(id as usize).and_then(Option::as_mut))
-            {
-                Some(Entry {
-                    loc: Location::Large(b),
-                    ..
-                }) => {
-                    b.prepare(b.data.len())?;
-                    Block {
-                        data: data(),
-                        debt: b.debt.clone(),
-                    }
-                }
-                _ => Block::new(data(), &self.budget),
-            };
+            let block = payload.into_large();
             self.committed = committed;
             return Ok(Location::Large(block));
         };
@@ -324,7 +298,7 @@ impl Heap {
                 None => {
                     let committed = self.committed.checked_add(PAGE).ok_or_else(oom)?;
                     let p = Page {
-                        block: Block::new(Arc::new([0; PAGE]), &self.budget),
+                        block: Arc::new([0; PAGE]),
                         class: c as u8,
                         next: 0,
                         live: 0,
@@ -353,9 +327,8 @@ impl Heap {
             .get_mut(id as usize)
             .and_then(Option::as_mut)
             .ok_or_else(type_error)?;
-        p.block.prepare(PAGE)?;
         let start = slot as usize * CLASSES[c];
-        payload.write(&mut Arc::make_mut(&mut p.block.data)[start..start + len]);
+        payload.write(&mut Arc::make_mut(&mut p.block)[start..start + len]);
         if !same {
             if slot == p.next {
                 p.next += 1;
@@ -411,6 +384,10 @@ impl Heap {
                 .unwrap_or_default(),
             _ => Default::default(),
         };
+        #[cfg(test)]
+        if let Payload::Words(words) = &payload {
+            self.words_published += words.len();
+        }
         let loc = self.location(payload, old)?;
         let c = self.pool(&loc)?;
         self.live[c] += 1;
@@ -437,7 +414,17 @@ impl Heap {
                 self.release(old.loc, false)?
             }
             id
-        } else if let Some(id) = self.free_ids[c].pop() {
+        } else if self.free_handle_classes != 0 {
+            let class = if self.free_handle_classes & (1 << c) != 0 {
+                c
+            } else {
+                self.free_handle_classes.trailing_zeros() as usize
+            };
+            let ids = &mut self.free_ids[class];
+            let id = ids.pop().ok_or_else(type_error)?;
+            if ids.is_empty() {
+                self.free_handle_classes &= !(1 << class);
+            }
             *self.entries.get_mut(id as usize).ok_or_else(type_error)? = Some(entry);
             id
         } else {
@@ -450,7 +437,7 @@ impl Heap {
         match loc {
             Location::PlanText(s) => self.committed -= s.len(),
             Location::Large(b) => {
-                self.committed = self.committed.checked_sub(b.data.len()).ok_or_else(oom)?
+                self.committed = self.committed.checked_sub(b.len()).ok_or_else(oom)?
             }
             Location::Small { page, slot, .. } => {
                 let p = self
@@ -487,7 +474,7 @@ impl Heap {
         }
         // The encoded host-backing flag keeps the first write's cost after restore.
         Ok(if entry.host_backing {
-            b.data.len() as u64
+            b.len() as u64
         } else {
             0
         })
@@ -503,8 +490,7 @@ impl Heap {
                 let Location::Large(b) = &mut self.entry_mut(v)?.loc else {
                     return Err(type_error());
                 };
-                b.prepare(b.data.len())?;
-                Arc::make_mut(&mut b.data)
+                Arc::make_mut(b)
             }
             Location::Small { page, slot, len } => {
                 let p = self
@@ -512,9 +498,8 @@ impl Heap {
                     .get_mut(page as usize)
                     .and_then(Option::as_mut)
                     .ok_or_else(type_error)?;
-                p.block.prepare(PAGE)?;
                 let base = slot as usize * CLASSES[p.class as usize];
-                &mut Arc::make_mut(&mut p.block.data)[base..base + len as usize]
+                &mut Arc::make_mut(&mut p.block)[base..base + len as usize]
             }
         };
         bytes
@@ -540,30 +525,23 @@ impl Heap {
         let Location::Large(b) = &mut e.loc else {
             return Err(type_error());
         };
-        if Arc::strong_count(&b.data) > 1 {
-            // The realm already owns the full backing charge. Only a pinned
-            // realm version needs a second ticket when the backing splits.
-            b.prepare(b.data.len())?;
-        }
         self.buffer_epoch = self.buffer_epoch.saturating_add(1);
-        let data = Arc::make_mut(&mut b.data);
+        let data = Arc::make_mut(b);
         e.host_backing = false;
         Ok(data)
     }
     pub fn detach(&mut self, v: V) -> Run<()> {
-        if self.get(v)?.kind != K::ArrayBuffer {
+        let id = v.handle_id(K::ArrayBuffer).ok_or_else(type_error)?;
+        if self.bounds.get(&id).is_some_and(|bounds| bounds.shared) {
             return Err(type_error());
         }
         let committed = self
             .committed
             .checked_sub(self.bytes(v)?.len())
             .ok_or_else(oom)?;
+        let empty = Arc::from([]);
         let e = self.entry_mut(v)?;
-        let Location::Large(b) = &mut e.loc else {
-            return Err(type_error());
-        };
-        b.prepare(b.data.len())?;
-        b.data = Arc::from([]);
+        e.loc = Location::Large(empty);
         e.detached = true;
         e.host_backing = false;
         self.committed = committed;
@@ -576,6 +554,9 @@ impl Heap {
             .get_mut(id as usize)
             .and_then(Option::take)
             .ok_or_else(type_error)?;
+        if e.kind == K::ArrayBuffer {
+            self.bounds.remove(&id);
+        }
         if matches!(e.kind, K::ArrayBuffer | K::TypedArray) {
             self.buffer_epoch = self.buffer_epoch.saturating_add(1);
         }
@@ -583,6 +564,7 @@ impl Heap {
         self.live[c] -= 1;
         self.release(e.loc, true)?;
         self.free_ids[c].push(id);
+        self.free_handle_classes |= 1 << c;
         Ok(())
     }
     pub fn valid(&self, v: V) -> Checked<()> {

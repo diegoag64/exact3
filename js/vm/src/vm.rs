@@ -25,6 +25,37 @@ impl Realm {
         }
         self.text(&bytes)
     }
+    /// An artifact that exports `__init__` reserves globals 2 to 4 for its
+    /// global object, symbol registry and well-known symbols. Only the
+    /// initializer stores them, each once and with an object; a slot's value
+    /// is the record of its publication, which a checkpoint keeps. Any other
+    /// store is refused and retires the realm, so a partly published set is
+    /// never observed. The initializer publishes its global object before
+    /// executing the module body.
+    fn publish_reserved(&mut self, slot: u32, value: V, func: u32) -> Run<()> {
+        let init = self.program()?.exports.get("__init__").copied();
+        let slot = slot as usize;
+        if let Some(init) = init {
+            let earlier = self.state.globals[2..slot].iter().all(|v| v.is_object());
+            if init != func
+                || !value.is_object()
+                || self.state.globals[slot] != V::UNDEFINED
+                || !earlier
+            {
+                self.retired = true;
+                return Err(Refusal::new(
+                    "ReservedGlobal",
+                    "the module initializer publishes globals 2 to 4 once, in order",
+                )
+                .into());
+            }
+        }
+        self.state.globals[slot] = value;
+        if slot == 4 && init == Some(func) {
+            self.install_selected_globals(self.state.globals[2])?;
+        }
+        Ok(())
+    }
     pub(crate) fn program(&self) -> Run<Rc<verify::Program>> {
         self.state
             .program
@@ -463,11 +494,10 @@ impl Realm {
             LoadGlobal => self.state.globals[b as usize],
             StoreGlobal => {
                 let global = reg(b);
-                // The module initializer publishes its global object before
-                // executing the module body.
-                self.state.globals[a as usize] = global;
-                if a == 4 && self.program()?.exports.get("__init__") == Some(&f.func) {
-                    self.install_selected_globals(self.state.globals[2])?;
+                if (2..=4).contains(&a) {
+                    self.publish_reserved(a, global, f.func)?;
+                } else {
+                    self.state.globals[a as usize] = global;
                 }
                 return Ok(Control::Next);
             }

@@ -27,10 +27,21 @@ impl Realm {
         Ok(None)
     }
 
+    /// The object stays rooted until the conversion answers: a callback's
+    /// fresh result is held only here while its conversion methods are read,
+    /// rooted and called.
     pub(super) fn to_primitive(&mut self, value: V, hint: Hint, host: &mut dyn Host) -> Run<V> {
         if !value.is_object() {
             return Ok(value);
         }
+        let scope = self.roots.len();
+        self.root(value)?;
+        let result = self.rooted_to_primitive(value, hint, host);
+        self.roots.truncate(scope);
+        result
+    }
+
+    fn rooted_to_primitive(&mut self, value: V, hint: Hint, host: &mut dyn Host) -> Run<V> {
         if let Some(symbol) = self.intrinsic_symbol(b"toPrimitive")? {
             let method = self.get_value(value, Key::Word(symbol), host)?;
             if !matches!(method, V::UNDEFINED | V::NULL) {

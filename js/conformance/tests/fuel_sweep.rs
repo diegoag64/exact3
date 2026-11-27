@@ -6,11 +6,11 @@
 //! with the input while its fuel does not does work it has not charged
 //! (LLP 1189 E5). Time is recorded beside the counts to find such work; the
 //! assertion is on fuel.
-use exact_js_compile::compile;
+use exact_js_bigint::{BigIntTypedArrays, BigInts};
+use exact_js_compile::compile_artifact;
 use exact_js_syntax::{parse, Mode};
-use exact_js_typed_arrays::TypedArrays;
 use exact_js_value::Shape;
-use exact_js_vm::Realm;
+use exact_js_vm::{verify_with_units, Realm, TypedArrayProvider};
 use exact_js_vm_api::*;
 use exact_plan::Value;
 use std::time::{Duration, Instant};
@@ -55,8 +55,12 @@ impl Kind {
 }
 
 const SETUP: &str = "
-let S, S2, A, A2, D, D2, M, M2, T, T2;
+let S, S2, A, A2, D, D2, M, M2, T, T2, F, F2, B, B2, AB, DV, SB, BIG;
 export function setup(n) {
+    F = new Float64Array(n / 8).map((_, i) => i); F2 = F.slice();
+    B = new BigInt64Array(n / 8).map((_, i) => BigInt(i)); B2 = B.slice();
+    AB = new ArrayBuffer(n, {maxByteLength: 2 * n}); DV = new DataView(new ArrayBuffer(n));
+    SB = new SharedArrayBuffer(n, {maxByteLength: 2 * n}); BIG = BigInt('1' + '0'.repeat(n / 64));
     S = 'k'.repeat(n); S2 = 'k'.repeat(n - 1) + 'k';
     A = []; A2 = [];
     for (let i = 0; i < n / 8; i++) { A.push(i); A2.push(i) }
@@ -91,6 +95,13 @@ fn holder(group: &str) -> Option<&'static str> {
         "Symbol" => "Symbol",
         "symbol" | "symbol-keyed" => "Symbol.prototype",
         "iterator" => "Object.getPrototypeOf([].values())",
+        "Iterator" => "Iterator",
+        "iterator-prototype" => "Iterator.prototype",
+        "iterator-wrapper" => {
+            "Object.getPrototypeOf(Iterator.from({next() {return {done: true}}}))"
+        }
+        "iterator-helper" => "Object.getPrototypeOf(Iterator.from([]).take(1))",
+        "error-stack" => "Error.prototype",
         "function" | "function-keyed" => "Function.prototype",
         "boolean" => "Boolean.prototype",
         "generator" => "Object.getPrototypeOf(function* () {}).prototype",
@@ -100,7 +111,8 @@ fn holder(group: &str) -> Option<&'static str> {
         "Date" => "Date",
         "date" | "date-keyed" => "Date.prototype",
         "typed-array" => "Object.getPrototypeOf(Uint8Array.prototype)",
-        "BigInt" | "bigint" => return None,
+        "BigInt" => "BigInt",
+        "bigint" => "BigInt.prototype",
         other => panic!("the sweep has no holder for registry group {other}"),
     })
 }
@@ -117,6 +129,11 @@ fn member(holder: &str, name: &str) -> String {
         .and_then(|s| s.strip_suffix(']'))
     {
         format!("{holder}[Symbol.{symbol}]")
+    } else if let Some((access, property)) = name
+        .split_once(' ')
+        .filter(|(access, _)| matches!(*access, "get" | "set"))
+    {
+        format!("Object.getOwnPropertyDescriptor({holder}, {property:?}).{access}")
     } else {
         format!("{holder}[{name:?}]")
     }
@@ -160,20 +177,23 @@ const OPERATORS: &[&str] = &[
 
 struct Row {
     name: String,
-    kind: Kind,
+    kind: &'static str,
     fuel: [u64; 2],
     time: [Duration; 2],
 }
 
 fn realm(source: &str, n: usize) -> Result<Realm, String> {
     let m = parse(source, Mode::Module, &Default::default()).map_err(|e| format!("{e:?}"))?;
-    let (artifact, program) = compile::<Realm>(&m).map_err(|e| format!("{e:?}"))?;
+    let artifact = compile_artifact(&m).map_err(|e| format!("{e:?}"))?;
+    let program = verify_with_units(&artifact.encode(), artifact.required_units)
+        .map_err(|e| format!("{e:?}"))?;
     let limits = Limits {
         call_fuel: 1 << 40,
         task_fuel: 1 << 40,
         ..Limits::default()
     };
-    let mut realm = Realm::with_builtins(limits, Default::default(), &TypedArrays);
+    let mut realm = Realm::with_builtins(limits, Default::default(), &BigIntTypedArrays)
+        .with_bigint_provider(&BigInts);
     if artifact.required_units & BuiltinUnit::RegExpProperties as u32 != 0 {
         realm = realm.with_regexp(&exact_js_regexp::REGEXP_WITH_PROPERTIES);
     } else if artifact.required_units & BuiltinUnit::RegExp as u32 != 0 {
@@ -193,14 +213,18 @@ const SIZES: [usize; 2] = [8 << 10, 64 << 10];
 type Plan = Vec<(String, Vec<String>)>;
 
 /// Runs every row's statement for every kind at both sizes, each in a fork of
-/// one realm set up once per size, so no row sees another's effects.
-fn measure(plan: &Plan) -> (Vec<Row>, Vec<String>) {
+/// one realm set up once per size, so no row sees another's effects. With
+/// `catch`, a row's exception is its result; without it, a row that throws is
+/// an error.
+fn measure(plan: &Plan, catch: bool) -> (Vec<Row>, Vec<String>) {
     let mut source = String::from(SETUP);
     for (index, (_, bodies)) in plan.iter().enumerate() {
         for (kind, body) in bodies.iter().enumerate() {
-            source += &format!(
-                "export function r{index}_{kind}() {{ try {{ {body} }} catch (e) {{}} }}\n"
-            );
+            source += &if catch {
+                format!("export function r{index}_{kind}() {{ try {{ {body} }} catch (e) {{}} }}\n")
+            } else {
+                format!("export function r{index}_{kind}() {{ {body}; }}\n")
+            };
         }
     }
     let mut readings = vec![Vec::new(); plan.len()];
@@ -211,6 +235,13 @@ fn measure(plan: &Plan) -> (Vec<Row>, Vec<String>) {
             Err(e) => return (vec![], vec![e]),
         };
         let snapshot = live.snapshot().unwrap();
+        // The first forks of a snapshot pay the allocator's warm-up, a
+        // constant that is not the work of the row they run; they are not
+        // timed.
+        for _ in 0..3 {
+            let mut warm = Realm::fork(&snapshot).unwrap();
+            let _ = warm.start_call("r0_0", &[], &[], &Shape::Unit, &mut Local);
+        }
         for (index, (name, bodies)) in plan.iter().enumerate() {
             for kind in 0..bodies.len() {
                 let mut realm = Realm::fork(&snapshot).unwrap();
@@ -225,29 +256,88 @@ fn measure(plan: &Plan) -> (Vec<Row>, Vec<String>) {
                     outcome,
                     CallOutcome::Settled(Ok(_)) | CallOutcome::Settled(Err(Failure::Limit(_)))
                 ) {
-                    errors.push(format!("{name} {:?} at {n}: {outcome:?}", KINDS[kind]));
+                    errors.push(format!(
+                        "{name} {} at {n}: {outcome:?}",
+                        label(bodies, kind)
+                    ));
                 }
                 readings[index].push((realm.fuel_spent() - before, time));
             }
         }
     }
     let mut rows = Vec::new();
-    for (index, (name, _)) in plan.iter().enumerate() {
+    for (index, (name, bodies)) in plan.iter().enumerate() {
         let r = &readings[index];
-        if r.len() != 2 * KINDS.len() {
+        let count = bodies.len();
+        if r.len() != 2 * count {
             continue;
         }
-        for kind in KINDS {
-            let (small, large) = (r[kind as usize], r[KINDS.len() + kind as usize]);
+        for kind in 0..count {
+            let (small, large) = (r[kind], r[count + kind]);
             rows.push(Row {
                 name: name.clone(),
-                kind,
+                kind: label(bodies, kind),
                 fuel: [small.0, large.0],
                 time: [small.1, large.1],
             });
         }
     }
     (rows, errors)
+}
+
+/// The parameter kind of a row's `kind`th body: one per kind, or a single
+/// body over the unit receivers.
+fn label(bodies: &[String], kind: usize) -> &'static str {
+    const NAMES: [&str; 5] = [
+        "LongString",
+        "LongArray",
+        "LargeDictionary",
+        "MapLongKeys",
+        "SetLongKeys",
+    ];
+    if bodies.len() == KINDS.len() {
+        NAMES[kind]
+    } else {
+        ["UnitReceiver", "UnitReceiver64"][kind]
+    }
+}
+
+/// Measures the flagged rows of `rows` once more, in realms of their own, and
+/// keeps each reading's shorter time: a fresh fork's first call can pay the
+/// allocator for memory an earlier row freed, a constant that is not the
+/// row's work. A row stays flagged only if its excess repeats.
+fn remeasure_flagged(plan: &Plan, rows: Vec<Row>, catch: bool) -> Vec<Row> {
+    let flagged: std::collections::BTreeSet<String> = rows
+        .iter()
+        .filter(|row| uncharged(row))
+        .map(|row| row.name.clone())
+        .collect();
+    if flagged.is_empty() {
+        return rows;
+    }
+    let subset: Plan = plan
+        .iter()
+        .filter(|(name, _)| flagged.contains(name))
+        .cloned()
+        .collect();
+    let mut again = Vec::new();
+    for chunk in subset.chunks(16) {
+        again.extend(measure(&chunk.to_vec(), catch).0);
+    }
+    rows.into_iter()
+        .map(|mut row| {
+            if let Some(other) = again
+                .iter()
+                .find(|other| other.name == row.name && other.kind == row.kind)
+            {
+                row.time = [
+                    row.time[0].min(other.time[0]),
+                    row.time[1].min(other.time[1]),
+                ];
+            }
+            row
+        })
+        .collect()
 }
 
 /// A row whose time grows at least fourfold, to at least 100 µs, while its
@@ -286,7 +376,15 @@ fn sweep(filter: impl Fn(&str) -> bool) -> (Vec<Row>, Vec<String>) {
                     .iter()
                     .map(|kind| {
                         let (x, y) = kind.names();
-                        let args = form.replace("{x}", x).replace("{y}", y);
+                        let receiver = if group_name == "error-stack" {
+                            format!("new Error({x})")
+                        } else {
+                            x.to_owned()
+                        };
+                        let args = form
+                            .replacen("{x}", &receiver, 1)
+                            .replace("{x}", x)
+                            .replace("{y}", y);
                         format!("const f = {f}; if (typeof f === 'function') f.call({args})")
                     })
                     .collect();
@@ -311,11 +409,11 @@ fn sweep(filter: impl Fn(&str) -> bool) -> (Vec<Row>, Vec<String>) {
     let mut rows = Vec::new();
     let mut errors = Vec::new();
     for chunk in plan.chunks(16) {
-        let (r, e) = measure(&chunk.to_vec());
+        let (r, e) = measure(&chunk.to_vec(), true);
         rows.extend(r);
         errors.extend(e);
     }
-    (rows, errors)
+    (remeasure_flagged(&plan, rows, true), errors)
 }
 
 #[test]
@@ -325,7 +423,7 @@ fn every_operation_charges_work_that_grows_with_its_input() {
     let mut flagged = Vec::new();
     for row in &rows {
         let line = format!(
-            "{} {:?} fuel={}/{} time={:?}/{:?}",
+            "{} {} fuel={}/{} time={:?}/{:?}",
             row.name, row.kind, row.fuel[0], row.fuel[1], row.time[0], row.time[1]
         );
         println!("{line}");
@@ -355,7 +453,7 @@ fn one_family_charges_work_that_grows_with_its_input() {
     let (rows, errors) = sweep(|label| label.starts_with(&prefix));
     for row in &rows {
         println!(
-            "{} {:?} fuel={}/{} time={:?}/{:?} flagged={}",
+            "{} {} fuel={}/{} time={:?}/{:?} flagged={}",
             row.name,
             row.kind,
             row.fuel[0],
@@ -373,7 +471,7 @@ fn seeded_uncharged_string_work_is_flagged() {
     // A row whose time grows with its input and whose fuel stays flat is refused.
     let row = Row {
         name: "seed".into(),
-        kind: Kind::LongString,
+        kind: "LongString",
         fuel: [10, 10],
         time: [Duration::from_micros(40), Duration::from_micros(320)],
     };
@@ -394,4 +492,274 @@ fn seeded_uncharged_string_work_is_flagged() {
     };
     let (small, large) = (fuel(SIZES[0]), fuel(SIZES[1]));
     assert!(large >= 4 * small, "charAt fuel {small} then {large}");
+}
+
+/// The statement that makes a unit identity succeed over the size-n receivers
+/// `F` and `B` (as `@X`, with `@Y` its copy, element `@V` and a missing
+/// element `@W`), `AB`,
+/// `DV`, `SB`, `A`, `S` and `BIG`; `None` for an identity without one, which
+/// fails the coverage check.
+fn unit_body(holder: &str, name: &str) -> Option<&'static str> {
+    Some(match (holder, name) {
+        ("typed", "slice") => "@X.slice(1)",
+        ("typed", "subarray") => "@X.subarray(1)",
+        ("typed", "fill") => "@X.fill(@V)",
+        ("typed", "set") => "@X.set(@Y)",
+        ("typed", "length") => "@X.length",
+        ("typed", "byteLength") => "@X.byteLength",
+        ("typed", "byteOffset") => "@X.byteOffset",
+        ("typed", "buffer") => "@X.buffer",
+        ("typed", "at") => "@X.at(-1)",
+        ("typed", "copyWithin") => "@X.copyWithin(0, 1)",
+        ("typed", "every") => "if (!@X.every(() => true)) throw 0",
+        ("typed", "filter") => "@X.filter(() => true)",
+        ("typed", "find") => "@X.find(() => false)",
+        ("typed", "findIndex") => "@X.findIndex(() => false)",
+        ("typed", "findLast") => "@X.findLast(() => false)",
+        ("typed", "findLastIndex") => "@X.findLastIndex(() => false)",
+        ("typed", "forEach") => "@X.forEach(() => {})",
+        ("typed", "includes") => "@X.includes(@W)",
+        ("typed", "indexOf") => "@X.indexOf(@W)",
+        ("typed", "join") => "@X.join()",
+        ("typed", "lastIndexOf") => "@X.lastIndexOf(@W)",
+        ("typed", "map") => "@X.map((x) => x)",
+        ("typed", "reduce") => "@X.reduce((a) => a)",
+        ("typed", "reduceRight") => "@X.reduceRight((a) => a)",
+        ("typed", "reverse") => "@X.reverse()",
+        ("typed", "some") => "@X.some(() => false)",
+        ("typed", "sort") => "@X.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))",
+        ("typed", "toReversed") => "@X.toReversed()",
+        ("typed", "toSorted") => "@X.toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0))",
+        ("typed", "toString") => "@X.toString()",
+        ("typed", "with") => "@X.with(0, @V)",
+        ("typed-array", "toLocaleString") => "@X.toLocaleString()",
+        ("typed-array", "values") => "for (const v of @X.values()) {}",
+        ("typed-array", "keys") => "for (const v of @X.keys()) {}",
+        ("typed-array", "entries") => "for (const v of @X.entries()) {}",
+        ("data", "getUint8") => "DV.getUint8(0)",
+        ("data", "setUint8") => "DV.setUint8(0, 1)",
+        ("data", "getInt32") => "DV.getInt32(0)",
+        ("data", "setInt32") => "DV.setInt32(0, 1)",
+        ("data", "getUint32") => "DV.getUint32(0)",
+        ("data", "setUint32") => "DV.setUint32(0, 1)",
+        ("data", "getFloat32") => "DV.getFloat32(0)",
+        ("data", "setFloat32") => "DV.setFloat32(0, 1)",
+        ("data", "getFloat64") => "DV.getFloat64(0)",
+        ("data", "setFloat64") => "DV.setFloat64(0, 1)",
+        ("data", "byteLength") => "DV.byteLength",
+        ("data", "byteOffset") => "DV.byteOffset",
+        ("data", "buffer") => "DV.buffer",
+        ("buffer", "slice") => "AB.slice(0)",
+        ("buffer", "byteLength") => "AB.byteLength",
+        ("buffer", "resize") => "AB.resize(AB.byteLength + 8)",
+        ("buffer", "maxByteLength") => "AB.maxByteLength",
+        ("buffer", "resizable") => "AB.resizable",
+        ("buffer", "detached") => "AB.detached",
+        ("buffer", "transfer") => "AB.transfer()",
+        ("buffer", "transferToFixedLength") => "AB.transferToFixedLength()",
+        ("buffer-static", "isView") => "ArrayBuffer.isView(F)",
+        ("shared", "grow") => "SB.grow(SB.byteLength + 8)",
+        ("shared", "growable") => "SB.growable",
+        ("shared", "maxByteLength") => "SB.maxByteLength",
+        ("shared", "byteLength") => "SB.byteLength",
+        ("constructor", "ArrayBuffer") => "new ArrayBuffer(A.length * 8)",
+        ("constructor", "SharedArrayBuffer") => "new SharedArrayBuffer(A.length * 8)",
+        ("constructor", "DataView") => "new DataView(AB)",
+        ("constructor", "BigInt64Array" | "BigUint64Array") => "new C(B)",
+        ("constructor", _) => "new C(A)",
+        ("Iterator", "from") => "Iterator.from(A).toArray()",
+        ("iterator-prototype", "toArray") => "A.values().toArray()",
+        ("iterator-prototype", "reduce") => "A.values().reduce((a) => a)",
+        ("iterator-prototype", "every") => "if (!A.values().every(() => true)) throw 0",
+        ("iterator-prototype", "some") => "A.values().some(() => false)",
+        ("iterator-prototype", "find") => "A.values().find(() => false)",
+        ("iterator-prototype", "forEach") => "A.values().forEach(() => {})",
+        ("iterator-prototype", "map") => "A.values().map((x) => x).toArray()",
+        ("iterator-prototype", "filter") => "A.values().filter(() => true).toArray()",
+        ("iterator-prototype", "take") => "A.values().take(A.length).toArray()",
+        ("iterator-prototype", "drop") => "A.values().drop(1).toArray()",
+        ("iterator-prototype", "flatMap") => "A.values().flatMap((x) => [x]).toArray()",
+        ("iterator-wrapper", "next") => "Iterator.from({next() { return {done: true} }}).next()",
+        ("iterator-wrapper", "return") => {
+            "Iterator.from({next() { return {done: true} }}).return()"
+        }
+        ("iterator-helper", "next") => "A.values().map((x) => x).next()",
+        ("iterator-helper", "return") => "A.values().map((x) => x).return()",
+        ("error-stack", "get stack") => "if (typeof new Error(S).stack !== 'string') throw 0",
+        ("error-stack", "set stack") => {
+            "{ const e = new Error(S); e.stack = S; if (e.stack !== S) throw 0 }"
+        }
+        ("BigInt", "asIntN") => "BigInt.asIntN(64, BIG)",
+        ("BigInt", "asUintN") => "BigInt.asUintN(64, BIG)",
+        ("bigint", "toString") => "BIG.toString()",
+        ("bigint", "valueOf") => "BIG.valueOf()",
+        ("bigint", "toLocaleString") => "BIG.toLocaleString()",
+        ("global", "encodeURI") => "encodeURI(S)",
+        ("global", "encodeURIComponent") => "encodeURIComponent(S)",
+        ("global", "decodeURI") => "decodeURI(S)",
+        ("global", "decodeURIComponent") => "decodeURIComponent(S)",
+        _ => return None,
+    })
+}
+
+/// Core registry groups whose identities the units added; each has a
+/// succeeding row.
+const UNIT_GROUPS: &[&str] = &[
+    "typed-array",
+    "Iterator",
+    "iterator-prototype",
+    "iterator-wrapper",
+    "iterator-helper",
+    "error-stack",
+    "BigInt",
+    "bigint",
+];
+const URI: &[&str] = &[
+    "encodeURI",
+    "encodeURIComponent",
+    "decodeURI",
+    "decodeURIComponent",
+];
+
+/// Every provider identity (the numeric and 64-bit typed-array units) and
+/// every identity of the unit groups of the core registry, each as a row with
+/// a receiver that makes it succeed; and the identities that have none.
+fn unit_plan() -> (Plan, Vec<String>) {
+    let mut plan: Plan = Vec::new();
+    let mut missing = Vec::new();
+    let mut add = |holder: &str, name: &str, bodies: Vec<String>| {
+        plan.push((format!("{holder}.{name}"), bodies));
+    };
+    let typed = |body: &str| {
+        vec![
+            body.replace("@Y", "F2")
+                .replace("@X", "F")
+                .replace("@V", "1")
+                .replace("@W", "-1"),
+            body.replace("@Y", "B2")
+                .replace("@X", "B")
+                .replace("@V", "1n")
+                .replace("@W", "-1n"),
+        ]
+    };
+    let provider = &BigIntTypedArrays;
+    for (id, holder) in [(0u16, "buffer"), (1, "data"), (2, "typed"), (13, "shared")] {
+        for member in provider.prototype_members(id) {
+            let name = std::str::from_utf8(member.name).unwrap();
+            match unit_body(holder, name) {
+                Some(body) if holder == "typed" => add(holder, name, typed(body)),
+                Some(body) => add(holder, name, vec![body.to_owned()]),
+                None => missing.push(format!("{holder}.{name}")),
+            }
+        }
+    }
+    for member in provider.constructor_members(0) {
+        let name = std::str::from_utf8(member.name).unwrap();
+        match unit_body("buffer-static", name) {
+            Some(body) => add("buffer-static", name, vec![body.to_owned()]),
+            None => missing.push(format!("ArrayBuffer.{name}")),
+        }
+    }
+    for id in 0u16..=255 {
+        let Some(name) = provider.constructor_name(id) else {
+            continue;
+        };
+        let name = std::str::from_utf8(name).unwrap();
+        let body = unit_body("constructor", name).unwrap().replace('C', name);
+        add("constructor", name, vec![body]);
+    }
+    for group in 0u16..=255 {
+        for slot in 0u16..=255 {
+            let Some((group_name, name)) = exact_js_builtins_core::method(group << 8 | slot) else {
+                break;
+            };
+            let unit =
+                UNIT_GROUPS.contains(&group_name) || group_name == "global" && URI.contains(&name);
+            if !unit {
+                continue;
+            }
+            match unit_body(group_name, name) {
+                Some(body) if group_name == "typed-array" => add(group_name, name, typed(body)),
+                Some(body) => add(group_name, name, vec![body.to_owned()]),
+                None => missing.push(format!("{group_name}.{name}")),
+            }
+        }
+    }
+    (plan, missing)
+}
+
+#[test]
+fn every_unit_identity_has_a_succeeding_row() {
+    let (plan, missing) = unit_plan();
+    assert!(missing.is_empty(), "identities without a row: {missing:?}");
+    // The numeric and 64-bit typed prototypes, DataView, both buffers, the
+    // constructors and the unit groups of the core registry.
+    assert!(plan.len() >= 100, "only {} rows", plan.len());
+}
+
+#[test]
+#[ignore = "hourly: runs every unit identity at two sizes and fails a row that throws"]
+fn every_operation_of_the_units_succeeds_and_charges_its_work() {
+    let (plan, missing) = unit_plan();
+    assert!(missing.is_empty(), "identities without a row: {missing:?}");
+    let mut rows = Vec::new();
+    let mut errors = Vec::new();
+    for chunk in plan.chunks(16) {
+        let (r, e) = measure(&chunk.to_vec(), false);
+        rows.extend(r);
+        errors.extend(e);
+    }
+    let rows = remeasure_flagged(&plan, rows, false);
+    let mut flagged = Vec::new();
+    for row in &rows {
+        let line = format!(
+            "{} {} fuel={}/{} time={:?}/{:?}",
+            row.name, row.kind, row.fuel[0], row.fuel[1], row.time[0], row.time[1]
+        );
+        println!("{line}");
+        if uncharged(row) {
+            flagged.push(line);
+        }
+    }
+    let bodies: usize = plan.iter().map(|(_, b)| b.len()).sum();
+    println!(
+        "{} rows, {} errors, {} flagged",
+        rows.len(),
+        errors.len(),
+        flagged.len()
+    );
+    assert!(
+        errors.is_empty(),
+        "rows that did not succeed:\n{}",
+        errors.join("\n")
+    );
+    assert_eq!(rows.len(), bodies, "every row ran at both sizes");
+    assert!(
+        flagged.is_empty(),
+        "uncharged work:\n{}",
+        flagged.join("\n")
+    );
+}
+
+#[test]
+fn seeded_a_unit_row_that_throws_is_an_error() {
+    // The same measurement refuses a row whose operation throws on its receiver.
+    let plan: Plan = vec![("seed".into(), vec!["F.with(F.length, 1)".into()])];
+    let (rows, errors) = measure(&plan, false);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors[0].contains("RangeError"), "{errors:?}");
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn seeded_an_excess_that_does_not_repeat_is_cleared() {
+    // A cheap row given an excess its second reading does not repeat is
+    // measured again for real and cleared; one that repeats stays flagged.
+    let plan: Plan = vec![("seed".into(), vec!["F.length".into()])];
+    let (mut rows, errors) = measure(&plan, false);
+    assert!(errors.is_empty(), "{errors:?}");
+    rows[0].time[1] = rows[0].time[0] * 40 + Duration::from_millis(5);
+    assert!(uncharged(&rows[0]));
+    let cleared = remeasure_flagged(&plan, rows, false);
+    assert!(!uncharged(&cleared[0]), "{:?}", cleared[0].time);
 }

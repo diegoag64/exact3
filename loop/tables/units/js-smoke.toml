@@ -1,8 +1,8 @@
 prepare = "cargo build -p exact-js-bench -p exact-js-test262 --bins"
 check = "cargo test -p exact-js-conformance --test smoke"
-measured_ms = 176
+measured_ms = 183
 budget_ms = 400
-readings_ms = [172, 176, 173, 171, 173]
+readings_ms = [182, 182, 180, 183, 181]
 
 gate = true
 

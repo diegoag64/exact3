@@ -59,7 +59,7 @@ impl Realm {
         self.iterator_next_result(record, host)
     }
 
-    fn iterator_next_result(&mut self, record: V, host: &mut dyn Host) -> Run<V> {
+    pub(super) fn iterator_next_result(&mut self, record: V, host: &mut dyn Host) -> Run<V> {
         if self.word(record, K::IteratorRecord, 2)? != V::UNDEFINED {
             return self
                 .delegate_next(record, V::int(0), V::UNDEFINED, None, host)?
@@ -380,10 +380,8 @@ impl Realm {
         }
         let len = match value.reference().map(|(k, _)| k) {
             Some(K::Array | K::String | K::Map | K::Set | K::Iterator | K::TypedArray) => None,
-            _ if array_like => {
-                let v = self.get_value(value, Key::Name(b"length"), host)?;
-                Some(self.numeric(v) as usize)
-            }
+            // ECMA-262 §7.3.18 LengthOfArrayLike: ToLength can throw.
+            _ if array_like => Some(self.array_like_length(value, host)?),
             _ => return Err(type_error()),
         };
         Ok(Iter::Indexed {

@@ -45,6 +45,11 @@ pub enum Group {
     StaticDate,
     Date,
     TypedArray,
+    StaticIterator,
+    IteratorPrototype,
+    IteratorWrapper,
+    IteratorHelper,
+    ErrorStack,
 }
 
 macro_rules! operations {
@@ -363,6 +368,19 @@ operations! {
     IsSubsetOf => "isSubsetOf",
     IsSupersetOf => "isSupersetOf",
     IsDisjointFrom => "isDisjointFrom",
+    NewIterator => "Iterator",
+    IteratorToArray => "toArray",
+    IteratorReturn => "return",
+    Take => "take",
+    Drop => "drop",
+    EncodeUri => "encodeURI",
+    EncodeUriComponent => "encodeURIComponent",
+    DecodeUri => "decodeURI",
+    DecodeUriComponent => "decodeURIComponent",
+    NewUriError => "URIError",
+    FlatMap => "flatMap",
+    GetStack => "get stack",
+    SetStack => "set stack",
 }
 
 const GROUPS: &[(Group, &str, &[Operation])] = &[
@@ -442,6 +460,11 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
             Operation::NewDate,
             Operation::ProtoLiteral,
             Operation::DefineGlobal,
+            Operation::NewIterator,
+            Operation::EncodeUri,
+            Operation::EncodeUriComponent,
+            Operation::DecodeUri,
+            Operation::DecodeUriComponent,
         ],
     ),
     (
@@ -715,6 +738,7 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
             Operation::NewSyntaxError,
             Operation::NewReferenceError,
             Operation::NewAggregateError,
+            Operation::NewUriError,
         ],
     ),
     (
@@ -906,6 +930,39 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
         "function-keyed",
         &[Operation::SymbolHasInstance],
     ),
+    (Group::StaticIterator, "Iterator", &[Operation::From]),
+    (
+        Group::IteratorPrototype,
+        "iterator-prototype",
+        &[
+            Operation::IteratorToArray,
+            Operation::Reduce,
+            Operation::Every,
+            Operation::Some,
+            Operation::Find,
+            Operation::ForEach,
+            Operation::Map,
+            Operation::Filter,
+            Operation::Take,
+            Operation::Drop,
+            Operation::FlatMap,
+        ],
+    ),
+    (
+        Group::IteratorWrapper,
+        "iterator-wrapper",
+        &[Operation::Next, Operation::IteratorReturn],
+    ),
+    (
+        Group::IteratorHelper,
+        "iterator-helper",
+        &[Operation::Next, Operation::IteratorReturn],
+    ),
+    (
+        Group::ErrorStack,
+        "error-stack",
+        &[Operation::GetStack, Operation::SetStack],
+    ),
 ];
 #[cfg(debug_assertions)]
 pub const REGISTERED_BUILTINS: usize = {
@@ -957,3 +1014,5 @@ pub use date::{
     clip_date, compose_date, date_parts, format_date, full_year, parse_date, DateFormat, DateParts,
     ParsedDate,
 };
+
+pub mod uri;

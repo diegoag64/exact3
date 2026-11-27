@@ -214,6 +214,9 @@ pub fn execute<E: Engine>(engine: &E, files: &dyn Files, path: &str, source: &st
                 Err(e) => return Err(State::Failed(format!("harness file {name}: {e}"))),
             }
         }
+        if meta.flag("async") {
+            prelude.push_str("globalThis.$DONE = $DONE;\n");
+        }
         prelude.push_str(&format!("print('{HARNESS_LOADED}');\n"));
     }
     let mut runs = Vec::new();

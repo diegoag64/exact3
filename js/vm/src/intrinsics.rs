@@ -126,6 +126,8 @@ impl Realm {
         }
         let proto = if name == b"Object" {
             self.state.object_proto
+        } else if name == b"Iterator" {
+            self.iterator_prototype(false)?
         } else {
             self.standard_prototype()?;
             match name {
@@ -148,7 +150,9 @@ impl Realm {
         let ctor = self.builtin_function(identity, name, family.length)?;
         self.root(ctor)?;
         self.install_core_members(ctor, family.constructor)?;
-        self.install_core_members(proto, family.methods)?;
+        if name != b"Iterator" {
+            self.install_core_members(proto, family.methods)?;
+        }
         if name == b"Set" {
             let (_, values) = self
                 .property(proto, Key::Name(b"values"))?
@@ -334,12 +338,18 @@ impl Realm {
         self.root(prototype)?;
         let ctor = self.builtin_function(V::typed_method(id), name, 1)?;
         self.root(ctor)?;
-        if id < 2 {
-            self.install_typed_members(prototype, id)?;
+        self.install_typed_members(ctor, provider.constructor_members(id))?;
+        if id < 2 || id == SHARED_BUFFER_ID {
+            self.install_typed_members(prototype, provider.prototype_members(id))?;
         } else {
             let (base, parent) = self.typed_array_family(id)?;
             self.set_direct_proto(prototype, parent)?;
             self.set_direct_proto(ctor, base)?;
+            let width = provider.width(id as u8).ok_or_else(type_error)?;
+            let width = V::number(width as f64);
+            for object in [ctor, prototype] {
+                self.named_flags(object, b"BYTES_PER_ELEMENT", width, 0)?;
+            }
         }
         self.named_flags(ctor, b"prototype", prototype, 0)?;
         self.named_hidden(prototype, b"constructor", ctor)?;
@@ -363,7 +373,7 @@ impl Realm {
         self.root(prototype)?;
         let ctor = self.builtin_function(V::typed_method(u16::MAX), b"TypedArray", 0)?;
         self.root(ctor)?;
-        self.install_typed_members(prototype, id)?;
+        self.install_typed_members(prototype, self.typed()?.prototype_members(id))?;
         self.install_core_members(prototype, "typed-array")?;
         self.install_iterator_alias(prototype, "typed-array", b"values")?;
         self.named_flags(ctor, b"prototype", prototype, 0)?;
@@ -373,18 +383,18 @@ impl Realm {
         Ok((ctor, prototype))
     }
 
-    fn install_typed_members(&mut self, prototype: V, prototype_id: u16) -> Run<()> {
-        for member in self.typed()?.prototype_members(prototype_id) {
+    fn install_typed_members(&mut self, object: V, members: &[crate::TypedMember]) -> Run<()> {
+        for member in members {
             let identity = V::typed_method(member.id);
             if member.getter {
                 let mut name = b"get ".to_vec();
                 name.extend(member.name);
                 let function = self.builtin_function(identity, &name, member.length)?;
                 let getter = self.record(K::Getter, &[function, V::UNDEFINED], None)?;
-                self.named_flags(prototype, member.name, getter, 4)?;
+                self.named_flags(object, member.name, getter, 4)?;
             } else {
                 let function = self.builtin_function(identity, member.name, member.length)?;
-                self.named_hidden(prototype, member.name, function)?;
+                self.named_hidden(object, member.name, function)?;
             }
         }
         Ok(())
@@ -447,7 +457,11 @@ impl Realm {
                 Some(K::WeakSet) => "WeakSet",
                 Some(K::TypedArray | K::ArrayBuffer) => {
                     let id = if self.kind_matches(v, K::ArrayBuffer) {
-                        0
+                        if self.buffer_bounds(v)?.shared {
+                            SHARED_BUFFER_ID
+                        } else {
+                            0
+                        }
                     } else {
                         u16::from(self.view(v)?.kind)
                     };

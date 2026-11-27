@@ -200,11 +200,62 @@ pub(super) fn number_binary(op: Op, x: f64, y: f64) -> V {
         Op::Sub => V::number(x - y),
         Op::Mul => V::number(x * y),
         Op::Div => V::number(x / y),
-        Op::Mod => V::number(x % y),
+        Op::Mod => {
+            let numerator = x as u32;
+            let denominator = y as u32;
+            if x.is_sign_positive()
+                && numerator as f64 == x
+                && denominator as f64 == y
+                && denominator.is_power_of_two()
+            {
+                V::number(f64::from(numerator & (denominator - 1)))
+            } else {
+                V::number(x % y)
+            }
+        }
         Op::Lt => V::bool(x < y),
         Op::Le => V::bool(x <= y),
         Op::Gt => V::bool(x > y),
         Op::Ge => V::bool(x >= y),
         _ => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn number_remainder_matches_binary64_at_integer_fast_path_edges() {
+        let numerators = [
+            0.0,
+            -0.0,
+            1.0,
+            -8.0,
+            8.5,
+            31.0,
+            f64::from(u32::MAX),
+            f64::from(u32::MAX) + 1.0,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        let denominators = [
+            0.0,
+            -0.0,
+            1.0,
+            2.0,
+            -2.0,
+            3.0,
+            4.5,
+            8.0,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        for x in numerators {
+            for y in denominators {
+                let got = number_binary(Op::Mod, x, y);
+                assert_eq!(got.bits(), V::number(x % y).bits(), "{x} % {y}");
+            }
+        }
     }
 }

@@ -294,16 +294,15 @@ impl Realm {
                 if !obj.is_object() {
                     return Err(type_error());
                 }
-                self.mark_slot(obj, errors::ERROR_DATA)?;
                 let start = usize::from(name == Op::NewAggregateError);
-                let mut header = name.name().as_bytes().to_vec();
                 let msg = arg(args, start);
-                if msg != V::UNDEFINED {
+                let message = if msg != V::UNDEFINED {
                     let msg = self.to_string(msg, host)?;
                     self.named_hidden(obj, b"message", msg)?;
-                    header.extend(b": ");
-                    header.extend(self.state.heap.bytes(msg)?);
-                }
+                    Some(msg)
+                } else {
+                    None
+                };
                 let options = arg(args, start + 1);
                 if options.is_object() && self.has_property(options, Key::Name(b"cause"), host)? {
                     let cause = self.get_value(options, Key::Name(b"cause"), host)?;
@@ -319,10 +318,25 @@ impl Realm {
                     let arr = self.record(K::Array, &vals, None)?;
                     self.named_hidden(obj, b"errors", arr)?
                 }
-                let stack = self.stack_text(&header)?;
-                self.named_hidden(obj, b"stack", stack)?;
+                // The header is copied after every read that can throw, and
+                // its bytes are charged before the copy.
+                let label = name.name().as_bytes();
+                let length = match message {
+                    Some(msg) => label.len() + 2 + self.state.heap.bytes(msg)?.len(),
+                    None => label.len(),
+                };
+                self.spend(length as u64)?;
+                self.reserve(length)?;
+                let mut header = Vec::with_capacity(length);
+                header.extend(label);
+                if let Some(msg) = message {
+                    header.extend(b": ");
+                    header.extend(self.state.heap.bytes(msg)?);
+                }
+                self.save_error_stack(obj, &header)?;
                 Ok(obj)
             }
+            Group::ErrorStack => self.error_stack(name, recv, x, host),
             Group::StaticSymbol => {
                 let registry = *self.state.globals.get(3).ok_or_else(type_error)?;
                 if name == Op::KeyFor {
@@ -353,6 +367,31 @@ impl Realm {
             Group::Array | Group::StaticArray => self.array_method(name, recv, args, host),
             Group::String | Group::StaticString => self.string_method(name, recv, args, host),
             Group::StaticObject | Group::Object => self.object_builtin(name, recv, args, host),
+            Group::StaticIterator => self.iterator_from(x, host),
+            Group::IteratorPrototype
+                if matches!(
+                    name,
+                    Op::Map | Op::Filter | Op::Take | Op::Drop | Op::FlatMap
+                ) =>
+            {
+                self.iterator_lazy(name, recv, x, host)
+            }
+            Group::IteratorPrototype => self.iterator_consume(name, recv, args, host),
+            Group::IteratorWrapper => self.iterator_wrapper_method(name, recv, host),
+            Group::IteratorHelper => self.iterator_helper_method(name, recv, host),
+            Group::Global
+                if matches!(
+                    name,
+                    Op::EncodeUri | Op::EncodeUriComponent | Op::DecodeUri | Op::DecodeUriComponent
+                ) =>
+            {
+                let string = self.to_string(x, host)?;
+                self.root(string)?;
+                let encode = matches!(name, Op::EncodeUri | Op::EncodeUriComponent);
+                let component = matches!(name, Op::EncodeUriComponent | Op::DecodeUriComponent);
+                self.uri_transform(string, encode, component)
+            }
+            Group::Global if name == Op::NewIterator => Err(type_error()),
             Group::Iterator => {
                 self.kind(recv, K::Iterator)?;
                 let val = self.iterator_step(recv, 0, host)?.0;

@@ -65,11 +65,89 @@ fn primitive_conversion_calls_value_of_and_to_string() {
 }
 
 #[test]
+fn seeded_json_array_publication_fits_default_fuel() {
+    for n in [256, 2048] {
+        let body = format!(
+            "const a=JSON.parse('['+'0,'.repeat({})+'1]');return a.length+a[a.length-1]",
+            n - 1
+        );
+        assert_eq!(
+            js(&body, &Shape::Number, Limits::default()),
+            settled(Value::Number((n + 1) as f64))
+        );
+    }
+}
+
+#[test]
+fn seeded_error_stack_survives_rethrow_and_checkpoint() {
+    let source = "
+        let error;
+        function make() { return new TypeError('details'); }
+        export function write() { error = make(); return error.stack; }
+        export function read() { try { throw error; } catch (e) { return e.stack; } }
+    ";
+    let mut r = module(source, Mode::Module, Limits::default()).unwrap();
+    let answer = call(&mut r, "write", &Shape::String);
+    let CallOutcome::Settled(Ok(stack)) = &answer else {
+        panic!("expected a stack string");
+    };
+    let stack = stack.as_str().expect("stack text");
+    assert!(stack.starts_with("TypeError: details\n    at function "));
+    assert!(stack.contains(" (pc "));
+    let image = Realm::encode_snapshot(&r.snapshot().unwrap());
+    let mut restored = Realm::from_checkpoint(&image, Limits::default()).unwrap();
+    assert_eq!(call(&mut r, "read", &Shape::String), answer);
+    assert_eq!(call(&mut restored, "read", &Shape::String), answer);
+}
+
+#[test]
+fn seeded_error_stack_accessor_reads_its_receivers_private_stack() {
+    let source = r#"
+        export function run(depth, seed) {
+            function descend(n) { return n ? descend(n - 1) : new TypeError('stable'); }
+            const error = descend(depth);
+            const desc = Object.getOwnPropertyDescriptor(Error.prototype, 'stack');
+            if (!desc || desc.enumerable || !desc.configurable ||
+                typeof desc.get !== 'function' || typeof desc.set !== 'function' ||
+                Object.hasOwn(error, 'stack')) return false;
+            const first = desc.get.call(error);
+            const lines = first.split('\n').length;
+            const fake = Object.create(error);
+            if (desc.get.call(fake) !== undefined || fake.stack !== undefined) return false;
+            error.message = 'changed';
+            error.stack = 'override';
+            if (error.stack !== 'override' || desc.get.call(error) !== first) return false;
+            delete error.stack;
+            let rejected = false;
+            try { error.stack = 7; } catch (e) { rejected = e instanceof TypeError; }
+            return rejected && error.stack === first && first.startsWith('TypeError: stable\n') &&
+                lines <= (seed ? 1 : 33);
+        }
+    "#;
+    let mut realm = module(source, Mode::Module, Limits::default()).unwrap();
+    for depth in [4., 32., 256.] {
+        for seed in [false, true] {
+            let start = std::time::Instant::now();
+            assert_eq!(
+                realm.start_call(
+                    "run",
+                    &[Value::Number(depth), Value::Bool(seed)],
+                    &[Shape::Number, Shape::Bool],
+                    &Shape::Bool,
+                    &mut LocalHost,
+                ),
+                settled(Value::Bool(!seed))
+            );
+            println!("depth {depth}, seed {seed}: {:?}", start.elapsed());
+        }
+    }
+}
+
+#[test]
 #[ignore = "bounded append fuel is awaited"]
 fn awaited_append_fuel() {
     let cases = [
         "const a=[];for(let i=0;i<1415;i++)a.push(i);return a.length",
-        "return JSON.parse('['+'0,'.repeat(1414)+'0]').length",
         "const a=new Map();for(let i=0;i<1415;i++)a.set(i,i);return a.size",
         "const a=new Set();for(let i=0;i<1415;i++)a.add(i);return a.size",
         "const a={};for(let i=0;i<1415;i++)a['k'+i]=i;return 1+a.k1414",
@@ -79,7 +157,6 @@ fn awaited_append_fuel() {
 }
 
 #[test]
-#[ignore = "turn-wide rollback or admission for snapshot holders is awaited"]
 fn awaited_snapshot_holder_preserves_the_turn() {
     let init = function(
         "init",
@@ -260,7 +337,6 @@ fn awaited_collection_charge_tracks_live_rows() {
 }
 
 #[test]
-#[ignore = "reusing or uncharging handle slots across size classes is awaited"]
 fn awaited_handle_charge_releases_other_size_classes() {
     const HANDLES: u32 = 4096;
     let mut cells = Function::new("cells", HANDLES + 16);
@@ -300,7 +376,6 @@ fn awaited_handle_charge_releases_other_size_classes() {
 }
 
 #[test]
-#[ignore = "shape registration independent of the previous turn's fuel is awaited"]
 fn awaited_shape_registration_has_its_own_fuel() {
     let source = "let keep={a:7}; export function run(){return keep.a}";
     let mut probe = module(source, Mode::Module, Limits::default()).unwrap();
@@ -354,23 +429,98 @@ fn thrown_error_reports_its_name_and_message() {
 }
 
 #[test]
-#[ignore = "verification of reserved compiler globals is awaited"]
-fn awaited_verifier_checks_compiler_global_roles() {
-    let init = function(
+fn seeded_the_initializer_publishes_reserved_globals_once() {
+    // A hand-written initializer with no guard of its own: the realm's state
+    // refuses its second run, and a store from any other function.
+    let publish = |slots: &[u32]| {
+        let mut code: Vec<(Op, &[u32])> = Vec::new();
+        for slot in slots {
+            code.push((NewObject, &[0, 0]));
+            code.push((
+                StoreGlobal,
+                match slot {
+                    2 => &[2, 0],
+                    3 => &[3, 0],
+                    _ => &[4, 0],
+                },
+            ));
+        }
+        code.push((LoadUndef, &[0]));
+        code.push((Return, &[0]));
+        function("__init__", 1, &code)
+    };
+    let artifact = |init: Function, later: &[(Op, &[u32])]| {
+        let mut artifact = BytecodeArtifact::new(vec![init, function("later", 1, later)]);
+        artifact.globals = 5;
+        artifact
+    };
+    let refused = |outcome: &CallOutcome| matches!(outcome, CallOutcome::Settled(Err(Failure::Refused(r))) if r.code == "ReservedGlobal");
+    let moved: &[(Op, &[u32])] = &[(LoadUndef, &[0]), (Return, &[0])];
+    let mut realm = load(artifact(publish(&[2, 3, 4]), moved), Limits::default());
+    assert_eq!(
+        call(&mut realm, "__init__", &Shape::Unit),
+        settled(Value::Unit)
+    );
+    let again = call(&mut realm, "__init__", &Shape::Unit);
+    assert!(refused(&again) && realm.is_retired(), "{again:?}");
+    for slot in 2..=4 {
+        let store: &[(Op, &[u32])] =
+            &[(LoadUndef, &[0]), (StoreGlobal, &[slot, 0]), (Return, &[0])];
+        // Before and after the initializer has run.
+        for initialized in [false, true] {
+            let mut realm = load(artifact(publish(&[2, 3, 4]), store), Limits::default());
+            if initialized {
+                call(&mut realm, "__init__", &Shape::Unit);
+            }
+            let outcome = call(&mut realm, "later", &Shape::Unit);
+            assert!(refused(&outcome), "slot {slot}: {outcome:?}");
+        }
+    }
+    // An initializer that allocates the three objects first and moves a
+    // register before storing it verifies and runs, as it did before the rule.
+    let legacy = function(
         "__init__",
-        1,
-        &[(LoadUndef, &[0]), (StoreGlobal, &[2, 0]), (Return, &[0])],
+        4,
+        &[
+            (NewObject, &[0, 0]),
+            (NewObject, &[1, 0]),
+            (NewObject, &[2, 0]),
+            (Move, &[3, 0]),
+            (StoreGlobal, &[2, 3]),
+            (StoreGlobal, &[3, 1]),
+            (StoreGlobal, &[4, 2]),
+            (LoadUndef, &[0]),
+            (Return, &[0]),
+        ],
     );
-    let mut artifact = BytecodeArtifact::new(vec![init]);
-    artifact.globals = 5;
-    assert!(
-        Realm::verify_bytecode(&artifact.encode()).is_err(),
-        "the initializer may overwrite the compiler's global object with undefined"
+    let mut realm = load(artifact(legacy, moved), Limits::default());
+    assert_eq!(
+        call(&mut realm, "__init__", &Shape::Unit),
+        settled(Value::Unit)
     );
+    // Out of order: slot 3 before slot 2.
+    let mut realm = load(artifact(publish(&[3, 2, 4]), moved), Limits::default());
+    assert!(refused(&call(&mut realm, "__init__", &Shape::Unit)));
 }
 
 #[test]
-#[ignore = "normal callback argument placement for PromiseThen is awaited"]
+#[ignore = "reserved global enforcement for initializer-free artifacts is awaited"]
+fn awaited_all_verified_artifacts_protect_the_reserved_global_slots() {
+    for slot in 2..=4 {
+        let mut artifact = BytecodeArtifact::new(vec![function(
+            "run",
+            1,
+            &[(LoadUndef, &[0]), (StoreGlobal, &[slot, 0]), (Return, &[0])],
+        )]);
+        artifact.globals = 5;
+        let Err(error) = Realm::verify_bytecode(&artifact.encode()) else {
+            panic!("initializer-free artifact can write reserved global {slot}");
+        };
+        assert!(error.message.contains("reserved global"), "{error:?}");
+    }
+}
+
+#[test]
 fn awaited_promise_bytecode_calls_with_receiver_before_argument() {
     let main = function(
         "run",
@@ -396,7 +546,6 @@ fn awaited_promise_bytecode_calls_with_receiver_before_argument() {
 }
 
 #[test]
-#[ignore = "normal callback argument placement for finalization is awaited"]
 fn awaited_cleanup_passes_the_held_value_as_an_argument() {
     let mut realm = cleanup_realm(vec![function(
         "",

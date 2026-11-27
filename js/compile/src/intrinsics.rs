@@ -16,14 +16,20 @@ const CORE: &[&str] = &[
     "WeakSet",
     "Promise",
     "Symbol",
+    "Iterator",
     "isNaN",
     "isFinite",
     "parseInt",
     "parseFloat",
     "queueMicrotask",
+    "encodeURI",
+    "encodeURIComponent",
+    "decodeURI",
+    "decodeURIComponent",
 ];
 const TYPED: &[&str] = &[
     "ArrayBuffer",
+    "SharedArrayBuffer",
     "DataView",
     "Int8Array",
     "Uint8Array",
@@ -35,7 +41,7 @@ const TYPED: &[&str] = &[
     "Float32Array",
     "Float64Array",
 ];
-const ERRORS: [&str; 7] = [
+const ERRORS: [&str; 8] = [
     "Error",
     "EvalError",
     "ReferenceError",
@@ -43,6 +49,7 @@ const ERRORS: [&str; 7] = [
     "RangeError",
     "SyntaxError",
     "AggregateError",
+    "URIError",
 ];
 impl Compiler<'_> {
     pub(super) fn error_slot(&mut self, name: &str) -> u32 {

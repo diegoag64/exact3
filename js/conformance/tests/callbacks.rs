@@ -90,6 +90,46 @@ const ROWS: &[(&str, &str)] = &[
     ("instanceof with Symbol.hasInstance", "const C = {[Symbol.hasInstance](x) { const t = {r: x.v === 1}; return t.r }}; return R[0] instanceof C"),
 ];
 
+/// The built-ins of the typed-array, iterator-helper, URI and error units that
+/// call back into script. Each callback answers a fresh object whose own
+/// conversion allocates, and each source is reached through `R` (a getter or
+/// a proxy whose traps answer fresh objects).
+const UNIT_ROWS: &[(&str, &str)] = &[
+    ("TypedArray from fresh objects", "const t = new Float64Array(Array.from(R, x => ({valueOf() { return [x.v, {}][0] }}))); return t[2] === 3"),
+    ("TypedArray.prototype.set from an array-like", "const t = new Float64Array(3); t.set({length: 3, get 0() { return {valueOf() { return [R[0].v][0] }} }, 1: R[1].v, 2: R[2].v}); return t.join() === '1,2,3'"),
+    ("TypedArray.prototype.fill", "const t = new Float64Array(3).fill({valueOf() { return [R[2].v, {}][0] }}); return t.join() === '3,3,3'"),
+    ("TypedArray.prototype.map", "const t = new Float64Array(Array.from(R, x => x.v)).map(x => ({valueOf() { return [x * 2, {}][0] }})); return t.join() === '2,4,6'"),
+    ("TypedArray.prototype.filter", "const t = new Float64Array(Array.from(R, x => x.v)).filter(x => ({[Symbol.toPrimitive]() { return [x > 1][0] }}) && x > 1); return t.join() === '2,3'"),
+    ("TypedArray.prototype.forEach", "let s = 0; new Float64Array(Array.from(R, x => x.v)).forEach(x => { s += x; return {pad: [x]} }); return s === 6"),
+    ("TypedArray.prototype.every and some", "const t = new Float64Array(Array.from(R, x => x.v)); return t.every(x => ({b: [x]})) && t.some(x => x === 3 && {})"),
+    ("TypedArray.prototype.find and findLast", "const t = new Float64Array(Array.from(R, x => x.v)); return t.find(x => x > 1 && {}) === 2 && t.findLast(x => x < 3 && {}) === 2"),
+    ("TypedArray.prototype.findIndex and findLastIndex", "const t = new Float64Array(Array.from(R, x => x.v)); return t.findIndex(x => x === 3 && {}) === 2 && t.findLastIndex(x => x === 1 && {}) === 0"),
+    ("TypedArray.prototype.reduce", "return new Float64Array(Array.from(R, x => x.v)).reduce((a, x) => ({valueOf() { return [+a + x][0] }}), {valueOf() { return 0 }}) == 6"),
+    ("TypedArray.prototype.reduceRight", "return new Float64Array(Array.from(R, x => x.v)).reduceRight((a, x) => ({v: a.v * 10 + x}), {v: 0}).v === 321"),
+    ("TypedArray.prototype.sort with a fresh result", "const t = new Float64Array(Array.from(R, x => x.v)).reverse(); t.sort((a, b) => ({[Symbol.toPrimitive]() { const o = {d: a - b}; return o.d }})); return t.join() === '1,2,3'"),
+    ("TypedArray.prototype.toSorted with a fresh result", "const t = new Float64Array(Array.from(R, x => x.v)).toSorted((a, b) => ({valueOf() { return [b - a, {}][0] }})); return t.join() === '3,2,1'"),
+    ("TypedArray.prototype.with", "const t = new Float64Array(Array.from(R, x => x.v)).with({valueOf() { return [1, {}][0] }}, {valueOf() { return [9, {}][0] }}); return t.join() === '1,9,3'"),
+    ("TypedArray.prototype.join", "return new Float64Array(Array.from(R, x => x.v)).join({toString() { return ['-', {}][0] }}) === '1-2-3'"),
+    ("ArrayBuffer with a fresh maxByteLength", "const b = new ArrayBuffer(R[0].v, {get maxByteLength() { return {valueOf() { return [8, {}][0] }} }}); return b.maxByteLength === 8"),
+    ("Iterator.prototype.map", "function* g() { for (const x of Array.from(R)) yield {v: x.v} } return g().map(x => ({w: x.v * 2})).toArray().reduce((s, o) => s + o.w, 0) === 12"),
+    ("Iterator.prototype.filter", "function* g() { for (const x of Array.from(R)) yield {v: x.v} } return g().filter(x => x.v > 1 && {}).toArray()[1].v === 3"),
+    ("Iterator.prototype.take with a fresh limit", "function* g() { for (const x of Array.from(R)) yield {v: x.v} } return g().take({valueOf() { return [2, {}][0] }}).toArray()[1].v === 2"),
+    ("Iterator.prototype.drop with a fresh limit", "function* g() { for (const x of Array.from(R)) yield {v: x.v} } return g().drop({valueOf() { return [2, {}][0] }}).toArray()[0].v === 3"),
+    ("Iterator.prototype.flatMap", "function* g() { for (const x of Array.from(R)) yield {v: x.v} } const o = g().flatMap(x => [{w: x.v}, {w: x.v}]).toArray(); return o.length === 6 && o[5].w === 3"),
+    ("Iterator.prototype.reduce", "function* g() { for (const x of Array.from(R)) yield {v: x.v} } return g().reduce((a, x) => ({v: a.v + x.v}), {v: 0}).v === 6"),
+    ("Iterator.prototype.forEach, some, every and find", "function* g() { for (const x of Array.from(R)) yield {v: x.v} } let s = 0; g().forEach(x => { s += x.v; return {} }); return s === 6 && g().some(x => x.v === 3 && {}) && g().every(x => ({b: x})) && g().find(x => x.v === 2 && {}).v === 2"),
+    ("an iterator helper over a proxy", "function* g() { for (const x of Array.from(R)) yield {v: x.v} } const p = new Proxy(g(), {get(t, k) { const v = Reflect.get(t, k); return typeof v === 'function' ? v.bind(t) : v }}); return Iterator.prototype.map.call(p, x => ({w: x.v})).toArray()[2].w === 3"),
+    ("Iterator.from over an iterable", "function* g() { for (const x of Array.from(R)) yield {v: x.v} } return Iterator.from({[Symbol.iterator]() { return g() }}).toArray()[2].v === 3"),
+    ("Iterator.from walking fresh prototypes", "let i = 0, depth = 0; const target = {next() { return i < 3 ? {value: {v: R[i++].v}, done: false} : {done: true} }}; function fresh() { return new Proxy({pad: [{}]}, {getPrototypeOf() { return depth++ < 6 ? fresh() : null }}) } const w = Iterator.from(new Proxy(target, {getPrototypeOf() { return fresh() }})); let s = 0; for (const x of w) s += x.v; return s === 6"),
+    ("TypedArray.prototype.sort with a result read through this", "const t = new Float64Array(Array.from(R, x => x.v)).reverse(); t.sort((a, b) => ({d: a - b, [Symbol.toPrimitive]() { const junk = [{d: 1}, {d: 1}, [1]]; if (typeof this.d !== 'number') throw new Error('lost'); return this.d }})); return t.join() === '1,2,3'"),
+    ("Array.prototype.sort with a result read through this", "const t = Array.from(R, x => x.v).reverse(); t.sort((a, b) => ({d: a - b, valueOf() { const junk = [{d: 1}, {d: 1}, [1]]; if (typeof this.d !== 'number') throw new Error('lost'); return this.d }})); return t.join() === '1,2,3'"),
+    ("Iterator.from walking fresh proxies read through this", "let i = 0; const seen = []; const target = {next() { return i < 3 ? {value: {v: R[i++].v}, done: false} : {done: true} }}; function fresh(n) { return new Proxy({}, {n, getPrototypeOf() { const junk = [{n: -1}, {n: -1}, [1]]; seen.push(this.n); return this.n > 0 ? fresh(this.n - 1) : null }}) } const w = Iterator.from(new Proxy(target, {getPrototypeOf() { return fresh(5) }})); let s = 0; for (const x of w) s += x.v; return s === 6 && seen.join() === '5,4,3,2,1,0'"),
+    ("encodeURIComponent and decodeURIComponent", "return decodeURIComponent({[Symbol.toPrimitive]() { return ['%41', R[0].v].join('') }}) === 'A1' && encodeURIComponent({toString() { return [' ', R[1].v].join('') }}) === '%202'"),
+    ("encodeURI and decodeURI", "return decodeURI({toString() { return ['%20', R[2].v].join('') }}) === ' 3' && encodeURI({toString() { return ['a b', R[0].v].join('') }}) === 'a%20b1'"),
+    ("Error with a fresh message and cause", "const e = new Error({toString() { return 'm' + [R[0].v].join() }}, {get cause() { return {v: R[1].v, pad: [{}]} }}); return e.message === 'm1' && e.cause.v === 2"),
+    ("TypeError with a cause through a proxy", "const e = new TypeError('m', new Proxy({}, {has() { return true }, get(t, k) { return k === 'cause' ? {v: R[2].v} : undefined }})); return e.cause.v === 3 && typeof e.stack === 'string'"),
+];
+
 /// Rows whose callbacks run as promise jobs; each calls `$DONE()` once on success.
 const ASYNC_ROWS: &[(&str, &str)] = &[
     ("await of a fresh value", "(async () => { const a = await R[0]; const b = await {w: [R[1].v]}; return a.v + b.w[0] })().then(s => $DONE(s === 3 ? undefined : s), $DONE)"),
@@ -107,6 +147,19 @@ fn every_callback_keeps_its_values_across_collection() {
     let mut failures = Vec::new();
     let mut run = 0;
     for &(name, body) in ROWS {
+        for receiver in RECEIVERS {
+            let program = format!("{} {body}", receiver.prelude());
+            let case = Case {
+                body: &program,
+                expect: Expect::Truth,
+            };
+            run += 1;
+            if let Err(error) = case.run() {
+                failures.push(format!("{name} over {receiver:?}: {error}"));
+            }
+        }
+    }
+    for &(name, body) in UNIT_ROWS {
         for receiver in RECEIVERS {
             let program = format!("{} {body}", receiver.prelude());
             let case = Case {
@@ -139,7 +192,10 @@ fn every_callback_keeps_its_values_across_collection() {
         failures.len(),
         failures.join("\n")
     );
-    assert_eq!(run, (ROWS.len() + ASYNC_ROWS.len()) * RECEIVERS.len());
+    assert_eq!(
+        run,
+        (ROWS.len() + UNIT_ROWS.len() + ASYNC_ROWS.len()) * RECEIVERS.len()
+    );
 }
 
 #[test]

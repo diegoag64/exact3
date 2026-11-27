@@ -29,6 +29,45 @@ pub(super) const BUILTINS: &[(Group, Operation, Case)] = &[
     (Group::Reflect, Operation::OwnKeys, Case::EnumerateKeys),
 ];
 
+// The URI codec exercises the emitted units in its own crate. Compiled
+// programs in the conformance crate count iterator steps and callback work.
+const PROGRAM_FIXTURES: &[(Group, Operation)] = &[
+    (Group::Global, Operation::NewIterator),
+    (Group::Global, Operation::EncodeUri),
+    (Group::Global, Operation::EncodeUriComponent),
+    (Group::Global, Operation::DecodeUri),
+    (Group::Global, Operation::DecodeUriComponent),
+    (Group::Errors, Operation::NewUriError),
+    (Group::ErrorStack, Operation::GetStack),
+    (Group::ErrorStack, Operation::SetStack),
+    (Group::StaticIterator, Operation::From),
+    (Group::IteratorPrototype, Operation::IteratorToArray),
+    (Group::IteratorPrototype, Operation::Reduce),
+    (Group::IteratorPrototype, Operation::Every),
+    (Group::IteratorPrototype, Operation::Some),
+    (Group::IteratorPrototype, Operation::Find),
+    (Group::IteratorPrototype, Operation::ForEach),
+    (Group::IteratorPrototype, Operation::Map),
+    (Group::IteratorPrototype, Operation::Filter),
+    (Group::IteratorPrototype, Operation::Take),
+    (Group::IteratorPrototype, Operation::Drop),
+    (Group::IteratorPrototype, Operation::FlatMap),
+    (Group::IteratorWrapper, Operation::Next),
+    (Group::IteratorWrapper, Operation::IteratorReturn),
+    (Group::IteratorHelper, Operation::Next),
+    (Group::IteratorHelper, Operation::IteratorReturn),
+];
+
+#[test]
+fn counted_program_operations_are_registered_once() {
+    for (index, &operation) in PROGRAM_FIXTURES.iter().enumerate() {
+        assert!(!PROGRAM_FIXTURES[..index].contains(&operation));
+        assert!((0..=u16::MAX)
+            .filter_map(exact_js_builtins_core::identity)
+            .any(|row| row == operation));
+    }
+}
+
 // Existing gaps are fixed at the current registry sizes. Increasing a table
 // requires a fixture. The test also rejects fixtures absent from either table.
 // Every named built-in identity and every operator also runs at two sizes in
@@ -41,6 +80,6 @@ const _: () = assert!(
     "add a counted fixture for the new opcode"
 );
 const _: () = assert!(
-    exact_js_builtins_core::REGISTERED_BUILTINS - BUILTINS.len() <= 362,
+    exact_js_builtins_core::REGISTERED_BUILTINS - BUILTINS.len() - PROGRAM_FIXTURES.len() <= 362,
     "add a counted fixture for the new built-in"
 );

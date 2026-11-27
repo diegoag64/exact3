@@ -118,45 +118,54 @@ impl Parser<'_> {
         let c = self.take()?;
         match c {
             34 => self.string(r),
-            123 | 91 => {
-                let object = c == 123;
-                let end = if object { b'}' } else { b']' };
-                let v = if object {
-                    r.empty_object()?
-                } else {
-                    r.record(K::Array, &[], None)?
-                };
-                r.root(v)?;
+            91 => {
+                let start = r.roots.len();
                 self.space();
-                if self.eat(end) {
-                    return Ok(v);
+                if !self.eat(b']') {
+                    loop {
+                        let base = r.roots.len();
+                        let value = self.value(r, d + 1)?;
+                        r.roots.truncate(base);
+                        r.root(value)?;
+                        self.space();
+                        if self.eat(b']') {
+                            break;
+                        }
+                        if !self.eat(b',') {
+                            return Err(syntax());
+                        }
+                    }
+                }
+                let len = r.roots.len() - start;
+                r.spend(len as u64)?;
+                let array = r.record_roots(K::Array, start, None)?;
+                r.roots.truncate(start);
+                Ok(array)
+            }
+            123 => {
+                let object = r.empty_object()?;
+                r.root(object)?;
+                self.space();
+                if self.eat(b'}') {
+                    return Ok(object);
                 }
                 loop {
                     let base = r.roots.len();
-                    let key = if object {
-                        if !self.eat(b'"') {
-                            return Err(syntax());
-                        }
-                        let k = self.string(r)?;
-                        r.root(k)?;
-                        self.space();
-                        if !self.eat(b':') {
-                            return Err(syntax());
-                        }
-                        k
-                    } else {
-                        V::UNDEFINED
-                    };
+                    if !self.eat(b'"') {
+                        return Err(syntax());
+                    }
+                    let key = self.string(r)?;
+                    r.root(key)?;
+                    self.space();
+                    if !self.eat(b':') {
+                        return Err(syntax());
+                    }
                     let value = self.value(r, d + 1)?;
                     r.root(value)?;
-                    if object {
-                        r.store_property(v, key, value)?
-                    } else {
-                        r.push(v, value)?
-                    }
+                    r.store_property(object, key, value)?;
                     r.roots.truncate(base);
                     self.space();
-                    if self.eat(end) {
+                    if self.eat(b'}') {
                         break;
                     }
                     if !self.eat(b',') {
@@ -164,7 +173,7 @@ impl Parser<'_> {
                     }
                     self.space();
                 }
-                Ok(v)
+                Ok(object)
             }
             116 | 102 | 110 => {
                 let (tail, v) = match c {
@@ -666,6 +675,35 @@ mod tests {
             assert_eq!(w.spans, 1);
             assert_eq!(w.out.len(), n + 2);
             assert_eq!(r.state.fuel, 3 * n as u64 + 2);
+        }
+    }
+
+    #[test]
+    fn seeded_json_arrays_publish_each_value_word_once() {
+        let in_bound = |n, moved| moved <= n;
+        for size in [32, 256, 2048] {
+            let mut realm = Realm::new(Limits::default(), Default::default());
+            let input = format!("[{}0]", "0,".repeat(size - 1));
+            let start = std::time::Instant::now();
+            let array = Parser {
+                s: Input::Bytes(input.as_bytes()),
+                i: 0,
+            }
+            .parse(&mut realm)
+            .unwrap();
+            let elapsed = start.elapsed();
+            assert_eq!(realm.array_length(array).unwrap(), size);
+            let moved = realm.state.heap.words_published;
+            assert!(in_bound(size, moved));
+            let seed = realm.record(K::Array, &[], None).unwrap();
+            realm.root(seed).unwrap();
+            let before = realm.state.heap.words_published;
+            for _ in 0..size.min(256) {
+                realm.push(seed, V::int(0)).unwrap();
+            }
+            let seeded = realm.state.heap.words_published - before;
+            assert!(!in_bound(size.min(256), seeded));
+            println!("{size} values, {moved} words, {elapsed:?}; seed copies {seeded} words");
         }
     }
 }

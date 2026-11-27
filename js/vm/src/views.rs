@@ -114,6 +114,27 @@ pub(super) fn retained(v: &Value, s: &Layout, visit: &mut impl FnMut() -> Run<()
     };
     extra.checked_add(32).ok_or_else(oom)
 }
+/// The transition charge of every declared field, refusing a record that
+/// declares one name twice.
+fn distinct_fields(s: &Shape) -> Run<usize> {
+    match s {
+        Shape::Option(inner) | Shape::List(inner) => distinct_fields(inner),
+        Shape::Record(fields) => {
+            let mut names = std::collections::BTreeSet::new();
+            fields.iter().try_fold(0usize, |sum, (key, s)| {
+                if !names.insert(key.as_str()) {
+                    return Err(Refusal::new("Shape", "duplicate declared field").into());
+                }
+                let node = shape::node_charge(key.len()).ok_or_else(oom)?;
+                let inner = distinct_fields(s)?;
+                sum.checked_add(node)
+                    .and_then(|n| n.checked_add(inner))
+                    .ok_or_else(oom)
+            })
+        }
+        _ => Ok(0),
+    }
+}
 #[derive(Clone)]
 pub(super) struct View {
     pub value: Value,
@@ -124,8 +145,13 @@ impl Realm {
     pub fn seam_stats(&self) -> SeamStats {
         self.seam_stats
     }
+    /// The whole layout is validated, metered and its memory checked before
+    /// the first transition is published, so a refusal publishes none.
     pub(super) fn declared_layout(&mut self, s: &Shape) -> Run<Rc<Layout>> {
-        self.reserve(seam::shape_bytes(s, 0)?)?;
+        let bytes = seam::shape_bytes(s, 0)?;
+        self.spend(bytes.div_ceil(4) as u64)?;
+        let transitions = distinct_fields(s)?;
+        self.reserve(bytes.checked_add(transitions).ok_or_else(oom)?)?;
         Layout::build(s, &mut |parent, name| {
             if parent != DICTIONARY && self.state.shapes.slot(parent, name).is_some() {
                 return Err(Refusal::new("Shape", "duplicate declared field").into());
@@ -134,7 +160,7 @@ impl Realm {
         })
     }
     pub fn register_shape(&mut self, s: &Shape) -> Run<()> {
-        self.available()?;
+        self.begin(self.state.limits.task_fuel)?;
         let result = self.declared_layout(s).map(drop);
         self.finish(result)
     }

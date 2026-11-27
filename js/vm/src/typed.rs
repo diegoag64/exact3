@@ -2,12 +2,21 @@
 //! roots, snapshot records, and their admission against the realm budgets.
 use super::*;
 pub type BuiltinResult<T> = Result<T, Failure>;
+pub const SHARED_BUFFER_ID: u16 = 13;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BufferBounds {
+    pub max: Option<u32>,
+    pub shared: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct BufferView {
     pub buffer: JsValue,
     pub kind: u8,
     pub offset: u32,
     pub length: u32,
+    pub tracking: bool,
 }
 #[derive(Clone, Copy)]
 pub(super) struct ResolvedView {
@@ -15,7 +24,7 @@ pub(super) struct ResolvedView {
     epoch: u64,
     view: BufferView,
     backing: u32,
-    detached: bool,
+    unavailable: bool,
 }
 #[derive(Clone, Copy)]
 pub struct TypedMember {
@@ -26,6 +35,7 @@ pub struct TypedMember {
 }
 pub trait TypedArrayProvider: Sync {
     fn constructor_name(&self, id: u16) -> Option<&'static [u8]>;
+    fn constructor_members(&self, id: u16) -> &'static [TypedMember];
     fn prototype_members(&self, id: u16) -> &'static [TypedMember];
     fn get_f64(
         &self,
@@ -65,6 +75,7 @@ pub trait TypedArrayProvider: Sync {
         value: JsValue,
         host: &mut dyn Host,
     ) -> BuiltinResult<()>;
+    fn width(&self, kind: u8) -> Option<usize>;
     fn valid(&self, view: BufferView, bytes: usize, detached: bool) -> bool;
 }
 pub(crate) fn unlinked() -> Refusal {
@@ -92,6 +103,9 @@ impl Realm {
     pub fn builtin_root(&mut self, v: V) -> Run<()> {
         self.root(v)
     }
+    pub fn builtin_named_value(&mut self, value: V, name: &[u8], host: &mut dyn Host) -> Run<V> {
+        self.get_value(value, seam::Key::Name(name), host)
+    }
     pub fn builtin_number(&mut self, v: V, host: &mut dyn Host) -> Run<f64> {
         self.to_number(v, host)
     }
@@ -114,10 +128,71 @@ impl Realm {
         self.spend(len as u64)?;
         self.buffer(std::iter::repeat_n(0, len).collect(), false)
     }
+    pub fn buffer_bounds(&self, buffer: V) -> Run<BufferBounds> {
+        self.kind(buffer, K::ArrayBuffer)?;
+        let id = buffer.handle_id(K::ArrayBuffer).unwrap();
+        Ok(self.state.heap.bounds.get(&id).copied().unwrap_or_default())
+    }
+
+    pub fn allocate_bounded_buffer(&mut self, length: usize, bounds: BufferBounds) -> Run<V> {
+        if bounds.max.is_some_and(|max| length > max as usize) {
+            return Err(core_builtin::range());
+        }
+        if bounds == BufferBounds::default() {
+            return self.allocate_buffer(length);
+        }
+        self.ensure(|r| {
+            r.state
+                .heap
+                .additional(length, true, None)
+                .saturating_add(32)
+        })?;
+        let buffer = self.allocate_buffer(length)?;
+        self.state
+            .heap
+            .bounds
+            .insert(buffer.handle_id(K::ArrayBuffer).unwrap(), bounds);
+        Ok(buffer)
+    }
+
+    pub fn resize_buffer(&mut self, buffer: V, size: usize, shared: bool) -> Run<()> {
+        let previous = self.buffer_bytes(buffer)?.len();
+        let bounds = self.buffer_bounds(buffer)?;
+        let max = bounds
+            .max
+            .filter(|_| bounds.shared == shared)
+            .ok_or_else(heap::type_error)?;
+        if size > max as usize || shared && size < previous {
+            return Err(core_builtin::range());
+        }
+        if size == previous {
+            return Ok(());
+        }
+        self.ensure_roots(&[], Some(buffer), |r| {
+            r.state.heap.additional(size, true, Some(buffer))
+        })?;
+        self.spend(size as u64)?;
+        let keep = size.min(previous);
+        let bytes = self.buffer_bytes(buffer)?[..keep]
+            .iter()
+            .copied()
+            .chain(std::iter::repeat_n(0, size - keep))
+            .collect();
+        self.state
+            .heap
+            .put(K::ArrayBuffer, heap::Payload::Buffer(bytes), Some(buffer))?;
+        Ok(())
+    }
+
+    pub fn detach_buffer(&mut self, buffer: V) -> Run<()> {
+        self.state.heap.detach(buffer)
+    }
+
     pub fn allocate_view(&mut self, v: BufferView) -> Run<V> {
-        if !self
-            .typed()?
-            .valid(v, self.buffer_bytes(v.buffer)?.len(), false)
+        if v.tracking && self.buffer_bounds(v.buffer)?.max.is_none()
+            || !self
+                .typed()?
+                .valid(v, self.buffer_bytes(v.buffer)?.len(), false)
         {
             return Err(heap::type_error());
         }
@@ -127,7 +202,7 @@ impl Realm {
                 v.buffer,
                 V::int(i32::from(v.kind)),
                 V::number(v.offset as f64),
-                V::number(v.length as f64),
+                V::number(if v.tracking { u32::MAX } else { v.length } as f64),
             ],
             None,
         )
@@ -144,7 +219,7 @@ impl Realm {
             .get()
             .filter(|cache| epoch != u64::MAX && cache.epoch == epoch && cache.receiver == v)
         {
-            let bytes = if cached.detached {
+            let bytes = if cached.unavailable {
                 None
             } else {
                 let entry = heap
@@ -165,11 +240,15 @@ impl Realm {
                 .map(|n| n as u32)
                 .ok_or_else(heap::type_error)
         };
-        let view = BufferView {
+        let kind = word()?.try_into().map_err(|_| heap::type_error())?;
+        let offset = word()?;
+        let length = word()?;
+        let mut view = BufferView {
             buffer,
-            kind: word()?.try_into().map_err(|_| heap::type_error())?,
-            offset: word()?,
-            length: word()?,
+            kind,
+            offset,
+            length,
+            tracking: length == u32::MAX,
         };
         let backing = buffer
             .handle_id(K::ArrayBuffer)
@@ -178,17 +257,26 @@ impl Realm {
             .entry_for(backing, K::ArrayBuffer)
             .ok_or_else(heap::type_error)?;
         let bytes = heap.entry_bytes(entry)?;
-        if !self.typed()?.valid(view, bytes.len(), entry.detached) {
-            return Err(heap::type_error());
+        let provider = self.typed()?;
+        if view.tracking {
+            let width = provider.width(view.kind).ok_or_else(heap::type_error)?;
+            view.length = bytes
+                .len()
+                .checked_sub(view.offset as usize)
+                .map_or(0, |left| (left / width) as u32);
+        }
+        let unavailable = entry.detached || !provider.valid(view, bytes.len(), false);
+        if unavailable {
+            view.length = 0;
         }
         self.resolved_view.set(Some(ResolvedView {
             receiver: v,
             epoch,
             view,
             backing,
-            detached: entry.detached,
+            unavailable,
         }));
-        Ok((view, (!entry.detached).then_some(bytes)))
+        Ok((view, (!unavailable).then_some(bytes)))
     }
     pub fn array_length(&self, v: V) -> Run<usize> {
         self.kind(v, K::Array)?;

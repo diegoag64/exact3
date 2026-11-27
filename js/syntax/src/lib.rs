@@ -57,6 +57,21 @@ pub type Result<T> = std::result::Result<T, Vec<Diagnostic>>;
 pub fn analyze(source: &str, mode: Mode, options: &Options) -> Result<Analysis> {
     nesting::on_large_stack(|| frontend(source, mode, options, |_, _, a| Ok(a)))
 }
+pub fn analyze_named_global(
+    source: &str,
+    mode: Mode,
+    options: &Options,
+    name: &str,
+) -> Result<bool> {
+    nesting::on_large_stack(|| {
+        frontend(source, mode, options, |_, semantic, _| {
+            Ok(semantic
+                .scoping()
+                .root_unresolved_references()
+                .contains_key(name))
+        })
+    })
+}
 pub fn parse(source: &str, mode: Mode, options: &Options) -> Result<hir::Module> {
     nesting::on_large_stack(|| frontend(source, mode, options, lower::module))
 }

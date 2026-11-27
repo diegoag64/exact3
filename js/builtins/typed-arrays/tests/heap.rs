@@ -161,7 +161,6 @@ fn seeded_sparse_pages_keep_their_committed_charge() {
     let limits = Limits {
         heap_bytes: 64 << 20,
         call_fuel: 100_000_000,
-        snapshot_holder_bytes: 0,
         ..Default::default()
     };
     let pages = 32;
@@ -228,7 +227,7 @@ fn seeded_ephemeron_fixpoint_and_ordered_cleanup_replay() {
             (Return, &[9]),
         ],
     );
-    let cleanup = body("", 2, &[(HostCall, &[1, 44, 0, 1]), (Return, &[0])]);
+    let cleanup = body("", 3, &[(HostCall, &[2, 44, 1, 1]), (Return, &[0])]);
     let observe = body(
         "observe",
         2,
@@ -339,9 +338,9 @@ fn seeded_ephemeron_fixpoint_and_ordered_cleanup_replay() {
     assert!(observations.windows(2).all(|pair| pair[0] == pair[1]));
     let expected_digest =
         if cfg!(debug_assertions) && std::env::var_os("EXACT_JS_GC_STRESS").is_some() {
-            "5bc37693dc035a727585231a8fb67cd722b80d4474427745d9b05fd017066cf6"
+            "4305634e762a9826733c0d46a1113cd3bb109f1b9efd4d7fb639ec59f72f3948"
         } else {
-            "8515c28ebb4f3eb9eb1eb556b95e969af100548a47cdfe99b686930ab367def5"
+            "3939a8c29b750046130f1f6d33fab6a6dd1a562561854ec717f8e561e61f697a"
         };
     assert_eq!(
         format!("{:x}", Sha256::digest(&observations[0].2)),
@@ -353,7 +352,8 @@ fn seeded_ephemeron_fixpoint_and_ordered_cleanup_replay() {
 fn seeded_large_record_holder_charges_each_live_version() {
     let limits = Limits {
         heap_bytes: 27000,
-        snapshot_holder_bytes: 8192,
+        // One copy of the 8 KiB record and the tables one holder clones.
+        snapshot_holder_bytes: 12288,
         ..Default::default()
     };
     let set = body(
@@ -374,14 +374,13 @@ fn seeded_large_record_holder_charges_each_live_version() {
     let h = r.share_buffer(original.clone()).unwrap();
     let mut door = BufferDoor(h);
     let snapshot = r.snapshot().unwrap();
-    let mut sibling = Realm::fork(&snapshot).unwrap();
-    call(&mut sibling, "write", &[2.], &Shape::Number, &mut door).unwrap();
-    assert!(
-        matches!(call(&mut r,"write",&[3.],&Shape::Number,&mut door),Err(Failure::Refused(e)) if e.code=="SnapshotBudget")
-    );
+    assert!(matches!(Realm::fork(&snapshot), Err(e) if e.code == "SnapshotBudget"));
+    assert!(matches!(r.snapshot(), Err(e) if e.code == "SnapshotBudget"));
+    drop(snapshot);
+    let snapshot = r.snapshot().unwrap();
+    call(&mut r, "write", &[2.], &Shape::Number, &mut door).unwrap();
     assert!(!r.is_retired());
-    drop(sibling);
-    call(&mut r, "write", &[3.], &Shape::Number, &mut door).unwrap();
+    drop(snapshot);
     assert_eq!(original[0], 42);
     assert_eq!(
         r.share_buffer(vec![0; limits.heap_bytes].into()),

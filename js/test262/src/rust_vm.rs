@@ -1,20 +1,13 @@
 //! The Rust VM (`exact-js-vm`) as an engine under test.
 //!
-//! The VM loads strict modules only (LLP 1189 D3). A strict script becomes
-//! the body of a module function, called by the `run` export, so its global
-//! declarations are function-scoped and `this` is undefined; a module test is
-//! loaded as written. Early errors are first sought in the program text alone,
-//! parsed as what it is (a script as a script, a module as a module), and a
-//! syntax error is reported only from that parse, at its offset in the text;
-//! an error that only the wrapped text has is the wrapper's and is refused.
-//! `run` catches what a script throws and rethrows one string that names the
-//! constructor and the message, so `thrown` reads both whatever was thrown; a
-//! module test's own top-level throw reaches the host as the VM reports it.
+//! Strict scripts run with the realm's global object as the receiver.
+//! Early errors are attributed to the original source. The wrapper reports
+//! the thrown constructor and message separately for the runner's judge.
 use crate::{Engine, Failure, JsRealm, Kind, Limits, Phase, Profile, Program, Refused};
 use exact_js_bigint::{BigIntTypedArrays, BigInts};
 use exact_js_compile::compile_artifact;
 use exact_js_regexp::{RegExp, REGEXP_WITH_PROPERTIES};
-use exact_js_syntax::{analyze, parse, Diagnostic, Mode};
+use exact_js_syntax::{analyze_named_global, parse, Diagnostic, Mode};
 use exact_js_typed_arrays::TypedArrays;
 use exact_js_vm::{verify_with_units, Realm};
 use exact_js_vm_api::BuiltinUnit;
@@ -23,6 +16,18 @@ pub struct RustVm;
 
 /// The mark that opens the string `run` rethrows: `\u{1}Name\u{1}message`.
 const MARK: char = '\u{1}';
+
+const TEST_HOST: &str = "
+const __t262_transfer = ArrayBuffer.prototype.transferToFixedLength;
+const __t262_detached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached').get;
+const __t262_apply = Function.prototype.call.bind(Function.prototype.call);
+globalThis.$262 = {
+  global: globalThis,
+  detachArrayBuffer(buffer) {
+    if (!__t262_apply(__t262_detached, buffer)) __t262_apply(__t262_transfer, buffer, 0);
+  }
+};
+";
 
 const PRINT: &str = "let __t262_printed = '';
 function print(v) { __t262_printed += String(v) + '\\n'; }
@@ -99,13 +104,7 @@ impl Engine for RustVm {
             sloppy: false,
             // A turn is bounded by fuel; nothing in a realm waits.
             can_block: false,
-            unsupported: &[
-                "SharedArrayBuffer",
-                "Atomics",
-                "cross-realm",
-                "IsHTMLDDA",
-                "host-gc-required",
-            ],
+            unsupported: &["Atomics", "cross-realm", "IsHTMLDDA", "host-gc-required"],
         }
     }
     fn compile(&self, program: &Program<'_>) -> Result<Unit, Refused> {
@@ -124,7 +123,9 @@ impl Engine for RustVm {
             Kind::Module => Mode::Module,
             Kind::Script { .. } => Mode::Script,
         };
-        if let Err(errors) = analyze(program.text, own, &Default::default()) {
+        // A syntax error is attributed to the program's own text, before the
+        // harness and the host object are joined to it.
+        if let Err(errors) = analyze_named_global(program.text, own, &Default::default(), "$262") {
             if let Some(d) = errors.iter().find(|d| d.code == "e6.syntax") {
                 return Err(Refused::Error {
                     phase: Phase::Parse,
@@ -134,13 +135,16 @@ impl Engine for RustVm {
                 });
             }
         }
-        let prefix = text.len();
+        // The host object is in every test realm, however a test spells its
+        // access.
+        let host = TEST_HOST;
+        let prefix = text.len() + host.len();
         let close = if program.kind == Kind::Module {
             "\n"
         } else {
             "\n}\n"
         };
-        let text = format!("{text}{}{close}", program.text);
+        let text = format!("{host}{text}{}{close}", program.text);
         let module =
             parse(&text, Mode::Module, &Default::default()).map_err(|errors| {
                 match errors.iter().find(|d| d.code == "e6.syntax") {

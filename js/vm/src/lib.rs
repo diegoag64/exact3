@@ -29,6 +29,8 @@ mod seam;
 mod snapshot;
 mod string;
 mod typed;
+mod typed_array_methods;
+mod typed_views;
 mod value;
 mod views;
 pub use arrays::ElementKind;
@@ -36,6 +38,7 @@ pub use views::SeamStats;
 mod collections;
 mod intrinsics;
 mod iter;
+mod iterator_helpers;
 mod json;
 mod promises;
 mod properties;
@@ -43,7 +46,10 @@ mod strings;
 mod suspension;
 pub use exact_js_builtins_core::Operation as RegExpOperation;
 pub use regexp::RegExpProvider;
-pub use typed::{BufferView, BuiltinResult, TypedArrayProvider, TypedMember};
+pub use typed::{
+    BufferBounds, BufferView, BuiltinResult, TypedArrayProvider, TypedMember, SHARED_BUFFER_ID,
+};
+pub use typed_array_methods::TypedArrayMethod;
 mod array_iteration;
 mod array_mutation;
 mod bigint;
@@ -147,6 +153,7 @@ struct Construction {
     receiver: V,
 }
 pub struct Realm {
+    _holder: Option<heap::Holder>,
     feedback: ic::Feedback,
     resolved_view: Cell<Option<typed::ResolvedView>>,
     seam_stats: SeamStats,
@@ -157,7 +164,7 @@ pub struct Realm {
     dispatch_depth: u32,
     #[cfg(debug_assertions)]
     peak_dispatch_depth: u32,
-    regexp_scratch: usize,
+    scratch: usize,
     state: State,
     generation: Generation,
     generations: Rc<Cell<u64>>,
@@ -196,6 +203,10 @@ pub struct Realm {
     launch_evaluation: bool,
 }
 impl State {
+    /// What a clone of this state holds besides its pages and large blocks.
+    fn table_bytes(&self) -> usize {
+        self.charge().saturating_sub(self.heap.committed)
+    }
     fn charge(&self) -> usize {
         self.heap
             .charge()
@@ -237,6 +248,7 @@ impl Realm {
         generations.set(generation);
         let reserve = gc::mark_reserve(state.limits.heap_bytes);
         Ok(Self {
+            _holder: None,
             feedback: ic::Feedback::for_shapes(generation),
             resolved_view: Cell::new(None),
             seam_stats: Default::default(),
@@ -246,7 +258,7 @@ impl Realm {
             dispatch_depth: 0,
             #[cfg(debug_assertions)]
             peak_dispatch_depth: 0,
-            regexp_scratch: 0,
+            scratch: 0,
             remaining: state.limits.call_fuel,
             #[cfg(test)]
             block_debits: 0,
@@ -291,7 +303,7 @@ impl Realm {
                 + 16 * self.resumptions.len()
                 + suspension::Delivery::BYTES * self.deliveries.len()
                 + classes::DerivedFields::BYTES * self.derived_fields.len()
-                + self.regexp_scratch
+                + self.scratch
                 + 32 * self.jobs.len(),
         )
     }
@@ -326,6 +338,26 @@ impl Realm {
     }
     fn reserve(&mut self, n: usize) -> Run<()> {
         self.ensure(|_| n)
+    }
+    /// Charges `bytes` of native storage that stays live across script until
+    /// `f` answers; nested scopes add to the outer charge.
+    fn scratch_scope<T>(&mut self, bytes: usize, f: impl FnOnce(&mut Self) -> Run<T>) -> Run<T> {
+        self.reserve(bytes)?;
+        let base = self.scratch;
+        self.scratch = base.checked_add(bytes).ok_or_else(oom)?;
+        let result = f(self);
+        self.scratch = base;
+        result
+    }
+    /// Raises the scratch charge of a growing buffer to `bytes` if it is
+    /// below; `held` is what the buffer has already charged.
+    fn scratch_grow(&mut self, held: &mut usize, bytes: usize) -> Run<()> {
+        if let Some(growth) = bytes.checked_sub(*held).filter(|&n| n != 0) {
+            self.reserve(growth)?;
+            self.scratch = self.scratch.checked_add(growth).ok_or_else(oom)?;
+            *held = bytes;
+        }
+        Ok(())
     }
     fn record(&mut self, kind: K, words: &[V], old: Option<V>) -> Run<V> {
         self.spend((words.len() / 4096) as u64)?;
@@ -458,6 +490,10 @@ fn debit(remaining: &mut u64, spent: &mut u64, amount: u64) -> Run<()> {
 #[cfg(test)]
 mod hardening_tests;
 #[cfg(test)]
+mod holder_tests;
+#[cfg(test)]
 mod literal_tests;
+#[cfg(test)]
+mod scratch_tests;
 #[cfg(test)]
 mod suspension_tests;

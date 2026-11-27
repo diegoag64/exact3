@@ -29,6 +29,9 @@ impl Realm {
             (b"iterator".as_slice(), b"[Symbol.iterator]".as_slice())
         };
         self.install_symbol_method(object, symbol, identity, name)?;
+        if !asynchronous {
+            self.install_core_members(object, "iterator-prototype")?;
+        }
         self.remember_intrinsic(identity_key, object)?;
         Ok(object)
     }

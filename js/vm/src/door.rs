@@ -112,7 +112,7 @@ impl Realm {
             } else if reject || job.callback == V::UNDEFINED {
                 job.arg
             } else {
-                match self.run(self.function(job.callback)?, job.callback, &[job.arg], host) {
+                match self.callback(job.callback, V::UNDEFINED, &[job.arg], host) {
                     Ok(v) => v,
                     Err(Failure::Thrown(s)) if job.target != V::UNDEFINED => {
                         reject = true;
@@ -145,7 +145,7 @@ impl Realm {
             Ok(Some(self.export(value, shape, 0)?))
         }
     }
-    fn begin(&mut self, fuel: u64) -> Run<()> {
+    pub(super) fn begin(&mut self, fuel: u64) -> Run<()> {
         self.available()?;
         self.active = true;
         self.remaining = fuel;
@@ -383,7 +383,7 @@ impl JsRealm for Realm {
             for at in (0..end).step_by(2) {
                 let cb = r.roots[at];
                 let arg = r.roots[at + 1];
-                r.run(r.function(cb)?, cb, &[arg], host)?;
+                r.callback(cb, V::UNDEFINED, &[arg], host)?;
             }
             Ok(())
         })

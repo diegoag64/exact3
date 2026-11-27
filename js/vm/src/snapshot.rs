@@ -4,29 +4,48 @@ use std::collections::BTreeSet;
 use wire::*;
 
 pub struct Snapshot {
+    _holder: heap::Holder,
     call_records: Vec<u8>,
     state: State,
     generations: Rc<Cell<u64>>,
+}
+#[cfg(test)]
+impl Snapshot {
+    pub(crate) fn holder_bytes(&self) -> usize {
+        self._holder.bytes()
+    }
+    pub(crate) fn block(&self, v: V) -> *const u8 {
+        self.state.heap.bytes(v).unwrap().as_ptr()
+    }
 }
 pub(crate) fn take(r: &Realm) -> Checked<Snapshot> {
     require(
         !r.retired && !r.active && r.frames.is_empty() && r.jobs.is_empty(),
         "snapshot requires a live turn boundary",
     )?;
+    let holder = r.state.heap.reserve_holder(r.state.table_bytes())?;
     let mut call_records = Vec::new();
     for (id, (v, sh)) in &r.state.calls {
         call_records.long(id.0);
         call_records.long(v.bits());
         write_shape(&mut call_records, sh, 0)?;
     }
+    let mut state = r.state.clone();
+    state.heap.unshare_large();
     Ok(Snapshot {
+        _holder: holder,
         call_records,
-        state: r.state.clone(),
+        state,
         generations: r.generations.clone(),
     })
 }
 pub(crate) fn fork(s: &Snapshot) -> Checked<Realm> {
-    Realm::open(s.state.clone(), s.generations.clone())
+    let holder = s.state.heap.reserve_holder(s.state.table_bytes())?;
+    let mut state = s.state.clone();
+    state.heap.unshare_large();
+    let mut realm = Realm::open(state, s.generations.clone())?;
+    realm._holder = Some(holder);
+    Ok(realm)
 }
 
 fn write_shape(w: &mut Vec<u8>, s: &Shape, depth: u32) -> Checked<()> {
@@ -85,12 +104,16 @@ fn shape(r: &mut Reader<'_>, depth: u32, room: &mut usize) -> Checked<Shape> {
 }
 /// The envelope this build writes; it reads every version from 2. Each step's
 /// additions are listed in LLP 1189's verification scope.
-pub(crate) const SNAPSHOT_VERSION: u32 = 16;
+pub(crate) const SNAPSHOT_VERSION: u32 = 17;
 pub(crate) fn encode(s: &Snapshot) -> EncodedSnapshot {
     let calls = &s.call_records;
     let s = &s.state;
     let mut w = b"EXSN".to_vec();
-    w.word(SNAPSHOT_VERSION);
+    w.word(if s.heap.bounds.is_empty() {
+        16
+    } else {
+        SNAPSHOT_VERSION
+    });
     w.word(2);
     let code = s.program.as_ref().map_or(&[][..], |p| p.0.wire.as_slice());
     w.extend(Sha256::digest(code));
@@ -430,17 +453,30 @@ fn records(s: &mut State, version: u32) -> Checked<()> {
                         .map(|x| x as u32)
                         .ok_or_else(|| invalid("view index"))
                 };
+                let kind = index()?.try_into().map_err(|_| invalid("view kind"))?;
+                let offset = index()?;
+                let length = index()?;
+                let tracking = length == u32::MAX;
                 let view = BufferView {
                     buffer: buf,
-                    kind: index()?.try_into().map_err(|_| invalid("view kind"))?,
-                    offset: index()?,
-                    length: index()?,
+                    kind,
+                    offset,
+                    length: if tracking { 0 } else { length },
+                    tracking,
                 };
                 let e = h.get(buf).map_err(|_| invalid("view backing"))?;
+                let max = buf
+                    .handle_id(K::ArrayBuffer)
+                    .and_then(|id| h.bounds.get(&id)?.max);
                 n == 4
                     && e.kind == K::ArrayBuffer
+                    && (!tracking || version >= 17 && max.is_some())
                     && s.typed.is_some_and(|p| {
-                        p.valid(view, h.bytes(buf).map_or(0, <[u8]>::len), e.detached)
+                        let maximum = max.map_or_else(
+                            || h.bytes(buf).map_or(0, <[u8]>::len),
+                            |max| max as usize,
+                        );
+                        p.valid(view, maximum, e.detached)
                     })
             }
             K::Closure => {
@@ -693,7 +729,7 @@ pub(crate) fn restore(
         "collector or identity counters",
     )?;
     let shapes = shape::Shapes::decode(&mut r, limits.heap_bytes)?;
-    let heap = Heap::decode(&mut r, limits)?;
+    let heap = Heap::decode(&mut r, limits, version)?;
     let object_proto = value(&mut r, &heap, None)?;
     require(
         object_proto == V::NULL

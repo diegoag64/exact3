@@ -145,7 +145,7 @@ impl Realm {
                 let heap::Location::Large(b) = &e.loc else {
                     unreachable!()
                 };
-                let bytes = b.data.clone();
+                let bytes = b.clone();
                 self.state.heap.entry_mut(v)?.host_backing = true;
                 HostArg::Bytes(bytes)
             }

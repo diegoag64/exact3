@@ -485,3 +485,23 @@ fn seeded_a_class_whose_parent_chain_is_a_cycle_is_refused_at_restore() {
     let message = refused.err().map(|e| e.message).unwrap_or_default();
     assert!(message.contains("prototype cycle"), "{message}");
 }
+
+#[test]
+fn seeded_a_refused_shape_registration_publishes_no_transition() {
+    let field = |name: &str| (name.to_string(), Shape::Number);
+    // A duplicate found late leaves the transitions of the earlier fields
+    // unpublished.
+    let mut r = realm();
+    let nodes = r.state.shapes.node_count();
+    let late = Shape::Record(vec![field("first"), field("second"), field("first")]);
+    assert!(r.register_shape(&late).is_err());
+    assert_eq!(r.state.shapes.node_count(), nodes);
+    // Registration with no task fuel is refused before any work.
+    let mut limits = Limits::default();
+    limits.task_fuel = 0;
+    let mut r = Realm::new(limits, Default::default());
+    let nodes = r.state.shapes.node_count();
+    let layout = Shape::Record(vec![field("first"), field("second")]);
+    assert!(r.register_shape(&layout).is_err());
+    assert_eq!(r.state.shapes.node_count(), nodes);
+}

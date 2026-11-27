@@ -106,3 +106,48 @@ fn large_literals_and_switches_compile_within_the_register_file() {
         Ok(())
     );
 }
+
+#[test]
+fn seeded_an_error_header_is_charged_by_its_length() {
+    // The header copies the message after the fallible reads of `cause`; its
+    // bytes are debited before the copy, so construction's fuel grows with
+    // the message, and a throwing `cause` getter copies nothing.
+    use exact_js_conformance::{module, LocalHost};
+    use exact_js_syntax::Mode;
+    use exact_js_vm_api::{CallOutcome, JsRealm, Limits, Shape, Value};
+    let source = "const M = new Map();
+    export function prepare(n) { M.set(n, 'x'.repeat(n)) }
+    export function run(n, cause) {
+        const m = M.get(n);
+        const options = cause ? {get cause() { throw 0 }} : {};
+        try { new Error(m, options) } catch (e) {}
+    }";
+    let mut realm = module(source, Mode::Module, Limits::default()).unwrap();
+    let mut call = |name: &str, n: usize, cause: bool| {
+        let before = realm.fuel_spent();
+        let (args, shapes) = if name == "run" {
+            (
+                vec![Value::Number(n as f64), Value::Bool(cause)],
+                vec![Shape::Number, Shape::Bool],
+            )
+        } else {
+            (vec![Value::Number(n as f64)], vec![Shape::Number])
+        };
+        let outcome = realm.start_call(name, &args, &shapes, &Shape::Unit, &mut LocalHost);
+        assert_eq!(outcome, CallOutcome::Settled(Ok(Value::Unit)));
+        realm.fuel_spent() - before
+    };
+    let (small, large) = (8usize << 10, 64usize << 10);
+    call("prepare", small, false);
+    call("prepare", large, false);
+    let built = [call("run", small, false), call("run", large, false)];
+    let thrown = [call("run", small, true), call("run", large, true)];
+    assert!(
+        built[1] >= built[0] + (large - small) as u64,
+        "built {built:?}"
+    );
+    assert!(
+        thrown[1] < thrown[0] + 64,
+        "a throwing cause getter copies nothing: {thrown:?}"
+    );
+}

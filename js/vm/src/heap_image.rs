@@ -1,7 +1,7 @@
 //! Empty bytes in a free slot have no meaning. Encode the allocator tables
 //! and occupied slot prefixes, and rebuild page bitmaps without charging fuel.
 use super::*;
-use crate::heap::{Block, Entry, Location, Page, CLASSES, PAGE};
+use crate::heap::{Entry, Location, Page, CLASSES, PAGE};
 use wire::*;
 impl Heap {
     pub(crate) fn encode(&self, w: &mut Vec<u8>) {
@@ -21,7 +21,16 @@ impl Heap {
                 continue;
             };
             w.push(e.kind as u8);
-            w.push(e.detached as u8 | (e.host_backing as u8) << 1 | (e.elements as u8) << 2);
+            let bounds = self.bounds.get(&(id as u32)).copied().unwrap_or_default();
+            let flags = u8::from(e.detached)
+                | u8::from(e.host_backing) << 1
+                | (e.elements as u8) << 2
+                | u8::from(bounds.max.is_some()) << 5
+                | u8::from(bounds.shared) << 6;
+            w.push(flags);
+            if let Some(max) = bounds.max {
+                w.word(max);
+            }
             match e.loc {
                 Location::Large(_) => w.push(1),
                 Location::PlanText(_) => w.push(2),
@@ -47,7 +56,7 @@ impl Heap {
             }
         }
     }
-    pub(crate) fn decode(r: &mut Reader<'_>, limits: Limits) -> Checked<Self> {
+    pub(crate) fn decode(r: &mut Reader<'_>, limits: Limits, version: u32) -> Checked<Self> {
         let mut h = Heap::new(limits.snapshot_holder_bytes);
         let cap = limits.heap_bytes;
         let count = r.word()? as usize;
@@ -82,7 +91,7 @@ impl Heap {
                     class,
                     next: n as u16,
                     live: 0,
-                    block: Block::new(Arc::new([0; PAGE]), &h.budget),
+                    block: Arc::new([0; PAGE]),
                     occupied: [0; 16],
                     marked: [0; 16],
                 })
@@ -103,6 +112,17 @@ impl Heap {
             }
             let kind = K::decode(k).ok_or_else(|| invalid("handle kind"))?;
             let flags = r.byte()?;
+            let bounds = BufferBounds {
+                max: (flags & 32 != 0).then(|| r.word()).transpose()?,
+                shared: flags & 64 != 0,
+            };
+            require(
+                flags & 128 == 0
+                    && (bounds == BufferBounds::default()
+                        || version >= 17 && kind == K::ArrayBuffer),
+                "buffer bounds",
+            )?;
+            let flags = flags & 31;
             let elements = match flags >> 2 {
                 0 => ElementKind::PackedInt,
                 1 => ElementKind::PackedDouble,
@@ -144,7 +164,7 @@ impl Heap {
                     *map |= bit;
                     p.live += 1;
                     let at = slot as usize * CLASSES[c];
-                    Arc::get_mut(&mut p.block.data).unwrap()[at..at + bytes.len()]
+                    Arc::get_mut(&mut p.block).unwrap()[at..at + bytes.len()]
                         .copy_from_slice(bytes);
                     Location::Small {
                         page,
@@ -158,7 +178,14 @@ impl Heap {
                         kind == K::ArrayBuffer || bytes.len() > 4096,
                         "small record outside page",
                     )?;
-                    require(flag != 1 || bytes.is_empty(), "detached backing")?;
+                    require(
+                        flag != 1 || bytes.is_empty() && !bounds.shared,
+                        "detached backing",
+                    )?;
+                    require(
+                        bounds.max.is_none_or(|max| bytes.len() <= max as usize),
+                        "buffer byte length",
+                    )?;
                     require(
                         bytes.len() <= cap.saturating_sub(table_charge + h.committed),
                         "large record cap",
@@ -167,7 +194,7 @@ impl Heap {
                         .committed
                         .checked_add(bytes.len())
                         .ok_or_else(|| invalid("committed bytes"))?;
-                    Location::Large(Block::new(Arc::from(bytes), &h.budget))
+                    Location::Large(Arc::from(bytes))
                 }
                 2 => {
                     let bytes = r.blob()?;
@@ -184,6 +211,16 @@ impl Heap {
                 _ => return Err(invalid("location tag")),
             };
             h.live[h.pool(&loc).map_err(|_| invalid("slot pool"))?] += 1;
+            if bounds != BufferBounds::default() {
+                require(
+                    h.committed
+                        .saturating_add(table_charge)
+                        .saturating_add(h.bounds.len().saturating_add(1).saturating_mul(32))
+                        <= cap,
+                    "buffer bounds cap",
+                )?;
+                h.bounds.insert(h.entries.len() as u32, bounds);
+            }
             h.entries.push(Some(Entry {
                 elements,
                 kind,
@@ -195,7 +232,7 @@ impl Heap {
             }))
         }
         let mut seen = vec![false; count];
-        for ids in &mut h.free_ids {
+        for (class, ids) in h.free_ids.iter_mut().enumerate() {
             for _ in 0..r.word()? {
                 let id = r.word()?;
                 let i = id as usize;
@@ -205,6 +242,9 @@ impl Heap {
                 )?;
                 seen[i] = true;
                 ids.push(id);
+            }
+            if !ids.is_empty() {
+                h.free_handle_classes |= 1 << class;
             }
         }
         require(

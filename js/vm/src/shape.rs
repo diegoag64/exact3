@@ -7,7 +7,7 @@ pub(crate) struct ShapeId(pub u32);
 pub(crate) const DICTIONARY: ShapeId = ShapeId(u32::MAX);
 pub(super) const INLINE: usize = 4;
 const CAP: usize = 16384;
-fn node_charge(name_len: usize) -> Option<usize> {
+pub(super) fn node_charge(name_len: usize) -> Option<usize> {
     96usize.checked_add(name_len)
 }
 #[derive(Clone)]
@@ -23,6 +23,10 @@ pub(crate) struct Shapes {
     pub charge: usize,
 }
 impl Shapes {
+    #[cfg(test)]
+    pub(crate) fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
     fn node(&self, id: ShapeId) -> Option<&Node> {
         self.nodes.get((id.0 as usize).checked_sub(1)?)
     }

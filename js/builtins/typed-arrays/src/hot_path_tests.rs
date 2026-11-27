@@ -77,6 +77,10 @@ struct CountReads {
     borrows: AtomicUsize,
 }
 impl TypedArrayProvider for CountReads {
+    fn constructor_members(&self, id: u16) -> &'static [TypedMember] {
+        TypedArrays.constructor_members(id)
+    }
+
     fn constructor_name(&self, id: u16) -> Option<&'static [u8]> {
         TypedArrays.constructor_name(id)
     }
@@ -122,6 +126,10 @@ impl TypedArrayProvider for CountReads {
 
     fn write(&self, r: &mut Realm, view: V, index: usize, value: V, host: &mut dyn Host) -> R<()> {
         TypedArrays.write(r, view, index, value, host)
+    }
+
+    fn width(&self, kind: u8) -> Option<usize> {
+        TypedArrays.width(kind)
     }
 
     fn valid(&self, view: BufferView, bytes: usize, detached: bool) -> bool {

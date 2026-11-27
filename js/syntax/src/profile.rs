@@ -3,11 +3,14 @@ use exact_js_vm_api::BuiltinUnit::*;
 use oxc_ast::{ast::*, AstKind};
 use oxc_span::{GetSpan, Span};
 fn unit(n: &str) -> u32 {
+    if matches!(n, "BigInt64Array" | "BigUint64Array") {
+        return TypedArrays as u32 | BigInt as u32;
+    }
     (match n {
         "RegExp" => RegExp,
-        "ArrayBuffer" | "DataView" | "Int8Array" | "Uint8Array" | "Uint8ClampedArray"
-        | "Int16Array" | "Uint16Array" | "Int32Array" | "Uint32Array" | "BigInt64Array"
-        | "BigUint64Array" | "Float16Array" | "Float32Array" | "Float64Array" => TypedArrays,
+        "ArrayBuffer" | "SharedArrayBuffer" | "DataView" | "Int8Array" | "Uint8Array"
+        | "Uint8ClampedArray" | "Int16Array" | "Uint16Array" | "Int32Array" | "Uint32Array"
+        | "Float16Array" | "Float32Array" | "Float64Array" => TypedArrays,
         "Proxy" | "Reflect" => Proxy,
         "Intl" => Intl,
         "BigInt" => BigInt,
@@ -451,7 +454,7 @@ pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> 
                 if host(n) {
                     absent = Some(n);
                 }
-                if matches!(n, "SharedArrayBuffer" | "Atomics") {
+                if n == "Atomics" {
                     refuse("e6.shared-memory", "Use realm-local storage", span);
                 }
             }

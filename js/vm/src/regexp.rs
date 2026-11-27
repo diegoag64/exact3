@@ -192,25 +192,25 @@ impl Realm {
         if entry.detached || entry.host_backing {
             return Err(type_error());
         }
-        Ok(Some((source, flags, backing.data.clone())))
+        Ok(Some((source, flags, backing.clone())))
     }
 
     // Scratch is charged until the caller has dropped its transient storage.
     // Nested calls keep the outer charge and the usual explicit root scope.
     pub fn regexp_scope<T>(&mut self, f: impl FnOnce(&mut Self, usize) -> Run<T>) -> Run<T> {
-        let base = self.regexp_scratch;
+        let base = self.scratch;
         let roots = self.roots.len();
         let result = f(self, base);
-        self.regexp_scratch = base;
+        self.scratch = base;
         self.roots.truncate(roots);
         result
     }
 
     pub fn regexp_memory(&mut self, bytes: usize) -> Run<()> {
-        if let Some(growth) = bytes.checked_sub(self.regexp_scratch).filter(|&n| n != 0) {
+        if let Some(growth) = bytes.checked_sub(self.scratch).filter(|&n| n != 0) {
             self.reserve(growth)?;
         }
-        self.regexp_scratch = bytes;
+        self.scratch = bytes;
         Ok(())
     }
 
@@ -263,7 +263,7 @@ impl Realm {
     }
 
     pub fn regexp_scratch_charge(&self) -> usize {
-        self.regexp_scratch
+        self.scratch
     }
 
     pub fn regexp_data(&mut self, object: V, name: &[u8], value: V) -> Run<()> {

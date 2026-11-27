@@ -1,7 +1,10 @@
 use super::*;
+use descriptors::{Descriptor, CONFIGURE, ENUMERATE, WRITE};
 use exact_js_builtins_core::{Group, Operation};
 use heap::type_error;
 use seam::Key;
+
+const STACK_PROTOTYPE: u32 = (1 << 18) | 10;
 
 pub(super) fn intrinsic_identity(heap: &Heap, class: V) -> Option<u32> {
     class.handle_id(K::Class)?;
@@ -38,6 +41,22 @@ impl Realm {
         self.named_hidden(proto, b"name", label)?;
         let empty = self.text(b"")?;
         self.named_hidden(proto, b"message", empty)?;
+        if operation == Operation::NewError {
+            let get = self.builtin_function(
+                V::builtin("error-stack", b"get stack").unwrap(),
+                b"get stack",
+                0,
+            )?;
+            self.root(get)?;
+            let set = self.builtin_function(
+                V::builtin("error-stack", b"set stack").unwrap(),
+                b"set stack",
+                1,
+            )?;
+            let stack = self.record(K::Getter, &[get, set], None)?;
+            self.named_flags(proto, b"stack", stack, CONFIGURE)?;
+            self.remember_intrinsic(STACK_PROTOTYPE, proto)?;
+        }
         self.remember_intrinsic(key, class)?;
         Ok(class)
     }
@@ -54,13 +73,68 @@ impl Realm {
         let class = self.error_class(identity)?;
         let object = self.instance(self.word(class, K::Class, 2)?)?;
         self.root(object)?;
-        self.mark_slot(object, ERROR_DATA)?;
         let message = message.strip_prefix(' ').unwrap_or(message);
         let message = self.text(message.as_bytes())?;
         self.named_hidden(object, b"message", message)?;
-        let stack = self.stack_text(header.as_bytes())?;
-        self.named_hidden(object, b"stack", stack)?;
+        self.save_error_stack(object, header.as_bytes())?;
         Ok(object)
+    }
+
+    pub(super) fn save_error_stack(&mut self, object: V, header: &[u8]) -> Run<()> {
+        let stack = self.stack_text(header)?;
+        self.root(stack)?;
+        if self.state.intrinsics.contains_key(&STACK_PROTOTYPE) {
+            let bag = self.private_bag(object)?;
+            self.named_hidden(bag, ERROR_DATA, stack)
+        } else {
+            // A restored prototype from an older image has no accessor.
+            self.mark_slot(object, ERROR_DATA)?;
+            self.named_hidden(object, b"stack", stack)
+        }
+    }
+
+    pub(super) fn error_stack(
+        &mut self,
+        op: Operation,
+        receiver: V,
+        value: V,
+        host: &mut dyn Host,
+    ) -> Run<V> {
+        if !receiver.is_object() {
+            return Err(type_error());
+        }
+        if op == Operation::GetStack {
+            let Some(bag) = receiver
+                .reference()
+                .and_then(|(_, id)| self.state.private.get(&id))
+                .copied()
+            else {
+                return Ok(V::UNDEFINED);
+            };
+            return Ok(self
+                .property(bag, Key::Name(ERROR_DATA))?
+                .map(|(_, value)| value)
+                .filter(|value| value.handle_id(K::String).is_some())
+                .unwrap_or(V::UNDEFINED));
+        }
+        if value.handle_id(K::String).is_none()
+            || self.state.intrinsics.get(&STACK_PROTOTYPE) == Some(&receiver)
+        {
+            return Err(type_error());
+        }
+        let key = self.text(b"stack")?;
+        self.root(key)?;
+        let stored = if self.internal_descriptor(receiver, key, host)?.is_some() {
+            self.internal_set(receiver, key, value, receiver, host)?
+        } else {
+            let mut desc = Descriptor::with_value(value);
+            desc.flag(CONFIGURE | ENUMERATE | WRITE, true);
+            self.internal_define(receiver, key, desc, host)?
+        };
+        if !stored {
+            return Err(type_error());
+        }
+        Ok(V::UNDEFINED)
     }
 
     #[cold]

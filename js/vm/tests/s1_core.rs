@@ -513,9 +513,9 @@ fn seeded_promise_reaction_validates_the_nested_answer_in_the_delivering_turn() 
         "",
         3,
         &[
-            (NewObject, &[1, 0]),
-            (SetProp, &[1, 0, 0, 0]),
-            (Return, &[1]),
+            (NewObject, &[2, 0]),
+            (SetProp, &[2, 0, 1, 0]),
+            (Return, &[2]),
         ],
     );
     cb.sites = 1;

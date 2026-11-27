@@ -199,6 +199,47 @@ impl Realm {
         Ok(())
     }
     pub(super) fn sorted(&mut self, words: &mut [V], cmp: V, host: &mut dyn Host) -> Run<()> {
+        self.merge_sort(words, |realm, a, b| {
+            let rank = |v| match v {
+                V::HOLE => 2,
+                V::UNDEFINED => 1,
+                _ => 0,
+            };
+            if rank(a) != 0 || rank(b) != 0 {
+                Ok(rank(a) <= rank(b))
+            } else if cmp == V::UNDEFINED {
+                let a = realm.to_string(a, host)?;
+                let a = realm.units_of(a)?;
+                let b = realm.to_string(b, host)?;
+                let b = realm.units_of(b)?;
+                Ok(a <= b)
+            } else {
+                realm.sort_callback(cmp, a, b, host)
+            }
+        })
+    }
+
+    pub(super) fn sort_callback(&mut self, cmp: V, a: V, b: V, host: &mut dyn Host) -> Run<bool> {
+        let value = self.callback(cmp, V::UNDEFINED, &[a, b], host)?;
+        let number = self.to_number(value, host)?;
+        Ok(number.is_nan() || number <= 0.)
+    }
+
+    pub(super) fn merge_sort(
+        &mut self,
+        words: &mut [V],
+        left_first: impl FnMut(&mut Self, V, V) -> Run<bool>,
+    ) -> Run<()> {
+        let bytes = words.len().checked_mul(8).ok_or_else(oom)?;
+        self.scratch_scope(bytes, |realm| realm.merge_passes(words, left_first))
+    }
+
+    /// The passes of `merge_sort`, whose second buffer the caller charges.
+    fn merge_passes(
+        &mut self,
+        words: &mut [V],
+        mut left_first: impl FnMut(&mut Self, V, V) -> Run<bool>,
+    ) -> Run<()> {
         let mut tmp = words.to_vec();
         let mut width = 1;
         while width < words.len() {
@@ -214,28 +255,7 @@ impl Realm {
                     } else {
                         self.spend(1)?;
                         let (a, b) = (left[i], right[j]);
-                        let rank = |v| {
-                            if v == V::HOLE {
-                                2
-                            } else if v == V::UNDEFINED {
-                                1
-                            } else {
-                                0
-                            }
-                        };
-                        if rank(a) != 0 || rank(b) != 0 {
-                            rank(a) <= rank(b)
-                        } else if cmp == V::UNDEFINED {
-                            let a = self.to_string(a, host)?;
-                            let a = self.units_of(a)?;
-                            let b = self.to_string(b, host)?;
-                            let b = self.units_of(b)?;
-                            a <= b
-                        } else {
-                            let v = self.callback(cmp, V::UNDEFINED, &[a, b], host)?;
-                            let n = self.to_number(v, host)?;
-                            n.is_nan() || n <= 0.
-                        }
+                        left_first(self, a, b)?
                     };
                     *out = if take_left {
                         let v = left[i];
@@ -287,8 +307,13 @@ impl Realm {
     /// Array.prototype.join (ECMA-262 §23.1.3.18): every index is read with Get
     /// and converted with ToString; undefined and null join as "". A receiver
     /// already being joined, reached again through its elements, joins as "".
-    fn join(&mut self, object: V, separator: V, host: &mut dyn Host) -> Run<V> {
-        let length = self.array_like_length(object, host)?;
+    pub(super) fn join(
+        &mut self,
+        object: V,
+        length: usize,
+        separator: V,
+        host: &mut dyn Host,
+    ) -> Run<V> {
         let sep = if separator == V::UNDEFINED {
             vec![44]
         } else {
@@ -387,7 +412,8 @@ impl Realm {
         if name == Op::Join {
             let a = self.to_object(a)?;
             self.root(a)?;
-            return self.join(a, x, host);
+            let length = self.array_like_length(a, host)?;
+            return self.join(a, length, x, host);
         }
         if name == Op::ArraySpecies {
             return Ok(a);

@@ -1,5 +1,5 @@
 use super::{range, type_error, BuiltinResult as R};
-use exact_js_typed_arrays::TypedArrays;
+use exact_js_typed_arrays::{index, TypedArrays};
 use exact_js_vm::{BufferView, HandleKind, JsValue as V, Realm, TypedArrayProvider, TypedMember};
 use exact_js_vm_api::Host;
 
@@ -10,37 +10,6 @@ const UNSIGNED: u8 = 12;
 
 fn bigint_kind(kind: u8) -> bool {
     matches!(kind, SIGNED | UNSIGNED)
-}
-
-fn index(n: f64) -> R<usize> {
-    let n = n.trunc();
-    if n.is_nan() {
-        Ok(0)
-    } else if n >= 0. && n <= f64::from(u32::MAX) {
-        Ok(n as usize)
-    } else {
-        Err(range())
-    }
-}
-
-fn relative(
-    r: &mut Realm,
-    argument: Option<&V>,
-    len: usize,
-    default: usize,
-    host: &mut dyn Host,
-) -> R<usize> {
-    let Some(&value) = argument.filter(|&&v| v != V::UNDEFINED) else {
-        return Ok(default);
-    };
-    // ToIntegerOrInfinity: NaN is 0.
-    let n = r.builtin_number(value, host)?.trunc();
-    let n = if n.is_nan() { 0. } else { n };
-    Ok(if n < 0. {
-        (len as f64 + n).max(0.) as usize
-    } else {
-        n.min(len as f64) as usize
-    })
 }
 
 fn offset(view: BufferView, i: usize) -> R<usize> {
@@ -57,6 +26,7 @@ fn empty(r: &mut Realm, kind: u8, length: usize) -> R<V> {
         kind,
         offset: 0,
         length: length.try_into().map_err(|_| range())?,
+        tracking: false,
     })
 }
 
@@ -78,9 +48,10 @@ fn construct(r: &mut Realm, kind: u8, args: &[V], host: &mut dyn Host) -> R<V> {
             .len()
             .checked_sub(start)
             .ok_or_else(range)?;
+        let tracking = length.is_none() && r.buffer_bounds(source)?.max.is_some();
         let length = match length {
             Some(length) if length <= remaining / 8 => length,
-            None if remaining % 8 == 0 => remaining / 8,
+            None if tracking || remaining % 8 == 0 => remaining / 8,
             _ => return Err(range()),
         };
         return r.allocate_view(BufferView {
@@ -88,6 +59,7 @@ fn construct(r: &mut Realm, kind: u8, args: &[V], host: &mut dyn Host) -> R<V> {
             kind,
             offset: start as u32,
             length: length as u32,
+            tracking,
         });
     }
     if !source.is_object() {
@@ -98,19 +70,21 @@ fn construct(r: &mut Realm, kind: u8, args: &[V], host: &mut dyn Host) -> R<V> {
     r.builtin_root(source)?;
     let result = empty(r, kind, length)?;
     r.builtin_root(result)?;
-    copy_to(r, result, source, length, 0, host)?;
+    if source.reference().map(|(kind, _)| kind) == Some(HandleKind::TypedArray) {
+        if !r.view(source).is_ok_and(|view| bigint_kind(view.kind)) {
+            return Err(type_error());
+        }
+        copy_to(r, r.view(result)?, source, length, 0)?;
+    } else {
+        r.typed_set_array_like(result, source, 0, Some(length), host)?;
+    }
     Ok(result)
 }
 
-fn copy_to(
-    r: &mut Realm,
-    receiver: V,
-    source: V,
-    len: usize,
-    start: usize,
-    host: &mut dyn Host,
-) -> R<()> {
-    let dest = r.view(receiver)?;
+/// Copies `len` elements of the 64-bit view `source` into `dest` from `start`.
+/// No script runs: the elements are read as bits and staged, so an overlap
+/// of one buffer copies the source as it was.
+fn copy_to(r: &mut Realm, dest: BufferView, source: V, len: usize, start: usize) -> R<()> {
     if start
         .checked_add(len)
         .is_none_or(|end| end > dest.length as usize)
@@ -119,13 +93,13 @@ fn copy_to(
     }
     let bytes = len.checked_mul(8).ok_or_else(range)?;
     r.builtin_reserve(bytes)?;
-    let mut staged = Vec::with_capacity(bytes);
-    for i in 0..len {
-        r.builtin_spend(1)?;
-        let value = r.builtin_indexed_value(source, i, host)?;
-        let bits = r.bigint_to_bits64(value, host)?;
-        staged.extend(bits.to_le_bytes());
-    }
+    r.builtin_spend(len)?;
+    let (from, data) = r.view_bytes(source)?;
+    let first = from.offset as usize;
+    let staged = data
+        .and_then(|data| data.get(first..first + bytes))
+        .ok_or_else(type_error)?
+        .to_vec();
     if bytes != 0 {
         let target = offset(dest, start)?..offset(dest, start + len)?;
         r.writable_buffer(dest.buffer)?
@@ -145,6 +119,9 @@ impl TypedArrayProvider for BigIntTypedArrays {
         }
     }
 
+    fn constructor_members(&self, id: u16) -> &'static [TypedMember] {
+        TypedArrays.constructor_members(id)
+    }
     fn prototype_members(&self, id: u16) -> &'static [TypedMember] {
         TypedArrays.prototype_members(id)
     }
@@ -166,23 +143,8 @@ impl TypedArrayProvider for BigIntTypedArrays {
     }
 
     fn property(&self, r: &Realm, receiver: V, name: &[u8]) -> R<Option<V>> {
-        if let Ok(view) = r.view(receiver) {
-            if bigint_kind(view.kind) {
-                let live = r.buffer_bytes(view.buffer).is_ok();
-                return Ok(match name {
-                    b"buffer" => Some(view.buffer),
-                    b"length" => Some(V::number(if live { f64::from(view.length) } else { 0. })),
-                    b"byteLength" => Some(V::number(if live {
-                        f64::from(view.length) * 8.
-                    } else {
-                        0.
-                    })),
-                    b"byteOffset" => {
-                        Some(V::number(if live { f64::from(view.offset) } else { 0. }))
-                    }
-                    _ => None,
-                });
-            }
+        if r.view(receiver).is_ok_and(|view| bigint_kind(view.kind)) {
+            return TypedArrays.view_property(r, receiver, name, 8);
         }
         TypedArrays.property(r, receiver, name)
     }
@@ -197,6 +159,9 @@ impl TypedArrayProvider for BigIntTypedArrays {
         if !bigint_kind(view.kind) {
             return TypedArrays.call(r, id, receiver, args, host);
         }
+        if let Some(method) = TypedArrays.extended_method(id) {
+            return r.typed_array_method(method, receiver, args, host, 8);
+        }
         let method = TypedArrays
             .prototype_members(2)
             .iter()
@@ -207,45 +172,28 @@ impl TypedArrayProvider for BigIntTypedArrays {
                 .property(r, receiver, method.name)?
                 .ok_or_else(type_error);
         }
-        r.buffer_bytes(view.buffer)?;
-        let len = view.length as usize;
         match method.name {
-            b"slice" | b"subarray" => {
-                let a = relative(r, args.first(), len, 0, host)?;
-                let b = relative(r, args.get(1), len, len, host)?.max(a);
-                let sub = r.allocate_view(BufferView {
-                    offset: offset(view, a)?.try_into().map_err(|_| range())?,
-                    length: (b - a) as u32,
-                    ..view
-                })?;
-                if method.name == b"subarray" {
-                    return Ok(sub);
-                }
-                r.builtin_root(sub)?;
-                construct(r, view.kind, &[sub], host)
-            }
-            b"fill" => {
-                let bits =
-                    r.bigint_to_bits64(args.first().copied().unwrap_or(V::UNDEFINED), host)?;
-                let a = relative(r, args.get(1), len, 0, host)?;
-                let b = relative(r, args.get(2), len, len, host)?.max(a);
-                r.builtin_spend(b - a)?;
-                let bytes = r.writable_buffer(view.buffer)?;
-                for entry in bytes
-                    .get_mut(offset(view, a)?..offset(view, b)?)
-                    .ok_or_else(range)?
-                    .chunks_exact_mut(8)
-                {
-                    entry.copy_from_slice(&bits.to_le_bytes());
-                }
-                Ok(receiver)
-            }
+            b"slice" => r.typed_slice(receiver, args, host),
+            b"subarray" => r.typed_subarray(receiver, args, host),
+            b"fill" => r.typed_fill(receiver, args, host),
             b"set" => {
                 let start =
                     index(r.builtin_number(args.get(1).copied().unwrap_or(V::UNDEFINED), host)?)?;
                 let source = *args.first().ok_or_else(type_error)?;
-                let length = r.builtin_array_like_length(source, host)?;
-                copy_to(r, receiver, source, length, start, host)?;
+                if source.reference().map(|(kind, _)| kind) != Some(HandleKind::TypedArray) {
+                    r.typed_set_array_like(receiver, source, start, None, host)?;
+                    return Ok(V::UNDEFINED);
+                }
+                // ECMA-262 §23.2.3.26.1: both views are witnessed, and no
+                // script runs before the copy.
+                let (dest, bytes) = r.view_bytes(receiver)?;
+                bytes.ok_or_else(type_error)?;
+                let (from, bytes) = r.view_bytes(source)?;
+                bytes.ok_or_else(type_error)?;
+                if !bigint_kind(from.kind) {
+                    return Err(type_error());
+                }
+                copy_to(r, dest, source, from.length as usize, start)?;
                 Ok(V::UNDEFINED)
             }
             _ => Err(type_error()),
@@ -265,7 +213,8 @@ impl TypedArrayProvider for BigIntTypedArrays {
             return Ok(None);
         };
         let start = offset(view, i)?;
-        let bits = u64::from_le_bytes(bytes[start..start + 8].try_into().unwrap());
+        let raw = bytes.get(start..start + 8).ok_or_else(range)?;
+        let bits = u64::from_le_bytes(raw.try_into().map_err(|_| range())?);
         r.bigint_from_bits64(bits, view.kind == SIGNED).map(Some)
     }
 
@@ -278,13 +227,28 @@ impl TypedArrayProvider for BigIntTypedArrays {
         if !bigint_kind(view.kind) {
             return TypedArrays.write(r, receiver, i, value, host);
         }
+        // ECMA-262 TypedArraySetElement (§10.4.5): the conversion can run
+        // script that resizes or detaches the buffer, so the view is read
+        // again after it, and an index it no longer holds stores nothing.
         let value = r.bigint_to_bits64(value, host)?;
-        if i >= view.length as usize || r.buffer_bytes(view.buffer).is_err() {
+        let (view, bytes) = r.view_bytes(receiver)?;
+        if bytes.is_none() || i >= view.length as usize {
             return Ok(());
         }
         let start = offset(view, i)?;
-        r.writable_buffer(view.buffer)?[start..start + 8].copy_from_slice(&value.to_le_bytes());
+        r.writable_buffer(view.buffer)?
+            .get_mut(start..start + 8)
+            .ok_or_else(range)?
+            .copy_from_slice(&value.to_le_bytes());
         Ok(())
+    }
+
+    fn width(&self, kind: u8) -> Option<usize> {
+        if bigint_kind(kind) {
+            Some(8)
+        } else {
+            TypedArrays.width(kind)
+        }
     }
 
     fn valid(&self, view: BufferView, bytes: usize, detached: bool) -> bool {

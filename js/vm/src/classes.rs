@@ -364,6 +364,7 @@ impl Realm {
                         | Op::NewFunction
                         | Op::NewBigInt
                         | Op::NewDate
+                        | Op::NewIterator
                 ) {
                     return Ok(());
                 }
@@ -435,6 +436,20 @@ impl Realm {
             == Some((Group::Proxy, Op::NewProxy))
         {
             return self.new_proxy(arg(args, 0), arg(args, 1));
+        }
+        if self
+            .builtin_identity(target)?
+            .unwrap_or(target)
+            .core_operation()
+            == Some((Group::Global, Op::NewIterator))
+        {
+            if self.builtin_identity(new_target)?.unwrap_or(new_target)
+                == V::builtin("global", b"Iterator").unwrap()
+            {
+                return Err(type_error());
+            }
+            let prototype = self.constructor_prototype(new_target, host)?;
+            return self.instance(prototype);
         }
         let args = if target != new_target
             && self

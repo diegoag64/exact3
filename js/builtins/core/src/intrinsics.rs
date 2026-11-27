@@ -89,6 +89,12 @@ pub const FAMILIES: &[Family] = &[
         length: 7,
         constructable: true,
     },
+    Family {
+        constructor: "Iterator",
+        methods: "iterator-prototype",
+        length: 0,
+        constructable: true,
+    },
 ];
 
 pub fn members(group: &str) -> impl Iterator<Item = (u16, &'static str, i32)> {
@@ -108,6 +114,9 @@ pub fn members(group: &str) -> impl Iterator<Item = (u16, &'static str, i32)> {
 
 fn method_length(group: &str, name: &str) -> i32 {
     match (group, name) {
+        ("Iterator", "from") => 1,
+        ("iterator-prototype", "toArray") | ("iterator-wrapper" | "iterator-helper", _) => 0,
+        ("iterator-prototype", _) => 1,
         (
             "Object",
             "assign"

@@ -34,6 +34,32 @@ impl Realm {
         out.extend_from_slice(s);
         Ok(())
     }
+    /// ECMA-262 §19.2.6 Encode and Decode of `string`. The input and the
+    /// output are charged as scratch for as long as both are live.
+    pub(super) fn uri_transform(&mut self, string: V, encode: bool, component: bool) -> Run<V> {
+        let length = self.state.heap.bytes(string)?.len();
+        self.scratch_scope(length.checked_mul(2).ok_or_else(oom)?, |r| {
+            let input = r.units_of(string)?;
+            let mut out = Vec::new();
+            let mut held = 0;
+            let accepted =
+                exact_js_builtins_core::uri::transform(&input, encode, component, |units| {
+                    let bytes = out
+                        .len()
+                        .checked_add(units.len())
+                        .and_then(|n| n.checked_mul(2))
+                        .ok_or_else(oom)?;
+                    r.scratch_grow(&mut held, bytes)?;
+                    r.spend(units.len() as u64)?;
+                    out.extend_from_slice(units);
+                    Ok::<_, Failure>(())
+                })?;
+            if !accepted {
+                return Err(Failure::Thrown("URIError: malformed URI".into()));
+            }
+            r.from_units(&out)
+        })
+    }
     pub(super) fn from_units(&mut self, s: &[u16]) -> Run<V> {
         self.reserve(s.len().checked_mul(3).ok_or_else(oom)?)?;
         self.text(&string::encode(s.iter().copied()))
