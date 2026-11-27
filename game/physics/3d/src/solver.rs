@@ -28,7 +28,9 @@ pub(crate) struct SolverScratch {
     pub visits: u64,
     pub ccd: ccd::Drift,
 }
-pub(crate) type Sweep = (ManifoldKey, [usize; 2], f32);
+/// A swept pair: its key, its bodies' slots, its restitution and its accepted
+/// approach side (zero when none).
+pub(crate) type Sweep = (ManifoldKey, [usize; 2], f32, V);
 /// A row's island, kind, gravity bucket, manifold key and joint, then its index.
 type RowOrder = (usize, bool, i32, ManifoldKey, Option<Entity>, usize);
 fn root(roots: &mut [usize], mut i: usize) -> usize {

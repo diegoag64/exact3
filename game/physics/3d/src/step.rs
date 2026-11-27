@@ -46,10 +46,17 @@ pub fn rebuilt_equals(w: &World) -> bool {
 }
 #[derive(Default)]
 pub(crate) struct Buffers {
+    #[cfg(test)]
+    pub(super) cold_visits: usize,
+    /// Seed: walk every candidate of a cold rebuild but keep only the first.
+    #[cfg(test)]
+    pub(super) cold_walk_seed: bool,
     frontier: Vec<u32>,
     newly: Vec<u32>,
     required: Vec<u32>,
     tested: Vec<Pair>,
+    /// Tested pairs with a subshape culled by the bodies' predicted bounds.
+    culled: Vec<Pair>,
     incident: Vec<Pair>,
     extra: Vec<Pair>,
     awake: Vec<u32>,
@@ -77,6 +84,8 @@ impl Buffers {
         self.retry_since = None;
     }
 }
+/// The portable scratch charge of one scheduled sweep.
+const SWEEP_STRIDE: u64 = 64;
 pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     check_subnormals()?;
     if !w.capability::<Physics3D>().initialised && !Physics3D::initialised(w) {
@@ -84,6 +93,10 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     }
     let mut state = std::mem::take(&mut w.capability_mut::<Physics3D>().state);
     let prior = state.0.since.or(state.1.retry_since);
+    #[cfg(test)]
+    {
+        state.1.cold_visits = 0;
+    }
     state.1.extra.clear();
     let result = loop {
         if let Some(result) = attempt(w, &mut state).transpose() {
@@ -242,6 +255,7 @@ fn attempt(
         .gather_work
         .bump(|work| work.stamped_slots += stamped as u64);
     b.tested.clear();
+    b.culled.clear();
     b.required.clone_from(&d.movers);
     if !fresh || wake {
         b.required.extend_from_slice(&b.frontier);
@@ -265,7 +279,18 @@ fn attempt(
     b.frontier.extend_from_slice(&d.movers);
     scratch.clear();
     if cold.pending != 0 {
-        b.frontier.extend(d.ids());
+        // Visits are counted where the cold candidates are enumerated.
+        #[cfg(test)]
+        let ids: Vec<u32> = {
+            let all: Vec<u32> = d.ids().collect();
+            b.cold_visits += all.len();
+            all.into_iter()
+                .take(if b.cold_walk_seed { 1 } else { usize::MAX })
+                .collect()
+        };
+        #[cfg(not(test))]
+        let ids = d.ids();
+        b.frontier.extend(ids);
     }
     let epoch = b.epoch;
     let marked = |stamps: &[u32], id: u32| stamps.get(id as usize) == Some(&epoch);
@@ -355,6 +380,10 @@ fn attempt(
         }
     }
     let slot = |i: u32| b.slot[i as usize];
+    // Every scheduled sweep is charged against the scratch limit before it is
+    // appended, on top of the pairs and bodies already admitted.
+    let admitted = l.scratch_bytes(0, b.tested.len() as u64, 128)?;
+    let admitted = l.scratch_bytes(admitted, scratch.bodies.len() as u64, 256)?;
     let mut next = None;
     let mut quota = l.rebuild_keys_per_tick;
     let soft = SoftCoeffs::compute(h, c.contact_hertz, c.contact_damping_ratio);
@@ -362,6 +391,7 @@ fn attempt(
     let impulses = w.resource::<ManifoldImpulses3D>();
     let mut meta_at = metas.0.sorted_reader();
     let mut impulse_at = impulses.0.sorted_reader();
+    let mut culled = std::mem::take(&mut b.culled);
     for &pair in b.tested.iter() {
         let active = marked(&b.awake, pair.low.index) || marked(&b.awake, pair.high.index);
         let mut touch = false;
@@ -396,13 +426,32 @@ fn attempt(
                     && (!a.placed.cluster_intersects(i, b.bound, c.slop)
                         || !b.placed.cluster_intersects(j, a.bound, c.slop))
                 {
+                    if culled.last() != Some(&pair) {
+                        culled.push(pair);
+                    }
                     continue;
                 }
+                let swept = a.body.rigid.ccd_mode == 1 || b.body.rigid.ccd_mode == 1;
+                let restitution =
+                    || combine_restitution(a.material.restitution, b.material.restitution);
+                let ids = || [a.body.id, b.body.id].map(|k| slot(k.index));
                 let old = meta_at(&k);
-                let p = patch(
+                // A replaced shape table, or an edited static surface (its collider,
+                // shape reference or pose), invalidates the accepted approach side.
+                let edited =
+                    |p: &Proxy| !p.body.dynamic() && d.reread.binary_search(&p.id.index).is_ok();
+                let approach = old
+                    .filter(|_| !d.shape_changed && !edited(a) && !edited(b))
+                    .map_or(V::ZERO, |(m, _)| vec3(m.normal));
+                if swept && active && mechanical {
+                    l.scratch_bytes(admitted, scratch.ccd.sweeps.len() as u64 + 1, SWEEP_STRIDE)?;
+                    scratch.ccd.sweeps.push((k, ids(), restitution(), approach));
+                }
+                let p = geometry::contact(
                     &a.placed.part(i),
                     &b.placed.part(j),
-                    old.map_or(V::ZERO, |(m, _)| vec3(m.normal)),
+                    approach,
+                    c.slop,
                     &mut scratch.geometry,
                 );
                 scratch.degraded += u64::from(p.degraded);
@@ -414,14 +463,8 @@ fn attempt(
                 {
                     continue;
                 }
-                let ids = [a.body.id, b.body.id].map(|k| slot(k.index));
+                let ids = ids();
                 let mu = check_finite(combine_friction(a.material.friction, b.material.friction))?;
-                let restitution =
-                    combine_restitution(a.material.restitution, b.material.restitution);
-                let swept = a.body.rigid.ccd_mode == 1 || b.body.rigid.ccd_mode == 1;
-                if swept && active {
-                    scratch.ccd.sweeps.push((k, ids, restitution));
-                }
                 if swept && gap > 0. {
                     continue;
                 }
@@ -442,7 +485,7 @@ fn attempt(
                     locator: scratch.maps.len(),
                     n: p.n,
                     mu,
-                    restitution,
+                    restitution: restitution(),
                     coeff: Some(soft),
                     swept,
                     count: p.count,
@@ -549,13 +592,16 @@ fn attempt(
     drop((metas, impulses));
     let rows = scratch.rows.iter().map(Row::width).sum();
     capacity("constraint rows", rows, l.max_constraint_rows)?;
-    let bytes = l.scratch_bytes(0, b.tested.len() as u64, 128)?;
-    let bytes = l.scratch_bytes(bytes, scratch.bodies.len() as u64, 256)?;
+    let sweeps = scratch.ccd.sweeps.len() as u64;
+    let bytes = l.scratch_bytes(admitted, sweeps, SWEEP_STRIDE)?;
     l.scratch_bytes(bytes, rows, 192)?;
     scratch.solve(w, d)?;
     let n = b.extra.len();
+    b.culled = culled;
+    // A changed trajectory can reach a subshape its first bounds culled.
     for p in scratch.ccd.discovered.drain(..) {
-        if b.tested.binary_search(&p).is_err() && !b.extra.contains(&p) {
+        let unseen = b.tested.binary_search(&p).is_err() || b.culled.binary_search(&p).is_ok();
+        if unseen && !b.extra.contains(&p) {
             b.extra.push(p);
         }
     }

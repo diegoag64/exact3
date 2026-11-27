@@ -1,7 +1,7 @@
-check = "cargo test -j 4 --manifest-path game/physics/3d/Cargo.toml --lib -- --ignored"
+check = "cargo test -j 4 --manifest-path game/physics/3d/Cargo.toml --lib -- --ignored --skip geometry_corpus"
 
 gate = false
 
 paths = ["game/physics/3d", "game/physics/core"]
 
-reason = "The overlap-listing unit tests that settle a pile or stream sixteen thousand colocated masked boxes, and every corrupt value of a saved manifold row, with their seeds."
+reason = "The overlap-listing unit tests that settle a pile or stream sixteen thousand colocated masked boxes, the 32-tick listing comparison of a forty-box line, that line's continuation of 40 boxes and a floor with its stale-listing seed, and every corrupt value of a saved manifold row."

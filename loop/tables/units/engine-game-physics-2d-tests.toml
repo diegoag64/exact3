@@ -1,10 +1,10 @@
 check = "cargo test -j 4 --manifest-path game/physics/2d/Cargo.toml --lib"
-measured_ms = 117
+measured_ms = 112
 budget_ms = 300
-readings_ms = [109, 117, 117, 106, 110]
+readings_ms = [112, 111, 111, 111, 109]
 
 gate = true
 
 paths = ["game/physics/2d", "game/physics/core"]
 
-reason = "The solver unit tests block changes to the rigid-body crate."
+reason = "The solver unit tests and one generated geometry case block changes to the tier."

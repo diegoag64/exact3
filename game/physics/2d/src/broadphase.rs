@@ -74,9 +74,10 @@ impl Proxy {
                 V::ZERO
             };
             let accel = check_vec2(force * (c.dt * c.dt))?;
-            let v = check_vec2(b.v * c.dt)?;
+            let (linear, radius) = b.sweep_motion(b.radius);
+            let v = check_vec2(linear * c.dt)?;
             let angle = (b.spin.abs() + b.force.torque.abs() * b.mass.inv_inertia * c.dt) * c.dt;
-            let r = V::splat(b.radius * angle.min(2.));
+            let r = V::splat(radius * angle.min(2.));
             let extrema = |f: fn(f32, f32) -> f32| {
                 V::new(f(v.x, 0.) + f(accel.x, 0.), f(v.y, 0.) + f(accel.y, 0.))
             };

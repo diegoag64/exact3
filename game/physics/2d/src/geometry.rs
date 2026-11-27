@@ -147,6 +147,30 @@ impl Geometry {
         self.place(b, &mut out);
         out
     }
+    /// Part `i` alone, placed by `b`: a chain segment with its two ghosts, or
+    /// the whole of any other shape; with the part's index in the result and
+    /// how many vertices were transformed.
+    pub fn placed_part(&self, b: &Body, i: usize) -> (Self, usize, usize) {
+        if !self.chain {
+            return (self.placed(b), i, self.vertices().len());
+        }
+        let origin = b.origin();
+        let mut out = Self {
+            count: 4,
+            chain: true,
+            ..Self::default()
+        };
+        for (dst, &v) in out.inline.iter_mut().zip(&self.vertices()[i..i + 4]) {
+            *dst = origin + rotate(b.rot, v);
+        }
+        (out, 0, 4)
+    }
+    /// The whole shape placed: how a search placed a chain before it placed
+    /// one segment.
+    #[cfg(test)]
+    pub fn placed_whole(&self, b: &Body, i: usize) -> (Self, usize, usize) {
+        (self.placed(b), i, self.vertices().len())
+    }
     pub fn place(&self, b: &Body, out: &mut Self) {
         let origin = b.origin();
         for (dst, &v) in out.vertices_mut().iter_mut().zip(self.vertices()) {
@@ -179,9 +203,12 @@ impl Geometry {
         bounds(self.vertices(), self.radius + margin)
     }
     pub fn reach(&self, centre: V) -> f32 {
+        self.turn(centre) + self.radius
+    }
+    pub fn turn(&self, centre: V) -> f32 {
         self.vertices()
             .iter()
-            .map(|&p| (p - centre).length() + self.radius)
+            .map(|&p| (p - centre).length())
             .fold(0., f32::max)
     }
 }
@@ -230,6 +257,7 @@ pub(crate) struct Patch {
     pub n: V,
     pub points: [Witness; 2],
     pub count: usize,
+    pub lower_bound: Option<f32>,
 }
 impl Patch {
     pub fn nearest(&self) -> Option<(f32, Witness)> {
@@ -349,5 +377,55 @@ pub(crate) fn patch(a: &Hull, b: &Hull, last: V) -> Patch {
         n,
         points,
         count: 1 + usize::from(hi > lo),
+        lower_bound: None,
     }
+}
+
+pub(crate) fn sweep_patch(a: &Hull, b: &Hull) -> Patch {
+    let p = patch(a, b, V::ZERO);
+    if p.count != 0 {
+        return p;
+    }
+    for (segment, other, sign) in [(a, b, 1.), (b, a, -1.)] {
+        if segment.ghosts.is_none() {
+            continue;
+        }
+        let edge = segment.edge(0).normalize_or_zero();
+        let front = tangent_2d(edge);
+        let centre = other.v.iter().copied().fold(V::ZERO, |p, q| p + q) / other.v.len() as f32;
+        if front.dot(centre - segment.v[0]) < 0. {
+            return p;
+        }
+        let gap =
+            |n: V| n.dot(other.v[other.support(-n)] - segment.v[segment.support(n)]) - other.radius;
+        let mut separation = (front, gap(front));
+        // Beside an end the gap is measured toward that end vertex too.
+        let toward = |end: V| {
+            let n = other.v.len();
+            let q = (0..n)
+                .map(|i| closest(end, other.v[i], other.v[(i + 1) % n]))
+                .min_by(|p, q| {
+                    norm_zero((*p - end).length_squared())
+                        .total_cmp(&norm_zero((*q - end).length_squared()))
+                })
+                .unwrap_or(end);
+            (q - end).normalize_or_zero()
+        };
+        let ends = [toward(segment.v[0]), toward(segment.v[1])];
+        for axis in [edge, -edge, ends[0], ends[1]] {
+            if axis == V::ZERO {
+                continue;
+            }
+            let sigma = gap(axis);
+            if sigma > separation.1 {
+                separation = (axis, sigma);
+            }
+        }
+        return Patch {
+            n: separation.0 * sign,
+            lower_bound: Some(separation.1),
+            ..p
+        };
+    }
+    p
 }

@@ -121,3 +121,7 @@ fn valid(condition: bool, reason: &'static str) -> Result<(), StepError> {
 #[cfg(test)]
 #[path = "../tests/unit/sequences.rs"]
 mod sequence_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/geometry_corpus.rs"]
+mod geometry_corpus;

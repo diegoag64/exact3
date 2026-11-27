@@ -133,3 +133,7 @@ mod saved_row_tests;
 #[cfg(test)]
 #[path = "../tests/unit/sequences.rs"]
 mod sequence_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/geometry_corpus.rs"]
+mod geometry_corpus;

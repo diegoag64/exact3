@@ -173,3 +173,12 @@ fn dividing_trajectories_clear_without_spending_an_advance() {
             < 1e-6
     );
 }
+
+#[path = "architecture/swept.rs"]
+mod swept_trace;
+
+#[test]
+#[ignore = "the pinned swept trace runs hourly"]
+fn the_pinned_swept_trace_shows_every_event() {
+    println!("{:#018x}", swept_trace::digest());
+}

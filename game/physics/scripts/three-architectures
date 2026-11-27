@@ -1,5 +1,5 @@
 #!/bin/sh
-# The two fixed 300-tick traces have one digest on all three architectures.
+# The two fixed 300-tick traces and the two swept traces have one digest each on all three architectures.
 set -eu
 cd "$(dirname "$0")/../../.."
 manifest=game/Cargo.toml

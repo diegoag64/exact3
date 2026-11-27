@@ -1,5 +1,7 @@
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "swept.rs"]
+pub mod swept;
 use common::*;
 use exact_game_data::Hasher;
 

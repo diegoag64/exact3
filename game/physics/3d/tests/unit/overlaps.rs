@@ -142,6 +142,7 @@ fn line_digest(bound: Option<usize>) -> u64 {
     sim.hash()
 }
 #[test]
+#[ignore = "the 32-tick listing comparison of the forty-box line runs hourly"]
 fn the_listing_bound_changes_no_step() {
     let listed = line_digest(None);
     assert_eq!(line_digest(Some(0)), listed);
@@ -184,11 +185,13 @@ fn continuations(stale: bool) -> [u64; 4] {
     [original, restored, fork.hash(), loaded.hash()]
 }
 #[test]
+#[ignore = "the forty-box line's continuation and its seed run hourly"]
 fn a_restored_forked_or_loaded_world_takes_the_same_steps() {
     let [original, rest @ ..] = continuations(false);
     assert_eq!(rest, [original; 3]);
 }
 #[test]
+#[ignore = "the forty-box line's continuation and its seed run hourly"]
 fn seeded_unsaved_listing_diverges_from_the_loaded_world() {
     let [original, restored, fork, loaded] = continuations(true);
     assert_ne!(original, loaded);

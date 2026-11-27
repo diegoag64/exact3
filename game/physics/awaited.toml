@@ -12,15 +12,11 @@ planar_heavy_top_default_cap = "At the default max_push_out_speed of 3, the top-
 events_and_refusals = "Reversing the creation order of two spatial stacks is compared on sampled pose, velocity and manifold impulse only; flags, counters, events and refusal payloads are not compared. Close when the reverse-order check also compares those four for an impacting and a refused step."
 
 [deferred]
-swept_separation_with_spin = "A swept pair that separates while angular travel remains is not certified to continue; not measured in this pass. Close when a rotating thin body leaving contact mid-substep continues with a certified time and matches its reload."
-shallow_mesh_front_contact = "A shallow front-side mesh contact whose centre lies just behind the triangle plane can be dropped; not measured in this pass. Close when such a contact is kept with an approach-side witness and the back-side refusal still holds."
-zero_time_clamp_retries = "A zero-time CCD clamp that cannot change either trajectory can still be retried; not measured in this pass. Close when such a clamp ends its retries and counts once in clamped_ccd."
-disconnected_island_drift = "An impact in one island can disturb the drift of a disconnected island; not measured in this pass. Close when an island's drift is identical with and without an impact elsewhere in the same tick."
-cold_rebuild_quota = "Cold rebuild candidates are not enumerated within their own quota; not measured in this pass. Close when a cold rebuild charges only its own candidates and its count is asserted at two sizes eightfold apart."
-diagonal_mesh_entry = "A sweep entering a mesh triangle diagonally may not be scheduled; not measured in this pass. Close when a diagonal entry into a mesh triangle produces a certified impact."
-rotated_child_reach = "A rotated child collider's reach is not bounded in the root frame; not measured in this pass. Close when a rotated child's broadphase bound contains its swept reach."
-planar_offset_centre_target_velocity = "A planar prescribed body with an offset centre of mass does not take the centre-of-mass velocity its target implies; not measured in this pass. Close when its contact response matches a centred body moved by the same centre-of-mass path."
+cold_rebuild_quota = "With quota one and no wakes, both tiers visit all 16 or 128 colliders on each of four ticks over 8 or 64 sleeping pairs. Reproduce with cargo test --release --manifest-path game/physics/2d/Cargo.toml --lib cold_rebuild_visits_follow_quota -- --ignored --nocapture, then with 3d. Close when steady pending ticks visit at most two colliders in each fixture and mid-cursor reload still reconciles once."
 step_interface = "A caller cannot compile against the step contract apart from a tier. Close when the step interface has its own crate with an interim implementation."
 
 [arithmetic]
 two_point_block_order = "A two-point manifold is solved as one coupled block whose right side is K*j - mass_scale*(v_n + bias) - impulse_scale*(K*j); D2 states only the scalar row's operation order, which single rows now follow. Close when D2 states the block row's binary32 order and a cancellation case like the scalar one is kept for it."
+
+[sweep]
+touching_turning_hold = "A swept body that starts a substep touching another and turns is clamped at that time for the substep: separation at the touching witness bounds no other point, and no plane certifies an advance. It crosses nothing, but it does not turn: a 0.5 by 0.02 bar spinning at 85 rad/s against a radius-0.05 ball turns 0 rad where up to 0.3 rad is free. Reproduce with cargo test --release --manifest-path game/physics/2d/Cargo.toml --lib a_touching_turning_bar_keeps_turning -- --ignored, then with 3d. The corpus counts a clamp as the answer to a known meeting only for a turning pair for this reason. Close when a touching turning body advances by a certified angular step, the bar turns, and the corpus requires an impact of every pair."

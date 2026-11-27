@@ -112,6 +112,9 @@ pub(crate) struct Derived {
     pub since: Option<Revision>,
     pub shape_digest: u64,
     pub shape_changed: bool,
+    /// The sorted indices an incremental refresh read again as edited, carried
+    /// edits included, so a save between an edit and its step loses none.
+    pub reread: Vec<u32>,
     pub settings: Option<(PhysicsConfig, Gravity3D)>,
     pub slots: Vec<Option<Proxy>>,
     pub bodies: usize,
@@ -372,6 +375,9 @@ impl Derived {
             old.extend_from_slice(&self.target_only);
             sort_unique(old);
             self.expand(w, key, old)?;
+            self.reread.clone_from(old);
+        } else {
+            self.reread.clear();
         }
         self.movers.retain(|i| old.binary_search(i).is_err());
         old.retain(|&id| {

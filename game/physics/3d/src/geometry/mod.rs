@@ -175,25 +175,59 @@ impl Geometry {
             max: mid + d,
         }
     }
-    pub fn reach(&self, centre: V) -> f32 {
-        let d = self.centre - centre;
+    /// The least value of the shape's support along `n`.
+    pub(super) fn lowest(&self, n: V) -> f32 {
         match &self.kind {
-            Kind::Empty => 0.,
-            Kind::Round { half, radius } => {
-                (d + V::Y * *half).length().max((d - V::Y * *half).length()) + radius
+            Kind::Empty => f32::INFINITY,
+            Kind::Round { radius, half } => {
+                self.centre.dot(n) - half * self.axes[1].dot(n).abs() - radius
             }
-            Kind::Box(h) => (maxv(d, -d) + *h).length(),
-            Kind::Hull(h) => h
-                .vertices
-                .iter()
-                .map(|&v| (d + v).length())
-                .fold(0., f32::max),
-            Kind::Mesh(m) => m
-                .vertices
-                .iter()
-                .map(|&v| (d + v).length())
-                .fold(0., f32::max),
+            _ => self.point(self.support(-n)).dot(n),
         }
+    }
+    /// A point inside the shape: its centre, or the mean of a hull's vertices.
+    pub fn interior(&self) -> V {
+        match &self.kind {
+            Kind::Hull(h) => {
+                let sum = h.vertices.iter().fold(V::ZERO, |s, &v| s + v);
+                self.vertex(sum / h.vertices.len() as f32)
+            }
+            _ => self.centre,
+        }
+    }
+    pub fn reach(&self, centre: V) -> f32 {
+        let rounding = match &self.kind {
+            Kind::Round { radius, .. } => *radius,
+            _ => 0.,
+        };
+        self.turn(centre) + rounding
+    }
+    /// The reach of the core about `centre`, from differences so that a far
+    /// centre does not round a small offset away.
+    pub fn turn(&self, centre: V) -> f32 {
+        let d = self.centre - centre;
+        let reach = |v| (d + self.vector(v)).length();
+        let vertices = match &self.kind {
+            Kind::Empty => return 0.,
+            Kind::Round { half, .. } => {
+                let axis = V::Y * *half;
+                return reach(axis).max(reach(-axis));
+            }
+            Kind::Box(h) if self.axes == [V::X, V::Y, V::Z] => {
+                return (maxv(d, -d) + *h).length();
+            }
+            Kind::Box(h) => {
+                return (0..8)
+                    .map(|i| {
+                        let s = |bit: u32| if i & bit == 0 { -1. } else { 1. };
+                        reach(V::new(s(1) * h.x, s(2) * h.y, s(4) * h.z))
+                    })
+                    .fold(0., f32::max);
+            }
+            Kind::Hull(h) => &h.vertices,
+            Kind::Mesh(m) => &m.vertices,
+        };
+        vertices.iter().copied().map(reach).fold(0., f32::max)
     }
 }
 #[derive(Clone, Copy)]
@@ -258,22 +292,64 @@ pub(crate) struct GeoScratch {
     /// Seed: hold a separating edge axis to the face preference too.
     #[cfg(test)]
     pub(crate) handicap_separating: bool,
+    /// Bounds a sweep evaluated, region by region for a mesh.
+    #[cfg(test)]
+    pub(crate) region_visits: u64,
+    /// Seed: a mesh sweep visits every region of the cluster, reachable or not.
+    #[cfg(test)]
+    pub(crate) unbounded_regions_seed: bool,
     clip: Vec<V>,
     buffer: Vec<V>,
     points: Vec<Witness>,
     cluster: Vec<Witness>,
 }
-pub(crate) fn patch(a: &Part, b: &Part, last: V, s: &mut GeoScratch) -> Patch {
+pub(crate) fn contact(a: &Part, b: &Part, last: V, slop: f32, s: &mut GeoScratch) -> Patch {
     let cap = 32;
     #[cfg(test)]
     let cap = s.iteration_limit.unwrap_or(cap);
     match (&a.0.kind, &b.0.kind) {
         (Kind::Empty, _) | (_, Kind::Empty) | (Kind::Mesh(_), Kind::Mesh(_)) => Patch::default(),
-        (Kind::Mesh(m), _) => mesh::contact(a.0, m, a.1, b.0, s),
-        (_, Kind::Mesh(m)) => mesh::contact(b.0, m, b.1, a.0, s).flip(),
+        (Kind::Mesh(m), _) => mesh::contact(a.0, m, a.1, b.0, (last, slop), s),
+        (_, Kind::Mesh(m)) => mesh::contact(b.0, m, b.1, a.0, (-last, slop), s).flip(),
         (Kind::Round { .. }, Kind::Round { .. }) => rounded::pair(a.0, b.0, last),
         (Kind::Round { .. }, _) => rounded::against(a.0, b.0, cap),
         (_, Kind::Round { .. }) => rounded::against(b.0, a.0, cap).flip(),
         _ => poly::sat(a.0, b.0, s),
+    }
+}
+
+pub(crate) fn sweep_patch(a: &Part, b: &Part, (last, slop): (V, f32), s: &mut GeoScratch) -> Patch {
+    contact(a, b, last, slop, s)
+}
+
+/// For a pair with a mesh cluster, calls `f(n, sigma)` for each region of the
+/// cluster the other shape can reach after `travel` more of relative motion,
+/// `n` from `a` toward `b`; returns whether the pair has a mesh.
+pub(crate) fn sweep_regions(
+    a: &Part,
+    b: &Part,
+    (travel, last, slop): (f32, V, f32),
+    #[cfg(test)] unbounded: bool,
+    mut f: impl FnMut(V, f32),
+) -> bool {
+    let reach = |other: &Geometry| {
+        #[cfg(test)]
+        if unbounded {
+            return f32::INFINITY;
+        }
+        other.reach(other.centre) + travel
+    };
+    match (&a.0.kind, &b.0.kind) {
+        (Kind::Mesh(_), Kind::Mesh(_)) => false,
+        (Kind::Mesh(m), _) => {
+            m.regions(a.0, a.1, b.0, (reach(b.0), last, slop), f);
+            true
+        }
+        (_, Kind::Mesh(m)) => {
+            let reach = reach(a.0);
+            m.regions(b.0, b.1, a.0, (reach, -last, slop), |n, sigma| f(-n, sigma));
+            true
+        }
+        _ => false,
     }
 }

@@ -36,6 +36,11 @@ pub fn rebuilt_equals(w: &World) -> bool {
 }
 #[derive(Default)]
 pub(crate) struct Buffers {
+    #[cfg(test)]
+    pub(super) cold_visits: usize,
+    /// Seed: walk every candidate of a cold rebuild but keep only the first.
+    #[cfg(test)]
+    pub(super) cold_walk_seed: bool,
     frontier: Vec<u32>,
     newly: Vec<u32>,
     required: Vec<u32>,
@@ -67,6 +72,8 @@ impl Buffers {
         self.retry_since = None;
     }
 }
+/// The portable scratch charge of one scheduled sweep.
+const SWEEP_STRIDE: u64 = 64;
 pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     check_subnormals()?;
     if !w.capability::<Physics2D>().initialised && !Physics2D::initialised(w) {
@@ -74,6 +81,10 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     }
     let mut state = std::mem::take(&mut w.capability_mut::<Physics2D>().state);
     let prior = state.0.since.or(state.1.retry_since);
+    #[cfg(test)]
+    {
+        state.1.cold_visits = 0;
+    }
     state.1.extra.clear();
     let result = loop {
         if let Some(result) = attempt(w, &mut state).transpose() {
@@ -240,7 +251,18 @@ fn attempt(
     b.frontier.extend_from_slice(&d.movers);
     scratch.clear();
     if cold.pending != 0 {
-        b.frontier.extend(d.ids());
+        // Visits are counted where the cold candidates are enumerated.
+        #[cfg(test)]
+        let ids: Vec<u32> = {
+            let all: Vec<u32> = d.ids().collect();
+            b.cold_visits += all.len();
+            all.into_iter()
+                .take(if b.cold_walk_seed { 1 } else { usize::MAX })
+                .collect()
+        };
+        #[cfg(not(test))]
+        let ids = d.ids();
+        b.frontier.extend(ids);
     }
     let epoch = b.epoch;
     let marked = |stamps: &[u32], id: u32| stamps.get(id as usize) == Some(&epoch);
@@ -311,6 +333,10 @@ fn attempt(
         }
     }
     let slot = |i: u32| b.slot[i as usize];
+    // Every scheduled sweep is charged against the scratch limit before it is
+    // appended, on top of the pairs and bodies already admitted.
+    let admitted = l.scratch_bytes(0, b.tested.len() as u64, 128)?;
+    let admitted = l.scratch_bytes(admitted, scratch.bodies.len() as u64, 256)?;
     let mut next = None;
     let mut quota = l.rebuild_keys_per_tick;
     let soft = SoftCoeffs::compute(h, c.contact_hertz, c.contact_damping_ratio);
@@ -344,6 +370,14 @@ fn attempt(
                         quota -= 1;
                     }
                 }
+                let swept = a.body.rigid.ccd_mode == 1 || b.body.rigid.ccd_mode == 1;
+                let restitution =
+                    || combine_restitution(a.material.restitution, b.material.restitution);
+                let ids = || [pair.low, pair.high].map(|k| slot(k.index));
+                if swept && active && mechanical {
+                    l.scratch_bytes(admitted, scratch.ccd.sweeps.len() as u64 + 1, SWEEP_STRIDE)?;
+                    scratch.ccd.sweeps.push((k, ids(), restitution()));
+                }
                 let old = meta_at(&k);
                 let p = patch(
                     &a.placed.part(i),
@@ -358,14 +392,8 @@ fn attempt(
                 {
                     continue;
                 }
-                let ids = [pair.low, pair.high].map(|k| slot(k.index));
+                let ids = ids();
                 let mu = check_finite(combine_friction(a.material.friction, b.material.friction))?;
-                let restitution =
-                    combine_restitution(a.material.restitution, b.material.restitution);
-                let swept = a.body.rigid.ccd_mode == 1 || b.body.rigid.ccd_mode == 1;
-                if swept && active {
-                    scratch.ccd.sweeps.push((k, ids, restitution));
-                }
                 if swept && gap > 0. {
                     continue;
                 }
@@ -386,7 +414,7 @@ fn attempt(
                     locator: scratch.maps.len(),
                     n: p.n,
                     mu,
-                    restitution,
+                    restitution: restitution(),
                     coeff: Some(soft),
                     swept,
                     count: p.count,
@@ -489,8 +517,8 @@ fn attempt(
     drop((metas, impulses));
     let rows = scratch.rows.iter().map(Row::width).sum();
     capacity("constraint rows", rows, l.max_constraint_rows)?;
-    let bytes = l.scratch_bytes(0, b.tested.len() as u64, 128)?;
-    let bytes = l.scratch_bytes(bytes, scratch.bodies.len() as u64, 256)?;
+    let sweeps = scratch.ccd.sweeps.len() as u64;
+    let bytes = l.scratch_bytes(admitted, sweeps, SWEEP_STRIDE)?;
     l.scratch_bytes(bytes, rows, 192)?;
     scratch.solve(w, d)?;
     let n = b.extra.len();

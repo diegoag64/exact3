@@ -1,0 +1,9 @@
+check = "cargo test --release --manifest-path game/physics/3d/Cargo.toml --lib cold_rebuild_visits_follow_quota -- --ignored --nocapture"
+
+gate = false
+
+awaited = { reason = "The quota-one rebuild visits all 16 or 128 colliders on every sampled tick.", until = "The pending ticks visit at most two colliders at both sizes.", diagnostic = "quota 1 and zero wakes visited 128 colliders" }
+
+paths = ["game/physics"]
+
+reason = "The cold rebuild work law counts actual collider visits at two sizes eightfold apart."

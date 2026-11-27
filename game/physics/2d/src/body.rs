@@ -14,6 +14,7 @@ pub(crate) struct Body {
     pub rot: V,
     pub v: V,
     pub spin: f32,
+    pub prescribed_linear: V,
     pub wake: bool,
     pub radius: f32,
 }
@@ -70,7 +71,8 @@ impl Body {
         if let Some(t) = b.target {
             let q = canonical_quat(t.rotation * pose.rotation.inverse())?;
             b.spin = 2. * atan2(q.z, q.w) / dt;
-            b.v = (xy(t.translation) - xy(pose.translation)) / dt;
+            b.prescribed_linear = (xy(t.translation) - xy(pose.translation)) / dt;
+            b.v = b.prescribed_linear + tangent_2d(b.p - xy(pose.translation)) * b.spin;
         }
         Ok(b)
     }
@@ -88,7 +90,17 @@ impl Body {
             || self.target.is_some()
     }
     pub fn moving_prescription(&self) -> bool {
-        self.target.is_some() && (self.v != V::ZERO || self.spin != 0.)
+        self.target.is_some() && (self.prescribed_linear != V::ZERO || self.spin != 0.)
+    }
+    pub fn sweep_motion(&self, radius: f32) -> (V, f32) {
+        if self.target.is_some() {
+            (
+                self.prescribed_linear,
+                radius + vec2(self.mass.local_centre).length(),
+            )
+        } else {
+            (self.v, radius)
+        }
     }
     pub fn accelerate(&mut self, g: V, h: f32) {
         if self.dynamic() {
@@ -110,9 +122,11 @@ impl Body {
             let delta = rotation_about_axis(Vec3::Z, self.spin * h);
             self.pose.rotation = canonical_quat((delta * self.pose.rotation).normalize())?;
             self.rot = basis(self.pose.rotation);
-            if self.target.is_some() {
-                self.p = origin + self.v * h + rotate(self.rot, vec2(self.mass.local_centre));
-            }
+        }
+        if self.target.is_some() {
+            let offset = rotate(self.rot, vec2(self.mass.local_centre));
+            self.p = (origin + self.prescribed_linear * h) + offset;
+            self.v = self.prescribed_linear + tangent_2d(offset) * self.spin;
         }
         let p = self.origin();
         self.pose.translation.x = norm_zero(p.x);

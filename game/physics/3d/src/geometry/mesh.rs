@@ -16,6 +16,8 @@ pub struct TriMesh3D {
     neighbors: Vec<[u32; 3]>,
     incident: Vec<Vec<u32>>,
     pub(super) clusters: Vec<u32>,
+    representatives: Vec<u32>,
+    plane_eps: f32,
     nodes: Vec<Node>,
     pub(super) lo: V,
     pub(super) hi: V,
@@ -82,6 +84,8 @@ impl TriMesh3D {
             neighbors,
             incident,
             clusters: Vec::new(),
+            representatives: Vec::new(),
+            plane_eps: eps,
             nodes: Vec::new(),
             lo: bb.min,
             hi: bb.max,
@@ -116,11 +120,19 @@ impl TriMesh3D {
                 j += 1;
             }
             mesh.clusters.push(mesh.nodes.len() as u32);
+            mesh.representatives.push(i as u32);
             mesh.build(&mut group);
         }
         Ok(mesh)
     }
-    pub(super) fn intersects(&self, g: &Geometry, cluster: usize, other: Aabb, slop: f32) -> bool {
+    fn plane(&self, cluster: usize) -> (V, V) {
+        let i = self.representatives[cluster] as usize;
+        (
+            self.vertices[self.triangles[i][0] as usize],
+            self.normals[i],
+        )
+    }
+    fn bounds(&self, g: &Geometry, cluster: usize, slop: f32) -> Aabb {
         let node = &self.nodes[self.clusters[cluster] as usize];
         let half = (node.hi - node.lo) * 0.5;
         let centre = g.vertex((node.hi + node.lo) * 0.5);
@@ -130,7 +142,95 @@ impl TriMesh3D {
             min: centre - d,
             max: centre + d,
         }
-        .intersects(&other)
+    }
+    pub(super) fn intersects(&self, g: &Geometry, cluster: usize, other: Aabb, slop: f32) -> bool {
+        self.bounds(g, cluster, slop).intersects(&other)
+    }
+    /// Calls `f(n, sigma)` once for each front triangle of a cluster within
+    /// `reach` of the other shape's centre: a separating axis `n`, from the mesh
+    /// toward the other shape, and the gap along it. Each region is certified
+    /// on its own, so one triangle's plane never stands for another's.
+    pub(super) fn regions(
+        &self,
+        g: &Geometry,
+        cluster: usize,
+        other: &Geometry,
+        (reach, last, slop): (f32, V, f32),
+        mut f: impl FnMut(V, f32),
+    ) {
+        let mut at = self.clusters[cluster] as usize;
+        let end = self.nodes[at].end as usize;
+        let local = g.inverse_rotate(other.centre - g.centre);
+        let query = bounds(&[local], reach);
+        while at < end {
+            let node = &self.nodes[at];
+            if !query.intersects(&Aabb {
+                min: node.lo,
+                max: node.hi,
+            }) {
+                at = node.end as usize;
+                continue;
+            }
+            at += 1;
+            if node.triangle == END {
+                continue;
+            }
+            let i = node.triangle as usize;
+            let tri = self.triangles[i].map(|v| g.vertex(self.vertices[v as usize]));
+            let n = g.vector(self.normals[i]);
+            let height = (other.interior() - tri[0]).dot(n);
+            if height < 0. && (height < -slop || last.dot(n) <= 0.) {
+                continue;
+            }
+            let mut best = (n, f32::NEG_INFINITY);
+            let mut axis = |dir: V| {
+                let dir = dir.normalize_or_zero();
+                if dir == V::ZERO {
+                    return;
+                }
+                let top = tri
+                    .iter()
+                    .map(|p| p.dot(dir))
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let gap = other.lowest(dir) - top;
+                if gap > best.1 {
+                    best = (dir, gap);
+                }
+            };
+            axis(n);
+            for j in 0..3 {
+                let edge = [tri[j], tri[(j + 1) % 3]];
+                axis((edge[1] - edge[0]).cross(n));
+                if let Kind::Round { .. } = other.kind {
+                    let (seg, _) = rounded::core(other);
+                    let (p, q) = rounded::segments(seg, edge);
+                    axis(p - q);
+                    for c in seg {
+                        let q = rounded::closest(c, edge);
+                        axis(c - q);
+                    }
+                } else {
+                    for k in 0..3 {
+                        axis((edge[1] - edge[0]).cross(other.axes[k]));
+                        axis(other.axes[k]);
+                    }
+                    for e in other.edges() {
+                        let d = other.point(e[1]) - other.point(e[0]);
+                        axis((edge[1] - edge[0]).cross(d));
+                    }
+                }
+            }
+            if let Kind::Round { .. } = other.kind {
+                let (seg, _) = rounded::core(other);
+                for c in seg {
+                    let (q, feature) = region(tri, n, c);
+                    if feature == 6 {
+                        axis(c - q);
+                    }
+                }
+            }
+            f(best.0, best.1);
+        }
     }
     fn build(&mut self, ids: &mut [u32]) {
         let tri = |i: u32| self.triangles[i as usize].map(|v| self.vertices[v as usize]);
@@ -219,21 +319,18 @@ pub(super) fn contact(
     m: &TriMesh3D,
     cluster: usize,
     other: &Geometry,
+    (last, slop): (V, f32),
     s: &mut GeoScratch,
 ) -> Patch {
     let mut at = m.clusters[cluster] as usize;
     let end = m.nodes[at].end as usize;
-    let mut leaf = at;
-    while m.nodes[leaf].triangle == END {
-        leaf += 1
-    }
-    let first = m.nodes[leaf].triangle as usize;
-    let normal = m.normals[first];
+    let (origin, normal) = m.plane(cluster);
     let n = g.vector(normal);
-    let origin = m.vertices[m.triangles[first][0] as usize];
     let local = g.inverse_rotate(other.centre - g.centre);
     let height = (local - origin).dot(normal);
-    if height < 0. {
+    // Sidedness is read at a point inside the shape, wherever its origin is.
+    let inside = (g.inverse_rotate(other.interior() - g.centre) - origin).dot(normal);
+    if inside < 0. && (inside < -slop || last.dot(n) <= 0.) {
         return Patch::default();
     }
     // Project the enclosing sphere onto the cluster plane before traversing its tree.
