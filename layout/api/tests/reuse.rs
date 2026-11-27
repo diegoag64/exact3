@@ -45,6 +45,7 @@ fn removing_dependencies_and_reparenting_updates_only_the_ancestor_counts() {
     let calc = tree.calc.insert(CalcExpression {
         px: 4.,
         fraction: 0.5,
+        ..Default::default()
     });
     let style = BoxStyle {
         size: [LengthValue::Percent(0.2), LengthValue::Calc(calc)],

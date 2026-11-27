@@ -2,7 +2,7 @@
 use crate::{
     shaper::{FeatureSetId, FontId, Lang},
     types::*,
-    AspectRatio,
+    AspectRatio, AuthoredPercentage,
 };
 use exact_layout_unit::*;
 
@@ -47,6 +47,7 @@ pub enum LengthValue {
     Auto,
     Px(f32),
     Percent(f32),
+    AuthoredPercent(AuthoredPercentage),
     Calc(CalcId),
 }
 impl LengthValue {
@@ -54,8 +55,12 @@ impl LengthValue {
         match self {
             Self::Auto => false,
             Self::Px(n) | Self::Percent(n) => n.is_nan(),
+            Self::AuthoredPercent(_) => false,
             Self::Calc(id) => calc.get(id).has_nan(),
         }
+    }
+    pub fn is_percentage(self) -> bool {
+        matches!(self, Self::Percent(_) | Self::AuthoredPercent(_))
     }
 }
 
@@ -75,12 +80,13 @@ pub fn resolve_length(
             let Some(basis) = basis else { return Ok(None) };
             percent_px(basis, p)
         }
+        LengthValue::AuthoredPercent(p) => return Ok(basis.map(|basis| p.against(basis))),
         LengthValue::Calc(id) => {
             let expr = calc.get(id);
             if expr.has_nan() {
                 return Err(UnitDiagnostic::NanInput);
             }
-            let basis = if expr.fraction == 0. {
+            let basis = if !expr.reads_basis() {
                 LayoutUnit::ZERO
             } else {
                 let Some(basis) = basis else { return Ok(None) };
@@ -118,14 +124,25 @@ pub enum VerticalAlign {
     Length(LengthValue),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A `calc()` length: pixels, a programmatic binary fraction of the basis
+/// and an authored decimal percentage of it, summed against the typed basis
+/// and rounded once.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CalcExpression {
     pub px: f64,
     pub fraction: f64,
+    pub percent: AuthoredPercentage,
 }
 impl CalcExpression {
+    /// Pixels. Scaling by 64 is exact, so a sum without a percentage term
+    /// equals `px + fraction * basis`.
     fn at(self, basis: LayoutUnit) -> f64 {
-        self.px + self.fraction * basis.to_f64()
+        let raw =
+            self.px * 64. + self.fraction * f64::from(basis.raw()) + self.percent.raw_units(basis);
+        raw / 64.
+    }
+    pub fn reads_basis(&self) -> bool {
+        self.fraction != 0. || !self.percent.is_zero()
     }
     fn has_nan(self) -> bool {
         self.px.is_nan() || self.fraction.is_nan()
@@ -229,8 +246,6 @@ pub struct GridItemStyle {
     pub placement: [[GridLine; 2]; 2],
     pub justify_self: GridAlignment,
     pub align_self: GridAlignment,
-    /// Preserves the intrinsic dimensions of replaced items.
-    pub replaced: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoxStyle {
@@ -249,6 +264,8 @@ pub struct BoxStyle {
     pub float: FloatSide,
     pub clear: ClearSide,
     pub overflow: [Overflow; 2],
+    /// Physical gutter thickness posted by the host. Overlay bars reserve zero.
+    pub scrollbar_gutter: LayoutSides,
     pub flex_direction: FlexDirection,
     pub flex_wrap: FlexWrap,
     pub flex_grow: f32,
@@ -285,6 +302,7 @@ impl Default for BoxStyle {
             float: FloatSide::None,
             clear: ClearSide::None,
             overflow: [Overflow::Visible; 2],
+            scrollbar_gutter: LayoutSides::default(),
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::Nowrap,
             flex_grow: 0.,
@@ -310,8 +328,8 @@ impl BoxStyle {
         let mut read = |axis: usize, length: LengthValue| {
             deps.nan_lengths += u64::from(length.has_nan(calc));
             match length {
-                LengthValue::Percent(_) => deps.percentage[axis] += 1,
-                LengthValue::Calc(id) if calc.get(id).fraction != 0. => deps.calc[axis] += 1,
+                value if value.is_percentage() => deps.percentage[axis] += 1,
+                LengthValue::Calc(id) if calc.get(id).reads_basis() => deps.calc[axis] += 1,
                 _ => (),
             }
         };
@@ -411,6 +429,7 @@ pub trait LayoutTree {
     fn children(&self, node: NodeKey) -> &[NodeKey];
     fn parent(&self, node: NodeKey) -> Option<NodeKey>;
     fn style(&self, node: NodeKey) -> &BoxStyle;
+    fn has_measured_leaf(&self, node: NodeKey) -> bool;
     fn text_style(&self, node: NodeKey) -> &TextStyle;
     fn text(&self, node: NodeKey) -> &str;
     fn epoch(&self, node: NodeKey) -> Epoch;
@@ -477,10 +496,11 @@ impl SimpleTree {
             next = n.parent;
         }
     }
-    pub fn insert(&mut self, parent: Option<NodeKey>, style: BoxStyle) -> NodeKey {
+    pub fn insert(&mut self, parent: Option<NodeKey>, mut style: BoxStyle) -> NodeKey {
         if let Some(p) = parent {
             self.node(p);
         }
+        style.overflow = Overflow::computed_pair(style.overflow);
         let deps = style.dependencies(&self.calc);
         let n = TreeNode {
             parent,
@@ -509,7 +529,8 @@ impl SimpleTree {
         }
         key
     }
-    pub fn set_style(&mut self, k: NodeKey, style: BoxStyle) {
+    pub fn set_style(&mut self, k: NodeKey, mut style: BoxStyle) {
+        style.overflow = Overflow::computed_pair(style.overflow);
         let old = self.style(k).dependencies(&self.calc);
         let new = style.dependencies(&self.calc);
         self.node_mut(k).style = style;
@@ -582,6 +603,13 @@ impl SimpleTree {
     }
 }
 impl LayoutTree for SimpleTree {
+    /// Table membership, not source availability: a leaf awaiting a post
+    /// for its current font is still a leaf, and its frame refuses.
+    fn has_measured_leaf(&self, node: NodeKey) -> bool {
+        self.leaves
+            .as_ref()
+            .is_some_and(|table| table.get(node).is_some())
+    }
     fn children(&self, k: NodeKey) -> &[NodeKey] {
         &self.node(k).children
     }
@@ -617,13 +645,32 @@ mod tests {
         let mut calc = CalcTable::default();
         let pure = calc.insert(CalcExpression {
             px: -0.02,
-            fraction: 0.,
+            ..Default::default()
         });
         let mixed = calc.insert(CalcExpression {
             px: 0.02,
             fraction: 0.5,
+            ..Default::default()
         });
+        let percent = |s: &str| s.parse::<AuthoredPercentage>().unwrap();
+        let decimal = calc.insert(CalcExpression {
+            percent: percent("29"),
+            ..Default::default()
+        });
+        let decimal_sum = calc.insert(CalcExpression {
+            px: 0.,
+            percent: percent("19").checked_add(percent("10.0")).unwrap(),
+            ..Default::default()
+        });
+        let decimal_difference = calc.insert(CalcExpression {
+            px: -1.,
+            percent: percent("30").checked_add(percent("1").negated()).unwrap(),
+            ..Default::default()
+        });
+        let hundred = Some(LayoutUnit::from_raw(6400));
         let basis = Some(LayoutUnit::from_raw(3));
+        let large_basis = Some(LayoutUnit::from_raw(30720));
+        let authored = |s: &str| LengthValue::AuthoredPercent(s.parse().unwrap());
         for (value, basis, raw) in [
             (LengthValue::Auto, basis, None),
             (LengthValue::Px(0.02), None, Some(1)),
@@ -631,9 +678,22 @@ mod tests {
             (LengthValue::Percent(0.5), None, None),
             (LengthValue::Percent(0.5), basis, Some(1)),
             (LengthValue::Percent(-0.5), basis, Some(-1)),
+            (authored("45"), large_basis, Some(13824)),
+            (authored("-2.5e1"), basis, Some(0)),
+            (authored("-25.00"), large_basis, Some(-7680)),
+            (authored("45"), None, None),
+            (authored("8e80"), large_basis, Some(i32::MAX)),
+            (authored("8e-80"), large_basis, Some(0)),
             (LengthValue::Calc(pure), None, Some(-1)),
             (LengthValue::Calc(mixed), None, None),
             (LengthValue::Calc(mixed), basis, Some(2)),
+            (authored("29"), hundred, Some(1856)),
+            (LengthValue::Calc(decimal), hundred, Some(1856)),
+            (LengthValue::Calc(decimal_sum), hundred, Some(1856)),
+            (LengthValue::Calc(decimal_difference), hundred, Some(1792)),
+            (authored("-29"), hundred, Some(-1856)),
+            (LengthValue::Calc(decimal), Some(LayoutUnit::ZERO), Some(0)),
+            (LengthValue::Calc(decimal), None, None),
         ] {
             assert_eq!(
                 resolve_length(value, basis, &calc)
@@ -646,8 +706,8 @@ mod tests {
             LengthValue::Px(f32::NAN),
             LengthValue::Percent(f32::NAN),
             LengthValue::Calc(calc.insert(CalcExpression {
-                px: 0.,
                 fraction: f64::NAN,
+                ..Default::default()
             })),
         ] {
             assert_eq!(

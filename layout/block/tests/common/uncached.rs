@@ -30,10 +30,21 @@ pub fn question(
     tree: &SimpleTree,
     arena: &FragmentArena,
     registry: &SolverRegistry,
+    q: Question,
+) -> FrameAnswer {
+    ask(tree, arena, registry, q, true)
+}
+
+fn ask(
+    tree: &SimpleTree,
+    arena: &FragmentArena,
+    registry: &SolverRegistry,
     mut q: Question,
+    root: bool,
 ) -> FrameAnswer {
     let key = match &mut q.kind {
         QuestionKind::Measure(sp) | QuestionKind::Layout(sp) => {
+            sp.layout_root = root;
             let id = arena.intern_space(sp, tree.deps(q.node));
             *sp = arena.space(id);
             Some((id, tree.epoch(q.node)))
@@ -68,7 +79,7 @@ pub fn question(
             FrameStep::Refuse(error) => panic!("uncached solver refused the layout: {error:?}"),
             FrameStep::Ask(q) => {
                 release(child.take());
-                child = Some(question(tree, arena, registry, q));
+                child = Some(ask(tree, arena, registry, q, false));
             }
             FrameStep::Shape(inputs) => {
                 shaping = inputs

@@ -53,9 +53,7 @@ pub(crate) fn separate(s: &BoxStyle) -> bool {
                 | Display::Table
                 | Display::TableCell
         )
-        || s.overflow
-            .iter()
-            .any(|v| !matches!(v, Overflow::Visible | Overflow::Clip))
+        || s.is_scroll_container()
 }
 pub(crate) fn solver(s: &BoxStyle) -> Solver {
     match s.display {
@@ -118,25 +116,25 @@ impl Metrics {
     ) -> Result<Self, UnitDiagnostic> {
         let ratio = AspectRatio::preferred(s.aspect_ratio)?;
         let padding = sides(s.padding, sp.percent_basis[0], calc)?;
-        let start = point(padding.left + s.border.left, padding.top + s.border.top);
+        let border = s.padding_edge_inset();
+        let start = point(padding.left + border.left, padding.top + border.top);
         let edges = [
-            start.x + padding.right + s.border.right,
-            start.y + padding.bottom + s.border.bottom,
+            start.x + padding.right + border.right,
+            start.y + padding.bottom + border.bottom,
         ];
         let border_box = |v, axis: usize| {
-            Ok(
-                resolve_length(v, sp.percent_basis[axis], calc)?.map(|v| match s.box_sizing {
-                    BoxSizing::BorderBox => v.max(edges[axis]),
-                    BoxSizing::ContentBox => v.max(Z) + edges[axis],
-                }),
-            )
+            Ok(resolve_length(v, sp.percent_basis[axis], calc)?
+                .map(|v| s.specified_border_size(v, axis, edges[axis])))
         };
         let mut min = [Z; 2];
         let mut max = [U::MAX; 2];
         let mut size = [None; 2];
         for a in 0..2 {
-            min[a] = border_box(s.min_size[a], a)?.unwrap_or(edges[a]);
-            max[a] = border_box(s.max_size[a], a)?.unwrap_or(U::MAX);
+            min[a] = edges[a];
+            if !sp.ignore_own_bounds[a] {
+                min[a] = border_box(s.min_size[a], a)?.unwrap_or(edges[a]);
+                max[a] = border_box(s.max_size[a], a)?.unwrap_or(U::MAX);
+            }
             size[a] = if let Some((fixed, _)) = sp.fixed[a] {
                 Some(fixed)
             } else if sp.ignore_own_size[a] {
@@ -147,19 +145,13 @@ impl Metrics {
         }
         let raw = |value: U, to: usize, ratio: AspectRatio| {
             let e = if s.box_sizing == BoxSizing::ContentBox {
-                edges
+                [0, 1].map(|a| edges[a] - s.gutter_extent(a))
             } else {
                 [Z; 2]
             };
             ratio.transfer(value - e[1 - to], to == 0) + e[to]
         };
-        let content_min = |a: usize| {
-            s.min_size[a] == LengthValue::Auto
-                && !s
-                    .overflow
-                    .iter()
-                    .any(|v| !matches!(v, Overflow::Visible | Overflow::Clip))
-        };
+        let content_min = |a: usize| s.min_size[a] == LengthValue::Auto && !s.is_scroll_container();
         let mut definite = [0, 1].map(|a| size[a].is_some() && sp.fixed[a].is_none_or(|p| p.1 .0));
         let mut grows = [false; 2];
         if let (None, Some(h), Some(r), false) = (size[0], size[1], ratio, sp.ignore_own_size[0]) {
@@ -170,10 +162,10 @@ impl Metrics {
         if let (None, None, Some(r)) = (size[0], size[1], ratio) {
             // Transferred limits (css-sizing-4 §5.3): the block axis's limits,
             // through the ratio, bound a width that the ratio turns into height.
-            if s.min_size[1] != LengthValue::Auto {
+            if !sp.ignore_own_bounds[0] && s.min_size[1] != LengthValue::Auto {
                 min[0] = min[0].max(raw(min[1], 0, r).min(max[0]));
             }
-            if max[1] != U::MAX {
+            if !sp.ignore_own_bounds[0] && max[1] != U::MAX {
                 max[0] = max[0].min(raw(max[1], 0, r).max(min[0]));
             }
         }

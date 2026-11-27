@@ -59,6 +59,7 @@ struct Case {
     relative_pair: Option<(u32, u32)>,
     root_margins: bool,
     kernel_publication: bool,
+    scroll_sizes: bool,
     flex_root_in_viewport: bool,
 }
 fn definite(w: f32, h: f32) -> [Available; 2] {
@@ -77,6 +78,7 @@ impl Default for Case {
             relative_pair: None,
             root_margins: false,
             kernel_publication: false,
+            scroll_sizes: false,
             flex_root_in_viewport: false,
         }
     }
@@ -331,6 +333,23 @@ fn overflow_axes_are_computed_together() {
     ];
     for (css, expected) in cases {
         let style = style::compute(css, None, &mut exact_layout::CalcTable::default()).unwrap();
+        assert_eq!(style.style.overflow, expected, "{css}");
+    }
+}
+
+#[test]
+fn a_scroll_view_default_belongs_to_physical_overflow_y() {
+    use exact_layout::Overflow::{Auto, Visible};
+    let cases = [
+        ("writing-mode:vertical-rl;overflow-y:visible", [Visible; 2]),
+        ("writing-mode:vertical-rl", [Auto; 2]),
+        ("writing-mode:vertical-rl;overflow-x:visible", [Auto; 2]),
+        ("overflow-y:visible", [Visible; 2]),
+        ("", [Auto; 2]),
+    ];
+    for (css, expected) in cases {
+        let table = &mut exact_layout::CalcTable::default();
+        let style = style::compute_for_node(css, None, table, true).unwrap();
         assert_eq!(style.style.overflow, expected, "{css}");
     }
 }

@@ -1,0 +1,213 @@
+//! Sizing and placement of an absolutely positioned box within the padding
+//! box of its containing block (CSS Position 3 §4). Block and flex step it;
+//! it is solver support, not part of the layout interface.
+use exact_layout::*;
+
+type U = LayoutUnit;
+const Z: U = U::ZERO;
+const SIDES: [[usize; 2]; 2] = [[3, 1], [0, 2]];
+
+enum Stage {
+    Start,
+    Shrink,
+    Place,
+}
+
+pub struct PositionedBox {
+    entry: OutOfFlow,
+    solver: Solver,
+    space: ConstraintSpace,
+    insets: [Option<U>; 4],
+    margin: LayoutSides,
+    containing: PositioningContainer,
+    inline: usize,
+    stage: Stage,
+}
+
+pub enum PositionedStep {
+    Ask(Question),
+    Place(FragmentId, LayoutPoint),
+}
+
+impl PositionedBox {
+    pub fn new(
+        entry: OutOfFlow,
+        solver: Solver,
+        containing: PositioningContainer,
+        env: EnvRevision,
+        tree: &dyn LayoutTree,
+    ) -> Result<Self, UnitDiagnostic> {
+        let containing = entry.containing_block.unwrap_or(containing);
+        let rect = containing.padding_box;
+        let bounds = [rect.width, rect.height];
+        let s = tree.style(entry.node);
+        let inline = usize::from(s.writing.mode != WritingMode::HorizontalTb);
+        let basis = [bounds[inline], bounds[1 - inline]];
+        let calc = tree.calc_table();
+        let insets = resolve_lengths(
+            s.inset,
+            [
+                Some(rect.height),
+                Some(rect.width),
+                Some(rect.height),
+                Some(rect.width),
+            ],
+            calc,
+        )?;
+        let margin = physical_sides(
+            resolve_lengths(s.margin, [Some(basis[0]); 4], calc)?.map(Option::unwrap_or_default),
+        );
+        let mut space = ConstraintSpace {
+            available: basis.map(Available::Definite),
+            percent_basis: basis.map(Some),
+            new_formatting_context: true,
+            env,
+            writing: s.writing,
+            ..Default::default()
+        };
+        let m = [margin.top, margin.right, margin.bottom, margin.left];
+        for axis in 0..2 {
+            let physical = axis ^ inline;
+            let [lo, hi] = SIDES[physical];
+            if let (LengthValue::Auto, Some(start), Some(end)) =
+                (s.size[axis], insets[lo], insets[hi])
+            {
+                let fill = (bounds[physical] - start - end - m[lo] - m[hi]).max(Z);
+                space.available[axis] = Available::Definite(fill);
+                // A replaced box's automatic size is its natural size; only a
+                // non-replaced box stretches between the insets (CSS Position 3 §5.1).
+                if axis == 1 && !s.leaf_sizing.is_replaced() {
+                    let padding = resolve_lengths(s.padding, [Some(basis[0]); 4], calc)?;
+                    let b = s.padding_edge_inset();
+                    let border = [b.top, b.right, b.bottom, b.left];
+                    let edges = padding[lo].unwrap_or_default()
+                        + padding[hi].unwrap_or_default()
+                        + border[lo]
+                        + border[hi];
+                    let limit = |length| {
+                        resolve_length(length, Some(basis[axis]), calc).map(|limit| {
+                            limit.map(|length| s.specified_border_size(length, axis, edges))
+                        })
+                    };
+                    let min = limit(s.min_size[axis])?.unwrap_or(edges);
+                    let max = limit(s.max_size[axis])?.unwrap_or(U::MAX);
+                    space.fixed[axis] = Some((fill.min(max).max(min), Definite(true)));
+                }
+            }
+        }
+        Ok(Self {
+            entry,
+            solver,
+            space,
+            insets,
+            margin,
+            containing,
+            inline,
+            stage: Stage::Start,
+        })
+    }
+
+    fn offset(&self, axis: usize, extent: U, style: &BoxStyle) -> U {
+        let r = self.containing.padding_box;
+        let m = self.margin;
+        let (origin, bound, ms, me) = if axis == 0 {
+            (r.x, r.width, m.left, m.right)
+        } else {
+            (r.y, r.height, m.top, m.bottom)
+        };
+        let [start, end] = SIDES[axis];
+        match (self.insets[start], self.insets[end]) {
+            (Some(lo), Some(hi)) => {
+                let spare = bound - lo - hi - extent - ms - me;
+                let reverse = self.containing.writing.reversed_physical_axes()[axis];
+                let block =
+                    axis == usize::from(self.containing.writing.mode == WritingMode::HorizontalTb);
+                let shift = match (style.margin[start], style.margin[end]) {
+                    (LengthValue::Auto, LengthValue::Auto) if block || spare >= Z => {
+                        U::from_raw(spare.raw() / 2)
+                    }
+                    (LengthValue::Auto, LengthValue::Auto) if !reverse => Z,
+                    (LengthValue::Auto, _) => spare,
+                    (_, LengthValue::Auto) => Z,
+                    _ if reverse => spare,
+                    _ => Z,
+                };
+                origin + lo + ms + shift
+            }
+            (Some(lo), None) => origin + lo + ms,
+            (None, Some(hi)) => origin + bound - hi - extent - me,
+            (None, None) => self.entry.static_offset(axis, extent, m),
+        }
+    }
+
+    pub fn step(&mut self, ctx: &StepContext<'_>) -> PositionedStep {
+        let node = self.entry.node;
+        let style = ctx.tree.style(node);
+        let [lo, hi] = SIDES[self.inline];
+        let question = match self.stage {
+            Stage::Start
+                if style.size[0] == LengthValue::Auto
+                    && (self.insets[lo].is_none() || self.insets[hi].is_none()) =>
+            {
+                self.stage = Stage::Shrink;
+                QuestionKind::Intrinsic(IntrinsicInput {
+                    writing: self.space.writing,
+                    epoch: ctx.tree.epoch(node),
+                    env: self.space.env,
+                    percent_basis: self.space.normalize(ctx.tree.deps(node)).percent_basis,
+                    definite_block: self.space.fixed[1].filter(|v| v.1 .0).map(|v| v.0),
+                    ..Default::default()
+                })
+            }
+            Stage::Shrink => {
+                let FrameAnswer::Intrinsic(v) = ctx.child.unwrap().unwrap() else {
+                    unreachable!("positioned intrinsic question returns inline sizes")
+                };
+                let r = self.containing.padding_box;
+                let origin = [r.x, r.y][self.inline];
+                let bound = [r.width, r.height][self.inline];
+                let m = self.margin;
+                let margins = [m.left + m.right, m.top + m.bottom][self.inline];
+                let offer = match (self.insets[lo], self.insets[hi]) {
+                    (None, None) => self.entry.static_offer(self.inline, origin, bound),
+                    (lo, hi) => bound - lo.unwrap_or(Z) - hi.unwrap_or(Z),
+                } - margins;
+                self.space.available[0] =
+                    Available::Definite(v.max_content.min(offer).max(v.min_content));
+                self.stage = Stage::Place;
+                QuestionKind::Layout(self.space.clone())
+            }
+            Stage::Start => {
+                self.stage = Stage::Place;
+                QuestionKind::Layout(self.space.clone())
+            }
+            Stage::Place => {
+                let FrameAnswer::Layout(id) = ctx.child.unwrap().unwrap() else {
+                    unreachable!("positioned layout returns a fragment")
+                };
+                let size = ctx.arena.get(id).size;
+                return PositionedStep::Place(
+                    id,
+                    LayoutPoint {
+                        x: self.offset(0, size.width, style),
+                        y: self.offset(1, size.height, style),
+                    },
+                );
+            }
+        };
+        PositionedStep::Ask(Question {
+            node,
+            solver: self.solver,
+            kind: question,
+        })
+    }
+}
+
+fn physical_sides([top, right, bottom, left]: [U; 4]) -> LayoutSides {
+    LayoutSides {
+        top,
+        right,
+        bottom,
+        left,
+    }
+}

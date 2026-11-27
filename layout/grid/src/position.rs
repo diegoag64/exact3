@@ -174,12 +174,25 @@ impl Positioned {
         for (axis, a) in axes.iter().copied().enumerate() {
             let i = child_axis(axis);
             space.percent_basis[i] = Some(a.bounds);
-            let room = a.room().max(ZERO);
+            let mut room = a.room().max(ZERO);
+            if let Some(entry) = inherited.filter(|_| a.inset == [None; 2]) {
+                // A forwarded box with both insets automatic fits the space
+                // its static position, or its static rectangle, leaves in
+                // the containing block (CSS Position 3 §4, CSS Flexbox 1 §4.1).
+                let p = usize::from((axis == 0) != (writing.mode == WritingMode::HorizontalTb));
+                let origin = match cb {
+                    Some(cb) => [cb.padding_box.x, cb.padding_box.y][p],
+                    None => [parent.border.left, parent.border.top][p],
+                };
+                let offer = entry.static_offer(p, origin, [physical.width, physical.height][p]);
+                room = (offer - a.margin[0].unwrap_or_default() - a.margin[1].unwrap_or_default())
+                    .max(ZERO);
+            }
             space.available[i] = Available::Definite(room);
             if style.size[i] == LengthValue::Auto
                 && a.inset.iter().all(Option::is_some)
                 && matches!(a.align, AlignSelf::Normal | AlignSelf::Stretch)
-                && !style.grid_item.replaced
+                && !style.leaf_sizing.is_replaced()
             {
                 if i == 0 {
                     if let Some(ratio) = AspectRatio::preferred(style.aspect_ratio)? {
@@ -233,7 +246,7 @@ impl Positioned {
         style.size[0] == LengthValue::Auto
             && (inline.inset.contains(&None)
                 || !matches!(inline.align, AlignSelf::Normal | AlignSelf::Stretch)
-                || style.grid_item.replaced)
+                || style.leaf_sizing.is_replaced())
     }
 
     pub fn shrink(&mut self, sizes: MinMaxSizes) {
@@ -267,6 +280,7 @@ impl Positioned {
             static_position: physical_offset(self.writing, self.parent_size, [ZERO; 2], offset),
             static_writing: self.writing,
             containing_block: None,
+            static_rect: None,
         }
     }
 

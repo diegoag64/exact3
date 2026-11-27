@@ -269,6 +269,8 @@ struct Options {
     offer: Option<[String; 2]>,
     relative: Option<(u32, u32)>,
     #[serde(default)]
+    scroll_sizes: bool,
+    #[serde(default)]
     anonymous: BTreeMap<u32, Anonymous>,
     #[serde(default)]
     rule: ComparisonRule,
@@ -318,6 +320,7 @@ pub fn rust_case(line: &str) -> RecordedCase {
             .map(|(id, edges)| (id, geometry(edges)))
             .collect(),
         extra,
+        scroll_sizes: options.scroll_sizes,
         anonymous: options.anonymous,
         rule: options.rule,
         ..Default::default()
@@ -462,8 +465,35 @@ fn a_positioned_child_of_the_flex_root_reaches_the_viewport_publication() {
         Outcome::Partial("4/8 frame edges compared; unrecorded #1 (all edges)".into())
     );
     case.flex_root_in_viewport = false;
+    case.nodes[0].css.push_str(";position:static");
     assert_eq!(
         engine::evaluate(&case, 0.),
-        Outcome::Differs("#2 x expected 150 got absent".into())
+        Outcome::Partial("4/8 frame edges compared; unrecorded #1 (all edges)".into())
     );
+}
+
+#[test]
+fn captured_scroll_padding_compares_both_axes() {
+    let mut count = 0;
+    for line in include_str!("../../cases/browser_scroll_padding.cases")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+    {
+        let mut case = rust_case(line);
+        assert!(case.scroll_sizes);
+        assert_eq!(case.expected.len(), 1);
+        assert!(
+            matches!(engine::evaluate(&case, 0.), Outcome::Partial(_)),
+            "{line}"
+        );
+        for axis in 4..6 {
+            *case.case.expected[0].1[axis].as_mut().unwrap() += 1.;
+            let outcome = engine::evaluate(&case, 0.);
+            let edge = ["content-width", "content-height"][axis - 4];
+            assert!(matches!(outcome, Outcome::Differs(why) if why.contains(edge)));
+            *case.case.expected[0].1[axis].as_mut().unwrap() -= 1.;
+        }
+        count += 1;
+    }
+    assert_eq!(count, 17);
 }

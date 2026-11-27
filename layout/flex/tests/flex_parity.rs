@@ -539,6 +539,7 @@ fn calc_percent_box_edges_and_static_position() {
     let calc = tree.calc.insert(CalcExpression {
         px: 2.5,
         fraction: 0.25,
+        ..Default::default()
     });
     let root = tree.insert(
         None,
@@ -570,17 +571,10 @@ fn calc_percent_box_edges_and_static_position() {
     let f = &result.fragments[result.root.0 as usize];
     assert_eq!(children(&result)[0].1.width, px(27.5));
     assert_eq!(f.size.width, px(106.));
-    assert_eq!(
-        f.out_of_flow.as_ref(),
-        [OutOfFlow {
-            node: absolute,
-            static_position: LayoutPoint {
-                x: px(43.),
-                y: px(6.)
-            },
-            ..Default::default()
-        }]
-    );
+    assert!(f.out_of_flow.is_empty());
+    let placed = f.children.get(1).unwrap();
+    assert_eq!(result.fragments[placed.fragment.0 as usize].node, absolute);
+    assert_eq!([placed.offset.x, placed.offset.y], [px(43.), px(6.)]);
 }
 
 fn centered_static_position(margin: [LengthValue; 4]) -> LayoutPoint {
@@ -597,7 +591,18 @@ fn centered_static_position(margin: [LengthValue; 4]) -> LayoutPoint {
         ..item(0.)
     };
     let tree = solve(parent, &[absolute]);
-    tree.fragments[tree.root.0 as usize].out_of_flow[0].static_position
+    let placed = tree.fragments[tree.root.0 as usize]
+        .children
+        .get(0)
+        .unwrap();
+    let [top, right, bottom, left] = resolve_lengths(margin, [None; 4], &CalcTable::default())
+        .unwrap()
+        .map(Option::unwrap_or_default);
+
+    LayoutPoint {
+        x: placed.offset.x - left,
+        y: placed.offset.y - top,
+    }
 }
 
 #[test]

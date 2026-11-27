@@ -268,15 +268,19 @@ fn static_grid_forwards_descendants_at_the_placed_item_offset() {
         },
     );
     let mut job = LayoutJob::new(1, 1, tree, registry());
+    let placed = |job: &LayoutJob, id| {
+        let f = job.arena().get(id);
+        let item = f
+            .children
+            .iter()
+            .find(|c| job.arena().get(c.fragment).node == absolute)
+            .expect("the containing block places the descendant");
+        (item.offset, f.out_of_flow.is_empty())
+    };
+    // The nested item grid forwards the descendant at its placed offset; the
+    // root grid, though it has a parent, is the containing block of last resort.
     let (id, _, _) = run(&mut job, root, 16);
-    assert_eq!(
-        &*job.arena().get(id).out_of_flow,
-        &[OutOfFlow {
-            node: absolute,
-            static_position: point(46, 4),
-            ..Default::default()
-        }]
-    );
+    assert_eq!(placed(&job, id), (point(46, 4), true));
 }
 
 #[test]
@@ -808,11 +812,15 @@ fn area_bases_item_alignment_and_replaced_items() {
         },
     );
     tree.set_text(children[1], "x".into());
+    let mut replaced = tree.style(children[1]).clone();
+    replaced.leaf_sizing = LeafSizing::Replaced {
+        ratio_from_host: false,
+    };
+    tree.set_style(children[1], replaced);
     item_style(
         &mut tree,
         children[1],
         GridItemStyle {
-            replaced: true,
             justify_self: GridAlignment::Standard(AlignSelf::End),
             ..Default::default()
         },
@@ -1024,9 +1032,8 @@ fn replaced_items_keep_their_ratio_under_explicit_stretch() {
         child,
         BoxStyle {
             aspect_ratio: Some(AspectRatio::new(2., 1.)),
-            grid_item: GridItemStyle {
-                replaced: true,
-                ..Default::default()
+            leaf_sizing: LeafSizing::Replaced {
+                ratio_from_host: false,
             },
             ..Default::default()
         },

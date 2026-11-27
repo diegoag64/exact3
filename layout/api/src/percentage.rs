@@ -1,0 +1,119 @@
+use crate::LayoutUnit;
+use std::str::FromStr;
+
+/// An authored CSS percentage, expressed in decimal. The default is zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AuthoredPercentage {
+    coefficient: i64,
+    exponent: i32,
+}
+
+impl FromStr for AuthoredPercentage {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let (decimal, exponent) = match value.split_once(['e', 'E']) {
+            Some((decimal, exponent)) => (
+                decimal,
+                exponent.parse::<i32>().map_err(|_| "percentage exponent")?,
+            ),
+            None => (value, 0),
+        };
+        let negative = decimal.starts_with('-');
+        let digits = decimal.strip_prefix(['+', '-']).unwrap_or(decimal);
+        let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+        if (whole.is_empty() && fraction.is_empty())
+            || !whole
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|b| b.is_ascii_digit())
+        {
+            return Err("percentage number");
+        }
+        let joined = format!("{whole}{fraction}");
+        let trimmed = joined.trim_end_matches('0');
+        let coefficient = if trimmed.is_empty() {
+            0
+        } else {
+            trimmed.parse::<i64>().map_err(|_| "percentage precision")?
+        };
+        let exponent = exponent
+            .saturating_sub(i32::try_from(fraction.len()).map_err(|_| "percentage precision")?)
+            .saturating_sub(2)
+            .saturating_add(
+                i32::try_from(joined.len() - trimmed.len()).map_err(|_| "percentage precision")?,
+            );
+        Ok(Self {
+            coefficient: if negative { -coefficient } else { coefficient },
+            exponent,
+        })
+    }
+}
+
+impl AuthoredPercentage {
+    /// The nearest binary fraction, for bounds that need no exact units.
+    pub fn fraction(self) -> f64 {
+        self.coefficient as f64 * 10f64.powi(self.exponent)
+    }
+
+    pub fn is_zero(self) -> bool {
+        self.coefficient == 0
+    }
+
+    /// The exact sum of two authored percentages, as `calc()` adds terms.
+    pub fn checked_add(self, other: Self) -> Option<Self> {
+        let exponent = self.exponent.min(other.exponent);
+        let scale = |p: Self| {
+            10_i64
+                .checked_pow((p.exponent - exponent).unsigned_abs())
+                .and_then(|m| p.coefficient.checked_mul(m))
+        };
+        Some(Self {
+            coefficient: scale(self)?.checked_add(scale(other)?)?,
+            exponent,
+        })
+    }
+
+    pub fn negated(self) -> Self {
+        Self {
+            coefficient: -self.coefficient,
+            exponent: self.exponent,
+        }
+    }
+
+    /// The percentage of `basis` in raw layout units, exact up to the
+    /// remainder of one division, so a `calc()` sum rounds once.
+    pub(crate) fn raw_units(self, basis: LayoutUnit) -> f64 {
+        let raw = i128::from(basis.raw()) * i128::from(self.coefficient);
+        if raw == 0 {
+            0.
+        } else if self.exponent < 0 {
+            10_i128
+                .checked_pow(self.exponent.unsigned_abs())
+                .map_or(0., |d| (raw / d) as f64 + (raw % d) as f64 / d as f64)
+        } else {
+            10_i128
+                .checked_pow(self.exponent as u32)
+                .map_or(f64::INFINITY * raw.signum() as f64, |m| {
+                    raw.saturating_mul(m) as f64
+                })
+        }
+    }
+
+    pub(crate) fn against(self, basis: LayoutUnit) -> LayoutUnit {
+        let raw = i128::from(basis.raw()) * i128::from(self.coefficient);
+        let raw = if raw == 0 {
+            0
+        } else if self.exponent < 0 {
+            10_i128
+                .checked_pow(self.exponent.unsigned_abs())
+                .map_or(0, |denominator| raw / denominator)
+        } else {
+            let multiplier = 10_i128
+                .checked_pow(self.exponent as u32)
+                .unwrap_or(i128::MAX);
+            raw.saturating_mul(multiplier)
+        };
+        LayoutUnit::from_raw(raw.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32)
+    }
+}

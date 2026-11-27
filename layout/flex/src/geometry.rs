@@ -70,17 +70,15 @@ impl BoxMetrics {
     ) -> Result<Self, UnitDiagnostic> {
         let padding = resolve_lengths(s.padding, [inline_basis; 4], calc)?
             .map(|p| p.unwrap_or(ZERO).max(ZERO));
-        let border = side_array(s.border);
+        let padding_edge = s.padding_edge_inset();
+        let border = side_array(padding_edge);
         let edges = [0, 1].map(|axis| {
             let [a, b] = axis_sides(axis, s.writing);
             padding[a] + padding[b] + border[a] + border[b]
         });
         let border_size = |values| {
             let [inline, block] = resolve_lengths(values, basis, calc)?;
-            let to_border = |axis: usize, n: U| match s.box_sizing {
-                BoxSizing::BorderBox => n.max(edges[axis]),
-                BoxSizing::ContentBox => n.max(ZERO) + edges[axis],
-            };
+            let to_border = |axis: usize, n: U| s.specified_border_size(n, axis, edges[axis]);
             Ok([
                 inline.map(|n| to_border(0, n)),
                 block.map(|n| to_border(1, n)),
@@ -89,7 +87,7 @@ impl BoxMetrics {
         let [min_inline, min_block] = border_size(s.min_size)?;
         Ok(Self {
             padding: outer(padding),
-            border: s.border,
+            border: padding_edge,
             edges,
             sizing: s.box_sizing,
             ratio: AspectRatio::preferred(s.aspect_ratio)?,
@@ -106,7 +104,7 @@ impl BoxMetrics {
     }
     pub fn ratio(&self, s: &BoxStyle, to: usize, from: U) -> Option<U> {
         let edges = if self.sizing == BoxSizing::ContentBox {
-            self.edges
+            [0, 1].map(|a| self.edges[a] - s.gutter_extent(a))
         } else {
             [ZERO; 2]
         };
@@ -145,7 +143,13 @@ impl Container {
         space: &ConstraintSpace,
         calc: &CalcTable,
     ) -> Result<Self, UnitDiagnostic> {
-        let metrics = BoxMetrics::new(s, space.percent_basis, space.percent_basis[0], calc)?;
+        let mut metrics = BoxMetrics::new(s, space.percent_basis, space.percent_basis[0], calc)?;
+        for a in 0..2 {
+            if space.ignore_own_bounds[a] {
+                metrics.min[a] = metrics.edges[a];
+                metrics.max[a] = None;
+            }
+        }
         let mut definite = [false; 2];
         let mut ratio_axis = None;
         let mut inner = [0, 1].map(|a| {
@@ -266,28 +270,8 @@ impl Container {
             y: coords[physical(1, self.writing)],
         }
     }
-    pub fn relative_offset(
-        &self,
-        inset: [LengthValue; 4],
-        inner: [U; 2],
-        calc: &CalcTable,
-    ) -> Result<LayoutPoint, UnitDiagnostic> {
-        let [width, height] = [0, 1].map(|axis| Some(inner[physical(axis, self.writing)]));
-        let [top, right, bottom, left] =
-            resolve_lengths(inset, [height, width, height, width], calc)?;
-        let shift = |axis, low: Option<U>, high: Option<U>| {
-            let axis = physical(axis, self.writing);
-            if self.reverse[axis] ^ self.flex_reverse[axis] {
-                high.map(|v| ZERO - v).or(low)
-            } else {
-                low.or_else(|| high.map(|v| ZERO - v))
-            }
-            .unwrap_or(ZERO)
-        };
-        Ok(LayoutPoint {
-            x: shift(0, left, right),
-            y: shift(1, top, bottom),
-        })
+    pub fn physical_reverse(&self) -> [bool; 2] {
+        [0, 1].map(|axis| self.reverse[physical(axis, self.writing)])
     }
 }
 

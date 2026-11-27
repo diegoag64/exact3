@@ -8,6 +8,9 @@ pub struct ConstraintSpace {
     pub fixed: [Option<(LayoutUnit, Definite)>; 2],
     pub percent_basis: [Option<LayoutUnit>; 2],
     pub ignore_own_size: [bool; 2],
+    pub ignore_own_bounds: [bool; 2],
+    /// Assigned by the job before interning the root layout question.
+    pub layout_root: bool,
     pub new_formatting_context: bool,
     pub margin_strut: MarginStrut,
     pub bfc_offset: Option<LayoutPoint>,

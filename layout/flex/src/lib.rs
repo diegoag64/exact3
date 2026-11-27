@@ -18,10 +18,7 @@ enum State {
     Intrinsic(Box<intrinsic::Intrinsic>),
 }
 
-type ReplacedItem = fn(&dyn LayoutTree, NodeKey) -> bool;
-
 pub struct FlexFrame {
-    is_replaced: ReplacedItem,
     state: State,
     enable_fast: bool,
 }
@@ -31,18 +28,6 @@ impl FlexFrame {
         Self {
             state: State::Initial(kind.clone()),
             enable_fast,
-            is_replaced: |_, _| false,
-        }
-    }
-    /// A plan with replaced elements supplies their identity from its node table.
-    /// The layout tree itself exposes the preferred ratio but not the element kind.
-    pub fn with_replaced_items(
-        kind: &QuestionKind,
-        is_replaced: fn(&dyn LayoutTree, NodeKey) -> bool,
-    ) -> Self {
-        Self {
-            is_replaced,
-            ..Self::new(kind, true)
         }
     }
 }
@@ -56,14 +41,8 @@ impl SolverFrame for FlexFrame {
             State::Initial(kind) => {
                 let initialized = match kind {
                     QuestionKind::Layout(space) | QuestionKind::Measure(space) => {
-                        layout::Layout::new(
-                            ctx.node,
-                            space.clone(),
-                            ctx,
-                            self.enable_fast,
-                            self.is_replaced,
-                        )
-                        .map(|frame| State::Layout(Box::new(frame)))
+                        layout::Layout::new(ctx.node, space.clone(), ctx, self.enable_fast)
+                            .map(|frame| State::Layout(Box::new(frame)))
                     }
                     QuestionKind::Intrinsic(input) => {
                         intrinsic::Intrinsic::new(ctx.node, *input, ctx)
@@ -76,15 +55,22 @@ impl SolverFrame for FlexFrame {
                 }
                 FrameStep::Continue
             }
-            State::Layout(frame) => frame.step(
-                ctx,
-                self.is_replaced,
+            State::Layout(frame) => {
                 #[cfg(debug_assertions)]
-                budget,
-            ),
+                let before = frame.scroll_visits();
+                let step = frame.step(
+                    ctx,
+                    #[cfg(debug_assertions)]
+                    budget,
+                );
+                #[cfg(debug_assertions)]
+                {
+                    budget.layout_work.scroll_rectangles += frame.scroll_visits() - before;
+                }
+                step
+            }
             State::Intrinsic(frame) => frame.step(
                 ctx,
-                self.is_replaced,
                 #[cfg(debug_assertions)]
                 budget,
             ),

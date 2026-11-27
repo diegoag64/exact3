@@ -1,17 +1,20 @@
 //! Resumable block and inline formatting (LLP 1186).
 #![forbid(unsafe_code)]
 mod bands;
+mod content_alignment;
 mod flow;
 mod geometry;
 mod inline;
 mod line_output;
 mod position;
+pub mod positioned;
 mod shaper;
 
 use exact_layout::*;
 use flow::Child;
 use geometry::*;
 use inline::{InlineStep, Paragraph};
+use positioned::{PositionedBox, PositionedStep};
 use std::{
     collections::{BTreeSet, VecDeque},
     rc::Rc,
@@ -42,6 +45,7 @@ enum Phase {
     Inline,
     Flow,
     Intrinsic(NodeKey),
+    AlignContent,
     Position,
     Publish,
     Release,
@@ -86,10 +90,18 @@ pub struct BlockFrame {
     rects: Vec<ExclusionRect>,
     band_edges: BTreeSet<U>,
     indexed_edges: usize,
+    /// The exclusions indexed by block interval, for independent boxes.
+    exclusion_bands: bands::Bands,
+    /// Exclusion probes of independent boxes: one per index query, one per
+    /// rectangle a linear scan would read.
+    #[cfg(debug_assertions)]
+    exclusion_visits: u32,
+    #[cfg(debug_assertions)]
+    exclusion_reported: u32,
     children: Vec<PlacedChild>,
     pending_oof: VecDeque<OutOfFlow>,
     exported: Vec<OutOfFlow>,
-    position: Option<position::Positioned>,
+    position: Option<PositionedBox>,
     bubbles: VecDeque<Bubble>,
     cursor: LayoutSum,
     leading: MarginStrut,
@@ -106,8 +118,13 @@ pub struct BlockFrame {
     baselines: Baselines,
     intrinsics: MinMaxSizes,
     lines: Vec<u8>,
+    alignment: content_alignment::Alignment,
     overflow: LayoutRect,
+    scroll_content: Option<ScrollContent>,
     measured: bool,
+    /// Records translated by content alignment, counted where each moves.
+    #[cfg(debug_assertions)]
+    aligned_records: u32,
 }
 impl BlockFrame {
     pub fn new(kind: &QuestionKind) -> Self {
@@ -118,6 +135,7 @@ impl BlockFrame {
                 percent_basis: i.percent_basis,
                 fixed: [None, i.definite_block.map(|v| (v, Definite(true)))],
                 ignore_own_size: [i.ignore_preferred_inline_size, false],
+                ignore_own_bounds: [i.ignore_inline_bounds, false],
                 ..Default::default()
             },
             QuestionKind::Layout(s) | QuestionKind::Measure(s) => s.clone(),
@@ -142,6 +160,11 @@ impl BlockFrame {
             rects: vec![],
             band_edges: BTreeSet::new(),
             indexed_edges: 0,
+            exclusion_bands: bands::Bands::default(),
+            #[cfg(debug_assertions)]
+            exclusion_visits: 0,
+            #[cfg(debug_assertions)]
+            exclusion_reported: 0,
             children: vec![],
             pending_oof: VecDeque::new(),
             exported: vec![],
@@ -162,8 +185,12 @@ impl BlockFrame {
             baselines: Baselines::default(),
             intrinsics: MinMaxSizes::default(),
             lines: vec![],
+            alignment: content_alignment::Alignment::default(),
             overflow: LayoutRect::default(),
+            scroll_content: None,
             measured: true,
+            #[cfg(debug_assertions)]
+            aligned_records: 0,
         }
     }
     /// Metrics, fallback, segmentation and capabilities for this frame's host.
@@ -240,6 +267,7 @@ impl BlockFrame {
                 percent_basis: space.normalize(ctx.tree.deps(node)).percent_basis,
                 definite_block: space.fixed[1].filter(|v| v.1 .0).map(|v| v.0),
                 ignore_preferred_inline_size: space.ignore_own_size[0],
+                ignore_inline_bounds: space.ignore_own_bounds[0],
             }),
         })
     }
@@ -261,7 +289,21 @@ impl BlockFrame {
             fragment: id,
             offset,
         });
-        let r = f.overflow_for_parent(ctx.tree.style(f.node));
+        let style = ctx.tree.style(f.node);
+        let r = f.overflow_for_parent(style);
+        if let Some(scroll) = &mut self.scroll_content {
+            let owner = ctx.tree.style(ctx.node);
+            let port = owner.scrollport(LayoutSize {
+                width: self.metrics.used(0, self.width),
+                height: self.height,
+            });
+            let axes = [owner.writing.reversed_physical_axes(), [false; 2]];
+            if positioned(style) {
+                scroll.include_positioned(r, offset, f.size, port, axes);
+            } else {
+                scroll.include_in_flow(r, offset, port, axes);
+            }
+        }
         let x = self.overflow.x.min(offset.x + r.x);
         let y = self.overflow.y.min(offset.y + r.y);
         self.overflow = LayoutRect {
@@ -313,6 +355,8 @@ impl BlockFrame {
             self.pending = self.leading;
         }
         self.own_text = !ctx.tree.text(ctx.node).is_empty();
+        self.scroll_content = s.is_scroll_container().then(ScrollContent::default);
+        self.alignment = content_alignment::Alignment::new(s);
         let leaf = ctx.tree.children(ctx.node).is_empty();
         self.phase = Phase::Children;
         if leaf && !self.own_text {
@@ -342,6 +386,7 @@ impl BlockFrame {
                     percent_basis: self.space.percent_basis,
                     definite_block: self.space.fixed[1].map(|p| p.0),
                     ignore_preferred_inline_size: self.space.ignore_own_size[0],
+                    ignore_inline_bounds: self.space.ignore_own_bounds[0],
                 }),
             });
         }
@@ -358,6 +403,18 @@ impl BlockFrame {
         self.height = self
             .metrics
             .used(1, end.sub_unit(self.metrics.start.y).saturate_to_unit());
+        let free = LayoutSum::ZERO
+            .add_unit(self.height)
+            .sub_unit(self.metrics.edges[1])
+            .sub_unit(end.sub_unit(self.metrics.start.y).saturate_to_unit())
+            .saturate_to_unit();
+        if self.alignment.begin(free) {
+            self.phase = Phase::AlignContent;
+        } else {
+            self.after_flow();
+        }
+    }
+    fn after_flow(&mut self) {
         self.phase = if !self.pending_oof.is_empty() {
             Phase::Position
         } else {
@@ -449,6 +506,7 @@ impl BlockFrame {
                     ),
                     static_writing: writing,
                     containing_block: None,
+                    static_rect: None,
                 });
             }
         } else if self.intrinsic() {
@@ -506,6 +564,15 @@ impl BlockFrame {
                 .map_or_else(LayoutSides::default, |s| s.border),
             baselines: self.baselines,
             overflow: self.overflow,
+            scroll: self.scroll_content.and_then(|scroll| {
+                let style = ctx.tree.style(ctx.node);
+                scroll.finish(
+                    style,
+                    size,
+                    style.writing.reversed_physical_axes(),
+                    [false; 2],
+                )
+            }),
             bfc_block_offset: Some(self.space.bfc_offset.map_or(self.resolved_leading, |p| p.y)),
             self_collapsing: collapsing,
             end_margin_strut: end,
@@ -539,6 +606,7 @@ impl BlockFrame {
                 self.band_edges.insert(r.y);
                 self.band_edges.insert(r.y + r.height);
             }
+            self.exclusion_bands.add(*rect);
             self.indexed_edges += 1;
             return FrameStep::Continue;
         }
@@ -640,6 +708,13 @@ impl BlockFrame {
                     .max(contribution.max_content + margins);
                 self.phase = Phase::Children
             }
+            Phase::AlignContent => {
+                let mut alignment = std::mem::take(&mut self.alignment);
+                if alignment.step(self) {
+                    self.after_flow();
+                }
+                self.alignment = alignment;
+            }
             Phase::Position => return self.position_step(ctx),
             Phase::Publish => return self.publish(ctx),
             Phase::Release => {
@@ -659,7 +734,19 @@ impl SolverFrame for BlockFrame {
             return FrameStep::Continue;
         }
         let before = budget.remaining;
+        #[cfg(debug_assertions)]
+        let scroll_before = self.scroll_content.map_or(0, ScrollContent::visits);
+        #[cfg(debug_assertions)]
+        let aligned_before = self.aligned_records;
         let result = self.advance(ctx, budget);
+        #[cfg(debug_assertions)]
+        {
+            budget.layout_work.scroll_rectangles +=
+                self.scroll_content.map_or(0, ScrollContent::visits) - scroll_before;
+            budget.layout_work.aligned_block_records += self.aligned_records - aligned_before;
+            budget.layout_work.exclusion_visits += self.exclusion_visits - self.exclusion_reported;
+            self.exclusion_reported = self.exclusion_visits;
+        }
         if before == budget.remaining {
             budget.charge(1);
         }

@@ -339,9 +339,10 @@ fn margin_bound(laid: &LaidOut, value: LengthValue, widest: f64) -> f64 {
     let (px, fraction) = match value {
         LengthValue::Px(px) => (f64::from(px), 0.),
         LengthValue::Percent(percent) => (0., f64::from(percent) / 100.),
+        LengthValue::AuthoredPercent(percent) => (0., percent.fraction()),
         LengthValue::Calc(id) => {
             let calc = laid.job.tree().calc.get(id);
-            (calc.px, calc.fraction)
+            (calc.px, calc.fraction + calc.percent.fraction())
         }
         LengthValue::Auto => (0., 0.),
     };

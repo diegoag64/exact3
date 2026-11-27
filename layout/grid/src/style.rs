@@ -2,8 +2,8 @@ use exact_layout::*;
 
 pub(crate) fn reads_basis(value: LengthValue, calc: &CalcTable) -> bool {
     match value {
-        LengthValue::Percent(_) => true,
-        LengthValue::Calc(id) => calc.get(id).fraction != 0.,
+        value if value.is_percentage() => true,
+        LengthValue::Calc(id) => calc.get(id).reads_basis(),
         _ => false,
     }
 }

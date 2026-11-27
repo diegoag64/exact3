@@ -688,7 +688,11 @@ fn grid_uses_the_nearest_positioned_flex_padding_box() {
     let mut job = session(tree);
     job.start(root, space(400), Solver::Grid).unwrap();
     let id = finish(&mut job, 1).root;
-    let fragment = job.arena().get(id);
+    let outer = job
+        .arena()
+        .get(job.arena().get(id).children.get(0).unwrap().fragment);
+    let fragment = job.arena().get(outer.children.get(0).unwrap().fragment);
+    assert_eq!(fragment.node, inner);
     let item = fragment
         .children
         .iter()
@@ -1282,4 +1286,114 @@ fn the_ratio_does_not_prove_the_indefinite_axis_that_supplied_it() {
     let item = job.arena().get(root.children.get(0).unwrap().fragment);
     assert_eq!((root.size.width, root.size.height), (px(120), px(60)));
     assert_eq!(item.size.height, px(0));
+}
+
+fn standalone_tree(display: Display) -> (SimpleTree, [NodeKey; 3]) {
+    let mut tree = SimpleTree::default();
+    let outer = tree.insert(
+        None,
+        BoxStyle {
+            position: Position::Relative,
+            ..sized(200., 100.)
+        },
+    );
+    let flex = tree.insert(
+        Some(outer),
+        BoxStyle {
+            display,
+            ..sized(80., 50.)
+        },
+    );
+    let child = tree.insert(
+        Some(flex),
+        absolute(|s| {
+            s.size = [px_f(20.), px_f(10.)];
+            s.inset[0] = px_f(8.);
+            s.inset[1] = px_f(5.);
+        }),
+    );
+    (tree, [outer, flex, child])
+}
+
+/// Each box of a fragment tree: node, offset from the root, and size.
+fn placements(arena: &FragmentArena, id: FragmentId) -> Vec<(NodeKey, [LayoutUnit; 4])> {
+    let mut out = vec![];
+    let mut stack = vec![(id, LayoutUnit::ZERO, LayoutUnit::ZERO)];
+    while let Some((id, x, y)) = stack.pop() {
+        let f = arena.get(id);
+        out.push((f.node, [x, y, f.size.width, f.size.height]));
+        for item in f.children.iter() {
+            stack.push((item.fragment, x + item.offset.x, y + item.offset.y));
+        }
+    }
+    out.sort_by_key(|(node, _)| *node);
+    out
+}
+
+fn fresh(
+    display: Display,
+    root: usize,
+    constraint: &ConstraintSpace,
+    solver: Solver,
+) -> Vec<(NodeKey, [LayoutUnit; 4])> {
+    let (tree, keys) = standalone_tree(display);
+    let mut job = session(tree);
+    job.start(keys[root], constraint.clone(), solver).unwrap();
+    let id = finish(&mut job, 1).root;
+    placements(job.arena(), id)
+}
+
+/// A static flex, grid or block box asked to be the layout root while it
+/// has a parent places its own absolute descendants (CSS Position 3 §4).
+#[test]
+fn standalone_roots_resolve_positioned_children_after_nested_use() {
+    for (display, solver) in [
+        (Display::Flex, Solver::Flex),
+        (Display::Grid, Solver::Grid),
+        (Display::Block, Solver::Block),
+    ] {
+        let (tree, [outer, inner, child]) = standalone_tree(display);
+        let mut job = session(tree);
+        job.start(outer, space(200), Solver::Block).unwrap();
+        let id = finish(&mut job, 1).root;
+        let nested = placements(job.arena(), id);
+        assert_eq!(nested, fresh(display, 0, &space(200), Solver::Block));
+        let f = job.arena().get(id);
+        let item = f
+            .children
+            .iter()
+            .find(|i| job.arena().get(i.fragment).node == inner);
+        let question = job
+            .arena()
+            .space(job.arena().get(item.unwrap().fragment).key.0);
+        assert!(!question.layout_root);
+        // The same normalized question asked at the root differs only in its role.
+        job.start(inner, question.clone(), solver).unwrap();
+        let id = finish(&mut job, 1).root;
+        let standalone = placements(job.arena(), id);
+        assert_eq!(
+            standalone,
+            fresh(display, 1, &question, solver),
+            "{display:?}"
+        );
+        let placed = |boxes: &[(NodeKey, [LayoutUnit; 4])]| {
+            boxes
+                .iter()
+                .find(|(node, _)| *node == child)
+                .map(|(_, r)| r[..2].to_vec())
+        };
+        assert_eq!(
+            placed(&standalone),
+            Some(vec![px(55), px(8)]),
+            "{display:?}"
+        );
+        // Invalidate only the ancestor; its child asks the nested question again.
+        let style = job.tree().style(outer).clone();
+        job.write(move |tree| tree.set_style(outer, style));
+        job.start(outer, space(200), Solver::Block).unwrap();
+        let id = finish(&mut job, 1).root;
+        let again = placements(job.arena(), id);
+        assert_eq!(again, nested);
+        assert_eq!(placed(&again), Some(vec![px(175), px(8)]), "{display:?}");
+    }
 }

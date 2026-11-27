@@ -4,6 +4,7 @@ use crate::fast_path::{in_flow, Admission, Bases, Children, Stack};
 use crate::geometry::*;
 use crate::item::*;
 use exact_layout::*;
+use exact_layout_block::positioned::{PositionedBox, PositionedStep};
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Default)]
@@ -34,13 +35,15 @@ enum Phase {
     MinimumAnswer,
     Resolve,
     Cross,
+    CrossFitAnswer(U),
     CrossAnswer(bool),
     Pack,
     Place,
     PlaceAnswer,
     Descendants,
     Positioned,
-    PositionedAnswer([i64; 2]),
+    ResolvePositioned,
+    PositionedDescendants,
     Finish,
 }
 
@@ -76,8 +79,11 @@ pub(crate) struct Layout {
     auto_index: usize,
     descendants: usize,
     placed: Vec<PlacedChild>,
+    pending_oof: VecDeque<OutOfFlow>,
     oof: Vec<OutOfFlow>,
-    bounds: [i64; 4],
+    position: Option<PositionedBox>,
+    positioned_refs: Vec<OwnedFragment>,
+    bounds: ScrollContent,
     baselines: Baselines,
     first_aligned: bool,
     last_aligned: bool,
@@ -85,12 +91,16 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
+    #[cfg(debug_assertions)]
+    pub fn scroll_visits(&self) -> u32 {
+        self.bounds.visits()
+    }
+
     pub fn new(
         node: NodeKey,
         space: ConstraintSpace,
         ctx: &StepContext<'_>,
         enable_fast: bool,
-        classify: crate::ReplacedItem,
     ) -> Result<Self, UnitDiagnostic> {
         let s = ctx.tree.style(node);
         let c = Container::new(s, &space, ctx.tree.calc_table())?;
@@ -103,7 +113,7 @@ impl Layout {
         let ratio_inline_floor = c.ratio_axis == Some(0)
             && s.min_size[0] == LengthValue::Auto
             && matches!(s.overflow[0], Overflow::Visible | Overflow::Clip)
-            && !classify(ctx.tree, node);
+            && !s.leaf_sizing.is_replaced();
         Ok(Self {
             c,
             space,
@@ -133,7 +143,7 @@ impl Layout {
             ratio_block_floor: s.aspect_ratio.is_some()
                 && s.min_size[1] == LengthValue::Auto
                 && matches!(s.overflow[1], Overflow::Visible | Overflow::Clip)
-                && !classify(ctx.tree, node),
+                && !s.leaf_sizing.is_replaced(),
             cross_sum: 0,
             resolution: None,
             main_cursor: 0,
@@ -142,8 +152,11 @@ impl Layout {
             auto_index: 0,
             descendants: 0,
             placed: vec![],
+            pending_oof: VecDeque::new(),
             oof: vec![],
-            bounds: [0; 4],
+            position: None,
+            positioned_refs: vec![],
+            bounds: ScrollContent::default(),
             baselines: Baselines::default(),
             first_aligned: false,
             last_aligned: false,
@@ -345,7 +358,12 @@ impl Layout {
         let style = ctx.tree.style(item.node);
         let mut offset = flow_offset;
         if style.position == Position::Relative {
-            match c.relative_offset(style.inset, self.inner(), ctx.tree.calc_table()) {
+            match relative_offset(
+                style.inset,
+                self.inner().map(Some),
+                c.writing,
+                ctx.tree.calc_table(),
+            ) {
                 Ok(shift) => {
                     offset.x = offset.x + shift.x;
                     offset.y = offset.y + shift.y;
@@ -386,97 +404,150 @@ impl Layout {
             self.last_aligned = aligned;
         }
         self.proved &= f.proof != HeightProof::Unproved;
-        let o = f.overflow;
-        for (axis, (start, flow_start, extent, overflow_start, overflow_extent)) in [
-            (offset.x, flow_offset.x, f.size.width, o.x, o.width),
-            (offset.y, flow_offset.y, f.size.height, o.y, o.height),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let visible = style.overflow[physical(axis, style.writing)] == Overflow::Visible;
-            let start = i64::from(start.raw());
-            let flow_start = i64::from(flow_start.raw());
-            let lo = if visible {
-                overflow_start.min(ZERO)
-            } else {
-                ZERO
-            };
-            let hi = if visible {
-                i64::from(overflow_start.raw()) + i64::from(overflow_extent.raw())
-            } else {
-                0
-            };
-            let [near, far] = if axis == 0 { [3, 1] } else { [0, 2] };
-            let logical = physical(axis, c.writing);
-            let padding = side_array(c.metrics.padding);
-            let low_margin = i64::from(item.margin[near].max(ZERO).raw());
-            let high_margin = i64::from(item.margin[far].max(ZERO).raw());
-            let near_padding = if c.reverse[logical] {
-                padding[near]
-            } else {
-                ZERO
-            };
-            let far_padding = if c.reverse[logical] {
-                ZERO
-            } else {
-                padding[far]
-            };
-            let margin_start = -low_margin - i64::from(near_padding.raw());
-            let margin_end = i64::from(extent.raw()) + high_margin + i64::from(far_padding.raw());
-            let visual_start = start + i64::from(lo.raw());
-            let visual_end = start + hi.max(i64::from(extent.raw()));
-            self.bounds[axis] = self.bounds[axis]
-                .min(visual_start)
-                .min(flow_start + margin_start);
-            self.bounds[axis + 2] = self.bounds[axis + 2]
-                .max(visual_end)
-                .max(flow_start + margin_end);
+        let parent = ctx.tree.style(ctx.node);
+        if parent.is_scroll_container() {
+            let port = parent.scrollport(self.border_size());
+            let axes = self.scroll_axes(parent);
+            self.bounds
+                .include_in_flow(f.overflow_for_parent(style), offset, port, axes);
+        } else {
+            self.bounds.include(f.overflow_for_parent(style), offset);
         }
+        self.bounds.include_flow(
+            flow_offset,
+            f.size,
+            outer(item.margin),
+            c.metrics.padding,
+            c.physical_reverse(),
+        );
         self.descendants = 0;
         self.phase = Phase::Descendants;
         FrameStep::Continue
     }
-    fn position(&mut self, node: NodeKey, size: [U; 2], margins: [i64; 2], ctx: &StepContext<'_>) {
+    fn position(&mut self, node: NodeKey, ctx: &StepContext<'_>) {
         let c = self.c;
         let parent = ctx.tree.style(ctx.node);
         let a = c.main;
         let b = 1 - a;
-        let outer = [0, 1].map(|axis| i64::from(size[axis].raw()) + margins[axis]);
-        let mut pos = [0; 2];
-        pos[a] = Packing::justify(parent.justify_content, c.flex_reverse[a]).before(
-            0,
-            1,
-            i64::from(self.main.raw()) - outer[a],
-        );
-        pos[b] = cross_offset(
-            align(parent, ctx.tree.style(node)),
-            c.flex_reverse[b],
-            i64::from(self.cross.raw()) - outer[b],
-        );
-        let outer = outer.map(unit);
-        let mut corner = c.point(pos, outer, self.inner());
-        let [right, bottom] = c.writing.reversed_physical_axes();
-        let physical = physical_size(outer, c.writing);
-        if right {
-            corner.x = corner.x + physical.width;
-        }
-        if bottom {
-            corner.y = corner.y + physical.height;
-        }
-        self.oof.push(OutOfFlow {
+        let mut alignments = [StaticAlignment::Near; 2];
+        alignments[physical(a, c.writing)] =
+            Packing::justify(parent.justify_content, c.flex_reverse[a])
+                .static_alignment(c.reverse[a]);
+        alignments[physical(b, c.writing)] =
+            cross_packing(align(parent, ctx.tree.style(node)), c.flex_reverse[b])
+                .static_alignment(c.reverse[b]);
+        self.pending_oof.push_back(OutOfFlow {
             node,
-            static_position: corner,
+            static_position: LayoutPoint {
+                x: c.metrics.padding.left + c.metrics.border.left,
+                y: c.metrics.padding.top + c.metrics.border.top,
+            },
             static_writing: c.writing,
+            static_rect: Some(StaticPositionRect {
+                size: physical_size(self.inner(), c.writing),
+                align: alignments,
+            }),
             containing_block: None,
         });
         self.i += 1;
-        self.phase = Phase::Positioned;
+    }
+    fn forward_descendant(&mut self, ctx: &StepContext<'_>) -> bool {
+        let last = self.placed.last().unwrap();
+        let child = ctx.arena.get(last.fragment);
+        if let Some(entry) = child.out_of_flow.get(self.descendants) {
+            self.pending_oof
+                .push_back(entry.forwarded(last.offset, &child, ctx.tree));
+            self.descendants += 1;
+            return true;
+        }
+        false
+    }
+    fn resolve_positioned(&mut self, ctx: &StepContext<'_>) -> FrameStep {
+        if self.position.is_none() {
+            let Some(entry) = self.pending_oof.pop_front() else {
+                self.phase = Phase::Finish;
+                return FrameStep::Continue;
+            };
+            let style = ctx.tree.style(ctx.node);
+            let child = ctx.tree.style(entry.node);
+            if !self.space.layout_root
+                && entry.containing_block.is_none()
+                && (style.position == Position::Static || child.position == Position::Fixed)
+            {
+                self.oof.push(entry);
+                return FrameStep::Continue;
+            }
+            let c = self.c;
+            let b = c.metrics.border;
+            let size = self.border_size();
+            let cb = PositioningContainer {
+                padding_box: LayoutRect {
+                    x: b.left,
+                    y: b.top,
+                    width: size.width - b.left - b.right,
+                    height: size.height - b.top - b.bottom,
+                },
+                writing: c.writing,
+            };
+            match PositionedBox::new(entry, solver(child), cb, self.space.env, ctx.tree) {
+                Ok(position) => self.position = Some(position),
+                Err(error) => return error.into(),
+            }
+        }
+        match self.position.as_mut().unwrap().step(ctx) {
+            PositionedStep::Ask(question) => FrameStep::Ask(question),
+            PositionedStep::Place(id, offset) => {
+                self.position = None;
+                let fragment = ctx.arena.get(id);
+                let overflow = fragment.overflow_for_parent(ctx.tree.style(fragment.node));
+                let parent = ctx.tree.style(ctx.node);
+                if parent.is_scroll_container() {
+                    let port = parent.scrollport(self.border_size());
+                    let axes = self.scroll_axes(parent);
+                    self.bounds
+                        .include_positioned(overflow, offset, fragment.size, port, axes);
+                } else {
+                    self.bounds.include(overflow, offset);
+                }
+                self.positioned_refs
+                    .push(OwnedFragment::borrow(ctx.arena, id));
+                self.placed.push(PlacedChild {
+                    fragment: id,
+                    offset,
+                });
+                self.descendants = 0;
+                self.phase = Phase::PositionedDescendants;
+                FrameStep::Continue
+            }
+        }
+    }
+    fn border_size(&self) -> LayoutSize {
+        let c = self.c;
+        let inner = self.inner();
+        physical_size(
+            [inner[0] + c.metrics.edges[0], inner[1] + c.metrics.edges[1]],
+            c.writing,
+        )
+    }
+    fn scroll_axes(&self, parent: &BoxStyle) -> [[bool; 2]; 2] {
+        let c = self.c;
+        let a = c.main;
+        let b = 1 - a;
+        let mut start = [false; 2];
+        start[physical(a, c.writing)] = matches!(
+            Packing::justify(parent.justify_content, c.flex_reverse[a]),
+            Packing::Center | Packing::End
+        );
+        start[physical(b, c.writing)] = parent.flex_wrap != FlexWrap::Nowrap
+            && matches!(
+                Packing::lines(parent.align_content, c.flex_reverse[b]),
+                Packing::Center | Packing::End
+            );
+        [c.physical_reverse(), start]
     }
     pub fn step(
         &mut self,
         ctx: &mut StepContext<'_>,
-        classify: crate::ReplacedItem,
         #[cfg(debug_assertions)] budget: &mut Budget,
     ) -> FrameStep {
         let c = self.c;
@@ -586,7 +657,7 @@ impl Layout {
                     let mut fit = item.fit_inline_question(s, c, ctx, self.space.env, false);
                     if fit.is_none()
                         && (item.base.is_none() || (item.minimum.is_none() && !item.deferred))
-                        && !classify(ctx.tree, node)
+                        && !s.leaf_sizing.is_replaced()
                     {
                         fit = item.fit_inline_question(s, c, ctx, self.space.env, true);
                         fitted_minimum = fit.is_some();
@@ -626,7 +697,7 @@ impl Layout {
                 self.items
                     .last_mut()
                     .unwrap()
-                    .read_content(ctx, classify, self.space.available[a]);
+                    .read_content(ctx, self.space.available[a]);
                 self.add_to_line(ctx);
                 self.phase = Phase::Base;
             }
@@ -686,7 +757,7 @@ impl Layout {
                         let style = ctx.tree.style(item.node);
                         // A replaced item's host measurement supplies its
                         // content suggestion without a fitted inline probe.
-                        if !classify(ctx.tree, item.node) {
+                        if !style.leaf_sizing.is_replaced() {
                             if let Some((offer, question)) =
                                 item.fit_inline_question(style, c, ctx, self.space.env, true)
                             {
@@ -723,7 +794,7 @@ impl Layout {
             Phase::MinimumAnswer => {
                 self.proved &= a != 1 || ctx.child_proof != Some(HeightProof::Unproved);
                 let item = &mut self.items[self.i];
-                item.read_content(ctx, classify, self.space.available[a]);
+                item.read_content(ctx, self.space.available[a]);
                 self.targets[self.i].css.min = item.minimum.unwrap();
                 self.i += 1;
                 self.phase = Phase::Minimum;
@@ -763,16 +834,90 @@ impl Layout {
                     let measure =
                         item.stretch && (growing_ratio_cross || (stretch.is_none() && !self.fast));
                     self.phase = Phase::CrossAnswer(measure);
-                    return FrameStep::Ask(item.layout_question(
+                    let question = item.layout_question(
                         style,
                         c,
                         self.space.env,
                         self.targets[self.i].size,
                         stretch,
                         measure,
-                        item.uses_ratio_content_floor(style) && !classify(ctx.tree, item.node),
-                    ));
+                        item.uses_ratio_content_floor(style) && !style.leaf_sizing.is_replaced(),
+                    );
+                    if !item.stretch
+                        && item.axis == 1
+                        && parent.flex_wrap != FlexWrap::Nowrap
+                        && style.size[0] == LengthValue::Auto
+                        && style.aspect_ratio.is_none()
+                    {
+                        // CSS Flexbox 1 §9.4: every item's hypothetical cross
+                        // size is fit-content at its resolved main size, not
+                        // only a stretched one's; an earlier probe had none.
+                        if let Some(offer) = item.cross_offer(c) {
+                            let mut space = item.base_space(style, c, self.space.env);
+                            let main = self.targets[self.i].size + item.metrics.edges[1];
+                            space.fixed = [None, Some((main, Definite(true)))];
+                            space.available = [offer, main].map(Available::Definite);
+                            space.ignore_own_size[0] = true;
+                            self.phase = Phase::CrossFitAnswer(offer);
+                            return FrameStep::Ask(Question {
+                                kind: QuestionKind::Intrinsic(intrinsic_input(
+                                    ctx.tree, item.node, &space,
+                                )),
+                                ..question
+                            });
+                        }
+                    }
+                    if item.stretch && parent.flex_wrap != FlexWrap::Nowrap {
+                        if let QuestionKind::Measure(space) = &question.kind {
+                            if let (1, None, Available::Definite(offer)) =
+                                (item.axis, space.fixed[0], space.available[0])
+                            {
+                                // CSS Flexbox 1 §9.4: hypothetical cross size
+                                // is fit-content at the resolved main size.
+                                self.phase = Phase::CrossFitAnswer(offer);
+                                return FrameStep::Ask(Question {
+                                    kind: QuestionKind::Intrinsic(intrinsic_input(
+                                        ctx.tree, item.node, space,
+                                    )),
+                                    ..question
+                                });
+                            }
+                        }
+                    }
+                    return FrameStep::Ask(question);
                 }
+            }
+            Phase::CrossFitAnswer(offer) => {
+                let FrameAnswer::Intrinsic(sizes) = child_answer(ctx) else {
+                    panic!("expected hypothetical cross contributions")
+                };
+                let item = &mut self.items[self.i];
+                let style = ctx.tree.style(item.node);
+                let fitted = item.fitted_inline(offer, sizes);
+                // A stretched item is measured and stretched later; any other
+                // keeps the fit-content size as its final cross size.
+                let measure = item.stretch;
+                if !measure {
+                    item.cross = Some(fitted);
+                }
+                let mut question = item.layout_question(
+                    style,
+                    c,
+                    self.space.env,
+                    self.targets[self.i].size,
+                    None,
+                    measure,
+                    item.uses_ratio_content_floor(style) && !style.leaf_sizing.is_replaced(),
+                );
+                let (QuestionKind::Measure(space) | QuestionKind::Layout(space)) =
+                    &mut question.kind
+                else {
+                    unreachable!()
+                };
+                space.fixed[0] = Some((fitted, Definite(true)));
+                space.available[0] = Available::Definite(fitted);
+                self.phase = Phase::CrossAnswer(measure);
+                return FrameStep::Ask(question);
             }
             Phase::CrossAnswer(measure) => self.collect_cross(ctx, measure),
             Phase::Pack => self.pack(parent),
@@ -790,8 +935,8 @@ impl Layout {
                     let item = &self.items[self.i];
                     if item.final_id.is_none() {
                         let style = ctx.tree.style(item.node);
-                        let ratio_content_floor =
-                            item.uses_ratio_content_floor(style) && !classify(ctx.tree, item.node);
+                        let ratio_content_floor = item.uses_ratio_content_floor(style)
+                            && !style.leaf_sizing.is_replaced();
                         // Chrome keeps the preferred percentage basis when
                         // stretching leaves the measured ratio item unchanged.
                         let measured_auto =
@@ -822,71 +967,30 @@ impl Layout {
                 return self.place(ctx);
             }
             Phase::Descendants => {
-                let last = self.placed.last().unwrap();
-                let child = ctx.arena.get(last.fragment);
-                if let Some(o) = child.out_of_flow.get(self.descendants) {
-                    self.oof.push(o.forwarded(last.offset, &child, ctx.tree));
-                    self.descendants += 1;
-                } else {
+                if !self.forward_descendant(ctx) {
                     self.i += 1;
                     self.phase = Phase::Place;
                 }
             }
             Phase::Positioned => {
                 if let Some(&node) = self.positioned.get(self.i) {
-                    let s = ctx.tree.style(node);
-                    let item = match Item::new(node, parent, s, c, ctx.tree.calc_table()) {
-                        Ok(item) => item,
-                        Err(error) => return error.into(),
-                    };
-                    let margins = [0, 1].map(|axis| item.margin_sum(c, axis));
-                    if let [Some(w), Some(h)] = item.metrics.size {
-                        let sizes = [item.metrics.clamp(0, w), item.metrics.clamp(1, h)];
-                        self.position(node, [sizes[item.swap], sizes[1 ^ item.swap]], margins, ctx);
-                    } else {
-                        let inner = self.inner();
-                        let mut space = item.base_space(s, c, self.space.env);
-                        space.fixed = [None; 2];
-                        space.available = [
-                            Available::Definite(inner[item.swap]),
-                            Available::Definite(inner[1 ^ item.swap]),
-                        ];
-                        space.percent_basis = [Some(inner[item.swap]), Some(inner[1 ^ item.swap])];
-                        self.phase = Phase::PositionedAnswer(margins);
-                        return FrameStep::Ask(Question {
-                            node,
-                            solver: solver(s),
-                            kind: QuestionKind::Measure(space),
-                        });
-                    }
+                    self.position(node, ctx);
                 } else {
-                    self.phase = Phase::Finish;
+                    self.phase = Phase::ResolvePositioned;
                 }
             }
-            Phase::PositionedAnswer(margins) => {
-                let FrameAnswer::Layout(id) = child_answer(ctx) else {
-                    panic!("expected positioned size")
-                };
-                self.position(
-                    self.positioned[self.i],
-                    dimensions(ctx.arena.get(id).size, c.writing),
-                    margins,
-                    ctx,
-                );
+            Phase::ResolvePositioned => return self.resolve_positioned(ctx),
+            Phase::PositionedDescendants => {
+                if !self.forward_descendant(ctx) {
+                    self.phase = Phase::ResolvePositioned;
+                }
             }
             Phase::Finish => {
                 let inner = self.inner();
-                let size = physical_size(
-                    [inner[0] + c.metrics.edges[0], inner[1] + c.metrics.edges[1]],
-                    c.writing,
-                );
-                let [x, y, r, b] = self.bounds;
-                let overflow = LayoutRect {
-                    x: unit(x),
-                    y: unit(y),
-                    width: unit(r.max(i64::from(size.width.raw())) - x),
-                    height: unit(b.max(i64::from(size.height.raw())) - y),
-                };
+                let size = self.border_size();
+                let overflow = self.bounds.border_overflow(size);
+                let [reverse, start] = self.scroll_axes(parent);
+                let scroll = self.bounds.finish(parent, size, reverse, start);
                 let definite = c.definite[1] && (c.ratio_axis != Some(1) || c.definite[0]);
                 let proof = if definite && c.inner[1] == Some(inner[1]) {
                     HeightProof::Definite
@@ -900,9 +1004,10 @@ impl Layout {
                     key: ctx.key.unwrap(),
                     size,
                     overflow,
+                    scroll,
                     proof,
                     padding: c.metrics.padding,
-                    border: c.metrics.border,
+                    border: parent.border,
                     baselines: self.baselines,
                     children: std::mem::take(&mut self.placed).into(),
                     out_of_flow: std::mem::take(&mut self.oof).into(),

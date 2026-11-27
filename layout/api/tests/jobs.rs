@@ -50,7 +50,11 @@ impl SolverFrame for TextFrame {
 fn session(id: u64, text: &str, px: f64) -> (LayoutJob, NodeKey) {
     let mut tree = SimpleTree::default();
     tree.begin_turn();
-    tree.calc.insert(CalcExpression { px, fraction: 0. });
+    tree.calc.insert(CalcExpression {
+        px,
+        fraction: 0.,
+        ..Default::default()
+    });
     let k = tree.insert(None, BoxStyle::default());
     tree.set_text(k, text.into());
     (
@@ -300,6 +304,7 @@ fn inverted_shaping_range_is_provisional_and_never_cached() {
     tree.calc.insert(CalcExpression {
         px: 0.,
         fraction: 0.,
+        ..Default::default()
     });
     let k = tree.insert(None, BoxStyle::default());
     tree.set_text(k, "a".into());

@@ -1,0 +1,170 @@
+use super::*;
+
+/// CSS Align 3 §5.1.1. The flow and its exclusions settle before a
+/// translation of the whole alignment subject. A block container's content
+/// alignment is safe whatever its overflow: content that overflows stays at
+/// the start edge, in a scroll container as in a visible box (the WPT
+/// reference `css-align/blocks/align-content-block-overflow-000`), and the
+/// distributed values fall back to `safe center` (CSS Align 3 §4.3).
+#[derive(Clone, Default)]
+pub(super) struct Alignment {
+    divisor: Option<i32>,
+    shift: U,
+    child: usize,
+    positioned: usize,
+    line_coordinates: Vec<usize>,
+}
+
+impl Alignment {
+    pub(super) fn new(style: &BoxStyle) -> Self {
+        let divisor = match style.align_content {
+            AlignContent::End | AlignContent::FlexEnd => Some(1),
+            AlignContent::Center | AlignContent::SpaceAround | AlignContent::SpaceEvenly => Some(2),
+            _ => None,
+        };
+        Self {
+            divisor,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn coordinate(&mut self, at: usize) {
+        if self.divisor.is_some() {
+            self.line_coordinates.push(at);
+        }
+    }
+
+    pub(super) fn begin(&mut self, free: U) -> bool {
+        self.shift = self
+            .divisor
+            .map_or(Z, |d| U::from_raw(free.max(Z).raw() / d));
+        self.shift != Z
+    }
+
+    pub(super) fn step(&mut self, f: &mut BlockFrame) -> bool {
+        let dy = self.shift;
+        if let Some(child) = f.children.get_mut(self.child) {
+            self.child += 1;
+            child.offset.y = child.offset.y + dy;
+        } else if let Some(entry) = f.pending_oof.get_mut(self.positioned) {
+            self.positioned += 1;
+            entry.static_position.y = entry.static_position.y + dy;
+            if let Some(cb) = &mut entry.containing_block {
+                cb.padding_box.y = cb.padding_box.y + dy;
+            }
+        } else if let Some(at) = self.line_coordinates.pop() {
+            let bytes = &mut f.lines[at..at + size_of::<i32>()];
+            let y = U::from_raw(i32::from_le_bytes(bytes.try_into().unwrap()));
+            bytes.copy_from_slice(&(y + dy).raw().to_le_bytes());
+        } else {
+            f.baselines.first = f.baselines.first.map(|y| y + dy);
+            f.baselines.last = f.baselines.last.map(|y| y + dy);
+            let bottom = f.overflow.y + f.overflow.height + dy;
+            f.overflow.y = (f.overflow.y + dy).min(Z);
+            f.overflow.height = bottom - f.overflow.y;
+            if let Some(scroll) = &mut f.scroll_content {
+                scroll.shift_block(dy);
+            }
+            return true;
+        }
+        // One translated record: a child, a pending position or a line coordinate.
+        #[cfg(debug_assertions)]
+        {
+            f.aligned_records += 1;
+        }
+        false
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod work_seed {
+    use super::*;
+
+    /// Runs the real translation of every record a second time.
+    struct Twice {
+        frame: BlockFrame,
+        saved: Option<Alignment>,
+        repeated: bool,
+    }
+
+    impl SolverFrame for Twice {
+        fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
+            let aligning = matches!(self.frame.phase, Phase::AlignContent);
+            if aligning && self.saved.is_none() {
+                self.saved = Some(self.frame.alignment.clone());
+            }
+            let step = self.frame.step(ctx, budget);
+            if aligning && !matches!(self.frame.phase, Phase::AlignContent) && !self.repeated {
+                self.repeated = true;
+                self.frame.alignment = self.saved.take().unwrap();
+                self.frame.phase = Phase::AlignContent;
+            }
+            step
+        }
+    }
+
+    fn visits(n: usize, seeded: bool) -> u32 {
+        let mut tree = SimpleTree::default();
+        let px = |v: f32| LengthValue::Px(v);
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                display: Display::Block,
+                align_content: AlignContent::End,
+                size: [px(200.), px(n as f32 + 20.)],
+                ..Default::default()
+            },
+        );
+        for _ in 0..n {
+            let child = BoxStyle {
+                display: Display::Block,
+                size: [px(2.), px(1.)],
+                ..Default::default()
+            };
+            tree.insert(Some(root), child);
+        }
+        let registry = SolverRegistry::new(block_factory).with_configured_factory(move |q| {
+            let frame = BlockFrame::new(&q.kind);
+            let twice = Twice {
+                frame,
+                saved: None,
+                repeated: !seeded,
+            };
+            (q.solver == Solver::Block).then(|| Ok(Box::new(twice) as Box<dyn SolverFrame>))
+        });
+        let mut job = LayoutJob::new(1, 1, tree, registry);
+        let available = [
+            Available::Definite(U::from_raw(200 * 64)),
+            Available::MaxContent,
+        ];
+        job.start(
+            root,
+            ConstraintSpace::root(available, EnvRevision(1)),
+            Solver::Block,
+        )
+        .unwrap();
+        let mut visits = 0;
+        loop {
+            let mut budget = Budget::new(8);
+            let poll = job.step(&mut budget);
+            visits += budget.layout_work.aligned_block_records;
+            match poll {
+                Poll::Done(_) => return visits,
+                Poll::Yielded => (),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// The development count refuses a second translation of the records,
+    /// at two sizes eightfold apart.
+    #[test]
+    fn a_repeated_translation_exceeds_one_visit_per_record() {
+        for n in [8, 64] {
+            assert_eq!(visits(n, false), n as u32);
+            let seeded = visits(n, true);
+            assert_eq!(seeded, 2 * n as u32);
+            assert!(seeded > n as u32);
+        }
+    }
+}

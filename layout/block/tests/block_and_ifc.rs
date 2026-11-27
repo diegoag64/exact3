@@ -757,6 +757,7 @@ fn nan_length_refuses_before_replacing_accepted_geometry() {
     let calc = tree.calc.insert(CalcExpression {
         px: f64::NAN,
         fraction: 0.5,
+        ..Default::default()
     });
     let root = tree.insert(None, block());
     let child_node = tree.insert(Some(root), sized(10., 10.));

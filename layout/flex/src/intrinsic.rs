@@ -25,6 +25,7 @@ impl Intrinsic {
             writing: input.writing,
             env: input.env,
             ignore_own_size: [true, false],
+            ignore_own_bounds: [input.ignore_inline_bounds, false],
             ..Default::default()
         };
         space.fixed[1] = input.definite_block.map(|v| (v, Definite(true)));
@@ -92,7 +93,6 @@ impl Intrinsic {
     pub fn step(
         &mut self,
         ctx: &StepContext<'_>,
-        classify: crate::ReplacedItem,
         #[cfg(debug_assertions)] budget: &mut Budget,
     ) -> FrameStep {
         let parent = ctx.tree.style(ctx.node);
@@ -108,7 +108,7 @@ impl Intrinsic {
                     }
                 }
             };
-            let replaced = classify(ctx.tree, item.node);
+            let replaced = s.leaf_sizing.is_replaced();
             self.accumulate(item, s, parent, sizes, replaced);
             return FrameStep::Continue;
         }
@@ -161,6 +161,7 @@ impl Intrinsic {
                     env: self.input.env,
                     percent_basis: self.input.percent_basis,
                     ignore_own_size: [true, false],
+                    ignore_own_bounds: [self.input.ignore_inline_bounds, false],
                     ..Default::default()
                 };
                 space.fixed[1] = self.input.definite_block.map(|v| (v, Definite(true)));

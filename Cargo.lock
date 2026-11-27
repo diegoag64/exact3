@@ -1496,6 +1496,7 @@ name = "exact-layout-flex"
 version = "0.1.0"
 dependencies = [
  "exact-layout",
+ "exact-layout-block",
  "exact-layout-unit",
 ]
 

@@ -215,6 +215,8 @@ pub(crate) fn frame(kind: &QuestionKind, source: Option<Source>) -> Box<dyn Solv
             env: i.env,
             percent_basis: i.percent_basis,
             fixed: [None, i.definite_block.map(|v| (v, Definite(true)))],
+            ignore_own_size: [i.ignore_preferred_inline_size, false],
+            ignore_own_bounds: [i.ignore_inline_bounds, false],
             ..Default::default()
         },
         QuestionKind::Measure(s) | QuestionKind::Layout(s) => s.clone(),
@@ -262,7 +264,7 @@ impl LeafFrame {
         let [top, right, bottom, left] =
             resolve_lengths(style.padding, [space.percent_basis[0]; 4], calc)?
                 .map(|p| p.unwrap_or(ZERO).max(ZERO));
-        let border = style.border;
+        let border = style.padding_edge_inset();
         let mut edges = [
             left + right + border.left + border.right,
             top + bottom + border.top + border.bottom,
@@ -275,7 +277,7 @@ impl LeafFrame {
             let values = resolve_lengths(values, space.percent_basis, calc)?;
             Ok([0, 1].map(|a| {
                 values[a].map(|v| match style.box_sizing {
-                    BoxSizing::ContentBox => v.max(ZERO),
+                    BoxSizing::ContentBox => (v - style.gutter_extent(a)).max(ZERO),
                     BoxSizing::BorderBox => (v - edges[a]).max(ZERO),
                 })
             }))
@@ -290,7 +292,13 @@ impl LeafFrame {
                 };
             }
         }
-        let max = content(style.max_size)?.map(|v| v.unwrap_or(U::MAX));
+        let mut max = content(style.max_size)?.map(|v| v.unwrap_or(U::MAX));
+        for a in 0..2 {
+            if space.ignore_own_bounds[a] {
+                min[a] = ZERO;
+                max[a] = U::MAX;
+            }
+        }
         let clamp = |a: usize, v: U| v.min(max[a]).max(min[a]);
         let mut known = [0, 1].map(|a| {
             space.fixed[a]
@@ -318,8 +326,8 @@ impl LeafFrame {
         }
         let mut answer = self.read(ctx, known)?;
         let cyclic = |v| match v {
-            LengthValue::Percent(_) => true,
-            LengthValue::Calc(id) => calc.get(id).fraction != 0.,
+            value if value.is_percentage() => true,
+            LengthValue::Calc(id) => calc.get(id).reads_basis(),
             _ => false,
         };
         let authored = AspectRatio::preferred(style.aspect_ratio)?;
@@ -460,7 +468,13 @@ impl LeafFrame {
                 bottom,
                 left,
             },
-            border,
+            border: style.border,
+            scroll: ScrollContent::default().finish(
+                style,
+                LayoutSize { width, height },
+                space.writing.reversed_physical_axes(),
+                [false; 2],
+            ),
             baselines: Baselines {
                 first: baseline,
                 last: baseline,

@@ -8,10 +8,9 @@ use std::{
 
 pub fn missing_kind(kind: &str) -> Option<&'static str> {
     match kind {
-        "View" | "Text" => None,
+        "View" | "Text" | "ScrollView" => None,
         "Canvas" | "Svg" | "WebView" | "Video" | "Image" => Some("replaced-leaf"),
         "TextInput" | "Pressable" | "Control" => Some("control"),
-        "ScrollView" => Some("scroll-container"),
         kind => panic!("unmapped node kind {kind}"),
     }
 }
@@ -170,11 +169,23 @@ struct Geometry {
     edges: [f64; 6],
     content_origin: [f64; 2],
     first_line_y: Option<f64>,
+    scroll: Option<Scroll>,
+}
+
+/// A scroll container's published scrollport and overflow origin, with the
+/// computed border widths (top, right, bottom, left) that place its port.
+#[derive(Clone, Copy)]
+struct Scroll {
+    port: [f64; 4],
+    origin: [f64; 2],
+    border: [f64; 4],
 }
 
 struct Frames {
     nodes: HashMap<u32, Geometry>,
     anonymous: HashMap<u32, Geometry>,
+    /// The first laid-out scroll container published without scroll geometry.
+    absent_scroll: Option<u32>,
 }
 
 fn publish_hidden_rows(
@@ -206,6 +217,7 @@ fn publish_hidden_rows(
             edges: [origin[0], origin[1], 0., 0., 0., 0.],
             content_origin: origin,
             first_line_y: None,
+            scroll: None,
         });
     }
 }
@@ -217,6 +229,14 @@ const GEOMETRY_FIELDS: [&str; 6] = [
     "height",
     "content-width",
     "content-height",
+];
+const SCROLL_FIELDS: [&str; 6] = [
+    "scrollport x",
+    "scrollport y",
+    "scrollport width",
+    "scrollport height",
+    "overflow x",
+    "overflow y",
 ];
 const ITEM_EDGES: [&str; 4] = ["item x", "item y", "item width", "item height"];
 
@@ -241,6 +261,7 @@ fn geometry(arena: &FragmentArena, f: &Fragment, x: f64, y: f64, read_line: bool
             y + f.padding.top.to_f64() + f.border.top.to_f64(),
         ],
         first_line_y,
+        scroll: None,
     }
 }
 
@@ -289,14 +310,12 @@ fn judge(
     let mut root_solver = Solver::Block;
     for node in &case.nodes {
         let family = missing_kind(&node.kind);
-        if family == Some("scroll-container") {
-            return Outcome::unsupported("scroll-container");
-        }
         let parent = node.parent.map(|p| keys[&p]);
-        let mut computed_style = match compute(
+        let mut computed_style = match compute_for_node(
             &node.css,
             node.parent.map(|p| &computed[&p]),
             &mut tree.calc,
+            node.kind == "ScrollView",
         ) {
             Ok(s) => s,
             Err(reason) => return Outcome::unsupported(reason),
@@ -398,6 +417,26 @@ fn judge(
         computed.insert(node.id, computed_style);
     }
     let root = root.expect("case has no root");
+    // Every generated box whose computed style scrolls must publish a scroll
+    // fragment. A hidden subtree generates no box, so nothing in it scrolls.
+    let mut hidden = HashSet::new();
+    for n in &case.nodes {
+        if computed[&n.id].style.display == Display::None
+            || n.parent.is_some_and(|p| hidden.contains(&p))
+        {
+            hidden.insert(n.id);
+        }
+    }
+    let scrollers: HashMap<NodeKey, (u32, [f64; 4])> = case
+        .nodes
+        .iter()
+        .filter(|n| !hidden.contains(&n.id) && computed[&n.id].style.is_scroll_container())
+        .map(|n| {
+            let b = computed[&n.id].style.border;
+            let border = [b.top, b.right, b.bottom, b.left].map(LayoutUnit::to_f64);
+            (keys[&n.id], (n.id, border))
+        })
+        .collect();
     let expected = expected();
     let result = catch_unwind(AssertUnwindSafe(|| {
         let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
@@ -417,10 +456,6 @@ fn judge(
                         }),
                     ),
                 ),
-                Solver::Flex => Box::new(exact_layout_flex::FlexFrame::with_replaced_items(
-                    &question.kind,
-                    |tree, node| tree.style(node).leaf_sizing.is_replaced(),
-                )),
                 _ => return None,
             };
             Some(Ok(frame))
@@ -465,12 +500,27 @@ fn judge(
             .filter_map(|(id, check)| check.line_y.and_then(|_| anonymous.get(id).copied()))
             .collect();
         let mut placed = HashMap::new();
+        let mut absent_scroll = None;
         let (x, y) = margins.map_or((0., 0.), |m| m.origin(job.arena().get(fragment).size.width));
         let mut stack = vec![(fragment, x, y)];
         while let Some((id, x, y)) = stack.pop() {
             let f = job.arena().get(id);
             let mut frame = geometry(job.arena(), &f, x, y, line_nodes.contains(&f.node));
-            if case.kernel_publication {
+            let scroller = scrollers.get(&f.node);
+            if let (Some(scroll), Some(&(_, border))) = (f.scroll, scroller) {
+                let (port, overflow) = (scroll.port, scroll.overflow);
+                frame.scroll = Some(Scroll {
+                    port: [port.x, port.y, port.width, port.height].map(LayoutUnit::to_f64),
+                    origin: [overflow.x, overflow.y].map(LayoutUnit::to_f64),
+                    border,
+                });
+                if case.scroll_sizes || case.kernel_publication {
+                    frame.edges[4] = overflow.width.to_f64();
+                    frame.edges[5] = overflow.height.to_f64();
+                }
+            } else if let Some(&(id, _)) = scroller {
+                absent_scroll.get_or_insert(id);
+            } else if case.kernel_publication {
                 // Translate the fragment's scroll area to the padding origin.
                 for (axis, border) in [f.border.left, f.border.top].into_iter().enumerate() {
                     let border = border.to_f64();
@@ -496,6 +546,7 @@ fn judge(
         Ok::<_, LayoutRefusal>(Frames {
             nodes: collect(keys),
             anonymous: collect(anonymous),
+            absent_scroll,
         })
     }));
     match result {
@@ -540,8 +591,36 @@ fn compare(case: &Case, expected: &super::Expected, frames: &Frames, shift: f64)
             "#{id} {edge} expected {want} got absent"
         ))),
     };
+    if let Some(id) = frames.absent_scroll {
+        return Outcome::Differs(format!(
+            "#{id} scroll container published no scroll geometry"
+        ));
+    }
     let mut asserted = 0;
     for (id, expected) in expected {
+        // The kernel's scrollport is its padding box (it reserves no gutter)
+        // and its scrollable overflow begins at the padding origin.
+        let scroll = frames.nodes.get(id).and_then(|r| r.scroll);
+        if let Some(Scroll {
+            port,
+            origin,
+            border: [top, right, bottom, left],
+        }) = scroll.filter(|_| case.kernel_publication)
+        {
+            let want = expected.map(|edge| edge.unwrap_or(f64::NAN));
+            let port_want = [left, top, want[2] - left - right, want[3] - top - bottom];
+            let fields = SCROLL_FIELDS.into_iter();
+            for (edge, (got, want)) in fields.zip(
+                port.into_iter()
+                    .chain(origin)
+                    .zip(port_want.into_iter().chain([0.; 2])),
+            ) {
+                asserted += 1;
+                if let Some(difference) = assertion(*id, edge, want, Some(got)) {
+                    return difference;
+                }
+            }
+        }
         for (i, edge) in GEOMETRY_FIELDS.into_iter().enumerate() {
             let Some(want) = expected[i] else { continue };
             let mut origin = 0.;
@@ -595,6 +674,7 @@ fn compare(case: &Case, expected: &super::Expected, frames: &Frames, shift: f64)
     let recorded: HashMap<_, _> = expected.iter().map(|(id, edges)| (*id, edges)).collect();
     let mut missing = Vec::new();
     let mut missing_count = 0;
+    let mut scroll_possible = 0;
     for node in &case.nodes {
         let id = node.id;
         if let Some(edges) = recorded.get(&id) {
@@ -607,6 +687,19 @@ fn compare(case: &Case, expected: &super::Expected, frames: &Frames, shift: f64)
         } else {
             missing.push(format!("#{id} (all edges)"));
             missing_count += 4;
+        }
+        if frames.nodes.get(&id).is_some_and(|g| g.scroll.is_some()) {
+            // A scroll container's row compares its scrollport and both extents.
+            scroll_possible += 6;
+            if !case.kernel_publication {
+                missing.push(format!("#{id} scrollport"));
+                missing_count += 4;
+            }
+            let extents = recorded.get(&id).map_or([None; 2], |e| [e[4], e[5]]);
+            if extents.iter().any(Option::is_none) {
+                missing.push(format!("#{id} scroll extents"));
+                missing_count += 2;
+            }
         }
         if frames.anonymous.contains_key(&id)
             && case
@@ -622,7 +715,7 @@ fn compare(case: &Case, expected: &super::Expected, frames: &Frames, shift: f64)
     if missing.is_empty() {
         Outcome::Matched
     } else {
-        let possible = 4 * (case.nodes.len() + frames.anonymous.len());
+        let possible = 4 * (case.nodes.len() + frames.anonymous.len()) + scroll_possible;
         Outcome::Partial(format!(
             "{}/{possible} frame edges compared; unrecorded {}",
             possible - missing_count,
@@ -820,6 +913,61 @@ mod tests {
         assert!(!FlooredUnits.accepts(-0.001, 0.));
     }
 
+    /// Republishes each finished block fragment without its scroll geometry,
+    /// keeping its ordinary overflow.
+    struct WithoutScroll(Box<dyn SolverFrame>);
+
+    impl SolverFrame for WithoutScroll {
+        fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
+            match self.0.step(ctx, budget) {
+                FrameStep::Finish(FrameAnswer::Layout(id)) => {
+                    let fragment = Fragment {
+                        scroll: None,
+                        ..(*ctx.arena.get(id)).clone()
+                    };
+                    ctx.arena.release(id);
+                    FrameStep::Finish(FrameAnswer::Layout(ctx.arena.insert(fragment)))
+                }
+                step => step,
+            }
+        }
+    }
+
+    #[test]
+    fn a_scroll_container_without_scroll_geometry_differs() {
+        let lines = include_str!("../../cases/browser_scroll_padding.cases").lines();
+        for line in lines.filter(|line| line.starts_with('[')) {
+            let case = super::super::corpus::rust_case(line);
+            assert!(matches!(evaluate(&case, 0.), Outcome::Partial(_)), "{line}");
+            let seeded =
+                judge(
+                    &case,
+                    &Default::default(),
+                    || case.expected.clone(),
+                    |registry| {
+                        let mut grid = SolverRegistry::new(exact_layout_block::block_factory);
+                        exact_layout_grid::register_grid(&mut grid);
+                        registry.with_configured_factory(move |question| {
+                            let factory = match question.solver {
+                                Solver::Block => exact_layout_block::block_factory,
+                                Solver::Flex => exact_layout_flex::flex_factory,
+                                Solver::Grid => grid.grid,
+                                _ => return None,
+                            };
+                            Some(factory(question.node, &question.kind).map(|frame| {
+                                Box::new(WithoutScroll(frame)) as Box<dyn SolverFrame>
+                            }))
+                        })
+                    },
+                    |expected, frames| compare(&case, expected, &frames, 0.),
+                );
+            assert!(
+                matches!(&seeded, Outcome::Differs(d) if d.ends_with("published no scroll geometry")),
+                "{line}: {seeded:?}"
+            );
+        }
+    }
+
     #[test]
     fn comparison_refuses_changes_to_either_content_extent() {
         let case = Case {
@@ -849,356 +997,6 @@ mod tests {
     }
 }
 
-#[test]
-fn measured_checkbox_uses_the_reported_content_size() {
-    let mut case = super::corpus::rust_case(
-        r#"["checkbox",[[1,null,"Control","","",{"props":["type=Str(\"checkbox\")"],"intrinsic":[22,24]}]],[[1,[0,0,22,24]]],""]"#,
-    );
-    assert_eq!(evaluate(&case, 0.), Outcome::Matched);
-    case.native.get_mut(&1).unwrap().intrinsic = Some([23., 24.]);
-    assert_eq!(
-        evaluate(&case, 0.),
-        Outcome::Differs("#1 width expected 22 got 23".into())
-    );
-}
-
-/// Lays out "a" at 10 px and "b" at 24 px of one face; the host replies with
-/// the face `reply` names for each request. Returns the width, whether the
-/// result is provisional, and the instance each text was requested in.
-fn two_sizes(reply: fn(FontId) -> FontId) -> (LayoutUnit, bool, HashMap<String, FontId>) {
-    let mut tree = SimpleTree::default();
-    let root = tree.insert(
-        None,
-        BoxStyle {
-            display: Display::Block,
-            ..Default::default()
-        },
-    );
-    for (text, size) in [("a", 10.), ("b", 24.)] {
-        let node = tree.insert(Some(root), BoxStyle::default());
-        let mut style = TextStyle::default();
-        style.font.font = FontId(9);
-        style.font.size = size;
-        tree.set_text_style(node, style);
-        tree.set_text(node, text.into());
-    }
-    let registry = SolverRegistry::new(exact_layout_block::block_factory);
-    let mut job = LayoutJob::new(1, 1, tree, registry);
-    job.start(root, ConstraintSpace::default(), Solver::Block)
-        .unwrap();
-    let mut instances = HashMap::new();
-    let placed = loop {
-        match job.step(&mut Budget::new(256)) {
-            Poll::NeedsShaping(batch) => {
-                for (ticket, input) in batch.requests {
-                    let req = input.request();
-                    let text = &req.paragraph[req.target.clone()];
-                    instances.insert(text.to_owned(), req.font);
-                    let mut run = DeterministicShaper {
-                        em: req.font.size(),
-                    }
-                    .shape(&req);
-                    run.font = reply(req.font);
-                    job.deliver_shaping(ticket, Ok(run)).unwrap();
-                }
-            }
-            Poll::Done(a) => break a.root,
-            Poll::Refused(e) => panic!("{e:?}"),
-            Poll::Yielded => (),
-        }
-    };
-    let root = job.arena().get(placed);
-    (root.size.width, root.provisional.is_some(), instances)
-}
-
-#[test]
-fn two_sizes_of_one_face_reach_the_shaping_host_separately() {
-    let (width, provisional, instances) = two_sizes(|requested| requested);
-    assert_eq!((width, provisional), (unit(34.), false));
-    assert_eq!(instances["a"].0, instances["b"].0);
-    assert_eq!([instances["a"].size(), instances["b"].size()], [10., 24.]);
-    assert_ne!(
-        instances["a"], instances["b"],
-        "one face at 10px and 24px must issue distinct instances"
-    );
-    // A substituted face keeps the requested size; a reply that reverts to the
-    // catalogue's initial size is refused before it is cached.
-    let substituted = two_sizes(|requested| FontId(7).at_size(requested.size()));
-    assert_eq!((substituted.0, substituted.1), (unit(34.), false));
-    assert!(
-        two_sizes(|_| FontId(7)).1,
-        "a 16 px reply to a 24 px request"
-    );
-}
-
-#[test]
-fn positioned_control_fills_between_insets_and_respects_its_maximum() {
-    let cases = include_str!("../../cases/browser_controls.cases");
-    for label in [
-        "289/checkbox absolute between insets auto",
-        "289/checkbox grid max-width",
-        "431/progress `width:auto` grid aspect-ratio",
-    ] {
-        let line = cases
-            .lines()
-            .find(|line| line.starts_with(&format!("[\"{label}\",")))
-            .unwrap();
-        assert!(
-            matches!(
-                evaluate(&super::corpus::rust_case(line), 0.),
-                Outcome::Partial(_)
-            ),
-            "{label}"
-        );
-    }
-}
-
-#[test]
-fn natural_object_and_ratio_only_object_answer_the_same_offer_differently() {
-    let cases = include_str!("../../cases/browser_replaced.cases");
-    for name in ["428/canvas ratio 16/9", "428/iframe ratio 16/9"] {
-        let line = cases
-            .lines()
-            .find(|line| line.starts_with(&format!("[\"{name}\",")))
-            .unwrap();
-        assert!(
-            matches!(
-                evaluate(&super::corpus::rust_case(line), 0.),
-                Outcome::Partial(_)
-            ),
-            "{name}"
-        );
-    }
-}
-
-#[test]
-fn cyclic_replaced_minimum_keeps_the_length_in_a_percentage_expression() {
-    let cases = include_str!("../../cases/browser_replaced_minimum.cases");
-    for name in [
-        "10/iframe width:100%;min-width:calc(250px + 10%)",
-        "10/canvas max-width:100%;min-width:10%",
-    ] {
-        let line = cases
-            .lines()
-            .find(|line| line.starts_with(&format!("[\"{name}\",")))
-            .unwrap();
-        let result = evaluate(&super::corpus::rust_case(line), 0.);
-        assert!(matches!(result, Outcome::Partial(_)), "{name}: {result:?}");
-    }
-}
-
-#[test]
-fn a_border_box_ratio_includes_the_block_padding_floor() {
-    let line = include_str!("../../cases/browser_replaced_constraints.cases")
-        .lines()
-        .find(|l| l.starts_with("[\"652/iframe narrow "))
-        .unwrap();
-    let result = evaluate(&super::corpus::rust_case(line), 0.);
-    assert!(matches!(result, Outcome::Partial(_)), "{result:?}");
-}
-
-#[test]
-fn a_controls_automatic_ratio_dependent_height_fits_its_content() {
-    for name in [
-        "289/checkbox block aspect-ratio",
-        "289/switch flex row aspect-ratio",
-    ] {
-        let line = include_str!("../../cases/browser_controls.cases")
-            .lines()
-            .find(|l| l.starts_with(&format!("[\"{name}\",")))
-            .unwrap();
-        let result = evaluate(&super::corpus::rust_case(line), 0.);
-        assert!(matches!(result, Outcome::Partial(_)), "{name}: {result:?}");
-    }
-}
-
-#[test]
-fn a_native_fields_baseline_follows_the_height_it_is_given() {
-    // A 40 px field draws its 19 px line centred: its baseline is 15.2 + 10.5.
-    // A field without native appearance keeps its line at the top.
-    let line = |look: &str| {
-        format!(
-            r#"["baseline",[[1,null,"View","width:400px;display:flex;align-items:baseline",""],[2,1,"TextInput","height:40px{look}","",{{"props":[]}}],[3,1,"TextInput","appearance:none","",{{"props":[]}}]],[[2,[0,0,null,40]],[3,[200,10.5,200,19]]],""]"#
-        )
-    };
-    assert_eq!(
-        evaluate(&super::corpus::rust_case(&line("")), 0.),
-        Outcome::Partial("7/12 frame edges compared; unrecorded #1 (all edges), #2 width".into())
-    );
-    assert_eq!(
-        evaluate(&super::corpus::rust_case(&line(";appearance:none")), 0.),
-        Outcome::Differs("#3 y expected 10.5 got 0".into())
-    );
-}
-
-/// A block with a 100 px left float, then a 60 by 20 measured leaf: the leaf's
-/// placement after a float, which once panicked in the block parent.
-fn leaf_after_a_float() -> (exact_layout::LayoutPoint, LayoutSize) {
-    let block = |size: [LengthValue; 2], float| BoxStyle {
-        display: Display::Block,
-        size,
-        float,
-        ..Default::default()
-    };
-    let mut tree = SimpleTree::default();
-    let root = tree.insert(
-        None,
-        block([LengthValue::Px(400.), LengthValue::Auto], FloatSide::None),
-    );
-    tree.insert(
-        Some(root),
-        block(
-            [LengthValue::Px(100.), LengthValue::Px(50.)],
-            FloatSide::Left,
-        ),
-    );
-    let leaf = tree.insert(Some(root), block([LengthValue::Auto; 2], FloatSide::None));
-    let metrics = LeafMetrics::fixed([unit(60.), unit(20.)]);
-    tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(metrics)))
-        .unwrap();
-    let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
-    registry.register_measured_leaves();
-    let mut job = LayoutJob::new(1, 1, tree, registry);
-    job.start(root, ConstraintSpace::default(), Solver::Block)
-        .unwrap();
-    let placed = loop {
-        match job.step(&mut Budget::new(256)) {
-            Poll::Done(a) => break a.root,
-            Poll::Refused(e) => panic!("{e:?}"),
-            Poll::Yielded => (),
-            Poll::NeedsShaping(_) => panic!("no text"),
-        }
-    };
-    let children = job.arena().get(placed).children.clone();
-    let child = children.get(1).unwrap();
-    let fragment = job.arena().get(child.fragment);
-    assert_eq!(fragment.node, leaf);
-    (child.offset, fragment.size)
-}
-
-#[test]
-fn a_measured_block_after_a_float_is_laid_out() {
-    let (offset, size) = leaf_after_a_float();
-    assert_eq!(
-        [offset.y, size.width, size.height],
-        [0., 60., 20.].map(unit)
-    );
-}
-
-#[test]
-#[ignore = "awaited in layout/api/awaited.toml: block.leaf_beside_a_float"]
-fn a_measured_block_after_a_float_sits_beside_it() {
-    let (offset, _) = leaf_after_a_float();
-    assert_eq!(offset.x, unit(100.));
-}
-
-/// A paragraph holding text and a measured leaf of the default (inline)
-/// display, 60 by 40: the number of times its source is read, and the
-/// paragraph's height.
-fn inline_leaf_in_a_paragraph() -> (u32, LayoutUnit) {
-    struct Counted(Rc<std::cell::Cell<u32>>);
-    impl MeasureLeaf for Counted {
-        fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
-            self.0.set(self.0.get() + 1);
-            LeafMetrics::fixed([unit(60.), unit(40.)]).measure(known)
-        }
-    }
-    let mut tree = SimpleTree::default();
-    let root = tree.insert(
-        None,
-        BoxStyle {
-            display: Display::Block,
-            ..Default::default()
-        },
-    );
-    let text = tree.insert(Some(root), BoxStyle::default());
-    tree.set_text(text, "ab".into());
-    let leaf = tree.insert(Some(root), BoxStyle::default());
-    let reads = Rc::new(std::cell::Cell::new(0));
-    tree.set_measured_leaf(
-        leaf,
-        tree.epoch(leaf),
-        Some(Rc::new(Counted(reads.clone()))),
-    )
-    .unwrap();
-    let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
-    registry.register_measured_leaves();
-    let mut job = LayoutJob::new(1, 1, tree, registry);
-    job.start(root, ConstraintSpace::default(), Solver::Block)
-        .unwrap();
-    let placed = loop {
-        match job.step(&mut Budget::new(256)) {
-            Poll::Done(a) => break a.root,
-            Poll::Refused(e) => panic!("{e:?}"),
-            Poll::Yielded => (),
-            Poll::NeedsShaping(batch) => {
-                for (ticket, input) in batch.requests {
-                    let run = DeterministicShaper::default().shape(&input.request());
-                    job.deliver_shaping(ticket, Ok(run)).unwrap();
-                }
-            }
-        }
-    };
-    (reads.get(), job.arena().get(placed).size.height)
-}
-
-#[test]
-#[ignore = "awaited in layout/api/awaited.toml: block.inline_leaf"]
-fn an_inline_measured_leaf_takes_its_place_on_the_line() {
-    let (reads, height) = inline_leaf_in_a_paragraph();
-    assert!(reads > 0, "the leaf's source was never read");
-    assert!(height >= unit(40.), "{height:?}");
-}
-
-/// A ratio-less 300 by 150 replaced leaf in a 400 px grid, laid out through the
-/// public block, flex and grid registration: the leaf's width.
-fn replaced_leaf_in_a_grid() -> LayoutUnit {
-    let mut tree = SimpleTree::default();
-    let root = tree.insert(
-        None,
-        BoxStyle {
-            display: Display::Grid,
-            size: [LengthValue::Px(400.), LengthValue::Auto],
-            ..Default::default()
-        },
-    );
-    let leaf = tree.insert(
-        Some(root),
-        BoxStyle {
-            display: Display::Block,
-            leaf_sizing: LeafSizing::Replaced {
-                ratio_from_host: false,
-            },
-            ..Default::default()
-        },
-    );
-    let mut metrics = LeafMetrics::fixed([unit(300.), unit(150.)]);
-    metrics.has_natural_size = false;
-    tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(metrics)))
-        .unwrap();
-    let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
-    registry.register_measured_leaves();
-    exact_layout_flex::register_flex(&mut registry);
-    exact_layout_grid::register_grid(&mut registry);
-    let mut job = LayoutJob::new(1, 1, tree, registry);
-    job.start(root, ConstraintSpace::default(), Solver::Grid)
-        .unwrap();
-    let placed = loop {
-        match job.step(&mut Budget::new(256)) {
-            Poll::Done(a) => break a.root,
-            Poll::Refused(e) => panic!("{e:?}"),
-            Poll::Yielded | Poll::NeedsShaping(_) => (),
-        }
-    };
-    let children = job.arena().get(placed).children.clone();
-    job.arena()
-        .get(children.get(0).unwrap().fragment)
-        .size
-        .width
-}
-
-#[test]
-#[ignore = "awaited in layout/api/awaited.toml: grid.replaced_leaf_classification"]
-fn the_public_registration_does_not_stretch_a_replaced_leaf() {
-    assert_eq!(replaced_leaf_in_a_grid(), unit(300.));
-}
+#[cfg(test)]
+#[path = "engine_cases.rs"]
+mod cases;

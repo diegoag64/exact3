@@ -22,10 +22,7 @@ fn number(v: &str) -> f32 {
 
 fn length(v: &str, table: &mut CalcTable) -> Result<LengthValue, Missing> {
     if let Some(body) = v.strip_prefix("calc(").and_then(|v| v.strip_suffix(')')) {
-        let mut expression = CalcExpression {
-            px: 0.,
-            fraction: 0.,
-        };
+        let mut expression = CalcExpression::default();
         let mut sign = 1.;
         for word in body.split_whitespace() {
             match word {
@@ -33,7 +30,10 @@ fn length(v: &str, table: &mut CalcTable) -> Result<LengthValue, Missing> {
                 "-" => sign = -1.,
                 _ => {
                     if let Some(p) = word.strip_suffix('%') {
-                        expression.fraction += sign * p.parse::<f64>().map_err(|_| "calc")? / 100.;
+                        // The authored decimal term stays exact, as a plain percentage does.
+                        let p: AuthoredPercentage = p.parse()?;
+                        let p = if sign < 0. { p.negated() } else { p };
+                        expression.percent = expression.percent.checked_add(p).ok_or("calc")?;
                     } else {
                         expression.px += sign
                             * word
@@ -49,7 +49,7 @@ fn length(v: &str, table: &mut CalcTable) -> Result<LengthValue, Missing> {
     Ok(if v == "auto" {
         LengthValue::Auto
     } else if let Some(p) = v.strip_suffix('%') {
-        LengthValue::Percent(number(p) / 100.)
+        LengthValue::AuthoredPercent(p.parse()?)
     } else if let Ok(n) = v.trim_end_matches("px").parse() {
         LengthValue::Px(n)
     } else if v.contains('(') {
@@ -215,6 +215,15 @@ pub fn compute(
     parent: Option<&Computed>,
     table: &mut CalcTable,
 ) -> Result<Computed, Missing> {
+    compute_for_node(css, parent, table, false)
+}
+
+pub fn compute_for_node(
+    css: &str,
+    parent: Option<&Computed>,
+    table: &mut CalcTable,
+    scrolls_by_default: bool,
+) -> Result<Computed, Missing> {
     let mut s = BoxStyle {
         display: Display::Block,
         ..Default::default()
@@ -232,6 +241,7 @@ pub fn compute(
     let mut align_self = "auto";
     let mut align_items = "normal";
     let mut grid_placement = [["auto"; 2]; 2];
+    let mut physical_overflow = [None; 2];
     for declaration in css.split(';').filter(|d| !d.is_empty()) {
         let (name, v) = declaration
             .split_once(':')
@@ -270,6 +280,9 @@ pub fn compute(
                     "sticky" => return Err("sticky"),
                     _ => panic!("position {v}"),
                 }
+            }
+            "float" => {
+                s.float = keyword!(v,FloatSide,"none"=>None,"left"=>Left,"right"=>Right,"inline-start"=>InlineStart,"inline-end"=>InlineEnd)
             }
             "box-sizing" => {
                 s.box_sizing =
@@ -348,10 +361,10 @@ pub fn compute(
             "overflow" | "overflow-x" | "overflow-y" => {
                 let o = keyword!(v,Overflow,"visible"=>Visible,"hidden"=>Hidden,"scroll"=>Scroll,"auto"=>Auto,"clip"=>Clip);
                 if name != "overflow-y" {
-                    s.overflow[0] = o;
+                    physical_overflow[0] = Some(o);
                 }
                 if name != "overflow-x" {
-                    s.overflow[1] = o;
+                    physical_overflow[1] = Some(o);
                 }
             }
             "border-width" => widths = [number(v); 4],
@@ -433,14 +446,18 @@ pub fn compute(
     if s.grid.columns.len() > MAX_GRID_TRACKS || s.grid.rows.len() > MAX_GRID_TRACKS {
         return Err("grid-track-limit");
     }
-    let [x, y] = s.overflow;
-    let computed = |axis, other| match (axis, other) {
-        (_, Overflow::Visible | Overflow::Clip) => axis,
-        (Overflow::Visible, _) => Overflow::Auto,
-        (Overflow::Clip, _) => Overflow::Hidden,
-        _ => axis,
-    };
-    s.overflow = [computed(x, y), computed(y, x)];
+    // A ScrollView's default belongs to physical `overflow-y`; fill the
+    // physical pair before mapping it to logical axes.
+    let physical = Overflow::computed_pair([
+        physical_overflow[0].unwrap_or(Overflow::Visible),
+        physical_overflow[1].unwrap_or(if scrolls_by_default {
+            Overflow::Auto
+        } else {
+            Overflow::Visible
+        }),
+    ]);
+    let inline = usize::from(s.writing.mode != WritingMode::HorizontalTb);
+    s.overflow = [physical[inline], physical[1 - inline]];
     let [top, right, bottom, left] =
         std::array::from_fn(|i| unit(if painted[i] { widths[i] } else { 0. }));
     s.border = LayoutSides {

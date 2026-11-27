@@ -54,8 +54,8 @@ const PADDING: [&str; 4] = [
 fn indefinite(v: LengthValue, basis: Option<U>, calc: &CalcTable) -> bool {
     basis.is_none()
         && match v {
-            LengthValue::Percent(_) => true,
-            LengthValue::Calc(id) => calc.get(id).fraction != 0.,
+            value if value.is_percentage() => true,
+            LengthValue::Calc(id) => calc.get(id).reads_basis(),
             _ => false,
         }
 }

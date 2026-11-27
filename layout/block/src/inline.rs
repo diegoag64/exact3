@@ -256,7 +256,7 @@ impl Paragraph {
                 self.float = Some(Child::new(f, ctx, n)?);
                 return Ok(Some(FrameStep::Continue));
             }
-            if s.display != Display::Inline {
+            if s.display != Display::Inline || ctx.tree.has_measured_leaf(n) {
                 if f.intrinsic() {
                     self.atomic = Some((n, style));
                     return Ok(Some(f.ask_intrinsic(ctx, n)));

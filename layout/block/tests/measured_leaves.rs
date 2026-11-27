@@ -1,0 +1,345 @@
+//! Measured leaves positioned, beside floats and in lines.
+mod common;
+use common::*;
+use exact_layout::*;
+use std::rc::Rc;
+
+fn leaf_registry() -> SolverRegistry {
+    let mut r = registry();
+    r.register_measured_leaves();
+    r
+}
+
+fn layout(tree: SimpleTree, root: NodeKey, width: i32) -> (LayoutJob, FragmentId) {
+    let solver = match tree.style(root).display {
+        Display::Flex => Solver::Flex,
+        Display::Grid => Solver::Grid,
+        _ => Solver::Block,
+    };
+    let mut job = LayoutJob::new(1, 1, tree, leaf_registry());
+    job.start(root, space(width), solver).unwrap();
+    let id = finish(&mut job, 1).root;
+    (job, id)
+}
+
+fn child_of(job: &LayoutJob, id: FragmentId, node: NodeKey) -> (LayoutPoint, LayoutSize) {
+    let f = job.arena().get(id);
+    let item = f
+        .children
+        .iter()
+        .find(|c| job.arena().get(c.fragment).node == node)
+        .expect("the child is placed");
+    (item.offset, job.arena().get(item.fragment).size)
+}
+
+/// A replaced box keeps its natural size between opposing insets; a
+/// non-replaced box stretches between them (CSS Position 3 §5.1, §5.2).
+#[test]
+fn opposing_insets_stretch_only_a_non_replaced_leaf() {
+    for (replaced, display) in [true, false]
+        .into_iter()
+        .flat_map(|r| [Display::Block, Display::Flex, Display::Grid].map(|d| (r, d)))
+    {
+        for (vertical, horizontal) in [(true, false), (false, true), (true, true)] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display,
+                    position: Position::Relative,
+                    ..sized(100., 100.)
+                },
+            );
+            let zero = LengthValue::Px(0.);
+            let mut style = BoxStyle {
+                position: Position::Absolute,
+                leaf_sizing: if replaced {
+                    LeafSizing::Replaced {
+                        ratio_from_host: false,
+                    }
+                } else {
+                    LeafSizing::Intrinsic
+                },
+                ..block()
+            };
+            if vertical {
+                (style.inset[0], style.inset[2]) = (zero, zero);
+            }
+            if horizontal {
+                (style.inset[1], style.inset[3]) = (zero, zero);
+            }
+            let leaf = tree.insert(Some(root), style);
+            let metrics = LeafMetrics::fixed([px(20), px(20)]);
+            tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(metrics)))
+                .unwrap();
+            let (job, id) = layout(tree, root, 100);
+            let (_, size) = child_of(&job, id, leaf);
+            let stretched = |axis| if axis && !replaced { px(100) } else { px(20) };
+            assert_eq!(
+                (size.width, size.height),
+                (stretched(horizontal), stretched(vertical)),
+                "{display:?}: replaced {replaced}, vertical {vertical}, horizontal {horizontal}"
+            );
+        }
+    }
+}
+
+/// A flex container's static rectangle bounds the fit-content offer of an
+/// automatic-width absolute child, whichever box is its containing block
+/// (CSS Flexbox 1 §4.1, CSS Position 3 §4).
+#[test]
+fn a_forwarded_static_rectangle_bounds_the_offer_in_every_containing_block() {
+    for display in [Display::Block, Display::Grid, Display::Flex] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let writing = Writing {
+                direction,
+                ..Default::default()
+            };
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display,
+                    writing,
+                    position: Position::Relative,
+                    grid: GridStyle {
+                        columns: vec![GridTrackSize::Length(LengthValue::Px(200.))],
+                        rows: vec![],
+                    },
+                    justify_content: JustifyContent::Start,
+                    align_items: AlignItems::Start,
+                    ..sized(200., 100.)
+                },
+            );
+            let mut row = sized(60., 20.);
+            row.display = Display::Flex;
+            row.writing = writing;
+            row.justify_content = JustifyContent::FlexEnd;
+            row.flex_shrink = 0.;
+            row.grid_item.justify_self = GridAlignment::Standard(AlignSelf::Start);
+            let flex = tree.insert(Some(root), row);
+            let child = tree.insert(
+                Some(flex),
+                BoxStyle {
+                    position: Position::Absolute,
+                    writing,
+                    ..block()
+                },
+            );
+            tree.set_text(child, "ab ab ab ab ab ab ab ab ab ab".into());
+            let mut constraint = space(200);
+            constraint.writing = writing;
+            let solver = match display {
+                Display::Grid => Solver::Grid,
+                Display::Flex => Solver::Flex,
+                _ => Solver::Block,
+            };
+            let mut job = LayoutJob::new(1, 1, tree, leaf_registry());
+            job.start(root, constraint, solver).unwrap();
+            let id = finish(&mut job, 1).root;
+            let (flex_at, _) = child_of(&job, id, flex);
+            let (at, size) = child_of(&job, id, child);
+            assert_eq!(size.width, px(60), "{display:?} {direction:?}");
+            assert_eq!(at.x, flex_at.x, "{display:?} {direction:?}");
+        }
+    }
+}
+
+fn leaf_metrics(min: i32, natural: i32) -> LeafMetrics {
+    LeafMetrics {
+        size: [px(natural), px(10)],
+        has_natural_size: true,
+        contributions: [
+            MinMaxSizes {
+                min_content: px(min),
+                max_content: px(natural),
+            },
+            MinMaxSizes {
+                min_content: px(10),
+                max_content: px(10),
+            },
+        ],
+        ratio: None,
+        baseline: None,
+    }
+}
+
+/// A measured block is an independent formatting context, so its used
+/// border box must fit beside a float or move below it (CSS 2 §9.5).
+#[test]
+fn a_measured_block_never_overlaps_a_float() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for (natural, below) in [(80, true), (40, false), (30, false)] {
+            let writing = Writing {
+                direction,
+                ..Default::default()
+            };
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    writing,
+                    ..sized(100., 100.)
+                },
+            );
+            tree.insert(
+                Some(root),
+                BoxStyle {
+                    float: FloatSide::InlineEnd,
+                    writing,
+                    ..sized(60., 30.)
+                },
+            );
+            let leaf = tree.insert(Some(root), BoxStyle { writing, ..block() });
+            let metrics = leaf_metrics(20, natural);
+            tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(metrics)))
+                .unwrap();
+            let mut constraint = space(100);
+            constraint.writing = writing;
+            let mut job = LayoutJob::new(1, 1, tree, leaf_registry());
+            job.start(root, constraint, Solver::Block).unwrap();
+            let id = finish(&mut job, 1).root;
+            let (at, size) = child_of(&job, id, leaf);
+            let x = if direction == Direction::Rtl {
+                100 - size.width.raw() / 64
+            } else {
+                0
+            };
+            let y = if below { 30 } else { 0 };
+            assert_eq!((at.x, at.y), (px(x), px(y)), "{direction:?} {natural}");
+            // Beside the float the border box stays inside the 40 px band.
+            assert!(below || size.width <= px(40), "{direction:?} {natural}");
+        }
+    }
+}
+
+/// Relative positioning moves an inline measured leaf after its line is
+/// laid out; its advance, the line and the paragraph stay (CSS 2 §9.4.3).
+#[test]
+fn a_relatively_positioned_inline_leaf_moves_after_line_layout() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let layout_with = |inset: [LengthValue; 4], position: Position| {
+            let writing = Writing {
+                direction,
+                ..Default::default()
+            };
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    writing,
+                    ..sized(200., 100.)
+                },
+            );
+            let text = tree.insert(Some(root), BoxStyle::default());
+            tree.set_text(text, "ab".into());
+            let leaf = tree.insert(
+                Some(root),
+                BoxStyle {
+                    position,
+                    inset,
+                    writing,
+                    ..Default::default()
+                },
+            );
+            let metrics = LeafMetrics::fixed([px(60), px(40)]);
+            tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(metrics)))
+                .unwrap();
+            let mut constraint = space(200);
+            constraint.writing = writing;
+            let mut job = LayoutJob::new(1, 1, tree, leaf_registry());
+            job.start(root, constraint, Solver::Block).unwrap();
+            let id = finish(&mut job, 1).root;
+            let (at, _) = child_of(&job, id, leaf);
+            let root = job.arena().get(id);
+            let lines = line_summaries(job.arena(), &root);
+            (at, lines, root.overflow)
+        };
+        let auto = LengthValue::Auto;
+        let (static_at, static_lines, static_overflow) = layout_with([auto; 4], Position::Static);
+        for (inset, dx, dy) in [
+            ([px_f(5.), auto, auto, px_f(30.)], 30, 5),
+            ([auto, px_f(30.), px_f(5.), auto], -30, -5),
+        ] {
+            let (at, lines, overflow) = layout_with(inset, Position::Relative);
+            assert_eq!(
+                (at.x - static_at.x, at.y - static_at.y),
+                (px(dx), px(dy)),
+                "{direction:?}"
+            );
+            assert_eq!(lines, static_lines, "{direction:?}");
+            // The overflow follows the moved box.
+            assert!(overflow.y <= at.y.min(static_overflow.y), "{direction:?}");
+        }
+    }
+}
+
+fn px_f(v: f32) -> LengthValue {
+    LengthValue::Px(v)
+}
+
+/// A font edit leaves the measured leaf in its table while it awaits a new
+/// post: the paragraph asks the leaf, which refuses as unavailable, and the
+/// accepted layout stays until the host posts again.
+#[test]
+fn a_text_style_edit_keeps_an_inline_leaf_atomic_until_it_is_reposted() {
+    for display in [Display::Inline, Display::Block] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, sized(200., 100.));
+        let text = tree.insert(Some(root), BoxStyle::default());
+        tree.set_text(text, "ab".into());
+        let leaf = tree.insert(
+            Some(root),
+            BoxStyle {
+                display,
+                ..Default::default()
+            },
+        );
+        let metrics = LeafMetrics::fixed([px(60), px(40)]);
+        tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(metrics)))
+            .unwrap();
+        let mut job = LayoutJob::new(1, 1, tree, leaf_registry());
+        job.start(root, space(200), Solver::Block).unwrap();
+        let accepted = finish(&mut job, 1).root;
+        let (before, size) = child_of(&job, accepted, leaf);
+        assert_eq!(
+            size,
+            LayoutSize {
+                width: px(60),
+                height: px(40)
+            }
+        );
+        job.write(move |tree| {
+            let mut style = tree.text_style(leaf).clone();
+            style.font.size *= 2.;
+            tree.set_text_style(leaf, style);
+        });
+        assert!(job.tree().has_measured_leaf(leaf), "{display:?}");
+        assert!(job.tree().measured_leaf(leaf).is_none());
+        job.start(root, space(200), Solver::Block).unwrap();
+        let refused = loop {
+            match job.step(&mut Budget::new(64)) {
+                Poll::Refused(reason) => break reason,
+                Poll::Yielded => (),
+                Poll::NeedsShaping(batch) => {
+                    for (ticket, input) in batch.requests {
+                        let shaped = DeterministicShaper::default().shape(&input.request());
+                        job.deliver_shaping(ticket, Ok(shaped)).unwrap();
+                    }
+                }
+                Poll::Done(_) => panic!("{display:?}: published without the leaf"),
+            }
+        };
+        assert_eq!(refused, LayoutRefusal::Leaf(LeafFailure::Unavailable));
+        assert_eq!(job.accepted_root(), Some(accepted));
+        job.write(move |tree| {
+            let metrics = LeafMetrics::fixed([px(70), px(40)]);
+            tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(metrics)))
+                .unwrap();
+        });
+        job.start(root, space(200), Solver::Block).unwrap();
+        let id = finish(&mut job, 1).root;
+        let (after, size) = child_of(&job, id, leaf);
+        assert_eq!((size.width, after.y), (px(70), before.y), "{display:?}");
+    }
+}

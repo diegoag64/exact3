@@ -12,6 +12,7 @@ fn key(f: &Fragment) -> SceneKey {
 pub struct Geometry {
     pub size: LayoutSize,
     pub overflow: LayoutRect,
+    pub scroll: Option<ScrollGeometry>,
     pub padding: LayoutSides,
     pub border: LayoutSides,
     pub lines: Option<LinesId>,
@@ -22,6 +23,7 @@ impl From<&Fragment> for Geometry {
         Self {
             size: f.size,
             overflow: f.overflow,
+            scroll: f.scroll,
             padding: f.padding,
             border: f.border,
             lines: f.lines,

@@ -108,7 +108,7 @@ impl Host {
                         }
                     }
                     ControlKind::Range
-                        if matches!(style.size[0], LengthValue::Percent(_))
+                        if style.size[0].is_percentage()
                             && style.min_size[0] == LengthValue::Auto =>
                     {
                         style.min_size[0] = LengthValue::Px(0.)
@@ -163,7 +163,6 @@ impl Host {
                         .map(|(w, h)| AspectRatio::new(w as f32, h as f32));
                 }
                 style.leaf_sizing = LeafSizing::Replaced { ratio_from_host };
-                style.grid_item.replaced = true;
                 leaf
             }
             _ => return Ok(None),

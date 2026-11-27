@@ -50,13 +50,32 @@ impl Packing {
             _ => 0,
         }
     }
+    /// The sole item in the static-position rectangle (CSS Flexbox 1 §4.1).
+    pub fn static_alignment(self, reverse: bool) -> StaticAlignment {
+        use StaticAlignment::*;
+        match (self, reverse) {
+            (Self::End, false) | (Self::Start | Self::Between, true) => Far,
+            (Self::End, true) | (Self::Start | Self::Between, false) => Near,
+            (Self::Center, _) => Center,
+            (Self::Around(fallback_end) | Self::Evenly(fallback_end), reverse) => {
+                if fallback_end ^ reverse {
+                    SafeCenterFar
+                } else {
+                    SafeCenterNear
+                }
+            }
+        }
+    }
+}
+pub(crate) fn cross_packing(a: AlignItems, reverse: bool) -> Packing {
+    match a {
+        AlignItems::FlexEnd => Packing::End,
+        AlignItems::Start if reverse => Packing::End,
+        AlignItems::End if !reverse => Packing::End,
+        AlignItems::Center => Packing::Center,
+        _ => Packing::Start,
+    }
 }
 pub(crate) fn cross_offset(a: AlignItems, reverse: bool, free: i64) -> i64 {
-    match a {
-        AlignItems::FlexEnd => free,
-        AlignItems::Start if reverse => free,
-        AlignItems::End if !reverse => free,
-        AlignItems::Center => free / 2,
-        _ => 0,
-    }
+    cross_packing(a, reverse).before(0, 1, free)
 }

@@ -29,6 +29,7 @@ pub(super) struct Child {
     next: Option<U>,
     required: U,
     preferred: Option<U>,
+    inline_limits: [U; 2],
     probe_height: U,
     assumed: Option<Assumption>,
     attempts: usize,
@@ -53,7 +54,8 @@ impl Child {
         let adjoins = f.adjoins && !float;
         let base = f.cursor();
         let y = if adjoins { base } else { base + sum(strut) };
-        let bfc = separate(s);
+        // Replaced elements and measured controls have an independent flow box.
+        let bfc = separate(s) || ctx.tree.has_measured_leaf(node);
         space.new_formatting_context = bfc;
         let mut measure = space.clone();
         measure.available[0] = Available::MaxContent;
@@ -78,6 +80,7 @@ impl Child {
             next: None,
             required: width.unwrap_or(metrics.min[0]),
             preferred: width,
+            inline_limits: [metrics.clamp(0, U::MIN), metrics.clamp(0, U::MAX)],
             probe_height: metrics.size[1].unwrap_or(Z),
             assumed: None,
             attempts: 0,
@@ -131,6 +134,18 @@ impl Child {
             self.reset_band(f);
             return FrameStep::Continue;
         }
+        // CSS 2 §9.5: an independent formatting context's used border box
+        // fits beside the floats or moves below them; a leaf may answer
+        // wider than its minimum, so the band is checked again.
+        let band = (self.r - self.l - self.m.left - self.m.right).max(Z);
+        if self.bfc && !self.float && frag.size.width > band && !f.rects.is_empty() {
+            if let Some(next) = self.next {
+                self.required = self.required.max(frag.size.width);
+                self.y = next;
+                self.reset_band(f);
+                return FrameStep::Continue;
+            }
+        }
         let origin = f.origin();
         let mut lead = sum(self.strut);
         if !self.bfc && self.assumed.is_none() {
@@ -174,18 +189,23 @@ impl Child {
         if style.position == Position::Relative {
             let basis = self.space.percent_basis;
             let calc = ctx.tree.calc_table();
-            let [top, right, bottom, left] = match resolve_lengths(
-                style.inset,
-                [basis[1], basis[0], basis[1], basis[0]],
-                calc,
-            ) {
-                Ok(insets) => insets,
-                Err(error) => return error.into(),
-            };
-            visual.x = visual.x + left.unwrap_or(Z - right.unwrap_or(Z));
-            visual.y = visual.y + top.unwrap_or(Z - bottom.unwrap_or(Z));
+            let shift =
+                match relative_offset(style.inset, basis, ctx.tree.style(ctx.node).writing, calc) {
+                    Ok(shift) => shift,
+                    Err(error) => return error.into(),
+                };
+            visual = translate(p, shift);
         }
         f.place(ctx, id, visual);
+        if let Some(scroll) = &mut f.scroll_content {
+            scroll.include_flow(
+                p,
+                frag.size,
+                self.m,
+                f.metrics.padding,
+                ctx.tree.style(ctx.node).writing.reversed_physical_axes(),
+            );
+        }
         f.width = f
             .width
             .max(self.x + frag.size.width + self.m.right - f.metrics.start.x);
@@ -288,33 +308,39 @@ impl Child {
                 let FrameAnswer::Intrinsic(v) = ctx.child.unwrap().unwrap() else {
                     unreachable!()
                 };
-                self.required = v.min_content;
-                self.preferred = Some(v.max_content);
+                let [min, max] = self.inline_limits;
+                self.required = v.min_content.clamp(min, max);
+                self.preferred = Some(v.max_content.clamp(min, max));
                 self.reset_band(f)
             }
             Stage::Band => {
-                if self.bfc {
-                    if let Some(e) = f.rects.get(self.scan) {
-                        self.scan += 1;
-                        let rect = e.rect;
-                        let y = origin.y + self.y - if self.float { self.m.top } else { Z };
-                        let outer_height = if self.float {
-                            self.probe_height + self.m.top + self.m.bottom
-                        } else {
-                            self.probe_height
-                        };
-                        if rect.y < y + outer_height.max(U::from_raw(1)) && rect.y + rect.height > y
-                        {
-                            if left(e.side, s.writing.direction) {
-                                self.l = self.l.max(rect.x + rect.width - origin.x)
-                            } else {
-                                self.r = self.r.min(rect.x - origin.x)
-                            }
-                            let end = rect.y + rect.height - origin.y
-                                + if self.float { self.m.top } else { Z };
-                            self.next = Some(self.next.map_or(end, |n| n.min(end)));
-                        }
-                        return FrameStep::Continue;
+                if self.bfc && !f.rects.is_empty() {
+                    // One query of the interval index: the innermost float
+                    // edges over the box's block extent, and the next float
+                    // bottom below its top when a float narrows the band.
+                    let y = origin.y + self.y - if self.float { self.m.top } else { Z };
+                    let outer_height = if self.float {
+                        self.probe_height + self.m.top + self.m.bottom
+                    } else {
+                        self.probe_height
+                    };
+                    let bottom = y + outer_height.max(U::from_raw(1));
+                    #[cfg(debug_assertions)]
+                    {
+                        f.exclusion_visits += 1;
+                    }
+                    let [l, r] = f.exclusion_bands.edges(y, bottom);
+                    if let Some(l) = l {
+                        self.l = self.l.max(l - origin.x);
+                    }
+                    if let Some(r) = r {
+                        self.r = self.r.min(r - origin.x);
+                    }
+                    if l.is_some() || r.is_some() {
+                        self.next = f
+                            .exclusion_bands
+                            .next_bottom(y)
+                            .map(|end| end - origin.y + if self.float { self.m.top } else { Z });
                     }
                 }
                 let available = (self.r - self.l - self.m.left - self.m.right).max(Z);
@@ -380,5 +406,145 @@ impl Child {
             }
         }
         FrameStep::Continue
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod work_seed {
+    use super::*;
+    use std::rc::Rc;
+
+    /// Restarts a linear scan of every exclusion at each band probe, as a
+    /// scan without the interval index would.
+    struct Rescan {
+        frame: BlockFrame,
+        seeded: bool,
+    }
+
+    impl SolverFrame for Rescan {
+        fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
+            let probing = matches!(self.frame.phase, Phase::Flow)
+                && self
+                    .frame
+                    .child
+                    .as_ref()
+                    .is_some_and(|c| c.bfc && matches!(c.stage, Stage::Band));
+            if self.seeded && probing {
+                for e in &self.frame.rects {
+                    std::hint::black_box(e.rect);
+                    self.frame.exclusion_visits += 1;
+                }
+            }
+            self.frame.step(ctx, budget)
+        }
+    }
+
+    fn leaf() -> LeafMetrics {
+        let px = |v: i32| U::from_raw(v * 64);
+        LeafMetrics {
+            size: [px(80), px(10)],
+            has_natural_size: true,
+            contributions: [
+                MinMaxSizes {
+                    min_content: px(20),
+                    max_content: px(80),
+                },
+                MinMaxSizes {
+                    min_content: px(10),
+                    max_content: px(10),
+                },
+            ],
+            ratio: None,
+            baseline: None,
+        }
+    }
+
+    /// Exclusion probes of `n` stacked floats followed by `n` measured blocks
+    /// too wide to sit beside them.
+    fn probes(n: usize, seeded: bool) -> (u32, U) {
+        let px = |v: f32| LengthValue::Px(v);
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                display: Display::Block,
+                size: [px(100.), LengthValue::Auto],
+                ..Default::default()
+            },
+        );
+        for _ in 0..n {
+            let float = BoxStyle {
+                display: Display::Block,
+                float: FloatSide::Left,
+                size: [px(60.), px(10.)],
+                ..Default::default()
+            };
+            tree.insert(Some(root), float);
+        }
+        for _ in 0..n {
+            let node = tree.insert(
+                Some(root),
+                BoxStyle {
+                    display: Display::Block,
+                    ..Default::default()
+                },
+            );
+            tree.set_measured_leaf(node, tree.epoch(node), Some(Rc::new(leaf())))
+                .unwrap();
+        }
+        let mut registry = SolverRegistry::new(block_factory);
+        registry.register_measured_leaves();
+        let registry = registry.with_configured_factory(move |q| {
+            let frame = BlockFrame::new(&q.kind);
+            let rescan = Rescan { frame, seeded };
+            (q.solver == Solver::Block).then(|| Ok(Box::new(rescan) as Box<dyn SolverFrame>))
+        });
+        let mut job = LayoutJob::new(1, 1, tree, registry);
+        let available = [
+            Available::Definite(U::from_raw(100 * 64)),
+            Available::MaxContent,
+        ];
+        job.start(
+            root,
+            ConstraintSpace::root(available, EnvRevision(1)),
+            Solver::Block,
+        )
+        .unwrap();
+        let mut visits = 0;
+        loop {
+            let mut budget = Budget::new(8);
+            let poll = job.step(&mut budget);
+            visits += budget.layout_work.exclusion_visits;
+            match poll {
+                Poll::Done(accepted) => {
+                    return (visits, job.arena().get(accepted.root).size.height);
+                }
+                Poll::Yielded => (),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// Each float and each measured block probes the index at most twice,
+    /// and the first block once more for each float bottom it passes:
+    /// at most 5n probes for n floats and n blocks, at two sizes eightfold
+    /// apart. Rescanning every rectangle at each probe is refused.
+    #[test]
+    fn band_probes_are_linear_in_floats_and_measured_blocks() {
+        for n in [8, 64] {
+            let start = std::time::Instant::now();
+            let (visits, height) = probes(n, false);
+            println!(
+                "{n} floats and blocks: {visits} probes, {:?}",
+                start.elapsed()
+            );
+            // The blocks stack below the floats.
+            assert_eq!(height, U::from_raw((10 * n + 10 * n) as i32 * 64));
+            let bound = 5 * n as u32;
+            assert!(visits <= bound, "{n}: {visits} > {bound}");
+            let (seeded, _) = probes(n, true);
+            println!("{n} floats and blocks, rescanned: {seeded} probes");
+            assert!(seeded > bound, "{n}: seed {seeded} within {bound}");
+        }
     }
 }

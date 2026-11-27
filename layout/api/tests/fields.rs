@@ -45,6 +45,8 @@ fn all_constraint_fields_survive_interning() {
         fixed: [Some((u(2), Definite(true)));2] => [Some((u(2), Definite(false)));2],
         percent_basis: [Some(u(3));2] => [None, Some(u(3))],
         ignore_own_size: [true, false] => [false, true],
+        ignore_own_bounds: [true, false] => [false, true],
+        layout_root: true => false,
         new_formatting_context: true => false,
         margin_strut: MarginStrut{negative: u(-1), positive: u(2)} => MarginStrut{negative: u(-2), positive: u(2)},
         bfc_offset: Some(point(-4)) => Some(point(-5)),
@@ -105,6 +107,7 @@ fn all_fragment_fields_survive_canonical_serialization() {
         children: placed(3) => placed(4),
         lines: Some(lines[0]) => Some(lines[1]),
         overflow: rect(1) => rect(2),
+        scroll: Some(ScrollGeometry { port: rect(1), overflow: rect(2) }) => Some(ScrollGeometry { port: rect(2), overflow: rect(3) }),
         baselines: Baselines{first: Some(u(1)), last: None} => Baselines{first: None, last: Some(u(1))},
         padding: sides(1) => sides(2),
         border: sides(1) => sides(2),
@@ -113,7 +116,7 @@ fn all_fragment_fields_survive_canonical_serialization() {
         end_margin_strut: MarginStrut{positive: u(1), negative: u(-1)} => MarginStrut{positive: u(1), negative: u(-2)},
         exclusions_out: Some(exclusions[0]) => Some(exclusions[1]),
         break_token: Some(breaks[0]) => Some(breaks[1]),
-        out_of_flow: vec![OutOfFlow{node: key(5), static_position: point(1), ..Default::default()}].into() => vec![OutOfFlow{node: key(5), static_position: point(2), static_writing: Writing { direction: Direction::Rtl, ..Default::default() }, containing_block: Some(PositioningContainer { padding_box: rect(4), writing: Writing::default() })}].into(),
+        out_of_flow: vec![OutOfFlow{node: key(5), static_position: point(1), ..Default::default()}].into() => vec![OutOfFlow{node: key(5), static_position: point(2), static_writing: Writing { direction: Direction::Rtl, ..Default::default() }, static_rect: Some(StaticPositionRect {size: size(3), align: [StaticAlignment::Near, StaticAlignment::Center]}), containing_block: Some(PositioningContainer { padding_box: rect(4), writing: Writing::default() })}].into(),
         proof: HeightProof::Measured => HeightProof::Definite,
         provisional: Some(EstimateRevision(1)) => Some(EstimateRevision(2))
     });

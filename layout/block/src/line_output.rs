@@ -32,6 +32,18 @@ impl LineOutput {
         let bottom = (r.y + r.height).max(f.cursor.add_unit(end_padding).saturate_to_unit());
         r.y = r.y.min(line_top);
         r.height = bottom - r.y;
+        if let Some(scroll) = &mut f.scroll_content {
+            scroll.include_flow(
+                point(offset.x + line.origin, line_top),
+                LayoutSize {
+                    width: line.used,
+                    height: line.height,
+                },
+                LayoutSides::default(),
+                f.metrics.padding,
+                ctx.tree.style(ctx.node).writing.reversed_physical_axes(),
+            );
+        }
         f.width = f.width.max(line.origin + line.used);
         f.baseline(
             Some(line.baseline),
@@ -41,13 +53,19 @@ impl LineOutput {
         let bytes = &mut f.lines;
         range(bytes, &line.bytes);
         range(bytes, &line.source);
-        for n in [
+        for (i, n) in [
             offset.x + line.origin,
             offset.y + line.block,
             line.height,
             line.baseline,
             line.used,
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if i == 1 {
+                f.alignment.coordinate(bytes.len());
+            }
             bytes.extend(n.raw().to_le_bytes())
         }
         bytes.push(line.forced.into());
@@ -82,9 +100,9 @@ impl LineOutput {
                 bytes.extend(n.to_le_bytes())
             }
             range(bytes, &g.source);
-            for n in [offset.x + g.inline, offset.y + line.block + g.baseline] {
-                bytes.extend(n.raw().to_le_bytes())
-            }
+            bytes.extend((offset.x + g.inline).raw().to_le_bytes());
+            f.alignment.coordinate(bytes.len());
+            bytes.extend((offset.y + line.block + g.baseline).raw().to_le_bytes());
         }
 
         self.glyph = end;
@@ -98,29 +116,42 @@ impl LineOutput {
             bytes.extend(a.node.index.to_le_bytes());
             bytes.extend(a.node.generation.to_le_bytes());
             range(bytes, &a.source);
-            for n in [
+            for (i, n) in [
                 a.inline + offset.x,
                 line.block + a.top + offset.y,
                 a.size.width,
                 a.size.height,
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if i == 1 {
+                    f.alignment.coordinate(bytes.len());
+                }
                 bytes.extend(n.raw().to_le_bytes())
             }
 
             let pos = translate(offset, point(a.inline, line.block + a.top));
             if let Some(&id) = fragments.get(&a.node) {
-                let m = sides(
-                    ctx.tree.style(a.node).margin,
-                    f.metrics.inner(0),
-                    ctx.tree.calc_table(),
-                )?;
-                f.place(ctx, id, translate(pos, point(m.left, m.top)));
+                let style = ctx.tree.style(a.node);
+                let calc = ctx.tree.calc_table();
+                let m = sides(style.margin, f.metrics.inner(0), calc)?;
+                let mut at = translate(pos, point(m.left, m.top));
+                if style.position == Position::Relative {
+                    // CSS 2 §9.4.3: the box moves after the line is laid
+                    // out; its advance and baseline stay where they were.
+                    let basis = [f.metrics.inner(0), f.metrics.inner(1)];
+                    let writing = ctx.tree.style(ctx.node).writing;
+                    at = translate(at, relative_offset(style.inset, basis, writing, calc)?);
+                }
+                f.place(ctx, id, at);
             } else {
                 f.pending_oof.push_back(OutOfFlow {
                     node: a.node,
                     static_position: pos,
                     static_writing: ctx.tree.style(ctx.node).writing,
                     containing_block: None,
+                    static_rect: None,
                 });
             }
             self.atomic += 1;

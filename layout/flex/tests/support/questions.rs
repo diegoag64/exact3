@@ -498,21 +498,25 @@ fn automatic_minimum_uses_the_replaced_item_size_suggestion() {
         };
         let child = BoxStyle {
             display: Display::Block,
+            leaf_sizing: if replaced {
+                LeafSizing::Replaced {
+                    ratio_from_host: false,
+                }
+            } else {
+                LeafSizing::Intrinsic
+            },
             aspect_ratio: Some(AspectRatio::new(2., 1.)),
             size: [LengthValue::Auto, LengthValue::Px(30.)],
             ..Default::default()
         };
         let (t, root) = flat(parent, &[child]);
-        let mut r = registry();
-        if replaced {
-            r.flex = |_, q| {
-                Ok(Box::new(exact_layout_flex::FlexFrame::with_replaced_items(
-                    q,
-                    |tree, n| tree.style(n).display == Display::Block,
-                )))
-            };
-        }
-        let (result, _) = observe(t, root, r, Solver::Flex, ConstraintSpace::default());
+        let (result, _) = observe(
+            t,
+            root,
+            registry(),
+            Solver::Flex,
+            ConstraintSpace::default(),
+        );
         assert_eq!(children(&result)[0].1.width, px(expected));
     }
 }

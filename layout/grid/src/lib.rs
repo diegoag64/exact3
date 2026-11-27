@@ -101,6 +101,7 @@ pub struct GridFrame {
     positioned: VecDeque<OutOfFlow>,
     baselines: GridBaselines,
     overflow: LayoutRect,
+    scroll_content: Option<ScrollContent>,
     measured_block: bool,
 }
 
@@ -127,6 +128,7 @@ impl GridFrame {
             positioned: VecDeque::new(),
             baselines: GridBaselines::default(),
             overflow: LayoutRect::default(),
+            scroll_content: None,
             measured_block: true,
         }
     }
@@ -148,6 +150,11 @@ impl GridFrame {
     }
 
     fn initialize(&mut self, ctx: &StepContext<'_>) -> Result<(), LayoutRefusal> {
+        self.scroll_content = ctx
+            .tree
+            .style(ctx.node)
+            .is_scroll_container()
+            .then(ScrollContent::default);
         let style = ctx.tree.style(ctx.node);
         self.geometry = Some(
             BoxGeometry::new(style, &self.kind, ctx.tree.calc_table())
@@ -274,7 +281,10 @@ impl GridFrame {
         });
         ItemGeometry::new(
             (parent, ctx.tree.style(ctx.node)),
-            ctx.tree.style(item.node),
+            (
+                ctx.tree.style(item.node),
+                ctx.tree.has_measured_leaf(item.node),
+            ),
             areas,
             measure,
             ctx.tree.calc_table(),
@@ -315,6 +325,7 @@ impl GridFrame {
                 percent_basis: [None, parent.basis[1]],
                 definite_block: None,
                 ignore_preferred_inline_size: false,
+                ignore_inline_bounds: false,
             })
         } else {
             QuestionKind::Measure(self.item_geometry(ctx, item, true)?.space)
@@ -398,17 +409,12 @@ impl GridFrame {
         }
         let padding =
             resolve_lengths(style.padding, [inline_basis; 4], calc)?.map(Option::unwrap_or_default);
-        let edges = logical_sides(style.writing, style.border)[child_axis]
+        // A posted gutter lies between border and padding (CSS Overflow 3 §3).
+        let edges = logical_sides(style.writing, style.padding_edge_inset())[child_axis]
             .into_iter()
             .chain(logical_sides(style.writing, sides(padding))[child_axis])
             .fold(LayoutUnit::ZERO, |sum, value| sum + value);
-        let outer_size = |v: LayoutUnit| {
-            if style.box_sizing == BoxSizing::ContentBox {
-                v + edges
-            } else {
-                v.max(edges)
-            }
-        };
+        let outer_size = |v: LayoutUnit| style.specified_border_size(v, child_axis, edges);
         let min_bound = min_size.map_or(edges, outer_size);
         let max_bound = max_size.map_or(LayoutUnit::MAX, outer_size).max(min_bound);
         let clamp = |size| {
@@ -485,7 +491,7 @@ impl GridFrame {
             return Ok(());
         };
         let ratio_edges = if style.box_sizing == BoxSizing::ContentBox {
-            edges
+            [0, 1].map(|axis| edges[axis] - style.gutter_extent(axis))
         } else {
             [LayoutUnit::ZERO; 2]
         };
@@ -588,7 +594,7 @@ impl GridFrame {
         std::array::from_fn(|axis| self.axes[axis].as_ref().unwrap().inner + edges[axis])
     }
 
-    fn place_child(&mut self, ctx: &StepContext<'_>, index: usize) {
+    fn place_child(&mut self, ctx: &StepContext<'_>, index: usize) -> Result<(), UnitDiagnostic> {
         let LaidOutItem { id, geometry } = &self.laid_out[index];
         let f = ctx.arena.get(*id);
         let writing = self.geometry.as_ref().unwrap().writing;
@@ -617,8 +623,54 @@ impl GridFrame {
             self.baselines.last =
                 Some((last, own_baseline(f.baselines.last.or(f.baselines.first))));
         }
-        let offset = physical_offset(writing, self.logical_size(), size, offset);
+        let flow = physical_offset(writing, self.logical_size(), size, offset);
+        let style = ctx.tree.style(f.node);
+        let mut offset = flow;
+        if style.position == Position::Relative {
+            let delta = relative_offset(
+                style.inset,
+                geometry.size.map(Some),
+                writing,
+                ctx.tree.calc_table(),
+            )?;
+            offset.x = offset.x + delta.x;
+            offset.y = offset.y + delta.y;
+        }
+        if let Some(scroll) = &mut self.scroll_content {
+            let axes = logical_edges(writing, [0, 1, 2, 3]);
+            let mut margin = [LayoutUnit::ZERO; 4];
+            for axis in 0..2 {
+                for side in 0..2 {
+                    margin[axes[axis][side]] = geometry.margin[axis][side].unwrap_or_default();
+                }
+            }
+            scroll.include_flow(
+                flow,
+                f.size,
+                sides(margin),
+                self.geometry.as_ref().unwrap().padding,
+                writing.reversed_physical_axes(),
+            );
+        }
         self.place_fragment(ctx, *id, offset, true);
+        Ok(())
+    }
+
+    fn scroll_axes(style: &BoxStyle) -> [[bool; 2]; 2] {
+        let inline = matches!(
+            style.justify_content,
+            JustifyContent::Center | JustifyContent::End | JustifyContent::FlexEnd
+        );
+        let block = matches!(
+            style.align_content,
+            AlignContent::Center | AlignContent::End | AlignContent::FlexEnd
+        );
+        let start = if style.writing.mode == WritingMode::HorizontalTb {
+            [inline, block]
+        } else {
+            [block, inline]
+        };
+        [style.writing.reversed_physical_axes(), start]
     }
 
     fn place_fragment(
@@ -632,6 +684,28 @@ impl GridFrame {
         self.overflow = union(self.overflow, border_box(f.size), offset);
         let overflow = f.overflow_for_parent(ctx.tree.style(f.node));
         self.overflow = union(self.overflow, overflow, offset);
+        if in_flow {
+            if self.scroll_content.is_some() {
+                let style = ctx.tree.style(ctx.node);
+                let size = physical_size(style.writing, self.logical_size());
+                self.scroll_content.as_mut().unwrap().include_in_flow(
+                    overflow,
+                    offset,
+                    style.scrollport(size),
+                    Self::scroll_axes(style),
+                );
+            }
+        } else if self.scroll_content.is_some() {
+            let style = ctx.tree.style(ctx.node);
+            let size = physical_size(style.writing, self.logical_size());
+            self.scroll_content.as_mut().unwrap().include_positioned(
+                overflow,
+                offset,
+                f.size,
+                style.scrollport(size),
+                Self::scroll_axes(style),
+            );
+        }
         self.children.push(PlacedChild {
             offset,
             fragment: id,
@@ -664,7 +738,9 @@ impl GridFrame {
         let geometry = self.geometry.as_ref().unwrap();
         let size = self.logical_size();
         let style = ctx.tree.style(node);
+        let root = matches!(&self.kind, QuestionKind::Layout(s) | QuestionKind::Measure(s) if s.layout_root);
         let contains = inherited.is_some_and(|entry| entry.containing_block.is_some())
+            || root
             || ctx.tree.parent(ctx.node).is_none()
             || (ctx.tree.style(ctx.node).position != Position::Static
                 && style.position != Position::Fixed);
@@ -714,6 +790,7 @@ impl GridFrame {
                     percent_basis: sp.percent_basis,
                     definite_block: sp.fixed[1].map(|(size, _)| size),
                     ignore_preferred_inline_size: false,
+                    ignore_inline_bounds: false,
                 }),
             );
             self.pending = Some(Pending::PositionedIntrinsic(position));
@@ -744,10 +821,33 @@ impl GridFrame {
         } else {
             HeightProof::Unproved
         };
+        let style = ctx.tree.style(ctx.node);
+        let size = physical_size(geometry.writing, self.logical_size());
+        let [reverse, start] = Self::scroll_axes(style);
+        let spans = [0, 1].map(|axis| self.axes[axis].as_ref().and_then(AxisSizing::track_span));
+        let container = self.logical_size();
+        if let (Some(scroll), [Some(inline), Some(block)]) = (&mut self.scroll_content, spans) {
+            // The grid's tracks, empty or not, and its end padding are
+            // scrollable overflow (CSS Grid 2 §5.3).
+            let span = [inline, block];
+            let logical = span.map(|[start, end]| unit(end - start));
+            let offset =
+                std::array::from_fn(|axis| i64::from(geometry.start[axis].raw()) + span[axis][0]);
+            scroll.include_flow(
+                physical_offset(geometry.writing, container, logical, offset),
+                physical_size(geometry.writing, logical),
+                LayoutSides::default(),
+                geometry.padding,
+                geometry.writing.reversed_physical_axes(),
+            );
+        }
+        let scroll = self
+            .scroll_content
+            .and_then(|content| content.finish(style, size, reverse, start));
         self.refs.root = Some(ctx.arena.insert(Fragment {
             node: ctx.node,
             key: ctx.key.expect("grid layout has a space key"),
-            size: physical_size(geometry.writing, self.logical_size()),
+            size,
             children: std::mem::take(&mut self.children).into(),
             out_of_flow: std::mem::take(&mut self.out_of_flow).into_boxed_slice(),
             baselines: Baselines {
@@ -755,8 +855,9 @@ impl GridFrame {
                 last: self.baselines.last.map(|(_, value)| value),
             },
             padding: geometry.padding,
-            border: geometry.border,
+            border: style.border,
             overflow: self.overflow,
+            scroll,
             proof,
             provisional: ctx.provisional,
             ..Default::default()
@@ -765,8 +866,8 @@ impl GridFrame {
     }
 }
 
-impl SolverFrame for GridFrame {
-    fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
+impl GridFrame {
+    fn advance(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
         while budget.charge(1) {
             if let Some(pending) = self.pending.take() {
                 let answer = ctx
@@ -902,7 +1003,9 @@ impl SolverFrame for GridFrame {
                 }
                 Phase::Position => {
                     if self.index < self.laid_out.len() {
-                        self.place_child(ctx, self.index);
+                        if let Err(error) = self.place_child(ctx, self.index) {
+                            return error.into();
+                        }
                         self.index += 1;
                     } else {
                         self.index = 0;
@@ -941,5 +1044,19 @@ impl SolverFrame for GridFrame {
             }
         }
         FrameStep::Continue
+    }
+}
+
+impl SolverFrame for GridFrame {
+    fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
+        #[cfg(debug_assertions)]
+        let before = self.scroll_content.map_or(0, ScrollContent::visits);
+        let step = self.advance(ctx, budget);
+        #[cfg(debug_assertions)]
+        {
+            budget.layout_work.scroll_rectangles +=
+                self.scroll_content.map_or(0, ScrollContent::visits) - before;
+        }
+        step
     }
 }

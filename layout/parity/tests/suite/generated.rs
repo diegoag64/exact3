@@ -126,6 +126,9 @@ fn kernel_case(k: &Kernel) -> Case {
         root_margins: true,
         kernel_publication: true,
         flex_root_in_viewport: true,
+        // The source compares the incremental and reference publications
+        // bit for bit; any difference is a difference here too.
+        rule: super::ComparisonRule::Exact,
         ..Default::default()
     };
     let mut stack = vec![1];
@@ -357,7 +360,7 @@ fn generated_scroll_extent_uses_the_padding_edge_origin() {
 }
 
 #[test]
-fn generated_reference_keeps_its_raw_empty_extent_and_float_percent() {
+fn generated_reference_keeps_its_raw_empty_extent_and_authored_percent() {
     let mut k = sized_kernel(20., Dimension::Points(20.), None);
     k.compute_layout(1, Offer::definite(320., 480.)).unwrap();
     assert_eq!(k.node(1).unwrap().content, (0., 0.));
@@ -375,7 +378,7 @@ fn generated_reference_keeps_its_raw_empty_extent_and_float_percent() {
     assert_eq!(expected[0].1[3], Some(216.));
     assert_eq!(
         engine::with_expected(&case, 0., || expected),
-        Outcome::Differs("#1 height expected 216 got 215.984375".into())
+        Outcome::Matched
     );
 }
 
@@ -493,7 +496,7 @@ fn generated_scroll_extent_names_unsupported_projection_inputs() {
 }
 
 #[test]
-fn the_static_flex_position_still_uses_the_provisional_auto_width() {
+fn the_static_flex_position_aligns_the_final_auto_width() {
     let case = Case {
         nodes: vec![
             Node::view(
@@ -509,14 +512,15 @@ fn the_static_flex_position_still_uses_the_provisional_auto_width() {
             ),
             Node::view(3, Some(2), "width:30px;height:10px".into()),
         ],
-        expected: vec![(2, [Some(290.), Some(0.), Some(30.), Some(10.), None, None])],
+        expected: vec![
+            (1, [Some(0.), Some(0.), Some(320.), Some(80.), None, None]),
+            (2, [Some(290.), Some(0.), Some(30.), Some(10.), None, None]),
+            (3, [Some(290.), Some(0.), Some(30.), Some(10.), None, None]),
+        ],
         flex_root_in_viewport: true,
         ..Default::default()
     };
-    assert_eq!(
-        evaluate(&case),
-        Outcome::Differs("#2 x expected 290 got 195".into())
-    );
+    assert_eq!(evaluate(&case), Outcome::Matched);
 }
 
 #[test]

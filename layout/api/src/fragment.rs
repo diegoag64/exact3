@@ -16,6 +16,7 @@ pub struct Fragment {
     pub children: ChildList,
     pub lines: Option<LinesId>,
     pub overflow: LayoutRect,
+    pub scroll: Option<crate::ScrollGeometry>,
     pub baselines: Baselines,
     pub padding: LayoutSides,
     pub border: LayoutSides,
@@ -61,6 +62,8 @@ pub struct IntrinsicInput {
     pub definite_block: Option<LayoutUnit>,
     /// Ask for inline content with the box's preferred inline size ignored.
     pub ignore_preferred_inline_size: bool,
+    /// Measure the inline content before applying the box's inline min/max.
+    pub ignore_inline_bounds: bool,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct MinMaxSizes {

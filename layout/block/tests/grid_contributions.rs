@@ -69,6 +69,7 @@ fn resolved_grid_row_is_the_ratio_percentage_basis() {
             LengthValue::Calc(tree.calc.insert(CalcExpression {
                 px: 4.,
                 fraction: 0.5,
+                ..Default::default()
             }))
         } else {
             LengthValue::Percent(0.5)

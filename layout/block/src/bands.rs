@@ -101,6 +101,20 @@ impl Bands {
         use std::ops::Bound::{Excluded, Unbounded};
         self.1.range((Excluded(y), Unbounded)).next().copied()
     }
+    /// The innermost left and right float edges over the half-open block
+    /// interval, in the coordinates the rectangles were added in, or `None`
+    /// where no float covers it. One query reads at most two nodes a level.
+    pub fn edges(&self, top: U, bottom: U) -> [Option<U>; 2] {
+        let (lo, hi) = (i64::from(top.raw()), i64::from(bottom.raw()));
+        if lo >= hi {
+            return [None; 2];
+        }
+        let e = self.0.query(START, END, lo, hi);
+        [
+            (e.left != U::MIN).then_some(e.left),
+            (e.right != U::MAX).then_some(e.right),
+        ]
+    }
     pub fn free(&self, origin: LayoutPoint, top: U, bottom: U, width: U) -> Vec<(U, U)> {
         let lo = i64::from((origin.y + top).raw());
         let hi = i64::from((origin.y + bottom).raw());

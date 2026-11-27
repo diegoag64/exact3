@@ -1,0 +1,297 @@
+//! Scrollport and scrollable overflow in physical coordinates (CSS Overflow 3 §§2–4).
+use crate::*;
+
+type U = LayoutUnit;
+const Z: U = U::ZERO;
+
+impl Overflow {
+    /// Compute the two axes together before sizing any box.
+    pub fn computed_pair([inline, block]: [Self; 2]) -> [Self; 2] {
+        let compute = |axis, other: Self| match axis {
+            Self::Visible if other.is_scrollable() => Self::Auto,
+            Self::Clip if other.is_scrollable() => Self::Hidden,
+            _ => axis,
+        };
+        [compute(inline, block), compute(block, inline)]
+    }
+
+    pub fn is_scrollable(self) -> bool {
+        matches!(self, Self::Auto | Self::Scroll | Self::Hidden)
+    }
+}
+
+impl BoxStyle {
+    pub fn is_scroll_container(&self) -> bool {
+        self.overflow.into_iter().any(Overflow::is_scrollable)
+    }
+
+    /// The physical inset to the padding edge. A gutter belongs outside padding.
+    pub fn padding_edge_inset(&self) -> LayoutSides {
+        let b = self.border;
+        if !self.is_scroll_container() {
+            return b;
+        }
+        let g = self.scrollbar_gutter;
+        LayoutSides {
+            top: b.top + g.top.max(Z),
+            right: b.right + g.right.max(Z),
+            bottom: b.bottom + g.bottom.max(Z),
+            left: b.left + g.left.max(Z),
+        }
+    }
+
+    pub fn gutter_extent(&self, axis: usize) -> U {
+        if !self.is_scroll_container() {
+            return Z;
+        }
+        let physical = axis ^ usize::from(self.writing.mode != WritingMode::HorizontalTb);
+        let g = self.scrollbar_gutter;
+        if physical == 0 {
+            g.left.max(Z) + g.right.max(Z)
+        } else {
+            g.top.max(Z) + g.bottom.max(Z)
+        }
+    }
+
+    /// A reserved gutter consumes space inside an explicitly sized box.
+    pub fn specified_border_size(&self, length: U, axis: usize, edges: U) -> U {
+        match self.box_sizing {
+            BoxSizing::ContentBox => length.max(Z) + (edges - self.gutter_extent(axis)),
+            BoxSizing::BorderBox => length,
+        }
+        .max(edges)
+    }
+
+    pub fn scrollport(&self, size: LayoutSize) -> LayoutRect {
+        let border = self.padding_edge_inset();
+        LayoutRect {
+            x: border.left,
+            y: border.top,
+            width: (size.width - border.left - border.right).max(Z),
+            height: (size.height - border.top - border.bottom).max(Z),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ScrollGeometry {
+    /// Scrollport relative to the fragment's border box.
+    pub port: LayoutRect,
+    /// Reachable overflow relative to the scrollport's physical padding edge.
+    pub overflow: LayoutRect,
+}
+
+/// Accumulates visual and flow bounds before the scrollport size is known.
+#[derive(Clone, Copy)]
+pub struct ScrollContent {
+    bounds: [i64; 4],
+    flow: [i64; 4],
+    #[cfg(debug_assertions)]
+    visits: u32,
+}
+
+impl Default for ScrollContent {
+    fn default() -> Self {
+        let empty = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+        Self {
+            bounds: empty,
+            flow: empty,
+            #[cfg(debug_assertions)]
+            visits: 0,
+        }
+    }
+}
+
+fn raw(u: U) -> i64 {
+    i64::from(u.raw())
+}
+
+fn unit(n: i64) -> U {
+    LayoutSum::from_raw(n).saturate_to_unit()
+}
+
+impl ScrollContent {
+    #[cfg(debug_assertions)]
+    pub fn visits(self) -> u32 {
+        self.visits
+    }
+
+    pub fn border_overflow(self, size: LayoutSize) -> LayoutRect {
+        let [x, y, right, bottom] = self.bounds;
+        let x = x.min(0);
+        let y = y.min(0);
+        LayoutRect {
+            x: unit(x),
+            y: unit(y),
+            width: unit(right.max(raw(size.width)) - x),
+            height: unit(bottom.max(raw(size.height)) - y),
+        }
+    }
+
+    pub fn include(&mut self, r: LayoutRect, p: LayoutPoint) {
+        #[cfg(debug_assertions)]
+        {
+            self.visits += 1;
+        }
+        self.include_visual(r, p);
+    }
+
+    fn include_visual(&mut self, r: LayoutRect, p: LayoutPoint) {
+        let x = raw(r.x) + raw(p.x);
+        let y = raw(r.y) + raw(p.y);
+        include(
+            &mut self.bounds,
+            [x, y, x + raw(r.width), y + raw(r.height)],
+        );
+    }
+
+    /// An in-flow box's visual contribution wholly in the unreachable region
+    /// of either axis extends neither (CSS Overflow 3 §2.2). The region lies
+    /// before the scrollport's start edge, the end edge of a reversed axis.
+    /// An axis whose alignment opens its start side is not tested, since the
+    /// flow that bounds that side is not complete yet. The box's flow
+    /// contribution, which places end padding, is included separately.
+    pub fn include_in_flow(
+        &mut self,
+        overflow: LayoutRect,
+        offset: LayoutPoint,
+        port: LayoutRect,
+        [reverse, open_start]: [[bool; 2]; 2],
+    ) {
+        #[cfg(debug_assertions)]
+        {
+            self.visits += 1;
+        }
+        let axes = [
+            (port.x, port.width, offset.x + overflow.x, overflow.width),
+            (port.y, port.height, offset.y + overflow.y, overflow.height),
+        ];
+        for (axis, (origin, extent, start, length)) in axes.into_iter().enumerate() {
+            let (low, high) = (raw(origin), raw(origin) + raw(extent));
+            if !open_start[axis]
+                && ((reverse[axis] && raw(start) >= high)
+                    || (!reverse[axis] && raw(start) + raw(length) <= low))
+            {
+                return;
+            }
+        }
+        self.include_visual(overflow, offset);
+    }
+
+    /// A positioned box past the unreachable side of either axis cannot
+    /// extend overflow on the other axis (CSS Overflow 3 §2.2).
+    pub fn include_positioned(
+        &mut self,
+        overflow: LayoutRect,
+        offset: LayoutPoint,
+        size: LayoutSize,
+        port: LayoutRect,
+        [reverse, allow_start]: [[bool; 2]; 2],
+    ) {
+        #[cfg(debug_assertions)]
+        {
+            self.visits += 1;
+        }
+        if overflow.width <= Z || overflow.height <= Z {
+            return;
+        }
+        let axes = [
+            (port.x, port.width, offset.x, size.width),
+            (port.y, port.height, offset.y, size.height),
+        ];
+        for (axis, (origin, extent, start, length)) in axes.into_iter().enumerate() {
+            let (low, high) = self.start_edges(axis, origin, extent, allow_start[axis]);
+            if (reverse[axis] && raw(start) >= high)
+                || (!reverse[axis] && raw(start) + raw(length) <= low)
+            {
+                return;
+            }
+        }
+        self.include_visual(overflow, offset);
+    }
+
+    pub fn include_flow(
+        &mut self,
+        offset: LayoutPoint,
+        size: LayoutSize,
+        margin: LayoutSides,
+        padding: LayoutSides,
+        reverse: [bool; 2],
+    ) {
+        #[cfg(debug_assertions)]
+        {
+            self.visits += 1;
+        }
+        let [x, y] = [raw(offset.x), raw(offset.y)];
+        let end = |a, b, reverse| if reverse { raw(a) } else { raw(b) };
+        let left = raw(margin.left) + end(padding.left, Z, reverse[0]);
+        let top = raw(margin.top) + end(padding.top, Z, reverse[1]);
+        let right = raw(margin.right) + end(Z, padding.right, reverse[0]);
+        let bottom = raw(margin.bottom) + end(Z, padding.bottom, reverse[1]);
+        let margin_box = [
+            x - left,
+            y - top,
+            x + raw(size.width) + right,
+            y + raw(size.height) + bottom,
+        ];
+        include(&mut self.bounds, margin_box);
+        include(&mut self.flow, margin_box);
+    }
+
+    pub fn shift_block(&mut self, shift: U) {
+        for edges in [&mut self.bounds, &mut self.flow] {
+            edges[1] = edges[1].saturating_add(raw(shift));
+            edges[3] = edges[3].saturating_add(raw(shift));
+        }
+    }
+
+    fn start_edges(&self, axis: usize, origin: U, extent: U, aligned: bool) -> (i64, i64) {
+        let low = raw(origin);
+        let high = low + raw(extent);
+        if aligned {
+            (low.min(self.flow[axis]), high.max(self.flow[axis + 2]))
+        } else {
+            (low, high)
+        }
+    }
+
+    pub fn finish(
+        self,
+        style: &BoxStyle,
+        size: LayoutSize,
+        reverse: [bool; 2],
+        allow_start_overflow: [bool; 2],
+    ) -> Option<ScrollGeometry> {
+        if !style.is_scroll_container() {
+            return None;
+        }
+        let port = style.scrollport(size);
+        let axes = [0, 1].map(|axis| {
+            let origin = [port.x, port.y][axis];
+            let span = [port.width, port.height][axis];
+            let (low, high) = self.start_edges(axis, origin, span, allow_start_overflow[axis]);
+            // CSS Align 3 §5.3 opens the start side as far as the
+            // alignment subject, including when positioned content overflows it.
+            let (low, high) = if reverse[axis] {
+                (low.min(self.bounds[axis]), high)
+            } else {
+                (low, high.max(self.bounds[axis + 2]))
+            };
+            (unit(low - raw(origin)), unit(high - low))
+        });
+        Some(ScrollGeometry {
+            port,
+            overflow: LayoutRect {
+                x: axes[0].0,
+                y: axes[1].0,
+                width: axes[0].1,
+                height: axes[1].1,
+            },
+        })
+    }
+}
+
+fn include(bounds: &mut [i64; 4], [left, top, right, bottom]: [i64; 4]) {
+    let [x, y, r, b] = *bounds;
+    *bounds = [x.min(left), y.min(top), r.max(right), b.max(bottom)];
+}

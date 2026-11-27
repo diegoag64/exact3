@@ -49,6 +49,9 @@ pub struct LayoutWork {
     pub grid_ratio_items: u32,
     pub flex_items: u32,
     pub child_questions: u32,
+    pub aligned_block_records: u32,
+    pub scroll_rectangles: u32,
+    pub exclusion_visits: u32,
 }
 #[derive(Debug)]
 pub struct AcceptedLayout {
@@ -391,6 +394,7 @@ impl LayoutJob {
         };
         let input = match &mut q.kind {
             QuestionKind::Layout(space) | QuestionKind::Measure(space) => {
+                space.layout_root = work.stack.is_empty();
                 if let Some(leaf) = self.registry.leaf.filter(|_| self.tree.leaves.is_some()) {
                     (leaf.apply_offer)(&self.tree, q.node, space)?;
                 }

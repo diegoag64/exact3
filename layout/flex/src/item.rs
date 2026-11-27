@@ -27,6 +27,7 @@ pub(crate) fn intrinsic_input(
             .filter(|v| v.1 .0 && reads_block)
             .map(|v| v.0),
         ignore_preferred_inline_size: space.ignore_own_size[0],
+        ignore_inline_bounds: space.ignore_own_bounds[0],
     }
 }
 pub(crate) struct Item {
@@ -90,7 +91,7 @@ impl Item {
             && s.size[other] == LengthValue::Auto
             && cross_sides.iter().all(|&i| !auto[i]);
         let inner_base = |v: U| match s.box_sizing {
-            BoxSizing::ContentBox => v.max(ZERO),
+            BoxSizing::ContentBox => (v - s.gutter_extent(axis)).max(ZERO),
             BoxSizing::BorderBox => v.max(ZERO) - metrics.edges[axis],
         };
         let explicit = resolve_length(s.flex_basis, basis[c.main], calc)?.map(inner_base);
@@ -193,6 +194,10 @@ impl Item {
             unit(i64::from(line.raw()) - self.margin_sum(c, 1 - c.main)),
         )
     }
+    /// The fit-content offer in the cross axis, whatever an earlier probe fixed.
+    pub fn cross_offer(&self, c: Container) -> Option<U> {
+        c.inner[1 - c.main].map(|v| unit(i64::from(v.raw()) - self.margin_sum(c, 1 - c.main)))
+    }
     pub fn base_space(&self, s: &BoxStyle, c: Container, env: EnvRevision) -> ConstraintSpace {
         let basis = c.basis();
         let mut space = ConstraintSpace {
@@ -266,6 +271,9 @@ impl Item {
         fitted_inline: Option<U>,
     ) -> Question {
         let mut space = self.base_space(s, c, env);
+        space.ignore_own_bounds[self.axis] = self.base.is_none()
+            && (s.min_size[self.axis] != LengthValue::Auto
+                || s.max_size[self.axis] != LengthValue::Auto);
         if let Some(inline) = fitted_inline {
             space.fixed[0] = Some((inline, Definite(true)));
             space.available[0] = Available::Definite(inline);
@@ -283,12 +291,7 @@ impl Item {
             kind,
         }
     }
-    pub fn read_content(
-        &mut self,
-        ctx: &StepContext<'_>,
-        classify: crate::ReplacedItem,
-        offer: Available,
-    ) {
+    pub fn read_content(&mut self, ctx: &StepContext<'_>, offer: Available) {
         let s = ctx.tree.style(self.node);
         match child_answer(ctx) {
             FrameAnswer::Intrinsic(sizes) => self.supply_content(
@@ -299,11 +302,11 @@ impl Item {
                 } else {
                     sizes.max_content
                 },
-                classify(ctx.tree, self.node),
+                s.leaf_sizing.is_replaced(),
             ),
             FrameAnswer::Layout(id) => {
                 let size = dimensions(ctx.arena.get(id).size, s.writing)[self.axis];
-                self.supply_content(s, size, size, classify(ctx.tree, self.node));
+                self.supply_content(s, size, size, s.leaf_sizing.is_replaced());
             }
         }
     }

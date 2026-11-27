@@ -24,6 +24,7 @@ fn tree(seed: u64) -> (SimpleTree, NodeKey, ConstraintSpace) {
     let calc = t.calc.insert(CalcExpression {
         px: 3.,
         fraction: 0.125,
+        ..Default::default()
     });
     let mut parent = container();
     let a = r.pick(2) as usize;
@@ -177,6 +178,9 @@ struct AdmissionView<'a> {
     replacement: BoxStyle,
 }
 impl LayoutTree for AdmissionView<'_> {
+    fn has_measured_leaf(&self, n: NodeKey) -> bool {
+        self.tree.has_measured_leaf(n)
+    }
     fn children(&self, n: NodeKey) -> &[NodeKey] {
         self.scanning.set(true);
         self.tree.children(n)

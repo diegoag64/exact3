@@ -69,7 +69,23 @@ pub struct OutOfFlow {
     pub static_position: LayoutPoint,
     /// The producing formatting context determines which sides are starts.
     pub static_writing: Writing,
+    /// A rectangle uses its physical top-left corner as `static_position`.
+    pub static_rect: Option<StaticPositionRect>,
     pub containing_block: Option<PositioningContainer>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StaticAlignment {
+    #[default]
+    Near,
+    Far,
+    Center,
+    SafeCenterNear,
+    SafeCenterFar,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StaticPositionRect {
+    pub size: LayoutSize,
+    pub align: [StaticAlignment; 2],
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PositioningContainer {
@@ -100,10 +116,51 @@ impl OutOfFlow {
         } else {
             (self.static_position.y, margins.top, margins.bottom)
         };
+        if let Some(rect) = self.static_rect {
+            let size = [rect.size.width, rect.size.height][axis];
+            let free = size - extent - low - high;
+            return at
+                + low
+                + match rect.align[axis] {
+                    StaticAlignment::Near => LayoutUnit::ZERO,
+                    StaticAlignment::Far => free,
+                    StaticAlignment::Center => LayoutUnit::from_raw(free.raw() / 2),
+                    StaticAlignment::SafeCenterNear => LayoutUnit::from_raw(free.raw().max(0) / 2),
+                    StaticAlignment::SafeCenterFar => LayoutUnit::from_raw(if free.raw() < 0 {
+                        free.raw()
+                    } else {
+                        free.raw() / 2
+                    }),
+                };
+        }
         if self.static_writing.reversed_physical_axes()[axis] {
             at - high - extent
         } else {
             at + low
+        }
+    }
+
+    /// Space for fit-content sizing with both insets automatic.
+    pub fn static_offer(self, axis: usize, origin: LayoutUnit, size: LayoutUnit) -> LayoutUnit {
+        let at = [self.static_position.x, self.static_position.y][axis] - origin;
+        let Some(rect) = self.static_rect else {
+            return if self.static_writing.reversed_physical_axes()[axis] {
+                at
+            } else {
+                size - at
+            };
+        };
+        let span = [rect.size.width, rect.size.height][axis];
+        match rect.align[axis] {
+            StaticAlignment::Near => size - at,
+            StaticAlignment::Far => at + span,
+            StaticAlignment::Center
+            | StaticAlignment::SafeCenterNear
+            | StaticAlignment::SafeCenterFar => {
+                let start = at + LayoutUnit::from_raw(span.raw() / 2);
+                let near = start.min(size - start);
+                near + near
+            }
         }
     }
 
@@ -123,7 +180,7 @@ impl OutOfFlow {
             if style.position != crate::Position::Static
                 && tree.style(self.node).position != crate::Position::Fixed
             {
-                let border = fragment.border;
+                let border = style.padding_edge_inset();
                 self.containing_block = Some(PositioningContainer {
                     padding_box: LayoutRect {
                         x: offset.x + border.left,
