@@ -11,7 +11,7 @@ mod support;
 use exact_explore_engine::Harness;
 use exact_explore_runner::Prepared;
 use exact_model::{
-    Answer, Call, Command, Completion, DoorSubject, Life, OwnerKind, SyncCall, Verdict,
+    Answer, Call, Command, Completion, DoorSubject, Life, OwnerKind, Status, SyncCall, Verdict,
     fixtures::Fixture,
 };
 use records::Finding;
@@ -621,12 +621,34 @@ const ROWS: &[Row] = &[
         gaps: &[
             Gap {
                 lacks: PAUSE,
-                fixtures: &[],
+                fixtures: &[F::RetiredReply, F::MutationRefetch, F::Overlap, F::Timer],
+                state: Contracted {
+                    records: &["owner-pause"],
+                    test: "owner_pause_holds_child_replies_only_in_the_model",
+                },
+            },
+            Gap {
+                lacks: PAUSE,
+                fixtures: &[F::Subscription],
                 state: Open {
-                    smallest: "an engine input that pauses one owner's work while its view stays hidden",
-                    door: Some(
-                        "owner pause (record owner-pause; its decision is outside this lane)",
-                    ),
+                    smallest: "a numbered stream receiver at the completion door, so the engine's side of a paused stream reply can be driven",
+                    door: None,
+                },
+            },
+            Gap {
+                lacks: PAUSE,
+                fixtures: &[F::Counter, F::RefusedCommit],
+                state: Open {
+                    smallest: "drive the measured pause with no issued child reply as a witness step",
+                    door: None,
+                },
+            },
+            Gap {
+                lacks: PAUSE,
+                fixtures: &[F::Durable, F::Unrecoverable, F::DurableOrdered],
+                state: Open {
+                    smallest: "drive the sender pause as a witness step and compare delivery to the root",
+                    door: None,
                 },
             },
             Gap {
@@ -1076,8 +1098,67 @@ fn every_model_transition_family_has_its_measured_state() {
     );
     let errors = refusals(inputs);
     assert!(errors.is_empty(), "{}", errors.join("\n"));
+    // Subscription also holds a child's reply at the pause, but the completion door has no
+    // numbered stream receiver, so the engine's side of that delivery is not driven: open.
+    let paused: Vec<_> = measure_child_replies(&outcomes)
+        .into_iter()
+        .filter(|&app| app != F::Subscription)
+        .collect();
+    assert_eq!(
+        contracts["owner-pause"], paused,
+        "fixtures with measured owner-pause refusals that hold a child's reply the engine can be offered"
+    );
     seeds(inputs, &outcomes);
     println!("checked in {:.3}s", started.elapsed().as_secs_f64());
+}
+
+fn measure_child_replies(outcomes: &[(Fixture, Outcome)]) -> Vec<Fixture> {
+    let mut counts = BTreeMap::new();
+    for (app, outcome) in outcomes {
+        let Outcome::Refused(commands, at, refusal) = outcome else {
+            continue;
+        };
+        if refusal.lacks != PAUSE {
+            continue;
+        }
+        let count = counts.entry(*app as u16).or_insert(0);
+        let mut model = app.model();
+        for command in &commands[..*at] {
+            model.step(command.clone());
+        }
+        if model.step(commands[*at].clone()).verdict != Verdict::Accepted {
+            continue;
+        }
+        if model.observe().capabilities.iter().any(|view| {
+            let Status::Pending { next } = view.status else {
+                return false;
+            };
+            let identity = &view.work.identity;
+            identity.owner != 0
+                && model
+                    .clone()
+                    .step(Command::Deliver {
+                        ticket: identity.ticket,
+                        completion: Completion {
+                            sequence: next,
+                            ..reply()
+                        },
+                    })
+                    .verdict
+                    == Verdict::OwnerPaused
+        }) {
+            *count += 1;
+        }
+    }
+    let mut paused = vec![];
+    for (app, count) in counts {
+        let app = Fixture::from_id(app).unwrap();
+        println!("owner pause {app:?}: {count} schedules hold a child's reply");
+        if count > 0 {
+            paused.push(app);
+        }
+    }
+    paused
 }
 
 /// Each seed mutates what the table is judged against and must be refused for

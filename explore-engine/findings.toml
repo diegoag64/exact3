@@ -394,11 +394,23 @@ control = '''
 deliver 1 0 value 1
 '''
 
-[[finding]]
+[[contract]]
 name = "owner-pause"
 class = "boundary-gap"
-reason = "A presenter has no input to pause work while keeping an owner in a hidden view."
-fixtures = []
+reason = "The session root owns mutations, tasks and resources. The compiler refuses child mutations and tasks and hoists allowed child resources. Covering, inactivating, hiding or removing a view cannot by itself pause, retire or cancel that work, because the view owns none of it; a canvas's outstanding draw requests are its node's and retire with it. Root work follows its authored gates and keys. When navigation or a tab closes an authored gate, a gated task is disarmed and a gated resource releases its pending read. Assigning to a single-flight mutation clears its pending request. The door admits a still-live reply on delivery, and the turn it starts commits or is refused on its own content; it answers Cancelled for a released request's late reply. Session suspension holds replies at the root's scope. The model's owner pause needs no authored gate. The reply waits with its carrier on OwnerPaused and the door accepts its original capability after resume."
+fixtures = [1, 2, 3, 5]
+test = "owner_pause_holds_child_replies_only_in_the_model"
+compiler_check = "cargo test -p contract --test it instance::a_child"
+model_check = "cargo test -p exact-model refusal_at_the_door_consumes_nothing"
+schedule = '''
+life 3 HiddenPaused
+deliver 1 0 value 1
+life 3 Active
+deliver 1 0 value 1
+'''
+control = '''
+deliver 1 0 value 1
+'''
 
 [[contract]]
 name = "armed-timer-reload"

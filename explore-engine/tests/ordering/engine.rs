@@ -8,6 +8,9 @@ use exact_plan::{Plan, builder::PlanBuilder, generated::SourcesId};
 use exact_scene::{Snapshot, Text};
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
 
+#[path = "owner_pause.rs"]
+mod owner_pause;
+
 type Timed = Interim<CapturedInputs<true, true>>;
 type Quiet = Interim<CapturedInputs<false, false>>;
 const SESSION: u64 = 7;

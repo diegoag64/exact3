@@ -210,6 +210,13 @@ fn a_childs_mutation_is_named_with_its_prefix_and_not_gated() {
     let src = "component A\n  view\n    Composer()\ncomponent Composer\n  mutation sent as shape string\n  view\n    text \"x\"\n";
     let e = contract::compile(src).unwrap_err();
     assert_eq!(e.id, "type-child-resource");
+    assert!(
+        e.message.starts_with(
+            "only the root, the root file's first component (`A`), may declare a `resource`, `mutation`, or `task`; `Composer` is a child"
+        ),
+        "{}",
+        e.message
+    );
     assert!(e.message.contains("(`composerSent`)"), "{}", e.message);
     assert!(!e.message.contains("when nav.tab"), "{}", e.message);
 }

@@ -33,6 +33,19 @@ also compares its verdict and control with the model. The selected lifecycle
 receiver is compared with the model for suspension. The clock contracts
 also exercise the clock door without the lifecycle receiver.
 
+The `owner-pause` contract checks that the compiler refuses child-owned
+mutations and tasks. On each listed fixture the model retries a child's
+reply after its owner resumes, and the engine adapter refuses owner pause.
+The family table lists the idle and root-owned cases separately and requires
+zero `Life HiddenPaused` steps taken by the adapter.
+
+The routed engine checks exercise a timer, resource and mutation with the
+invoking visit visible, covered and removed. A gate that stays true lets
+the original work settle. A gate on the top visit disarms the task and
+releases the read on cover or pop. An assignment in each authored exit
+also clears the pending mutation. Uncover issues a fresh read and re-arms
+the task. The original replies remain cancelled.
+
 ```sh
 cargo test -p exact-explore-engine -- --nocapture
 ```
