@@ -63,7 +63,7 @@ impl<E: Boundary> Host<E> {
         host
     }
 
-    fn post(&mut self, id: &str, text: Option<String>) -> Option<Verdict> {
+    pub(crate) fn post(&mut self, id: &str, text: Option<String>) -> Option<Verdict> {
         let &node = self.controls.get(id)?;
         let item = self.shown.item(node).expect("displayed control");
         let input = text.map_or(Event::Press { node }, |text| Event::Text { node, text });

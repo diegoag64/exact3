@@ -763,3 +763,650 @@ component Child
         assert_eq!(error.id, "type-child-resource", "{error:?}");
     }
 }
+
+/// The Subscription fixture's stream is the root's `primary` request. The
+/// adapter refuses a pause and a hiding of its sender, and every delivery to
+/// it; the model holds the stream with its owner.
+#[test]
+fn a_stream_under_a_paused_or_hidden_sender() {
+    let findings: toml::Value = include_str!("../findings.toml").parse().unwrap();
+    for name in [
+        "stream-under-paused-sender",
+        "hidden-sender-cancels-root-stream",
+    ] {
+        let mut rows = findings["contract"].as_array().unwrap().iter();
+        let row = rows.find(|row| row["name"].as_str() == Some(name));
+        assert_eq!(row.unwrap()["fixtures"].as_array().unwrap()[..], [4.into()]);
+    }
+    for (life, verdict) in [
+        (Life::HiddenPaused, Verdict::OwnerPaused),
+        (Life::Retired, Verdict::OwnerGone),
+        (Life::Inactive, Verdict::OwnerInactive),
+    ] {
+        assert_eq!(check_stream_sender(life, true), Ok(verdict));
+        println!("Subscription {life:?}: model {verdict:?}; the adapter refuses");
+    }
+    // Seeds: the model's stream reply is not held by the pause, and the
+    // engine never receives the authored hiding.
+    let seeded = check_stream_sender(Life::HiddenPaused, false).unwrap_err();
+    assert_eq!(seeded, "the model delivered to its paused owner");
+    let seeded = check_stream_sender(Life::Retired, false).unwrap_err();
+    assert_eq!(seeded, "the root's stream request was not cancelled");
+    println!("stream seeds refused");
+}
+
+fn check_stream_sender(life: Life, apply: bool) -> Result<Verdict, String> {
+    let app = Fixture::Subscription;
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let mut model = app.model();
+    let mut engine = harness.subject(PressMode::Posted);
+    for command in app.setup() {
+        model.step(command.clone());
+        engine.try_step(command).unwrap();
+    }
+    let step = match life {
+        Life::Retired => Command::Retire(3),
+        life => Command::Life { owner: 3, life },
+    };
+    let reply = Command::Deliver {
+        ticket: 1,
+        completion: REPLY,
+    };
+    let (before, records) = (engine.observe(), engine.records());
+    for (command, lacks) in [
+        (
+            &step,
+            if life == Life::HiddenPaused {
+                "pause one owner"
+            } else {
+                "root-owned work"
+            },
+        ),
+        (&reply, "no numbered stream receiver"),
+    ] {
+        let refused = engine.try_step(command.clone()).unwrap_err();
+        assert!(refused.lacks.contains(lacks), "{refused}");
+        assert_eq!(
+            (engine.observe(), engine.records()),
+            (before.clone(), records.clone())
+        );
+    }
+    if apply {
+        assert_eq!(model.step(step).verdict, Verdict::Accepted);
+    }
+    let verdict = model.step(reply.clone()).verdict;
+    if life == Life::HiddenPaused {
+        if verdict != Verdict::OwnerPaused {
+            return Err("the model delivered to its paused owner".into());
+        }
+        let active = Command::Life {
+            owner: 3,
+            life: Life::Active,
+        };
+        assert_eq!(model.step(active).verdict, Verdict::Accepted);
+        assert_eq!(model.step(reply).verdict, Verdict::Accepted);
+        drain_alike(&mut model, &mut engine);
+        return Ok(verdict);
+    }
+    // The authored hiding, posted from the visible sender, clears the root's
+    // `primary` request.
+    let host = engine.host.as_mut().unwrap();
+    assert!(host.controls.contains_key("Ask"), "the sender is visible");
+    if apply {
+        assert_eq!(host.control("retire"), Verdict::Accepted);
+    }
+    if host.cancelled() != [1] {
+        return Err("the root's stream request was not cancelled".into());
+    }
+    assert!(!host.controls.contains_key("Ask"));
+    assert_eq!(host.run(), Verdict::Idle);
+    assert_eq!(model.step(Command::Drain).verdict, Verdict::Idle);
+    Ok(verdict)
+}
+
+/// Both sides drain, and each answers Idle.
+fn drain_alike(model: &mut Model<Fixture>, engine: &mut Subject<'_>) {
+    let expected = model.step(Command::Drain).verdict;
+    let actual = engine.try_step(Command::Drain).unwrap().verdict;
+    assert_eq!((expected, actual), (Verdict::Idle, Verdict::Idle));
+}
+
+/// What `try_step` does with `can_step`'s refusal removed: the seed of a
+/// fixture control posted while suspended.
+fn step_past_the_gate<E: Boundary>(engine: &mut Subject<'_, E>, command: Command) -> Response {
+    let before = engine.observed.clone();
+    let mut response = engine.model.step(command.clone());
+    if let Ok(verdict) = engine.drive(&command, &before, &response) {
+        response.verdict = verdict;
+    }
+    engine.project(&mut response);
+    response
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SuspendedSeed {
+    None,
+    /// The adapter forgets the subject's press it posted.
+    ForgetPress,
+    /// The adapter takes the step its gate refuses.
+    PastGate,
+    /// Timer: the delivery posts its payload configuration while suspended.
+    Payload,
+}
+
+/// Every command the adapter realises by posting a fixture press, taken after
+/// setup with the session suspended: the subject's own press (`Call`, whose
+/// control also carries the refusal choice), the authored cancellation
+/// (`Drop`), a visibility change (`Retire`, `Life`) and, on Timer, a
+/// delivery, whose payload configuration is posted only while running. Each
+/// is refused by name, or taken with the observation's queue equal to the
+/// model's; then Resume and a drain answer alike on both sides.
+fn check_suspended_press(
+    app: Fixture,
+    command: &Command,
+    seed: SuspendedSeed,
+) -> Result<&'static str, String> {
+    suspended_after(app, &[], command, seed)
+}
+
+fn suspended_after(
+    app: Fixture,
+    first: &[Command],
+    command: &Command,
+    seed: SuspendedSeed,
+) -> Result<&'static str, String> {
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let mut model = app.model();
+    let mut engine = harness.subject(PressMode::Posted);
+    let prelude = app.setup().into_iter().chain(first.iter().cloned());
+    for step in prelude.chain([Command::Suspend]) {
+        model.step(step.clone());
+        engine
+            .try_step(step)
+            .map_err(|refused| refused.to_string())?;
+    }
+    let (before, records) = (engine.observe(), engine.records());
+    if seed == SuspendedSeed::Payload {
+        let host = engine.host.as_mut().unwrap();
+        let posted = host.post("timer-false-false", Some("1".into()));
+        assert_eq!(posted, Some(Verdict::Queued));
+    }
+    let taken = match seed {
+        SuspendedSeed::PastGate => Ok(step_past_the_gate(&mut engine, command.clone())),
+        _ => engine.try_step(command.clone()),
+    };
+    let outcome = match taken {
+        Err(refused) => {
+            assert!(
+                refused.lacks.contains("suspended session queues"),
+                "{refused}"
+            );
+            assert_eq!((engine.observe(), engine.records()), (before, records));
+            "refused"
+        }
+        Ok(response) => {
+            let expected = model.step(command.clone());
+            if seed == SuspendedSeed::ForgetPress {
+                engine.queue.clear();
+            }
+            if response.verdict != expected.verdict {
+                return Err(format!(
+                    "{}: engine {:?}, model {:?}",
+                    command.to_text(),
+                    response.verdict,
+                    expected.verdict
+                ));
+            }
+            "taken"
+        }
+    };
+    // A control run at Resume shows in what the ticket's delivery then
+    // answers. After a second press it answers by the press's own records.
+    let mut steps = vec![Command::Resume, Command::Drain, Command::Drain];
+    if !matches!(command, Command::Call { .. }) {
+        steps.push(Command::Deliver {
+            ticket: 1,
+            completion: REPLY,
+        });
+    }
+    for step in steps {
+        // Subscription's stream has no delivery to compare.
+        let Ok(actual) = engine.try_step(step.clone()) else {
+            continue;
+        };
+        let expected = model.step(step.clone());
+        if (actual.verdict, &actual.observation.queued)
+            != (expected.verdict, &expected.observation.queued)
+        {
+            return Err(format!(
+                "{} then {}: engine {:?} {:?}, model {:?} {:?}",
+                command.to_text(),
+                step.to_text(),
+                actual.verdict,
+                actual.observation.queued,
+                expected.verdict,
+                expected.observation.queued
+            ));
+        }
+    }
+    Ok(outcome)
+}
+
+#[test]
+fn every_fixture_press_under_suspension_is_queued_or_refused() {
+    let press = Command::Call {
+        call: exact_model::Call::Posted,
+        owner: 3,
+        action: 0,
+    };
+    let hidings = [
+        Command::Retire(3),
+        Command::Life {
+            owner: 3,
+            life: Life::Inactive,
+        },
+        Command::Life {
+            owner: 3,
+            life: Life::HiddenKept,
+        },
+    ];
+    let reply = Command::Deliver {
+        ticket: 1,
+        completion: REPLY,
+    };
+    let mut outcomes = BTreeMap::<_, Vec<_>>::new();
+    for app in Fixture::ALL {
+        let mut commands = vec![press.clone(), Command::Drop(1)];
+        commands.extend(hidings.iter().cloned());
+        if app == Fixture::Timer {
+            commands.push(reply.clone());
+        }
+        for command in commands {
+            let outcome = check_suspended_press(app, &command, SuspendedSeed::None);
+            let outcome = outcome.unwrap_or_else(|failure| panic!("{app:?}: {failure}"));
+            let family = command.to_text();
+            let family = family.split(' ').next().unwrap().to_string();
+            outcomes.entry((family, outcome)).or_default().push(app);
+        }
+        // The refusal choice is the press's own control, chosen before Suspend.
+        let refusing = suspended_after(app, &[Command::RefuseNext], &press, SuspendedSeed::None);
+        let refusing = refusing.unwrap_or_else(|failure| panic!("{app:?}: {failure}"));
+        outcomes
+            .entry(("refusing call".into(), refusing))
+            .or_default()
+            .push(app);
+    }
+    for ((family, outcome), apps) in &outcomes {
+        println!("{family} under suspension: {outcome} on {}", apps.len());
+    }
+    let count = |family: &str, outcome| outcomes.get(&(family.into(), outcome)).map_or(0, Vec::len);
+    assert_eq!(count("call", "taken"), 10);
+    assert_eq!(count("refusing call", "taken"), 10);
+    assert_eq!(count("drop", "refused"), 10);
+    assert_eq!(count("retire", "refused") + count("life", "refused"), 30);
+    assert_eq!(count("deliver", "taken"), 1);
+    // Seeds: the subject's queued press left out of the observation, and each
+    // fixture control taken past the gate.
+    let seeds = [
+        (
+            Fixture::Overlap,
+            press.clone(),
+            SuspendedSeed::ForgetPress,
+            "call post 3 0 then resume: \
+          engine Accepted [], model Accepted [(3, 0)]",
+        ),
+        (
+            Fixture::Overlap,
+            Command::Drop(1),
+            SuspendedSeed::PastGate,
+            "drop 1 then drain: \
+          engine Accepted [], model Idle []",
+        ),
+        (
+            Fixture::Counter,
+            hidings[0].clone(),
+            SuspendedSeed::PastGate,
+            "retire 3: \
+          engine Suspended, model Accepted",
+        ),
+        (
+            Fixture::Counter,
+            hidings[1].clone(),
+            SuspendedSeed::PastGate,
+            "life 3 Inactive: \
+          engine Suspended, model Accepted",
+        ),
+        (
+            Fixture::Timer,
+            reply,
+            SuspendedSeed::Payload,
+            "deliver 1 0 value 1 then drain: \
+          engine Accepted [], model Idle []",
+        ),
+    ];
+    for (app, command, seed, refusal) in seeds {
+        let refused = check_suspended_press(app, &command, seed).unwrap_err();
+        assert_eq!(refused, refusal);
+        println!("{app:?} seed refused: {refused}");
+    }
+    let refusing = [Command::RefuseNext];
+    let seeded = suspended_after(
+        Fixture::RefusedCommit,
+        &refusing,
+        &press,
+        SuspendedSeed::ForgetPress,
+    );
+    let seeded = seeded.unwrap_err();
+    assert_eq!(
+        seeded,
+        "call post 3 0 then resume: engine Accepted [], model Accepted [(3, 0)]"
+    );
+    println!("RefusedCommit refusing seed refused: {seeded}");
+}
+
+/// On Overlap a reply already spent is delivered again after its sender is
+/// retired. Both sides refuse it: the model by the gone owner, which it checks
+/// before the spent capability; the engine by the capability's own spent
+/// state. Without the retirement both answer Consumed.
+fn check_spent_reply(retire: bool, model_retires: bool, engine_spends: bool) -> Result<(), String> {
+    let app = Fixture::Overlap;
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let mut model = app.model();
+    let mut engine = harness.subject(PressMode::Posted);
+    for step in app.setup() {
+        model.step(step.clone());
+        engine.try_step(step).unwrap();
+    }
+    let reply = |ticket| Command::Deliver {
+        ticket,
+        completion: REPLY,
+    };
+    let mut steps = vec![(reply(1), true, engine_spends), (reply(2), true, true)];
+    if retire {
+        steps.push((Command::Retire(3), model_retires, true));
+    }
+    for (step, on_model, on_engine) in steps {
+        let expected = on_model.then(|| model.step(step.clone()).verdict);
+        if on_engine {
+            let actual = engine
+                .try_step(step.clone())
+                .map_err(|refused| refused.to_string())?;
+            assert_eq!(engine.not_driven(), None, "{}", step.to_text());
+            assert_eq!(Some(actual.verdict), expected.or(Some(actual.verdict)));
+        }
+    }
+    let expected = model.step(reply(1)).verdict;
+    let actual = engine.try_step(reply(1)).unwrap().verdict;
+    match (retire, expected, actual) {
+        (true, Verdict::OwnerGone, Verdict::Consumed)
+        | (false, Verdict::Consumed, Verdict::Consumed) => Ok(()),
+        (true, Verdict::OwnerGone, actual) => Err(format!(
+            "the engine answered {actual:?}, not by the spent capability"
+        )),
+        (true, expected, _) => Err(format!(
+            "the model answered {expected:?}, not by its gone owner"
+        )),
+        _ => Err(format!(
+            "without the retirement: model {expected:?}, engine {actual:?}"
+        )),
+    }
+}
+
+#[test]
+fn a_spent_reply_after_its_sender_is_retired() {
+    let findings: toml::Value = include_str!("../findings.toml").parse().unwrap();
+    let mut rows = findings["contract"].as_array().unwrap().iter();
+    let row = rows.find(|row| row["name"].as_str() == Some("spent-reply-after-its-sender-retires"));
+    let row = row.unwrap();
+    assert_eq!(row["fixtures"].as_array().unwrap()[..], [3.into()]);
+    assert_eq!(row["verdicts"].as_str(), Some("OwnerGone/Consumed"));
+    check_spent_reply(true, true, true).unwrap();
+    check_spent_reply(false, true, true).unwrap();
+    // Seeds: the model keeps the sender, and the subject's reply is not spent.
+    let seeded = check_spent_reply(true, false, true).unwrap_err();
+    assert_eq!(seeded, "the model answered Consumed, not by its gone owner");
+    println!("spent reply seed refused: {seeded}");
+    let seeded = check_spent_reply(true, true, false).unwrap_err();
+    // An unspent reply is root-owned work, which the hiding cannot retire.
+    assert_eq!(
+        seeded,
+        "Cannot take retire 3: hiding the sender cannot retire or inactivate its root-owned work"
+    );
+    println!("spent reply seed refused: {seeded}");
+}
+
+/// Each alternative history of the spent-reply record is its difference:
+/// both replies spent, the sender's visit retired, a spent reply delivered
+/// again answers OwnerGone on the model and Consumed on the engine; without
+/// the retirement both answer Consumed.
+#[test]
+fn spent_reply_alternatives_are_its_difference() {
+    let findings: toml::Value = include_str!("../findings.toml").parse().unwrap();
+    let mut rows = findings["contract"].as_array().unwrap().iter();
+    let row = rows.find(|row| row["name"].as_str() == Some("spent-reply-after-its-sender-retires"));
+    let alternatives = row.unwrap()["alternatives"].as_array().unwrap();
+    assert_eq!(alternatives.len(), 5);
+    let app = Fixture::Overlap;
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let last_pair = |tail: &str| {
+        let text = format!("exact-schedule 2 {} 0\n{tail}", app as u16);
+        let mut model = app.model();
+        let mut engine = harness.subject(PressMode::Posted);
+        for step in app.setup() {
+            model.step(step.clone());
+            engine.try_step(step).unwrap();
+        }
+        let mut pair = None;
+        for step in Schedule::from_text(&text).unwrap().commands {
+            let expected = model.step(step.clone()).verdict;
+            let actual = engine.try_step(step.clone()).unwrap();
+            assert_eq!(engine.not_driven(), None, "{}", step.to_text());
+            pair = Some((expected, actual.verdict));
+        }
+        pair.unwrap()
+    };
+    for tail in alternatives {
+        let tail = tail.as_str().unwrap();
+        assert_eq!(
+            last_pair(tail),
+            (Verdict::OwnerGone, Verdict::Consumed),
+            "{tail}"
+        );
+        assert_eq!(tail.matches("retire 1\n").count(), 1);
+        let control = tail.replace("retire 1\n", "");
+        assert_eq!(
+            last_pair(&control),
+            (Verdict::Consumed, Verdict::Consumed),
+            "{control}"
+        );
+    }
+}
+
+/// The four visibility rows the gate refuses while suspended, taken past it
+/// on every fixture whose sender can be hidden first: the step itself
+/// differs, the model applying the change at once and the engine answering
+/// Suspended with its control queued.
+#[test]
+fn visibility_while_suspended_differs_at_the_step() {
+    let life = |life| Command::Life { owner: 3, life };
+    let inactive = [life(Life::Inactive)];
+    let cases: [(&[Command], Command); 4] = [
+        (&[], Command::Retire(3)),
+        (&[], life(Life::Inactive)),
+        (&inactive, life(Life::Active)),
+        (&inactive, life(Life::HiddenKept)),
+    ];
+    let mut outcomes = BTreeMap::<String, Vec<Fixture>>::new();
+    for app in Fixture::ALL {
+        for (first, command) in &cases {
+            let gated = suspended_after(app, first, command, SuspendedSeed::None);
+            let taken = suspended_after(app, first, command, SuspendedSeed::PastGate);
+            let outcome = match (gated, taken) {
+                (Err(refused), _) if refused.starts_with("Cannot take") => {
+                    format!(
+                        "{}: the hiding before Suspend is refused",
+                        command.to_text()
+                    )
+                }
+                // Timer's gated leg ends at the inactive-timer record's cell.
+                (Ok("refused") | Err(_), Err(difference)) => difference,
+                other => panic!("{app:?} {}: {other:?}", command.to_text()),
+            };
+            outcomes.entry(outcome).or_default().push(app);
+        }
+    }
+    for (outcome, apps) in &outcomes {
+        println!("{outcome}: {apps:?}");
+    }
+    let count = |outcome: &str| outcomes.get(outcome).map_or(0, Vec::len);
+    let differs = |row: &str| count(&format!("{row}: engine Suspended, model Accepted"));
+    let refused = |row: &str| count(&format!("{row}: the hiding before Suspend is refused"));
+    assert_eq!(differs("retire 3") + differs("life 3 Inactive"), 20);
+    assert_eq!(differs("life 3 Active") + differs("life 3 HiddenKept"), 12);
+    assert_eq!(refused("life 3 Active") + refused("life 3 HiddenKept"), 8);
+    assert_eq!(outcomes.len(), 6, "every taken step differs at the step");
+}
+
+/// On RetiredReply the fixture's one visibility control hides both senders'
+/// "Ask" controls. With a sibling argument created and ticket 1 answered,
+/// `life 3 Inactive` would hide owner 4's control while the model keeps owner
+/// 4 active, so the adapter refuses the step by name and leaves every record
+/// as it was. Seed: the step taken past the gate; the engine shows neither
+/// sender's control while the model's owner 4 is live.
+fn check_sibling_hiding(past_gate: bool) -> Result<(), String> {
+    let app = Fixture::RetiredReply;
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let mut model = app.model();
+    let mut engine = harness.subject(PressMode::Posted);
+    let sibling = Command::Create {
+        parent: 2,
+        kind: OwnerKind::Argument,
+        key: 4,
+    };
+    let reply = Command::Deliver {
+        ticket: 1,
+        completion: REPLY,
+    };
+    for step in [app.setup(), vec![sibling, reply]].concat() {
+        model.step(step.clone());
+        engine.try_step(step).unwrap();
+    }
+    assert_eq!(engine.senders, [3, 4]);
+    let shown = |engine: &Subject<'_>| {
+        let controls = &engine.host.as_ref().unwrap().controls;
+        ["Ask", "Ask again"].map(|id| controls.contains_key(id))
+    };
+    assert_eq!(shown(&engine), [true, true]);
+    let hide = Command::Life {
+        owner: 3,
+        life: Life::Inactive,
+    };
+    if !past_gate {
+        let before = (engine.observe(), engine.records());
+        let sibling_alone = Command::Life {
+            owner: 4,
+            life: Life::Inactive,
+        };
+        let refused = engine
+            .try_step(sibling_alone)
+            .map_or_else(|refused| refused, |_| panic!("taken"));
+        assert_eq!(
+            refused.lacks,
+            "the fixture has no control for a sibling sender's visibility alone"
+        );
+        let refused = engine
+            .try_step(hide)
+            .map_or_else(|refused| refused, |_| panic!("taken"));
+        assert_eq!((engine.observe(), engine.records()), before);
+        return (refused.lacks
+            == "the fixture's visibility control covers a sibling sender the model's step leaves as it was")
+            .then_some(())
+            .ok_or_else(|| refused.to_string());
+    }
+    let expected = model.step(hide.clone()).observation;
+    step_past_the_gate(&mut engine, hide);
+    let live = |owner| owner_live(&expected, owner, None);
+    match (live(3), live(4), shown(&engine)) {
+        (false, true, [false, false]) => Err(
+            "life 3 Inactive: the engine shows neither sender's control, the model keeps owner 4 active".into(),
+        ),
+        other => {
+            println!("no difference at the hiding: {other:?}");
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn a_hiding_that_covers_a_sibling_sender_is_refused() {
+    check_sibling_hiding(false).unwrap();
+    let seeded = check_sibling_hiding(true).unwrap_err();
+    assert_eq!(
+        seeded,
+        "life 3 Inactive: the engine shows neither sender's control, the model keeps owner 4 active"
+    );
+    println!("sibling hiding seed refused: {seeded}");
+}
+
+/// On Overlap after setup, action 0 sent again to the occupied primary and
+/// secondary slots cancels tickets 1 and 2 on the engine, which the adapter
+/// settles, while the drain's observation, the model's, keeps both pending:
+/// the drain counts as matched. Delivering ticket 1 shows the difference: the
+/// model accepts it and writes 1, the engine answers Cancelled. Without the
+/// second send the delivery is accepted on both sides.
+fn check_occupied_resend(resend: bool) -> Result<(), String> {
+    let app = Fixture::Overlap;
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let mut model = app.model();
+    let mut engine = harness.subject(PressMode::Posted);
+    for step in app.setup() {
+        model.step(step.clone());
+        engine.try_step(step).unwrap();
+    }
+    if resend {
+        let post = Command::Call {
+            call: exact_model::Call::Posted,
+            owner: 3,
+            action: 0,
+        };
+        for step in [post, Command::Drain] {
+            let expected = model.step(step.clone()).verdict;
+            let actual = engine.try_step(step).unwrap().verdict;
+            assert_eq!(expected, actual);
+        }
+    }
+    let pending = |ticket| {
+        engine.observe().capabilities.iter().any(|view| {
+            view.work.identity.ticket == ticket && matches!(view.status, Status::Pending { .. })
+        })
+    };
+    let settled: Vec<_> = engine.settled.iter().copied().collect();
+    let drained = (pending(1) && pending(2), settled);
+    let reply = Command::Deliver {
+        ticket: 1,
+        completion: REPLY,
+    };
+    let expected = model.step(reply.clone());
+    let actual = engine.try_step(reply).unwrap();
+    let delivered = (
+        expected.verdict,
+        expected.observation.state[&0],
+        actual.verdict,
+        engine.observe().state[&0],
+    );
+    match (drained, delivered) {
+        ((true, settled), (Verdict::Accepted, 1, Verdict::Cancelled, 0)) if settled == [1, 2] => {
+            Ok(())
+        }
+        other => Err(format!("{other:?}")),
+    }
+}
+
+#[test]
+fn a_resend_to_occupied_slots_differs_at_the_drain() {
+    check_occupied_resend(true).unwrap();
+    // Seed: the record's control, without the second send, run as its schedule.
+    let seeded = check_occupied_resend(false).unwrap_err();
+    assert_eq!(seeded, "((true, []), (Accepted, 1, Accepted, 1))");
+    println!("occupied-slot seed refused: {seeded}");
+}

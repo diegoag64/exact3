@@ -12,7 +12,11 @@ use exact_model::{
 use press::{CAPACITY, ENGINE_CAPACITY, MODEL_CAPACITY, SYNC_GAP};
 
 const SYNC: Call = Call::Sync(SyncCall::Press);
-const FIXTURES: [(Fixture, u16, u16); 2] = [(Fixture::Counter, 0, 4), (Fixture::Overlap, 2, 2)];
+const FIXTURES: [(Fixture, u16, u16); 3] = [
+    (Fixture::Counter, 0, 4),
+    (Fixture::MutationRefetch, 2, 2),
+    (Fixture::Overlap, 2, 2),
+];
 
 fn press(call: Call, action: u16) -> Command {
     Command::Call {

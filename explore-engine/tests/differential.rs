@@ -178,7 +178,10 @@ fn recorded(
                 .any(|row| row.name == cell.name() && row.fixtures.contains(&app))
         });
     }
-    known.iter().any(|row| row.matches(app, kind, prefix))
+    let pair = support::verdict_pair(harness, app, PressMode::Posted, prefix);
+    known
+        .iter()
+        .any(|row| row.records_failure(app, kind, prefix, pair.as_deref()))
 }
 
 #[test]

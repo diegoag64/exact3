@@ -187,13 +187,49 @@ fn assert_control_lands(response: exact_model::Response) {
 
 #[test]
 fn owner_pause_fixtures_without_issued_child_replies() {
-    for (app, root_work) in [
+    let table = findings();
+    let row = table["contract"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"].as_str() == Some("owner-pause-without-child-work"))
+        .expect("owner pause without child work must name a contracted difference");
+    assert_eq!(
+        row["test"].as_str(),
+        Some(stringify!(
+            owner_pause_fixtures_without_issued_child_replies
+        ))
+    );
+    check_compiler_refusals(row["compiler_check"].as_str().unwrap());
+    let listed = row["fixtures"].as_array().unwrap().iter();
+    let listed: Vec<_> = listed.map(|id| id.as_integer().unwrap()).collect();
+    let pinned = [
         (Fixture::Counter, false),
-        (Fixture::RefusedCommit, false),
         (Fixture::Durable, true),
+        (Fixture::RefusedCommit, false),
         (Fixture::Unrecoverable, true),
         (Fixture::DurableOrdered, true),
-    ] {
+    ];
+    let ids: Vec<_> = pinned.iter().map(|(app, _)| *app as i64).collect();
+    assert_eq!(listed, ids, "the record lists the fixtures this test pins");
+    for (app, _) in pinned {
+        model_pause_holds_the_senders_press(app, PauseSeed::None)
+            .unwrap_or_else(|why| panic!("{app:?}: {why}"));
+    }
+    // Seed: a model whose pause answers Accepted and leaves the owner active.
+    let seeded =
+        model_pause_holds_the_senders_press(Fixture::Counter, PauseSeed::NoOp).unwrap_err();
+    assert_eq!(seeded, "the model's pause left owner 3 Some(Active)");
+    println!("no-op pause seed refused: {seeded}");
+    // Seed: a model whose drain answers Idle and keeps the paused owner's press.
+    let seeded =
+        model_pause_holds_the_senders_press(Fixture::Counter, PauseSeed::IdleDrain).unwrap_err();
+    assert_eq!(
+        seeded,
+        "the paused owner's drain answers Idle, not OwnerPaused"
+    );
+    println!("idle-drain seed refused: {seeded}");
+    for (app, root_work) in pinned {
         let pause = Command::Life {
             owner: 3,
             life: Life::HiddenPaused,
@@ -225,6 +261,74 @@ fn owner_pause_fixtures_without_issued_child_replies() {
             println!("{app:?}: no issued reply in either fixture's setup");
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PauseSeed {
+    None,
+    /// The pause answers Accepted and leaves the owner active.
+    NoOp,
+    /// The drain answers Idle and keeps the press.
+    IdleDrain,
+}
+
+/// What the model's pause does on a fixture with no child-issued work: the
+/// owner is paused, the press it queued before the pause is held through a
+/// drain that answers OwnerPaused, and it runs once the owner is active again.
+fn model_pause_holds_the_senders_press(app: Fixture, seed: PauseSeed) -> Result<(), String> {
+    let mut model = model_with_work(app);
+    let press = Command::Call {
+        call: exact_model::Call::Posted,
+        owner: 3,
+        action: 0,
+    };
+    let queued = model.step(press).verdict;
+    if queued != ModelVerdict::Queued {
+        return Err(format!("the sender's press answers {queued:?}"));
+    }
+    let state = model.observe().state;
+    if seed != PauseSeed::NoOp {
+        let pause = Command::Life {
+            owner: 3,
+            life: Life::HiddenPaused,
+        };
+        assert_eq!(model.step(pause).verdict, ModelVerdict::Accepted);
+    }
+    let owners = model.observe().owners;
+    let life = owners
+        .iter()
+        .find(|owner| owner.id == 3)
+        .map(|owner| owner.life);
+    if life != Some(Life::HiddenPaused) {
+        return Err(format!("the model's pause left owner 3 {life:?}"));
+    }
+    let held = match seed {
+        PauseSeed::IdleDrain => ModelVerdict::Idle,
+        _ => model.step(Command::Drain).verdict,
+    };
+    if model.observe().state != state || model.observe().queued.is_empty() {
+        return Err(format!(
+            "the paused owner's press ran at the drain: {held:?}"
+        ));
+    }
+    if held != ModelVerdict::OwnerPaused {
+        return Err(format!(
+            "the paused owner's drain answers {held:?}, not OwnerPaused"
+        ));
+    }
+    let active = Command::Life {
+        owner: 3,
+        life: Life::Active,
+    };
+    assert_eq!(model.step(active).verdict, ModelVerdict::Accepted);
+    let ran = model.step(Command::Drain).verdict;
+    if ran != ModelVerdict::Accepted || !model.observe().queued.is_empty() {
+        return Err(format!(
+            "the held press answers {ran:?} after the owner is active"
+        ));
+    }
+    println!("{app:?}: the paused owner's press is held ({held:?}) and runs once active");
+    Ok(())
 }
 
 fn check_compiler_refusals(check: &str) {
@@ -612,5 +716,122 @@ fn check_visit_gate(plan: &Plan, change: VisitChange) -> Result<(), String> {
         assert!(probe.engine.take_work().is_empty());
         println!("Uncover: one fresh read accepted, no new send, task re-armed and fired");
     }
+    Ok(())
+}
+
+/// Two tabs. The read and the timer are gated on the first tab; the kept read
+/// only on `started`. The first tab's pane, with its pushed entry, is kept
+/// while the second tab is selected.
+fn tabbed_plan(tab_gated: bool) -> Plan {
+    let gate = if tab_gated {
+        r#"started and nav.tab == "first""#
+    } else {
+        "started"
+    };
+    compile(&format!(
+        r#"shape Answer
+  enabled: bool
+source read() as shape Answer
+  url "https://fixture.example/read"
+source keep() as shape Answer
+  url "https://fixture.example/keep"
+routes nav
+  tab first "/"
+    entry "/entry"
+  tab second "/second"
+component App
+  state started = false
+  state ticks = 0
+  resource answer = read() when {gate} as shape Answer else empty()
+  resource kept = keep() when started as shape Answer else empty()
+  action start
+    started = true
+  action toEntry
+    nav = push(nav, path("entry"))
+  action toFirst
+    nav = select(nav, "first")
+  action toSecond
+    nav = select(nav, "second")
+  action tick
+    ticks = ticks + 1
+  task alarm when {gate} key=1
+    after(5, tick)
+  view
+    column navigationBack="back"
+      button "Start" press=start
+      button "Entry" press=toEntry
+      button "First" press=toFirst
+      button "Second" press=toSecond
+      for visit in stack(nav) key=visit.id
+        column navigationKey=`${{visit.id}}`
+          text `${{visit.name}}:${{ticks}}/${{answer.enabled}}/${{kept.enabled}}`
+"#
+    ))
+}
+
+#[test]
+fn a_tab_gate_cancels_its_work_and_a_kept_pane_keeps_root_work() {
+    check_tab_gate(&tabbed_plan(true)).unwrap();
+    // Seed: the read and the timer gated on `started` only stay live in the second tab.
+    let held = check_tab_gate(&tabbed_plan(false)).unwrap_err();
+    assert_eq!(held, "second tab: the tab's read was not released");
+    println!("ungated-tab seed refused: {held}");
+}
+
+fn check_tab_gate(plan: &Plan) -> Result<(), String> {
+    let mut probe = Probe::new(timed(plan));
+    probe.show();
+    for press in ["Entry", "Start"] {
+        probe.raw(press);
+        probe.run_inputs();
+    }
+    assert_eq!(probe.engine.url(), "/entry");
+    let entry = probe.engine.scene_facts().visits.last().unwrap().0;
+    assert!(
+        probe.engine.armed_deadline().is_some(),
+        "start armed a timer"
+    );
+    let mut work = probe.engine.take_work();
+    work.sort_by(|left, right| left.url.cmp(&right.url));
+    let [keep, read] = work.as_slice() else {
+        panic!("start must issue the kept read and the tab's read");
+    };
+    assert_eq!(read.url, "https://fixture.example/read");
+    assert_eq!(keep.url, "https://fixture.example/keep");
+
+    probe.raw("Second");
+    probe.run_inputs();
+    assert_eq!(probe.engine.url(), "/second");
+    let cancelled = probe.engine.take_cancelled();
+    if cancelled != [Timed::info(&read.capability).ticket] {
+        return Err("second tab: the tab's read was not released".into());
+    }
+    assert!(
+        probe.engine.armed_deadline().is_none(),
+        "the tab's timer is disarmed"
+    );
+    let replies = [read, keep].map(|request| {
+        let verdict = probe
+            .engine
+            .deliver(&request.capability, super::fixture_reply());
+        probe.collect();
+        verdict
+    });
+    assert_eq!(replies, [Verdict::Cancelled, Verdict::Accepted]);
+    probe.show();
+    assert_eq!(stamp(&probe, "second"), "0/false/true");
+
+    probe.raw("First");
+    probe.run_inputs();
+    assert_eq!(probe.engine.url(), "/entry");
+    assert_eq!(probe.engine.scene_facts().visits.last().unwrap().0, entry);
+    let fresh = probe.engine.take_work();
+    assert_eq!(fresh.len(), 1, "one fresh read when the tab's gate reopens");
+    assert_eq!(fresh[0].url, read.url);
+    assert!(
+        probe.engine.armed_deadline().is_some(),
+        "the tab re-arms its timer"
+    );
+    println!("tab: read {replies:?}, kept pane reopened at the same entry, fresh read and timer");
     Ok(())
 }

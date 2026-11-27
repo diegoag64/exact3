@@ -36,8 +36,16 @@ also exercise the clock door without the lifecycle receiver.
 The `owner-pause` contract checks that the compiler refuses child-owned
 mutations and tasks. On each listed fixture the model retries a child's
 reply after its owner resumes, and the engine adapter refuses owner pause.
-The family table lists the idle and root-owned cases separately and requires
-zero `Life HiddenPaused` steps taken by the adapter.
+The `owner-pause-without-child-work` contract pins the idle and root-owned
+fixtures. The adapter drives no `Life HiddenPaused` step at the boundary. After
+End, the adapter takes each step but a checkpoint import as the model's
+witness, because no engine is live.
+
+A posted control or fixture refusal waits behind a queued press
+(`posted-input-waits-behind-queued-presses`). A live reload has no engine input
+(`reload-has-no-engine-input`). On the durable and refused-commit fixtures the
+adapter drives a sender's hiding unless the model would retire that sender's
+pending, held or queued work.
 
 The routed engine checks exercise a timer, resource and mutation with the
 invoking visit visible, covered and removed. A gate that stays true lets
@@ -52,9 +60,9 @@ cargo test -p exact-explore-engine -- --nocapture
 
 The method census parses the host-facing trait declarations, including the
 optional drawing trait, and prints each mapped step and each named gap.
-Durable reload and checkpoint import are declared gaps. The census requires
-review of those rows when a boundary method, input variant or unmapped
-explorer step is added. A separate test opens a fresh engine at the same
+Durable reload and checkpoint import are contracted differences, pinned on
+both sides by one test. The census requires review of those rows when a
+boundary method, input variant or unmapped explorer step is added. A separate test opens a fresh engine at the same
 URL and checks the state and work it publishes.
 
 The ordering check drives eight schedules through the interim. It compares

@@ -2256,6 +2256,9 @@ grow = [
   [11, "Drive the second authored mutation slot and compile its seeded fixture through the same boundary."],
   [43, "Drive session activity on the interim boundary, and compare the selected receiver with the direct clock boundary."],
   [15, "Drive a press as the subject's press mode says (posted, or settled at the barrier against a synchronous witness) and advance one revision per settled turn that changes a rendered slot, so the shared laws replay press schedules."],
+  [21, "Take each step of an ended host as the model's witness, and drive a sender's hiding on the durable and refused-commit fixtures unless the model would retire the sender's work."],
+  [17, "Refuse by name a hiding behind a queued press, a visibility change while the session is suspended and a work-free hiding that would cancel root work, and name a step after End whose model answer is not Ended."],
+  [16, "Refuse by name a hiding that changes one sender and not its sibling, in either direction, and replay a fixture control's refusal under suspension for a cancel as for a visibility change."],
 ]
 
 [[piece]]

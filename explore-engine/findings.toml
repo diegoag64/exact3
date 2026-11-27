@@ -4,7 +4,7 @@ name = "posted-press-queue-capacity"
 class = "interface-coarser-than-model"
 reason = "The engine accepts 16 posted inputs (QUEUE_BOUND in engine/interim/src/lib.rs) and the model accepts 8 (posted admission in model/src/engine.rs). Each runs every admitted press once in FIFO order."
 check = "cargo test -p exact-explore-engine --test full_queue posted_press_queue_capacity"
-fixtures = [0, 3]
+fixtures = [0, 2, 3]
 difference = "verdict/QueueFull/Queued"
 schedule = '''
 call post 3 2
@@ -107,6 +107,8 @@ reason = "A previously captured wake for a retired arm returns OwnerGone under t
 fixtures = [5]
 difference = "verdict/Cancelled/OwnerGone"
 law = "Cancellation"
+family = "Deliver"
+verdicts = "Cancelled/OwnerGone"
 schedule = '''
 drop 1
 deliver 1 0 value 1
@@ -126,6 +128,8 @@ reason = "Without the lifecycle receiver, a captured wake for a spent arm return
 fixtures = [5]
 difference = "verdict/Consumed/OwnerGone"
 law = "OneShot"
+family = "Deliver"
+verdicts = "Consumed/OwnerGone"
 schedule = '''
 deliver 1 0 value 1
 deliver 1 0 value 1
@@ -151,6 +155,8 @@ reason = "A previously captured wake for a retired arm returns OwnerGone under t
 fixtures = [5]
 difference = "verdict/OwnerInactive/OwnerGone"
 law = "RetiredOwner"
+family = "Deliver"
+verdicts = "OwnerInactive/OwnerGone"
 schedule = '''
 life 3 Inactive
 deliver 1 0 value 1
@@ -169,6 +175,34 @@ control = '''
 retire 3
 deliver 1 0 value 1
 '''
+
+[[contract]]
+name = "spent-reply-after-its-sender-retires"
+class = "interface-coarser-than-model"
+reason = "A reply already spent is delivered again after its sender is retired. Both sides refuse it: the model by the gone owner, which it checks before the spent capability, the engine by the capability's own spent state, which its delivery door answers without the owner. The three timer records are a different rule: there the clock door answers OwnerGone for an arm the model refuses as cancelled, spent or inactive."
+fixtures = [3]
+law = "RetiredOwner"
+family = "Deliver"
+verdicts = "OwnerGone/Consumed"
+test = "a_spent_reply_after_its_sender_is_retired"
+schedule = '''
+deliver 1 0 value 1
+deliver 2 0 value 1
+retire 3
+deliver 1 0 value 1
+'''
+control = '''
+deliver 1 0 value 1
+deliver 2 0 value 1
+deliver 1 0 value 1
+'''
+alternatives = [
+    "deliver 2 0 value 1\ndeliver 1 0 failed 503\nretire 1\ndeliver 1 0 failed 503\n",
+    "deliver 2 0 value 1\ndeliver 1 0 failed 503\nretire 1\ndeliver 1 0 value -1\n",
+    "deliver 2 0 value 1\ndeliver 1 0 failed 503\nretire 1\ndeliver 1 0 value 1\n",
+    "deliver 2 0 value 1\ndeliver 1 0 failed 503\nretire 1\ndeliver 2 0 value -1\n",
+    "deliver 2 0 value 1\ndeliver 1 0 failed 503\nretire 1\ndeliver 2 0 value 1\n",
+]
 
 [[contract]]
 name = "retired-sender-leaves-root-call"
@@ -302,10 +336,12 @@ end
 [[contract]]
 name = "cold-restore-loses-primary-durable-work"
 class = "boundary-gap"
-reason = "A carrier can reopen the URL, but it has no entry to import kept slots or durable operations."
+reason = "After End, Restore reopens the engine cold: its slots are the initial ones and it issues no work, while the model reopens with what it kept and releases the pending durable call as ticket 2. Both then drain alike."
 fixtures = [6, 9]
 difference = "verdict/AppRefused/Accepted"
 law = "DurableOnceOrUnknown"
+family = "Restore"
+verdicts = "Accepted/Accepted"
 schedule = '''
 end
 restore
@@ -315,13 +351,44 @@ end
 '''
 
 [[contract]]
+name = "cold-restore-loses-answered-durable-read"
+class = "boundary-gap"
+reason = "The sender's second action's durable read is answered before End. Restore reopens the engine cold, with the initial slots, while the model reopens with the answered value and nothing pending. Both then drain alike."
+fixtures = [6]
+setup = false
+law = "DurableOnceOrUnknown"
+family = "Restore"
+verdicts = "Accepted/Accepted"
+schedule = '''
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 1
+drain
+deliver 1 0 value 1
+end
+restore
+'''
+control = '''
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 1
+drain
+deliver 1 0 value 1
+end
+'''
+
+[[contract]]
 name = "cold-restore-loses-secondary-durable-work"
 class = "boundary-gap"
-reason = "A carrier that opens with a pending durable read has no checkpoint import to recover it after relaunch."
+reason = "With the sender's second action's durable read pending, End and Restore reopen the engine cold, issuing no work, while the model releases the read as ticket 2. Both then drain alike."
 fixtures = [9]
 setup = false
 difference = "verdict/AppRefused/Accepted"
 law = "DurableOnceOrUnknown"
+family = "Restore"
+verdicts = "Accepted/Accepted"
 schedule = '''
 create 0 Visit 1
 create 1 Component 2
@@ -404,6 +471,23 @@ deliver 3 0 value 1
 alternatives = [
   "call post 3 1\ncall post 3 1\ndrain\ndrain\ndeliver 1 0 failed 503\ndeliver 2 0 failed 503\ndeliver 3 0 value 1\n",
 ]
+
+[[contract]]
+name = "resend-cancels-occupied-overlap-slots"
+class = "fixture-does-not-express"
+reason = "Action 0 sent again to the occupied primary and secondary slots cancels the first send's tickets 1 and 2 on the engine. The model fixture keeps both pending. The difference first exists at the drain, where the adapter settles both tickets while the observation, the model's, keeps them pending, and is seen at the delivery of ticket 1: the model accepts it and writes 1, the engine answers Cancelled."
+fixtures = [3]
+family = "Deliver"
+verdicts = "Accepted/Cancelled"
+test = "a_resend_to_occupied_slots_differs_at_the_drain"
+schedule = '''
+call post 3 0
+drain
+deliver 1 0 value 1
+'''
+control = '''
+deliver 1 0 value 1
+'''
 
 [[independent]]
 name = "independent-secondary-mutation-slots"
@@ -514,6 +598,28 @@ deliver 1 0 value 1
 '''
 
 [[contract]]
+name = "owner-pause-without-child-work"
+class = "boundary-gap"
+reason = "The engine adapter refuses owner pause and leaves its observation and records unchanged; the model accepts it, pauses the owner, holds through a drain a press the owner queued before the pause (OwnerPaused), and runs it once the owner is active. After each fixture's setup no child owns issued work. Counter and RefusedCommit have nothing issued on either side. Durable, Unrecoverable and DurableOrdered issue their work from the root, and after the model's pause its reply is accepted on both sides. The compiler refuses child mutations and tasks."
+fixtures = [0, 6, 7, 8, 9]
+test = "owner_pause_fixtures_without_issued_child_replies"
+compiler_check = "cargo test -p contract --test it instance::a_child"
+
+[[contract]]
+name = "posted-input-waits-behind-queued-presses"
+class = "boundary-gap"
+reason = "At M2 the boundary takes every press as posted input, and the fixture's refusal, visibility, cancellation and timer payload controls are presses. With the sender's press queued, the model applies a refusal of the next commit, a retirement or inactivation of the sender, on each fixture with pending work a cancellation of it, and on Timer a wake delivery, before that press: its drain refuses the press's commit, or finds the press dropped with its hidden sender. The adapter refuses each with its observation and records unchanged; the engine's drain commits the press, and then it takes each, the refusal applying to the next press. After that drain the engine performs the cancellation only on RetiredReply, where the call is still pending: elsewhere the press settled the call, or on Timer replaced the arm, and the retried cancellation is the model's witness only, answered Dropped. On Timer the wake delivered after the press answers OwnerGone and writes nothing, while the model, which applied the wake first, writes 1. A hiding after the press is refused where that press issued work the model would retire with the sender. A synchronous press settles at the barrier, so the refusal after it is taken there and agrees with the model; the posted replay of that schedule queues the press and refuses the refusal behind it, so the shared laws do not replay it."
+fixtures = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+test = "a_refusal_and_a_hiding_wait_behind_a_queued_press"
+
+[[contract]]
+name = "reload-has-no-engine-input"
+class = "boundary-gap"
+reason = "On each fixture after its setup the model accepts a reload and advances the generation; the adapter refuses it with its observation and records unchanged."
+fixtures = [0, 1, 2, 3, 4, 6, 7, 8, 9]
+test = "a_live_reload_is_refused_unchanged_on_every_fixture"
+
+[[contract]]
 name = "armed-timer-reload"
 class = "boundary-gap"
 reason = "The interim has no live replacement of a delivered plan while the captured wake is armed."
@@ -526,17 +632,33 @@ control = '''
 deliver 1 0 value 1
 '''
 
-[[gap]]
+[[contract]]
 name = "durable-work-reload"
 class = "boundary-gap"
-reason = "An updating host cannot install code while preserving a pending durable operation."
-fixtures = []
+reason = "The engine's input list has no code reload. With the Durable fixture's root call pending, the model accepts a reload, advances the generation and releases nothing; the adapter refuses it with its observation and records unchanged. The pending reply then lands on both sides."
+fixtures = [6]
+test = "durable_reload_and_checkpoint_import_pin_the_model_and_boundary"
 
-[[gap]]
+[[contract]]
 name = "durable-checkpoint-import"
 class = "boundary-gap"
-reason = "A relaunching host has no input to import a saved checkpoint and reconnect pending operations."
-fixtures = []
+reason = "The engine's input list has no checkpoint import. After End, the model accepts the Durable fixture's saved image, reopens and releases tickets 1 and 2; the adapter refuses the import with its observation and records unchanged and stays ended. A plain Restore reopens the engine with nothing released."
+fixtures = [6]
+test = "durable_reload_and_checkpoint_import_pin_the_model_and_boundary"
+
+[[contract]]
+name = "stream-under-paused-sender"
+class = "boundary-gap"
+reason = "After setup the model accepts a pause of the sender, answers the stream's first message OwnerPaused, and accepts it after the sender is active again. The adapter refuses the pause, having no entry to pause one owner, and the message, having no numbered stream receiver, each with its observation and records unchanged. Both sides then drain Idle."
+fixtures = [4]
+test = "a_stream_under_a_paused_or_hidden_sender"
+
+[[contract]]
+name = "hidden-sender-cancels-root-stream"
+class = "boundary-gap"
+reason = "After setup the model accepts a retirement or inactivation of the sender and refuses the stream's first message, OwnerGone or OwnerInactive. The adapter refuses the hiding and the message with its observation and records unchanged. Posted at the host from the visible sender, the authored `retire` clears the root's `primary` request: the engine reports ticket 1 cancelled and the sender's control is gone. Both sides then drain Idle."
+fixtures = [4]
+test = "a_stream_under_a_paused_or_hidden_sender"
 
 [[contract]]
 name = "ordered-stream-message"

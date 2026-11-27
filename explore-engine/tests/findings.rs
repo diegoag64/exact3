@@ -6,7 +6,7 @@ use exact_explore_runner::Prepared;
 use exact_model::{
     Answer, Command, Completion, DoorSubject, PressMode, Schedule, Verdict, fixtures::Fixture,
 };
-use support::{check, extends, findings};
+use support::{check, findings, verdict_pair};
 
 #[test]
 fn finding_kind_does_not_authorize_an_unrelated_schedule() {
@@ -16,17 +16,22 @@ fn finding_kind_does_not_authorize_an_unrelated_schedule() {
         .unwrap();
     let app = row.fixtures[0];
     let kind = row.difference.as_deref().unwrap();
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let recorded = |commands: &[Command]| {
+        let pair = verdict_pair(&harness, app, PressMode::Synchronous, commands);
+        row.records_failure(app, kind, commands, pair.as_deref())
+    };
     let original = row.commands(app, &row.schedule);
     let mut extension = original.clone();
     extension.insert(extension.len() - 1, Command::Delay);
-    assert!(row.matches(app, kind, &extension));
+    assert!(recorded(&original) && recorded(&extension));
     let mut unrelated = extension;
     unrelated.retain(|step| *step != Command::Drop(1));
-    // A fault with the same verdict pair and final input lacks the actual cancellation.
-    assert!(!row.matches(app, kind, &unrelated));
+    // The same kind and final input, without the cancellation: another cell.
+    assert!(!recorded(&unrelated));
     let mut later = original.clone();
     later.push(Command::Drain);
-    assert!(!extends(&later, &original));
+    assert!(!recorded(&later));
 }
 
 #[test]
@@ -67,45 +72,87 @@ fn cold_boot_pins_kept_slots_and_missing_recovery_attempts() {
                 "{}",
                 row.name
             );
-            let mut model = app.model();
-            let mut engine = harness.subject(PressMode::Posted);
-            let (last, prefix) = case.commands.split_last().unwrap();
-            assert_eq!(*last, Command::Restore);
-            for command in prefix {
-                let expected = model.step(command.clone());
-                let actual = engine.try_step(command.clone()).unwrap();
-                assert_eq!(expected.verdict, actual.verdict);
-                assert_eq!(expected.observation.state, actual.observation.state);
-            }
-            let expected = model.step(last.clone());
-            let actual = engine.try_step(last.clone()).unwrap();
-            assert_eq!(expected.verdict, Verdict::Accepted);
-            assert_eq!(actual.verdict, Verdict::Accepted);
-            assert_eq!(engine.not_driven(), None);
-            assert_eq!(
-                actual.observation.state,
-                Fixture::Counter.model().observe().state
-            );
-            assert!(actual.records.last().unwrap().released.is_empty());
-            let model_released = &expected.records.last().unwrap().released;
-            match row.name.as_str() {
-                "cold-restore-loses-acknowledged-slot" => {
-                    assert_eq!(expected.observation.state[&2], 1);
-                    assert!(model_released.is_empty());
-                }
-                "cold-restore-loses-acknowledged-answer" => {
-                    assert_eq!(expected.observation.state[&0], -1);
-                    assert!(model_released.is_empty());
-                }
-                _ => {
-                    assert_eq!(model_released, &[2]);
-                    assert_eq!(engine.problems(), &["Engine issued no work for {2}"]);
-                }
-            }
+            cold_restore(&row.name, app, &harness, &case.commands)
+                .unwrap_or_else(|why| panic!("{} {app:?}: {why}", row.name));
             checked += 1;
         }
     }
-    assert_eq!(checked, 5);
+    assert_eq!(checked, 6);
+    // Seed: the secondary record's control, with no press before End, run
+    // as its schedule.
+    let row = support::contracts()
+        .into_iter()
+        .find(|row| row.name == "cold-restore-loses-secondary-durable-work")
+        .unwrap();
+    let app = Fixture::DurableOrdered;
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let control = row.commands(app, &row.control);
+    let seeded = cold_restore(&row.name, app, &harness, &control).unwrap_err();
+    assert_eq!(seeded, "the model released [] at Restore");
+    println!("cold restore seed refused: {seeded}");
+}
+
+/// Both sides take the schedule alike up to its Restore. There the model
+/// reopens with what it kept and the engine cold; then both drain, and they
+/// answer alike.
+fn cold_restore(
+    name: &str,
+    app: Fixture,
+    harness: &Harness,
+    commands: &[Command],
+) -> Result<(), String> {
+    let mut model = app.model();
+    let mut engine = harness.subject(PressMode::Posted);
+    let (last, prefix) = commands.split_last().unwrap();
+    assert_eq!(*last, Command::Restore);
+    for command in prefix {
+        let expected = model.step(command.clone());
+        let actual = engine.try_step(command.clone()).unwrap();
+        assert_eq!(expected.verdict, actual.verdict);
+        assert_eq!(expected.observation.state, actual.observation.state);
+    }
+    let expected = model.step(last.clone());
+    let actual = engine.try_step(last.clone()).unwrap();
+    assert_eq!(expected.verdict, Verdict::Accepted);
+    assert_eq!(actual.verdict, Verdict::Accepted);
+    assert_eq!(engine.not_driven(), None);
+    assert_eq!(
+        actual.observation.state,
+        Fixture::Counter.model().observe().state
+    );
+    assert!(actual.records.last().unwrap().released.is_empty());
+    let model_released = &expected.records.last().unwrap().released;
+    match name {
+        "cold-restore-loses-acknowledged-slot" => {
+            assert_eq!(expected.observation.state[&2], 1);
+            assert!(model_released.is_empty());
+        }
+        "cold-restore-loses-acknowledged-answer" => {
+            assert_eq!(expected.observation.state[&0], -1);
+            assert!(model_released.is_empty());
+        }
+        "cold-restore-loses-answered-durable-read" => {
+            assert_eq!(expected.observation.state[&0], 1);
+            assert!(model_released.is_empty());
+        }
+        _ => {
+            if model_released != &[2] {
+                return Err(format!("the model released {model_released:?} at Restore"));
+            }
+            assert_eq!(engine.problems(), &["Engine issued no work for {2}"]);
+        }
+    }
+    let (expected, actual) = (
+        model.step(Command::Drain),
+        engine.try_step(Command::Drain).unwrap(),
+    );
+    if expected.verdict != actual.verdict {
+        return Err(format!(
+            "after Restore the model drains {:?}, the engine {:?}",
+            expected.verdict, actual.verdict
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -333,49 +380,93 @@ fn replacement_wake(
 fn durable_reload_and_checkpoint_import_pin_the_model_and_boundary() {
     // The census refuses a new boundary input; this refuses an explorer that starts
     // driving either step through an existing one, and a model that stops recovering.
-    let app = Fixture::Durable;
-    let runner = Prepared::compile(app).unwrap();
-    let harness = Harness::new(&runner).unwrap();
-    let setup = app.setup();
-    let reply = Command::Deliver {
+    check_durable_reload(true).unwrap();
+    check_checkpoint_import(true).unwrap();
+    // Seeds: the model leg without its reload, and without the import.
+    let seeded = check_durable_reload(false).unwrap_err();
+    assert_eq!(seeded, "the model's generation stayed 0");
+    let seeded = check_checkpoint_import(false).unwrap_err();
+    assert_eq!(seeded, "the model released [] at its reopening");
+    println!("durable seeds refused");
+}
+
+fn durable_reply() -> Command {
+    Command::Deliver {
         ticket: 1,
         completion: Completion {
             sequence: 0,
             answer: Answer::Value(1),
         },
-    };
+    }
+}
+
+/// With the root call pending, the model reloads and the adapter refuses;
+/// the pending reply then lands on both, and both drain Idle.
+fn check_durable_reload(reload: bool) -> Result<(), String> {
+    let app = Fixture::Durable;
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
     let mut model = app.model();
     let mut engine = harness.subject(PressMode::Posted);
-    for command in &setup {
+    for command in app.setup() {
         model.step(command.clone());
-        engine.try_step(command.clone()).unwrap();
+        engine.try_step(command).unwrap();
     }
-    let image = model.clone().into_durable();
     let old_generation = model.observe().generation;
-    let reloaded = model.step(Command::Reload);
-    assert_eq!(reloaded.verdict, Verdict::Accepted);
-    assert_eq!(reloaded.observation.generation, old_generation + 1);
-    assert!(reloaded.records.last().unwrap().released.is_empty());
-    assert_unchanged_refusal(&mut engine, Command::Reload, "no code reload");
-    for delivered in [model.step(reply.clone()), engine.try_step(reply).unwrap()] {
-        assert_eq!(delivered.verdict, Verdict::Accepted);
-        assert_eq!(delivered.observation.state[&0], 1);
+    if reload {
+        let reloaded = model.step(Command::Reload);
+        assert_eq!(reloaded.verdict, Verdict::Accepted);
+        assert!(reloaded.records.last().unwrap().released.is_empty());
     }
+    let generation = model.observe().generation;
+    if generation != old_generation + 1 {
+        return Err(format!("the model's generation stayed {generation}"));
+    }
+    assert_unchanged_refusal(&mut engine, Command::Reload, "no code reload");
+    for command in [durable_reply(), Command::Drain] {
+        let expected = model.step(command.clone());
+        let actual = engine.try_step(command.clone()).unwrap();
+        assert_eq!(engine.not_driven(), None);
+        assert_eq!(
+            (actual.verdict, &actual.observation.state),
+            (expected.verdict, &expected.observation.state)
+        );
+    }
+    assert_eq!(model.observe().state[&0], 1);
+    Ok(())
+}
 
+/// After End the model imports the saved image and releases tickets 1 and 2;
+/// the adapter refuses the import and stays ended, and a plain Restore
+/// reopens the engine with nothing released.
+fn check_checkpoint_import(import: bool) -> Result<(), String> {
+    let app = Fixture::Durable;
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let mut saved = app.model();
+    for command in app.setup() {
+        saved.step(command);
+    }
+    let image = Command::RestoreFrom(Box::new(saved.into_durable()));
     let mut model = app.model();
     let mut engine = harness.subject(PressMode::Posted);
     model.step(Command::End);
     engine.try_step(Command::End).unwrap();
-    let import = Command::RestoreFrom(Box::new(image));
-    let recovered = model.step(import.clone());
+    let recovered = model.step(if import {
+        image.clone()
+    } else {
+        Command::Restore
+    });
     assert_eq!(recovered.verdict, Verdict::Accepted);
-    assert_eq!(recovered.records.last().unwrap().released, [1, 2]);
     assert!(!recovered.observation.ended);
-    assert_unchanged_refusal(&mut engine, import, "no durable checkpoint import");
+    let released = &recovered.records.last().unwrap().released;
+    if released != &[1, 2] {
+        return Err(format!("the model released {released:?} at its reopening"));
+    }
+    assert_unchanged_refusal(&mut engine, image, "no durable checkpoint import");
     assert!(engine.observe().ended);
     let reopened = engine.try_step(Command::Restore).unwrap();
     assert_eq!(reopened.verdict, Verdict::Accepted);
     assert!(reopened.records.last().unwrap().released.is_empty());
+    Ok(())
 }
 
 fn assert_unchanged_refusal(
@@ -615,4 +706,532 @@ fn a_law_failure_before_a_refused_step_is_kept() {
     };
     let reason = check(&harness, &refused).unwrap_err();
     assert!(reason.lacks.contains("code reload"), "{reason:?}");
+}
+
+#[test]
+fn a_refusal_and_a_hiding_wait_behind_a_queued_press() {
+    let row = support::contracts()
+        .into_iter()
+        .find(|row| row.name == "posted-input-waits-behind-queued-presses")
+        .unwrap();
+    let mut pinned = vec![];
+    for app in Fixture::ALL {
+        check_waits(app, Seed::None).unwrap_or_else(|why| panic!("{app:?}: {why}"));
+        pinned.push(app);
+    }
+    assert_eq!(row.fixtures, pinned);
+    println!("pinned {pinned:?}");
+    for (seed, expected) in [
+        // The queued press runs before the refusal, as if the refusal overtook nothing.
+        (
+            Seed::DrainedFirst,
+            "RefuseNext was taken with a press queued",
+        ),
+        // The model ignores the refusal and lets the queued increment commit.
+        (
+            Seed::ModelAccepts,
+            "RefuseNext: the model let the queued press commit",
+        ),
+        // The engine applies the refusal before the press it queued.
+        (
+            Seed::EngineOvertakes,
+            "RefuseNext: the engine's queued press did not commit first",
+        ),
+    ] {
+        let seeded = check_waits(Fixture::Counter, seed).unwrap_err();
+        assert_eq!(seeded, expected);
+        println!("{seed:?} seed refused: {seeded}");
+    }
+    // Seed: Timer's wake after the press taken alike on both sides, as the
+    // record once stated it.
+    let wake = Command::Deliver {
+        ticket: 1,
+        completion: Completion {
+            sequence: 0,
+            answer: Answer::Value(1),
+        },
+    };
+    let alike = Leg {
+        model: (Some(Verdict::Accepted), vec![Verdict::Accepted], 1),
+        engine: (vec![Verdict::Accepted], Verdict::Accepted, None),
+        cancelled: false,
+        written: 1,
+    };
+    let seeded = leg_after_drain(Fixture::Timer, &wake, &alike).unwrap_err();
+    assert_eq!(
+        seeded,
+        "Timer deliver 1 0 value 1: (Some(Accepted), [Accepted], Accepted, None), not (Some(Accepted), [Accepted], OwnerGone, None)"
+    );
+    println!("wake-taken-alike seed refused: {seeded}");
+    for app in Fixture::ALL {
+        check_unreplayed(app, false).unwrap_or_else(|why| panic!("{app:?}: {why}"));
+    }
+    // Seed: the posted host runs the press before the refusal, so it replays.
+    let seeded = check_unreplayed(Fixture::Counter, true).unwrap_err();
+    assert_eq!(seeded, "the posted host replayed it");
+    println!("drained-press replay seed refused: {seeded}");
+}
+
+/// A synchronous press settles at the barrier, so the step after it is taken;
+/// the shared laws' posted replay of the same schedule queues the press, and
+/// the refusal behind it waits as above, so the laws do not replay it.
+fn check_unreplayed(app: Fixture, drained: bool) -> Result<(), String> {
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let mut commands = app.setup();
+    let mut posted = harness.subject(PressMode::Posted);
+    for command in &commands {
+        posted.try_step(command.clone()).unwrap();
+    }
+    let queued = (0..4).find(|&action| {
+        let press = Command::Call {
+            call: exact_model::Call::Sync(exact_model::SyncCall::Press),
+            owner: 3,
+            action,
+        };
+        commands.push(press.clone());
+        posted.try_step(press).unwrap().verdict == Verdict::Queued
+    });
+    queued.ok_or("no shown control queues a press")?;
+    if drained {
+        commands.push(Command::Drain);
+    }
+    commands.push(Command::RefuseNext);
+    let mut synchronous = harness.subject(PressMode::Synchronous);
+    for command in &commands {
+        synchronous.try_step(command.clone()).unwrap();
+        let problems = synchronous.problems();
+        assert!(problems.is_empty(), "{app:?} {command:?}: {problems:?}");
+    }
+    if support::replayed(&harness, &commands) {
+        return Err("the posted host replayed it".into());
+    }
+    let mut posted = harness.subject(PressMode::Posted);
+    let (last, prefix) = commands.split_last().unwrap();
+    for command in prefix {
+        posted.try_step(command.clone()).unwrap();
+    }
+    let refused = posted.try_step(last.clone()).unwrap_err();
+    assert!(refused.lacks.contains("chosen before its press is posted"));
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Seed {
+    None,
+    DrainedFirst,
+    ModelAccepts,
+    EngineOvertakes,
+}
+
+fn press(action: u16) -> Command {
+    Command::Call {
+        call: exact_model::Call::Posted,
+        owner: 3,
+        action,
+    }
+}
+
+/// Both sides after the fixture's setup, with the sender's first press that
+/// queues posted to each, and that press's action.
+fn queued_press(
+    harness: &Harness,
+    app: Fixture,
+) -> Result<
+    (
+        impl DoorSubject + Clone,
+        exact_explore_engine::Subject<'_>,
+        u16,
+    ),
+    String,
+> {
+    let mut model = app.model();
+    let mut engine = harness.subject(PressMode::Posted);
+    for command in app.setup() {
+        model.step(command.clone());
+        engine.try_step(command).unwrap();
+    }
+    let action = (0..4).find(|&action| {
+        let posted = engine.try_step(press(action)).unwrap();
+        model.step(press(action));
+        posted.verdict == Verdict::Queued
+    });
+    let action = action.ok_or("no shown control queues a press")?;
+    assert_eq!(model.observe().queued, vec![(3, action)]);
+    Ok((model, engine, action))
+}
+
+/// What each side did with a step that waited behind a queued press: the
+/// model's verdict applying it first, its drains and its slot 0 after; the
+/// engine's drains, its verdict taking the step after them and the reason it
+/// supplied only a witness; whether it cancelled work, and its slot 0.
+struct Leg {
+    model: (Option<Verdict>, Vec<Verdict>, i64),
+    engine: (Vec<Verdict>, Verdict, Option<&'static str>),
+    cancelled: bool,
+    written: i64,
+}
+
+/// The record's statement of each leg after the queue drained, on both sides.
+fn leg_after_drain(app: Fixture, step: &Command, leg: &Leg) -> Result<(), String> {
+    use Verdict::{Accepted, CommitRefused, Dropped, OwnerGone};
+    let (applied, ref model_drains, model_written) = leg.model;
+    let (ref engine_drains, taken, witness) = leg.engine;
+    assert_eq!(engine_drains, &[Accepted], "{app:?} {step:?}");
+    let expected = match step {
+        Command::RefuseNext => (
+            Some(Accepted),
+            vec![CommitRefused],
+            Accepted,
+            Some("command supplies only the schedule witness"),
+        ),
+        Command::Retire(_) | Command::Life { .. } => (Some(Accepted), vec![], Accepted, None),
+        // Except on RetiredReply, the press's drain settles the call, or on
+        // Timer replaces the arm, so the engine never performs the
+        // cancellation it retries.
+        Command::Drop(_) => match app {
+            Fixture::RetiredReply => (Some(Dropped), vec![Accepted], Accepted, None),
+            Fixture::Timer => (
+                Some(Dropped),
+                vec![Accepted],
+                Dropped,
+                Some("the arm has already retired"),
+            ),
+            _ => (
+                Some(Dropped),
+                vec![Accepted],
+                Dropped,
+                Some("issued call has already settled"),
+            ),
+        },
+        // The press replaced the armed wake: the model writes it, the engine
+        // answers the delivery OwnerGone.
+        Command::Deliver { .. } => (Some(Accepted), vec![Accepted], OwnerGone, None),
+        other => panic!("no leg for {other:?}"),
+    };
+    let found = (applied, model_drains.clone(), taken, witness);
+    if found != expected {
+        return Err(format!(
+            "{app:?} {}: {found:?}, not {expected:?}",
+            step.to_text()
+        ));
+    }
+    // On RetiredReply the press leaves the call pending, and the engine
+    // performs the cancellation after it.
+    let cancels = app == Fixture::RetiredReply && matches!(step, Command::Drop(_));
+    let delivered = matches!(step, Command::Deliver { .. });
+    if leg.cancelled != cancels || (delivered && (model_written, leg.written) != (1, 0)) {
+        return Err(format!(
+            "{app:?} {}: cancelled {}, slot 0 model {model_written} engine {}",
+            step.to_text(),
+            leg.cancelled,
+            leg.written
+        ));
+    }
+    Ok(())
+}
+
+/// The verdicts of draining a side until it is idle.
+fn drain(side: &mut impl DoorSubject) -> Vec<Verdict> {
+    let mut verdicts = vec![];
+    loop {
+        match side.step(Command::Drain).verdict {
+            Verdict::Idle => return verdicts,
+            verdict => verdicts.push(verdict),
+        }
+        assert!(verdicts.len() < 8, "drain does not settle");
+    }
+}
+
+/// Each step waits behind the sender's queued press, from a visible sender on
+/// fresh sides. The model applies a refusal of the next commit or a hiding of
+/// the sender first: its drain refuses the press's commit, or finds the press
+/// dropped with its hidden sender. The engine refuses the step with its
+/// observation and records unchanged, its drain commits the press, and then it
+/// drives the step.
+fn check_waits(app: Fixture, seed: Seed) -> Result<(), String> {
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let (probe, _, _) = queued_press(&harness, app)?;
+    let mut steps = vec![(Command::RefuseNext, "chosen before its press is posted")];
+    for hiding in [
+        Command::Life {
+            owner: 3,
+            life: exact_model::Life::Inactive,
+        },
+        Command::Retire(3),
+    ] {
+        steps.push((hiding, "cannot overtake queued presses"));
+    }
+    // An authored cancellation of the first pending work, and on Timer the
+    // delivery whose payload a press configures, wait behind the press too.
+    let pending = probe.observe().capabilities.into_iter().find_map(|view| {
+        matches!(view.status, exact_model::Status::Pending { .. })
+            .then_some(view.work.identity.ticket)
+    });
+    if let Some(ticket) = pending {
+        steps.push((Command::Drop(ticket), "cancellation cannot overtake"));
+        if app == Fixture::Timer {
+            let completion = Completion {
+                sequence: 0,
+                answer: Answer::Value(1),
+            };
+            let wake = Command::Deliver { ticket, completion };
+            steps.push((wake, "payload configuration cannot overtake"));
+        }
+    }
+    for (step, lacks) in &steps {
+        let (mut model, mut engine, action) = queued_press(&harness, app)?;
+        let ordered = !matches!(step, Command::Drop(_) | Command::Deliver { .. });
+        let mut model_applied = None;
+        if seed != Seed::ModelAccepts {
+            let applied = model.step(step.clone()).verdict;
+            assert!(matches!(applied, Verdict::Accepted | Verdict::Dropped));
+            model_applied = Some(applied);
+        }
+        let model_drains = drain(&mut model);
+        if seed == Seed::DrainedFirst {
+            engine.try_step(Command::Drain).unwrap();
+        }
+        let mut engine_drains = vec![];
+        if seed == Seed::EngineOvertakes {
+            // A fresh engine that applies the step, then the same press.
+            engine = harness.subject(PressMode::Posted);
+            for command in [app.setup(), vec![step.clone(), press(action)]].concat() {
+                engine.try_step(command).unwrap();
+            }
+            engine_drains = drain(&mut engine);
+        } else {
+            let (before, records) = (engine.observe(), engine.records());
+            let Err(refused) = engine.try_step(step.clone()) else {
+                return Err(format!("{step:?} was taken with a press queued"));
+            };
+            assert!(refused.lacks.contains(lacks), "{refused}");
+            assert_eq!((engine.observe(), engine.records()), (before, records));
+            while engine
+                .can_step(step)
+                .is_err_and(|why| why.lacks.contains(lacks))
+            {
+                let verdict = engine.try_step(Command::Drain).unwrap().verdict;
+                assert_ne!(verdict, Verdict::Idle, "{step:?} still refused when idle");
+                engine_drains.push(verdict);
+            }
+            // After the press, a hiding of a sender whose press issued work the
+            // model would retire is refused under its own record.
+            if let Err(after) = engine.can_step(step) {
+                assert!(after.lacks.contains("root-owned work"), "{after}");
+                println!("{app:?} {step:?}: after the press, {}", after.lacks);
+            } else {
+                let taken = engine.try_step(step.clone()).unwrap();
+                let leg = Leg {
+                    model: (
+                        model_applied,
+                        model_drains.clone(),
+                        model.observe().state[&0],
+                    ),
+                    engine: (engine_drains.clone(), taken.verdict, engine.not_driven()),
+                    cancelled: engine.cancelled_work(),
+                    written: engine.observe().state[&0],
+                };
+                // The ordering seeds keep their own failure below.
+                if seed == Seed::None {
+                    leg_after_drain(app, step, &leg)?;
+                }
+            }
+            let hiding = matches!(step, Command::Retire(_) | Command::Life { .. });
+            if hiding && let Some(reason) = engine.not_driven() {
+                return Err(format!("{step:?} was not driven after the press: {reason}"));
+            }
+            // The refusal the engine took after the press refuses the next one.
+            if *step == Command::RefuseNext {
+                engine.try_step(press(action)).unwrap();
+                let next = drain(&mut engine);
+                if next.first() != Some(&Verdict::CommitRefused) {
+                    return Err(format!("the next press after the refusal drains {next:?}"));
+                }
+            }
+        }
+        if !ordered {
+            continue;
+        }
+        let model_committed = model_drains.first() == Some(&Verdict::Accepted);
+        if model_committed {
+            return Err(format!("{step:?}: the model let the queued press commit"));
+        }
+        if engine_drains.first() != Some(&Verdict::Accepted) {
+            return Err(format!(
+                "{step:?}: the engine's queued press did not commit first"
+            ));
+        }
+        println!(
+            "{app:?} {step:?}: model drains {model_drains:?}, engine drains {engine_drains:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_live_reload_is_refused_unchanged_on_every_fixture() {
+    let row = support::contracts()
+        .into_iter()
+        .find(|row| row.name == "reload-has-no-engine-input")
+        .unwrap();
+    let pinned: Vec<_> = Fixture::ALL
+        .into_iter()
+        .filter(|&app| app != Fixture::Timer)
+        .collect();
+    for &app in &pinned {
+        check_reload(app, false).unwrap_or_else(|why| panic!("{app:?}: {why}"));
+    }
+    assert_eq!(row.fixtures, pinned);
+    // Seed: a reload the adapter takes, here as the witness of an ended host.
+    let seeded = check_reload(Fixture::Counter, true).unwrap_err();
+    assert_eq!(seeded, "the reload was taken");
+    println!("taken-reload seed refused: {seeded}");
+}
+
+fn check_reload(app: Fixture, ended: bool) -> Result<(), String> {
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let mut model = app.model();
+    let mut engine = harness.subject(PressMode::Posted);
+    let mut setup = app.setup();
+    if ended {
+        setup.push(Command::End);
+    }
+    for command in setup {
+        model.step(command.clone());
+        engine.try_step(command).unwrap();
+    }
+    let generation = model.observe().generation;
+    let reloaded = model.step(Command::Reload);
+    if !ended {
+        assert_eq!(reloaded.verdict, Verdict::Accepted);
+        assert_eq!(reloaded.observation.generation, generation + 1);
+    }
+    let (before, records) = (engine.observe(), engine.records());
+    let Err(refused) = engine.try_step(Command::Reload) else {
+        return Err("the reload was taken".into());
+    };
+    assert!(refused.lacks.contains("no code reload"), "{refused}");
+    assert_eq!((engine.observe(), engine.records()), (before, records));
+    Ok(())
+}
+
+/// The search and the differential record a failure by its cell. Seed: End
+/// and Restore inserted before the edge of a recorded schedule change the
+/// failing step's verdict pair, and the record no longer covers it.
+#[test]
+fn a_changed_cell_is_not_recorded() {
+    let row = findings()
+        .into_iter()
+        .find(|row| row.name == "timer-drop-uses-owner-refusal")
+        .unwrap();
+    let app = row.fixtures[0];
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let kind = row.difference.as_deref().unwrap();
+    let original = row.commands(app, &row.schedule);
+    let pair = verdict_pair(&harness, app, PressMode::Synchronous, &original);
+    assert_eq!(
+        pair.as_deref(),
+        Some("Cancelled/OwnerGone"),
+        "the record's own cell"
+    );
+    assert!(row.records_failure(app, kind, &original, pair.as_deref()));
+    let mut changed = original;
+    let edge = changed.len() - 1;
+    changed.splice(edge..edge, [Command::End, Command::Restore]);
+    let pair = verdict_pair(&harness, app, PressMode::Synchronous, &changed);
+    assert_eq!(pair.as_deref(), Some("WrongSession/WrongSession"));
+    assert!(!row.records_failure(app, kind, &changed, pair.as_deref()));
+    println!(
+        "changed cell refused: {:?} with End, Restore before the edge answers {}",
+        row.name,
+        pair.unwrap()
+    );
+}
+
+/// A record matches a failure by its cell and its history. The two
+/// cold-restore records share DurableOrdered's cell (Restore,
+/// DurableOnceOrUnknown, Accepted/Accepted); each history matches its own
+/// record only. On Durable, a history whose secondary read is answered before
+/// End has the primary record's cell and neither record's history; it is its
+/// own record's.
+#[test]
+fn a_shared_cell_is_told_apart_by_history() {
+    let rows = findings();
+    let row = |name: &str| rows.iter().find(|row| row.name == name).unwrap();
+    let primary = row("cold-restore-loses-primary-durable-work");
+    let secondary = row("cold-restore-loses-secondary-durable-work");
+    let answered = row("cold-restore-loses-answered-durable-read");
+    let law = "DurableOnceOrUnknown";
+    let matched = |app: Fixture, commands: &[Command]| {
+        let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+        let pair = verdict_pair(&harness, app, PressMode::Synchronous, commands);
+        assert_eq!(
+            pair.as_deref(),
+            Some("Accepted/Accepted"),
+            "the shared cell"
+        );
+        [primary, secondary, answered]
+            .map(|row| row.records_failure(app, law, commands, pair.as_deref()))
+    };
+    let app = Fixture::DurableOrdered;
+    let own = primary.commands(app, &primary.schedule);
+    assert_eq!(
+        matched(app, &own),
+        [true, false, false],
+        "the primary history"
+    );
+    let own = secondary.commands(app, &secondary.schedule);
+    assert_eq!(
+        matched(app, &own),
+        [false, true, false],
+        "the secondary history"
+    );
+    let app = Fixture::Durable;
+    let history = answered.commands(app, &answered.schedule);
+    assert_eq!(
+        matched(app, &history),
+        [false, false, true],
+        "the answered read"
+    );
+}
+
+/// A failure's verdict pair is replayed in the press mode of the comparison
+/// that found it. On Counter, a press then a drain answers Accepted on both
+/// sides posted and Idle on both sides synchronous. Seed: a posted model
+/// beside a synchronous engine hands the matcher Accepted/Idle, a pair
+/// neither comparison produced.
+#[test]
+fn a_verdict_pair_is_replayed_in_its_comparison_mode() {
+    let app = Fixture::Counter;
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let press = Command::Call {
+        call: exact_model::Call::Sync(exact_model::SyncCall::Press),
+        owner: 3,
+        action: 0,
+    };
+    let failing = [app.setup(), vec![press, Command::Drain]].concat();
+    let produced = |pair: &dyn Fn(PressMode) -> Option<String>| {
+        let found = [PressMode::Posted, PressMode::Synchronous].map(pair);
+        let want = ["Accepted/Accepted", "Idle/Idle"].map(|pair| Some(pair.to_owned()));
+        (found == want).then_some(()).ok_or(found)
+    };
+    produced(&|mode| verdict_pair(&harness, app, mode, &failing)).unwrap();
+    let mixed = |_| {
+        let mut model = app.model();
+        let mut engine = harness.subject(PressMode::Synchronous);
+        failing.iter().try_fold(String::new(), |_, step| {
+            let expected = model.step(step.clone()).verdict;
+            let actual = engine.try_step(step.clone()).ok()?.verdict;
+            Some(format!("{expected:?}/{actual:?}"))
+        })
+    };
+    let seeded = produced(&mixed).unwrap_err();
+    assert_eq!(
+        seeded,
+        [
+            Some("Accepted/Idle".to_owned()),
+            Some("Accepted/Idle".to_owned())
+        ]
+    );
+    println!("mixed-mode pair refused: {seeded:?}");
 }

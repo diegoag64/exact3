@@ -1,4 +1,4 @@
-use super::{ENDED, model_ends, records};
+use super::records;
 use crate::support::{LastStep, Outcome};
 use exact_model::{Command, fixtures::Fixture};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +18,9 @@ pub(super) struct Tally {
     pub(super) witness: BTreeMap<(&'static str, u16), usize>,
     /// Steps of the family the adapter took, at any position of a schedule.
     pub(super) taken: usize,
+    /// Of those, the steps taken with a live host: no `End` before them, or a
+    /// `Restore` after the last `End`.
+    pub(super) live: usize,
     /// Law failures at a step of the family: law, fixture, schedule to the failing step.
     pub(super) failed: Vec<(String, Fixture, Vec<Command>)>,
     /// Steps of the family the adapter could not take, by reason and fixture.
@@ -50,17 +53,23 @@ pub(super) fn tally(
                 Outcome::Matched(..) => tally.matched += 1,
             }
         }
+        let mut ended = false;
         for step in taken {
-            table.get_mut(family(step)).unwrap().taken += 1;
+            let tally = table.get_mut(family(step)).unwrap();
+            tally.taken += 1;
+            tally.live += usize::from(!ended);
+            match step {
+                Command::End => ended = true,
+                Command::Restore => ended = false,
+                _ => {}
+            }
         }
         match outcome {
             Outcome::Refused(_, index, reason) => {
                 let lacks = &mut table.get_mut(family(&commands[*index])).unwrap().lacks;
-                let mut reason = reason.lacks.clone();
-                if model_ends(*app, &commands[..=*index]) {
-                    reason.push_str(ENDED);
-                }
-                *lacks.entry((reason, *app as u16)).or_default() += 1;
+                *lacks
+                    .entry((reason.lacks.clone(), *app as u16))
+                    .or_default() += 1;
             }
             Outcome::Differs(_, law, failing, step) => {
                 if matches!(step, LastStep::Driven) {
@@ -102,7 +111,7 @@ pub(super) fn tally(
 }
 
 #[cfg(test)]
-use super::{call, family};
+use super::records::{call, family};
 #[cfg(test)]
 use exact_model::Call;
 

@@ -76,10 +76,13 @@ fn ten_counterparts_at_runner_bounds() {
                     .map(Command::to_text)
                     .collect::<Vec<_>>(),
                 app as u16,
-            )) && !table
-                .iter()
-                .any(|row| row.matches(app, &law, &failure.schedule.commands))
-            {
+            )) && !{
+                let commands = &failure.schedule.commands;
+                let pair = records::verdict_pair(&harness, app, PressMode::Synchronous, commands);
+                table
+                    .iter()
+                    .any(|row| row.records_failure(app, &law, commands, pair.as_deref()))
+            } {
                 let text = failure.schedule.to_text();
                 let key = (app as u16, law);
                 let entry = unrecorded
@@ -333,7 +336,12 @@ fn recorded_press_schedules_and_controls_reproduce() {
     ] {
         let row = table.iter().find(|row| row.name == name).expect(name);
         assert_eq!(row.class, class, "{name}");
-        assert_eq!(row.fixtures, [Fixture::Counter, Fixture::Overlap], "{name}");
+        let fixtures = if name == press::CAPACITY {
+            &[Fixture::Counter, Fixture::MutationRefetch, Fixture::Overlap][..]
+        } else {
+            &[Fixture::Counter, Fixture::Overlap][..]
+        };
+        assert_eq!(row.fixtures, fixtures, "{name}");
         assert_eq!(row.schedules().count(), pairs.len(), "{name}");
         for &app in &row.fixtures {
             let prepared = Prepared::compile(app).unwrap();

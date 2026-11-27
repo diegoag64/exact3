@@ -6,9 +6,112 @@ use exact_explore::{Failure, Law, replay};
 use exact_explore_engine::{Harness, Subject};
 use exact_explore_runner::CannotTake;
 use exact_model::{
-    Call, Command, DoorSubject, Observation, PressMode, Schedule, SyncCall, Verdict,
-    fixtures::Fixture,
+    Answer, Call, Command, Completion, DoorSubject, Life, Model, Observation, OwnerKind, PressMode,
+    Schedule, SyncCall, Verdict, fixtures::Fixture,
 };
+
+/// One arm per family: the pattern that classifies a command, the family's
+/// name and one command of it. `family` and `alphabet` are both made from the
+/// arms, so the alphabet names every family the match returns; the match is
+/// exhaustive over the model's `Command` and the call, life and owner kind it
+/// carries, so a new variant fails to compile until it has an arm.
+macro_rules! families {
+    ($family:ident, $alphabet:ident;
+     $($pattern:pat $(if $guard:expr)? => $name:literal, $example:expr;)*) => {
+        #[allow(dead_code)]
+        pub fn $family(command: &Command) -> &'static str {
+            match command {
+                $($pattern $(if $guard)? => $name,)*
+            }
+        }
+        #[allow(dead_code)]
+        pub fn $alphabet() -> Vec<(&'static str, Command)> {
+            vec![$(($name, $example)),*]
+        }
+    };
+}
+
+/// The model's families, after the arms given first.
+macro_rules! model_families {
+    ($family:ident, $alphabet:ident; $($first:tt)*) => {
+        families! { $family, $alphabet; $($first)*
+            Command::Call { call: Call::Posted, .. } => "Call Posted", call(Call::Posted);
+            Command::Call { call: Call::Sync(SyncCall::Boot), .. } => "Call Sync Boot",
+                call(Call::Sync(SyncCall::Boot));
+            Command::Call { call: Call::Sync(SyncCall::PlanSwap), .. } => "Call Sync PlanSwap",
+                call(Call::Sync(SyncCall::PlanSwap));
+            Command::Call { call: Call::Sync(SyncCall::Resize), .. } => "Call Sync Resize",
+                call(Call::Sync(SyncCall::Resize));
+            Command::Call { call: Call::Sync(SyncCall::Agent), .. } => "Call Sync Agent",
+                call(Call::Sync(SyncCall::Agent));
+            Command::Call { call: Call::Sync(SyncCall::Press), .. } => "Call Sync Press",
+                call(Call::Sync(SyncCall::Press));
+            Command::Life { life: Life::Active, .. } => "Life Active", life(Life::Active);
+            Command::Life { life: Life::HiddenKept, .. } => "Life HiddenKept",
+                life(Life::HiddenKept);
+            Command::Life { life: Life::HiddenPaused, .. } => "Life HiddenPaused",
+                life(Life::HiddenPaused);
+            Command::Life { life: Life::Inactive, .. } => "Life Inactive", life(Life::Inactive);
+            Command::Life { life: Life::Retired, .. } => "Life Retired", life(Life::Retired);
+            Command::Create { kind: OwnerKind::Session, .. } => "Create Session",
+                create(OwnerKind::Session);
+            Command::Create { kind: OwnerKind::Visit, .. } => "Create Visit",
+                create(OwnerKind::Visit);
+            Command::Create { kind: OwnerKind::Component, .. } => "Create Component",
+                create(OwnerKind::Component);
+            Command::Create { kind: OwnerKind::Argument, .. } => "Create Argument",
+                create(OwnerKind::Argument);
+            Command::Drain => "Drain", Command::Drain;
+            Command::Deliver { .. } => "Deliver", Command::Deliver { ticket: 1, completion: reply() };
+            Command::ForeignDelivery { .. } => "ForeignDelivery",
+                Command::ForeignDelivery { session: 1, ticket: 1, completion: reply() };
+            Command::Delay => "Delay", Command::Delay;
+            Command::Drop(_) => "Drop", Command::Drop(1);
+            Command::Retire(_) => "Retire", Command::Retire(0);
+            Command::Suspend => "Suspend", Command::Suspend;
+            Command::Resume => "Resume", Command::Resume;
+            Command::Reload => "Reload", Command::Reload;
+            Command::RefuseNext => "RefuseNext", Command::RefuseNext;
+            Command::End => "End", Command::End;
+            Command::Restore => "Restore", Command::Restore;
+            Command::RestoreFrom(_) => "RestoreFrom",
+                Command::RestoreFrom(Box::new(Fixture::Durable.model().into_durable()));
+        }
+    };
+}
+
+model_families!(family, alphabet;);
+
+#[allow(dead_code)]
+pub fn call(call: Call) -> Command {
+    Command::Call {
+        call,
+        owner: 0,
+        action: 0,
+    }
+}
+
+#[allow(dead_code)]
+pub fn life(life: Life) -> Command {
+    Command::Life { owner: 0, life }
+}
+
+#[allow(dead_code)]
+pub fn create(kind: OwnerKind) -> Command {
+    Command::Create {
+        parent: 0,
+        kind,
+        key: 0,
+    }
+}
+
+#[allow(dead_code)]
+pub fn reply() -> Completion {
+    Completion {
+        sequence: 0,
+        answer: Answer::Value(1),
+    }
+}
 
 #[allow(dead_code)] // The named and corpus checks read different fields of the same records.
 pub struct Finding {
@@ -17,6 +120,10 @@ pub struct Finding {
     pub fixtures: Vec<Fixture>,
     pub law: Option<String>,
     pub difference: Option<String>,
+    /// The family table's cell: the failing step's family and the model's
+    /// and the engine's verdicts there.
+    family: Option<String>,
+    verdicts: Option<String>,
     pub schedule: String,
     pub control: String,
     alternatives: Vec<String>,
@@ -30,36 +137,100 @@ impl Finding {
         commands
     }
 
+    #[allow(dead_code)]
     pub fn schedules(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.schedule.as_str()).chain(self.alternatives.iter().map(String::as_str))
     }
 
-    pub fn matches(&self, app: Fixture, kind: &str, commands: &[Command]) -> bool {
+    /// The search and the differential record a failure by its cell, as the
+    /// family table does (the fixture, the failing step's family, the law or
+    /// difference kind, and the model's and the engine's verdicts there), and
+    /// by its history: the record's schedule or one of its alternatives ends
+    /// in the failing step and is an ordered subsequence of the steps before.
+    #[allow(dead_code)]
+    pub fn records_failure(
+        &self,
+        app: Fixture,
+        kind: &str,
+        commands: &[Command],
+        pair: Option<&str>,
+    ) -> bool {
+        if matches!(self.name.as_str(), press::CAPACITY | press::SYNC_GAP) {
+            return self.fixtures.contains(&app)
+                && kind.strip_prefix("press verdict/") == Some(self.name.as_str());
+        }
+        let family = family(commands.last().expect("a failing step"));
         self.fixtures.contains(&app)
-            && if matches!(self.name.as_str(), press::CAPACITY | press::SYNC_GAP) {
-                kind.strip_prefix("press verdict/") == Some(self.name.as_str())
-            } else {
-                [self.difference.as_deref(), self.law.as_deref()].contains(&Some(kind))
-                    && self
-                        .schedules()
-                        .any(|tail| extends(commands, &self.commands(app, tail)))
-            }
+            && [self.difference.as_deref(), self.law.as_deref()].contains(&Some(kind))
+            && self.family.as_deref() == Some(family)
+            && pair.is_some_and(|pair| self.verdicts.as_deref() == Some(pair))
+            && self.extended_by(app, commands)
+    }
+
+    /// One of the record's schedules is the failing history's last step and
+    /// an ordered subsequence of the steps before it.
+    fn extended_by(&self, app: Fixture, commands: &[Command]) -> bool {
+        self.schedules()
+            .any(|tail| extends(commands, &self.commands(app, tail)))
     }
 }
 
-pub fn extends(candidate: &[Command], reproducer: &[Command]) -> bool {
+fn extends(candidate: &[Command], reproducer: &[Command]) -> bool {
     let (Some((edge, prefix)), Some((known_edge, required))) =
         (candidate.split_last(), reproducer.split_last())
     else {
         return false;
     };
-    if edge != known_edge {
-        return false;
-    }
     let mut steps = prefix.iter();
-    required
-        .iter()
-        .all(|command| steps.any(|step| step == command))
+    edge == known_edge
+        && required
+            .iter()
+            .all(|command| steps.any(|step| step == command))
+}
+
+impl Finding {
+    /// The family table records a difference by its cell and its history:
+    /// the record lists the fixture and names the failing step's family, the
+    /// law and the verdicts there, and one of its schedules is extended by the
+    /// failing history.
+    #[allow(dead_code)] // Read by the family table only.
+    pub fn records_cell(
+        &self,
+        family: &str,
+        app: Fixture,
+        law: &str,
+        verdicts: &str,
+        failing: &[Command],
+    ) -> bool {
+        self.fixtures.contains(&app)
+            && if matches!(self.name.as_str(), press::CAPACITY | press::SYNC_GAP) {
+                law.strip_prefix("press verdict/") == Some(self.name.as_str())
+            } else {
+                self.family.as_deref() == Some(family)
+                    && self.law.as_deref() == Some(law)
+                    && self.verdicts.as_deref() == Some(verdicts)
+                    && self.extended_by(app, failing)
+            }
+    }
+}
+
+/// The model's and the engine's verdicts at a failing schedule's last step,
+/// replayed from a fresh start with both sides in the press mode of the
+/// comparison that found it; none where the adapter refuses a step.
+#[allow(dead_code)]
+pub fn verdict_pair(
+    harness: &Harness,
+    app: Fixture,
+    mode: PressMode,
+    failing: &[Command],
+) -> Option<String> {
+    let mut model = Model::new(app, 100, mode);
+    let mut engine = harness.subject(mode);
+    failing.iter().try_fold(String::new(), |_, step| {
+        let expected = model.step(step.clone()).verdict;
+        let actual = engine.try_step(step.clone()).ok()?.verdict;
+        Some(format!("{expected:?}/{actual:?}"))
+    })
 }
 
 fn parse_tail(app: Fixture, tail: &str) -> Vec<Command> {
@@ -69,10 +240,7 @@ fn parse_tail(app: Fixture, tail: &str) -> Vec<Command> {
 }
 
 pub fn findings() -> Vec<Finding> {
-    rows("finding")
-        .chain(rows("contract"))
-        .chain(rows("gap"))
-        .collect()
+    rows("finding").chain(rows("contract")).collect()
 }
 
 #[allow(dead_code)]
@@ -126,6 +294,8 @@ fn rows(key: &str) -> impl Iterator<Item = Finding> {
                     .collect(),
                 law: string("law"),
                 difference: string("difference"),
+                family: string("family"),
+                verdicts: string("verdicts"),
                 schedule: string("schedule").unwrap_or_default(),
                 control: string("control").unwrap_or_default(),
                 alternatives: row.get("alternatives").map_or_else(Vec::new, |tails| {

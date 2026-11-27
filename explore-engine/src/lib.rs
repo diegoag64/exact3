@@ -80,18 +80,44 @@ impl<'a, E: Boundary> Subject<'a, E> {
     }
 
     pub fn can_step(&self, command: &Command) -> Result<(), CannotTake> {
+        // An ended host has no engine to refuse: each step but a checkpoint
+        // import supplies the model's witness, as the steps the adapter drives do.
+        if self.observed.ended && !matches!(command, Command::RestoreFrom(_)) {
+            return Ok(());
+        }
         let queued = !self.queue.is_empty();
-        let hiding = match *command {
+        let hidden = match *command {
             Command::Retire(owner)
             | Command::Life {
                 owner,
                 life: Life::Inactive | Life::Retired,
-            } => self.senders.iter().any(|&sender| {
-                owner_live(&self.observed, sender, None)
-                    && !owner_live(&self.observed, sender, Some(owner))
-            }),
-            _ => false,
+            } => Some(owner),
+            _ => None,
         };
+        let hides = |holder: OwnerId| {
+            hidden.is_some_and(|owner| {
+                owner_live(&self.observed, holder, None)
+                    && !owner_live(&self.observed, holder, Some(owner))
+            })
+        };
+        // The model retires a hidden owner's pending, held and queued work; the
+        // engine's root owns that work, so the step is driven only without any.
+        let pending = self.observed.capabilities.iter().filter_map(|view| {
+            matches!(view.status, Status::Pending { .. }).then_some(view.work.identity.owner)
+        });
+        let held = self.observed.held.iter().map(|work| work.intent.owner);
+        let retires_work = pending.chain(held).any(hides);
+        let hiding = self.senders.iter().any(|&sender| hides(sender));
+        // On Counter and Timer a hiding retires the sender's work on both sides.
+        let retires_on_both = matches!(self.harness.app, Fixture::Counter | Fixture::Timer);
+        let visibility = matches!(
+            command,
+            Command::Retire(_)
+                | Command::Life {
+                    life: Life::Active | Life::HiddenKept | Life::Inactive | Life::Retired,
+                    ..
+                }
+        );
         let lacks = match command {
             Command::Suspend | Command::Resume if self.post_activity.is_none() => {
                 "Engine has no selected lifecycle receiver"
@@ -100,6 +126,11 @@ impl<'a, E: Boundary> Subject<'a, E> {
                 life: Life::HiddenPaused,
                 ..
             } => "Engine has no entry to pause one owner",
+            // Every fixture control but the subject's own press, which the
+            // observation's queue carries: a suspended engine queues it unseen.
+            _ if (visibility || matches!(command, Command::Drop(_))) && self.observed.suspended => {
+                "a fixture control is a press, which a suspended session queues until resume"
+            }
             Command::Reload => {
                 "Engine has no code reload preserving state and advancing generation"
             }
@@ -127,10 +158,16 @@ impl<'a, E: Boundary> Subject<'a, E> {
             Command::Deliver { .. } if queued && self.harness.app == Fixture::Timer => {
                 "fixture timer payload configuration cannot overtake queued presses"
             }
-            _ if hiding && !matches!(self.harness.app, Fixture::Counter | Fixture::Timer) => {
-                "hiding the sender cannot retire or inactivate its root-owned work"
+            _ if visibility && self.hides_beyond_owner(command) => {
+                "the fixture's visibility control covers a sibling sender the model's step leaves as it was"
+            }
+            _ if visibility && self.hides_only_a_sibling(command) => {
+                "the fixture has no control for a sibling sender's visibility alone"
             }
             _ if hiding && queued => "fixture visibility cannot overtake queued presses",
+            _ if hiding && retires_work && !retires_on_both => {
+                "hiding the sender cannot retire or inactivate its root-owned work"
+            }
             Command::Drop(_) if queued => {
                 "authored cancellation cannot overtake earlier queued presses"
             }
@@ -140,6 +177,33 @@ impl<'a, E: Boundary> Subject<'a, E> {
             transition: command.to_text(),
             lacks: lacks.into(),
         })
+    }
+
+    /// Whether the model's step changes each sender's visibility. The
+    /// fixture's one visibility control shows or hides every sender at once
+    /// and follows the first sender, so a step that changes some senders and
+    /// not others is not that control.
+    fn sender_changes(&self, command: &Command) -> Vec<bool> {
+        if self.senders.len() < 2 {
+            return Vec::new();
+        }
+        let after = self.model.clone().step(command.clone()).observation;
+        self.senders
+            .iter()
+            .map(|&sender| {
+                owner_live(&self.observed, sender, None) != owner_live(&after, sender, None)
+            })
+            .collect()
+    }
+
+    fn hides_beyond_owner(&self, command: &Command) -> bool {
+        let changes = self.sender_changes(command);
+        changes.first() == Some(&true) && changes[1..].contains(&false)
+    }
+
+    fn hides_only_a_sibling(&self, command: &Command) -> bool {
+        let changes = self.sender_changes(command);
+        changes.first() == Some(&false) && changes[1..].contains(&true)
     }
 
     pub fn try_step(&mut self, command: Command) -> Result<Response, CannotTake> {
@@ -206,7 +270,13 @@ impl<'a, E: Boundary> Subject<'a, E> {
             _ => {}
         }
 
-        let host = self.host.as_mut().ok_or("no live engine receiver")?;
+        // An ended host answers nothing; the model's step is its witness only
+        // where the model's own answer is that the host has ended.
+        let host = match self.host.as_mut() {
+            Some(host) => host,
+            None if witness.verdict == Verdict::Ended => return Err("no live engine receiver"),
+            None => return Err("no live engine receiver, and the model answers other than Ended"),
+        };
         match *command {
             Command::Call {
                 call,

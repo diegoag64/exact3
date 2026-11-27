@@ -1,5 +1,6 @@
 // The family table reads the search outcomes and the declared records only.
 #[allow(dead_code)]
+#[macro_use]
 #[path = "support/findings.rs"]
 mod records;
 #[path = "support/scan.rs"]
@@ -13,112 +14,15 @@ mod tally;
 use exact_explore_engine::Harness;
 use exact_explore_runner::Prepared;
 use exact_model::{
-    Answer, Call, Command, Completion, DoorSubject, Life, OwnerKind, Status, SyncCall, Verdict,
+    Call, Command, Completion, DoorSubject, Life, OwnerKind, Status, SyncCall, Verdict,
     fixtures::Fixture,
 };
-use records::Finding;
+use records::{Finding, alphabet, call, create, family, life, reply};
 use scan::{Tests, scan, tests};
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fs, time::Instant};
 use support::{Corpus, LastStep, Outcome};
 use tally::{Table, Tally, tally};
-
-/// One arm per family: the pattern that classifies a command, the family's
-/// name and one command of it. `family` and `alphabet` are both made from the
-/// arms, so the alphabet names every family the match returns; the match is
-/// exhaustive over the model's `Command` and the call, life and owner kind it
-/// carries, so a new variant fails to compile until it has an arm.
-macro_rules! families {
-    ($family:ident, $alphabet:ident;
-     $($pattern:pat $(if $guard:expr)? => $name:literal, $example:expr;)*) => {
-        fn $family(command: &Command) -> &'static str {
-            match command {
-                $($pattern $(if $guard)? => $name,)*
-            }
-        }
-        fn $alphabet() -> Vec<(&'static str, Command)> {
-            vec![$(($name, $example)),*]
-        }
-    };
-}
-
-/// The model's families, after the arms given first.
-macro_rules! model_families {
-    ($family:ident, $alphabet:ident; $($first:tt)*) => {
-        families! { $family, $alphabet; $($first)*
-            Command::Call { call: Call::Posted, .. } => "Call Posted", call(Call::Posted);
-            Command::Call { call: Call::Sync(SyncCall::Boot), .. } => "Call Sync Boot",
-                call(Call::Sync(SyncCall::Boot));
-            Command::Call { call: Call::Sync(SyncCall::PlanSwap), .. } => "Call Sync PlanSwap",
-                call(Call::Sync(SyncCall::PlanSwap));
-            Command::Call { call: Call::Sync(SyncCall::Resize), .. } => "Call Sync Resize",
-                call(Call::Sync(SyncCall::Resize));
-            Command::Call { call: Call::Sync(SyncCall::Agent), .. } => "Call Sync Agent",
-                call(Call::Sync(SyncCall::Agent));
-            Command::Call { call: Call::Sync(SyncCall::Press), .. } => "Call Sync Press",
-                call(Call::Sync(SyncCall::Press));
-            Command::Life { life: Life::Active, .. } => "Life Active", life(Life::Active);
-            Command::Life { life: Life::HiddenKept, .. } => "Life HiddenKept",
-                life(Life::HiddenKept);
-            Command::Life { life: Life::HiddenPaused, .. } => "Life HiddenPaused",
-                life(Life::HiddenPaused);
-            Command::Life { life: Life::Inactive, .. } => "Life Inactive", life(Life::Inactive);
-            Command::Life { life: Life::Retired, .. } => "Life Retired", life(Life::Retired);
-            Command::Create { kind: OwnerKind::Session, .. } => "Create Session",
-                create(OwnerKind::Session);
-            Command::Create { kind: OwnerKind::Visit, .. } => "Create Visit",
-                create(OwnerKind::Visit);
-            Command::Create { kind: OwnerKind::Component, .. } => "Create Component",
-                create(OwnerKind::Component);
-            Command::Create { kind: OwnerKind::Argument, .. } => "Create Argument",
-                create(OwnerKind::Argument);
-            Command::Drain => "Drain", Command::Drain;
-            Command::Deliver { .. } => "Deliver", Command::Deliver { ticket: 1, completion: reply() };
-            Command::ForeignDelivery { .. } => "ForeignDelivery",
-                Command::ForeignDelivery { session: 1, ticket: 1, completion: reply() };
-            Command::Delay => "Delay", Command::Delay;
-            Command::Drop(_) => "Drop", Command::Drop(1);
-            Command::Retire(_) => "Retire", Command::Retire(0);
-            Command::Suspend => "Suspend", Command::Suspend;
-            Command::Resume => "Resume", Command::Resume;
-            Command::Reload => "Reload", Command::Reload;
-            Command::RefuseNext => "RefuseNext", Command::RefuseNext;
-            Command::End => "End", Command::End;
-            Command::Restore => "Restore", Command::Restore;
-            Command::RestoreFrom(_) => "RestoreFrom",
-                Command::RestoreFrom(Box::new(Fixture::Durable.model().into_durable()));
-        }
-    };
-}
-
-model_families!(family, alphabet;);
-
-fn call(call: Call) -> Command {
-    Command::Call {
-        call,
-        owner: 0,
-        action: 0,
-    }
-}
-
-fn life(life: Life) -> Command {
-    Command::Life { owner: 0, life }
-}
-
-fn create(kind: OwnerKind) -> Command {
-    Command::Create {
-        parent: 0,
-        kind,
-        key: 0,
-    }
-}
-
-fn reply() -> Completion {
-    Completion {
-        sequence: 0,
-        answer: Answer::Value(1),
-    }
-}
 
 fn measure() -> Vec<(Fixture, Outcome)> {
     std::thread::scope(|scope| {
@@ -143,21 +47,6 @@ fn measure() -> Vec<(Fixture, Outcome)> {
     })
 }
 
-/// A refused step whose model answers Ended is its own case: the host has ended.
-const ENDED: &str = ", where the model answers Ended";
-
-fn model_ends(app: Fixture, steps: &[Command]) -> bool {
-    let (last, prefix) = steps.split_last().unwrap();
-    if !prefix.contains(&Command::End) {
-        return false;
-    }
-    let mut model = app.model();
-    prefix
-        .iter()
-        .for_each(|step| drop(model.step(step.clone())));
-    model.step(last.clone()).verdict == Verdict::Ended
-}
-
 #[derive(Clone, Copy, Debug)]
 enum Reach {
     /// The adapter drives the family's step at the boundary; the named test drives it.
@@ -178,12 +67,9 @@ enum State {
         records: &'static [&'static str],
         test: &'static str,
     },
-    /// Neither: `door` names an engine input that does not exist, or is None
-    /// when the smallest move is an adapter change in `explore-engine/`.
-    Open {
-        smallest: &'static str,
-        door: Option<&'static str>,
-    },
+    /// Not reached: the adapter refuses the cell, and the text says what no
+    /// run of this table shows. Counted at the foot of the table.
+    Open(&'static str),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -214,51 +100,37 @@ const SEARCH: &str = "ten_counterparts_at_runner_bounds";
 const PRESSES: &str = "fixture_controls_take_the_representable_families";
 const SHARED: &str = "the shared alphabet (exact-explore search) generates no such command";
 const SCHEDULE: &str = "command supplies only the schedule witness";
-const FIFO: &str = "the fixture's control is a posted input that runs after the presses queued before it; a host input outside the FIFO, or a contract pinning that order";
 const HIDING: &str = "hiding the sender cannot retire or inactivate its root-owned work";
-/// Not the pinned difference: the fixture's authored `retire` sets
-/// `primary = none`, so hiding the sender cancels the root-owned stream on the
-/// engine's side, where the model refuses the stream's delivery to its gone or
-/// inactive owner. No root reply stays live.
+/// The fixture's authored `retire` sets `primary = none`, so hiding the
+/// sender cancels the root-owned stream on the engine's side, where the model
+/// refuses the stream's delivery to its gone or inactive owner.
 const STREAM_HIDING: Gap = Gap {
     lacks: HIDING,
     fixtures: &[F::Subscription],
-    state: Open {
-        smallest: "a contract that the authored `retire` cancels the root-owned stream where the model retires it with its owner, pinned on both sides by the cancellation the host reports",
-        door: None,
+    state: Contracted {
+        records: &["hidden-sender-cancels-root-stream"],
+        test: "a_stream_under_a_paused_or_hidden_sender",
     },
 };
-/// Not the pinned difference: the model issues durable work from the root, as
-/// the engine does, so with the sender hidden both sides accept its reply. The
-/// adapter's refusal covers every hiding on the fixture, not a difference.
-const DURABLE_HIDING: Gap = Gap {
-    lacks: HIDING,
-    fixtures: &[F::Durable, F::Unrecoverable, F::DurableOrdered],
-    state: Open {
-        smallest: "the adapter drives the hiding control where the sender owns no live work in the witness, and the search compares both sides",
-        door: None,
-    },
-};
-/// Not the pinned schedule: the fixture's setup issues no call, so every hiding
-/// the search measures there has nothing in flight. The records pin the hiding
-/// after a press; the search does not reach that within its bound.
-const IDLE_HIDING: Gap = Gap {
-    lacks: HIDING,
-    fixtures: &[F::RefusedCommit],
-    state: Open {
-        smallest: "the adapter drives the hiding control where the sender owns no live work in the witness, and the search compares both sides",
-        door: None,
-    },
+const SUSPENDED: Gap = Gap {
+    lacks: "a fixture control is a press, which a suspended session queues until resume",
+    fixtures: &[],
+    state: Open(
+        "A visibility change or an authored cancellation while the session is suspended: \
+         the engine queues the authored control, which the observation does not carry, \
+         and runs it after Resume. Taken past the refusal, a visibility change differs at \
+         the step (model Accepted, engine Suspended) and a cancellation at the next drain \
+         (model Idle, engine Accepted); the suspension comparison, whose sides agree, is \
+         not this cell. Not driven.",
+    ),
 };
 const QUEUED: &str = "fixture visibility cannot overtake queued presses";
 const RELOAD: &str = "Engine has no code reload preserving state and advancing generation";
 const STREAM: &str = "the completion door has no numbered stream receiver";
-const STREAM_ENDED: &str =
-    "the completion door has no numbered stream receiver, where the model answers Ended";
 const PAUSE: &str = "Engine has no entry to pause one owner";
-const PAUSE_ENDED: &str = "Engine has no entry to pause one owner, where the model answers Ended";
 // The adapter's reasons for a step it takes as the witness only.
 const NO_HOST: &str = "no live engine receiver";
+const ENDED_OTHER: &str = "no live engine receiver, and the model answers other than Ended";
 const NO_CONTROL: &str = "no shown control for that owner";
 const UNCHANGED: &str = "no change to a fixture sender's visibility";
 const NO_SENDER: &str = "no fixture sender";
@@ -266,16 +138,10 @@ const NO_TICKET: &str = "no retained issued capability for this ticket";
 const SETTLED: &str = "issued call has already settled";
 const NO_HELD: &str = "no held work for the authored cancellation";
 const SPENT_ARM: &str = "the arm has already retired";
-const RELOAD_ENDED: &str = "Engine has no code reload preserving state and advancing generation, where the model answers Ended";
-/// A step of an ended host: the model answers Ended and no engine receiver is
-/// live, as after End for the steps the adapter takes as the witness.
-const ENDED_OPEN: State = Open {
-    smallest: "the adapter takes the step as the witness of the ended host, as it takes the steps it can drive after End",
-    door: None,
-};
-const FIFO_OPEN: State = Open {
-    smallest: FIFO,
-    door: None,
+/// LLP 1172.005 E4: posted input neither refuses nor overtakes earlier posts.
+const WAITS: State = Contracted {
+    records: &["posted-input-waits-behind-queued-presses"],
+    test: "a_refusal_and_a_hiding_wait_behind_a_queued_press",
 };
 
 const ROWS: &[Row] = &[
@@ -296,6 +162,7 @@ const ROWS: &[Row] = &[
                     F::Durable,
                     F::RefusedCommit,
                     F::Unrecoverable,
+                    F::DurableOrdered,
                 ],
             ),
         ],
@@ -307,7 +174,7 @@ const ROWS: &[Row] = &[
         gaps: &[Gap {
             lacks: records::UNREPLAYED,
             fixtures: &[],
-            state: FIFO_OPEN,
+            state: WAITS,
         }],
         witnesses: &[(NO_HOST, &[F::Counter]), (NO_CONTROL, &[F::Counter])],
         findings: &[support::press::CAPACITY, support::press::SYNC_GAP],
@@ -360,23 +227,20 @@ const ROWS: &[Row] = &[
                 },
             },
             Gap {
-                lacks: STREAM_ENDED,
-                fixtures: &[F::Subscription],
-                state: ENDED_OPEN,
-            },
-            Gap {
                 lacks: "fixture timer payload configuration cannot overtake queued presses",
                 fixtures: &[F::Timer],
-                state: FIFO_OPEN,
+                state: WAITS,
             },
         ],
         witnesses: &[
+            (ENDED_OTHER, &[]),
             (
                 NO_HOST,
                 &[
                     F::RetiredReply,
                     F::MutationRefetch,
                     F::Overlap,
+                    F::Subscription,
                     F::Timer,
                     F::Durable,
                     F::Unrecoverable,
@@ -395,6 +259,7 @@ const ROWS: &[Row] = &[
             ),
         ],
         findings: &[
+            "spent-reply-after-its-sender-retires",
             "timer-drop-uses-owner-refusal",
             "spent-timer-uses-owner-refusal",
             "inactive-timer-uses-owner-refusal",
@@ -404,25 +269,29 @@ const ROWS: &[Row] = &[
         family: "ForeignDelivery",
         reach: Built(SEARCH),
         gaps: &[],
-        witnesses: &[(NO_HOST, &[])],
+        witnesses: &[(NO_HOST, &[]), (ENDED_OTHER, &[])],
         findings: &[],
     },
     Row {
         family: "Delay",
         reach: Witness(SCHEDULE),
         gaps: &[],
-        witnesses: &[(NO_HOST, &[])],
+        witnesses: &[(NO_HOST, &[]), (ENDED_OTHER, &[])],
         findings: &[],
     },
     Row {
         family: "Drop",
         reach: Built(PRESSES),
-        gaps: &[Gap {
-            lacks: "authored cancellation cannot overtake earlier queued presses",
-            fixtures: &[],
-            state: FIFO_OPEN,
-        }],
+        gaps: &[
+            Gap {
+                lacks: "authored cancellation cannot overtake earlier queued presses",
+                fixtures: &[],
+                state: WAITS,
+            },
+            SUSPENDED,
+        ],
         witnesses: &[
+            (ENDED_OTHER, &[]),
             (
                 SETTLED,
                 &[
@@ -435,7 +304,17 @@ const ROWS: &[Row] = &[
                     F::DurableOrdered,
                 ],
             ),
-            (NO_HELD, &[F::Overlap, F::Subscription, F::Timer]),
+            (
+                NO_HELD,
+                &[
+                    F::RetiredReply,
+                    F::Overlap,
+                    F::Subscription,
+                    F::Timer,
+                    F::Durable,
+                    F::Unrecoverable,
+                ],
+            ),
             (
                 NO_HOST,
                 &[
@@ -459,23 +338,38 @@ const ROWS: &[Row] = &[
         gaps: &[
             Gap {
                 lacks: HIDING,
-                fixtures: &[F::RetiredReply, F::Overlap, F::MutationRefetch],
+                fixtures: &[
+                    F::RetiredReply,
+                    F::Overlap,
+                    F::MutationRefetch,
+                    F::RefusedCommit,
+                ],
                 state: Contracted {
                     records: RETIRED_RECORDS,
                     test: "removing_a_sender_leaves_root_replies_live",
                 },
             },
             STREAM_HIDING,
-            DURABLE_HIDING,
-            IDLE_HIDING,
+            SUSPENDED,
             Gap {
                 lacks: QUEUED,
                 fixtures: &[],
-                state: FIFO_OPEN,
+                state: WAITS,
             },
         ],
         witnesses: &[
-            (UNCHANGED, &[F::Counter, F::Timer]),
+            (
+                UNCHANGED,
+                &[
+                    F::Counter,
+                    F::Overlap,
+                    F::Timer,
+                    F::Durable,
+                    F::RefusedCommit,
+                    F::Unrecoverable,
+                    F::DurableOrdered,
+                ],
+            ),
             (
                 NO_SENDER,
                 &[
@@ -496,17 +390,20 @@ const ROWS: &[Row] = &[
     Row {
         family: "Life Active",
         reach: Built(SEARCH),
-        gaps: &[],
+        gaps: &[SUSPENDED],
         witnesses: &[
             (UNCHANGED, &[]),
             (
                 NO_SENDER,
                 &[
                     F::Counter,
+                    F::RetiredReply,
                     F::Overlap,
                     F::Subscription,
                     F::Timer,
+                    F::Durable,
                     F::RefusedCommit,
+                    F::Unrecoverable,
                 ],
             ),
             (NO_HOST, &[]),
@@ -516,12 +413,13 @@ const ROWS: &[Row] = &[
     Row {
         family: "Life HiddenKept",
         reach: Built(SEARCH),
-        gaps: &[],
+        gaps: &[SUSPENDED],
         witnesses: &[
             (UNCHANGED, &[]),
             (
                 NO_SENDER,
                 &[
+                    F::Counter,
                     F::RetiredReply,
                     F::Overlap,
                     F::Subscription,
@@ -536,7 +434,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         family: "Life HiddenPaused",
-        reach: Refused,
+        reach: Witness(NO_HOST),
         gaps: &[
             Gap {
                 lacks: PAUSE,
@@ -549,31 +447,24 @@ const ROWS: &[Row] = &[
             Gap {
                 lacks: PAUSE,
                 fixtures: &[F::Subscription],
-                state: Open {
-                    smallest: "a numbered stream receiver at the completion door, so the engine's side of a paused stream reply can be driven",
-                    door: None,
+                state: Contracted {
+                    records: &["stream-under-paused-sender"],
+                    test: "a_stream_under_a_paused_or_hidden_sender",
                 },
             },
             Gap {
                 lacks: PAUSE,
-                fixtures: &[F::Counter, F::RefusedCommit],
-                state: Open {
-                    smallest: "drive the measured pause with no issued child reply as a witness step",
-                    door: None,
+                fixtures: &[
+                    F::Counter,
+                    F::RefusedCommit,
+                    F::Durable,
+                    F::Unrecoverable,
+                    F::DurableOrdered,
+                ],
+                state: Contracted {
+                    records: &["owner-pause-without-child-work"],
+                    test: "owner_pause_fixtures_without_issued_child_replies",
                 },
-            },
-            Gap {
-                lacks: PAUSE,
-                fixtures: &[F::Durable, F::Unrecoverable, F::DurableOrdered],
-                state: Open {
-                    smallest: "drive the sender pause as a witness step and compare delivery to the root",
-                    door: None,
-                },
-            },
-            Gap {
-                lacks: PAUSE_ENDED,
-                fixtures: &[],
-                state: ENDED_OPEN,
             },
         ],
         witnesses: &[],
@@ -585,7 +476,12 @@ const ROWS: &[Row] = &[
         gaps: &[
             Gap {
                 lacks: HIDING,
-                fixtures: &[F::RetiredReply, F::MutationRefetch, F::Overlap],
+                fixtures: &[
+                    F::RetiredReply,
+                    F::MutationRefetch,
+                    F::Overlap,
+                    F::RefusedCommit,
+                ],
                 state: Contracted {
                     records: &[
                         "inactive-sender-leaves-root-call",
@@ -595,16 +491,26 @@ const ROWS: &[Row] = &[
                 },
             },
             STREAM_HIDING,
-            DURABLE_HIDING,
-            IDLE_HIDING,
+            SUSPENDED,
             Gap {
                 lacks: QUEUED,
                 fixtures: &[],
-                state: FIFO_OPEN,
+                state: WAITS,
             },
         ],
         witnesses: &[
-            (UNCHANGED, &[F::Counter, F::Timer]),
+            (
+                UNCHANGED,
+                &[
+                    F::Counter,
+                    F::Overlap,
+                    F::Timer,
+                    F::Durable,
+                    F::RefusedCommit,
+                    F::Unrecoverable,
+                    F::DurableOrdered,
+                ],
+            ),
             (
                 NO_SENDER,
                 &[
@@ -670,7 +576,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         family: "Reload",
-        reach: Refused,
+        reach: Witness(NO_HOST),
         gaps: &[
             Gap {
                 lacks: RELOAD,
@@ -679,11 +585,6 @@ const ROWS: &[Row] = &[
                     records: &["armed-timer-reload"],
                     test: "armed_timer_reload_has_no_live_plan_replacement_input",
                 },
-            },
-            Gap {
-                lacks: RELOAD_ENDED,
-                fixtures: &[],
-                state: ENDED_OPEN,
             },
             Gap {
                 lacks: RELOAD,
@@ -698,9 +599,9 @@ const ROWS: &[Row] = &[
                     F::Unrecoverable,
                     F::DurableOrdered,
                 ],
-                state: Open {
-                    smallest: "a live code reload that keeps state, advances the generation and keeps pending durable work",
-                    door: Some("code reload (record durable-work-reload declares the gap)"),
+                state: Contracted {
+                    records: &["reload-has-no-engine-input"],
+                    test: "a_live_reload_is_refused_unchanged_on_every_fixture",
                 },
             },
         ],
@@ -713,10 +614,7 @@ const ROWS: &[Row] = &[
         gaps: &[Gap {
             lacks: "a fixture refusal must be chosen before its press is posted",
             fixtures: &[],
-            state: Open {
-                smallest: "the fixture's refusal is chosen when its press is posted; a refusal input at commit, or a contract pinning that order",
-                door: None,
-            },
+            state: WAITS,
         }],
         witnesses: &[(NO_HOST, &[])],
         findings: &[],
@@ -744,9 +642,9 @@ const ROWS: &[Row] = &[
         gaps: &[Gap {
             lacks: "Engine has no durable checkpoint import",
             fixtures: &[],
-            state: Open {
-                smallest: "an engine input that imports a saved checkpoint and reconnects its pending operations",
-                door: Some("checkpoint import (record durable-checkpoint-import declares the gap)"),
+            state: Contracted {
+                records: &["durable-checkpoint-import"],
+                test: "durable_reload_and_checkpoint_import_pin_the_model_and_boundary",
             },
         }],
         witnesses: &[],
@@ -779,6 +677,37 @@ struct Inputs<'a> {
     tests: &'a Tests,
     contracts: &'a BTreeMap<String, Vec<Fixture>>,
     findings: &'a [Finding],
+    cells: &'a Cells,
+}
+
+/// The verdicts, model then engine, at each measured failure's last step.
+type Cells = BTreeMap<(u16, Vec<String>), String>;
+
+fn cell_key(app: Fixture, failing: &[Command]) -> (u16, Vec<String>) {
+    (app as u16, failing.iter().map(Command::to_text).collect())
+}
+
+fn cells(table: &Table) -> Cells {
+    let mut harnesses = BTreeMap::new();
+    let mut cells = Cells::new();
+    for (_, app, failing) in table.values().flat_map(|tally| &tally.failed) {
+        let harness = harnesses
+            .entry(*app as u16)
+            .or_insert_with(|| Harness::new(&Prepared::compile(*app).unwrap()).unwrap());
+        let pair =
+            records::verdict_pair(harness, *app, exact_model::PressMode::Synchronous, failing);
+        if let Some(pair) = pair {
+            cells.insert(cell_key(*app, failing), pair);
+        }
+    }
+    cells
+}
+
+fn cell<'a>(inputs: Inputs<'a>, app: Fixture, failing: &[Command]) -> &'a str {
+    inputs
+        .cells
+        .get(&cell_key(app, failing))
+        .map_or("not replayed", String::as_str)
 }
 
 fn refusals(inputs: Inputs) -> Vec<String> {
@@ -827,6 +756,10 @@ fn row_refusals(row: &Row, families: &BTreeSet<&str>, inputs: Inputs) -> Vec<Str
         Witness(reason) if !tally.witness.keys().any(|(why, _)| *why == reason) => {
             errors.push(format!("{name}: the adapter does not state `{reason}`"));
         }
+        Witness(_) if tally.driven > 0 => errors.push(format!(
+            "{name}: WITNESS, but the adapter drove {} of its last steps",
+            tally.driven
+        )),
         Refused if tally.taken > 0 => errors.push(format!(
             "{name}: REFUSED, but the adapter took {} of its steps",
             tally.taken
@@ -840,20 +773,24 @@ fn row_refusals(row: &Row, families: &BTreeSet<&str>, inputs: Inputs) -> Vec<Str
         Witness("") | Unreached("") => errors.push(format!("{name}: no reason stated")),
         Witness(_) | Refused | Unreached(_) => {}
     }
+    if matches!(row.reach, Witness(NO_HOST)) && tally.live > 0 {
+        errors.push(format!(
+            "{name}: WITNESS of an ended host, but the adapter took {} of its steps with a live host",
+            tally.live
+        ));
+    }
     for gap in row.gaps {
-        match gap.state {
-            Contracted { records, test } => {
-                named_tests.push(test);
-                for record in records {
-                    if !inputs.contracts.contains_key(*record) {
-                        errors.push(format!("{name}: CONTRACTED record `{record}` is absent"));
-                    }
-                }
+        let Contracted { records, test } = gap.state else {
+            if matches!(gap.state, Open("")) {
+                errors.push(format!("{name}: OPEN gap `{}` says nothing", gap.lacks));
             }
-            Open { smallest, door } if smallest.is_empty() || door == Some("") => {
-                errors.push(format!("{name}: OPEN `{}` names no move", gap.lacks));
+            continue;
+        };
+        named_tests.push(test);
+        for record in records {
+            if !inputs.contracts.contains_key(*record) {
+                errors.push(format!("{name}: CONTRACTED record `{record}` is absent"));
             }
-            Open { .. } => {}
         }
     }
     for test in named_tests {
@@ -876,19 +813,21 @@ fn row_refusals(row: &Row, families: &BTreeSet<&str>, inputs: Inputs) -> Vec<Str
             [] => errors.push(format!(
                 "{name}: {count} {app:?} schedules lack `{lacks}`, in no state"
             )),
+            [Gap { state: Open(_), .. }] => {}
             [gap] => {
-                if let Contracted { records, .. } = gap.state {
-                    let listed: Vec<Fixture> = records
-                        .iter()
-                        .filter_map(|record| inputs.contracts.get(*record))
-                        .flatten()
-                        .copied()
-                        .collect();
-                    if !listed.contains(&app) {
-                        errors.push(format!(
-                            "{name}: {count} {app:?} schedules lack `{lacks}`, CONTRACTED by {records:?}, which list {listed:?}"
-                        ));
-                    }
+                let Contracted { records, .. } = gap.state else {
+                    unreachable!()
+                };
+                let listed: Vec<Fixture> = records
+                    .iter()
+                    .filter_map(|record| inputs.contracts.get(*record))
+                    .flatten()
+                    .copied()
+                    .collect();
+                if !listed.contains(&app) {
+                    errors.push(format!(
+                        "{name}: {count} {app:?} schedules lack `{lacks}`, CONTRACTED by {records:?}, which list {listed:?}"
+                    ));
                 }
             }
             _ => errors.push(format!(
@@ -919,7 +858,8 @@ fn row_refusals(row: &Row, families: &BTreeSet<&str>, inputs: Inputs) -> Vec<Str
     let mut unrecorded = BTreeMap::<(&str, u16), usize>::new();
     for (law, app, failing) in &tally.failed {
         let recorded = inputs.findings.iter().any(|finding| {
-            row.findings.contains(&finding.name.as_str()) && finding.matches(*app, law, failing)
+            row.findings.contains(&finding.name.as_str())
+                && finding.records_cell(name, *app, law, cell(inputs, *app, failing), failing)
         });
         if !recorded {
             *unrecorded.entry((law, *app as u16)).or_default() += 1;
@@ -971,23 +911,33 @@ fn print(inputs: Inputs) {
                 println!("  {heading} {count} {apps:?}: {reason}");
             }
         }
-        let mut failures = BTreeMap::<(&str, u16), (usize, BTreeSet<&str>)>::new();
+        let mut failures = BTreeMap::<_, (usize, BTreeSet<&str>)>::new();
         for (law, app, failing) in &t.failed {
-            let entry = failures.entry((law, *app as u16)).or_default();
+            let difference = cell(inputs, *app, failing);
+            let entry = failures.entry((law, *app as u16, difference)).or_default();
             entry.0 += 1;
             let matching = inputs
                 .findings
                 .iter()
-                .filter(|f| f.matches(*app, law, failing));
+                .filter(|f| f.records_cell(family, *app, law, difference, failing));
             entry.1.extend(matching.map(|f| f.name.as_str()));
         }
-        for ((law, app), (count, names)) in failures {
+        for ((law, app, difference), (count, names)) in failures {
             let app = Fixture::from_id(app).unwrap();
-            println!("  failed {count} {app:?} {law}: findings {names:?}");
+            println!("  failed {count} {app:?} {law} {difference}: findings {names:?}");
         }
         for gap in row.map_or(&[][..], |row| row.gaps) {
             println!("  {:?} {:?}: {:?}", gap.lacks, gap.fixtures, gap.state);
         }
+    }
+    let open = inputs.rows.iter().flat_map(|row| {
+        let open = row.gaps.iter().filter(|gap| matches!(gap.state, Open(_)));
+        open.map(|gap| (row.family, gap.lacks))
+    });
+    let open: Vec<_> = open.collect();
+    println!("open gaps, refused and not reached: {}", open.len());
+    for (family, lacks) in open {
+        println!("  {family}: {lacks}");
     }
 }
 
@@ -999,6 +949,7 @@ fn every_model_transition_family_has_its_measured_state() {
     let table = tally(&outcomes, family);
     let alphabet = alphabet();
     let (tests, contracts, findings) = (tests(), contracts(), records::findings());
+    let cells = cells(&table);
     let inputs = Inputs {
         alphabet: &alphabet,
         family,
@@ -1007,6 +958,7 @@ fn every_model_transition_family_has_its_measured_state() {
         tests: &tests,
         contracts: &contracts,
         findings: &findings,
+        cells: &cells,
     };
     print(inputs);
     println!(
@@ -1018,7 +970,7 @@ fn every_model_transition_family_has_its_measured_state() {
     let errors = refusals(inputs);
     assert!(errors.is_empty(), "{}", errors.join("\n"));
     // Subscription also holds a child's reply at the pause, but the completion door has no
-    // numbered stream receiver, so the engine's side of that delivery is not driven: open.
+    // numbered stream receiver, so its record is stream-under-paused-sender.
     let paused: Vec<_> = measure_child_replies(&outcomes)
         .into_iter()
         .filter(|&app| app != F::Subscription)
@@ -1152,7 +1104,7 @@ fn seeds(inputs: Inputs, outcomes: &[(Fixture, Outcome)]) {
     let rows = rows_with("Retire", &|row| {
         let mut gaps = row.gaps.to_vec();
         gaps[0].fixtures = &[];
-        gaps.retain(|gap| gap.lacks != HIDING || matches!(gap.state, Contracted { .. }));
+        gaps.retain(|gap| gap.lacks != HIDING || gap.fixtures.is_empty());
         row.gaps = Box::leak(gaps.into_boxed_slice());
     });
     let mut expected = vec![];
@@ -1170,7 +1122,8 @@ fn seeds(inputs: Inputs, outcomes: &[(Fixture, Outcome)]) {
             ));
         }
     }
-    assert_eq!(expected.len(), 4);
+    // Subscription: its hiding with root-owned work is under its own stream record.
+    assert_eq!(expected.len(), 1);
     refused(
         Inputs {
             rows: &rows,
@@ -1201,14 +1154,14 @@ fn seeds(inputs: Inputs, outcomes: &[(Fixture, Outcome)]) {
     // 4. A refused family the adapter takes: once before a later step, once
     // as the step that then fails a law. Neither is a schedule's last driven step.
     let mut taken: Vec<(Fixture, Outcome)> = vec![];
-    let setup = F::Timer.setup();
-    let reload = [setup.clone(), vec![Command::Reload]].concat();
-    let then_drain = [reload.clone(), vec![Command::Drain]].concat();
-    taken.push((F::Timer, Outcome::Matched(then_drain, None, true)));
+    let import = Command::RestoreFrom(Box::new(F::Durable.model().into_durable()));
+    let import = [F::Durable.setup(), vec![Command::End, import]].concat();
+    let then_drain = [import.clone(), vec![Command::Drain]].concat();
+    taken.push((F::Durable, Outcome::Matched(then_drain, None, true)));
     let law = "AcceptedEffects".to_owned();
     taken.push((
-        F::Timer,
-        Outcome::Differs(reload.clone(), law, reload, LastStep::Driven),
+        F::Durable,
+        Outcome::Differs(import.clone(), law, import, LastStep::Driven),
     ));
     let all: Vec<_> = outcomes.iter().cloned().chain(taken).collect();
     let table = tally(&all, family);
@@ -1219,8 +1172,29 @@ fn seeds(inputs: Inputs, outcomes: &[(Fixture, Outcome)]) {
     refused(
         seeded,
         vec![
-            "Reload: REFUSED, but the adapter took 2 of its steps".into(),
-            "Reload: 1 Timer schedules fail AcceptedEffects, and no finding named on the row matches"
+            "RestoreFrom: REFUSED, but the adapter took 2 of its steps".into(),
+            "RestoreFrom: 1 Durable schedules fail AcceptedEffects, and no finding named on the row matches"
+                .into(),
+        ],
+    );
+
+    // 4. A live host's reload taken, last and driven, beside the ended host's
+    // witness reloads: the reach names only an ended host's step.
+    let live = [F::Timer.setup(), vec![Command::Reload]].concat();
+    let all: Vec<_> = outcomes
+        .iter()
+        .cloned()
+        .chain([(F::Timer, Outcome::Matched(live, None, true))])
+        .collect();
+    let table = tally(&all, family);
+    refused(
+        Inputs {
+            table: &table,
+            ..inputs
+        },
+        vec![
+            "Reload: WITNESS, but the adapter drove 1 of its last steps".into(),
+            "Reload: WITNESS of an ended host, but the adapter took 1 of its steps with a live host"
                 .into(),
         ],
     );
@@ -1321,23 +1295,19 @@ fn seeds(inputs: Inputs, outcomes: &[(Fixture, Outcome)]) {
         expected,
     );
 
-    // 9. A refused reload of an ended Timer host, without its own state.
-    let ended = RELOAD_ENDED;
-    let rows = rows_with("Reload", &|row| {
-        let gaps = row.gaps.iter().filter(|gap| gap.lacks != RELOAD_ENDED);
-        row.gaps = Box::leak(gaps.copied().collect::<Vec<_>>().into_boxed_slice());
-    });
-    let expected = tally_of("Reload")
-        .lacks
-        .iter()
-        .filter(|((why, _), _)| why == ended);
-    let expected: Vec<String> = expected
-        .map(|((_, app), count)| {
-            let app = Fixture::from_id(*app).unwrap();
-            format!("Reload: {count} {app:?} schedules lack `{ended}`, in no state")
-        })
-        .collect();
-    assert!(expected.iter().any(|line| line.contains(" Timer ")));
+    // 9. A reload the ended host takes as the witness, claimed as refused.
+    let rows = rows_with("Reload", &|row| row.reach = Refused);
+    let taken = tally_of("Reload").taken;
+    assert!(taken > 0);
+    let mut expected = vec![format!(
+        "Reload: REFUSED, but the adapter took {taken} of its steps"
+    )];
+    for ((why, app), count) in &tally_of("Reload").witness {
+        let app = Fixture::from_id(*app).unwrap();
+        expected.push(format!(
+            "Reload: {count} {app:?} schedules end in a witness step, `{why}`, not named on the row"
+        ));
+    }
     refused(
         Inputs {
             rows: &rows,
@@ -1346,16 +1316,45 @@ fn seeds(inputs: Inputs, outcomes: &[(Fixture, Outcome)]) {
         expected,
     );
 
+    // 6. An unrelated difference on a recorded failure's steps: the same
+    // fixture, law and failing schedule, another verdict pair at its last step.
+    let (law, app, failing) = tally_of("Deliver")
+        .failed
+        .iter()
+        .find(|(law, app, _)| *app == F::Timer && law == "Cancellation")
+        .unwrap();
+    let mut records = inputs.findings.iter();
+    let record = records
+        .find(|row| row.name == "timer-drop-uses-owner-refusal")
+        .unwrap();
+    let pair = cell(inputs, *app, failing);
+    assert!(
+        record.records_failure(*app, law, failing, Some(pair)),
+        "the cell matches the record"
+    );
+    let mut cells = inputs.cells.clone();
+    cells.insert(cell_key(*app, failing), "Cancelled/Accepted".into());
+    refused(
+        Inputs {
+            cells: &cells,
+            ..inputs
+        },
+        vec![
+            "Deliver: 1 Timer schedules fail Cancellation, and no finding named on the row matches"
+                .into(),
+        ],
+    );
+
     // A family the adapter cannot drive, claimed as built.
-    let rows = rows_with("Reload", &|row| row.reach = Built(SEARCH));
-    let count = tally_of("Reload").contain;
+    let rows = rows_with("RestoreFrom", &|row| row.reach = Built(SEARCH));
+    let count = tally_of("RestoreFrom").contain;
     refused(
         Inputs {
             rows: &rows,
             ..inputs
         },
         vec![format!(
-            "Reload: BUILT, but the adapter drove none of its {count} schedules"
+            "RestoreFrom: BUILT, but the adapter drove none of its {count} schedules"
         )],
     );
 
@@ -1384,15 +1383,4 @@ fn seeds(inputs: Inputs, outcomes: &[(Fixture, Outcome)]) {
             ),
         ],
     );
-}
-
-#[test]
-fn the_ended_reason_extends_the_adapter_reason() {
-    for (ended, reason) in [
-        (RELOAD_ENDED, RELOAD),
-        (STREAM_ENDED, STREAM),
-        (PAUSE_ENDED, PAUSE),
-    ] {
-        assert_eq!(ended, format!("{reason}{ENDED}"));
-    }
 }

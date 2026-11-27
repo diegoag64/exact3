@@ -472,18 +472,44 @@ fn census_refuses_an_added_method_and_a_removed_mapping() {
     println!("removed mapping refused: {}", missing[0]);
 }
 
-fn durable_gap_rows(api: &syn::File, explorer: &syn::File, methods: &Methods) -> Vec<String> {
-    let catalog: toml::Value = include_str!("../findings.toml").parse().unwrap();
-    let gaps: BTreeSet<_> = catalog["gap"]
+/// The durable inputs the engine lacks are differences one test pins on both
+/// sides, and no record is a bare gap.
+fn durable_records(catalog: &toml::Value) -> Result<(), String> {
+    if let Some(gaps) = catalog.get("gap").and_then(toml::Value::as_array) {
+        return Err(format!("{} [[gap]] rows name no test", gaps.len()));
+    }
+    let contracted: BTreeSet<_> = catalog["contract"]
         .as_array()
         .unwrap()
         .iter()
+        .filter(|row| {
+            row.get("test").and_then(toml::Value::as_str)
+                == Some("durable_reload_and_checkpoint_import_pin_the_model_and_boundary")
+        })
         .map(|row| row["name"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        gaps,
-        BTreeSet::from(["durable-checkpoint-import", "durable-work-reload"])
-    );
+    let expected = BTreeSet::from(["durable-checkpoint-import", "durable-work-reload"]);
+    if contracted != expected {
+        return Err(format!("durable contracts {contracted:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_durable_input_recorded_as_a_gap_is_refused() {
+    let catalog = include_str!("../findings.toml");
+    let contract = "[[contract]]\nname = \"durable-checkpoint-import\"";
+    assert_eq!(catalog.matches(contract).count(), 1);
+    let gap = contract.replace("contract", "gap");
+    let seeded = catalog.replace(contract, &gap).parse().unwrap();
+    let refused = durable_records(&seeded).unwrap_err();
+    assert_eq!(refused, "1 [[gap]] rows name no test");
+    println!("gap seed refused: {refused}");
+}
+
+fn durable_gap_rows(api: &syn::File, explorer: &syn::File, methods: &Methods) -> Vec<String> {
+    let catalog: toml::Value = include_str!("../findings.toml").parse().unwrap();
+    durable_records(&catalog).unwrap();
     let mut changes = compare(methods, MAPPING);
     changes.extend(input_changes(api, explorer));
     changes
