@@ -407,3 +407,7 @@ owner = "runner"
 [[owner]]
 path = "layout/wpt"
 owner = "kernel"
+
+[[owner]]
+path = "layout/corpus"
+owner = "kernel"

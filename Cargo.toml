@@ -120,6 +120,7 @@ members = [
     "svg-filter",
     "layout/api",
     "layout/block",
+    "layout/corpus",
     "layout/flex",
     "layout/grid",
     "layout/parity",

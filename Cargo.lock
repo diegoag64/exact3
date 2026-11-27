@@ -1492,6 +1492,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-layout-corpus"
+version = "0.1.0"
+dependencies = [
+ "exact-layout",
+ "exact-layout-block",
+ "exact-layout-flex",
+ "exact-layout-grid",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "exact-layout-flex"
 version = "0.1.0"
 dependencies = [

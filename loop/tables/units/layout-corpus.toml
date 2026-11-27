@@ -1,0 +1,15 @@
+check = "cargo test --release -p exact-layout-corpus -- --nocapture"
+gate = false
+package = "exact-layout-corpus"
+paths = [
+    "layout/api",
+    "layout/block",
+    "layout/corpus",
+    "layout/flex",
+    "layout/grid",
+    "layout/unit",
+    "text/engine",
+    "text/tables",
+]
+
+reason = "Replay both generated Chrome seed sets and check the development ledger and held-out counts without a browser."

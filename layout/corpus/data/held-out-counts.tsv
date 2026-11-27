@@ -1,0 +1,16 @@
+# family	matched	differs	refused	trapped
+block	484	16	0	0
+flex	349	151	0	0
+grid	377	123	0	0
+positioned	362	138	0	0
+mixed	351	149	0	0
+text	327	173	0	0
+all	2250	750	0	0
+# stratum	matched	differs	refused	trapped
+one visible box	78	6	0	0
+an authored zero width or height	1134	489	0	0
+an empty leaf box	1841	568	0	0
+text at line-height: normal	267	155	0	0
+a percentage that is not a binary fraction	1397	456	0	0
+right-to-left	744	353	0	0
+a reversed flex axis	226	89	0	0

@@ -1,0 +1,8 @@
+check = "EXACT_CORPUS_ROTATION=hour cargo test --release -p exact-layout-corpus browser_ -- --ignored --nocapture"
+requires = ["bun layout/corpus/src/browser.mjs --probe"]
+gate = false
+platform = "linux"
+package = "exact-layout-corpus"
+paths = ["layout/corpus"]
+
+reason = "Observe the two style writers in Chrome and recapture the hour's rotating sample of the two pinned sets."
