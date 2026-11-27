@@ -684,6 +684,7 @@
 {"command":"cargo test -j 4 --manifest-path gpu/Cargo.toml -p exact-gpu-manifest -p exact-gpu-bake -p exact-gpu-painter --lib --test coverage_oracle","seconds":0.123207,"build_seconds":0.062254}
 {"command":"bun test gpu/ring/tests/blocks.test.mjs gpu/ring/tests/session.test.mjs gpu/ring/tests/bytes.test.mjs gpu/ring/tests/uploads.test.mjs gpu/ring/tests/upload-fixes.test.mjs gpu/ring/tests/upload-confirmation.test.mjs gpu/ring/tests/upload-allocations.test.mjs gpu/ring/tests/presentation.test.mjs gpu/ring/tests/replay.test.mjs gpu/ring/tests/version5.test.mjs","seconds":2.642229,"build_seconds":0}
 {"command":"cargo test -j 4 --manifest-path gpu/Cargo.toml --workspace --exclude exact-gpu-bake --exclude exact-gpu-manifest --exclude exact-gpu-metal --exclude exact-gpu-painter","seconds":4.662453,"build_seconds":0.070647}
+{"command":"cargo test -j 4 --manifest-path gpu/Cargo.toml -p exact-gpu-manifest --lib file::tests::corrupt_every_encoded_field -- --ignored --exact --nocapture","seconds":0.04968,"build_seconds":0.040808}
 {"command":"cargo test -j 4 --release --manifest-path gpu/Cargo.toml -p exact-gpu-metal --test bars -- --ignored interleaved_frame_cpu first_frame_24_pipelines --test-threads=1 --nocapture","seconds":7.83,"build_seconds":10.29}
 {"command":"python3 gpu/measurements/bytes.py","seconds":21.43,"build_seconds":0}
 {"command":"bun gpu/ring/check.mjs --functional","seconds":147.26,"build_seconds":0}
