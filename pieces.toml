@@ -2395,7 +2395,7 @@ ceiling = 600
 [[piece]]
 path = "layout/api"
 check = "cargo test -p exact-layout"
-seeded = "cargo test -p exact-layout cached_root_return_removal_and_same_offset_reorder_refuse_seeded_receipts"
+seeded = "cargo test -p exact-layout -- --exact cached_root_return_removal_and_same_offset_reorder_refuse_seeded_receipts cache_hits_require_the_solver_that_answered_each_question editing_a_paragraph_evicts_old_shapes measured_leaf_rejects_a_malformed_or_refused_snapshot_before_publication constrained_snapshot_reads_are_independent_of_retained_nodes cached_leaf_follows_its_current_formatting_context a_leaf_answers_intrinsic_offers_on_both_axes a_snapshot_describes_only_the_epoch_it_was_measured_at reposting_the_installed_snapshot_keeps_every_cache a_leaf_answers_no_question_for_a_solver_that_is_not_linked a_min_content_width_is_measured_for_its_own_height"
 interface = "layout/api/src/lib.rs"
 ceiling = 2600
 grow = [
@@ -2492,7 +2492,7 @@ ceiling = 300
 [[piece]]
 path = "layout/parity"
 check = "cargo test --release -p exact-layout-parity --test parity recorded_geometry_full"
-seeded = "cargo test --release -p exact-layout-parity --test parity -- --exact comparison_refuses_an_offset engine::tests::cross_axis_seed_exposes_missing_capture"
+seeded = "cargo test --release -p exact-layout-parity --test parity -- --exact comparison_refuses_an_offset engine::tests::cross_axis_seed_exposes_missing_capture engine::measured_checkbox_uses_the_reported_content_size engine::two_sizes_of_one_face_reach_the_shaping_host_separately engine::a_native_fields_baseline_follows_the_height_it_is_given engine::a_measured_block_after_a_float_is_laid_out"
 interface = "layout/api/src/style.rs"
 ceiling = 75
 grow = []
