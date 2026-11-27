@@ -99,6 +99,9 @@ impl Body {
     pub fn dynamic(&self) -> bool {
         self.rigid.motion_kind == 2
     }
+    pub fn moving_prescription(&self) -> bool {
+        self.target.is_some() && (self.v != V::ZERO || self.spin != V::ZERO)
+    }
     pub fn awake(&self) -> bool {
         self.dynamic() && (self.saved.flags & FLAG_ASLEEP == 0 || self.force != Forces3D::default())
             || self.target.is_some()

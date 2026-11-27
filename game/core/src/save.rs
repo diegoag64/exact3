@@ -839,9 +839,10 @@ impl Sim {
         sim.input.moves = moves;
         sim.args_paused = sim.pause_value(&*sim.args);
         sim.refresh_pause();
-        sim.rebuild_derived();
+        sim.rebuild();
         let at = sim.world.store.revision();
         sim.epochs.start_over(at, &sim.world.hier);
+        sim.world.boundary();
         Ok(sim)
     }
 }

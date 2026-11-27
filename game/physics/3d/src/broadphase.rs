@@ -123,8 +123,15 @@ pub(crate) struct Derived {
     pub saved_pairs: Option<SavedPairs<ManifoldMeta3D>>,
     pub colliders: usize,
     pub joints: Vec<(Entity, Joint3D)>,
+    /// The joints as they were last read, whose endpoints a marked joint had
+    /// before its edit; kept through a refusal and read from the rows on reopen.
+    pub known: Vec<(Entity, Joint3D)>,
     joint_buffer: Vec<(Entity, Joint3D)>,
+    /// Edits carried from a save, a checkpoint or a refused step, which the next
+    /// refresh treats as marked ([`Owed`]).
     pub(super) retry: Vec<u32>,
+    pub(super) retry_targets: Vec<u32>,
+    pub target_only: Vec<u32>,
 }
 impl Derived {
     pub fn get(&self, i: u32) -> Option<&Proxy> {
@@ -155,54 +162,173 @@ impl Derived {
         }
         Ok(Some((owner, local)))
     }
-    pub fn refresh(&mut self, w: &World, old: &mut Vec<u32>) -> Result<(), StepError> {
-        let key = &w.capability::<Physics3D>().key;
+    /// The indices a refresh since `since` treats as edited, into `old`, and the
+    /// roots whose only write is a target, into `targets`, both sorted: the
+    /// carried edits, the rows marked since `since`, a moved or reparented
+    /// entity's subtree, the endpoints a marked joint had when last read
+    /// (`known`) and has now (read into `now`), and each collider's root and a
+    /// root's children; the two lists are disjoint after the expansion. Returns
+    /// whether the joints were read, and the refusal of a child's pose, which
+    /// leaves every row collected in `old`. The boundary hook records what this
+    /// finds ([`Owed`]), so a load continues as the uninterrupted world does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn edited(
+        &self,
+        w: &World,
+        key: &EngineKey,
+        since: Revision,
+        old: &mut Vec<u32>,
+        targets: &mut Vec<u32>,
+        now: &mut Vec<(Entity, Joint3D)>,
+        walk: &mut Vec<u32>,
+    ) -> (bool, Result<(), StepError>) {
+        let l = *w.resource::<Limits>();
+        let marks = engine::marks(w, key);
+        old.clone_from(&self.retry);
+        targets.clone_from(&self.retry_targets);
+        if marks.revision() != since {
+            macro_rules! changed {
+                ($($t:ty),*) => { $(
+                    old.extend(marks.marked::<$t>(since));
+                )* }
+            }
+            changed!(Transform, RigidBody3D, Velocity3D, MassProps3D, Forces3D);
+            changed!(Collider, Material, ShapeRef, Joint3D);
+            targets.extend(marks.marked::<KinematicTarget>(since));
+            walk.clear();
+            walk.extend(marks.marked_links(since));
+            walk.extend(marks.marked::<Transform>(since));
+            while let Some(id) = walk.pop() {
+                if let Some(e) = marks.entity(id) {
+                    old.push(id);
+                    walk.extend(w.children(e).map(|e| e.index));
+                }
+            }
+        }
+        let joints = self.adjacent.len() > l.max_entity_slots as usize
+            || marks.marked::<Joint3D>(since).next().is_some();
+        if joints {
+            now.clear();
+            w.query::<&Joint3D>()
+                .for_each_entity(|e, j| now.push((e, *j)));
+            for (e, j) in self.known.iter().chain(now.iter()) {
+                if old.contains(&e.index) {
+                    old.extend(j.endpoints.map(|k| k.index));
+                }
+            }
+        }
+        sort_unique(old);
+        sort_unique(targets);
+        let expanded = self.expand(w, key, old);
+        targets.retain(|id| old.binary_search(id).is_err());
+        (joints, expanded)
+    }
+    /// Adds each collider's root and each root's children to `old`, sorted,
+    /// each root's children once: those the last refresh composed and those the
+    /// hierarchy holds now, so a world whose derived state was dropped by a
+    /// refusal owes what one that kept it owes. A child whose pose is refused
+    /// names no root; the first such refusal, in index order, is returned after
+    /// every other row is added.
+    pub(crate) fn expand(
+        &self,
+        w: &World,
+        key: &EngineKey,
+        old: &mut Vec<u32>,
+    ) -> Result<(), StepError> {
+        let marks = engine::marks(w, key);
+        let initial = old.len();
+        let mut refused = Ok(());
+        for i in 0..initial {
+            let id = old[i];
+            if let Some(p) = self.get(id).filter(|p| p.id != p.body.id) {
+                old.push(p.body.id.index);
+            }
+            if let Some(e) = marks
+                .entity(id)
+                .filter(|&e| w.has::<Collider>(e) && !w.has::<RigidBody3D>(e))
+            {
+                match Self::owner(w, e) {
+                    Ok(root) => old.extend(root.map(|(root, _)| root.index)),
+                    Err(error) => refused = refused.and(Err(error)),
+                }
+            }
+        }
+        sort_unique(old);
+        let roots = old.len();
+        let mut walk = Vec::new();
+        for i in 0..roots {
+            let root = old[i];
+            old.extend_from_slice(self.children(root));
+            let Some(e) = marks.entity(root).filter(|&e| w.has::<RigidBody3D>(e)) else {
+                continue;
+            };
+            walk.extend(w.children(e));
+            while let Some(child) = walk.pop() {
+                if !w.has::<RigidBody3D>(child) {
+                    old.push(child.index);
+                    walk.extend(w.children(child));
+                }
+            }
+        }
+        sort_unique(old);
+        refused
+    }
+    pub fn refresh(
+        &mut self,
+        w: &World,
+        key: &EngineKey,
+        old: &mut Vec<u32>,
+    ) -> Result<(), StepError> {
         let (c, g) = (*w.resource::<PhysicsConfig>(), *w.resource::<Gravity3D>());
         let l = *w.resource::<Limits>();
-        old.clone_from(&self.retry);
+        old.clear();
         let marks = engine::marks(w, key);
         let rebuild = self.since.is_none();
         let check_retained_incidence = self.adjacent.len() > l.max_entity_slots as usize;
-        if let Some(since) = self.since {
-            if marks.revision() != since {
-                macro_rules! changed {
-                    ($($t:ty),*) => { $(
-                        old.extend(marks.marked::<$t>(since));
-                    )* }
-                }
-                changed!(Transform, RigidBody3D, Velocity3D, MassProps3D, Forces3D);
-                changed!(Collider, Material, ShapeRef, KinematicTarget, Joint3D);
-                self.walk.clear();
-                self.walk.extend(marks.marked_links(since));
-                self.walk.extend(marks.marked::<Transform>(since));
-                while let Some(id) = self.walk.pop() {
-                    if let Some(e) = marks.entity(id) {
-                        old.push(id);
-                        self.walk.extend(w.children(e).map(|e| e.index));
-                    }
-                }
+        let mut targets = std::mem::take(&mut self.target_only);
+        targets.clear();
+        let mut now = std::mem::take(&mut self.joint_buffer);
+        let mut walk = std::mem::take(&mut self.walk);
+        let (joints, refused) = match self.since {
+            Some(since) => self.edited(w, key, since, old, &mut targets, &mut now, &mut walk),
+            None => {
+                old.clone_from(&self.retry);
+                w.query::<&RigidBody3D>()
+                    .for_each_entity(|e, _| old.push(e.index));
+                w.query::<&Collider>()
+                    .for_each_entity(|e, _| old.push(e.index));
+                now.clear();
+                w.query::<&Joint3D>()
+                    .for_each_entity(|e, j| now.push((e, *j)));
+                // A child's pose is checked before any row is read, as an
+                // incremental refresh checks it.
+                sort_unique(old);
+                (true, self.expand(w, key, old))
             }
-        } else {
-            w.query::<&RigidBody3D>()
-                .for_each_entity(|e, _| old.push(e.index));
-            w.query::<&Collider>()
-                .for_each_entity(|e, _| old.push(e.index));
+        };
+        self.walk = walk;
+        if joints {
+            self.known.clone_from(&now);
         }
+        if !rebuild {
+            self.retry.clone_from(old);
+            self.retry_targets.clone_from(&targets);
+        }
+        self.target_only = targets;
+        let joints = match refused {
+            Ok(()) => joints,
+            Err(error) => {
+                self.joint_buffer = now;
+                return Err(error);
+            }
+        };
         let pairs = SavedPairs::capture(w, &w.resource::<ManifoldMetas3D>().0);
         let before = self.saved_pairs.take();
         pairs.refresh(before.as_ref(), l, check_retained_incidence, |key, live| {
             self.incidence(key, live);
         })?;
         self.saved_pairs = Some(pairs);
-        if check_retained_incidence
-            || self
-                .since
-                .is_none_or(|r| marks.marked::<Joint3D>(r).next().is_some())
-        {
-            let mut now = std::mem::take(&mut self.joint_buffer);
-            now.clear();
-            w.query::<&Joint3D>()
-                .for_each_entity(|e, j| now.push((e, *j)));
+        if joints {
             for (_, j) in &now {
                 let [a, b] = j.endpoints;
                 Pair::new(a, b)?;
@@ -217,13 +343,16 @@ impl Derived {
                 for (e, j) in list {
                     let [a, b] = j.endpoints;
                     self.incidence(boundary::key(Pair::new(a, b)?, u32::MAX - 1, e.index), add);
-                    if old.contains(&e.index) {
-                        old.extend([a.index, b.index]);
-                    }
                 }
             }
             self.joint_buffer = before;
+            // The step finds a joint by its index in this order.
+            if !now.is_sorted_by_key(|(e, _)| e.index) {
+                now.sort_unstable_by_key(|(e, _)| e.index);
+            }
             self.joints = now;
+        } else {
+            self.joint_buffer = now;
         }
         if check_retained_incidence {
             self.adjacent.truncate(l.max_entity_slots as usize);
@@ -238,30 +367,12 @@ impl Derived {
                 .for_each_entity(|e, _| old.push(e.index));
         }
         sort_unique(old);
-        if self.since.is_some() {
-            let initial = old.len();
-            for i in 0..initial {
-                let id = old[i];
-                if let Some(p) = self.get(id).filter(|p| p.id != p.body.id) {
-                    old.push(p.body.id.index);
-                }
-                if let Some(e) = marks
-                    .entity(id)
-                    .filter(|&e| w.has::<Collider>(e) && !w.has::<RigidBody3D>(e))
-                {
-                    if let Some((root, _)) = Self::owner(w, e)? {
-                        old.push(root.index);
-                    }
-                }
-            }
-            let roots = old.len();
-            for i in 0..roots {
-                let root = old[i];
-                old.extend_from_slice(self.children(root));
-            }
+        self.target_only.retain(|id| old.binary_search(id).is_err());
+        if !rebuild {
+            old.extend_from_slice(&self.target_only);
             sort_unique(old);
+            self.expand(w, key, old)?;
         }
-        self.retry.clone_from(old);
         self.movers.retain(|i| old.binary_search(i).is_err());
         old.retain(|&id| {
             self.get(id).is_some()
@@ -297,7 +408,7 @@ impl Derived {
                 l.max_entity_slots,
             )?;
             let mut p = Proxy::read(w, e, root, local, c)?;
-            p.body.wake = self.since.is_some();
+            p.body.wake = self.since.is_some() && !self.held(&p.body);
             if p.body.awake() {
                 self.movers.push(id)
             }
@@ -332,6 +443,14 @@ impl Derived {
     pub fn accepted(&mut self, revision: Revision) {
         self.since = Some(revision);
         self.retry.clear();
+        self.retry_targets.clear();
+    }
+    /// A target-only write that prescribes no motion, active or not, wakes
+    /// nothing: a sleeping dynamic body stays asleep, an awake one moves on.
+    pub fn held(&self, b: &Body) -> bool {
+        (!b.dynamic() || !b.awake())
+            && !b.moving_prescription()
+            && self.target_only.binary_search(&b.id.index).is_ok()
     }
     pub fn update_bound(&mut self, id: u32, wake: bool) -> Result<(), StepError> {
         let (c, gravity) = self.settings.unwrap();
@@ -381,10 +500,7 @@ impl Derived {
 }
 
 #[cfg(test)]
-#[path = "../tests/common/mod.rs"]
-// A unit test file loaded from another module reads the same fixtures.
-#[allow(clippy::duplicate_mod)]
-mod common;
+use crate::fallback_tests::common;
 
 #[cfg(test)]
 #[test]
@@ -419,7 +535,8 @@ fn seeded_saved_pair_refusal_leaves_incidence_unallocated() {
             }
             let mut derived = Derived::default();
             let before = (derived.adjacent.len(), derived.adjacent.capacity());
-            let failure = derived.refresh(w, &mut Vec::new()).unwrap_err();
+            let key = w.capability::<Physics3D>().key;
+            let failure = derived.refresh(w, &key, &mut Vec::new()).unwrap_err();
             assert_eq!(
                 failure,
                 StepError::Capacity {

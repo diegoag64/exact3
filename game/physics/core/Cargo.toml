@@ -11,3 +11,6 @@ exact-game-data.workspace = true
 exact-game-math.workspace = true
 exact-game-collide.workspace = true
 exact-game-spatial.workspace = true
+
+[dev-dependencies]
+exact-game-physics-kinematic.workspace = true

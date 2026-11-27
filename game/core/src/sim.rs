@@ -341,6 +341,7 @@ impl Sim {
     pub fn describe<G: Game>() -> Description {
         let mut registration = G::registration();
         registration.capabilities.clear();
+        registration.boundary = None;
         let schema = Schema::new(registration).unwrap_or_else(|error| panic!("{error}"));
         schema
             .check_layouts(G::Args::shape())
@@ -431,6 +432,7 @@ impl Sim {
         sim.world.resources.count(|w| w.setups += 1);
         (sim.calls.setup)(&mut sim.world, &*sim.args);
         sim.propagate();
+        sim.world.boundary();
         Ok(sim)
     }
 
@@ -619,6 +621,8 @@ impl Sim {
                 if !sim.holding {
                     sim.confirmed = sim.world.tick;
                 }
+                // After the tick number, the last state a save observes.
+                sim.world.boundary();
             });
             self.noted(true);
             if self.world.store.work().fault(Fault::HashInStep) {
@@ -948,6 +952,7 @@ impl Sim {
             sim.edit_serial += 1;
             sim.view_edits = sim.edit_serial;
             sim.propagate();
+            sim.world.boundary();
             sim.noted(false);
             out
         })
@@ -955,6 +960,12 @@ impl Sim {
 
     /// Computes every derived component again from what it reads.
     pub fn rebuild_derived(&mut self) {
+        self.rebuild();
+        self.changing("`rebuild_derived`", |sim| sim.world.boundary());
+    }
+
+    /// [`Sim::rebuild_derived`] up to its boundary, which a load reaches once.
+    pub(crate) fn rebuild(&mut self) {
         let schema = self.world.schema.clone();
         self.changing("`rebuild_derived`", |sim| {
             sim.world.scratch.begin();

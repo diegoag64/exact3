@@ -513,27 +513,33 @@ fn planar_shapes_are_a_saved_field() {
 
 #[path = "shared/edited_boundary.rs"]
 mod edited_boundary;
+#[path = "shared/fixture.rs"]
+mod fixture;
+#[path = "shared/saved_input.rs"]
+mod saved_input;
+#[path = "shared/sequence_checks.rs"]
+mod sequence_checks;
+#[path = "shared/sequences.rs"]
+mod sequences;
+
+#[path = "common/tier.rs"]
+mod tier;
 
 mod edit_tier {
-    use super::*;
-    use exact_game_math::Vec2;
+    pub use super::edited_boundary::lists::planar::ALL as TIER_LIST;
+    pub use super::tier::*;
 
-    pub const TIER: &str = "planar";
-    pub type Joint = Joint2D;
-    pub type JointImpulse = JointImpulse2D;
-    pub type Mass = MassProps2D;
-    pub type Rigid = RigidBody2D;
-    pub type Velocity = Velocity2D;
-
-    pub fn gravity(w: &mut World) {
-        w.insert_resource(Gravity2D {
-            acceleration: [0., -10.],
-        });
-    }
-
-    pub fn table(w: &mut World, half: f32) {
-        let vertices = [(-half, -half), (half, -half), (half, half), (-half, half)]
-            .map(|(x, y)| Vec2::new(x, y));
-        w.insert_resource(Shapes2D::seal(vec![vertices.to_vec()], vec![]).unwrap());
+    /// Which edit writes each column and resource the planar list declares.
+    pub fn tier_writer(kind: super::edited_boundary::lists::planar::Kind) -> Option<&'static str> {
+        use super::edited_boundary::lists::planar::Kind as K;
+        match kind {
+            K::RigidBody2D => Some("body_type"),
+            K::Velocity2D => Some("velocity"),
+            K::Forces2D => Some("force"),
+            K::MassProps2D => Some("body_mass"),
+            K::Joint2D => Some("joint_length"),
+            K::Gravity2D => Some("gravity"),
+            K::JointImpulse2D | K::ManifoldMetas2D | K::ManifoldImpulses2D => None,
+        }
     }
 }

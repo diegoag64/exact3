@@ -53,7 +53,7 @@ impl World {
                 .registration
                 .capabilities
                 .iter()
-                .map(|(list, make)| make(EngineKey::of(*list)))
+                .map(|(list, make, _)| make(EngineKey::of(*list)))
                 .collect(),
             key: EngineKey::of(Some(crate::pose::list().id)),
             store,
@@ -65,6 +65,49 @@ impl World {
             hier: Hier::default(),
             posed: Revision(0),
         }
+    }
+
+    /// Calls the boundary hooks, where a capability registered one. Kept out of
+    /// line: a game that registers none pays one call and one test per boundary.
+    #[inline(never)]
+    pub(crate) fn boundary(&mut self) {
+        if let Some(boundary) = self.schema.registration.boundary {
+            boundary(self);
+        }
+    }
+
+    /// Calls each capability's boundary hook, in registration order
+    /// ([`crate::Registration::capability_with_boundary`]), with the store
+    /// read-only: a hook that writes the world panics. The capabilities are
+    /// put back before a panic unwinds past them, so none is dropped by it.
+    pub(crate) fn boundaries(w: &mut World) {
+        struct Taken<'w> {
+            world: &'w mut World,
+            capabilities: Vec<Box<dyn Capability>>,
+        }
+        impl Drop for Taken<'_> {
+            fn drop(&mut self) {
+                self.world.capabilities = std::mem::take(&mut self.capabilities);
+            }
+        }
+        let schema = w.schema.clone();
+        let capabilities = std::mem::take(&mut w.capabilities);
+        let taken = &mut Taken {
+            world: w,
+            capabilities,
+        };
+        let world = &*taken.world;
+        let _read_only = (!world.store.frozen()).then(|| world.store.read_only());
+        for (at, (_, _, hook)) in schema.registration.capabilities.iter().enumerate() {
+            if let Some(hook) = hook {
+                hook(&mut *taken.capabilities[at], world);
+            }
+        }
+    }
+
+    /// A resource, read, or `None` where it is not set.
+    pub fn try_resource<R: Resource>(&self) -> Option<Res<'_, R>> {
+        self.resources.try_get()
     }
 
     /// Brings every world pose up to the transforms and parents written so far:

@@ -387,45 +387,33 @@ fn seeded_saved_self_pair_is_refused_before_publication() {
 
 #[path = "../../2d/tests/shared/edited_boundary.rs"]
 mod edited_boundary;
+#[path = "../../2d/tests/shared/fixture.rs"]
+mod fixture;
+#[path = "../../2d/tests/shared/saved_input.rs"]
+mod saved_input;
+#[path = "../../2d/tests/shared/sequence_checks.rs"]
+mod sequence_checks;
+#[path = "../../2d/tests/shared/sequences.rs"]
+mod sequences;
+
+#[path = "common/tier.rs"]
+mod tier;
 
 mod edit_tier {
-    use super::*;
+    pub use super::edited_boundary::lists::spatial::ALL as TIER_LIST;
+    pub use super::tier::*;
 
-    pub const TIER: &str = "spatial";
-    pub type Joint = Joint3D;
-    pub type JointImpulse = JointImpulse3D;
-    pub type Mass = MassProps3D;
-    pub type Rigid = RigidBody3D;
-    pub type Velocity = Velocity3D;
-
-    pub fn gravity(w: &mut World) {
-        w.insert_resource(Gravity3D {
-            acceleration: [0., -10., 0.],
-        });
-    }
-
-    pub fn table(w: &mut World, half: f32) {
-        let vertices = (0..8)
-            .map(|i| {
-                Vec3::new(
-                    if i & 1 == 0 { -half } else { half },
-                    if i & 2 == 0 { -half } else { half },
-                    if i & 4 == 0 { -half } else { half },
-                )
-            })
-            .collect();
-        let hull = ConvexHull3D::seal(
-            vertices,
-            vec![
-                vec![0, 4, 6, 2],
-                vec![1, 3, 7, 5],
-                vec![0, 1, 5, 4],
-                vec![2, 6, 7, 3],
-                vec![0, 2, 3, 1],
-                vec![4, 5, 7, 6],
-            ],
-        )
-        .unwrap();
-        w.insert_resource(Shapes3D::seal(vec![hull], vec![]).unwrap());
+    /// Which edit writes each column and resource the spatial list declares.
+    pub fn tier_writer(kind: super::edited_boundary::lists::spatial::Kind) -> Option<&'static str> {
+        use super::edited_boundary::lists::spatial::Kind as K;
+        match kind {
+            K::RigidBody3D => Some("body_type"),
+            K::Velocity3D => Some("velocity"),
+            K::Forces3D => Some("force"),
+            K::MassProps3D => Some("body_mass"),
+            K::Joint3D => Some("joint_length"),
+            K::Gravity3D => Some("gravity"),
+            K::JointImpulse3D | K::ManifoldMetas3D | K::ManifoldImpulses3D => None,
+        }
     }
 }

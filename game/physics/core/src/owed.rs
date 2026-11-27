@@ -1,0 +1,165 @@
+//! What an edit owes the next step (LLP 1188 D1, What an edit owes).
+
+use exact_game_core::{Data, World};
+
+/// The edits a tier's next step has not consumed: its capability's private
+/// state, brought up to the world at every boundary, carried by a save, a
+/// checkpoint and a fork, empty after every accepted step, and saved as no byte
+/// while empty. Between accepted steps it only grows: each boundary adds what
+/// the marks since owe, and the live step reads the same record a load does.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Data)]
+#[data(name = "exact.physics.owed")]
+pub struct Owed {
+    /// The next step is a full rebuild with no wake, which a load cannot read
+    /// from the saved receipts (a cold rebuild's start).
+    pub fresh: bool,
+    /// The sorted indices the next step treats as edited: each is read again,
+    /// woken and its quiet counter reset.
+    #[data(owned)]
+    pub edited: Vec<u32>,
+    /// The sorted indices whose only write is a target: read again, woken only
+    /// where the target prescribes motion.
+    #[data(owned)]
+    pub targeted: Vec<u32>,
+}
+
+impl Owed {
+    /// The bytes a checkpoint of this record retains.
+    pub fn retained(&self) -> u64 {
+        let ids = self.edited.len() + self.targeted.len();
+        (std::mem::size_of::<Self>() + ids * std::mem::size_of::<u32>()) as u64
+    }
+}
+
+/// A tier's capability, whose next step owes what marks show
+/// ([`tier_capability!`] implements its `Capability` and boundary hook).
+pub trait Tier: 'static {
+    const NAME: &'static str;
+    /// Whether every resource the tier's hook and step read is set. A world
+    /// that has not initialised the tier owes nothing, and its step refuses.
+    fn initialised(w: &World) -> bool;
+    /// Takes in a record a load, a restore or a fork carried, once the world
+    /// has accepted a step and the record owes no fresh rebuild.
+    fn reopen(&mut self, w: &World, carried: Owed);
+    /// Adds to the tier's carried edits what the marks owe now, and writes the
+    /// result to `owed`.
+    fn owe(&mut self, w: &World, owed: &mut Owed);
+}
+
+/// Whether each of the resources both tiers register, and the three named, is
+/// set.
+pub fn initialised<G, M, I>(w: &World) -> bool
+where
+    G: exact_game_core::Resource,
+    M: exact_game_core::Resource,
+    I: exact_game_core::Resource,
+{
+    use crate::*;
+    w.try_resource::<Limits>().is_some()
+        && w.try_resource::<PhysicsConfig>().is_some()
+        && w.try_resource::<RebuildState>().is_some()
+        && w.try_resource::<SolverDiagnostics>().is_some()
+        && w.try_resource::<PublishedContacts>().is_some()
+        && w.try_resource::<Impacts>().is_some()
+        && w.try_resource::<TouchingSet>().is_some()
+        && w.try_resource::<BaselineTouchingSet>().is_some()
+        && w.try_resource::<G>().is_some()
+        && w.try_resource::<M>().is_some()
+        && w.try_resource::<I>().is_some()
+}
+
+/// Implements `Capability` for a [`Tier`] and its boundary hook
+/// (`Registration::capability_with_boundary`): its checkpoint, save and fork
+/// carry the owed record, which costs, allocates and writes nothing while
+/// empty; a restore and a load drop derived state and hand the record to the
+/// next boundary.
+#[macro_export]
+macro_rules! tier_capability {
+    ($tier:ty) => {
+        impl $tier {
+            /// What the tier owes its next step now.
+            pub fn owed(&self) -> &$crate::Owed {
+                &self.owed
+            }
+            /// Drops every derived value: the next step rebuilds with no wake.
+            fn invalidate(&mut self) {
+                self.state.0 = Default::default();
+                self.state.1.invalidate();
+                self.last = Default::default();
+            }
+            fn boundary(capability: &mut dyn exact_game_core::Capability, w: &World) {
+                let tier = capability.as_any_mut().downcast_mut::<$tier>();
+                let tier = tier.expect("a tier's boundary hook is handed its own capability");
+                // A resource once set stays set until a load or a restore.
+                if !tier.initialised {
+                    if !<$tier as $crate::Tier>::initialised(w) {
+                        return;
+                    }
+                    tier.initialised = true;
+                }
+                let mut owed = std::mem::take(&mut tier.owed);
+                // A record owing a fresh rebuild, or a world that has accepted no
+                // step, is left for the next step to rebuild.
+                let accepted = || w.resource::<$crate::SolverDiagnostics>().accepted_settings;
+                if std::mem::take(&mut tier.reopened) && !owed.fresh && accepted().is_some() {
+                    $crate::Tier::reopen(tier, w, std::mem::take(&mut owed));
+                }
+                $crate::Tier::owe(tier, w, &mut owed);
+                tier.owed = owed;
+            }
+        }
+        impl exact_game_core::Capability for $tier {
+            fn name(&self) -> &'static str {
+                <$tier as $crate::Tier>::NAME
+            }
+            fn checkpoint(&self) -> Box<dyn std::any::Any> {
+                match self.owed == $crate::Owed::default() {
+                    true => Box::new(()),
+                    false => Box::new(self.owed.clone()),
+                }
+            }
+            fn checkpoint_cost(&self) -> exact_game_core::Cost {
+                let empty = self.owed == $crate::Owed::default();
+                exact_game_core::Cost::Bytes(if empty { 0 } else { self.owed.retained() })
+            }
+            fn restore(&mut self, checkpoint: &dyn std::any::Any) {
+                let owed = match checkpoint.downcast_ref::<$crate::Owed>() {
+                    Some(owed) => owed.clone(),
+                    None => {
+                        let empty = checkpoint.is::<()>();
+                        assert!(empty, "a tier's checkpoint holds its owed record");
+                        $crate::Owed::default()
+                    }
+                };
+                self.invalidate();
+                self.owed = owed;
+                self.reopened = true;
+                self.initialised = false;
+            }
+            fn save(&self, w: &mut exact_game_core::data::Writer) {
+                if self.owed != $crate::Owed::default() {
+                    exact_game_core::Data::encode(&self.owed, w);
+                }
+            }
+            fn load(
+                &mut self,
+                r: &mut exact_game_core::data::Reader,
+            ) -> Result<(), exact_game_core::data::DecodeError> {
+                self.invalidate();
+                self.owed = match r.is_empty() {
+                    true => $crate::Owed::default(),
+                    false => <$crate::Owed as exact_game_core::Data>::decode(r)?,
+                };
+                self.reopened = true;
+                self.initialised = false;
+                Ok(())
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+        }
+    };
+}

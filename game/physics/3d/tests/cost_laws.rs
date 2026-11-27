@@ -72,7 +72,21 @@ fn seeded_redundant_idle_write_exceeds_zero_copy_bound() {
         report
     });
     assert_eq!(report.active_bodies, 0);
-    assert_eq!(sim.save(), saved);
+    // The marked write is owed to the next step, and the rest of the save is
+    // byte for byte the save before it: the second write restored the row.
+    let owed = sim.edit(|w| w.capability::<Physics3D>().owed().clone());
+    assert_eq!(owed.edited, [first.index], "the redundant write is owed");
+    let mut entry = exact_game_core::data::Writer::new();
+    entry.len(1);
+    entry.str("physics-3d");
+    entry.bytes(&exact_game_core::data::encode(&owed));
+    let entry = entry.into_bytes();
+    let mut none = exact_game_core::data::Writer::new();
+    none.len(0);
+    let save = sim.save();
+    assert!(save.ends_with(&entry), "the save ends with its owed record");
+    let stripped = [&save[..save.len() - entry.len()], &none.into_bytes()[..]].concat();
+    assert_eq!(stripped, saved, "the rows are as saved");
     let copies = copied_pages(&sim) - before;
     println!("seeded redundant idle write: {copies} copied pages");
     assert_ne!(

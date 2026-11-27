@@ -103,7 +103,14 @@ pub(crate) struct Derived {
     pub saved_pairs: Option<SavedPairs<ManifoldMeta2D>>,
     pub colliders: usize,
     pub joints: Vec<(Entity, Joint2D)>,
+    /// The joints as they were last read, whose endpoints a marked joint had
+    /// before its edit; kept through a refusal and read from the rows on reopen.
+    pub known: Vec<(Entity, Joint2D)>,
     pub target_only: Vec<u32>,
+    /// Edits carried from a save, a checkpoint or a refused step, which the next
+    /// refresh treats as marked ([`Owed`]).
+    pub retry: Vec<u32>,
+    pub retry_targets: Vec<u32>,
 }
 impl Derived {
     pub fn get(&self, i: u32) -> Option<&Proxy> {
@@ -118,41 +125,83 @@ impl Derived {
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.slots.iter().flatten().map(|p| p.body.id.index)
     }
-    pub fn refresh(&mut self, w: &World, old: &mut Vec<u32>) -> Result<(), StepError> {
-        let key = &w.capability::<Physics2D>().key;
+    /// The indices a refresh since `since` treats as edited, into `old`, and
+    /// those whose only write is a target, into `targets`, both sorted: the carried
+    /// edits, the rows marked since `since`, a reparented entity, and the
+    /// endpoints a marked joint had when last read (`known`) and has now; with no
+    /// `since`, every body. Returns the
+    /// joints, where they were read. The boundary hook records what this finds
+    /// ([`Owed`]), so a load continues as the uninterrupted world does.
+    pub fn edited(
+        &self,
+        w: &World,
+        key: &EngineKey,
+        since: Option<Revision>,
+        old: &mut Vec<u32>,
+        targets: &mut Vec<u32>,
+    ) -> Option<Vec<(Entity, Joint2D)>> {
+        let marks = engine::marks(w, key);
+        let now = || w.query::<&Joint2D>().iter().map(|(e, j)| (e, *j)).collect();
+        let Some(since) = since else {
+            w.query::<&RigidBody2D>()
+                .for_each_entity(|e, _| old.push(e.index));
+            return Some(now());
+        };
+        old.clone_from(&self.retry);
+        targets.clone_from(&self.retry_targets);
+        if marks.revision() != since {
+            macro_rules! changed {
+                ($($t:ty),*) => { $(
+                    old.extend(marks.marked::<$t>(since));
+                )* }
+            }
+            changed!(Transform, RigidBody2D, Velocity2D, MassProps2D, Forces2D);
+            changed!(Collider, Material, ShapeRef, Joint2D);
+            old.extend(marks.marked_links(since));
+            targets.extend(marks.marked::<KinematicTarget>(since));
+        }
+        let slots = w.resource::<Limits>().max_entity_slots as usize;
+        let joints = self.adjacent.len() > slots || marks.marked::<Joint2D>(since).next().is_some();
+        let now: Option<Vec<_>> = joints.then(now);
+        for (e, j) in now.iter().flat_map(|now| self.known.iter().chain(now)) {
+            if old.contains(&e.index) {
+                old.extend(j.endpoints.map(|k| k.index));
+            }
+        }
+        sort_unique(old);
+        sort_unique(targets);
+        targets.retain(|id| old.binary_search(id).is_err());
+        now
+    }
+    pub fn refresh(
+        &mut self,
+        w: &World,
+        key: &EngineKey,
+        old: &mut Vec<u32>,
+    ) -> Result<(), StepError> {
         let (c, g) = (*w.resource::<PhysicsConfig>(), *w.resource::<Gravity2D>());
         let l = *w.resource::<Limits>();
         old.clear();
-        self.target_only.clear();
+        let mut targets = Vec::new();
         let marks = engine::marks(w, key);
         let rebuild = self.since.is_none();
         let check_retained_incidence = self.adjacent.len() > l.max_entity_slots as usize;
-        if let Some(since) = self.since {
-            if marks.revision() != since {
-                macro_rules! changed {
-                    ($($t:ty),*) => { $(
-                        old.extend(marks.marked::<$t>(since));
-                    )* }
-                }
-                changed!(Transform, RigidBody2D, Velocity2D, MassProps2D, Forces2D);
-                changed!(Collider, Material, ShapeRef, Joint2D);
-            }
-        } else {
-            w.query::<&RigidBody2D>()
-                .for_each_entity(|e, _| old.push(e.index));
+        let joints = self.edited(w, key, self.since, old, &mut targets);
+        if let Some(now) = &joints {
+            self.known.clone_from(now);
         }
+        if !rebuild {
+            self.retry.clone_from(old);
+            self.retry_targets.clone_from(&targets);
+        }
+        self.target_only = targets;
         let pairs = SavedPairs::capture(w, &w.resource::<ManifoldMetas2D>().0);
         let before = self.saved_pairs.take();
         pairs.refresh(before.as_ref(), l, check_retained_incidence, |key, live| {
             self.incidence(key, live);
         })?;
         self.saved_pairs = Some(pairs);
-        if check_retained_incidence
-            || self
-                .since
-                .is_none_or(|r| marks.marked::<Joint2D>(r).next().is_some())
-        {
-            let now: Vec<_> = w.query::<&Joint2D>().iter().map(|(e, j)| (e, *j)).collect();
+        if let Some(mut now) = joints {
             for (_, j) in &now {
                 let [a, b] = j.endpoints;
                 let slots = 1 + u64::from(a.index.max(b.index));
@@ -164,10 +213,11 @@ impl Derived {
                 for (e, j) in list {
                     let [a, b] = j.endpoints;
                     self.incidence(boundary::key(Pair::new(a, b)?, u32::MAX - 1, e.index), add);
-                    if old.contains(&e.index) {
-                        old.extend([a.index, b.index]);
-                    }
                 }
+            }
+            // The step finds a joint by its index in this order.
+            if !now.is_sorted_by_key(|(e, _)| e.index) {
+                now.sort_unstable_by_key(|(e, _)| e.index);
             }
             self.joints = now;
         }
@@ -187,16 +237,10 @@ impl Derived {
             self.tables = None;
         }
         sort_unique(old);
-        if let Some(since) = self.since {
-            self.target_only.extend(
-                marks
-                    .marked::<KinematicTarget>(since)
-                    .filter(|id| old.binary_search(id).is_err()),
-            );
-            if !self.target_only.is_empty() {
-                old.extend_from_slice(&self.target_only);
-                sort_unique(old);
-            }
+        self.target_only.retain(|id| old.binary_search(id).is_err());
+        if !self.target_only.is_empty() {
+            old.extend_from_slice(&self.target_only);
+            sort_unique(old);
         }
         self.movers.retain(|i| old.binary_search(i).is_err());
         let rigid = |id| marks.entity(id).filter(|&e| w.has::<RigidBody2D>(e));
@@ -240,9 +284,10 @@ impl Derived {
         self.settings = Some((c, g));
         Ok(())
     }
-    /// A target-only write that prescribes no motion, active or not, wakes nothing.
+    /// A target-only write that prescribes no motion, active or not, wakes
+    /// nothing: a sleeping dynamic body stays asleep, an awake one moves on.
     pub fn held(&self, b: &Body) -> bool {
-        !b.dynamic()
+        (!b.dynamic() || !b.awake())
             && !b.moving_prescription()
             && self.target_only.binary_search(&b.id.index).is_ok()
     }
@@ -288,62 +333,5 @@ impl Derived {
                 v.retain(|old| *old != k);
             }
         }
-    }
-}
-
-#[cfg(test)]
-#[path = "../tests/common/mod.rs"]
-// A unit test file loaded from another module reads the same fixtures.
-#[allow(clippy::duplicate_mod)]
-mod common;
-
-#[cfg(test)]
-#[test]
-fn seeded_saved_pair_refusal_leaves_incidence_unallocated() {
-    for touching in [true, false] {
-        let mut sim = common::scene();
-        sim.edit(|w| {
-            w.resource_mut::<Limits>().max_entity_slots = 8;
-            let low = EntityKey {
-                index: 1,
-                generation: 0,
-            };
-            for index in [7, 128] {
-                let high = EntityKey {
-                    index,
-                    generation: 0,
-                };
-                if touching {
-                    w.resource_mut::<TouchingSet>()
-                        .0
-                        .insert(Pair { low, high }, ());
-                } else {
-                    w.resource_mut::<ManifoldMetas2D>().0.insert(
-                        ManifoldKey {
-                            low,
-                            high,
-                            ..Default::default()
-                        },
-                        ManifoldMeta2D::default(),
-                    );
-                }
-            }
-            let mut derived = Derived::default();
-            let before = (derived.adjacent.len(), derived.adjacent.capacity());
-            let failure = derived.refresh(w, &mut Vec::new()).unwrap_err();
-            assert_eq!(
-                failure,
-                StepError::Capacity {
-                    field: "saved pair endpoint slots",
-                    required: 129,
-                    limit: 8,
-                }
-            );
-            assert_eq!(
-                (derived.adjacent.len(), derived.adjacent.capacity()),
-                before,
-                "saved pair refusal grew incidence"
-            );
-        });
     }
 }

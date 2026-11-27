@@ -67,20 +67,21 @@ const FLOATS: [f32; 10] = [
 ];
 /// One corruption of the saved rows: its name and the edit.
 type Case = (String, Box<dyn Fn(&mut World)>);
-/// A box resting awake on a floor beside a second, distant box, settled; its one
-/// manifold's key.
+/// Two boxes resting awake on a floor beside a third, distant box, settled; the
+/// key of the first of the two manifolds, which a valid row follows.
 fn resting() -> (Vec<u8>, ManifoldKey, Entity) {
     let mut sim = scene();
     let other = sim.edit(|w| {
         awake(w);
         floor(w);
         body(w, 0., 0.5, 2, block(0.5, 0.5));
+        body(w, 3., 0.5, 2, block(0.5, 0.5));
         body(w, 10., 3., 2, block(0.5, 0.5))
     });
     sim.step(30);
     let metas = sim.world().resource::<ManifoldMetas3D>();
     let keys: Vec<_> = metas.0.iter().map(|(k, _)| *k).collect();
-    let [key] = keys[..] else {
+    let [key, _] = keys[..] else {
         panic!("{} manifolds", keys.len())
     };
     (sim.save(), key, other)
@@ -181,9 +182,8 @@ fn cases(k: ManifoldKey, other: Entity) -> Vec<Case> {
         generation: other.generation + 1,
         ..other
     };
-    // A row of the table below: a name, the key's change and the entity it uses.
-    #[allow(clippy::type_complexity)]
-    let keyed: [(&str, fn(ManifoldKey, EntityKey) -> ManifoldKey, EntityKey); 6] = [
+    type Rekey = fn(ManifoldKey, EntityKey) -> ManifoldKey;
+    let keyed: [(&str, Rekey, EntityKey); 6] = [
         ("high gone", |k, e| ManifoldKey { high: e, ..k }, gone),
         (
             "high another body",
@@ -302,11 +302,9 @@ fn unchecked_count(w: &mut World) -> Result<StepReport, StepError> {
         .iter()
         .map(|(_, m)| *m)
         .collect();
-    let last = rows
-        .iter()
-        .map(|m| m.features[usize::from(m.count) - 1])
-        .next_back();
-    std::hint::black_box(last);
+    for m in &rows {
+        std::hint::black_box(m.features[usize::from(m.count) - 1]);
+    }
     step(w)
 }
 #[test]

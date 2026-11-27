@@ -14,11 +14,12 @@ pub fn begin_cold_rebuild(w: &mut World) {
     for e in joints {
         set(w, e, JointImpulse2D::default());
     }
-    engine::DerivedCapability::invalidate(w.capability_mut::<Physics2D>());
+    w.capability_mut::<Physics2D>().invalidate();
 }
 pub fn rebuilt_equals(w: &World) -> bool {
+    let key = w.capability::<Physics2D>().key;
     let compare = |mut d: Derived| {
-        d.refresh(w, &mut Vec::new()).ok()?;
+        d.refresh(w, &key, &mut Vec::new()).ok()?;
         let mut result = Vec::new();
         for i in d.ids().collect::<Vec<_>>() {
             d.update_bound(w, i, false).ok()?;
@@ -44,10 +45,20 @@ pub(crate) struct Buffers {
     awake: Vec<u32>,
     visiting: Vec<u32>,
     slot: Vec<usize>,
+    joints: Vec<usize>,
     epoch: u32,
     retry_since: Option<Revision>,
 }
 impl Buffers {
+    /// Sizes the stamp and slot buffers for `n` slots, as a step does; returns
+    /// how many entries it initialised.
+    fn reserve(&mut self, n: usize) -> usize {
+        let grown = n.saturating_sub(self.awake.len()) * 3;
+        self.awake.resize(n, 0);
+        self.visiting.resize(n, 0);
+        self.slot.resize(n, 0);
+        grown
+    }
     pub fn invalidate(&mut self) {
         self.epoch = 0;
         self.awake.fill(0);
@@ -58,6 +69,9 @@ impl Buffers {
 }
 pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     check_subnormals()?;
+    if !w.capability::<Physics2D>().initialised && !Physics2D::initialised(w) {
+        return Err(StepError::Invalid("physics resources not set"));
+    }
     let mut state = std::mem::take(&mut w.capability_mut::<Physics2D>().state);
     let prior = state.0.since.or(state.1.retry_since);
     state.1.extra.clear();
@@ -66,17 +80,26 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
             break result;
         }
     };
-    let gathered = state.2.gather_work.take().active_gathers;
+    let counted = state.2.gather_work.take();
     let result = result.map(|mut report| {
-        report.work.active_gathers = gathered;
+        report.work.active_gathers = counted.active_gathers;
+        report.work.stamped_slots = counted.stamped_slots;
+        report.work.joint_visits = counted.joint_visits;
         report
     });
     let d = &mut state.0;
     if result.is_ok() {
         d.saved_pairs = Some(SavedPairs::capture(w, &w.resource::<ManifoldMetas2D>().0));
         d.since = Some(engine::marks(w, &w.capability::<Physics2D>().key).revision());
+        d.retry.clear();
+        d.retry_targets.clear();
     } else {
-        *d = Derived::default();
+        *d = Derived {
+            retry: std::mem::take(&mut d.retry),
+            retry_targets: std::mem::take(&mut d.retry_targets),
+            known: std::mem::take(&mut d.known),
+            ..Derived::default()
+        };
         state.1.invalidate();
         state.1.retry_since = prior;
     }
@@ -87,14 +110,73 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     cap.state = state;
     result
 }
+/// The settings the step admits before it reads a row.
+fn admit(w: &World) -> Result<(), StepError> {
+    w.resource::<PhysicsConfig>()
+        .validate(&w.resource::<Limits>())?;
+    check_vec2(vec2(w.resource::<Gravity2D>().acceleration))?;
+    Ok(())
+}
+impl Tier for Physics2D {
+    const NAME: &'static str = "physics-2d";
+    fn initialised(w: &World) -> bool {
+        initialised::<Gravity2D, ManifoldMetas2D, ManifoldImpulses2D>(w)
+    }
+    /// Admits the settings, then rebuilds the derived indices at once, as a
+    /// refused step's retry does, and takes the carried edits as made since
+    /// this boundary. Settings or rows the step refuses leave the rebuild to
+    /// the step, as a refusal does.
+    fn reopen(&mut self, w: &World, carried: Owed) {
+        let (d, b, _) = &mut self.state;
+        let mut ids = Vec::new();
+        let rebuilt = admit(w).and_then(|()| d.refresh(w, &self.key, &mut ids));
+        let rebuilt =
+            rebuilt.and_then(|()| ids.iter().try_for_each(|&i| d.update_bound(w, i, false)));
+        let revision = engine::marks(w, &self.key).revision();
+        if rebuilt.is_err() {
+            *d = Derived::default();
+            b.retry_since = Some(revision);
+        } else {
+            d.since = Some(revision);
+        }
+        d.known = w.query::<&Joint2D>().iter().map(|(e, j)| (e, *j)).collect();
+        d.retry = carried.edited;
+        d.retry_targets = carried.targeted;
+        b.reserve(d.slots.len().max(d.adjacent.len()));
+    }
+    fn owe(&mut self, w: &World, owed: &mut Owed) {
+        let (d, b, _) = &mut self.state;
+        let since = d.since.or(b.retry_since);
+        let accepted = || w.resource::<SolverDiagnostics>().accepted_settings;
+        owed.fresh = since.is_none() && accepted().is_some();
+        let (edited, targeted) = (&mut owed.edited, &mut owed.targeted);
+        edited.clear();
+        targeted.clear();
+        // Nothing carried and nothing marked since the accepted step owes
+        // nothing, as `edited` would find.
+        let slots = w.resource::<Limits>().max_entity_slots as usize;
+        let idle = d.retry.is_empty() && d.retry_targets.is_empty() && d.adjacent.len() <= slots;
+        if idle && since == Some(engine::marks(w, &self.key).revision()) {
+            return;
+        }
+        if since.is_some() {
+            if let Some(now) = d.edited(w, &self.key, since, edited, targeted) {
+                d.known = now;
+            }
+            d.retry.clone_from(edited);
+            d.retry_targets.clone_from(targeted);
+        }
+    }
+}
 fn attempt(
     w: &mut World,
     (d, b, scratch): &mut Workspace,
 ) -> Result<Option<StepReport>, StepError> {
+    let engine_key = w.capability::<Physics2D>().key;
+    admit(w)?;
     let c = *w.resource::<PhysicsConfig>();
     let l = *w.resource::<Limits>();
-    c.validate(&l)?;
-    let g = check_vec2(vec2(w.resource::<Gravity2D>().acceleration))?;
+    let g = vec2(w.resource::<Gravity2D>().acceleration);
     let h = c.dt / c.substeps as f32;
     let cold = *w.resource::<RebuildState>();
     let previous = w.resource::<SolverDiagnostics>().accepted_settings;
@@ -107,14 +189,14 @@ fn attempt(
         previous.is_some_and(|p| p.config.dt != c.dt || p.config.substeps != c.substeps);
     if let Some(since) = b.retry_since.take() {
         // Rebuild the index, then replay edits since the last accepted revision.
-        d.refresh(w, &mut b.frontier)?;
+        d.refresh(w, &engine_key, &mut b.frontier)?;
         for &i in &b.frontier {
             d.update_bound(w, i, false)?;
         }
         d.since = Some(since);
     }
     let fresh = d.since.is_none();
-    d.refresh(w, &mut b.frontier)?;
+    d.refresh(w, &engine_key, &mut b.frontier)?;
     if wake {
         for p in d.slots.iter_mut().flatten() {
             p.body.wake = true;
@@ -130,10 +212,10 @@ fn attempt(
         b.invalidate();
         b.epoch = 1;
     }
-    let n = d.slots.len().max(d.adjacent.len());
-    b.awake.resize(n, 0);
-    b.visiting.resize(n, 0);
-    b.slot.resize(n, 0);
+    let stamped = b.reserve(d.slots.len().max(d.adjacent.len()));
+    scratch
+        .gather_work
+        .bump(|work| work.stamped_slots += stamped as u64);
     b.tested.clear();
     b.required.clone_from(&d.movers);
     if !fresh || wake {
@@ -343,7 +425,26 @@ fn attempt(
             scratch.observations.push((pair, touch));
         }
     }
-    for &(e, j) in &d.joints {
+    // A fresh rebuild or new settings read every joint; otherwise those incident
+    // to a stamped body, which every edited joint and removed endpoint is.
+    b.joints.clear();
+    if fresh || wake {
+        b.joints.extend(0..d.joints.len());
+    } else {
+        for &i in b.required.iter().filter(|&&i| marked(&b.awake, i)) {
+            for k in d.incident(i).filter(|k| k.low_subshape == u32::MAX - 1) {
+                let at = d
+                    .joints
+                    .binary_search_by_key(&k.high_subshape, |(e, _)| e.index);
+                b.joints.extend(at.ok());
+            }
+        }
+        sort_unique(&mut b.joints);
+    }
+    let visits = b.joints.len() as u64;
+    scratch.gather_work.bump(|work| work.joint_visits += visits);
+    for &at in &b.joints {
+        let (e, j) = d.joints[at];
         let [a, z] = j.endpoints;
         let pair = Pair::new(a, z)?;
         if !j.endpoints.into_iter().all(|k| d.body(k).is_some()) {
@@ -406,4 +507,4 @@ fn attempt(
 
 #[cfg(test)]
 #[path = "../tests/unit/retained.rs"]
-mod retained;
+pub(crate) mod retained;

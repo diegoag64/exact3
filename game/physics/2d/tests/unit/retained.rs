@@ -1,6 +1,6 @@
 use super::*;
 #[path = "../common/mod.rs"]
-mod common;
+pub(crate) mod common;
 
 #[test]
 fn refusal_invalidates_partial_refresh_before_retry() {
@@ -95,5 +95,56 @@ fn paged_state_ignores_poisoned_scratch_on_epoch_wrap() {
         sim.step(1);
         clean.step(1);
         assert_eq!(sim.save(), clean.save());
+    }
+}
+
+#[test]
+fn seeded_saved_pair_refusal_leaves_incidence_unallocated() {
+    for touching in [true, false] {
+        let mut sim = common::scene();
+        sim.edit(|w| {
+            w.resource_mut::<Limits>().max_entity_slots = 8;
+            let low = EntityKey {
+                index: 1,
+                generation: 0,
+            };
+            for index in [7, 128] {
+                let high = EntityKey {
+                    index,
+                    generation: 0,
+                };
+                if touching {
+                    w.resource_mut::<TouchingSet>()
+                        .0
+                        .insert(Pair { low, high }, ());
+                } else {
+                    w.resource_mut::<ManifoldMetas2D>().0.insert(
+                        ManifoldKey {
+                            low,
+                            high,
+                            ..Default::default()
+                        },
+                        ManifoldMeta2D::default(),
+                    );
+                }
+            }
+            let mut derived = Derived::default();
+            let before = (derived.adjacent.len(), derived.adjacent.capacity());
+            let key = w.capability::<Physics2D>().key;
+            let failure = derived.refresh(w, &key, &mut Vec::new()).unwrap_err();
+            assert_eq!(
+                failure,
+                StepError::Capacity {
+                    field: "saved pair endpoint slots",
+                    required: 129,
+                    limit: 8,
+                }
+            );
+            assert_eq!(
+                (derived.adjacent.len(), derived.adjacent.capacity()),
+                before,
+                "saved pair refusal grew incidence"
+            );
+        });
     }
 }

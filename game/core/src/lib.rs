@@ -228,9 +228,9 @@ pub use read::Read;
 #[doc(hidden)]
 pub use registry::ContentFault;
 pub use registry::{
-    By, ByEngine, ByGame, Capability, Cleared, ColumnEntry, Cost, Derived, GameBundle, GameQuery,
-    List, Look, LookEntry, Rebuild, Registration, Resource, ResourceEntry, Saved, SimError,
-    Writable, WrittenBy,
+    Boundary, By, ByEngine, ByGame, Capability, Cleared, ColumnEntry, Cost, Derived, GameBundle,
+    GameQuery, List, Look, LookEntry, Rebuild, Registration, Resource, ResourceEntry, Saved,
+    SimError, Writable, WrittenBy,
 };
 pub use resources::{AnyResource, Res, ResMut};
 pub use save::{LoadError, SaveHeader};

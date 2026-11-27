@@ -14,12 +14,13 @@ pub fn begin_cold_rebuild(w: &mut World) {
     for e in joints {
         set(w, e, JointImpulse3D::default());
     }
-    engine::DerivedCapability::invalidate(w.capability_mut::<Physics3D>());
+    w.capability_mut::<Physics3D>().invalidate();
 }
 pub fn rebuilt_equals(w: &World) -> bool {
+    let key = w.capability::<Physics3D>().key;
     let compare = |mut d: Derived, brute: bool| {
         let mut dirty = Vec::new();
-        d.refresh(w, &mut dirty).ok()?;
+        d.refresh(w, &key, &mut dirty).ok()?;
         dirty.extend_from_slice(&d.movers);
         sort_unique(&mut dirty);
         let mut result = Vec::new();
@@ -54,10 +55,20 @@ pub(crate) struct Buffers {
     awake: Vec<u32>,
     visiting: Vec<u32>,
     slot: Vec<usize>,
+    joints: Vec<usize>,
     epoch: u32,
     retry_since: Option<Revision>,
 }
 impl Buffers {
+    /// Sizes the stamp and slot buffers for `n` slots, as a step does; returns
+    /// how many entries it initialised.
+    fn reserve(&mut self, n: usize) -> usize {
+        let grown = n.saturating_sub(self.awake.len()) * 3;
+        self.awake.resize(n, 0);
+        self.visiting.resize(n, 0);
+        self.slot.resize(n, 0);
+        grown
+    }
     pub fn invalidate(&mut self) {
         self.epoch = 0;
         self.awake.fill(0);
@@ -68,6 +79,9 @@ impl Buffers {
 }
 pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     check_subnormals()?;
+    if !w.capability::<Physics3D>().initialised && !Physics3D::initialised(w) {
+        return Err(StepError::Invalid("physics resources not set"));
+    }
     let mut state = std::mem::take(&mut w.capability_mut::<Physics3D>().state);
     let prior = state.0.since.or(state.1.retry_since);
     state.1.extra.clear();
@@ -76,9 +90,11 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
             break result;
         }
     };
-    let gathered = state.2.gather_work.take().active_gathers;
+    let counted = state.2.gather_work.take();
     let result = result.map(|mut report| {
-        report.work.active_gathers = gathered;
+        report.work.active_gathers = counted.active_gathers;
+        report.work.stamped_slots = counted.stamped_slots;
+        report.work.joint_visits = counted.joint_visits;
         report
     });
     let d = &mut state.0;
@@ -86,10 +102,14 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
         d.saved_pairs = Some(SavedPairs::capture(w, &w.resource::<ManifoldMetas3D>().0));
         d.accepted(engine::marks(w, &w.capability::<Physics3D>().key).revision());
     } else {
-        let pending = std::mem::take(&mut d.retry);
+        let retry = std::mem::take(&mut d.retry);
+        let targets = std::mem::take(&mut d.retry_targets);
+        let known = std::mem::take(&mut d.known);
         *d = Derived::default();
+        d.known = known;
         if prior.is_some() {
-            d.retry = pending;
+            d.retry = retry;
+            d.retry_targets = targets;
         }
         state.1.invalidate();
         state.1.retry_since = prior;
@@ -101,14 +121,79 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     cap.state = state;
     result
 }
+/// The settings the step admits before it reads a row.
+fn admit(w: &World) -> Result<(), StepError> {
+    w.resource::<PhysicsConfig>()
+        .validate(&w.resource::<Limits>())?;
+    check_vec3(vec3(w.resource::<Gravity3D>().acceleration))?;
+    Ok(())
+}
+impl Tier for Physics3D {
+    const NAME: &'static str = "physics-3d";
+    fn initialised(w: &World) -> bool {
+        initialised::<Gravity3D, ManifoldMetas3D, ManifoldImpulses3D>(w)
+    }
+    /// Admits the settings, then rebuilds the derived indices at once, as a
+    /// refused step's retry does, and takes the carried edits as made since
+    /// this boundary. Settings or rows the step refuses leave the rebuild to
+    /// the step, as a refusal does.
+    fn reopen(&mut self, w: &World, carried: Owed) {
+        let (d, b, _) = &mut self.state;
+        let mut ids = Vec::new();
+        let rebuilt = admit(w).and_then(|()| d.refresh(w, &self.key, &mut ids));
+        let rebuilt = rebuilt.and_then(|()| ids.iter().try_for_each(|&i| d.update_bound(i, false)));
+        let revision = engine::marks(w, &self.key).revision();
+        if rebuilt.is_err() {
+            *d = Derived::default();
+            b.retry_since = Some(revision);
+        } else {
+            d.since = Some(revision);
+        }
+        d.known.clear();
+        w.query::<&Joint3D>()
+            .for_each_entity(|e, j| d.known.push((e, *j)));
+        d.retry = carried.edited;
+        d.retry_targets = carried.targeted;
+        b.reserve(d.slots.len().max(d.adjacent.len()));
+    }
+    /// What `edited` collects, kept where a child's pose is refused: the step
+    /// refuses the same edit, and its repair owes every row collected.
+    fn owe(&mut self, w: &World, owed: &mut Owed) {
+        let (d, b, _) = &mut self.state;
+        let since = d.since.or(b.retry_since);
+        let accepted = || w.resource::<SolverDiagnostics>().accepted_settings;
+        owed.fresh = since.is_none() && accepted().is_some();
+        owed.edited.clear();
+        owed.targeted.clear();
+        let Some(since) = since else {
+            return;
+        };
+        // Nothing carried and nothing marked since the accepted step owes
+        // nothing, as `edited` would find.
+        let slots = w.resource::<Limits>().max_entity_slots as usize;
+        let idle = d.retry.is_empty() && d.retry_targets.is_empty() && d.adjacent.len() <= slots;
+        if idle && since == engine::marks(w, &self.key).revision() {
+            return;
+        }
+        let (edited, targeted) = (&mut owed.edited, &mut owed.targeted);
+        let (mut now, mut walk) = (Vec::new(), Vec::new());
+        let (joints, _) = d.edited(w, &self.key, since, edited, targeted, &mut now, &mut walk);
+        if joints {
+            d.known = now;
+        }
+        d.retry.clone_from(edited);
+        d.retry_targets.clone_from(targeted);
+    }
+}
 fn attempt(
     w: &mut World,
     (d, b, scratch): &mut Workspace,
 ) -> Result<Option<StepReport>, StepError> {
+    let engine_key = w.capability::<Physics3D>().key;
+    admit(w)?;
     let c = *w.resource::<PhysicsConfig>();
     let l = *w.resource::<Limits>();
-    c.validate(&l)?;
-    let g = check_vec3(vec3(w.resource::<Gravity3D>().acceleration))?;
+    let g = vec3(w.resource::<Gravity3D>().acceleration);
     let h = c.dt / c.substeps as f32;
     let cold = *w.resource::<RebuildState>();
     let previous = w.resource::<SolverDiagnostics>().accepted_settings;
@@ -122,7 +207,7 @@ fn attempt(
     if let Some(since) = b.retry_since.take() {
         // Rebuild the index, then replay edits since the last accepted revision.
         let pending = std::mem::take(&mut d.retry);
-        let rebuilt = d.refresh(w, &mut b.frontier).and_then(|()| {
+        let rebuilt = d.refresh(w, &engine_key, &mut b.frontier).and_then(|()| {
             b.frontier
                 .iter()
                 .try_for_each(|&i| d.update_bound(i, false))
@@ -132,7 +217,7 @@ fn attempt(
         d.since = Some(since);
     }
     let fresh = d.since.is_none();
-    d.refresh(w, &mut b.frontier)?;
+    d.refresh(w, &engine_key, &mut b.frontier)?;
     if wake {
         for p in d.slots.iter_mut().flatten() {
             p.body.wake = true;
@@ -152,10 +237,10 @@ fn attempt(
         b.invalidate();
         b.epoch = 1;
     }
-    let n = d.slots.len().max(d.adjacent.len());
-    b.awake.resize(n, 0);
-    b.visiting.resize(n, 0);
-    b.slot.resize(n, 0);
+    let stamped = b.reserve(d.slots.len().max(d.adjacent.len()));
+    scratch
+        .gather_work
+        .bump(|work| work.stamped_slots += stamped as u64);
     b.tested.clear();
     b.required.clone_from(&d.movers);
     if !fresh || wake {
@@ -171,7 +256,11 @@ fn attempt(
         });
     }
     for &i in &b.required {
-        b.awake[i as usize] = b.epoch;
+        // A target-only write that prescribes no motion wakes nothing.
+        let held = d.get(i).is_some_and(|p| !p.body.wake && d.held(&p.body));
+        if !held {
+            b.awake[i as usize] = b.epoch;
+        }
     }
     b.frontier.extend_from_slice(&d.movers);
     scratch.clear();
@@ -392,7 +481,26 @@ fn attempt(
             scratch.observations.push((pair, touch));
         }
     }
-    for &(e, j) in &d.joints {
+    // A fresh rebuild or new settings read every joint; otherwise those incident
+    // to a stamped body, which every edited joint and removed endpoint is.
+    b.joints.clear();
+    if fresh || wake {
+        b.joints.extend(0..d.joints.len());
+    } else {
+        for &i in b.required.iter().filter(|&&i| marked(&b.awake, i)) {
+            for k in d.incident(i).filter(|k| k.low_subshape == u32::MAX - 1) {
+                let at = d
+                    .joints
+                    .binary_search_by_key(&k.high_subshape, |(e, _)| e.index);
+                b.joints.extend(at.ok());
+            }
+        }
+        sort_unique(&mut b.joints);
+    }
+    let visits = b.joints.len() as u64;
+    scratch.gather_work.bump(|work| work.joint_visits += visits);
+    for &at in &b.joints {
+        let (e, j) = d.joints[at];
         let [a, z] = j.endpoints;
         let pair = Pair::new(a, z)?;
         if !j

@@ -852,6 +852,7 @@ dependencies = [
  "exact-game-core",
  "exact-game-data",
  "exact-game-math",
+ "exact-game-physics-kinematic",
  "exact-game-spatial",
 ]
 

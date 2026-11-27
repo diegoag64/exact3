@@ -10,6 +10,7 @@ struct Owner(EngineKey);
 fn make(key: EngineKey) -> Box<dyn Capability> {
     Box::new(Owner(key))
 }
+fn boundary(_: &mut dyn Capability, _: &World) {}
 impl Capability for Owner {
     fn name(&self) -> &'static str {
         "physics-test"
@@ -40,9 +41,13 @@ impl<const D: u8> Game for Scene<D> {
     type Args = ();
     fn registration() -> Registration {
         match D {
-            2 => register_2d(Registration::new(), make),
-            3 => register_3d(Registration::new(), make),
-            _ => register_3d(register_2d(Registration::new(), make), make),
+            2 => register_2d(Registration::new(), make, boundary),
+            3 => register_3d(Registration::new(), make, boundary),
+            _ => register_3d(
+                register_2d(Registration::new(), make, boundary),
+                make,
+                boundary,
+            ),
         }
     }
 

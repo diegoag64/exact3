@@ -376,19 +376,3 @@ impl SolverScratch {
 #[cfg(test)]
 #[path = "../tests/unit/relax.rs"]
 mod relaxation_tests;
-
-#[cfg(all(test, debug_assertions))]
-#[test]
-fn seeded_duplicate_gather_counts_both_gathers_after_one_body_is_dropped() {
-    let mut scratch = SolverScratch::default();
-    let body = Body::default();
-    scratch.gather(&body);
-    scratch.gather(&body);
-    scratch.bodies.pop();
-    assert_eq!(scratch.bodies.len(), 1);
-    assert_eq!(
-        scratch.gather_work.take().active_gathers,
-        2,
-        "each gather counts even when the body is dropped"
-    );
-}

@@ -182,6 +182,7 @@ impl Sim {
         self.scopes.stale = true;
         // A state is taken between ticks, when every world pose is its transform.
         self.world.posed = self.world.store.revision();
+        self.world.boundary();
         // What follows a `Drop` that panics here is leaked, not dropped: each of
         // these is released on its own, and none during another's unwinding.
         let (resources, args) = (ManuallyDrop::new(resources), ManuallyDrop::new(args));

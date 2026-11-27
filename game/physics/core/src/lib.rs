@@ -9,6 +9,7 @@ mod admission;
 #[doc(hidden)]
 pub mod boundary;
 pub mod math;
+mod owed;
 mod registration;
 mod state;
 mod types;
@@ -17,6 +18,7 @@ pub use admission::*;
 pub use exact_game_collide::{Contact, Contacts, Phase};
 pub use exact_game_core::Registration;
 pub use math::*;
+pub use owed::{initialised, Owed, Tier};
 pub use registration::{register_2d, register_3d};
 pub use state::*;
 pub use types::*;
@@ -25,6 +27,10 @@ pub use types::*;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Work {
     pub active_gathers: u64,
+    /// Stamp and slot buffer entries a step initialised.
+    pub stamped_slots: u64,
+    /// Joints a step's joint walk visited.
+    pub joint_visits: u64,
     pub constraint_rows: u64,
     pub written_rows: u64,
     pub published_events: u64,

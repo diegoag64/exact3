@@ -99,3 +99,19 @@ fn scalar_contact_update_cancels_velocity_and_bias_before_the_seed() {
     row.solve::<false>(&mut bodies, config, h);
     assert_eq!(row.j.x, 2f32.powi(-27), "(v_n + bias) is formed first");
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_duplicate_gather_counts_both_gathers_after_one_body_is_dropped() {
+    let mut scratch = SolverScratch::default();
+    let body = Body::default();
+    scratch.gather(&body);
+    scratch.gather(&body);
+    scratch.bodies.pop();
+    assert_eq!(scratch.bodies.len(), 1);
+    assert_eq!(
+        scratch.gather_work.take().active_gathers,
+        2,
+        "each gather counts even when the body is dropped"
+    );
+}

@@ -19,6 +19,9 @@ pub struct Physics3D {
     key: EngineKey,
     state: Workspace,
     last: StepReport,
+    owed: Owed,
+    reopened: bool,
+    initialised: bool,
 }
 impl Physics3D {
     /// Work counters for the most recent accepted step on this branch.
@@ -28,22 +31,22 @@ impl Physics3D {
 }
 pub fn register(reg: Registration) -> Registration {
     let reg = exact_game_collide::register::<Grid>(reg.list(list()));
-    register_3d(reg, |key| {
-        Box::new(Physics3D {
-            key,
-            last: StepReport::default(),
-            state: Default::default(),
-        })
-    })
+    register_3d(
+        reg,
+        |key| {
+            Box::new(Physics3D {
+                key,
+                last: StepReport::default(),
+                state: Default::default(),
+                owed: Owed::default(),
+                reopened: false,
+                initialised: false,
+            })
+        },
+        Physics3D::boundary,
+    )
 }
-impl engine::DerivedCapability for Physics3D {
-    const NAME: &'static str = "physics-3d";
-    fn invalidate(&mut self) {
-        self.state.0 = Derived::default();
-        self.state.1.invalidate();
-        self.last = StepReport::default();
-    }
-}
+tier_capability!(Physics3D);
 /// Install the initial saved boundary in game setup. Games using shape references supply Shapes3D.
 pub fn initialize(w: &mut World, limits: Option<Limits>) {
     w.insert_resource(Shapes3D::seal(Vec::new(), Vec::new()).expect("empty shape table"));
@@ -92,6 +95,8 @@ mod ccd;
 mod commit;
 mod geometry;
 mod solver;
+mod spatial_math;
+pub use spatial_math::*;
 mod step;
 use body::*;
 use broadphase::*;
@@ -117,8 +122,14 @@ fn valid(condition: bool, reason: &'static str) -> Result<(), StepError> {
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/expand.rs"]
+mod expand_tests;
+#[cfg(test)]
 #[path = "../tests/unit/fallback.rs"]
 mod fallback_tests;
 #[cfg(test)]
 #[path = "../tests/unit/saved_rows.rs"]
 mod saved_row_tests;
+#[cfg(test)]
+#[path = "../tests/unit/sequences.rs"]
+mod sequence_tests;

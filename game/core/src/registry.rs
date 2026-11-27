@@ -498,7 +498,10 @@ pub struct Registration {
     #[cfg(debug_assertions)]
     pub(crate) worlds: std::cell::RefCell<Option<std::rc::Rc<std::cell::Cell<u64>>>>,
     /// Each capability's maker, and the list it registered.
-    pub(crate) capabilities: Vec<(Option<ListId>, Make)>,
+    pub(crate) capabilities: Vec<(Option<ListId>, Make, Option<Boundary>)>,
+    /// What runs the boundary hooks: set only with the first hook, so a game
+    /// that registers none links none of it.
+    pub(crate) boundary: Option<fn(&mut crate::World)>,
     #[cfg(debug_assertions)]
     pub(crate) deadline_fault: Option<crate::DeadlineFault>,
     /// Seeded: every paged map is one record whatever its key and value.
@@ -508,6 +511,12 @@ pub struct Registration {
 
 /// Makes a capability, given the key it keeps.
 type Make = fn(EngineKey) -> Box<dyn Capability>;
+
+/// Brings a capability's own state up to the world at a boundary
+/// ([`Registration::capability_with_boundary`]). It is handed its capability, as
+/// made by that registration's maker, and the world, which it reads and cannot
+/// write; while it runs the world holds no capability.
+pub type Boundary = fn(&mut dyn Capability, &crate::World);
 
 impl Default for Registration {
     fn default() -> Self {
@@ -524,6 +533,7 @@ impl Registration {
             hz: 60,
             page_rows: 512,
             capabilities: Vec::new(),
+            boundary: None,
             pause: None,
             content: Vec::new(),
             paged: Vec::new(),
@@ -595,8 +605,28 @@ impl Registration {
     /// other.
     pub fn capability(mut self, list: Option<&'static List>, make: Make) -> Self {
         self.lists.extend(list);
-        self.capabilities.push((list.map(|l| l.id), make));
+        self.capabilities.push((list.map(|l| l.id), make, None));
         self
+    }
+
+    /// Registers a capability as [`Registration::capability`] does, with a hook
+    /// the core calls at every boundary a save, a checkpoint or a fork can
+    /// observe: after setup, after each tick and each [`crate::Sim::edit`], and
+    /// after a load, a restore and a fork (a checkpoint opened). A capability
+    /// whose next step owes what marks show, which a load does not keep, uses it
+    /// to bring into its own saved state what it has not yet consumed; the hook
+    /// writes nothing in the world, so registering one changes no save and no
+    /// hash of a world whose capability saves nothing.
+    pub fn capability_with_boundary(
+        self,
+        list: Option<&'static List>,
+        make: Make,
+        boundary: Boundary,
+    ) -> Self {
+        let mut registration = self.capability(list, make);
+        registration.capabilities.last_mut().unwrap().2 = Some(boundary);
+        registration.boundary = Some(crate::World::boundaries);
+        registration
     }
 
     /// Names one boolean field of `Args` as its pause (LLP 1183.000 F8).
@@ -841,7 +871,7 @@ impl Schema {
         // A capability is made here once, to be asked its name.
         let mut named = Vec::new();
         let mut owners = Vec::new();
-        for &(list, make) in &registration.capabilities {
+        for &(list, make, _) in &registration.capabilities {
             let name = make(EngineKey::of(list)).name();
             if let Some(first) = named.iter().position(|other| *other == name) {
                 return Err(SimError::DuplicateCapability {

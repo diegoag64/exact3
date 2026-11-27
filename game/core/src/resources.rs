@@ -144,6 +144,25 @@ impl Resources {
         }))
     }
 
+    /// As [`Resources::get`], or `None` where the resource is not set.
+    #[track_caller]
+    pub fn try_get<R: Resource>(&self) -> Option<Res<'_, R>> {
+        let slot = self.slot::<R>();
+        let value = slot.value.try_borrow().unwrap_or_else(|_| {
+            panic!(
+                "the resource `{}` is being written, so it cannot be read",
+                type_name::<R>()
+            )
+        });
+        let value = CellRef::filter_map(value, |value| value.as_ref()).ok()?;
+        Some(Res(CellRef::map(value, |value| {
+            value
+                .as_any()
+                .downcast_ref()
+                .expect("a slot holds its list's resource")
+        })))
+    }
+
     #[track_caller]
     pub fn get_mut<'w, R: Resource>(&'w self, store: &'w Store) -> ResMut<'w, R> {
         assert!(!store.frozen(), "the resource `{}` cannot be written here: the world is read-only in `present` and `view`; change saved state in `tick`", type_name::<R>());

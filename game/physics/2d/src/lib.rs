@@ -19,6 +19,9 @@ pub struct Physics2D {
     key: EngineKey,
     state: Workspace,
     last: StepReport,
+    owed: Owed,
+    reopened: bool,
+    initialised: bool,
 }
 impl Physics2D {
     /// The report for the most recent accepted step on this branch.
@@ -28,22 +31,22 @@ impl Physics2D {
 }
 pub fn register(reg: Registration) -> Registration {
     let reg = exact_game_collide::register::<Grid>(reg.list(list()));
-    register_2d(reg, |key| {
-        Box::new(Physics2D {
-            key,
-            state: Default::default(),
-            last: StepReport::default(),
-        })
-    })
+    register_2d(
+        reg,
+        |key| {
+            Box::new(Physics2D {
+                key,
+                state: Default::default(),
+                last: StepReport::default(),
+                owed: Owed::default(),
+                reopened: false,
+                initialised: false,
+            })
+        },
+        Physics2D::boundary,
+    )
 }
-impl engine::DerivedCapability for Physics2D {
-    const NAME: &'static str = "physics-2d";
-    fn invalidate(&mut self) {
-        self.state.0 = Derived::default();
-        self.state.1.invalidate();
-        self.last = StepReport::default();
-    }
-}
+tier_capability!(Physics2D);
 /// Install the initial saved boundary in game setup. Games using shape references supply Shapes2D.
 pub fn initialize(w: &mut World, limits: Option<Limits>) {
     w.insert_resource(limits.unwrap_or_default());
@@ -115,3 +118,6 @@ fn unrotate(r: V, v: V) -> V {
 fn valid(condition: bool, reason: &'static str) -> Result<(), StepError> {
     condition.then_some(()).ok_or(StepError::Invalid(reason))
 }
+#[cfg(test)]
+#[path = "../tests/unit/sequences.rs"]
+mod sequence_tests;
