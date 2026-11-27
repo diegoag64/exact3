@@ -2248,6 +2248,7 @@ ceiling = 850
 grow = [
   [11, "Drive the second authored mutation slot and compile its seeded fixture through the same boundary."],
   [43, "Drive session activity on the interim boundary, and compare the selected receiver with the direct clock boundary."],
+  [15, "Drive a press as the subject's press mode says (posted, or settled at the barrier against a synchronous witness) and advance one revision per settled turn that changes a rendered slot, so the shared laws replay press schedules."],
 ]
 
 [[piece]]

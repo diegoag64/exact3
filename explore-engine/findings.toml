@@ -73,7 +73,7 @@ deliver 1 0 value 1
 name = "retired-sender-leaves-root-call"
 class = "boundary-gap"
 reason = "The authored visibility action removes the invoking child. The engine's mutation remains root-owned, while the model fixture attaches it to the child."
-fixtures = [1]
+fixtures = [1, 2]
 law = "RetiredOwner"
 schedule = '''
 retire 3
@@ -101,13 +101,49 @@ deliver 2 0 value -1
 name = "inactive-sender-leaves-root-call"
 class = "boundary-gap"
 reason = "The authored visibility action removes the invoking child. The engine's mutation remains root-owned, while the model fixture attaches it to the child."
-fixtures = [1]
+fixtures = [1, 2, 3]
 law = "RetiredOwner"
 schedule = '''
 life 3 Inactive
 deliver 1 0 value 1
 '''
 control = '''
+deliver 1 0 value 1
+'''
+
+[[contract]]
+name = "retired-sender-leaves-pressed-root-call"
+class = "boundary-gap"
+reason = "The fixture's setup issues no call, so the press comes first. The authored visibility action removes the invoking child. The engine's mutation remains root-owned, while the model fixture attaches it to the child."
+fixtures = [7]
+law = "RetiredOwner"
+schedule = '''
+call post 3 0
+drain
+retire 3
+deliver 1 0 value 1
+'''
+control = '''
+call post 3 0
+drain
+deliver 1 0 value 1
+'''
+
+[[contract]]
+name = "inactive-sender-leaves-pressed-root-call"
+class = "boundary-gap"
+reason = "The fixture's setup issues no call, so the press comes first. The authored visibility action removes the invoking child. The engine's mutation remains root-owned, while the model fixture attaches it to the child."
+fixtures = [7]
+law = "RetiredOwner"
+schedule = '''
+call post 3 0
+drain
+life 3 Inactive
+deliver 1 0 value 1
+'''
+control = '''
+call post 3 0
+drain
 deliver 1 0 value 1
 '''
 

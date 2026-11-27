@@ -2,6 +2,8 @@
 #[allow(dead_code)]
 #[path = "support/findings.rs"]
 mod records;
+#[path = "support/scan.rs"]
+mod scan;
 #[allow(dead_code)]
 #[path = "search/support.rs"]
 mod support;
@@ -9,13 +11,14 @@ mod support;
 use exact_explore_engine::Harness;
 use exact_explore_runner::Prepared;
 use exact_model::{
-    Answer, Call, Command, Completion, Life, OwnerKind, SyncCall, fixtures::Fixture,
+    Answer, Call, Command, Completion, DoorSubject, Life, OwnerKind, SyncCall, Verdict,
+    fixtures::Fixture,
 };
 use records::Finding;
+use scan::{Tests, scan, tests};
 use std::collections::{BTreeMap, BTreeSet};
-use std::{fs, path::Path, time::Instant};
+use std::{fs, time::Instant};
 use support::{Corpus, Outcome};
-use syn::{Attribute, Item, Meta};
 
 /// One arm per family: the pattern that classifies a command, the family's
 /// name and one command of it. `family` and `alphabet` are both made from the
@@ -124,8 +127,9 @@ struct Tally {
     refused: usize,
     /// Schedules whose last step is of the family and was driven at the boundary.
     driven: usize,
-    /// Schedules whose last step is of the family and supplied only the witness.
-    witness: BTreeMap<&'static str, usize>,
+    /// Schedules whose last step is of the family and supplied only the
+    /// witness, by the adapter's reason and fixture.
+    witness: BTreeMap<(&'static str, u16), usize>,
     /// Steps of the family the adapter took, at any position of a schedule.
     taken: usize,
     /// Law failures at a step of the family: law, fixture, schedule to the failing step.
@@ -166,7 +170,7 @@ fn tally(outcomes: &[(Fixture, Outcome)], family: fn(&Command) -> &'static str) 
     for (app, outcome) in outcomes {
         let (commands, taken) = match outcome {
             Outcome::Refused(commands, at, _) => (commands, &commands[..*at]),
-            Outcome::Differs(commands, ..) | Outcome::Matched(commands, _) => {
+            Outcome::Differs(commands, ..) | Outcome::Matched(commands, ..) => {
                 (commands, &commands[..])
             }
         };
@@ -185,24 +189,26 @@ fn tally(outcomes: &[(Fixture, Outcome)], family: fn(&Command) -> &'static str) 
         match outcome {
             Outcome::Refused(_, index, reason) => {
                 let lacks = &mut table.get_mut(family(&commands[*index])).unwrap().lacks;
-                *lacks
-                    .entry((reason.lacks.clone(), *app as u16))
-                    .or_default() += 1;
+                let mut reason = reason.lacks.clone();
+                if model_ends(*app, &commands[..=*index]) {
+                    reason.push_str(ENDED);
+                }
+                *lacks.entry((reason, *app as u16)).or_default() += 1;
             }
             Outcome::Differs(_, law, failing) => {
                 let failure = (law.clone(), *app, failing.clone());
                 let tally = table.get_mut(family(failing.last().unwrap())).unwrap();
                 tally.failed.push(failure);
             }
-            Outcome::Matched(_, edge) => {
+            Outcome::Matched(_, edge, replayed) => {
                 let tally = table.get_mut(family(commands.last().unwrap())).unwrap();
                 match edge {
                     None => tally.driven += 1,
-                    Some(why) => *tally.witness.entry(why).or_default() += 1,
+                    Some(why) => *tally.witness.entry((why, *app as u16)).or_default() += 1,
                 }
                 let exempt = commands
                     .iter()
-                    .filter(|step| records::skips_shared_laws(step));
+                    .filter(|step| !replayed && records::presses(step));
                 for name in exempt.map(family).collect::<BTreeSet<_>>() {
                     let key = (records::UNREPLAYED.to_owned(), *app as u16);
                     *table
@@ -216,6 +222,21 @@ fn tally(outcomes: &[(Fixture, Outcome)], family: fn(&Command) -> &'static str) 
         }
     }
     table
+}
+
+/// A refused step whose model answers Ended is its own case: the host has ended.
+const ENDED: &str = ", where the model answers Ended";
+
+fn model_ends(app: Fixture, steps: &[Command]) -> bool {
+    let (last, prefix) = steps.split_last().unwrap();
+    if !prefix.contains(&Command::End) {
+        return false;
+    }
+    let mut model = app.model();
+    prefix
+        .iter()
+        .for_each(|step| drop(model.step(step.clone())));
+    model.step(last.clone()).verdict == Verdict::Ended
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -259,6 +280,9 @@ struct Row {
     family: &'static str,
     reach: Reach,
     gaps: &'static [Gap],
+    /// The adapter's reasons for a last step of the family that supplied only
+    /// the witness, each with its fixtures (empty covers every fixture).
+    witnesses: &'static [(&'static str, &'static [Fixture])],
     /// Records of `findings.toml` that account for the family's law failures.
     findings: &'static [&'static str],
 }
@@ -273,12 +297,63 @@ const SHARED: &str = "the shared alphabet (exact-explore search) generates no su
 const SCHEDULE: &str = "command supplies only the schedule witness";
 const FIFO: &str = "the fixture's control is a posted input that runs after the presses queued before it; a host input outside the FIFO, or a contract pinning that order";
 const HIDING: &str = "hiding the sender cannot retire or inactivate its root-owned work";
-const HIDING_OPEN: State = Open {
-    smallest: "a contract record for the fixture, pinned by a test that removes its sender and keeps its root replies live, as the records of the contracted fixtures are",
-    door: None,
+/// Not the pinned difference: the fixture's authored `retire` sets
+/// `primary = none`, so hiding the sender cancels the root-owned stream on the
+/// engine's side, where the model refuses the stream's delivery to its gone or
+/// inactive owner. No root reply stays live.
+const STREAM_HIDING: Gap = Gap {
+    lacks: HIDING,
+    fixtures: &[F::Subscription],
+    state: Open {
+        smallest: "a contract that the authored `retire` cancels the root-owned stream where the model retires it with its owner, pinned on both sides by the cancellation the host reports",
+        door: None,
+    },
+};
+/// Not the pinned difference: the model issues durable work from the root, as
+/// the engine does, so with the sender hidden both sides accept its reply. The
+/// adapter's refusal covers every hiding on the fixture, not a difference.
+const DURABLE_HIDING: Gap = Gap {
+    lacks: HIDING,
+    fixtures: &[F::Durable, F::Unrecoverable, F::DurableOrdered],
+    state: Open {
+        smallest: "the adapter drives the hiding control where the sender owns no live work in the witness, and the search compares both sides",
+        door: None,
+    },
+};
+/// Not the pinned schedule: the fixture's setup issues no call, so every hiding
+/// the search measures there has nothing in flight. The records pin the hiding
+/// after a press; the search does not reach that within its bound.
+const IDLE_HIDING: Gap = Gap {
+    lacks: HIDING,
+    fixtures: &[F::RefusedCommit],
+    state: Open {
+        smallest: "the adapter drives the hiding control where the sender owns no live work in the witness, and the search compares both sides",
+        door: None,
+    },
 };
 const QUEUED: &str = "fixture visibility cannot overtake queued presses";
 const RELOAD: &str = "Engine has no code reload preserving state and advancing generation";
+const STREAM: &str = "the completion door has no numbered stream receiver";
+const STREAM_ENDED: &str =
+    "the completion door has no numbered stream receiver, where the model answers Ended";
+const PAUSE: &str = "Engine has no entry to pause one owner";
+const PAUSE_ENDED: &str = "Engine has no entry to pause one owner, where the model answers Ended";
+// The adapter's reasons for a step it takes as the witness only.
+const NO_HOST: &str = "no live engine receiver";
+const NO_CONTROL: &str = "no shown control for that owner";
+const UNCHANGED: &str = "no change to a fixture sender's visibility";
+const NO_SENDER: &str = "no fixture sender";
+const NO_TICKET: &str = "no retained issued capability for this ticket";
+const SETTLED: &str = "issued call has already settled";
+const NO_HELD: &str = "no held work for the authored cancellation";
+const SPENT_ARM: &str = "the arm has already retired";
+const RELOAD_ENDED: &str = "Engine has no code reload preserving state and advancing generation, where the model answers Ended";
+/// A step of an ended host: the model answers Ended and no engine receiver is
+/// live, as after End for the steps the adapter takes as the witness.
+const ENDED_OPEN: State = Open {
+    smallest: "the adapter takes the step as the witness of the ended host, as it takes the steps it can drive after End",
+    door: None,
+};
 const FIFO_OPEN: State = Open {
     smallest: FIFO,
     door: None,
@@ -289,6 +364,22 @@ const ROWS: &[Row] = &[
         family: "Call Posted",
         reach: Built(PRESSES),
         gaps: &[],
+        witnesses: &[
+            (NO_HOST, &[]),
+            (
+                NO_CONTROL,
+                &[
+                    F::Counter,
+                    F::RetiredReply,
+                    F::Overlap,
+                    F::Subscription,
+                    F::Timer,
+                    F::Durable,
+                    F::RefusedCommit,
+                    F::Unrecoverable,
+                ],
+            ),
+        ],
         findings: &[],
     },
     Row {
@@ -297,41 +388,44 @@ const ROWS: &[Row] = &[
         gaps: &[Gap {
             lacks: records::UNREPLAYED,
             fixtures: &[],
-            state: Open {
-                smallest: "a law witness that settles a press at the barrier as the host does, so the shared laws replay press schedules; or a contract pinning each difference the replay finds",
-                door: None,
-            },
+            state: FIFO_OPEN,
         }],
+        witnesses: &[(NO_HOST, &[F::Counter]), (NO_CONTROL, &[F::Counter])],
         findings: &[],
     },
     Row {
         family: "Call Sync Boot",
         reach: Unreached(SHARED),
         gaps: &[],
+        witnesses: &[],
         findings: &[],
     },
     Row {
         family: "Call Sync PlanSwap",
         reach: Unreached(SHARED),
         gaps: &[],
+        witnesses: &[],
         findings: &[],
     },
     Row {
         family: "Call Sync Resize",
         reach: Unreached(SHARED),
         gaps: &[],
+        witnesses: &[],
         findings: &[],
     },
     Row {
         family: "Call Sync Agent",
         reach: Unreached(SHARED),
         gaps: &[],
+        witnesses: &[],
         findings: &[],
     },
     Row {
         family: "Drain",
         reach: Built(PRESSES),
         gaps: &[],
+        witnesses: &[(NO_HOST, &[])],
         findings: &[],
     },
     Row {
@@ -339,7 +433,7 @@ const ROWS: &[Row] = &[
         reach: Built(PRESSES),
         gaps: &[
             Gap {
-                lacks: "the completion door has no numbered stream receiver",
+                lacks: STREAM,
                 fixtures: &[F::Subscription],
                 state: Contracted {
                     records: &["ordered-stream-message"],
@@ -347,10 +441,39 @@ const ROWS: &[Row] = &[
                 },
             },
             Gap {
+                lacks: STREAM_ENDED,
+                fixtures: &[F::Subscription],
+                state: ENDED_OPEN,
+            },
+            Gap {
                 lacks: "fixture timer payload configuration cannot overtake queued presses",
                 fixtures: &[F::Timer],
                 state: FIFO_OPEN,
             },
+        ],
+        witnesses: &[
+            (
+                NO_HOST,
+                &[
+                    F::RetiredReply,
+                    F::MutationRefetch,
+                    F::Overlap,
+                    F::Timer,
+                    F::Durable,
+                    F::Unrecoverable,
+                    F::DurableOrdered,
+                ],
+            ),
+            (
+                NO_TICKET,
+                &[
+                    F::RetiredReply,
+                    F::Overlap,
+                    F::Timer,
+                    F::Durable,
+                    F::Unrecoverable,
+                ],
+            ),
         ],
         findings: &[
             "timer-drop-uses-owner-refusal",
@@ -362,12 +485,14 @@ const ROWS: &[Row] = &[
         family: "ForeignDelivery",
         reach: Built(SEARCH),
         gaps: &[],
+        witnesses: &[(NO_HOST, &[])],
         findings: &[],
     },
     Row {
         family: "Delay",
         reach: Witness(SCHEDULE),
         gaps: &[],
+        witnesses: &[(NO_HOST, &[])],
         findings: &[],
     },
     Row {
@@ -378,6 +503,35 @@ const ROWS: &[Row] = &[
             fixtures: &[],
             state: FIFO_OPEN,
         }],
+        witnesses: &[
+            (
+                SETTLED,
+                &[
+                    F::RetiredReply,
+                    F::MutationRefetch,
+                    F::Overlap,
+                    F::Subscription,
+                    F::Durable,
+                    F::Unrecoverable,
+                    F::DurableOrdered,
+                ],
+            ),
+            (NO_HELD, &[F::Overlap, F::Subscription, F::Timer]),
+            (
+                NO_HOST,
+                &[
+                    F::RetiredReply,
+                    F::MutationRefetch,
+                    F::Overlap,
+                    F::Subscription,
+                    F::Timer,
+                    F::Durable,
+                    F::Unrecoverable,
+                    F::DurableOrdered,
+                ],
+            ),
+            (SPENT_ARM, &[F::Timer]),
+        ],
         findings: &[],
     },
     Row {
@@ -386,25 +540,37 @@ const ROWS: &[Row] = &[
         gaps: &[
             Gap {
                 lacks: HIDING,
-                fixtures: &[F::RetiredReply, F::Overlap],
+                fixtures: &[F::RetiredReply, F::Overlap, F::MutationRefetch],
                 state: Contracted {
-                    records: &[
-                        "retired-sender-leaves-root-call",
-                        "retired-sender-leaves-second-root-call",
-                    ],
+                    records: RETIRED_RECORDS,
                     test: "removing_a_sender_leaves_root_replies_live",
                 },
             },
-            Gap {
-                lacks: HIDING,
-                fixtures: UNCONTRACTED_RETIRE,
-                state: HIDING_OPEN,
-            },
+            STREAM_HIDING,
+            DURABLE_HIDING,
+            IDLE_HIDING,
             Gap {
                 lacks: QUEUED,
                 fixtures: &[],
                 state: FIFO_OPEN,
             },
+        ],
+        witnesses: &[
+            (UNCHANGED, &[F::Counter, F::Timer]),
+            (
+                NO_SENDER,
+                &[
+                    F::Counter,
+                    F::RetiredReply,
+                    F::Overlap,
+                    F::Subscription,
+                    F::Timer,
+                    F::Durable,
+                    F::RefusedCommit,
+                    F::Unrecoverable,
+                ],
+            ),
+            (NO_HOST, &[]),
         ],
         findings: &[],
     },
@@ -412,25 +578,64 @@ const ROWS: &[Row] = &[
         family: "Life Active",
         reach: Built(SEARCH),
         gaps: &[],
+        witnesses: &[
+            (UNCHANGED, &[]),
+            (
+                NO_SENDER,
+                &[
+                    F::Counter,
+                    F::Overlap,
+                    F::Subscription,
+                    F::Timer,
+                    F::RefusedCommit,
+                ],
+            ),
+            (NO_HOST, &[]),
+        ],
         findings: &[],
     },
     Row {
         family: "Life HiddenKept",
         reach: Built(SEARCH),
         gaps: &[],
+        witnesses: &[
+            (UNCHANGED, &[]),
+            (
+                NO_SENDER,
+                &[
+                    F::RetiredReply,
+                    F::Overlap,
+                    F::Subscription,
+                    F::Timer,
+                    F::Durable,
+                    F::Unrecoverable,
+                ],
+            ),
+            (NO_HOST, &[]),
+        ],
         findings: &[],
     },
     Row {
         family: "Life HiddenPaused",
         reach: Refused,
-        gaps: &[Gap {
-            lacks: "Engine has no entry to pause one owner",
-            fixtures: &[],
-            state: Open {
-                smallest: "an engine input that pauses one owner's work while its view stays hidden",
-                door: Some("owner pause (record owner-pause; its decision is outside this lane)"),
+        gaps: &[
+            Gap {
+                lacks: PAUSE,
+                fixtures: &[],
+                state: Open {
+                    smallest: "an engine input that pauses one owner's work while its view stays hidden",
+                    door: Some(
+                        "owner pause (record owner-pause; its decision is outside this lane)",
+                    ),
+                },
             },
-        }],
+            Gap {
+                lacks: PAUSE_ENDED,
+                fixtures: &[],
+                state: ENDED_OPEN,
+            },
+        ],
+        witnesses: &[],
         findings: &[],
     },
     Row {
@@ -439,22 +644,37 @@ const ROWS: &[Row] = &[
         gaps: &[
             Gap {
                 lacks: HIDING,
-                fixtures: &[F::RetiredReply],
+                fixtures: &[F::RetiredReply, F::MutationRefetch, F::Overlap],
                 state: Contracted {
-                    records: &["inactive-sender-leaves-root-call"],
+                    records: &[
+                        "inactive-sender-leaves-root-call",
+                        "inactive-sender-leaves-pressed-root-call",
+                    ],
                     test: "removing_a_sender_leaves_root_replies_live",
                 },
             },
-            Gap {
-                lacks: HIDING,
-                fixtures: UNCONTRACTED_INACTIVE,
-                state: HIDING_OPEN,
-            },
+            STREAM_HIDING,
+            DURABLE_HIDING,
+            IDLE_HIDING,
             Gap {
                 lacks: QUEUED,
                 fixtures: &[],
                 state: FIFO_OPEN,
             },
+        ],
+        witnesses: &[
+            (UNCHANGED, &[F::Counter, F::Timer]),
+            (
+                NO_SENDER,
+                &[
+                    F::Counter,
+                    F::Overlap,
+                    F::Subscription,
+                    F::Timer,
+                    F::RefusedCommit,
+                ],
+            ),
+            (NO_HOST, &[]),
         ],
         findings: &[],
     },
@@ -462,42 +682,49 @@ const ROWS: &[Row] = &[
         family: "Life Retired",
         reach: Unreached(SHARED),
         gaps: &[],
+        witnesses: &[],
         findings: &[],
     },
     Row {
         family: "Create Session",
         reach: Unreached(SHARED),
         gaps: &[],
+        witnesses: &[],
         findings: &[],
     },
     Row {
         family: "Create Visit",
         reach: Witness(SCHEDULE),
         gaps: &[],
+        witnesses: &[(NO_HOST, &[])],
         findings: &[],
     },
     Row {
         family: "Create Component",
         reach: Witness(SCHEDULE),
         gaps: &[],
+        witnesses: &[(NO_HOST, &[])],
         findings: &[],
     },
     Row {
         family: "Create Argument",
         reach: Witness("fixture owner creation is a witness step"),
         gaps: &[],
+        witnesses: &[],
         findings: &[],
     },
     Row {
         family: "Suspend",
         reach: Built("session_suspension_schedule_and_control_agree"),
         gaps: &[],
+        witnesses: &[(NO_HOST, &[])],
         findings: &[],
     },
     Row {
         family: "Resume",
         reach: Built("session_suspension_schedule_and_control_agree"),
         gaps: &[],
+        witnesses: &[(NO_HOST, &[])],
         findings: &[],
     },
     Row {
@@ -511,6 +738,11 @@ const ROWS: &[Row] = &[
                     records: &["armed-timer-reload"],
                     test: "armed_timer_reload_has_no_live_plan_replacement_input",
                 },
+            },
+            Gap {
+                lacks: RELOAD_ENDED,
+                fixtures: &[],
+                state: ENDED_OPEN,
             },
             Gap {
                 lacks: RELOAD,
@@ -531,6 +763,7 @@ const ROWS: &[Row] = &[
                 },
             },
         ],
+        witnesses: &[],
         findings: &[],
     },
     Row {
@@ -544,18 +777,21 @@ const ROWS: &[Row] = &[
                 door: None,
             },
         }],
+        witnesses: &[(NO_HOST, &[])],
         findings: &[],
     },
     Row {
         family: "End",
         reach: Witness("host destruction has no engine entry"),
         gaps: &[],
+        witnesses: &[(NO_HOST, &[])],
         findings: &[],
     },
     Row {
         family: "Restore",
         reach: Built("durable_reload_and_checkpoint_import_pin_the_model_and_boundary"),
         gaps: &[],
+        witnesses: &[(SCHEDULE, &[])],
         findings: &[
             "cold-restore-loses-primary-durable-work",
             "cold-restore-loses-secondary-durable-work",
@@ -572,87 +808,16 @@ const ROWS: &[Row] = &[
                 door: Some("checkpoint import (record durable-checkpoint-import declares the gap)"),
             },
         }],
+        witnesses: &[],
         findings: &[],
     },
 ];
 
-const UNCONTRACTED_RETIRE: &[Fixture] = &[
-    F::MutationRefetch,
-    F::Subscription,
-    F::Durable,
-    F::RefusedCommit,
-    F::Unrecoverable,
-    F::DurableOrdered,
+const RETIRED_RECORDS: &[&str] = &[
+    "retired-sender-leaves-root-call",
+    "retired-sender-leaves-second-root-call",
+    "retired-sender-leaves-pressed-root-call",
 ];
-const UNCONTRACTED_INACTIVE: &[Fixture] = &[
-    F::MutationRefetch,
-    F::Overlap,
-    F::Subscription,
-    F::Durable,
-    F::RefusedCommit,
-    F::Unrecoverable,
-    F::DurableOrdered,
-];
-
-/// Test functions of this package, read from its sources: None for a test the
-/// hourly unit runs, or why it does not.
-type Tests = BTreeMap<String, Option<String>>;
-
-fn tests() -> Tests {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut names = Tests::new();
-    for dir in ["tests", "src"] {
-        for entry in fs::read_dir(root.join(dir)).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|ext| ext == "rs") {
-                let file = syn::parse_file(&fs::read_to_string(&path).unwrap()).unwrap();
-                collect(&file.attrs, &file.items, None, &mut names);
-            }
-        }
-    }
-    names
-}
-
-fn collect(attrs: &[Attribute], items: &[Item], outer: Option<String>, names: &mut Tests) {
-    let outer = outer.or_else(|| unrun(attrs));
-    for item in items {
-        match item {
-            Item::Fn(item) if item.attrs.iter().any(|a| a.path().is_ident("test")) => {
-                let unrun = outer.clone().or_else(|| unrun(&item.attrs));
-                let name = item.sig.ident.to_string();
-                let entry = names.entry(name).or_insert_with(|| unrun.clone());
-                if unrun.is_none() {
-                    *entry = None;
-                }
-            }
-            Item::Mod(item) => {
-                let items = item.content.as_ref().map_or(&[][..], |content| &content.1);
-                collect(&item.attrs, items, outer.clone(), names);
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Why the hourly unit (`cargo test -p exact-explore-engine -- --nocapture`,
-/// without `--include-ignored`) does not run an item with these attributes.
-/// `cfg(test)` holds in a test build; the scanner evaluates no other `cfg`.
-fn unrun(attrs: &[Attribute]) -> Option<String> {
-    attrs.iter().find_map(|attr| match &attr.meta {
-        meta if meta.path().is_ident("ignore") => {
-            Some("is ignored, and the hourly unit runs no ignored test".into())
-        }
-        Meta::List(list) if list.path.is_ident("cfg") && list.tokens.to_string() == "test" => None,
-        Meta::List(list) if list.path.is_ident("cfg") || list.path.is_ident("cfg_attr") => {
-            let path = list.path.get_ident().unwrap();
-            Some(format!(
-                "is under `{path}({})`, which the scanner cannot evaluate",
-                list.tokens
-            ))
-        }
-        _ => None,
-    })
-}
 
 /// Declared differences: the rows of `findings.toml` that pin both sides, and
 /// the fixtures each lists.
@@ -683,7 +848,9 @@ fn refusals(inputs: Inputs) -> Vec<String> {
         if classified != *name {
             errors.push(format!("{name}: its alphabet command is of {classified}"));
         }
-        families.insert(*name);
+        if !families.insert(*name) {
+            errors.push(format!("{name}: two arms of the match name it"));
+        }
     }
     families.extend(inputs.table.keys().copied());
     let named: BTreeMap<_, _> = inputs.rows.iter().map(|row| (row.family, row)).collect();
@@ -716,7 +883,7 @@ fn row_refusals(row: &Row, families: &BTreeSet<&str>, inputs: Inputs) -> Vec<Str
             tally.contain
         )),
         Built(test) => named_tests.push(test),
-        Witness(reason) if !tally.witness.contains_key(reason) => {
+        Witness(reason) if !tally.witness.keys().any(|(why, _)| *why == reason) => {
             errors.push(format!("{name}: the adapter does not state `{reason}`"));
         }
         Refused if tally.taken > 0 => errors.push(format!(
@@ -789,6 +956,18 @@ fn row_refusals(row: &Row, families: &BTreeSet<&str>, inputs: Inputs) -> Vec<Str
             )),
         }
     }
+    for ((reason, app), count) in &tally.witness {
+        let app = Fixture::from_id(*app).unwrap();
+        let stated = matches!(row.reach, Witness(why) if why == *reason);
+        let named = row.witnesses.iter().any(|(why, fixtures)| {
+            why == reason && (fixtures.is_empty() || fixtures.contains(&app))
+        });
+        if !stated && !named {
+            errors.push(format!(
+                "{name}: {count} {app:?} schedules end in a witness step, `{reason}`, not named on the row"
+            ));
+        }
+    }
     for finding in row.findings {
         if !inputs.findings.iter().any(|row| row.name == *finding) {
             errors.push(format!(
@@ -820,18 +999,27 @@ fn print(inputs: Inputs) {
         let t = inputs.table.get(family).unwrap_or(&empty);
         let row = inputs.rows.iter().find(|row| row.family == *family);
         println!(
-            "{family}: contain {}, matched {}, differ {}, not driven {}; steps taken {}; last step driven {}, witness {:?}, failed {}; {:?}",
+            "{family}: contain {}, matched {}, differ {}, not driven {}; steps taken {}; last step driven {}, witness {}, failed {}; {:?}",
             t.contain,
             t.matched,
             t.differs,
             t.refused,
             t.taken,
             t.driven,
-            t.witness,
+            t.witness.values().sum::<usize>(),
             t.failed.len(),
             row.map(|row| row.reach)
         );
-        for (heading, map) in [("cannot take", &t.lacks), ("unreplayed", &t.unreplayed)] {
+        let witness = t
+            .witness
+            .iter()
+            .map(|((why, app), count)| ((why.to_string(), *app), count));
+        let witness: BTreeMap<_, _> = witness.map(|(key, count)| (key, *count)).collect();
+        for (heading, map) in [
+            ("cannot take", &t.lacks),
+            ("unreplayed", &t.unreplayed),
+            ("witness", &witness),
+        ] {
             let mut lacks = BTreeMap::<&str, (usize, Vec<(Fixture, usize)>)>::new();
             for ((reason, app), count) in map {
                 let entry = lacks.entry(reason).or_default();
@@ -960,23 +1148,29 @@ fn seeds(inputs: Inputs, outcomes: &[(Fixture, Outcome)]) {
         vec!["Life HiddenPaused: family without a row".into()],
     );
 
-    // 2. A contracted gap claimed for every fixture, while its records list two.
+    // 2. A contracted gap claimed for every fixture, while its records list four.
     let rows = rows_with("Retire", &|row| {
         let mut gaps = row.gaps.to_vec();
         gaps[0].fixtures = &[];
-        gaps.remove(1);
+        gaps.retain(|gap| gap.lacks != HIDING || matches!(gap.state, Contracted { .. }));
         row.gaps = Box::leak(gaps.into_boxed_slice());
     });
     let mut expected = vec![];
+    let listed = [
+        F::RetiredReply,
+        F::MutationRefetch,
+        F::Overlap,
+        F::RefusedCommit,
+    ];
     for ((lacks, app), count) in &tally_of("Retire").lacks {
         let app = Fixture::from_id(*app).unwrap();
-        if lacks == HIDING && ![F::RetiredReply, F::Overlap].contains(&app) {
+        if lacks == HIDING && !listed.contains(&app) {
             expected.push(format!(
-                "Retire: {count} {app:?} schedules lack `{HIDING}`, CONTRACTED by [\"retired-sender-leaves-root-call\", \"retired-sender-leaves-second-root-call\"], which list [RetiredReply, Overlap]"
+                "Retire: {count} {app:?} schedules lack `{HIDING}`, CONTRACTED by {RETIRED_RECORDS:?}, which list {listed:?}"
             ));
         }
     }
-    assert_eq!(expected.len(), UNCONTRACTED_RETIRE.len());
+    assert_eq!(expected.len(), 4);
     refused(
         Inputs {
             rows: &rows,
@@ -1010,7 +1204,7 @@ fn seeds(inputs: Inputs, outcomes: &[(Fixture, Outcome)]) {
     let setup = F::Timer.setup();
     let reload = [setup.clone(), vec![Command::Reload]].concat();
     let then_drain = [reload.clone(), vec![Command::Drain]].concat();
-    taken.push((F::Timer, Outcome::Matched(then_drain, None)));
+    taken.push((F::Timer, Outcome::Matched(then_drain, None, true)));
     let law = "AcceptedEffects".to_owned();
     taken.push((F::Timer, Outcome::Differs(reload.clone(), law, reload)));
     let all: Vec<_> = outcomes.iter().cloned().chain(taken).collect();
@@ -1048,19 +1242,29 @@ fn seeds(inputs: Inputs, outcomes: &[(Fixture, Outcome)]) {
         expected.collect(),
     );
 
-    // 6. Named tests that the hourly unit does not run: ignored, and under a
-    // `cfg` the scanner cannot evaluate.
+    // 6. Named tests that the hourly unit does not run: ignored, under a `cfg`
+    // the scanner cannot evaluate, and in a file whose declaration is under one.
+    let dir = std::env::temp_dir().join(format!("families-scan-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
     let source = "#[test] #[ignore] fn ignored_probe() {}\n\
-        #[cfg(any())] mod off { #[test] fn unbuilt_probe() {} }";
-    let file = syn::parse_file(source).unwrap();
+        #[cfg(any())] mod off { #[test] fn unbuilt_probe() {} }\n\
+        #[cfg(any())] mod declared;";
+    fs::write(dir.join("lib.rs"), source).unwrap();
+    fs::write(
+        dir.join("declared.rs"),
+        "#[test] fn declared_off_probe() {}",
+    )
+    .unwrap();
     let mut tests = inputs.tests.clone();
-    collect(&file.attrs, &file.items, None, &mut tests);
-    let rows = rows_with("Suspend", &|row| row.reach = Built("ignored_probe"));
-    let mut rows = rows;
-    rows.iter_mut()
-        .find(|row| row.family == "Resume")
-        .unwrap()
-        .reach = Built("unbuilt_probe");
+    scan(&dir.join("lib.rs"), true, None, &mut tests);
+    fs::remove_dir_all(&dir).unwrap();
+    let mut rows = rows_with("Suspend", &|row| row.reach = Built("ignored_probe"));
+    for (family, test) in [("Resume", "unbuilt_probe"), ("Drain", "declared_off_probe")] {
+        rows.iter_mut()
+            .find(|row| row.family == family)
+            .unwrap()
+            .reach = Built(test);
+    }
     let seeded = Inputs {
         rows: &rows,
         tests: &tests,
@@ -1069,10 +1273,74 @@ fn seeds(inputs: Inputs, outcomes: &[(Fixture, Outcome)]) {
     refused(
         seeded,
         vec![
+            "Drain: test `declared_off_probe` is under `cfg(any ())`, which the scanner cannot evaluate"
+                .into(),
             "Suspend: test `ignored_probe` is ignored, and the hourly unit runs no ignored test".into(),
             "Resume: test `unbuilt_probe` is under `cfg(any ())`, which the scanner cannot evaluate"
                 .into(),
         ],
+    );
+
+    // 7. Two arms that share a family name.
+    model_families!(shared_family, shared_alphabet;
+        Command::Drop(ticket) if *ticket > 1 => "Drop", Command::Drop(2););
+    let (table, alphabet) = (tally(outcomes, shared_family), shared_alphabet());
+    let seeded = Inputs {
+        alphabet: &alphabet,
+        family: shared_family,
+        table: &table,
+        ..inputs
+    };
+    refused(seeded, vec!["Drop: two arms of the match name it".into()]);
+
+    // 8. A witness step the row does not name: the Counter sender's unchanged visibility.
+    let unchanged = UNCHANGED;
+    let rows = rows_with("Life HiddenKept", &|row| {
+        let named = row.witnesses.iter().filter(|(why, _)| *why != unchanged);
+        row.witnesses = Box::leak(named.copied().collect::<Vec<_>>().into_boxed_slice());
+    });
+    let expected = tally_of("Life HiddenKept")
+        .witness
+        .iter()
+        .filter(|((why, _), _)| *why == unchanged);
+    let expected: Vec<String> = expected
+        .map(|((_, app), count)| {
+            let app = Fixture::from_id(*app).unwrap();
+            format!("Life HiddenKept: {count} {app:?} schedules end in a witness step, `{unchanged}`, not named on the row")
+        })
+        .collect();
+    assert!(expected.iter().any(|line| line.contains(" Counter ")));
+    refused(
+        Inputs {
+            rows: &rows,
+            ..inputs
+        },
+        expected,
+    );
+
+    // 9. A refused reload of an ended Timer host, without its own state.
+    let ended = RELOAD_ENDED;
+    let rows = rows_with("Reload", &|row| {
+        let gaps = row.gaps.iter().filter(|gap| gap.lacks != RELOAD_ENDED);
+        row.gaps = Box::leak(gaps.copied().collect::<Vec<_>>().into_boxed_slice());
+    });
+    let expected = tally_of("Reload")
+        .lacks
+        .iter()
+        .filter(|((why, _), _)| why == ended);
+    let expected: Vec<String> = expected
+        .map(|((_, app), count)| {
+            let app = Fixture::from_id(*app).unwrap();
+            format!("Reload: {count} {app:?} schedules lack `{ended}`, in no state")
+        })
+        .collect();
+    assert!(expected.iter().any(|line| line.contains(" Timer ")));
+    refused(
+        Inputs {
+            rows: &rows,
+            ..inputs
+        },
+        expected,
     );
 
     // A family the adapter cannot drive, claimed as built.
@@ -1113,4 +1381,15 @@ fn seeds(inputs: Inputs, outcomes: &[(Fixture, Outcome)]) {
             ),
         ],
     );
+}
+
+#[test]
+fn the_ended_reason_extends_the_adapter_reason() {
+    for (ended, reason) in [
+        (RELOAD_ENDED, RELOAD),
+        (STREAM_ENDED, STREAM),
+        (PAUSE_ENDED, PAUSE),
+    ] {
+        assert_eq!(ended, format!("{reason}{ENDED}"));
+    }
 }

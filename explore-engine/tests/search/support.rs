@@ -1,4 +1,4 @@
-use crate::records::checked_subject;
+use crate::records::{checked_subject, replayed};
 use exact_explore::{Exploration, Failure, alphabet};
 use exact_explore_engine::{Harness, Subject};
 use exact_explore_runner::CannotTake;
@@ -20,13 +20,14 @@ pub struct Search {
 
 /// What one candidate schedule did: refused at a step's index, failed a law
 /// (with the schedule up to the failing step), or matched with the adapter's
-/// reason when its last step supplied only the witness.
+/// reason when its last step supplied only the witness, and whether the shared
+/// laws replayed it.
 #[allow(dead_code)] // Read by the family table only.
 #[derive(Clone)]
 pub enum Outcome {
     Refused(Vec<Command>, usize, CannotTake),
     Differs(Vec<Command>, String, Vec<Command>),
-    Matched(Vec<Command>, Option<&'static str>),
+    Matched(Vec<Command>, Option<&'static str>, bool),
 }
 
 pub struct Corpus<'a> {
@@ -66,8 +67,9 @@ impl Corpus<'_> {
             }
             Ok((None, subject)) => {
                 let edge = subject.not_driven();
+                let replayed = replayed(self.harness, &schedule.commands);
                 runs.outcomes
-                    .push(Outcome::Matched(schedule.commands, edge));
+                    .push(Outcome::Matched(schedule.commands, edge, replayed));
                 return Some(subject);
             }
         }

@@ -589,3 +589,30 @@ component App
     let refused = build("wss").unwrap_err();
     assert!(format!("{refused:?}").contains("the URL's scheme is `https` or `http`, not `wss`"));
 }
+
+#[test]
+fn a_law_failure_before_a_refused_step_is_kept() {
+    let row = findings()
+        .into_iter()
+        .find(|row| row.name == "cold-restore-loses-primary-durable-work")
+        .unwrap();
+    let app = Fixture::Durable;
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let failing = row.commands(app, &row.schedule);
+    let case = Schedule {
+        scenario: app as u16,
+        seed: 0,
+        commands: [failing.clone(), vec![Command::Reload]].concat(),
+    };
+    let failure = check(&harness, &case).expect("the failure before the refused reload");
+    let failure = failure.expect("the recorded law failure");
+    assert_eq!(format!("{:?}", failure.law), "DurableOnceOrUnknown");
+    assert_eq!(failure.schedule.commands, failing);
+    // A refused step with no failure before it is still the refusal.
+    let refused = Schedule {
+        commands: [app.setup(), vec![Command::Reload]].concat(),
+        ..case
+    };
+    let reason = check(&harness, &refused).unwrap_err();
+    assert!(reason.lacks.contains("code reload"), "{reason:?}");
+}

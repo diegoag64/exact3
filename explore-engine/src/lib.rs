@@ -20,6 +20,7 @@ pub struct Subject<'a, E: Boundary = Shipping> {
     build: fn(&[u8], u64) -> E,
     post_activity: Option<fn(&mut E, exact_engine_api::SessionActivity) -> Verdict>,
     model: Model<Fixture>,
+    press: PressMode,
     observed: Observation,
     host: Option<Host<E>>,
     senders: Vec<OwnerId>,
@@ -51,6 +52,7 @@ impl<'a, E: Boundary> Subject<'a, E> {
             build,
             post_activity,
             model,
+            press: mode,
             observed,
             host: Some(host),
             senders: vec![],
@@ -224,7 +226,8 @@ impl<'a, E: Boundary> Subject<'a, E> {
                 if posted == Verdict::Queued {
                     self.queue.push_back((owner, action, refuse));
                 }
-                if posted != Verdict::Queued || call == Call::Posted {
+                let at_barrier = call != Call::Posted && self.press == PressMode::Synchronous;
+                if posted != Verdict::Queued || !at_barrier {
                     return Ok(posted);
                 }
                 Ok(match host.barrier() {
@@ -370,8 +373,9 @@ impl<'a, E: Boundary> Subject<'a, E> {
             .iter()
             .map(|&(owner, action, _)| (owner, action))
             .collect();
-        observed.revision =
-            self.observed.revision + u64::from(observed.state != self.observed.state);
+        let changed = u64::from(observed.state != self.observed.state);
+        let turns = self.host.as_ref().map_or(0, |host| host.effects.changes);
+        observed.revision = self.observed.revision + turns.max(changed);
         self.observed = observed.clone();
     }
 }

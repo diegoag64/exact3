@@ -26,6 +26,8 @@ pub(crate) struct Effects {
     pub calls: Vec<(String, String, Vec<u8>)>,
     pub writes: BTreeMap<String, Vec<String>>,
     pub deadline: Option<u64>,
+    /// Settled turns whose writes changed a rendered slot: the revisions they advance.
+    pub changes: u64,
 }
 
 pub(crate) struct Host<E: Boundary> {
@@ -221,12 +223,22 @@ impl<E: Boundary> Host<E> {
         let turns = self.engine.turns(self.turn);
         self.turn += turns.len() as u64;
         let mut verdicts = Vec::with_capacity(turns.len());
+        let mut slots = self
+            .content
+            .is_empty()
+            .then(State::new)
+            .unwrap_or_else(|| self.state());
         for turn in turns {
             verdicts.push(turn.verdict);
+            let before = slots.clone();
             for write in turn.writes {
+                if let Some(Ok(key)) = write.slot.strip_prefix('p').map(str::parse) {
+                    slots.insert(key, write.value.parse().expect("integer slot"));
+                }
                 let writes = &mut self.effects.writes;
                 writes.entry(write.slot).or_default().push(write.value);
             }
+            self.effects.changes += u64::from(slots != before);
         }
         if let Some(revision) = self.engine.take_revision().expect("take fixture revision") {
             let header = revision.header;

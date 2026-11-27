@@ -142,15 +142,11 @@ pub fn check(harness: &Harness, schedule: &Schedule) -> Result<Option<Failure>, 
         .map_err(|(_, reason)| reason)
 }
 
-/// What a schedule `skips_shared_laws` exempts lacks, as the family table states it.
+/// What a press schedule the shared laws do not replay lacks, as the family table states it.
 #[allow(dead_code)] // Read by the family table only.
-pub const UNREPLAYED: &str =
-    "a replay of the shared laws: the barrier settles a press that a Posted-mode witness queues";
+pub const UNREPLAYED: &str = "a replay of the shared laws: a posted-press host cannot take a refusal, cancellation or hiding behind the press it queued";
 
-/// The shared laws are not replayed on a schedule holding a press: the barrier
-/// settles a press that a Posted-mode witness queues. The host barrier is
-/// checked directly against sequential drains.
-pub fn skips_shared_laws(command: &Command) -> bool {
+pub fn presses(command: &Command) -> bool {
     matches!(
         command,
         Command::Call {
@@ -160,19 +156,33 @@ pub fn skips_shared_laws(command: &Command) -> bool {
     )
 }
 
-/// A refusal carries the index of the step the adapter could not take.
+/// The shared laws also run a press schedule under a posted-press host, where
+/// the press queues. They replay it when that host takes every step.
+pub fn replayed(harness: &Harness, commands: &[Command]) -> bool {
+    let mut posted = harness.subject(PressMode::Posted);
+    !commands.iter().any(presses)
+        || commands
+            .iter()
+            .all(|command| posted.try_step(command.clone()).is_ok())
+}
+
+/// A refusal carries the index of the step the adapter could not take; a law
+/// failure before that step is the outcome instead.
 #[allow(dead_code)]
 pub fn checked_subject<'a>(
     harness: &'a Harness,
     schedule: &Schedule,
 ) -> Result<(Option<Failure>, Subject<'a>), (usize, CannotTake)> {
-    let mut subject = harness.subject(PressMode::Posted);
+    let mut subject = harness.subject(PressMode::Synchronous);
     let mut failure = None;
     for (index, command) in schedule.commands.iter().enumerate() {
         let before = subject.observe();
-        subject
-            .try_step(command.clone())
-            .map_err(|reason| (index, reason))?;
+        if let Err(reason) = subject.try_step(command.clone()) {
+            return match failure {
+                Some(failure) => Ok((Some(failure), subject)),
+                None => Err((index, reason)),
+            };
+        }
         if failure.is_none()
             && let Some(detail) = subject.problems().first()
         {
@@ -193,7 +203,7 @@ pub fn checked_subject<'a>(
             });
         }
     }
-    if failure.is_none() && !schedule.commands.iter().any(skips_shared_laws) {
+    if failure.is_none() && replayed(harness, &schedule.commands) {
         failure = replay(&|mode| Laws(harness.subject(mode), vec![]), schedule);
     }
     Ok((failure, subject))

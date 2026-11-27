@@ -155,7 +155,7 @@ fn fixture_controls_take_the_representable_families() {
     let app = Fixture::Counter;
     let prepared = Prepared::compile(app).unwrap();
     let harness = Harness::new(&prepared).unwrap();
-    let mut subject = harness.subject(PressMode::Posted);
+    let mut subject = harness.subject(PressMode::Synchronous);
     for command in app.setup() {
         subject.try_step(command).unwrap();
     }

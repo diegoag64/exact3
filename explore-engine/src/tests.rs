@@ -174,6 +174,7 @@ fn check_child_lifetime(
             }
             Command::Deliver { ticket, completion } => {
                 assert_eq!(expected.verdict, model_verdict);
+                let before = engine.observe().state[&0];
                 let actual = engine.try_step(command.clone()).unwrap();
                 assert_eq!(engine.not_driven(), None);
                 if actual.verdict != Verdict::Accepted {
@@ -186,31 +187,33 @@ fn check_child_lifetime(
                     panic!("child-lifetime schedule returns a value");
                 };
                 let host = engine.host.as_ref().unwrap();
-                assert_eq!(
-                    expected.observation.state[&0],
-                    if model_verdict == Verdict::Accepted {
-                        value
-                    } else {
-                        0
-                    }
-                );
-                assert_eq!(actual.observation.state[&0], value);
+                let applied = model_verdict == Verdict::Accepted;
+                let kept = expected.observation.state[&0];
+                assert_eq!(kept, before + if applied { value } else { 0 });
+                assert_eq!(actual.observation.state[&0], before + value);
                 let slot = match (app, ticket) {
-                    (Fixture::RetiredReply, 1) => "primary",
                     (Fixture::RetiredReply, 2) => "again",
                     (Fixture::Overlap, 2) => "secondary",
+                    (_, 1) => "primary",
                     _ => panic!("unexpected child-lifetime reply"),
                 };
                 assert_eq!(
                     host.effects.writes,
                     BTreeMap::from([
-                        ("p0".into(), vec![value.to_string()]),
+                        ("p0".into(), vec![(before + value).to_string()]),
                         (slot.into(), vec![format!("[{value},0,false,false]")]),
                     ])
                 );
+                // The applied primary reply's handler issues the root's refetch;
+                // a refused reply on the model's side issues none.
+                let refetch = usize::from(app == Fixture::MutationRefetch);
+                let issued = |response: &Response| response.records.last().unwrap().released.len();
+                assert_eq!(issued(&actual), refetch);
+                assert_eq!(issued(&expected), if applied { refetch } else { 0 });
                 assert_eq!(host.controls.contains_key("Ask"), visible);
                 println!(
-                    "{app:?} {command:?}: model {model_verdict:?}, root wrote {value}, child shown {visible}"
+                    "{app:?} {command:?}: model {model_verdict:?}, root wrote {}, child shown {visible}",
+                    before + value
                 );
             }
             _ => {
@@ -234,42 +237,47 @@ fn check_child_lifetime(
 #[test]
 fn removing_a_sender_leaves_root_replies_live() {
     let findings: toml::Value = include_str!("../findings.toml").parse().unwrap();
-    let mut checked = 0;
+    let mut pinned = vec![];
     for row in findings["contract"].as_array().unwrap() {
         let name = row["name"].as_str().unwrap();
         let model_refusal = match name {
-            "inactive-sender-leaves-root-call" => Verdict::OwnerInactive,
             "reactivated-sender-keeps-old-root-call" => Verdict::Cancelled,
+            name if name.starts_with("inactive-sender-") => Verdict::OwnerInactive,
             name if name.starts_with("retired-sender-") => Verdict::OwnerGone,
             _ => continue,
         };
-        let [app] = row["fixtures"].as_array().unwrap().as_slice() else {
-            panic!("{name} must name one fixture");
-        };
-        let app = Fixture::from_id(app.as_integer().unwrap() as u16).unwrap();
-        let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
-        let tail = row["schedule"].as_str().unwrap();
-        check_child_lifetime(&harness, app, tail, model_refusal, true, false)
-            .unwrap_or_else(|reason| panic!("{name}: {reason}"));
-        let control = row["control"].as_str().unwrap();
-        check_child_lifetime(&harness, app, control, Verdict::Accepted, true, false)
-            .unwrap_or_else(|reason| panic!("{name} control: {reason}"));
-        if name == "retired-sender-leaves-root-call" {
-            let skipped = check_child_lifetime(&harness, app, tail, model_refusal, false, false);
-            assert_eq!(
-                skipped.unwrap_err(),
-                "Retire(3): published Ask visibility must be false"
-            );
-            let cancelled = check_child_lifetime(&harness, app, tail, model_refusal, true, true);
-            assert!(
-                cancelled
-                    .unwrap_err()
-                    .ends_with("root reply returned Cancelled")
-            );
+        for app in row["fixtures"].as_array().unwrap() {
+            let app = Fixture::from_id(app.as_integer().unwrap() as u16).unwrap();
+            let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+            let tail = row["schedule"].as_str().unwrap();
+            check_child_lifetime(&harness, app, tail, model_refusal, true, false)
+                .unwrap_or_else(|reason| panic!("{name} {app:?}: {reason}"));
+            let control = row["control"].as_str().unwrap();
+            check_child_lifetime(&harness, app, control, Verdict::Accepted, true, false)
+                .unwrap_or_else(|reason| panic!("{name} {app:?} control: {reason}"));
+            // Seeds on each fixture whose hidden reply is the primary call: a
+            // hiding the engine never receives, and a hiding that cancels it.
+            if name.ends_with("sender-leaves-root-call") || name.ends_with("pressed-root-call") {
+                let skipped =
+                    check_child_lifetime(&harness, app, tail, model_refusal, false, false);
+                assert!(
+                    skipped
+                        .unwrap_err()
+                        .ends_with("published Ask visibility must be false")
+                );
+                let cancelled =
+                    check_child_lifetime(&harness, app, tail, model_refusal, true, true);
+                assert!(
+                    cancelled
+                        .unwrap_err()
+                        .ends_with("root reply returned Cancelled")
+                );
+            }
+            pinned.push((name, app));
         }
-        checked += 1;
     }
-    assert_eq!(checked, 6);
+    println!("pinned {pinned:?}");
+    assert_eq!(pinned.len(), 11);
 }
 
 fn one_mutation_slot(prepared: &Prepared, app: Fixture) -> Harness {
@@ -460,6 +468,50 @@ fn replay_rejects_inert_and_always_accepting_engines() {
     assert!(refused.into_iter().all(|count| count >= 100));
 }
 
+/// The shared laws replay a synchronous press against a synchronous-press
+/// witness, and a press posted under a posted-press one. Each schedule is the
+/// shortest that failed its law while the barrier ran under a posted witness.
+#[test]
+fn synchronous_presses_keep_the_shared_laws() {
+    use exact_explore::{Law, replay};
+    let app = Fixture::Counter;
+    let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+    let case = |tail: &str| {
+        let text = format!("exact-schedule 2 {} 0\n{tail}", app as u16);
+        schedule(app, &Schedule::from_text(&text).unwrap().commands)
+    };
+    let barrier = |mode| {
+        let mut subject = harness.subject(mode);
+        subject.press = PressMode::Synchronous;
+        subject
+    };
+    for (tail, law) in [
+        ("call Press 3 0", Law::FreshEvaluation),
+        ("call post 3 0\ncall Press 3 0", Law::SynchronousOrder),
+        ("refuse\ncall Press 3 0", Law::PressEquivalence),
+    ] {
+        let case = case(tail);
+        assert_eq!(replay(&|mode| harness.subject(mode), &case), None, "{tail}");
+        let seeded = replay(&barrier, &case).map(|failure| failure.law);
+        assert_eq!(
+            seeded,
+            Some(law),
+            "{tail}: the barrier under a posted witness"
+        );
+    }
+    // A barrier that settles two turns advances two revisions, as posting both does.
+    let merged = |mode| {
+        let activity =
+            |seed: &mut Seed<MERGED_TURNS>, activity| seed.0.post_session_activity(activity);
+        Subject::open(&harness, mode, Seed::<MERGED_TURNS>::open, Some(activity))
+    };
+    let seeded = replay(&merged, &case("call post 3 0\ncall Press 3 0"));
+    assert_eq!(
+        seeded.map(|failure| failure.law),
+        Some(Law::PressEquivalence)
+    );
+}
+
 const INERT: u8 = 0;
 const ACCEPTS: u8 = 1;
 const WRONG_ARGS: u8 = 2;
@@ -467,6 +519,7 @@ const FOREIGN_ACCEPTED: u8 = 3;
 const WRONG_DEADLINE: u8 = 4;
 const WRONG_WRITES: u8 = 5;
 const MISSING_PUBLICATION: u8 = 6;
+const MERGED_TURNS: u8 = 7;
 
 struct Seed<const KIND: u8>(Shipping, bool);
 
@@ -548,6 +601,11 @@ impl<const KIND: u8> Engine for Seed<KIND> {
             return vec![];
         }
         let mut turns = self.0.turns(from);
+        if KIND == MERGED_TURNS
+            && let Some((_, earlier)) = turns.split_last_mut()
+        {
+            earlier.iter_mut().for_each(|turn| turn.writes.clear());
+        }
         if KIND == WRONG_WRITES {
             for write in turns.iter_mut().flat_map(|turn| &mut turn.writes) {
                 if write.slot == "p0" {
