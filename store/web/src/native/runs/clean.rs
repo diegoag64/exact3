@@ -259,7 +259,7 @@ impl Parts {
     /// length, the larger of its published end and its length on the medium, so a tail a
     /// cut left past the published end is counted (LLP 1172.026.004.002.002 §2.7).
     pub(crate) fn used(&self, f: &super::RunFile) -> u64 {
-        let physical = self.lengths.get(&f.number).copied().unwrap_or(0);
+        let physical = self.lengths.borrow().get(&f.number).copied().unwrap_or(0);
         #[cfg(any(test, feature = "observe"))]
         let physical = match self.seed {
             super::Seed::PublishedTails => 0,

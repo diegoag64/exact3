@@ -408,7 +408,7 @@ impl<H: Host> WebDirectory<H> {
         let finished: Vec<_> = present
             .iter()
             .copied()
-            .filter(|&file| file > 1 && file != live && !state.names(file))
+            .filter(|&n| n > 1 && n != live && !state.names(n) && !space::kept!(files, n))
             .collect();
         let quota = space::Quota::open(&mut files, &self.host, &finished)?;
         // Each run is verified in the list's order against the run listed before it.

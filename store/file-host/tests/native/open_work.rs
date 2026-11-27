@@ -215,3 +215,37 @@ fn open_work_at_four_stores() {
         host.close(h).unwrap();
     }
 }
+
+/// Warm opens of the store at `EXACT_OPEN_STORE`, made there first if absent: 64,000
+/// control rows run out, then a sealing close with 840 KB of records. Prints the median
+/// and the least of 21 opens, each closed before the next.
+#[test]
+#[ignore = "warm opens of one store, a reading"]
+fn warm_open_reading() {
+    let Some(path) = std::env::var_os("EXACT_OPEN_STORE") else {
+        return;
+    };
+    let path = Path::new(&path);
+    let host = NativeDirectory::new(
+        7,
+        Options {
+            freeze_bytes: 1,
+            ..Default::default()
+        },
+    );
+    if !path.exists() {
+        controls(&host, path, 64_000);
+        sealed_with_records(&host, path, 840_000);
+    }
+    let mut times: Vec<u128> = (0..21)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            let h = host.open(path, 1).unwrap();
+            let time = start.elapsed().as_micros();
+            host.close(h).unwrap();
+            time
+        })
+        .collect();
+    times.sort_unstable();
+    println!("warm open: median {} us, least {} us", times[10], times[0]);
+}

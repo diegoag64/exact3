@@ -61,7 +61,7 @@ impl Host for Locked {
     }
 
     fn allowance(&self, files: &Disk) -> Option<u64> {
-        let held = files.held();
+        let held = files.allowance_held();
         Some(
             files
                 .available()

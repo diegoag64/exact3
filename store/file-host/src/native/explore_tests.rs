@@ -154,6 +154,14 @@ pub fn writer_then(
     let rows = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(open)) {
         Ok(Ok(mut h)) => {
             let rows = all_rows(&h).map_err(|e| format!("range refused: {e:?}"));
+            // The first slice checks what no read reaches: each run file's length, and the
+            // headers of spares and emptied files.
+            let slice = std::panic::AssertUnwindSafe(|| h.maintain());
+            let rows = rows.and_then(|rows| match std::panic::catch_unwind(slice) {
+                Ok(Ok(_)) => Ok(rows),
+                Ok(Err(e)) => Err(format!("first slice refused: {e:?}")),
+                Err(_) => Err("panicked".into()),
+            });
             if probe.is_some() {
                 committed = Some(h.commit(&put(&[PROBE], 20), Durability::Strict));
             }

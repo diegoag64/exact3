@@ -2,59 +2,29 @@
 //! another store, and a failed run-file write.
 use super::*;
 
-/// The run files a history leaves, and the reads of run files an open of it makes: a
-/// history of `batches` strict batches into run files sealed at 16 KiB, run out and closed.
-fn open_reads(batches: u32, seed: exact_store_web::native::runs::Seed) -> (usize, usize) {
-    let root = tempfile::tempdir().unwrap();
-    let options = Options {
-        freeze_bytes: 1,
-        slice_bytes: 4096,
-        ..Default::default()
-    };
-    let host = NativeDirectory::new(PARTITION, options)
-        .with_seal(16 << 10)
-        .with_seed(seed);
-    let mut h = host.create(root.path(), 11, 1).unwrap();
-    for b in 0..batches {
-        let ops = (0..16u32).map(|i| {
-            let key = (b * 16 + i).wrapping_mul(2_654_435_761).to_be_bytes();
-            Operation::Put(key.to_vec(), vec![b as u8; 4000])
-        });
-        h.commit(&Batch::new(ops).unwrap(), Durability::Strict)
-            .unwrap();
-        while h.maintain().unwrap() {}
-    }
-    host.close(h).unwrap();
-    let run = |op: &NativeOp| match op {
-        NativeOp::Read(p) => p
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with('r')),
-        _ => false,
-    };
-    let files = files(&Tree::take(root.path()).image())
-        .iter()
-        .filter(|n| file_role(n) == "run")
-        .count();
-    host.events.take();
-    drop(host.open(root.path(), 2).unwrap());
-    (
-        files,
-        host.events.take().iter().filter(|op| run(op)).count(),
-    )
+/// What an open of a store grown to `files` run files does with them, after a close that
+/// left its log empty: the run files named, then the open's length calls, opens and reads
+/// of run files besides the list's pages past the slot.
+fn open_work(files: u64, seed: exact_store_web::native::runs::Seed) -> [u64; 4] {
+    use crate::native::open_work_tests::{opens, pages};
+    let (named, [work, _]) = opens(files, seed, Defect::None);
+    let (run, pages) = (work.by[5], pages(named));
+    [named, run.lengths, run.opens - pages, run.reads - pages]
 }
 
-/// An open reads no run file but its table roots' and its spares' headers and its roots
-/// (LLP 1172.026.004.002.001 §1, item 5, and §5): as many reads at eight times the run
-/// files.
+/// An open asks no run file's length at 6, 11, 19 and 150 run files, and opens and reads
+/// at most the files its six table roots lie in, a header and a root page each, besides
+/// the list's pages (LLP 1172.026.004.002.001 §1, item 5, and §5): the same bound at every
+/// size, whatever files the tables lie in.
 fn open_reads_hold(seed: exact_store_web::native::runs::Seed) -> Result<String, String> {
-    let (small, large) = (open_reads(4, seed), open_reads(192, seed));
-    let reading = format!("run files and an open's reads of them: {small:?} and {large:?}");
-    if large.0 < 8 * small.0 {
-        return Err(format!("{reading}: the history leaves too few run files"));
+    let stores = [6, 11, 19, 150].map(|files| open_work(files, seed));
+    let reading = format!("run files, and an open's lengths, opens and reads of them: {stores:?}");
+    if stores.iter().any(|s| s[1] != 0) {
+        return Err(format!("an open asked a run file's length: {reading}"));
     }
-    match large.1 <= small.1 + 6 {
+    match stores.iter().all(|s| s[2] <= 6 && s[3] <= 12) {
         true => Ok(reading),
-        false => Err(reading),
+        false => Err(format!("an open's work grew with the run files: {reading}")),
     }
 }
 
@@ -69,11 +39,19 @@ fn an_open_reads_as_much_at_eight_times_the_run_files() {
 #[test]
 fn seeded_open_that_checks_every_run_file_is_refused() {
     let seed = exact_store_web::native::runs::Seed::OpenChecksAll;
-    println!("{}", open_reads_hold(seed).unwrap_err());
+    let refusal = open_reads_hold(seed).unwrap_err();
+    assert!(refusal.starts_with("an open's work grew"), "{refusal}");
+    println!("seed: {refusal}");
 }
 
-/// A run file whose header is the twin's: both decoders refuse it, and a writer seeded to
-/// check the header's sum but not the identities it states opens the store.
+#[test]
+fn seeded_open_that_asks_a_run_files_length_is_refused() {
+    let seed = exact_store_web::native::runs::Seed::LengthAtOpen;
+    let refusal = open_reads_hold(seed).unwrap_err();
+    assert!(refusal.starts_with("an open asked"), "{refusal}");
+    println!("seed: {refusal}");
+}
+
 #[test]
 fn seeded_open_that_checks_only_a_run_files_sum_is_refused() {
     let base = bases(&|name| name == "parts").remove(0);
@@ -88,6 +66,43 @@ fn seeded_open_that_checks_only_a_run_files_sum_is_refused() {
     let rows = all_rows(&host.open(root.path(), 100).unwrap()).unwrap();
     let read = super::reader(&m).unwrap_err();
     println!("seed: reader {read}, writer {} rows", rows.len());
+}
+
+/// A value file cut to half, short of its published end: the open asks it nothing and
+/// opens, and the first read of a value in it is refused as an open refused such a file
+/// (LLP 1172.026.004.002.001 §5), never read short. Answers the refusal.
+fn short_file(seed: exact_store_web::native::runs::Seed) -> Result<String, String> {
+    let base = bases(&|name| name == "values").remove(0);
+    let values = |b: &Vec<u8>| b.len() > 2 * UNIT && b[16] == 1;
+    let (name, bytes) = (base.image.iter())
+        .find(|(n, b)| file_role(n) == "run" && values(b))
+        .ok_or("no value file")?;
+    let cut = UNIT + (bytes.len() - UNIT) / 2;
+    let mut m = base.image.clone();
+    m.get_mut(name).unwrap().truncate(cut);
+    let root = materialize(&m);
+    let host = NativeDirectory::new(PARTITION, Default::default()).with_seed(seed);
+    let h = (host.open(root.path(), 100)).map_err(|e| format!("the open refused: {e:?}"))?;
+    let read = super::reader(&m).map(|r| r.0.len());
+    let reading = format!("{name} cut to {cut} B: reader {read:?}");
+    match all_rows(&h) {
+        Err(Refusal::CannotRecover(e)) if e == "a run file is shorter than its published end" => {
+            Ok(format!("{reading}, writer refused the first read: {e}"))
+        }
+        other => Err(format!("{reading}, writer {:?}", other.map(|r| r.len()))),
+    }
+}
+
+#[test]
+fn a_run_file_short_of_its_end_is_refused_at_its_first_read() {
+    let seed = exact_store_web::native::runs::Seed::None;
+    println!("{}", short_file(seed).unwrap());
+}
+
+#[test]
+fn seeded_first_use_that_asks_no_length_is_refused() {
+    let seed = exact_store_web::native::runs::Seed::UnmeasuredFiles;
+    println!("seed: {}", short_file(seed).unwrap_err());
 }
 
 /// A part whose data block is the twin's: both decoders refuse it, and a writer seeded to

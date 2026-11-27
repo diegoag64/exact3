@@ -2,20 +2,21 @@
 //! at 6, about 20 and 150 run files, after a close that leaves the log empty and after a
 //! sealing close that leaves records in it, an open makes the same opens, positioned reads
 //! and listings of the files that are not run files, and of run files at most a fixed
-//! number, the table roots' and the spares', besides the run-file list's pages past the
-//! slot. Its length calls are the same but for one a run file, which the engine asks at
-//! open (LLP 1172.026.004.002.002 §2.7).
+//! number, those its table roots lie in, besides the run-file list's pages past the slot.
+//! It asks no run file's length: the session's first slices count the tails (LLP
+//! 1172.026.004.002.002 §2.7).
 use super::explore_tests::Defect;
 use super::names::{Count, Work};
 use super::*;
 use exact_store_api::Operation;
+use exact_store_faults::NativeOp;
 use exact_store_web::native::runs::Seed;
 
 /// The run files an open reads besides the list's pages: a header and a root page of each
-/// of the six tables' files, and the headers of three spares.
-const RUN_OPENS: u64 = 9;
-const RUN_READS: u64 = 15;
-const RUN_BYTES: u64 = 6 * 4096 + 9 * 64;
+/// of the six tables' files.
+const RUN_OPENS: u64 = 6;
+const RUN_READS: u64 = 12;
+const RUN_BYTES: u64 = 6 * 4096 + 6 * 64;
 /// What an open after a close that left the log empty reads besides run files: the
 /// selector, the slots, the manifest, the log's 1 MiB step, and 16 random bytes.
 const EMPTY_BYTES: u64 = 64 + 5 * 4096 + 212 + (1 << 20) + 16;
@@ -51,7 +52,7 @@ fn ten(next: &mut u64) -> Batch {
 
 /// The open's work at a store grown to `files` run files, after a close that left its log
 /// empty and after a sealing close with 64 KB of records; the run files it names.
-fn opens(files: u64, seed: Seed, defect: Defect) -> (u64, [Work; 2]) {
+pub(crate) fn opens(files: u64, seed: Seed, defect: Defect) -> (u64, [Work; 2]) {
     let root = tempfile::tempdir().unwrap();
     let host = host(seed, Defect::None);
     let mut h = host.create(root.path(), 11, 1).unwrap();
@@ -91,7 +92,7 @@ fn total(w: &Work) -> Count {
 
 /// The list's pages an open may read past the slot: two a 145 files past it, for leaves
 /// and the pages above them.
-fn pages(files: u64) -> u64 {
+pub(crate) fn pages(files: u64) -> u64 {
     2 * files.saturating_sub(137).div_ceil(145)
 }
 
@@ -124,8 +125,8 @@ fn law(seed: Seed, defect: Defect) -> Result<String, String> {
                 Some("run-file opens or reads grew")
             } else if run.read_bytes > RUN_BYTES + 4096 * p {
                 Some("run-file bytes grew")
-            } else if run.lengths != files || total.listings != 0 {
-                Some("length calls or listings grew past one a run file")
+            } else if run.lengths != 0 || total.listings != 0 {
+                Some("an open asked a run file's length or listed a directory")
             } else if log == "empty" && total.read_bytes > EMPTY_BYTES + RUN_BYTES + 4096 * p {
                 Some("an empty log's open read more than its bound")
             } else {
@@ -157,4 +158,76 @@ fn an_open_reads_as_much_at_every_count_of_run_files() {
         "{refusal}"
     );
     println!("seed: {refusal}");
+    let refusal = law(Seed::LengthAtOpen, Defect::None).unwrap_err();
+    assert!(refusal.starts_with("an open asked"), "{refusal}");
+    println!("seed: {refusal}");
+}
+
+/// The session's count of tails at a store grown to `files` run files, its log empty
+/// (LLP 1172.026.004.002.002 §2.7): each slice's run-file length calls, until a slice asks
+/// none, and whether a slice before the count's last appended to a run file; the run
+/// files named.
+fn tails(files: u64, seed: Seed) -> (u64, Vec<u64>, bool) {
+    let root = tempfile::tempdir().unwrap();
+    let host = host(seed, Defect::None);
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    let mut next = 0;
+    while h.layout_counts().run_files[0] < files {
+        h.commit(&ten(&mut next), Durability::Strict).unwrap();
+        while h.maintain().unwrap() {}
+    }
+    let named = h.layout_counts().run_files[0];
+    host.close(h).unwrap();
+    let mut h = host.open(root.path(), 1).unwrap();
+    let (mut slices, mut wrote, mut appended) = (Vec::new(), false, false);
+    host.events.take();
+    names::take_work();
+    for _ in 0..named + 2 {
+        h.maintain().unwrap();
+        let lengths = names::take_work().by[5].lengths;
+        if lengths == 0 {
+            break;
+        }
+        let run = |op: &NativeOp| match op {
+            NativeOp::Write(_, at, _) => *at >= UNIT,
+            _ => false,
+        };
+        wrote |= !slices.is_empty() && appended;
+        appended = host.events.take().iter().any(run);
+        slices.push(lengths);
+    }
+    host.close(h).unwrap();
+    (named, slices, wrote)
+}
+
+/// The count's law at 19 and 150 run files: every run file's length asked once, at most
+/// 64 a slice, and no job appends to a run file before the count's last slice.
+fn tails_law(seed: Seed) -> Result<String, String> {
+    let mut out = Vec::new();
+    for files in [19, 150] {
+        let (named, slices, wrote) = tails(files, seed);
+        let reading = format!("{named} run files: lengths by slice {slices:?}");
+        if slices.iter().any(|&l| l > 64) || wrote {
+            return Err(format!(
+                "a slice of the count did more than its bound: {reading}"
+            ));
+        }
+        if slices.iter().sum::<u64>() != named {
+            return Err(format!(
+                "the count asked other than one length a file: {reading}"
+            ));
+        }
+        out.push(reading);
+    }
+    Ok(out.join("; "))
+}
+
+#[test]
+fn the_first_slices_count_every_tail_in_bounded_steps() {
+    println!("{}", tails_law(Seed::None).unwrap());
+    for seed in [Seed::WholeCount, Seed::JobsBeforeCount] {
+        let refusal = tails_law(seed).unwrap_err();
+        assert!(refusal.starts_with("a slice of the count"), "{refusal}");
+        println!("seed: {refusal}");
+    }
 }

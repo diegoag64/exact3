@@ -264,7 +264,7 @@ impl Volume {
         let manifest_id = self.write_manifest(&manifest)?;
         self.names.directory(&self.dir)?;
         if let Some(e) = self.files.get_mut(&k) {
-            (e.named, e.synced, e.length) = (true, true, bytes.len() as u64);
+            (e.named, e.synced, e.length) = (true, true, Some(bytes.len() as u64));
             e.contents = Contents::Log(log);
         }
         let number = self.manifest_number()?;

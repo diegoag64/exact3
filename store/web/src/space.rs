@@ -366,3 +366,20 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         Ok(space)
     }
 }
+
+/// Whether an open keeps `file` off the list it hands back: a file the native host's own
+/// layout names (`FileInventory::kept`). No host of the web's build has a layout, so its
+/// open's filter is format 1's alone.
+#[cfg(unix)]
+macro_rules! kept {
+    ($files:expr, $file:expr) => {
+        $files.kept($file)
+    };
+}
+#[cfg(not(unix))]
+macro_rules! kept {
+    ($files:expr, $file:expr) => {
+        false
+    };
+}
+pub(crate) use kept;

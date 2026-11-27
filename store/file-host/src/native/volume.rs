@@ -18,7 +18,9 @@ pub(super) struct Entry {
     /// Whether its name is durable: its directory was synced since it was made. A root
     /// names only such a file.
     pub(super) named: bool,
-    pub(super) length: u64,
+    /// Its length, raised by this session's writes; a run file's is asked by its name at
+    /// its first use, not at open (LLP 1172.026.004.002.001 §5).
+    pub(super) length: Option<u64>,
     pub(super) synced: bool,
     pub(super) contents: Contents,
 }
@@ -35,7 +37,7 @@ impl Entry {
     fn len(&self) -> u64 {
         match &self.contents {
             Contents::Log(l) => l.logical,
-            _ => self.length,
+            _ => self.length.unwrap_or(0),
         }
     }
 }
@@ -253,12 +255,8 @@ impl Volume {
             let named = v.layout.files.iter().find(|f| f.number == n);
             let file = std::cell::OnceCell::new();
             let (contents, length) = match (id, named) {
-                // A run file's length by its name; its descriptor waits for its first use.
-                (None, Some(_)) => {
-                    names::tally(&path, names::Op::Length);
-                    let length = fs::metadata(&path).map_err(missing)?.len();
-                    (Contents::Run(None), length)
-                }
+                // A run file's length and descriptor wait for its first use.
+                (None, Some(_)) => (Contents::Run(None), None),
                 (Some(id), _) => {
                     let log = opened(&file, &path).map_err(missing)?;
                     names::tally(&path, names::Op::Length);
@@ -276,7 +274,7 @@ impl Volume {
                     if change_header(&mut hdr, 2, 1)? != 2 {
                         return Err(damage("manifest names a file of the wrong kind"));
                     }
-                    (Contents::Log(Log::load(&bytes, ids(id))?), length)
+                    (Contents::Log(Log::load(&bytes, ids(id))?), Some(length))
                 }
                 _ => return Err(damage("manifest names a file of the wrong kind")),
             };
@@ -308,12 +306,28 @@ impl Volume {
         out.sort_unstable();
         out
     }
+    /// Whether `n` is a run file: at open, exactly the files the root's layout names.
+    pub fn kept(&self, n: u32) -> bool {
+        let run = |e: &Entry| matches!(e.contents, Contents::Run(_));
+        self.files.get(&n).is_some_and(run)
+    }
     pub fn has(&self, n: u32) -> bool {
         n < 2 || self.files.contains_key(&n) || self.pending.contains(&n)
     }
-    pub fn held(&self) -> u64 {
-        // Free space on the volume already excludes replaced and pinned files.
-        self.files.values().map(Entry::len).sum()
+    /// The bytes the files hold, a run file whose length is not yet asked at its published
+    /// end; without the run files where `besides_runs`. Free space on the volume already
+    /// excludes replaced and pinned files.
+    pub fn held(&self, besides_runs: bool) -> u64 {
+        let run = |e: &Entry| matches!(e.contents, Contents::Run(_));
+        let known = |e: &&Entry| !run(e) || (!besides_runs && e.length.is_some());
+        let held: u64 = self.files.values().filter(known).map(Entry::len).sum();
+        let unknown = |f: &&exact_store_web::native::runs::RunFile| {
+            self.files
+                .get(&f.number)
+                .is_some_and(|e| e.length.is_none())
+        };
+        let ends = self.layout.files.iter().filter(unknown).map(|f| f.end);
+        held + if besides_runs { 0 } else { ends.sum() }
     }
     /// Admits a commit: its group, its copy and two units kept for the next floor fit the
     /// live log's allocation, which grows by whole steps before the first visible write.
@@ -456,7 +470,7 @@ impl Volume {
                 id,
                 named: false,
                 synced: false,
-                length: 0,
+                length: Some(0),
                 contents: Contents::Empty,
             },
         );
@@ -707,7 +721,7 @@ impl Volume {
         self.names.directory(&self.dir)?;
         let e = self.files.get_mut(&n).ok_or(io::ErrorKind::NotFound)?;
         (e.named, e.synced) = (true, true);
-        (e.contents, e.length) = (Contents::Run(None), two.len() as u64);
+        (e.contents, e.length) = (Contents::Run(None), Some(two.len() as u64));
         Ok(e.id)
     }
     /// Unlinks the manifests the last publication replaced, once its root has its first
@@ -876,7 +890,12 @@ impl FileLayer for Volume {
         if self.pending.contains(&n) {
             return Ok(0);
         }
-        Ok(self.files.get(&n).ok_or(FileError::NotFound)?.len())
+        let e = self.files.get_mut(&n).ok_or(FileError::NotFound)?;
+        if let (Contents::Run(_), None) = (&e.contents, e.length) {
+            names::tally(&e.path, names::Op::Length);
+            e.length = Some(fs::metadata(&e.path).map_err(file_error)?.len());
+        }
+        Ok(e.len())
     }
     fn read(&mut self, n: u32, at: u64, out: &mut [u8]) -> Result<(), FileError> {
         let at = usize::try_from(at).map_err(|_| FileError::ShortRead)?;
@@ -969,7 +988,9 @@ impl FileLayer for Volume {
             self.names.put(file, at, b)
         }
         .map_err(file_error)?;
-        e.length = e.length.max(at + b.len() as u64);
+        if let Some(length) = &mut e.length {
+            *length = (*length).max(at + b.len() as u64);
+        }
         Ok(())
     }
     fn truncate(&mut self, n: u32, len: u64) -> Result<(), FileError> {
@@ -989,7 +1010,7 @@ impl FileLayer for Volume {
             self.names
                 .resize(opened(&e.file, &e.path).map_err(file_error)?, len)
                 .map_err(file_error)?;
-            e.length = len;
+            e.length = Some(len);
             e.synced = false;
         } else {
             return Err(FileError::Host("cannot truncate a published run".into()));

@@ -374,7 +374,15 @@ impl Disk {
     pub fn held(&self) -> u64 {
         match self {
             Self::One(d) => d.held(),
-            Self::Two(v) => v.borrow_mut().held(),
+            Self::Two(v) => v.borrow_mut().held(false),
+        }
+    }
+    /// What the allowance holds beside the free space: format 1's held bytes; on the
+    /// native host every file but the run files, which format 1's charge does not count.
+    pub fn allowance_held(&self) -> u64 {
+        match self {
+            Self::One(d) => d.held(),
+            Self::Two(v) => v.borrow_mut().held(true),
         }
     }
     pub fn available(&self) -> io::Result<u64> {
@@ -413,6 +421,12 @@ impl FileInventory for Disk {
         match self {
             Self::One(d) => d.present(),
             Self::Two(v) => v.borrow().present(),
+        }
+    }
+    fn kept(&self, n: u32) -> bool {
+        match self {
+            Self::One(_) => false,
+            Self::Two(v) => v.borrow().kept(n),
         }
     }
 }

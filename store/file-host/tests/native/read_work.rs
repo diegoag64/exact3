@@ -315,8 +315,8 @@ fn native_read_laws_hold_and_refuse_the_seeds() {
             )
             .with_seed(seed)
     };
-    // The open reads each stream's spare's header: four, the value stream's among them.
-    for (rows, open_reads) in [(64_000, 18), (512_000, 20)] {
+    // The open reads no spare's header: the session's first slices check them.
+    for (rows, open_reads) in [(64_000, 14), (512_000, 16)] {
         let path = root.path().join(rows.to_string());
         let native = host(Seed::None);
         fill(&path, Some(&native), &files, rows);

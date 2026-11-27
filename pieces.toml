@@ -1757,6 +1757,7 @@ grow = [
     [84, "Unix arm64 and x86-64 select CRC-32C instructions at runtime, with the portable tables and development byte counts. The wasm checksum path keeps its compiled bytes."],
     [116, "A part's rows hold a value or a 20-byte pointer to a value kept apart (LLP 1172.026.004.002.002 §2.2): the flag, the entry and block encoders and the cursor that read and write a pointer, behind macros that read as format 1's alone where the native store is not built, so the web's modules stay byte-identical. 5,637 to 5,753 counted lines."],
     [31, "CRC-32 by the processor's instructions where it has them for the polynomial: AArch64's CRC extension, detected as CRC-32C's are and known at compile time on Apple arm64 (LLP 1172.026.004.002.001 §6). 5,753 to 5,784 counted lines."],
+    [13, "An open of native format 2 hands back no file its layout names, through a host's kept files, so its quota asks no run file's length; the web's build keeps format 1's filter."],
 ]
 
 [[piece]]
@@ -2378,6 +2379,7 @@ grow = [
     [174, "Native format 2's creation and destroy of slice 4 and the counters of slice 5 (LLP 1172.026.004.002.001 §5, §6): the partition directory's renames, the incarnation staged and renamed, the selector, then the root recording it, the content test that judges every leftover before removing any, the partition swept of other incarnations once a root records its selector, format 1's guard by exact names and headers, a refused publication's manifest view restored, and the counters refused at open by name. 1,900 to 2,076 counted lines."],
     [30, "The open reads the run-file list's overflow pages through the host's names and joins their entries to the slot's, a layout is refused at publication where its inline files do not fit the slot, and a check's builder scales the slot's file count (LLP 1172.026.004.002.000 §2.6). 2,076 to 2,106 counted lines."],
     [120, "An open opens a run file at its first use and asks its length by name, reads a log in one call through one descriptor, and counts its reading file operations by kind of file in development builds, with the seeded open of every run file its law refuses (LLP 1172.026.004.002.001 §1, item 5; LLP 1177.010 W10). 2,106 to 2,226 counted lines."],
+    [16, "A run file's length is asked by its name at its first use, not at open, and the host's held size counts a file not yet measured at its published end."],
 ]
 
 [[piece]]
@@ -2398,6 +2400,7 @@ grow = [
     [234, "Native reads retain decoded table pages within one MiB, gather by part and block in caller order, and merge ranges in a fixed array as parts arrive. Development counters and seeds hold the read-work and retirement laws."],
     [328, "Values kept apart (LLP 1172.026.004.002.002 §2): a flush writes each value of 4 KiB or more to the value stream and its pointer in its row, every job moves pointers and accounts the bytes they name at its published boundary, a read makes one checked read a value, levels and deletes weigh value bytes, run files are counted at their physical length, an open splits streams by the root's kinds, checks every file that references nothing and refuses one shorter than its published end, and a read asks for its file's kind; with the seven seeds its checks refuse. 3,099 to 3,427 counted lines."],
     [585, "Value files cleaned by relocation under a space bound (LLP 1172.026.004.002.002 §2.6, §3.2): the owed rule with its rest allowance, candidates confirmed by reading their listed rows and cached by interval, the victim and R over its whole rewrite plan, the owed merge of the deadest marked file while the bound binds, the relocation that copies live values and rewrites the confirmed parts within a slice and continues after it, its stalled mark, the space and bound the host admits against, and the counts and twelve seeds its checks refuse. 3,427 to 4,012 counted lines."],
+    [56, "A run file's length is checked at its first use after the open, and the session's first slices count every file's tail and check unreferenced files' headers, 64 files a slice, before any job; with the seeds that refuse a length at open, an unmeasured first use, a whole count and jobs before it."],
 ]
 
 # Seeded refusals are kept as tests.

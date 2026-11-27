@@ -166,9 +166,14 @@ pub(crate) struct Parts {
     /// Each run file: the end of what is published, the end of what is appended, and the
     /// bytes reachable in it as last published.
     files: BTreeMap<u32, RunFile>,
-    /// Each run file's physical length as last seen: its length on the medium at open,
-    /// raised by what this session appended.
-    lengths: BTreeMap<u32, u64>,
+    /// Each run file's physical length as last seen: its length on the medium at its first
+    /// use or the session's count of tails, raised by what this session appended.
+    lengths: RefCell<BTreeMap<u32, u64>>,
+    /// The first run file whose tail the session's count has not reached; `None` once
+    /// every file is counted (LLP 1172.026.004.002.002 §2.7). A file's first use asks its
+    /// length once the open has read the table roots, which the root's sums certify.
+    tails: Option<u32>,
+    measuring: bool,
     /// The store's identity, and the run files whose header this session made or checked.
     store: u128,
     checked: RefCell<BTreeSet<u32>>,
@@ -337,6 +342,15 @@ pub enum Seed {
     SumOnly,
     /// An open checks the header of every run file the root names.
     OpenChecksAll,
+    /// An open asks one run file's length.
+    LengthAtOpen,
+    /// A run file's first use asks no length, so a file shorter than its published end is
+    /// read short.
+    UnmeasuredFiles,
+    /// The session's first slice counts every run file's tail.
+    WholeCount,
+    /// A slice goes on to its job before the count of tails ends.
+    JobsBeforeCount,
     /// The slot holds the whole run-file list, as before the list's overflow.
     SlotOnly,
     /// A publication that changes the list's overflow writes every page of it again.
@@ -458,7 +472,9 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             list: Vec::new(),
             families: config.families,
             files: layout.files.iter().map(|f| (f.number, *f)).collect(),
-            lengths: BTreeMap::new(),
+            lengths: RefCell::default(),
+            tails: layout.files.first().map(|f| f.number),
+            measuring: false,
             store: layout.store,
             checked: RefCell::default(),
             streams: spare::Stream::of(&layout.files),
@@ -504,33 +520,24 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         if config.slice != 0 {
             parts.slice = config.slice;
         }
-        // A file that holds nothing referenced is never read: a spare, appended to, or a
-        // file a job emptied, retired at the next publication. Its header is checked here.
-        #[allow(unused_mut)]
-        let mut checked: Vec<u32> = (layout.files.iter())
-            .filter(|f| f.referenced == 0)
-            .map(|f| f.number)
-            .collect();
+        // An open asks no run file's length and checks no header but those of the files
+        // its table roots lie in: a file is checked at its first use, and the session's
+        // first slices count every file's tail (`count_tails`). Seeded: more at open.
         #[cfg(any(test, feature = "observe"))]
-        if parts.seed == Seed::OpenChecksAll {
-            checked = layout.files.iter().map(|f| f.number).collect();
-        }
-        for file in checked {
-            parts.check(store.files.get_mut(), file, None)?;
-        }
-        // Each file's length on the medium, from the host's listing: no file is read. No
-        // published file is truncated, so one shorter than its published end is damaged.
         for f in &layout.files {
-            let length = store.files.get_mut().len(f.number).map_err(file_error)?;
-            if length < f.end {
-                return Err(damage("a run file is shorter than its published end"));
+            match parts.seed {
+                Seed::OpenChecksAll => parts.check(store.files.get_mut(), f.number, None)?,
+                Seed::LengthAtOpen if f.number == layout.files[0].number => {
+                    store.files.get_mut().len(f.number).map_err(file_error)?;
+                }
+                _ => {}
             }
-            parts.lengths.insert(f.number, length);
         }
         for &root in &layout.tables {
             let sums = parts.root_sums(store.files.get_mut(), root)?;
             parts.list.push(Run::new(root, sums, None));
         }
+        parts.measuring = true;
         // The open began format 1's flush of a frozen log; this layout's maintenance runs it.
         if store.state.frozen.is_some() {
             let live = store.live();
@@ -538,11 +545,9 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             let head = head.ok_or_else(|| damage("missing live log"))?;
             parts.frozen_last = Some(head.first - 1);
         }
-        // Format 1's view: no run, so the logs begin at the first commit. Its open asks the
-        // host to remove every file its manifest does not name; the layout's run files stay.
+        // Format 1's view: no run, so the logs begin at the first commit. Its open hands
+        // back every file its manifest does not name but the layout's run files (`kept`).
         store.state.first = 1;
-        let named = |n: &FileNumber| layout.files.iter().any(|f| f.number == *n);
-        store.requests.finished.retain(|n| !named(n));
         store.rewrite = None;
         store.requests.needed = crate::maintenance::upcoming(store.ahead);
         store.requests.needed.truncate(1);
@@ -627,6 +632,7 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             || (s.pressed && s.log.end > UNIT)
             || !s.requests.finished.is_empty()
             || parts.merge_job(&s.options).is_some()
+            || parts.tails.is_some()
             || parts.lacking().is_some()
             || parts.values_owed()
             || parts.cleaning_owed()
@@ -664,13 +670,23 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         Ok(more || self.store.log.end > UNIT)
     }
 
-    /// One call's work: forget files the host removed, then a freeze where one is owed and
-    /// no log is frozen, then a stream's spare where one is missing, then the flush of a
-    /// frozen log, then a merge between levels, then cleaning. A freeze appends no part, so
-    /// it goes before the spare and keeps the time it falls due.
+    /// One call's work: count the next run files' tails until every one is counted, then
+    /// forget files the host removed, then a freeze where one is owed and no log is frozen,
+    /// then a stream's spare where one is missing, then the flush of a frozen log, then a
+    /// merge between levels, then cleaning. A freeze appends no part, so it goes before the
+    /// spare and keeps the time it falls due.
     fn slice(&mut self, force: bool) -> Result<bool, Refusal> {
         let parts = self.parts.as_mut().expect("a layout");
         let s = &mut self.store;
+        #[allow(unused_mut)]
+        let mut counted = parts.count_tails(s.files.get_mut())?;
+        #[cfg(any(test, feature = "observe"))]
+        {
+            counted |= parts.seed == Seed::JobsBeforeCount;
+        }
+        if !counted {
+            return Ok(true);
+        }
         let present = s.files.get_mut().present();
         s.requests.finished.retain(|n| present.contains(n));
         let frozen = s.state.frozen.is_some();
@@ -798,10 +814,11 @@ fn memory<'a, F>(store: &'a WebStore<F>, key: &[u8]) -> Option<Option<&'a [u8]>>
 }
 
 impl Parts {
-    /// Checks run file `file` before its first use in the session: its header's sum, and
-    /// the store's identity and its own against the root's (LLP 1172.026.004.002.001 §5).
-    /// A file this session made is not read. A read of a part or page asks for a file of
-    /// parts, a read of a value for a value file, by the root's kind, at every use.
+    /// Checks run file `file` before its first use in the session: its length against its
+    /// published end, its header's sum, and the store's identity and its own against the
+    /// root's (LLP 1172.026.004.002.001 §5). A file this session made is not read. A read
+    /// of a part or page asks for a file of parts, a read of a value for a value file, by
+    /// the root's kind, at every use. A file that fails is refused at every use.
     pub(crate) fn check(
         &self,
         files: &mut impl FileLayer,
@@ -812,6 +829,9 @@ impl Parts {
         let named = named.ok_or_else(|| damage("a table names a run file the root does not"))?;
         if values.is_some_and(|values| values != named.values) {
             return Err(damage("a read names a run file of the other kind"));
+        }
+        if self.measuring && !self.lengths.borrow().contains_key(&file) {
+            self.measure(files, named)?;
         }
         if self.checked.borrow().contains(&file) {
             return Ok(());
@@ -829,7 +849,61 @@ impl Parts {
         self.checked.borrow_mut().insert(file);
         Ok(())
     }
+
+    /// Takes `f`'s length on the medium. No published file is truncated, so one shorter
+    /// than its published end is damaged.
+    fn measure(&self, files: &mut impl FileLayer, f: &RunFile) -> Result<(), Refusal> {
+        #[cfg(any(test, feature = "observe"))]
+        if self.seed == Seed::UnmeasuredFiles {
+            return Ok(());
+        }
+        let length = files.len(f.number).map_err(file_error)?;
+        if length < f.end {
+            return Err(damage("a run file is shorter than its published end"));
+        }
+        let mut lengths = self.lengths.borrow_mut();
+        let known = lengths.entry(f.number).or_default();
+        *known = (*known).max(length);
+        Ok(())
+    }
+
+    /// Counts the tails of the next `TAILS` run files: each one's length on the medium, and
+    /// the header of each file nothing references, which no read reaches (a spare, or a
+    /// file a job emptied). A file measured at its first use is passed. Answers whether
+    /// every file is counted; until then admission counts a file at its published end
+    /// (LLP 1172.026.004.002.002 §2.7).
+    fn count_tails(&mut self, files: &mut impl FileLayer) -> Result<bool, Refusal> {
+        let Some(from) = self.tails else {
+            return Ok(true);
+        };
+        #[cfg(any(test, feature = "observe"))]
+        let tails = match self.seed {
+            Seed::WholeCount => self.files.len(),
+            _ => TAILS,
+        };
+        #[cfg(not(any(test, feature = "observe")))]
+        let tails = TAILS;
+        let next: Vec<RunFile> = (self.files.range(from..).take(tails + 1))
+            .map(|(_, f)| *f)
+            .collect();
+        for f in next.iter().take(tails) {
+            if f.referenced == 0 {
+                self.check(files, f.number, None)?;
+            } else if !self.lengths.get_mut().contains_key(&f.number) {
+                self.measure(files, f)?;
+            }
+        }
+        self.tails = next.get(tails).map(|f| f.number);
+        #[cfg(any(test, feature = "observe"))]
+        if self.tails.is_none() {
+            self.count_files();
+        }
+        Ok(self.tails.is_none())
+    }
 }
+
+/// The run files a slice counts the tails of.
+const TAILS: usize = 64;
 
 /// Whether a requested file is created and empty, as format 1 asks of a new log.
 fn ready(files: &mut impl FileLayer, file: FileNumber) -> Result<bool, Refusal> {

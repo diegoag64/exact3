@@ -35,6 +35,11 @@ pub trait FileRequests {
 /// The host supplies this inventory when the store opens.
 pub trait FileInventory {
     fn present(&self) -> Vec<FileNumber>;
+    /// Whether a present file is one a layout of the host's own names beside the manifest,
+    /// which an open never hands back and whose length it does not ask.
+    fn kept(&self, _file: FileNumber) -> bool {
+        false
+    }
 }
 
 /// The native host keeps a new file under a staging name until publication.

@@ -97,6 +97,7 @@ impl Parts {
         };
         self.files.insert(number, file);
         self.checked.borrow_mut().insert(number);
+        self.lengths.get_mut().insert(number, HEADER);
         self.streams[stream].spare = Some(number);
         #[cfg(any(test, feature = "observe"))]
         {

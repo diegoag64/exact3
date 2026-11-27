@@ -439,6 +439,7 @@ impl Parts {
                 };
                 self.files.insert(number, file);
                 self.checked.borrow_mut().insert(number);
+                self.lengths.get_mut().insert(number, end);
             }
         }
         (self.stalled, self.values_stalled) = (false, false);
@@ -817,7 +818,7 @@ impl Parts {
             if let Some(f) = self.files.get_mut(&file) {
                 f.end = end;
             }
-            let length = self.lengths.entry(file).or_default();
+            let length = self.lengths.get_mut().entry(file).or_default();
             *length = (*length).max(end);
         }
     }

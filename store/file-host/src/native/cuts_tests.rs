@@ -564,9 +564,9 @@ pub(super) fn run_file(path: &Path) -> bool {
         .is_some_and(|n| n.to_string_lossy().starts_with('r'))
 }
 
-/// A restart from `image` under `seed`: the writer counts each run file at its length on
-/// the medium, recovers `expected` and, once its maintenance has served the open's
-/// requests, leaves no run file its layout does not name.
+/// A restart from `image` under `seed`: the writer's first slice counts each run file at its
+/// length on the medium, it recovers `expected` and, once its maintenance has served the
+/// open's requests, leaves no run file its layout does not name.
 pub(super) fn restart(
     image: &BTreeMap<String, Vec<u8>>,
     expected: &[(Vec<u8>, Vec<u8>)],
@@ -577,7 +577,9 @@ pub(super) fn restart(
     let mut h = host
         .open(root.path(), 1)
         .map_err(|e| format!("the writer refused the surviving root: {e:?}"))?;
-    // A tail a cut left past a file's published end is counted, as dead bytes (§2.7).
+    // A tail a cut left past a file's published end is counted, as dead bytes, by the
+    // session's first slice (§2.7).
+    h.maintain().map_err(|e| format!("{e:?}"))?;
     let counts = h.layout_counts();
     let Disk::Two(v) = &h.disk else {
         unreachable!()
@@ -590,7 +592,7 @@ pub(super) fn restart(
     let counted = counts.dead.iter().sum::<u64>() + counts.files[1];
     if counted != lengths {
         return Err(format!(
-            "the open counted {counted} B of run files {lengths} B long past their headers"
+            "the first slice counted {counted} B of run files {lengths} B long past their headers"
         ));
     }
     while h.maintain().map_err(|e| format!("{e:?}"))? {}
@@ -883,7 +885,7 @@ fn seeded_root_before_its_value_file_is_synced_is_refused() {
 fn seeded_tail_counted_at_its_published_end_is_refused() {
     let seed = exact_store_web::native::runs::Seed::PublishedTails;
     let refusal = layout_cuts(seed, false).unwrap_err();
-    assert!(refusal.contains("the open counted"), "{refusal}");
+    assert!(refusal.contains("the first slice counted"), "{refusal}");
     println!("{refusal}");
 }
 
