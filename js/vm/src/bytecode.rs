@@ -95,6 +95,9 @@ impl Realm {
         }
         let mut current = receiver;
         while current != V::NULL {
+            if current.handle_id(K::ModuleNamespace).is_some() {
+                return Err(type_error());
+            }
             if current.handle_id(K::Proxy).is_some() {
                 return if self.proxy_set(current, key, value, receiver, host)? {
                     Ok(None)
@@ -155,10 +158,16 @@ impl Realm {
             self.changed(obj);
             return self.put_slot(obj, i, value);
         }
-        let len = self.state.heap.bytes(obj)?.len() + if existing.is_none() { 16 } else { 0 };
+        let parent = self.object_shape(obj)?;
+        if parent == shape::DICTIONARY && self.fuel_version() >= 4 {
+            self.writable(obj, None)?;
+            self.append_words(obj, 0, &[key, value])?;
+            self.changed(obj);
+            return Ok(());
+        }
+        let len = self.state.heap.bytes(obj)?.len() + 16;
         self.spend((len / 8) as u64)?;
         self.ensure(|r| r.state.heap.additional(len, false, Some(obj)))?;
-        let parent = self.object_shape(obj)?;
         self.writable(obj, None)?;
         let next = if self.kind_matches(key, K::String) {
             self.transition(parent, &self.state.heap.bytes(key)?.to_vec())?
@@ -173,7 +182,8 @@ impl Realm {
     }
     pub(super) fn index(v: V) -> Option<usize> {
         let n = v.as_number()?;
-        (n >= 0. && n <= u32::MAX as f64 && n.fract() == 0.).then_some(n as usize)
+        let index = n as u32;
+        (n == f64::from(index)).then_some(index as usize)
     }
     pub(super) fn push(&mut self, arr: V, v: V) -> Run<()> {
         self.array_set(arr, self.array_length(arr)?, v)
@@ -312,6 +322,9 @@ impl Realm {
                 };
                 let v = match found {
                     Lookup::Ordinary(value) => value.unwrap_or(V::UNDEFINED),
+                    Lookup::Namespace(namespace) => {
+                        self.namespace_get(namespace, k)?.unwrap_or(V::UNDEFINED)
+                    }
                     Lookup::Exotic(proxy) => {
                         let key = self.key_value(k)?;
                         self.regs[base + a as usize] =
@@ -462,6 +475,11 @@ impl Realm {
                 self.numeric_update(op, reg(b), reg(c), host)?
             }
             BigIntLiteral => self.bigint_literal(key(b))?,
+            NewModuleNamespace => self.make_module_namespace(base + b as usize, c as usize)?,
+            CheckImportOptions => {
+                self.check_import_options(reg(a), host)?;
+                return Ok(Control::Next);
+            }
             NewArrayBuffer => self.typed_constructor(b"ArrayBuffer", &[reg(b)], host)?,
             NewUint8Array => self.typed_constructor(b"Uint8Array", &[reg(b)], host)?,
             BufferByteLen => {

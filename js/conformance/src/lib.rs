@@ -43,10 +43,15 @@ pub fn module(src: &str, mode: Mode, limits: Limits) -> Result<Realm, String> {
 }
 impl Case<'_> {
     pub fn run(&self) -> Result<(), String> {
+        self.run_realm().map(drop)
+    }
+    /// Runs the case and answers the realm it ran in (none for a parse
+    /// case), so a check can read what the run executed.
+    pub fn run_realm(&self) -> Result<Option<Realm>, String> {
         let src = match self.expect {
             Expect::Parse(code) => {
                 return match parse(self.body, Mode::Module, &Default::default()) {
-                    Err(errors) if errors.iter().any(|d| d.code == code) => Ok(()),
+                    Err(errors) if errors.iter().any(|d| d.code == code) => Ok(None),
                     Err(errors) => Err(format!("expected {code}, got {errors:?}")),
                     Ok(_) => Err(format!("expected parse refusal {code}")),
                 };
@@ -82,7 +87,7 @@ impl Case<'_> {
             Expect::Runtime(name) => {
                 let res = call(&mut r, "main", &Shape::Unit);
                 return if matches!(&res,CallOutcome::Settled(Err(Failure::Thrown(s))) if s==name) {
-                    Ok(())
+                    Ok(Some(r))
                 } else {
                     Err(format!("expected thrown {name}, got {res:?}"))
                 };
@@ -90,7 +95,7 @@ impl Case<'_> {
             _ => call(&mut r, "main", &Shape::Bool),
         };
         if result == CallOutcome::Settled(Ok(Value::Bool(true))) {
-            Ok(())
+            Ok(Some(r))
         } else {
             Err(format!("{result:?}"))
         }

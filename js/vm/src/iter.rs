@@ -367,7 +367,18 @@ impl Realm {
             .copied()
             .filter(|v| self.kind_matches(*v, K::Object))
         {
-            if let Some((_, symbol)) = self.property(registry, Key::Name(b"iterator"))? {
+            // A value without a native iteration (a proxy, an object) is
+            // asked for `@@iterator` even before any intrinsic has made it.
+            let native = matches!(
+                value.reference().map(|(k, _)| k),
+                Some(K::Array | K::String | K::Map | K::Set | K::Iterator | K::TypedArray)
+            ) || !value.is_object();
+            let symbol = match self.property(registry, Key::Name(b"iterator"))? {
+                Some((_, symbol)) => Some(symbol),
+                None if !native => Some(self.well_known_symbol(b"iterator")?),
+                None => None,
+            };
+            if let Some(symbol) = symbol {
                 let method = self.get_value(value, Key::Word(symbol), host)?;
                 if method != V::UNDEFINED && method != V::NULL {
                     let iterator = self.callback(method, value, &[], host)?;
@@ -469,7 +480,8 @@ impl Realm {
                 Ok((self.array_iterator_next(obj, host)?, i.saturating_add(1)))
             }
             K::Iterator if self.word(obj, K::Iterator, 1)? == V::int(arrays::ITER_STRING) => {
-                let cursor = Self::index(self.word(obj, K::Iterator, 2)?).ok_or_else(type_error)?;
+                let cursor = collections::position(self.word(obj, K::Iterator, 2)?)
+                    .ok_or_else(type_error)?;
                 if cursor == u32::MAX as usize {
                     return Ok((None, i));
                 }
@@ -486,7 +498,8 @@ impl Realm {
             K::Iterator => {
                 let target = self.word(obj, K::Iterator, 0)?;
                 let mode = Self::index(self.word(obj, K::Iterator, 1)?).ok_or_else(type_error)?;
-                let cursor = Self::index(self.word(obj, K::Iterator, 2)?).ok_or_else(type_error)?;
+                let cursor = collections::position(self.word(obj, K::Iterator, 2)?)
+                    .ok_or_else(type_error)?;
                 if target == V::UNDEFINED {
                     return Ok((self.next_plan_row(obj, cursor)?, i.saturating_add(1)));
                 }

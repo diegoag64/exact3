@@ -12,7 +12,7 @@ pub(super) struct Reduction {
     end: u32,
     sum: u32,
     view: u32,
-    sentinel: u32,
+    pub(super) sentinel: u32,
     temps: [u32; TEMPS],
 }
 

@@ -229,8 +229,7 @@ pub fn execute<E: Engine>(engine: &E, files: &dyn Files, path: &str, source: &st
             (false, _) => (0, format!("{prelude}{source}")),
         };
         let test_start = text.len() - source.len();
-        let mut run = run_program(engine, files, path, &text, kind);
-        run.test_start = test_start;
+        let mut run = run_program_with_prelude(engine, files, path, &text, kind, test_start);
         if let End::Refused(Refused::Unsupported {
             detail,
             at: Some(at),
@@ -258,9 +257,21 @@ pub fn run_program<E: Engine>(
     text: &str,
     kind: Kind,
 ) -> Run {
-    let fixture = |spec: &str| files.fixture(path, spec);
+    run_program_with_prelude(engine, files, path, text, kind, 0)
+}
+
+fn run_program_with_prelude<E: Engine>(
+    engine: &E,
+    files: &dyn Files,
+    path: &str,
+    text: &str,
+    kind: Kind,
+    test_start: usize,
+) -> Run {
+    let fixture = |from: &str, spec: &str| files.fixture(from, spec);
     let program = Program {
         text,
+        prelude_len: test_start,
         kind,
         path,
         fixture: &fixture,
@@ -271,20 +282,40 @@ pub fn run_program<E: Engine>(
             Ok(u) => u,
             Err(r) => return End::Refused(r),
         };
-        let mut realm = match engine.instantiate(unit, LIMITS) {
+        let images = std::env::var_os(IMAGES).is_some();
+        // A realm whose images are taken may hold one as large as its heap.
+        let limits = if images {
+            Limits {
+                snapshot_holder_bytes: LIMITS.heap_bytes,
+                ..LIMITS
+            }
+        } else {
+            LIMITS
+        };
+        let mut realm = match engine.instantiate(unit, limits) {
             Ok(r) => r,
-            Err(f) => return failure(engine, f),
+            Err(f) => return failure(engine, None, f),
         };
         let mut host = Refusing;
         let end = match realm.start_call("run", &[], &[], &Shape::Unit, &mut host) {
             CallOutcome::Settled(Ok(_)) => End::Completed,
-            CallOutcome::Settled(Err(f)) => failure(engine, f),
+            CallOutcome::Settled(Err(f)) => failure(engine, Some(&mut realm), f),
             CallOutcome::Pending(_) => End::Trapped("run left pending".into()),
         };
         if matches!(end, End::Trapped(_)) || realm.is_retired() {
             return end;
         }
+        if images {
+            if let Err(e) = round_trip(&realm, limits) {
+                return End::Trapped(format!("image after the run: {e}"));
+            }
+        }
         let turn = realm.step_task(&mut host);
+        if images && !realm.is_retired() {
+            if let Err(e) = round_trip(&realm, limits) {
+                return End::Trapped(format!("image after the task: {e}"));
+            }
+        }
         // The log is read before a task's failure is returned, so the
         // failure is attributed to the harness or the test by its marker.
         if !realm.is_retired() {
@@ -295,7 +326,7 @@ pub fn run_program<E: Engine>(
             }
         }
         match turn.failed {
-            Some(f) if end == End::Completed => failure(engine, f),
+            Some(f) if end == End::Completed => failure(engine, Some(&mut realm), f),
             _ => end,
         }
     }))
@@ -310,14 +341,40 @@ pub fn run_program<E: Engine>(
     Run {
         end,
         printed,
-        test_start: 0,
+        test_start,
     }
 }
 
-fn failure<E: Engine>(engine: &E, f: Failure) -> End {
+/// With this variable set, every turn boundary a host could checkpoint (after
+/// the run and after its task: a generator or iterator helper between pulls,
+/// an awaited promise, a suspended module) encodes the realm, restores it and
+/// encodes it again; a refusal or a different image traps the test, naming
+/// the record that refused.
+pub const IMAGES: &str = "EXACT_TEST262_IMAGES";
+
+fn round_trip<R: JsRealm>(realm: &R, limits: Limits) -> Result<(), String> {
+    let refusal =
+        |step: &str, r: exact_js_vm_api::Refusal| format!("{step} {}: {}", r.code, r.message);
+    let snapshot = realm.snapshot().map_err(|r| refusal("snapshot", r))?;
+    let image = R::encode_snapshot(&snapshot);
+    drop(snapshot);
+    let restored = realm
+        .restore_in_session(&image, limits, None)
+        .map_err(|r| refusal("restore", r))?;
+    let again = restored.snapshot().map_err(|r| refusal("re-snapshot", r))?;
+    if R::encode_snapshot(&again).bytes != image.bytes {
+        return Err("the restored realm encodes a different image".into());
+    }
+    Ok(())
+}
+
+fn failure<E: Engine>(engine: &E, mut realm: Option<&mut E::Realm>, f: Failure) -> End {
     match f {
-        Failure::Thrown(text) => {
-            let (name, message) = engine.thrown(&text);
+        Failure::Thrown(thrown) => {
+            let (name, message) = engine.thrown(&thrown, realm.as_deref_mut());
+            if let (Some(realm), Some(handle)) = (realm, &thrown.handle) {
+                let _ = realm.release_thrown(handle);
+            }
             End::Threw { name, message }
         }
         Failure::Limit(LimitKind::Heap) => End::Trapped("heap limit".into()),

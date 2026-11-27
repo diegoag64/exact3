@@ -95,8 +95,25 @@ impl Realm {
         Ok(object)
     }
 
+    pub(super) fn symbol_member(&mut self, object: V, key: &[u8], value: V, flags: u8) -> Run<()> {
+        self.root(value)?;
+        let key = self.well_known_symbol(key)?;
+        self.store_property(object, key, value)?;
+        let own = self.own_object(object)?;
+        let (slot, _) = self.property(own, Key::Word(key))?.ok_or_else(type_error)?;
+        self.set_flags(own, slot, flags)
+    }
+
     pub(super) fn install_core_members(&mut self, object: V, group: &str) -> Run<()> {
+        let schedule = self.fuel_version();
         for (id, name, length) in core::members(group) {
+            if core::introduced(id) > schedule {
+                continue;
+            }
+            #[cfg(test)]
+            if self.without_annex_b && annex_b_tests::ANNEX_B.contains(&name) {
+                continue;
+            }
             let member = self.builtin_function(V::core_method(id), name.as_bytes(), length)?;
             self.named_hidden(object, name.as_bytes(), member)?;
         }
@@ -174,6 +191,19 @@ impl Realm {
         }
         self.named_flags(ctor, b"prototype", proto, 0)?;
         self.named_hidden(proto, b"constructor", ctor)?;
+        let legacy_accessor = self.fuel_version() >= 4;
+        #[cfg(test)]
+        let legacy_accessor = legacy_accessor && !self.without_annex_b;
+        if name == b"Object" && legacy_accessor {
+            let mut methods = [V::UNDEFINED; 2];
+            for (slot, (id, name, length)) in core::members("object-proto").enumerate() {
+                let method = self.builtin_function(V::core_method(id), name.as_bytes(), length)?;
+                self.root(method)?;
+                methods[slot] = method;
+            }
+            let property = self.record(K::Getter, &methods, None)?;
+            self.named_flags(proto, b"__proto__", property, 4)?;
+        }
         let own = self.own_object(proto)?;
         if name == b"Array" {
             self.install_array_iterator(own)?;
@@ -200,8 +230,41 @@ impl Realm {
         if name == b"Map" {
             self.install_iterator_alias(proto, "map", b"entries")?;
         }
+        let current = self.fuel_version() >= 4;
+        // Promise[@@species] is present whenever the realm has its symbol
+        // registry, as Array's is, not only once a program names it.
+        let registry = self
+            .state
+            .globals
+            .get(4)
+            .is_some_and(|&v| self.kind_matches(v, K::Object));
+        if name == b"Promise" && current && registry {
+            self.well_known_symbol(b"species")?;
+            let name = b"get [Symbol.species]";
+            let identity = V::builtin("promise-keyed", name).ok_or_else(type_error)?;
+            let method = self.builtin_function(identity, name, 0)?;
+            let getter = self.record(K::Getter, &[method, V::UNDEFINED], None)?;
+            self.symbol_member(ctor, b"species", getter, 4)?;
+        }
         if name == b"String" {
             self.install_iterator_alias(own, "string-keyed", b"[Symbol.iterator]")?;
+            // The verified unit mask selects the method; loading such a
+            // program, or restoring its image, requires the provider.
+            if self.program()?.units & BuiltinUnit::Normalize as u32 != 0 {
+                self.install_core_members(own, "normalize")?;
+            }
+            for (alias, method) in [
+                (b"trimLeft".as_slice(), b"trimStart".as_slice()),
+                (b"trimRight", b"trimEnd"),
+            ]
+            .into_iter()
+            .filter(|_| legacy_accessor)
+            {
+                let (_, function) = self
+                    .property(own, Key::Name(method))?
+                    .ok_or_else(type_error)?;
+                self.named_hidden(proto, alias, function)?;
+            }
         }
         if name == b"Date" {
             let (_, utc) = self
@@ -341,6 +404,10 @@ impl Realm {
         self.install_typed_members(ctor, provider.constructor_members(id))?;
         if id < 2 || id == SHARED_BUFFER_ID {
             self.install_typed_members(prototype, provider.prototype_members(id))?;
+            if id == 1 && self.fuel_version() >= 4 {
+                let tag = self.text(b"DataView")?;
+                self.symbol_member(prototype, b"toStringTag", tag, 4)?;
+            }
         } else {
             let (base, parent) = self.typed_array_family(id)?;
             self.set_direct_proto(prototype, parent)?;
@@ -376,6 +443,23 @@ impl Realm {
         self.install_typed_members(prototype, self.typed()?.prototype_members(id))?;
         self.install_core_members(prototype, "typed-array")?;
         self.install_iterator_alias(prototype, "typed-array", b"values")?;
+        let current = self.fuel_version() >= 4;
+        for (id, name, length) in core::members("TypedArray").filter(|_| current) {
+            let method = self.builtin_function(V::core_method(id), name.as_bytes(), length)?;
+            if name == "get [Symbol.species]" {
+                let accessor = self.record(K::Getter, &[method, V::UNDEFINED], None)?;
+                self.symbol_member(ctor, b"species", accessor, 4)?;
+            } else {
+                self.named_hidden(ctor, name.as_bytes(), method)?;
+            }
+        }
+        if current {
+            let name = b"get [Symbol.toStringTag]";
+            let operation = V::builtin("typed-array-tag", name).ok_or_else(type_error)?;
+            let method = self.builtin_function(operation, name, 0)?;
+            let accessor = self.record(K::Getter, &[method, V::UNDEFINED], None)?;
+            self.symbol_member(prototype, b"toStringTag", accessor, 4)?;
+        }
         self.named_flags(ctor, b"prototype", prototype, 0)?;
         self.named_hidden(prototype, b"constructor", ctor)?;
         self.remember_intrinsic(PROTOTYPE | key, prototype)?;
@@ -384,7 +468,27 @@ impl Realm {
     }
 
     fn install_typed_members(&mut self, object: V, members: &[crate::TypedMember]) -> Run<()> {
-        for member in members {
+        /// The DataView members the typed-array and 64-bit units added with
+        /// fuel schedule 4; a schedule-3 checkpoint installs the others.
+        const SCHEDULE_4: [&[u8]; 12] = [
+            b"getInt8",
+            b"setInt8",
+            b"getInt16",
+            b"setInt16",
+            b"getUint16",
+            b"setUint16",
+            b"getFloat16",
+            b"setFloat16",
+            b"getBigInt64",
+            b"setBigInt64",
+            b"getBigUint64",
+            b"setBigUint64",
+        ];
+        let current = self.fuel_version() >= 4;
+        for member in members
+            .iter()
+            .filter(|m| current || !SCHEDULE_4.contains(&m.name))
+        {
             let identity = V::typed_method(member.id);
             if member.getter {
                 let mut name = b"get ".to_vec();
@@ -419,6 +523,9 @@ impl Realm {
             return Ok(V::NULL);
         }
         let kind = v.reference().map(|(k, _)| k);
+        if kind == Some(K::ModuleNamespace) {
+            return Ok(V::NULL);
+        }
         if kind == Some(K::Instance)
             || v.reference().is_some_and(|(_, id)| {
                 self.state

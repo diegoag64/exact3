@@ -1,11 +1,14 @@
 #![forbid(unsafe_code)]
 //! Stable identities for frozen methods and namespaces in the Core unit.
 mod intrinsics;
-pub use intrinsics::{constants, members, Family, FAMILIES};
+pub use intrinsics::{constants, introduced, members, Family, FAMILIES};
 mod array;
 pub use array::{clamp_index, ArrayCopy, CopySource};
+pub mod binary16;
 mod math;
+mod precise_sum;
 pub use exact_num::js as number_to_string;
+pub use precise_sum::PreciseSum;
 mod number;
 pub use math::{math, parse_float, parse_int, random, string_number};
 pub use number::{fixed, radix_string};
@@ -50,6 +53,10 @@ pub enum Group {
     IteratorWrapper,
     IteratorHelper,
     ErrorStack,
+    Normalize,
+    StaticTypedArray,
+    TypedArrayTag,
+    StaticMap,
 }
 
 macro_rules! operations {
@@ -124,6 +131,8 @@ operations! {
     MemberName => "\0memberName",
     AsyncFunction => "\0asyncFunction",
     AsyncStart => "\0asyncStart",
+    AwaitAll => "\0awaitAll",
+    SettledModule => "\0settledModule",
     Await => "\0await",
     AsyncGeneratorStart => "\0asyncGeneratorStart",
     AsyncIteratorRecord => "\0asyncIteratorRecord",
@@ -176,6 +185,39 @@ operations! {
     IndexOf => "indexOf",
     Includes => "includes",
     Join => "join",
+    Chunks => "chunks",
+    Windows => "windows",
+    Zip => "zip",
+    ZipKeyed => "zipKeyed",
+    Normalize => "normalize",
+    PromiseTry => "try",
+    WithResolvers => "withResolvers",
+    AllKeyed => "allKeyed",
+    AllSettledKeyed => "allSettledKeyed",
+    GroupBy => "groupBy",
+    DefineGetter => "__defineGetter__",
+    DefineSetter => "__defineSetter__",
+    LookupGetter => "__lookupGetter__",
+    LookupSetter => "__lookupSetter__",
+    GetLegacyProto => "get __proto__",
+    SetLegacyProto => "set __proto__",
+    Acosh => "acosh",
+    Asinh => "asinh",
+    Atanh => "atanh",
+    Cbrt => "cbrt",
+    Cosh => "cosh",
+    Expm1 => "expm1",
+    Fround => "fround",
+    F16Round => "f16round",
+    Log1p => "log1p",
+    Sinh => "sinh",
+    Tanh => "tanh",
+    SumPrecise => "sumPrecise",
+    GetOrInsert => "getOrInsert",
+    GetOrInsertComputed => "getOrInsertComputed",
+    Of => "of",
+    TypedArraySpecies => "get [Symbol.species]",
+    TypedArrayTag => "get [Symbol.toStringTag]",
     Map => "map",
     Filter => "filter",
     Reduce => "reduce",
@@ -191,6 +233,20 @@ operations! {
     CharAt => "charAt",
     CodePointAt => "codePointAt",
     Substring => "substring",
+    Substr => "substr",
+    Anchor => "anchor",
+    Big => "big",
+    Blink => "blink",
+    Bold => "bold",
+    Fixed => "fixed",
+    FontColor => "fontcolor",
+    FontSize => "fontsize",
+    Italics => "italics",
+    Link => "link",
+    Small => "small",
+    Strike => "strike",
+    Sub => "sub",
+    Sup => "sup",
     LastIndexOf => "lastIndexOf",
     StartsWith => "startsWith",
     EndsWith => "endsWith",
@@ -312,6 +368,7 @@ operations! {
     GetDate => "getDate",
     GetDay => "getDay",
     GetFullYear => "getFullYear",
+    GetYear => "getYear",
     GetHours => "getHours",
     GetMilliseconds => "getMilliseconds",
     GetMinutes => "getMinutes",
@@ -329,6 +386,7 @@ operations! {
     GetUTCSeconds => "getUTCSeconds",
     SetDate => "setDate",
     SetFullYear => "setFullYear",
+    SetYear => "setYear",
     SetHours => "setHours",
     SetMilliseconds => "setMilliseconds",
     SetMinutes => "setMinutes",
@@ -465,6 +523,8 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
             Operation::EncodeUriComponent,
             Operation::DecodeUri,
             Operation::DecodeUriComponent,
+            Operation::AwaitAll,
+            Operation::SettledModule,
         ],
     ),
     (
@@ -493,6 +553,7 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
             Operation::Seal,
             Operation::IsSealed,
             Operation::FromEntries,
+            Operation::GroupBy,
         ],
     ),
     (
@@ -505,12 +566,16 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
             Operation::ToString,
             Operation::IsPrototypeOf,
             Operation::ToLocaleString,
+            Operation::DefineGetter,
+            Operation::DefineSetter,
+            Operation::LookupGetter,
+            Operation::LookupSetter,
         ],
     ),
     (
         Group::StaticArray,
         "Array",
-        &[Operation::IsArray, Operation::From],
+        &[Operation::IsArray, Operation::From, Operation::Of],
     ),
     (
         Group::Array,
@@ -552,6 +617,7 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
             Operation::ToLocaleString,
             Operation::Keys,
             Operation::Entries,
+            Operation::FlatMap,
         ],
     ),
     (
@@ -585,6 +651,20 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
             Operation::ToLocaleLowerCase,
             Operation::ToLocaleUpperCase,
             Operation::LocaleCompare,
+            Operation::Substr,
+            Operation::Anchor,
+            Operation::Big,
+            Operation::Blink,
+            Operation::Bold,
+            Operation::Fixed,
+            Operation::FontColor,
+            Operation::FontSize,
+            Operation::Italics,
+            Operation::Link,
+            Operation::Small,
+            Operation::Strike,
+            Operation::Sub,
+            Operation::Sup,
         ],
     ),
     (
@@ -647,6 +727,18 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
             Operation::Acos,
             Operation::Asin,
             Operation::Atan,
+            Operation::Acosh,
+            Operation::Asinh,
+            Operation::Atanh,
+            Operation::Cbrt,
+            Operation::Cosh,
+            Operation::Expm1,
+            Operation::Fround,
+            Operation::F16Round,
+            Operation::Log1p,
+            Operation::Sinh,
+            Operation::Tanh,
+            Operation::SumPrecise,
         ],
     ),
     (
@@ -667,6 +759,8 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
             Operation::Values,
             Operation::Entries,
             Operation::ForEach,
+            Operation::GetOrInsert,
+            Operation::GetOrInsertComputed,
         ],
     ),
     (
@@ -697,6 +791,8 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
             Operation::Set,
             Operation::Has,
             Operation::Delete,
+            Operation::GetOrInsert,
+            Operation::GetOrInsertComputed,
         ],
     ),
     (
@@ -714,6 +810,10 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
             Operation::Race,
             Operation::AllSettled,
             Operation::Any,
+            Operation::PromiseTry,
+            Operation::WithResolvers,
+            Operation::AllKeyed,
+            Operation::AllSettledKeyed,
         ],
     ),
     (
@@ -911,6 +1011,8 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
             Operation::ToLocaleString,
             Operation::ToString,
             Operation::ValueOf,
+            Operation::GetYear,
+            Operation::SetYear,
         ],
     ),
     (Group::Date, "date-keyed", &[Operation::DateToPrimitive]),
@@ -930,7 +1032,16 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
         "function-keyed",
         &[Operation::SymbolHasInstance],
     ),
-    (Group::StaticIterator, "Iterator", &[Operation::From]),
+    (
+        Group::StaticIterator,
+        "Iterator",
+        &[
+            Operation::From,
+            Operation::Concat,
+            Operation::Zip,
+            Operation::ZipKeyed,
+        ],
+    ),
     (
         Group::IteratorPrototype,
         "iterator-prototype",
@@ -946,6 +1057,10 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
             Operation::Take,
             Operation::Drop,
             Operation::FlatMap,
+            Operation::Includes,
+            Operation::Join,
+            Operation::Chunks,
+            Operation::Windows,
         ],
     ),
     (
@@ -963,6 +1078,28 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
         "error-stack",
         &[Operation::GetStack, Operation::SetStack],
     ),
+    (Group::Normalize, "normalize", &[Operation::Normalize]),
+    (
+        Group::StaticPromise,
+        "promise-keyed",
+        &[Operation::ArraySpecies],
+    ),
+    (
+        Group::StaticTypedArray,
+        "TypedArray",
+        &[Operation::From, Operation::Of, Operation::TypedArraySpecies],
+    ),
+    (
+        Group::TypedArrayTag,
+        "typed-array-tag",
+        &[Operation::TypedArrayTag],
+    ),
+    (Group::StaticMap, "Map", &[Operation::GroupBy]),
+    (
+        Group::Object,
+        "object-proto",
+        &[Operation::GetLegacyProto, Operation::SetLegacyProto],
+    ),
 ];
 #[cfg(debug_assertions)]
 pub const REGISTERED_BUILTINS: usize = {
@@ -974,6 +1111,62 @@ pub const REGISTERED_BUILTINS: usize = {
     }
     count
 };
+
+/// The core identities that call a function their caller supplies, or a
+/// script-visible protocol method of an argument (`then`, an iterator's
+/// `next`): the forced-collection matrix needs an executed row for each.
+pub const CALLS_SCRIPT: &[(Group, Operation)] = &[
+    (Group::StaticObject, Operation::GroupBy),
+    (Group::StaticArray, Operation::From),
+    (Group::Array, Operation::Map),
+    (Group::Array, Operation::Filter),
+    (Group::Array, Operation::Reduce),
+    (Group::Array, Operation::ForEach),
+    (Group::Array, Operation::Find),
+    (Group::Array, Operation::FindIndex),
+    (Group::Array, Operation::Some),
+    (Group::Array, Operation::Every),
+    (Group::Array, Operation::Sort),
+    (Group::Array, Operation::ReduceRight),
+    (Group::Array, Operation::FindLast),
+    (Group::Array, Operation::FindLastIndex),
+    (Group::Array, Operation::ToSorted),
+    (Group::Array, Operation::FlatMap),
+    (Group::JSON, Operation::Parse),
+    (Group::JSON, Operation::Stringify),
+    (Group::Map, Operation::ForEach),
+    (Group::Map, Operation::GetOrInsertComputed),
+    (Group::Set, Operation::ForEach),
+    (Group::WeakMap, Operation::GetOrInsertComputed),
+    (Group::StaticPromise, Operation::All),
+    (Group::StaticPromise, Operation::Race),
+    (Group::StaticPromise, Operation::AllSettled),
+    (Group::StaticPromise, Operation::Any),
+    (Group::StaticPromise, Operation::PromiseTry),
+    (Group::StaticPromise, Operation::AllKeyed),
+    (Group::StaticPromise, Operation::AllSettledKeyed),
+    (Group::Promise, Operation::Then),
+    (Group::Promise, Operation::Catch),
+    (Group::Promise, Operation::Finally),
+    (Group::Function, Operation::Call),
+    (Group::Function, Operation::Apply),
+    (Group::Function, Operation::Bind),
+    (Group::Reflect, Operation::Apply),
+    (Group::Reflect, Operation::ConstructReflect),
+    (Group::StaticIterator, Operation::From),
+    (Group::StaticIterator, Operation::Concat),
+    (Group::StaticIterator, Operation::Zip),
+    (Group::StaticIterator, Operation::ZipKeyed),
+    (Group::IteratorPrototype, Operation::Reduce),
+    (Group::IteratorPrototype, Operation::Every),
+    (Group::IteratorPrototype, Operation::Some),
+    (Group::IteratorPrototype, Operation::Find),
+    (Group::IteratorPrototype, Operation::ForEach),
+    (Group::IteratorPrototype, Operation::Map),
+    (Group::IteratorPrototype, Operation::Filter),
+    (Group::IteratorPrototype, Operation::FlatMap),
+    (Group::StaticMap, Operation::GroupBy),
+];
 
 pub fn resolve(group: &str, name: &[u8]) -> Option<u16> {
     let (g, (_, _, methods)) = GROUPS.iter().enumerate().find(|(_, row)| row.1 == group)?;

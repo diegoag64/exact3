@@ -19,6 +19,12 @@ impl Snapshot {
     }
 }
 pub(crate) fn take(r: &Realm) -> Checked<Snapshot> {
+    if !r.thrown_values.is_empty() {
+        return Err(Refusal::new(
+            "ThrownHandle",
+            "release the host's thrown values before snapshotting",
+        ));
+    }
     require(
         !r.retired && !r.active && r.frames.is_empty() && r.jobs.is_empty(),
         "snapshot requires a live turn boundary",
@@ -31,7 +37,7 @@ pub(crate) fn take(r: &Realm) -> Checked<Snapshot> {
         write_shape(&mut call_records, sh, 0)?;
     }
     let mut state = r.state.clone();
-    state.heap.unshare_large();
+    state.heap.unshare_mutable();
     Ok(Snapshot {
         _holder: holder,
         call_records,
@@ -42,7 +48,7 @@ pub(crate) fn take(r: &Realm) -> Checked<Snapshot> {
 pub(crate) fn fork(s: &Snapshot) -> Checked<Realm> {
     let holder = s.state.heap.reserve_holder(s.state.table_bytes())?;
     let mut state = s.state.clone();
-    state.heap.unshare_large();
+    state.heap.unshare_mutable();
     let mut realm = Realm::open(state, s.generations.clone())?;
     realm._holder = Some(holder);
     Ok(realm)
@@ -104,15 +110,45 @@ fn shape(r: &mut Reader<'_>, depth: u32, room: &mut usize) -> Checked<Shape> {
 }
 /// The envelope this build writes; it reads every version from 2. Each step's
 /// additions are listed in LLP 1189's verification scope.
-pub(crate) const SNAPSHOT_VERSION: u32 = 17;
+pub(crate) const SNAPSHOT_VERSION: u32 = 19;
+fn legacy_slot(legacy: Option<u32>, slot: u32) -> usize {
+    match legacy {
+        Some(start) if (2..=4).contains(&slot) => (start + slot - 2) as usize,
+        _ => slot as usize,
+    }
+}
+fn has_growing_records(heap: &Heap) -> bool {
+    heap.entries.iter().flatten().any(|entry| {
+        matches!(entry.loc, heap::Location::Spare(_))
+            || matches!(entry.kind, K::Map | K::Set)
+                && heap.entry_bytes(entry).is_ok_and(|bytes| {
+                    collections::Layout::read(bytes.as_chunks::<8>().0)
+                        .is_some_and(|layout| !layout.historical)
+                })
+    })
+}
+fn has_extended_records(heap: &Heap) -> bool {
+    let keyed = V::int(promises::KEYED_ELEMENT as i32).bits().to_le_bytes();
+    heap.entries.iter().flatten().any(|entry| {
+        entry.kind == K::ModuleNamespace
+            || entry.kind == K::NativeFn
+                && heap
+                    .entry_bytes(entry)
+                    .is_ok_and(|bytes| bytes.starts_with(&keyed))
+    })
+}
 pub(crate) fn encode(s: &Snapshot) -> EncodedSnapshot {
     let calls = &s.call_records;
     let s = &s.state;
     let mut w = b"EXSN".to_vec();
-    w.word(if s.heap.bounds.is_empty() {
-        16
-    } else {
+    w.word(if has_extended_records(&s.heap) {
         SNAPSHOT_VERSION
+    } else if has_growing_records(&s.heap) {
+        18
+    } else if !s.heap.bounds.is_empty() {
+        17
+    } else {
+        16
     });
     w.word(2);
     let code = s.program.as_ref().map_or(&[][..], |p| p.0.wire.as_slice());
@@ -137,11 +173,17 @@ pub(crate) fn encode(s: &Snapshot) -> EncodedSnapshot {
         w.word(id);
         row.encode(&mut w)
     }
-    for table in [&s.globals, &s.shared] {
-        w.word(table.len() as u32);
-        for v in table {
-            w.long(v.bits())
-        }
+    let program = s.program.as_ref().map(|p| &p.0);
+    let global_count = program.map_or(0, |p| p.wire_globals);
+    let legacy = program.and_then(|p| p.legacy_slots());
+    w.word(global_count);
+    for slot in 0..global_count {
+        let actual = legacy_slot(legacy, slot);
+        w.long(s.globals[actual].bits());
+    }
+    w.word(s.shared.len() as u32);
+    for v in &s.shared {
+        w.long(v.bits());
     }
     w.word(s.pending.len() as u32);
     for (id, v) in &s.pending {
@@ -364,6 +406,21 @@ fn records(s: &mut State, version: u32) -> Checked<()> {
                                 && n.to_bits() != (-0.0_f64).to_bits()
                     })
             }
+            K::ModuleNamespace => {
+                let mut fields = words();
+                version >= 19
+                    && n >= 2
+                    && n.is_multiple_of(2)
+                    && fields.next().is_some_and(|v| has(v, K::Symbol))
+                    && fields.next().is_some_and(|v| has(v, K::String))
+                    && (0..(n - 2) / 2).all(|_| {
+                        fields.next().is_some_and(|v| has(v, K::String))
+                            && fields
+                                .next()
+                                .and_then(Realm::index)
+                                .is_some_and(|slot| (5..s.globals.len()).contains(&slot))
+                    })
+            }
             K::Symbol => n == 1 && words().next().is_some_and(|v| has(v, K::String)),
             K::Generator if version >= 9 => {
                 n == 3
@@ -557,31 +614,10 @@ fn records(s: &mut State, version: u32) -> Checked<()> {
                     && words().nth(2).is_some_and(|v| has(v, K::Object))
             }
             K::Map | K::Set => {
-                let size = words()
-                    .next()
-                    .and_then(Realm::index)
-                    .ok_or_else(|| invalid("collection size"))?;
-                let cap = words()
-                    .nth(1)
-                    .and_then(Realm::index)
-                    .ok_or_else(|| invalid("bucket count"))?;
-                let end = cap.checked_add(2).ok_or_else(|| invalid("bucket count"))?;
-                if cap < 4 || !cap.is_power_of_two() || end > n || !(n - end).is_multiple_of(2) {
-                    false
-                } else {
-                    let rows = (n - end) / 2;
-                    let occupied = words()
-                        .skip(end)
-                        .step_by(2)
-                        .filter(|&v| v != V::HOLE)
-                        .count();
-                    size == occupied
-                        && rows <= cap / 2
-                        && words()
-                            .skip(2)
-                            .take(cap)
-                            .all(|v| v == V::UNDEFINED || Realm::index(v).is_some_and(|i| i < rows))
-                }
+                let words = b.as_chunks::<8>().0;
+                collections::Layout::read(words).is_some_and(|layout| {
+                    (version >= 18 || layout.historical) && layout.valid(words)
+                })
             }
             K::Iterator => {
                 let target = words().next().unwrap_or(V::HOLE);
@@ -597,7 +633,7 @@ fn records(s: &mut State, version: u32) -> Checked<()> {
                         Some(6) => version >= 16 && has(target, K::String),
                         _ => false,
                     }
-                    && words().nth(2).and_then(Realm::index).is_some()
+                    && words().nth(2).and_then(collections::position).is_some()
             }
             K::NativeFn if words().next() == Some(V::int(PROXY_REVOKE)) => {
                 version >= 13 && n == 2 && words().nth(1).is_some_and(|v| has(v, K::Proxy))
@@ -636,7 +672,10 @@ fn records(s: &mut State, version: u32) -> Checked<()> {
                                             .ok()
                                             .and_then(|mut words| words.next())
                                             .and_then(Realm::index)
-                                            .is_some_and(|tag| (9..=13).contains(&tag));
+                                            .is_some_and(|tag| {
+                                                (9..=13).contains(&tag)
+                                                    || version >= 19 && (4..=6).contains(&tag)
+                                            });
                                     valid &= (callback == V::UNDEFINED
                                         || snapshot_callable(callback))
                                         && (has(target, K::Promise)
@@ -651,7 +690,11 @@ fn records(s: &mut State, version: u32) -> Checked<()> {
             }
             _ => false,
         };
-        require(valid, "invalid record layout")?
+        if !valid {
+            // The refusal names the record kind, so an image that does not
+            // restore says which layout refused it.
+            return Err(invalid(&format!("invalid record layout ({:?})", e.kind)));
+        }
     }
     Ok(())
 }
@@ -663,6 +706,7 @@ pub(crate) fn restore(
     typed: Option<&'static dyn TypedArrayProvider>,
     regexp: Option<&'static dyn RegExpProvider>,
     bigint: Option<&'static dyn BigIntProvider>,
+    normalizer: Option<&'static dyn NormalizeProvider>,
 ) -> Checked<Realm> {
     require(
         <[u8; 32]>::from(Sha256::digest(&encoded.bytes)) == encoded.digest,
@@ -689,8 +733,13 @@ pub(crate) fn restore(
                 BuiltinUnit::BigInt as u32
             } else {
                 0
+            }
+            | if normalizer.is_some() {
+                BuiltinUnit::Normalize as u32
+            } else {
+                0
             };
-        let code = verify_with_units(code, mask)?;
+        let code = verify::verify_checkpoint_bytecode(code, mask)?;
         if code.0.units & BuiltinUnit::TypedArrays as u32 != 0 && typed.is_none() {
             return Err(typed::unlinked());
         }
@@ -747,6 +796,7 @@ pub(crate) fn restore(
         typed,
         regexp,
         bigint,
+        normalizer,
         layouts: shapes.layouts(program.as_ref())?,
         shapes,
         attributes: Default::default(),
@@ -831,6 +881,29 @@ pub(crate) fn restore(
         )?;
     }
 
+    // Every record is decoded, so each map and set key's contents can be
+    // read: a live row its key's probe sequence does not reach is refused.
+    for (id, entry) in s.heap.entries.iter().enumerate() {
+        let Some(entry) = entry.as_ref().filter(|e| matches!(e.kind, K::Map | K::Set)) else {
+            continue;
+        };
+        let words = s
+            .heap
+            .entry_bytes(entry)
+            .map_err(|_| invalid("collection record"))?
+            .as_chunks::<8>()
+            .0;
+        let contents = |key: V| {
+            [K::String, K::BigInt]
+                .iter()
+                .find_map(|&k| key.handle_id(k).and_then(|_| s.heap.bytes(key).ok()))
+        };
+        require(
+            collections::Layout::read(words).is_some_and(|l| l.reachable(words, contents)),
+            "collection index",
+        )
+        .map_err(|e| Refusal::new(&e.code, &format!("{} (record {id})", e.message)))?;
+    }
     let room = |s: &State| {
         limits
             .heap_bytes
@@ -838,12 +911,16 @@ pub(crate) fn restore(
             .ok_or_else(|| invalid("checkpoint exceeds heap cap"))
     };
     let n = r.word()? as usize;
+    let program = s.program.as_ref().map(|p| &p.0);
+    let globals = program.map_or(0, |p| p.globals as usize);
     require(
-        n == s.program.as_ref().map_or(0, |p| p.0.globals as usize) && n <= room(&s)? / 8,
+        n == program.map_or(0, |p| p.wire_globals as usize) && globals <= room(&s)? / 8,
         "global table length",
     )?;
-    for _ in 0..n {
-        s.globals.push(value(&mut r, &s.heap, None)?)
+    let legacy = program.and_then(|p| p.legacy_slots());
+    s.globals.resize(globals, V::UNDEFINED);
+    for slot in 0..n {
+        s.globals[legacy_slot(legacy, slot as u32)] = value(&mut r, &s.heap, None)?;
     }
     let n = r.word()? as usize;
     require(n <= room(&s)? / 8, "buffer table length")?;

@@ -5,6 +5,7 @@ use heap::type_error;
 pub(super) const ASYNC_FROM_SYNC: i32 = 14;
 pub(super) const CAPABILITY_EXECUTOR: usize = 15;
 pub(super) const ANY_REJECT_ELEMENT: usize = 16;
+pub(super) const KEYED_ELEMENT: usize = 18;
 
 pub(super) fn valid_record(w: &[V], version: u32) -> bool {
     let kind = |i: usize, k| {
@@ -47,10 +48,64 @@ pub(super) fn valid_record(w: &[V], version: u32) -> bool {
                 && kind(3, K::Cell)
                 && w[5].as_bool().is_some()
         }
+        Some(KEYED_ELEMENT) => {
+            version >= 19
+                && w.len() == 7
+                && kind(1, K::Array)
+                && kind(2, K::Cell)
+                && kind(4, K::Cell)
+                && Realm::index(w[5]).is_some()
+                && matches!(Realm::index(w[6]), Some(0..=2))
+        }
         _ => false,
     }
 }
 impl Realm {
+    /// A promise that fulfills when every promise in `list` has fulfilled
+    /// and rejects with the first rejection, through internal reactions that
+    /// call no script: a module waiting on its asynchronous dependencies.
+    pub(super) fn await_all(&mut self, list: V) -> Run<V> {
+        let items = self.materialize(list)?;
+        let result = self.promise()?;
+        self.root(result)?;
+        let pending: Vec<_> = items
+            .into_iter()
+            .filter(|&v| self.kind_matches(v, K::Promise))
+            .collect();
+        let values = self.record(K::Array, &vec![V::UNDEFINED; pending.len()], None)?;
+        self.root(values)?;
+        let count = self.record(K::Cell, &[V::number(pending.len() as f64)], None)?;
+        self.root(count)?;
+        for (i, promise) in pending.iter().enumerate() {
+            let element = [V::int(4), result, values, count, V::number(i as f64)];
+            let reaction = self.record(K::NativeFn, &element, None)?;
+            self.root(reaction)?;
+            self.react(*promise, reaction, V::UNDEFINED)?;
+        }
+        if pending.is_empty() {
+            self.settle(result, values, false)?;
+        }
+        Ok(result)
+    }
+    /// A module body's completion as its evaluator publishes it: a promise
+    /// that has already fulfilled is a synchronous completion, one that has
+    /// already rejected throws its reason synchronously, and a pending one
+    /// stays a promise (ECMA-262 §16.2.1.5.3.1: a module is asynchronous only
+    /// while it waits).
+    pub(super) fn settled_module(&mut self, value: V) -> Run<V> {
+        if !self.kind_matches(value, K::Promise) {
+            return Ok(value);
+        }
+        match self.status(value)? {
+            (1, _) => Ok(V::UNDEFINED),
+            (2, reason) => {
+                let text = self.describe_thrown(reason)?;
+                self.thrown = Some(reason);
+                Err(Failure::Thrown(text.into()))
+            }
+            _ => Ok(value),
+        }
+    }
     pub(super) fn call_resolver(&mut self, cb: V, args: &[V], host: &mut dyn Host) -> Run<V> {
         let arg = arg(args, 0);
         let tag = self.word(cb, K::NativeFn, 0)?;
@@ -59,6 +114,9 @@ impl Realm {
         }
         if tag == V::int(ANY_REJECT_ELEMENT as i32) {
             return self.reject_any_element(cb, arg, host);
+        }
+        if tag == V::int(KEYED_ELEMENT as i32) {
+            return self.finish_keyed_element(cb, arg, host);
         }
         if tag == V::int(crate::snapshot::PROXY_REVOKE) {
             return self.revoke_proxy(self.word(cb, K::NativeFn, 1)?);
@@ -177,6 +235,15 @@ impl Realm {
         self.root(key)?;
         self.store_property(obj, key, v)
     }
+    pub(super) fn promise_settlement(&mut self, value: V, rejected: bool) -> Run<V> {
+        self.root(value)?;
+        let object = self.empty_object()?;
+        self.root(object)?;
+        let status = self.text(if rejected { b"rejected" } else { b"fulfilled" })?;
+        self.named(object, b"status", status)?;
+        self.named(object, if rejected { b"reason" } else { b"value" }, value)?;
+        Ok(object)
+    }
     pub(super) fn promise_builtin(
         &mut self,
         group: Group,
@@ -187,6 +254,15 @@ impl Realm {
     ) -> Run<V> {
         let x = arg(args, 0);
         if group == Group::StaticPromise {
+            match name {
+                Op::ArraySpecies => return Ok(p),
+                Op::PromiseTry => return self.promise_try(p, args, host),
+                Op::WithResolvers => return self.promise_with_resolvers(p, host),
+                Op::AllKeyed | Op::AllSettledKeyed => {
+                    return self.promise_all_keyed(p, x, name == Op::AllSettledKeyed, host);
+                }
+                _ => {}
+            }
             if name == Op::Any {
                 return self.promise_any(p, x, host);
             }
@@ -344,12 +420,7 @@ impl Realm {
                     let count = self.word(cb, K::NativeFn, 3)?;
                     let i = Self::index(self.word(cb, K::NativeFn, 4)?).ok_or_else(type_error)?;
                     let value = if tag == 6 {
-                        let obj = self.empty_object()?;
-                        self.root(obj)?;
-                        let status = self.text(if err { b"rejected" } else { b"fulfilled" })?;
-                        self.named(obj, b"status", status)?;
-                        self.named(obj, if err { b"reason" } else { b"value" }, v)?;
-                        obj
+                        self.promise_settlement(v, err)?
                     } else {
                         v
                     };

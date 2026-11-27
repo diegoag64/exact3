@@ -88,6 +88,14 @@ const ROWS: &[(&str, &str)] = &[
     ("a class field initializer", "class C { f = {v: R[2].v}; g = [{}, {}] } return new C().f.v === 3"),
     ("a tagged template", "const tag = (s, ...v) => ({n: s.length, v: v[0].v}); return tag`a${R[0]}b`.v === 1"),
     ("instanceof with Symbol.hasInstance", "const C = {[Symbol.hasInstance](x) { const t = {r: x.v === 1}; return t.r }}; return R[0] instanceof C"),
+    ("Array.prototype.flatMap", "const o = Array.prototype.flatMap.call(R, x => [{w: x.v}, [{w: x.v * 10}]]); return o.length === 6 && o[4].w === 3 && o[5][0].w === 30"),
+    ("Object.groupBy", "const g = Object.groupBy(Array.from(R), x => ['k' + (x.v % 2), {}][0]); return g.k1.length === 2 && g.k1[1].v === 3 && g.k0[0].v === 2"),
+    ("Map.groupBy", "const g = Map.groupBy(Array.from(R), x => [x.v > 1, {}][0]); return g.get(true)[1].v === 3 && g.get(false)[0].v === 1"),
+    ("Map.prototype.getOrInsertComputed", "const m = new Map(); const o = m.getOrInsertComputed(R[0].v, k => ({w: [R[1].v + k]})); return o.w[0] === 3 && m.get(1) === o"),
+    ("WeakMap.prototype.getOrInsertComputed", "const m = new WeakMap(); const k = {pad: [{}]}; const o = m.getOrInsertComputed(k, key => ({w: [R[2].v], key})); return o.w[0] === 3 && m.get(k) === o"),
+    ("Iterator.concat", "const it = Iterator.concat(Array.from(R), {[Symbol.iterator]() { let i = 0; return {next() { return i < 3 ? {value: {v: R[i++].v}, done: false} : {done: true} }} }}); let s = 0; for (const x of it) s += x.v; return s === 12"),
+    ("Iterator.zip", "const z = Iterator.zip([Array.from(R), {[Symbol.iterator]() { let i = 0; return {next() { return {value: {w: i++}, done: i > 3} }} }}]).toArray(); return z.length === 3 && z[2][0].v === 3 && z[2][1].w === 2"),
+    ("Iterator.zipKeyed", "const z = Iterator.zipKeyed({a: Array.from(R), b: Array.from(R, x => ({w: x.v * 2}))}).toArray(); return z[1].a.v === 2 && z[2].b.w === 6"),
 ];
 
 /// The built-ins of the typed-array, iterator-helper, URI and error units that
@@ -140,6 +148,13 @@ const ASYNC_ROWS: &[(&str, &str)] = &[
     ("recursive await", "async function f(n) { return n ? (await f(n - 1)) + R[n - 1].v : 0 } f(3).then(s => $DONE(s === 6 ? undefined : s), $DONE)"),
     ("Promise.all", "Promise.all(Array.from(R, x => Promise.resolve({w: x.v}))).then(a => $DONE(a[2].w === 3 ? undefined : a), $DONE)"),
     ("Promise.prototype.finally", "Promise.resolve(R[1]).finally(() => ({})).then(x => $DONE(x.v === 2 ? undefined : x), $DONE)"),
+    ("Promise.prototype.catch", "Promise.reject(R[0]).catch(x => ({w: x.v + [R[1].v][0]})).then(x => $DONE(x.w === 3 ? undefined : x), $DONE)"),
+    ("Promise.race", "Promise.race([Promise.resolve({w: R[2].v}), new Promise(() => {})]).then(x => $DONE(x.w === 3 ? undefined : x), $DONE)"),
+    ("Promise.allSettled", "Promise.allSettled([Promise.resolve({w: R[0].v}), Promise.reject({e: R[1].v})]).then(a => $DONE(a[0].value.w === 1 && a[1].reason.e === 2 ? undefined : a), $DONE)"),
+    ("Promise.any", "Promise.any([Promise.reject({e: 1}), Promise.resolve({w: R[1].v})]).then(x => $DONE(x.w === 2 ? undefined : x), $DONE)"),
+    ("Promise.try", "Promise.try((a, b) => ({w: a.v + b.v}), R[0], R[2]).then(x => $DONE(x.w === 4 ? undefined : x), $DONE)"),
+    ("Promise.allKeyed", "Promise.allKeyed({a: Promise.resolve({w: R[0].v}), b: {w: R[1].v}}).then(x => $DONE(x.a.w + x.b.w === 3 ? undefined : x), $DONE)"),
+    ("Promise.allSettledKeyed", "Promise.allSettledKeyed({a: Promise.resolve({w: R[2].v}), b: Promise.reject({e: R[0].v})}).then(x => $DONE(x.a.value.w === 3 && x.b.reason.e === 1 ? undefined : x), $DONE)"),
 ];
 
 #[test]
@@ -210,4 +225,42 @@ fn seeded_a_lost_value_is_refused() {
         expect: Expect::Truth,
     };
     assert!(case.run().is_err());
+}
+
+/// Credit comes from execution: every identity the registry marks as calling
+/// script ran in a row that answered as expected. Development builds record
+/// what a realm ran.
+#[cfg(debug_assertions)]
+#[test]
+fn every_script_calling_identity_ran_in_a_row() {
+    use exact_js_builtins_core::CALLS_SCRIPT;
+    let mut realms = Vec::new();
+    for (rows, expect) in [
+        (ROWS, Expect::Truth),
+        (UNIT_ROWS, Expect::Truth),
+        (ASYNC_ROWS, Expect::Async),
+    ] {
+        for &(name, body) in rows {
+            let program = format!("{} {body}", Receiver::Plain.prelude());
+            let case = Case {
+                body: &program,
+                expect,
+            };
+            match case.run_realm() {
+                Ok(Some(realm)) => realms.push(realm),
+                other => panic!("{name}: {:?}", other.err()),
+            }
+        }
+    }
+    let missing: Vec<_> = CALLS_SCRIPT
+        .iter()
+        .filter(|&&(group, operation)| !realms.iter().any(|r| r.executed(group, operation)))
+        .map(|(group, operation)| format!("{group:?}.{}", operation.name()))
+        .collect();
+    println!(
+        "{} of {} script-calling identities ran in a row",
+        CALLS_SCRIPT.len() - missing.len(),
+        CALLS_SCRIPT.len()
+    );
+    assert!(missing.is_empty(), "no executed row: {missing:?}");
 }

@@ -138,7 +138,53 @@ impl Realm {
     }
 
     #[cold]
+    /// The most derived intrinsic error class on `value`'s prototype chain,
+    /// by its internal prototype links: no getter or proxy trap runs, and a
+    /// proxy ends the walk.
+    pub(super) fn error_class_of(&self, value: V) -> Run<Option<String>> {
+        const NAMES: [&str; 8] = [
+            "Error",
+            "EvalError",
+            "ReferenceError",
+            "TypeError",
+            "RangeError",
+            "SyntaxError",
+            "AggregateError",
+            "URIError",
+        ];
+        let mut prototypes = Vec::new();
+        for name in NAMES {
+            let identity = V::builtin("errors", name.as_bytes()).ok_or_else(type_error)?;
+            let key = u32::from(identity.core_id().ok_or_else(type_error)?);
+            if let Some(&class) = self.state.intrinsics.get(&key) {
+                prototypes.push((self.word(class, K::Class, 2)?, name));
+            }
+        }
+        if !value.is_object() {
+            return Ok(None);
+        }
+        let mut current = self.proto_of(value)?;
+        for _ in 0..4096 {
+            if current == V::NULL || current.handle_id(K::Proxy).is_some() {
+                break;
+            }
+            if let Some((_, name)) = prototypes.iter().find(|(p, _)| *p == current) {
+                return Ok(Some((*name).to_owned()));
+            }
+            current = self.proto_of(current)?;
+        }
+        Ok(None)
+    }
+    /// The thrown value stays rooted while its text is formatted, since
+    /// formatting reserves scratch and can collect.
     pub(super) fn describe_thrown(&mut self, value: V) -> Run<String> {
+        let start = self.roots.len();
+        self.root(value)?;
+        let text = self.describe_rooted(value);
+        self.roots.truncate(start);
+        text
+    }
+    fn describe_rooted(&mut self, value: V) -> Run<String> {
         if value.handle_id(K::Instance).is_some() {
             let identity = V::builtin("errors", b"Error").unwrap();
             if let Some(&class) = self
@@ -156,11 +202,11 @@ impl Realm {
                         // undefined message is "".
                         let field = |realm: &mut Self, key, absent: &str| {
                             let v = realm.lookup(value, Key::Name(key))?.unwrap_or(V::UNDEFINED);
-                            Ok::<_, Failure>(if v == V::UNDEFINED {
-                                absent.to_owned()
+                            if v == V::UNDEFINED {
+                                Ok::<_, Failure>(absent.to_owned())
                             } else {
-                                realm.describe(v)
-                            })
+                                realm.describe_metered(v)
+                            }
                         };
                         let name = field(self, b"name", "Error")?;
                         let message = field(self, b"message", "")?;
@@ -174,7 +220,18 @@ impl Realm {
                 }
             }
         }
-        Ok(self.describe(value))
+        self.describe_metered(value)
+    }
+    /// The host's text of a thrown value pays for the bytes it copies and
+    /// holds them as scratch while it is formatted.
+    fn describe_metered(&mut self, value: V) -> Run<String> {
+        let bytes = if self.kind_matches(value, K::String) {
+            self.state.heap.bytes(value)?.len()
+        } else {
+            32
+        };
+        self.pay_work(bytes)?;
+        self.scratch_scope(bytes, |realm| Ok(realm.describe(value)))
     }
 }
 

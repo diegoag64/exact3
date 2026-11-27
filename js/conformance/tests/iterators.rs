@@ -347,3 +347,15 @@ fn seeded_an_iterator_whose_consumer_path_skips_a_value_is_refused() {
         assert!(report.contains(line), "{line} missing from:\n{report}");
     }
 }
+
+#[test]
+fn seeded_a_proxy_iterates_before_any_intrinsic_names_its_iterator_symbol() {
+    use exact_js_conformance::{Case, Expect};
+    for body in [
+        "const g = Object.groupBy(new Proxy([1, 2, 3], {}), x => 'k' + (x % 2)); return g.k1.length === 2 && g.k0[0] === 2",
+        "let seen = []; const p = new Proxy([4], {get(t, k, r) { seen.push(typeof k); return Reflect.get(t, k, r); }}); const g = Object.groupBy(p, x => 'k'); return g.k[0] === 4 && seen[0] === 'symbol'",
+        "let threw = false; try { Object.groupBy({}, x => x); } catch (e) { threw = e instanceof TypeError; } return threw",
+    ] {
+        assert_eq!(Case { body, expect: Expect::Truth }.run(), Ok(()), "{body}");
+    }
+}

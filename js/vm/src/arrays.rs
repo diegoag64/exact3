@@ -1,6 +1,7 @@
 use super::*;
 use core_builtin::{arg, range};
 use exact_js_builtins_core::Operation as Op;
+use exact_js_vm_api::bytecode::FUEL_VERSION;
 use heap::type_error;
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -187,7 +188,7 @@ impl Realm {
         } else if i < old {
             self.state.heap.set_word(a, i, value)?;
             self.state.heap.entry_mut(a)?.elements = kind.max(ElementKind::of(value));
-        } else {
+        } else if self.fuel_version() < FUEL_VERSION {
             let bytes = len.checked_mul(8).ok_or_else(oom)?;
             self.ensure(|r| r.state.heap.additional(bytes, false, Some(a)))?;
             self.spend(len as u64)?;
@@ -195,6 +196,14 @@ impl Realm {
             words.resize(i, V::HOLE);
             words.push(value);
             self.record(K::Array, &words, Some(a))?;
+        } else {
+            self.append_words(a, i - old, &[value])?;
+            let new = if i > old {
+                ElementKind::Holey
+            } else {
+                ElementKind::of(value)
+            };
+            self.state.heap.entry_mut(a)?.elements = kind.max(new);
         }
         Ok(())
     }
@@ -375,6 +384,12 @@ impl Realm {
         let x = arg(args, 0);
         if name == Op::IsArray {
             return self.proxy_is_array(x).map(V::bool);
+        }
+        if name == Op::Of {
+            return self.array_of(a, args, host);
+        }
+        if name == Op::FlatMap {
+            return self.array_flat_map(a, args, host);
         }
         if name == Op::From {
             let map = arg(args, 1);

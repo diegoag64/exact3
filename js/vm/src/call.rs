@@ -46,6 +46,9 @@ impl Realm {
             }
             let identity = self.builtin_identity(target)?.unwrap_or(target);
             if let Some(method) = identity.core_operation() {
+                #[cfg(debug_assertions)]
+                self.executed
+                    .insert(((method.0 as u32) << 16) | method.1 as u32);
                 match method {
                     (Group::Function, Op::Call | Op::Apply) => {
                         if construct || !self.is_callable(receiver) {

@@ -22,6 +22,7 @@ mod conversions;
 mod core_builtin;
 mod heap;
 mod heap_image;
+mod normalize;
 mod object;
 mod reduction;
 mod regexp;
@@ -30,6 +31,7 @@ mod snapshot;
 mod string;
 mod typed;
 mod typed_array_methods;
+mod typed_statics;
 mod typed_views;
 mod value;
 mod views;
@@ -39,15 +41,19 @@ mod collections;
 mod intrinsics;
 mod iter;
 mod iterator_helpers;
+mod iterator_zip;
 mod json;
+mod legacy_strings;
 mod promises;
 mod properties;
 mod strings;
 mod suspension;
 pub use exact_js_builtins_core::Operation as RegExpOperation;
+pub use normalize::{NormalizeForm, NormalizeMeter, NormalizeProvider};
 pub use regexp::RegExpProvider;
 pub use typed::{
-    BufferBounds, BufferView, BuiltinResult, TypedArrayProvider, TypedMember, SHARED_BUFFER_ID,
+    bigint_element_kind, BufferBounds, BufferView, BuiltinResult, TypedArrayProvider, TypedMember,
+    SHARED_BUFFER_ID,
 };
 pub use typed_array_methods::TypedArrayMethod;
 mod array_iteration;
@@ -56,7 +62,9 @@ mod bigint;
 mod bigint_provider;
 mod date;
 mod internal_methods;
+mod module_namespace;
 mod promise_any;
+mod promise_keyed;
 mod proxy;
 mod set_operations;
 mod verify;
@@ -108,6 +116,7 @@ struct State {
     typed: Option<&'static dyn TypedArrayProvider>,
     regexp: Option<&'static dyn RegExpProvider>,
     bigint: Option<&'static dyn BigIntProvider>,
+    normalizer: Option<&'static dyn NormalizeProvider>,
     shapes: shape::Shapes,
     layouts: Vec<shape::ShapeId>,
     object_proto: V,
@@ -176,6 +185,10 @@ pub struct Realm {
     /// debit, so a cost check can be seen to refuse uncharged work.
     #[cfg(test)]
     debit_scale: u64,
+    /// Leaves out Annex B's admitted built-ins, to measure what they cost
+    /// an empty realm.
+    #[cfg(test)]
+    without_annex_b: bool,
     #[cfg(test)]
     enumeration_work: [usize; 3],
     #[cfg(test)]
@@ -194,7 +207,13 @@ pub struct Realm {
     gc_stress: bool,
     #[cfg(debug_assertions)]
     work_reading: Cell<Option<work::Reading>>,
+    /// The core identities this realm has run, for coverage credit that
+    /// comes from execution; development builds only.
+    #[cfg(debug_assertions)]
+    executed: std::collections::BTreeSet<u32>,
     thrown: Option<V>,
+    thrown_values: BTreeMap<u64, (ThrownHandle, V)>,
+    next_thrown: u64,
     kept: Vec<V>,
     jobs: VecDeque<Job>,
     posted: Vec<RequestId>,
@@ -265,6 +284,8 @@ impl Realm {
             #[cfg(test)]
             debit_scale: 1,
             #[cfg(test)]
+            without_annex_b: false,
+            #[cfg(test)]
             enumeration_work: [0; 3],
             #[cfg(test)]
             suspension_words: [0; 2],
@@ -286,7 +307,11 @@ impl Realm {
             gc_stress: std::env::var_os("EXACT_JS_GC_STRESS").is_some(),
             #[cfg(debug_assertions)]
             work_reading: Cell::new(None),
+            #[cfg(debug_assertions)]
+            executed: Default::default(),
             thrown: None,
+            thrown_values: BTreeMap::new(),
+            next_thrown: 0,
             kept: vec![],
             jobs: VecDeque::new(),
             posted: vec![],
@@ -304,6 +329,7 @@ impl Realm {
                 + suspension::Delivery::BYTES * self.deliveries.len()
                 + classes::DerivedFields::BYTES * self.derived_fields.len()
                 + self.scratch
+                + 48 * self.thrown_values.len()
                 + 32 * self.jobs.len(),
         )
     }
@@ -371,6 +397,57 @@ impl Realm {
         self.state
             .heap
             .put(kind, Payload::Words(&self.roots[start..]), old)
+    }
+    fn append_words(&mut self, v: V, holes: usize, tail: &[V]) -> Run<()> {
+        let old = self.state.heap.bytes(v)?.len();
+        let added = holes.checked_add(tail.len()).ok_or_else(oom)?;
+        let len = added
+            .checked_mul(8)
+            .and_then(|n| n.checked_add(old))
+            .filter(|&len| u32::try_from(len).is_ok())
+            .ok_or_else(oom)?;
+        let capacity = self.state.heap.capacity(v)?;
+        self.pay_work(added)?;
+        if len <= capacity {
+            return self.state.heap.extend_words(v, holes, tail);
+        }
+        let room = if len > heap::CLASSES[heap::CLASSES.len() - 1] {
+            len.checked_next_power_of_two().ok_or_else(oom)?
+        } else {
+            len
+        };
+        let physical = if room > len {
+            room.checked_add(heap::SPARE_HEADER)
+                .filter(|&bytes| u32::try_from(bytes).is_ok())
+                .ok_or_else(oom)?
+        } else {
+            room
+        };
+        self.ensure_roots(tail, Some(v), |r| {
+            let scratch = if room > len {
+                len.saturating_add(physical)
+            } else {
+                len
+            };
+            scratch.saturating_add(r.state.heap.additional(physical, false, Some(v)))
+        })?;
+        self.pay_work(old / 8)?;
+        self.pay_work(physical / 8)?;
+        if room > len {
+            self.pay_work(physical / 8)?;
+        }
+        let mut words = Vec::with_capacity(len / 8);
+        words.extend(self.state.heap.words(v)?);
+        words.resize(old / 8 + holes, V::HOLE);
+        words.extend_from_slice(tail);
+        let kind = self.state.heap.get(v)?.kind;
+        let payload = if room > len {
+            Payload::SpareWords(&words, room)
+        } else {
+            Payload::Words(&words)
+        };
+        self.state.heap.put(kind, payload, Some(v))?;
+        Ok(())
     }
     fn buffer(&mut self, bytes: HostBuffer, host_backing: bool) -> Run<V> {
         self.ensure(|r| r.state.heap.additional(bytes.len(), true, None))?;
@@ -460,6 +537,9 @@ impl Realm {
             self.state.calls.clear();
             self.state.call_shapes = 0;
         }
+        if self.retired {
+            self.thrown_values.clear();
+        }
         self.frames = Vec::new();
         self.constructors = Vec::new();
         self.resumptions = Vec::new();
@@ -488,12 +568,20 @@ fn debit(remaining: &mut u64, spent: &mut u64, amount: u64) -> Run<()> {
 }
 
 #[cfg(test)]
+mod admission_tests;
+#[cfg(test)]
+mod annex_b_tests;
+#[cfg(test)]
 mod hardening_tests;
 #[cfg(test)]
 mod holder_tests;
 #[cfg(test)]
 mod literal_tests;
 #[cfg(test)]
+mod relocation_tests;
+#[cfg(test)]
 mod scratch_tests;
 #[cfg(test)]
 mod suspension_tests;
+#[cfg(test)]
+mod thrown_tests;

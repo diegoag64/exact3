@@ -11,7 +11,7 @@ pub(crate) const LINKED: u32 = BuiltinUnit::Core as u32
     | BuiltinUnit::RegExp as u32
     | BuiltinUnit::RegExpProperties as u32
     | BuiltinUnit::Proxy as u32;
-const SUPPORTED: u32 = LINKED | BuiltinUnit::BigInt as u32;
+const SUPPORTED: u32 = LINKED | BuiltinUnit::BigInt as u32 | BuiltinUnit::Normalize as u32;
 #[derive(Clone, Copy)]
 pub(crate) struct Instruction {
     pub op: Op,
@@ -49,6 +49,13 @@ pub(crate) struct Program {
     pub functions: Vec<Body>,
     pub exports: BTreeMap<String, u32>,
     pub globals: u32,
+    pub wire_globals: u32,
+    pub fuel_version: u32,
+}
+impl Program {
+    pub(super) fn legacy_slots(&self) -> Option<u32> {
+        (self.globals != self.wire_globals).then(|| self.wire_globals.max(5))
+    }
 }
 #[derive(Clone)]
 pub struct VerifiedBytecode(pub(crate) Rc<Program>);
@@ -57,11 +64,21 @@ pub fn verify_bytecode(bytes: &[u8]) -> Checked<VerifiedBytecode> {
     verify_with_units(bytes, LINKED)
 }
 pub fn verify_with_units(bytes: &[u8], linked: u32) -> Checked<VerifiedBytecode> {
+    verify(bytes, linked, false)
+}
+pub(super) fn verify_checkpoint_bytecode(bytes: &[u8], linked: u32) -> Checked<VerifiedBytecode> {
+    verify(bytes, linked, true)
+}
+fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedBytecode> {
     use Operand::*;
     let mut r = Reader(bytes);
     require(r.take(4)? == MAGIC, "bytecode magic")?;
     require(r.word()? == VERSION, "bytecode version")?;
-    require(r.word()? == FUEL_VERSION, "fuel table version")?;
+    let fuel_version = r.word()?;
+    require(
+        fuel_version == FUEL_VERSION || (checkpoint && fuel_version == FUEL_VERSION - 1),
+        "fuel table version",
+    )?;
     let units = r.word()?;
     require(
         units & BuiltinUnit::RegExpProperties as u32 == 0
@@ -141,12 +158,14 @@ pub fn verify_with_units(bytes: &[u8], linked: u32) -> Checked<VerifiedBytecode>
         shapes.push(keys)
     }
     let mut functions = Vec::new();
+    let mut decoded = Vec::new();
     // Any string constant naming `Date` can reach it: a property read, a
     // destructuring key, or a computed member such as `globalThis['Date']`.
     let uses_date = constants
         .iter()
         .any(|c| matches!(c, Literal::String(name) if name == b"Date"));
     let mut exports = BTreeMap::new();
+    let mut reserved_store = false;
     let count = r.word()?;
     for fi in 0..count {
         let name = r.text()?;
@@ -240,6 +259,7 @@ pub fn verify_with_units(bytes: &[u8], linked: u32) -> Checked<VerifiedBytecode>
                     a
                 };
             }
+            reserved_store |= op == Op::StoreGlobal && (2..=4).contains(&args[0]);
             if matches!(op, Op::CoreGlobal | Op::ErrorConstructor) {
                 let Literal::String(name) = &constants[args[1] as usize] else {
                     return Err(invalid("builtin key"));
@@ -313,6 +333,37 @@ pub fn verify_with_units(bytes: &[u8], linked: u32) -> Checked<VerifiedBytecode>
             )?;
             stack.push((start, end));
         }
+        decoded.push((sites, registers, captures, code, handlers));
+    }
+    r.end()?;
+    let legacy = reserved_store && !exports.contains_key("__init__");
+    require(
+        !legacy || checkpoint,
+        "reserved global write requires a module initializer",
+    )?;
+    let wire_globals = globals;
+    // An older checkpoint used slots 2 to 4 as scratch globals. Every global
+    // operand of every form moves to its own slot before any word is packed
+    // or any reduction captures one.
+    let globals = if legacy {
+        let start = globals.max(5);
+        let relocated = start
+            .checked_add(3)
+            .ok_or_else(|| invalid("relocated global count"))?;
+        for (_, _, _, code, _) in &mut decoded {
+            for inst in code.iter_mut() {
+                for (i, kind) in inst.op.operands().iter().enumerate() {
+                    if *kind == Global && (2..=4).contains(&inst.args[i]) {
+                        inst.args[i] = start + inst.args[i] - 2;
+                    }
+                }
+            }
+        }
+        relocated
+    } else {
+        globals
+    };
+    for (sites, registers, captures, code, handlers) in decoded {
         let preserve_args = code
             .iter()
             .any(|i| matches!(i.op, Op::RestArgs | Op::CallExport));
@@ -335,7 +386,6 @@ pub fn verify_with_units(bytes: &[u8], linked: u32) -> Checked<VerifiedBytecode>
             handlers,
         })
     }
-    r.end()?;
     for body in &functions {
         for word in &body.code {
             let inst = body.unpack(*word);
@@ -361,5 +411,7 @@ pub fn verify_with_units(bytes: &[u8], linked: u32) -> Checked<VerifiedBytecode>
         functions,
         exports,
         globals,
+        wire_globals,
+        fuel_version,
     })))
 }

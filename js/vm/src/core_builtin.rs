@@ -117,6 +117,13 @@ impl Realm {
             Ok(value)
         }
     }
+    /// Whether this realm has run core identity `(group, name)`; development
+    /// builds only.
+    #[cfg(debug_assertions)]
+    pub fn executed(&self, group: Group, name: Op) -> bool {
+        self.executed
+            .contains(&(((group as u32) << 16) | name as u32))
+    }
     pub(super) fn core_call(
         &mut self,
         (group, name): (Group, Op),
@@ -125,6 +132,8 @@ impl Realm {
         host: &mut dyn Host,
     ) -> Run<V> {
         let x = arg(args, 0);
+        #[cfg(debug_assertions)]
+        self.executed.insert(((group as u32) << 16) | name as u32);
         self.spend(args.len() as u64)?;
         match group {
             Group::Function => self.function_builtin(name, recv, args, host),
@@ -198,6 +207,8 @@ impl Realm {
                 self.set_flags(x, slot, flags)?;
                 Ok(V::UNDEFINED)
             }
+            Group::Global if name == Op::AwaitAll => self.await_all(x),
+            Group::Global if name == Op::SettledModule => self.settled_module(x),
             Group::Global if name == Op::ProtoLiteral => {
                 // §13.2.5.5: an object or null becomes the prototype; any other
                 // value is ignored.
@@ -366,7 +377,15 @@ impl Realm {
             }
             Group::Array | Group::StaticArray => self.array_method(name, recv, args, host),
             Group::String | Group::StaticString => self.string_method(name, recv, args, host),
+            Group::Normalize => self.normalize_string(recv, x, host),
+            Group::StaticTypedArray => self.typed_static(name, recv, args, host),
+            Group::TypedArrayTag => self.typed_array_tag(recv),
             Group::StaticObject | Group::Object => self.object_builtin(name, recv, args, host),
+            Group::StaticMap => self.collection_group_by(x, arg(args, 1), true, host),
+            Group::StaticIterator if name == Op::Concat => self.iterator_concat(args, host),
+            Group::StaticIterator if matches!(name, Op::Zip | Op::ZipKeyed) => {
+                self.iterator_zip(name, x, arg(args, 1), host)
+            }
             Group::StaticIterator => self.iterator_from(x, host),
             Group::IteratorPrototype
                 if matches!(
@@ -414,6 +433,9 @@ impl Realm {
             }
             Group::JSON => self.json_builtin(name, args, host),
             Group::Math => {
+                if name == Op::SumPrecise {
+                    return self.math_sum_precise(x, host);
+                }
                 if name == Op::Random {
                     self.allow_session_access()?;
                     let v = exact_js_builtins_core::random(
@@ -548,5 +570,32 @@ impl Realm {
         } else {
             self.text(self.describe(v).as_bytes())
         }
+    }
+}
+
+impl Realm {
+    fn math_sum_precise(&mut self, input: V, host: &mut dyn Host) -> Run<V> {
+        use exact_js_builtins_core::PreciseSum;
+        let iterator = self.iterator_record(input, host)?;
+        self.root(iterator)?;
+        self.scratch_scope(2 * std::mem::size_of::<PreciseSum>(), |r| {
+            let mut sum = PreciseSum::default();
+            let mut seen = 0u64;
+            let start = r.roots.len();
+            while let Some(value) = r.iterator_take(iterator, true, host)? {
+                let Some(value) = value.as_number() else {
+                    return r.iterator_abrupt(iterator, Err(type_error()), host);
+                };
+                seen += 1;
+                if seen >= 1 << 53 {
+                    return r.iterator_abrupt(iterator, Err(type_error()), host);
+                }
+                r.pay_work(PreciseSum::ITEM_WORK)?;
+                sum.add(value);
+                r.roots.truncate(start);
+            }
+            r.pay_work(3 * PreciseSum::ITEM_WORK)?;
+            Ok(V::number(sum.finish()))
+        })
     }
 }

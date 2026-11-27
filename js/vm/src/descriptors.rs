@@ -15,7 +15,7 @@ pub(super) struct Property {
 
 #[derive(Default)]
 pub(super) struct Descriptor {
-    value: Option<V>,
+    pub(super) value: Option<V>,
     pub(super) flags: u8,
     pub(super) specified: u8,
     get: Option<V>,
@@ -53,7 +53,7 @@ impl Descriptor {
         }
     }
 
-    fn accessor(&self) -> bool {
+    pub(super) fn accessor(&self) -> bool {
         self.get.is_some() || self.set.is_some()
     }
 
@@ -63,6 +63,57 @@ impl Descriptor {
 }
 
 impl Realm {
+    pub(super) fn legacy_accessor(
+        &mut self,
+        method: exact_js_builtins_core::Operation,
+        receiver: V,
+        key: V,
+        callback: V,
+        host: &mut dyn Host,
+    ) -> Run<V> {
+        use exact_js_builtins_core::Operation::{DefineGetter, DefineSetter, LookupGetter};
+        let mut object = self.to_object(receiver)?;
+        let slot = self.roots.len();
+        self.root(object)?;
+        let define = matches!(method, DefineGetter | DefineSetter);
+        if define && !self.is_callable(callback) {
+            return Err(type_error());
+        }
+        let key = self.to_property_key(key, host)?;
+        self.root(key)?;
+        if define {
+            let mut desc = Descriptor::empty();
+            desc.flag(ENUMERATE | CONFIGURE, true);
+            if method == DefineGetter {
+                desc.get = Some(callback);
+            } else {
+                desc.set = Some(callback);
+            }
+            self.define_own(object, key, desc, host)?;
+        } else {
+            loop {
+                self.spend(1)?;
+                if let Some(property) = self.internal_descriptor(object, key, host)? {
+                    if property.value.handle_id(K::Getter).is_some() {
+                        let (getter, setter) = self.accessors(property.value)?;
+                        return Ok(if method == LookupGetter {
+                            getter
+                        } else {
+                            setter
+                        });
+                    }
+                    break;
+                }
+                object = self.internal_proto(object, host)?;
+                if object == V::NULL {
+                    break;
+                }
+                self.roots[slot] = object;
+            }
+        }
+        Ok(V::UNDEFINED)
+    }
+
     pub(super) fn accessors(&self, accessor: V) -> Run<(V, V)> {
         self.kind(accessor, K::Getter)?;
         let mut words = self.state.heap.words(accessor)?;
@@ -95,6 +146,9 @@ impl Realm {
     pub(super) fn own_descriptor(&mut self, obj: V, key: V) -> Run<Option<Property>> {
         if matches!(obj, V::NULL | V::UNDEFINED) {
             return Err(type_error());
+        }
+        if obj.handle_id(K::ModuleNamespace).is_some() {
+            return self.namespace_descriptor(obj, Key::Word(key));
         }
         let own = if self.kind_matches(obj, K::Closure) {
             self.ordinary_function_own(obj)?

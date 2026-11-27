@@ -4,7 +4,8 @@
 //! bytes, in hexadecimal) of one module: before its initializer has run, after it with a
 //! suspended generator, an async function awaiting a pending promise and
 //! typed arrays, and from a fork that holds a snapshot. Its `.expected` file
-//! lists the answers and the fuel of three later turns.
+//! lists the answers and the fuel of three later turns under fuel schedule 3,
+//! the schedule the images were written under and keep after restore.
 use exact_js_bigint::{BigIntTypedArrays, BigInts};
 use exact_js_conformance::LocalHost;
 use exact_js_vm::Realm;
@@ -90,6 +91,7 @@ fn images_written_before_this_version_restore_and_continue_identically() {
             })
             .unzip();
         assert_eq!(answers, want, "{name}");
+        assert_eq!(fuel, want_fuel, "{name}: fuel");
         println!("{name}: fuel {fuel:?}, written with {want_fuel:?}");
     }
 }

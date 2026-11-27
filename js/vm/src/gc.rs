@@ -190,6 +190,12 @@ impl Realm {
         {
             m.mark(v);
         }
+        // The host can retain any number of handles, to one value or to a
+        // primitive, so each retained handle is a paid visit.
+        for (_, value) in self.thrown_values.values() {
+            m.visit()?;
+            m.mark(*value);
+        }
         for f in &self.frames {
             m.mark(f.closure);
         }

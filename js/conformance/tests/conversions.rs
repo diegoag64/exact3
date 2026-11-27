@@ -320,3 +320,41 @@ fn seeded_a_parameter_read_without_conversion_is_refused() {
     };
     assert!(value.text().contains("ValueOf: got"), "{}", value.text());
 }
+
+#[test]
+fn seeded_a_data_view_setter_converts_its_value_before_the_bounds_check() {
+    use exact_js_bigint::{BigIntTypedArrays, BigInts};
+    let source = "
+        export function run() {
+            const view = new DataView(new ArrayBuffer(8));
+            const log = [];
+            const value = (v) => ({ valueOf() { log.push('value'); return v; } });
+            const calls = [
+                () => view.setFloat16(2 ** 32, value(1)),
+                () => view.setFloat64(2 ** 32, value(1)),
+                () => view.setUint8(2 ** 32, value(1)),
+                () => view.setBigInt64(2 ** 32, value(1n)),
+            ];
+            for (const call of calls) {
+                try { call(); } catch (e) { log.push(e instanceof RangeError ? 'range' : 'other'); }
+            }
+            try { view.setFloat32(2 ** 53, value(1)); } catch (e) { log.push(e instanceof RangeError ? 'range' : 'other'); }
+            try { view.setInt16(2 ** 32, { valueOf() { throw 'mine'; } }); } catch (e) { log.push(e); }
+            try { view.getInt8(2 ** 32); } catch (e) { log.push(e instanceof RangeError ? 'range' : 'other'); }
+            return log.join();
+        }
+    ";
+    let module = parse(source, Mode::Module, &Default::default()).unwrap();
+    let artifact = compile_artifact(&module).unwrap();
+    let code = verify_with_units(&artifact.encode(), artifact.required_units).unwrap();
+    let mut realm =
+        Realm::with_builtins(Default::default(), Default::default(), &BigIntTypedArrays)
+            .with_bigint_provider(&BigInts);
+    realm.load(code).unwrap();
+    assert_eq!(
+        realm.start_call("run", &[], &[], &Shape::String, &mut Local),
+        CallOutcome::Settled(Ok(Value::str(
+            "value,range,value,range,value,range,value,range,range,mine,range"
+        )))
+    );
+}

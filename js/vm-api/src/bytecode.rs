@@ -19,7 +19,10 @@
 use crate::BuiltinUnit;
 pub const MAGIC: &[u8; 4] = b"EXJS";
 pub const VERSION: u32 = 1;
-pub const FUEL_VERSION: u32 = 3;
+/// Version 4 charges an append by the words it adds, and at growth by the
+/// words it copies. A checkpoint written under version 3 keeps that
+/// version's charge for the full resulting length.
+pub const FUEL_VERSION: u32 = 4;
 pub const WIDE: u8 = 255;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +86,8 @@ isa! {
     RegistrySymbol(Reg,Reg,Reg), IteratorStep(Reg,Reg,Reg,Reg), CheckBinding(Reg,Global,Global), GetSuper(Reg,Reg,Reg,Reg), IsObject(Reg,Reg), TypedGlobal(Reg,Key), CoreGlobal(Reg,Key), CallConstructor(Reg,Reg,Reg,Span,Count), ArrayHole(Reg), ErrorConstructor(Reg,Key),
     RegExpGlobal(Reg), RegExpLiteral(Reg,Key,Key),
     ToNumeric(Reg,Reg), Increment(Reg,Reg,Reg), Decrement(Reg,Reg,Reg), BitNot(Reg,Reg), BigIntLiteral(Reg,Key),
+    NewModuleNamespace(Reg,Span,Count),
+    CheckImportOptions(Reg),
 
 }
 #[derive(Clone, Debug)]

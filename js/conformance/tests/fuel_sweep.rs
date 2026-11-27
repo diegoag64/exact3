@@ -77,20 +77,21 @@ fn holder(group: &str) -> Option<&'static str> {
     Some(match group {
         "global" | "errors" | "Proxy" => "globalThis",
         "Object" => "Object",
-        "object" => "Object.prototype",
+        "object" | "object-proto" => "Object.prototype",
         "Array" | "array-keyed" => "Array",
         "array" => "Array.prototype",
         "String" => "String",
-        "string" | "string-keyed" => "String.prototype",
+        "string" | "string-keyed" | "normalize" => "String.prototype",
         "Number" => "Number",
         "number" => "Number.prototype",
         "Math" => "Math",
         "JSON" => "JSON",
         "map" => "Map.prototype",
+        "Map" => "Map",
         "set" => "Set.prototype",
         "weakMap" => "WeakMap.prototype",
         "weakSet" => "WeakSet.prototype",
-        "Promise" => "Promise",
+        "Promise" | "promise-keyed" => "Promise",
         "promise" => "Promise.prototype",
         "Symbol" => "Symbol",
         "symbol" | "symbol-keyed" => "Symbol.prototype",
@@ -111,6 +112,8 @@ fn holder(group: &str) -> Option<&'static str> {
         "Date" => "Date",
         "date" | "date-keyed" => "Date.prototype",
         "typed-array" => "Object.getPrototypeOf(Uint8Array.prototype)",
+        "TypedArray" => "Object.getPrototypeOf(Uint8Array)",
+        "typed-array-tag" => "Object.getPrototypeOf(Uint8Array.prototype)",
         "BigInt" => "BigInt",
         "bigint" => "BigInt.prototype",
         other => panic!("the sweep has no holder for registry group {other}"),
@@ -194,6 +197,9 @@ fn realm(source: &str, n: usize) -> Result<Realm, String> {
     };
     let mut realm = Realm::with_builtins(limits, Default::default(), &BigIntTypedArrays)
         .with_bigint_provider(&BigInts);
+    if artifact.required_units & BuiltinUnit::Normalize as u32 != 0 {
+        realm = realm.with_normalizer(&exact_js_normalize::Unicode18);
+    }
     if artifact.required_units & BuiltinUnit::RegExpProperties as u32 != 0 {
         realm = realm.with_regexp(&exact_js_regexp::REGEXP_WITH_PROPERTIES);
     } else if artifact.required_units & BuiltinUnit::RegExp as u32 != 0 {
@@ -538,6 +544,18 @@ fn unit_body(holder: &str, name: &str) -> Option<&'static str> {
         ("typed-array", "entries") => "for (const v of @X.entries()) {}",
         ("data", "getUint8") => "DV.getUint8(0)",
         ("data", "setUint8") => "DV.setUint8(0, 1)",
+        ("data", "getInt8") => "DV.getInt8(0)",
+        ("data", "setInt8") => "DV.setInt8(0, -1)",
+        ("data", "getInt16") => "DV.getInt16(0)",
+        ("data", "setInt16") => "DV.setInt16(0, -1)",
+        ("data", "getUint16") => "DV.getUint16(0)",
+        ("data", "setUint16") => "DV.setUint16(0, 1)",
+        ("data", "getFloat16") => "DV.getFloat16(0)",
+        ("data", "setFloat16") => "DV.setFloat16(0, 1.5)",
+        ("data", "getBigInt64") => "DV.getBigInt64(0)",
+        ("data", "setBigInt64") => "DV.setBigInt64(0, -1n)",
+        ("data", "getBigUint64") => "DV.getBigUint64(0)",
+        ("data", "setBigUint64") => "DV.setBigUint64(0, 1n)",
         ("data", "getInt32") => "DV.getInt32(0)",
         ("data", "setInt32") => "DV.setInt32(0, 1)",
         ("data", "getUint32") => "DV.getUint32(0)",
@@ -568,6 +586,13 @@ fn unit_body(holder: &str, name: &str) -> Option<&'static str> {
         ("constructor", "BigInt64Array" | "BigUint64Array") => "new C(B)",
         ("constructor", _) => "new C(A)",
         ("Iterator", "from") => "Iterator.from(A).toArray()",
+        ("Iterator", "concat") => {
+            "Iterator.concat(A.values().take(8), A.values().take(8)).toArray()"
+        }
+        ("Iterator", "zip") => "Iterator.zip([A.values().take(8), A.values().take(8)]).toArray()",
+        ("Iterator", "zipKeyed") => {
+            "Iterator.zipKeyed({x: A.values().take(8), y: A.values().take(8)}).toArray()"
+        }
         ("iterator-prototype", "toArray") => "A.values().toArray()",
         ("iterator-prototype", "reduce") => "A.values().reduce((a) => a)",
         ("iterator-prototype", "every") => "if (!A.values().every(() => true)) throw 0",
@@ -579,7 +604,25 @@ fn unit_body(holder: &str, name: &str) -> Option<&'static str> {
         ("iterator-prototype", "take") => "A.values().take(A.length).toArray()",
         ("iterator-prototype", "drop") => "A.values().drop(1).toArray()",
         ("iterator-prototype", "flatMap") => "A.values().flatMap((x) => [x]).toArray()",
+        ("iterator-prototype", "includes") => "A.values().take(8).includes(-1)",
+        ("iterator-prototype", "join") => "A.values().take(8).join(',')",
+        ("iterator-prototype", "chunks") => "A.values().take(8).chunks(4).toArray()",
+        ("iterator-prototype", "windows") => "A.values().take(8).windows(4).toArray()",
+        ("normalize", "normalize") => "S.normalize('NFC')",
+        ("TypedArray", "from") => "Int32Array.from(A); BigInt64Array.from(B)",
+        ("TypedArray", "of") => "Int32Array.of(...A); BigInt64Array.of(...B)",
+        ("TypedArray", "get [Symbol.species]") => {
+            "if (Float64Array[Symbol.species] !== Float64Array) throw 0"
+        }
+        ("typed-array-tag", "get [Symbol.toStringTag]") => {
+            "if (F[Symbol.toStringTag] !== 'Float64Array') throw 0"
+        }
+        ("promise-keyed", "get [Symbol.species]") => {
+            "if (Promise[Symbol.species] !== Promise) throw 0"
+        }
         ("iterator-wrapper", "next") => "Iterator.from({next() { return {done: true} }}).next()",
+        ("Map", "groupBy") => "Map.groupBy(A, x => x % 2)",
+        ("Math", "sumPrecise") => "Math.sumPrecise(A)",
         ("iterator-wrapper", "return") => {
             "Iterator.from({next() { return {done: true} }}).return()"
         }
@@ -610,6 +653,11 @@ const UNIT_GROUPS: &[&str] = &[
     "iterator-prototype",
     "iterator-wrapper",
     "iterator-helper",
+    "normalize",
+    "TypedArray",
+    "typed-array-tag",
+    "promise-keyed",
+    "Map",
     "error-stack",
     "BigInt",
     "bigint",
@@ -673,8 +721,9 @@ fn unit_plan() -> (Plan, Vec<String>) {
             let Some((group_name, name)) = exact_js_builtins_core::method(group << 8 | slot) else {
                 break;
             };
-            let unit =
-                UNIT_GROUPS.contains(&group_name) || group_name == "global" && URI.contains(&name);
+            let unit = UNIT_GROUPS.contains(&group_name)
+                || group_name == "global" && URI.contains(&name)
+                || (group_name, name) == ("Math", "sumPrecise");
             if !unit {
                 continue;
             }
@@ -762,4 +811,109 @@ fn seeded_an_excess_that_does_not_repeat_is_cleared() {
     assert!(uncharged(&rows[0]));
     let cleared = remeasure_flagged(&plan, rows, false);
     assert!(!uncharged(&cleared[0]), "{:?}", cleared[0].time);
+}
+
+/// Coverage credit comes from execution: every registry identity a program
+/// can name is called by a case here, and a development build's realm
+/// records that it ran. The internal helpers the compiler emits, which no
+/// program can name, are reported and not credited.
+#[cfg(debug_assertions)]
+#[test]
+fn every_nameable_registry_identity_ran_in_a_case() {
+    let mut cases = Vec::new();
+    let mut internal = Vec::new();
+    for group in 0u16..=255 {
+        if exact_js_builtins_core::method(group << 8).is_none() {
+            continue;
+        }
+        for slot in 0u16..=255 {
+            let id = group << 8 | slot;
+            let Some((group_name, name)) = exact_js_builtins_core::method(id) else {
+                break;
+            };
+            let identity = exact_js_builtins_core::identity(id).unwrap();
+            if name.starts_with('\0') {
+                internal.push(format!("{group_name}.{}", name.trim_start_matches('\0')));
+                continue;
+            }
+            let Some(holder) = holder(group_name) else {
+                continue;
+            };
+            let receiver = if group_name == "error-stack" {
+                "new Error('e')"
+            } else {
+                "x"
+            };
+            let label = format!("{group_name}.{name}");
+            // Identities a program reaches by another path than their
+            // registry group's holder.
+            let f = match label.as_str() {
+                "regexp.RegExp" => "RegExp".to_owned(),
+                "regexp.[Symbol.species]" => {
+                    "Object.getOwnPropertyDescriptor(RegExp, Symbol.species).get".to_owned()
+                }
+                "regexp.match" | "regexp.matchAll" | "regexp.search" => {
+                    format!("String.prototype.{name}")
+                }
+                "regexp.next" => "Object.getPrototypeOf('a'.matchAll(/a/g)).next".to_owned(),
+                "Proxy.revocable" => "Proxy.revocable".to_owned(),
+                "function.throwTypeError" => {
+                    "(function () { return Object.getOwnPropertyDescriptor(arguments, 'callee').get })()"
+                        .to_owned()
+                }
+                _ if name.is_empty() => holder.to_owned(),
+                _ => member(holder, name),
+            };
+            let index = cases.len();
+            let call = format!(
+                "try {{ const f = {f}; if (typeof f === 'function') f.call({receiver}, y, x); else skipped.push({index}); }} catch (e) {{}}"
+            );
+            cases.push((identity, label, call));
+        }
+    }
+    let mut missing = Vec::new();
+    let mut values = Vec::new();
+    for chunk in cases.chunks(64) {
+        let body: String = chunk.iter().map(|(_, _, call)| call.as_str()).collect();
+        let source = format!(
+            "export function setup(n) {{}}
+             export function main() {{
+                 const x = [1, 2, 3], y = 'ab', skipped = [];
+                 const symbols = [Symbol.iterator, Symbol.species, Symbol.toStringTag];
+                 {body} return skipped.join();
+             }}"
+        );
+        let mut realm = realm(&source, 8).unwrap();
+        let ran = realm.start_call("main", &[], &[], &Shape::String, &mut Local);
+        let CallOutcome::Settled(Ok(skipped)) = ran else {
+            panic!("{ran:?}");
+        };
+        let skipped: Vec<usize> = skipped
+            .text()
+            .split(',')
+            .filter_map(|i| i.parse().ok())
+            .collect();
+        for ((group, operation), label, _) in chunk {
+            let index = cases.iter().position(|(_, l, _)| l == label).unwrap();
+            if realm.executed(*group, *operation) {
+                continue;
+            }
+            if skipped.contains(&index) {
+                values.push(label.clone());
+            } else {
+                missing.push(label.clone());
+            }
+        }
+    }
+    println!(
+        "{} of {} nameable identities ran; {} name a value that is not a function ({}); \
+         {} internal helpers are not credited: {}",
+        cases.len() - missing.len() - values.len(),
+        cases.len(),
+        values.len(),
+        values.join(", "),
+        internal.len(),
+        internal.join(", ")
+    );
+    assert!(missing.is_empty(), "no executed case: {missing:?}");
 }

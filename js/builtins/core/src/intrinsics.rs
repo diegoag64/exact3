@@ -97,6 +97,24 @@ pub const FAMILIES: &[Family] = &[
     },
 ];
 
+/// The length of each group under fuel schedule 3. Identities are appended
+/// to a group or as a new group, never inserted, so an identity past these
+/// lengths entered with schedule 4; a checkpoint written under schedule 3
+/// installs only the identities that schedule had.
+const SCHEDULE_3_LENGTHS: [u8; 43] = [
+    77, 22, 6, 2, 36, 27, 3, 6, 4, 25, 2, 9, 14, 4, 3, 6, 3, 2, 1, 8, 6, 2, 2, 1, 3, 3, 24, 1, 2,
+    13, 2, 3, 3, 43, 1, 4, 1, 1, 1, 11, 2, 2, 2,
+];
+
+/// The first fuel schedule whose realms install identity `id`.
+pub fn introduced(id: u16) -> u32 {
+    let (group, slot) = (usize::from(id >> 8), id & 255);
+    match SCHEDULE_3_LENGTHS.get(group) {
+        Some(&length) if slot < u16::from(length) => 3,
+        _ => 4,
+    }
+}
+
 pub fn members(group: &str) -> impl Iterator<Item = (u16, &'static str, i32)> {
     let index = GROUPS.iter().position(|(_, name, _)| *name == group);
     index.into_iter().flat_map(move |g| {
@@ -114,7 +132,13 @@ pub fn members(group: &str) -> impl Iterator<Item = (u16, &'static str, i32)> {
 
 fn method_length(group: &str, name: &str) -> i32 {
     match (group, name) {
-        ("Iterator", "from") => 1,
+        ("Iterator", "from" | "zip" | "zipKeyed") => 1,
+        ("Iterator", "concat") => 0,
+        ("normalize", _) => 0,
+        ("Promise", "withResolvers") | ("promise-keyed", _) => 0,
+        ("Array", "of")
+        | ("TypedArray", "of" | "get [Symbol.species]")
+        | ("typed-array-tag", _) => 0,
         ("iterator-prototype", "toArray") | ("iterator-wrapper" | "iterator-helper", _) => 0,
         ("iterator-prototype", _) => 1,
         (
@@ -128,6 +152,8 @@ fn method_length(group: &str, name: &str) -> i32 {
             | "getOwnPropertyDescriptor",
         ) => 2,
         ("Object", "defineProperty") => 3,
+        ("object", "__defineGetter__" | "__defineSetter__") => 2,
+        ("object-proto", "get __proto__") => 0,
         ("object", "toString" | "valueOf")
         | ("array", "pop" | "shift" | "reverse" | "values" | "keys" | "entries" | "toString")
         | ("typed-array", "values" | "keys" | "entries")
@@ -138,12 +164,14 @@ fn method_length(group: &str, name: &str) -> i32 {
         (
             "string",
             "trim" | "trimStart" | "trimEnd" | "toLowerCase" | "toUpperCase" | "toString"
-            | "valueOf",
+            | "valueOf" | "big" | "blink" | "bold" | "fixed" | "italics" | "small" | "strike"
+            | "sub" | "sup",
         ) => 0,
-        ("string", "slice" | "substring" | "replace" | "replaceAll" | "split") => 2,
+        ("string", "slice" | "substring" | "substr" | "replace" | "replaceAll" | "split") => 2,
         ("number", "valueOf") | ("boolean" | "symbol", "toString" | "valueOf") => 0,
         ("map" | "set" | "weakMap" | "weakSet", "clear" | "keys" | "values" | "entries") => 0,
-        ("map" | "weakMap", "set") => 2,
+        ("map" | "weakMap", "set" | "getOrInsert" | "getOrInsertComputed")
+        | ("Map" | "Object", "groupBy") => 2,
         ("promise", "then") | ("Math", "pow" | "atan2" | "min" | "max" | "imul" | "hypot") => 2,
         ("Math", "random") | ("iterator", "next") => 0,
         ("JSON", "parse") | ("global" | "Number", "parseInt") => 2,
@@ -171,6 +199,7 @@ fn method_length(group: &str, name: &str) -> i32 {
             | "toLocaleDateString" | "toLocaleTimeString" | "toTimeString" | "toUTCString"
             | "toLocaleString" | "toString" | "valueOf",
         ) => 0,
+        ("date", "getYear") => 0,
         ("date", "setMonth" | "setUTCMonth" | "setSeconds" | "setUTCSeconds") => 2,
         ("date", "setFullYear" | "setUTCFullYear" | "setMinutes" | "setUTCMinutes") => 3,
         ("date", "setHours" | "setUTCHours") => 4,
