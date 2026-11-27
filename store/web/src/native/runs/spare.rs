@@ -15,6 +15,9 @@ use exact_store_files::{FileInventory, FileLayer};
 /// A run file's header: a spare's whole published length (`native::RUN_HEADER`).
 pub(crate) const HEADER: u64 = crate::native::RUN_HEADER as u64;
 
+/// The stream of value files (LLP 1172.026.004.002.002 §2.3): the fourth.
+pub(crate) const VALUES: usize = 3;
+
 /// A stream's open file and its spare.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Stream {
@@ -24,15 +27,19 @@ pub(crate) struct Stream {
 
 impl Stream {
     /// The streams of an opened layout: the files that hold nothing past their header are
-    /// the spares, taken in number order; every other file is sealed.
-    pub(crate) fn of(files: &[RunFile]) -> [Self; 3] {
-        let mut streams = [Self::default(); 3];
-        let mut spares = files
+    /// the spares, taken in number order, the files of parts for the three part streams
+    /// and a value file for the value stream, by the kind their root entry states; every
+    /// other file is sealed.
+    pub(crate) fn of(files: &[RunFile]) -> [Self; 4] {
+        let mut streams = [Self::default(); 4];
+        let spares = files
             .iter()
             .filter(|f| f.end <= HEADER && f.referenced == 0);
-        for stream in &mut streams {
-            stream.spare = spares.next().map(|f| f.number);
+        let mut parts = spares.clone().filter(|f| !f.values);
+        for stream in &mut streams[..VALUES] {
+            stream.spare = parts.next().map(|f| f.number);
         }
+        streams[VALUES].spare = spares.clone().find(|f| f.values).map(|f| f.number);
         streams
     }
 }
@@ -77,7 +84,8 @@ impl Parts {
             #[cfg(test)]
             s.defect,
         )?;
-        let id = files.create_run(number).map_err(file_error)?;
+        let values = stream == VALUES;
+        let id = files.create_run(number, values).map_err(file_error)?;
         s.ahead = next;
         s.requests.needed = vec![next];
         let file = RunFile {
@@ -85,6 +93,7 @@ impl Parts {
             id,
             end: HEADER,
             referenced: 0,
+            values,
         };
         self.files.insert(number, file);
         self.checked.borrow_mut().insert(number);

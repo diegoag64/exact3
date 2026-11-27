@@ -75,8 +75,10 @@ fn strict_fill_stays_inside_the_log_bounds() {
 }
 
 /// The slices of one freeze and the flush of the log it froze: the bound counts both
-/// logs, so the freeze alone makes no room.
-const FREEZE: usize = 3;
+/// logs, so the freeze alone makes no room. The flush before it took the spares of its
+/// part stream and of the value stream, its values being apart, and each is made again
+/// in a slice of its own before the next flush.
+const FREEZE: usize = 4;
 
 fn row(key: u8, bytes: usize) -> Batch {
     Batch::new([Operation::Put(vec![key], vec![key; bytes])]).unwrap()
@@ -253,14 +255,14 @@ fn native_replay_entry_bound_leaves_thirty_two_entries_for_the_edit() {
 /// A recorded history of mixed rows (LLP 1172.026.004.002.002 §1): values alternate 100
 /// bytes and 16 KiB.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum History {
+pub(crate) enum History {
     Sequential,
     Scattered,
     Edits,
     Aged,
 }
 
-fn mixed(key: u32, revision: u32) -> Operation {
+pub(crate) fn mixed(key: u32, revision: u32) -> Operation {
     let mut value = vec![(key % 251) as u8; if key % 2 == 0 { 100 } else { 16 << 10 }];
     let tail = value.len() - 4;
     value[tail..].copy_from_slice(&revision.to_be_bytes());
@@ -270,7 +272,7 @@ fn mixed(key: u32, revision: u32) -> Operation {
 /// The history's commits after its preparation: fills in batches of 350, every tenth
 /// strict; sustained edits in batches of 100 scattered rows; and the aged history's
 /// strict batches of 100 at fixed size, 1,024 at 24,000 rows.
-fn commits(history: History, rows: u32) -> Vec<(Batch, Durability)> {
+pub(crate) fn commits(history: History, rows: u32) -> Vec<(Batch, Durability)> {
     let scatter = |at: u32| (u64::from(at) * 7_919 % u64::from(rows)) as u32;
     let every_tenth = |n: usize| match (n + 1) % 10 {
         0 => Durability::Strict,
@@ -309,29 +311,42 @@ fn commits(history: History, rows: u32) -> Vec<(Batch, Durability)> {
 
 /// What a history served at a supply of worker opportunities wrote and held.
 #[derive(Debug, Default)]
-struct Served {
-    input: u64,
-    written: u64,
-    offers: u64,
-    waits: u64,
+pub(crate) struct Served {
+    pub(crate) input: u64,
+    pub(crate) written: u64,
+    pub(crate) offers: u64,
+    pub(crate) waits: u64,
     /// Requests refused at least once.
-    waited: u64,
+    pub(crate) waited: u64,
     /// The most runs listed, and both logs' most records, entries and charged extent.
-    runs: usize,
-    logs: (u64, u64, u64),
+    pub(crate) runs: usize,
+    pub(crate) logs: (u64, u64, u64),
     /// The most one commit call wrote, its syncs and the slices it ran.
-    call: (u64, u64, u64),
+    pub(crate) call: (u64, u64, u64),
     /// The slices the service owed and the records' 256 KiB units of the commits that
     /// owed them.
-    owed: (u64, u64),
-    rest: f64,
+    pub(crate) owed: (u64, u64),
+    pub(crate) rest: f64,
+    /// The most one worker slice wrote: the most a request waited behind.
+    pub(crate) slice: u64,
+    /// Each strict batch's time from its enqueueing to its reply, in nanoseconds.
+    pub(crate) strict: Vec<u64>,
+    /// At rest, the value files' bytes no listed pointer names.
+    pub(crate) dead: u64,
 }
 
 /// Serves `history` at `rows`: `supply` worker slices before each offer, or with `None`
-/// the service of §3.3 (the slices owed, then as many as a refused request needs).
-fn serve(history: History, rows: u32, supply: Option<usize>) -> Served {
+/// the service of §3.3 (the slices owed, then as many as a refused request needs), on a
+/// layout seeded with `seed`.
+pub(crate) fn serve(
+    history: History,
+    rows: u32,
+    supply: Option<usize>,
+    seed: exact_store_web::native::runs::Seed,
+) -> Served {
     let dir = tempfile::tempdir().unwrap();
     let mut h = NativeDirectory::new(1, Options::default())
+        .with_seed(seed)
         .create(dir.path(), 1, 1)
         .unwrap();
     let mut live = BTreeMap::new();
@@ -363,7 +378,9 @@ fn serve(history: History, rows: u32, supply: Option<usize>) -> Served {
     let slice = |h: &mut exact_store_file_host::Handle, s: &mut Served| {
         let io = h.take_io();
         let more = h.maintain().unwrap();
-        s.written += io.write_bytes + h.take_io().write_bytes;
+        let wrote = h.take_io().write_bytes;
+        s.written += io.write_bytes + wrote;
+        s.slice = s.slice.max(wrote);
         sample(h, s);
         more
     };
@@ -379,6 +396,7 @@ fn serve(history: History, rows: u32, supply: Option<usize>) -> Served {
             .sum::<usize>();
         let entries = batch.entries().count();
         let offers = s.offers;
+        let enqueued = std::time::Instant::now();
         loop {
             match supply {
                 Some(k) => {
@@ -401,6 +419,9 @@ fn serve(history: History, rows: u32, supply: Option<usize>) -> Served {
             sample(&mut h, &mut s);
             match reply {
                 Ok(()) => {
+                    if durability == Durability::Strict {
+                        s.strict.push(enqueued.elapsed().as_nanos() as u64);
+                    }
                     if h.owed_slices() > owed {
                         s.owed.0 += h.owed_slices() - owed;
                         s.owed.1 +=
@@ -415,6 +436,7 @@ fn serve(history: History, rows: u32, supply: Option<usize>) -> Served {
         }
     }
     while slice(&mut h, &mut s) {}
+    s.dead = h.layout_counts().dead[3];
     let disk: u64 = std::fs::read_dir(dir.path())
         .unwrap()
         .flat_map(|e| {
@@ -454,10 +476,10 @@ fn four_histories_keep_runs_and_logs_within_their_bounds() {
         }
         for supply in [Some(1), Some(2), Some(3), None] {
             let started = std::time::Instant::now();
-            let s = serve(history, rows, supply);
+            let s = serve(history, rows, supply, Default::default());
             println!(
-                "HISTORY {history:?} {rows} supply {supply:?}: {:.3} written a byte, {} waits of {} offers by {} requests, runs {}, logs {:?}, call {:?}, owed {:?}, rest {:.3}, {:?}",
-                s.written as f64 / s.input as f64, s.waits, s.offers, s.waited, s.runs, s.logs, s.call, s.owed, s.rest, started.elapsed()
+                "HISTORY {history:?} {rows} supply {supply:?}: {:.3} written a byte, {} waits of {} offers by {} requests, runs {}, logs {:?}, call {:?}, owed {:?}, rest {:.3}, largest slice {}, dead value bytes {}, {:?}",
+                s.written as f64 / s.input as f64, s.waits, s.offers, s.waited, s.runs, s.logs, s.call, s.owed, s.rest, s.slice, s.dead, started.elapsed()
             );
             let options = Options::default();
             let (records, entries, extent) = s.logs;
@@ -470,5 +492,25 @@ fn four_histories_keep_runs_and_logs_within_their_bounds() {
                 s.logs
             );
         }
+    }
+}
+
+/// The aged history's strict batches of 100 under the service, from enqueueing to reply:
+/// their count, median, 95th and 99th percentiles and most, at 3,000 and 24,000 rows.
+#[test]
+#[ignore = "timed strict batches of the aged history, run alternately against a control"]
+fn strict_batches_from_enqueue_to_reply() {
+    for rows in [3_000, 24_000] {
+        let mut t = serve(History::Aged, rows, None, Default::default()).strict;
+        t.sort_unstable();
+        let at = |q: f64| t[((t.len() - 1) as f64 * q).round() as usize] as f64 / 1e6;
+        println!(
+            "STRICT {rows}: {} batches, p50 {:.2} ms, p95 {:.2}, p99 {:.2}, most {:.2}",
+            t.len(),
+            at(0.5),
+            at(0.95),
+            at(0.99),
+            at(1.0)
+        );
     }
 }

@@ -11,6 +11,7 @@ fn layout(files: usize) -> Layout {
         id: 0x5eed_0000_0000_0000 | n as u64,
         end: 4096 * (n as u64 + 2),
         referenced: 4096 * n as u64,
+        values: n % 3 == 0,
     };
     Layout {
         store: 7,

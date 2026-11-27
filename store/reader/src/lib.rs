@@ -425,7 +425,16 @@ fn recover(files: &Files, manifest: &Manifest, seed: Seed) -> Result<Store, Outc
     #[cfg(test)]
     let listed = [listed, listed.min(4)][usize::from(seed == Seed::ReadsFourRuns)];
     for place in 0..listed {
-        match run(files, manifest, place, &mut bound, &mut rows, (false, seed)) {
+        let format1 = (false, seed);
+        match run(
+            files,
+            manifest,
+            place,
+            &mut bound,
+            &mut rows,
+            format1,
+            &mut Vec::new(),
+        ) {
             Err(error @ Outcome::CannotRecover(Rule::RunBlock)) => damage = damage.or(Some(error)),
             result => result?,
         }
@@ -491,6 +500,31 @@ fn entries(mut bytes: &[u8]) -> Option<Vec<Entry<'_>>> {
         };
         let key = bytes.get(6..key_end).filter(|key| valid_key(key))?;
         entries.push((key, (value != u32::MAX).then_some(bytes.get(key_end..end)?)));
+        bytes = bytes.get(end..)?;
+    }
+    Some(entries)
+}
+
+/// A part's entry whose value length has its top bit set holds a 20-byte pointer to a value
+/// kept apart (LLP 1172.026.004.002.002 §2.2): the entries of a part's block, each with
+/// whether it is one.
+fn part_entries(mut bytes: &[u8]) -> Option<Vec<(&[u8], Option<&[u8]>, bool)>> {
+    let mut entries = Vec::new();
+    while !bytes.is_empty() {
+        let value = u32_at(bytes, 2)?;
+        let pointer = value != u32::MAX && value & 1 << 31 != 0;
+        if pointer && value != 1 << 31 | 20 {
+            return None;
+        }
+        let key_end = 6 + usize::from(u16_at(bytes, 0)?);
+        let end = match (value, pointer) {
+            (u32::MAX, _) => key_end,
+            (_, true) => key_end + 20,
+            _ => key_end.checked_add(usize::try_from(value).ok()?)?,
+        };
+        let key = bytes.get(6..key_end).filter(|key| valid_key(key))?;
+        let value = (value != u32::MAX).then_some(bytes.get(key_end..end)?);
+        entries.push((key, value, pointer));
         bytes = bytes.get(end..)?;
     }
     Some(entries)
@@ -788,7 +822,8 @@ fn index<'a>(
 /// blocks. `bound` arrives as the manifest's first commit for the newest run and as the
 /// last commit of the run listed before for each other, and leaves as this run's last. A
 /// part of native format 2 is read `summed`: each block closes with the checksum its leaf
-/// entry states.
+/// entry states, and a row may hold a pointer, whose key goes to `pointers` and whose
+/// pointer stands as its value in `rows`.
 fn run(
     files: &Files,
     manifest: &Manifest,
@@ -796,6 +831,7 @@ fn run(
     bound: &mut u64,
     rows: &mut Rows,
     (summed, seed): (bool, Seed),
+    pointers: &mut Vec<Vec<u8>>,
 ) -> Result<(), Outcome> {
     let (number, length, sum) = manifest.runs[place];
     let bytes = files
@@ -828,14 +864,26 @@ fn run(
             None if seed == Seed::SkipsBlockChecksum => block.get(..block.len().saturating_sub(4)),
             None => None,
         };
-        let Some(body) = body.and_then(entries).filter(|body| {
-            body.first().map(|(key, _)| *key) == first_key
+        let read = |body| match summed {
+            true => part_entries(body),
+            false => Some(
+                entries(body)?
+                    .into_iter()
+                    .map(|(k, v)| (k, v, false))
+                    .collect(),
+            ),
+        };
+        let Some(body) = body.and_then(read).filter(|body| {
+            body.first().map(|(key, ..)| *key) == first_key
                 && (body.len() == 1 || block.len() <= limit)
         }) else {
             return refuse(Rule::RunBlock);
         };
         let mut filter = [0u8; 16];
-        for (key, value) in body {
+        for (key, value, pointer) in body {
+            if pointer {
+                pointers.push(key.to_vec());
+            }
             // The index bounded the block, and so each entry, at 4 MiB. A delete is an
             // entry only of a run whose footer counts one.
             let ordered = key.len() <= max_key && greatest.is_none_or(|last| last < key);

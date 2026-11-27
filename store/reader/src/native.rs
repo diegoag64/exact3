@@ -12,9 +12,12 @@ const SLOTS: usize = 5;
 /// The run files a slot names: what fits a head, whose layout begins at byte 120, at 28
 /// bytes a file.
 const SLOT_FILES: usize = (UNIT - 4 - 220) / 28;
-/// A run file's header: format 2's header of a run, the store and file identities at
-/// bytes 36 to 60, as a log's first unit holds them, and a CRC-32 of the bytes before it.
+/// A run file's header: format 2's header of a run, its kind at byte 16 (1 for values), the
+/// store and file identities at bytes 36 to 60, as a log's first unit holds them, and a
+/// CRC-32 of the bytes before it.
 const RUN_HEADER: usize = 64;
+/// The bit of a run file's published end, in its root entry, that marks a value file.
+const VALUES: u64 = 1 << 63;
 /// The engine's manifest slot, the store and file identities and a CRC-32.
 const MANIFEST_FILE: usize = SLOT + 28;
 const FRAME: usize = 64;
@@ -583,6 +586,7 @@ pub fn native_log_end(store: [u8; 16], file: u64, b: &[u8]) -> Result<(usize, bo
 /// root of its overflow's pages and the count of entries they hold.
 struct Layout {
     tables: Vec<(u32, u64, u32)>,
+    /// Each run file's number, published end with its kind's bit, and referenced bytes.
     files: Vec<(u32, u64, u64)>,
     ids: Vec<u64>,
     list: Option<((u32, u64, u32), u32)>,
@@ -722,6 +726,9 @@ struct Named {
     checksum: u32,
     rows: u64,
     deletes: u64,
+    /// The bytes the pointers in its interval name, and the value files they name.
+    values: u64,
+    named: u64,
 }
 
 /// What a check of the parts is wrong in, kept so its check is seen to refuse it.
@@ -733,7 +740,7 @@ enum Checks {
 }
 
 const PAGE: usize = 4096;
-const PAGE_HEAD: usize = 52;
+const PAGE_HEAD: usize = 60;
 
 struct Cursor<'a>(&'a [u8]);
 
@@ -787,6 +794,7 @@ fn table(
             let (file, offset, length, checksum) = (r.u32()?, r.u64()?, r.u32()?, r.u32()?);
             let (rows, deletes) = (r.u64()?, r.u64()?);
             r.take(24)?;
+            let (values, named) = (r.u64()?, r.u64()?);
             parts.push(Named {
                 first,
                 last,
@@ -796,20 +804,23 @@ fn table(
                 checksum,
                 rows,
                 deletes,
+                values,
+                named,
             });
         } else {
             r.key()?;
             let child = (r.u32()?, r.u64()?, r.u32()?);
-            r.take(48)?;
+            r.take(56)?;
             parts.extend(table(image, ends, child, Some(page[0] - 1), pages)?);
         }
     }
     Some(parts)
 }
 
-/// §2.6: each part and list page in a file the slot lists and within its published end, no
-/// two named ranges overlapping, each run's intervals disjoint and in key order, and each
-/// file's referenced bytes those of the parts and table pages named in it.
+/// §2.6: each part and list page in a file of parts the slot lists and within its
+/// published end, no two named ranges overlapping, each run's intervals disjoint and in key
+/// order, and each file of parts' referenced bytes those of the parts and table pages named
+/// in it. No part or page lies in a value file.
 fn checked(
     files: &[(u32, u64, u64)],
     runs: &[Vec<Named>],
@@ -817,11 +828,14 @@ fn checked(
     listed: &[(u32, u64, u64)],
     checks: Checks,
 ) -> bool {
-    let ends: BTreeMap<u32, u64> = files.iter().map(|&(n, end, _)| (n, end)).collect();
+    let ends: BTreeMap<u32, u64> = (files.iter())
+        .filter(|f| f.1 & VALUES == 0)
+        .map(|&(n, end, _)| (n, end))
+        .collect();
     let within = |&(file, offset, length): &(u32, u64, u64)| {
         offset >= UNIT as u64 && ends.get(&file).is_some_and(|&end| offset + length <= end)
     };
-    if !listed.iter().all(within) {
+    if !listed.iter().all(within) || !pages.iter().all(|p| ends.contains_key(&p.0)) {
         return false;
     }
     let mut ranges: Vec<(u32, u64, u64)> = pages.to_vec();
@@ -848,12 +862,41 @@ fn checked(
     #[cfg(not(test))]
     let _ = checks;
     // A list page is counted from the tree, not in its file's referenced bytes.
-    let referenced = files.iter().all(|&(n, _, referenced)| {
-        let parts = ranges.iter().filter(|r| r.0 == n && !listed.contains(r));
-        parts.map(|r| r.2).sum::<u64>() == referenced
-    });
+    let referenced = files
+        .iter()
+        .filter(|f| f.1 & VALUES == 0)
+        .all(|&(n, _, referenced)| {
+            let parts = ranges.iter().filter(|r| r.0 == n && !listed.contains(r));
+            parts.map(|r| r.2).sum::<u64>() == referenced
+        });
     let listed = files.windows(2).all(|w| w[0].0 < w[1].0);
     apart && referenced && listed
+}
+
+/// LLP 1172.026.004.002.002 §2.7: each pointer in a listed interval names a value file the
+/// slot lists, past its header unit and within its published end; no two such ranges
+/// overlap; and each value file's referenced bytes are the lengths its pointers name.
+fn values_checked(files: &[(u32, u64, u64)], values: &[(u32, u64, u64)]) -> bool {
+    let ends: BTreeMap<u32, u64> = (files.iter())
+        .filter(|f| f.1 & VALUES != 0)
+        .map(|&(n, end, _)| (n, end & !VALUES))
+        .collect();
+    let within = |&(file, offset, length): &(u32, u64, u64)| {
+        offset >= UNIT as u64 && ends.get(&file).is_some_and(|&end| offset + length <= end)
+    };
+    let mut ranges = values.to_vec();
+    ranges.sort_unstable();
+    let apart = ranges
+        .windows(2)
+        .all(|w| w[0].0 != w[1].0 || w[0].1 + w[0].2 <= w[1].1);
+    let referenced = files
+        .iter()
+        .filter(|f| f.1 & VALUES != 0)
+        .all(|&(n, _, referenced)| {
+            let named = ranges.iter().filter(|r| r.0 == n);
+            named.map(|r| r.2).sum::<u64>() == referenced
+        });
+    values.iter().all(within) && apart && referenced
 }
 
 /// A store whose manifest lists no run of format 1: the runs the root slot's layout names,
@@ -874,17 +917,20 @@ fn parted(root: &[u8], selector: &[u8], m: &Manifest, files: &Image) -> Result<O
         l.ids = all.iter().map(|f| f.1).collect();
     }
     let mut image = BTreeMap::new();
-    for (&(n, end, _), id) in l.files.iter().zip(&l.ids) {
+    for (&(n, stated, _), id) in l.files.iter().zip(&l.ids) {
         let bytes = files
             .get(&format!("r{n}"))
             .ok_or(Outcome::CannotRecover(Rule::Missing))?;
+        let (end, kind) = (stated & !VALUES, u8::from(stated & VALUES != 0));
         // A run file of another store, or another of this store's files at the same
-        // number, is refused by the identities it holds, not only by its sum.
+        // number, is refused by the identities it holds, not only by its sum; and one
+        // whose header and root entry differ on its kind, by that.
         let header = bytes.get(..RUN_HEADER).filter(|h| {
             h[..8] == MAGIC
                 && h[8..12] == [2, 0, RUN, 12]
                 && sealed(&h[..16]).is_some()
-                && h[16..36].iter().all(|&b| b == 0)
+                && h[16] == kind
+                && h[17..36].iter().all(|&b| b == 0)
                 && h[36..52] == root[16..32]
                 && h[52..60] == id.to_le_bytes()
                 && u32_at(h, 60) == Some(crc32(&[&h[..60]]))
@@ -894,7 +940,11 @@ fn parted(root: &[u8], selector: &[u8], m: &Manifest, files: &Image) -> Result<O
         }
         image.insert(n, bytes.as_slice());
     }
-    let ends = l.files.iter().map(|&(n, end, _)| (n, end)).collect();
+    let ends = l
+        .files
+        .iter()
+        .map(|&(n, end, _)| (n, end & !VALUES))
+        .collect();
     let mut pages = Vec::new();
     let runs = l
         .tables
@@ -907,6 +957,7 @@ fn parted(root: &[u8], selector: &[u8], m: &Manifest, files: &Image) -> Result<O
     }
     let commit = u64_at(root, 88).unwrap();
     let mut rows = Rows::new();
+    let mut values = Vec::new();
     for part in runs.iter().flatten() {
         let at = part.offset as usize;
         let bytes = image[&part.file][at..at + part.length as usize].to_vec();
@@ -925,6 +976,7 @@ fn parted(root: &[u8], selector: &[u8], m: &Manifest, files: &Image) -> Result<O
             first: last + 1,
         };
         let mut own = Rows::new();
+        let mut pointers = Vec::new();
         run(
             &Files::from([(2, bytes)]),
             &one,
@@ -932,6 +984,7 @@ fn parted(root: &[u8], selector: &[u8], m: &Manifest, files: &Image) -> Result<O
             &mut (last + 1),
             &mut own,
             (true, Seed::Sound),
+            &mut pointers,
         )?;
         // A merge in progress lists a part it stopped within from its first row above
         // what its output holds: the rows below its interval are not the part's.
@@ -942,9 +995,38 @@ fn parted(root: &[u8], selector: &[u8], m: &Manifest, files: &Image) -> Result<O
         if !ends || (own.len() as u64, deletes) != (part.rows, part.deletes) {
             return refuse(Rule::RunFooter);
         }
+        // Each pointer in the interval is replaced by the value it names, whose checksum
+        // it states; the part's entry states their bytes and the files they name.
+        let (mut bytes, mut named) = (0u64, 0u64);
+        for key in &pointers {
+            let Some(value) = own.get_mut(key) else {
+                continue;
+            };
+            let Some(value) = value else {
+                return refuse(Rule::RunBlock);
+            };
+            let (file, at) = (u32_at(value, 0).unwrap(), u64_at(value, 4).unwrap());
+            let (length, sum) = (u32_at(value, 12).unwrap(), u32_at(value, 16).unwrap());
+            let held = usize::try_from(at).ok().and_then(|at| {
+                let source = image.get(&file)?;
+                source.get(at..at.checked_add(length as usize)?)
+            });
+            match held {
+                Some(held) if crc(held) == sum => *value = held.to_vec(),
+                _ => return refuse(Rule::RunBlock),
+            }
+            values.push((file, at, u64::from(length)));
+            (bytes, named) = (bytes + u64::from(length), named | 1 << (file % 64));
+        }
+        if (bytes, named) != (part.values, part.named) {
+            return refuse(Rule::RunFooter);
+        }
         for (key, value) in own {
             rows.entry(key).or_insert(value);
         }
+    }
+    if !values_checked(&l.files, &values) {
+        return refuse(Rule::RunFooter);
     }
     let mut virtual_files = Files::new();
     let logs = logs_of(root, files, &mut virtual_files)?;
@@ -1045,6 +1127,44 @@ mod part_checks {
     fn each_part_check_refuses_its_damage() {
         let names: Vec<_> = cases().iter().map(|c| c.0).collect();
         assert_eq!(refused(Checks::Sound), names[1..]);
+    }
+
+    /// A file of parts and a value file with two pointers into it; then each damage §2.7
+    /// names.
+    fn value_cases() -> Vec<(&'static str, Vec<(u32, u64, u64)>, Vec<(u32, u64, u64)>)> {
+        let files = alloc::vec![(2, 20_000, 9_000), (5, 12_000 | VALUES, 7_904)];
+        let values = alloc::vec![(5, 4_096, 4_000), (5, 8_096, 3_904)];
+        let mut out = alloc::vec![("sound", files.clone(), values.clone())];
+        let mut damaged =
+            |name, change: &dyn Fn(&mut Vec<(u32, u64, u64)>, &mut Vec<(u32, u64, u64)>)| {
+                let (mut f, mut v) = (files.clone(), values.clone());
+                change(&mut f, &mut v);
+                out.push((name, f, v));
+            };
+        damaged("a pointer into a file of parts", &|_, v| v[0].0 = 2);
+        damaged("a pointer into a file the slot does not list", &|_, v| {
+            v[0].0 = 7
+        });
+        damaged("a pointer past its file's published end", &|f, _| {
+            f[1].1 = 11_000 | VALUES
+        });
+        damaged("a pointer into the header unit", &|_, v| v[0].1 = 96);
+        damaged("two pointers that overlap", &|_, v| v[1].1 = 7_096);
+        damaged("referenced bytes the pointers do not sum to", &|f, _| {
+            f[1].2 += 1
+        });
+        out
+    }
+
+    #[test]
+    fn each_value_check_refuses_its_damage() {
+        let cases = value_cases();
+        let refused: Vec<_> = (cases.iter())
+            .filter(|(_, files, values)| !values_checked(files, values))
+            .map(|c| c.0)
+            .collect();
+        let names: Vec<_> = cases.iter().map(|c| c.0).collect();
+        assert_eq!(refused, names[1..]);
     }
 
     #[test]

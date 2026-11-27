@@ -107,7 +107,7 @@ fn encode(level: u8, items: &[Item], store: u128) -> Vec<u8> {
             Item::File(f) => {
                 b.extend(f.number.to_le_bytes());
                 b.extend(f.id.to_le_bytes());
-                b.extend(f.end.to_le_bytes());
+                b.extend(f.stated_end().to_le_bytes());
                 b.extend(f.referenced.to_le_bytes());
             }
             Item::Child { first, at } => {
@@ -172,12 +172,12 @@ fn decode(b: &[u8], at: Ref, level: u8, store: u128, trust: Trust) -> Result<Vec
     let items: Vec<Item> = (HEAD..end)
         .step_by(entry)
         .map(|e| match level {
-            0 => Item::File(RunFile {
-                number: u32_at(e),
-                id: u64_at(e + 4),
-                end: u64_at(e + 12),
-                referenced: u64_at(e + 20),
-            }),
+            0 => Item::File(RunFile::stated(
+                u32_at(e),
+                u64_at(e + 4),
+                u64_at(e + 12),
+                u64_at(e + 20),
+            )),
             _ => Item::Child {
                 first: u32_at(e),
                 at: Ref {

@@ -470,10 +470,10 @@ impl exact_store_web::native::runs::RunFiles for Disk {
                 .map_err(file_error),
         }
     }
-    fn create_run(&mut self, n: FileNumber) -> Result<u64, FileError> {
+    fn create_run(&mut self, n: FileNumber, values: bool) -> Result<u64, FileError> {
         match self {
             Self::One(_) => Err(FileError::Host("format 1 lists no parts".into())),
-            Self::Two(v) => v.borrow_mut().create_run(n).map_err(file_error),
+            Self::Two(v) => v.borrow_mut().create_run(n, values).map_err(file_error),
         }
     }
 }

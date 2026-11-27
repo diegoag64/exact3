@@ -2,9 +2,9 @@ use super::*;
 
 fn page(sum: u32) -> Rc<Decoded> {
     let mut bytes = [0; PAGE];
-    bytes[2..4].copy_from_slice(&60u16.to_le_bytes());
-    for row in 0..60 {
-        let start = 52 + row * 66;
+    bytes[2..4].copy_from_slice(&48u16.to_le_bytes());
+    for row in 0..48 {
+        let start = 60 + row * 82;
         let key = row as u8;
         bytes[start..start + 6].copy_from_slice(&[1, 0, key, 1, 0, key]);
     }

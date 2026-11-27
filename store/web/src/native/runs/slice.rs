@@ -89,6 +89,7 @@ impl Parts {
             to: job.to,
         };
         let written = self.write(files, &inputs, &older, log.as_ref(), 0, out, &walk)?;
+        self.account(&written.changes, written.stopped.as_deref())?;
         self.count_short(&written.output);
         let stopped = written.stopped.as_deref();
         let output: BTreeSet<(u32, u64)> =
@@ -221,6 +222,11 @@ impl Parts {
                 }
             } else {
                 (run, put) = (0, true);
+            }
+            if chain.pointer() {
+                let pointer = super::values::Pointer::decode(value.unwrap_or_default())?;
+                rest.values += u64::from(pointer.length);
+                rest.named |= pointer.bit();
             }
             chain.advance();
         }

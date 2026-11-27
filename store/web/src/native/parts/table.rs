@@ -5,9 +5,10 @@
 //! A page is its level, its count of entries and its sums, its entries, and a checksum of
 //! everything before it in its last four bytes. An entry is little-endian: a leaf's first
 //! and last keys, each after a two-byte length, then file, offset, length, checksum, rows,
-//! deletes and longest, leading and trailing delete stretches. An inner entry holds
-//! the child's first key after its length, file, offset, checksum and six sums. A
-//! reference carries the page's checksum, so torn and foreign pages are refused.
+//! deletes, longest, leading and trailing delete stretches, value bytes and the set of
+//! value files its pointers name. An inner entry holds the child's first key after its
+//! length, file, offset, checksum and seven sums. A reference carries the page's checksum,
+//! so torn and foreign pages are refused.
 use super::Part;
 #[cfg(any(test, feature = "observe"))]
 use super::Seed;
@@ -16,10 +17,10 @@ use exact_store_api::{Bound, Refusal};
 use std::rc::Rc;
 
 pub const PAGE: usize = 4096;
-const HEAD: usize = 52;
+const HEAD: usize = 60;
 const ROOM: usize = PAGE - HEAD - 4;
-const LEAF_ENTRY: usize = 64;
-const INNER_ENTRY: usize = 66;
+const LEAF_ENTRY: usize = 80;
+const INNER_ENTRY: usize = 74;
 
 /// Where a page lies and its checksum: a root as the root slot names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,8 +30,9 @@ pub struct Ref {
     pub checksum: u32,
 }
 
-/// A contiguous list's bytes, rows, deletes and delete stretches. A list is all
-/// deletes when `rows == deletes`, including the empty list.
+/// A contiguous list's bytes, rows, deletes, delete stretches and the bytes of the values
+/// its pointers name. A list is all deletes when `rows == deletes`, including the empty
+/// list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sums {
     pub bytes: u64,
@@ -39,6 +41,7 @@ pub struct Sums {
     pub stretch: u64,
     pub leading_deletes: u64,
     pub trailing_deletes: u64,
+    pub values: u64,
 }
 
 impl Sums {
@@ -50,6 +53,7 @@ impl Sums {
             stretch: part.stretch,
             leading_deletes: part.leading_deletes,
             trailing_deletes: part.trailing_deletes,
+            values: part.values,
         }
     }
 
@@ -68,9 +72,10 @@ impl Sums {
         self.bytes += other.bytes;
         self.rows += other.rows;
         self.deletes += other.deletes;
+        self.values += other.values;
     }
 
-    fn words(self) -> [u64; 6] {
+    fn words(self) -> [u64; 7] {
         [
             self.bytes,
             self.rows,
@@ -78,6 +83,7 @@ impl Sums {
             self.stretch,
             self.leading_deletes,
             self.trailing_deletes,
+            self.values,
         ]
     }
 }
@@ -400,6 +406,7 @@ impl<P: Pages> Table<P> {
             for n in &sums.words()[1..] {
                 entry.extend(n.to_le_bytes());
             }
+            entry.extend(part.named.to_le_bytes());
             (entry, sums, part.first.clone())
         });
         self.pack(0, entries.collect())
@@ -641,6 +648,7 @@ impl Reader<'_> {
             stretch: self.u64()?,
             leading_deletes: self.u64()?,
             trailing_deletes: self.u64()?,
+            values: self.u64()?,
         })
     }
 
@@ -648,6 +656,7 @@ impl Reader<'_> {
         let (first, last) = (self.key()?, self.key()?);
         let (file, offset, length, checksum) = (self.u32()?, self.u64()?, self.u32()?, self.u32()?);
         let sums = self.sums_after_length(length.into())?;
+        let named = self.u64()?;
         Some(Part {
             first,
             last,
@@ -660,6 +669,8 @@ impl Reader<'_> {
             stretch: sums.stretch,
             leading_deletes: sums.leading_deletes,
             trailing_deletes: sums.trailing_deletes,
+            values: sums.values,
+            named,
         })
     }
 

@@ -342,11 +342,11 @@ fn flush_publication_pays_for_its_new_and_retired_names() {
         // Freeze publishes a log and manifest, made at their final names, syncs one root
         // and its first head, and retires the old manifest. The flush syncs what it
         // appended and then the root alone and its first head (LLP 1172.026.004.002.000
-        // §2.6), and retires the frozen log. Three streams' spares are made first, and the
-        // flush's stream makes its next. Nothing is renamed.
+        // §2.6), and retires the frozen log. Four streams' spares are made first, the value
+        // stream's among them, and the flush's stream makes its next. Nothing is renamed.
         assert_eq!(
             (counted, spares),
-            ([7, 0, 4, 2], 4),
+            ([7, 0, 4, 2], 5),
             "freeze and flush barriers"
         );
         let [syncs, renamed, directories, retired] = counted;
@@ -564,17 +564,35 @@ pub(super) fn run_file(path: &Path) -> bool {
         .is_some_and(|n| n.to_string_lossy().starts_with('r'))
 }
 
-/// A restart from `image`: the writer recovers `expected` and, once its maintenance has
-/// served the open's requests, leaves no run file its layout does not name.
+/// A restart from `image` under `seed`: the writer counts each run file at its length on
+/// the medium, recovers `expected` and, once its maintenance has served the open's
+/// requests, leaves no run file its layout does not name.
 pub(super) fn restart(
     image: &BTreeMap<String, Vec<u8>>,
     expected: &[(Vec<u8>, Vec<u8>)],
+    seed: exact_store_web::native::runs::Seed,
 ) -> Result<(), String> {
     let root = super::explore_tests::materialize(image);
-    let host = NativeDirectory::new(7, Default::default());
+    let host = NativeDirectory::new(7, Default::default()).with_seed(seed);
     let mut h = host
         .open(root.path(), 1)
         .map_err(|e| format!("the writer refused the surviving root: {e:?}"))?;
+    // A tail a cut left past a file's published end is counted, as dead bytes (§2.7).
+    let counts = h.layout_counts();
+    let Disk::Two(v) = &h.disk else {
+        unreachable!()
+    };
+    let active = host.active(root.path()).unwrap();
+    let physical = |n: u32| fs::metadata(active.join(format!("r{n}"))).unwrap().len();
+    let lengths: u64 = (v.borrow().layout.files.iter())
+        .map(|f| f.end.max(physical(f.number)).saturating_sub(UNIT as u64))
+        .sum();
+    let counted = counts.dead.iter().sum::<u64>() + counts.files[1];
+    if counted != lengths {
+        return Err(format!(
+            "the open counted {counted} B of run files {lengths} B long past their headers"
+        ));
+    }
     while h.maintain().map_err(|e| format!("{e:?}"))? {}
     let mut actual = Vec::new();
     let all = Range {
@@ -596,14 +614,14 @@ pub(super) fn restart(
     };
     let files = v.borrow().layout.files.clone();
     let named: Vec<u32> = files.iter().map(|f| f.number).collect();
-    // Each of the three streams keeps a spare at rest, kept from before the cut or made again.
+    // Each of the four streams keeps a spare at rest, kept from before the cut or made again.
     let header = exact_store_web::native::RUN_HEADER as u64;
     let spares = files
         .iter()
         .filter(|f| f.end <= header && f.referenced == 0);
-    if spares.count() != 3 {
+    if spares.count() != 4 {
         return Err(format!(
-            "at rest the layout names other than three spares: {files:?}"
+            "at rest the layout names other than four spares: {files:?}"
         ));
     }
     let active = host.active(root.path()).unwrap();
@@ -625,6 +643,7 @@ fn explore(
     range: std::ops::RangeInclusive<usize>,
     seen: &mut BTreeSet<u64>,
     key: fn(usize) -> u8,
+    seed: exact_store_web::native::runs::Seed,
 ) -> Result<usize, String> {
     let (mut count, mut restarts) = (0, 0);
     let mut error = None;
@@ -642,7 +661,7 @@ fn explore(
             return;
         };
         let n = s.last_commit as usize;
-        let mut expected: Vec<_> = (1..=n).map(|i| (vec![key(i)], vec![i as u8; 50])).collect();
+        let mut expected: Vec<_> = (1..=n).map(|i| (vec![key(i)], value(i))).collect();
         expected.sort();
         if !range.contains(&n) || s.rows != expected {
             error = Some(format!(
@@ -654,10 +673,16 @@ fn explore(
         // Two restarts a cut keep the explorer's time in bounds; the reader sees every image.
         if restarts < 2 && seen.insert(digest(&image)) {
             restarts += 1;
-            error = restart(&image, &expected).err();
+            error = restart(&image, &expected, seed).err();
         }
     });
     error.map_or(Ok(count), Err)
+}
+
+/// Commit `n`'s value: every odd commit's 4 KiB, so a flush keeps it apart in a value file
+/// (LLP 1172.026.004.002.002 §2.1).
+fn value(n: usize) -> Vec<u8> {
+    vec![n as u8; if n % 2 == 1 { 4096 } else { 50 }]
 }
 
 /// The layout's crash explorer (LLP 1172.026.004.002.000 §4): rows committed one by one
@@ -706,7 +731,7 @@ fn layout_cuts_with(
     for n in 1..=20u8 {
         let base = Base::take(root.path().to_owned());
         events(&h);
-        let row = Operation::Put(vec![key(n.into())], vec![n; 50]);
+        let row = Operation::Put(vec![key(n.into())], value(n.into()));
         h.commit(&Batch::new([row]).unwrap(), Durability::Strict)
             .unwrap();
         while h.maintain().map_err(|e| format!("{e:?}"))? {}
@@ -724,10 +749,10 @@ fn layout_cuts_with(
         let n = usize::from(n);
         let mut m = base.model();
         for op in ops.iter().filter(|op| op.changes()) {
-            images += explore(&m, root.path(), n - 1..=n, &mut seen, key)?;
+            images += explore(&m, root.path(), n - 1..=n, &mut seen, key, seed)?;
             m.step(op);
         }
-        images += explore(&m, root.path(), n..=n, &mut seen, key)?;
+        images += explore(&m, root.path(), n..=n, &mut seen, key, seed)?;
     }
     let counts = h.layout_counts();
     let reading = format!(
@@ -801,6 +826,23 @@ fn seeded_root_slot_before_its_appended_file_is_synced_is_refused() {
 fn seeded_unlink_before_the_root_that_drops_its_file_is_synced_is_refused() {
     let seed = exact_store_web::native::runs::Seed::None;
     println!("{}", layout_cuts_with(seed, false, true).unwrap_err());
+}
+
+#[test]
+fn seeded_root_before_its_value_file_is_synced_is_refused() {
+    let seed = exact_store_web::native::runs::Seed::RootBeforeValues;
+    // The host refuses a root naming a file not synced, before any cut is explored.
+    let refusal = layout_cuts(seed, false).unwrap_err();
+    assert!(refusal.contains("invalid data"), "{refusal}");
+    println!("{refusal}");
+}
+
+#[test]
+fn seeded_tail_counted_at_its_published_end_is_refused() {
+    let seed = exact_store_web::native::runs::Seed::PublishedTails;
+    let refusal = layout_cuts(seed, false).unwrap_err();
+    assert!(refusal.contains("the open counted"), "{refusal}");
+    println!("{refusal}");
 }
 
 #[test]

@@ -414,7 +414,7 @@ fn list_cuts(seed: Seed, early: bool) -> Result<String, String> {
                 }
                 if fresh < 2 && seen.insert(digest(&image)) {
                     (fresh, restarts) = (fresh + 1, restarts + 1);
-                    error = restart(&image, &expected)
+                    error = restart(&image, &expected, Default::default())
                         .err()
                         .map(|e| format!("batch {batch}: {e}"));
                 }

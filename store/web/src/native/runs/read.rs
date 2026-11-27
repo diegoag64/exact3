@@ -4,10 +4,10 @@
 //! run's parts in key order.
 #[cfg(test)]
 use crate::checks::Defect;
-use crate::format::{checksum_by, file_error};
+use crate::format::{checksum_by, damage, file_error};
 use crate::manifest::FORMAT_RUNS;
 use crate::rows::Rows;
-use crate::run::{Cursor, Run as Image, HELD};
+use crate::run::{Cursor, Run as Image, HELD, POINTED};
 use exact_store_api::{Bound, Range, Refusal, Value};
 use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
 use std::cell::RefCell;
@@ -199,7 +199,7 @@ impl<F: FileLayer + super::RunFiles> Pages for PageIo<'_, F> {
 
 impl<F: FileLayer + super::RunFiles> PageIo<'_, F> {
     fn read_file(&mut self, at: Ref, page: &mut [u8]) -> Result<(), Refusal> {
-        self.parts.check(self.files, at.file)?;
+        self.parts.check(self.files, at.file, Some(false))?;
         self.files
             .read(at.file, at.offset, page)
             .map_err(file_error)?;
@@ -304,7 +304,7 @@ impl Parts {
             return Ok(run.clone());
         }
         self.count_read(1);
-        self.check(files, part.file)?;
+        self.check(files, part.file, Some(false))?;
         let mut window = window(files, part);
         let file = crate::run::File {
             number: part.file,
@@ -355,9 +355,14 @@ impl Parts {
                 #[cfg(test)]
                 Defect::None,
             )?;
-            if requests[0].1 == HELD {
-                let [answer] = answer;
-                return Ok(answer);
+            let [answer] = answer;
+            match requests[0].1 {
+                HELD => return Ok(answer),
+                POINTED => {
+                    let pointer = answer.ok_or_else(|| damage("a pointer is missing"))?;
+                    return self.value(files, &pointer).map(Some);
+                }
+                _ => {}
             }
         }
         Ok(None)
@@ -396,6 +401,16 @@ impl Parts {
                 Table::new(io).groups(run.root, requests, &mut |io, part, group| {
                     point(io.files, part, group)
                 })?;
+            }
+            // A key a part held as a pointer is answered by the value it names.
+            for request in requests.iter_mut() {
+                if request.1 != HELD && request.1 > HELD / 2 {
+                    let position = POINTED - request.1;
+                    let pointer = answers[position].take();
+                    let pointer = pointer.ok_or_else(|| damage("a pointer is missing"))?;
+                    answers[position] = Some(self.value(files, &pointer)?);
+                    request.1 = HELD;
+                }
             }
             requests.retain(|&(_, position)| position != HELD);
         }
@@ -476,7 +491,7 @@ impl Parts {
             } else {
                 &entries
             };
-            let (mut winner, mut same) = (None::<(&[u8], Option<&[u8]>)>, 0u64);
+            let (mut winner, mut same, mut won) = (None::<(&[u8], Option<&[u8]>)>, 0u64, 0);
             for (at, entry) in entries.iter().enumerate() {
                 let Some((key, _)) = entry else { continue };
                 let ordering = winner.map_or(Ordering::Less, |(selected, _)| {
@@ -487,13 +502,23 @@ impl Parts {
                     }
                 });
                 match ordering {
-                    Ordering::Less => (winner, same) = (*entry, 1 << at),
+                    Ordering::Less => (winner, same, won) = (*entry, 1 << at, at),
                     Ordering::Equal => same |= 1 << at,
                     Ordering::Greater => {}
                 }
             }
             let Some((key, value)) = winner else { break };
             if let Some(value) = value {
+                // A row of a part that holds a pointer returns the value it names.
+                let named;
+                let value = match won.checked_sub(2).is_some_and(|at| sources[at].pointer()) {
+                    true => {
+                        let mut files = files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
+                        named = self.value(&mut *files, value)?;
+                        &named[..]
+                    }
+                    false => value,
+                };
                 if !visit(key, value) {
                     break;
                 }
@@ -704,6 +729,13 @@ impl Chain {
 
     pub(crate) fn entry(&self) -> Option<(&[u8], Option<&[u8]>)> {
         self.open.as_ref().and_then(|(_, _, cursor)| cursor.entry())
+    }
+
+    /// Whether the entry the walk is on holds a pointer.
+    pub(crate) fn pointer(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|(_, _, cursor)| cursor.pointer())
     }
 
     /// The key-checksum of the entry the walk is on.

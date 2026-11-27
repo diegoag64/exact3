@@ -28,12 +28,12 @@ use super::super::parts::table::Table;
 use super::super::parts::Part;
 
 impl Parts {
-    /// The bytes of every run file past its first unit and the bytes reachable in them, as
-    /// last published.
+    /// The bytes of every file of parts past its first unit and the bytes reachable in
+    /// them, as last published. Value files are not cleaned here.
     fn totals(&self) -> (u64, u64) {
-        let files = self.files.values();
+        let files = self.files.values().filter(|f| !f.values);
         files.fold((0, 0), |(end, live), f| {
-            (end + used(f), live + self.live(f))
+            (end + self.used(f), live + self.live(f))
         })
     }
 
@@ -69,12 +69,12 @@ impl Parts {
             _ => quarter,
         };
         let dead = |f: &&super::RunFile| {
-            let dead = used(f).saturating_sub(self.live(f));
-            dead > 0 && dead.saturating_mul(quarter) >= used(f)
+            let dead = self.used(f).saturating_sub(self.live(f));
+            dead > 0 && dead.saturating_mul(quarter) >= self.used(f)
         };
         let sparsest = |a: &&super::RunFile, b: &&super::RunFile| {
-            let ratio = (u128::from(self.live(a)) * u128::from(used(b)))
-                .cmp(&(u128::from(self.live(b)) * u128::from(used(a))));
+            let ratio = (u128::from(self.live(a)) * u128::from(self.used(b)))
+                .cmp(&(u128::from(self.live(b)) * u128::from(self.used(a))));
             #[cfg(any(test, feature = "observe"))]
             let ratio = match self.seed {
                 super::Seed::DensestFirst => ratio.reverse(),
@@ -82,7 +82,7 @@ impl Parts {
             };
             ratio.then(a.number.cmp(&b.number))
         };
-        let files = self.files.values().filter(dead);
+        let files = self.files.values().filter(|f| !f.values).filter(dead);
         let sealed = files.clone().filter(|f| !self.in_use(f.number));
         let open_files = files.filter(|f| self.streams.iter().any(|s| s.open == Some(f.number)));
         sealed
@@ -137,7 +137,7 @@ impl Parts {
                     Some(copy) => copy.clone(),
                     None => {
                         let mut bytes = vec![0; part.length as usize];
-                        self.check(files, part.file)?;
+                        self.check(files, part.file, Some(false))?;
                         files
                             .read(part.file, part.offset, &mut bytes)
                             .map_err(file_error)?;
@@ -253,7 +253,17 @@ impl Parts {
     }
 }
 
-/// A run file's bytes past its first unit, which holds its header.
-pub(crate) fn used(f: &super::RunFile) -> u64 {
-    f.end.saturating_sub(crate::format::UNIT)
+impl Parts {
+    /// A run file's bytes past its first unit, which holds its header: at its physical
+    /// length, the larger of its published end and its length on the medium, so a tail a
+    /// cut left past the published end is counted (LLP 1172.026.004.002.002 §2.7).
+    pub(crate) fn used(&self, f: &super::RunFile) -> u64 {
+        let physical = self.lengths.get(&f.number).copied().unwrap_or(0);
+        #[cfg(any(test, feature = "observe"))]
+        let physical = match self.seed {
+            super::Seed::PublishedTails => 0,
+            _ => physical,
+        };
+        f.end.max(physical).saturating_sub(crate::format::UNIT)
+    }
 }

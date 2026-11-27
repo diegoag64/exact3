@@ -1,6 +1,10 @@
 //! Runs as parts on native format 2 (LLP 1172.026.004.002.000 §2.6).
 use super::*;
 
+#[cfg(feature = "observe")]
+#[path = "apart.rs"]
+mod apart;
+
 fn options() -> exact_store_web::Options {
     exact_store_web::Options {
         freeze_bytes: 1,
@@ -43,7 +47,7 @@ impl Random {
 /// that no changed part's path reaches, which the first, of mostly one-page tables, lacks.
 fn agrees(seed: exact_store_web::native::runs::Seed) -> Result<String, String> {
     let first = agrees_from(seed, 0x1172_0264)?;
-    let second = agrees_from(seed, 0x1172_026a)?;
+    let second = agrees_from(seed, 0x1172_026e)?;
     Ok(format!("{first}; then {second}"))
 }
 

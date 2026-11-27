@@ -37,6 +37,7 @@ mod policy;
 mod read;
 mod slice;
 mod spare;
+mod values;
 mod write;
 
 #[cfg(feature = "observe")]
@@ -56,15 +57,40 @@ pub fn take_read_work() -> (usize, [usize; 3]) {
 pub const SEAL: u64 = 16 << 20;
 
 /// A run file the root slot names: its number, its identity, the end of what is published
-/// in it, and the bytes of parts and table pages reachable from the root that lie in it.
-/// The identity is 64 random bits drawn when the file is made, which its header unit holds
-/// beside the store's (LLP 1172.026.004.002.001 §5).
+/// in it, the bytes reachable from the root that lie in it, and its kind. The identity is
+/// 64 random bits drawn when the file is made, which its header unit holds beside the
+/// store's (LLP 1172.026.004.002.001 §5). A file of parts holds parts and table pages, and
+/// its referenced bytes are theirs; a value file holds values, and its referenced bytes are
+/// the lengths its listed pointers name (LLP 1172.026.004.002.002 §2.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunFile {
     pub number: u32,
     pub id: u64,
     pub end: u64,
     pub referenced: u64,
+    pub values: bool,
+}
+
+/// The bit of a run file's entry that marks a value file, in its published end, which a
+/// file of at most 20 MiB never reaches (LLP 1172.026.004.002.002 §5).
+pub const VALUES: u64 = 1 << 63;
+
+impl RunFile {
+    /// The published end as its entry states it, with the file's kind.
+    pub fn stated_end(&self) -> u64 {
+        self.end | if self.values { VALUES } else { 0 }
+    }
+
+    /// The file an entry names: `stated` is its published end with its kind.
+    pub fn stated(number: u32, id: u64, stated: u64, referenced: u64) -> Self {
+        Self {
+            number,
+            id,
+            end: stated & !VALUES,
+            referenced,
+            values: stated & VALUES != 0,
+        }
+    }
 }
 
 /// What the root slot carries beside the logs (§2.6): the table roots, newest first, the
@@ -111,10 +137,15 @@ pub trait RunFiles {
         layout: &Layout,
         slot: FileNumber,
     ) -> Result<(), exact_store_files::Refusal>;
-    /// Creates run file `number` as a log is created: its header, with the store's identity
-    /// and a fresh one of its own, written and synced, then renamed into place and its
-    /// directory synced. Answers the file's identity. Appends begin at its second unit.
-    fn create_run(&mut self, number: FileNumber) -> Result<u64, exact_store_files::Refusal>;
+    /// Creates run file `number` as a log is created: its header, with its kind (values or
+    /// parts), the store's identity and a fresh one of its own, written and synced, then
+    /// renamed into place and its directory synced. Answers the file's identity. Appends
+    /// begin at its second unit.
+    fn create_run(
+        &mut self,
+        number: FileNumber,
+        values: bool,
+    ) -> Result<u64, exact_store_files::Refusal>;
 }
 
 /// A listed run: its parts in key order, its table's root and sums, and its figure of
@@ -134,12 +165,15 @@ pub(crate) struct Parts {
     /// Each run file: the end of what is published, the end of what is appended, and the
     /// bytes reachable in it as last published.
     files: BTreeMap<u32, RunFile>,
+    /// Each run file's physical length as last seen: its length on the medium at open,
+    /// raised by what this session appended.
+    lengths: BTreeMap<u32, u64>,
     /// The store's identity, and the run files whose header this session made or checked.
     store: u128,
     checked: RefCell<BTreeSet<u32>>,
     /// Each stream's file appends go to and its spare: flushes; joins and level merges;
-    /// merges into the oldest run and cleaning.
-    streams: [spare::Stream; 3],
+    /// merges into the oldest run and cleaning; and the values a flush writes apart.
+    streams: [spare::Stream; 4],
     /// The published list's entries past the slot, and its pages' bytes by file.
     listed: list::Tree,
     list_bytes: BTreeMap<u32, u64>,
@@ -181,13 +215,13 @@ pub(crate) struct Parts {
 #[cfg(any(test, feature = "observe"))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counts {
-    /// Bytes appended by cause: flush, join, level merge, merge into the oldest run, and
-    /// table pages.
-    pub written: [u64; 5],
+    /// Bytes appended by cause: flush, join, level merge, merge into the oldest run, table
+    /// pages, and values a flush wrote apart.
+    pub written: [u64; 6],
     /// Parts written, and parts moved.
     pub parts: [u64; 2],
-    /// Table pages read, and parts opened for reading.
-    pub reads: [u64; 2],
+    /// Table pages read, parts opened for reading, and values read apart.
+    pub reads: [u64; 3],
     pub table_visits: u64,
     pub table_peak: usize,
     pub table_retired: usize,
@@ -217,9 +251,10 @@ pub struct Counts {
     pub cleanings: u64,
     pub emptied: u64,
     /// Bytes appended by stream, and at the last publication the bytes nothing reached by
-    /// the stream that wrote their file, the last for files an earlier session wrote.
-    pub streams: [u64; 3],
-    pub dead: [u64; 4],
+    /// the stream that wrote their file, the last for files an earlier session wrote. A
+    /// file is counted at its physical length.
+    pub streams: [u64; 4],
+    pub dead: [u64; 5],
     /// At the last publication, the run files' published bytes and the bytes reachable in
     /// them.
     pub files: [u64; 2],
@@ -294,6 +329,21 @@ pub enum Seed {
     RetainedRetiredTable,
     PortableReads,
     EagerRangeTable,
+    /// No value goes apart: the threshold set to never.
+    NeverApart,
+    /// A read returns a value without comparing its checksum.
+    UncheckedValues,
+    /// The root is written before the value files a flush appended to are synced.
+    RootBeforeValues,
+    /// A run file's tail past its published end is not counted.
+    PublishedTails,
+    /// A run's level and its deletes are weighed by its part bytes alone.
+    PartBytesOnly,
+    /// A sliced job changes value files' referenced bytes for every key it met, past its
+    /// boundary too.
+    DropsAsMet,
+    /// An open takes each run file's kind from its header.
+    KindFromHeader,
 }
 
 /// What a host gives the layout beside its files: the key families, and in a
@@ -336,6 +386,22 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         if !store.runs.is_empty() {
             return Err(damage("a native manifest lists a run of format 1"));
         }
+        // The root entry gives each file's kind, so the streams split from the root alone.
+        // Seeded: the kind is read from each file's header.
+        #[cfg(any(test, feature = "observe"))]
+        let layout = match config.seed {
+            Seed::KindFromHeader => {
+                let mut layout = layout;
+                for f in &mut layout.files {
+                    let mut header = [0; super::RUN_HEADER];
+                    let files = store.files.get_mut();
+                    files.read(f.number, 0, &mut header).map_err(file_error)?;
+                    f.values = header[16] == 1;
+                }
+                layout
+            }
+            _ => layout,
+        };
         let wide = crate::format::Wide::for_reads();
         #[cfg(any(test, feature = "observe"))]
         let wide = if config.seed == Seed::PortableReads {
@@ -347,6 +413,7 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             list: Vec::new(),
             families: config.families,
             files: layout.files.iter().map(|f| (f.number, *f)).collect(),
+            lengths: BTreeMap::new(),
             store: layout.store,
             checked: RefCell::default(),
             streams: spare::Stream::of(&layout.files),
@@ -387,15 +454,28 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         if config.slice != 0 {
             parts.slice = config.slice;
         }
-        // A spare is appended to without being read: its header is checked here.
+        // A file that holds nothing referenced is never read: a spare, appended to, or a
+        // file a job emptied, retired at the next publication. Its header is checked here.
         #[allow(unused_mut)]
-        let mut checked: Vec<u32> = parts.streams.iter().filter_map(|s| s.spare).collect();
+        let mut checked: Vec<u32> = (layout.files.iter())
+            .filter(|f| f.referenced == 0)
+            .map(|f| f.number)
+            .collect();
         #[cfg(any(test, feature = "observe"))]
         if parts.seed == Seed::OpenChecksAll {
             checked = layout.files.iter().map(|f| f.number).collect();
         }
         for file in checked {
-            parts.check(store.files.get_mut(), file)?;
+            parts.check(store.files.get_mut(), file, None)?;
+        }
+        // Each file's length on the medium, from the host's listing: no file is read. No
+        // published file is truncated, so one shorter than its published end is damaged.
+        for f in &layout.files {
+            let length = store.files.get_mut().len(f.number).map_err(file_error)?;
+            if length < f.end {
+                return Err(damage("a run file is shorter than its published end"));
+            }
+            parts.lengths.insert(f.number, length);
         }
         for &root in &layout.tables {
             let sums = parts.root_sums(store.files.get_mut(), root)?;
@@ -416,6 +496,8 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         store.rewrite = None;
         store.requests.needed = crate::maintenance::upcoming(store.ahead);
         store.requests.needed.truncate(1);
+        #[cfg(any(test, feature = "observe"))]
+        parts.count_files();
         Ok(Self {
             store,
             parts: Some(parts),
@@ -622,13 +704,22 @@ fn memory<'a, F>(store: &'a WebStore<F>, key: &[u8]) -> Option<Option<&'a [u8]>>
 impl Parts {
     /// Checks run file `file` before its first use in the session: its header's sum, and
     /// the store's identity and its own against the root's (LLP 1172.026.004.002.001 §5).
-    /// A file this session made is not read.
-    pub(crate) fn check(&self, files: &mut impl FileLayer, file: u32) -> Result<(), Refusal> {
+    /// A file this session made is not read. A read of a part or page asks for a file of
+    /// parts, a read of a value for a value file, by the root's kind, at every use.
+    pub(crate) fn check(
+        &self,
+        files: &mut impl FileLayer,
+        file: u32,
+        values: Option<bool>,
+    ) -> Result<(), Refusal> {
+        let named = self.files.get(&file);
+        let named = named.ok_or_else(|| damage("a table names a run file the root does not"))?;
+        if values.is_some_and(|values| values != named.values) {
+            return Err(damage("a read names a run file of the other kind"));
+        }
         if self.checked.borrow().contains(&file) {
             return Ok(());
         }
-        let named = self.files.get(&file);
-        let named = named.ok_or_else(|| damage("a table names a run file the root does not"))?;
         let mut header = [0; super::RUN_HEADER];
         files.read(file, 0, &mut header).map_err(file_error)?;
         #[allow(unused_mut)]
@@ -638,7 +729,7 @@ impl Parts {
             store = u128::from_le_bytes(header[36..52].try_into().expect("16 bytes"));
             id = u64::from_le_bytes(header[52..60].try_into().expect("8 bytes"));
         }
-        super::run_file(&header, store, id)?;
+        super::run_file(&header, store, id, named.values)?;
         self.checked.borrow_mut().insert(file);
         Ok(())
     }

@@ -188,7 +188,7 @@ pub fn layout_slot_bytes(s: Slot, head: bool, layout: &runs::Layout) -> Vec<u8> 
     for f in inline {
         b.extend(f.number.to_le_bytes());
         b.extend(f.id.to_le_bytes());
-        b.extend(f.end.to_le_bytes());
+        b.extend(f.stated_end().to_le_bytes());
         b.extend(f.referenced.to_le_bytes());
     }
     if let Some(root) = layout.list.root {
@@ -272,12 +272,12 @@ fn layout_at(b: &[u8], base: usize) -> Option<runs::Layout> {
     }
     for i in 0..count {
         let at = base + 100 + RUN_ENTRY * i;
-        layout.files.push(runs::RunFile {
-            number: u32_at(b, at)?,
-            id: u64_at(b, at + 4)?,
-            end: u64_at(b, at + 12)?,
-            referenced: u64_at(b, at + 20)?,
-        });
+        layout.files.push(runs::RunFile::stated(
+            u32_at(b, at)?,
+            u64_at(b, at + 4)?,
+            u64_at(b, at + 12)?,
+            u64_at(b, at + 20)?,
+        ));
     }
     if let Some((root, count)) = list {
         layout.list = runs::list::Tree {
@@ -459,18 +459,20 @@ pub fn manifest_slot(b: &[u8], store: u128, id: u64) -> Result<Vec<u8>, Refusal>
     Ok(b[..slot].to_vec())
 }
 
-/// A run file's header, in its first unit: format 2's header of a run, the store identity
-/// at bytes 36 to 52 and the file's own at 52 to 60, where a log's first unit holds them,
-/// and a CRC-32 of the 60 bytes before it (LLP 1172.026.004.002.001 §5). Appends begin at
-/// the second unit.
+/// A run file's header, in its first unit: format 2's header of a run, its kind at byte 16
+/// (1 for a value file, 0 for parts), the store identity at bytes 36 to 52 and the file's
+/// own at 52 to 60, where a log's first unit holds them, and a CRC-32 of the 60 bytes
+/// before it (LLP 1172.026.004.002.001 §5, LLP 1172.026.004.002.002 §2.3). Appends begin
+/// at the second unit.
 pub const RUN_HEADER: usize = 64;
 
 /// A run file's header, written and synced before the file is named.
-pub fn run_header(store: u128, id: u64) -> Vec<u8> {
+pub fn run_header(store: u128, id: u64, values: bool) -> Vec<u8> {
     let mut two = header(3);
     two[11] = 12;
     let sum = checksum(&[&two[..12]]);
     two[12..16].copy_from_slice(&sum.to_le_bytes());
+    two.push(u8::from(values));
     two.resize(36, 0);
     two.extend(store.to_le_bytes());
     two.extend(id.to_le_bytes());
@@ -479,21 +481,28 @@ pub fn run_header(store: u128, id: u64) -> Vec<u8> {
     two
 }
 
-/// Checks a run file's header against what names it: its sum, and the store's and the
-/// file's identities compared directly, so a run file of another store, or another file of
-/// this store at the same number, is never read as this one's.
-pub fn run_file(b: &[u8], store: u128, id: u64) -> Result<(), Refusal> {
+/// Checks a run file's header against what names it: its sum, its kind, and the store's
+/// and the file's identities compared directly, so a run file of another store, another
+/// file of this store at the same number, or a file of the other kind is never read as
+/// this one's.
+pub fn run_file(b: &[u8], store: u128, id: u64, values: bool) -> Result<(), Refusal> {
     let h = b
         .get(..RUN_HEADER)
         .ok_or_else(|| damage("run file header is cut short"))?;
     if version_kind(h, 2) != Ok(3)
-        || h[16..36].iter().any(|&x| x != 0)
+        || h[16] > 1
+        || h[17..36].iter().any(|&x| x != 0)
         || u32_at(h, 60) != Some(crc32(&[&h[..60]]))
     {
         return Err(damage("invalid native run file header"));
     }
     if h[36..52] != store.to_le_bytes() || h[52..60] != id.to_le_bytes() {
         return Err(damage("run file is not the one the root names"));
+    }
+    if h[16] != u8::from(values) {
+        return Err(damage(
+            "run file's header and root entry differ on its kind",
+        ));
     }
     Ok(())
 }

@@ -720,8 +720,9 @@ struct RestState {
 
 /// The rest states the level rules reach (§4), by the pace of maintenance beside the first
 /// sync's commits. Where a first sync rests with two runs, and where only the logs' bound
-/// runs maintenance and it rests with three, the replaces hold the slice's bounds of 0.9
-/// and 1.8 MB. One slice after each commit leaves the most runs, four, and
+/// runs maintenance and it rests with one, the replaces hold the slice's bounds of 0.9 and
+/// 1.8 MB. The value stream's spare takes a slice of its own, so the logs' bound meets
+/// its refusals at other places than it did with three streams. One slice after each commit leaves the most runs, four, and
 /// its worst page is a merge into the oldest run, the unsolved worst page (§3, K7); two
 /// slices rest with two runs whose worst page joins into the newer one. Each of those is
 /// held to its reading and a twentieth more.
@@ -737,10 +738,10 @@ const REST_STATES: [RestState; 4] = [
     },
     RestState {
         pace: Pace::Counted { slices: 0 },
-        runs: 3,
+        runs: 1,
         mean: 0.9,
         worst: 1.8,
-        why: "maintenance only when the logs' bound holds a commit: three runs, read 0.751 and 1.551",
+        why: "maintenance only when the logs' bound holds a commit: one run, read 0.750 and 1.555",
     },
     RestState {
         pace: Pace::Counted { slices: 1 },

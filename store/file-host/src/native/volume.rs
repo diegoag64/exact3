@@ -663,13 +663,13 @@ impl Volume {
     /// A run file is made at its final name, its header with the store's identity and its
     /// own written and synced, and its directory synced, before any root names it. Answers
     /// its identity.
-    pub fn create_run(&mut self, n: u32) -> io::Result<u64> {
+    pub fn create_run(&mut self, n: u32, values: bool) -> io::Result<u64> {
         if self.files.contains_key(&n) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         self.make(n, &format!("r{n}"))?;
         let e = self.files.get_mut(&n).ok_or(io::ErrorKind::NotFound)?;
-        let two = run_header(self.selector.store, e.id);
+        let two = run_header(self.selector.store, e.id, values);
         arm_run(&mut self.names);
         self.names.put(&e.file, 0, &two)?;
         self.names.barrier(&e.file)?;

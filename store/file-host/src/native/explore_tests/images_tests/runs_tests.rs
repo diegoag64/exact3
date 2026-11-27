@@ -131,7 +131,7 @@ fn failed_run_write(staged: bool, defect: Defect) -> Result<String, String> {
     let host = NativeDirectory::new(PARTITION, options).with_seal(16 << 10);
     host.medium.borrow_mut().defect = defect;
     let mut h = host.create(root.path(), 11, 1).unwrap();
-    let header = exact_store_web::native::run_header(0, 0);
+    let header = exact_store_web::native::run_header(0, 0, false);
     let (runs, fired) = (
         Rc::new(RefCell::new(BTreeSet::new())),
         Rc::new(Cell::new(false)),

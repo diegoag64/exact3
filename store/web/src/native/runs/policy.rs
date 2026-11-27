@@ -10,15 +10,28 @@ use crate::Options;
 const JOIN: usize = 3;
 
 impl Parts {
-    pub(crate) fn level(run: &Run, options: &Options) -> u8 {
-        let (weight, first) = (run.sums.bytes, options.level_bytes);
+    /// A run's level, by its weight: its part bytes and the bytes its pointers name, so a
+    /// run of pointers to large values is not in the newest level (LLP 1172.026.004.002.002
+    /// §5).
+    pub(crate) fn level(&self, run: &Run, options: &Options) -> u8 {
+        let weight = run.sums.bytes + self.weighed(run.sums.values);
+        let first = options.level_bytes;
         let next = first.saturating_mul(options.level_ratio.get());
         u8::from(weight >= first) + u8::from(weight >= next)
     }
 
+    /// Value bytes as the level rules weigh them.
+    fn weighed(&self, values: u64) -> u64 {
+        #[cfg(any(test, feature = "observe"))]
+        if self.seed == super::Seed::PartBytesOnly {
+            return 0;
+        }
+        values
+    }
+
     /// The leading runs of the newest level.
     fn small(&self, options: &Options) -> usize {
-        let small = |run: &&Run| Self::level(run, options) == 0;
+        let small = |run: &&Run| self.level(run, options) == 0;
         self.list.iter().take_while(small).count()
     }
 
@@ -61,16 +74,20 @@ impl Parts {
         }
         let last = self.list.len().checked_sub(1)?;
         let deletes = options.level_deletes;
+        // A run's deletes also owe a merge where they would free more than the first level
+        // holds, at the next run's value bytes a row.
         let owes = |at: usize| {
             let (run, next) = (&self.list[at], &self.list[at + 1]);
             let count = deletes.max(next.sums.rows / options.level_deletes_share);
-            run.adjacent.get() > deletes || run.sums.deletes > count
+            let each = self.weighed(next.sums.values) / next.sums.rows.max(1);
+            let freed = run.sums.deletes.saturating_mul(each);
+            run.adjacent.get() > deletes || run.sums.deletes > count || freed > options.level_bytes
         };
         let small = self.small(options);
         let leads = |at: usize| at < small && small > 1;
         let due = |&at: &usize| {
             let level =
-                Self::level(&self.list[at], options) >= Self::level(&self.list[at + 1], options);
+                self.level(&self.list[at], options) >= self.level(&self.list[at + 1], options);
             (level && at + 1 >= small) || (owes(at) && !leads(at))
         };
         let pair = (0..last).rev().find(due).map(|from| Job {

@@ -80,7 +80,7 @@ fn bases(keep: &dyn Fn(&str) -> bool) -> Vec<Base> {
         level_ratio: std::num::NonZeroU64::new(2).unwrap(),
         ..Default::default()
     };
-    let histories: [(&str, Options, Vec<Commit>); 4] = [
+    let histories: [(&str, Options, Vec<Commit>); 5] = [
         (
             "groups",
             Options::default(),
@@ -115,6 +115,22 @@ fn bases(keep: &dyn Fn(&str) -> bool) -> Vec<Base> {
                 Strict(4, 1500),
                 Drain,
                 Strict(5, 20),
+                Drain,
+            ],
+        ),
+        // Flushes write values of 4 KiB and more apart into a value file, and merges move
+        // their pointers.
+        (
+            "values",
+            layered,
+            vec![
+                Strict(1, 5000),
+                Drain,
+                Strict(2, 20),
+                Drain,
+                Strict(3, 4096),
+                Drain,
+                Strict(4, 6000),
                 Drain,
             ],
         ),
@@ -430,6 +446,7 @@ fn mutants(base: &Base, stride: usize, want: &dyn Fn(&str) -> bool, each: &mut d
     let image = &base.image;
     let names = files(image);
     run_mutants(base, &mut push);
+    values_tests::value_mutants(base, &mut push);
     // Units from another valid image of the same role, or moved within the file.
     for name in &names {
         let b = &image[name];
@@ -1283,3 +1300,4 @@ fn format1_store() -> Vec<Violation> {
 }
 
 mod runs_tests;
+mod values_tests;

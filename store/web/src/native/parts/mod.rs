@@ -38,6 +38,10 @@ pub struct Part {
     /// The stretches at the first and last rows. `rows == deletes` means all deletes.
     pub leading_deletes: u64,
     pub trailing_deletes: u64,
+    /// The bytes the pointers within its listed interval name, and the value files they
+    /// name, bit `n % 64` for file `n` (LLP 1172.026.004.002.002 §2.6, §5).
+    pub values: u64,
+    pub named: u64,
 }
 
 /// Limits on summed charges: the `cap` (256 KiB), and the `floor` under which a part

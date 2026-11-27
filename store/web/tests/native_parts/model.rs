@@ -63,6 +63,7 @@ pub(super) fn held(rows: Vec<Row>, file: &mut u32) -> Held {
         stretch,
         leading_deletes: rows.iter().take_while(|r| r.delete).count() as u64,
         trailing_deletes: rows.iter().rev().take_while(|r| r.delete).count() as u64,
+        ..Part::default()
     };
     Held {
         part,

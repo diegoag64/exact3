@@ -144,6 +144,30 @@ fn histories() -> Vec<History> {
                 Close,
             ],
         ),
+        // Flushes write values of 4 KiB and more to a value file, merges under a small
+        // level size move their pointers, and a reopen reads them.
+        h(
+            "values",
+            Options {
+                level_bytes: 200,
+                level_ratio: std::num::NonZeroU64::new(2).unwrap(),
+                ..maintained()
+            },
+            vec![
+                Create,
+                Commit(1, Strict, 5_000),
+                Maintain,
+                Commit(2, Strict, 4_096),
+                Maintain,
+                Commit(3, Strict, 20),
+                Maintain,
+                Close,
+                Open(1),
+                Commit(4, Strict, 6_000),
+                Maintain,
+                Close,
+            ],
+        ),
     ]
 }
 

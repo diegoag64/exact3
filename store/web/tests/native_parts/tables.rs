@@ -46,6 +46,8 @@ fn part(n: u64, file: u32, r: &mut Random) -> Part {
         stretch,
         leading_deletes: stretch,
         trailing_deletes: (deletes - stretch).min(stretch),
+        values: r.below(1 << 24),
+        named: r.next(),
     }
 }
 
@@ -198,8 +200,8 @@ fn seeded_counting_stretches_only_within_entries_is_refused() {
 }
 
 #[test]
-fn a_leaf_holds_49_parts_with_nine_byte_keys() {
-    for (count, level) in [(49, 0), (50, 1)] {
+fn a_leaf_holds_41_parts_with_nine_byte_keys() {
+    for (count, level) in [(41, 0), (42, 1)] {
         let (table, root) = table(&parts(count), Seed::None);
         assert_eq!(table.pages.pages[&root.offset][0], level, "{count} parts");
     }

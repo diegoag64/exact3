@@ -83,8 +83,31 @@ mod format1 {
             $depth
         };
     }
+    /// Where an entry lies in its block, its decoding, and a held request's mark: format
+    /// 1's entries hold no pointer.
+    macro_rules! tagged {
+        ($run:expr, $left:ident, $bytes:ident) => {
+            $bytes.len() - CHECKSUM - $left.len() + ENTRY_HEADER
+        };
+    }
+    macro_rules! entry_of {
+        ($run:expr, $left:ident) => {
+            decode_entry(&mut $left)
+        };
+    }
+    macro_rules! untag {
+        ($start:expr) => {
+            $start
+        };
+    }
+    macro_rules! held {
+        ($at:expr, $position:expr) => {
+            HELD
+        };
+    }
     pub(crate) use {
-        before, bottom, child, filter_end, head, leaf, lifted, order, real, same, sum_at, upper,
+        before, bottom, child, entry_of, filter_end, head, held, leaf, lifted, order, real, same,
+        sum_at, tagged, untag, upper,
     };
     pub(crate) type Order = (Result<u64, u64>, bool);
 }
@@ -177,8 +200,36 @@ mod parts {
             $depth % LIFT
         };
     }
+    /// A part's entry whose value length carries `POINTER_FLAG` holds a pointer: its place
+    /// in the block is tagged, and a request it answers is marked `POINTED` less its
+    /// position, so the caller reads the value the pointer names.
+    macro_rules! tagged {
+        ($run:expr, $left:ident, $bytes:ident) => {
+            ($bytes.len() - CHECKSUM - $left.len() + ENTRY_HEADER) | pointer_tag($run, $left)
+        };
+    }
+    macro_rules! entry_of {
+        ($run:expr, $left:ident) => {
+            part_entry($run, &mut $left)
+        };
+    }
+    macro_rules! untag {
+        ($start:expr) => {
+            $start & !TAG
+        };
+    }
+    macro_rules! held {
+        ($at:expr, $position:expr) => {
+            if $at & TAG != 0 {
+                POINTED - $position
+            } else {
+                HELD
+            }
+        };
+    }
     pub(crate) use {
-        before, bottom, child, filter_end, head, leaf, lifted, order, real, same, sum_at, upper,
+        before, bottom, child, entry_of, filter_end, head, held, leaf, lifted, order, real, same,
+        sum_at, tagged, untag, upper,
     };
     /// What an open is told: the newer run's last commit or the logs' first, whether the
     /// run is the oldest, and how far up its pages are read: zero for format 1's run.
@@ -221,11 +272,96 @@ impl BlockBuilder {
         wide: Option<&Wide>,
     ) -> Result<Vec<u8>, Refusal> {
         let sum = append_checksum(&mut self.bytes, wide);
-        let (first, _) = decode_entry(&mut self.bytes.as_slice())
+        let (first, _) = any_entry(&mut self.bytes.as_slice())
             .ok_or_else(|| damage("missing first run block entry"))?;
         let mut named = self.filter.to_vec();
         named.extend(sum.to_le_bytes());
         tree.push(first, at, self.bytes.len(), &named);
         Ok(self.bytes)
+    }
+}
+
+/// The top bit of an entry's place in its block: the entry holds a pointer.
+#[cfg(unix)]
+pub(crate) const TAG: usize = !(usize::MAX >> 1);
+/// A request a part held as a pointer is marked `POINTED - position`.
+#[cfg(unix)]
+pub(crate) const POINTED: usize = HELD - 1;
+/// A part's entry whose value length has this bit holds a pointer of `POINTER` bytes in
+/// place of its value (LLP 1172.026.004.002.002 §2.2).
+#[cfg(unix)]
+pub(crate) const POINTER_FLAG: u32 = 1 << 31;
+#[cfg(unix)]
+pub(crate) const POINTER: usize = 20;
+
+#[cfg(unix)]
+fn flagged(bytes: &[u8]) -> bool {
+    u32_at(bytes, 2).is_some_and(|size| size != u32::MAX && size & POINTER_FLAG != 0)
+}
+
+/// `TAG` where the entry `left` begins with holds a pointer in a part.
+#[cfg(unix)]
+pub(crate) fn pointer_tag(run: &Run, left: &[u8]) -> usize {
+    if run.root.level >= LIFT && flagged(left) {
+        TAG
+    } else {
+        0
+    }
+}
+
+/// An entry of a part: format 1's, or a pointer, whose bytes are the value it answers.
+#[cfg(unix)]
+pub(crate) fn part_entry<'a>(
+    run: &Run,
+    bytes: &mut &'a [u8],
+) -> Option<(&'a [u8], Option<&'a [u8]>)> {
+    if run.root.level >= LIFT {
+        any_entry(bytes)
+    } else {
+        decode_entry(bytes)
+    }
+}
+
+#[cfg(unix)]
+fn any_entry<'a>(bytes: &mut &'a [u8]) -> Option<(&'a [u8], Option<&'a [u8]>)> {
+    if !flagged(bytes) {
+        return decode_entry(bytes);
+    }
+    if u32_at(bytes, 2)? != POINTER_FLAG | POINTER as u32 {
+        return None;
+    }
+    let key_size = u16::from_le_bytes(word(bytes, 0)?) as usize;
+    let (key, rest) = bytes.get(ENTRY_HEADER..)?.split_at_checked(key_size)?;
+    validate_key(key).ok()?;
+    let (value, rest) = rest.split_at_checked(POINTER)?;
+    *bytes = rest;
+    Some((key, Some(value)))
+}
+
+#[cfg(unix)]
+impl BlockBuilder {
+    /// Adds a row holding `pointer` in place of its value.
+    pub(crate) fn push_pointer(
+        &mut self,
+        key: &[u8],
+        pointer: &[u8],
+        hash: Option<u32>,
+        wide: Option<&Wide>,
+    ) {
+        self.bytes.extend((key.len() as u16).to_le_bytes());
+        self.bytes
+            .extend((POINTER_FLAG | pointer.len() as u32).to_le_bytes());
+        self.bytes.extend(key);
+        self.bytes.extend(pointer);
+        mark(&mut self.filter, hash.unwrap_or_else(|| hashed(key, wide)));
+    }
+}
+
+#[cfg(unix)]
+impl Cursor {
+    /// Whether the entry the cursor is on holds a pointer.
+    pub(crate) fn pointer(&self) -> bool {
+        self.index
+            .is_some_and(|index| self.data.entries[index].0 & TAG != 0)
     }
 }

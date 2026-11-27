@@ -891,7 +891,7 @@ impl Run {
                         None => {}
                     }
                     if held && length <= BLOCK_BYTES {
-                        *position = HELD;
+                        *position = held!(at, *position);
                     }
                 }
             },
@@ -965,9 +965,9 @@ impl Run {
         let (mut previous, mut filter) = (None, [0; FILTER]);
         let bounds = || damage("run block entries are out of bounds");
         while !left.is_empty() {
-            let at = bytes.len() - CHECKSUM - left.len() + ENTRY_HEADER;
+            let at = tagged!(self, left, bytes);
             let (key, value) =
-                decode_entry(&mut left).ok_or_else(|| damage("run block has an invalid entry"))?;
+                entry_of!(self, left).ok_or_else(|| damage("run block has an invalid entry"))?;
             // Keys rise, so one comparison an entry orders them: the first is the key that
             // names the block, and the last is held below the block after, behind the loop.
             #[cfg(test)]
@@ -1231,9 +1231,9 @@ impl DataBlock {
 
     pub(crate) fn entry(&self, index: usize) -> (&[u8], Option<&[u8]>) {
         let (start, key, value, _) = self.entries[index];
-        let end = start + key;
+        let end = untag!(start) + key;
         let value = value.map(|value| &self.bytes[end..end + value]);
-        (&self.bytes[start..end], value)
+        (&self.bytes[end - key..end], value)
     }
 }
 
