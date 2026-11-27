@@ -2723,3 +2723,43 @@ seeded = "cargo test -p exact-js-conformance --test containment seeded_byte_cap_
 interface = "js/vm-api/src/bytecode.rs"
 ceiling = 50
 grow = []
+
+[[piece]]
+path = "engine/core-difftest"
+check = "cargo test -p exact-core-difftest"
+seeded = "cargo test -p exact-core-difftest seeded_observation"
+interface = "semantics/difftest"
+ceiling = 320
+grow = []
+
+[[piece]]
+path = "engine/core-eval"
+check = "cargo test -p exact-core-plan --test state"
+seeded = "cargo test -p exact-core-plan slot_write_updates_the_scene_and_its_reader_only"
+interface = "engine/core-eval/src/lib.rs"
+ceiling = 1146
+grow = []
+
+[[piece]]
+path = "engine/core-route"
+check = "cargo test -p exact-core-difftest programs_match_ledger"
+seeded = "cargo test -p exact-core-plan --test routes"
+interface = "engine/core-route/src/lib.rs"
+ceiling = 209
+grow = []
+
+[[piece]]
+path = "engine/core-regions"
+check = "cargo test -p exact-core-plan --test regions"
+seeded = "cargo test -p exact-core-plan region_work"
+interface = "engine/core-regions/src/lib.rs"
+ceiling = 540
+grow = []
+
+[[piece]]
+path = "engine/core-link"
+check = "cargo test -p exact-core-link"
+seeded = "cargo test -p exact-core-link selected_bodies_boot_and_refuse_a_foreign_body"
+interface = "engine/core-link/src/lib.rs"
+ceiling = 110
+grow = []

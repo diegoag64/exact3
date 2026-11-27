@@ -853,10 +853,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-core-difftest"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "contract-difftest",
+ "exact-core",
+ "exact-core-plan",
+ "exact-plan",
+ "tempfile",
+]
+
+[[package]]
+name = "exact-core-eval"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-core-route",
+ "exact-num",
+ "exact-plan",
+ "exact-route",
+]
+
+[[package]]
 name = "exact-core-http"
 version = "0.1.0"
 dependencies = [
  "exact-core",
+]
+
+[[package]]
+name = "exact-core-link"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-core-eval",
+ "exact-core-plan",
+ "exact-plan",
 ]
 
 [[package]]
@@ -865,10 +898,30 @@ version = "0.1.0"
 dependencies = [
  "contract",
  "exact-core",
+ "exact-core-eval",
+ "exact-core-regions",
  "exact-kernel",
  "exact-plan",
  "exact-runner",
  "serde_json",
+]
+
+[[package]]
+name = "exact-core-regions"
+version = "0.1.0"
+dependencies = [
+ "exact-core",
+ "exact-core-eval",
+ "exact-num",
+ "exact-plan",
+]
+
+[[package]]
+name = "exact-core-route"
+version = "0.1.0"
+dependencies = [
+ "exact-plan",
+ "exact-route",
 ]
 
 [[package]]
