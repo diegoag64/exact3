@@ -1,0 +1,12 @@
+check = "bun test game/dev"
+
+builds = "The tests build the scene checker and Lantern Field's description example before they run."
+exclusive = ["build-directory"]
+
+gate = false
+
+requires = ["command -v bun"]
+
+paths = ["game/dev", "game/scene-text"]
+
+reason = "The tuning session's two laws (a save is the disk's text with the changed paths, and an edit is conserved) over every short sequence of its operations, a structural model of what a disk can do underneath, and every row shape to depth three run hourly: they take minutes."

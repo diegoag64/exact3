@@ -13,10 +13,15 @@ use exact_game_asset_bake::{prepare_dir, write_dir, Named, Prepared};
 use exact_game_core::data::{encode, Hasher};
 use std::path::Path;
 
-const USAGE: &str = "usage: scene-check <description> <content dir> [--bake <bundle>] [--assets <assets dir> <out dir>]";
+const USAGE: &str = "usage: scene-check <description> <content dir> [--bake <bundle>] [--assets <assets dir> <out dir>], or scene-check --resident";
 
-/// Runs the command on its arguments, and gives its exit code.
+/// Runs the command on its arguments, and gives its exit code. With
+/// `--resident` alone it answers requests on its input until it ends
+/// ([`crate::resident`]).
 pub fn command(args: &[String]) -> u8 {
+    if args == ["--resident"] {
+        return crate::resident(std::io::stdin().lock(), std::io::stdout().lock());
+    }
     run(args, Seeds::default(), &mut |_| {})
 }
 

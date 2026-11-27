@@ -14,9 +14,13 @@
 mod bake;
 mod command;
 mod desc;
+mod describe;
+mod edit;
+mod inspect;
 mod lex;
 mod near;
 mod parse;
+mod resident;
 mod scene;
 mod value;
 
@@ -33,7 +37,12 @@ pub use command::command;
 #[doc(hidden)]
 pub use command::{command_between, command_seeded, command_seeded_between};
 pub use desc::Desc;
+pub use edit::{canonical_path, rewrite, value_at, Refusal, Rewritten, Unwritable};
 pub use near::NEAR_PER_BYTE;
+pub use resident::resident;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use resident::resident_seeded;
 pub use scene::{CheckedEntity, CheckedPart, CheckedUse, PartKind};
 use std::fmt;
 pub use value::{Checked, Field, Hole};
@@ -355,6 +364,14 @@ pub enum Seed {
     BroadStagingCleanup,
     /// A bare output's empty parent read as a directory.
     EmptyParentAsIs,
+    /// A value's span ending a byte short.
+    SpanShort,
+    /// A field inserted with no separator before it.
+    InsertBare,
+    /// A path's field found by its name anywhere in the row, the first first.
+    FieldAnywhere,
+    /// A resident checker's description kept when its file's bytes change.
+    DescriptionHeld,
 }
 
 /// The seed a check runs with: none, outside a development build.
@@ -382,3 +399,6 @@ pub fn check(desc: &Desc, files: &[(String, String)]) -> Verdict {
 pub fn check_seeded(desc: &Desc, files: &[(String, String)], seed: Seed) -> Verdict {
     scene::check(desc, files, Seeds(Some(seed)))
 }
+
+#[cfg(test)]
+mod shape_tests;

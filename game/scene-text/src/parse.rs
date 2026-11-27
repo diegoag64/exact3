@@ -54,6 +54,8 @@ pub struct Use {
 #[derive(Clone, Debug)]
 pub struct Value {
     pub at: Pos,
+    /// Its bytes in the file, from the first to past the last.
+    pub span: (usize, usize),
     pub v: V,
 }
 
@@ -77,7 +79,7 @@ pub enum V {
 }
 
 /// An identifier, K2's `ident`: a letter or `_`, then letters, digits and `_`.
-fn is_ident(text: &str) -> bool {
+pub(crate) fn is_ident(text: &str) -> bool {
     text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
@@ -93,6 +95,29 @@ pub(crate) fn is_key(text: &str, seeds: Seeds) -> bool {
 /// What a refusal of a key says to write.
 pub(crate) fn key_fix() -> String {
     format!("write at most {KEY_SEGMENTS} segments of letters, digits and `_`, joined by `.`")
+}
+
+/// Whether `text` is one value of K2's grammar and nothing more: no comment
+/// after it, no second value, nothing the lexer refuses.
+pub(crate) fn alone(text: &str) -> bool {
+    parsed_value(text).is_some()
+}
+
+pub(crate) fn parsed_value(text: &str) -> Option<Value> {
+    let mut faults = Vec::new();
+    let tokens = crate::lex::lex(text, &mut faults, Seeds::default());
+    let mut p = Parser {
+        tokens,
+        i: 0,
+        faults: &mut faults,
+        part: String::new(),
+        seeds: Seeds::default(),
+        nest: 0,
+        entities: 0,
+        joined: 0,
+    };
+    let value = p.value().ok()?;
+    (value.span == (0, text.len()) && faults.is_empty()).then_some(value)
 }
 
 /// The parts of one file's tokens, and the bytes written joining names' segments.
@@ -450,7 +475,7 @@ impl Parser<'_> {
     }
 
     fn value(&mut self) -> Got<Value> {
-        let (at, before) = (self.at(), self.i);
+        let (at, before, from) = (self.at(), self.i, self.tokens[self.i].span.0);
         let v = match self.next().tok {
             Tok::Word(w) => match self.tok() {
                 Tok::Punct('(' | '{') => V::Call(w, Box::new(self.value()?)),
@@ -499,7 +524,12 @@ impl Parser<'_> {
                 return self.fail("write a value");
             }
         };
-        Ok(Value { at, v })
+        let to = self.tokens[self.i - 1].span.1 - self.seeds.has(Seed::SpanShort) as usize;
+        Ok(Value {
+            at,
+            span: (from, to),
+            v,
+        })
     }
 
     /// What a bracket holds, its opening bracket read: values by position, a

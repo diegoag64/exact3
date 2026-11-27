@@ -556,6 +556,7 @@ impl Checker<'_> {
             let Some(node) = column.node else { continue };
             let empty = Value {
                 at: ty.at,
+                span: (0, 0),
                 v: V::Record(Vec::new()),
             };
             let value = value.as_ref().unwrap_or(&empty);
@@ -637,6 +638,7 @@ impl Checker<'_> {
         };
         let empty = Value {
             at: u.key.at,
+            span: (0, 0),
             v: V::Record(Vec::new()),
         };
         let record = u.record.as_ref().unwrap_or(&empty);

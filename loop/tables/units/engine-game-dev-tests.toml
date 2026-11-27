@@ -1,0 +1,13 @@
+check = "bun test game/dev/tests/laws.test.mjs game/dev/tests/details.test.mjs game/dev/tests/fix.test.mjs game/dev/tests/framing.test.mjs game/dev/tests/http.test.mjs game/dev/tests/sequences.test.mjs"
+measured_ms = 3896
+budget_ms = 7800
+readings_ms = [3499, 3356, 3450, 3736, 3896]
+
+builds = "The tests build the scene checker and Lantern Field's description example before they run."
+exclusive = ["build-directory"]
+
+gate = true
+
+paths = ["game/dev", "game/scene-text"]
+
+reason = "A tuning session's laws (a stale set refused, a late answer known by its revision, a save that writes only changed values and bakes to the digest answered, no value changed underneath overwritten, a refused value changing nothing), its framed requests and its named sequences block changes to the serving build's handlers and the checker they ask."

@@ -21,6 +21,8 @@ pub enum Tok {
 pub struct Token {
     pub tok: Tok,
     pub at: Pos,
+    /// Its bytes in the file, from the first to past the last.
+    pub span: (usize, usize),
 }
 
 /// The tokens of one file, and each fault its text has.
@@ -28,6 +30,7 @@ pub fn lex(text: &str, faults: &mut Vec<(Pos, Fault)>, seeds: Seeds) -> Vec<Toke
     let mut l = Lexer {
         chars: text.chars().collect(),
         i: 0,
+        byte: 0,
         line: 1,
         col: 1,
         out: Vec::new(),
@@ -51,6 +54,7 @@ fn shown(c: char) -> String {
 struct Lexer {
     chars: Vec<char>,
     i: usize,
+    byte: usize,
     line: u32,
     col: u32,
     out: Vec<Token>,
@@ -84,6 +88,7 @@ impl Lexer {
             return '\0';
         };
         self.i += 1;
+        self.byte += c.len_utf8();
         if c == '\n' {
             (self.line, self.col) = (self.line + 1, 1);
         } else {
@@ -99,8 +104,10 @@ impl Lexer {
         }
     }
 
-    fn push(&mut self, tok: Tok, at: Pos) {
-        self.out.push(Token { tok, at });
+    /// Pushes a token begun at `at` and byte `from` and ending here.
+    fn push(&mut self, tok: Tok, at: Pos, from: usize) {
+        let span = (from, self.byte);
+        self.out.push(Token { tok, at, span });
     }
 
     fn run(&mut self, faults: &mut Vec<(Pos, Fault)>) {
@@ -112,12 +119,12 @@ impl Lexer {
                 }
                 line_start = false;
             }
-            let (at, c) = (self.at(), self.peek(0));
+            let (at, c, from) = (self.at(), self.peek(0), self.byte);
             match c {
                 '\n' => {
                     self.bump();
                     if self.depth <= 0 {
-                        self.push(Tok::Nl, at);
+                        self.push(Tok::Nl, at, from);
                         line_start = true;
                     }
                 }
@@ -138,7 +145,7 @@ impl Lexer {
                     self.depth += matches!(c, '{' | '[' | '(') as i32;
                     self.depth -= matches!(c, '}' | ']' | ')') as i32;
                     self.bump();
-                    self.push(Tok::Punct(c), at);
+                    self.push(Tok::Punct(c), at, from);
                 }
                 '\0' if self.seeds.has(Seed::NulIgnored) => {
                     self.bump();
@@ -149,15 +156,15 @@ impl Lexer {
                 }
             }
         }
-        let at = self.at();
+        let (at, end) = (self.at(), self.byte);
         if !matches!(self.out.last().map(|t| &t.tok), None | Some(Tok::Nl)) {
-            self.push(Tok::Nl, at);
+            self.push(Tok::Nl, at, end);
         }
         while self.levels.len() > 1 {
             self.levels.pop();
-            self.push(Tok::Dedent, at);
+            self.push(Tok::Dedent, at, end);
         }
-        self.push(Tok::End, at);
+        self.push(Tok::End, at, end);
     }
 
     /// Reads a line's indentation and writes the change of level. False for a
@@ -178,18 +185,18 @@ impl Lexer {
         for _ in 0..n {
             self.bump();
         }
-        let at = self.at();
+        let (at, from) = (self.at(), self.byte);
         let top = self.levels.last().copied().unwrap_or(0);
         if n % 2 == 1 || n > top + 2 || (n < top && !self.levels.contains(&n)) {
             let found = format!("an indentation of {n} spaces");
             faults.push((at, Fault::syntax(&found, "indent by two spaces a level")));
         } else if n == top + 2 {
             self.levels.push(n);
-            self.push(Tok::Indent, at);
+            self.push(Tok::Indent, at, from);
         } else {
             while self.levels.last().is_some_and(|l| *l > n) {
                 self.levels.pop();
-                self.push(Tok::Dedent, at);
+                self.push(Tok::Dedent, at, from);
             }
         }
         true
@@ -197,7 +204,7 @@ impl Lexer {
 
     /// A word, or past [`WORD`] bytes a refusal and the rest of it passed over.
     fn word(&mut self, faults: &mut Vec<(Pos, Fault)>) {
-        let at = self.at();
+        let (at, from) = (self.at(), self.byte);
         let mut word = String::new();
         let number = self.peek(0).is_ascii_digit();
         let bounded = !self.seeds.has(Seed::WordsUnbounded);
@@ -221,11 +228,11 @@ impl Lexer {
             }
             word.push(self.bump());
         }
-        self.push(Tok::Word(word), at);
+        self.push(Tok::Word(word), at, from);
     }
 
     fn string(&mut self, faults: &mut Vec<(Pos, Fault)>) {
-        let at = self.at();
+        let (at, from) = (self.at(), self.byte);
         self.bump();
         let mut text = String::new();
         loop {
@@ -283,6 +290,6 @@ impl Lexer {
                 _ => text.push(self.bump()),
             }
         }
-        self.push(Tok::Str(text), at);
+        self.push(Tok::Str(text), at, from);
     }
 }
