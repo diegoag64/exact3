@@ -623,6 +623,13 @@
 {"command":"cargo test --release -p exact-store-file-host --features observe --lib -- native::cuts_tests::every_cut_of_a --ignored && cargo test --release -p exact-store-file-host --features observe --test files -- native::parts:: --ignored --skip bare_fills && cargo test --release -p exact-store-file-host --features observe --test collection -- sync_parts::first_syncs_at_512_000_rows sync_parts::page_replaces_at_ sync_parts::seeded_no_gap_cut --ignored --nocapture","seconds":700.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --release -p exact-store-file-host --features observe --test conformance --test native_conformance -- --nocapture && cargo test --release -p exact-store-file-host --test process process_death -- --ignored --nocapture","seconds":271.51,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --release -p exact-store-file-host --features observe --lib --test files --test collection --test native_collection --test comparison -- --nocapture","seconds":110.2,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --manifest-path game/physics/2d/Cargo.toml --release --test benchmark benchmark -- --ignored --nocapture","seconds":3.28,"build_seconds":0.86,"evidence":"measured"}
+{"command":"cargo test --manifest-path game/physics/3d/Cargo.toml --release --test benchmark benchmark -- --ignored --nocapture","seconds":19.76,"build_seconds":0.76,"evidence":"measured"}
+{"command":"bun game/physics/3d/tests/wasm-bytes.mjs","seconds":12.31,"build_seconds":0.0,"evidence":"measured"}
+{"command":"game/physics/scripts/three-architectures","seconds":9.36,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/physics/2d/Cargo.toml --lib","seconds":0.12,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/physics/3d/Cargo.toml --lib","seconds":0.125,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/physics/core/Cargo.toml --lib --test admission --test registration --test state","seconds":0.123,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-layout-unit","seconds":0.1355,"build_seconds":0.141009}
 {"command":"cargo test -p exact-layout","seconds":0.241124,"build_seconds":0.105851}
 {"command":"cargo test -p exact-layout-block","seconds":0.211315,"build_seconds":0.107627}

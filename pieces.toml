@@ -2516,3 +2516,46 @@ grow = [
     [197, "Share text constants, bound static layout admission, and count active format-6 features and exact percentages."],
     [28, "Refuse flex rows whose cross-axis alignment needs an unproven line height."],
 ]
+
+# Shared rigid-body schemas, deterministic arithmetic and saved manifold maps.
+[[piece]]
+path = "game/physics/core"
+# Shared saved schemas, limits and registration. The step contracts live in the two tiers.
+# An independent step interface and interim are pending. Acceptance seeds are kept as tests.
+check = "cargo test --manifest-path game/physics/core/Cargo.toml"
+seeded = "cargo test --manifest-path game/physics/core/Cargo.toml seeded_"
+interface = "game/physics/core/src/lib.rs"
+ceiling = 900
+grow = [
+  [36, "Validate quaternion normalization and signed-zero impact bytes at decode"],
+  [16, "Validate saved pair endpoint slots and store the accepted settings receipt"],
+  [30, "Diff saved pair map roots so live and reloaded steps validate the same changed keys"],
+]
+
+# Planar rigid bodies, deterministic constraint solving and swept contacts.
+[[piece]]
+path = "game/physics/2d"
+# Planar step and report. Callers link this tier to compile against its step contract.
+# An independent step interface and interim are pending. Acceptance seeds are kept as tests.
+check = "cargo test --manifest-path game/physics/2d/Cargo.toml"
+seeded = "cargo test --manifest-path game/physics/2d/Cargo.toml seeded_"
+interface = "game/physics/2d/src/lib.rs"
+ceiling = 1800
+grow = [
+  [72, "Rebuild after refusal, tighten sleeping leaves, and guard swept responses and saved counts"],
+  [142, "Refresh sealed shapes, validate live slot needs, meter gathers and preserve accepted solver settings"],
+  [70, "Saved shape-table receipt, setter joint-seed discard, held inactive targets, D2 scalar row order and a kept step report"],
+]
+
+# Spatial rigid bodies, sealed geometry and bilateral swept contacts.
+[[piece]]
+path = "game/physics/3d"
+# Spatial step and report. Callers link this tier to compile against its step contract.
+# An independent step interface and interim are pending. Acceptance seeds are kept as tests.
+check = "cargo test --manifest-path game/physics/3d/Cargo.toml"
+seeded = "cargo test --manifest-path game/physics/3d/Cargo.toml seeded_"
+interface = "game/physics/3d/src/lib.rs"
+ceiling = 4900
+grow = [
+  [55, "Validate live slot needs, meter actual gathers and recover pending settings edits"],
+]
