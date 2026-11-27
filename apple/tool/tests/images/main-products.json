@@ -221,9 +221,9 @@
     "unwind_info_bytes": 28344
   },
   "text-line-height": {
-    "executable_bytes": 4227872,
-    "sha256": "bddf44711fa0e06320e1d09791def2cf16f51201a8eaf537644ff793568eb576",
-    "content_sha256": "605c6e6729fbe65e4a765a93d3d83b53bacbd993a732e7d6eb8636ca2d4ef6c5",
-    "why": "Field preparation, paint ordering, outlet dependencies and scene receipts read maintained facts instead of scanning; five receipt maps became one slot per node."
+    "executable_bytes": 4178720,
+    "sha256": "1ed2112cf1b848f862c1ccd451fc70e43728266b08af790d1b320eb2e709cca7",
+    "content_sha256": "0df9a866ffa791f8ce927cac72836dfc20f47311c1a15d71c1408cccf88c5c38",
+    "why": "The control product for image bytes and the line-height fixture follow the registry entries: the typed reply and seek entries, the kept-reply path and the posted-observation path add a few hundred bytes to the archives that hold them, and each executable is smaller than its last recorded row."
   }
 }
