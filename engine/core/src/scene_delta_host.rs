@@ -1,0 +1,72 @@
+//! Tie the host's revision numbers to the immutable epochs it is presenting.
+use super::{CoreFault, CoreSession};
+
+#[derive(Default)]
+pub struct HostPublication {
+    dirty: bool,
+    route: bool,
+    flight: Option<(u64, u64)>,
+    recovery: Option<u64>,
+    acknowledged: u64,
+}
+impl HostPublication {
+    pub fn changed(&mut self, route: bool) {
+        self.dirty = true;
+        self.route |= route;
+    }
+    pub fn dirty(&self) -> bool {
+        self.dirty
+    }
+    /// A route change waits for this publication.
+    pub fn routed(&self) -> bool {
+        self.route
+    }
+    pub fn recovering(&self) -> bool {
+        self.recovery.is_some()
+    }
+    pub fn ready(&mut self, core: &CoreSession) -> bool {
+        if self.flight.is_some() || !self.dirty {
+            return false;
+        }
+        self.dirty = self.route || self.recovering() || core.has_revision();
+        self.dirty
+    }
+    pub fn taken(
+        &mut self,
+        core: &mut CoreSession,
+        revision: Option<u64>,
+    ) -> Result<(), CoreFault> {
+        if let Some(revision) = revision {
+            let epoch = core.freeze_reader(self.recovery)?;
+            self.flight = Some((revision, epoch));
+            self.recovery = None;
+        }
+        self.dirty = false;
+        self.route = false;
+        Ok(())
+    }
+    pub fn settle(
+        &mut self,
+        core: &mut CoreSession,
+        revision: u64,
+        present: bool,
+    ) -> Result<(), CoreFault> {
+        if present && revision != 0 && revision == self.acknowledged {
+            return Ok(());
+        }
+        let (_, epoch) = self
+            .flight
+            .filter(|(r, _)| *r == revision)
+            .ok_or(CoreFault::StaleBase)?;
+        if present {
+            core.acknowledge(epoch)?;
+            self.acknowledged = revision;
+        } else {
+            self.recovery = Some(core.republish_whole(epoch)?);
+            self.acknowledged = 0;
+            self.dirty = true;
+        }
+        self.flight = None;
+        Ok(())
+    }
+}

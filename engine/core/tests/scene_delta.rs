@@ -444,3 +444,110 @@ fn mixed_static_and_repeated_siblings_share_the_published_parent() {
         s.counters().published_bytes
     );
 }
+
+#[test]
+fn a_property_update_carries_each_field_in_mask_order_and_a_refusal_keeps_its_bytes() {
+    use exact_core::{scene_delta::StringProperty::*, CoreSession};
+    let mut session = CoreSession::new(1);
+    let node = session.turn(|turn| turn.create_text("x")).unwrap();
+    let cold = session.take_revision().unwrap();
+    session.acknowledge(cold.epoch).unwrap();
+    let strings = [
+        (TestId, "test"),
+        (SemanticTag, "header"),
+        (NavigationKey, "11"),
+        (NavigationBack, "go"),
+        (Label, "label"),
+        (Value, "value"),
+        (RoleTokens, "heading"),
+        (NavigationBar, "transparent"),
+        (NavigationScroll, "body"),
+        (Id, "element"),
+    ];
+    session
+        .turn(|t| {
+            for (key, value) in strings.into_iter().rev() {
+                t.set_string_property(node, key, value)?;
+            }
+            t.set_heading_level(node, 3)?;
+            t.set_role(node, Some(5))
+        })
+        .unwrap();
+    let before = session.reader();
+    assert!(session
+        .turn(|t| {
+            t.clear_string_property(node, NavigationScroll)?;
+            t.set_text(
+                SlotId {
+                    generation: node.generation + 1,
+                    ..node
+                },
+                "stale",
+            )
+        })
+        .is_err());
+    assert_eq!(session.reader().get(node), before.get(node));
+    let update = session.take_revision().unwrap();
+    let received = update.delta.encode().unwrap();
+    let mut expected = vec![0x82];
+    for n in [node.slot, node.generation, 1] {
+        expected.extend(n.to_le_bytes());
+    }
+    expected.push(b'x');
+    expected.extend(0xfffu16.to_le_bytes());
+    expected.extend(5u32.to_le_bytes());
+    expected.extend(3u32.to_le_bytes());
+    for (_, value) in strings {
+        expected.extend((value.len() as u32).to_le_bytes());
+        expected.extend(value.as_bytes());
+    }
+    assert_eq!(received, expected);
+    let mask_offset = 14;
+    let mut seed = received;
+    seed[mask_offset + 1] &= !(1 << 2);
+    assert_ne!(
+        seed, expected,
+        "omitting the scroll selector must change the wire"
+    );
+    session.acknowledge(update.epoch).unwrap();
+    session
+        .turn(|t| {
+            for (key, _) in strings {
+                t.clear_string_property(node, key)?;
+            }
+            t.set_role(node, None)?;
+            t.clear_heading_level(node)
+        })
+        .unwrap();
+    let cleared = session.take_revision().unwrap().delta.encode().unwrap();
+    expected.truncate(mask_offset);
+    expected[0] = 2;
+    assert_eq!(cleared, expected);
+}
+
+#[test]
+fn a_stale_identifier_write_leaves_the_name_index() {
+    use exact_core::scene_delta::{Field, Operand, StringProperty::TestId};
+    use exact_core::{scene_names::Names, CoreSession};
+    let mut session = CoreSession::new(1);
+    let node = session.turn(|turn| turn.create_text("x")).unwrap();
+    let mut names = Names::default();
+    names.show(node, true).unwrap();
+    let field = Field::String(TestId);
+    session
+        .turn(|t| field.publish(t, &mut names, node, Some(Operand::Text("live")), &[]))
+        .unwrap();
+    assert_eq!(names.find("live"), Some(node));
+    let stale = SlotId {
+        generation: node.generation + 1,
+        ..node
+    };
+    let refused =
+        session.turn(|t| field.publish(t, &mut names, stale, Some(Operand::Text("stale")), &[]));
+    assert!(refused.is_err());
+    assert_eq!(names.find("live"), Some(node));
+    assert_eq!(names.find("stale"), None);
+    assert_eq!(names.rename(stale, None), Err(CoreFault::StaleBase));
+    assert_eq!(names.show(stale, false), Err(CoreFault::StaleBase));
+    assert_eq!(names.find("live"), Some(node));
+}

@@ -12,10 +12,9 @@ fn immutable_derived_values_boot_in_order_and_idle_clock_preserves_the_last_sett
     assert_eq!(s.derive(DerivesId(2)), Some(&Value::Number(3.)));
     assert_eq!(s.reader().node_at(0).unwrap().text, "2");
     let changing=contract::compile("component App\n  state label = \"😀\"\n  derive width = label.length\n  action change\n    label = \"x\"\n  view\n    text label\n").unwrap();
-    assert!(admit(&changing)
-        .unwrap()
-        .missing
-        .contains_key("derives.computed-or-scoped"));
+    let mut s = boot(&changing, 12, Default::default()).unwrap();
+    s.action(ActionsId(0), &[]).unwrap();
+    assert_eq!(s.derive(DerivesId(0)), Some(&Value::Number(1.)));
 }
 
 #[test]
@@ -66,4 +65,41 @@ fn sampled_text_changes_on_a_commit_after_an_idle_advance() {
     assert_eq!(s.reader().node_at(0).unwrap().text, "0");
     s.action(ActionsId(0), &[]).unwrap();
     assert_eq!(s.reader().node_at(0).unwrap().text, "3");
+}
+
+#[test]
+fn mutable_derived_chains_settle_before_readers_and_keep_the_old_projection() {
+    let p = contract::compile(
+        r#"component App
+  state label = "old"
+  derive full = prefix + "!"
+  derive prefix = label + "?"
+  action edit(v: string)
+    label = v
+  view
+    text full input=edit testId="label"
+"#,
+    )
+    .unwrap();
+    let mut s = boot(&p, 1, Default::default()).unwrap();
+    let held = s.reader();
+    let target = s.target("label").unwrap();
+    s.dispatch(
+        target,
+        exact_plan::EventKind::Input,
+        Some(Value::str("new")),
+    )
+    .unwrap();
+    assert_eq!(s.reader().get(target).unwrap().text, "new?!");
+    assert_eq!(held.get(target).unwrap().text, "old?!");
+    let refused = s.dispatch(
+        target,
+        exact_plan::EventKind::Input,
+        Some(Value::Number(1.)),
+    );
+    assert!(matches!(
+        refused,
+        Err(exact_core_plan::ActionError::ArgumentType { .. })
+    ));
+    assert_eq!(s.reader().get(target).unwrap().text, "new?!");
 }

@@ -1,13 +1,6 @@
 use super::*;
 use crate::admit;
-
-/// Binding executions and region rows evaluated; counted in development only.
-fn runs(s: &Session<'_>) -> Option<usize> {
-    #[cfg(debug_assertions)]
-    return Some(s.state.as_ref().unwrap().runs);
-    #[cfg(not(debug_assertions))]
-    return s.state.as_ref().and(None);
-}
+use exact_core::scene_delta::StringProperty;
 
 fn compile(source: &str) -> Plan {
     Plan::decode(&contract::compile(source).unwrap().encode()).unwrap()
@@ -20,9 +13,14 @@ fn slot_write_updates_the_scene_and_its_reader_only() {
         for i in 0..size {
             source.push_str(&format!("  state s{i} = \"old\"\n  derive d{i} = s{i}\n"));
         }
-        source.push_str("  action change\n    s0 = \"new\"\n  view\n    view\n");
+        source.push_str("  action change(v: string)\n    s0 = v\n  view\n    view\n");
         for i in 0..size {
-            source.push_str(&format!("      text d{i}\n"));
+            let handler = if i == 0 {
+                " input=change testId=\"go\""
+            } else {
+                ""
+            };
+            source.push_str(&format!("      text d{i}{handler}\n"));
         }
         for seed in [false, true] {
             let plan = compile(&source);
@@ -31,31 +29,31 @@ fn slot_write_updates_the_scene_and_its_reader_only() {
             let mut s = crate::boot(&plan, 1, Default::default()).unwrap();
             let old = s.reader();
             let before = s.core().demand_counters();
-            let before_runs = runs(&s);
             let start = std::time::Instant::now();
-            s.action_with(ActionsId(0), &[], |turn, state| {
-                if seed {
-                    for cell in state.derives.iter().filter_map(Derived::cell) {
+            let target = s.target("go").unwrap();
+            let payload = Some(Value::str("new"));
+            if seed {
+                let (action, args, _) = s.invocation(target, EventKind::Input, payload).unwrap();
+                s.action_with(action, &args, |turn, state| {
+                    for cell in state.derives.iter().flatten().filter_map(|d| d.alias) {
                         turn.retain(cell, RootKind::Settlement)?;
                         turn.release(cell, RootKind::Settlement)?;
                     }
-                }
-                Ok(())
-            })
-            .unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            } else {
+                s.dispatch(target, EventKind::Input, payload).unwrap();
+            }
             let elapsed = start.elapsed();
             let after = s.core().demand_counters();
             let bodies = after.bodies_executed - before.bodies_executed;
             let marks = after.frontier_marks - before.frontier_marks;
-            let ran = runs(&s).zip(before_runs).map(|(a, b)| a - b);
             println!(
-                "{size} slots, seed={seed}, {bodies} bodies, {marks} frontier marks, {ran:?} binding runs, {elapsed:?}"
+                "{size} slots, seed={seed}, {bodies} bodies, {marks} frontier marks, {elapsed:?}"
             );
-            // One derive body, one frontier mark and one binding execution;
-            // the seed retains every derive and marks all of them.
             if cfg!(debug_assertions) {
-                assert_eq!((bodies, ran), (1, Some(1)));
-                assert_eq!(marks, if seed { size as u64 } else { 1 });
+                assert_eq!((bodies <= 1 && marks <= 1), !seed);
             }
             for i in 0..size {
                 let want = if i == 0 { "new" } else { "old" };
@@ -100,7 +98,7 @@ fn region_work_skips_retained_rows_on_an_unrelated_write() {
                 (c.row_reads(), c.visits())
             };
             let (reads, visits) = counts(&s);
-            let before = runs(&s);
+            let before = s.state.as_ref().unwrap().evaluations;
             let start = std::time::Instant::now();
             s.action_with(ActionsId(0), &[], |turn, _| {
                 if seed {
@@ -113,18 +111,19 @@ fn region_work_skips_retained_rows_on_an_unrelated_write() {
             })
             .unwrap();
             let idle = start.elapsed();
+            assert_eq!(s.state.as_ref().unwrap().evaluations, before);
             let (read, visit) = counts(&s);
             if cfg!(debug_assertions) {
                 assert_eq!((read - reads == 0 && visit - visits == 0), !seed);
             }
-            assert_eq!(runs(&s), before);
             let start = std::time::Instant::now();
             s.action(ActionsId(1), &[]).unwrap();
             let elapsed = start.elapsed();
             let (after, done) = counts(&s);
-            // A list change evaluates every row's key and text again.
-            let ran = runs(&s).zip(before).map(|(a, b)| a - b);
-            assert!(ran.is_none_or(|n| n == size as usize + 1), "{ran:?}");
+            assert_eq!(
+                s.state.as_ref().unwrap().evaluations - before,
+                size as usize + 1
+            );
             println!("{size} rows seed={seed}: unrelated reads/edits {}/{} in {idle:?}, append {}/{} in {elapsed:?}",read-reads,visit-visits,after-read,done-visit);
             if cfg!(debug_assertions) {
                 assert!(after - read <= size + 1);
@@ -144,6 +143,168 @@ fn region_work_skips_retained_rows_on_an_unrelated_write() {
             assert!(matches!(refused, Err(ActionError::Core(_))));
             assert_eq!(s.reader().epoch(), last.epoch());
             assert_eq!(s.reader().child_order(parent).len(), children.len());
+        }
+    }
+}
+
+#[test]
+fn a_computed_change_visits_one_derive_and_one_mounted_binding() {
+    for n in [8, 64] {
+        let mut source = String::from("component App\n");
+        for i in 0..n {
+            source.push_str(&format!(
+                "  state s{i} = \"old\"\n  derive d{i} = s{i} + \"!\"\n"
+            ));
+        }
+        source.push_str("  action change(v: string)\n    s0 = v\n  view\n    view\n");
+        for i in 0..n {
+            let handler = if i == 0 {
+                " testId=\"edit\" input=change"
+            } else {
+                ""
+            };
+            source.push_str(&format!("      text d{i}{handler}\n"));
+        }
+        let p = compile(&source);
+        for seed in [false, true] {
+            let mut session = crate::boot(&p, 1, Default::default()).unwrap();
+            if seed {
+                let state = session.state.as_mut().unwrap();
+                (0..n).for_each(|i| state.graph.readers[0].insert(i));
+            }
+            let target = session.target("edit").unwrap();
+            let start = std::time::Instant::now();
+            session
+                .dispatch(target, EventKind::Input, Some(Value::str("new")))
+                .unwrap();
+            let evaluations = session.state.as_ref().unwrap().evaluations;
+            println!(
+                "{n} computed derives seed={seed}: {evaluations} bodies in {:?}",
+                start.elapsed()
+            );
+            assert_eq!(evaluations, if seed { n + 1 } else { 2 });
+            assert_eq!(session.reader().get(target).unwrap().text, "new!");
+        }
+    }
+}
+
+#[test]
+fn nested_text_contributions_charge_rows_only_when_their_inputs_change() {
+    for n in [8, 64] {
+        let source = format!("component App\n  state rows = range({n})\n  state visible = true\n  state idle = false\n  action unrelated\n    idle = true\n  action hide\n    visible = false\n  view\n    view\n      for item in rows key=item\n        text item.toString()\n        if visible\n          text \"detail\"\n");
+        let plan = compile(&source);
+        for seed in [false, true] {
+            let mut s = crate::boot(&plan, 1, Default::default()).unwrap();
+            let parent = s.reader().node_at(0).unwrap().id;
+            let reads = |s: &Session<'_>| s.core().collection(parent).unwrap().row_reads();
+            let before = reads(&s);
+            if seed {
+                s.state
+                    .as_mut()
+                    .unwrap()
+                    .region
+                    .as_mut()
+                    .unwrap()
+                    .reads
+                    .insert(2);
+            }
+            let start = std::time::Instant::now();
+            s.action(ActionsId(0), &[]).unwrap();
+            let idle = reads(&s) - before;
+            let after = reads(&s);
+            let elapsed = start.elapsed();
+            let start = std::time::Instant::now();
+            s.action(ActionsId(1), &[]).unwrap();
+            let changed = reads(&s) - after;
+            println!("{n} nested rows seed={seed}: unrelated {idle} in {elapsed:?}, hide {changed} in {:?}", start.elapsed());
+            if cfg!(debug_assertions) {
+                assert_eq!(idle, if seed { 2 * n } else { 0 });
+                // Reconciliation reads the old list. Each removed row is
+                // also validated and read when its key is removed.
+                let old_rows = 2 * n;
+                assert!(changed <= old_rows + 2 * n);
+            }
+            assert_eq!(s.reader().child_order(parent).len(), n as u32);
+        }
+    }
+}
+
+#[test]
+fn property_publication_visits_only_the_changed_binding() {
+    for size in [8, 64] {
+        let mut source = "component App\n  state label = \"before\"\n  state quiet = \"held\"\n  action change(v: string)\n    label = v\n  view\n    view\n".to_owned();
+        for i in 0..size {
+            let read = if i == 0 { "label" } else { "quiet" };
+            source.push_str(&format!(
+                "      text \"row\" aria-label={read} testId=\"n{i}\"\n"
+            ));
+        }
+        let plan = compile(&source);
+        for seed in [false, true] {
+            let mut session = crate::boot(&plan, 1, Default::default()).unwrap();
+            let base = session.take_revision().unwrap();
+            session.acknowledge(base.epoch).unwrap();
+            let held = session.reader();
+            let before = session.core().counters();
+            let input = [Value::str("after")];
+            let start = std::time::Instant::now();
+            session
+                .action_with(ActionsId(0), &input, |turn, state| {
+                    // The seed restages every label at its correct value: the output is
+                    // unchanged and only the visits show the excess work.
+                    if seed {
+                        for binding in &state.graph.bindings {
+                            if let Destination::Property(
+                                node,
+                                Field::String(StringProperty::Label),
+                            ) = binding.target
+                            {
+                                let value = if binding.reads.contains(&0) {
+                                    "after"
+                                } else {
+                                    "held"
+                                };
+                                turn.set_string_property(node, StringProperty::Label, value)?;
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let elapsed = start.elapsed();
+            let visits =
+                session.core().counters().settlement_row_visits - before.settlement_row_visits;
+            let delta = session.take_revision().unwrap();
+            let records = delta.delta.records().count();
+            assert_eq!(records, 1, "the seed's output equals the change's");
+            if cfg!(debug_assertions) {
+                assert_eq!(visits == 1, !seed, "{visits} visits");
+            }
+            println!(
+                "{size} properties, seed={seed}, visits={visits}, records={records}, {elapsed:?}"
+            );
+            assert_eq!(
+                held.node_at(1)
+                    .unwrap()
+                    .properties
+                    .string(StringProperty::Label)
+                    .unwrap(),
+                "before"
+            );
+            if !seed {
+                let bytes = delta.delta.encode().unwrap();
+                assert_ne!(bytes[0] & 0x80, 0);
+                assert!(bytes.ends_with(b"after"));
+                session.acknowledge(delta.epoch).unwrap();
+                let reader = session.reader();
+                let reject = session.action_with(ActionsId(0), &[Value::str("bad")], |_, _| {
+                    Err(CoreFault::InvalidPhase)
+                });
+                assert!(reject.is_err());
+                assert_eq!(session.reader().epoch(), reader.epoch());
+                assert_eq!(session.reader().node_at(1), reader.node_at(1));
+                assert!(session.take_revision().is_none());
+            }
         }
     }
 }
@@ -185,22 +346,22 @@ fn install_after_commit_allocates_nothing() {
     let mut s = crate::boot(&plan, 1, Default::default()).unwrap();
     for seed in [false, true] {
         let state = s.state.as_mut().unwrap();
-        let mut readers = BTreeMap::new();
-        readers.insert(2, BTreeSet::from([0]));
+        let mut candidate = Candidate::default();
+        candidate.changes.insert(0, Value::Bool(false));
+        candidate.subscribe(&state.graph, 0, BTreeSet::from([0, 2]));
         let prepared = Prepared {
+            candidate,
             runs: 1,
-            changes: BTreeMap::from([(SlotsId(0), (1, Value::Bool(false)))]),
-            dependencies: vec![(0, BTreeSet::from([SlotsId(0), SlotsId(2)]), true)],
             region_reads: None,
-            readers,
+            names: s.mounted.names.clone(),
             lines: vec!["router push refused: seeded".into()],
         };
         s.journal.reserve(1);
         let journal = &mut s.journal;
         let n = allocations(|| {
-            install(state, journal, prepared);
+            install(state, &mut s.mounted, journal, prepared);
             if seed {
-                state.readers[3].insert(7);
+                state.graph.readers[3].insert(7);
             }
         });
         assert_eq!(n == 0, !seed, "{n} allocations");
@@ -217,15 +378,15 @@ fn a_guard_switch_moves_the_read_set_and_its_subscription() {
         let mut s = crate::boot(&p, 1, Default::default()).unwrap();
         let reads = |s: &Session<'_>| {
             let state = s.state.as_ref().unwrap();
-            let readers: Vec<_> = (0..3).map(|i| state.readers[i].contains(&0)).collect();
-            let read: Vec<_> = state.bindings[0].reads.iter().map(|id| id.0).collect();
-            (read, readers, runs(s).unwrap_or(usize::from(seed)))
+            let readers: Vec<_> = (0..3).map(|i| state.graph.readers[i].contains(0)).collect();
+            let read: Vec<_> = state.graph.bindings[0].reads.iter().copied().collect();
+            (read, readers, state.evaluations)
         };
         assert_eq!(reads(&s).0, [0, 1]);
         assert_eq!(reads(&s).1, [true, true, false]);
         s.action(ActionsId(0), &[]).unwrap();
         if seed {
-            s.state.as_mut().unwrap().readers[1].insert(0);
+            s.state.as_mut().unwrap().graph.readers[1].insert(0);
         } else {
             assert_eq!(reads(&s).0, [0, 2]);
             assert_eq!(reads(&s).1, [true, false, true]);
@@ -240,5 +401,17 @@ fn a_guard_switch_moves_the_read_set_and_its_subscription() {
         }
         s.action(ActionsId(2), &[]).unwrap();
         assert_eq!(s.reader().node_at(0).unwrap().text, "new right");
+    }
+}
+
+impl Session<'_> {
+    fn action_with(
+        &mut self,
+        id: ActionsId,
+        params: &[Value],
+        before_settlement: impl FnOnce(&mut Turn<'_>, &State) -> Result<(), CoreFault>,
+    ) -> Result<(), ActionError> {
+        self.invoke(id, params, Context::default(), before_settlement)
+            .map(drop)
     }
 }

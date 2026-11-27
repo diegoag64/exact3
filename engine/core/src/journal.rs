@@ -30,7 +30,11 @@ pub(crate) enum Undo {
     MetaPage(u32),
     Meta(u32, Meta, TouchStamp),
     NodePage(u32),
-    Node(u32, Option<(u32, Text)>, TouchStamp),
+    Node(
+        u32,
+        Option<(u32, (Text, crate::scene_delta::Properties))>,
+        TouchStamp,
+    ),
 }
 #[derive(Default)]
 pub struct TxnJournal {
@@ -142,7 +146,7 @@ impl TxnJournal {
     pub(crate) fn before_node(
         &mut self,
         slot: u32,
-        nodes: &mut PagedColumn<Text>,
+        nodes: &mut PagedColumn<(Text, crate::scene_delta::Properties)>,
     ) -> Result<bool, CoreFault> {
         let Some(mark) = Self::first(&mut self.node_marks, slot, self.stamp)? else {
             return Ok(false);
@@ -234,6 +238,7 @@ impl TxnJournal {
 pub(crate) enum Write {
     Create(SlotId, Text),
     Set(SlotId, Text),
+    Property(SlotId, crate::scene_delta::PropertyWrite),
     Remove(SlotId),
 }
 #[derive(Default)]
@@ -412,8 +417,8 @@ mod tests {
     fn failed_first_touch_and_replay_can_record_again_in_the_same_turn() {
         let mut s = crate::CoreSession::new(1);
         let id = s.turn(|t| t.create_text("original")).unwrap();
-        let intermediate = s.text("intermediate").unwrap();
-        let new = s.text("new").unwrap();
+        let intermediate = (s.text("intermediate").unwrap(), Default::default());
+        let new = (s.text("new").unwrap(), Default::default());
         let mut j = core::mem::take(&mut s.scratch.journal);
         j.begin(DedupStamp(99));
         let other = SlotId {
@@ -447,7 +452,7 @@ mod tests {
         let mut j = core::mem::take(&mut s.scratch.journal);
         assert!(!j.before_node(id.slot, &mut s.nodes).unwrap());
         j.replay(0, &mut s).unwrap();
-        assert_eq!(s.nodes.get(id).unwrap().try_string().unwrap(), "original");
+        assert_eq!(s.nodes.get(id).unwrap().0.try_string().unwrap(), "original");
     }
 
     #[test]

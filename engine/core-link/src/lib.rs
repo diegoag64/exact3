@@ -7,12 +7,7 @@ use std::{collections::BTreeSet, fmt::Write};
 /// wire body prevents a different plan's operand from selecting stale code.
 pub fn emit(p: &Plan) -> Result<String, String> {
     let admission = exact_core_plan::admit(p)?;
-    if !admission.missing.is_empty() {
-        return Err(format!(
-            "implement missing format-6 constructs: {:?}",
-            admission.missing
-        ));
-    }
+    admission.require_supported()?;
     let mut out = String::from("exact_core_plan::Links {\n    body: |wire| match wire {\n");
     if exact_core_plan::needs_session(p, &admission.used) {
         let mut bodies = BTreeSet::new();

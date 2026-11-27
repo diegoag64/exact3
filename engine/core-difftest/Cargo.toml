@@ -10,5 +10,7 @@ contract = { path = "../../contract/cli" }
 tempfile = "3"
 contract-difftest = { path = "../../semantics/difftest" }
 exact-core = { path = "../core" }
+exact-core-regions = { path = "../core-regions" }
+exact-core-eval = { path = "../core-eval" }
 exact-core-plan = { path = "../core-plan" }
 exact-plan = { path = "../../plan" }

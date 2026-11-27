@@ -73,6 +73,93 @@ fn when_publishes_just_the_selected_arm() {
     );
 }
 
+#[test]
+fn nested_keyed_arms_share_the_parent_in_document_order() {
+    let source = include_str!("fixtures/nested.contract");
+    let p = compile(source);
+    let mut s = boot(&p, 1, Default::default()).unwrap();
+    assert_eq!(
+        visible(&s),
+        ["start", "a", "a", "detail", "b", "b", "detail", "shown", "end"]
+    );
+    let old = s.reader();
+    let parent = old.node_at(0).unwrap().id;
+    let before = old.child_order(parent);
+    s.action(ActionsId(0), &[]).unwrap();
+    let after = s.reader().child_order(parent);
+    assert_eq!(
+        visible(&s),
+        ["start", "b", "b", "detail", "a", "a", "detail", "shown", "end"]
+    );
+    for (new, old) in [
+        (0, 0),
+        (1, 4),
+        (2, 5),
+        (3, 6),
+        (4, 1),
+        (5, 2),
+        (6, 3),
+        (7, 7),
+        (8, 8),
+    ] {
+        assert_eq!(after.get(new), before.get(old));
+    }
+    s.action(ActionsId(1), &[]).unwrap();
+    assert_eq!(visible(&s), ["start", "b", "a", "end"]);
+    let cold = compile(
+        &source
+            .replace("[\"a\", \"b\"]", "[\"b\", \"a\"]")
+            .replace("visible = true", "visible = false"),
+    );
+    assert_eq!(
+        visible(&s),
+        visible(&boot(&cold, 2, Default::default()).unwrap())
+    );
+}
+
+#[test]
+fn an_at_read_derive_uses_its_own_row_frame_after_reorder() {
+    use exact_plan::{Code, DerivesRow, Opcode, TypeKind, TypesId};
+    let mut p = compile(EACH);
+    let row = p.nodes.iter().find(|n| n.arm.is_some()).unwrap();
+    let binding = row
+        .bindings
+        .iter()
+        .find(|b| p.code(p.binding(*b).expr)[0] == Opcode::LoadItem as u8)
+        .unwrap();
+    let expr = p.binding(binding).expr;
+    let ty = TypesId(
+        p.types
+            .iter()
+            .position(|r| r.kind == TypeKind::String)
+            .unwrap() as u32,
+    );
+    p.derives.push(DerivesRow {
+        name: p.slots[0].name,
+        ty,
+        body: expr,
+        owner: row.arm,
+        unsettled: true,
+    });
+    let read = Code {
+        offset: p.code.len() as u32,
+        len: 6,
+    };
+    p.code
+        .to_mut()
+        .extend([Opcode::LoadDerive as u8, 0, 0, 0, 0, Opcode::Return as u8]);
+    p.bindings.to_mut()[binding.0 as usize].expr = read;
+    let p = Plan::decode(&p.encode()).unwrap();
+    let mut s = boot(&p, 1, Default::default()).unwrap();
+    assert_eq!(visible(&s), ["a", "b", "c"]);
+    assert!(s.derive(exact_plan::DerivesId(0)).is_none());
+    s.action(ActionsId(0), &[]).unwrap();
+    assert_eq!(visible(&s), ["c", "a", "new"]);
+    let mut bad = p.clone();
+    bad.derives[0].owner = None;
+    assert!(!admit(&bad).unwrap().missing.is_empty());
+}
+
 /// Rows share one evaluated string; the candidate's total is checked before
 /// any row is materialized, at boot and in a turn, and a refused turn keeps
 /// the published rows.

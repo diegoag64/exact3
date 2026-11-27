@@ -1,101 +1,86 @@
 //! The graph selects one of two typed value locations per root slot. New
 //! payloads travel with the turn until its graph and scene have committed.
-use crate::{binding_name, code, support, translate};
+use crate::{binding_name, support, translate};
+use exact_core::demand::bindings::{Binding, Bindings, Candidate, Source};
+use exact_core::keyed::instances::{Context, Instances, LocalWrites};
+use exact_core::scene_names::RegionPosition;
+
 use exact_core::{
-    demand::{CellId, DemandValue, Expr, RootKind},
+    demand::{CellId, Expr, RootKind},
     layout_seam::Constraints,
     vm::{text_opcode_table, PlanLoader, VmBudget},
     CoreFault, CoreSession, CoreVerdict, SlotId, Turn,
 };
 use exact_core_eval::{check_value, run, Scope, Step, Trap, ValueError};
-use exact_plan::{ActionsId, BindingsId, DerivesId, Opcode, Plan, SlotsId, Value};
+use exact_core_regions::mounted::{EventError, Sites};
+use exact_plan::{ActionsId, DerivesId, EventKind, Opcode, Plan, SlotsId, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use support::Field;
 
-pub(super) fn alias(body: &[u8]) -> Option<SlotsId> {
+pub fn direct(body: &[u8], load: Opcode) -> Option<u32> {
     let [op, a, b, c, d, ret] = *body else {
         return None;
     };
-    (op == Opcode::LoadSlot as u8 && ret == Opcode::Return as u8)
-        .then(|| SlotsId(u32::from_le_bytes([a, b, c, d])))
+    (op == load as u8 && ret == Opcode::Return as u8).then(|| u32::from_le_bytes([a, b, c, d]))
 }
 
 pub fn needs_session(p: &Plan, usage: &crate::Counts) -> bool {
     !p.regions.is_empty()
-        || usage.contains_key("prop.testId")
-        || !p.handlers.is_empty()
         || !p.slots.is_empty()
         || !p.actions.is_empty()
         || !p.derives.is_empty()
-        || usage
-            .keys()
-            .filter_map(|key| key.strip_prefix("opcode."))
-            .any(|name| {
+        || usage.keys().any(|key| match key.split_once('.') {
+            Some(("prop", name)) => name != "text",
+            Some(("opcode", name)) => {
                 !matches!(name, "Str" | "Number" | "Return") && exact_core_eval::supports(name)
-            })
+            }
+            _ => false,
+        })
 }
 
 const MAX_CLOCK: f64 = 9_007_199_254_740_991.;
-struct Slot {
-    cell: CellId,
-    values: [Value; 2],
+#[derive(Clone, Copy)]
+struct Derived {
+    slot: SlotsId,
+    alias: Option<CellId>,
 }
-enum Derived {
-    Alias(CellId, SlotsId),
-    Fixed(Value),
-}
-impl Derived {
-    fn cell(&self) -> Option<CellId> {
-        match self {
-            Self::Alias(cell, _) => Some(*cell),
-            Self::Fixed(_) => None,
-        }
-    }
-}
-struct Binding {
-    body: Vec<Step>,
-    node: SlotId,
-    reads: BTreeSet<SlotsId>,
-    shown: bool,
+enum Destination {
+    Property(SlotId, Field),
+    Derive(SlotsId, exact_plan::TypesId),
 }
 struct MountedRegion {
-    link: crate::RegionLinks,
-    program: exact_core_regions::Region,
-    parent: SlotId,
-    reads: BTreeSet<SlotsId>,
+    render: exact_core_regions::template::Render,
+    live: Instances<Value>,
+    position: RegionPosition,
+    program: exact_core_regions::template::Forest,
+    reads: BTreeSet<usize>,
 }
+#[derive(Default)]
 struct State {
+    #[cfg(test)]
+    evaluations: usize,
     region: Option<MountedRegion>,
     routes: Option<exact_core_eval::routes::Routes>,
     now_ms: f64,
     settled_ms: f64,
-    slots: Vec<Slot>,
-    derives: Vec<Derived>,
+    graph: Bindings<Value, Vec<Step>, Destination>,
+    derives: Vec<Option<Derived>>,
     actions: Vec<Vec<Step>>,
-    bindings: Vec<Binding>,
-    readers: Vec<BTreeSet<usize>>,
-    /// Text binding executions and region rows evaluated by committed turns.
-    #[cfg(debug_assertions)]
-    runs: usize,
 }
 
 pub struct Session<'p> {
     core: CoreSession,
     plan: &'p Plan,
     state: Option<State>,
-    mounted: Vec<Mounted>,
-    now_ms: f64,
+    mounted: Sites,
     journal: Vec<String>,
-}
-
-struct Mounted {
-    text: bool,
-    test_id: Option<exact_plan::StrId>,
-    scene: SlotId,
+    now_ms: f64,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum ActionError {
     UnknownAction(ActionsId),
+    Event(EventError),
     Trap(Trap),
     Core(CoreVerdict),
     Arity {
@@ -118,20 +103,44 @@ pub enum ActionError {
     },
     NonFiniteClock,
     ClockOutOfRange,
-}
-
-// Source and alias cells carry the same selector. Each slot owns both
-// payload locations, so writes over a long-lived session cannot grow a pool.
-fn bank(v: DemandValue) -> usize {
-    match v {
-        DemandValue::Bool(bit) => usize::from(bit),
-        _ => unreachable!("Contract source selector"),
-    }
+    MissingRouter,
 }
 
 impl Session<'_> {
     pub fn core(&self) -> &CoreSession {
         &self.core
+    }
+    /// Constrain every root to a new viewport in one layout turn.
+    pub fn resize_roots(
+        &mut self,
+        roots: &[SlotId],
+        space: Constraints,
+    ) -> Result<(), CoreVerdict> {
+        self.core.resize_roots(roots, space)
+    }
+    /// Freeze the reader for a host revision just taken.
+    pub fn taken(
+        &mut self,
+        host: &mut exact_core::HostPublication,
+        revision: Option<u64>,
+    ) -> Result<(), CoreFault> {
+        host.taken(&mut self.core, revision)
+    }
+    /// Settle the host's receipt for the revision in flight: present it, or recover.
+    pub fn settle_receipt(
+        &mut self,
+        host: &mut exact_core::HostPublication,
+        revision: u64,
+        present: bool,
+    ) -> Result<(), CoreFault> {
+        host.settle(&mut self.core, revision, present)
+    }
+    /// Read the admitted router through Contract's settled router slot.
+    pub fn route(&self) -> Option<(&exact_core_eval::routes::Routes, &Value)> {
+        Some((
+            self.state.as_ref()?.routes.as_ref()?,
+            self.slot(self.plan.router?)?,
+        ))
     }
     pub fn reader(&self) -> exact_core::scene_delta::ReaderProjection {
         self.core.reader()
@@ -143,58 +152,129 @@ impl Session<'_> {
         self.core.acknowledge(epoch)
     }
     pub fn slot(&self, id: SlotsId) -> Option<&Value> {
-        let slot = self.state.as_ref()?.slots.get(id.0 as usize)?;
-        Some(&slot.values[bank(self.core.committed(slot.cell)?.value)])
+        if self.plan.slots.get(id.0 as usize)?.owner.is_some() {
+            return None;
+        }
+        Some(&self.state.as_ref()?.graph.slots.get(id.0 as usize)?.value)
     }
     pub fn derive(&self, id: DerivesId) -> Option<&Value> {
         let state = self.state.as_ref()?;
-        match state.derives.get(id.0 as usize)? {
-            Derived::Fixed(value) => Some(value),
-            Derived::Alias(cell, slot) => {
-                Some(&state.slots[slot.0 as usize].values[bank(self.core.committed(*cell)?.value)])
-            }
-        }
+        Some(&state.graph.slots[state.derives.get(id.0 as usize)?.as_ref()?.slot.0 as usize].value)
     }
-    /// Whether a published node shows text, and its test identifier. A reader
-    /// that applies the published deltas reads text and order from its own copy.
     pub fn role(&self, id: SlotId) -> Option<(bool, Option<&str>)> {
-        if let Some(node) = self.mounted.iter().find(|node| node.scene == id) {
-            let unset =
-                (self.state.iter().flat_map(|s| &s.bindings)).any(|b| b.node == id && !b.shown);
-            return Some((node.text && !unset, node.test_id.map(|s| self.plan.str(s))));
-        }
-        let region = self.state.as_ref()?.region.as_ref()?;
-        if region.parent == id {
-            return Some((false, None));
-        }
-        (region.link.role)(&self.core, region.parent, id)
+        self.mounted
+            .names
+            .role(id)
+            .or_else(|| exact_core_regions::role(&self.core, self.position()?.parent, id))
+    }
+    pub fn journal(&self) -> &[String] {
+        &self.journal
+    }
+    fn position(&self) -> Option<RegionPosition> {
+        Some(self.state.as_ref()?.region.as_ref()?.position)
     }
     pub fn observed_views(
         &self,
     ) -> impl Iterator<Item = (&str, Option<exact_core::scene_delta::Text>)> {
-        let scene = self.reader();
+        self.mounted.names.views(&self.core, self.position())
+    }
+    pub fn target(&self, name: &str) -> Option<SlotId> {
+        self.mounted.names.target(&self.core, self.position(), name)
+    }
+    pub fn handler(&self, target: SlotId, kind: EventKind) -> Option<ActionsId> {
+        let site = self
+            .occurrence(target)
+            .map(|(id, _)| exact_plan::NodesId(*id));
         self.mounted
-            .iter()
-            .filter_map(move |node| {
-                let name = self.plan.str(node.test_id?);
-                let text = node
-                    .text
-                    .then(|| scene.get(node.scene).expect("mounted node").text);
-                Some((name, text))
+            .handler(self.plan, target, site, kind)
+            .ok()
+            .map(|h| h.action)
+    }
+    fn occurrence(&self, id: SlotId) -> Option<&(u32, Context<Value>)> {
+        let r = self.state.as_ref()?.region.as_ref()?;
+        let key = self
+            .core
+            .collection(r.position.parent)?
+            .row(id)?
+            .fields()
+            .first()?;
+        let exact_core::keyed::Scalar::Utf8(key) = key else {
+            return None;
+        };
+        r.live.site(key)
+    }
+    pub fn dispatch(
+        &mut self,
+        target: SlotId,
+        kind: EventKind,
+        payload: Option<Value>,
+    ) -> Result<(), ActionError> {
+        self.dispatch_at(target, kind, payload, None)
+            .map(drop)
+            .map_err(|e| match e {
+                ActionError::Event(EventError::Argument(trap)) => ActionError::Trap(trap),
+                other => other,
             })
-            .chain(
-                self.state
-                    .iter()
-                    .filter_map(|state| state.region.as_ref())
-                    .flat_map(|region| exact_core_regions::views(&self.core, region.parent)),
-            )
+    }
+    /// Sample live time for this delivery and return the root slots its commit changed.
+    pub fn dispatch_at(
+        &mut self,
+        target: SlotId,
+        kind: EventKind,
+        payload: Option<Value>,
+        now: Option<f64>,
+    ) -> Result<Vec<SlotsId>, ActionError> {
+        let missing = ActionError::Event(EventError::UnknownTarget(target));
+        self.sampled(now, missing, |s| {
+            let (action, args, context) = s.invocation(target, kind, payload)?;
+            s.invoke(action, &args, context, |_, _| Ok(()))
+        })
+    }
+    /// Run one turn at the sampled live time; a refused turn keeps the earlier time.
+    fn sampled<T>(
+        &mut self,
+        now: Option<f64>,
+        missing: ActionError,
+        turn: impl FnOnce(&mut Self) -> Result<T, ActionError>,
+    ) -> Result<T, ActionError> {
+        let old = self.now_ms;
+        let sampled = now.filter(|t| (old..=MAX_CLOCK).contains(t)).unwrap_or(old);
+        self.state.as_mut().ok_or(missing)?.now_ms = sampled;
+        let result = turn(self);
+        if result.is_ok() {
+            self.now_ms = sampled;
+        } else {
+            self.state.as_mut().unwrap().now_ms = old;
+        }
+        result
+    }
+    fn invocation(
+        &self,
+        target: SlotId,
+        kind: EventKind,
+        payload: Option<Value>,
+    ) -> Result<(ActionsId, Vec<Value>, Context<Value>), ActionError> {
+        let state = self
+            .state
+            .as_ref()
+            .ok_or(ActionError::Event(EventError::UnknownTarget(target)))?;
+        let changes = BTreeMap::new();
+        let mut snapshot = Image::new(state, &changes);
+        let site = self.occurrence(target).map(|(id, f)| {
+            snapshot.context = f.clone();
+            exact_plan::NodesId(*id)
+        });
+        let (action, args) = self
+            .mounted
+            .invocation(self.plan, target, site, kind, payload, &mut snapshot)
+            .map_err(ActionError::Event)?;
+        Ok((action, args, snapshot.context))
     }
 
-    /// Refusals journaled by committed turns and boot, oldest first.
-    pub fn journal(&self) -> &[String] {
-        &self.journal
+    /// The session clock, in milliseconds.
+    pub fn now(&self) -> f64 {
+        self.now_ms
     }
-
     /// Advance a hostless session with no admitted timers or continuations.
     pub fn advance(&mut self, delta: f64) -> Result<(), ActionError> {
         if !delta.is_finite() {
@@ -212,14 +292,16 @@ impl Session<'_> {
     }
 
     pub fn action(&mut self, id: ActionsId, params: &[Value]) -> Result<(), ActionError> {
-        self.action_with(id, params, |_, _| Ok(()))
+        self.invoke(id, params, Context::default(), |_, _| Ok(()))
+            .map(drop)
     }
-    fn action_with(
+    fn invoke(
         &mut self,
         id: ActionsId,
         params: &[Value],
+        context: Context<Value>,
         before_settlement: impl FnOnce(&mut Turn<'_>, &State) -> Result<(), CoreFault>,
-    ) -> Result<(), ActionError> {
+    ) -> Result<Vec<SlotsId>, ActionError> {
         let row = self
             .plan
             .actions
@@ -246,26 +328,55 @@ impl Session<'_> {
                 },
             )?;
         }
-        let state = self.state.as_mut().ok_or(ActionError::UnknownAction(id))?;
+        let writes = |plan: &Plan, state: &State| {
+            let snapshot = BTreeMap::new();
+            let mut scope = Image::new(state, &snapshot);
+            scope.context = context.clone();
+            scope.params = params;
+            scope.allowed = Some((plan, row.writes));
+            run(&state.actions[id.0 as usize], plan, &mut scope).map_err(ActionError::Trap)?;
+            Ok((scope.writes, scope.journal))
+        };
+        self.settle(&context, writes, before_settlement)
+    }
+    /// Apply a host's next router value to the already mounted document, at the live time
+    /// sampled when the turn began.
+    pub fn set_route(&mut self, value: Value, now: Option<f64>) -> Result<(), ActionError> {
+        let slot = self.plan.router.ok_or(ActionError::MissingRouter)?;
+        self.sampled(now, ActionError::MissingRouter, |s| {
+            s.settle(
+                &Context::default(),
+                |_, _| Ok((vec![(slot, value)], Vec::new())),
+                |_, _| Ok(()),
+            )
+            .map(drop)
+        })
+    }
+    fn settle(
+        &mut self,
+        context: &Context<Value>,
+        writes: impl FnOnce(&Plan, &State) -> Result<(Vec<(SlotsId, Value)>, Vec<String>), ActionError>,
+        before_settlement: impl FnOnce(&mut Turn<'_>, &State) -> Result<(), CoreFault>,
+    ) -> Result<Vec<SlotsId>, ActionError> {
+        let state = self.state.as_mut().ok_or(ActionError::MissingRouter)?;
         let mut refusal = None;
-        let mut journal = Vec::new();
         let result = self.core.turn(|turn| {
-            let mut writes = Vec::new();
-            let mut scope = Action {
-                turn,
-                state,
-                row,
-                params,
-                plan: self.plan,
-                writes: &mut writes,
-                journal: &mut journal,
-            };
-            if let Err(e) = run(&state.actions[id.0 as usize], self.plan, &mut scope) {
-                refusal = Some(ActionError::Trap(e));
-                return Err(CoreFault::InvalidPlan);
-            }
+            let (writes, mut journal) = writes(self.plan, state).map_err(|e| {
+                refusal = Some(e);
+                CoreFault::InvalidPlan
+            })?;
             let mut final_writes = BTreeMap::new();
+            let mut locals = LocalWrites::new();
             for (id, value) in writes {
+                if Some(id) == self.plan.router
+                    && state
+                        .routes
+                        .as_ref()
+                        .and_then(|r| r.router(&value))
+                        .is_none()
+                {
+                    return Err(CoreFault::InvalidPlan);
+                }
                 let row = self.plan.slot(id);
                 let name = self.plan.str(row.name);
                 if let Err(e) = check_value(self.plan, row.ty, &value, false) {
@@ -281,193 +392,177 @@ impl Session<'_> {
                 final_writes.insert(id, value);
             }
             let mut affected = BTreeSet::<usize>::new();
-            let clock = SlotsId(state.slots.len() as u32);
+            let clock = state.graph.clock_source();
             let clock_changed = state.now_ms != state.settled_ms;
             if clock_changed {
-                affected.extend(&state.readers[clock.0 as usize]);
+                affected.extend(state.graph.readers[clock].iter());
             }
-            let mut changes = BTreeMap::new();
+            let mut candidate = Candidate::default();
             for (id, value) in final_writes {
-                let slot = &state.slots[id.0 as usize];
-                let old = bank(turn.read_cell(slot.cell)?);
-                if !exact_core_eval::equivalent(&slot.values[old], &value) {
-                    turn.write_cell(slot.cell, DemandValue::Bool(old == 0))?;
-                    affected.extend(&state.readers[id.0 as usize]);
-                    changes.insert(id, (1 - old, value));
+                if self.plan.slot(id).owner.is_none() {
+                    candidate.stage(
+                        &state.graph,
+                        turn,
+                        id.0 as usize,
+                        value,
+                        &mut affected,
+                        exact_core_eval::equivalent,
+                    )?;
+                } else {
+                    context.stage(&mut locals, id.0, value, exact_core_eval::equivalent)?;
                 }
             }
-            let mut dependencies = Vec::new();
-            let mut runs = affected.len();
-            for index in affected {
-                let binding: &Binding = &state.bindings[index];
-                let mut scope = Image::new(state, &changes, |cell| {
-                    turn.read_cell(cell)
-                        .map(bank)
-                        .map_err(|_| Trap::Malformed { pc: 0 })
-                });
-                let value = match run(&binding.body, self.plan, &mut scope) {
-                    Err(e) if e.refused() => Ok(None),
-                    value => value.map(Some),
+            let mut names = self.mounted.names.clone();
+            let mut runs = 0;
+
+            while let Some(index) = affected.pop_first() {
+                runs += 1;
+                let binding = &state.graph.bindings[index];
+                let mut scope = Image::new(state, &candidate.changes);
+                let invalid = Trap::TypeMismatch {
+                    pc: binding.body.last().map_or(0, |s| s.pc),
+                    op: Opcode::Return,
                 };
-                let value = value
-                    .and_then(|v| {
-                        if v.as_ref().is_none_or(Value::is_str) {
-                            Ok(v)
-                        } else {
-                            Err(Trap::TypeMismatch {
-                                pc: 0,
-                                op: Opcode::Return,
-                            })
-                        }
-                    })
-                    .map_err(|e| {
-                        refusal = Some(ActionError::Trap(e));
-                        CoreFault::TypeMismatch
-                    })?;
-                let reads = scope.reads;
+                let outcome = run(&binding.body, self.plan, &mut scope);
+                let value = match outcome {
+                    Err(e)
+                        if e.refused()
+                            && matches!(binding.target, Destination::Property(_, f) if unsets(f)) =>
+                    {
+                        None
+                    }
+                    other => Some(other.map_err(|trap| {
+                        refusal = Some(ActionError::Trap(trap));
+                        CoreFault::InvalidPlan
+                    })?),
+                };
                 journal.append(&mut scope.journal);
-                turn.set_text(binding.node, value.as_ref().map_or("", Value::text))?;
-                dependencies.push((index, reads, value.is_some()));
+                candidate.subscribe(&state.graph, index, scope.reads);
+                match binding.target {
+                    Destination::Property(node, field) => {
+                        crate::field::publish(field, turn, &mut names, node, value.as_ref())?
+                    }
+                    Destination::Derive(slot, ty) => {
+                        let v = value.ok_or(CoreFault::TypeMismatch)?;
+                        if !v.conforms(self.plan, ty) {
+                            refusal = Some(ActionError::Trap(invalid));
+                            return Err(CoreFault::TypeMismatch);
+                        }
+                        candidate.stage(
+                            &state.graph,
+                            turn,
+                            slot.0 as usize,
+                            v,
+                            &mut affected,
+                            exact_core_eval::equivalent,
+                        )?;
+                    }
+                }
             }
             let mut region_reads = None;
             if let Some(region) = &state.region {
-                if changes.keys().any(|id| region.reads.contains(id))
+                if !locals.is_empty()
+                    || candidate.changes.keys().any(|id| region.reads.contains(id))
                     || clock_changed && region.reads.contains(&clock)
                 {
-                    let mut image = Image::new(state, &changes, |cell| {
-                        turn.read_cell(cell)
-                            .map(bank)
-                            .map_err(|_| Trap::Malformed { pc: 0 })
-                    });
-                    let rows = (region.link.rows)(&region.program, self.plan, &mut image);
-                    let rows = rows.map_err(|e| {
+                    let mut image = Image::new(state, &candidate.changes);
+                    let (rows, live) = (region.render)(
+                        &region.program,
+                        self.plan,
+                        &mut image,
+                        &region.live,
+                        &locals,
+                    )
+                    .map_err(|e| {
                         refusal = Some(ActionError::Trap(e));
                         CoreFault::InvalidPlan
                     })?;
                     journal.append(&mut image.journal);
                     runs += rows.len();
-                    region_reads = Some(image.reads);
-                    (region.link.reconcile)(turn, region.parent, rows)?;
+                    region_reads = Some((image.reads, live));
+                    exact_core_regions::reconcile(turn, region.position.parent, rows)?;
                 }
             }
             before_settlement(turn, state)?;
-            // Everything installed after the commit is prepared here; the
-            // install below only moves it into place.
-            let mut readers = BTreeMap::<usize, BTreeSet<usize>>::new();
-            for (index, reads, _) in &dependencies {
-                let old = &state.bindings[*index].reads;
-                for id in old.symmetric_difference(reads) {
-                    let set = (readers.entry(id.0 as usize))
-                        .or_insert_with(|| state.readers[id.0 as usize].clone());
-                    if reads.contains(id) {
-                        set.insert(*index);
-                    } else {
-                        set.remove(index);
-                    }
-                }
-            }
-            let lines = once(std::mem::take(&mut journal));
+            let lines = once(journal);
             self.journal
                 .try_reserve(lines.len())
                 .map_err(|_| CoreFault::AllocationRefused)?;
-            Ok(Prepared {
-                runs,
-                changes,
-                dependencies,
-                region_reads,
-                readers,
-                lines,
-            })
+            let written = candidate
+                .changes
+                .keys()
+                .copied()
+                .take_while(|&i| i < self.plan.slots.len())
+                .map(|i| SlotsId(i as u32))
+                .collect();
+            Ok((
+                Prepared {
+                    candidate,
+                    region_reads,
+                    names,
+                    runs,
+                    lines,
+                },
+                written,
+            ))
         });
-        let prepared = result.map_err(|v| refusal.unwrap_or(ActionError::Core(v)))?;
-        install(state, &mut self.journal, prepared);
-        Ok(())
+        let (prepared, written) = result.map_err(|v| refusal.unwrap_or(ActionError::Core(v)))?;
+        install(state, &mut self.mounted, &mut self.journal, prepared);
+        Ok(written)
     }
 }
 
-/// A committed turn's session records, complete before the epoch commits.
 struct Prepared {
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    candidate: Candidate<Value>,
+    region_reads: Option<(BTreeSet<usize>, Instances<Value>)>,
+    names: exact_core::scene_names::Names,
+    #[cfg_attr(not(test), allow(dead_code))]
     runs: usize,
-    changes: BTreeMap<SlotsId, (usize, Value)>,
-    dependencies: Vec<(usize, BTreeSet<SlotsId>, bool)>,
-    region_reads: Option<BTreeSet<SlotsId>>,
-    readers: BTreeMap<usize, BTreeSet<usize>>,
     lines: Vec<String>,
 }
-
-/// Move a committed turn's prepared records into place, allocating nothing.
-fn install(state: &mut State, journal: &mut Vec<String>, prepared: Prepared) {
+fn install(state: &mut State, sites: &mut Sites, journal: &mut Vec<String>, prepared: Prepared) {
     state.settled_ms = state.now_ms;
-    #[cfg(debug_assertions)]
+    #[cfg(test)]
     {
-        state.runs += prepared.runs;
+        state.evaluations += prepared.runs;
     }
+    sites.names = prepared.names;
     journal.extend(prepared.lines);
-    for (id, (next, value)) in prepared.changes {
-        state.slots[id.0 as usize].values[next] = value;
-        state.slots[id.0 as usize].values[1 - next] = Value::Unit;
-    }
-    if let (Some(region), Some(reads)) = (&mut state.region, prepared.region_reads) {
-        region.reads = reads;
-    }
-    for (slot, set) in prepared.readers {
-        state.readers[slot] = set;
-    }
-    for (index, reads, shown) in prepared.dependencies {
-        state.bindings[index].shown = shown;
-        state.bindings[index].reads = reads;
+    prepared.candidate.install(&mut state.graph);
+    if let (Some(r), Some((reads, live))) = (&mut state.region, prepared.region_reads) {
+        r.reads = reads;
+        r.live = live;
     }
 }
 
-struct Action<'a, 's> {
-    turn: &'a mut Turn<'s>,
+struct Image<'a> {
+    journal: Vec<String>,
+    context: Context<Value>,
     state: &'a State,
-    row: &'a exact_plan::ActionsRow,
+    changes: &'a BTreeMap<usize, Value>,
+    reads: BTreeSet<usize>,
     params: &'a [Value],
-    plan: &'a Plan,
-    writes: &'a mut Vec<(SlotsId, Value)>,
-    journal: &'a mut Vec<String>,
+    allowed: Option<(&'a Plan, exact_plan::WritesRange)>,
+    writes: Vec<(SlotsId, Value)>,
 }
-impl Scope for Action<'_, '_> {
+impl<'a> Image<'a> {
+    fn new(state: &'a State, changes: &'a BTreeMap<usize, Value>) -> Self {
+        Self {
+            state,
+            context: Default::default(),
+            journal: Vec::new(),
+            changes,
+            reads: BTreeSet::new(),
+            params: &[],
+            allowed: None,
+            writes: Vec::new(),
+        }
+    }
+}
+impl Scope for Image<'_> {
     fn refuse(&mut self, intent: &str, message: &str) {
         self.journal
             .push(format!("router {intent} refused: {message}"));
-    }
-    fn clock(&mut self) -> Option<f64> {
-        Some(self.state.now_ms)
-    }
-    fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
-        self.state.routes.as_ref()
-    }
-    fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
-        let slot = self
-            .state
-            .slots
-            .get(id.0 as usize)
-            .ok_or(Trap::Malformed { pc })?;
-        let value = self
-            .turn
-            .read_cell(slot.cell)
-            .map_err(|_| Trap::Malformed { pc })?;
-        Ok(slot.values[bank(value)].clone())
-    }
-    fn derive(&mut self, i: u32, pc: usize) -> Result<Value, Trap> {
-        match self
-            .state
-            .derives
-            .get(i as usize)
-            .ok_or(Trap::Malformed { pc })?
-        {
-            Derived::Fixed(value) => Ok(value.clone()),
-            Derived::Alias(cell, slot) => {
-                let value = self
-                    .turn
-                    .read_cell(*cell)
-                    .map_err(|_| Trap::Malformed { pc })?;
-                Ok(self.state.slots[slot.0 as usize].values[bank(value)].clone())
-            }
-        }
     }
     fn param(&self, index: u16, pc: usize) -> Result<Value, Trap> {
         self.params
@@ -477,70 +572,68 @@ impl Scope for Action<'_, '_> {
     }
     fn store(&mut self, slot: SlotsId, value: Value, pc: usize) -> Result<(), Trap> {
         if !self
-            .row
-            .writes
-            .iter()
-            .any(|id| self.plan.write(id).slot == slot)
+            .allowed
+            .is_some_and(|(p, range)| range.iter().any(|id| p.write(id).slot == slot))
         {
             return Err(Trap::WriteNotDeclared { pc, slot: slot.0 });
+        }
+        if self.state.graph.slots[slot.0 as usize].cell.is_none()
+            && self.context.owner_slot(slot.0).is_none()
+        {
+            return Err(Trap::BadScope { pc, depth: 0 });
         }
         self.writes.push((slot, value));
         Ok(())
     }
-}
-
-struct Image<'a, F> {
-    state: &'a State,
-    changes: &'a BTreeMap<SlotsId, (usize, Value)>,
-    reads: BTreeSet<SlotsId>,
-    selector: F,
-    journal: Vec<String>,
-}
-impl<'a, F> Image<'a, F> {
-    fn new(state: &'a State, changes: &'a BTreeMap<SlotsId, (usize, Value)>, selector: F) -> Self {
-        Self {
-            state,
-            changes,
-            reads: BTreeSet::new(),
-            selector,
-            journal: Vec::new(),
-        }
-    }
-}
-impl<F: FnMut(CellId) -> Result<usize, Trap>> Scope for Image<'_, F> {
-    fn refuse(&mut self, intent: &str, message: &str) {
-        self.journal
-            .push(format!("router {intent} refused: {message}"));
-    }
     fn clock(&mut self) -> Option<f64> {
-        self.reads.insert(SlotsId(self.state.slots.len() as u32));
+        self.reads.insert(self.state.graph.clock_source());
         Some(self.state.now_ms)
     }
     fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
         self.state.routes.as_ref()
     }
     fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
-        self.reads.insert(id);
-        if let Some((_, v)) = self.changes.get(&id) {
-            return Ok(v.clone());
-        }
         let slot = self
             .state
+            .graph
             .slots
             .get(id.0 as usize)
             .ok_or(Trap::Malformed { pc })?;
-        Ok(slot.values[(self.selector)(slot.cell)?].clone())
+        if slot.cell.is_none() {
+            return self
+                .context
+                .owner_slot(id.0)
+                .map(|(_, v)| v.clone())
+                .ok_or(Trap::BadScope { pc, depth: 0 });
+        }
+        self.reads.insert(id.0 as usize);
+        Ok(self
+            .changes
+            .get(&(id.0 as usize))
+            .unwrap_or(&slot.value)
+            .clone())
+    }
+    fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+        self.context
+            .item(depth)
+            .map(|(v, _)| v.clone())
+            .ok_or(Trap::BadScope { pc, depth })
+    }
+    fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+        self.context
+            .item(depth)
+            .map(|(_, i)| Value::Number(i as f64))
+            .ok_or(Trap::BadScope { pc, depth })
     }
     fn derive(&mut self, i: u32, pc: usize) -> Result<Value, Trap> {
-        match self
+        let derived = self
             .state
             .derives
             .get(i as usize)
-            .ok_or(Trap::Malformed { pc })?
-        {
-            Derived::Fixed(value) => Ok(value.clone()),
-            Derived::Alias(_, slot) => self.slot(*slot, pc),
-        }
+            .copied()
+            .flatten()
+            .ok_or(Trap::Malformed { pc })?;
+        self.slot(derived.slot, pc)
     }
 }
 
@@ -556,33 +649,47 @@ pub fn boot_selected<'p>(
     if !(0. ..=MAX_CLOCK).contains(&now_ms) {
         return Err("launch clock must fit the exact nonnegative millisecond range".into());
     }
-    let mut core = CoreSession::new(id);
-    let admission = crate::admit_with(p, links.regions.map(|r| r.shape))?;
-    let gaps = admission.missing;
-    if !gaps.is_empty() {
-        return Err(format!("implement missing format-6 constructs: {gaps:?}"));
-    }
-    if !needs_session(p, &admission.used) {
-        let mut order = Vec::new();
-        let bytes = translate::scene(
-            p,
-            space,
-            support::lookup,
-            &mut Default::default(),
-            &BTreeMap::new(),
-            &mut order,
-        )?;
-        core.boot_plan(&bytes)
+    let mut session = Session {
+        plan: p,
+        now_ms,
+        journal: Vec::new(),
+        core: CoreSession::new(id),
+        state: None,
+        mounted: Sites::default(),
+    };
+    let core = &mut session.core;
+    let admission = links.admit(p)?;
+    admission.require_supported()?;
+    let (order, marker) = translate::schedule(p);
+    let stateful = needs_session(p, &admission.used);
+    let layout = translate::scene(
+        p,
+        space,
+        support::lookup,
+        &mut Default::default(),
+        stateful,
+        &order,
+    )?;
+    if !stateful {
+        core.boot_plan(&layout)
             .map_err(|e| format!("core boot refused: {e:?}"))?;
-        let mounted = roles(p, &order, &core.reader())?;
-        return Ok(Session {
-            core,
-            plan: p,
-            state: None,
-            mounted,
-            now_ms,
-            journal: Vec::new(),
-        });
+        for (i, id) in order.iter().enumerate() {
+            let shows = p
+                .node(*id)
+                .bindings
+                .iter()
+                .any(|b| p.binding(b).kind == exact_plan::BindingKind::Prop);
+            let node = core
+                .reader()
+                .node_at(i as u32)
+                .ok_or("missing mounted site")?;
+            session
+                .mounted
+                .names
+                .show(node.id, shows)
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        return Ok(session);
     }
     let (routes, router) = if p.router.is_some() {
         let (routes, initial) = links.routes.ok_or("link the declared router")?(p, location)?;
@@ -590,26 +697,29 @@ pub fn boot_selected<'p>(
     } else {
         (None, None)
     };
-    let lower = links.body;
-    let mut journal: Vec<String> = (routes.iter())
+    let mut journal: Vec<String> = routes
+        .iter()
         .filter_map(|r| r.launch_refusal().map(String::from))
         .collect();
+    let lower = links.body;
     let mut state = State {
-        region: None,
         settled_ms: now_ms,
         now_ms,
         routes,
-        slots: Vec::new(),
-        derives: Vec::new(),
-        actions: Vec::new(),
-        bindings: Vec::new(),
-        readers: vec![BTreeSet::new(); p.slots.len() + 1],
-        #[cfg(debug_assertions)]
-        runs: 0,
+        derives: vec![None; p.derives.len()],
+        graph: Bindings::new(p.slots.len() + p.derives.len()),
+        ..State::default()
     };
     let changes = BTreeMap::new();
     for (i, row) in p.slots.iter().enumerate() {
-        let mut scope = Image::new(&state, &changes, |_| Ok(0));
+        if row.owner.is_some() {
+            state.graph.slots.push(Source {
+                cell: None,
+                value: Value::Unit,
+            });
+            continue;
+        }
+        let mut scope = Image::new(&state, &changes);
         let value = if Some(SlotsId(i as u32)) == p.router {
             router.clone().ok_or("missing route table")?
         } else {
@@ -619,185 +729,162 @@ pub fn boot_selected<'p>(
         if !value.conforms(p, row.ty) {
             return Err(format!("slot {i} initializer violates its declared type"));
         }
-        let cell = core
-            .source(DemandValue::Bool(false))
+        state
+            .graph
+            .source(core, value)
             .map_err(|e| format!("{e:?}"))?;
-        state.slots.push(Slot {
-            cell,
-            values: [value, Value::Unit],
-        });
     }
-    for row in &p.derives {
-        let derived = if let Some(id) = alias(p.code(row.body)) {
-            // A product links every body it reads, whichever path runs it.
+    for index in crate::code::derive_order(p)? {
+        let row = &p.derives[index];
+        if row.unsettled {
+            continue;
+        }
+        let derived = if let Some(slot) = direct(p.code(row.body), Opcode::LoadSlot).map(SlotsId) {
             lower(p.code(row.body))?;
             let cell = core
-                .derive(Expr::Read(state.slots[id.0 as usize].cell))
+                .derive(Expr::Read(
+                    state.graph.slots[slot.0 as usize]
+                        .cell
+                        .ok_or("root derive reads an owned slot")?,
+                ))
                 .map_err(|e| format!("{e:?}"))?;
-            Derived::Alias(cell, id)
-        } else {
-            let mut image = Image::new(&state, &changes, |_| Ok(0));
-            let value = run(&lower(p.code(row.body))?, p, &mut image)
-                .map_err(|e| format!("derive {}: {e:?}", p.str(row.name)))?;
-            journal.append(&mut image.journal);
-            if !value.conforms(p, row.ty) {
-                return Err(format!(
-                    "derive {} violates its declared type",
-                    p.str(row.name)
-                ));
+            Derived {
+                slot,
+                alias: Some(cell),
             }
-            Derived::Fixed(value)
+        } else {
+            let name = p.str(row.name);
+            let body = lower(p.code(row.body))?;
+            let mut image = Image::new(&state, &changes);
+            let value = run(&body, p, &mut image).map_err(|e| format!("derive {name}: {e:?}"))?;
+            if !value.conforms(p, row.ty) {
+                return Err(format!("derive {name} violates its declared type"));
+            }
+            journal.append(&mut image.journal);
+            let reads = image.reads;
+            let slot = SlotsId(
+                state
+                    .graph
+                    .source(core, value)
+                    .map_err(|e| format!("{e:?}"))?,
+            );
+            state.graph.subscribe(Binding {
+                target: Destination::Derive(slot, row.ty),
+                body,
+                reads,
+            });
+            Derived { slot, alias: None }
         };
-        state.derives.push(derived);
+        state.derives[index] = Some(derived);
     }
     for row in &p.actions {
         state.actions.push(lower(p.code(row.body))?);
     }
-    if !p.regions.is_empty() {
-        let link = links.regions.ok_or("link the plan's keyed text region")?;
+    let mut region = if let Some((parent, cut)) = marker {
+        let link = links.regions.ok_or("link the declared region")?;
         let program = (link.lower)(p, lower)?;
-        let mut image = Image::new(&state, &changes, |_| Ok(0));
-        let rows = (link.rows)(&program, p, &mut image).map_err(|e| format!("region: {e:?}"))?;
+        let mut image = Image::new(&state, &changes);
+        let (rows, live) = (link.render)(
+            &program,
+            p,
+            &mut image,
+            &Instances::default(),
+            &LocalWrites::new(),
+        )
+        .map_err(|e| format!("region: {e:?}"))?;
         journal.append(&mut image.journal);
-        let reads = image.reads;
-        let parent = core
-            .turn(|turn| {
-                for cell in state.derives.iter().filter_map(Derived::cell) {
-                    turn.retain(cell, RootKind::Settlement)?;
-                }
-                (link.mount)(turn, space, rows)
-            })
-            .map_err(|e| format!("region: {e:?}"))?;
-        state.region = Some(MountedRegion {
-            link,
-            program,
-            parent,
-            reads,
-        });
-        return Ok(Session {
-            core,
-            plan: p,
-            state: Some(state),
-            mounted: Vec::new(),
-            now_ms,
-            journal: once(journal),
-        });
-    }
-    let mut dynamic = BTreeMap::new();
-    let mut bodies = BTreeMap::new();
-    for (i, b) in p.bindings.iter().enumerate() {
-        let property = support::lookup(&binding_name(&b));
-        if !matches!(property, Some(support::Lower::Text)) {
-            if matches!(property, Some(support::Lower::TestId)) {
-                lower(p.code(b.expr))?;
-            }
-            continue;
-        }
-        if code::Scan::default().literal(p.code(b.expr)).is_ok() {
-            lower(p.code(b.expr))?;
-            continue;
-        }
-        let body = lower(p.code(b.expr))?;
-        let mut image = Image::new(&state, &changes, |_| Ok(0));
-        let value = match run(&body, p, &mut image) {
-            Err(e) if e.refused() => None,
-            value => Some(value.map_err(|e| format!("binding {i}: {e:?}"))?),
-        };
-        journal.append(&mut image.journal);
-        let id = BindingsId(i as u32);
-        let text = value.as_ref().map_or(Some(""), Value::as_str);
-        dynamic.insert(id, text.ok_or("text binding requires a string")?.to_owned());
-        bodies.insert(id, (body, image.reads, value.is_some()));
-    }
-    let mut order = Vec::new();
-    let bytes = translate::scene(
-        p,
-        space,
-        support::lookup,
-        &mut Default::default(),
-        &dynamic,
-        &mut order,
-    )?;
+        Some((parent, cut, rows, program, image.reads, live))
+    } else {
+        None
+    };
+    let mut owner = None;
     let table = text_opcode_table();
-    let layout = PlanLoader::load(&bytes, &table).map_err(|e| format!("{e:?}"))?;
-    core.turn(|turn| {
-        turn.execute(&layout, &table, VmBudget::default())?;
-        for cell in state.derives.iter().filter_map(Derived::cell) {
-            turn.retain(cell, RootKind::Settlement)?;
-        }
-        Ok(())
-    })
-    .map_err(|e| format!("core boot refused: {e:?}"))?;
-    let mounted = roles(p, &order, &core.reader())?;
-    for (id, node) in order.iter().zip(&mounted) {
-        for b in p.node(*id).bindings.iter() {
-            if let Some((body, reads, shown)) = bodies.get(&b) {
-                let index = state.bindings.len();
-                for slot in reads {
-                    state.readers[slot.0 as usize].insert(index);
-                }
-                state.bindings.push(Binding {
-                    body: body.clone(),
-                    reads: reads.clone(),
-                    node: node.scene,
-                    shown: *shown,
-                });
-            }
-        }
-    }
-    Ok(Session {
-        core,
-        plan: p,
-        state: Some(state),
-        mounted,
-        now_ms,
-        journal: once(journal),
-    })
-}
-
-/// Each distinct refusal is journaled once per commit.
-fn once(commit: Vec<String>) -> Vec<String> {
-    let mut journal = Vec::new();
-    for line in commit {
-        if !journal.contains(&line) {
-            journal.push(line);
-        }
-    }
-    journal
-}
-
-fn roles(
-    p: &Plan,
-    order: &[exact_plan::NodesId],
-    scene: &exact_core::scene_delta::ReaderProjection,
-) -> Result<Vec<Mounted>, String> {
-    let mut mounted = Vec::new();
-    for (i, id) in order.iter().enumerate() {
-        let mut test_id = None;
-        let mut text = false;
-        for id in p.node(*id).bindings.iter() {
-            let binding = p.binding(id);
-            match support::lookup(&binding_name(&binding)) {
-                Some(support::Lower::Text) => text = true,
-                Some(support::Lower::TestId) => {
-                    let Ok(code::Value::Str(id)) =
-                        code::Scan::default().literal(p.code(binding.expr))
-                    else {
-                        return Err("test-id.dynamic".into());
+    let layout = PlanLoader::load(&layout, &table).map_err(|e| format!("{e:?}"))?;
+    let mut mounted = Sites::new(p, lower)?;
+    let mut fields = Vec::with_capacity(order.len());
+    for &id in &order {
+        let mut bindings = Vec::new();
+        let mut control = None;
+        for index in p.node(id).bindings.iter() {
+            let b = p.binding(index);
+            match support::lookup(&binding_name(&b)) {
+                Some(support::Lower::Property(field)) => {
+                    let body = lower(p.code(b.expr))?;
+                    let mut image = Image::new(&state, &changes);
+                    let value = match run(&body, p, &mut image) {
+                        Err(e) if e.refused() && unsets(field) => None,
+                        v => Some(v.map_err(|e| format!("binding {}: {e:?}", index.0))?),
                     };
-                    test_id = Some(id);
+                    journal.append(&mut image.journal);
+                    bindings.push((field, value, body, image.reads));
+                }
+                Some(support::Lower::ControlType) => {
+                    control = direct(p.code(b.expr), Opcode::Str).map(exact_plan::StrId);
                 }
                 _ => {}
             }
         }
-        let scene = scene.node_at(i as u32).ok_or("missing node")?.id;
-        mounted.push(Mounted {
-            text,
-            test_id,
-            scene,
-        });
+        fields.push((bindings, control));
     }
-    Ok(mounted)
+    core.turn(|turn| {
+        for cell in state.derives.iter().flatten().filter_map(|d| d.alias) {
+            turn.retain(cell, RootKind::Settlement)?;
+        }
+        turn.execute_mounted(&layout, &table, VmBudget::default(), |turn, index, site| {
+            let (bindings, control) = &mut fields[index];
+            mounted.mount(p, site, order[index], *control)?;
+            for (field, value, body, reads) in bindings.drain(..) {
+                crate::field::publish(field, turn, &mut mounted.names, site, value.as_ref())?;
+                if !reads.is_empty() {
+                    state.graph.subscribe(Binding {
+                        target: Destination::Property(site, field),
+                        body,
+                        reads,
+                    });
+                }
+            }
+            if let Some((parent, cut, ..)) = &region {
+                if order[index] == *parent {
+                    owner = Some(site);
+                }
+                if index + 1 == *cut {
+                    exact_core_regions::attach(turn, owner.ok_or(CoreFault::InvalidPlan)?)?;
+                }
+            }
+            Ok(())
+        })?;
+        if let Some((_, cut, rows, program, reads, live)) = region.take() {
+            let parent = owner.ok_or(CoreFault::InvalidPlan)?;
+            exact_core_regions::reconcile(turn, parent, rows)?;
+            state.region = Some(MountedRegion {
+                render: links.regions.unwrap().render,
+                live,
+                program,
+                position: RegionPosition { parent, cut },
+                reads,
+            });
+        }
+        Ok(())
+    })
+    .map_err(|e| format!("core boot refused: {e:?}"))?;
+    session.state = Some(state);
+    session.mounted = mounted;
+    session.journal = once(journal);
+    Ok(session)
+}
+
+/// A text or test identifier binding whose evaluation is refused is unset; any other
+/// refused binding refuses its turn.
+fn unsets(field: Field) -> bool {
+    use exact_core::scene_delta::StringProperty::TestId;
+    matches!(field, Field::Text | Field::String(TestId))
+}
+
+/// Each distinct refusal is journaled once per commit.
+fn once(mut lines: Vec<String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    lines.retain(|line| seen.insert(line.clone()));
+    lines
 }
 
 #[cfg(test)]

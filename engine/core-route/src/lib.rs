@@ -178,6 +178,7 @@ impl Routes {
                         let m = self.table.matches(&e.url)?;
                         (e.tab == name
                             && e.id < next
+                            && ids.len() < 1 << 31
                             && ids.insert(e.id)
                             && exact_route::canonical(&e.url) == e.url
                             && m.name == e.name
@@ -196,8 +197,7 @@ impl Routes {
             tabs,
             next,
         };
-        exact_route::top(&r)?;
-        Some(r)
+        exact_route::top(&r).is_some().then_some(r)
     }
 }
 fn fields(value: &Value) -> Option<&[Value]> {

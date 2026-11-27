@@ -419,3 +419,7 @@ owner = "kernel"
 [[owner]]
 path = "layout/corpus"
 owner = "kernel"
+
+[[owner]]
+path = "engine/core-engine"
+owner = "engine"

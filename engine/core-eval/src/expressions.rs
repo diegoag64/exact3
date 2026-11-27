@@ -24,10 +24,7 @@ pub fn item(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
 
 pub fn field(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     let Value::Record(fields) = f.pop(s.pc)? else {
-        return Err(Trap::TypeMismatch {
-            pc: s.pc,
-            op: Opcode::Field,
-        });
+        return Err(s.mismatch(Opcode::Field));
     };
     let index = s.operand as u16;
     f.stack.push(
@@ -42,39 +39,39 @@ pub fn concat(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     let b = f.pop(s.pc)?;
     let a = f.pop(s.pc)?;
     let (Some(a), Some(b)) = (a.as_str(), b.as_str()) else {
-        return Err(Trap::TypeMismatch {
-            pc: s.pc,
-            op: Opcode::Concat,
-        });
+        return Err(s.mismatch(Opcode::Concat));
     };
     if a.len().saturating_add(b.len()) > MAX_STRING {
         return Err(Trap::StringTooLong { pc: s.pc });
     }
-    let mut joined = String::with_capacity(a.len() + b.len());
-    joined.push_str(a);
-    joined.push_str(b);
-    f.stack.push(Value::str(&joined));
+    f.stack.push(Value::str(&[a, b].concat()));
+    Ok(())
+}
+pub fn add(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+    let pc = s.pc;
+    let right = f.pop(pc)?;
+    let (Value::Number(left), Value::Number(right)) = (f.pop(pc)?, right) else {
+        return Err(s.mismatch(Opcode::Add));
+    };
+    f.stack.push(Value::Number(left + right));
     Ok(())
 }
 pub fn equal(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+    let op = if s.operand == 0 {
+        Opcode::Eq
+    } else {
+        Opcode::Ne
+    };
     let b = f.pop(s.pc)?;
     let a = f.pop(s.pc)?;
-    let v = compare(&a, &b, false).ok_or(Trap::TypeMismatch {
-        pc: s.pc,
-        op: Opcode::Eq,
-    })?;
-    f.stack.push(Value::Bool(v));
+    let same = compare(&a, &b, false).ok_or(s.mismatch(op))?;
+    f.stack.push(Value::Bool(same == (op == Opcode::Eq)));
     Ok(())
 }
 pub(crate) fn compare(a: &Value, b: &Value, bits: bool) -> Option<bool> {
     Some(match (a, b) {
-        (Value::Number(a), Value::Number(b)) => {
-            if bits {
-                a.to_bits() == b.to_bits()
-            } else {
-                a == b
-            }
-        }
+        (Value::Number(a), Value::Number(b)) if bits => a.to_bits() == b.to_bits(),
+        (Value::Number(a), Value::Number(b)) => a == b,
         (Value::List(a), Value::List(b)) | (Value::Record(a), Value::Record(b)) => {
             if a.len() != b.len() {
                 return Some(false);
@@ -108,10 +105,7 @@ pub fn conditional(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     match f.pop(s.pc)? {
         Value::Bool(true) => Ok(()),
         Value::Bool(false) => jump(f, s),
-        _ => Err(Trap::TypeMismatch {
-            pc: s.pc,
-            op: Opcode::JumpIfFalse,
-        }),
+        _ => Err(s.mismatch(Opcode::JumpIfFalse)),
     }
 }
 pub fn none(f: &mut Frame<'_>, _: &Step) -> Result<(), Trap> {

@@ -4,11 +4,13 @@
 //! or ownership restriction, so a partially supported binding is never lost.
 mod catalog;
 mod code;
-mod layout;
+mod field;
 mod regions;
+mod sites;
 mod state;
-mod styles;
-pub use state::{boot_selected, needs_session, ActionError, Session};
+pub use sites::{sites, Site};
+pub use state::{boot_selected, direct, needs_session, ActionError, Session};
+#[derive(Clone, Copy)]
 pub struct Links {
     pub body: BodyLink,
     pub routes: Option<
@@ -23,42 +25,32 @@ pub type RegionShape = fn(&Plan) -> Result<(), &'static str>;
 #[derive(Clone, Copy)]
 pub struct RegionLinks {
     pub shape: RegionShape,
-    pub lower: fn(&Plan, BodyLink) -> Result<exact_core_regions::Region, String>,
-    pub rows: fn(
-        &exact_core_regions::Region,
-        &Plan,
-        &mut dyn exact_core_eval::Scope,
-    ) -> Result<Vec<exact_core_regions::Row>, exact_core_eval::Trap>,
-    pub mount: fn(
-        &mut exact_core::Turn<'_>,
-        Constraints,
-        Vec<exact_core_regions::Row>,
-    ) -> Result<exact_core::SlotId, exact_core::CoreFault>,
-    pub reconcile: fn(
-        &mut exact_core::Turn<'_>,
-        exact_core::SlotId,
-        Vec<exact_core_regions::Row>,
-    ) -> Result<(), exact_core::CoreFault>,
-    pub role: fn(
-        &exact_core::CoreSession,
-        exact_core::SlotId,
-        exact_core::SlotId,
-    ) -> Option<(bool, Option<&str>)>,
+    pub lower: fn(&Plan, BodyLink) -> Result<exact_core_regions::template::Forest, String>,
+    pub render: exact_core_regions::template::Render,
 }
 pub const REGIONS: RegionLinks = RegionLinks {
-    shape: region_shape,
-    lower: |p, body| regions::shape(p)?.lower(p, body),
-    rows: exact_core_regions::Region::rows,
-    mount: exact_core_regions::mount,
-    reconcile: exact_core_regions::reconcile,
-    role: exact_core_regions::role,
+    shape: |p| regions::shape(p).map(drop),
+    lower: |p, body| regions::shape(p)?.lower_forest(p, body),
+    render: exact_core_regions::template::Forest::render,
 };
 
+impl Links {
+    pub fn admit(self, p: &Plan) -> Result<Admission, String> {
+        let shape = self.regions.map(|r| r.shape);
+        inspect(p, support::lookup, &mut code::Scan::default(), shape)
+    }
+    pub const DYNAMIC: Self = Self {
+        body: exact_core_eval::lower,
+        routes: Some(exact_core_eval::routes::Routes::from_launch),
+        regions: Some(REGIONS),
+    };
+}
 mod support;
 mod translate;
+pub use translate::mount_order;
 
 use exact_core::layout_seam::Constraints;
-use exact_plan::{BindingKind, BindingsRow, Plan};
+use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, SlotsId};
 use std::collections::BTreeMap;
 use support::Lower;
 
@@ -71,6 +63,16 @@ pub struct Admission {
 }
 
 impl Admission {
+    pub fn require_supported(&self) -> Result<(), String> {
+        if self.missing.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "implement missing format-6 constructs: {:?}",
+                self.missing
+            ))
+        }
+    }
     fn mapped(&mut self, key: String, n: usize, lookup: &impl Fn(&str) -> Option<Lower>) {
         let supported = lookup(&key).is_some();
         self.count(key, n, supported);
@@ -103,16 +105,8 @@ fn ordinal(kind: &str, rows: &[(u16, &'static str)], id: u16) -> String {
 
 /// Inspect table rows and referenced bodies, without issuing work or booting.
 pub fn admit(plan: &Plan) -> Result<Admission, String> {
-    admit_with(plan, Some(region_shape))
+    Links::DYNAMIC.admit(plan)
 }
-pub(crate) fn region_shape(p: &Plan) -> Result<(), &'static str> {
-    regions::shape(p).map(|_| ())
-}
-/// Admission with the region shape check a product links, if any.
-pub(crate) fn admit_with(plan: &Plan, shape: Option<RegionShape>) -> Result<Admission, String> {
-    inspect(plan, support::lookup, &mut code::Scan::default(), shape)
-}
-
 fn inspect(
     p: &Plan,
     lookup: impl Fn(&str) -> Option<Lower>,
@@ -139,9 +133,13 @@ fn inspect(
     }
     catalog::header(p, &mut |key| mapped(format!("header.{key}"), 1));
     catalog::features(p, &mut |key| mapped(key, 1));
+    let mut derive_reads = vec![0usize; p.derives.len()];
     p.each_code(&mut |body| {
         scan.walk(p.code(body), |i| {
             mapped(format!("opcode.{:?}", i.op), 1);
+            if i.op == Opcode::LoadDerive {
+                derive_reads[i.operand as usize] += 1;
+            }
             if let Some(f) = i.function {
                 mapped(format!("stdlib.{}", f.name()), 1);
             }
@@ -224,54 +222,48 @@ fn inspect(
         "nodes.boot-budget".into(),
         p.nodes.len().saturating_sub(node_limit),
     );
+    let node_key = |id: u8| ordinal("node", catalog::NODES, id.into());
+    let text_node = |id| {
+        matches!(
+            lookup(&node_key(id)),
+            Some(Lower::Node(exact_core::layout_seam::LayoutKind::Text))
+        )
+    };
     for n in p.nodes.iter() {
-        mapped(ordinal("node", catalog::NODES, n.node_type.into()), 1);
-        if let Some(parent) = n.parent {
-            if matches!(
-                lookup(&ordinal(
-                    "node",
-                    catalog::NODES,
-                    p.node(parent).node_type.into()
-                )),
-                Some(Lower::Node(exact_core::layout_seam::LayoutKind::Text))
-            ) {
-                mapped("nodes.parent.non-container".into(), 1);
+        mapped(node_key(n.node_type), 1);
+        if n.parent
+            .is_some_and(|parent| text_node(p.node(parent).node_type))
+        {
+            mapped("nodes.parent.non-container".into(), 1);
+        }
+        mapped("nodes.arm".into(), usize::from(n.arm.is_some()));
+        mapped("nodes.surface".into(), usize::from(n.surface.is_some()));
+    }
+    if !p.regions.is_empty() {
+        for b in p.bindings.iter() {
+            if let Some(id) = state::direct(p.code(b.expr), Opcode::LoadDerive) {
+                derive_reads[id as usize] -= 1;
             }
         }
-        if n.arm.is_some() {
-            mapped("nodes.arm".into(), 1);
-        }
-        if n.surface.is_some() {
-            mapped("nodes.surface".into(), 1);
-        }
     }
-    for (i, row) in p.derives.iter().enumerate() {
-        let alias = state::alias(p.code(row.body));
-        if row.owner.is_some() || row.unsettled || (alias.is_none() && !p.actions.is_empty()) {
+    for (row, other_reads) in p.derives.iter().zip(derive_reads) {
+        let alias = state::direct(p.code(row.body), Opcode::LoadSlot).map(SlotsId);
+        if row.unsettled && other_reads != 0 {
             mapped("derives.computed-or-scoped".into(), 1);
-        } else if let Some(slot) = alias {
+        } else if let Some(slot) = alias.filter(|_| !row.unsettled) {
             if p.slot(slot).ty != row.ty {
                 mapped("derives.alias-type".into(), 1);
             }
-        } else {
-            scan.walk(p.code(row.body), |step| {
-                if step.op == exact_plan::Opcode::LoadDerive && step.operand as usize >= i {
-                    mapped("derives.forward".into(), 1)
-                }
-            });
         }
     }
-    let row_template = if p.regions.is_empty() {
-        false
-    } else {
-        match shape.ok_or("regions.unlinked").and_then(|shape| shape(p)) {
-            Ok(()) => true,
-            Err(reason) => {
-                mapped(reason.into(), 1);
-                false
-            }
+    if code::derive_order(p).is_err() {
+        mapped("derives.cycle".into(), 1);
+    }
+    if !p.regions.is_empty() {
+        if let Err(reason) = shape.ok_or("regions.unlinked").and_then(|check| check(p)) {
+            mapped(reason.into(), 1);
         }
-    };
+    }
     let mut bindings = Vec::with_capacity(p.bindings.len());
     for b in p.bindings.iter() {
         let key = binding_name(&b);
@@ -291,10 +283,7 @@ fn inspect(
                 }
                 Err(code::ExpressionError::Shape) => mapped("expression.literal-shape".into(), 1),
                 Err(code::ExpressionError::Opcode(op)) => {
-                    if matches!(rule, Lower::TestId) && !row_template {
-                        mapped("test-id.dynamic".into(), 1);
-                    } else if !matches!(rule, Lower::Text | Lower::TestId)
-                        && exact_core_eval::supported_opcode(op)
+                    if !matches!(rule, Lower::Property(_)) && exact_core_eval::supported_opcode(op)
                     {
                         mapped("style-binding.computed".into(), 1);
                     }
@@ -305,16 +294,15 @@ fn inspect(
     }
     let mut boxes = Vec::with_capacity(p.nodes.len());
     for n in p.nodes.iter() {
-        let mut box_style = layout::BoxStyle::default();
-        let is_text = matches!(
-            lookup(&ordinal("node", catalog::NODES, n.node_type.into())),
-            Some(Lower::Node(exact_core::layout_seam::LayoutKind::Text))
-        );
+        let mut box_style = exact_core::layout_seam::eligibility::BoxStyle::default();
+        let is_text = text_node(n.node_type);
         let mut edges = BTreeMap::new();
         for index in n.bindings.iter() {
             let (key, rule, value) = &bindings[index.0 as usize];
-            box_style.apply(value);
-            if matches!(rule, Some(Lower::Text)) && !is_text {
+            if let Some(translate::Binding::Style(prop, value)) = value {
+                box_style.apply(*prop, *value);
+            }
+            if matches!(rule, Some(Lower::Property(support::Field::Text))) && !is_text {
                 mapped("prop.text.non-text-node".into(), 1);
             }
             if let Some(Lower::Edge(id, side)) = rule {
@@ -347,7 +335,18 @@ fn inspect(
             }
         }
     }
-    layout::gaps(p, &boxes, |key| mapped(key.into(), 1));
+    exact_core::layout_seam::eligibility::tree_gaps(
+        &boxes,
+        |i| {
+            p.node(exact_plan::NodesId(i as u32))
+                .parent
+                .map(|n| n.0 as usize)
+        },
+        p.regions
+            .iter()
+            .filter_map(|r| r.parent.map(|n| n.0 as usize)),
+        |key| mapped(key.into(), 1),
+    );
     Ok(a)
 }
 
@@ -397,16 +396,5 @@ pub fn boot_at<'p>(
     location: &str,
     now: f64,
 ) -> Result<Session<'p>, String> {
-    boot_selected(
-        plan,
-        session_id,
-        space,
-        location,
-        now,
-        Links {
-            body: exact_core_eval::lower,
-            routes: Some(exact_core_eval::routes::Routes::from_launch),
-            regions: Some(REGIONS),
-        },
-    )
+    boot_selected(plan, session_id, space, location, now, Links::DYNAMIC)
 }

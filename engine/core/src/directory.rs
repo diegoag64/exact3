@@ -21,6 +21,18 @@ fn side(key: u64, bit: u64) -> usize {
     usize::from(key & bit != 0)
 }
 impl<T: Clone> Directory<T> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (u64, &T)> {
+        let mut stack: alloc::vec::Vec<_> = self.0.as_deref().into_iter().collect();
+        core::iter::from_fn(move || loop {
+            match stack.pop()? {
+                Node::Entry(k, value) => return Some((*k, value)),
+                Node::Fork { children, .. } => {
+                    stack.push(children[1].as_ref());
+                    stack.push(children[0].as_ref());
+                }
+            }
+        })
+    }
     fn entry(&self, key: u64) -> Option<(u64, &T)> {
         let mut node = self.0.as_deref()?;
         loop {

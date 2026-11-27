@@ -80,6 +80,16 @@ fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
         catalog::tables(&p).len(),
         format["tables"].as_array().unwrap().len()
     );
+    // The corpus independently inventories active field values and derived constructs.
+    keys.extend(
+        include_str!("../tests/census.tsv")
+            .lines()
+            .filter_map(|line| {
+                let mut columns = line.split('\t');
+                (columns.next()? == "used").then(|| columns.next().unwrap().to_owned())
+            })
+            .filter(|key| support::SUPPORT.iter().any(|(name, _)| *name == key)),
+    );
     let mut classified = Admission::default();
     for k in &keys {
         classified.mapped(k.clone(), 1, &support::lookup);
@@ -124,7 +134,7 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
         // Translation adds the N instructions attached to emitted nodes.
         let mut scan = code::Scan::default();
         let start = std::time::Instant::now();
-        let usage = inspect(&p, support::lookup, &mut scan, Some(crate::region_shape))
+        let usage = inspect(&p, support::lookup, &mut scan, Some(crate::REGIONS.shape))
             .unwrap()
             .used;
         assert_eq!(usage["opcode.Str"] + usage["opcode.Return"], 2 * n);
@@ -261,4 +271,64 @@ fn decimal_percent_admits_exact_basis_points_only() {
             "{value}"
         );
     }
+}
+
+#[test]
+fn each_schema_property_reaches_its_wire_disposition() {
+    let mut p = hello();
+    let check = |plan: &Plan, id, name: &str, lookup: fn(&str) -> Option<Lower>| {
+        let key = format!("prop.{name}");
+        let report = inspect(
+            plan,
+            lookup,
+            &mut code::Scan::default(),
+            Some(crate::REGIONS.shape),
+        )
+        .unwrap();
+        let supported = matches!(
+            name,
+            "text"
+                | "type"
+                | "testId"
+                | "accessibilityRole"
+                | "semanticTag"
+                | "navigationKey"
+                | "navigationBack"
+                | "navigationBar"
+                | "navigationScroll"
+                | "id"
+                | "accessibilityLabel"
+                | "accessibilityHeadingLevel"
+                | "value"
+        );
+        assert_eq!(plan.bindings.get(0).unwrap().id, id);
+        report.used.get(&key) == Some(&1) && report.missing.contains_key(&key) != supported
+    };
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../kernel/tables/schema.json")).unwrap();
+    for row in schema["props"].as_array().unwrap() {
+        let id = u16::try_from(row["id"].as_u64().unwrap()).unwrap();
+        let name = row["name"].as_str().unwrap();
+        p.bindings.to_mut()[0].id = id;
+        let wire = Plan::decode(&p.encode()).unwrap();
+        assert!(check(&wire, id, name, support::lookup), "{name}");
+        if name == "accessibilityRole" {
+            assert!(!check(&wire, id, name, |key| {
+                if key == "prop.accessibilityRole" {
+                    None
+                } else {
+                    support::lookup(key)
+                }
+            }));
+        }
+    }
+}
+
+#[test]
+fn repeated_rows_do_not_prove_a_flex_container_fits() {
+    let p = contract::compile("component App\n  view\n    view display=\"flex\" width=64 height=64\n      for item in [1, 2] key=item\n        text \"row\"\n").unwrap();
+    assert!(crate::admit(&p)
+        .unwrap()
+        .missing
+        .contains_key("layout.flex-shrink"));
 }

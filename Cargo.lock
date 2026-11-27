@@ -917,8 +917,36 @@ dependencies = [
  "contract",
  "contract-difftest",
  "exact-core",
+ "exact-core-eval",
  "exact-core-plan",
+ "exact-core-regions",
  "exact-plan",
+ "tempfile",
+]
+
+[[package]]
+name = "exact-core-engine"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "contract-difftest",
+ "exact-core",
+ "exact-core-eval",
+ "exact-core-link",
+ "exact-core-plan",
+ "exact-core-regions",
+ "exact-engine-api",
+ "exact-engine-host",
+ "exact-engine-interim",
+ "exact-kernel",
+ "exact-location",
+ "exact-num",
+ "exact-plan",
+ "exact-route",
+ "exact-scene",
+ "exact-textflow",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

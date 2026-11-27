@@ -1,0 +1,287 @@
+//! Lookup by the committed test identifier, with duplicate names in mount order.
+use crate::{directory::Directory, SlotId};
+use alloc::{collections::BTreeMap, rc::Rc, string::String, vec::Vec};
+
+/// A turn can prepare a rename by retaining the two roots and replacing just
+/// the paths to the old name, new name and site.
+#[derive(Default, Clone)]
+pub struct Names {
+    order: Directory<(SlotId, Option<Rc<str>>, bool)>,
+    buckets: Directory<Vec<(Rc<str>, Directory<SlotId>)>>,
+}
+
+fn fingerprint(name: &str) -> u64 {
+    name.bytes().fold(0xcbf29ce484222325, |hash, b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    })
+}
+impl Names {
+    /// Mount a site, or record whether a mounted site shows text. A site mounted under
+    /// another generation of the slot is refused.
+    pub fn show(&mut self, id: SlotId, text: bool) -> Result<(), crate::CoreFault> {
+        match self.order.get_mut(id.slot.into()) {
+            Some((site, _, shown)) if *site == id => *shown = text,
+            Some(_) => return Err(crate::CoreFault::StaleBase),
+            None => self.order.put(id.slot.into(), (id, None, text)),
+        }
+        Ok(())
+    }
+    /// Name a mounted site, or clear its name. The whole identity must match the site.
+    pub fn rename(&mut self, id: SlotId, name: Option<String>) -> Result<(), crate::CoreFault> {
+        let (site, old, _) = self
+            .order
+            .get_mut(id.slot.into())
+            .ok_or(crate::CoreFault::StaleBase)?;
+        if *site != id {
+            return Err(crate::CoreFault::StaleBase);
+        }
+        if old.as_deref() == name.as_deref() {
+            return Ok(());
+        }
+        if let Some(old) = old.take() {
+            let key = fingerprint(&old);
+            let bucket = self.buckets.get_mut(key).expect("indexed name");
+            bucket.retain_mut(|(name, ids)| {
+                if *name != old {
+                    return true;
+                }
+                ids.remove(id.slot.into());
+                ids.iter().next().is_some()
+            });
+            if bucket.is_empty() {
+                self.buckets.remove(key);
+            }
+        }
+        if let Some(name) = name {
+            let key = fingerprint(&name);
+            if self.buckets.get(key).is_none() {
+                self.buckets.put(key, Vec::new());
+            }
+            let bucket = self.buckets.get_mut(key).unwrap();
+            let name: Rc<str> = Rc::from(name);
+            let at = bucket
+                .iter()
+                .position(|(n, _)| *n == name)
+                .unwrap_or_else(|| {
+                    bucket.push((name.clone(), Directory::default()));
+                    bucket.len() - 1
+                });
+            bucket[at].1.put(id.slot.into(), id);
+            *old = Some(name);
+        }
+        Ok(())
+    }
+    pub fn role(&self, id: SlotId) -> Option<(bool, Option<&str>)> {
+        let (site, name, shown) = self.order.get(id.slot.into())?;
+        (*site == id).then_some((*shown, name.as_deref()))
+    }
+    pub fn find(&self, name: &str) -> Option<SlotId> {
+        let bucket = self.buckets.get(fingerprint(name))?;
+        let (_, ids) = bucket.iter().find(|(n, _)| n.as_ref() == name)?;
+        ids.iter().next().map(|(_, id)| *id)
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (SlotId, &str, bool)> {
+        self.order
+            .iter()
+            .filter_map(|(_, (id, name, shown))| Some((*id, name.as_deref()?, *shown)))
+    }
+}
+
+/// The position a keyed collection occupies among the static sites.
+#[derive(Clone, Copy)]
+pub struct RegionPosition {
+    pub parent: SlotId,
+    pub cut: usize,
+}
+impl Names {
+    pub fn views<'a>(
+        &'a self,
+        core: &'a crate::CoreSession,
+        region: Option<RegionPosition>,
+    ) -> impl Iterator<Item = (&'a str, Option<crate::scene_delta::Text>)> + 'a {
+        let cut = region.map_or(usize::MAX, |r| r.cut);
+        let named = move |before| {
+            let reader = core.reader();
+            self.iter()
+                .filter(move |(id, _, _)| ((id.slot as usize) < cut) == before)
+                .map(move |(id, name, shows)| {
+                    (
+                        name,
+                        shows.then(|| reader.get(id).expect("mounted site").text),
+                    )
+                })
+        };
+        named(true)
+            .chain(
+                region
+                    .into_iter()
+                    .flat_map(move |r| crate::keyed::text::views(core, r.parent)),
+            )
+            .chain(named(false))
+    }
+    pub fn target(
+        &self,
+        core: &crate::CoreSession,
+        region: Option<RegionPosition>,
+        name: &str,
+    ) -> Option<SlotId> {
+        let static_id = self.find(name);
+        let Some(r) = region else {
+            return static_id;
+        };
+        static_id
+            .filter(|id| (id.slot as usize) < r.cut)
+            .or_else(|| crate::keyed::text::find(core, r.parent, name))
+            .or(static_id)
+    }
+}
+/// Host numbers outlive an individual callback. A reused slot gets a fresh
+/// number so even an input carrying only the old number cannot reach it. A publication
+/// numbers a staged copy and installs it only once the host revision is made.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct NodeNumbers {
+    rebound: BTreeMap<u32, (SlotId, u32)>,
+    by_number: BTreeMap<u32, SlotId>,
+    issued: u32,
+    scroll_offsets: BTreeMap<SlotId, f64>,
+}
+impl NodeNumbers {
+    /// Commit an offset only after motion resolves to a finite position.
+    pub fn scroll(
+        &mut self,
+        core: &crate::CoreSession,
+        id: SlotId,
+        move_from: impl FnOnce(f64, f64) -> f64,
+    ) -> Option<(f64, f64)> {
+        let max = core.scroll_port(id)?.maximum;
+        let next = move_from(self.scroll_offsets.get(&id).copied().unwrap_or(0.), max);
+        if !next.is_finite() {
+            return None;
+        }
+        let offset = next.clamp(0., max);
+        if offset == 0. {
+            self.scroll_offsets.remove(&id);
+        } else {
+            self.scroll_offsets.insert(id, offset);
+        }
+        Some((offset, max))
+    }
+    pub fn number(&mut self, id: SlotId) -> Result<u32, crate::CoreFault> {
+        if id.generation == 0 {
+            return Ok(id.slot + 1);
+        }
+        if let Some((held, number)) = self.rebound.get(&id.slot) {
+            if *held == id {
+                return Ok(*number);
+            }
+            if held.generation > id.generation {
+                return Err(crate::CoreFault::StaleSlot);
+            }
+        }
+        let issued = self
+            .issued
+            .checked_add(1)
+            .ok_or(crate::CoreFault::IntegerOverflow)?;
+        let number = crate::slot::SLOT_LIMIT
+            .checked_add(issued)
+            .ok_or(crate::CoreFault::IntegerOverflow)?;
+        if let Some((previous, old)) = self.rebound.insert(id.slot, (id, number)) {
+            self.by_number.remove(&old);
+            self.scroll_offsets.remove(&previous);
+        }
+        self.by_number.insert(number, id);
+        self.issued = issued;
+        Ok(number)
+    }
+    pub fn resolve(
+        &self,
+        reader: &crate::scene_delta::ReaderProjection,
+        number: u32,
+    ) -> Option<SlotId> {
+        let id = if number <= crate::slot::SLOT_LIMIT {
+            SlotId {
+                slot: number.checked_sub(1)?,
+                generation: 0,
+            }
+        } else {
+            *self.by_number.get(&number)?
+        };
+        (reader.current(id.slot) == Some(id)).then_some(id)
+    }
+}
+
+/// A row in host numbering, including the closest enclosing navigation outlet.
+pub struct HostRow {
+    pub node: u32,
+    pub generation: u32,
+    pub children: Vec<u32>,
+    pub row: crate::scene_delta::TextNode,
+    pub outlet: Option<u32>,
+    pub key: Option<u64>,
+}
+impl NodeNumbers {
+    /// Resolve a host input captured for a particular mounted generation.
+    pub fn target(
+        &self,
+        reader: &crate::scene_delta::ReaderProjection,
+        node: u32,
+        generation: u32,
+    ) -> Option<SlotId> {
+        self.resolve(reader, node)
+            .filter(|id| id.generation.checked_add(1) == Some(generation))
+    }
+    pub fn numbers(
+        &mut self,
+        ids: impl IntoIterator<Item = SlotId>,
+    ) -> Result<Vec<u32>, crate::CoreFault> {
+        ids.into_iter().map(|id| self.number(id)).collect()
+    }
+    pub fn walk<'a>(
+        &'a mut self,
+        reader: &'a crate::scene_delta::ReaderProjection,
+        roots: &[SlotId],
+        navigation: bool,
+    ) -> impl Iterator<Item = Result<HostRow, crate::CoreFault>> + 'a {
+        use crate::scene_delta::StringProperty;
+        let mut outlets = BTreeMap::new();
+        reader.preorder(roots).map(move |mounted| {
+            let (row, children) = mounted?;
+            let node = self.number(row.id)?;
+            let mut outlet = None;
+            let mut key = None;
+            if navigation {
+                outlet = row
+                    .layout
+                    .and_then(|l| l.parent)
+                    .and_then(|p| outlets.get(&p))
+                    .copied();
+                key = row
+                    .properties
+                    .owned(StringProperty::NavigationKey)?
+                    .and_then(|s| s.parse().ok());
+                if let Some(below) = row
+                    .properties
+                    .string(StringProperty::NavigationBack)
+                    .map(|_| node)
+                    .or(outlet)
+                {
+                    outlets.insert(row.id, below);
+                }
+            }
+            Ok(HostRow {
+                node,
+                generation: row
+                    .id
+                    .generation
+                    .checked_add(1)
+                    .ok_or(crate::CoreFault::IntegerOverflow)?,
+                children: self.numbers(children)?,
+                row,
+                outlet,
+                key,
+            })
+        })
+    }
+}
+
+pub mod navigation;

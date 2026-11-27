@@ -13,6 +13,9 @@ pub mod keyed;
 pub mod layout_seam;
 pub mod order_tree;
 pub mod scene_delta;
+mod scene_delta_host;
+pub use scene_delta_host::HostPublication;
+pub mod scene_names;
 mod shared;
 pub mod slot;
 pub mod splices;
@@ -81,14 +84,14 @@ pub struct CoreSession {
     evaluation: demand::DemandTurn,
     door: CompletionDoor,
     arena: SlotAllocator,
-    nodes: PagedColumn<Text>,
+    nodes: PagedColumn<(Text, scene_delta::Properties)>,
+    properties: scene_delta::PropertyStorage,
     texts: Pool<String>,
     scene: Scene,
     scratch: TurnScratch,
     protocol: PreAdmissionReserve,
-    status: Option<TurnRecord>,
+    last_refusal: Option<usize>,
     settled_records: usize,
-    pending_status_marker: bool,
     effects: Vec<u64>,
     timers: Vec<CapabilityRecord>,
     limits: Limits,
@@ -107,13 +110,13 @@ impl CoreSession {
             door: CompletionDoor::new(session_id),
             arena: SlotAllocator::default(),
             nodes: PagedColumn::default(),
+            properties: Default::default(),
             texts: Pool::default(),
             scene: Scene::default(),
             scratch: TurnScratch::default(),
             protocol: PreAdmissionReserve::default(),
-            status: None,
+            last_refusal: None,
             settled_records: 0,
-            pending_status_marker: false,
             effects: Vec::new(),
             timers: Vec::new(),
             limits: Limits::default(),
@@ -134,10 +137,10 @@ impl CoreSession {
         self.protocol.records()
     }
     pub fn status(&self) -> Option<TurnRecord> {
-        self.status
+        self.outcomes().get(self.last_refusal?).copied()
     }
     pub fn pending_status_marker(&self) -> bool {
-        self.pending_status_marker
+        self.outcomes().len() != self.settled_records
     }
     pub fn take_scheduled_timers(&mut self) -> Vec<CapabilityRecord> {
         core::mem::take(&mut self.timers)
@@ -282,7 +285,6 @@ impl CoreSession {
                 self.effects
                     .extend_from_slice(&self.scratch.effects[mark.effects..]);
                 self.timers.append(&mut self.scratch.timers);
-                self.pending_status_marker = false;
                 self.evaluation = demand::DemandTurn::default();
                 self.scratch.reset(mark);
                 self.settled_records = self.outcomes().len();
@@ -325,8 +327,7 @@ impl CoreSession {
             Ok(())
         })?;
         if cause.is_some() {
-            self.status = self.protocol.records().last().copied();
-            self.pending_status_marker = true;
+            self.last_refusal = Some(self.outcomes().len() - 1);
         }
         Ok(())
     }
@@ -351,7 +352,10 @@ impl CoreSession {
         }
         for write in &self.scratch.writes[mark.writes..] {
             let id = match write {
-                Write::Create(id, _) | Write::Set(id, _) | Write::Remove(id) => *id,
+                Write::Create(id, _)
+                | Write::Set(id, _)
+                | Write::Property(id, _)
+                | Write::Remove(id) => *id,
             };
             #[cfg(debug_assertions)]
             {
@@ -365,12 +369,17 @@ impl CoreSession {
                 self.scratch.touched.push(id);
             }
             match write {
-                Write::Create(_, text) => self.nodes.insert(id, text.clone())?,
+                Write::Create(_, text) => {
+                    self.nodes.insert(id, (text.clone(), Default::default()))?
+                }
                 Write::Set(_, text) => {
-                    if self.nodes.get(id).is_none() {
-                        return Err(CoreFault::StaleSlot);
-                    }
-                    self.nodes.insert(id, text.clone())?;
+                    let (_, fields) = self.nodes.get(id).ok_or(CoreFault::StaleSlot)?;
+                    self.nodes.insert(id, (text.clone(), fields.clone()))?;
+                }
+                Write::Property(_, write) => {
+                    let (text, fields) = self.nodes.get(id).ok_or(CoreFault::StaleSlot)?;
+                    let next = self.properties.update(fields, write)?;
+                    self.nodes.insert(id, (text.clone(), next))?;
                 }
                 Write::Remove(_) => {
                     self.nodes.remove(id).ok_or(CoreFault::StaleSlot)?;
@@ -393,7 +402,8 @@ impl CoreSession {
             {
                 self.counters.settlement_row_visits += 1;
             }
-            let new = self.nodes.get(id).map(|text| TextNode {
+            let new = self.nodes.get(id).map(|(text, properties)| TextNode {
+                properties: properties.clone(),
                 id,
                 text: text.clone(),
                 layout: self.layout.output(id),
@@ -448,9 +458,7 @@ impl Turn<'_> {
         self.session.scene.reader.get(id)
     }
     pub fn pending_status(&self) -> Option<TurnRecord> {
-        self.session
-            .status
-            .filter(|_| self.session.pending_status_marker)
+        self.pending_statuses().last().copied()
     }
     /// All status changes since the last successful settlement, in admission order.
     pub fn pending_statuses(&self) -> &[TurnRecord] {
@@ -497,6 +505,51 @@ impl Turn<'_> {
             s.stage(Write::Set(id, text))
         })
     }
+    pub fn set_string_property(
+        &mut self,
+        id: SlotId,
+        kind: scene_delta::StringProperty,
+        value: &str,
+    ) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            let text = s.text(value)?;
+            s.stage(Write::Property(
+                id,
+                scene_delta::PropertyWrite::String(kind, Some(text)),
+            ))
+        })
+    }
+    pub fn clear_string_property(
+        &mut self,
+        id: SlotId,
+        kind: scene_delta::StringProperty,
+    ) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            s.stage(Write::Property(
+                id,
+                scene_delta::PropertyWrite::String(kind, None),
+            ))
+        })
+    }
+    pub fn set_role(&mut self, id: SlotId, role: Option<u32>) -> Result<(), CoreFault> {
+        self.stage(|s| s.stage(Write::Property(id, scene_delta::PropertyWrite::Role(role))))
+    }
+    pub fn clear_heading_level(&mut self, id: SlotId) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            s.stage(Write::Property(
+                id,
+                scene_delta::PropertyWrite::Heading(None),
+            ))
+        })
+    }
+    pub fn set_heading_level(&mut self, id: SlotId, level: u32) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            s.stage(Write::Property(
+                id,
+                scene_delta::PropertyWrite::Heading(Some(level)),
+            ))
+        })
+    }
     pub fn remove(&mut self, id: SlotId) -> Result<(), CoreFault> {
         if self.session.keyed.window_owners.get(id.bits()).is_some() {
             return self.guarded(|_| Err(CoreFault::InvalidPhase));
@@ -541,8 +594,18 @@ impl Turn<'_> {
         table: &OpcodeTable,
         budget: VmBudget,
     ) -> Result<(), CoreFault> {
+        self.execute_mounted(plan, table, budget, |_, _, _| Ok(()))
+    }
+    /// Apply authored fields to a layout node in its creating turn.
+    pub fn execute_mounted(
+        &mut self,
+        plan: &MiniPlan<'_>,
+        table: &OpcodeTable,
+        budget: VmBudget,
+        mount: impl FnMut(&mut Self, usize, SlotId) -> Result<(), CoreFault>,
+    ) -> Result<(), CoreFault> {
         self.stage(|_| Ok(()))?;
-        let result = self.execute_nodes(plan, table, budget);
+        let result = self.execute_nodes(plan, table, budget, mount);
         if let Err(fault) = result {
             self.fault = Some(fault);
         }
@@ -553,6 +616,7 @@ impl Turn<'_> {
         plan: &MiniPlan<'_>,
         table: &OpcodeTable,
         budget: VmBudget,
+        mut mount: impl FnMut(&mut Self, usize, SlotId) -> Result<(), CoreFault>,
     ) -> Result<(), CoreFault> {
         if plan.layout.is_empty() {
             return plan
@@ -569,6 +633,7 @@ impl Turn<'_> {
                 .map(|p| mounted[p as usize].ok_or(CoreFault::InvalidPlan))
                 .transpose()?;
             let id = self.layout_node(text, parent, node.kind, node.space, node.site.clone())?;
+            mount(self, index as usize, id)?;
             mounted[index as usize] = Some(id);
             Ok(id)
         })
@@ -602,7 +667,7 @@ impl CoreSession {
                 self.detach_order(*id)?;
                 self.layout.unmount(*id, &mut self.scratch.journal)?
             }
-            Write::Create(..) => {}
+            Write::Create(..) | Write::Property(..) => {}
         }
         self.scratch.writes.try_reserve(1)?;
         self.scratch.writes.push(write);

@@ -1,5 +1,6 @@
 //! Candidate layout in slot pages. Geometry is relative to the parent content
 //! node's border-box origin. Each root has independent available space.
+pub mod eligibility;
 mod session;
 use crate::{
     journal::TxnJournal, scene_delta::Text, slot::PagedColumn, style_ir::*, CoreFault, SlotId,
@@ -16,6 +17,16 @@ pub struct Constraints {
 impl Constraints {
     pub const fn new(width: i32, height: i32) -> Self {
         Self { width, height }
+    }
+    /// Convert a positive host viewport to the solver's nearest 1/64 point.
+    pub fn from_points(width: f32, height: f32) -> Option<Self> {
+        fn length(points: f32) -> Option<i32> {
+            let rounded = f64::from(points) * 64. + 0.5;
+            (1. ..f64::from(i32::MAX) + 1.)
+                .contains(&rounded)
+                .then_some(rounded as i32)
+        }
+        Some(Self::new(length(width)?, length(height)?))
     }
     fn validate(self) -> Result<Self, CoreFault> {
         if self.width < 0 || self.height < 0 {
@@ -87,6 +98,13 @@ pub struct LayoutCounters {
     pub rollback_records_replayed: u64,
     pub child_visits: u64,
     pub restyle_visits: u64,
+}
+/// A committed scroll container's inner clip and furthest vertical offset in pixels.
+pub struct ScrollPort {
+    pub border: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximum: f64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LayoutOutput {
@@ -845,5 +863,20 @@ mod tests {
             let next = s.turn(|t| t.into_view(|q| q.layout(children[1]))).unwrap();
             assert_eq!(next == before[2].output(), !skip);
         }
+    }
+}
+
+impl crate::CoreSession {
+    /// Apply a viewport to every root in one layout turn.
+    pub fn resize_roots(
+        &mut self,
+        roots: &[crate::SlotId],
+        space: Constraints,
+    ) -> Result<(), crate::CoreVerdict> {
+        self.turn(|turn| {
+            roots
+                .iter()
+                .try_for_each(|&id| turn.constrain_root(id, space))
+        })
     }
 }

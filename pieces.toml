@@ -2807,3 +2807,11 @@ seeded = "cargo test --manifest-path canvas-painter/checks/Cargo.toml --test loc
 interface = "canvas-painter/checks/Cargo.toml"
 ceiling = 0
 grow = []
+
+[[piece]]
+path = "engine/core-engine"
+check = "cargo test -p exact-core-engine -- --skip oracle::"
+seeded = "cargo test -p exact-core-engine --test comparison seeded_classifier_refuses_each_difference"
+interface = "engine/api/src/lib.rs"
+ceiling = 1256
+grow = []

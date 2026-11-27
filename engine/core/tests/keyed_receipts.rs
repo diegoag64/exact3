@@ -315,3 +315,30 @@ fn handle_addressed_move_in_a_ten_thousand_duplicate_run() {
     assert_eq!(c.order().select_logical(8_000).unwrap(), kept);
     assert_eq!(c.row(kept).unwrap().local_count, 71);
 }
+
+#[test]
+fn replacing_duplicate_keys_deletes_every_occurrence() {
+    use exact_core::keyed::text::{mount, reconcile, Row};
+    use exact_core::CoreSession;
+    let row = |key: &str| Row {
+        key: key.into(),
+        text: Some(key.to_string()),
+        test_id: None,
+    };
+    let text: fn(&String) -> &str = String::as_str;
+    let mut session = CoreSession::new(23);
+    let space = exact_core::layout_seam::Constraints::new(64000, 64000);
+    let parent = session
+        .turn(|t| mount(t, space, vec![row("a"), row("b"), row("a")], text))
+        .unwrap();
+    let count = |s: &CoreSession| s.collection(parent).unwrap().iter().count();
+    assert_eq!(count(&session), 3);
+    session
+        .turn(|t| reconcile(t, parent, vec![row("a")], text))
+        .unwrap();
+    assert_eq!(count(&session), 1);
+    session
+        .turn(|t| reconcile(t, parent, vec![], text))
+        .unwrap();
+    assert_eq!(count(&session), 0);
+}

@@ -1,0 +1,7 @@
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_typography --cfg exact_canvas_images --cfg exact_scene_admission' cargo test -p exact-core-engine --test comparison -- --skip oracle::"
+builds = "Compile the applied scene reader, its side-table visit and the core role table with image roles and the admission catalogue selected."
+exclusive = ["build-directory"]
+gate = false
+package = "exact-core-engine"
+paths = ["engine/core", "engine/core-plan", "engine/core-regions", "engine/core-route", "engine/core-engine", "engine/api", "engine/host", "engine/interim", "scene"]
+reason = "Compare every role and alias with the numbering used by an image-capable host, and every admission catalogue table."

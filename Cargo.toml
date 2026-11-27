@@ -34,6 +34,7 @@ members = [
     "engine/core",
     "engine/core-http",
     "engine/core-plan",
+    "engine/core-engine",
     "engine/core-difftest",
     "engine/core-eval",
     "engine/core-link",

@@ -8,6 +8,21 @@ impl CoreSession {
         s.measurer = Some(measurer);
         s
     }
+    /// The layout pass measured the children. A scroll reads only the settled container.
+    pub fn scroll_port(&self, id: SlotId) -> Option<ScrollPort> {
+        let r = self.layout.rows.get(id)?;
+        let width = r.available.space.width;
+        let border = dimension(r.style.border, width).ok()?;
+        let pad = dimension(r.style.padding, width).ok()?;
+        let inner = |v| (i64::from(v) - 2 * i64::from(border)).max(0);
+        let extent = i64::from(r.measured.height) + 2 * i64::from(pad);
+        Some(ScrollPort {
+            border: border as f32 / 64.,
+            width: inner(r.rect.width) as f32 / 64.,
+            height: inner(r.rect.height) as f32 / 64.,
+            maximum: (extent - inner(r.rect.height)).max(0) as f64 / 64.,
+        })
+    }
     pub fn layout_counters(&self) -> LayoutCounters {
         self.layout.counters()
     }

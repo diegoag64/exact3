@@ -12,6 +12,7 @@ pub struct Seed {
     pub text: Option<(&'static str, &'static str)>,
     /// Issue one effect at boot.
     pub effect: bool,
+    pub skip_delivery: bool,
     /// Refuse boot with this cause.
     pub boot: Option<&'static str>,
     /// Replace this text in every slot and derive line the core reports.
@@ -33,6 +34,21 @@ pub struct Observation {
     pub lines: Vec<String>,
     /// The step count observed before a gap stopped the subject.
     pub gap: Option<(usize, Gap)>,
+}
+
+fn refusal(error: exact_core_plan::ActionError) -> String {
+    use exact_core_eval::Trap;
+    use exact_core_plan::ActionError;
+    use exact_core_regions::mounted::EventError;
+    match error {
+        ActionError::Trap(Trap::RangeCount {
+            non_finite: false, ..
+        })
+        | ActionError::Event(EventError::Argument(Trap::RangeCount {
+            non_finite: false, ..
+        })) => "# refused: `range` of a count that is not a whole number at least 0".into(),
+        other => format!("#! {other:?}"),
+    }
 }
 
 pub fn observe(plan: &Plan, case: &Case, seed: Seed) -> Observation {
@@ -81,19 +97,73 @@ pub fn observe(plan: &Plan, case: &Case, seed: Seed) -> Observation {
         return out;
     }
     for (i, event) in case.events.iter().enumerate() {
+        let mut handler = None;
+        let mut cause = None;
+        let mut argument_refusal = false;
         let result = match event {
-            Event::Clock(ms) | Event::TestClock(ms) => session.advance(*ms),
-            Event::Tap(_) | Event::Type(..) | Event::Land | Event::InputLand => {
+            Event::Clock(ms) | Event::TestClock(ms) => session.advance(*ms).map_err(refusal),
+            Event::Tap(name) | Event::Type(name, _) if !seed.skip_delivery => {
+                let text = match event {
+                    Event::Type(_, s) => Some(s),
+                    _ => None,
+                };
+                session
+                    .target(name)
+                    .ok_or_else(|| format!("# refused: no element `{name}`"))
+                    .and_then(|id| {
+                        use exact_plan::EventKind::{Change, Input, Press};
+                        let kind = if text.is_none() {
+                            Press
+                        } else if session.handler(id, Input).is_some() {
+                            Input
+                        } else {
+                            Change
+                        };
+                        use exact_core_plan::ActionError;
+                        use exact_core_regions::mounted::EventError;
+                        let result = session.dispatch_at(
+                            id,
+                            kind,
+                            text.map(|s| exact_plan::Value::str(s)),
+                            None,
+                        );
+                        argument_refusal =
+                            matches!(result, Err(ActionError::Event(EventError::Argument(_))));
+                        if argument_refusal || !matches!(result, Err(ActionError::Event(_))) {
+                            handler = session.handler(id, kind);
+                        }
+                        result.map(drop).map_err(refusal)
+                    })
+            }
+            Event::Land | Event::InputLand if plan.mutations.is_empty() => Ok(()),
+            _ => {
                 out.gap = Some((i + 1, Gap::Delivery(event.label())));
                 return out;
             }
         };
         out.lines.push(format!("== {}", event.label()));
-        match result {
-            Ok(()) => out.lines.push("outcome ok".into()),
-            Err(cause) => {
-                out.lines.push("outcome refused".into());
-                out.lines.push(format!("#! {cause:?}"));
+        let verdict = match result {
+            Ok(()) => "ok",
+            Err(e) => {
+                cause = Some(e);
+                "refused"
+            }
+        };
+        out.lines.push(format!("outcome {verdict}"));
+        if let Some(e) = &cause {
+            out.lines.push(e.clone());
+        }
+        if let Some(id) = handler {
+            out.lines.push(format!(
+                "ran handler {} {verdict}",
+                plan.str(plan.action(id).name)
+            ));
+            if let Some(e) = &cause {
+                let reason = e.strip_prefix("# ").filter(|_| argument_refusal);
+                out.lines.push(reason.map_or_else(
+                    || e.clone(),
+                    |r| format!("# refused: arguments refused: {r}"),
+                ));
             }
         }
         if let Err(e) = publish(&mut session, &mut mirror, seed)
@@ -164,12 +234,18 @@ pub fn state(
     out: &mut Vec<String>,
 ) -> Result<(), String> {
     for (i, slot) in plan.slots.iter().enumerate() {
+        if slot.owner.is_some() {
+            continue;
+        }
         let v = session
             .slot(SlotsId(i as u32))
             .ok_or("unsettled root slot")?;
         out.push(format!("slot {} {}", plan.str(slot.name), value(v)));
     }
     for (i, derive) in plan.derives.iter().enumerate() {
+        if derive.unsettled {
+            continue;
+        }
         let v = session
             .derive(DerivesId(i as u32))
             .ok_or("unsettled derive")?;
@@ -184,7 +260,10 @@ pub fn state(
         let (shows, test_id) = session
             .role(id)
             .ok_or("a published node the session does not know")?;
-        if let Some(test_id) = test_id {
+        if test_id != mirror.test_id(id) {
+            return Err(format!("published identifier differs at {id:?}"));
+        }
+        if let Some(test_id) = mirror.test_id(id) {
             let text = if shows { quote(text) } else { "-".into() };
             out.push(format!("view {} {text}", quote(test_id)));
         }
@@ -209,7 +288,10 @@ pub fn turns(plan: &Plan, actions: &[&str]) -> Observation {
             .position(|a| plan.str(a.name) == *name)
             .expect("a declared action");
         lines.push("== action".into());
-        match session.action(exact_plan::ActionsId(id as u32), &[]) {
+        match session.action(
+            exact_plan::ActionsId(id as u32),
+            &[exact_plan::Value::str("")],
+        ) {
             Ok(()) => lines.push("outcome ok".into()),
             Err(e) => lines.extend(["outcome refused".into(), format!("#! {e:?}")]),
         }

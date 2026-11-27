@@ -113,6 +113,11 @@ pub struct Step {
     pub pc: usize,
     pub operand: u64,
 }
+impl Step {
+    fn mismatch(&self, op: Opcode) -> Trap {
+        Trap::TypeMismatch { pc: self.pc, op }
+    }
+}
 pub struct Frame<'a> {
     steps: &'a [Step],
     callbacks: Vec<callback::Callback>,
@@ -230,7 +235,7 @@ macro_rules! handlers {
 handlers! {
     Number => number, Str => string, LoadSlot => load_slot,
     LoadDerive => load_derive, StoreSlot => store_slot, Return => finish,
-    Unit => unit, Bool => boolean, Field => field, Concat => concat, Eq => equal,
+    Unit => unit, Bool => boolean, Add => add, Field => field, Concat => concat, Eq => equal, Ne => equal,
     Jump => jump, JumpIfFalse => conditional, LoadItem => item, LoadIndex => index, LoadParam => param,
     BindLocal => bind, LoadLocal => local, DropLocal => drop_local, Map => map,
     Record => record, List => list, Some => some, None => none,
@@ -273,6 +278,7 @@ fn resolve(bytes: &[u8]) -> Result<Vec<(Step, &'static str)>, String> {
         if matches!(op, Opcode::Jump | Opcode::JumpIfFalse | Opcode::Map) {
             jumps.push(steps.len());
         }
+        let operand = if op == Opcode::Ne { 1 } else { operand };
         steps.push((Step { run, pc, operand }, name));
     }
     for index in jumps {

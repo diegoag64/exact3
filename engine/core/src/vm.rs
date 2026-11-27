@@ -6,7 +6,7 @@ use crate::CoreFault;
 use alloc::vec::Vec;
 pub use dispatch::{arithmetic_opcode_table, text_opcode_table, VmFrame};
 use dispatch::{opcode_operand, Operand};
-pub use layout::{compile_layout_plan, LayoutDescriptor};
+pub use layout::{compile_layout_plan, compile_text_layout, LayoutDescriptor};
 pub use loader::PlanLoader;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

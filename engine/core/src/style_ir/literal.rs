@@ -1,14 +1,13 @@
-pub(crate) enum Value<'a> {
+//! Compiles a literal operand to the exact fixed-point representation of its style row.
+pub enum Literal<'a> {
     Number(f64),
     Str(&'a str),
 }
-use exact_core::style_ir::{
-    Align, Direction, Display, FlexDirection, StylePropId as P, StyleValue as V,
-};
+use super::{Align, Direction, Display, FlexDirection, StylePropId as P, StyleValue as V};
 
 fn fixed(n: f64, scale: f64) -> Option<i32> {
     let v = n * scale;
-    (v.fract() == 0. && v >= 0. && v <= i32::MAX as f64).then_some(v as i32)
+    (v == f64::from(v as i32) && v >= 0. && v <= i32::MAX as f64).then_some(v as i32)
 }
 
 fn basis_points(s: &str) -> Option<i32> {
@@ -42,20 +41,21 @@ fn basis_points(s: &str) -> Option<i32> {
     base.checked_mul(scale)
 }
 
-pub(crate) fn value(property: P, value: Value<'_>) -> Option<V> {
+pub fn value(property: P, value: Literal<'_>) -> Option<V> {
     match (property, value) {
         (
             P::WIDTH | P::HEIGHT | P::FONT_SIZE | P::PADDING | P::GAP | P::BORDER,
-            Value::Number(n),
+            Literal::Number(n),
         ) => fixed(n, 64.).map(V::Length),
-        (P::WIDTH | P::HEIGHT, Value::Str("auto")) => Some(V::Auto),
-        (P::WIDTH | P::HEIGHT, Value::Str(s)) if s.ends_with('%') => {
+        (P::WIDTH | P::HEIGHT, Literal::Str("auto")) => Some(V::Auto),
+        (P::WIDTH | P::HEIGHT, Literal::Str(s)) if s.ends_with('%') => {
             basis_points(s.strip_suffix('%')?).map(V::Percent)
         }
-        (P::WIDTH | P::HEIGHT | P::FONT_SIZE | P::PADDING | P::GAP | P::BORDER, Value::Str(s)) => {
-            fixed(s.strip_suffix("px")?.parse().ok()?, 64.).map(V::Length)
-        }
-        (P::COLOR, Value::Str(s)) => {
+        (
+            P::WIDTH | P::HEIGHT | P::FONT_SIZE | P::PADDING | P::GAP | P::BORDER,
+            Literal::Str(s),
+        ) => fixed(s.strip_suffix("px")?.parse().ok()?, 64.).map(V::Length),
+        (P::COLOR, Literal::Str(s)) => {
             let hex = s.strip_prefix('#')?;
             if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return None;
@@ -67,23 +67,23 @@ pub(crate) fn value(property: P, value: Value<'_>) -> Option<V> {
                 _ => None,
             }
         }
-        (P::DISPLAY, Value::Str(s)) => Some(V::Display(match s {
+        (P::DISPLAY, Literal::Str(s)) => Some(V::Display(match s {
             "block" => Display::Block,
             "flex" => Display::Flex,
             "none" => Display::None,
             _ => return None,
         })),
-        (P::FLEX_DIRECTION, Value::Str(s)) => Some(V::FlexDirection(match s {
+        (P::FLEX_DIRECTION, Literal::Str(s)) => Some(V::FlexDirection(match s {
             "row" => FlexDirection::Row,
             "column" => FlexDirection::Column,
             _ => return None,
         })),
-        (P::DIRECTION, Value::Str(s)) => Some(V::Direction(match s {
+        (P::DIRECTION, Literal::Str(s)) => Some(V::Direction(match s {
             "ltr" => Direction::Ltr,
             "rtl" => Direction::Rtl,
             _ => return None,
         })),
-        (P::ALIGN, Value::Str(s)) => Some(V::Align(match s {
+        (P::ALIGN, Literal::Str(s)) => Some(V::Align(match s {
             "start" | "flex-start" => Align::Start,
             "end" | "flex-end" => Align::End,
             "center" => Align::Center,

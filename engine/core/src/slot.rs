@@ -16,6 +16,14 @@ pub struct SlotId {
 }
 
 impl SlotId {
+    /// A statically mounted site's first incarnation.
+    pub const fn initial(slot: u32) -> Self {
+        Self {
+            slot,
+            generation: 0,
+        }
+    }
+
     pub(crate) fn bits(self) -> u64 {
         u64::from(self.generation) << 32 | u64::from(self.slot)
     }

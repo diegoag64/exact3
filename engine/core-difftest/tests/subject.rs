@@ -33,6 +33,25 @@ component App
 #[path = "fixtures/corpus.rs"]
 mod corpus;
 
+#[allow(dead_code)]
+pub fn oracle_programs() -> (tempfile::TempDir, Vec<(String, Case)>) {
+    let project = tempfile::tempdir().unwrap();
+    corpus::install(project.path());
+    let mut cases: Vec<_> = programs(project.path())
+        .into_iter()
+        .map(|(f, s)| (f, s.case))
+        .collect();
+    for (name, source, _) in TURNS {
+        let mut case = fixture(name, source);
+        case.events = vec![diff::script::Event::Type(
+            if name.contains("row") { "row" } else { "seg" }.into(),
+            String::new(),
+        )];
+        cases.push(("turns".into(), case));
+    }
+    (project, cases)
+}
+
 fn programs(root: &Path) -> Vec<(String, Scripted)> {
     let mut programs = corpus::cases(root);
     programs.extend((0..32).map(|seed| {
@@ -71,12 +90,63 @@ fn programs(root: &Path) -> Vec<(String, Scripted)> {
             include_str!("../../core-plan/tests/fixtures/each.contract"),
         ),
         (
+            "nested",
+            include_str!("../../core-plan/tests/fixtures/nested.contract"),
+        ),
+        (
             "when",
             include_str!("../../core-plan/tests/fixtures/when.contract"),
         ),
     ] {
         programs.push(("regions".into(), scripted(fixture(name, source))));
     }
+    let mut change = fixture(
+        "text-input",
+        r#"component App
+  state label = "old"
+  action edit(value: string)
+    label = value
+  view
+    text label input=edit testId="label"
+"#,
+    );
+    change.events = vec![
+        diff::script::Event::Type("label".into(), "new".into()),
+        diff::script::Event::Tap("missing".into()),
+    ];
+    programs.push(("events".into(), scripted(change)));
+    let mut arguments = fixture(
+        "bound-argument-trap",
+        include_str!("../../core-plan/tests/fixtures/bound-input.contract"),
+    );
+    arguments.events = vec![diff::script::Event::Type("go".into(), "!".into()); 2];
+    programs.push(("events".into(), scripted(arguments)));
+    let mut different = fixture(
+        "not-equal",
+        r#"component App
+  state label = "before"
+  action edit(value: string)
+    label = value
+  view
+    text (label != "after" ? "different" : "same") input=edit testId="label"
+"#,
+    );
+    different
+        .events
+        .push(diff::script::Event::Type("label".into(), "after".into()));
+    programs.push(("expression".into(), scripted(different)));
+    let mut owner = fixture(
+        "row-owner",
+        include_str!("../../core-plan/tests/fixtures/owner/app.contract"),
+    );
+    owner.path = Some(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../core-plan/tests/fixtures/owner/app.contract"),
+    );
+    owner.events = ["a", "reverse", "remove", "reverse"]
+        .map(|site| diff::script::Event::Type(site.into(), "A!".into()))
+        .to_vec();
+    programs.push(("regions".into(), scripted(owner)));
     programs.extend(roster().into_iter().map(|(f, c)| (f, scripted(c))));
     for seed in 0..32 {
         let mut rng = diff::rng::Rng::new(seed);
@@ -204,7 +274,7 @@ const PRELUDE: &str = "import Contract.Observe\nimport Contract.OracleText\nopen
      \x20 let mut acc := Observe.lines p \"boot\" c out 0 ++ coreTexts c.view\n\
      \x20 let mut c := c\n\
      \x20 for a in actions do\n\
-     \x20   let (d, r) := runAction p o c a [] []\n\
+     \x20   let (d, r) := runAction p o c a [.str \"\"] []\n\
      \x20   acc := acc ++ Observe.lines p \"action\" d r c.commands.length ++ coreTexts d.view\n\
      \x20   c := d\n\
      \x20 return acc\n\n";
@@ -214,12 +284,12 @@ const PRELUDE: &str = "import Contract.Observe\nimport Contract.OracleText\nopen
 const TURNS: [(&str, &str, &[&str]); 2] = [
     (
         "refused-text-binding-turn",
-        "routes nav\n  tab home \"/\"\n\ncomponent App\n  state label = \"ok\"\n  action clear\n    label = \"\"\n  view\n    text encodeRouteSegment(label) testId=\"seg\"\n",
+        "routes nav\n  tab home \"/\"\n\ncomponent App\n  state label = \"ok\"\n  action clear(v:string)\n    label = \"\"\n  view\n    text encodeRouteSegment(label) input=clear testId=\"seg\"\n",
         &["clear"],
     ),
     (
         "refused-row-binding-turn",
-        "routes nav\n  tab home \"/\"\n\ncomponent App\n  state rows = [\"a\"]\n  action blank\n    rows = [\"a\", \"\"]\n  view\n    view\n      for item in rows key=item\n        text encodeRouteSegment(item) testId=\"row\"\n",
+        "routes nav\n  tab home \"/\"\n\ncomponent App\n  state rows = [\"a\"]\n  action blank(v:string)\n    rows = [\"a\", \"\"]\n  view\n    view\n      for item in rows key=item\n        text encodeRouteSegment(item) input=blank testId=\"row\"\n",
         &["blank"],
     ),
 ];
@@ -457,7 +527,17 @@ fn seeded_observation() {
     let moved = [
         ("text", judge(hello.0, hello.1, wrong_text)),
         ("effect", judge(hello.0, hello.1, effect)),
-        ("tap", judge(tap.0, tap.1, none)),
+        (
+            "tap",
+            judge(
+                tap.0,
+                tap.1,
+                Seed {
+                    skip_delivery: true,
+                    ..none
+                },
+            ),
+        ),
         ("boot", judge(refusing.0, refusing.1, boot)),
         ("hello boot", judge(hello.0, hello.1, boot)),
     ];

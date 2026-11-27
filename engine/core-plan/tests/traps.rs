@@ -206,3 +206,28 @@ fn formatted_ties_and_time_match_the_runner_and_casing_is_refused() {
         .unwrap();
     }
 }
+
+#[test]
+fn numeric_addition_uses_the_runner_value_and_operand_traps() {
+    let p = plan();
+    for (a, b) in [(0.5, 2.), (-0., -0.), (f64::MAX, f64::MAX)] {
+        let v = compare(&p, &[], &[], |body| {
+            body.number(a).number(b).simple(Opcode::Add);
+        })
+        .unwrap();
+        assert_eq!(v.as_number().unwrap().to_bits(), (a + b).to_bits());
+    }
+    for (operands, expected) in [
+        (1, "StackUnderflow { pc: 1 }"),
+        (2, "TypeMismatch { pc: 2, op: Add }"),
+    ] {
+        let failure = compare(&p, &[], &[], |body| {
+            for _ in 0..operands {
+                body.simple(Opcode::Unit);
+            }
+            body.simple(Opcode::Add);
+        })
+        .unwrap_err();
+        assert_eq!(failure, expected);
+    }
+}

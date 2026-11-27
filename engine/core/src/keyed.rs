@@ -1,6 +1,10 @@
 //! Typed source receipts. One first-write journal entry retains the directory
 //! roots for source rows, the hash index and order blocks until settlement.
 mod children;
+pub mod instances;
+mod replace;
+pub mod schedule;
+pub mod text;
 use crate::{
     codec::{KeyedIndex, TypeDesc, WireKind},
     directory::Directory,
@@ -74,20 +78,32 @@ type RowText = fn(&str, i64, u32) -> Result<String, CoreFault>;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RowBinding {
-    text_field: usize,
+    text_field: u32,
+    named_text: bool,
     render_with_position: Option<RowText>,
 }
 impl RowBinding {
+    // A schema's unique u16 field ids bound its width. Preserve an invalid
+    // constructor argument as an out-of-range index for admission to refuse.
+    const fn field_index(index: usize) -> u32 {
+        if index > u16::MAX as usize {
+            u32::MAX
+        } else {
+            index as u32
+        }
+    }
     pub const fn text(text_field: usize) -> Self {
         Self {
-            text_field,
+            text_field: Self::field_index(text_field),
+            named_text: false,
             render_with_position: None,
         }
     }
 
     pub const fn positioned(text_field: usize, render: RowText) -> Self {
         Self {
-            text_field,
+            text_field: Self::field_index(text_field),
+            named_text: false,
             render_with_position: Some(render),
         }
     }
@@ -129,7 +145,7 @@ impl KeyedCollection {
             || schema
                 .desc
                 .fields
-                .get(binding.text_field)
+                .get(binding.text_field as usize)
                 .is_none_or(|f| f.wire_kind != WireKind::Utf8)
         {
             return Err(CoreFault::InvalidPlan);
@@ -263,7 +279,7 @@ impl KeyedCollection {
         Ok(())
     }
     fn label(&self, fields: &[Scalar], position: u32, count: i64) -> Result<String, CoreFault> {
-        let Scalar::Utf8(title) = &fields[self.binding.text_field] else {
+        let Scalar::Utf8(title) = &fields[self.binding.text_field as usize] else {
             return Err(CoreFault::TypeMismatch);
         };
         match self.binding.render_with_position {
@@ -413,6 +429,7 @@ impl Turn<'_> {
             match edit {
                 KeyedEdit::Insert { at, fields } => {
                     let text = c.label(&fields, at, 0)?;
+                    let named = c.binding.named_text;
                     let anchor = c.order.select_logical(at).ok();
                     let id = self.layout_node(
                         &text,
@@ -421,6 +438,9 @@ impl Turn<'_> {
                         Constraints::default(),
                         StyleSite::default(),
                     )?;
+                    if named {
+                        self.stage_row_name(id, &fields)?;
+                    }
                     self.session.place_child(p, id, anchor.unwrap_or(p), None)?;
                     let c = self.session.keyed.edit(p);
                     c.add_key(&fields[c.schema.key_field])?;
@@ -444,10 +464,16 @@ impl Turn<'_> {
                     if row.fields.as_ref() == fields {
                         continue;
                     }
-                    if row.fields[c.binding.text_field] != fields[c.binding.text_field] {
+                    let renamed = c.binding.named_text && row.fields[2..] != fields[2..];
+                    if row.fields[c.binding.text_field as usize]
+                        != fields[c.binding.text_field as usize]
+                    {
                         let pos = row.position;
                         let text = c.label(&fields, pos, row.local_count)?;
                         self.set_text(id, &text)?;
+                    }
+                    if renamed {
+                        self.stage_row_name(id, &fields)?;
                     }
                     let c = self.session.keyed.edit(p);
                     c.rows.get_mut(id.bits()).unwrap().fields = fields.into();

@@ -4,7 +4,6 @@ pub(crate) struct Instruction {
     pub op: Opcode,
     pub operand: u64,
     pub string: Option<StrId>,
-    pub number: Option<f64>,
     pub function: Option<Stdlib>,
 }
 #[derive(Default)]
@@ -27,7 +26,6 @@ impl Scan {
                     .iter()
                     .position(|o| matches!(o, exact_plan::Operand::Str))
                     .map(|at| StrId(args[at] as u32)),
-                number: (op == Opcode::Number).then(|| f64::from_bits(args[0])),
                 function: (op == Opcode::Call).then(|| Stdlib::from_wire(args[0] as u8).unwrap()),
             };
             #[cfg(test)]
@@ -53,28 +51,32 @@ pub(crate) enum ExpressionError {
 
 impl Scan {
     pub fn literal(&mut self, bytes: &[u8]) -> Result<Value, ExpressionError> {
-        let mut value = None;
-        let mut returned = false;
-        let mut error = None;
-        self.walk(bytes, |i| match i.op {
-            Opcode::Str | Opcode::Number if value.is_none() && !returned => {
-                value = i
-                    .string
-                    .map(Value::Str)
-                    .or_else(|| i.number.map(Value::Number));
-            }
-            Opcode::Return if value.is_some() && !returned => returned = true,
-            Opcode::Str | Opcode::Number | Opcode::Return => {
-                error.get_or_insert(ExpressionError::Shape);
-            }
-            other => {
-                error = Some(ExpressionError::Opcode(other));
+        let (mut count, mut value, mut returned) = (0, None, false);
+        let mut error = ExpressionError::Shape;
+        self.walk(bytes, |i| {
+            count += 1;
+            returned = i.op == Opcode::Return;
+            match i.op {
+                Opcode::Str => value = i.string.map(Value::Str),
+                Opcode::Number => value = Some(Value::Number(f64::from_bits(i.operand))),
+                Opcode::Return => {}
+                op => error = ExpressionError::Opcode(op),
             }
         });
-        match (error, returned, value) {
-            (Some(error), _, _) => Err(error),
-            (None, true, Some(value)) => Ok(value),
-            _ => Err(ExpressionError::Shape),
-        }
+        value.filter(|_| count == 2 && returned).ok_or(error)
     }
+}
+
+/// Rank settled roots once. A successor only enters the queue after every
+/// referenced derive has had a chance to propagate its changed value.
+pub(super) fn derive_order(p: &exact_plan::Plan) -> Result<Vec<usize>, &'static str> {
+    let mut order = exact_core::demand::bindings::DependencyOrder::new(p.derives.len());
+    for (i, row) in p.derives.iter().enumerate() {
+        Scan::default().walk(p.code(row.body), |s| {
+            if s.op == Opcode::LoadDerive {
+                order.reads(i, s.operand as usize);
+            }
+        });
+    }
+    order.finish().ok_or("derives.cycle")
 }

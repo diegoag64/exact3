@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub struct Mirror {
     nodes: BTreeMap<u32, (u32, String)>,
+    ids: BTreeMap<u32, String>,
     root: Vec<u32>,
     children: BTreeMap<u32, Vec<u32>>,
 }
@@ -39,7 +40,8 @@ impl Mirror {
     pub fn apply(&mut self, bytes: &[u8]) -> Result<(), String> {
         let mut r = Bytes(bytes);
         while !r.0.is_empty() {
-            let tag = r.take(1)?[0];
+            let raw = r.take(1)?[0];
+            let tag = raw & 0x7f;
             if tag == 9 {
                 let parent = r.u32()?;
                 let _generation = r.u32()?;
@@ -82,6 +84,28 @@ impl Mirror {
                     Some(text)
                 }
             };
+            self.ids.remove(&slot);
+            if raw & 0x80 != 0 {
+                let mask = u16::from_le_bytes(r.take(2)?.try_into().unwrap());
+                if mask & !0xfff != 0 {
+                    return Err(format!("unknown property mask {mask}"));
+                }
+                for bit in 0..12 {
+                    if mask & (1 << bit) == 0 {
+                        continue;
+                    }
+                    if bit < 2 {
+                        r.u32()?;
+                    } else {
+                        let length = r.index()?;
+                        let value = std::str::from_utf8(r.take(length)?)
+                            .map_err(|_| format!("invalid property on {slot}"))?;
+                        if bit == 2 {
+                            self.ids.insert(slot, value.to_owned());
+                        }
+                    }
+                }
+            }
             let index = if splice { Some(r.index()?) } else { None };
             match (kind, text) {
                 (Kind::Created, Some(text)) => {
@@ -115,6 +139,9 @@ impl Mirror {
         Ok(())
     }
 
+    pub fn test_id(&self, id: exact_core::SlotId) -> Option<&str> {
+        self.ids.get(&id.slot).map(String::as_str)
+    }
     /// Every node in preorder with its identity and text.
     pub fn preorder(&self) -> Result<Vec<(exact_core::SlotId, &str)>, String> {
         let mut out = Vec::new();

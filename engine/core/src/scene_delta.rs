@@ -48,10 +48,16 @@ impl fmt::Debug for Text {
     }
 }
 
+#[path = "scene_delta_properties.rs"]
+mod properties;
+pub use properties::{DisplayFields, Field, Operand, Properties, StringProperty};
+pub(crate) use properties::{PropertyStorage, PropertyWrite};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextNode {
     pub id: SlotId,
     pub text: Text,
+    pub properties: Properties,
     pub layout: Option<crate::layout_seam::LayoutOutput>,
 }
 
@@ -317,6 +323,54 @@ impl ReaderProjection {
     pub fn get(&self, id: SlotId) -> Option<TextNode> {
         self.nodes.get(id.slot).filter(|n| n.id == id)
     }
+    pub fn texts(
+        &self,
+        root: Option<SlotId>,
+        mut include: impl FnMut(SlotId) -> bool,
+    ) -> Result<Vec<String>, CoreFault> {
+        let mut text = Vec::new();
+        for mounted in self.preorder(root.as_slice()) {
+            let (row, _) = mounted?;
+            if include(row.id) {
+                text.push(row.text.try_string()?);
+            }
+        }
+        Ok(text)
+    }
+    pub fn ancestor(
+        &self,
+        mut id: SlotId,
+        mut accepts: impl FnMut(SlotId) -> bool,
+    ) -> Option<SlotId> {
+        loop {
+            if accepts(id) {
+                return Some(id);
+            }
+            id = self.get(id)?.layout?.parent?;
+        }
+    }
+    /// Read each mounted node once, in displayed preorder.
+    pub fn preorder(
+        &self,
+        roots: &[SlotId],
+    ) -> impl Iterator<Item = Result<(TextNode, Vec<SlotId>), CoreFault>> + '_ {
+        let mut pending: Vec<_> = roots.iter().rev().copied().collect();
+        core::iter::from_fn(move || {
+            let id = pending.pop()?;
+            Some((|| {
+                let row = self.get(id).ok_or(CoreFault::StaleSlot)?;
+                let order = self.child_order(id);
+                let children = (0..order.len())
+                    .map(|i| order.get(i).ok_or(CoreFault::StaleBase))
+                    .collect::<Result<Vec<_>, _>>()?;
+                pending.extend(children.iter().rev().copied());
+                Ok((row, children))
+            })())
+        })
+    }
+    pub fn current(&self, slot: u32) -> Option<SlotId> {
+        self.nodes.get(slot).map(|n| n.id)
+    }
     pub fn node_at(&self, index: u32) -> Option<TextNode> {
         self.nodes.select(index)
     }
@@ -350,8 +404,12 @@ impl NodeEdit {
     // Tag, slot and generation, optional length-prefixed UTF-8 and optional root splice index.
     fn encoded_len(&self) -> usize {
         match self {
-            Self::Created(n) => 17 + n.text.len() + n.layout.map_or(0, |_| 38),
-            Self::Updated(n) => 13 + n.text.len() + n.layout.map_or(0, |_| 38),
+            Self::Created(n) => {
+                17 + n.text.len() + n.properties.bytes() + n.layout.map_or(0, |_| 38)
+            }
+            Self::Updated(n) => {
+                13 + n.text.len() + n.properties.bytes() + n.layout.map_or(0, |_| 38)
+            }
             Self::Removed(_) => 13,
         }
     }
@@ -524,22 +582,29 @@ impl SceneDelta {
         bytes.try_reserve_exact(self.pending.bytes)?;
         for (edit, splice) in self.records() {
             let id = edit.id();
-            bytes.push(match edit {
-                NodeEdit::Created(ref n) if splice.is_none() => {
-                    if n.layout.is_some() {
-                        7
-                    } else {
-                        6
-                    }
-                }
-                NodeEdit::Removed(_) if splice.is_none() => 8,
-                NodeEdit::Updated(_) if splice.is_some() => 10,
-                NodeEdit::Created(ref n) if n.layout.is_some() => 4,
-                NodeEdit::Updated(ref n) if n.layout.is_some() => 5,
-                NodeEdit::Created(_) => 1,
-                NodeEdit::Updated(_) => 2,
-                NodeEdit::Removed(_) => 3,
-            });
+            let fields = match &edit {
+                NodeEdit::Created(n) | NodeEdit::Updated(n) if n.properties.present() => 0x80,
+                _ => 0,
+            };
+            bytes.push(
+                fields
+                    | match edit {
+                        NodeEdit::Created(ref n) if splice.is_none() => {
+                            if n.layout.is_some() {
+                                7
+                            } else {
+                                6
+                            }
+                        }
+                        NodeEdit::Removed(_) if splice.is_none() => 8,
+                        NodeEdit::Updated(_) if splice.is_some() => 10,
+                        NodeEdit::Created(ref n) if n.layout.is_some() => 4,
+                        NodeEdit::Updated(ref n) if n.layout.is_some() => 5,
+                        NodeEdit::Created(_) => 1,
+                        NodeEdit::Updated(_) => 2,
+                        NodeEdit::Removed(_) => 3,
+                    },
+            );
             bytes.extend_from_slice(&id.slot.to_le_bytes());
             bytes.extend_from_slice(&id.generation.to_le_bytes());
             if let NodeEdit::Created(n) | NodeEdit::Updated(n) = edit {
@@ -569,6 +634,7 @@ impl SceneDelta {
                     bytes.extend_from_slice(&layout.color.to_le_bytes());
                     bytes.extend_from_slice(&[layout.direction as u8, layout.display as u8]);
                 }
+                n.properties.encode(&mut bytes);
             }
             if let Some(s) = splice {
                 bytes.extend_from_slice(&s.index.to_le_bytes());
@@ -669,5 +735,49 @@ impl Scene {
         }
         self.acked = self.flight.take().ok_or(CoreFault::StaleBase)?;
         Ok(())
+    }
+}
+
+impl crate::CoreSession {
+    /// Whether the next delta can be taken without waiting for a receipt.
+    pub fn has_revision(&self) -> bool {
+        self.scene.flight.is_none() && self.scene.pending.any()
+    }
+
+    /// The nodes the pending delta updates in place, each read once, or `None` when it
+    /// creates, removes or moves a node, which only a walk of the head can publish.
+    pub fn pending_updates(&self) -> Option<alloc::vec::Vec<TextNode>> {
+        let pending = &self.scene.pending;
+        if pending.children.as_ref().is_some_and(|t| t.len() != 0) {
+            return None;
+        }
+        let mut updates = alloc::vec::Vec::new();
+        for i in 0..pending.edits.len() {
+            match pending.edits.select(i)? {
+                EditRecord {
+                    edit: NodeEdit::Updated(node),
+                    promoted: false,
+                    ..
+                } => updates.push(node),
+                _ => return None,
+            }
+        }
+        Some(updates)
+    }
+    /// Abandon an external publisher's frozen epoch and reserve the current head for
+    /// a whole publication. The acknowledged reader and slot quarantine stay held.
+    /// Use this only when the host will receive the whole head, bypassing the delta.
+    pub fn republish_whole(&mut self, refused: u64) -> Result<u64, CoreFault> {
+        self.freeze_reader(Some(refused))
+    }
+    /// Freeze the reader for an external scene, including a visit-only publication.
+    pub fn freeze_reader(&mut self, previous: Option<u64>) -> Result<u64, CoreFault> {
+        let scene = &mut self.scene;
+        if scene.flight.as_ref().map(|r| r.epoch) != previous {
+            return Err(CoreFault::StaleBase);
+        }
+        scene.flight = Some(scene.reader.clone());
+        scene.pending = scene.pending.empty_like();
+        Ok(scene.reader.epoch)
     }
 }
