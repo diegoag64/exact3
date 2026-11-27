@@ -121,7 +121,7 @@ impl Prepared {
             _ if voice => u64::MAX,
             Prepared::Samples { frames, ratio, .. } => {
                 let frames = (*frames as u128) << 32;
-                let length = frames.div_ceil(step(pitch, *ratio).max(1) as u128);
+                let length = crate::command::div_ceil_u64(frames, step(pitch, *ratio).max(1));
                 length.min(u64::MAX as u128) as u64
             }
             Prepared::Tone { shape, .. } | Prepared::Noise { shape } => shape.length,

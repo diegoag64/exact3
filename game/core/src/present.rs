@@ -851,10 +851,42 @@ impl Present<'_> {
     ) {
         let _unwind = Recording(w.recorder.expect("present has a recorder"));
         let group = self.group(at, C::ID);
+        let targets = self.run_targets(w, group, always, &mut |targets| {
+            targets.extend(w.world.store.query::<&C>().iter().map(|(e, _)| e.index));
+        });
+        let pages = w.world.store.pages::<C>();
+        let found = std::cell::Cell::new(None);
+        self.run_scopes(
+            w,
+            group,
+            always,
+            targets,
+            &mut |index| {
+                found.set(pages.get(index));
+                found.get().is_some()
+            },
+            &mut |entity, out| {
+                if let Some(value) = found.get() {
+                    scope(entity, value, out);
+                }
+            },
+        );
+    }
+
+    /// The entities whose scopes of `group` run: every member and every scope
+    /// when the group runs whole (`members` lists the members), else those the
+    /// changes select.
+    fn run_targets(
+        &mut self,
+        w: &Read,
+        group: usize,
+        always: bool,
+        members: &mut dyn FnMut(&mut Vec<u32>),
+    ) -> Vec<u32> {
         let targets = if always || self.all || !self.scopes.groups[group].initialized {
             let mut targets = std::mem::take(&mut self.scopes.targets);
             targets.clear();
-            targets.extend(w.world.store.query::<&C>().iter().map(|(e, _)| e.index));
+            members(&mut targets);
             let g = &self.scopes.groups[group];
             for page in &g.scopes.pages {
                 self.scopes.count(|c| c.full_slots += 512);
@@ -867,14 +899,29 @@ impl Present<'_> {
             self.targets(w, group)
         };
         self.scopes.groups[group].initialized = true;
-        let pages = w.world.store.pages::<C>();
+        targets
+    }
+
+    /// Runs each target's scope, one body for every component and closure: `find`
+    /// says whether the entity at an index has the component, and `scope` runs
+    /// the closure on the one `find` found last.
+    fn run_scopes(
+        &mut self,
+        w: &Read,
+        group: usize,
+        always: bool,
+        targets: Vec<u32>,
+        find: &mut dyn FnMut(u32) -> bool,
+        scope: &mut dyn FnMut(Entity, &mut Out<'_>),
+    ) {
         for &index in &targets {
-            let found = pages.get(index).zip(w.world.store.at(index));
+            let has = find(index);
+            let found = w.world.store.at(index).filter(|_| has);
             if found.is_none() && self.scopes.groups[group].scope(index).is_none() {
                 continue;
             }
             let stage = self.prepare(group, index, found.is_some());
-            if let Some((value, entity)) = found {
+            if let Some(entity) = found {
                 let recorder = w.recorder.expect("present has a recorder");
                 let looks = self.prejudges().then_some((&*self.looks, self.any_row()));
                 let run = &mut self.scopes.staging[stage];
@@ -884,7 +931,6 @@ impl Present<'_> {
                 let recording = Recording(recorder);
                 scope(
                     entity,
-                    value,
                     &mut Out {
                         global: GlobalOut { run, looks },
                         entity,
@@ -947,8 +993,22 @@ impl Present<'_> {
     /// Runs the world's scope when a recorded read or the settings changed.
     #[track_caller]
     pub fn global(&mut self, scope: impl FnOnce(&mut GlobalOut<'_>)) {
+        let mut scope = Some(scope);
+        self.global_at(Location::caller(), &mut |out| {
+            if let Some(scope) = scope.take() {
+                scope(out);
+            }
+        });
+    }
+
+    /// The world's scope, one body for every game's closure.
+    fn global_at(
+        &mut self,
+        at: &'static Location<'static>,
+        scope: &mut dyn FnMut(&mut GlobalOut<'_>),
+    ) {
         let _unwind = Recording(self.read.recorder.expect("present has a recorder"));
-        let group = self.group(Location::caller(), 0);
+        let group = self.group(at, 0);
         let read = self.read;
         if !self.all && self.scopes.groups[group].world.is_some() {
             let targets = self.targets(&read, group);

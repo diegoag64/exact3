@@ -82,7 +82,9 @@ pub fn paths() -> Vec<&'static str> {
 
 /// The groups, in the order they are written: `start`, then each crop's.
 pub fn groups() -> Vec<String> {
-    let crops = IDS.iter().map(|id| format!("crop-{id}"));
+    let crops = IDS
+        .iter()
+        .map(|id| exact_game_core::data::text(&["crop-", id]));
     // A page built with the seed `crop-late` never asks for its carrots' models.
     #[cfg(plant_life_seed_crop_late)]
     let crops = crops.filter(|g| g != "crop-carrot");

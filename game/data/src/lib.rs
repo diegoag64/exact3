@@ -94,6 +94,46 @@ pub const fn shown(name: &'static str) -> &'static str {
     }
 }
 
+/// `n` in decimal, as `n.to_string()` writes it. Text a delivery builds from
+/// numbers (a shader's names, a hash for its host) uses this, so the delivery
+/// links no formatting machinery for it.
+pub fn decimal(mut n: u64) -> String {
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            return ascii(&digits[at..]);
+        }
+    }
+}
+
+/// `n` as sixteen lowercase hexadecimal digits, as `format!("{n:016x}")` writes it.
+pub fn hex16(n: u64) -> String {
+    let mut digits = [0u8; 16];
+    for (i, digit) in digits.iter_mut().enumerate() {
+        *digit = b"0123456789abcdef"[(n >> (60 - 4 * i)) as usize & 15];
+    }
+    ascii(&digits)
+}
+
+/// The parts one after another, as `parts.concat()` gives them, from one body
+/// every crate's text shares.
+pub fn text(parts: &[&str]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        out.push_str(part);
+    }
+    out
+}
+
+/// Digits as text: they are ASCII, so every byte is a character.
+fn ascii(digits: &[u8]) -> String {
+    String::from(core::str::from_utf8(digits).unwrap_or_default())
+}
+
 /// The canonical bytes of one value.
 pub fn encode<T: Data>(value: &T) -> Vec<u8> {
     let mut w = Writer::new();

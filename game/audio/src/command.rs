@@ -110,7 +110,34 @@ pub struct Batch {
 /// and `rate` frames a second: rounded down, so a tick's length depends on the tick
 /// and the two rates alone.
 pub(crate) fn first_sample(tick: u128, rate: u32, hz: u32) -> u128 {
-    tick * rate as u128 / hz as u128
+    div_u32(tick * rate as u128, hz)
+}
+
+/// `n / d`, as `u128` division gives it, by three 64-bit divisions, each of a
+/// remainder under `d` and 32 more bits: the mixer's divisors here are 32 bits,
+/// and the module links no 128-bit division routine.
+pub(crate) fn div_u32(n: u128, d: u32) -> u128 {
+    let d = u64::from(d);
+    let (high, low) = ((n >> 64) as u64, n as u64);
+    let middle = ((high % d) << 32) | (low >> 32);
+    let last = ((middle % d) << 32) | (low & 0xffff_ffff);
+    (u128::from(high / d) << 64) | u128::from(((middle / d) << 32) | (last / d))
+}
+
+/// `n / d` rounded up, as `u128::div_ceil` gives it, a bit at a time: run once as
+/// a voice starts, for a divisor too wide for [`div_u32`].
+pub(crate) fn div_ceil_u64(mut n: u128, d: u64) -> u128 {
+    let (d, mut quotient, mut remainder) = (u128::from(d), 0u128, 0u128);
+    for _ in 0..128 {
+        remainder = (remainder << 1) | (n >> 127);
+        n <<= 1;
+        quotient <<= 1;
+        if remainder >= d {
+            remainder -= d;
+            quotient |= 1;
+        }
+    }
+    quotient + u128::from(remainder != 0)
 }
 
 /// A tick's length in samples.
@@ -488,5 +515,97 @@ impl VoiceKey {
                 VoiceKey::Instance(hash.finish())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{div_ceil_u64, div_u32};
+
+    /// Numerators at every width and divisors at the edges of their widths.
+    fn cases() -> Vec<(u128, u64)> {
+        let mut n = vec![0, 1, 2, u128::MAX, u128::MAX - 1, 1 << 64, (1 << 64) - 1];
+        n.extend((0..128).map(|bit| 1u128 << bit));
+        n.extend((0..128).map(|bit| (1u128 << bit) - 1));
+        let mut x = 0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c834u128;
+        for _ in 0..512 {
+            x = x
+                .wrapping_mul(0x2360_ed05_1fc6_5da4_4385_df64_9fcc_f645)
+                .wrapping_add(1);
+            n.extend([x, x >> 32, x >> 64, x >> 96]);
+        }
+        let mut d = vec![
+            1,
+            2,
+            3,
+            10,
+            44_100,
+            48_000,
+            60,
+            1 << 31,
+            u32::MAX as u64 - 1,
+        ];
+        d.extend([
+            u32::MAX as u64,
+            1 << 32,
+            (1 << 32) + 1,
+            u64::MAX - 1,
+            u64::MAX,
+        ]);
+        d.extend(n.iter().map(|&n| n as u64).filter(|&d| d != 0).take(64));
+        n.iter()
+            .flat_map(|&n| d.iter().map(move |&d| (n, d)))
+            .collect()
+    }
+
+    /// The first case where `ours` gives other than `reference`.
+    fn first_difference(
+        ours: impl Fn(u128, u64) -> Option<u128>,
+        reference: impl Fn(u128, u64) -> Option<u128>,
+    ) -> Option<(u128, u64)> {
+        cases()
+            .into_iter()
+            .find(|&(n, d)| ours(n, d) != reference(n, d))
+    }
+
+    fn narrow(d: u64) -> Option<u32> {
+        u32::try_from(d).ok()
+    }
+
+    #[test]
+    fn div_u32_is_u128_division() {
+        let ours = |n, d| narrow(d).map(|d| div_u32(n, d));
+        let reference = |n: u128, d| narrow(d).map(|d| n / u128::from(d));
+        assert_eq!(first_difference(ours, reference), None);
+    }
+
+    #[test]
+    fn div_ceil_u64_is_u128_division_rounded_up() {
+        let ours = |n, d| Some(div_ceil_u64(n, d));
+        let reference = |n: u128, d| Some(n.div_ceil(u128::from(d)));
+        assert_eq!(first_difference(ours, reference), None);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn seeded_div_u32_without_its_middle_remainder_is_refused() {
+        let dropped = |n: u128, d: u32| {
+            let d = u64::from(d);
+            let (high, low) = ((n >> 64) as u64, n as u64);
+            let middle = low >> 32;
+            let last = ((middle % d) << 32) | (low & 0xffff_ffff);
+            (u128::from(high / d) << 64) | u128::from(((middle / d) << 32) | (last / d))
+        };
+        let ours = |n, d| narrow(d).map(|d| dropped(n, d));
+        let reference = |n: u128, d| narrow(d).map(|d| n / u128::from(d));
+        assert!(first_difference(ours, reference).is_some());
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn seeded_div_ceil_u64_rounding_down_is_refused() {
+        let ours = |n, d| Some(div_ceil_u64(n, d) - u128::from(n % u128::from(d) != 0));
+        let reference = |n: u128, d| Some(n.div_ceil(u128::from(d)));
+        assert!(first_difference(ours, reference).is_some());
     }
 }

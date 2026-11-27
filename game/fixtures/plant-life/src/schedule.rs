@@ -5,7 +5,7 @@
 
 use crate::paged::Queue;
 use crate::Seeded;
-use exact_game_core::data::fnv1a;
+use exact_game_core::data::{decimal, fnv1a};
 use exact_game_core::{Data, Entity, PagedDifference, PagedResource, World};
 
 /// Garden time is the world's tick plus every span the garden was brought forward
@@ -112,8 +112,8 @@ impl PagedResource for Schedule {
         }
         let field = |tag: u32, a: u64, b: u64| PagedDifference {
             field: vec![tag],
-            a: a.to_string(),
-            b: b.to_string(),
+            a: decimal(a),
+            b: decimal(b),
         };
         if self.seq != other.seq {
             return Some(field(1, self.seq, other.seq));

@@ -535,16 +535,19 @@ impl Sim {
     #[track_caller]
     pub(crate) fn whole(&self) {
         let store = self.world.store.poisoned();
-        let cause = match (store, self.poison) {
-            _ if self.world.store.work().fault(Fault::ForgetPoison) => return,
-            (Some((what, component)), _) => format!("{what} `{component}` did not finish"),
-            (None, Some(call)) => format!("a panic unwound out of {call}"),
-            (None, None) => return,
-        };
-        panic!(
-            "the simulation is poisoned: {cause}, so what it holds is part of one state and \
-             part of another. Open its last checkpoint as a new history (`Checkpoint::open`)"
-        );
+        // Each cause is its own sentence, so no text is built before the panic.
+        const POISONED: &str = "so what it holds is part of one state and part of another. \
+             Open its last checkpoint as a new history (`Checkpoint::open`)";
+        match (store, self.poison) {
+            _ if self.world.store.work().fault(Fault::ForgetPoison) => {}
+            (Some((what, component)), _) => panic!(
+                "the simulation is poisoned: {what} `{component}` did not finish, {POISONED}"
+            ),
+            (None, Some(call)) => {
+                panic!("the simulation is poisoned: a panic unwound out of {call}, {POISONED}")
+            }
+            (None, None) => {}
+        }
     }
 
     /// Runs a call that changes what the simulation saves. The simulation is

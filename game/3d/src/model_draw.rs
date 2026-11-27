@@ -1,6 +1,7 @@
 //! Model registration and drawing through the lit producer's existing passes.
 
 use super::*;
+use exact_game_core::data::{self, decimal};
 use exact_game_render_core::Blend;
 
 pub(super) fn register(a: &mut Attached, solids: &mut Solids, r: &mut Registrar<'_>) {
@@ -231,16 +232,25 @@ pub(super) fn text(a: &Attached, text: &mut String) {
     }
     for i in 0..3 {
         if s.layers[i] > 0 {
-            text.push_str(&format!(
-                "@group(1) @binding({}) var model_pic_{i}: texture_2d_array<f32>;\n",
-                i + 2
-            ));
+            text.push_str(&data::text(&[
+                "@group(1) @binding(",
+                &decimal(i as u64 + 2),
+                ") var model_pic_",
+                &decimal(i as u64),
+                ": texture_2d_array<f32>;\n",
+            ]));
         }
     }
     text.push_str("fn model_picture(in: LitOut) -> vec4f {\nlet m = lit_payloads[in.material].v[3];\nlet dx = dpdx(in.uv); let dy = dpdy(in.uv);\n");
     for i in 0..3 {
         if s.layers[i] > 0 {
-            text.push_str(&format!("if (m.x == {}.0) {{ return model_sample(model_pic_{i}, in.uv, u32(m.z), i32(m.y), dx, dy); }}\n", i + 1));
+            text.push_str(&data::text(&[
+                "if (m.x == ",
+                &decimal(i as u64 + 1),
+                ".0) { return model_sample(model_pic_",
+                &decimal(i as u64),
+                ", in.uv, u32(m.z), i32(m.y), dx, dy); }\n",
+            ]));
         }
     }
     text.push_str("return vec4f(1.0);\n}\n");

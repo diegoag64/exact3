@@ -1,6 +1,9 @@
 //! Typed records a host reads from presentation, outside saved simulation state.
 use crate::{data, Data};
-use std::{collections::HashMap, marker::PhantomData, rc::Rc};
+use std::{marker::PhantomData, rc::Rc};
+
+#[cfg(debug_assertions)]
+mod name_work;
 
 /// A declared host record's name and type. Use the same declaration for the
 /// publication and the build's exported shape.
@@ -193,14 +196,14 @@ impl crate::Looks {
             rows.log[from..].iter().map(|(_, value)| value)
         })
     }
-    /// Whether a name remains published, in expected constant lookup work.
+    /// Whether a name remains published, by one lookup among the names.
     pub fn has_publication(&self, name: &str) -> bool {
         self.publication(name).is_some()
     }
     /// The latest value of a name without walking other publications.
     pub fn publication(&self, name: &str) -> Option<&Publish> {
         let rows = self.publication_rows()?;
-        rows.names.get(name).map(|&at| &rows.values[at])
+        rows.names.get(name).map(|at| &rows.values[at])
     }
 }
 pub(crate) fn attach(looks: &mut crate::Looks) {
@@ -252,12 +255,49 @@ enum Pending {
     Remove(&'static str),
 }
 
-/// The publication list's projection. Hash tables are used only for lookup;
+/// Publication names to their places, kept sorted by name for lookup. A name is
+/// a type's declared `&'static str`, so a game has few; a sorted list links no
+/// hash table into a page.
+#[derive(Clone, Default)]
+#[cfg(not(debug_assertions))]
+pub struct Names(Vec<(&'static str, usize)>);
+
+#[derive(Clone, Default)]
+#[cfg(debug_assertions)]
+pub struct Names(Vec<(&'static str, usize)>, name_work::Work);
+
+#[cfg(not(debug_assertions))]
+impl Names {
+    pub fn get(&self, name: &str) -> Option<usize> {
+        self.find(name).ok().map(|i| self.0[i].1)
+    }
+
+    pub fn insert(&mut self, name: &'static str, at: usize) {
+        match self.find(name) {
+            Ok(i) => self.0[i].1 = at,
+            Err(i) => self.0.insert(i, (name, at)),
+        }
+    }
+
+    pub fn remove(&mut self, name: &str) -> Option<usize> {
+        self.find(name).ok().map(|i| self.0.remove(i).1)
+    }
+
+    pub fn reserve(&mut self, additional: usize) {
+        self.0.reserve(additional);
+    }
+
+    fn find(&self, name: &str) -> Result<usize, usize> {
+        self.0.binary_search_by(|(held, _)| (*held).cmp(name))
+    }
+}
+
+/// The publication list's projection. Names are used only for lookup;
 /// iteration follows the declaration vector and the ordered change log.
 #[derive(Clone, Default)]
 struct Rows {
     values: Vec<Publish>,
-    names: HashMap<&'static str, usize>,
+    names: Names,
     log: Vec<(u64, PublicationChange)>,
     pending: Vec<Pending>,
 }
@@ -267,8 +307,8 @@ impl Rows {
             value.born = self
                 .names
                 .get(change.name)
-                .map_or(serial, |&at| self.values[at].born);
-            if let Some(&at) = self.names.get(change.name) {
+                .map_or(serial, |at| self.values[at].born);
+            if let Some(at) = self.names.get(change.name) {
                 self.values[at] = value.clone();
             } else {
                 self.names.insert(change.name, self.values.len());

@@ -94,7 +94,7 @@ export async function installOptimizer(home = optimizerHome(), platform = HOST, 
 }
 async function runOptimizer(path) {
   const child = Bun.spawn([await resolveOptimizer(), path, '-Oz', '--converge', '-g', '--reorder-functions-by-name',
-    '--one-caller-inline-max-function-size=0', '--enable-bulk-memory', '--enable-sign-ext',
+    '--one-caller-inline-max-function-size=16', '--enable-bulk-memory', '--enable-sign-ext',
     '--enable-nontrapping-float-to-int', '-o', '-'], { stdout: 'pipe', stderr: 'pipe', env: optimizerEnv() });
   const [bytes, error] = await Promise.all([new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text()]);
   assert.equal(await child.exited, 0, `delivery optimization failed: ${error.trim()}; fix: use valid Wasm with the pinned optimizer`);

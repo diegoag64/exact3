@@ -7,7 +7,7 @@
 
 #![forbid(unsafe_code)]
 
-use exact_game_core::data::{Data, KeyMap};
+use exact_game_core::data::{self, Data, KeyMap};
 use exact_game_core::{components, Component, Look, Owner, Tick, ViewTick};
 use exact_game_derive::Data;
 use exact_game_render_core::{
@@ -395,11 +395,11 @@ fn encoded<E: Effect>(snippet: &ShaderSnippet, before: &E, now: &E) -> Vec<u8> {
 impl Entry {
     fn register(&mut self, r: &mut Registrar<'_>, number: usize, source: &mut String, seed: bool) {
         (self.look)(r);
-        let function = format!("post_{number}_effect");
+        let function = numbered("post_", number, "_effect");
         source.push_str(&match seed {
             #[cfg(debug_assertions)]
-            true => self.snippet.assemble_seeded(format!("post_{number}")),
-            _ => self.snippet.assemble(format!("post_{number}")),
+            true => self.snippet.assemble_seeded(numbered("post_", number, "")),
+            _ => self.snippet.assemble(numbered("post_", number, "")),
         });
         source.push_str(&shader_stage::<true>(number, &function));
         self.pipelines = Some(effect_pipelines::<true>(r, number));
@@ -421,7 +421,7 @@ fn effect_pipelines<const DEPTH: bool>(r: &mut Registrar<'_>, number: usize) -> 
     // Each source has an encoded target followed by a linear target.
     std::array::from_fn(|n| {
         let pipeline = Pipeline::new(Role::Color, "post_vertex", &[VertexFormat::Float32])
-            .fragment(format!("post_fragment_{number}"))
+            .fragment(numbered("post_fragment_", number, ""))
             .depth_write(false)
             .samples(0, SOURCES[n / 2], Sampled::Color);
         let pipeline = if DEPTH {
@@ -450,24 +450,34 @@ fn shader_stage<const DEPTH: bool>(number: usize, function: &str) -> String {
     } else {
         "let centre = 0.0; let left = 0.0; let right = 0.0; let edge = 0.0;"
     };
-    format!(
-        r#"
-@fragment fn post_fragment_{number}(in: PostVertex) -> @location(0) vec4f {{
+    data::text(&[
+        "\n@fragment fn post_fragment_",
+        &data::decimal(number as u64),
+        r#"(in: PostVertex) -> @location(0) vec4f {
     let at = in.position;
     let raw = post_payloads[in.payload];
     var values: array<vec4f, 8>;
-    for (var i = 0u; i < 8u; i++) {{
+    for (var i = 0u; i < 8u; i++) {
         let step = (raw.stepped.x & (1u << i)) != 0u;
         values[i] = select(mix(raw.before[i], raw.now[i], exact_globals.phase), raw.before[i], step && exact_globals.phase < 1.0);
-    }}
+    }
     let pixel = vec2i(at.xy);
-{depth}    let sampled = textureLoad(post_colour, pixel, 0);
+"#,
+        depth,
+        r#"    let sampled = textureLoad(post_colour, pixel, 0);
     let linear = select(sampled, vec4f(post_srgb_to_linear(sampled.rgb), sampled.a), raw.stepped.y != 0u);
-    let effected = {function}(linear, vec4f(centre, left, right, edge), exact_globals.viewport, at.xy / exact_globals.viewport, values);
+    let effected = "#,
+        function,
+        r#"(linear, vec4f(centre, left, right, edge), exact_globals.viewport, at.xy / exact_globals.viewport, values);
     return select(effected, vec4f(post_linear_to_srgb(effected.rgb), effected.a), raw.stepped.z != 0u);
-}}
-"#
-    )
+}
+"#,
+    ])
+}
+
+/// `before`, the effect's number, then `after`: a name in the post shader.
+fn numbered(before: &str, number: usize, after: &str) -> String {
+    data::text(&[before, &data::decimal(number as u64), after])
 }
 
 struct Active {
@@ -870,7 +880,7 @@ const LIT: LitHooks = LitHooks {
         r.lit();
         let count = entries.len();
         for (number, entry) in entries.iter_mut().enumerate().filter(|(_, e)| !e.depth) {
-            let function = format!("post_{number}_effect");
+            let function = numbered("post_", number, "_effect");
             let variant = count + number;
             source.push_str(&shader_stage::<false>(variant, &function));
             entry.scene_pipelines = Some(effect_pipelines::<false>(r, variant));

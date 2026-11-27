@@ -367,7 +367,7 @@ impl Session {
     #[inline]
     pub fn hash(&mut self) -> u32 {
         let done = self.session.hash();
-        let done = done.map(|hash| self.output = format!("{hash:016x}").into_bytes());
+        let done = done.map(|hash| self.output = data::hex16(hash).into_bytes());
         self.code(done)
     }
     /// Returns canonical save bytes; refuses a poisoned session.
@@ -406,7 +406,17 @@ impl Session {
         let inspect = self.inspect;
         let state = |sim: &Sim| {
             let (tick, hash, game) = (sim.tick().0, sim.hash(), inspect(sim));
-            format!("{{\"tick\":{tick},\"hash\":\"{hash:016x}\",\"cap\":{CAP},\"game\":{game}}}")
+            data::text(&[
+                "{\"tick\":",
+                &data::decimal(tick),
+                ",\"hash\":\"",
+                &data::hex16(hash),
+                "\",\"cap\":",
+                &data::decimal(CAP),
+                ",\"game\":",
+                &game,
+                "}",
+            ])
         };
         let done = match self.session.seeded(Unguarded) {
             true => self

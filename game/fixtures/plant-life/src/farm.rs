@@ -8,6 +8,7 @@ use crate::hud::{self, Note, What};
 use crate::paged::Tiles;
 use crate::schedule::{self, below, now, Event, Schedule};
 use crate::{Command, Seeded, NOTE, PICKED};
+use exact_game_core::data::decimal;
 use exact_game_core::{Data, Entity, PagedDifference, PagedResource, World};
 
 /// The gardener's purse, tools, seeds and backpack totals.
@@ -98,8 +99,8 @@ impl PagedResource for Plots {
         if self.size != other.size {
             return Some(PagedDifference {
                 field: vec![0],
-                a: self.size.to_string(),
-                b: other.size.to_string(),
+                a: decimal(self.size.into()),
+                b: decimal(other.size.into()),
             });
         }
         self.tiles.first_difference(&other.tiles, vec![1])
