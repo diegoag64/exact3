@@ -511,6 +511,8 @@ fn planar_shapes_are_a_saved_field() {
     );
 }
 
+#[path = "shared/cursor.rs"]
+mod cursor;
 #[path = "shared/edited_boundary.rs"]
 mod edited_boundary;
 #[path = "shared/fixture.rs"]
@@ -521,8 +523,6 @@ mod saved_input;
 mod sequence_checks;
 #[path = "shared/sequences.rs"]
 mod sequences;
-#[path = "shared/cursor.rs"]
-mod cursor;
 
 /// Runs hourly with the continuation suite.
 #[test]

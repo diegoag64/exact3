@@ -553,7 +553,13 @@ pub(crate) fn certify(
     let (low, high) = (EntityKey::from_entity(a), EntityKey::from_entity(b));
     let (key, ids) = match low < high {
         true => (Pair { low, high }, [0, 1]),
-        false => (Pair { low: high, high: low }, [1, 0]),
+        false => (
+            Pair {
+                low: high,
+                high: low,
+            },
+            [1, 0],
+        ),
     };
     let sweep: Sweep = (boundary::key(key, 0, 0), ids, 0.);
     let flight = [Flight::default(); 2];

@@ -3,6 +3,8 @@
 //! at every position and compared over two closing steps.
 use crate::step::retained::common;
 use crate::*;
+#[path = "../shared/cursor.rs"]
+mod cursor;
 #[allow(dead_code)]
 #[path = "../common/tier.rs"]
 mod edit_tier;
@@ -12,14 +14,14 @@ mod fixture;
 #[allow(dead_code)]
 #[path = "../shared/sequences.rs"]
 mod sequences;
-#[path = "../shared/cursor.rs"]
-mod cursor;
 
 #[test]
 fn the_blocking_sequence_continues_alike() {
     let found = sequences::blocking();
     assert!(found.is_empty(), "{} cases differ", found.len());
 }
+
+type NamedSeed = (&'static str, fn(&mut World));
 
 fn arm(w: &mut World, seed: u8) {
     w.capability_mut::<Physics2D>().state.0.drop_seed = seed;
@@ -49,7 +51,7 @@ fn seeded_cases() -> Vec<(fixture::Edit, fixture::Edit, bool)> {
 #[test]
 #[ignore = "the seeded matrix runs hourly"]
 fn seeded_mark_repairs_are_refused() {
-    let seeds: [(&str, fn(&mut World)); 3] = [
+    let seeds: [NamedSeed; 3] = [
         ("proxy", |w| arm(w, 1)),
         ("incidence", |w| arm(w, 2)),
         ("joint", |w| arm(w, 3)),
@@ -66,12 +68,18 @@ fn seeded_mark_repairs_are_refused() {
         let first = found.first().map(|d| d.what.clone()).unwrap_or_default();
         println!("{name}: changed restore {changed} cases, quiet restore {quiet}; first: {first}");
         if changed == 0 {
-            refused.push(format!("a repair that drops a marked {name} continues alike"));
+            refused.push(format!(
+                "a repair that drops a marked {name} continues alike"
+            ));
         }
         if quiet == 0 && name != "joint" {
-            refused.push(format!("a quiet repair that drops a marked {name} continues alike"));
+            refused.push(format!(
+                "a quiet repair that drops a marked {name} continues alike"
+            ));
         }
-        assert!(found.iter().all(|d| d.path == "restored" || d.path == "rewound"));
+        assert!(found
+            .iter()
+            .all(|d| d.path == "restored" || d.path == "rewound"));
     }
     assert!(refused.is_empty(), "{refused:?}");
 }
@@ -82,15 +90,20 @@ fn seeded_mark_repairs_are_refused() {
 #[test]
 #[ignore = "the seeded cursor comparison runs hourly"]
 fn seeded_cold_walks_are_refused() {
-    let seeds: [(&str, fn(&mut World)); 2] = [
+    let seeds: [NamedSeed; 2] = [
         ("retained envelope", |w| {
             w.capability_mut::<Physics2D>().state.0.cold_seed = 1
         }),
-        ("kept list", |w| w.capability_mut::<Physics2D>().state.0.cold_seed = 2),
+        ("kept list", |w| {
+            w.capability_mut::<Physics2D>().state.0.cold_seed = 2
+        }),
     ];
     for (name, arm) in seeds {
         let found = cursor::check(Some(arm));
         println!("{name}: {} continuations differ", found.len());
-        assert!(!found.is_empty(), "a cold walk with the {name} seed continues alike");
+        assert!(
+            !found.is_empty(),
+            "a cold walk with the {name} seed continues alike"
+        );
     }
 }

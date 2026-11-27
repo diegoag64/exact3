@@ -217,7 +217,10 @@ impl Geometry {
             let (p, q) = (a - origin, b - origin);
             let weight = p.x * q.y - p.y * q.x;
             twice += weight;
-            centre = V::new(centre.x + weight * (p.x + q.x), centre.y + weight * (p.y + q.y));
+            centre = V::new(
+                centre.x + weight * (p.x + q.x),
+                centre.y + weight * (p.y + q.y),
+            );
             inertia += weight * (p.dot(p) + p.dot(q) + q.dot(q));
         }
         if twice <= 0. {

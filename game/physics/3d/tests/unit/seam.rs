@@ -39,8 +39,10 @@ fn unadmitted(flip: bool, turn: f32, z: f32, seed: bool) -> (usize, Vec<String>)
         axes: [V::new(0., -1., 0.), V::X, V::Z]
             .map(|v| Quat::from_axis_angle(V::Y, turn + 0.37).rotate(v)),
     };
-    let mut s = GeoScratch::default();
-    s.span_admission_seed = seed;
+    let mut s = GeoScratch {
+        span_admission_seed: seed,
+        ..Default::default()
+    };
     let (a, b) = (mesh.part(0), capsule.part(0));
     let p = match flip {
         false => contact(&a, &b, V::ZERO, 0.005, &mut s),
@@ -50,7 +52,10 @@ fn unadmitted(flip: bool, turn: f32, z: f32, seed: bool) -> (usize, Vec<String>)
     for pt in &p.points[..p.count] {
         let (i, feature) = ((pt.feature[0] / 7) as usize, (pt.feature[0] % 7) as usize);
         if !mesh::admits(&m, i, feature, pt.a, V::Y) {
-            found.push(format!("point {:?} on triangle {i} feature {feature}", pt.a));
+            found.push(format!(
+                "point {:?} on triangle {i} feature {feature}",
+                pt.a
+            ));
         }
     }
     (p.count, found)
@@ -63,7 +68,10 @@ fn seam_failures(seed: bool) -> Vec<String> {
             let (turn, z) = (0.0007 * k as f32 + 0.01, 0.05 + 0.00191 * k as f32);
             let (count, bad) = unadmitted(flip, turn, z, seed);
             assert!(count >= 1, "delivered flipped {flip}: no contact");
-            found.extend(bad.into_iter().map(|b| format!("flipped {flip} turn {turn}: {b}")));
+            found.extend(
+                bad.into_iter()
+                    .map(|b| format!("flipped {flip} turn {turn}: {b}")),
+            );
         }
     }
     found
@@ -78,5 +86,8 @@ fn a_span_end_on_a_folded_seam_is_not_kept() {
 /// Seed: span ends kept without admission stand on the seam's edge.
 #[test]
 fn seeded_unadmitted_span_end_is_refused() {
-    assert!(!seam_failures(true).is_empty(), "no span end stood on the seam");
+    assert!(
+        !seam_failures(true).is_empty(),
+        "no span end stood on the seam"
+    );
 }

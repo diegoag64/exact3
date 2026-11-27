@@ -20,11 +20,11 @@ mod meshes;
 mod rest;
 #[path = "corpus/scenes.rs"]
 mod scenes;
+#[path = "corpus/turning.rs"]
+mod turning;
 #[allow(dead_code)]
 #[path = "corpus/witness.rs"]
 mod witness;
-#[path = "corpus/turning.rs"]
-mod turning;
 use harness::Hit;
 use matrix::{configure, Launch};
 pub(crate) use scenes::assert_clamp_iterations;

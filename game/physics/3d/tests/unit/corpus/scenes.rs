@@ -347,7 +347,13 @@ fn cold_visits(full_walk_seed: bool) -> Vec<(bool, usize, usize, usize, usize)> 
                 configure(w);
                 if floor {
                     let width = count as f32 * 1.5 + 2.;
-                    body(w, width * 0.5 - 1., -0.5, MotionKind::STATIC, block(width * 0.5, 0.5));
+                    body(
+                        w,
+                        width * 0.5 - 1.,
+                        -0.5,
+                        MotionKind::STATIC,
+                        block(width * 0.5, 0.5),
+                    );
                 }
                 for i in 0..count {
                     let x = i as f32 * 1.5;
@@ -369,7 +375,9 @@ fn cold_visits(full_walk_seed: bool) -> Vec<(bool, usize, usize, usize, usize)> 
                     let b = &w.capability::<PhysicsTier>().state.1;
                     (b.cold_visits, b.cold_listed)
                 });
-                println!("cold floor={floor} rows={count} tick={tick} visits={visits} listed={listed}");
+                println!(
+                    "cold floor={floor} rows={count} tick={tick} visits={visits} listed={listed}"
+                );
                 seen.push((floor, count, tick, visits, listed));
             }
         }
@@ -391,10 +399,17 @@ fn assert_cold_visits(seen: &[(bool, usize, usize, usize, usize)]) {
             (true, _) => 0,
             (false, _) => 3,
         };
-        assert!(listed <= bound, "tick {tick} enumerated {listed} over {bound}");
+        assert!(
+            listed <= bound,
+            "tick {tick} enumerated {listed} over {bound}"
+        );
     }
     let entered = seen.iter().find(|s| s.0 && s.1 == 512 && s.2 == 0).unwrap();
-    assert!(entered.4 >= 512, "the floor listed {} of 512 sleepers", entered.4);
+    assert!(
+        entered.4 >= 512,
+        "the floor listed {} of 512 sleepers",
+        entered.4
+    );
 }
 
 #[test]

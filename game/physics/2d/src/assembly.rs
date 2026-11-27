@@ -57,8 +57,8 @@ pub(super) fn mass(
             let moment = Geometry::read(Some(own), w, e, tables)?.moment();
             if let Some(m) = moment {
                 let local = local?;
-                let centre = xy(local.translation)
-                    + rotate(basis(local.rotation), xy(c.offset) + m.centre);
+                let centre =
+                    xy(local.translation) + rotate(basis(local.rotation), xy(c.offset) + m.centre);
                 solids.push((e.index, Moment { centre, ..m }));
             }
             // Seed: the moment of the solid as placed in the root frame.
@@ -75,7 +75,10 @@ pub(super) fn mass(
                 continue;
             }
             let pose = w.get::<Transform>(child).map_or(Pose::IDENTITY, |p| p.0);
-            walk.push((child, local.and_then(|l| planar(pose).map(|p| l.compose(p)))));
+            walk.push((
+                child,
+                local.and_then(|l| planar(pose).map(|p| l.compose(p))),
+            ));
         }
     }
     if !solids.iter().any(|s| s.0 != root.index) {
@@ -84,7 +87,10 @@ pub(super) fn mass(
     solids.sort_unstable_by_key(|s| s.0);
     let area = solids.iter().fold(0., |sum, s| sum + s.1.area);
     let weighted = solids.iter().fold(V::ZERO, |sum, s| {
-        V::new(sum.x + s.1.area * s.1.centre.x, sum.y + s.1.area * s.1.centre.y)
+        V::new(
+            sum.x + s.1.area * s.1.centre.x,
+            sum.y + s.1.area * s.1.centre.y,
+        )
     });
     let centre = V::new(weighted.x / area, weighted.y / area);
     let inertia = solids.iter().fold(0., |sum, s| {

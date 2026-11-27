@@ -434,7 +434,10 @@ impl Derived {
         // a joint by its index in entity order.
         let rows: Vec<&Joint3D> = match &joints {
             JointRead::All(now) => now.iter().map(|(_, j)| j).collect(),
-            JointRead::Marked(changes) => changes.iter().filter_map(|c| c.1.as_ref().map(|r| &r.1)).collect(),
+            JointRead::Marked(changes) => changes
+                .iter()
+                .filter_map(|c| c.1.as_ref().map(|r| &r.1))
+                .collect(),
             JointRead::Unread => Vec::new(),
         };
         for j in rows {
@@ -674,9 +677,14 @@ impl Derived {
         let admits = |j: u32| self.cold_seed == 1 && self.get(j).is_some() || canonical(j);
         #[cfg(not(test))]
         let admits = canonical;
-        let (_listed, found) = neighbors.seek(start, upper.index, |ids| {
-            self.tree.query(bound, |i| ids.push(i));
-        }, admits);
+        let (_listed, found) = neighbors.seek(
+            start,
+            upper.index,
+            |ids| {
+                self.tree.query(bound, |i| ids.push(i));
+            },
+            admits,
+        );
         #[cfg(test)]
         {
             *visits += 1;
@@ -689,7 +697,14 @@ impl Derived {
                 index: high,
                 generation: 0,
             };
-            return Some((Pair { low: start.low, high }, [0, 0], following));
+            return Some((
+                Pair {
+                    low: start.low,
+                    high,
+                },
+                [0, 0],
+                following,
+            ));
         };
         #[cfg(test)]
         {

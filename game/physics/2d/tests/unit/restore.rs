@@ -125,7 +125,10 @@ fn restore_work(seed: bool, joint_seed: bool) -> Result<(), &'static str> {
         sim.restore(&checkpoint).unwrap();
         sim.step(1);
         let joints = sim.edit(|w| w.capability::<Physics2D>().state.0.joint_reads);
-        println!("restore one changed joint sleepers={n} joints={} joint reads={joints}", n / 4);
+        println!(
+            "restore one changed joint sleepers={n} joints={} joint reads={joints}",
+            n / 4
+        );
         // A restore yields every row of a replaced page: at most 512 joints,
         // each removed and installed, whatever the world holds.
         if !(1..=1024).contains(&joints) {
@@ -179,6 +182,9 @@ fn seeded_dropped_mark_differs_from_a_rebuild() {
         sim.edit(|w| w.capability_mut::<Physics2D>().state.0.drop_seed = u8::from(seed));
         sim.restore(&checkpoint).unwrap();
         let equal = sim.edit(|w| rebuilt_equals(w));
-        assert_eq!(equal, !seed, "seeded {seed}: index equals a rebuild {equal}");
+        assert_eq!(
+            equal, !seed,
+            "seeded {seed}: index equals a rebuild {equal}"
+        );
     }
 }

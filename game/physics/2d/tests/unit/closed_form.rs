@@ -89,8 +89,11 @@ fn children(seed: u64, n: usize) -> Vec<Child> {
         .map(|_| {
             let kind = KINDS[(next() % KINDS.len() as u64) as usize];
             let far = OFFSETS[(next() % OFFSETS.len() as u64) as usize];
-            let sign = |v: u64| if v % 2 == 0 { 1. } else { -1. };
-            let at = [far * sign(next()), (next() % 3) as f32 * 0.25 * sign(next())];
+            let sign = |v: u64| if v.is_multiple_of(2) { 1. } else { -1. };
+            let at = [
+                far * sign(next()),
+                (next() % 3) as f32 * 0.25 * sign(next()),
+            ];
             let turn = (next() % 8) as f32 * 0.4;
             let offset = match next() % 3 {
                 0 => [0., 0.],
@@ -186,7 +189,11 @@ fn orders(n: usize) -> Vec<Vec<usize>> {
         all.push((0..n).map(|i| (i + r) % n).collect());
     }
     if n >= 3 {
-        all.push((0..n).map(|i| if i % 2 == 0 { i / 2 } else { n - 1 - i / 2 }).collect());
+        all.push(
+            (0..n)
+                .map(|i| if i % 2 == 0 { i / 2 } else { n - 1 - i / 2 })
+                .collect(),
+        );
     }
     all
 }
@@ -215,7 +222,11 @@ fn failures(placed: bool) -> (usize, Vec<String>) {
                 compared += 1;
                 if let Some(first) = first {
                     let bits = |m: MassProps2D| {
-                        (m.local_centre.map(f32::to_bits), m.inv_mass.to_bits(), m.inv_inertia.to_bits())
+                        (
+                            m.local_centre.map(f32::to_bits),
+                            m.inv_mass.to_bits(),
+                            m.inv_inertia.to_bits(),
+                        )
                     };
                     if bits(first) != bits(got) {
                         found.push(format!("{children:?}: order {order:?} changes the bits"));
@@ -247,7 +258,10 @@ fn compound_mass_matches_the_closed_form_in_every_attachment_order() {
     for f in &found {
         println!("{f}");
     }
-    println!("{compared} compounds and orders compared, {} differ", found.len());
+    println!(
+        "{compared} compounds and orders compared, {} differ",
+        found.len()
+    );
     assert!(compared >= 900, "only {compared} compounds were compared");
     assert!(found.is_empty(), "{} compounds differ", found.len());
 }
@@ -259,5 +273,8 @@ fn compound_mass_matches_the_closed_form_in_every_attachment_order() {
 fn seeded_placed_moment_is_refused() {
     let (_, found) = failures(true);
     println!("{} compounds differ", found.len());
-    assert!(!found.is_empty(), "moments taken where placed match the closed form");
+    assert!(
+        !found.is_empty(),
+        "moments taken where placed match the closed form"
+    );
 }

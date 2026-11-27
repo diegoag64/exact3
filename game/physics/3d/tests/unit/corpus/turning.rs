@@ -101,7 +101,7 @@ fn run(case: Case) -> Outcome {
         no_gravity(w);
         let lever = Vec3::new(-case.lever, 0.25 * case.lever, 0.);
         let a = spawn(w, case.turning, lever, 0.3);
-        let other = if case.direction as u32 % 3 == 0 {
+        let other = if (case.direction as u32).is_multiple_of(3) {
             lever
         } else {
             Vec3::ZERO
@@ -114,7 +114,8 @@ fn run(case: Case) -> Outcome {
         for _ in 0..60 {
             let mid = 0.5 * (near + far);
             place(w, b, u * mid);
-            let gap = solid_separation(&parts(a, case.turning, w), &parts(b, case.other, w), false).0;
+            let gap =
+                solid_separation(&parts(a, case.turning, w), &parts(b, case.other, w), false).0;
             if gap < case.gap {
                 near = mid;
             } else {
@@ -193,10 +194,10 @@ fn cases() -> Vec<Case> {
                                 other,
                                 lever,
                                 turns: turns * sense,
-                                tilted: k % 2 == 0,
+                                tilted: k.is_multiple_of(2),
                                 gap,
                                 direction: (k % 7) as f32 * 0.9 + (k % 3) as f32,
-                                both: k % 5 == 0,
+                                both: k.is_multiple_of(5),
                             });
                         }
                     }
@@ -220,7 +221,10 @@ fn no_certified_time_overlaps_and_separating_pairs_turn() {
         }
         compared += 1;
         if let Some((s, g)) = o.overlap {
-            found.push(format!("{case:?}: overlap {g} at {s} inside certified {}", o.certified));
+            found.push(format!(
+                "{case:?}: overlap {g} at {s} inside certified {}",
+                o.certified
+            ));
         }
         if o.separating {
             separating += 1;
@@ -240,7 +244,10 @@ fn no_certified_time_overlaps_and_separating_pairs_turn() {
     );
     // Declared in `awaited.toml` (`turning.spatial_touching_hold`).
     assert!(held.len() <= 3, "{} separating pairs were held", held.len());
-    assert!(compared * 10 >= cases.len() * 9, "only {compared} cases were compared");
+    assert!(
+        compared * 10 >= cases.len() * 9,
+        "only {compared} cases were compared"
+    );
     assert!(separating >= 200, "only {separating} separating cases");
     assert!(found.is_empty(), "{} cases fail", found.len());
 }
@@ -291,5 +298,10 @@ fn full_turn() -> Outcome {
 #[ignore = "the generated turning check runs hourly"]
 fn a_full_turn_does_not_pass_through_a_stationary_core() {
     let o = full_turn();
-    assert!(o.overlap.is_none(), "overlap {:?} inside {}", o.overlap, o.certified);
+    assert!(
+        o.overlap.is_none(),
+        "overlap {:?} inside {}",
+        o.overlap,
+        o.certified
+    );
 }

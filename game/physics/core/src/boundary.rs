@@ -259,7 +259,10 @@ impl ColdNeighbors {
             self.source = Some(pair.low);
         }
         let at = self.ids.partition_point(|&i| i < pair.high.index);
-        let found = self.ids.get(at).map(|&i| (i, self.ids.get(at + 1).copied()));
+        let found = self
+            .ids
+            .get(at)
+            .map(|&i| (i, self.ids.get(at + 1).copied()));
         (listed, found)
     }
 }

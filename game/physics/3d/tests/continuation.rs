@@ -385,6 +385,8 @@ fn seeded_saved_self_pair_is_refused_before_publication() {
     assert_eq!(loaded.save(), before);
 }
 
+#[path = "../../2d/tests/shared/cursor.rs"]
+mod cursor;
 #[path = "../../2d/tests/shared/edited_boundary.rs"]
 mod edited_boundary;
 #[path = "../../2d/tests/shared/fixture.rs"]
@@ -395,8 +397,6 @@ mod saved_input;
 mod sequence_checks;
 #[path = "../../2d/tests/shared/sequences.rs"]
 mod sequences;
-#[path = "../../2d/tests/shared/cursor.rs"]
-mod cursor;
 
 /// Runs hourly with the continuation suite.
 #[test]

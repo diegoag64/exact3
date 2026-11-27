@@ -136,7 +136,11 @@ fn run(case: Case) -> Outcome {
         let lever = Vec2::new(-case.lever, 0.25 * case.lever);
         let a = spawn(w, case.turning, MotionKind::DYNAMIC, lever, 0.3);
         // Every third case turns the other body about a distant centre too.
-        let other = if case.direction as u32 % 3 == 0 { lever } else { Vec2::ZERO };
+        let other = if (case.direction as u32).is_multiple_of(3) {
+            lever
+        } else {
+            Vec2::ZERO
+        };
         let b = spawn(w, case.other, MotionKind::DYNAMIC, other, 1.1);
         let pose = |e: Entity, w: &World| w.require::<Transform>(e).0;
         let parts = |e: Entity, s: Shaped, w: &World| vec![s.part().placed(pose(e, w))];
@@ -146,7 +150,8 @@ fn run(case: Case) -> Outcome {
         for _ in 0..60 {
             let mid = 0.5 * (near + far);
             place(w, b, u * mid);
-            let gap = solid_separation(&parts(a, case.turning, w), &parts(b, case.other, w), true).0;
+            let gap =
+                solid_separation(&parts(a, case.turning, w), &parts(b, case.other, w), true).0;
             if gap < case.gap {
                 near = mid;
             } else {
@@ -225,7 +230,7 @@ fn cases() -> Vec<Case> {
                                 turns: turns * sense,
                                 gap,
                                 direction: (k % 7) as f32 * 0.9 + (k % 3) as f32,
-                                both: k % 5 == 0,
+                                both: k.is_multiple_of(5),
                             });
                         }
                     }
@@ -248,7 +253,10 @@ fn failures(cases: &[Case]) -> (usize, usize, Vec<String>) {
         }
         compared += 1;
         if let Some((s, g)) = o.overlap {
-            found.push(format!("{case:?}: overlap {g} at {s} inside certified {}", o.certified));
+            found.push(format!(
+                "{case:?}: overlap {g} at {s} inside certified {}",
+                o.certified
+            ));
         }
         if o.separating {
             separating += 1;
@@ -273,7 +281,10 @@ fn no_certified_time_overlaps_and_separating_pairs_turn() {
         cases.len(),
         found.len()
     );
-    assert!(compared * 10 >= cases.len() * 9, "only {compared} cases were compared");
+    assert!(
+        compared * 10 >= cases.len() * 9,
+        "only {compared} cases were compared"
+    );
     assert!(separating >= 600, "only {separating} separating cases");
     assert!(found.is_empty(), "{} cases fail", found.len());
 }
@@ -294,7 +305,12 @@ fn a_full_turn_does_not_pass_through_a_stationary_core() {
     };
     let o = full_turn(case, false);
     assert!(o.compared);
-    assert!(o.overlap.is_none(), "overlap {:?} inside {}", o.overlap, o.certified);
+    assert!(
+        o.overlap.is_none(),
+        "overlap {:?} inside {}",
+        o.overlap,
+        o.certified
+    );
 }
 
 /// Seed: a stationary core given no reach certifies the pass-through.
@@ -319,8 +335,20 @@ fn full_turn(case: Case, seed: bool) -> Outcome {
     let mut sim = scene();
     sim.edit(|w| {
         no_gravity(w);
-        let a = spawn(w, Shaped::Circle, MotionKind::DYNAMIC, Vec2::new(-1., 0.), 0.);
-        let b = spawn(w, Shaped::Circle, MotionKind::DYNAMIC, Vec2::new(-1., 0.25), 0.);
+        let a = spawn(
+            w,
+            Shaped::Circle,
+            MotionKind::DYNAMIC,
+            Vec2::new(-1., 0.),
+            0.,
+        );
+        let b = spawn(
+            w,
+            Shaped::Circle,
+            MotionKind::DYNAMIC,
+            Vec2::new(-1., 0.25),
+            0.,
+        );
         place(w, b, Vec2::new(0., -0.25));
         let key = w.capability::<Physics2D>().key;
         let mut d = Derived::default();

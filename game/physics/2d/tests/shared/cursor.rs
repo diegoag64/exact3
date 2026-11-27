@@ -28,7 +28,12 @@ fn seen(sim: &mut Sim) -> Seen {
         });
         Seen {
             cursor: *w.resource::<RebuildState>(),
-            touching: w.resource::<TouchingSet>().0.iter().map(|(k, _)| *k).collect(),
+            touching: w
+                .resource::<TouchingSet>()
+                .0
+                .iter()
+                .map(|(k, _)| *k)
+                .collect(),
             awake,
             hash,
         }
@@ -64,7 +69,14 @@ fn world(kind: &str) -> Sim {
                 no_gravity(w);
                 sensor(w, 0., 0.5);
                 let b = sensor(w, 0.98, 0.45);
-                set(w, b, Rigid { motion_kind: MotionKind::DYNAMIC, ..Default::default() });
+                set(
+                    w,
+                    b,
+                    Rigid {
+                        motion_kind: MotionKind::DYNAMIC,
+                        ..Default::default()
+                    },
+                );
                 sensor(w, -0.6, 0.5);
                 sensor(w, 4., 0.5);
                 b
@@ -172,7 +184,10 @@ fn run(kind: &str, op: &str, arm: Option<fn(&mut World)>) -> (usize, Vec<String>
                 } else if got.cursor != want.cursor {
                     Some(format!("cursor {:?}, live {:?}", got.cursor, want.cursor))
                 } else if got.touching != want.touching {
-                    Some(format!("touching {:?}, live {:?}", got.touching, want.touching))
+                    Some(format!(
+                        "touching {:?}, live {:?}",
+                        got.touching, want.touching
+                    ))
                 } else if got.awake != want.awake {
                     Some("wake set".into())
                 } else if got.hash != want.hash {
@@ -181,7 +196,9 @@ fn run(kind: &str, op: &str, arm: Option<fn(&mut World)>) -> (usize, Vec<String>
                     None
                 };
                 if let Some(what) = &what {
-                    found.push(format!("{TIER} {kind} {op} capture {tick} {path} step {at}: {what}"));
+                    found.push(format!(
+                        "{TIER} {kind} {op} capture {tick} {path} step {at}: {what}"
+                    ));
                 }
                 what.is_none()
             });
@@ -200,7 +217,10 @@ pub(super) fn check(arm: Option<fn(&mut World)>) -> Vec<String> {
     for kind in ["retained", "sensors", "settled"] {
         for op in ["none", "despawn_next", "nudge"] {
             let (captures, found) = run(kind, op, arm);
-            println!("{TIER} {kind} {op}: {captures} mid-range captures, {} differ", found.len());
+            println!(
+                "{TIER} {kind} {op}: {captures} mid-range captures, {} differ",
+                found.len()
+            );
             assert!(captures >= 2, "{kind}: the rebuild was not mid-range twice");
             all.extend(found);
         }
