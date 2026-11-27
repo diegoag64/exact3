@@ -182,3 +182,15 @@ pub struct SolverDiagnostics {
     #[data(default)]
     pub accepted_shape_table: Option<u64>,
 }
+
+/// How a step obtained the derived indices it read: kept from the previous
+/// accepted step, repaired from the store's marks after a same-store restore,
+/// or rebuilt from the rows (a first step, a load, a fork, an invalidated
+/// revision, a refused repair or a step after a refusal).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Indices {
+    #[default]
+    Kept,
+    Repaired,
+    Rebuilt,
+}

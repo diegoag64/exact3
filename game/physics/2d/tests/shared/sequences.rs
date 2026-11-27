@@ -6,6 +6,13 @@
 //! after every operation: digest, wake set, owed record, and whether each step
 //! was accepted and with what refusal. At the capture, a load followed by a save
 //! reproduces the saved bytes, and so do the fork's and the restored world's.
+//! Two restores are taken in this store: over an edit and eight steps
+//! ("restored") and over eight steps alone ("rewound"). The first accepted step of every path
+//! reports how it obtained its indices, and that is asserted: a load and a fork
+//! rebuild; a same-store restore repairs from the marks unless the captured
+//! world holds an edit the step refuses, when the repair is refused and the
+//! index is rebuilt. After that each path reports what the live world reports,
+//! and for its first steps its index equals one rebuilt from the rows.
 use super::fixture::{
     distance, edits, motion_edits, wake_set, without_owed, Edit, Fixture, WakeSet, TICKS,
 };
@@ -201,13 +208,17 @@ pub(super) struct Differ {
 }
 
 /// How a sequence's captures are mutated, to show the comparison refuses it.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub(super) enum Seed {
     None,
     /// The loaded world reads a save with the owed record left out.
     DropOwed,
     /// The forked world is not repaired.
     SkipRepair,
+    /// Armed on each same-store restore before it is taken: the tier's next
+    /// mark repair drops one marked row (the library's unit tests arm it).
+    #[allow(dead_code)]
+    Arm(fn(&mut World)),
 }
 
 fn guarded<T>(run: impl FnOnce() -> T) -> Result<T, String> {
@@ -241,7 +252,7 @@ fn capture(
             _ => save.clone(),
         };
         let loaded = Sim::load::<Scene>(&bytes).map_err(|e| format!("load refused: {e:?}"))?;
-        match seed == Seed::None && loaded.save() != save {
+        match matches!(seed, Seed::None) && loaded.save() != save {
             true => Err("a load and a save change the bytes".to_string()),
             false => Ok(loaded),
         }
@@ -260,25 +271,42 @@ fn capture(
         }
     })
     .and_then(|r| r);
-    let restored = guarded(|| {
-        let mut sim = live
-            .fork(budget)
-            .map_err(|e| format!("fork refused: {e:?}"))?;
-        let checkpoint = sim.checkpoint();
-        sim.edit(|w| velocity(w, f.passenger, 1., 1.));
-        let _ = sim.edit(|w| step(w).map(|_| ()));
-        sim.restore(&checkpoint)
-            .map_err(|e| format!("restore refused: {e:?}"))?;
-        match sim.save() != save {
-            true => Err("the restored save differs".to_string()),
-            false => Ok(sim),
-        }
-    })
-    .and_then(|r| r);
+    let mut restore = |changed: bool| {
+        guarded(|| {
+            let mut sim = live
+                .fork(budget)
+                .map_err(|e| format!("fork refused: {e:?}"))?;
+            let checkpoint = sim.checkpoint();
+            if changed {
+                let ends = edits().into_iter().find(|e| e.0 == "joint_endpoints");
+                sim.edit(|w| {
+                    velocity(w, f.passenger, 1., 1.);
+                    (ends.expect("the table moves a joint's endpoint").1)(w, f);
+                });
+            } else {
+                sim.edit(|w| repair(w, f));
+            }
+            // Over eight steps the touching set and the manifold rows change.
+            for _ in 0..8 {
+                let _ = sim.edit(|w| step(w).map(|_| ()));
+            }
+            if let Seed::Arm(arm) = seed {
+                sim.edit(arm);
+            }
+            sim.restore(&checkpoint)
+                .map_err(|e| format!("restore refused: {e:?}"))?;
+            match sim.save() != save {
+                true => Err("the restored save differs".to_string()),
+                false => Ok(sim),
+            }
+        })
+        .and_then(|r| r)
+    };
     vec![
         ("loaded", loaded),
         ("forked", forked),
-        ("restored", restored),
+        ("restored", restore(true)),
+        ("rewound", restore(false)),
     ]
 }
 
@@ -309,51 +337,90 @@ pub(super) fn sequence(
     live.step(4);
     let mut acts = vec![Act::Edit(first), Act::Edit(second), Act::Step, Act::Repair];
     acts.extend((0..ticks).map(|_| Act::Step));
-    let mut paths: Vec<(usize, &'static str, Sim)> = Vec::new();
+    // Whether the captured world holds an edit the step refuses: a restore to
+    // it refuses the repair and rebuilds. A throwaway fork's step shows it.
+    let pending = |live: &mut Sim| {
+        let budget = exact_game_core::ForkBudget {
+            ticks: 2,
+            bytes: 1 << 16,
+        };
+        let mut probe = live.fork(budget).expect("a probe fork");
+        probe.edit(|w| step(w).is_err())
+    };
+    // Each path, with the indices its first accepted step must report, until
+    // that step, and how many steps more its index is compared with a rebuild.
+    let mut paths: Vec<(usize, &'static str, Sim, Option<Indices>, u32)> = Vec::new();
     let mut found = Vec::new();
     for (at, &next) in acts.iter().enumerate() {
         if at <= 4 {
+            let pending = pending(&mut live);
             let live_seen = seen(&mut live, &fixture);
             for (path, sim) in capture(&mut live, &fixture, seed, loaded_only) {
                 match sim.and_then(
                     |mut sim| match differs(&seen(&mut sim, &fixture), &live_seen) {
+                        // A world holding a refused edit has no index to compare.
+                        None if !pending && !sim.edit(|w| rebuilt_equals(w)) => {
+                            Err("index differs from a rebuild at the capture".into())
+                        }
                         None => Ok(sim),
                         Some(what) => Err(format!("{what} at the capture")),
                     },
                 ) {
-                    Ok(sim) => paths.push((at, path, sim)),
+                    Ok(sim) => {
+                        let first = match path {
+                            "restored" | "rewound" if !pending => Indices::Repaired,
+                            _ => Indices::Rebuilt,
+                        };
+                        paths.push((at, path, sim, Some(first), 4));
+                    }
                     Err(what) => found.push(differ(at, path, at, what)),
                 }
             }
         }
         let live_result = guarded(|| {
             let result = act(&mut live, &fixture, next);
-            (result, seen(&mut live, &fixture))
+            (result, seen(&mut live, &fixture), indices(&mut live))
         });
         let Ok(live_result) = live_result else {
             found.push(differ(at, "live", at, live_result.unwrap_err()));
             return found;
         };
         let mut kept = Vec::new();
-        for (capture, path, mut sim) in paths.drain(..) {
+        for (capture, path, mut sim, mut first, mut checks) in paths.drain(..) {
             let next = match (seed, path, next) {
                 (Seed::SkipRepair, "forked", Act::Repair) => Act::Step,
                 _ => next,
             };
             let other = guarded(|| {
                 let result = act(&mut sim, &fixture, next);
-                (result, seen(&mut sim, &fixture))
+                let accepted = matches!(result, Some(Ok(())));
+                let rebuilt = checks == 0 || !accepted || sim.edit(|w| rebuilt_equals(w));
+                (result, seen(&mut sim, &fixture), indices(&mut sim), rebuilt)
             });
+            checks = checks.saturating_sub(1);
+            // A refused step drops the index: the next accepted step rebuilds.
+            if let Ok((Some(Err(_)), ..)) = &other {
+                first = first.map(|_| Indices::Rebuilt);
+            }
+            let accepted = matches!(live_result.0, Some(Ok(())));
             let what = match &other {
                 Err(panic) => Some(panic.clone()),
-                Ok((result, _)) if *result != live_result.0 => {
+                Ok((result, ..)) if *result != live_result.0 => {
                     Some(format!("step {:?}, live {:?}", result, live_result.0))
                 }
-                Ok((_, seen)) => differs(seen, &live_result.1),
+                Ok((.., false)) => Some("index differs from a rebuild".into()),
+                Ok((_, _, got, _)) if accepted => {
+                    let want = first.take().unwrap_or(live_result.2);
+                    match *got == want {
+                        true => differs(&other.as_ref().unwrap().1, &live_result.1),
+                        false => Some(format!("indices {got:?}, expected {want:?}")),
+                    }
+                }
+                Ok((_, seen, ..)) => differs(seen, &live_result.1),
             };
             match what {
                 Some(what) => found.push(differ(capture, path, at, what)),
-                None => kept.push((capture, path, sim)),
+                None => kept.push((capture, path, sim, first, checks)),
             }
         }
         paths = kept;

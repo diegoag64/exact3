@@ -60,32 +60,135 @@ fn at_time(
     Ok((body, body.v, turn))
 }
 
+/// A support plane fixed in a body frame can follow a turning face, including
+/// every point tied for support at contact. The curvature encloses the whole
+/// interval, including any change of the supporting feature.
+fn turning_advance(
+    motion: [(Body, V, f32); 2],
+    n: V,
+    (left, eps): (f32, f32),
+    shape: [(&Geometry, usize); 2],
+    end_at: impl Fn(f32) -> Result<[Body; 2], StepError>,
+    #[cfg(test)] probes: &mut u64,
+) -> Result<f32, StepError> {
+    let start = motion.map(|m| m.0);
+    let [(part_a, ka), (part_b, kb)] = shape;
+    #[allow(unused_mut)]
+    let mut gap = |poses: [Body; 2], n: V| {
+        #[cfg(test)]
+        {
+            *probes += 1;
+        }
+        let [a, b] = poses;
+        let ga = part_a.placed(&a);
+        let gb = part_b.placed(&b);
+        ga.part(ka).lowest(-n, a.p) + gb.part(kb).lowest(n, a.p)
+    };
+    let gap0 = gap(start, n);
+    if !gap0.is_finite() || gap0 < -eps {
+        return Ok(0.);
+    }
+    let pivot = |b: Body| if b.target.is_some() { b.origin() } else { b.p };
+    let distance = (pivot(start[1]) - pivot(start[0])).length();
+    let speed = (motion[1].1 - motion[0].1).length();
+    let spins = start.map(|b| b.spin.length());
+    let floor = gap0.min(0.);
+    #[allow(unused_mut)]
+    let mut clear = |dt| -> Result<bool, StepError> {
+        let end = end_at(dt)?;
+        for frame in [None, Some(0), Some(1)] {
+            let rate = frame.map_or(0., |i| spins[i]);
+            if frame.is_some() && rate == 0. {
+                continue;
+            }
+            let cores = [0, 1].map(|i| {
+                (
+                    if frame == Some(i) {
+                        0.
+                    } else {
+                        spins[i] + rate
+                    },
+                    motion[i].2,
+                )
+            });
+            let error = support_chord_error(dt, distance, speed, rate, cores);
+            let normal = frame.map_or(n, |i| end[i].rot.rotate(start[i].rot.inverse().rotate(n)));
+            let a = gap0 - floor;
+            let b = gap(end, normal) - floor;
+            if b >= 0. && error <= a + b + 2. * exact_game_math::sqrt(a * b) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    if clear(left)? {
+        return Ok(left);
+    }
+    let mut no = left;
+    for _ in 0..24 {
+        let mut yes = no * 0.5;
+        if !clear(yes)? {
+            no = yes;
+            continue;
+        }
+        for _ in 0..7 {
+            let trial = (yes + no) * 0.5;
+            if clear(trial)? {
+                yes = trial;
+            } else {
+                no = trial;
+            }
+        }
+        return Ok(yes);
+    }
+    Ok(0.)
+}
+
 fn search(
-    b: &[Body],
-    flight: &[Flight],
+    (b, flight): (&[Body], &[Flight]),
     &(key, ids, _, approach): &Sweep,
     d: &Derived,
     (clock, remain, slop): (f32, f32, f32),
     budget: u32,
     scratch: &mut GeoScratch,
+    #[cfg(test)] (work, repeat_distance): (&mut u64, bool),
 ) -> Result<Option<(f32, Option<Hit>, u32)>, StepError> {
     let low = d.body(key.low).unwrap();
     let high = d.body(key.high).unwrap();
     #[cfg(test)]
-    let unbounded = scratch.unbounded_regions_seed;
+    {
+        *work += 1;
+    }
     let mut time = 0.;
     let mut tiny = false;
+    let mut follows_touch = false;
     let reaches = [low.body.radius, high.body.radius];
     let eps = 1e-6 * (reaches[0] + reaches[1]).max(1.);
-    // How far rotation can move each collider's support: its core's reach.
-    let turns = [low, high].map(|p| p.parts.turn(vec3(p.body.mass.local_centre)));
+    // How far rotation can move each collider's support: its core's reach. A
+    // core that does not turn still turns in the other body's frame.
+    let turns = [0, 1].map(|end| {
+        let p = [low, high][end];
+
+        p.parts.turn(vec3(p.body.mass.local_centre))
+    });
     for advances in 0..=budget {
         let (a, va, ra) = at_time(b, flight, (ids[0], turns[0]), clock + time)?;
         let (z, vz, rz) = at_time(b, flight, (ids[1], turns[1]), clock + time)?;
         let (placed_a, placed_z) = (low.parts.placed(&a), high.parts.placed(&z));
         let pa = placed_a.part(key.low_subshape as usize);
         let pz = placed_z.part(key.high_subshape as usize);
-        let p = geometry::sweep_patch(&pa, &pz, (approach, slop), scratch);
+        let mut distance = || geometry::sweep_patch(&pa, &pz, (approach, slop), scratch);
+        #[cfg(test)]
+        {
+            *work += 1;
+            if repeat_distance {
+                for _ in 0..512 {
+                    std::hint::black_box(distance());
+                    *work += 1;
+                }
+            }
+        }
+        let p = distance();
         let nearest = p.nearest();
         let turning = a.spin.length() * ra + z.spin.length() * rz;
         let closing = |n: V| (-(vz - va).dot(n) + a.spin.length() * ra) + z.spin.length() * rz;
@@ -95,11 +198,19 @@ fn search(
         // `None` is clear for the remainder, `Some(None)` uncertified.
         let mut bound: Option<Option<f32>> = None;
         #[cfg(test)]
-        let visits = &mut scratch.region_visits;
-        let mut certify = |n: V, sigma: f32| {
+        let mut visits = 0;
+        let mut region_hit: Option<(f32, V, [V; 2])> = None;
+        let mut certify = |n: V, sigma: f32, witness: Option<Witness>| {
             #[cfg(test)]
             {
-                *visits += 1;
+                visits += 1;
+            }
+            if let Some(p) = witness {
+                let arms = [p.a - a.p, p.b - z.p];
+                let vn = relative(&a, &z, arms).dot(n);
+                if vn < -1e-6 && region_hit.is_none_or(|old| vn < old.0) {
+                    region_hit = Some((vn, n, arms));
+                }
             }
             let beta = closing(n);
             if beta <= 0. || sigma > beta * left + eps {
@@ -117,28 +228,84 @@ fn search(
             &pa,
             &pz,
             (travel, approach, slop),
-            #[cfg(test)]
-            unbounded,
+            nearest.is_none_or(|p| p.0 > eps).then_some(eps),
+            scratch,
             &mut certify,
         );
         if !mesh {
             match p.lower_bound.or_else(|| nearest.map(|p| p.0)) {
-                Some(sigma) => certify(p.n, sigma),
+                Some(sigma) => certify(p.n, sigma, None),
                 None => return Ok(None),
             }
         }
-        if let Some((_, witness)) = nearest.filter(|p| p.0 <= eps) {
-            let arms = [witness.a - a.p, witness.b - z.p];
-            let vn = relative(&a, &z, arms).dot(p.n);
-            if vn >= -1e-6 {
-                if turning > 0. {
-                    // With turning, separation at one witness bounds nothing else.
+        #[cfg(test)]
+        {
+            scratch.region_visits += visits;
+            *work += visits;
+        }
+        if let Some((vn, n, arms)) = region_hit.filter(|_| advances < budget) {
+            let k = effective(&a, &z, arms, n, n);
+            let hit = (k > 0. && k.is_finite()).then_some(Hit(n, arms, vn, k));
+            return Ok(Some((time, hit, advances + 1)));
+        }
+        let closing = p.points[..p.count]
+            .iter()
+            .filter(|pt| (pt.b - pt.a).dot(p.n) <= eps)
+            .map(|pt| {
+                let arms = [pt.a - a.p, pt.b - z.p];
+                (relative(&a, &z, arms).dot(p.n), arms)
+            })
+            .min_by(|a, b| norm_zero(a.0).total_cmp(&norm_zero(b.0)));
+        if let Some((vn, contact)) = closing {
+            if vn < -1e-6 && advances < budget {
+                let k = effective(&a, &z, contact, p.n, p.n);
+                let hit = (k > 0. && k.is_finite()).then_some(Hit(p.n, contact, vn, k));
+                return Ok(Some((time, hit, advances + 1)));
+            }
+            if vn >= -1e-6 && turning > 0. {
+                #[cfg(test)]
+                if scratch.hold_turning_seed {
                     return Ok(Some((time, None, advances)));
                 }
-            } else if advances < budget {
-                let k = effective(&a, &z, arms, p.n, p.n);
-                let hit = (k > 0. && k.is_finite()).then_some(Hit(p.n, arms, vn, k));
-                return Ok(Some((time, hit, advances + 1)));
+                follows_touch = true;
+            }
+        }
+        let slow_angular = turning > (vz - va).dot(p.n).abs() && nearest.is_some();
+        if (follows_touch || slow_angular)
+            && !mesh
+            && advances < budget
+            && !ids.into_iter().any(|i| flight[i].carrier.is_some())
+        {
+            let left = remain - time;
+            if left == 0. {
+                return Ok(None);
+            }
+            let end_at = |dt| {
+                let at = clock + (time + dt);
+                Ok([
+                    at_time(b, flight, (ids[0], turns[0]), at)?.0,
+                    at_time(b, flight, (ids[1], turns[1]), at)?.0,
+                ])
+            };
+            let dt = turning_advance(
+                [(a, va, ra), (z, vz, rz)],
+                p.n,
+                (left, eps),
+                [
+                    (&low.parts, key.low_subshape as usize),
+                    (&high.parts, key.high_subshape as usize),
+                ],
+                end_at,
+                #[cfg(test)]
+                work,
+            )?;
+            if dt >= left {
+                return Ok(None);
+            }
+            if dt >= 1e-7 && time + dt > time {
+                time += dt;
+                tiny = false;
+                continue;
             }
         }
         let dt = match bound {
@@ -160,6 +327,10 @@ pub(crate) struct Drift {
     pub impacts: Vec<Impact>,
     pub discovered: Vec<Pair>,
     pub clamped: u64,
+    #[cfg(test)]
+    pub(crate) phase_sweep: u64,
+    #[cfg(test)]
+    pub(crate) repeat_distance: bool,
     /// Seed: a step that reads the first body in the world's delivery order.
     #[cfg(test)]
     pub delivery_seed: bool,
@@ -167,6 +338,15 @@ pub(crate) struct Drift {
     flight: Vec<Flight>,
 }
 impl Drift {
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        use crate::work_laws::bytes;
+        bytes(&self.sweeps)
+            + bytes(&self.impacts)
+            + bytes(&self.discovered)
+            + bytes(&self.flight)
+            + self.geometry.held_bytes()
+    }
     pub fn drift(
         &mut self,
         b: &mut [Body],
@@ -227,6 +407,10 @@ impl Drift {
             }
             let mut first: Option<(f32, Option<Hit>, &Sweep, u32)> = None;
             for sweep in &self.sweeps {
+                #[cfg(test)]
+                {
+                    self.phase_sweep += 1;
+                }
                 let ids = sweep.1;
                 if !ids
                     .into_iter()
@@ -236,13 +420,14 @@ impl Drift {
                 }
                 let cap = l.max_ccd_advances - flight[ids[0]].advances.max(flight[ids[1]].advances);
                 if let Some((t, hit, count)) = search(
-                    b,
-                    flight,
+                    (b, flight),
                     sweep,
                     d,
                     (clock, remaining, c.slop),
                     cap,
                     &mut self.geometry,
+                    #[cfg(test)]
+                    (&mut self.phase_sweep, self.repeat_distance),
                 )? {
                     if first.as_ref().is_none_or(|&(best, ..)| t < best) {
                         first = Some((t, hit, sweep, count));
@@ -366,4 +551,35 @@ impl Drift {
         }
         Ok(())
     }
+}
+
+/// The time the sweep certifies for two bodies from the start of a substep
+/// of length `remain`, and whether it ends at an impact: none where the whole
+/// substep is clear.
+#[cfg(test)]
+pub(crate) fn certify(
+    d: &Derived,
+    bodies: [Body; 2],
+    (a, b): (Entity, Entity),
+    remain: f32,
+) -> Result<Option<(f32, bool)>, StepError> {
+    let (low, high) = (EntityKey::from_entity(a), EntityKey::from_entity(b));
+    let (key, ids) = match low < high {
+        true => (Pair { low, high }, [0, 1]),
+        false => (Pair { low: high, high: low }, [1, 0]),
+    };
+    let sweep: Sweep = (boundary::key(key, 0, 0), ids, 0., V::ZERO);
+    let flight = [Flight::default(); 2];
+    let mut scratch = GeoScratch::default();
+    let slop = PhysicsConfig::default().slop;
+    let found = search(
+        (&bodies, &flight),
+        &sweep,
+        d,
+        (0., remain, slop),
+        Limits::default().max_ccd_advances,
+        &mut scratch,
+        (&mut 0, false),
+    )?;
+    Ok(found.map(|f| (f.0, f.1.is_some())))
 }

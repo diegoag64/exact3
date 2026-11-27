@@ -87,6 +87,8 @@ pub struct StepReport {
     pub scalar_visits: u64,
     pub changed_manifold_rows: u64,
     pub work: Work,
+    /// How this step obtained its derived indices.
+    pub indices: Indices,
 }
 mod body;
 use exact_game_physics_core::boundary::*;
@@ -137,3 +139,11 @@ mod sequence_tests;
 #[cfg(test)]
 #[path = "../tests/unit/geometry_corpus.rs"]
 mod geometry_corpus;
+
+#[cfg(test)]
+#[path = "../tests/unit/restore.rs"]
+mod restore_contract;
+
+#[cfg(test)]
+#[path = "../tests/unit/work.rs"]
+mod work_laws;

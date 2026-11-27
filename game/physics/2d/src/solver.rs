@@ -11,6 +11,10 @@ pub(crate) type MapRow = (
 pub(crate) struct SolverScratch {
     pub bodies: Vec<Body>,
     pub gather_work: WorkCell,
+    #[cfg(test)]
+    pub(crate) solver_visits: u64,
+    #[cfg(test)]
+    pub(crate) repeat_solver: bool,
     roots: Vec<usize>,
     minimum: Vec<u16>,
     pub previous: Vec<ManifoldKey>,
@@ -267,6 +271,19 @@ fn root(roots: &mut [usize], mut i: usize) -> usize {
     i
 }
 impl SolverScratch {
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        use crate::work_laws::bytes;
+        bytes(&self.bodies)
+            + bytes(&self.roots)
+            + bytes(&self.minimum)
+            + bytes(&self.previous)
+            + bytes(&self.observations)
+            + bytes(&self.maps)
+            + bytes(&self.deleted)
+            + bytes(&self.rows)
+            + self.ccd.held_bytes()
+    }
     pub fn gather(&mut self, body: &Body) {
         self.gather_work.bump(|work| work.active_gathers += 1);
         self.bodies.push(*body);
@@ -308,35 +325,76 @@ impl SolverScratch {
             let order = (r.bucket, r.key, r.joint);
             (island, r.joint.is_some(), order)
         });
+        macro_rules! visit {
+            ($row:expr) => {
+                #[cfg(test)]
+                {
+                    self.solver_visits += $row.width();
+                }
+            };
+        }
         let h = c.dt / c.substeps as f32;
-        self.rows.iter_mut().for_each(|r| r.refresh(b));
+        self.rows.iter_mut().for_each(|r| {
+            visit!(r);
+            r.refresh(b);
+        });
+        #[cfg(test)]
+        if self.repeat_solver {
+            for _ in 0..512 {
+                for r in &mut self.rows {
+                    visit!(r);
+                    r.refresh(b);
+                }
+            }
+        }
         let mut episodes = false;
         for sub in 0..c.substeps {
             for body in b.iter_mut() {
+                #[cfg(test)]
+                {
+                    self.solver_visits += 1;
+                }
                 body.accelerate(vec2(gravity.acceleration), h);
                 // Twice the maximum surface speed bounds every relative approach.
                 let speed = body.v.x.abs() + body.v.y.abs() + body.spin.abs() * body.radius;
                 episodes |= 4. * speed >= c.restitution_threshold;
             }
             if episodes {
-                self.rows.iter_mut().for_each(|r| r.capture(b, h));
+                self.rows.iter_mut().for_each(|r| {
+                    visit!(r);
+                    r.capture(b, h);
+                });
             }
-            self.rows.iter_mut().for_each(|r| r.warm(b));
+            self.rows.iter_mut().for_each(|r| {
+                visit!(r);
+                r.warm(b);
+            });
             for _ in 0..c.velocity_iterations {
-                self.rows.iter_mut().for_each(|r| r.solve::<false>(b, c, h));
+                self.rows.iter_mut().for_each(|r| {
+                    visit!(r);
+                    r.solve::<false>(b, c, h);
+                });
             }
             self.ccd.drift(b, (w, d), sub, c, l)?;
             for row in &mut self.rows {
+                visit!(row);
                 row.refresh(b);
                 if c.relaxation_iterations != 0 {
+                    visit!(row);
                     row.solve::<true>(b, c, h);
                 }
             }
             for _ in 1..c.relaxation_iterations {
-                self.rows.iter_mut().for_each(|r| r.solve::<true>(b, c, h));
+                self.rows.iter_mut().for_each(|r| {
+                    visit!(r);
+                    r.solve::<true>(b, c, h);
+                });
             }
             if episodes {
-                self.rows.iter_mut().for_each(|r| r.bounce(b, c));
+                self.rows.iter_mut().for_each(|r| {
+                    visit!(r);
+                    r.bounce(b, c);
+                });
             }
         }
         let minimum = &mut self.minimum;

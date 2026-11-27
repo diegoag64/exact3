@@ -30,13 +30,18 @@ pub(crate) fn read<C: Stored + Copy + Default>(w: &World, e: Entity) -> C {
     w.get::<C>(e).map(|v| *v).unwrap_or_default()
 }
 impl Body {
-    pub fn read(w: &World, e: Entity, dt: f32) -> Result<Self, StepError> {
+    pub fn read(
+        w: &World,
+        e: Entity,
+        dt: f32,
+        automatic: Option<MassProps2D>,
+    ) -> Result<Self, StepError> {
         let mut b = Self {
             id: EntityKey::from_entity(e),
             rigid: read(w, e),
             saved: read(w, e),
             force: read(w, e),
-            mass: read(w, e),
+            mass: automatic.unwrap_or_else(|| read(w, e)),
             ..Default::default()
         };
         let (rigid, mass, force, saved) = (b.rigid, b.mass, b.force, b.saved);

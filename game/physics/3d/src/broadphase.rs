@@ -110,7 +110,28 @@ impl Proxy {
 #[derive(Clone, Default)]
 pub(crate) struct Derived {
     pub since: Option<Revision>,
+    #[cfg(test)]
+    pub(crate) broad_visits: std::cell::Cell<u64>,
+    #[cfg(test)]
+    pub(super) refresh_rows: usize,
+    /// Seed, once, on the next mark repair: drop one marked proxy (1), one
+    /// marked incidence (2) or one marked joint (3).
+    #[cfg(test)]
+    pub(crate) drop_seed: u8,
+    /// Joints a refresh installed or removed, counted for the restore law.
+    #[cfg(test)]
+    pub(crate) joint_reads: usize,
+    /// Seed: a marked joint reads and reinstalls every joint.
+    #[cfg(test)]
+    pub(crate) joint_seed: bool,
+    /// Seed: the cold walk spends a unit on each indexed neighbour the bounds
+    /// reject (1) or keeps its list after a removal (2).
+    #[cfg(test)]
+    pub(crate) cold_seed: u8,
     pub shape_digest: u64,
+    /// A collider's proxy was removed since the last step: the cold walk's
+    /// retained list may name it.
+    pub removed: bool,
     pub shape_changed: bool,
     /// The sorted indices an incremental refresh read again as edited, carried
     /// edits included, so a save between an edit and its step loses none.
@@ -125,11 +146,11 @@ pub(crate) struct Derived {
     pub adjacent: Vec<Vec<ManifoldKey>>,
     pub saved_pairs: Option<SavedPairs<ManifoldMeta3D>>,
     pub colliders: usize,
+    pub collider_keys: exact_game_core::PagedMap<EntityKey, ()>,
     pub joints: Vec<(Entity, Joint3D)>,
     /// The joints as they were last read, whose endpoints a marked joint had
     /// before its edit; kept through a refusal and read from the rows on reopen.
     pub known: Vec<(Entity, Joint3D)>,
-    joint_buffer: Vec<(Entity, Joint3D)>,
     /// Edits carried from a save, a checkpoint or a refused step, which the next
     /// refresh treats as marked ([`Owed`]).
     pub(super) retry: Vec<u32>,
@@ -137,6 +158,70 @@ pub(crate) struct Derived {
     pub target_only: Vec<u32>,
 }
 impl Derived {
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        use crate::work_laws::bytes;
+        bytes(&self.slots)
+            + bytes(&self.movers)
+            + bytes(&self.children)
+            + bytes(&self.walk)
+            + bytes(&self.adjacent)
+            + bytes(&self.joints)
+            + bytes(&self.known)
+            + bytes(&self.target_only)
+            + bytes(&self.retry)
+            + bytes(&self.retry_targets)
+            + bytes(&self.reread)
+            + self.children.iter().map(bytes).sum::<usize>()
+            + self.adjacent.iter().map(bytes).sum::<usize>()
+            + self.tree.held_bytes()
+    }
+    #[cfg(test)]
+    fn visit(&self, n: u64) {
+        self.broad_visits.set(self.broad_visits.get() + n);
+    }
+    /// What a rebuild from the rows must reproduce: every proxy's read state
+    /// and bound, the incidence lists, the joints, the children and the
+    /// movers, in a form independent of the order they were written in.
+    pub fn fingerprint(&self) -> String {
+        let mut out = String::new();
+        let mut put = |s: String| {
+            out.push_str(&s);
+            out.push('\n');
+        };
+        for p in self.slots.iter().flatten() {
+            let b = &p.body;
+            put(format!(
+                "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                (p.id, b.id, b.pose, b.target, b.rigid, b.mass, b.force),
+                b.saved,
+                (b.p, b.rot, b.v, b.spin, b.radius),
+                p.collider,
+                p.material,
+                (p.bound.min, p.bound.max),
+                p.placed.len(),
+                p.parts.len(),
+                self.incident(p.id.index).collect::<Vec<_>>(),
+                {
+                    let mut c = self.children(p.id.index).to_vec();
+                    c.sort_unstable();
+                    c
+                },
+                self.movers.binary_search(&p.id.index).is_ok(),
+                self.collider_keys.get(&p.id).is_some(),
+                (self.bodies, self.colliders),
+            ));
+        }
+        for (i, list) in self.adjacent.iter().enumerate() {
+            if !list.is_empty() && self.get(i as u32).is_none() {
+                put(format!("orphan {i} {list:?}"));
+            }
+        }
+        for (e, j) in &self.joints {
+            put(format!("joint {e:?} {j:?}"));
+        }
+        out
+    }
     pub fn get(&self, i: u32) -> Option<&Proxy> {
         self.slots.get(i as usize)?.as_ref()
     }
@@ -182,9 +267,8 @@ impl Derived {
         since: Revision,
         old: &mut Vec<u32>,
         targets: &mut Vec<u32>,
-        now: &mut Vec<(Entity, Joint3D)>,
         walk: &mut Vec<u32>,
-    ) -> (bool, Result<(), StepError>) {
+    ) -> (JointRead<Joint3D>, Result<(), StepError>) {
         let l = *w.resource::<Limits>();
         let marks = engine::marks(w, key);
         old.clone_from(&self.retry);
@@ -208,14 +292,27 @@ impl Derived {
                 }
             }
         }
-        let joints = self.adjacent.len() > l.max_entity_slots as usize
-            || marks.marked::<Joint3D>(since).next().is_some();
-        if joints {
-            now.clear();
-            w.query::<&Joint3D>()
-                .for_each_entity(|e, j| now.push((e, *j)));
-            for (e, j) in self.known.iter().chain(now.iter()) {
-                if old.contains(&e.index) {
+        // A joint whose row is edited owes the endpoints it had when last read
+        // and those it has now: each marked joint is read, and every joint only
+        // where a reduced limit is checked against the whole index.
+        let read = if self.adjacent.len() > l.max_entity_slots as usize {
+            JointRead::all(w)
+        } else if marks.marked::<Joint3D>(since).next().is_some() {
+            #[cfg(test)]
+            if self.joint_seed {
+                return (JointRead::all(w), Ok(()));
+            }
+            JointRead::marked(w, &marks, since)
+        } else {
+            JointRead::Unread
+        };
+        if !matches!(read, JointRead::Unread) {
+            for i in 0..old.len() {
+                let id = old[i];
+                if let Ok(at) = self.known.binary_search_by_key(&id, |(e, _)| e.index) {
+                    old.extend(self.known[at].1.endpoints.map(|k| k.index));
+                }
+                if let Some(j) = marks.entity(id).and_then(|e| w.get::<Joint3D>(e)) {
                     old.extend(j.endpoints.map(|k| k.index));
                 }
             }
@@ -224,7 +321,7 @@ impl Derived {
         sort_unique(targets);
         let expanded = self.expand(w, key, old);
         targets.retain(|id| old.binary_search(id).is_err());
-        (joints, expanded)
+        (read, expanded)
     }
     /// Adds each collider's root and each root's children to `old`, sorted,
     /// each root's children once: those the last refresh composed and those the
@@ -281,93 +378,114 @@ impl Derived {
         w: &World,
         key: &EngineKey,
         old: &mut Vec<u32>,
+        repair: bool,
     ) -> Result<(), StepError> {
         let (c, g) = (*w.resource::<PhysicsConfig>(), *w.resource::<Gravity3D>());
         let l = *w.resource::<Limits>();
         old.clear();
         let marks = engine::marks(w, key);
         let rebuild = self.since.is_none();
+        #[cfg(test)]
+        let drop = match repair && !rebuild {
+            true => std::mem::take(&mut self.drop_seed),
+            false => 0,
+        };
+        #[cfg(test)]
+        let (mut skip_incidence, mut skip_joint) = (drop == 2, drop == 3);
         let check_retained_incidence = self.adjacent.len() > l.max_entity_slots as usize;
         let mut targets = std::mem::take(&mut self.target_only);
         targets.clear();
-        let mut now = std::mem::take(&mut self.joint_buffer);
         let mut walk = std::mem::take(&mut self.walk);
         let (joints, refused) = match self.since {
-            Some(since) => self.edited(w, key, since, old, &mut targets, &mut now, &mut walk),
+            Some(since) => self.edited(w, key, since, old, &mut targets, &mut walk),
             None => {
                 old.clone_from(&self.retry);
                 w.query::<&RigidBody3D>()
                     .for_each_entity(|e, _| old.push(e.index));
                 w.query::<&Collider>()
                     .for_each_entity(|e, _| old.push(e.index));
-                now.clear();
-                w.query::<&Joint3D>()
-                    .for_each_entity(|e, j| now.push((e, *j)));
                 // A child's pose is checked before any row is read, as an
                 // incremental refresh checks it.
                 sort_unique(old);
-                (true, self.expand(w, key, old))
+                (JointRead::all(w), self.expand(w, key, old))
             }
         };
         self.walk = walk;
-        if joints {
-            self.known.clone_from(&now);
-        }
+        joints.apply(&mut self.known, |_, _, _| Ok(()))?;
         if !rebuild {
             self.retry.clone_from(old);
             self.retry_targets.clone_from(&targets);
         }
         self.target_only = targets;
-        let joints = match refused {
-            Ok(()) => joints,
-            Err(error) => {
-                self.joint_buffer = now;
-                return Err(error);
-            }
-        };
+        refused?;
         let pairs = SavedPairs::capture(w, &w.resource::<ManifoldMetas3D>().0);
         let before = self.saved_pairs.take();
         pairs.refresh(before.as_ref(), l, check_retained_incidence, |key, live| {
+            // Seed: drop the first marked incidence edit that changes the index.
+            #[cfg(test)]
+            if skip_incidence && self.incident(key.low.index).any(|k| *k == key) != live {
+                skip_incidence = false;
+                return;
+            }
             self.incidence(key, live);
         })?;
         self.saved_pairs = Some(pairs);
-        if joints {
-            for (_, j) in &now {
-                let [a, b] = j.endpoints;
-                Pair::new(a, b)?;
-                capacity(
-                    "joint endpoint slots",
-                    1 + u64::from(a.index.max(b.index)),
-                    l.max_entity_slots,
-                )?;
-            }
-            let before = std::mem::take(&mut self.joints);
-            for (list, add) in [(&before, false), (&now, true)] {
-                for (e, j) in list {
-                    let [a, b] = j.endpoints;
-                    self.incidence(boundary::key(Pair::new(a, b)?, u32::MAX - 1, e.index), add);
+        // Each joint read is checked before any is installed; the step finds
+        // a joint by its index in entity order.
+        let rows: Vec<&Joint3D> = match &joints {
+            JointRead::All(now) => now.iter().map(|(_, j)| j).collect(),
+            JointRead::Marked(changes) => changes.iter().filter_map(|c| c.1.as_ref().map(|r| &r.1)).collect(),
+            JointRead::Unread => Vec::new(),
+        };
+        for j in rows {
+            let [a, b] = j.endpoints;
+            Pair::new(a, b)?;
+            capacity(
+                "joint endpoint slots",
+                1 + u64::from(a.index.max(b.index)),
+                l.max_entity_slots,
+            )?;
+        }
+        let mut list = std::mem::take(&mut self.joints);
+        let installed = joints.apply(&mut list, |e, j, add| {
+            #[cfg(test)]
+            {
+                self.joint_reads += 1;
+                if add && std::mem::take(&mut skip_joint) {
+                    return Ok(());
                 }
             }
-            self.joint_buffer = before;
-            // The step finds a joint by its index in this order.
-            if !now.is_sorted_by_key(|(e, _)| e.index) {
-                now.sort_unstable_by_key(|(e, _)| e.index);
-            }
-            self.joints = now;
-        } else {
-            self.joint_buffer = now;
-        }
+            let [a, b] = j.endpoints;
+            self.incidence(boundary::key(Pair::new(a, b)?, u32::MAX - 1, e.index), add);
+            Ok(())
+        });
+        self.joints = list;
+        installed?;
         if check_retained_incidence {
             self.adjacent.truncate(l.max_entity_slots as usize);
         }
-        self.shape_digest = engine::resource_digest::<Shapes3D>(w, key);
+        let shape_digest = engine::resource_digest::<Shapes3D>(w, key);
+        let refresh_shapes = self.shape_digest != shape_digest;
+        self.shape_digest = shape_digest;
         self.shape_changed = w
             .resource::<SolverDiagnostics>()
             .accepted_shape_table
             .is_some_and(|before| before != self.shape_digest);
-        if !rebuild && self.shape_changed {
+        if !rebuild && (self.shape_changed || refresh_shapes) {
             w.query::<&ShapeRef>()
                 .for_each_entity(|e, _| old.push(e.index));
+        }
+        if repair {
+            if let Some(since) = self.since {
+                old.extend(marks.marked_entities(since).map(|(index, _)| index));
+            }
+            if let Some((before, _)) = self.settings {
+                if before.slop != c.slop {
+                    old.extend(self.ids());
+                } else if before.dt != c.dt {
+                    old.extend_from_slice(&self.movers);
+                }
+            }
         }
         sort_unique(old);
         self.target_only.retain(|id| old.binary_search(id).is_err());
@@ -387,15 +505,36 @@ impl Derived {
                     .entity(id)
                     .is_some_and(|e| w.has::<RigidBody3D>(e) || w.has::<Collider>(e))
         });
+        #[cfg(test)]
+        if drop == 1 {
+            // The first marked proxy whose body's rows changed.
+            let stale = |p: &Proxy| {
+                let e = p.body.id.to_entity();
+                w.get::<Transform>(e).is_some_and(|t| t.0 != p.body.pose)
+                    || w.get::<Velocity3D>(e).is_some_and(|v| *v != p.body.saved)
+            };
+            if let Some(at) = old.iter().position(|&i| self.get(i).is_some_and(stale)) {
+                old.remove(at);
+            }
+        }
         for &id in old.iter() {
+            #[cfg(test)]
+            {
+                self.refresh_rows += 1;
+                self.visit(1);
+            }
             let i = id as usize;
+            let mut prior_collider = None;
             if let Some(p) = self.slots.get_mut(i).and_then(Option::take) {
                 if p.id == p.body.id {
                     self.bodies -= 1
                 } else {
                     self.children[p.body.id.index as usize].retain(|&k| k != id)
                 }
-                self.colliders -= usize::from(p.collider.is_some());
+                if p.collider.is_some() {
+                    prior_collider = Some(p.id);
+                    self.colliders -= 1;
+                }
             }
             let e = marks
                 .entity(id)
@@ -405,6 +544,10 @@ impl Derived {
                 .transpose()?
                 .flatten()
             else {
+                if let Some(prior) = prior_collider {
+                    self.collider_keys.remove(&prior);
+                    self.removed = true;
+                }
                 self.tree.remove(id);
                 continue;
             };
@@ -414,7 +557,7 @@ impl Derived {
                 l.max_entity_slots,
             )?;
             let mut p = Proxy::read(w, e, root, local, c)?;
-            p.body.wake = self.since.is_some() && !self.held(&p.body);
+            p.body.wake = !repair && !rebuild && !self.held(&p.body);
             if p.body.awake() {
                 self.movers.push(id)
             }
@@ -427,7 +570,18 @@ impl Derived {
                 }
                 self.children[r].push(id);
             }
-            self.colliders += usize::from(p.collider.is_some());
+            if p.collider.is_some() {
+                self.colliders += 1;
+            }
+            let collider = p.collider.map(|_| p.id);
+            if collider != prior_collider {
+                if let Some(prior) = prior_collider {
+                    self.collider_keys.remove(&prior);
+                }
+                if let Some(key) = collider {
+                    self.collider_keys.insert(key, ());
+                }
+            }
             if i >= self.slots.len() {
                 self.slots.resize_with(i + 1, Default::default);
             }
@@ -459,6 +613,8 @@ impl Derived {
             && self.target_only.binary_search(&b.id.index).is_ok()
     }
     pub fn update_bound(&mut self, id: u32, wake: bool) -> Result<(), StepError> {
+        #[cfg(test)]
+        self.visit(1);
         let (c, gravity) = self.settings.unwrap();
         if let Some(p) = self.get_mut(id) {
             p.body.wake |= wake && p.body.saved.flags & FLAG_ASLEEP != 0;
@@ -469,11 +625,15 @@ impl Derived {
         Ok(())
     }
     pub fn candidate(&self, p: &Proxy, j: u32, bound: Aabb) -> Option<Pair> {
+        #[cfg(test)]
+        self.visit(1);
         let q = self.get(j)?;
         (p.body.id != q.body.id && bound.intersects(&q.bound) && p.allows(q))
             .then(|| Pair::new(p.id, q.id).unwrap())
     }
     pub fn neighbors(&self, id: u32, include: impl Fn(u32) -> bool, out: &mut Vec<Pair>) {
+        #[cfg(test)]
+        self.visit(1);
         if let Some(p) = self.get(id) {
             self.tree.query(p.bound, |j| {
                 if include(j) {
@@ -481,6 +641,69 @@ impl Derived {
                 }
             });
         }
+    }
+    /// The bound the cold walk reads: an awake body's prediction, refreshed
+    /// this step, and otherwise the resting bound, so the walk is the same
+    /// whatever envelope the index retained and after a load or a fork.
+    pub fn cold_bound(&self, p: &Proxy) -> Aabb {
+        match p.body.awake() {
+            true => p.bound,
+            false => p.resting_bound(self.settings.map_or(0., |s| s.0.slop)),
+        }
+    }
+    /// The cursor's low collider and its first listed candidate at or after
+    /// the saved high key, with that candidate's successor. The list holds
+    /// only candidates the canonical bounds admit, so a quota unit is spent on
+    /// a pair that is narrowed; enumerating it is counted.
+    pub fn cold_candidate(
+        &self,
+        start: Pair,
+        upper: EntityKey,
+        neighbors: &mut ColdNeighbors,
+        #[cfg(test)] (visits, listed): (&mut usize, &mut usize),
+    ) -> Option<(Pair, [usize; 2], Option<u32>)> {
+        let low = self.body(start.low)?;
+        let bound = self.cold_bound(low);
+        let canonical = |j: u32| {
+            self.get(j).is_some_and(|q| {
+                low.body.id != q.body.id && low.allows(q) && bound.intersects(&self.cold_bound(q))
+            })
+        };
+        // Seed: list every indexed neighbour and spend a unit on each reject.
+        #[cfg(test)]
+        let admits = |j: u32| self.cold_seed == 1 && self.get(j).is_some() || canonical(j);
+        #[cfg(not(test))]
+        let admits = canonical;
+        let (_listed, found) = neighbors.seek(start, upper.index, |ids| {
+            self.tree.query(bound, |i| ids.push(i));
+        }, admits);
+        #[cfg(test)]
+        {
+            *visits += 1;
+            *listed += _listed;
+        }
+        let (high, following) = found?;
+        let Some(high) = self.get(high) else {
+            // A proxy removed since the list was made: continue within this low.
+            let high = EntityKey {
+                index: high,
+                generation: 0,
+            };
+            return Some((Pair { low: start.low, high }, [0, 0], following));
+        };
+        #[cfg(test)]
+        {
+            *visits += 1;
+        }
+        let pair = Pair {
+            low: start.low,
+            high: high.id,
+        };
+        #[cfg(test)]
+        if self.cold_seed == 1 && !canonical(high.id.index) {
+            return Some((pair, [0, 0], following));
+        }
+        Some((pair, [low.placed.len(), high.placed.len()], following))
     }
     pub fn incident(&self, id: u32) -> impl Iterator<Item = &ManifoldKey> {
         self.adjacent.get(id as usize).into_iter().flatten()
@@ -542,7 +765,9 @@ fn seeded_saved_pair_refusal_leaves_incidence_unallocated() {
             let mut derived = Derived::default();
             let before = (derived.adjacent.len(), derived.adjacent.capacity());
             let key = w.capability::<Physics3D>().key;
-            let failure = derived.refresh(w, &key, &mut Vec::new()).unwrap_err();
+            let failure = derived
+                .refresh(w, &key, &mut Vec::new(), false)
+                .unwrap_err();
             assert_eq!(
                 failure,
                 StepError::Capacity {

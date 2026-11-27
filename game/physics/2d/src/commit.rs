@@ -67,8 +67,8 @@ pub(crate) fn finalize(
         let e = b.id.to_entity();
         let p = d.get_mut(e.index).unwrap();
         if b.dynamic() || b.target.is_some() {
-            if b.pose != p.body.pose {
-                p.parts.place(&b, &mut p.placed);
+            let moved = b.pose != p.body.pose;
+            if moved {
                 w.insert(e, Transform(b.pose));
                 report.work.written_rows += 1;
             }
@@ -86,14 +86,26 @@ pub(crate) fn finalize(
             b.wake = false;
             b.target = None;
             b.sync();
-            p.body = b;
-            if p.body.awake() {
-                d.movers.push(e.index);
-            } else {
-                p.bound = p.resting_bound(slop);
-                let bound = p.bound;
-                d.grid.remove(e.index);
-                d.grid.update(w, e, bound, MARGIN);
+            for j in 0..=d.children(e.index).len() {
+                let id = if j == 0 {
+                    e.index
+                } else {
+                    d.children(e.index)[j - 1]
+                };
+                let p = d.get_mut(id).unwrap();
+                let radius = p.body.radius;
+                p.body = Body { radius, ..b };
+                if moved {
+                    p.parts.place(&p.body, &mut p.placed);
+                }
+                if b.awake() {
+                    d.movers.push(id);
+                } else {
+                    p.bound = p.resting_bound(slop);
+                    let (collider, bound) = (p.id.to_entity(), p.bound);
+                    d.grid.remove(id);
+                    d.grid.update(w, collider, bound, MARGIN);
+                }
             }
             report.active_bodies += u64::from(b.dynamic());
         }

@@ -29,6 +29,8 @@ const PAIRS_PER_SLOT: usize = 16;
 #[derive(Clone)]
 pub(crate) struct Tree {
     root: usize,
+    #[cfg(test)]
+    pub(crate) visits: std::cell::Cell<u64>,
     nodes: Vec<Node>,
     free: Vec<usize>,
     leaves: Vec<usize>,
@@ -52,6 +54,8 @@ impl Default for Tree {
     fn default() -> Self {
         Self {
             root: NONE,
+            #[cfg(test)]
+            visits: std::cell::Cell::new(0),
             nodes: Vec::new(),
             free: Vec::new(),
             leaves: Vec::new(),
@@ -94,6 +98,8 @@ impl Tree {
     }
     fn refit(&mut self, mut i: usize) {
         while i != NONE {
+            #[cfg(test)]
+            self.visits.set(self.visits.get() + 1);
             let [a, b] = self.nodes[i].children;
             let [ha, hb] = [a, b].map(|j| self.nodes[j].height);
             if ha.abs_diff(hb) > 1 {
@@ -176,6 +182,8 @@ impl Tree {
             return;
         }
         while self.nodes[sibling].height > 0 {
+            #[cfg(test)]
+            self.visits.set(self.visits.get() + 1);
             let [a, b] = self.nodes[sibling].children;
             let cost = |j: usize| {
                 let n = self.nodes[j];
@@ -239,6 +247,8 @@ impl Tree {
             moved.sort_unstable();
             moved.dedup();
             let gone = |k: u32| moved.binary_search(&k).is_ok();
+            #[cfg(test)]
+            self.visits.set(self.visits.get() + list.len() as u64);
             list.retain(|&(i, j)| !gone(i) && !gone(j));
             for &id in &moved {
                 let Some(&leaf) = self.leaves.get(id as usize).filter(|&&l| l != NONE) else {
@@ -253,6 +263,8 @@ impl Tree {
             self.listed = list.len() <= bound;
         }
         if self.listed {
+            #[cfg(test)]
+            self.visits.set(self.visits.get() + list.len() as u64);
             list.iter().for_each(|&(i, j)| hit(i, j));
         } else {
             list.clear();
@@ -276,8 +288,19 @@ impl Tree {
     pub(crate) fn held(&self) -> (usize, usize, bool) {
         (self.overlaps.capacity(), self.moved.capacity(), self.listed)
     }
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        use crate::work_laws::bytes;
+        bytes(&self.nodes)
+            + bytes(&self.free)
+            + bytes(&self.leaves)
+            + bytes(&self.overlaps)
+            + bytes(&self.moved)
+    }
     fn list(&self, mut hit: impl FnMut(u32, u32)) {
         fn visit(tree: &Tree, i: usize, j: usize, hit: &mut impl FnMut(u32, u32)) {
+            #[cfg(test)]
+            tree.visits.set(tree.visits.get() + 1);
             let a = &tree.nodes[i];
             let b = &tree.nodes[j];
             if i == j {
@@ -309,6 +332,8 @@ impl Tree {
         // Parent links permit stackless traversal even for a deeply nested tree.
         let (mut at, mut from) = (self.root, NONE);
         while at != NONE {
+            #[cfg(test)]
+            self.visits.set(self.visits.get() + 1);
             let n = self.nodes[at];
             let [a, b] = n.children;
             let next = if from == n.parent && bound.intersects(&n.aabb) {

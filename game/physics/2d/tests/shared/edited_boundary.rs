@@ -273,8 +273,6 @@ fn writer(name: &str) -> Option<Option<&'static str>> {
         "Collider" => "collider_shape",
         "Transform" => "transform",
         "Extent" | "Layers" | "Derived" => return Some(None),
-        // The planar tier refuses a child collider (D1), so has no such edit.
-        "Links" if !CHILDREN => return Some(None),
         "Links" => "child_collider",
         _ => return None,
     };

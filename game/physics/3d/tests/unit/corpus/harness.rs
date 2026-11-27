@@ -1,6 +1,6 @@
 //! One step of a scene, judged pair by pair from its authored geometry: the
 //! end overlap, a crossing of the start's separating axis or of a surface, and
-//! the impact or clamp that a launch known to meet the other body must show.
+//! the impact that a launch known to meet the other body must show.
 use super::witness::*;
 use exact_game_core::Entity;
 use exact_game_math::{Pose, Vec3};
@@ -13,7 +13,7 @@ const SAMPLES: usize = 128;
 pub(crate) struct Tracked {
     pub entity: Entity,
     pub solid: Solid,
-    /// Authored swept: a launch known to meet must show an impact or a clamp.
+    /// Authored swept: a launch known to meet must show an impact.
     pub swept: bool,
     /// Collision layers: the body is on `.0` and touches `.1`.
     pub layers: (u32, u32),
@@ -119,13 +119,12 @@ fn first_meeting(a: (&Free, &Solid), b: (&Free, &Solid), planar: bool, h: f32) -
 }
 
 /// Judges one step. `before` holds each body's free trajectory at the start,
-/// `after` its end pose; `hits` and `clamps` are what the step recorded.
+/// `after` its end pose; `hits` is what the step published.
 pub(crate) fn judge(
     bodies: &[Tracked],
     before: &[Free],
     after: &[Pose],
     hits: &[Hit],
-    clamps: u64,
     planar: bool,
     h: f32,
 ) -> Verdict {
@@ -216,12 +215,7 @@ pub(crate) fn judge(
                     .iter()
                     .any(|&e| e == a.entity || e == b.entity)
             };
-            // A clamp answers only for a turning pair, whose conservative advance
-            // may spend the advance cap or be held while touching; any other
-            // launch that meets must show its impact.
-            let turning = before[i].angular != Vec3::ZERO || before[j].angular != Vec3::ZERO;
-            let answered = (clamps > 0 && turning)
-                || hits.iter().any(|x| pair(x) && x.toi <= late)
+            let answered = hits.iter().any(|x| pair(x) && x.toi <= late)
                 || hits.iter().any(|x| touches(x) && x.toi <= meet);
             if !answered {
                 verdict.unanswered.push(format!("{name} meets at {meet}"));

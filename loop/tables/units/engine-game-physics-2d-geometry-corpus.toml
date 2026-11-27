@@ -1,4 +1,4 @@
-check = "cargo test --release --manifest-path game/physics/2d/Cargo.toml --lib geometry_corpus -- --include-ignored --skip cold_rebuild_visits_follow_quota --skip a_touching_turning_bar_keeps_turning --nocapture"
+check = "cargo test --release --manifest-path game/physics/2d/Cargo.toml --lib geometry_corpus -- --include-ignored --skip turning:: --nocapture"
 
 gate = false
 

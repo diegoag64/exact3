@@ -28,9 +28,9 @@ fn every_sequence_continues_alike_from_every_capture() {
     assert_eq!(cases.len(), ops * ops * 2);
     let sequences: std::collections::BTreeSet<_> = found.iter().map(|d| &d.sequence).collect();
     println!(
-        "{TIER}: {} sequences of {ops} operations, {} cases (5 captures, 3 paths), {} sequences differ in {} cases",
+        "{TIER}: {} sequences of {ops} operations, {} cases (5 captures, 4 paths), {} sequences differ in {} cases",
         cases.len(),
-        cases.len() * 15,
+        cases.len() * 20,
         sequences.len(),
         found.len()
     );

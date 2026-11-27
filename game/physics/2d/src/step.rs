@@ -14,12 +14,15 @@ pub fn begin_cold_rebuild(w: &mut World) {
     for e in joints {
         set(w, e, JointImpulse2D::default());
     }
-    w.capability_mut::<Physics2D>().invalidate();
 }
 pub fn rebuilt_equals(w: &World) -> bool {
     let key = w.capability::<Physics2D>().key;
     let compare = |mut d: Derived| {
-        d.refresh(w, &key, &mut Vec::new()).ok()?;
+        d.refresh(w, &key, &mut Vec::new(), false).ok()?;
+        // A step's wake flag is not index state: bounds are compared unwoken.
+        for p in d.slots.iter_mut().flatten() {
+            p.body.wake = false;
+        }
         let mut result = Vec::new();
         for i in d.ids().collect::<Vec<_>>() {
             d.update_bound(w, i, false).ok()?;
@@ -28,7 +31,10 @@ pub fn rebuilt_equals(w: &World) -> bool {
             d.neighbors(id, |j| j > id, &mut result);
         }
         sort_unique(&mut result);
-        Some(result)
+        let mut movers = d.movers.clone();
+        movers.sort_unstable();
+        d.movers = movers;
+        Some((result, d.fingerprint()))
     };
     compare(w.capability::<Physics2D>().state.0.clone())
         .zip(compare(Derived::default()))
@@ -38,6 +44,15 @@ pub fn rebuilt_equals(w: &World) -> bool {
 pub(crate) struct Buffers {
     #[cfg(test)]
     pub(super) cold_visits: usize,
+    /// Candidates the cold walk enumerated this step.
+    #[cfg(test)]
+    pub(super) cold_listed: usize,
+    #[cfg(test)]
+    pub(crate) part_visits: u64,
+    #[cfg(test)]
+    pub(crate) seed: crate::work_laws::Seed,
+    #[cfg(test)]
+    pub(super) single_capsule_seed: bool,
     /// Seed: walk every candidate of a cold rebuild but keep only the first.
     #[cfg(test)]
     pub(super) cold_walk_seed: bool,
@@ -45,6 +60,9 @@ pub(crate) struct Buffers {
     newly: Vec<u32>,
     required: Vec<u32>,
     tested: Vec<Pair>,
+    cold_keys: Vec<ManifoldKey>,
+    cold_neighbors: ColdNeighbors,
+    cold_only: Vec<Pair>,
     incident: Vec<Pair>,
     extra: Vec<Pair>,
     awake: Vec<u32>,
@@ -53,6 +71,9 @@ pub(crate) struct Buffers {
     joints: Vec<usize>,
     epoch: u32,
     retry_since: Option<Revision>,
+    /// How the last reopen obtained the index: repaired from the store's marks
+    /// after a same-store restore, or read whole; the next step reports it.
+    reopened: Option<Indices>,
 }
 impl Buffers {
     /// Sizes the stamp and slot buffers for `n` slots, as a step does; returns
@@ -64,12 +85,30 @@ impl Buffers {
         self.slot.resize(n, 0);
         grown
     }
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        use crate::work_laws::bytes;
+        bytes(&self.frontier)
+            + bytes(&self.newly)
+            + bytes(&self.required)
+            + bytes(&self.tested)
+            + bytes(&self.cold_keys)
+            + bytes(&self.cold_only)
+            + bytes(&self.incident)
+            + bytes(&self.extra)
+            + bytes(&self.awake)
+            + bytes(&self.visiting)
+            + bytes(&self.slot)
+            + bytes(&self.joints)
+    }
     pub fn invalidate(&mut self) {
         self.epoch = 0;
         self.awake.fill(0);
         self.visiting.fill(0);
         self.slot.fill(0);
         self.retry_since = None;
+        self.reopened = None;
+        self.cold_neighbors.reset();
     }
 }
 /// The portable scratch charge of one scheduled sweep.
@@ -79,23 +118,44 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     if !w.capability::<Physics2D>().initialised && !Physics2D::initialised(w) {
         return Err(StepError::Invalid("physics resources not set"));
     }
+    w.capability_mut::<Physics2D>().settle_unopened();
     let mut state = std::mem::take(&mut w.capability_mut::<Physics2D>().state);
     let prior = state.0.since.or(state.1.retry_since);
     #[cfg(test)]
     {
+        use crate::work_laws::Seed;
+        state.0.broad_visits.set(0);
+
         state.1.cold_visits = 0;
+        state.1.cold_listed = 0;
+        state.1.part_visits = 0;
+        state.2.solver_visits = 0;
+        state.2.repeat_solver = state.1.seed == Seed::Solver;
+        state.2.ccd.phase_sweep = 0;
+        state.2.ccd.repeat_distance = state.1.seed == Seed::Sweep;
     }
     state.1.extra.clear();
+    let reopened = state.1.reopened.take();
+    let indices = match state.0.since {
+        None => Indices::Rebuilt,
+        Some(_) => reopened.unwrap_or_default(),
+    };
     let result = loop {
         if let Some(result) = attempt(w, &mut state).transpose() {
             break result;
         }
     };
     let counted = state.2.gather_work.take();
+    #[cfg(test)]
+    if state.1.seed == crate::work_laws::Seed::Retain {
+        let v = &mut state.1.frontier;
+        v.reserve_exact(v.capacity() + 1 - v.len());
+    }
     let result = result.map(|mut report| {
         report.work.active_gathers = counted.active_gathers;
         report.work.stamped_slots = counted.stamped_slots;
         report.work.joint_visits = counted.joint_visits;
+        report.indices = indices;
         report
     });
     let d = &mut state.0;
@@ -105,12 +165,13 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
         d.retry.clear();
         d.retry_targets.clear();
     } else {
-        *d = Derived {
-            retry: std::mem::take(&mut d.retry),
-            retry_targets: std::mem::take(&mut d.retry_targets),
-            known: std::mem::take(&mut d.known),
-            ..Derived::default()
-        };
+        let retry = std::mem::take(&mut d.retry);
+        let targets = std::mem::take(&mut d.retry_targets);
+        let known = std::mem::take(&mut d.known);
+        *d = Derived::default();
+        d.retry = retry;
+        d.retry_targets = targets;
+        d.known = known;
         state.1.invalidate();
         state.1.retry_since = prior;
     }
@@ -133,24 +194,32 @@ impl Tier for Physics2D {
     fn initialised(w: &World) -> bool {
         initialised::<Gravity2D, ManifoldMetas2D, ManifoldImpulses2D>(w)
     }
-    /// Admits the settings, then rebuilds the derived indices at once, as a
-    /// refused step's retry does, and takes the carried edits as made since
-    /// this boundary. Settings or rows the step refuses leave the rebuild to
-    /// the step, as a refusal does.
+    /// Repair the retained index from store marks without treating them as
+    /// game edits. A fresh capability has no revision and reads the whole index.
     fn reopen(&mut self, w: &World, carried: Owed) {
         let (d, b, _) = &mut self.state;
-        let mut ids = Vec::new();
-        let rebuilt = admit(w).and_then(|()| d.refresh(w, &self.key, &mut ids));
-        let rebuilt =
-            rebuilt.and_then(|()| ids.iter().try_for_each(|&i| d.update_bound(w, i, false)));
+        d.retry.clear();
+        d.retry_targets.clear();
+        b.retry_since = None;
+        b.cold_neighbors.reset();
+        let ids = &mut b.frontier;
+        let repair = admit(w).and_then(|()| d.refresh(w, &self.key, ids, true));
+        let repair =
+            repair.and_then(|()| ids.iter().try_for_each(|&i| d.update_bound(w, i, false)));
         let revision = engine::marks(w, &self.key).revision();
-        if rebuilt.is_err() {
+        b.reopened = Some(match d.since.is_some() && repair.is_ok() {
+            true => Indices::Repaired,
+            false => Indices::Rebuilt,
+        });
+        if repair.is_ok() {
+            d.since = Some(revision);
+        } else {
             *d = Derived::default();
             b.retry_since = Some(revision);
-        } else {
-            d.since = Some(revision);
+            w.query::<&Joint2D>()
+                .for_each_entity(|e, j| d.known.push((e, *j)));
+            d.known.sort_unstable_by_key(|(e, _)| e.index);
         }
-        d.known = w.query::<&Joint2D>().iter().map(|(e, j)| (e, *j)).collect();
         d.retry = carried.edited;
         d.retry_targets = carried.targeted;
         b.reserve(d.slots.len().max(d.adjacent.len()));
@@ -171,9 +240,8 @@ impl Tier for Physics2D {
             return;
         }
         if since.is_some() {
-            if let Some(now) = d.edited(w, &self.key, since, edited, targeted) {
-                d.known = now;
-            }
+            let (joints, _) = d.edited(w, &self.key, since, edited, targeted, &mut Vec::new());
+            let _ = joints.apply(&mut d.known, |_, _, _| Ok(()));
             d.retry.clone_from(edited);
             d.retry_targets.clone_from(targeted);
         }
@@ -200,18 +268,18 @@ fn attempt(
         previous.is_some_and(|p| p.config.dt != c.dt || p.config.substeps != c.substeps);
     if let Some(since) = b.retry_since.take() {
         // Rebuild the index, then replay edits since the last accepted revision.
-        d.refresh(w, &engine_key, &mut b.frontier)?;
+        d.refresh(w, &engine_key, &mut b.frontier, false)?;
         for &i in &b.frontier {
             d.update_bound(w, i, false)?;
         }
         d.since = Some(since);
     }
     let fresh = d.since.is_none();
-    d.refresh(w, &engine_key, &mut b.frontier)?;
+    d.refresh(w, &engine_key, &mut b.frontier, false)?;
     if wake {
         for p in d.slots.iter_mut().flatten() {
             p.body.wake = true;
-            b.frontier.push(p.body.id.index);
+            b.frontier.push(p.id.index);
         }
         sort_unique(&mut b.frontier);
     }
@@ -235,7 +303,7 @@ fn attempt(
     if fresh && d.shape_changed {
         w.query::<&ShapeRef>().for_each_entity(|e, _| {
             if let Some(p) = d.get(e.index) {
-                b.required.push(p.body.id.index);
+                b.required.extend(d.family(p.body.id.index));
             }
         });
     }
@@ -250,19 +318,21 @@ fn attempt(
     }
     b.frontier.extend_from_slice(&d.movers);
     scratch.clear();
-    if cold.pending != 0 {
-        // Visits are counted where the cold candidates are enumerated.
-        #[cfg(test)]
-        let ids: Vec<u32> = {
-            let all: Vec<u32> = d.ids().collect();
-            b.cold_visits += all.len();
-            all.into_iter()
-                .take(if b.cold_walk_seed { 1 } else { usize::MAX })
-                .collect()
-        };
-        #[cfg(not(test))]
-        let ids = d.ids();
-        b.frontier.extend(ids);
+    let removed = std::mem::take(&mut d.removed);
+    #[cfg(test)]
+    let removed = removed && d.cold_seed != 2;
+    if cold.pending == 0 || !b.frontier.is_empty() || removed {
+        b.cold_neighbors.reset();
+    }
+    #[cfg(test)]
+    if b.seed == crate::work_laws::Seed::Broad {
+        for _ in 0..64 {
+            for id in d.ids() {
+                b.incident.clear();
+                d.neighbors(id, |_| true, &mut b.incident);
+                std::hint::black_box(&b.incident);
+            }
+        }
     }
     let epoch = b.epoch;
     let marked = |stamps: &[u32], id: u32| stamps.get(id as usize) == Some(&epoch);
@@ -314,10 +384,15 @@ fn attempt(
         }
         for &j in b.newly.iter() {
             if let Some(p) = d.get(j).filter(|_| !marked(&b.awake, j)) {
-                b.required.push(j);
+                let root = p.body.id.index;
+                b.required.push(root);
                 if p.body.dynamic() {
-                    b.awake[j as usize] = b.epoch;
-                    b.frontier.push(j);
+                    for id in d.family(root) {
+                        if !marked(&b.awake, id) {
+                            b.awake[id as usize] = b.epoch;
+                            b.frontier.push(id);
+                        }
+                    }
                 }
             }
         }
@@ -325,9 +400,41 @@ fn attempt(
     sort_unique(&mut b.tested);
     capacity("active pairs", b.tested.len() as u64, l.max_active_pairs)?;
 
+    #[cfg(test)]
+    if cold.pending != 0 && b.cold_walk_seed {
+        b.cold_visits += d.ids().count();
+    }
+    let next = cold_keys(
+        cold,
+        l.rebuild_keys_per_tick,
+        |low| {
+            let (&key, ()) = d.collider_keys.range(&low).next()?;
+            (key < cold.upper_key).then_some(key)
+        },
+        |pair| {
+            d.cold_candidate(
+                pair,
+                cold.upper_key,
+                &mut b.cold_neighbors,
+                #[cfg(test)]
+                (&mut b.cold_visits, &mut b.cold_listed),
+            )
+        },
+        &mut b.cold_keys,
+    );
+    b.cold_only.clear();
+    for &k in &b.cold_keys {
+        let p = pair(k);
+        if b.tested.binary_search(&p).is_err() && b.cold_only.last() != Some(&p) {
+            b.cold_only.push(p);
+        }
+    }
+    b.tested.extend_from_slice(&b.cold_only);
+    sort_unique(&mut b.tested);
+
     sort_unique(&mut b.required);
     for &i in b.required.iter() {
-        if let Some(p) = d.get(i) {
+        if let Some(p) = d.get(i).filter(|p| p.id == p.body.id) {
             b.slot[i as usize] = scratch.bodies.len();
             scratch.gather(&p.body);
         }
@@ -337,119 +444,157 @@ fn attempt(
     // appended, on top of the pairs and bodies already admitted.
     let admitted = l.scratch_bytes(0, b.tested.len() as u64, 128)?;
     let admitted = l.scratch_bytes(admitted, scratch.bodies.len() as u64, 256)?;
-    let mut next = None;
-    let mut quota = l.rebuild_keys_per_tick;
     let soft = SoftCoeffs::compute(h, c.contact_hertz, c.contact_damping_ratio);
     let metas = w.resource::<ManifoldMetas2D>();
     let impulses = w.resource::<ManifoldImpulses2D>();
     let mut meta_at = metas.0.sorted_reader();
     let mut impulse_at = impulses.0.sorted_reader();
+    let cold_keys = &b.cold_keys;
+    #[cfg(test)]
+    let (part_visits, repeat_patch) =
+        (&mut b.part_visits, b.seed == crate::work_laws::Seed::Narrow);
+    #[cfg(test)]
+    let single_capsule_seed = b.single_capsule_seed;
     for &pair in b.tested.iter() {
         let active = marked(&b.awake, pair.low.index) || marked(&b.awake, pair.high.index);
         let mut touch = false;
+        let cold_only = b.cold_only.binary_search(&pair).is_ok();
         let swept_candidate = b.extra.contains(&pair);
         let ends = d.body(pair.low).zip(d.body(pair.high));
-        let Some((a, b)) =
-            ends.filter(|(a, b)| a.allows(b) && (a.bound.intersects(&b.bound) || swept_candidate))
-        else {
+        let Some((a, b)) = ends.filter(|(a, b)| {
+            a.body.id != b.body.id
+                && a.allows(b)
+                && (cold_only || a.bound.intersects(&b.bound) || swept_candidate)
+        }) else {
             scratch.observations.push((pair, false));
             continue;
         };
         let mechanical = [a, b].iter().all(|p| p.collider.is_some_and(|c| !c.sensor))
             && (a.body.dynamic() || b.body.dynamic());
-        for i in 0..a.placed.len() {
-            for j in 0..b.placed.len() {
-                let k = boundary::key(pair, i as u32, j as u32);
-                if cold.pending != 0 && k >= cold.cursor && k.high <= cold.upper_key {
-                    if quota == 0 {
-                        next.get_or_insert(k);
-                        if !active {
-                            continue;
-                        }
-                    } else {
-                        quota -= 1;
-                    }
-                }
-                let swept = a.body.rigid.ccd_mode == 1 || b.body.rigid.ccd_mode == 1;
-                let restitution =
-                    || combine_restitution(a.material.restitution, b.material.restitution);
-                let ids = || [pair.low, pair.high].map(|k| slot(k.index));
-                if swept && active && mechanical {
-                    l.scratch_bytes(admitted, scratch.ccd.sweeps.len() as u64 + 1, SWEEP_STRIDE)?;
-                    scratch.ccd.sweeps.push((k, ids(), restitution()));
-                }
-                let old = meta_at(&k);
-                let p = patch(
+        let cold_parts = || {
+            let first = cold_keys.partition_point(|&k| boundary::pair(k) < pair);
+            cold_keys[first..]
+                .iter()
+                .take_while(|&&k| boundary::pair(k) == pair)
+        };
+        let full = (0..if cold_only { 0 } else { a.placed.len() })
+            .flat_map(|i| (0..b.placed.len()).map(move |j| (i, j)));
+        let parts = cold_only
+            .then(cold_parts)
+            .into_iter()
+            .flatten()
+            .map(|k| (k.low_subshape as usize, k.high_subshape as usize));
+        for (i, j) in full.chain(parts) {
+            #[cfg(test)]
+            {
+                *part_visits += 1;
+            }
+            let k = boundary::key(pair, i as u32, j as u32);
+            let swept = a.body.rigid.ccd_mode == 1 || b.body.rigid.ccd_mode == 1;
+            let restitution =
+                || combine_restitution(a.material.restitution, b.material.restitution);
+            let ids = || [a.body.id, b.body.id].map(|k| slot(k.index));
+            if swept && active && mechanical {
+                l.scratch_bytes(admitted, scratch.ccd.sweeps.len() as u64 + 1, SWEEP_STRIDE)?;
+                scratch.ccd.sweeps.push((k, ids(), restitution()));
+            }
+            let old = meta_at(&k);
+            let test = || {
+                patch(
                     &a.placed.part(i),
                     &b.placed.part(j),
                     old.map_or(V::ZERO, |(m, _)| vec2(m.normal)),
-                );
-                let gap = p.nearest().map_or(f32::INFINITY, |p| p.0);
-                touch |= gap <= 0.;
-                if p.count == 0
-                    || !mechanical
-                    || (!active && (cold.pending == 0 || gap > 0. || old.is_some()))
-                {
-                    continue;
-                }
-                let ids = ids();
-                let mu = check_finite(combine_friction(a.material.friction, b.material.friction))?;
-                if swept && gap > 0. {
-                    continue;
-                }
-                let mid = (a.body.p + b.body.p) * 0.5;
-                let bucket = gravity_bucket(space(mid), space(g), 4.)?;
-                let meta = ManifoldMeta2D {
-                    features: p.points.map(|pt| pt.feature),
-                    normal: array(p.n),
-                    count: p.count as u8,
-                    ..Default::default()
-                };
-                let prior = impulse_at(&k);
-                let seed = old.zip(prior).filter(|_| !clear_seeds);
-                let mut r = Row {
-                    ids,
-                    key: k,
-                    bucket,
-                    locator: scratch.maps.len(),
-                    n: p.n,
-                    mu,
-                    restitution: restitution(),
-                    coeff: Some(soft),
-                    swept,
-                    count: p.count,
-                    ..Default::default()
-                };
-                let mut jn = [0.; 2];
-                let mut jt = [0.; 2];
-                for (i, pt) in p.points[..p.count].iter().enumerate() {
-                    r.anchors[0][i] = unrotate(a.body.rot, pt.a - a.body.p);
-                    r.anchors[1][i] = unrotate(b.body.rot, pt.b - b.body.p);
-                    if let Some(((m, _), (v, _))) = seed {
-                        let features = &m.features[..usize::from(m.count).min(2)];
-                        if let Some(j) = features.iter().position(|f| *f == pt.feature) {
-                            let old = vec2(m.normal);
-                            let impulse = check_vec2(old * v.jn[j] + tangent_2d(old) * v.jt[j])?;
-                            jn[i] = impulse.dot(p.n).max(0.);
-                            let limit = mu * jn[i];
-                            jt[i] = clamp_ordered(impulse.dot(tangent_2d(p.n)), -limit, limit);
-                        }
+                )
+            };
+            #[cfg(test)]
+            {
+                if repeat_patch {
+                    for _ in 0..512 {
+                        std::hint::black_box(test());
+                        *part_visits += 1;
                     }
                 }
-                if active {
-                    r.j = vec2(jn);
-                    r.t = vec2(jt);
-                    scratch.rows.push(r);
-                }
-                scratch.inserted += u64::from(old.is_none());
-                let hint = old.map_or(u32::MAX, |p| p.1);
-                let changed = (old.map(|p| p.0) != Some(meta)).then_some(meta);
-                scratch
-                    .maps
-                    .push((k, changed, ManifoldImpulse2D::default(), prior, hint));
             }
+            let p = test();
+            #[cfg(test)]
+            let p = if single_capsule_seed
+                && [a, b].iter().any(|p| {
+                    p.collider.is_some_and(|c| {
+                        matches!(c.shape, exact_game_collide::Shape::Capsule { .. })
+                    })
+                }) {
+                Patch {
+                    count: p.count.min(1),
+                    ..p
+                }
+            } else {
+                p
+            };
+            let gap = p.nearest().map_or(f32::INFINITY, |p| p.0);
+            touch |= gap <= 0.;
+            if p.count == 0
+                || !mechanical
+                || (!active && (cold.pending == 0 || gap > 0. || old.is_some()))
+            {
+                continue;
+            }
+            let ids = ids();
+            let mu = check_finite(combine_friction(a.material.friction, b.material.friction))?;
+            if swept && gap > 0. {
+                continue;
+            }
+            let mid = (a.body.p + b.body.p) * 0.5;
+            let bucket = gravity_bucket(space(mid), space(g), 4.)?;
+            let meta = ManifoldMeta2D {
+                features: p.points.map(|pt| pt.feature),
+                normal: array(p.n),
+                count: p.count as u8,
+                ..Default::default()
+            };
+            let prior = impulse_at(&k);
+            let seed = old.zip(prior).filter(|_| !clear_seeds);
+            let mut r = Row {
+                ids,
+                key: k,
+                bucket,
+                locator: scratch.maps.len(),
+                n: p.n,
+                mu,
+                restitution: restitution(),
+                coeff: Some(soft),
+                swept,
+                count: p.count,
+                ..Default::default()
+            };
+            let mut jn = [0.; 2];
+            let mut jt = [0.; 2];
+            for (i, pt) in p.points[..p.count].iter().enumerate() {
+                r.anchors[0][i] = unrotate(a.body.rot, pt.a - a.body.p);
+                r.anchors[1][i] = unrotate(b.body.rot, pt.b - b.body.p);
+                if let Some(((m, _), (v, _))) = seed {
+                    let features = &m.features[..usize::from(m.count).min(2)];
+                    if let Some(j) = features.iter().position(|f| *f == pt.feature) {
+                        let old = vec2(m.normal);
+                        let impulse = check_vec2(old * v.jn[j] + tangent_2d(old) * v.jt[j])?;
+                        jn[i] = impulse.dot(p.n).max(0.);
+                        let limit = mu * jn[i];
+                        jt[i] = clamp_ordered(impulse.dot(tangent_2d(p.n)), -limit, limit);
+                    }
+                }
+            }
+            if active {
+                r.j = vec2(jn);
+                r.t = vec2(jt);
+                scratch.rows.push(r);
+            }
+            scratch.inserted += u64::from(old.is_none());
+            let hint = old.map_or(u32::MAX, |p| p.1);
+            let changed = (old.map(|p| p.0) != Some(meta)).then_some(meta);
+            scratch
+                .maps
+                .push((k, changed, ManifoldImpulse2D::default(), prior, hint));
         }
-        if active || cold.pending == 0 || next.is_none() || touch {
+        if !cold_only || touch {
             scratch.observations.push((pair, touch));
         }
     }
@@ -475,7 +620,11 @@ fn attempt(
         let (e, j) = d.joints[at];
         let [a, z] = j.endpoints;
         let pair = Pair::new(a, z)?;
-        if !j.endpoints.into_iter().all(|k| d.body(k).is_some()) {
+        if !j
+            .endpoints
+            .into_iter()
+            .all(|k| d.body(k).is_some_and(|p| p.id == p.body.id))
+        {
             scratch.deleted.push((e, key(pair, u32::MAX - 1, e.index)));
             continue;
         }

@@ -90,3 +90,7 @@ pub fn table(w: &mut World, half: f32) {
     .unwrap();
     w.insert_resource(Shapes3D::seal(vec![hull], vec![]).unwrap());
 }
+/// How the last accepted step obtained its derived indices.
+pub fn indices(sim: &mut Sim) -> Indices {
+    sim.edit(|w| w.capability::<Physics3D>().last_report().indices)
+}

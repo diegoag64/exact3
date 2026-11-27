@@ -35,7 +35,6 @@ impl Stage {
             .iter()
             .map(|t| free_of(&self.sim, t.entity))
             .collect();
-        let clamps = clamps_of(&self.sim);
         self.sim.step(1);
         let after: Vec<_> = self
             .tracked
@@ -43,8 +42,7 @@ impl Stage {
             .map(|t| end_pose(&self.sim, t.entity))
             .collect();
         let hits = hits_of(&self.sim);
-        let clamps = clamps_of(&self.sim) - clamps;
-        judge(&self.tracked, &before, &after, &hits, clamps, PLANAR, H)
+        judge(&self.tracked, &before, &after, &hits, PLANAR, H)
     }
 
     pub fn rows(&self) -> Vec<Vec<u8>> {
@@ -337,56 +335,81 @@ fn stationary_clamp_cannot_retry_a_prescribed_blocker() {
     assert_eq!(sim.world().resource::<SolverDiagnostics>().clamped_ccd, 1);
 }
 
-fn cold_visits(full_walk_seed: bool) -> usize {
-    let mut maximum = 0;
-    for count in [8, 64] {
-        let mut sim = scene();
-        sim.edit(|w| {
-            configure(w);
-            for i in 0..count {
-                let x = i as f32 * 3.;
-                body(w, x, -0.5, MotionKind::STATIC, block(0.5, 0.5));
-                let e = body(w, x, 0.5, MotionKind::DYNAMIC, block(0.5, 0.5));
-                mark_asleep(w, e);
-            }
-        });
-        sim.step(1);
-        sim.edit(begin_cold_rebuild);
-        sim.edit(|w| {
-            w.capability_mut::<PhysicsTier>().state.1.cold_walk_seed = full_walk_seed;
-        });
-        for tick in 0..4 {
+/// The cold walk's selection visits and enumerated candidates per tick, at
+/// quota one, over four ticks: pairs of a sleeper on its own block, and a
+/// floor under every sleeper, each at two sizes eightfold apart.
+fn cold_visits(full_walk_seed: bool) -> Vec<(bool, usize, usize, usize, usize)> {
+    let mut seen = Vec::new();
+    for floor in [false, true] {
+        for count in [64, 512] {
+            let mut sim = scene();
+            sim.edit(|w| {
+                configure(w);
+                if floor {
+                    let width = count as f32 * 1.5 + 2.;
+                    body(w, width * 0.5 - 1., -0.5, MotionKind::STATIC, block(width * 0.5, 0.5));
+                }
+                for i in 0..count {
+                    let x = i as f32 * 1.5;
+                    if !floor {
+                        body(w, x, -0.5, MotionKind::STATIC, block(0.5, 0.5));
+                    }
+                    let e = body(w, x, 0.5, MotionKind::DYNAMIC, block(0.5, 0.5));
+                    mark_asleep(w, e);
+                }
+            });
             sim.step(1);
-            let visits = sim.edit(|w| w.capability::<PhysicsTier>().state.1.cold_visits);
-            println!("cold rows={count} tick={tick} visits={visits}");
-            if tick > 0 {
-                maximum = maximum.max(visits);
+            sim.edit(begin_cold_rebuild);
+            sim.edit(|w| {
+                w.capability_mut::<PhysicsTier>().state.1.cold_walk_seed = full_walk_seed;
+            });
+            for tick in 0..4 {
+                sim.step(1);
+                let (visits, listed) = sim.edit(|w| {
+                    let b = &w.capability::<PhysicsTier>().state.1;
+                    (b.cold_visits, b.cold_listed)
+                });
+                println!("cold floor={floor} rows={count} tick={tick} visits={visits} listed={listed}");
+                seen.push((floor, count, tick, visits, listed));
             }
         }
     }
-    maximum
+    seen
+}
+
+/// The law, at quota one: each tick makes at most two selection visits, and
+/// enumerates only when it enters a low collider: at most three candidates
+/// for a block under one sleeper, and the floor's every sleeper once.
+fn assert_cold_visits(seen: &[(bool, usize, usize, usize, usize)]) {
+    for &(floor, count, tick, visits, listed) in seen {
+        assert!(
+            visits <= 2,
+            "quota 1 and zero wakes visited {visits} colliders"
+        );
+        let bound = match (floor, tick) {
+            (true, 0) => count + 1,
+            (true, _) => 0,
+            (false, _) => 3,
+        };
+        assert!(listed <= bound, "tick {tick} enumerated {listed} over {bound}");
+    }
+    let entered = seen.iter().find(|s| s.0 && s.1 == 512 && s.2 == 0).unwrap();
+    assert!(entered.4 >= 512, "the floor listed {} of 512 sleepers", entered.4);
 }
 
 #[test]
 #[ignore = "cold rebuild cost witness runs hourly"]
 fn cold_rebuild_visits_follow_quota() {
-    assert_cold_visits(cold_visits(false));
+    assert_cold_visits(&cold_visits(false));
 }
 
 /// A walk over every sleeping collider that keeps one candidate is counted
 /// where the candidates are enumerated.
 #[test]
 #[ignore = "negative controls for the hourly corpus"]
-#[should_panic(expected = "quota 1 and zero wakes visited 128 colliders")]
+#[should_panic(expected = "quota 1 and zero wakes visited 130 colliders")]
 fn seeded_full_cold_walk_exceeds_quota() {
-    assert_cold_visits(cold_visits(true));
-}
-
-fn assert_cold_visits(visits: usize) {
-    assert!(
-        visits <= 2,
-        "quota 1 and zero wakes visited {visits} colliders"
-    );
+    assert_cold_visits(&cold_visits(true));
 }
 
 pub(crate) fn assert_clamp_iterations(iterations: u64, dynamic: u64, cap: u32) {
@@ -404,7 +427,7 @@ fn seeded_retry_exceeds_clamp_bound() {
     assert_clamp_iterations(3, 1, 0);
 }
 
-fn turning_bar() -> (Stage, f32) {
+fn turning_bar(hold: bool) -> (Stage, f32) {
     let mut s = Stage::new(|w| {
         let bar = track(
             w,
@@ -414,6 +437,12 @@ fn turning_bar() -> (Stage, f32) {
         );
         launch(w, &bar, Vec3::new(0., -0.25, 0.), 85.);
         let ball = track(w, Vec3::Y * 0.07, rounded(0.05), MotionKind::STATIC);
+        w.capability_mut::<PhysicsTier>()
+            .state
+            .2
+            .ccd
+            .geometry
+            .hold_turning_seed = hold;
         vec![bar, ball]
     });
     let start = end_pose(&s.sim, s.tracked[0].entity).rotation;
@@ -426,13 +455,26 @@ fn turning_bar() -> (Stage, f32) {
 #[test]
 #[ignore = "the rotating separation witness runs hourly"]
 fn separating_witness_is_not_clear_with_angular_travel() {
-    turning_bar();
+    turning_bar(false);
 }
 
-/// The same bar also turns as far as the ball allows; it is held still instead.
+/// The bar moves away from its first touch before the ball blocks further rotation.
 #[test]
-#[ignore = "awaited: a touching turning body is held for its substep"]
+#[ignore = "the rotating support-plane witness runs hourly"]
 fn a_touching_turning_bar_keeps_turning() {
-    let (_, turned) = turning_bar();
+    assert_bar_turn(false);
+}
+
+#[test]
+#[ignore = "negative control for the hourly turning witness"]
+#[should_panic(expected = "the bar turned only 0 rad")]
+fn seeded_turning_hold_stops_the_bar() {
+    assert_bar_turn(true);
+}
+
+fn assert_bar_turn(hold: bool) {
+    let (_, turned) = turning_bar(hold);
+    println!("the bar turned {turned} rad");
     assert!(turned > 0.05, "the bar turned only {turned} rad");
+    assert!(turned < 0.1, "the bar turned too far, {turned} rad");
 }

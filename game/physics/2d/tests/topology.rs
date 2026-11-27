@@ -145,8 +145,26 @@ fn cold_quota_one_resumes_and_reconciles_once() {
     sim.step(1);
     assert_eq!(sim.world().resource::<RebuildState>().pending, 1);
     assert_eq!(sim.world().resource::<TouchingSet>().0.len(), 1);
+    sim.edit(|w| {
+        let limit = w.resource::<Limits>().max_touching_pairs;
+        w.resource_mut::<Limits>().max_touching_pairs = 0;
+        let saved = *w.resource::<RebuildState>();
+        assert!(matches!(
+            step(w),
+            Err(StepError::Capacity {
+                field: "touching",
+                ..
+            })
+        ));
+        assert_eq!(*w.resource::<RebuildState>(), saved);
+        w.resource_mut::<Limits>().max_touching_pairs = limit;
+    });
     let mut twin = Sim::load::<Scene>(&sim.save()).unwrap();
-    for _ in 0..2 {
+    for _ in 0..sensors.len() + 2 {
+        if sim.world().resource::<RebuildState>().pending == 0 {
+            break;
+        }
+        assert!(sim.world().resource::<PublishedContacts>().0.is_empty());
         sim.step(1);
         twin.step(1);
         assert_eq!(sim.hash(), twin.hash());

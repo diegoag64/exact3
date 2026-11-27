@@ -345,3 +345,55 @@ fn every_saved_joint_endpoint_loads_and_steps() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// A restore to a world that had not initialised the tier, after the tier was
+/// initialised and a step accepted, followed in one edit by a late
+/// initialisation and a step, continues as a load of that world does: the
+/// restored world keeps no index of the later one.
+#[test]
+fn a_restore_before_initialisation_steps_as_a_load_does() {
+    let mut live = Sim::new::<Partial<10>>((), 0, Identity::default()).unwrap();
+    live.hold_confirmation();
+    let e = live.edit(|w| {
+        let mut found = None;
+        w.query::<&Rigid>().for_each_entity(|e, _| found = Some(e));
+        let e = found.unwrap();
+        set(
+            w,
+            e,
+            Velocity {
+                flags: FLAG_ASLEEP,
+                quiet_ticks: 30,
+                ..Default::default()
+            },
+        );
+        e
+    });
+    live.step(1);
+    let checkpoint = live.checkpoint();
+    let save = live.save();
+    let late = |sim: &mut Sim| {
+        sim.edit(|w| {
+            all_but(w, usize::MAX);
+            no_gravity(w);
+            step(w).map(drop)
+        })
+    };
+    late(&mut live).unwrap();
+    live.edit(|w| {
+        let mut pose = w.require::<Transform>(e).0;
+        pose.translation.x += 1.;
+        w.insert(e, Transform(pose));
+        step(w).map(drop)
+    })
+    .unwrap();
+    live.restore(&checkpoint).unwrap();
+    let mut loaded = Sim::load::<Partial<10>>(&save).unwrap();
+    let mut seen = Vec::new();
+    for sim in [&mut live, &mut loaded] {
+        let result = late(sim);
+        let flags = sim.edit(|w| w.require::<Velocity>(e).flags);
+        seen.push((result, flags, sim.hash()));
+    }
+    assert_eq!(seen[0], seen[1], "the restored world steps unlike a load");
+}

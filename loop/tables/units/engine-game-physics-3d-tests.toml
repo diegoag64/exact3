@@ -1,7 +1,7 @@
 check = "cargo test -j 4 --manifest-path game/physics/3d/Cargo.toml --lib"
-measured_ms = 206
+measured_ms = 223
 budget_ms = 500
-readings_ms = [204, 203, 204, 202, 206]
+readings_ms = [208, 223, 212, 219, 204]
 
 gate = true
 

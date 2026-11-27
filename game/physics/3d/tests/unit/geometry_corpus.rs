@@ -16,11 +16,15 @@ mod harness;
 mod matrix;
 #[path = "corpus/meshes.rs"]
 mod meshes;
+#[path = "corpus/rest.rs"]
+mod rest;
 #[path = "corpus/scenes.rs"]
 mod scenes;
 #[allow(dead_code)]
 #[path = "corpus/witness.rs"]
 mod witness;
+#[path = "corpus/turning.rs"]
+mod turning;
 use harness::Hit;
 use matrix::{configure, Launch};
 pub(crate) use scenes::assert_clamp_iterations;
@@ -272,13 +276,22 @@ fn end_pose(sim: &Sim, e: Entity) -> Pose {
 }
 
 fn hits_of(sim: &Sim) -> Vec<Hit> {
-    sim.world()
-        .resource::<Impacts>()
+    let w = sim.world();
+    let root = |mut entity| {
+        while !w.has::<RigidBody3D>(entity) {
+            let Some(parent) = w.parent(entity) else {
+                break;
+            };
+            entity = parent;
+        }
+        entity
+    };
+    w.resource::<Impacts>()
         .as_slice()
         .iter()
         .map(|i| Hit {
-            low: i.low.to_entity(),
-            high: i.high.to_entity(),
+            low: root(i.low.to_entity()),
+            high: root(i.high.to_entity()),
             toi: f32::from_bits(i.toi_bits),
         })
         .collect()

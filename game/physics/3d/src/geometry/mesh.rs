@@ -156,7 +156,8 @@ impl TriMesh3D {
         cluster: usize,
         other: &Geometry,
         (reach, last, slop): (f32, V, f32),
-        mut f: impl FnMut(V, f32),
+        mut witness: Option<(f32, &mut GeoScratch)>,
+        mut f: impl FnMut(V, f32, Option<Witness>),
     ) {
         let mut at = self.clusters[cluster] as usize;
         let end = self.nodes[at].end as usize;
@@ -198,6 +199,9 @@ impl TriMesh3D {
                 }
             };
             axis(n);
+            for face in 0..other.face_count() {
+                axis(-other.normal(face));
+            }
             for j in 0..3 {
                 let edge = [tri[j], tri[(j + 1) % 3]];
                 axis((edge[1] - edge[0]).cross(n));
@@ -210,13 +214,11 @@ impl TriMesh3D {
                         axis(c - q);
                     }
                 } else {
-                    for k in 0..3 {
-                        axis((edge[1] - edge[0]).cross(other.axes[k]));
-                        axis(other.axes[k]);
-                    }
                     for e in other.edges() {
                         let d = other.point(e[1]) - other.point(e[0]);
-                        axis((edge[1] - edge[0]).cross(d));
+                        let cross = (edge[1] - edge[0]).cross(d);
+                        axis(cross);
+                        axis(-cross);
                     }
                 }
             }
@@ -229,7 +231,33 @@ impl TriMesh3D {
                     }
                 }
             }
-            f(best.0, best.1);
+            let (dir, gap) = best;
+            let point = witness.as_mut().and_then(|(eps, s)| {
+                if gap.abs() > *eps || dir.dot(n) < -1e-6 || other.face_count() == 0 {
+                    return None;
+                }
+                s.clip.clear();
+                s.clip.extend(tri);
+                for face in 0..other.face_count() {
+                    let outward = other.normal(face);
+                    let limit = other.point(other.face(face)[0]) + outward * (*eps * 2.);
+                    clip::plane(&mut s.clip, &mut s.buffer, limit, -outward);
+                }
+                s.clip.iter().find_map(|&p| {
+                    let local = g.inverse_rotate(p - g.centre);
+                    let (_, feature) = region(
+                        self.triangles[i].map(|v| self.vertices[v as usize]),
+                        self.normals[i],
+                        local,
+                    );
+                    admits(self, i, feature, local, g.inverse_rotate(dir)).then_some(Witness {
+                        a: p,
+                        b: p + dir * gap,
+                        feature: [i as u32 * 7 + feature as u32, other.support(-dir)],
+                    })
+                })
+            });
+            f(dir, gap, point);
         }
     }
     fn build(&mut self, ids: &mut [u32]) {
@@ -297,7 +325,7 @@ fn region(tri: [V; 3], n: V, p: V) -> (V, usize) {
         out
     }
 }
-fn admits(m: &TriMesh3D, i: usize, feature: usize, q: V, n: V) -> bool {
+pub(super) fn admits(m: &TriMesh3D, i: usize, feature: usize, q: V, n: V) -> bool {
     let support = |j: u32| {
         m.triangles[j as usize]
             .iter()
@@ -339,6 +367,7 @@ pub(super) fn contact(
     s.cluster.clear();
     let mut selected = n;
     let mut nearest = f32::INFINITY;
+    let mut span: [Option<(f32, Witness)>; 2] = [None, None];
     while at < end {
         let node = &m.nodes[at];
         if !query.intersects(&Aabb {
@@ -384,20 +413,12 @@ pub(super) fn contact(
                 let (q, f) = region(tri, normal, p);
                 test(p, q, f)
             }
-            let (mut lo, mut hi) = (0.0f32, 1.0f32);
+            let mut interval = [0., 1.];
             for j in 0..3 {
                 let k = (j + 1) % 3;
                 let edge = [tri[j], tri[k]];
                 let inward = normal.cross(edge[1] - edge[0]);
-                let [a, b] = seg.map(|p| inward.dot(p - edge[0]));
-                if a < 0. && b < 0. {
-                    lo = 1.;
-                    hi = 0.;
-                } else if a < 0. {
-                    lo = lo.max(a / (a - b));
-                } else if b < 0. {
-                    hi = hi.min(a / (a - b));
-                }
+                rounded::clip_interval(&mut interval, seg.map(|p| inward.dot(p - edge[0])));
                 let (p, q) = rounded::segments(seg, edge);
                 let feature = if q == edge[0] {
                     j
@@ -408,10 +429,35 @@ pub(super) fn contact(
                 };
                 test(p, q, feature);
             }
+            let [lo, hi] = interval;
             if lo <= hi {
                 let axis = seg[1] - seg[0];
                 let p = seg[0] + axis * if axis.dot(normal) < 0. { hi } else { lo };
                 test(p, p - normal * (p - tri[0]).dot(normal), 6);
+                if rounded::face_parallel(axis, normal) {
+                    // Each end passes the admission any feature passes.
+                    let ends = interval.map(|t| {
+                        let p = seg[0] + axis * t;
+                        let q = p - normal * (p - tri[0]).dot(normal);
+                        let (_, feature) = region(tri, normal, q);
+                        let witness = Witness {
+                            a: g.vertex(q),
+                            b: g.vertex(p) - n * r,
+                            feature: [i as u32 * 7 + feature as u32, 0],
+                        };
+                        let admitted = admits(m, i, feature, q, normal);
+                        #[cfg(test)]
+                        let admitted = admitted || s.span_admission_seed;
+                        (t, witness, admitted)
+                    });
+                    let [lo, hi] = ends;
+                    if lo.2 && span[0].is_none_or(|(t, _)| lo.0 < t) {
+                        span[0] = Some((lo.0, lo.1));
+                    }
+                    if hi.2 && span[1].is_none_or(|(t, _)| hi.0 > t) {
+                        span[1] = Some((hi.0, hi.1));
+                    }
+                }
             }
         } else {
             let inc = other.incident(n);
@@ -446,6 +492,14 @@ pub(super) fn contact(
                     feature: [i as u32 * 7 + feature as u32, clip::feature(other, inc, q)],
                 });
             }
+        }
+    }
+    if let [Some((_, mut a)), Some((_, mut b))] = span {
+        let depth = (a.b - a.a).dot(n).min((b.b - b.a).dot(n));
+        if (b.a - a.a).length_squared() > 1e-10 && nearest >= depth - 1e-5 {
+            a.feature[1] = rounded::SPAN_END;
+            b.feature[1] = rounded::SPAN_END | 1;
+            return Patch::two(n, [a, b]);
         }
     }
     clip::reduce(selected, &mut s.cluster)

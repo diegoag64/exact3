@@ -521,6 +521,15 @@ mod saved_input;
 mod sequence_checks;
 #[path = "shared/sequences.rs"]
 mod sequences;
+#[path = "shared/cursor.rs"]
+mod cursor;
+
+/// Runs hourly with the continuation suite.
+#[test]
+fn a_mid_range_cursor_continues_alike_on_every_path() {
+    let found = cursor::check(None);
+    assert!(found.is_empty(), "{} continuations differ", found.len());
+}
 
 #[path = "common/tier.rs"]
 mod tier;

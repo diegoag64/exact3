@@ -149,9 +149,8 @@ fn the_listing_bound_changes_no_step() {
     assert_eq!(line_digest(Some(3)), listed);
 }
 /// The forty-box line with its first box sliding toward the second, saved before they
-/// meet: the digests 30 ticks on of the world that kept running, of it restored to the
-/// checkpoint, of a fork and of the save loaded. With `stale`, the running world's
-/// listing ignores moves, which no saved byte records.
+/// meet: the digests 30 ticks on of the live, restored, forked and loaded worlds.
+/// The seed makes the retained listing ignore moves, including restore marks.
 fn continuations(stale: bool) -> [u64; 4] {
     let mut sim = scene();
     let first = sim.edit(|w| {
@@ -195,7 +194,8 @@ fn a_restored_forked_or_loaded_world_takes_the_same_steps() {
 fn seeded_unsaved_listing_diverges_from_the_loaded_world() {
     let [original, restored, fork, loaded] = continuations(true);
     assert_ne!(original, loaded);
-    assert_eq!([restored, fork], [loaded; 2]);
+    assert_ne!(restored, loaded);
+    assert_eq!(fork, loaded);
 }
 /// Ten boxes sliding across a floor for 200 ticks never step as a batch, so their
 /// tree keeps no listing and records no moves however long they slide.

@@ -13,6 +13,10 @@ pub(crate) type MapRow = (
 pub(crate) struct SolverScratch {
     pub bodies: Vec<Body>,
     pub gather_work: WorkCell,
+    #[cfg(test)]
+    pub(crate) solver_visits: u64,
+    #[cfg(test)]
+    pub(crate) repeat_solver: bool,
     roots: Vec<usize>,
     minimum: Vec<u16>,
     order: Vec<RowOrder>,
@@ -41,6 +45,22 @@ fn root(roots: &mut [usize], mut i: usize) -> usize {
     i
 }
 impl SolverScratch {
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        use crate::work_laws::bytes;
+        bytes(&self.bodies)
+            + bytes(&self.roots)
+            + bytes(&self.minimum)
+            + bytes(&self.previous)
+            + bytes(&self.observations)
+            + bytes(&self.maps)
+            + bytes(&self.deleted)
+            + bytes(&self.rows)
+            + bytes(&self.order)
+            + bytes(&self.sequence)
+            + self.ccd.held_bytes()
+            + self.geometry.held_bytes()
+    }
     pub fn gather(&mut self, body: &Body) {
         self.gather_work.bump(|work| work.active_gathers += 1);
         self.bodies.push(*body);
@@ -90,14 +110,37 @@ impl SolverScratch {
         self.sequence.clear();
         self.sequence.extend(self.order.iter().map(|o| o.5));
         let (rows, sequence) = (&mut self.rows, &self.sequence);
+        macro_rules! visit {
+            ($row:expr) => {
+                #[cfg(test)]
+                {
+                    self.solver_visits += $row.width();
+                }
+            };
+        }
         let h = c.dt / c.substeps as f32;
         for &i in sequence {
+            visit!(rows[i]);
             rows[i].prepare();
+            visit!(rows[i]);
             rows[i].refresh(b)
+        }
+        #[cfg(test)]
+        if self.repeat_solver {
+            for _ in 0..512 {
+                for &i in sequence {
+                    visit!(rows[i]);
+                    rows[i].refresh(b);
+                }
+            }
         }
         let mut episodes = false;
         for sub in 0..c.substeps {
             for body in b.iter_mut() {
+                #[cfg(test)]
+                {
+                    self.solver_visits += 1;
+                }
                 body.accelerate(vec3(gravity.acceleration), h);
                 // Twice the maximum surface speed bounds every relative approach.
                 let speed = body.v.x.abs()
@@ -108,31 +151,38 @@ impl SolverScratch {
             }
             if episodes {
                 for &i in sequence {
+                    visit!(rows[i]);
                     rows[i].capture(b, h);
                 }
             }
             for &i in sequence {
+                visit!(rows[i]);
                 rows[i].warm(b);
             }
             for _ in 0..c.velocity_iterations {
                 for &i in sequence {
+                    visit!(rows[i]);
                     self.visits += rows[i].solve::<false>(b, c, h);
                 }
             }
             self.ccd.drift(b, (w, d), sub, c, l)?;
             for &i in sequence {
+                visit!(rows[i]);
                 rows[i].relax_refresh(b);
                 if c.relaxation_iterations != 0 {
+                    visit!(rows[i]);
                     self.visits += rows[i].solve::<true>(b, c, h);
                 }
             }
             for _ in 1..c.relaxation_iterations {
                 for &i in sequence {
+                    visit!(rows[i]);
                     self.visits += rows[i].solve::<true>(b, c, h);
                 }
             }
             if episodes {
                 for &i in sequence {
+                    visit!(rows[i]);
                     rows[i].bounce(b, c);
                 }
             }

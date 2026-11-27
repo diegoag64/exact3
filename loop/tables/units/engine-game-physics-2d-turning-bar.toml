@@ -2,8 +2,6 @@ check = "cargo test --release --manifest-path game/physics/2d/Cargo.toml --lib a
 
 gate = false
 
-awaited = { reason = "A swept bar that starts touching a ball and turns is held for each substep instead of turning as far as the ball allows; it crosses nothing.", until = "A touching turning body advances by a certified angular step and the bar turns.", diagnostic = "the bar turned only 0 rad" }
-
 paths = ["game/physics/core", "game/physics/2d"]
 
 reason = "A touching turning body keeps turning under swept contact."

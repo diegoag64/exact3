@@ -1,9 +1,10 @@
 [runtime]
-spatial_active_p95 = "The 2,000-body alternating diagonal pile (6,807 support manifolds and 26,615 support points per measured tick) measured 22.16 ms to 22.42 ms at p95 in three runs, interleaved with the same workload without the owed record at 22.59 ms to 23.14 ms, on a shared x86-64 Linux host at load 20 to 25. Close when the same release workload with at least 4,500 support manifolds and 16,000 support points per measured tick meets 12.0 ms p95."
+spatial_active_p95 = "The 2,000-body alternating diagonal pile measures 23.955 ms at p95 on x86-64 Linux, with 6,807 support manifolds and 26,615 support points in the sparsest measured tick. Close when the same release workload with at least 4,500 support manifolds and 16,000 support points per measured tick meets 12.0 ms p95."
+cold_rebuild_first_listing = "At quota one, the tick that enters a low collider lists every candidate its bounds admit: a floor under 512 sleepers lists all 512 in that tick, and a block under one sleeper lists at most three (the cold-visit law in each tier's tests/unit/corpus/scenes.rs counts both). Close when a collider's candidates are listed across ticks within the quota and the law bounds the floor row by the quota."
 
 [web_bytes]
-planar_brotli_delta = "The exercised planar module with swept CCD adds 82,182 B, of which an edit's owed record, its boundary hook and its decode are about 2,000 B. Close when that module adds at most 35,840 B Brotli over the core fixture and passes the shipment checks."
-spatial_brotli_delta = "The exercised spatial module with hull, mesh and swept CCD adds 96,190 B, of which an edit's owed record, its boundary hook and its decode are about 2,300 B. Close when that module adds at most 61,440 B Brotli over the core fixture and passes the shipment checks."
+planar_brotli_delta = "The exercised planar module adds 97,840 B Brotli over the core fixture. The unused module matches the core bytes. Close when the exercised module adds at most 35,840 B and passes all shipment checks."
+spatial_brotli_delta = "The exercised spatial module adds 110,793 B Brotli over the core fixture. The unused module matches the core bytes. Close when the exercised module adds at most 61,440 B and passes all shipment checks."
 
 [support]
 planar_heavy_top_default_cap = "At the default max_push_out_speed of 3, the top-heavy planar 100:1 stack under gravity 9 settles 0.670 units deep at its deepest contact against the 8% bar of 0.08; it sleeps and holds for 600 ticks. Close when the default configuration keeps per-contact penetration at rest at most 8% of width, with zero loss of support and the full 600-tick sleep witness after at most 1,200 settling ticks."
@@ -12,11 +13,10 @@ planar_heavy_top_default_cap = "At the default max_push_out_speed of 3, the top-
 events_and_refusals = "Reversing the creation order of two spatial stacks is compared on sampled pose, velocity and manifold impulse only; flags, counters, events and refusal payloads are not compared. Close when the reverse-order check also compares those four for an impacting and a refused step."
 
 [deferred]
-cold_rebuild_quota = "With quota one and no wakes, both tiers visit all 16 or 128 colliders on each of four ticks over 8 or 64 sleeping pairs. Reproduce with cargo test --release --manifest-path game/physics/2d/Cargo.toml --lib cold_rebuild_visits_follow_quota -- --ignored --nocapture, then with 3d. Close when steady pending ticks visit at most two colliders in each fixture and mid-cursor reload still reconciles once."
 step_interface = "A caller cannot compile against the step contract apart from a tier. Close when the step interface has its own crate with an interim implementation."
 
 [arithmetic]
 two_point_block_order = "A two-point manifold is solved as one coupled block whose right side is K*j - mass_scale*(v_n + bias) - impulse_scale*(K*j); D2 states only the scalar row's operation order, which single rows now follow. Close when D2 states the block row's binary32 order and a cancellation case like the scalar one is kept for it."
 
-[sweep]
-touching_turning_hold = "A swept body that starts a substep touching another and turns is clamped at that time for the substep: separation at the touching witness bounds no other point, and no plane certifies an advance. It crosses nothing, but it does not turn: a 0.5 by 0.02 bar spinning at 85 rad/s against a radius-0.05 ball turns 0 rad where up to 0.3 rad is free. Reproduce with cargo test --release --manifest-path game/physics/2d/Cargo.toml --lib a_touching_turning_bar_keeps_turning -- --ignored, then with 3d. The corpus counts a clamp as the answer to a known meeting only for a turning pair for this reason. Close when a touching turning body advances by a certified angular step, the bar turns, and the corpus requires an impact of every pair."
+[turning]
+spatial_touching_hold = "Of 524 generated spatial pairs that touch and then separate, 3 are certified no turn in their first substep: a box against a thin box spun a third of a turn about Z, about its centre and on a unit lever, and a capsule on a 0.3 lever spun just over one turn against a box (`no_certified_time_overlaps_and_separating_pairs_turn` in the spatial geometry corpus). The curvature bound of the rotating support plane cannot certify an advance of 1e-7 and the pair has no gap, so the sweep clamps. Close when every generated separating pair in both tiers is certified a positive time with no overlap inside it."

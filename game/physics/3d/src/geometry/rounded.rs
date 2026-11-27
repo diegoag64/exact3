@@ -1,5 +1,24 @@
 use super::*;
 
+/// A capsule is face-parallel within one percent of its axial length.
+const AXIAL_SLOPE: f32 = 0.01;
+pub(super) const SPAN_END: u32 = 0x4000_0000;
+
+/// Clip a core segment against the inward plane of one footprint edge.
+pub(super) fn clip_interval(span: &mut [f32; 2], [a, b]: [f32; 2]) {
+    if a < 0. && b < 0. {
+        *span = [1., 0.];
+    } else if a < 0. {
+        span[0] = span[0].max(a / (a - b));
+    } else if b < 0. {
+        span[1] = span[1].min(a / (a - b));
+    }
+}
+
+pub(super) fn face_parallel(axis: V, normal: V) -> bool {
+    axis != V::ZERO && axis.dot(normal).abs() <= AXIAL_SLOPE * axis.length()
+}
+
 pub(super) fn core(g: &Geometry) -> ([V; 2], f32) {
     let Kind::Round { radius, half } = g.kind else {
         unreachable!()
@@ -52,6 +71,28 @@ pub(super) fn pair(a: &Geometry, b: &Geometry, last: V) -> Patch {
             delta.normalize_or_zero()
         }
     };
+    let da = ac[1] - ac[0];
+    let db = bc[1] - bc[0];
+    let aa = da.length_squared();
+    let bb = db.length_squared();
+    if aa > 0. && bb > 0. && da.cross(db).length_squared() <= AXIAL_SLOPE * AXIAL_SLOPE * aa * bb {
+        let t = da / exact_game_math::sqrt(aa);
+        let [u, v] = bc.map(|p| (p - ac[0]).dot(t));
+        let lo = 0.0f32.max(u.min(v));
+        let hi = exact_game_math::sqrt(aa).min(u.max(v));
+        if hi - lo > 1e-5 && n.dot(t).abs() <= AXIAL_SLOPE {
+            let point = |along, end| {
+                let p = ac[0] + t * along;
+                let q = closest(p, bc);
+                Witness {
+                    a: p + n * ar,
+                    b: q - n * br,
+                    feature: [SPAN_END | end, 0],
+                }
+            };
+            return Patch::two(n, [point(lo, 0), point(hi, 1)]);
+        }
+    }
     Patch::single(n, p + n * ar, q - n * br, [0, 0])
 }
 
@@ -184,7 +225,7 @@ pub(super) fn against(a: &Geometry, b: &Geometry, cap: usize) -> Patch {
     let hull = matches!(b.kind, Kind::Hull(_));
     if hull {
         if let Some(p) = gjk(segment, b, r, cap) {
-            return p;
+            return face_span(segment, r, b, p);
         }
     } else if segment[0] == segment[1] {
         let Kind::Box(h) = b.kind else { unreachable!() };
@@ -230,5 +271,44 @@ pub(super) fn against(a: &Geometry, b: &Geometry, cap: usize) -> Patch {
         }
     }
     out.degraded = hull;
-    out
+    face_span(segment, r, b, out)
+}
+
+fn face_span(segment: [V; 2], radius: f32, b: &Geometry, base: Patch) -> Patch {
+    let axis = segment[1] - segment[0];
+    if axis == V::ZERO {
+        return base;
+    }
+    let face = b.incident(base.n);
+    let normal = b.normal(face);
+    if normal.dot(base.n) > -0.9999 || !face_parallel(axis, normal) {
+        return base;
+    }
+    let corners = b.face(face);
+    let origin = b.point(corners[0]);
+    let mut span = [0., 1.];
+    for i in 0..corners.len() {
+        let p = b.point(corners[i]);
+        let q = b.point(corners[(i + 1) % corners.len()]);
+        let inward = normal.cross(q - p);
+        clip_interval(&mut span, segment.map(|c| inward.dot(c - p)));
+    }
+    if (span[1] - span[0]) * axis.length() <= 1e-5 {
+        return base;
+    }
+    let point = |t, end| {
+        let p = segment[0] + axis * t;
+        let q = p - normal * (p - origin).dot(normal);
+        Witness {
+            a: p - normal * radius,
+            b: q,
+            feature: [SPAN_END | end, clip::feature(b, face, q)],
+        }
+    };
+    let heights = segment.map(|p| (p - origin).dot(normal));
+    Patch {
+        lower_bound: Some(heights[0].min(heights[1]) - radius),
+        degraded: base.degraded,
+        ..Patch::two(-normal, [point(span[0], 0), point(span[1], 1)])
+    }
 }

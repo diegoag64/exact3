@@ -23,7 +23,7 @@ fn held(n: usize, expand: fn(&Derived, &World, &[u32], &mut Vec<u32>)) -> usize 
         }
         let key = w.capability::<Physics3D>().key;
         let mut derived = Derived::default();
-        derived.refresh(w, &key, &mut Vec::new()).unwrap();
+        derived.refresh(w, &key, &mut Vec::new(), false).unwrap();
         assert_eq!(derived.children(root.index).len(), n);
         let mut old = Vec::with_capacity(named.len());
         old.extend_from_slice(&named);

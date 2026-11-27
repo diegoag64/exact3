@@ -14,11 +14,15 @@ mod harness;
 #[allow(dead_code)]
 #[path = "corpus/matrix.rs"]
 mod matrix;
+#[path = "corpus/rest.rs"]
+mod rest;
 #[path = "corpus/scenes.rs"]
 mod scenes;
 #[allow(dead_code)]
 #[path = "corpus/witness.rs"]
 mod witness;
+#[path = "corpus/turning.rs"]
+mod turning;
 use harness::Hit;
 use matrix::{configure, Launch};
 pub(crate) use scenes::assert_clamp_iterations;
@@ -32,21 +36,23 @@ enum Kind {
     Polygon,
     Thin,
     Chain,
+    Compound,
 }
-const KINDS: [Kind; 6] = [
+const KINDS: [Kind; 7] = [
     Kind::Circle,
     Kind::Capsule,
     Kind::Box,
     Kind::Polygon,
     Kind::Thin,
     Kind::Chain,
+    Kind::Compound,
 ];
 const BALL: Kind = Kind::Circle;
 const SURFACE: Kind = Kind::Chain;
 
 impl Kind {
     fn child(self) -> bool {
-        false
+        matches!(self, Self::Compound)
     }
     fn surface(self) -> bool {
         matches!(self, Self::Chain)
@@ -59,6 +65,19 @@ impl Kind {
         }
     }
     fn solid(self, size: f32) -> Solid {
+        if self.child() {
+            let parts = compound_parts(size).map(|(pose, half)| {
+                Part::planar(
+                    [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)]
+                        .map(|(x, y)| pose.transform(Vec3::new(x * half.x, y * half.y, 0.)))
+                        .into(),
+                )
+            });
+            return Solid {
+                parts: parts.into(),
+                surface: false,
+            };
+        }
         let part = match self {
             Self::Circle => Part::rounded(vec![Vec3::ZERO], 0.19 * size),
             Self::Capsule => Part::rounded(
@@ -74,6 +93,7 @@ impl Kind {
                 )
             }
             Self::Chain => Part::planar(vec![Vec3::X * -1.5, Vec3::X * 1.5]),
+            Self::Compound => unreachable!(),
         };
         Solid {
             parts: vec![part],
@@ -91,6 +111,12 @@ impl Kind {
                 h.x * x + h.y * y
             }
             Self::Chain => 0.,
+            Self::Compound => self
+                .solid(size)
+                .placed(pose)
+                .iter()
+                .flat_map(|p| p.points.iter().map(|v| -v.y))
+                .fold(0., f32::max),
         }
     }
     /// Half the extent along X, unrotated.
@@ -100,8 +126,21 @@ impl Kind {
             Self::Capsule => 0.11 * size,
             Self::Box | Self::Polygon | Self::Thin => self.half(size).x,
             Self::Chain => 1.5,
+            Self::Compound => 0.26 * size,
         }
     }
+}
+
+fn compound_parts(size: f32) -> [(Pose, Vec2); 2] {
+    [-0.13, 0.13].map(|x| {
+        (
+            Pose {
+                translation: Vec3::X * (x * size),
+                ..Pose::IDENTITY
+            },
+            Vec2::new(0.13, 0.12) * size,
+        )
+    })
 }
 
 fn install_shapes(w: &mut World, size: f32) {
@@ -122,10 +161,9 @@ fn populate(w: &mut World, e: Entity, spec: Launch) {
         offset,
         active,
         swept,
-        child,
+        children,
         asleep,
     } = spec;
-    assert!(child.is_none());
     let shape = match kind {
         Kind::Capsule => Shape::Capsule {
             radius: 0.11 * size,
@@ -144,7 +182,15 @@ fn populate(w: &mut World, e: Entity, spec: Launch) {
             ..Pose::IDENTITY
         }),
     );
-    w.insert(e, Collider::new(shape));
+    if let Some(children) = children {
+        for (child, (pose, half)) in children.into_iter().zip(compound_parts(size)) {
+            w.insert(child, Transform(pose));
+            w.insert(child, Collider::new(block(half.x, half.y)));
+            w.set_parent(child, Some(e)).unwrap();
+        }
+    } else {
+        w.insert(e, Collider::new(shape));
+    }
     if let Some(table_kind) = match kind {
         Kind::Polygon => Some(1),
         Kind::Chain => Some(2),
@@ -219,13 +265,20 @@ fn end_pose(sim: &Sim, e: Entity) -> Pose {
 }
 
 fn hits_of(sim: &Sim) -> Vec<Hit> {
-    sim.world()
-        .resource::<Impacts>()
+    let w = sim.world();
+    let root = |mut e| {
+        while !w.has::<RigidBody2D>(e) {
+            let Some(parent) = w.parent(e) else { break };
+            e = parent;
+        }
+        e
+    };
+    w.resource::<Impacts>()
         .as_slice()
         .iter()
         .map(|i| Hit {
-            low: i.low.to_entity(),
-            high: i.high.to_entity(),
+            low: root(i.low.to_entity()),
+            high: root(i.high.to_entity()),
             toi: f32::from_bits(i.toi_bits),
         })
         .collect()

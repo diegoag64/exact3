@@ -83,7 +83,7 @@ pub(crate) struct Launch {
     pub offset: f32,
     pub active: bool,
     pub swept: bool,
-    pub child: Option<Entity>,
+    pub children: Option<[Entity; 2]>,
     pub asleep: bool,
 }
 impl Launch {
@@ -97,7 +97,7 @@ impl Launch {
             offset: 0.061,
             active: true,
             swept: false,
-            child: None,
+            children: None,
             asleep: false,
         }
     }
@@ -245,7 +245,9 @@ pub(crate) fn sample(case: Case, reverse: bool, seed: Seed) -> Sample {
         install_shapes(w, size);
         let ends = [w.spawn(()), w.spawn(())];
         let bystanders = [w.spawn(()), w.spawn(())];
-        let children = case.kinds.map(|kind| kind.child().then(|| w.spawn(())));
+        let children = case
+            .kinds
+            .map(|kind| kind.child().then(|| [w.spawn(()), w.spawn(())]));
         for i in if reverse { [1, 0] } else { [0, 1] } {
             let (at, linear, angular, offset, active) = specs[i];
             populate(
@@ -260,7 +262,7 @@ pub(crate) fn sample(case: Case, reverse: bool, seed: Seed) -> Sample {
                     offset,
                     active,
                     swept: seed != Seed::SkipSweep,
-                    child: children[i],
+                    children: children[i],
                     asleep: false,
                 },
             );
@@ -307,7 +309,7 @@ pub(crate) fn sample(case: Case, reverse: bool, seed: Seed) -> Sample {
     }
     let hits = hits_of(&sim);
     let clamps = clamps_of(&sim);
-    let verdict = judge(&tracked, &before, &after, &hits, clamps, PLANAR, H);
+    let verdict = judge(&tracked, &before, &after, &hits, PLANAR, H);
     Sample {
         hash: sim.hash(),
         rows: bystanders.iter().map(|&e| rows_of(&sim, e)).collect(),

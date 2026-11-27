@@ -32,11 +32,13 @@ fn refusal_invalidates_partial_refresh_before_retry() {
     sim.step(1);
     clean.step(1);
     assert_eq!(sim.save(), clean.save());
+    let epoch = sim.edit(|w| w.capability::<Physics2D>().state.1.epoch);
     sim.restore(&checkpoint).unwrap();
     sim.edit(|w| {
-        let b = &w.capability::<Physics2D>().state.1;
-        assert_eq!(b.epoch, 0);
-        assert!(b.awake.iter().chain(&b.visiting).all(|&stamp| stamp == 0));
+        let b = &mut w.capability_mut::<Physics2D>().state.1;
+        assert_eq!(b.epoch, epoch);
+        b.awake.fill(epoch);
+        b.visiting.fill(epoch);
     });
     sim.step(1);
     assert_eq!(sim.save(), clean.save());
@@ -131,7 +133,9 @@ fn seeded_saved_pair_refusal_leaves_incidence_unallocated() {
             let mut derived = Derived::default();
             let before = (derived.adjacent.len(), derived.adjacent.capacity());
             let key = w.capability::<Physics2D>().key;
-            let failure = derived.refresh(w, &key, &mut Vec::new()).unwrap_err();
+            let failure = derived
+                .refresh(w, &key, &mut Vec::new(), false)
+                .unwrap_err();
             assert_eq!(
                 failure,
                 StepError::Capacity {

@@ -3,8 +3,7 @@ use super::common::*;
 use exact_game_math::Vec2;
 
 pub const TIER: &str = "planar";
-/// The planar tier refuses a child collider.
-pub const CHILDREN: bool = false;
+pub const CHILDREN: bool = true;
 /// The sequence of the matrix that blocks: a removed joint beside a refused setting, which a load once panicked on.
 pub const BLOCKING: (&str, &str) = ("remove_joint", "invalid_setting");
 pub const CAPABILITY: &str = "physics-2d";
@@ -71,4 +70,8 @@ pub fn table(w: &mut World, half: f32) {
     let vertices =
         [(-half, -half), (half, -half), (half, half), (-half, half)].map(|(x, y)| Vec2::new(x, y));
     w.insert_resource(Shapes2D::seal(vec![vertices.to_vec()], vec![]).unwrap());
+}
+/// How the last accepted step obtained its derived indices.
+pub fn indices(sim: &mut Sim) -> Indices {
+    sim.edit(|w| w.capability::<Physics2D>().last_report().indices)
 }

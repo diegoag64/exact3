@@ -10,8 +10,8 @@ use exact_game_core::{Data, World};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Data)]
 #[data(name = "exact.physics.owed")]
 pub struct Owed {
-    /// The next step is a full rebuild with no wake, which a load cannot read
-    /// from the saved receipts (a cold rebuild's start).
+    /// The next step owes a full rebuild with no wake even though the saved
+    /// settings receipts name an accepted step.
     pub fresh: bool,
     /// The sorted indices the next step treats as edited: each is read again,
     /// woken and its quiet counter reset.
@@ -71,8 +71,8 @@ where
 /// Implements `Capability` for a [`Tier`] and its boundary hook
 /// (`Registration::capability_with_boundary`): its checkpoint, save and fork
 /// carry the owed record, which costs, allocates and writes nothing while
-/// empty; a restore and a load drop derived state and hand the record to the
-/// next boundary.
+/// empty. A restore in this store keeps the derived index for mark repair at
+/// the next boundary. A load or fork starts without an index.
 #[macro_export]
 macro_rules! tier_capability {
     ($tier:ty) => {
@@ -80,6 +80,15 @@ macro_rules! tier_capability {
             /// What the tier owes its next step now.
             pub fn owed(&self) -> &$crate::Owed {
                 &self.owed
+            }
+            /// A step in the edit that initialises a reopened tier, before its
+            /// boundary has run: the world never accepted a step, owes nothing,
+            /// and rebuilds with no wake, as a load of it does.
+            fn settle_unopened(&mut self) {
+                if std::mem::take(&mut self.reopened) {
+                    self.invalidate();
+                    self.owed = $crate::Owed::default();
+                }
             }
             /// Drops every derived value: the next step rebuilds with no wake.
             fn invalidate(&mut self) {
@@ -93,6 +102,11 @@ macro_rules! tier_capability {
                 // A resource once set stays set until a load or a restore.
                 if !tier.initialised {
                     if !<$tier as $crate::Tier>::initialised(w) {
+                        // A reopened world that has not initialised the tier
+                        // keeps no index of the world it replaced.
+                        if tier.reopened {
+                            tier.invalidate();
+                        }
                         return;
                     }
                     tier.initialised = true;
@@ -101,8 +115,12 @@ macro_rules! tier_capability {
                 // A record owing a fresh rebuild, or a world that has accepted no
                 // step, is left for the next step to rebuild.
                 let accepted = || w.resource::<$crate::SolverDiagnostics>().accepted_settings;
-                if std::mem::take(&mut tier.reopened) && !owed.fresh && accepted().is_some() {
-                    $crate::Tier::reopen(tier, w, std::mem::take(&mut owed));
+                if std::mem::take(&mut tier.reopened) {
+                    if owed.fresh || accepted().is_none() {
+                        tier.invalidate();
+                    } else {
+                        $crate::Tier::reopen(tier, w, std::mem::take(&mut owed));
+                    }
                 }
                 $crate::Tier::owe(tier, w, &mut owed);
                 tier.owed = owed;
@@ -131,7 +149,7 @@ macro_rules! tier_capability {
                         $crate::Owed::default()
                     }
                 };
-                self.invalidate();
+                self.last = Default::default();
                 self.owed = owed;
                 self.reopened = true;
                 self.initialised = false;

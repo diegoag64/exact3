@@ -232,6 +232,17 @@ impl Geometry {
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Part<'a>(&'a Geometry, usize);
+impl Part<'_> {
+    pub(crate) fn lowest(&self, n: V, origin: V) -> f32 {
+        match &self.0.kind {
+            Kind::Mesh(_) | Kind::Empty => f32::NEG_INFINITY,
+            Kind::Round { radius, half } => {
+                (self.0.centre - origin).dot(n) - half * self.0.axes[1].dot(n).abs() - radius
+            }
+            _ => (self.0.point(self.0.support(-n)) - origin).dot(n),
+        }
+    }
+}
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Witness {
     pub a: V,
@@ -269,6 +280,14 @@ impl Patch {
         out.points[0] = Witness { a, b, feature };
         out
     }
+    fn two(n: V, points: [Witness; 2]) -> Self {
+        let [a, b] = points;
+        let mut out = Self::single(n, a.a, a.b, a.feature);
+        out.points[1] = b;
+        out.count = 2;
+        by_feature(&mut out.points[..2]);
+        out
+    }
     fn flip(mut self) -> Self {
         self.n = -self.n;
         for p in &mut self.points[..self.count] {
@@ -298,16 +317,30 @@ pub(crate) struct GeoScratch {
     /// Seed: a mesh sweep visits every region of the cluster, reachable or not.
     #[cfg(test)]
     pub(crate) unbounded_regions_seed: bool,
+    #[cfg(test)]
+    pub(crate) hold_turning_seed: bool,
+    /// Seed: a mesh capsule span keeps its ends without admission.
+    #[cfg(test)]
+    pub(crate) span_admission_seed: bool,
+    #[cfg(test)]
+    pub(crate) single_capsule_seed: bool,
     clip: Vec<V>,
     buffer: Vec<V>,
     points: Vec<Witness>,
     cluster: Vec<Witness>,
 }
+#[cfg(test)]
+impl GeoScratch {
+    pub(crate) fn held_bytes(&self) -> usize {
+        use crate::work_laws::bytes;
+        bytes(&self.clip) + bytes(&self.buffer) + bytes(&self.points) + bytes(&self.cluster)
+    }
+}
 pub(crate) fn contact(a: &Part, b: &Part, last: V, slop: f32, s: &mut GeoScratch) -> Patch {
     let cap = 32;
     #[cfg(test)]
     let cap = s.iteration_limit.unwrap_or(cap);
-    match (&a.0.kind, &b.0.kind) {
+    let patch = match (&a.0.kind, &b.0.kind) {
         (Kind::Empty, _) | (_, Kind::Empty) | (Kind::Mesh(_), Kind::Mesh(_)) => Patch::default(),
         (Kind::Mesh(m), _) => mesh::contact(a.0, m, a.1, b.0, (last, slop), s),
         (_, Kind::Mesh(m)) => mesh::contact(b.0, m, b.1, a.0, (-last, slop), s).flip(),
@@ -315,7 +348,21 @@ pub(crate) fn contact(a: &Part, b: &Part, last: V, slop: f32, s: &mut GeoScratch
         (Kind::Round { .. }, _) => rounded::against(a.0, b.0, cap),
         (_, Kind::Round { .. }) => rounded::against(b.0, a.0, cap).flip(),
         _ => poly::sat(a.0, b.0, s),
-    }
+    };
+    #[cfg(test)]
+    let patch = if s.single_capsule_seed
+        && [a.0, b.0]
+            .iter()
+            .any(|g| matches!(g.kind, Kind::Round { half, .. } if half > 0.))
+    {
+        Patch {
+            count: patch.count.min(1),
+            ..patch
+        }
+    } else {
+        patch
+    };
+    patch
 }
 
 pub(crate) fn sweep_patch(a: &Part, b: &Part, (last, slop): (V, f32), s: &mut GeoScratch) -> Patch {
@@ -329,12 +376,13 @@ pub(crate) fn sweep_regions(
     a: &Part,
     b: &Part,
     (travel, last, slop): (f32, V, f32),
-    #[cfg(test)] unbounded: bool,
-    mut f: impl FnMut(V, f32),
+    witness_eps: Option<f32>,
+    s: &mut GeoScratch,
+    mut f: impl FnMut(V, f32, Option<Witness>),
 ) -> bool {
     let reach = |other: &Geometry| {
         #[cfg(test)]
-        if unbounded {
+        if s.unbounded_regions_seed {
             return f32::INFINITY;
         }
         other.reach(other.centre) + travel
@@ -342,12 +390,37 @@ pub(crate) fn sweep_regions(
     match (&a.0.kind, &b.0.kind) {
         (Kind::Mesh(_), Kind::Mesh(_)) => false,
         (Kind::Mesh(m), _) => {
-            m.regions(a.0, a.1, b.0, (reach(b.0), last, slop), f);
+            let reach = reach(b.0);
+            m.regions(
+                a.0,
+                a.1,
+                b.0,
+                (reach, last, slop),
+                witness_eps.map(|eps| (eps, &mut *s)),
+                f,
+            );
             true
         }
         (_, Kind::Mesh(m)) => {
             let reach = reach(a.0);
-            m.regions(b.0, b.1, a.0, (reach, -last, slop), |n, sigma| f(-n, sigma));
+            m.regions(
+                b.0,
+                b.1,
+                a.0,
+                (reach, -last, slop),
+                witness_eps.map(|eps| (eps, &mut *s)),
+                |n, sigma, pt| {
+                    f(
+                        -n,
+                        sigma,
+                        pt.map(|p| Witness {
+                            a: p.b,
+                            b: p.a,
+                            feature: [p.feature[1], p.feature[0]],
+                        }),
+                    )
+                },
+            );
             true
         }
         _ => false,

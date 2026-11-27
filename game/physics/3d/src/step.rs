@@ -14,14 +14,17 @@ pub fn begin_cold_rebuild(w: &mut World) {
     for e in joints {
         set(w, e, JointImpulse3D::default());
     }
-    w.capability_mut::<Physics3D>().invalidate();
 }
 pub fn rebuilt_equals(w: &World) -> bool {
     let key = w.capability::<Physics3D>().key;
     let compare = |mut d: Derived, brute: bool| {
         let mut dirty = Vec::new();
-        d.refresh(w, &key, &mut dirty).ok()?;
-        dirty.extend_from_slice(&d.movers);
+        d.refresh(w, &key, &mut dirty, false).ok()?;
+        // A step's wake flag is not index state: bounds are compared unwoken.
+        for p in d.slots.iter_mut().flatten() {
+            p.body.wake = false;
+        }
+        dirty.extend(d.ids());
         sort_unique(&mut dirty);
         let mut result = Vec::new();
         for i in dirty {
@@ -38,7 +41,10 @@ pub fn rebuilt_equals(w: &World) -> bool {
             }
         }
         sort_unique(&mut result);
-        Some(result)
+        let mut movers = d.movers.clone();
+        movers.sort_unstable();
+        d.movers = movers;
+        Some((result, d.fingerprint()))
     };
     compare(w.capability::<Physics3D>().state.0.clone(), false)
         .zip(compare(Derived::default(), true))
@@ -48,6 +54,13 @@ pub fn rebuilt_equals(w: &World) -> bool {
 pub(crate) struct Buffers {
     #[cfg(test)]
     pub(super) cold_visits: usize,
+    /// Candidates the cold walk enumerated this step.
+    #[cfg(test)]
+    pub(super) cold_listed: usize,
+    #[cfg(test)]
+    pub(crate) part_visits: u64,
+    #[cfg(test)]
+    pub(crate) seed: crate::work_laws::Seed,
     /// Seed: walk every candidate of a cold rebuild but keep only the first.
     #[cfg(test)]
     pub(super) cold_walk_seed: bool,
@@ -55,6 +68,9 @@ pub(crate) struct Buffers {
     newly: Vec<u32>,
     required: Vec<u32>,
     tested: Vec<Pair>,
+    cold_keys: Vec<ManifoldKey>,
+    cold_neighbors: ColdNeighbors,
+    cold_only: Vec<Pair>,
     /// Tested pairs with a subshape culled by the bodies' predicted bounds.
     culled: Vec<Pair>,
     incident: Vec<Pair>,
@@ -65,6 +81,9 @@ pub(crate) struct Buffers {
     joints: Vec<usize>,
     epoch: u32,
     retry_since: Option<Revision>,
+    /// How the last reopen obtained the index: repaired from the store's marks
+    /// after a same-store restore, or read whole; the next step reports it.
+    reopened: Option<Indices>,
 }
 impl Buffers {
     /// Sizes the stamp and slot buffers for `n` slots, as a step does; returns
@@ -76,12 +95,31 @@ impl Buffers {
         self.slot.resize(n, 0);
         grown
     }
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        use crate::work_laws::bytes;
+        bytes(&self.frontier)
+            + bytes(&self.newly)
+            + bytes(&self.required)
+            + bytes(&self.tested)
+            + bytes(&self.cold_keys)
+            + bytes(&self.cold_only)
+            + bytes(&self.incident)
+            + bytes(&self.extra)
+            + bytes(&self.awake)
+            + bytes(&self.visiting)
+            + bytes(&self.slot)
+            + bytes(&self.joints)
+            + bytes(&self.culled)
+    }
     pub fn invalidate(&mut self) {
         self.epoch = 0;
         self.awake.fill(0);
         self.visiting.fill(0);
         self.slot.fill(0);
         self.retry_since = None;
+        self.reopened = None;
+        self.cold_neighbors.reset();
     }
 }
 /// The portable scratch charge of one scheduled sweep.
@@ -91,23 +129,44 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     if !w.capability::<Physics3D>().initialised && !Physics3D::initialised(w) {
         return Err(StepError::Invalid("physics resources not set"));
     }
+    w.capability_mut::<Physics3D>().settle_unopened();
     let mut state = std::mem::take(&mut w.capability_mut::<Physics3D>().state);
     let prior = state.0.since.or(state.1.retry_since);
     #[cfg(test)]
     {
+        use crate::work_laws::Seed;
+        state.0.broad_visits.set(0);
+        state.0.tree.visits.set(0);
         state.1.cold_visits = 0;
+        state.1.cold_listed = 0;
+        state.1.part_visits = 0;
+        state.2.solver_visits = 0;
+        state.2.repeat_solver = state.1.seed == Seed::Solver;
+        state.2.ccd.phase_sweep = 0;
+        state.2.ccd.repeat_distance = state.1.seed == Seed::Sweep;
     }
     state.1.extra.clear();
+    let reopened = state.1.reopened.take();
+    let indices = match state.0.since {
+        None => Indices::Rebuilt,
+        Some(_) => reopened.unwrap_or_default(),
+    };
     let result = loop {
         if let Some(result) = attempt(w, &mut state).transpose() {
             break result;
         }
     };
     let counted = state.2.gather_work.take();
+    #[cfg(test)]
+    if state.1.seed == crate::work_laws::Seed::Retain {
+        let v = &mut state.1.frontier;
+        v.reserve_exact(v.capacity() + 1 - v.len());
+    }
     let result = result.map(|mut report| {
         report.work.active_gathers = counted.active_gathers;
         report.work.stamped_slots = counted.stamped_slots;
         report.work.joint_visits = counted.joint_visits;
+        report.indices = indices;
         report
     });
     let d = &mut state.0;
@@ -146,25 +205,31 @@ impl Tier for Physics3D {
     fn initialised(w: &World) -> bool {
         initialised::<Gravity3D, ManifoldMetas3D, ManifoldImpulses3D>(w)
     }
-    /// Admits the settings, then rebuilds the derived indices at once, as a
-    /// refused step's retry does, and takes the carried edits as made since
-    /// this boundary. Settings or rows the step refuses leave the rebuild to
-    /// the step, as a refusal does.
+    /// Repair the retained index from store marks without treating them as
+    /// game edits. A fresh capability has no revision and reads the whole index.
     fn reopen(&mut self, w: &World, carried: Owed) {
         let (d, b, _) = &mut self.state;
-        let mut ids = Vec::new();
-        let rebuilt = admit(w).and_then(|()| d.refresh(w, &self.key, &mut ids));
-        let rebuilt = rebuilt.and_then(|()| ids.iter().try_for_each(|&i| d.update_bound(i, false)));
+        d.retry.clear();
+        d.retry_targets.clear();
+        b.retry_since = None;
+        b.cold_neighbors.reset();
+        let ids = &mut b.frontier;
+        let repair = admit(w).and_then(|()| d.refresh(w, &self.key, ids, true));
+        let repair = repair.and_then(|()| ids.iter().try_for_each(|&i| d.update_bound(i, false)));
         let revision = engine::marks(w, &self.key).revision();
-        if rebuilt.is_err() {
+        b.reopened = Some(match d.since.is_some() && repair.is_ok() {
+            true => Indices::Repaired,
+            false => Indices::Rebuilt,
+        });
+        if repair.is_ok() {
+            d.since = Some(revision);
+        } else {
             *d = Derived::default();
             b.retry_since = Some(revision);
-        } else {
-            d.since = Some(revision);
+            w.query::<&Joint3D>()
+                .for_each_entity(|e, j| d.known.push((e, *j)));
+            d.known.sort_unstable_by_key(|(e, _)| e.index);
         }
-        d.known.clear();
-        w.query::<&Joint3D>()
-            .for_each_entity(|e, j| d.known.push((e, *j)));
         d.retry = carried.edited;
         d.retry_targets = carried.targeted;
         b.reserve(d.slots.len().max(d.adjacent.len()));
@@ -189,11 +254,9 @@ impl Tier for Physics3D {
             return;
         }
         let (edited, targeted) = (&mut owed.edited, &mut owed.targeted);
-        let (mut now, mut walk) = (Vec::new(), Vec::new());
-        let (joints, _) = d.edited(w, &self.key, since, edited, targeted, &mut now, &mut walk);
-        if joints {
-            d.known = now;
-        }
+        let mut walk = Vec::new();
+        let (joints, _) = d.edited(w, &self.key, since, edited, targeted, &mut walk);
+        let _ = joints.apply(&mut d.known, |_, _, _| Ok(()));
         d.retry.clone_from(edited);
         d.retry_targets.clone_from(targeted);
     }
@@ -220,17 +283,19 @@ fn attempt(
     if let Some(since) = b.retry_since.take() {
         // Rebuild the index, then replay edits since the last accepted revision.
         let pending = std::mem::take(&mut d.retry);
-        let rebuilt = d.refresh(w, &engine_key, &mut b.frontier).and_then(|()| {
-            b.frontier
-                .iter()
-                .try_for_each(|&i| d.update_bound(i, false))
-        });
+        let rebuilt = d
+            .refresh(w, &engine_key, &mut b.frontier, false)
+            .and_then(|()| {
+                b.frontier
+                    .iter()
+                    .try_for_each(|&i| d.update_bound(i, false))
+            });
         d.retry = pending;
         rebuilt?;
         d.since = Some(since);
     }
     let fresh = d.since.is_none();
-    d.refresh(w, &engine_key, &mut b.frontier)?;
+    d.refresh(w, &engine_key, &mut b.frontier, false)?;
     if wake {
         for p in d.slots.iter_mut().flatten() {
             p.body.wake = true;
@@ -278,19 +343,21 @@ fn attempt(
     }
     b.frontier.extend_from_slice(&d.movers);
     scratch.clear();
-    if cold.pending != 0 {
-        // Visits are counted where the cold candidates are enumerated.
-        #[cfg(test)]
-        let ids: Vec<u32> = {
-            let all: Vec<u32> = d.ids().collect();
-            b.cold_visits += all.len();
-            all.into_iter()
-                .take(if b.cold_walk_seed { 1 } else { usize::MAX })
-                .collect()
-        };
-        #[cfg(not(test))]
-        let ids = d.ids();
-        b.frontier.extend(ids);
+    let removed = std::mem::take(&mut d.removed);
+    #[cfg(test)]
+    let removed = removed && d.cold_seed != 2;
+    if cold.pending == 0 || !b.frontier.is_empty() || removed {
+        b.cold_neighbors.reset();
+    }
+    #[cfg(test)]
+    if b.seed == crate::work_laws::Seed::Broad {
+        for _ in 0..64 {
+            for id in d.ids() {
+                b.incident.clear();
+                d.neighbors(id, |_| true, &mut b.incident);
+                std::hint::black_box(&b.incident);
+            }
+        }
     }
     let epoch = b.epoch;
     let marked = |stamps: &[u32], id: u32| stamps.get(id as usize) == Some(&epoch);
@@ -372,6 +439,38 @@ fn attempt(
     sort_unique(&mut b.tested);
     capacity("active pairs", b.tested.len() as u64, l.max_active_pairs)?;
 
+    #[cfg(test)]
+    if cold.pending != 0 && b.cold_walk_seed {
+        b.cold_visits += d.ids().count();
+    }
+    let next = cold_keys(
+        cold,
+        l.rebuild_keys_per_tick,
+        |low| {
+            let (&key, ()) = d.collider_keys.range(&low).next()?;
+            (key < cold.upper_key).then_some(key)
+        },
+        |pair| {
+            d.cold_candidate(
+                pair,
+                cold.upper_key,
+                &mut b.cold_neighbors,
+                #[cfg(test)]
+                (&mut b.cold_visits, &mut b.cold_listed),
+            )
+        },
+        &mut b.cold_keys,
+    );
+    b.cold_only.clear();
+    for &k in &b.cold_keys {
+        let p = pair(k);
+        if b.tested.binary_search(&p).is_err() && b.cold_only.last() != Some(&p) {
+            b.cold_only.push(p);
+        }
+    }
+    b.tested.extend_from_slice(&b.cold_only);
+    sort_unique(&mut b.tested);
+
     sort_unique(&mut b.required);
     for &i in b.required.iter() {
         if let Some(p) = d.get(i).filter(|p| p.id == p.body.id) {
@@ -384,17 +483,20 @@ fn attempt(
     // appended, on top of the pairs and bodies already admitted.
     let admitted = l.scratch_bytes(0, b.tested.len() as u64, 128)?;
     let admitted = l.scratch_bytes(admitted, scratch.bodies.len() as u64, 256)?;
-    let mut next = None;
-    let mut quota = l.rebuild_keys_per_tick;
     let soft = SoftCoeffs::compute(h, c.contact_hertz, c.contact_damping_ratio);
     let metas = w.resource::<ManifoldMetas3D>();
     let impulses = w.resource::<ManifoldImpulses3D>();
     let mut meta_at = metas.0.sorted_reader();
     let mut impulse_at = impulses.0.sorted_reader();
     let mut culled = std::mem::take(&mut b.culled);
+    let cold_keys = &b.cold_keys;
+    #[cfg(test)]
+    let (part_visits, repeat_patch) =
+        (&mut b.part_visits, b.seed == crate::work_laws::Seed::Narrow);
     for &pair in b.tested.iter() {
         let active = marked(&b.awake, pair.low.index) || marked(&b.awake, pair.high.index);
         let mut touch = false;
+        let cold_only = b.cold_only.binary_search(&pair).is_ok();
         let swept_candidate = b.extra.contains(&pair);
         let ends = d.body(pair.low).zip(d.body(pair.high));
         // A saved pair whose parts now share a root (a reparent) is retired like a
@@ -402,125 +504,142 @@ fn attempt(
         let Some((a, b)) = ends.filter(|(a, b)| {
             a.body.id != b.body.id
                 && a.allows(b)
-                && (a.bound.intersects(&b.bound) || swept_candidate)
+                && (cold_only || a.bound.intersects(&b.bound) || swept_candidate)
         }) else {
             scratch.observations.push((pair, false));
             continue;
         };
         let mechanical = [a, b].iter().all(|p| p.collider.is_some_and(|c| !c.sensor))
             && (a.body.dynamic() || b.body.dynamic());
-        for i in 0..a.placed.len() {
-            for j in 0..b.placed.len() {
-                let k = boundary::key(pair, i as u32, j as u32);
-                if cold.pending != 0 && k >= cold.cursor && k.high <= cold.upper_key {
-                    if quota == 0 {
-                        next.get_or_insert(k);
-                        if !active {
-                            continue;
-                        }
-                    } else {
-                        quota -= 1;
-                    }
+        let cold_parts = || {
+            let first = cold_keys.partition_point(|&k| boundary::pair(k) < pair);
+            cold_keys[first..]
+                .iter()
+                .take_while(|&&k| boundary::pair(k) == pair)
+        };
+        let full = (0..if cold_only { 0 } else { a.placed.len() })
+            .flat_map(|i| (0..b.placed.len()).map(move |j| (i, j)));
+        let parts = cold_only
+            .then(cold_parts)
+            .into_iter()
+            .flatten()
+            .map(|k| (k.low_subshape as usize, k.high_subshape as usize));
+        for (i, j) in full.chain(parts) {
+            #[cfg(test)]
+            {
+                *part_visits += 1;
+            }
+            let k = boundary::key(pair, i as u32, j as u32);
+            if !swept_candidate
+                && (!a.placed.cluster_intersects(i, b.bound, c.slop)
+                    || !b.placed.cluster_intersects(j, a.bound, c.slop))
+            {
+                if culled.last() != Some(&pair) {
+                    culled.push(pair);
                 }
-                if !swept_candidate
-                    && (!a.placed.cluster_intersects(i, b.bound, c.slop)
-                        || !b.placed.cluster_intersects(j, a.bound, c.slop))
-                {
-                    if culled.last() != Some(&pair) {
-                        culled.push(pair);
-                    }
-                    continue;
-                }
-                let swept = a.body.rigid.ccd_mode == 1 || b.body.rigid.ccd_mode == 1;
-                let restitution =
-                    || combine_restitution(a.material.restitution, b.material.restitution);
-                let ids = || [a.body.id, b.body.id].map(|k| slot(k.index));
-                let old = meta_at(&k);
-                // A replaced shape table, or an edited static surface (its collider,
-                // shape reference or pose), invalidates the accepted approach side.
-                let edited =
-                    |p: &Proxy| !p.body.dynamic() && d.reread.binary_search(&p.id.index).is_ok();
-                let approach = old
-                    .filter(|_| !d.shape_changed && !edited(a) && !edited(b))
-                    .map_or(V::ZERO, |(m, _)| vec3(m.normal));
-                if swept && active && mechanical {
-                    l.scratch_bytes(admitted, scratch.ccd.sweeps.len() as u64 + 1, SWEEP_STRIDE)?;
-                    scratch.ccd.sweeps.push((k, ids(), restitution(), approach));
-                }
-                let p = geometry::contact(
+                continue;
+            }
+            let swept = a.body.rigid.ccd_mode == 1 || b.body.rigid.ccd_mode == 1;
+            let restitution =
+                || combine_restitution(a.material.restitution, b.material.restitution);
+            let ids = || [a.body.id, b.body.id].map(|k| slot(k.index));
+            let old = meta_at(&k);
+            // A replaced shape table, or an edited static surface (its collider,
+            // shape reference or pose), invalidates the accepted approach side.
+            let edited =
+                |p: &Proxy| !p.body.dynamic() && d.reread.binary_search(&p.id.index).is_ok();
+            let approach = old
+                .filter(|_| !d.shape_changed && !edited(a) && !edited(b))
+                .map_or(V::ZERO, |(m, _)| vec3(m.normal));
+            if swept && active && mechanical {
+                l.scratch_bytes(admitted, scratch.ccd.sweeps.len() as u64 + 1, SWEEP_STRIDE)?;
+                scratch.ccd.sweeps.push((k, ids(), restitution(), approach));
+            }
+            let mut test = || {
+                geometry::contact(
                     &a.placed.part(i),
                     &b.placed.part(j),
                     approach,
                     c.slop,
                     &mut scratch.geometry,
-                );
-                scratch.degraded += u64::from(p.degraded);
-                let gap = p.nearest().map_or(f32::INFINITY, |p| p.0);
-                touch |= gap <= 0.;
-                if p.count == 0
-                    || !mechanical
-                    || (!active && (cold.pending == 0 || gap > 0. || old.is_some()))
-                {
-                    continue;
-                }
-                let ids = ids();
-                let mu = check_finite(combine_friction(a.material.friction, b.material.friction))?;
-                if swept && gap > 0. {
-                    continue;
-                }
-                let mid = (a.body.p + b.body.p) * 0.5;
-                let bucket = gravity_bucket(mid, g, 4.)?;
-                let meta = ManifoldMeta3D {
-                    features: p.points.map(|pt| pt.feature),
-                    normal: array(p.n),
-                    count: p.count as u8,
-                    ..Default::default()
-                };
-                let prior = impulse_at(&k);
-                let seed = old.zip(prior).filter(|_| !clear_seeds);
-                let mut r = Row {
-                    ids,
-                    key: k,
-                    bucket,
-                    locator: scratch.maps.len(),
-                    n: p.n,
-                    mu,
-                    restitution: restitution(),
-                    coeff: Some(soft),
-                    swept,
-                    count: p.count,
-                    ..Default::default()
-                };
-
-                let old_frame = seed.map(|((m, _), _)| tangent_basis_3d(vec3(m.normal)));
-                let (t1, t2) = tangent_basis_3d(p.n);
-                r.basis = [t1, t2];
-                for (i, pt) in p.points[..p.count].iter().enumerate() {
-                    r.anchors[0][i] = unrotate(a.body.rot, pt.a - a.body.p);
-                    r.anchors[1][i] = unrotate(b.body.rot, pt.b - b.body.p);
-                    if let Some(((m, _), (v, _))) = seed {
-                        let features = &m.features[..usize::from(m.count).min(4)];
-                        if let Some(j) = features.iter().position(|f| *f == pt.feature) {
-                            let old = vec3(m.normal);
-                            let (u, t) = old_frame.unwrap();
-                            let impulse = check_vec3(old * v.jn[j] + u * v.jt1[j] + t * v.jt2[j])?;
-                            r.j[i] = impulse.dot(p.n).max(0.);
-                            r.t[i] = disk([impulse.dot(t1), impulse.dot(t2)], mu * r.j[i]);
-                        }
+                )
+            };
+            #[cfg(test)]
+            {
+                if repeat_patch {
+                    for _ in 0..512 {
+                        std::hint::black_box(test());
+                        *part_visits += 1;
                     }
                 }
-                if active {
-                    scratch.rows.push(r);
-                }
-                scratch.inserted += u64::from(old.is_none());
-                let hint = old.map_or(u32::MAX, |p| p.1);
-                let changed = (old.map(|p| p.0) != Some(meta)).then_some(meta);
-                scratch
-                    .maps
-                    .push((k, changed, ManifoldImpulse3D::default(), prior, hint));
             }
+            let p = test();
+            scratch.degraded += u64::from(p.degraded);
+            let gap = p.nearest().map_or(f32::INFINITY, |p| p.0);
+            touch |= gap <= 0.;
+            if p.count == 0
+                || !mechanical
+                || (!active && (cold.pending == 0 || gap > 0. || old.is_some()))
+            {
+                continue;
+            }
+            let ids = ids();
+            let mu = check_finite(combine_friction(a.material.friction, b.material.friction))?;
+            if swept && gap > 0. {
+                continue;
+            }
+            let mid = (a.body.p + b.body.p) * 0.5;
+            let bucket = gravity_bucket(mid, g, 4.)?;
+            let meta = ManifoldMeta3D {
+                features: p.points.map(|pt| pt.feature),
+                normal: array(p.n),
+                count: p.count as u8,
+                ..Default::default()
+            };
+            let prior = impulse_at(&k);
+            let seed = old.zip(prior).filter(|_| !clear_seeds);
+            let mut r = Row {
+                ids,
+                key: k,
+                bucket,
+                locator: scratch.maps.len(),
+                n: p.n,
+                mu,
+                restitution: restitution(),
+                coeff: Some(soft),
+                swept,
+                count: p.count,
+                ..Default::default()
+            };
+
+            let old_frame = seed.map(|((m, _), _)| tangent_basis_3d(vec3(m.normal)));
+            let (t1, t2) = tangent_basis_3d(p.n);
+            r.basis = [t1, t2];
+            for (i, pt) in p.points[..p.count].iter().enumerate() {
+                r.anchors[0][i] = unrotate(a.body.rot, pt.a - a.body.p);
+                r.anchors[1][i] = unrotate(b.body.rot, pt.b - b.body.p);
+                if let Some(((m, _), (v, _))) = seed {
+                    let features = &m.features[..usize::from(m.count).min(4)];
+                    if let Some(j) = features.iter().position(|f| *f == pt.feature) {
+                        let old = vec3(m.normal);
+                        let (u, t) = old_frame.unwrap();
+                        let impulse = check_vec3(old * v.jn[j] + u * v.jt1[j] + t * v.jt2[j])?;
+                        r.j[i] = impulse.dot(p.n).max(0.);
+                        r.t[i] = disk([impulse.dot(t1), impulse.dot(t2)], mu * r.j[i]);
+                    }
+                }
+            }
+            if active {
+                scratch.rows.push(r);
+            }
+            scratch.inserted += u64::from(old.is_none());
+            let hint = old.map_or(u32::MAX, |p| p.1);
+            let changed = (old.map(|p| p.0) != Some(meta)).then_some(meta);
+            scratch
+                .maps
+                .push((k, changed, ManifoldImpulse3D::default(), prior, hint));
         }
-        if active || cold.pending == 0 || next.is_none() || touch {
+        if !cold_only || touch {
             scratch.observations.push((pair, touch));
         }
     }

@@ -180,5 +180,14 @@ mod swept_trace;
 #[test]
 #[ignore = "the pinned swept trace runs hourly"]
 fn the_pinned_swept_trace_shows_every_event() {
-    println!("{:#018x}", swept_trace::digest());
+    let expected = include_str!("../../scripts/digests.txt")
+        .lines()
+        .find_map(|line| line.strip_prefix("2d "))
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|word| word.strip_prefix("0x"))
+        .map(|hex| u64::from_str_radix(hex, 16).expect("swept pin is hexadecimal"))
+        .expect("the swept trace has a pin for this tier");
+    let digest = swept_trace::digest();
+    assert_eq!(digest, expected, "swept trace");
+    println!("{digest:#018x}");
 }

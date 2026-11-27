@@ -184,3 +184,23 @@ pub fn combine_friction(a: f32, b: f32) -> f32 {
 pub fn combine_restitution(a: f32, b: f32) -> f32 {
     det_max(a, b)
 }
+
+/// Maximum sag relative to the endpoint chord, divided by the time fraction.
+/// Rates and radii bound the motions of the convex cores about linear pivots.
+#[doc(hidden)]
+pub fn support_chord_error(
+    dt: f32,
+    distance: f32,
+    speed: f32,
+    frame_spin: f32,
+    cores: [(f32, f32); 2],
+) -> f32 {
+    // Twice the centripetal bound also encloses angular acceleration from
+    // normalized Euler quaternion integration. The frame core's rate is zero.
+    let curve = 2. * frame_spin * (frame_spin * (distance + speed * dt) + speed)
+        + cores
+            .into_iter()
+            .map(|(rate, radius)| 2. * rate * rate * radius)
+            .sum::<f32>();
+    0.5 * curve * dt * dt
+}

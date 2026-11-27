@@ -345,3 +345,6 @@ fn sat_preferring(
 #[cfg(test)]
 #[path = "../../tests/unit/face_preference.rs"]
 mod face_preference_tests;
+#[cfg(test)]
+#[path = "../../tests/unit/seam.rs"]
+mod seam_tests;

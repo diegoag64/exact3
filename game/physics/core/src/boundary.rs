@@ -1,6 +1,6 @@
 //! Boundary operations shared by the planar and spatial commits.
-use crate::{capacity, Limits, ManifoldKey, Pair, StepError};
-use exact_game_core::{Resource, World};
+use crate::{capacity, EntityKey, Limits, ManifoldKey, Pair, RebuildState, StepError};
+use exact_game_core::{Resource, Revision, World};
 
 #[inline]
 pub fn key(pair: Pair, low_subshape: u32, high_subshape: u32) -> ManifoldKey {
@@ -141,4 +141,206 @@ pub fn sort_unique<T: Ord>(items: &mut Vec<T>) {
         items.sort_unstable();
     }
     items.dedup();
+}
+
+/// Select cold keys without mixing their quota with ordinary candidate work.
+/// A quota unit advances one subshape or skips a low key with no later neighbor.
+pub fn cold_keys(
+    state: RebuildState,
+    quota: u32,
+    mut find_low: impl FnMut(EntityKey) -> Option<EntityKey>,
+    mut candidate: impl FnMut(Pair) -> Option<(Pair, [usize; 2], Option<u32>)>,
+    out: &mut Vec<ManifoldKey>,
+) -> Option<ManifoldKey> {
+    out.clear();
+    if state.pending == 0 {
+        return None;
+    }
+    let mut cursor = state.cursor;
+    for _ in 0..quota {
+        let low = find_low(cursor.low)?;
+        let high = if low == cursor.low {
+            cursor.high
+        } else {
+            EntityKey::default()
+        };
+        let Some((pair, [rows, columns], following)) = candidate(Pair { low, high }) else {
+            cursor = cold_low_after(low)?;
+            continue;
+        };
+        let (i, j) = if low == cursor.low && pair.high == high {
+            (cursor.low_subshape as usize, cursor.high_subshape as usize)
+        } else {
+            (0, 0)
+        };
+        let next = if let Some(index) = following {
+            Some(key(
+                Pair {
+                    low,
+                    high: EntityKey {
+                        index,
+                        generation: 0,
+                    },
+                },
+                0,
+                0,
+            ))
+        } else {
+            cold_low_after(low)
+        };
+        if i >= rows || columns == 0 {
+            cursor = next?;
+            continue;
+        }
+        let (i, j) = if j >= columns { (i + 1, 0) } else { (i, j) };
+        if i >= rows {
+            cursor = next?;
+            continue;
+        }
+        let k = key(pair, i as u32, j as u32);
+        out.push(k);
+        cursor = if j + 1 < columns {
+            key(pair, k.low_subshape, k.high_subshape + 1)
+        } else if i + 1 < rows {
+            key(pair, k.low_subshape + 1, 0)
+        } else {
+            next?
+        };
+    }
+    find_low(cursor.low).map(|_| cursor)
+}
+
+fn cold_low_after(low: EntityKey) -> Option<ManifoldKey> {
+    let index = low.index.checked_add(1)?;
+    Some(ManifoldKey {
+        low: EntityKey {
+            index,
+            generation: 0,
+        },
+        ..Default::default()
+    })
+}
+
+/// A retained list for the cursor's current low collider: the colliders above
+/// it, at most the rebuild's upper key, that its canonical bound admits,
+/// sorted. The saved high key seeks into it after a partial batch. A bounds
+/// edit, a removed proxy or a reload discards it.
+#[derive(Default)]
+pub struct ColdNeighbors {
+    source: Option<EntityKey>,
+    ids: Vec<u32>,
+}
+
+impl ColdNeighbors {
+    pub fn reset(&mut self) {
+        self.source = None;
+    }
+
+    /// Lists the low collider's candidates when the low changes: the ids
+    /// `list` gives above the low and at most `end` that `keep` admits. Returns
+    /// how many ids it enumerated (none when the list was kept) and the first
+    /// listed id at or after the saved high key, with its successor.
+    pub fn seek(
+        &mut self,
+        pair: Pair,
+        end: u32,
+        list: impl FnOnce(&mut Vec<u32>),
+        keep: impl Fn(u32) -> bool,
+    ) -> (usize, Option<(u32, Option<u32>)>) {
+        let mut listed = 0;
+        if self.source != Some(pair.low) {
+            self.ids.clear();
+            list(&mut self.ids);
+            listed = self.ids.len();
+            self.ids
+                .retain(|&i| i > pair.low.index && i <= end && keep(i));
+            self.ids.sort_unstable();
+            self.ids.dedup();
+            self.source = Some(pair.low);
+        }
+        let at = self.ids.partition_point(|&i| i < pair.high.index);
+        let found = self.ids.get(at).map(|&i| (i, self.ids.get(at + 1).copied()));
+        (listed, found)
+    }
+}
+
+/// A joint row's endpoints.
+pub trait JointRow: exact_game_core::Stored + Copy {
+    fn ends(&self) -> [EntityKey; 2];
+}
+impl JointRow for crate::Joint2D {
+    fn ends(&self) -> [EntityKey; 2] {
+        self.endpoints
+    }
+}
+impl JointRow for crate::Joint3D {
+    fn ends(&self) -> [EntityKey; 2] {
+        self.endpoints
+    }
+}
+
+/// How a refresh read the joints: not at all, every row (a rebuild or a
+/// reduced limit), or each joint marked since the last revision with its row
+/// now, none where it was removed, sorted by index.
+pub enum JointRead<J> {
+    Unread,
+    All(Vec<(exact_game_core::Entity, J)>),
+    Marked(Vec<(u32, Option<(exact_game_core::Entity, J)>)>),
+}
+
+impl<J: JointRow> JointRead<J> {
+    /// Every joint row, in entity order.
+    pub fn all(w: &World) -> Self {
+        let mut now = Vec::new();
+        w.query::<&J>().for_each_entity(|e, j| now.push((e, *j)));
+        now.sort_unstable_by_key(|(e, _)| e.index);
+        Self::All(now)
+    }
+
+    /// The joints marked since `since`, each with its row now.
+    pub fn marked(w: &World, marks: &exact_game_core::engine::Marks<'_>, since: Revision) -> Self {
+        let mut ids: Vec<u32> = marks.marked::<J>(since).collect();
+        sort_unique(&mut ids);
+        let row = |id| {
+            let e = marks.entity(id)?;
+            w.get::<J>(e).map(|j| (e, *j))
+        };
+        Self::Marked(ids.into_iter().map(|id| (id, row(id))).collect())
+    }
+
+    /// Brings `list`, sorted by entity index, to what this read found, calling
+    /// `edit` with each joint removed (`false`) and each added (`true`).
+    pub fn apply(
+        &self,
+        list: &mut Vec<(exact_game_core::Entity, J)>,
+        mut edit: impl FnMut(exact_game_core::Entity, J, bool) -> Result<(), StepError>,
+    ) -> Result<(), StepError> {
+        match self {
+            Self::Unread => {}
+            Self::All(now) => {
+                for &(e, j) in list.iter() {
+                    edit(e, j, false)?;
+                }
+                for &(e, j) in now {
+                    edit(e, j, true)?;
+                }
+                list.clone_from(now);
+            }
+            Self::Marked(changes) => {
+                for &(id, row) in changes {
+                    let at = list.binary_search_by_key(&id, |(e, _)| e.index);
+                    if let Ok(at) = at {
+                        let (e, j) = list.remove(at);
+                        edit(e, j, false)?;
+                    }
+                    if let Some((e, j)) = row {
+                        let at = list.partition_point(|(old, _)| old.index < id);
+                        list.insert(at, (e, j));
+                        edit(e, j, true)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }

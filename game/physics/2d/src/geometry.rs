@@ -84,6 +84,7 @@ pub(crate) struct Geometry {
     sealed: Option<Box<[V]>>,
     count: usize,
     chain: bool,
+    interior_ends: [bool; 2],
     radius: f32,
     axis: Option<V>,
 }
@@ -106,7 +107,12 @@ impl Geometry {
         let mut shape = Self::default();
         let Some(c) = c else { return Ok(shape) };
         if let Some(r) = w.get::<ShapeRef>(e) {
-            let table = tables.get_or_insert_with(|| w.resource::<Shapes2D>().clone());
+            if tables.is_none() {
+                *tables = w.try_resource::<Shapes2D>().map(|table| table.clone());
+            }
+            let table = tables
+                .as_ref()
+                .ok_or(StepError::Invalid("shape reference"))?;
             shape.chain = r.table_kind == 2;
             let tables = [&table.0.polygons, &table.0.chains];
             let points = r
@@ -142,6 +148,13 @@ impl Geometry {
         }
         Ok(shape)
     }
+    pub fn attach(&mut self, local: Pose) {
+        let turn = basis(local.rotation);
+        for p in self.vertices_mut() {
+            *p = xy(local.translation) + rotate(turn, *p);
+        }
+        self.axis = self.axis.map(|axis| rotate(turn, axis));
+    }
     pub fn placed(&self, b: &Body) -> Self {
         let mut out = self.clone();
         self.place(b, &mut out);
@@ -158,6 +171,7 @@ impl Geometry {
         let mut out = Self {
             count: 4,
             chain: true,
+            interior_ends: [i != 0, i + 1 != self.len()],
             ..Self::default()
         };
         for (dst, &v) in out.inline.iter_mut().zip(&self.vertices()[i..i + 4]) {
@@ -176,7 +190,46 @@ impl Geometry {
         for (dst, &v) in out.vertices_mut().iter_mut().zip(self.vertices()) {
             *dst = origin + rotate(b.rot, v);
         }
-        out.axis = self.axis.map(|_| b.rot);
+        out.axis = self.axis.map(|axis| rotate(b.rot, axis));
+    }
+    /// Area, centroid and central polar moment at unit density, in binary32,
+    /// in the frame of the vertices.
+    pub fn moment(&self) -> Option<assembly::Moment> {
+        use assembly::Moment;
+        let vertices = self.vertices();
+        let &origin = vertices.first().filter(|_| !self.chain)?;
+        if self.radius > 0. {
+            let end = *vertices.last()?;
+            let length = (end - origin).length();
+            let r = self.radius;
+            let disk = std::f32::consts::PI * r * r;
+            let rect = 2. * r * length;
+            return Some(Moment {
+                area: disk + rect,
+                centre: (origin + end) * 0.5,
+                inertia: disk * (0.5 * r * r + 0.25 * length * length)
+                    + rect * (length * length + 4. * r * r) / 12.
+                    + (4. / 3.) * length * r * r * r,
+            });
+        }
+        let (mut twice, mut centre, mut inertia) = (0f32, V::ZERO, 0f32);
+        for (&a, &b) in vertices.iter().zip(vertices.iter().cycle().skip(1)) {
+            let (p, q) = (a - origin, b - origin);
+            let weight = p.x * q.y - p.y * q.x;
+            twice += weight;
+            centre = V::new(centre.x + weight * (p.x + q.x), centre.y + weight * (p.y + q.y));
+            inertia += weight * (p.dot(p) + p.dot(q) + q.dot(q));
+        }
+        if twice <= 0. {
+            return None;
+        }
+        let centre = V::new(centre.x / (3. * twice), centre.y / (3. * twice));
+        let area = 0.5 * twice;
+        Some(Moment {
+            area,
+            centre: origin + centre,
+            inertia: inertia / 12. - area * centre.dot(centre),
+        })
     }
     pub fn len(&self) -> usize {
         let n = self.vertices().len();
@@ -195,6 +248,10 @@ impl Geometry {
         Hull {
             v,
             ghosts,
+            exposed: [
+                i == 0 && !self.interior_ends[0],
+                i + 1 == self.len() && !self.interior_ends[1],
+            ],
             radius: self.radius,
             axis: self.axis,
         }
@@ -205,6 +262,13 @@ impl Geometry {
     pub fn reach(&self, centre: V) -> f32 {
         self.turn(centre) + self.radius
     }
+    pub fn part_turn(&self, i: usize, centre: V) -> f32 {
+        self.part(i)
+            .v
+            .iter()
+            .map(|&p| (p - centre).length())
+            .fold(0., f32::max)
+    }
     pub fn turn(&self, centre: V) -> f32 {
         self.vertices()
             .iter()
@@ -212,13 +276,19 @@ impl Geometry {
             .fold(0., f32::max)
     }
 }
+#[derive(Clone, Copy)]
 pub(crate) struct Hull<'a> {
     v: &'a [V],
     radius: f32,
     ghosts: Option<[V; 2]>,
+    exposed: [bool; 2],
     axis: Option<V>,
 }
 impl Hull<'_> {
+    pub(crate) fn lowest(&self, n: V, origin: V) -> f32 {
+        (self.v[self.support(-n)] - origin).dot(n) - self.radius
+    }
+
     fn edge(&self, i: usize) -> V {
         self.v[(i + 1) % self.v.len()] - self.v[i]
     }
@@ -328,10 +398,25 @@ pub(crate) fn patch(a: &Hull, b: &Hull, last: V) -> Patch {
             }
         }
     }
+    let mut parallel_capsules = false;
+    if a.radius > 0. && b.radius > 0. && a.v.len() == 2 && b.v.len() == 2 {
+        let da = a.edge(0).normalize_or_zero();
+        let db = b.edge(0).normalize_or_zero();
+        if cross(da, db).abs() <= 0.01 {
+            let t = (da + db * da.dot(db).signum()).normalize_or_zero();
+            let [a0, a1] = [a.v[0].dot(t), a.v[1].dot(t)];
+            let [b0, b1] = [b.v[0].dot(t), b.v[1].dot(t)];
+            if a0.min(a1).max(b0.min(b1)) < a0.max(a1).min(b0.max(b1)) {
+                let normal = tangent_2d(t);
+                n = normal * normal.dot(n).signum();
+                parallel_capsules = true;
+            }
+        }
+    }
     let t = tangent_2d(n);
     let side = |s: &Hull, dir: V| {
         let [mut i, mut j] = s.side(dir);
-        if s.radius > 0. && (s.v[j] - s.v[i]).dot(dir).abs() > 1e-6 {
+        if !parallel_capsules && s.radius > 0. && (s.v[j] - s.v[i]).dot(dir).abs() > 1e-6 {
             j = i;
         }
         if s.v[i].dot(t) > s.v[j].dot(t) {
@@ -395,6 +480,24 @@ pub(crate) fn sweep_patch(a: &Hull, b: &Hull) -> Patch {
         let centre = other.v.iter().copied().fold(V::ZERO, |p, q| p + q) / other.v.len() as f32;
         if front.dot(centre - segment.v[0]) < 0. {
             return p;
+        }
+        // The first and last actual endpoints remain finite. A ghost supplies
+        // the adjoining direction; it contributes no collision geometry.
+        let along = (centre - segment.v[0]).dot(edge);
+        let length = (segment.v[1] - segment.v[0]).dot(edge);
+        if (along < 0. && segment.exposed[0]) || (along > length && segment.exposed[1]) {
+            let segment = Hull {
+                ghosts: None,
+                ..*segment
+            };
+            let closed = if sign > 0. {
+                patch(&segment, other, V::ZERO)
+            } else {
+                patch(other, &segment, V::ZERO)
+            };
+            if closed.n.dot(front * sign) >= 0. {
+                return closed;
+            }
         }
         let gap =
             |n: V| n.dot(other.v[other.support(-n)] - segment.v[segment.support(n)]) - other.radius;
