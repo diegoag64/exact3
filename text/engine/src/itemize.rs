@@ -2,7 +2,9 @@ use crate::{
     bidi::Paragraph,
     items::{Flow, ItemKind},
 };
-use exact_layout::{BidiLevel, FontId, LayoutUnit, NodeKey, Shaper, TextStyle, VerticalAlign};
+use exact_layout::{
+    BidiLevel, Direction, FontId, LayoutUnit, NodeKey, Shaper, TextStyle, VerticalAlign,
+};
 use exact_text_tables::{bidi_bracket, script, script_extensions, BidiBracketType, Script};
 use std::ops::Range;
 
@@ -29,6 +31,23 @@ pub struct InlineBox {
     pub node: NodeKey,
     pub align: VerticalAlign,
     pub style: usize,
+    pub direction: Direction,
+    pub cells: Range<usize>,
+    pub boundaries: [bool; 2],
+    /// Advance of the inline-axis edges, before and after the box's contents.
+    pub edges: [InlineEdge; 2],
+    /// The box generates no rectangle of its own (`paint_only`).
+    pub culled: bool,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct InlineEdge {
+    pub decoration: LayoutUnit,
+    pub margin: LayoutUnit,
+}
+impl InlineEdge {
+    pub fn advance(self) -> f64 {
+        self.decoration.to_f64() + self.margin.to_f64()
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Edge {
@@ -100,10 +119,16 @@ fn same_metrics(a: &TextStyle, b: &TextStyle) -> bool {
         && a.word_spacing == b.word_spacing
         && a.vertical_align == b.vertical_align
 }
+/// A cell that is a run of its own. An undecorated empty inline box is not:
+/// its paint position is invisible to shaping, so a run (and a ligature)
+/// continues across it.
 fn special(kind: &ItemKind) -> bool {
     matches!(
         kind,
-        ItemKind::AtomicInline { .. } | ItemKind::Tab | ItemKind::ForcedBreak
+        ItemKind::AtomicInline { .. }
+            | ItemKind::EmptyInline { decorated: true }
+            | ItemKind::Tab
+            | ItemKind::ForcedBreak
     )
 }
 fn edges(flow: &Flow) -> Vec<Edge> {
@@ -160,23 +185,57 @@ pub fn itemize(
     let mut contexts = vec![];
     let mut active = None;
     for edge in &flow.edges {
-        contexts.resize(flow.index(edge.bytes.start), active);
+        let at = flow.index(edge.bytes.start);
+        contexts.resize(at, active);
         match edge.kind {
             ItemKind::InlineBoxStart {
                 node,
+                direction,
+                continuation,
                 vertical_align,
+                padding_start,
+                border_start,
+                margin_start,
+                paint_only,
                 ..
             } => {
                 let key = boxes.len();
                 boxes.push(InlineBox {
+                    culled: paint_only,
                     parent: active,
                     node,
                     align: vertical_align,
                     style: edge.style,
+                    direction,
+                    cells: at..flow.cells.len(),
+                    boundaries: [!continuation, false],
+                    edges: [
+                        InlineEdge {
+                            decoration: padding_start + border_start,
+                            margin: margin_start,
+                        },
+                        InlineEdge::default(),
+                    ],
                 });
                 active = Some(key)
             }
-            ItemKind::InlineBoxEnd { .. } => active = active.and_then(|j| boxes[j].parent),
+            ItemKind::InlineBoxEnd {
+                padding_end,
+                border_end,
+                margin_end,
+                ..
+            } => {
+                if let Some(i) = active {
+                    let bx = &mut boxes[i];
+                    bx.cells.end = at;
+                    bx.boundaries[1] = true;
+                    bx.edges[1] = InlineEdge {
+                        decoration: padding_end + border_end,
+                        margin: margin_end,
+                    };
+                    active = bx.parent;
+                }
+            }
             _ => (),
         }
     }

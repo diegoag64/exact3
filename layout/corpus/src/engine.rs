@@ -28,7 +28,7 @@ pub enum Reading {
 const SLICES: usize = 4096;
 
 /// Seeded failures the tests drive through the real reading path.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Seeds {
     /// Read as the added families are read: every scroll container's port,
     /// text lines, inline pieces and the host's scrollbar decisions.
@@ -49,6 +49,9 @@ pub(crate) struct Seeds {
     /// Sixty-fourths added to every published scrollable overflow before
     /// the host decides its bars.
     pub overflow_bias: i32,
+    /// Swaps the published `Fragment.index` of an inline box's first two
+    /// pieces, leaving their rectangles where they are.
+    pub swap_piece_indices: bool,
 }
 
 #[cfg(test)]
@@ -124,6 +127,9 @@ fn read_in_host(document: &Node, seeds: &Seeds, pixels: [u16; 2]) -> Result<Read
         } else {
             vec![None; info.inline.len()]
         };
+        if seeds.swap_piece_indices {
+            swap_first_piece_indices(&mut emitted, &info.inline)?;
+        }
         if let Some((node, line, dx)) = seeds.line_shift {
             text[node].as_mut().ok_or("no text to shift")?[line][0] += dx;
         }
@@ -132,7 +138,15 @@ fn read_in_host(document: &Node, seeds: &Seeds, pixels: [u16; 2]) -> Result<Read
         } else {
             vec![false; text.len()]
         };
-        return project(&emitted, &inline, text);
+        let mut glyphless = Vec::with_capacity(inline.len());
+        fn walk(node: &Node, out: &mut Vec<bool>) {
+            out.push(!node.text.is_empty() && node.text.chars().all(|c| c == '\u{ad}'));
+            for child in &node.children {
+                walk(child, out);
+            }
+        }
+        walk(document, &mut glyphless);
+        return project(&emitted, &inline, text, &glyphless);
     }
     Err("the host's scrollbar decisions did not settle".into())
 }
@@ -314,10 +328,14 @@ fn solve(job: &mut LayoutJob, root: NodeKey, slices: usize) -> Result<Solved, St
 #[derive(Clone, Debug)]
 struct Emitted {
     index: usize,
+    /// The published `Fragment.index`: an inline box's piece ordinal.
+    piece: u32,
     origin: [i32; 2],
     size: [i32; 2],
     /// Top, right, bottom, left.
     border: [i32; 4],
+    /// Top, right, bottom, left.
+    padding: [i32; 4],
     /// The fragment's overflow: its border box united with its content.
     overflow: [i32; 4],
     /// The union of the children's contributions and the line boxes, before
@@ -434,9 +452,14 @@ fn collect(
         let b = f.border;
         emitted.push(Emitted {
             index,
+            piece: f.index,
             origin: [x, y],
             size: [f.size.width.raw(), f.size.height.raw()],
             border: [b.top.raw(), b.right.raw(), b.bottom.raw(), b.left.raw()],
+            padding: {
+                let p = f.padding;
+                [p.top.raw(), p.right.raw(), p.bottom.raw(), p.left.raw()]
+            },
             overflow: rect_of(f.overflow),
             content,
             leftward,
@@ -560,24 +583,44 @@ fn scroll_extent(e: &Emitted) -> [i32; 2] {
 
 /// Presence comes from the fragments the engine emitted: a box with none is
 /// absent, whatever its style says. A non-atomic inline box is the exception:
-/// its pieces are its fragments, none or several, and its own text is
-/// compared line by line.
+/// its pieces are its fragments, none or several, placed in the order of
+/// their published `Fragment.index` (which must run 0, 1, … without a gap or
+/// a repeat), and its own text is compared line by line.
 fn project(
     emitted: &[Emitted],
     inline: &[bool],
     mut text: Vec<Option<Vec<[i32; 4]>>>,
+    glyphless: &[bool],
 ) -> Result<Reading, String> {
     let count = inline.len();
     let mut frames: Frames = vec![None; count];
     let mut fragments = vec![0; count];
-    let mut pieces = vec![Vec::new(); count];
+    let mut pieces: Vec<Vec<Option<[i32; 4]>>> = vec![Vec::new(); count];
+    // Each piece's content edge: where the browser draws a box's own text
+    // that has no glyph (an untaken soft hyphen), a zero-width rectangle.
+    let mut content: Vec<Vec<[i32; 4]>> = vec![Vec::new(); count];
     for e in emitted {
         let slot = frames
             .get_mut(e.index)
             .ok_or_else(|| format!("a fragment names box {} of {count}", e.index))?;
         fragments[e.index] += 1;
         let rect = [e.origin[0], e.origin[1], e.size[0], e.size[1]];
-        pieces[e.index].push(rect);
+        if inline[e.index] {
+            content[e.index].push([
+                e.origin[0] + e.border[3] + e.padding[3],
+                e.origin[1] + e.border[0] + e.padding[0],
+                0,
+                e.size[1] - e.border[0] - e.padding[0] - e.border[2] - e.padding[2],
+            ]);
+            let list = &mut pieces[e.index];
+            let at = e.piece as usize;
+            if list.len() <= at {
+                list.resize(at + 1, None);
+            }
+            if list[at].replace(rect).is_some() {
+                return Err(format!("box {}: two pieces publish index {at}", e.index));
+            }
+        }
         *slot = Some(Frame::new(
             rect,
             e.scroll.map_or_else(
@@ -597,8 +640,13 @@ fn project(
     }
     for (node, frame) in frames.iter_mut().enumerate() {
         if inline[node] {
-            let mut list = std::mem::take(&mut pieces[node]);
-            list.sort_by_key(|r| (r[1], r[0]));
+            let list = std::mem::take(&mut pieces[node])
+                .into_iter()
+                .enumerate()
+                .map(|(at, rect)| {
+                    rect.ok_or_else(|| format!("box {node}: no piece publishes index {at}"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             let rect = list.first().copied().unwrap_or_default();
             frame.replace(Frame {
                 pieces: Some(list),
@@ -607,9 +655,27 @@ fn project(
         }
         if let Some(frame) = frame {
             frame.text = text[node].take();
+            if inline[node] && frame.text.as_ref().is_some_and(Vec::is_empty) && glyphless[node] {
+                frame.text = Some(std::mem::take(&mut content[node]));
+            }
         }
     }
     Ok(Reading::Frames(frames))
+}
+
+/// The seed for the projection by index: the first inline box with two
+/// pieces has the indices of pieces 0 and 1 exchanged, coordinates kept.
+fn swap_first_piece_indices(emitted: &mut [Emitted], inline: &[bool]) -> Result<(), String> {
+    let node = (0..inline.len())
+        .find(|&n| inline[n] && emitted.iter().filter(|e| e.index == n).count() >= 2)
+        .ok_or("no inline box with two pieces to swap")?;
+    for e in emitted
+        .iter_mut()
+        .filter(|e| e.index == node && e.piece < 2)
+    {
+        e.piece = 1 - e.piece;
+    }
+    Ok(())
 }
 
 struct Panicking;
@@ -654,14 +720,14 @@ struct Ahem {
 /// size (its baseline control measures this at every size the generator
 /// uses), so both are handed over as those whole pixels, which `f32` holds
 /// exactly and which sum to the em.
-fn face_metrics(em: f32) -> FontMetrics {
+pub(crate) fn face_metrics(em: f32) -> FontMetrics {
     let ascent = (0.8 * f64::from(em)).round() as f32;
     let descent = (0.2 * f64::from(em)).round() as f32;
     FontMetrics {
         ascent,
         descent,
         line_gap: 0.,
-        x_height: ascent,
+        x_height: 0.8 * em,
         alphabetic_baseline: 0.,
         ideographic_baseline: -descent,
         hanging_baseline: ascent,

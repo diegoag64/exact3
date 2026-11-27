@@ -14,6 +14,10 @@ impl StyledSource {
     pub fn new(source: &str, items: &Items) -> Self {
         let mut pieces = vec![];
         for item in items.items() {
+            if matches!(item.kind, ItemKind::EmptyInline { .. }) {
+                // Derived again from the markers around it.
+                continue;
+            }
             let original = source
                 .get(item.source.clone())
                 .expect("item outside UTF-8 source");
@@ -39,8 +43,20 @@ impl StyledSource {
         let mut before = vec![];
         let mut after = vec![];
         let mut inherited = None;
-        for mut p in self.pieces.drain(..) {
+        let split = self.insertion_split(e);
+        for (j, mut p) in self.pieces.drain(..).enumerate() {
             let r = p.source.clone();
+            if let Some((first, cut, end, _)) = split {
+                if (first..end).contains(&j) {
+                    if j >= cut {
+                        p.source = finish..finish;
+                        after.push(p);
+                    } else {
+                        before.push(p);
+                    }
+                    continue;
+                }
+            }
             if r.end <= e.range.start
                 && !(r.is_empty()
                     && r.start == e.range.start
@@ -79,6 +95,9 @@ impl StyledSource {
                 after.push(p)
             }
         }
+        if let Some((.., Some(style))) = split {
+            inherited = Some(style);
+        }
         if !e.new_text.is_empty() {
             before.push(Piece {
                 source: e.range.start..finish,
@@ -88,6 +107,43 @@ impl StyledSource {
         }
         before.append(&mut after);
         self.pieces = before;
+    }
+    /// Where an insertion lands among the box edges at its offset: at the
+    /// deepest point of the run of edges there, the earliest of equals, so
+    /// text typed into an empty box goes inside it, text at a box's start or
+    /// end edge goes inside that box, and between one box's end and the
+    /// next one's start it stays with the text before. Returns the run, the
+    /// cut and the style of the box the text joins.
+    fn insertion_split(&self, e: &EditReceipt) -> Option<(usize, usize, usize, Option<usize>)> {
+        if !e.range.is_empty() {
+            return None;
+        }
+        let at = e.range.start;
+        let edge = |p: &Piece| {
+            p.source == (at..at)
+                && matches!(
+                    p.marker,
+                    Some(ItemKind::InlineBoxStart { .. } | ItemKind::InlineBoxEnd { .. })
+                )
+        };
+        let first = self.pieces.iter().position(edge)?;
+        let end = first + self.pieces[first..].iter().take_while(|p| edge(p)).count();
+        let (mut depth, mut best, mut cut) = (0, 0, first);
+        for (j, p) in self.pieces[first..end].iter().enumerate() {
+            depth += match p.marker {
+                Some(ItemKind::InlineBoxStart { .. }) => 1,
+                _ => -1,
+            };
+            if depth > best {
+                (best, cut) = (depth, first + j + 1);
+            }
+        }
+        let style = if cut > first {
+            Some(self.pieces[cut - 1].style)
+        } else {
+            Some(self.pieces[first].style)
+        };
+        Some((first, cut, end, style))
     }
     pub fn window(&self, result: &mut Items, source: &str, range: Range<usize>) {
         for p in &self.pieces {

@@ -79,6 +79,24 @@ pub fn phase_one(items: &Items, styles: &[TextStyle]) -> Flow {
                         && (prev == Some('\n') || matches!(next, Some('\n' | '\r'))));
                 c.ch = ' ';
                 c.kind = ItemKind::Text;
+                // A collapsible space after a collapsible space is removed
+                // even across an empty inline's paint position or a bidi
+                // control, which are not characters of the text (CSS Text 3
+                // §4.1.1).
+                let previous = flow.cells.iter().rev().find(|v| {
+                    !matches!(
+                        v.kind,
+                        ItemKind::EmptyInline { .. } | ItemKind::BidiControl(_)
+                    )
+                });
+                if previous.is_some_and(|v| {
+                    v.ch == ' '
+                        && v.kind == ItemKind::Text
+                        && collapses(styles[v.style].white_space)
+                }) && flow.cells.last().is_some_and(|v| v.ch != ' ')
+                {
+                    emit = false;
+                }
             }
         }
         map[start..i].fill(flow.text.len());

@@ -1,13 +1,13 @@
 # family	matched	differs	refused	trapped	unpublished
-margins	459	41	0	0	0
-all	459	41	0	0	0
+margins	500	0	0	0	0
+all	500	0	0	0	0
 # differing documents that also hold an unpublished inline box	0
 # variety	documents	layout shapes	topologies
 margins	500	215	215
 # stratum	matched	differs	refused	trapped	unpublished
 one visible box	0	0	0	0	0
 an authored zero width or height	0	0	0	0	0
-an empty leaf box	459	41	0	0	0
+an empty leaf box	500	0	0	0	0
 text at line-height: normal	0	0	0	0	0
 a percentage that is not a binary fraction	0	0	0	0	0
 right-to-left	0	0	0	0	0
@@ -18,9 +18,9 @@ first and last child's margins	63	0	0	0	0
 collapse through empty blocks	63	0	0	0	0
 negative adjoining margins	63	0	0	0	0
 padding or border separates margins	62	0	0	0	0
-formatting context separates margins	56	6	0	0	0
-clearance separates margins	56	6	0	0	0
-a minimum height ends a collapse	33	29	0	0	0
+formatting context separates margins	62	0	0	0	0
+clearance separates margins	62	0	0	0	0
+a minimum height ends a collapse	62	0	0	0	0
 # seed	family	outcome	first difference or diagnostic
 10000	margins	matched
 10001	margins	matched
@@ -29,7 +29,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10004	margins	matched
 10005	margins	matched
 10006	margins	matched
-10007	margins	differs	0 height 16064 17152
+10007	margins	matched
 10008	margins	matched
 10009	margins	matched
 10010	margins	matched
@@ -69,7 +69,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10044	margins	matched
 10045	margins	matched
 10046	margins	matched
-10047	margins	differs	0 height 8192 9280
+10047	margins	matched
 10048	margins	matched
 10049	margins	matched
 10050	margins	matched
@@ -100,16 +100,16 @@ a minimum height ends a collapse	33	29	0	0	0
 10075	margins	matched
 10076	margins	matched
 10077	margins	matched
-10078	margins	differs	0 height 8704 8064
-10079	margins	differs	0 height 3136 1728
+10078	margins	matched
+10079	margins	matched
 10080	margins	matched
 10081	margins	matched
 10082	margins	matched
 10083	margins	matched
 10084	margins	matched
-10085	margins	differs	0 scroll-height 35 51
+10085	margins	matched
 10086	margins	matched
-10087	margins	differs	0 height 4288 5056
+10087	margins	matched
 10088	margins	matched
 10089	margins	matched
 10090	margins	matched
@@ -117,7 +117,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10092	margins	matched
 10093	margins	matched
 10094	margins	matched
-10095	margins	differs	0 height 12864 13568
+10095	margins	matched
 10096	margins	matched
 10097	margins	matched
 10098	margins	matched
@@ -164,7 +164,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10139	margins	matched
 10140	margins	matched
 10141	margins	matched
-10142	margins	differs	0 height 9856 8256
+10142	margins	matched
 10143	margins	matched
 10144	margins	matched
 10145	margins	matched
@@ -195,9 +195,9 @@ a minimum height ends a collapse	33	29	0	0	0
 10170	margins	matched
 10171	margins	matched
 10172	margins	matched
-10173	margins	differs	0 scroll-height 238 240
+10173	margins	matched
 10174	margins	matched
-10175	margins	differs	0 height 5760 6464
+10175	margins	matched
 10176	margins	matched
 10177	margins	matched
 10178	margins	matched
@@ -205,7 +205,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10180	margins	matched
 10181	margins	matched
 10182	margins	matched
-10183	margins	differs	0 height 6848 8192
+10183	margins	matched
 10184	margins	matched
 10185	margins	matched
 10186	margins	matched
@@ -227,15 +227,15 @@ a minimum height ends a collapse	33	29	0	0	0
 10202	margins	matched
 10203	margins	matched
 10204	margins	matched
-10205	margins	differs	2 scroll-height 68 71
+10205	margins	matched
 10206	margins	matched
-10207	margins	differs	0 height 15104 16512
+10207	margins	matched
 10208	margins	matched
 10209	margins	matched
 10210	margins	matched
 10211	margins	matched
 10212	margins	matched
-10213	margins	differs	0 scroll-height 1 0
+10213	margins	matched
 10214	margins	matched
 10215	margins	matched
 10216	margins	matched
@@ -245,7 +245,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10220	margins	matched
 10221	margins	matched
 10222	margins	matched
-10223	margins	differs	0 height 4736 4992
+10223	margins	matched
 10224	margins	matched
 10225	margins	matched
 10226	margins	matched
@@ -261,7 +261,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10236	margins	matched
 10237	margins	matched
 10238	margins	matched
-10239	margins	differs	0 height 5888 6592
+10239	margins	matched
 10240	margins	matched
 10241	margins	matched
 10242	margins	matched
@@ -269,15 +269,15 @@ a minimum height ends a collapse	33	29	0	0	0
 10244	margins	matched
 10245	margins	matched
 10246	margins	matched
-10247	margins	differs	0 height 10496 10880
+10247	margins	matched
 10248	margins	matched
 10249	margins	matched
 10250	margins	matched
 10251	margins	matched
 10252	margins	matched
 10253	margins	matched
-10254	margins	differs	0 height 6784 6400
-10255	margins	differs	0 height 8768 10048
+10254	margins	matched
+10255	margins	matched
 10256	margins	matched
 10257	margins	matched
 10258	margins	matched
@@ -301,7 +301,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10276	margins	matched
 10277	margins	matched
 10278	margins	matched
-10279	margins	differs	0 height 8320 9472
+10279	margins	matched
 10280	margins	matched
 10281	margins	matched
 10282	margins	matched
@@ -309,7 +309,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10284	margins	matched
 10285	margins	matched
 10286	margins	matched
-10287	margins	differs	0 height 12224 13504
+10287	margins	matched
 10288	margins	matched
 10289	margins	matched
 10290	margins	matched
@@ -317,7 +317,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10292	margins	matched
 10293	margins	matched
 10294	margins	matched
-10295	margins	differs	0 height 6208 7488
+10295	margins	matched
 10296	margins	matched
 10297	margins	matched
 10298	margins	matched
@@ -341,7 +341,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10316	margins	matched
 10317	margins	matched
 10318	margins	matched
-10319	margins	differs	0 height 11712 13056
+10319	margins	matched
 10320	margins	matched
 10321	margins	matched
 10322	margins	matched
@@ -357,7 +357,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10332	margins	matched
 10333	margins	matched
 10334	margins	matched
-10335	margins	differs	0 height 1984 2176
+10335	margins	matched
 10336	margins	matched
 10337	margins	matched
 10338	margins	matched
@@ -372,7 +372,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10347	margins	matched
 10348	margins	matched
 10349	margins	matched
-10350	margins	differs	0 height 5184 5248
+10350	margins	matched
 10351	margins	matched
 10352	margins	matched
 10353	margins	matched
@@ -381,23 +381,23 @@ a minimum height ends a collapse	33	29	0	0	0
 10356	margins	matched
 10357	margins	matched
 10358	margins	matched
-10359	margins	differs	0 height 6912 7168
+10359	margins	matched
 10360	margins	matched
 10361	margins	matched
 10362	margins	matched
 10363	margins	matched
 10364	margins	matched
-10365	margins	differs	2 scroll-height 71 83
+10365	margins	matched
 10366	margins	matched
-10367	margins	differs	0 height 6656 6784
+10367	margins	matched
 10368	margins	matched
 10369	margins	matched
 10370	margins	matched
 10371	margins	matched
 10372	margins	matched
 10373	margins	matched
-10374	margins	differs	0 height 10432 9152
-10375	margins	differs	0 height 8064 9472
+10374	margins	matched
+10375	margins	matched
 10376	margins	matched
 10377	margins	matched
 10378	margins	matched
@@ -421,7 +421,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10396	margins	matched
 10397	margins	matched
 10398	margins	matched
-10399	margins	differs	0 height 10560 12096
+10399	margins	matched
 10400	margins	matched
 10401	margins	matched
 10402	margins	matched
@@ -429,7 +429,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10404	margins	matched
 10405	margins	matched
 10406	margins	matched
-10407	margins	differs	0 height 8320 8896
+10407	margins	matched
 10408	margins	matched
 10409	margins	matched
 10410	margins	matched
@@ -437,13 +437,13 @@ a minimum height ends a collapse	33	29	0	0	0
 10412	margins	matched
 10413	margins	matched
 10414	margins	matched
-10415	margins	differs	0 height 6912 7616
+10415	margins	matched
 10416	margins	matched
 10417	margins	matched
 10418	margins	matched
 10419	margins	matched
 10420	margins	matched
-10421	margins	differs	1 scroll-height 14 16
+10421	margins	matched
 10422	margins	matched
 10423	margins	matched
 10424	margins	matched
@@ -469,7 +469,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10444	margins	matched
 10445	margins	matched
 10446	margins	matched
-10447	margins	differs	0 height 8832 10112
+10447	margins	matched
 10448	margins	matched
 10449	margins	matched
 10450	margins	matched
@@ -477,7 +477,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10452	margins	matched
 10453	margins	matched
 10454	margins	matched
-10455	margins	differs	0 height 11648 12416
+10455	margins	matched
 10456	margins	matched
 10457	margins	matched
 10458	margins	matched
@@ -485,7 +485,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10460	margins	matched
 10461	margins	matched
 10462	margins	matched
-10463	margins	differs	0 height 8320 8960
+10463	margins	matched
 10464	margins	matched
 10465	margins	matched
 10466	margins	matched
@@ -493,7 +493,7 @@ a minimum height ends a collapse	33	29	0	0	0
 10468	margins	matched
 10469	margins	matched
 10470	margins	matched
-10471	margins	differs	0 height 9856 11008
+10471	margins	matched
 10472	margins	matched
 10473	margins	matched
 10474	margins	matched
@@ -509,15 +509,15 @@ a minimum height ends a collapse	33	29	0	0	0
 10484	margins	matched
 10485	margins	matched
 10486	margins	matched
-10487	margins	differs	0 height 9984 10432
+10487	margins	matched
 10488	margins	matched
 10489	margins	matched
 10490	margins	matched
 10491	margins	matched
 10492	margins	matched
 10493	margins	matched
-10494	margins	differs	0 height 6400 6720
-10495	margins	differs	0 height 20800 21696
+10494	margins	matched
+10495	margins	matched
 10496	margins	matched
 10497	margins	matched
 10498	margins	matched

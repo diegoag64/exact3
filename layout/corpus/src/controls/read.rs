@@ -6,7 +6,7 @@
 //! either engine), and a control laid out as the job's own root.
 use super::{Control, Part, C};
 use crate::document::{viewport, Node, VIEWPORT};
-use crate::engine::{browser_pixels, overflow_directions};
+use crate::engine::{browser_pixels, face_metrics, overflow_directions};
 use crate::geometry::{Frame, Frames};
 use exact_layout::*;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -299,21 +299,6 @@ fn line_extent(bytes: &[u8]) -> Result<Option<[i32; 4]>, String> {
 }
 
 struct Ahem;
-
-/// The pinned Ahem face, as `engine::face_metrics`.
-fn face_metrics(em: f32) -> FontMetrics {
-    let ascent = (0.8 * f64::from(em)).round() as f32;
-    let descent = (0.2 * f64::from(em)).round() as f32;
-    FontMetrics {
-        ascent,
-        descent,
-        line_gap: 0.,
-        x_height: ascent,
-        alphabetic_baseline: 0.,
-        ideographic_baseline: -descent,
-        hanging_baseline: ascent,
-    }
-}
 
 impl Shaper for Ahem {
     fn shape(&mut self, request: &ShapeRequest<'_>) -> ShapedRun {

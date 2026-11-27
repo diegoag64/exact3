@@ -1,5 +1,5 @@
 use super::*;
-use exact_text::lines::{Line, Prepared};
+use exact_text::lines::{Line, PlacedInline, Prepared};
 use std::collections::HashMap;
 fn range(bytes: &mut Vec<u8>, r: &std::ops::Range<usize>) {
     for n in [r.start, r.end] {
@@ -11,60 +11,102 @@ pub(super) struct LineOutput {
     offset: LayoutPoint,
     glyph: usize,
     atomic: usize,
+    piece: usize,
     /// The line's inline content area, top and bottom from the line box's
     /// top, measured from the engine's baselines.
     block_extent: [U; 2],
     font_edges: Option<(usize, [U; 2])>,
     /// The next flow cell to visit, and the end of the line's cells.
     cells: [usize; 2],
-    /// The browser's baseline: the largest ascent plus floored ascent-side
-    /// half-leading over the strut and the line's baseline-aligned boxes.
-    floored_baseline: Option<U>,
-    /// The last style visited: its floored baseline, and the extent from the
-    /// baseline that a glyphless or padded cell of it contributes.
-    floor_cache: Option<(usize, U, [U; 2])>,
+    /// The last glyphless or padded cell's font area.
+    cell_extent_cache: Option<(usize, [U; 2])>,
 }
 
-/// A style's ascent and descent, and its ascent plus the ascent-side
-/// half-leading floored to a whole pixel (CSS Inline 3 §5; the pinned
-/// browser's content-area controls).
-fn font_extents(
-    style: &TextStyle,
-    shaper: &mut impl Shaper,
-) -> Result<([U; 2], U), UnitDiagnostic> {
+/// The accumulated relative offset of each inline box of a paragraph, by
+/// box index and by node; empty when no inline box is relatively
+/// positioned (CSS 2 §9.4.3: the box and its contents move after the line
+/// is laid out, and its advance stays where it was).
+#[derive(Default)]
+pub(super) struct Shifts {
+    by_box: Vec<LayoutPoint>,
+    by_node: HashMap<NodeKey, LayoutPoint>,
+}
+
+impl Shifts {
+    pub fn new(
+        f: &BlockFrame,
+        ctx: &StepContext<'_>,
+        prepared: &Prepared,
+    ) -> Result<Self, UnitDiagnostic> {
+        let boxes = &prepared.itemization.boxes;
+        if !boxes
+            .iter()
+            .any(|b| ctx.tree.style(b.node).position == Position::Relative)
+        {
+            return Ok(Self::default());
+        }
+        let basis = f.child_percent_basis();
+        let writing = ctx.tree.style(ctx.node).writing;
+        let calc = ctx.tree.calc_table();
+        let mut by_box: Vec<LayoutPoint> = Vec::with_capacity(boxes.len());
+        let mut by_node = HashMap::new();
+        for b in boxes {
+            let mut shift = b.parent.map_or(LayoutPoint::default(), |p| by_box[p]);
+            let style = ctx.tree.style(b.node);
+            if style.position == Position::Relative {
+                shift = translate(shift, relative_offset(style.inset, basis, writing, calc)?);
+            }
+            by_box.push(shift);
+            by_node.insert(b.node, shift);
+        }
+        Ok(Self { by_box, by_node })
+    }
+
+    fn cell(&self, prepared: &Prepared, cell: usize) -> LayoutPoint {
+        match prepared.itemization.contexts.get(cell).copied().flatten() {
+            Some(b) if !self.by_box.is_empty() => self.by_box[b],
+            _ => LayoutPoint::default(),
+        }
+    }
+
+    fn node(&self, node: NodeKey) -> LayoutPoint {
+        self.by_node.get(&node).copied().unwrap_or_default()
+    }
+}
+
+/// The font's content area relative to the placed baseline (CSS Inline 3 §5).
+fn font_extents(style: &TextStyle, shaper: &mut impl Shaper) -> Result<[U; 2], UnitDiagnostic> {
     let metrics = shaper.metrics(style.font.font);
-    let ascent = f64::from(metrics.ascent);
-    let descent = f64::from(metrics.descent);
-    let half_leading = style
-        .line_height
-        .map_or(f64::from(metrics.line_gap), |height| {
-            height.to_f64() - ascent - descent
-        })
-        / 2.;
-    Ok((
-        [
-            U::saturating_from_f64(-ascent, Rounding::Floor)?,
-            U::saturating_from_f64(descent, Rounding::Ceil)?,
-        ],
-        U::saturating_from_f64(ascent + half_leading.floor(), Rounding::Floor)?,
-    ))
+    Ok([
+        U::saturating_from_f64(-f64::from(metrics.ascent), Rounding::Floor)?,
+        U::saturating_from_f64(f64::from(metrics.descent), Rounding::Ceil)?,
+    ])
 }
 impl LineOutput {
     pub fn new(f: &mut BlockFrame, line: Line, mut offset: LayoutPoint, inline_shift: U) -> Self {
-        f.adjoins = false;
-        f.has_content = true;
-        f.pending = MarginStrut::default();
-        f.cursor = LayoutSum::ZERO
-            .add_unit(offset.y)
-            .add_unit(line.block)
-            .add_unit(line.height);
+        if !line.empty_inline_line {
+            f.adjoins = false;
+            f.has_content = true;
+            f.pending = MarginStrut::default();
+            f.cleared_end_margin = false;
+        }
+        // A phantom line (CSS 2 §9.4.2: only empty inline boxes) is not in
+        // the flow: the cursor and the pending margin stay as they were.
+        if !line.empty_inline_line {
+            f.cursor = LayoutSum::ZERO
+                .add_unit(offset.y)
+                .add_unit(line.block)
+                .add_unit(line.height);
+        }
         f.width = f.width.max(line.origin + line.used + inline_shift);
         offset.x = offset.x + inline_shift;
-        f.baseline(
-            Some(line.baseline),
-            Some(line.baseline),
-            offset.y + line.block,
-        );
+        if !line.empty_inline_line {
+            f.baseline(
+                Some(line.baseline),
+                Some(line.baseline),
+                offset.y + line.block,
+            );
+        }
         let bytes = &mut f.lines;
         range(bytes, &line.bytes);
         range(bytes, &line.source);
@@ -90,12 +132,12 @@ impl LineOutput {
             block_extent: [U::MAX, U::MIN],
             font_edges: None,
             cells: [usize::MAX; 2],
-            floored_baseline: None,
-            floor_cache: None,
+            cell_extent_cache: None,
             line,
             offset,
             glyph: 0,
             atomic: 0,
+            piece: 0,
         }
     }
 
@@ -103,14 +145,10 @@ impl LineOutput {
         // CSS Overflow 3 §2.2 and CSS Inline 3 §5: the line box and its
         // inline content area contribute separately. End padding follows flow.
         let top = self.offset.y + self.line.block;
-        // Content areas hang from the browser's baseline, not the engine's.
-        let shift = self
-            .floored_baseline
-            .map_or(Z, |baseline| baseline - self.line.baseline);
         let extent = if self.block_extent[0] <= self.block_extent[1] {
             [
-                (self.block_extent[0] + shift).min(Z),
-                (self.block_extent[1] + shift).max(self.line.height),
+                self.block_extent[0].min(Z),
+                self.block_extent[1].max(self.line.height),
             ]
         } else {
             [Z, self.line.height]
@@ -151,9 +189,7 @@ impl LineOutput {
         }
     }
 
-    /// At most 128 of the line's flow cells a call: each baseline-aligned
-    /// style's floored baseline, and the content area of a tab, which emits
-    /// no glyph. The strut takes part before the first cell.
+    /// At most 128 of the line's flow cells a call. Tabs emit no glyph.
     fn visit_cells(
         &mut self,
         prepared: &Prepared,
@@ -166,37 +202,56 @@ impl LineOutput {
                 flow.index(self.line.bytes.start),
                 flow.index(self.line.bytes.end),
             ];
-            self.floored_baseline = Some(font_extents(&prepared.styles[0], shaper)?.1);
         }
         let [start, end] = self.cells;
         let stop = end.min(start + 128);
-        for cell in &flow.cells[start..stop] {
+        for (i, cell) in flow.cells[start..stop].iter().enumerate() {
             let style = &prepared.styles[cell.style];
             if style.vertical_align != VerticalAlign::Baseline {
                 continue;
             }
             let tab = cell.kind == exact_text::items::ItemKind::Tab;
-            let boxes = box_edges.get(&cell.style);
-            let (baseline, extent) = match self.floor_cache {
-                Some((previous, baseline, extent)) if previous == cell.style => (baseline, extent),
+            // Shifted pieces have already measured the aligned border area.
+            let boxes = (!self.line.shifted_baselines)
+                .then(|| box_edges.get(&cell.style))
+                .flatten();
+            if !tab && boxes.is_none() {
+                continue;
+            }
+            let extent = match self.cell_extent_cache {
+                Some((previous, extent)) if previous == cell.style => extent,
                 _ => {
-                    let (mut extent, baseline) = font_extents(style, shaper)?;
+                    let mut extent = font_extents(style, shaper)?;
                     for &(font, [above, below]) in boxes.into_iter().flatten() {
-                        let (edges, _) = font_extents(&prepared.styles[font], shaper)?;
+                        let edges = font_extents(&prepared.styles[font], shaper)?;
                         extent = [
                             extent[0].min(edges[0] - above),
                             extent[1].max(edges[1] + below),
                         ];
                     }
-                    (baseline, extent)
+                    extent
                 }
             };
-            self.floor_cache = Some((cell.style, baseline, extent));
-            self.floored_baseline = self.floored_baseline.max(Some(baseline));
-            if tab || boxes.is_some() {
-                self.block_extent[0] = self.block_extent[0].min(self.line.baseline + extent[0]);
-                self.block_extent[1] = self.block_extent[1].max(self.line.baseline + extent[1]);
-            }
+            self.cell_extent_cache = Some((cell.style, extent));
+            // A glyphless tab sits on its box's placed baseline, which a
+            // shifted box moves off the line's.
+            let index = start + i;
+            let baseline = match (
+                tab,
+                prepared.itemization.contexts.get(index).copied().flatten(),
+            ) {
+                (true, Some(b)) => {
+                    let node = prepared.itemization.boxes[b].node;
+                    self.line
+                        .pieces
+                        .iter()
+                        .find(|p| p.node == node && p.extent_of.is_none())
+                        .map_or(self.line.baseline, |p| p.baseline)
+                }
+                _ => self.line.baseline,
+            };
+            self.block_extent[0] = self.block_extent[0].min(baseline + extent[0]);
+            self.block_extent[1] = self.block_extent[1].max(baseline + extent[1]);
         }
         self.cells[0] = stop;
         Ok(stop == end)
@@ -207,9 +262,12 @@ impl LineOutput {
         f: &mut BlockFrame,
         ctx: &StepContext<'_>,
         fragments: &HashMap<NodeKey, FragmentId>,
+        piece_indices: &mut HashMap<NodeKey, u32>,
         prepared: &Prepared,
         box_edges: &HashMap<usize, Vec<(usize, [U; 2])>>,
+        shifts: &Shifts,
         shaper: &mut impl Shaper,
+        _budget: &mut Budget,
     ) -> Result<bool, UnitDiagnostic> {
         if !self.visit_cells(prepared, box_edges, shaper)? {
             return Ok(false);
@@ -223,7 +281,7 @@ impl LineOutput {
             let style = prepared.flow.cells[cell].style;
             let edges = match self.font_edges {
                 Some((previous, edges)) if previous == style => edges,
-                _ => font_extents(&prepared.styles[style], shaper)?.0,
+                _ => font_extents(&prepared.styles[style], shaper)?,
             };
             self.font_edges = Some((style, edges));
             self.block_extent[0] = self.block_extent[0].min(g.baseline + edges[0]);
@@ -239,13 +297,30 @@ impl LineOutput {
                 bytes.extend(n.to_le_bytes())
             }
             range(bytes, &g.source);
-            bytes.extend((offset.x + g.inline).raw().to_le_bytes());
+            let shift = shifts.cell(prepared, cell);
+            bytes.extend((offset.x + g.inline + shift.x).raw().to_le_bytes());
             f.alignment.coordinate(bytes.len());
-            bytes.extend((offset.y + line.block + g.baseline).raw().to_le_bytes());
+            bytes.extend(
+                (offset.y + line.block + g.baseline + shift.y)
+                    .raw()
+                    .to_le_bytes(),
+            );
         }
 
         self.glyph = end;
         if end < line.glyphs.len() {
+            return Ok(false);
+        }
+        if let Some(piece) = line.pieces.get(self.piece) {
+            let style = &prepared.styles[piece.style];
+            let extent = font_extents(style, shaper)?;
+            let shift = shifts.node(piece.extent_of.unwrap_or(piece.node));
+            self.publish_piece(f, ctx, piece, extent, piece_indices, fragments, shift)?;
+            self.piece += 1;
+            #[cfg(debug_assertions)]
+            {
+                _budget.layout_work.inline_pieces += 1;
+            }
             return Ok(false);
         }
 
@@ -299,5 +374,91 @@ impl LineOutput {
             self.atomic += 1;
         }
         Ok(self.atomic == line.atomics.len())
+    }
+
+    fn publish_piece(
+        &self,
+        f: &mut BlockFrame,
+        ctx: &StepContext<'_>,
+        piece: &PlacedInline,
+        extent: [U; 2],
+        indices: &mut HashMap<NodeKey, u32>,
+        fragments: &HashMap<NodeKey, FragmentId>,
+        shift: LayoutPoint,
+    ) -> Result<(), UnitDiagnostic> {
+        // A culled box's rectangle is its own text's content area, a
+        // descendant box's border area or an atomic inline's border box; its
+        // own padding and border are zero.
+        let source = piece.extent_of.unwrap_or(piece.node);
+        let style = ctx.tree.style(source);
+        let calc = ctx.tree.calc_table();
+        let mut padding = sides(style.padding, f.metrics.inner(0), calc)?;
+        let mut border = style.border;
+        if !piece.edges[0] {
+            padding.left = Z;
+            border.left = Z;
+        }
+        if !piece.edges[1] {
+            padding.right = Z;
+            border.right = Z;
+        }
+        let (mut inline, mut width) = (piece.inline, piece.width);
+        let (top, height) = if self.line.empty_inline_line {
+            (Z, Z)
+        } else if let (Some([top, _]), Some(&id)) = (
+            piece.atomic,
+            piece.extent_of.and_then(|n| fragments.get(&n)),
+        ) {
+            let m = sides(style.margin, f.metrics.inner(0), calc)?;
+            let size = ctx.arena.get(id).size;
+            inline = inline + m.left;
+            width = size.width;
+            (padding, border) = Default::default();
+            (top + m.top, size.height)
+        } else {
+            (
+                piece.baseline + extent[0] - padding.top - border.top,
+                extent[1] - extent[0] + padding.top + padding.bottom + border.top + border.bottom,
+            )
+        };
+        if piece.extent_of.is_some() {
+            (padding, border) = Default::default();
+        }
+        let offset = translate(
+            translate(self.offset, point(inline, self.line.block + top)),
+            shift,
+        );
+        let size = LayoutSize { width, height };
+        // Hanging white space inside the piece takes no part in its
+        // scrollable overflow (the pinned browser's closing-edge controls).
+        let mut overflow = LayoutRect {
+            width: size.width,
+            height: size.height,
+            ..LayoutRect::default()
+        };
+        if let Some([a, b]) = self.line.hanging {
+            let overlap = (b.min(inline + width) - a.max(inline)).max(Z);
+            if a + b > inline + inline + width {
+                overflow.width = overflow.width - overlap;
+            } else {
+                overflow.x = overlap;
+                overflow.width = overflow.width - overlap;
+            }
+        }
+        let index = indices.entry(piece.node).or_default();
+        let id = ctx.arena.insert(Fragment {
+            node: piece.node,
+            index: *index,
+            key: (ctx.key.unwrap().0, ctx.tree.epoch(piece.node)),
+            size,
+            padding,
+            border,
+            overflow,
+            ..Fragment::default()
+        });
+        *index += 1;
+        f.refs.push(id);
+        f.place(ctx, id, offset);
+        Ok(())
     }
 }

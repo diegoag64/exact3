@@ -20,6 +20,17 @@ impl Overflow {
     }
 }
 
+impl BoxSizing {
+    /// Resolve the authored box size before reserving any scrollbar space.
+    pub fn border_size(self, length: U, padding_and_border: U) -> U {
+        match self {
+            Self::ContentBox => length.max(Z) + padding_and_border,
+            Self::BorderBox => length,
+        }
+        .max(padding_and_border)
+    }
+}
+
 impl BoxStyle {
     pub fn is_scroll_container(&self) -> bool {
         self.overflow.into_iter().any(Overflow::is_scrollable)
@@ -55,18 +66,20 @@ impl BoxStyle {
 
     /// A reserved gutter consumes space inside an explicitly sized box.
     pub fn specified_border_size(&self, length: U, axis: usize, edges: U) -> U {
-        match self.box_sizing {
-            BoxSizing::ContentBox => length.max(Z) + (edges - self.gutter_extent(axis)),
-            BoxSizing::BorderBox => length,
-        }
-        .max(edges)
+        self.box_sizing
+            .border_size(length, edges - self.gutter_extent(axis))
+            .max(edges)
     }
 
     pub fn scrollport(&self, size: LayoutSize) -> LayoutRect {
         let border = self.padding_edge_inset();
         LayoutRect {
-            x: border.left,
-            y: border.top,
+            x: border
+                .left
+                .min((size.width - self.border.right).max(self.border.left)),
+            y: border
+                .top
+                .min((size.height - self.border.bottom).max(self.border.top)),
             width: (size.width - border.left - border.right).max(Z),
             height: (size.height - border.top - border.bottom).max(Z),
         }
@@ -275,6 +288,15 @@ impl ScrollContent {
         ];
         include(&mut self.bounds, margin_box);
         include(&mut self.flow, margin_box);
+    }
+
+    pub fn include_block_flow_end(&mut self, bottom: LayoutSum) {
+        #[cfg(debug_assertions)]
+        {
+            self.visits += 1;
+        }
+        self.bounds[3] = self.bounds[3].max(bottom.raw());
+        self.flow[3] = self.flow[3].max(bottom.raw());
     }
 
     pub fn shift_block(&mut self, shift: U) {

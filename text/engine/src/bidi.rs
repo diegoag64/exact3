@@ -106,6 +106,9 @@ pub(crate) struct VisualOrder {
     lowest_odd: u8,
     phase: VisualPhase,
     cursor: usize,
+    /// Give each character X9 removed a paint position (the painter's
+    /// order); the algorithm's own visual line leaves them out.
+    paint_positions: bool,
     pub(crate) result: VisualLine,
 }
 
@@ -125,11 +128,18 @@ impl VisualOrder {
                 VisualPhase::Reset
             },
             cursor: len,
+            paint_positions: false,
             result: VisualLine {
                 levels: Vec::with_capacity(len),
                 order: Vec::with_capacity(len),
             },
         }
+    }
+
+    /// The painter's order: a removed character keeps a paint position.
+    pub(crate) fn with_paint_positions(mut self) -> Self {
+        self.paint_positions = true;
+        self
     }
 
     /// Advances by one level visit or one exchange in visual order.
@@ -157,7 +167,22 @@ impl VisualOrder {
                 if i + 1 == self.range.end {
                     level = self.hyphen.or(level);
                 }
-                if level.is_some() {
+                if level.is_none() && self.paint_positions {
+                    // A character X9 removed (a word joiner holding an empty
+                    // box's place, an untaken soft hyphen, an explicit
+                    // embedding control) keeps a paint position: the level
+                    // of the character before it, or the paragraph's when it
+                    // is trailing white space's neighbour (UAX #9 §5.2).
+                    level = if self.reset {
+                        Some(self.base)
+                    } else {
+                        paragraph.levels[self.range.start..i]
+                            .iter()
+                            .rev()
+                            .find_map(|l| *l)
+                            .or(Some(self.base))
+                    };
+                } else if level.is_some() {
                     let c = paragraph.original[i];
                     if matches!(c, B | S) {
                         self.reset = true;

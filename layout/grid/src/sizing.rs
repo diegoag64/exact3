@@ -618,10 +618,11 @@ impl AxisSizing {
         let track = &mut self.tracks[self.index];
         track.start = self.offset + spacing;
         if self.align == ContentAlign::Stretch && track.max == Breadth::Auto && positive > 0 {
+            let remaining = (self.auto_count as i128 - self.prefix) as i64;
+            let increase = (positive - self.distributed) / remaining;
+            track.base = track.base + unit(increase);
+            self.distributed += increase;
             self.prefix += 1;
-            let end = share(positive, self.prefix, self.auto_count as i128);
-            track.base = track.base + unit(end - self.distributed);
-            self.distributed = end;
         }
         self.offset += i64::from(track.base.raw());
         self.active_index += usize::from(active);

@@ -1,519 +1,519 @@
 # family	matched	differs	refused	trapped	unpublished
-deep	25	402	0	0	73
-all	25	402	0	0	73
-# differing documents that also hold an unpublished inline box	232
+deep	497	3	0	0	0
+all	497	3	0	0	0
+# differing documents that also hold an unpublished inline box	0
 # variety	documents	layout shapes	topologies
 deep	500	500	500
 # stratum	matched	differs	refused	trapped	unpublished
 one visible box	0	0	0	0	0
 an authored zero width or height	0	0	0	0	0
-an empty leaf box	25	402	0	0	73
-text at line-height: normal	25	402	0	0	73
-a percentage that is not a binary fraction	3	61	0	0	14
-right-to-left	11	225	0	0	39
+an empty leaf box	497	3	0	0	0
+text at line-height: normal	497	3	0	0	0
+a percentage that is not a binary fraction	77	1	0	0	0
+right-to-left	273	2	0	0	0
 a reversed flex axis	0	0	0	0	0
 # scenario	matched	differs	refused	trapped	unpublished
-a block root over a flex column and a grid	16	128	0	0	23
-a grid inside flex, one level deeper	5	133	0	0	29
-alternating grid and flex, two levels deeper	4	141	0	0	21
+a block root over a flex column and a grid	165	2	0	0	0
+a grid inside flex, one level deeper	166	1	0	0	0
+alternating grid and flex, two levels deeper	166	0	0	0	0
 # seed	family	outcome	first difference or diagnostic
-13000	deep	unpublished	3
-13001	deep	differs	6 line-y 192 224	unpublished 2
-13002	deep	differs	0 height 37504 38784
-13003	deep	differs	0 height 49856 54016
-13004	deep	differs	0 height 39936 39904
-13005	deep	differs	0 height 32320 32384
-13006	deep	unpublished	1
+13000	deep	matched
+13001	deep	matched
+13002	deep	matched
+13003	deep	matched
+13004	deep	matched
+13005	deep	matched
+13006	deep	matched
 13007	deep	differs	0 height 23060 21460
-13008	deep	differs	0 height 20452 20647
-13009	deep	differs	12 line-width 1920 2560	unpublished 5
+13008	deep	matched
+13009	deep	matched
 13010	deep	matched
-13011	deep	differs	35 line-y 16960 16992	unpublished 4
-13012	deep	differs	37 line-y 43008 43040	unpublished 2
-13013	deep	differs	9 height 13841 13842
-13014	deep	differs	25 y 13012 13013	unpublished 2
-13015	deep	differs	40 line-x 1856 2176	unpublished 5
-13016	deep	differs	31 height 3328 4928
-13017	deep	differs	37 line-width 640 1280	unpublished 2
+13011	deep	matched
+13012	deep	matched
+13013	deep	matched
+13014	deep	matched
+13015	deep	matched
+13016	deep	matched
+13017	deep	matched
 13018	deep	matched
-13019	deep	differs	7 line-width 1536 2048	unpublished 4
-13020	deep	differs	33 line-x 19200 19328	unpublished 5
-13021	deep	unpublished	1
-13022	deep	differs	0 height 41882 41776
+13019	deep	matched
+13020	deep	matched
+13021	deep	matched
+13022	deep	matched
 13023	deep	matched
-13024	deep	differs	21 line-y 25472 25504	unpublished 4
-13025	deep	differs	24 height 23146 22912	unpublished 3
-13026	deep	differs	0 height 145856 146368
-13027	deep	differs	49 line-y 66368 66400	unpublished 3
+13024	deep	matched
+13025	deep	matched
+13026	deep	matched
+13027	deep	matched
 13028	deep	matched
-13029	deep	differs	42 line-y 21952 21984	unpublished 1
+13029	deep	matched
 13030	deep	matched
-13031	deep	differs	4 line-y 0 32	unpublished 1
-13032	deep	differs	5 line-y 256 288	unpublished 3
-13033	deep	differs	0 height 45154 45249
-13034	deep	differs	0 height 37184 37216
-13035	deep	differs	32 line-y 6208 6240	unpublished 4
-13036	deep	differs	12 line-y 9152 9184	unpublished 4
-13037	deep	differs	7 line-y 44373 44405	unpublished 4
-13038	deep	unpublished	1
-13039	deep	differs	21 line-y 9984 10016	unpublished 1
-13040	deep	unpublished	4
-13041	deep	differs	4 line-width 2560 3840	unpublished 2
+13031	deep	matched
+13032	deep	matched
+13033	deep	matched
+13034	deep	matched
+13035	deep	matched
+13036	deep	matched
+13037	deep	matched
+13038	deep	matched
+13039	deep	matched
+13040	deep	matched
+13041	deep	matched
 13042	deep	matched
-13043	deep	unpublished	1
-13044	deep	differs	36 line-width 5120 5760	unpublished 3
-13045	deep	differs	0 height 74464 76064
-13046	deep	differs	0 height 46288 47120
-13047	deep	differs	35 height 6758 6759	unpublished 2
-13048	deep	differs	0 height 54612 54784
-13049	deep	unpublished	1
-13050	deep	unpublished	2
-13051	deep	differs	38 line-x 1920 1984	unpublished 3
-13052	deep	differs	0 height 54816 56448
-13053	deep	differs	28 line-width 3200 3840	unpublished 1
-13054	deep	differs	0 height 40575 40668
-13055	deep	differs	15 line-width 6400 7680	unpublished 2
-13056	deep	differs	34 y 10696 10697	unpublished 5
-13057	deep	differs	30 line-y 25216 25248	unpublished 4
-13058	deep	unpublished	2
-13059	deep	differs	0 height 20800 20608
-13060	deep	differs	11 line-width 1920 2560	unpublished 6
-13061	deep	differs	34 line-y 7616 7648	unpublished 2
-13062	deep	differs	28 line-width 3200 3840	unpublished 3
-13063	deep	differs	39 line-width 3328 4160	unpublished 2
-13064	deep	differs	0 height 42880 42560
-13065	deep	differs	35 line-width 1024 2048	unpublished 2
-13066	deep	differs	29 line-y 28800 28710	unpublished 2
-13067	deep	differs	48 line-y 36288 36320	unpublished 6
-13068	deep	differs	13 line-width 3328 4160	unpublished 2
-13069	deep	differs	0 height 64376 64344
-13070	deep	differs	13 line-width 1664 2496	unpublished 4
-13071	deep	differs	0 height 79445 79488
-13072	deep	differs	0 height 86272 84992
-13073	deep	differs	13 line-width 2496 3328	unpublished 4
-13074	deep	differs	36 line-y 14208 14240	unpublished 1
-13075	deep	differs	32 line-y 20480 20512	unpublished 1
-13076	deep	differs	23 y 14258 14259
-13077	deep	differs	4 line-y 320 352	unpublished 3
-13078	deep	differs	16 line-y 27008 27040
-13079	deep	differs	0 height 52708 54628
-13080	deep	unpublished	1
+13043	deep	matched
+13044	deep	matched
+13045	deep	matched
+13046	deep	matched
+13047	deep	matched
+13048	deep	matched
+13049	deep	matched
+13050	deep	matched
+13051	deep	matched
+13052	deep	matched
+13053	deep	matched
+13054	deep	matched
+13055	deep	matched
+13056	deep	matched
+13057	deep	matched
+13058	deep	matched
+13059	deep	matched
+13060	deep	matched
+13061	deep	matched
+13062	deep	matched
+13063	deep	matched
+13064	deep	matched
+13065	deep	matched
+13066	deep	matched
+13067	deep	matched
+13068	deep	matched
+13069	deep	matched
+13070	deep	matched
+13071	deep	matched
+13072	deep	matched
+13073	deep	matched
+13074	deep	matched
+13075	deep	matched
+13076	deep	matched
+13077	deep	matched
+13078	deep	matched
+13079	deep	matched
+13080	deep	matched
 13081	deep	matched
-13082	deep	differs	4 line-y 3584 3616	unpublished 5
-13083	deep	differs	29 height 13620 13621	unpublished 2
-13084	deep	differs	0 height 91327 96383
-13085	deep	differs	16 line-y 23488 23520	unpublished 3
-13086	deep	differs	7 line-y 1088 1120	unpublished 2
-13087	deep	unpublished	1
-13088	deep	differs	4 line-width 2560 3840	unpublished 5
-13089	deep	differs	0 height 41898 43242
-13090	deep	differs	32 line-width 2560 3200	unpublished 3
-13091	deep	differs	36 y 20250 20251	unpublished 4
-13092	deep	differs	0 height 32384 33024
-13093	deep	differs	31 line-y 32864 32896	unpublished 4
-13094	deep	unpublished	1
-13095	deep	differs	36 height 2880 2879	unpublished 2
-13096	deep	differs	5 line-y 640 672	unpublished 3
-13097	deep	differs	14 line-x 2880 2944	unpublished 5
-13098	deep	differs	24 line-y 320 352	unpublished 2
+13082	deep	matched
+13083	deep	matched
+13084	deep	matched
+13085	deep	matched
+13086	deep	matched
+13087	deep	matched
+13088	deep	matched
+13089	deep	matched
+13090	deep	matched
+13091	deep	matched
+13092	deep	matched
+13093	deep	matched
+13094	deep	matched
+13095	deep	matched
+13096	deep	matched
+13097	deep	matched
+13098	deep	matched
 13099	deep	matched
-13100	deep	differs	0 height 64384 64224
-13101	deep	differs	0 height 27520 28032
-13102	deep	differs	11 line-y 4544 4576	unpublished 3
-13103	deep	differs	36 height 7473 7474	unpublished 3
-13104	deep	differs	33 line-y 6464 6496	unpublished 2
-13105	deep	differs	47 line-y 37504 37536	unpublished 3
-13106	deep	differs	7 height 10389 10390
-13107	deep	unpublished	1
-13108	deep	unpublished	1
-13109	deep	differs	0 height 39936 39904
-13110	deep	differs	0 height 32256 32352
-13111	deep	differs	30 line-y 26777 26809	unpublished 6
-13112	deep	differs	42 line-y 26284 26316	unpublished 2
-13113	deep	differs	0 height 32704 33344
-13114	deep	differs	13 line-y 13760 13792	unpublished 2
-13115	deep	differs	29 line-width 3072 4096	unpublished 2
-13116	deep	unpublished	2
+13100	deep	matched
+13101	deep	matched
+13102	deep	matched
+13103	deep	matched
+13104	deep	matched
+13105	deep	matched
+13106	deep	matched
+13107	deep	matched
+13108	deep	matched
+13109	deep	matched
+13110	deep	matched
+13111	deep	matched
+13112	deep	matched
+13113	deep	matched
+13114	deep	matched
+13115	deep	matched
+13116	deep	matched
 13117	deep	matched
-13118	deep	differs	16 line-y 13368 13400
-13119	deep	differs	42 line-y 18368 18400	unpublished 4
-13120	deep	differs	0 height 31116 31181
-13121	deep	differs	0 height 35081 35913
-13122	deep	differs	0 height 64896 66688
-13123	deep	differs	42 line-width 1280 1920	unpublished 3
-13124	deep	differs	3 height 24910 24632
-13125	deep	differs	0 height 32640 33920
-13126	deep	differs	6 line-y 6720 6752	unpublished 5
-13127	deep	differs	0 height 56128 56000
-13128	deep	differs	4 line-y 384 416	unpublished 3
-13129	deep	differs	16 line-x 2112 2496	unpublished 5
-13130	deep	differs	23 line-width 3328 4160	unpublished 2
-13131	deep	differs	0 height 20181 20212
+13118	deep	matched
+13119	deep	matched
+13120	deep	matched
+13121	deep	matched
+13122	deep	matched
+13123	deep	matched
+13124	deep	matched
+13125	deep	matched
+13126	deep	matched
+13127	deep	matched
+13128	deep	matched
+13129	deep	matched
+13130	deep	matched
+13131	deep	matched
 13132	deep	matched
-13133	deep	differs	0 height 30464 31168
-13134	deep	differs	39 line-y 18496 18528	unpublished 6
-13135	deep	differs	35 line-width 2048 2560	unpublished 4
-13136	deep	differs	11 line-y 7552 7584	unpublished 1
-13137	deep	differs	22 height 11018 11594	unpublished 1
-13138	deep	differs	19 line-x 1600 1664	unpublished 6
-13139	deep	differs	6 line-width 5120 6400	unpublished 4
-13140	deep	differs	47 width 6015 6016	unpublished 3
-13141	deep	differs	17 line-x 1792 1856	unpublished 5
-13142	deep	differs	0 height 38848 39488
-13143	deep	differs	0 height 27008 26976
-13144	deep	differs	7 line-x 1792 1856	unpublished 4
-13145	deep	differs	9 height 9422 9423
+13133	deep	matched
+13134	deep	matched
+13135	deep	matched
+13136	deep	matched
+13137	deep	matched
+13138	deep	matched
+13139	deep	matched
+13140	deep	matched
+13141	deep	matched
+13142	deep	matched
+13143	deep	matched
+13144	deep	matched
+13145	deep	matched
 13146	deep	matched
-13147	deep	differs	34 line-width 3200 3840	unpublished 3
-13148	deep	unpublished	2
-13149	deep	differs	29 y 6964 6965	unpublished 3
-13150	deep	differs	39 line-y 34496 34528	unpublished 2
-13151	deep	differs	24 height 18904 18584
-13152	deep	differs	37 line-y 1216 1248	unpublished 3
-13153	deep	unpublished	2
-13154	deep	differs	30 line-width 3840 5120	unpublished 1
-13155	deep	differs	0 height 37056 38656
-13156	deep	differs	0 height 54400 54720
-13157	deep	unpublished	1
-13158	deep	differs	0 height 30441 30409
-13159	deep	differs	0 height 73216 72960
-13160	deep	differs	30 height 2496 2464
-13161	deep	differs	16 line-y 9728 9760	unpublished 1
-13162	deep	differs	38 line-width 1024 2048	unpublished 4
-13163	deep	differs	4 line-y 128 160	unpublished 2
-13164	deep	differs	40 height 1216 1215
+13147	deep	matched
+13148	deep	matched
+13149	deep	matched
+13150	deep	matched
+13151	deep	matched
+13152	deep	matched
+13153	deep	matched
+13154	deep	matched
+13155	deep	matched
+13156	deep	matched
+13157	deep	matched
+13158	deep	matched
+13159	deep	matched
+13160	deep	matched
+13161	deep	matched
+13162	deep	matched
+13163	deep	matched
+13164	deep	matched
 13165	deep	matched
-13166	deep	differs	7 y 13170 13171
-13167	deep	differs	0 height 57280 59136
-13168	deep	differs	11 line-y 6656 6688
-13169	deep	differs	46 line-y 19904 19936	unpublished 3
-13170	deep	differs	0 height 30272 30016
-13171	deep	differs	14 line-y 17088 17120
-13172	deep	differs	35 line-y 9920 9952	unpublished 3
-13173	deep	differs	28 y 3250 3251	unpublished 3
+13166	deep	matched
+13167	deep	matched
+13168	deep	matched
+13169	deep	matched
+13170	deep	matched
+13171	deep	matched
+13172	deep	matched
+13173	deep	matched
 13174	deep	matched
-13175	deep	differs	0 height 23808 23776
-13176	deep	unpublished	1
-13177	deep	differs	26 line-y 8496 8528	unpublished 4
-13178	deep	differs	0 height 35328 36992
-13179	deep	differs	34 line-y 3392 3424	unpublished 4
-13180	deep	differs	30 line-x 1344 1536	unpublished 1
-13181	deep	differs	19 line-y 19072 19104	unpublished 4
-13182	deep	differs	0 height 20416 20736
-13183	deep	differs	5 line-y 1536 1568	unpublished 5
-13184	deep	differs	3 line-y 192 224	unpublished 1
-13185	deep	differs	0 height 31189 33749
-13186	deep	differs	0 height 43840 43584
-13187	deep	unpublished	1
-13188	deep	differs	27 line-y 27568 27600	unpublished 2
-13189	deep	differs	0 height 45504 46336
-13190	deep	differs	0 height 30652 30714
-13191	deep	differs	10 height 7263 7264
+13175	deep	matched
+13176	deep	matched
+13177	deep	matched
+13178	deep	matched
+13179	deep	matched
+13180	deep	matched
+13181	deep	matched
+13182	deep	matched
+13183	deep	matched
+13184	deep	matched
+13185	deep	matched
+13186	deep	matched
+13187	deep	matched
+13188	deep	matched
+13189	deep	matched
+13190	deep	matched
+13191	deep	matched
 13192	deep	matched
-13193	deep	unpublished	2
-13194	deep	unpublished	1
-13195	deep	differs	34 line-x 704 1024	unpublished 2
-13196	deep	differs	26 height 9197 9198
-13197	deep	differs	13 line-y 40256 40288	unpublished 2
-13198	deep	unpublished	1
-13199	deep	differs	41 line-y 25984 26016	unpublished 1
-13200	deep	unpublished	1
-13201	deep	differs	0 height 51200 52544
-13202	deep	differs	20 line-y 18624 18656
-13203	deep	unpublished	1
-13204	deep	differs	0 height 55194 55191
-13205	deep	differs	9 line-width 2496 3328	unpublished 1
-13206	deep	differs	0 height 30208 30176
-13207	deep	differs	28 line-y 14912 14944
-13208	deep	differs	0 height 29088 29218
-13209	deep	differs	50 line-width 4096 5120	unpublished 1
+13193	deep	matched
+13194	deep	matched
+13195	deep	matched
+13196	deep	matched
+13197	deep	matched
+13198	deep	matched
+13199	deep	matched
+13200	deep	matched
+13201	deep	matched
+13202	deep	matched
+13203	deep	matched
+13204	deep	matched
+13205	deep	matched
+13206	deep	matched
+13207	deep	matched
+13208	deep	matched
+13209	deep	matched
 13210	deep	matched
-13211	deep	unpublished	2
-13212	deep	differs	34 line-y 7984 8016	unpublished 2
-13213	deep	unpublished	2
-13214	deep	differs	9 line-y 11264 11296	unpublished 2
-13215	deep	differs	0 height 34432 33152
-13216	deep	unpublished	1
-13217	deep	unpublished	3
-13218	deep	differs	0 height 34757 34822
-13219	deep	differs	23 line-width 2496 3328	unpublished 4
-13220	deep	differs	35 line-y 21951 21983	unpublished 1
-13221	deep	differs	0 height 22218 22432
-13222	deep	differs	34 line-y 28800 28832	unpublished 5
-13223	deep	differs	14 height 4522 4712
-13224	deep	unpublished	1
-13225	deep	differs	27 line-width 3072 3584	unpublished 1
-13226	deep	unpublished	7
-13227	deep	differs	37 height 1882 1895
-13228	deep	differs	9 y 15829 15918
-13229	deep	unpublished	4
-13230	deep	unpublished	1
-13231	deep	differs	7 line-width 5120 6144	unpublished 6
-13232	deep	differs	4 line-x 64 192	unpublished 4
-13233	deep	unpublished	2
-13234	deep	differs	12 line-width 6656 7488	unpublished 3
-13235	deep	differs	0 height 33344 31872
-13236	deep	differs	11 height 6933 6934
-13237	deep	differs	3 line-y 320 352	unpublished 1
+13211	deep	matched
+13212	deep	matched
+13213	deep	matched
+13214	deep	matched
+13215	deep	matched
+13216	deep	matched
+13217	deep	matched
+13218	deep	matched
+13219	deep	matched
+13220	deep	matched
+13221	deep	matched
+13222	deep	matched
+13223	deep	matched
+13224	deep	matched
+13225	deep	matched
+13226	deep	matched
+13227	deep	matched
+13228	deep	matched
+13229	deep	matched
+13230	deep	matched
+13231	deep	matched
+13232	deep	matched
+13233	deep	matched
+13234	deep	matched
+13235	deep	matched
+13236	deep	matched
+13237	deep	matched
 13238	deep	matched
-13239	deep	differs	6 line-y 320 352	unpublished 3
-13240	deep	differs	6 line-y 22400 22432	unpublished 3
-13241	deep	differs	7 y 13498 13499
-13242	deep	differs	34 line-y 19240 19272
-13243	deep	differs	0 height 50432 50752
-13244	deep	differs	27 line-width 3072 4096	unpublished 4
-13245	deep	differs	0 height 25664 26176
-13246	deep	differs	40 line-x 1728 1344	unpublished 3
-13247	deep	differs	10 line-y 33152 33184	unpublished 2
-13248	deep	differs	44 line-width 1920 2560	unpublished 1
-13249	deep	differs	12 line-width 2048 3072	unpublished 5
-13250	deep	differs	46 line-y 20416 20448	unpublished 1
-13251	deep	differs	0 height 79040 80320
-13252	deep	differs	9 line-y 2816 2848	unpublished 1
-13253	deep	differs	41 line-width 1280 1920	unpublished 5
-13254	deep	differs	39 y 13458 13459	unpublished 1
-13255	deep	differs	0 height 42368 42432
-13256	deep	differs	29 line-y 0 32	unpublished 1
-13257	deep	differs	18 line-width 7680 8960	unpublished 2
-13258	deep	unpublished	2
-13259	deep	differs	0 height 36774 36742
-13260	deep	differs	0 height 49856 49792
-13261	deep	differs	0 height 77187 77758
-13262	deep	differs	35 line-width 1280 2560	unpublished 5
-13263	deep	differs	6 width 6975 6976
-13264	deep	unpublished	1
-13265	deep	differs	10 line-y 15488 15520	unpublished 5
-13266	deep	differs	32 line-y 6208 6240	unpublished 3
-13267	deep	differs	34 line-width 5632 6144	unpublished 5
-13268	deep	unpublished	1
-13269	deep	differs	42 line-y 22080 22112	unpublished 2
-13270	deep	unpublished	3
-13271	deep	differs	6 line-y 256 288	unpublished 4
-13272	deep	differs	6 line-y 320 352	unpublished 5
-13273	deep	differs	0 height 49005 48992
-13274	deep	differs	38 line-width 4160 4992	unpublished 4
-13275	deep	differs	17 line-x 1152 768	unpublished 3
-13276	deep	differs	29 line-width 3328 4160	unpublished 5
-13277	deep	differs	13 y 12818 12819
-13278	deep	differs	23 line-y 320 352	unpublished 1
-13279	deep	unpublished	1
-13280	deep	differs	27 line-x 19072 19328	unpublished 1
-13281	deep	differs	31 line-y 128 160	unpublished 1
-13282	deep	differs	5 line-width 3072 4096	unpublished 3
-13283	deep	differs	4 height 3836 3837
-13284	deep	differs	20 line-y 15616 15648	unpublished 2
-13285	deep	differs	19 line-y 22336 22368	unpublished 7
+13239	deep	matched
+13240	deep	matched
+13241	deep	matched
+13242	deep	matched
+13243	deep	matched
+13244	deep	matched
+13245	deep	matched
+13246	deep	matched
+13247	deep	matched
+13248	deep	matched
+13249	deep	matched
+13250	deep	matched
+13251	deep	matched
+13252	deep	matched
+13253	deep	matched
+13254	deep	matched
+13255	deep	matched
+13256	deep	matched
+13257	deep	matched
+13258	deep	matched
+13259	deep	matched
+13260	deep	matched
+13261	deep	matched
+13262	deep	matched
+13263	deep	matched
+13264	deep	matched
+13265	deep	matched
+13266	deep	matched
+13267	deep	matched
+13268	deep	matched
+13269	deep	matched
+13270	deep	matched
+13271	deep	matched
+13272	deep	matched
+13273	deep	matched
+13274	deep	matched
+13275	deep	matched
+13276	deep	matched
+13277	deep	matched
+13278	deep	matched
+13279	deep	matched
+13280	deep	matched
+13281	deep	matched
+13282	deep	matched
+13283	deep	matched
+13284	deep	matched
+13285	deep	matched
 13286	deep	matched
-13287	deep	differs	7 line-y 832 864	unpublished 3
-13288	deep	differs	43 line-width 5120 6144	unpublished 4
-13289	deep	differs	15 line-y 6912 6944	unpublished 2
-13290	deep	differs	9 line-y 11740 11772	unpublished 2
-13291	deep	differs	0 height 41024 41344
-13292	deep	differs	31 line-width 2560 3072	unpublished 5
-13293	deep	unpublished	5
-13294	deep	differs	0 height 73998 73966
-13295	deep	differs	24 line-y 256 288	unpublished 2
-13296	deep	differs	24 line-y 256 288
-13297	deep	unpublished	1
-13298	deep	differs	20 width 6335 6336
-13299	deep	differs	13 line-y 35617 35649	unpublished 6
-13300	deep	differs	0 height 36736 36704
-13301	deep	unpublished	4
-13302	deep	differs	5 height 9768 9769
-13303	deep	differs	0 height 58517 58560
-13304	deep	differs	24 line-width 1536 2048	unpublished 1
-13305	deep	differs	28 line-width 3840 5120	unpublished 6
-13306	deep	differs	0 height 47744 47712
-13307	deep	unpublished	2
-13308	deep	differs	4 height 8061 7907
-13309	deep	differs	0 height 50234 50215
-13310	deep	unpublished	3
-13311	deep	unpublished	2
-13312	deep	differs	37 line-y 24832 24864	unpublished 2
-13313	deep	differs	17 height 1600 1632
-13314	deep	differs	0 height 27264 27200
-13315	deep	unpublished	1
-13316	deep	unpublished	5
-13317	deep	differs	23 line-x 19136 19072	unpublished 6
-13318	deep	differs	24 line-y 19200 19232	unpublished 3
-13319	deep	differs	0 height 24320 24288
-13320	deep	unpublished	4
-13321	deep	differs	6 line-y 320 352	unpublished 4
-13322	deep	differs	36 line-y 16320 16352	unpublished 2
-13323	deep	differs	29 line-x 18368 16448	unpublished 4
-13324	deep	differs	28 line-width 6400 7680	unpublished 3
-13325	deep	differs	14 line-y 10176 10208	unpublished 2
-13326	deep	differs	0 height 29504 30336
-13327	deep	differs	34 line-y 39296 39328	unpublished 4
-13328	deep	differs	0 height 44800 46080
-13329	deep	differs	0 height 28544 28480
-13330	deep	differs	27 y 21894 21888
-13331	deep	differs	0 height 40817 40753
-13332	deep	differs	29 height 9766 9767	unpublished 2
-13333	deep	differs	20 line-y 17856 17888	unpublished 4
-13334	deep	differs	21 line-y 16000 16032	unpublished 1
-13335	deep	differs	29 line-width 1280 1920	unpublished 6
-13336	deep	unpublished	1
-13337	deep	differs	17 line-y 15232 15264	unpublished 2
-13338	deep	differs	17 width 4287 4288
-13339	deep	differs	9 line-y 7552 7584	unpublished 1
-13340	deep	differs	5 line-width 1024 1536	unpublished 4
-13341	deep	differs	33 line-y 19712 19744	unpublished 1
-13342	deep	differs	9 line-y 10560 10592	unpublished 4
-13343	deep	differs	0 height 26560 26573
-13344	deep	differs	0 height 51712 51744
-13345	deep	unpublished	2
-13346	deep	differs	34 height 12563 12564	unpublished 1
-13347	deep	differs	23 line-x 16896 16832	unpublished 4
-13348	deep	differs	33 line-x 1728 1856	unpublished 3
-13349	deep	unpublished	2
-13350	deep	differs	0 height 28992 29824
-13351	deep	differs	27 line-x -384 -256	unpublished 4
-13352	deep	differs	0 height 29568 29600
-13353	deep	differs	6 line-y 1856 1888	unpublished 2
-13354	deep	differs	0 height 72000 73216
-13355	deep	differs	34 line-y 27904 27936
-13356	deep	differs	0 height 41216 41504
-13357	deep	differs	0 height 49237 49280
-13358	deep	differs	11 line-width 2560 3200	unpublished 3
-13359	deep	differs	4 line-x 3584 3264	unpublished 2
-13360	deep	differs	4 line-y 64 96	unpublished 1
-13361	deep	differs	30 line-x 16384 16512	unpublished 2
-13362	deep	differs	40 line-y 29801 29833	unpublished 1
-13363	deep	unpublished	1
-13364	deep	differs	15 line-width 1280 2560	unpublished 7
-13365	deep	differs	0 height 82240 83072
-13366	deep	differs	0 height 62805 62848
-13367	deep	differs	30 line-y 26099 26131	unpublished 2
-13368	deep	unpublished	3
-13369	deep	differs	4 line-width 1664 2496	unpublished 2
-13370	deep	differs	35 line-y 16640 16672	unpublished 3
-13371	deep	differs	8 line-y 4160 4192
-13372	deep	differs	4 line-width 2048 2560	unpublished 2
-13373	deep	unpublished	2
-13374	deep	differs	25 line-y 18624 18656	unpublished 2
-13375	deep	differs	40 line-y 58110 58142	unpublished 5
-13376	deep	differs	34 line-y 6784 6816	unpublished 4
-13377	deep	differs	12 y 11260 11261
+13287	deep	matched
+13288	deep	matched
+13289	deep	matched
+13290	deep	matched
+13291	deep	matched
+13292	deep	matched
+13293	deep	matched
+13294	deep	matched
+13295	deep	matched
+13296	deep	matched
+13297	deep	matched
+13298	deep	matched
+13299	deep	matched
+13300	deep	matched
+13301	deep	matched
+13302	deep	matched
+13303	deep	matched
+13304	deep	matched
+13305	deep	matched
+13306	deep	matched
+13307	deep	matched
+13308	deep	matched
+13309	deep	matched
+13310	deep	matched
+13311	deep	matched
+13312	deep	matched
+13313	deep	matched
+13314	deep	matched
+13315	deep	matched
+13316	deep	matched
+13317	deep	matched
+13318	deep	matched
+13319	deep	matched
+13320	deep	matched
+13321	deep	matched
+13322	deep	matched
+13323	deep	matched
+13324	deep	matched
+13325	deep	matched
+13326	deep	matched
+13327	deep	matched
+13328	deep	matched
+13329	deep	matched
+13330	deep	matched
+13331	deep	matched
+13332	deep	matched
+13333	deep	matched
+13334	deep	matched
+13335	deep	matched
+13336	deep	matched
+13337	deep	matched
+13338	deep	matched
+13339	deep	matched
+13340	deep	matched
+13341	deep	matched
+13342	deep	matched
+13343	deep	matched
+13344	deep	matched
+13345	deep	matched
+13346	deep	matched
+13347	deep	matched
+13348	deep	matched
+13349	deep	matched
+13350	deep	matched
+13351	deep	matched
+13352	deep	matched
+13353	deep	matched
+13354	deep	matched
+13355	deep	matched
+13356	deep	matched
+13357	deep	matched
+13358	deep	matched
+13359	deep	matched
+13360	deep	matched
+13361	deep	matched
+13362	deep	matched
+13363	deep	matched
+13364	deep	matched
+13365	deep	matched
+13366	deep	matched
+13367	deep	matched
+13368	deep	matched
+13369	deep	matched
+13370	deep	matched
+13371	deep	matched
+13372	deep	matched
+13373	deep	matched
+13374	deep	matched
+13375	deep	matched
+13376	deep	matched
+13377	deep	matched
 13378	deep	differs	0 height 55762 55378
-13379	deep	unpublished	3
-13380	deep	differs	27 line-y 576 608	unpublished 3
-13381	deep	differs	0 height 41221 44837
-13382	deep	differs	36 line-width 6400 7680	unpublished 1
-13383	deep	differs	20 line-y 42880 42912	unpublished 6
-13384	deep	differs	0 height 80466 80434
-13385	deep	unpublished	2
-13386	deep	differs	22 line-y 11392 11424
-13387	deep	differs	15 line-y 18880 18912	unpublished 2
-13388	deep	unpublished	3
-13389	deep	differs	0 height 68188 68227
-13390	deep	unpublished	1
-13391	deep	differs	15 line-y 20800 20832	unpublished 1
-13392	deep	differs	8 line-y 960 992	unpublished 2
-13393	deep	differs	8 line-width 3072 4096	unpublished 4
-13394	deep	differs	25 line-width 2560 3840	unpublished 1
-13395	deep	differs	0 height 23872 23936
-13396	deep	differs	3 line-y 64 96	unpublished 1
-13397	deep	differs	6 line-y 6592 6624	unpublished 2
-13398	deep	differs	7 line-y 3008 3040	unpublished 1
-13399	deep	differs	13 line-width 2496 3328	unpublished 6
-13400	deep	differs	22 line-y 8768 8800
-13401	deep	differs	0 height 37811 37747
-13402	deep	differs	0 height 39789 39725
-13403	deep	differs	31 line-y 8128 8160
-13404	deep	differs	0 height 37610 37672
-13405	deep	differs	0 height 60736 61568
-13406	deep	differs	37 height 9702 9703
-13407	deep	differs	7 line-y 13427 13459	unpublished 4
-13408	deep	differs	9 line-width 640 1280	unpublished 2
-13409	deep	unpublished	2
-13410	deep	differs	0 height 36032 37056
-13411	deep	differs	43 line-y 36821 36853	unpublished 2
-13412	deep	differs	41 y 11481 11482	unpublished 6
-13413	deep	differs	10 line-y 11584 11616	unpublished 1
-13414	deep	differs	4 line-y 128 160	unpublished 3
-13415	deep	differs	25 line-y 448 480	unpublished 4
-13416	deep	differs	4 line-y 320 352	unpublished 1
-13417	deep	unpublished	1
-13418	deep	differs	0 height 37120 37300
-13419	deep	differs	4 line-y 448 480	unpublished 5
-13420	deep	differs	33 line-width 3840 5120	unpublished 2
-13421	deep	differs	28 line-width 2048 3072	unpublished 2
+13379	deep	matched
+13380	deep	matched
+13381	deep	matched
+13382	deep	matched
+13383	deep	matched
+13384	deep	matched
+13385	deep	matched
+13386	deep	matched
+13387	deep	matched
+13388	deep	matched
+13389	deep	matched
+13390	deep	matched
+13391	deep	matched
+13392	deep	matched
+13393	deep	matched
+13394	deep	matched
+13395	deep	matched
+13396	deep	matched
+13397	deep	matched
+13398	deep	matched
+13399	deep	matched
+13400	deep	matched
+13401	deep	matched
+13402	deep	differs	18 pieces 3 2
+13403	deep	matched
+13404	deep	matched
+13405	deep	matched
+13406	deep	matched
+13407	deep	matched
+13408	deep	matched
+13409	deep	matched
+13410	deep	matched
+13411	deep	matched
+13412	deep	matched
+13413	deep	matched
+13414	deep	matched
+13415	deep	matched
+13416	deep	matched
+13417	deep	matched
+13418	deep	matched
+13419	deep	matched
+13420	deep	matched
+13421	deep	matched
 13422	deep	matched
 13423	deep	matched
-13424	deep	unpublished	1
-13425	deep	differs	0 height 30912 30656
-13426	deep	differs	0 height 42570 42519
-13427	deep	unpublished	2
-13428	deep	differs	29 line-y 256 288	unpublished 1
-13429	deep	differs	0 height 80678 82214
-13430	deep	differs	7 line-y 6720 6752	unpublished 2
+13424	deep	matched
+13425	deep	matched
+13426	deep	matched
+13427	deep	matched
+13428	deep	matched
+13429	deep	matched
+13430	deep	matched
 13431	deep	matched
-13432	deep	differs	6 line-y 64 96	unpublished 1
-13433	deep	unpublished	1
-13434	deep	differs	0 height 28160 27872
-13435	deep	differs	25 line-width 3840 5120	unpublished 5
-13436	deep	unpublished	3
-13437	deep	differs	13 line-width 1280 1920	unpublished 3
-13438	deep	differs	0 height 35025 34769
-13439	deep	differs	16 line-width 3840 5120	unpublished 3
-13440	deep	differs	11 line-width 2496 3328	unpublished 3
-13441	deep	differs	4 line-y 64 96	unpublished 2
-13442	deep	differs	14 line-y 4800 4832	unpublished 2
-13443	deep	differs	0 height 51200 52224
-13444	deep	differs	3 lines 5 6	unpublished 2
-13445	deep	differs	5 line-width 832 1664	unpublished 1
-13446	deep	differs	0 height 42368 42336
-13447	deep	unpublished	4
-13448	deep	differs	30 height 960 832
-13449	deep	differs	8 line-y 8768 8800	unpublished 4
+13432	deep	matched
+13433	deep	matched
+13434	deep	matched
+13435	deep	matched
+13436	deep	matched
+13437	deep	matched
+13438	deep	matched
+13439	deep	matched
+13440	deep	matched
+13441	deep	matched
+13442	deep	matched
+13443	deep	matched
+13444	deep	matched
+13445	deep	matched
+13446	deep	matched
+13447	deep	matched
+13448	deep	matched
+13449	deep	matched
 13450	deep	matched
-13451	deep	differs	39 line-y 22400 22432	unpublished 1
-13452	deep	differs	14 x 0 1472	unpublished 2
-13453	deep	unpublished	1
+13451	deep	matched
+13452	deep	matched
+13453	deep	matched
 13454	deep	matched
-13455	deep	differs	21 line-y 64 96	unpublished 4
-13456	deep	differs	30 line-width 6400 7680	unpublished 4
-13457	deep	differs	4 y 2624 2521
-13458	deep	differs	37 line-y 12544 12576
-13459	deep	differs	0 height 45134 45070
-13460	deep	differs	37 line-width 2560 3200	unpublished 7
-13461	deep	differs	0 height 18847 18719
-13462	deep	differs	0 height 53440 53472
-13463	deep	differs	11 line-y 8192 8224	unpublished 3
-13464	deep	unpublished	1
-13465	deep	differs	0 height 46112 47005
-13466	deep	differs	4 height 12042 12043
-13467	deep	unpublished	1
-13468	deep	differs	0 height 55352 55384
-13469	deep	unpublished	1
-13470	deep	differs	6 width 3007 3008
-13471	deep	differs	30 line-y 31406 31438	unpublished 6
-13472	deep	differs	45 line-width 4480 5120	unpublished 5
-13473	deep	differs	0 height 23437 23424
-13474	deep	differs	0 height 70100 70555
-13475	deep	differs	33 line-y 17856 17888
-13476	deep	differs	26 height 15438 15439	unpublished 1
+13455	deep	matched
+13456	deep	matched
+13457	deep	matched
+13458	deep	matched
+13459	deep	matched
+13460	deep	matched
+13461	deep	matched
+13462	deep	matched
+13463	deep	matched
+13464	deep	matched
+13465	deep	matched
+13466	deep	matched
+13467	deep	matched
+13468	deep	matched
+13469	deep	matched
+13470	deep	matched
+13471	deep	matched
+13472	deep	matched
+13473	deep	matched
+13474	deep	matched
+13475	deep	matched
+13476	deep	matched
 13477	deep	matched
-13478	deep	differs	9 height 13026 13027
-13479	deep	differs	15 line-y 17536 17568	unpublished 6
-13480	deep	differs	37 line-y 32704 32736	unpublished 1
-13481	deep	differs	0 height 39296 40064
-13482	deep	unpublished	3
-13483	deep	differs	25 line-y 17472 17504	unpublished 5
-13484	deep	differs	24 height 4053 4148
-13485	deep	differs	0 height 27647 27776
-13486	deep	differs	25 line-y 12160 12192	unpublished 1
-13487	deep	differs	0 height 44373 43956
-13488	deep	differs	0 height 46696 47196
-13489	deep	differs	19 line-width 3072 3584	unpublished 1
-13490	deep	differs	0 height 99136 99104
-13491	deep	unpublished	5
-13492	deep	unpublished	7
-13493	deep	differs	0 height 40796 40320
-13494	deep	unpublished	1
+13478	deep	matched
+13479	deep	matched
+13480	deep	matched
+13481	deep	matched
+13482	deep	matched
+13483	deep	matched
+13484	deep	matched
+13485	deep	matched
+13486	deep	matched
+13487	deep	matched
+13488	deep	matched
+13489	deep	matched
+13490	deep	matched
+13491	deep	matched
+13492	deep	matched
+13493	deep	matched
+13494	deep	matched
 13495	deep	matched
-13496	deep	differs	38 height 7194 7195
-13497	deep	differs	23 height 2688 2624
+13496	deep	matched
+13497	deep	matched
 13498	deep	matched
-13499	deep	differs	21 line-width 3200 3840	unpublished 4
+13499	deep	matched

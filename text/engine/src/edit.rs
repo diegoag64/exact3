@@ -41,7 +41,7 @@ struct Restart {
     next_script: UcdScript,
     next_level: Option<u8>,
     previous_level: Option<u8>,
-    boxes: Vec<(NodeKey, VerticalAlign, usize)>,
+    boxes: Vec<(NodeKey, Direction, VerticalAlign, usize, bool)>,
 }
 impl Restart {
     fn compatible(&self, r: &Self) -> bool {
@@ -94,7 +94,7 @@ fn restart(p: &Prepared, byte: usize) -> Option<Restart> {
         .take_while(|(a, b)| a == b)
         .map(|(j, _)| {
             let b = &p.itemization.boxes[j];
-            (b.node, b.align, b.style)
+            (b.node, b.direction, b.align, b.style, b.culled)
         })
         .collect();
     Some(Restart {
@@ -409,15 +409,17 @@ impl ParagraphState {
             let items = if let Some(styled) = &self.styled {
                 let mut items = Items::default();
                 if let Some(s) = &seed {
-                    for &(node, vertical_align, style) in &s.boxes {
+                    for &(node, direction, vertical_align, style, culled) in &s.boxes {
                         items.push(
                             ItemKind::InlineBoxStart {
                                 node,
+                                direction,
+                                continuation: true,
                                 padding_start: LayoutUnit::ZERO,
                                 border_start: LayoutUnit::ZERO,
                                 margin_start: LayoutUnit::ZERO,
                                 vertical_align,
-                                paint_only: true,
+                                paint_only: culled,
                             },
                             0..0,
                             style,

@@ -342,6 +342,8 @@ fn rich_edit_converges_inside_an_open_span() {
         let node = NodeKey::default();
         let start = ItemKind::InlineBoxStart {
             node,
+            direction: Direction::Ltr,
+            continuation: false,
             padding_start: LayoutUnit::from_raw(64),
             border_start: LayoutUnit::ZERO,
             margin_start: LayoutUnit::ZERO,

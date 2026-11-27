@@ -295,11 +295,94 @@ fn inline_edges_atomic_baseline_and_async_advances() {
     let f = job.arena().get(id);
     assert!(shaped > 0);
     assert!(f.lines.is_some());
-    let (p, a) = child(&job, id, 0);
+    let (_, inline) = child(&job, id, 0);
+    assert_eq!(inline.node, text);
+    assert_eq!(inline.size.width, px(17));
+    let (p, a) = child(&job, id, 1);
     assert_eq!(a.node, atomic);
     assert_eq!(p.x, px(17));
     assert_eq!(p.y + px(14), f.baselines.first.unwrap());
 }
+
+#[test]
+fn inline_pieces_commit_together_and_reflow_in_line_order() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, block());
+    let span = tree.insert(Some(root), BoxStyle::default());
+    tree.set_text(span, "xx xx xx".into());
+    let block_after = tree.insert(Some(root), sized(10., 10.));
+    let registry = SolverRegistry::new(exact_layout_block::block_factory);
+    let mut job = LayoutJob::new(1, 1, tree, registry);
+
+    let initial = run(&mut job, root, 200, 1);
+    let mut scene = SceneModel::default();
+    apply_receipt(&mut scene, &initial.receipt).unwrap();
+    assert_eq!(scene, fresh_walk(job.arena(), initial.root));
+    assert!(scene.records.contains_key(&(span, 0)));
+
+    job.start(root, space(40), Solver::Block).unwrap();
+    assert!(matches!(job.step(&mut Budget::new(1)), Poll::Yielded));
+    job.cancel();
+    assert_eq!(job.accepted_root(), Some(initial.root));
+    assert_eq!(scene, fresh_walk(job.arena(), initial.root));
+
+    job.write(move |tree| {
+        tree.set_style(
+            block_after,
+            BoxStyle {
+                display: Display::Grid,
+                ..sized(10., 10.)
+            },
+        );
+    });
+    job.start(root, space(40), Solver::Block).unwrap();
+    #[cfg(debug_assertions)]
+    let mut staged = 0;
+    loop {
+        let mut budget = Budget::new(1);
+        let result = job.step(&mut budget);
+        #[cfg(debug_assertions)]
+        {
+            assert!(budget.layout_work.inline_pieces <= 1);
+            staged += budget.layout_work.inline_pieces;
+        }
+        match result {
+            Poll::Yielded => (),
+            Poll::NeedsShaping(batch) => {
+                for (ticket, input) in batch.requests {
+                    let shaped = DeterministicShaper::default().shape(&input.request());
+                    job.deliver_shaping(ticket, Ok(shaped)).unwrap();
+                }
+            }
+            Poll::Refused(LayoutRefusal::UnlinkedSolver("grid")) => break,
+            other => panic!("unexpected layout result: {other:?}"),
+        }
+    }
+    #[cfg(debug_assertions)]
+    assert_eq!(staged, 3);
+    assert_eq!(job.accepted_root(), Some(initial.root));
+    assert_eq!(scene, fresh_walk(job.arena(), initial.root));
+
+    job.write(move |tree| tree.set_style(block_after, sized(10., 10.)));
+    let reflowed = run(&mut job, root, 40, 1);
+    apply_receipt(&mut scene, &reflowed.receipt).unwrap();
+    assert_eq!(scene, fresh_walk(job.arena(), reflowed.root));
+    let pieces = (0..3).map(|i| scene.records[&(span, i)].placement);
+    let tops: Vec<_> = pieces
+        .map(|p| {
+            assert_eq!(p.parent, Some((root, 0)));
+            p.offset.y
+        })
+        .collect();
+    assert!(tops.windows(2).all(|w| w[0] < w[1]));
+    assert!(!scene.records.contains_key(&(span, 3)));
+
+    let wider = run(&mut job, root, 200, 1);
+    apply_receipt(&mut scene, &wider.receipt).unwrap();
+    assert_eq!(scene, fresh_walk(job.arena(), wider.root));
+    assert!(!scene.records.contains_key(&(span, 1)));
+}
+
 #[test]
 fn cancellation_during_shaping_keeps_publication() {
     let mut t = SimpleTree::default();
@@ -459,7 +542,9 @@ fn next_float_edge_and_multiline_atomic_placement() {
     );
     let mut job = session(t);
     let id = run(&mut job, root, 100, 1).root;
-    let (p, a) = child(&job, id, 1);
+    let (_, inline) = child(&job, id, 1);
+    assert_eq!(inline.node, span);
+    let (p, a) = child(&job, id, 2);
     assert_eq!(a.node, atom);
     assert_eq!(p.x, px(0));
     assert!(p.y >= px(23));
@@ -606,7 +691,7 @@ fn asynchronous_line_reshape_matches_host_pipeline() {
 }
 
 #[test]
-fn new_bfc_scans_until_its_minimum_fits() {
+fn new_bfc_scans_until_its_specified_minimum_fits() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, block());
     tree.insert(Some(root), float(45., 15., FloatSide::Left));
@@ -615,6 +700,7 @@ fn new_bfc_scans_until_its_minimum_fits() {
         Some(root),
         BoxStyle {
             overflow: [Overflow::Hidden; 2],
+            min_size: [LengthValue::Px(40.), LengthValue::Auto],
             ..block()
         },
     );

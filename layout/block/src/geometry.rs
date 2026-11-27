@@ -222,8 +222,8 @@ impl Metrics {
     pub fn inner(&self, axis: usize) -> Option<U> {
         self.size[axis].map(|n| (n - self.edges[axis]).max(Z))
     }
-    pub fn collapses_end(&self) -> bool {
-        self.edges[1] == self.start.y && self.size[1].is_none() && self.min[1] == self.edges[1]
+    pub fn can_collapse_end(&self) -> bool {
+        self.edges[1] == self.start.y && self.size[1].is_none()
     }
     pub fn empty(&self) -> bool {
         self.edges[1] == Z && self.used(1, Z) == Z

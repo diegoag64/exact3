@@ -168,6 +168,8 @@ fn contextual_glyphs_and_span_edges() {
         items.push(
             ItemKind::InlineBoxStart {
                 node,
+                direction: Direction::Ltr,
+                continuation: false,
                 padding_start: px(f64::from(pad)),
                 border_start: LayoutUnit::ZERO,
                 margin_start: LayoutUnit::ZERO,

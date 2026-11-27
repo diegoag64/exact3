@@ -109,6 +109,7 @@ pub struct BlockFrame {
     leading: MarginStrut,
     resolved_leading: U,
     pending: MarginStrut,
+    cleared_end_margin: bool,
     adjoins: bool,
     separate: bool,
     has_content: bool,
@@ -178,6 +179,7 @@ impl BlockFrame {
             leading: MarginStrut::default(),
             resolved_leading: Z,
             pending: MarginStrut::default(),
+            cleared_end_margin: false,
             adjoins: false,
             separate: false,
             has_content: false,
@@ -421,8 +423,17 @@ impl BlockFrame {
     }
     fn complete_flow(&mut self) {
         let mut end = self.cursor;
-        if (self.separate || !self.metrics.collapses_end()) && !self.adjoins {
+        if (self.separate || !self.metrics.can_collapse_end() || self.cleared_end_margin)
+            && !self.adjoins
+        {
             end = end.add_unit(sum(self.pending));
+            if let Some(scroll) = self
+                .scroll_content
+                .as_mut()
+                .filter(|_| self.pending != MarginStrut::default())
+            {
+                scroll.include_block_flow_end(end.add_unit(self.metrics.padding.bottom));
+            }
         }
         if self.separate {
             end = end.max(LayoutSum::ZERO.add_unit(self.float_bottom))
@@ -563,7 +574,12 @@ impl BlockFrame {
         let collapsing = !self.separate && !self.has_content && self.metrics.empty();
         let end = if collapsing {
             join(self.leading, self.pending)
-        } else if !self.separate && self.metrics.collapses_end() {
+        } else if !self.separate
+            && !self.cleared_end_margin
+            && self.metrics.can_collapse_end()
+            && (self.metrics.min[1] == self.metrics.edges[1]
+                || self.cursor.saturate_to_unit() >= self.metrics.min[1])
+        {
             self.pending
         } else {
             MarginStrut::default()

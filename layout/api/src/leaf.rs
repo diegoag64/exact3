@@ -73,6 +73,37 @@ impl LeafMetrics {
     }
 }
 
+fn ratio_components(ratio: f64, size: [U; 2]) -> Option<[U; 2]> {
+    let [inline, block] = size;
+    (inline > ZERO && block > ZERO && ratio == inline.to_f64() / block.to_f64()).then_some(size)
+}
+
+fn transfer_natural(
+    ratio: f64,
+    components: Option<[U; 2]>,
+    axis: usize,
+    from: U,
+) -> Result<U, UnitDiagnostic> {
+    if let Some(parts) = components {
+        return Ok(mul_div(
+            from,
+            i64::from(parts[1 - axis].raw()),
+            i64::from(parts[axis].raw()),
+            Rounding::Trunc,
+        )
+        .0);
+    }
+    let from = from.to_f64();
+    U::saturating_from_f64(
+        if axis == 0 {
+            from / ratio
+        } else {
+            from * ratio
+        },
+        Rounding::Trunc,
+    )
+}
+
 /// Deterministic fixed metrics, optionally related by a natural content-box ratio.
 impl MeasureLeaf for LeafMetrics {
     fn measure(&self, known: [Option<U>; 2]) -> Result<LeafMetrics, LeafFailure> {
@@ -83,14 +114,10 @@ impl MeasureLeaf for LeafMetrics {
         for axis in 0..2 {
             if let Some(v) = known[axis] {
                 answer.size[axis] = v;
-                if let Some(r) = self.ratio.filter(|_| known[1 - axis].is_none()) {
-                    let other = if axis == 0 {
-                        v.to_f64() / r
-                    } else {
-                        v.to_f64() * r
-                    };
-                    answer.size[1 - axis] = U::saturating_from_f64(other, Rounding::Trunc)
-                        .map_err(|_| LeafFailure::InvalidReply)?;
+                if let Some(ratio) = self.ratio.filter(|_| known[1 - axis].is_none()) {
+                    answer.size[1 - axis] =
+                        transfer_natural(ratio, ratio_components(ratio, self.size), axis, v)
+                            .map_err(|_| LeafFailure::InvalidReply)?;
                     answer.contributions[1 - axis] = MinMaxSizes {
                         min_content: answer.size[1 - axis],
                         max_content: answer.size[1 - axis],
@@ -338,6 +365,9 @@ impl LeafFrame {
             }
         ) || authored.is_none();
         let natural = answer.ratio.filter(|_| natural_ratio);
+        let natural_components = natural
+            .filter(|_| style.leaf_sizing.is_replaced())
+            .and_then(|ratio| ratio_components(ratio, answer.size));
         let authored = authored.filter(|_| !natural_ratio);
         let has_ratio = natural.is_some() || authored.is_some();
         if style.leaf_sizing.is_replaced() && !answer.has_natural_size && has_ratio {
@@ -361,12 +391,8 @@ impl LeafFrame {
                 let transfer = |axis: usize, v: U| -> Result<U, UnitDiagnostic> {
                     let from = v + e[axis];
                     let to = match (natural, authored) {
-                        (Some(r), _) => {
-                            let n = from.to_f64();
-                            U::saturating_from_f64(
-                                if axis == 0 { n / r } else { n * r },
-                                Rounding::Trunc,
-                            )?
+                        (Some(ratio), _) => {
+                            transfer_natural(ratio, natural_components, axis, from)?
                         }
                         (None, Some(ratio)) => ratio.transfer(from, axis == 1),
                         (None, None) => unreachable!("a ratio was selected"),
@@ -381,8 +407,12 @@ impl LeafFrame {
                     }
                     size[0] = clamp(0, size[0]);
                     size[1] = transfer(0, size[0])?;
-                    if known[0].is_none() && clamp(1, size[1]) != size[1] {
-                        size[0] = transfer(1, clamp(1, size[1]))?;
+                    let block = clamp(1, size[1]);
+                    if known[0].is_none()
+                        && (block != size[1]
+                            || style.leaf_sizing.is_replaced() && answer.has_natural_size)
+                    {
+                        size[0] = transfer(1, block)?;
                     }
                 }
             }

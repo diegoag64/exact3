@@ -22,6 +22,7 @@ pub(crate) struct Paragraph {
     float: Option<Child>,
     text_cursor: Option<(NodeKey, usize, usize)>,
     fragments: HashMap<NodeKey, FragmentId>,
+    piece_indices: HashMap<NodeKey, u32>,
     prepared: Option<Prepared>,
     job: LineJob,
     min_pass: bool,
@@ -42,6 +43,15 @@ pub(crate) struct Paragraph {
     /// border that enclose its text, each as the text style that gives its
     /// content area and the padding plus border above and below it.
     box_edges: HashMap<usize, Vec<(usize, [U; 2])>>,
+    shifts: Option<crate::line_output::Shifts>,
+    /// The `calc()` vertical alignments, renumbered for the paragraph.
+    vertical_calc: Vec<CalcExpression>,
+    /// Floats with content before them in the paragraph, by source offset:
+    /// each enters the exclusion space when the line holding it is broken.
+    deferred: std::collections::VecDeque<(usize, NodeKey)>,
+    /// A deferred float being laid out, and whether the line job restarts
+    /// after it.
+    placing: Option<(Child, bool)>,
 }
 pub(crate) enum InlineStep {
     Work(FrameStep),
@@ -64,6 +74,7 @@ impl Paragraph {
             float: None,
             text_cursor: None,
             fragments: HashMap::new(),
+            piece_indices: HashMap::new(),
             prepared: None,
             job: LineJob::default(),
             min_pass: false,
@@ -80,6 +91,10 @@ impl Paragraph {
             indexed: 0,
             emit: None,
             box_edges: HashMap::new(),
+            shifts: None,
+            vertical_calc: Vec::new(),
+            deferred: Default::default(),
+            placing: None,
             balanced: None,
         };
         if let Some(node) = text {
@@ -241,7 +256,13 @@ impl Paragraph {
                 return Ok(Some(FrameStep::Continue));
             }
             let style = self.styles.len();
-            self.styles.push(ctx.tree.text_style(n).clone());
+            let mut text_style = ctx.tree.text_style(n).clone();
+            if let VerticalAlign::Length(LengthValue::Calc(id)) = text_style.vertical_align {
+                let at = CalcId(self.vertical_calc.len() as u32);
+                self.vertical_calc.push(*ctx.tree.calc_table().get(id));
+                text_style.vertical_align = VerticalAlign::Length(LengthValue::Calc(at));
+            }
+            self.styles.push(text_style);
             if positioned(s) {
                 if !f.intrinsic() {
                     self.push(
@@ -258,7 +279,13 @@ impl Paragraph {
                 return Ok(Some(FrameStep::Continue));
             }
             if s.float != FloatSide::None && !f.intrinsic() {
-                self.float = Some(Child::new(f, ctx, n)?);
+                // A float is placed no higher than the line holding it
+                // (CSS 2 §9.5.1): one after content waits for its line.
+                if self.source > 0 {
+                    self.deferred.push_back((self.source, n));
+                } else {
+                    self.float = Some(Child::new(f, ctx, n)?);
+                }
                 return Ok(Some(FrameStep::Continue));
             }
             if s.display != Display::Inline || ctx.tree.has_measured_leaf(n) {
@@ -266,7 +293,7 @@ impl Paragraph {
                     self.atomic = Some((n, style));
                     return Ok(Some(f.ask_intrinsic(ctx, n)));
                 }
-                if s.size[0] == LengthValue::Auto {
+                if s.size[0] == LengthValue::Auto && !s.leaf_sizing.is_replaced() {
                     self.shrink = Some((n, style));
                     return Ok(Some(f.ask_intrinsic(ctx, n)));
                 }
@@ -279,20 +306,21 @@ impl Paragraph {
             let calc = ctx.tree.calc_table();
             let p = sides(s.padding, basis, calc)?;
             let m = sides(s.margin, basis, calc)?;
+            let start = |sides: LayoutSides| match s.writing.direction {
+                Direction::Ltr => sides.left,
+                Direction::Rtl => sides.right,
+            };
             self.bidi(ctx, n, style, true);
             self.push(
                 ItemKind::InlineBoxStart {
                     node: n,
-                    padding_start: p.left,
-                    border_start: s.border.left,
-                    margin_start: m.left,
+                    direction: s.writing.direction,
+                    continuation: false,
+                    padding_start: start(p),
+                    border_start: start(s.border),
+                    margin_start: start(m),
                     vertical_align: self.styles[style].vertical_align,
-                    paint_only: p.left == Z
-                        && s.border.left == Z
-                        && m.left == Z
-                        && p.right == Z
-                        && s.border.right == Z
-                        && m.right == Z,
+                    paint_only: culled(ctx, n, p, m)?,
                 },
                 style,
             );
@@ -336,12 +364,16 @@ impl Paragraph {
             let s = ctx.tree.style(top.node);
             let basis = f.metrics.inner(0);
             let calc = ctx.tree.calc_table();
+            let end = |sides: LayoutSides| match s.writing.direction {
+                Direction::Ltr => sides.right,
+                Direction::Rtl => sides.left,
+            };
             self.push(
                 ItemKind::InlineBoxEnd {
                     node: top.node,
-                    padding_end: sides(s.padding, basis, calc)?.right,
-                    border_end: s.border.right,
-                    margin_end: sides(s.margin, basis, calc)?.right,
+                    padding_end: end(sides(s.padding, basis, calc)?),
+                    border_end: end(s.border),
+                    margin_end: end(sides(s.margin, basis, calc)?),
                 },
                 style,
             );
@@ -362,14 +394,41 @@ impl Paragraph {
         ctx: &StepContext<'_>,
         budget: &mut Budget,
     ) -> InlineStep {
+        if let Some((mut float, restart)) = self.placing.take() {
+            let step = float.step(f, ctx);
+            if matches!(f.phase, Phase::Children) {
+                f.phase = Phase::Inline;
+                if restart {
+                    // Break again from the paragraph start, replaying the
+                    // committed lines, with the float in the exclusions.
+                    if let Some(p) = &self.prepared {
+                        self.job = p.job();
+                    }
+                    self.balanced = None;
+                    self.replay = self.committed;
+                }
+            } else {
+                self.placing = Some((float, restart));
+            }
+            return InlineStep::Work(step);
+        }
         if let Some(output) = &mut self.emit {
+            if self.shifts.is_none() {
+                match crate::line_output::Shifts::new(f, ctx, self.prepared.as_ref().unwrap()) {
+                    Ok(shifts) => self.shifts = Some(shifts),
+                    Err(error) => return InlineStep::Work(error.into()),
+                }
+            }
             match output.step(
                 f,
                 ctx,
                 &self.fragments,
+                &mut self.piece_indices,
                 self.prepared.as_ref().unwrap(),
                 &self.box_edges,
+                self.shifts.as_ref().unwrap(),
                 &mut self.shaper,
+                budget,
             ) {
                 Ok(true) => self.emit = None,
                 Ok(false) => (),
@@ -401,6 +460,7 @@ impl Paragraph {
                     _ => U::MAX,
                 }),
                 direction: ctx.tree.style(ctx.node).writing.direction,
+                vertical_calc: self.vertical_calc.as_slice().into(),
                 ..Default::default()
             };
             let items = if self.min_pass {
@@ -442,9 +502,15 @@ impl Paragraph {
             self.indexed += 1;
             return InlineStep::Work(FrameStep::Continue);
         }
+        // A zero-width line's one interval is the float band's edge whichever
+        // resolver is linked: a shape resolver has no interval of width zero.
         let bands = |top: U, bottom: U| match f.shape_bands {
-            Some(policy) => policy(&f.rects, origin, top, bottom, p.settings.width),
-            None => self.bands.free(origin, top, bottom, p.settings.width),
+            Some(policy) if p.settings.width > Z => {
+                policy(&f.rects, origin, top, bottom, p.settings.width)
+            }
+            _ => self
+                .bands
+                .free(origin, top, bottom, p.settings.width, p.settings.direction),
         };
         let policy = f.balance.filter(|_| {
             !f.intrinsic() && self.styles[0].text_wrap == TextWrap::Balance && f.rects.is_empty()
@@ -483,6 +549,16 @@ impl Paragraph {
             Ready::Ready(Some(line)) => {
                 if self.replay > 0 {
                     self.replay -= 1;
+                } else if let Some(&(_, node)) = self.deferred.front().filter(|&&(at, _)| {
+                    !f.intrinsic()
+                        && at >= line.source.start
+                        && (at < line.source.end || at == line.source.end && !line.forced)
+                }) {
+                    self.deferred.pop_front();
+                    match Child::new(f, ctx, node) {
+                        Ok(child) => self.placing = Some((child, true)),
+                        Err(error) => return InlineStep::Work(error.into()),
+                    }
                 } else {
                     self.committed += 1;
                     if f.intrinsic() {
@@ -524,7 +600,16 @@ impl Paragraph {
                 self.intrinsic_width = Z;
                 self.committed = 0;
                 self.prepared = None;
+                self.shifts = None;
                 self.job = LineJob::default();
+                InlineStep::Work(FrameStep::Continue)
+            }
+            Ready::Ready(None) if !self.deferred.is_empty() => {
+                let (_, node) = self.deferred.pop_front().unwrap();
+                match Child::new(f, ctx, node) {
+                    Ok(child) => self.placing = Some((child, false)),
+                    Err(error) => return InlineStep::Work(error.into()),
+                }
                 InlineStep::Work(FrameStep::Continue)
             }
             Ready::Ready(None) => {
@@ -536,6 +621,48 @@ impl Paragraph {
             }
         }
     }
+}
+/// A box with no padding, border or margin on any side, not positioned,
+/// none of whose inline children has an inline margin, another font or a
+/// shifted baseline, generates no box of its own: its rectangles are its
+/// contents' (the pinned browser's culled-inline controls).
+fn culled(
+    ctx: &StepContext<'_>,
+    n: NodeKey,
+    padding: LayoutSides,
+    margin: LayoutSides,
+) -> Result<bool, UnitDiagnostic> {
+    let s = ctx.tree.style(n);
+    if padding != LayoutSides::default()
+        || s.border != LayoutSides::default()
+        || margin != LayoutSides::default()
+        || s.position != Position::Static
+    {
+        return Ok(false);
+    }
+    let font = &ctx.tree.text_style(n).font;
+    for &child in ctx.tree.children(n) {
+        let c = ctx.tree.style(child);
+        if c.display != Display::Inline || ctx.tree.has_measured_leaf(child) {
+            continue;
+        }
+        let text = ctx.tree.text_style(child);
+        let [left, right] = [c.margin[3], c.margin[1]];
+        let zero = |v: LengthValue| match v {
+            LengthValue::Px(px) => px == 0.,
+            LengthValue::Percent(p) => p == 0.,
+            LengthValue::Auto => true,
+            _ => false,
+        };
+        if !zero(left)
+            || !zero(right)
+            || text.font != *font
+            || text.vertical_align != VerticalAlign::Baseline
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 fn baseline(style: &TextStyle) -> TextStyle {
     TextStyle {

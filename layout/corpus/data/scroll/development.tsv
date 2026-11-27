@@ -1,13 +1,13 @@
 # family	matched	differs	refused	trapped	unpublished
-scroll	491	9	0	0	0
-all	491	9	0	0	0
+scroll	499	1	0	0	0
+all	499	1	0	0	0
 # differing documents that also hold an unpublished inline box	0
 # variety	documents	layout shapes	topologies
 scroll	500	229	200
 # stratum	matched	differs	refused	trapped	unpublished
 one visible box	0	0	0	0	0
 an authored zero width or height	0	0	0	0	0
-an empty leaf box	491	9	0	0	0
+an empty leaf box	499	1	0	0	0
 text at line-height: normal	0	0	0	0	0
 a percentage that is not a binary fraction	0	0	0	0	0
 right-to-left	83	0	0	0	0
@@ -18,7 +18,7 @@ inline-axis threshold	84	0	0	0	0
 a bar only because the other bar took space	83	0	0	0	0
 right-to-left gutter at a threshold	83	0	0	0	0
 nested scrollers at their thresholds	83	0	0	0	0
-flex and grid items, scroll and hidden	74	9	0	0	0
+flex and grid items, scroll and hidden	82	1	0	0	0
 # seed	family	outcome	first difference or diagnostic
 9000	scroll	matched
 9001	scroll	matched
@@ -157,7 +157,7 @@ flex and grid items, scroll and hidden	74	9	0	0	0
 9134	scroll	matched
 9135	scroll	matched
 9136	scroll	matched
-9137	scroll	differs	1 width 2825 3300
+9137	scroll	matched
 9138	scroll	matched
 9139	scroll	matched
 9140	scroll	matched
@@ -187,7 +187,7 @@ flex and grid items, scroll and hidden	74	9	0	0	0
 9164	scroll	matched
 9165	scroll	matched
 9166	scroll	matched
-9167	scroll	differs	2 width 2779 2542
+9167	scroll	matched
 9168	scroll	matched
 9169	scroll	matched
 9170	scroll	matched
@@ -205,7 +205,7 @@ flex and grid items, scroll and hidden	74	9	0	0	0
 9182	scroll	matched
 9183	scroll	matched
 9184	scroll	matched
-9185	scroll	differs	1 width 2880 2381
+9185	scroll	matched
 9186	scroll	matched
 9187	scroll	matched
 9188	scroll	matched
@@ -247,7 +247,7 @@ flex and grid items, scroll and hidden	74	9	0	0	0
 9224	scroll	matched
 9225	scroll	matched
 9226	scroll	matched
-9227	scroll	differs	2 width 1786 1536
+9227	scroll	matched
 9228	scroll	matched
 9229	scroll	matched
 9230	scroll	matched
@@ -343,7 +343,7 @@ flex and grid items, scroll and hidden	74	9	0	0	0
 9320	scroll	matched
 9321	scroll	matched
 9322	scroll	matched
-9323	scroll	differs	1 width 0 832
+9323	scroll	matched
 9324	scroll	matched
 9325	scroll	matched
 9326	scroll	matched
@@ -355,7 +355,7 @@ flex and grid items, scroll and hidden	74	9	0	0	0
 9332	scroll	matched
 9333	scroll	matched
 9334	scroll	matched
-9335	scroll	differs	2 width 2633 2276
+9335	scroll	matched
 9336	scroll	matched
 9337	scroll	matched
 9338	scroll	matched
@@ -403,7 +403,7 @@ flex and grid items, scroll and hidden	74	9	0	0	0
 9380	scroll	matched
 9381	scroll	matched
 9382	scroll	matched
-9383	scroll	differs	2 width 1792 1515
+9383	scroll	matched
 9384	scroll	matched
 9385	scroll	matched
 9386	scroll	matched
@@ -439,7 +439,7 @@ flex and grid items, scroll and hidden	74	9	0	0	0
 9416	scroll	matched
 9417	scroll	matched
 9418	scroll	matched
-9419	scroll	differs	1 width 3282 3811
+9419	scroll	matched
 9420	scroll	matched
 9421	scroll	matched
 9422	scroll	matched

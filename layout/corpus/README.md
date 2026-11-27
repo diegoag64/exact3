@@ -63,14 +63,14 @@ The v4 harness measures three more things, each compared exactly:
   rectangle's top is its line's baseline less a known amount. A document
   whose boxes agree and whose lines do not is `differs`.
 - **Inline boxes.** A non-atomic inline box is measured in pieces, the
-  browser's ordered client rectangles, and compared piece by piece with
-  the engine's fragments for that box. The engine's interface publishes a
-  non-atomic inline box as start and end items inside the paragraph
-  (LLP 1186 §5.1) and no fragment, so the engine reads no pieces. Such a
-  box is counted in the `unpublished` class, by family, and the
-  comparison continues: its text's lines, every other box, the ports and
-  the extents are compared. A document that agrees in all of those and
-  holds such a box reads `unpublished`, not `matched`.
+  browser's ordered client rectangles, and compared piece by piece, in
+  order, with the engine's fragments for that box, placed by their published
+  `Fragment.index` (which must run 0, 1, … without a gap or a repeat; a seed
+  swaps two indices and is refused). A box with no fragment at all is counted
+  in the `unpublished` class, by family, and the comparison continues: its
+  text's lines, every other box, the ports and the extents are compared. A
+  document that agrees in all of those and holds such a box reads
+  `unpublished`, not `matched`.
 - **Scroll containers.** Every box whose computed overflow makes it a
   scroll container (`hidden`, `auto` or `scroll` on either axis) has its
   scrollport measured: the bars the browser shows are read from its
@@ -106,8 +106,20 @@ end border is read from the children's contributions and the line boxes.
 The comparison reports the first difference in box order across presence,
 border boxes and inline pieces, then lines, then scrollports, then the
 two scroll extents (an inline box has none), and the count of unpublished
-inline boxes it passed. The held-out comparison uses digest equality of
-the same frames, with an inline box's pieces left out of the digest.
+inline boxes it passed. The held-out comparison is digest equality over exactly the fields the
+development comparison reads (`captures::compared`: an inline box's
+scrollport, lines and ordered pieces; every other box's border box,
+extents, scrollport and lines). Every development document is also scored
+that way during the replay, and the two verdicts must agree. The replay also
+fails, by seed, for any development document listed in
+`data/matched-before.tsv` (those matched at the base revision) that no
+longer matches.
+
+The text of a box is read from its glyphs, with two additions where the
+browser draws text that has no glyph: a line the solver ends at a preserved
+newline with no glyph is a zero-width rectangle at the line's start edge,
+and a box whose own text is only untaken soft hyphens is a zero-width
+rectangle at its content edge in each piece.
 
 The test font is Ahem from the pinned web-platform-tests checkout. Its
 face is ascent 800 and descent 200 of 1,000 units with no line gap; the
@@ -258,14 +270,14 @@ reading on the solvers of the capture.
 
 | Family | Development | Held out | Variety (development) |
 |---|---:|---:|---:|
-| Wrapping | 289 / 211 / 0 / 0 / 0 | 292 / 208 / 0 / 0 / 0 / 0 | 500 / 229 / 34 |
-| Inline boxes | 61 / 289 / 0 / 0 / 150 | 58 / 322 / 0 / 0 / 120 / 0 | 500 / 206 / 111 |
-| Floats | 479 / 21 / 0 / 0 / 0 | 473 / 27 / 0 / 0 / 0 / 0 | 500 / 215 / 42 |
-| Scroll | 491 / 9 / 0 / 0 / 0 | 491 / 9 / 0 / 0 / 0 / 0 | 500 / 229 / 200 |
-| Margins | 459 / 41 / 0 / 0 / 0 | 450 / 50 / 0 / 0 / 0 / 0 | 500 / 215 / 215 |
+| Wrapping | 499 / 1 / 0 / 0 / 0 | 499 / 1 / 0 / 0 / 0 / 0 | 500 / 229 / 34 |
+| Inline boxes | 498 / 2 / 0 / 0 / 0 | 497 / 3 / 0 / 0 / 0 / 0 | 500 / 206 / 111 |
+| Floats | 500 / 0 / 0 / 0 / 0 | 499 / 1 / 0 / 0 / 0 / 0 | 500 / 215 / 42 |
+| Scroll | 499 / 1 / 0 / 0 / 0 | 499 / 1 / 0 / 0 / 0 / 0 | 500 / 229 / 200 |
+| Margins | 500 / 0 / 0 / 0 / 0 | 498 / 2 / 0 / 0 / 0 / 0 | 500 / 215 / 215 |
 | Sizing | 500 / 0 / 0 / 0 / 0 | 500 / 0 / 0 / 0 / 0 / 0 | 500 / 127 / 88 |
-| Replaced | 475 / 25 / 0 / 0 / 0 | 476 / 24 / 0 / 0 / 0 / 0 | 500 / 445 / 87 |
-| Deeper trees | 25 / 402 / 0 / 0 / 73 | 25 / 395 / 0 / 0 / 80 / 0 | 500 / 500 / 500 |
+| Replaced | 500 / 0 / 0 / 0 / 0 | 500 / 0 / 0 / 0 / 0 / 0 | 500 / 445 / 87 |
+| Deeper trees | 497 / 3 / 0 / 0 / 0 | 498 / 2 / 0 / 0 / 0 / 0 | 500 / 500 / 500 |
 
 The five threshold strata of the scroll family put their decided axis at
 these offsets from the scrollport, development / held out: 64 under 62 /
@@ -281,9 +293,9 @@ bidirectional text. By family:
 
 - Wrapping: Ahem advances are whole pixels, so no break is decided at a
   sixty-fourth; no `line-break`, `hyphens` or soft hyphen.
-- Inline boxes: the engine's interface publishes no fragment for a
-  non-atomic inline box, so its border box, padding and border are not
-  compared (the `unpublished` class); its text's lines are.
+- Inline boxes: no float inside an inline box (the inline-repairs
+  controls have some), no inline box with a background or outline (which
+  the browser does not cull).
 - Floats: logical sides only under right-to-left; no float inside an
   inline box.
 - Scroll: thresholds on block containers without padding; no scroll
@@ -318,5 +330,11 @@ bidirectional text. By family:
   with the face's rounded ascent and descent; a line box's own top and
   height (its strut and leading) are not measured by the browser, only
   through the boxes' heights.
+- A line's text is otherwise read from glyphs: a preserved tab that starts
+  a box's text has no glyph, so the engine's rectangle begins at the next
+  glyph where the browser's includes the tab.
+- The inline-repairs controls name the cases still awaited: a justified
+  line whose spare width does not divide by its gaps ends one sixty-fourth
+  past the available width at the browser.
 - The two capture files are written one after the other; a pair a crash
   leaves mixed is refused by its generation identity, not prevented.

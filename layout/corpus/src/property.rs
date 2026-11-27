@@ -70,6 +70,8 @@ pub enum Vertical {
     Bottom,
     TextBottom,
     Offset(i16),
+    /// A percentage of the box's line height.
+    Percent(i16),
 }
 
 impl Vertical {
@@ -84,6 +86,9 @@ impl Vertical {
             Self::Bottom => VerticalAlign::Bottom,
             Self::TextBottom => VerticalAlign::TextBottom,
             Self::Offset(px) => VerticalAlign::Length(LengthValue::Px(f32::from(px))),
+            Self::Percent(p) => {
+                VerticalAlign::Length(LengthValue::AuthoredPercent(authored(i32::from(p))))
+            }
         }
     }
 }
@@ -100,6 +105,7 @@ impl Css for Vertical {
             Self::Bottom => "bottom",
             Self::TextBottom => "text-bottom",
             Self::Offset(px) => return format!("{px}px"),
+            Self::Percent(p) => return format!("{p}%"),
         }
         .into()
     }

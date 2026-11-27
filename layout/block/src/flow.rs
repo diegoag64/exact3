@@ -20,6 +20,8 @@ pub(super) struct Child {
     float: bool,
     adjoins: bool,
     clearance: Option<U>,
+    /// The box clears a float on its side, whether or not it moves.
+    clears: bool,
     base: U,
     y: U,
     x: U,
@@ -71,6 +73,7 @@ impl Child {
             float,
             adjoins,
             clearance: None,
+            clears: false,
             base,
             y,
             x: Z,
@@ -198,10 +201,19 @@ impl Child {
         }
         f.place(ctx, id, visual);
         if let Some(scroll) = &mut f.scroll_content {
+            let margin = if frag.self_collapsing && !self.float {
+                LayoutSides {
+                    top: Z,
+                    bottom: Z,
+                    ..self.m
+                }
+            } else {
+                self.m
+            };
             scroll.include_flow(
                 p,
                 frag.size,
-                self.m,
+                margin,
                 f.metrics.padding,
                 ctx.tree.style(ctx.node).writing.reversed_physical_axes(),
             );
@@ -230,7 +242,11 @@ impl Child {
         } else {
             f.measured &= frag.proof != HeightProof::Unproved;
             f.baseline(frag.baselines.first, frag.baselines.last, visual.y);
-            if frag.self_collapsing && self.clearance.is_none() {
+            // A self-collapsing box that clears a float, moved or not, ends
+            // the collapse at its border edge (the pinned browser's margins
+            // seeds 10142 and 10374).
+            let cleared = self.clearance.is_some() || self.clears;
+            if frag.self_collapsing && !cleared {
                 f.pending = margin(join(self.strut, frag.end_margin_strut), self.m.bottom);
                 if self.adjoins {
                     f.leading = f.pending;
@@ -242,10 +258,22 @@ impl Child {
                 }
                 f.has_content = true;
                 f.adjoins = false;
+                // A self-collapsing box with clearance has its border edge at
+                // the clearance. The margins collapsed through it (its own top
+                // and its descendants') are measured back from that edge, and
+                // they and its bottom margin follow it collapsed together
+                // (CSS 2 §8.3.1; the pinned browser's cleared-empty-block
+                // controls and margins seed 10094).
+                f.cleared_end_margin = frag.self_collapsing && cleared;
                 f.cursor = f
                     .cursor
                     .add_unit(offset - self.base)
-                    .add_unit(frag.size.height);
+                    .add_unit(frag.size.height)
+                    .sub_unit(if f.cleared_end_margin {
+                        sum(frag.end_margin_strut)
+                    } else {
+                        Z
+                    });
                 f.pending = margin(frag.end_margin_strut, self.m.bottom);
             }
             if !self.bfc && frag.exclusions_out != self.space.exclusions {
@@ -278,6 +306,7 @@ impl Child {
                             left(e.side, s.writing.direction),
                             s.writing.direction,
                         ) {
+                            self.clears = true;
                             let bottom = e.rect.y + e.rect.height - origin.y;
                             if bottom > self.y {
                                 self.clearance =
@@ -297,8 +326,9 @@ impl Child {
                         .max(f.float_top.unwrap_or(U::MIN))
                         + self.m.top;
                 }
-                let shrink_to_fit = self.float || (self.bfc && !f.rects.is_empty());
-                if shrink_to_fit && self.preferred.is_none() {
+                // A normal in-flow box takes the free band's width. Its
+                // own used border box decides whether it has to move down.
+                if self.float && self.preferred.is_none() {
                     self.stage = Stage::Intrinsic;
                     return f.ask_intrinsic(ctx, self.node);
                 }
@@ -379,7 +409,11 @@ impl Child {
                 };
                 if !self.bfc {
                     self.space.exclusions = f.exclusion_id(ctx);
-                    self.space.margin_strut = self.strut;
+                    self.space.margin_strut = if self.clearance.is_some() {
+                        margin(MarginStrut::default(), self.m.top)
+                    } else {
+                        self.strut
+                    };
                 }
                 self.stage = Stage::Layout
             }

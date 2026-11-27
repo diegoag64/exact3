@@ -381,8 +381,14 @@ fn scroll_geometry_visits_two_rectangles_per_in_flow_box() {
                     },
                 );
                 let first = tree.insert(Some(root), sized(2., 1.));
-                for _ in 1..n {
-                    tree.insert(Some(root), sized(2., 1.));
+                let pending_end = solver == Solver::Block;
+                for index in 1..n {
+                    let mut child = sized(2., 1.);
+                    if pending_end && index == n - 1 {
+                        child.size[1] = LengthValue::Px(0.);
+                        child.margin[2] = LengthValue::Px(5.);
+                    }
+                    tree.insert(Some(root), child);
                 }
                 let positioned = n / 2;
                 for _ in 0..positioned {
@@ -411,8 +417,9 @@ fn scroll_geometry_visits_two_rectangles_per_in_flow_box() {
                     // Placement can contribute a visual and a margin rectangle in a single step.
                     assert!(reading.peak_visits <= 2 * SLICE || seeded);
                     println!("{display:?} scroll {n}, seed {seeded}, edit {edited}: {reading:?}");
-                    // A grid adds one rectangle for its tracks.
-                    let bound = 2 * n + positioned + u32::from(solver == Solver::Grid);
+                    // One extra contribution for grid tracks or a pending block end.
+                    let bound =
+                        2 * n + positioned + u32::from(solver == Solver::Grid || pending_end);
                     let seed = 2 * (n + positioned);
                     assert_eq!(reading.visits, bound + if seeded { seed } else { 0 });
                     assert_eq!(

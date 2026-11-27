@@ -115,13 +115,30 @@ impl Bands {
             (e.right != U::MAX).then_some(e.right),
         ]
     }
-    pub fn free(&self, origin: LayoutPoint, top: U, bottom: U, width: U) -> Vec<(U, U)> {
+    pub fn free(
+        &self,
+        origin: LayoutPoint,
+        top: U,
+        bottom: U,
+        width: U,
+        direction: Direction,
+    ) -> Vec<(U, U)> {
         let lo = i64::from((origin.y + top).raw());
         let hi = i64::from((origin.y + bottom).raw());
         if lo >= hi {
             return vec![(Z, width)];
         }
         let e = self.0.query(START, END, lo, hi);
-        vec![((e.left - origin.x).max(Z), (e.right - origin.x).min(width))]
+        let left = (e.left - origin.x).max(Z);
+        let right = (e.right - origin.x).min(width);
+        if width == Z {
+            let start = match direction {
+                Direction::Ltr => left,
+                Direction::Rtl => right,
+            };
+            vec![(start, start)]
+        } else {
+            vec![(left, right)]
+        }
     }
 }

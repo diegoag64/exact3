@@ -1,5 +1,9 @@
 use super::*;
-use crate::{grapheme, whitespace::wraps};
+use crate::{
+    grapheme,
+    items::{Flow, ItemKind},
+    whitespace::wraps,
+};
 use exact_layout::{
     Lang, LineBreak, OverflowWrap, Segmentation, Shaper, TextStyle, WhiteSpace, WordBreak,
 };
@@ -53,7 +57,120 @@ pub fn css_breaks(
     tailored(text, config, words.as_ref().map_or(&[], |w| &w.boundaries))
 }
 pub(crate) fn for_flow(
-    flow: &crate::items::Flow,
+    flow: &Flow,
+    styles: &[TextStyle],
+    shaper: &mut dyn Shaper,
+    clusters: &[usize],
+    state: BreakState,
+) -> (Vec<CssBreak>, Vec<Segmentation>) {
+    if !flow.has_empty_inline {
+        return breaks_in_flow(flow, styles, shaper, clusters, state);
+    }
+
+    let BreakInput {
+        visible, original, ..
+    } = project_break_input(flow);
+    let clusters = grapheme::boundaries(&visible.text);
+    let (mut breaks, mut words) = breaks_in_flow(&visible, styles, shaper, &clusters, state);
+    let map = |byte| original[visible.index(byte)];
+    for b in &mut breaks {
+        b.byte = if b.kind == BreakKind::Forced {
+            let previous = visible.index(b.byte) - 1;
+            original[previous] + visible.cells[previous].ch.len_utf8()
+        } else {
+            map(b.byte)
+        };
+    }
+    for segmentation in &mut words {
+        for byte in &mut segmentation.boundaries {
+            *byte = map(*byte);
+        }
+    }
+    if breaks.last().is_none_or(|b| b.byte < flow.text.len()) {
+        let state = breaks.last().map_or(state, |b| b.after_lookahead);
+        breaks.push(CssBreak {
+            byte: flow.text.len(),
+            kind: BreakKind::End,
+            after_lookahead: state,
+            state,
+        });
+    }
+    (breaks, words)
+}
+
+struct BreakInput {
+    visible: Flow,
+    original: Vec<usize>,
+    #[cfg(test)]
+    cells_visited: usize,
+}
+
+fn project_break_input(flow: &Flow) -> BreakInput {
+    // Empty inline boxes need a paint position and occupy no character in
+    // line breaking. Keep the original byte for each retained scalar.
+    let mut input = BreakInput {
+        visible: Flow::default(),
+        original: Vec::with_capacity(flow.cells.len() + 1),
+        #[cfg(test)]
+        cells_visited: 0,
+    };
+    for cell in &flow.cells {
+        #[cfg(test)]
+        {
+            input.cells_visited += 1;
+        }
+        if !matches!(cell.kind, ItemKind::EmptyInline { .. }) {
+            input.visible.push_cell(cell.clone());
+            input.original.push(cell.byte);
+        }
+    }
+    input.original.push(flow.text.len());
+    input
+}
+
+#[cfg(test)]
+#[test]
+fn projecting_break_input_visits_each_cell_once() {
+    use crate::items::Cell;
+    use std::time::Instant;
+
+    for cells in [64, 512] {
+        let mut flow = Flow::default();
+        for index in 0..cells {
+            let empty = index % 2 == 1;
+            flow.push_cell(Cell {
+                byte: 0,
+                source: index..index + 1,
+                ch: if empty { '\u{2060}' } else { 'a' },
+                style: 0,
+                kind: if empty {
+                    ItemKind::EmptyInline { decorated: false }
+                } else {
+                    ItemKind::Text
+                },
+            });
+        }
+        for seed in [false, true] {
+            let start = Instant::now();
+            let input = project_break_input(&flow);
+            let repeated = if seed {
+                project_break_input(&flow).cells_visited
+            } else {
+                0
+            };
+            let visits = input.cells_visited + repeated;
+            println!(
+                "{cells} cells, seed {seed}, {visits} visits in {:?}",
+                start.elapsed()
+            );
+            assert_eq!(input.visible.text.len(), cells / 2);
+            assert_eq!(visits <= cells, !seed);
+        }
+    }
+}
+
+fn breaks_in_flow(
+    flow: &Flow,
     styles: &[TextStyle],
     shaper: &mut dyn Shaper,
     clusters: &[usize],

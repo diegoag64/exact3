@@ -233,3 +233,51 @@ fn seeded_overflow_half_a_pixel_off_moves_the_host_bars_at_the_stored_thresholds
     assert_eq!(counts[0], 0);
     assert!(counts[1] >= 40, "{counts:?}");
 }
+
+/// Pieces are projected by their published `Fragment.index`. The seed swaps
+/// the indices of an inline box's first two pieces and keeps their
+/// rectangles: a matched development document then differs on a piece.
+#[test]
+fn seeded_swapped_piece_indices_differ_where_coordinates_are_unchanged() {
+    let corpus = crate::ranges::selected("inline").unwrap();
+    let [development, _] = crate::captures::load_both(corpus).unwrap();
+    let seeds = Seeds {
+        current: true,
+        ..Seeds::default()
+    };
+    let swapped = Seeds {
+        swap_piece_indices: true,
+        ..seeds
+    };
+    let mut tried = 0;
+    for (seed, expected) in &development {
+        let Expected::Frames(frames) = expected else {
+            unreachable!()
+        };
+        if !frames.iter().flatten().any(|f| {
+            f.pieces
+                .as_ref()
+                .is_some_and(|p| p.len() >= 2 && p[0] != p[1])
+        }) {
+            continue;
+        }
+        let document = crate::generate::generate(*seed);
+        let Ok(Reading::Frames(actual)) = read_seeded(&document, &seeds) else {
+            continue;
+        };
+        if compare(frames, &actual).is_some() {
+            continue;
+        }
+        tried += 1;
+        let difference = compare(frames, &self::frames(read_seeded(&document, &swapped)))
+            .unwrap_or_else(|| panic!("seed {seed}: swapped indices still match"));
+        assert!(
+            difference.edge.starts_with("piece-"),
+            "seed {seed}: {difference}"
+        );
+        if tried == 4 {
+            return;
+        }
+    }
+    panic!("only {tried} matched development documents with two pieces");
+}

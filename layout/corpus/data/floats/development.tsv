@@ -1,31 +1,31 @@
 # family	matched	differs	refused	trapped	unpublished
-floats	479	21	0	0	0
-all	479	21	0	0	0
+floats	500	0	0	0	0
+all	500	0	0	0	0
 # differing documents that also hold an unpublished inline box	0
 # variety	documents	layout shapes	topologies
 floats	500	215	42
 # stratum	matched	differs	refused	trapped	unpublished
 one visible box	0	0	0	0	0
 an authored zero width or height	0	0	0	0	0
-an empty leaf box	479	21	0	0	0
-text at line-height: normal	473	21	0	0	0
+an empty leaf box	500	0	0	0	0
+text at line-height: normal	494	0	0	0	0
 a percentage that is not a binary fraction	0	0	0	0	0
 right-to-left	83	0	0	0	0
 a reversed flex axis	0	0	0	0	0
 # scenario	matched	differs	refused	trapped	unpublished
 left float and text	84	0	0	0	0
 right float and a normal block	84	0	0	0	0
-clearance	80	3	0	0	0
+clearance	83	0	0	0	0
 float taller than its container	83	0	0	0	0
 right-to-left float	83	0	0	0	0
-independent formatting context	65	18	0	0	0
+independent formatting context	83	0	0	0	0
 # seed	family	outcome	first difference or diagnostic
 8000	floats	matched
 8001	floats	matched
-8002	floats	differs	0 height 13248 14016
+8002	floats	matched
 8003	floats	matched
 8004	floats	matched
-8005	floats	differs	0 height 8128 9280
+8005	floats	matched
 8006	floats	matched
 8007	floats	matched
 8008	floats	matched
@@ -37,7 +37,7 @@ independent formatting context	65	18	0	0	0
 8014	floats	matched
 8015	floats	matched
 8016	floats	matched
-8017	floats	differs	0 height 15872 21056
+8017	floats	matched
 8018	floats	matched
 8019	floats	matched
 8020	floats	matched
@@ -55,7 +55,7 @@ independent formatting context	65	18	0	0	0
 8032	floats	matched
 8033	floats	matched
 8034	floats	matched
-8035	floats	differs	0 height 10496 11904
+8035	floats	matched
 8036	floats	matched
 8037	floats	matched
 8038	floats	matched
@@ -67,7 +67,7 @@ independent formatting context	65	18	0	0	0
 8044	floats	matched
 8045	floats	matched
 8046	floats	matched
-8047	floats	differs	0 height 9984 11392
+8047	floats	matched
 8048	floats	matched
 8049	floats	matched
 8050	floats	matched
@@ -106,16 +106,16 @@ independent formatting context	65	18	0	0	0
 8083	floats	matched
 8084	floats	matched
 8085	floats	matched
-8086	floats	differs	0 height 12928 12672
+8086	floats	matched
 8087	floats	matched
 8088	floats	matched
-8089	floats	differs	0 height 22016 24640
+8089	floats	matched
 8090	floats	matched
 8091	floats	matched
 8092	floats	matched
 8093	floats	matched
 8094	floats	matched
-8095	floats	differs	0 height 13184 13376
+8095	floats	matched
 8096	floats	matched
 8097	floats	matched
 8098	floats	matched
@@ -139,7 +139,7 @@ independent formatting context	65	18	0	0	0
 8116	floats	matched
 8117	floats	matched
 8118	floats	matched
-8119	floats	differs	0 height 11200 15104
+8119	floats	matched
 8120	floats	matched
 8121	floats	matched
 8122	floats	matched
@@ -187,7 +187,7 @@ independent formatting context	65	18	0	0	0
 8164	floats	matched
 8165	floats	matched
 8166	floats	matched
-8167	floats	differs	0 height 8000 10048
+8167	floats	matched
 8168	floats	matched
 8169	floats	matched
 8170	floats	matched
@@ -205,13 +205,13 @@ independent formatting context	65	18	0	0	0
 8182	floats	matched
 8183	floats	matched
 8184	floats	matched
-8185	floats	differs	0 height 8704 9088
+8185	floats	matched
 8186	floats	matched
 8187	floats	matched
 8188	floats	matched
 8189	floats	matched
 8190	floats	matched
-8191	floats	differs	0 height 4992 9728
+8191	floats	matched
 8192	floats	matched
 8193	floats	matched
 8194	floats	matched
@@ -241,7 +241,7 @@ independent formatting context	65	18	0	0	0
 8218	floats	matched
 8219	floats	matched
 8220	floats	matched
-8221	floats	differs	0 height 10304 10048
+8221	floats	matched
 8222	floats	matched
 8223	floats	matched
 8224	floats	matched
@@ -265,7 +265,7 @@ independent formatting context	65	18	0	0	0
 8242	floats	matched
 8243	floats	matched
 8244	floats	matched
-8245	floats	differs	0 height 12224 14976
+8245	floats	matched
 8246	floats	matched
 8247	floats	matched
 8248	floats	matched
@@ -295,13 +295,13 @@ independent formatting context	65	18	0	0	0
 8272	floats	matched
 8273	floats	matched
 8274	floats	matched
-8275	floats	differs	0 height 15040 18560
+8275	floats	matched
 8276	floats	matched
 8277	floats	matched
 8278	floats	matched
 8279	floats	matched
 8280	floats	matched
-8281	floats	differs	0 height 12864 11712
+8281	floats	matched
 8282	floats	matched
 8283	floats	matched
 8284	floats	matched
@@ -325,7 +325,7 @@ independent formatting context	65	18	0	0	0
 8302	floats	matched
 8303	floats	matched
 8304	floats	matched
-8305	floats	differs	0 height 11520 13440
+8305	floats	matched
 8306	floats	matched
 8307	floats	matched
 8308	floats	matched
@@ -415,7 +415,7 @@ independent formatting context	65	18	0	0	0
 8392	floats	matched
 8393	floats	matched
 8394	floats	matched
-8395	floats	differs	0 height 13696 14720
+8395	floats	matched
 8396	floats	matched
 8397	floats	matched
 8398	floats	matched
@@ -451,7 +451,7 @@ independent formatting context	65	18	0	0	0
 8428	floats	matched
 8429	floats	matched
 8430	floats	matched
-8431	floats	differs	0 height 8640 11008
+8431	floats	matched
 8432	floats	matched
 8433	floats	matched
 8434	floats	matched
@@ -463,7 +463,7 @@ independent formatting context	65	18	0	0	0
 8440	floats	matched
 8441	floats	matched
 8442	floats	matched
-8443	floats	differs	0 height 4096 6528
+8443	floats	matched
 8444	floats	matched
 8445	floats	matched
 8446	floats	matched
@@ -508,7 +508,7 @@ independent formatting context	65	18	0	0	0
 8485	floats	matched
 8486	floats	matched
 8487	floats	matched
-8488	floats	differs	0 height 7360 7616
+8488	floats	matched
 8489	floats	matched
 8490	floats	matched
 8491	floats	matched

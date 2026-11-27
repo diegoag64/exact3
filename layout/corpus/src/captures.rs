@@ -69,11 +69,12 @@ pub fn document_digest(corpus: Corpus, document: &Node) -> String {
 
 /// The held-out digest of a document's frames. In the added families it is
 /// keyed by the document's digest, so equal frames in two documents do not
-/// share a digest, and an inline box's pieces are left out: the engine
-/// publishes no fragment for them, and the comparison continues past them.
+/// share a digest. It covers exactly the fields the development comparison
+/// compares (`compared`): a test holds the two verdicts equal on every
+/// development document.
 pub fn frames_digest(corpus: Corpus, document: &str, frames: &Frames) -> String {
     if corpus.current() {
-        hex(format!("{document}\0{}", render(frames, true)))
+        hex(format!("{document}\0{}", compared(frames)))
     } else {
         hex(render_frames(frames))
     }
@@ -261,8 +262,16 @@ pub fn render_frames(frames: &Frames) -> String {
     render(frames, false)
 }
 
-/// The frames as stored; `masked` leaves out an inline box's pieces.
-fn render(frames: &Frames, masked: bool) -> String {
+/// The fields `geometry::compare` reads, rendered: for a non-atomic inline
+/// box its scrollport, its text's lines and its ordered pieces; for every
+/// other box its border box, scroll extents, scrollport and lines.
+pub fn compared(frames: &Frames) -> String {
+    render(frames, true)
+}
+
+/// The frames as stored, or (`compared`) only the fields the comparison
+/// reads: an inline box's own rectangle and extents are not compared.
+fn render(frames: &Frames, compared: bool) -> String {
     fn list(output: &mut String, rects: &[[i32; 4]]) {
         for (i, [x, y, w, h]) in rects.iter().enumerate() {
             if i != 0 {
@@ -280,21 +289,21 @@ fn render(frames: &Frames, masked: bool) -> String {
             output.push('-');
             continue;
         };
-        if masked && frame.inline() {
+        if compared && frame.inline() {
             output.push_str("inline");
         } else {
             let [x, y, w, h] = frame.rect;
             let [sw, sh] = frame.scroll;
             write!(output, "{x},{y},{w},{h},{sw},{sh}").unwrap();
-            if let Some([x, y, w, h]) = frame.port {
-                write!(output, ",{x},{y},{w},{h}").unwrap();
-            }
+        }
+        if let Some([x, y, w, h]) = frame.port {
+            write!(output, ",{x},{y},{w},{h}").unwrap();
         }
         if let Some(text) = &frame.text {
             output.push_str(";t=");
             list(&mut output, text);
         }
-        if let (Some(pieces), false) = (&frame.pieces, masked) {
+        if let Some(pieces) = &frame.pieces {
             output.push_str(";i=");
             list(&mut output, pieces);
         }

@@ -5,10 +5,14 @@ pub enum ItemKind {
     Text,
     InlineBoxStart {
         node: NodeKey,
+        direction: Direction,
+        continuation: bool,
         padding_start: LayoutUnit,
         border_start: LayoutUnit,
         margin_start: LayoutUnit,
         vertical_align: VerticalAlign,
+        /// No padding, border or margin on any side and not positioned:
+        /// the box's rectangles are those of its contents.
         paint_only: bool,
     },
     InlineBoxEnd {
@@ -16,6 +20,9 @@ pub enum ItemKind {
         padding_end: LayoutUnit,
         border_end: LayoutUnit,
         margin_end: LayoutUnit,
+    },
+    EmptyInline {
+        decorated: bool,
     },
     AtomicInline {
         node: NodeKey,
@@ -41,6 +48,10 @@ pub struct Items {
     text: String,
     items: Vec<Item>,
     utf16: OnceCell<Vec<(usize, usize)>>,
+    /// The open inline boxes and whether each, or a box around it, has an
+    /// edge: an empty box's paint position is derived here, so every path
+    /// that builds items (the collector, an edit's window) makes the same.
+    open: Vec<(NodeKey, bool)>,
 }
 impl Items {
     pub fn plain(text: &str) -> Self {
@@ -105,9 +116,41 @@ impl Items {
         }
     }
     pub fn push(&mut self, kind: ItemKind, source: Range<usize>, style: usize) {
+        match kind {
+            ItemKind::InlineBoxStart {
+                node, paint_only, ..
+            } => {
+                let outer = self.open.last().is_some_and(|o| o.1);
+                self.open.push((node, outer || !paint_only));
+            }
+            ItemKind::InlineBoxEnd { node, .. } => {
+                let decorated = self
+                    .open
+                    .iter()
+                    .rposition(|o| o.0 == node)
+                    .map(|i| self.open.drain(i..).next().unwrap().1);
+                let empty = matches!(
+                    self.items.last(),
+                    Some(Item { kind: ItemKind::InlineBoxStart { node: start, .. }, .. }) if *start == node
+                );
+                if let (true, Some(decorated)) = (empty, decorated) {
+                    self.push(
+                        ItemKind::EmptyInline { decorated },
+                        source.start..source.start,
+                        style,
+                    );
+                }
+            }
+            _ => (),
+        }
         let mut buf = [0; 4];
         let s = match kind {
             ItemKind::AtomicInline { .. } => "\u{fffc}",
+            // A paint position that is no character of the paragraph: a
+            // word joiner is removed by the bidi algorithm (UAX #9 X9), is
+            // not white space and has no script; line breaking projects it
+            // out.
+            ItemKind::EmptyInline { .. } => "\u{2060}",
             ItemKind::ForcedBreak => "\u{2028}",
             ItemKind::Tab => "\t",
             ItemKind::SoftHyphen => "\u{ad}",
@@ -157,10 +200,12 @@ pub struct Flow {
     pub text: String,
     pub cells: Vec<Cell>,
     pub edges: Vec<Item>,
+    pub(crate) has_empty_inline: bool,
     indices: Vec<u32>,
 }
 impl Flow {
     pub(crate) fn push_cell(&mut self, mut c: Cell) {
+        self.has_empty_inline |= matches!(c.kind, ItemKind::EmptyInline { .. });
         c.byte = self.text.len();
         let i = u32::try_from(self.cells.len()).expect("paragraph exceeds cluster index range");
         self.indices.push(i);

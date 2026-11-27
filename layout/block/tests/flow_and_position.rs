@@ -494,7 +494,17 @@ fn contents_text_enters_the_parent_paragraph() {
         let mut job = session(tree);
         let id = run(&mut job, root, 400, 1).root;
         let fragment = job.arena().get(id);
-        assert!(fragment.children.is_empty());
+        let mut nodes: Vec<_> = fragment
+            .children
+            .iter()
+            .map(|placement| job.arena().get(placement.fragment).node)
+            .collect();
+        nodes.sort_unstable();
+        if display == Display::Contents {
+            assert_eq!(nodes, [child]);
+        } else {
+            assert_eq!(nodes, [wrapper, child]);
+        }
         line_summaries(job.arena(), &fragment)
     };
     assert_eq!(layout(Display::Contents), layout(Display::Inline));

@@ -11,6 +11,7 @@ use exact_text_tables::line_break_class;
 use std::{ops::Range, task::Poll};
 mod balance;
 mod paint;
+mod pieces;
 pub use balance::{BalancePolicy, BalanceSelector};
 pub const FIT_ALLOWANCE: f64 = 0.005;
 pub type Exclusions<'a> = dyn Fn(LayoutUnit, LayoutUnit) -> Vec<(LayoutUnit, LayoutUnit)> + 'a;
@@ -24,6 +25,9 @@ pub struct Settings {
     pub tab_size: f64,
     pub direction: Direction,
     pub joining: Joining,
+    /// The `calc()` expressions of the paragraph's vertical alignments, by
+    /// the `CalcId` its styles carry.
+    pub vertical_calc: std::rc::Rc<[CalcExpression]>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -33,6 +37,7 @@ impl Default for Settings {
             tab_size: 8.,
             direction: Direction::Ltr,
             joining: Joining::WholeRun,
+            vertical_calc: std::rc::Rc::new([]),
         }
     }
 }
@@ -52,6 +57,22 @@ pub struct PlacedAtomic {
     pub top: LayoutUnit,
     pub size: LayoutSize,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedInline {
+    pub node: NodeKey,
+    pub style: usize,
+    pub inline: LayoutUnit,
+    pub width: LayoutUnit,
+    pub baseline: LayoutUnit,
+    /// The piece carries the box's physical left and right decorations.
+    pub edges: [bool; 2],
+    /// A culled box's rectangle that is a descendant box's border area:
+    /// that box, whose padding and border give the block-axis extent.
+    pub extent_of: Option<NodeKey>,
+    /// A culled box's rectangle that is an atomic inline's border box: its
+    /// top from the line box's top and its height.
+    pub atomic: Option<[LayoutUnit; 2]>,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub bytes: Range<usize>,
@@ -62,8 +83,14 @@ pub struct Line {
     pub baseline: LayoutUnit,
     pub used: LayoutUnit,
     pub forced: bool,
+    pub empty_inline_line: bool,
+    /// The inline interval of the line's hanging white space (CSS Text 3
+    /// §4.1.3), which takes no part in scrollable overflow.
+    pub hanging: Option<[LayoutUnit; 2]>,
+    pub shifted_baselines: bool,
     pub glyphs: Vec<PlacedGlyph>,
     pub atomics: Vec<PlacedAtomic>,
+    pub pieces: Vec<PlacedInline>,
     pub shape_failure: Option<ShapeFailure>,
 }
 #[derive(Clone, Debug)]
@@ -85,7 +112,11 @@ pub struct Prepared {
     trim_end: Vec<usize>,
     trim_start: Vec<usize>,
     edge_width: Vec<(f64, f64)>,
+    edge_prefix: Vec<f64>,
+    /// The same prefix over only the edges on removable collapsible spaces.
+    removed_edge_prefix: Vec<f64>,
     metrics: Vec<FontMetrics>,
+    box_fonts: Vec<FontMetrics>,
     strut: FontMetrics,
 }
 pub(crate) fn height(m: FontMetrics, s: &TextStyle) -> f64 {
@@ -184,18 +215,24 @@ impl Prepared {
         };
         for run in &mut itemization.runs {
             let style = &styles[run.style];
-            let mut shaped = accepted(
-                shaping::isolated(
-                    shaper,
-                    &flow.text,
-                    run,
-                    style,
-                    run.bytes.clone(),
-                    Default::default(),
-                ),
-                run.font,
-            );
             let span = flow.index(run.bytes.start)..flow.index(run.bytes.end);
+            let mut shaped = if span.len() == 1
+                && matches!(flow.cells[span.start].kind, ItemKind::EmptyInline { .. })
+            {
+                shaping::empty_run(run.font)
+            } else {
+                accepted(
+                    shaping::isolated(
+                        shaper,
+                        &flow.text,
+                        run,
+                        style,
+                        run.bytes.clone(),
+                        Default::default(),
+                    ),
+                    run.font,
+                )
+            };
             if span.len() == 1 {
                 match flow.cells[span.start].kind {
                     ItemKind::AtomicInline { width, .. } => {
@@ -204,10 +241,19 @@ impl Prepared {
                     }
                     ItemKind::ForcedBreak => shaped.glyphs = Box::default(),
                     ItemKind::Tab => {
+                        // Tab stops are measured in the block container's
+                        // space advance (CSS Text 3 §4.2).
+                        let root = &styles[0];
                         let mut space = run.clone();
                         space.bytes = 0..1;
+                        space.style = 0;
+                        if let Some(&(_, font)) =
+                            shaper.fallback(" ", &root.font, root.lang).first()
+                        {
+                            space.font = font;
+                        }
                         let width = accepted(
-                            shaping::isolated(shaper, " ", &space, style, 0..1, Default::default()),
+                            shaping::isolated(shaper, " ", &space, root, 0..1, Default::default()),
                             space.font,
                         )
                         .glyphs
@@ -229,6 +275,11 @@ impl Prepared {
             runs.push(CachedRun::new(run.clone(), shaped));
         }
         let strut = shaper.metrics(styles[0].font.font);
+        let box_fonts = itemization
+            .boxes
+            .iter()
+            .map(|bx| shaper.metrics(styles[bx.style].font.font))
+            .collect();
         let mut edge_width = vec![(0., 0.); flow.cells.len()];
         for e in &itemization.edges {
             let i = flow.index(e.byte);
@@ -241,10 +292,35 @@ impl Prepared {
             }
         }
         let mut prefix = vec![0.];
+        let mut edge_prefix = if itemization.edges.is_empty() {
+            Vec::new()
+        } else {
+            vec![0.]
+        };
+        let mut removed_edge_prefix = edge_prefix.clone();
         let mut trim_end = vec![0];
         let mut trim_start = vec![0; flow.cells.len() + 1];
         for (i, c) in flow.cells.iter().enumerate() {
             advances[i] += edge_width[i].0 + edge_width[i].1;
+            if let Some(&previous) = edge_prefix.last() {
+                edge_prefix.push(previous + edge_width[i].0 + edge_width[i].1);
+                // At a soft wrap, the edges on a collapsible space the line
+                // removes take no part in its fit: a box closed after such a
+                // space may overflow (the pinned browser's closing-edge
+                // controls). At a forced break or the paragraph's end they do.
+                let removed = c.ch == ' '
+                    && whitespace::phase_two(styles[c.style].white_space)
+                        == whitespace::Trailing::Remove;
+                let previous = removed_edge_prefix.last().copied().unwrap_or_default();
+                removed_edge_prefix.push(
+                    previous
+                        + if removed {
+                            edge_width[i].0 + edge_width[i].1
+                        } else {
+                            0.
+                        },
+                );
+            }
             if matches!(c.kind, ItemKind::Text) {
                 advances[i] += styles[c.style].letter_spacing.to_f64();
                 if c.ch == ' ' {
@@ -252,15 +328,14 @@ impl Prepared {
                 }
             }
             prefix.push(prefix[i] + advances[i]);
-            let trim = matches!(c.ch, ' ' | '\t')
-                && whitespace::phase_two(styles[c.style].white_space) != whitespace::Trailing::Keep;
-            trim_end.push(
-                if (trim || c.kind == ItemKind::ForcedBreak) && edge_width[i] == (0., 0.) {
-                    trim_end[i]
-                } else {
-                    i + 1
-                },
-            );
+            let trailing = whitespace::phase_two(styles[c.style].white_space);
+            let space = matches!(c.ch, ' ' | '\t');
+            // A preserved space hangs even when it carries a box's edge; the
+            // edge is still measured after it (CSS Text 3 §4.1.3).
+            let trim = matches!(c.kind, ItemKind::EmptyInline { decorated: false })
+                || (space && trailing != whitespace::Trailing::Keep)
+                || (edge_width[i] == (0., 0.) && c.kind == ItemKind::ForcedBreak);
+            trim_end.push(if trim { trim_end[i] } else { i + 1 });
         }
         trim_start[flow.cells.len()] = flow.cells.len();
         for (i, c) in flow.cells.iter().enumerate().rev() {
@@ -290,14 +365,17 @@ impl Prepared {
             trim_end,
             trim_start,
             edge_width,
+            edge_prefix,
+            removed_edge_prefix,
             metrics,
+            box_fonts,
             bases,
             strut,
         }
     }
     fn measured(&self, start: usize, end: usize, origin: f64) -> f64 {
         Measure::new(self, start, origin)
-            .through(self, end, &mut Budget::new(u32::MAX))
+            .through(self, end, false, &mut Budget::new(u32::MAX))
             .expect("the tab count fits the paragraph index range")
     }
     pub fn max_content_width(&self, shaper: &mut dyn Shaper) -> LayoutUnit {
@@ -388,10 +466,16 @@ impl Measure {
             origin,
         }
     }
-    fn through(&mut self, p: &Prepared, end: usize, budget: &mut Budget) -> Option<f64> {
-        let end = p.trim_end[end].max(self.start);
+    fn through(
+        &mut self,
+        p: &Prepared,
+        end: usize,
+        soft: bool,
+        budget: &mut Budget,
+    ) -> Option<f64> {
+        let fit_end = p.trim_end[end].max(self.start).min(end);
         while let Some(&(i, stop)) = p.tabs.get(self.next_tab) {
-            if i >= end {
+            if i >= fit_end {
                 break;
             }
             if !budget.charge(1) {
@@ -402,7 +486,18 @@ impl Measure {
             self.settled = i + 1;
             self.next_tab += 1;
         }
-        Some(self.x + (p.prefix[end] - p.prefix[self.settled]) - self.origin)
+        let edges = p
+            .edge_prefix
+            .get(end)
+            .map_or(0., |after| after - p.edge_prefix[fit_end])
+            - if soft {
+                p.removed_edge_prefix
+                    .get(end)
+                    .map_or(0., |after| after - p.removed_edge_prefix[fit_end])
+            } else {
+                0.
+            };
+        Some(self.x + (p.prefix[fit_end] - p.prefix[self.settled]) + edges - self.origin)
     }
 }
 #[derive(Default)]
@@ -521,7 +616,8 @@ impl LineJob {
                 }
                 scan.measuring = true;
             }
-            let Some(used) = scan.measure.through(p, end, budget) else {
+            let soft = matches!(b.kind, BreakKind::Soft | BreakKind::Emergency);
+            let Some(used) = scan.measure.through(p, end, soft, budget) else {
                 return Poll::Pending;
             };
             scan.measuring = false;

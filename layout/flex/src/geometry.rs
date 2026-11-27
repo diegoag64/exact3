@@ -57,8 +57,8 @@ pub(crate) struct BoxMetrics {
     pub size: [Option<U>; 2],
     pub min: [U; 2],
     pub max: [Option<U>; 2],
-    pub sizing: BoxSizing,
     ratio: Option<AspectRatio>,
+    ratio_edges: [U; 2],
 }
 
 impl BoxMetrics {
@@ -67,18 +67,33 @@ impl BoxMetrics {
         basis: [Option<U>; 2],
         inline_basis: Option<U>,
         calc: &CalcTable,
+        include_gutter: bool,
     ) -> Result<Self, UnitDiagnostic> {
         let padding = resolve_lengths(s.padding, [inline_basis; 4], calc)?
             .map(|p| p.unwrap_or(ZERO).max(ZERO));
-        let padding_edge = s.padding_edge_inset();
+        let padding_edge = if include_gutter {
+            s.padding_edge_inset()
+        } else {
+            s.border
+        };
         let border = side_array(padding_edge);
         let edges = [0, 1].map(|axis| {
             let [a, b] = axis_sides(axis, s.writing);
             padding[a] + padding[b] + border[a] + border[b]
         });
+        let gutters = if include_gutter {
+            [0, 1].map(|axis| s.gutter_extent(axis))
+        } else {
+            [ZERO; 2]
+        };
+        let authored_edges = [0, 1].map(|axis| edges[axis] - gutters[axis]);
         let border_size = |values| {
             let [inline, block] = resolve_lengths(values, basis, calc)?;
-            let to_border = |axis: usize, n: U| s.specified_border_size(n, axis, edges[axis]);
+            let to_border = |axis: usize, length: U| {
+                s.box_sizing
+                    .border_size(length, authored_edges[axis])
+                    .max(edges[axis])
+            };
             Ok([
                 inline.map(|n| to_border(0, n)),
                 block.map(|n| to_border(1, n)),
@@ -89,8 +104,11 @@ impl BoxMetrics {
             padding: outer(padding),
             border: padding_edge,
             edges,
-            sizing: s.box_sizing,
             ratio: AspectRatio::preferred(s.aspect_ratio)?,
+            ratio_edges: match s.box_sizing {
+                BoxSizing::ContentBox => authored_edges,
+                BoxSizing::BorderBox => [ZERO; 2],
+            },
             size: border_size(s.size)?,
             min: [
                 min_inline.unwrap_or(edges[0]),
@@ -103,11 +121,7 @@ impl BoxMetrics {
         v.min(self.max[axis].unwrap_or(U::MAX)).max(self.min[axis])
     }
     pub fn ratio(&self, s: &BoxStyle, to: usize, from: U) -> Option<U> {
-        let edges = if self.sizing == BoxSizing::ContentBox {
-            [0, 1].map(|a| self.edges[a] - s.gutter_extent(a))
-        } else {
-            [ZERO; 2]
-        };
+        let edges = self.ratio_edges;
         let width = physical(to, s.writing) == 0;
         Some(self.ratio?.transfer(from - edges[1 - to], width) + edges[to])
     }
@@ -143,7 +157,8 @@ impl Container {
         space: &ConstraintSpace,
         calc: &CalcTable,
     ) -> Result<Self, UnitDiagnostic> {
-        let mut metrics = BoxMetrics::new(s, space.percent_basis, space.percent_basis[0], calc)?;
+        let mut metrics =
+            BoxMetrics::new(s, space.percent_basis, space.percent_basis[0], calc, true)?;
         for a in 0..2 {
             if space.ignore_own_bounds[a] {
                 metrics.min[a] = metrics.edges[a];

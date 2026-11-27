@@ -82,7 +82,8 @@ impl Item {
         let axis = c.main ^ swap;
         let other = 1 - axis;
         let basis = c.basis();
-        let metrics = BoxMetrics::new(s, [basis[swap], basis[1 ^ swap]], basis[0], calc)?;
+        // The gutter consumes part of the item after its CSS size is assigned.
+        let metrics = BoxMetrics::new(s, [basis[swap], basis[1 ^ swap]], basis[0], calc, false)?;
         let margin = resolve_lengths(s.margin, [basis[0]; 4], calc)?.map(|v| v.unwrap_or(ZERO));
         let auto = s.margin.map(|v| v == LengthValue::Auto);
         let align = align(parent, s);
@@ -91,7 +92,7 @@ impl Item {
             && s.size[other] == LengthValue::Auto
             && cross_sides.iter().all(|&i| !auto[i]);
         let inner_base = |v: U| match s.box_sizing {
-            BoxSizing::ContentBox => (v - s.gutter_extent(axis)).max(ZERO),
+            BoxSizing::ContentBox => v.max(ZERO),
             // CSS Box Sizing 3 §3.1: the content box is floored at zero.
             BoxSizing::BorderBox => (v.max(ZERO) - metrics.edges[axis]).max(ZERO),
         };

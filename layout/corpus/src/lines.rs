@@ -157,7 +157,8 @@ pub fn attribute(
     while !reader.0.is_empty() {
         reader.range()?;
         let source = reader.range()?;
-        reader.take(20)?;
+        let [x, y, _, line_baseline, _] = [(); 5].map(|()| reader.int());
+        let [x, y, line_baseline] = [x?, y?, line_baseline?];
         reader.take(1)?;
         // Each glyph: its advance, source range, inline position and baseline.
         let mut glyphs = Vec::new();
@@ -169,8 +170,32 @@ pub fn attribute(
         let atomics = reader.count()?;
         reader.take(atomics.saturating_mul(40))?;
         // An empty line (white space the solver kept no glyph of) belongs to
-        // no paragraph the browser draws.
+        // no paragraph the browser draws, unless a preserved newline ends
+        // it: the browser draws that newline as a zero-width rectangle at
+        // the line's start edge, in its box's font.
         if glyphs.is_empty() && atomics == 0 {
+            let restart = !first && source.start < previous_end;
+            let from = if restart { paragraph + 1 } else { paragraph };
+            let newline = (from..paragraphs.len()).find_map(|p| {
+                let found = paragraphs[p].text.get(source.clone())?;
+                let at = source.start + found.find(['\n', '\r'])?;
+                paragraphs[p]
+                    .segments
+                    .iter()
+                    .find(|(_, r, _)| r.contains(&at))
+                    .map(|&(owner, _, size)| (owner, size))
+            });
+            if let Some((owner, size)) = newline {
+                let [ascent, descent] = metrics(size);
+                if let Some(rects) = text[owner].as_mut() {
+                    rects.push([
+                        origin[0] + x,
+                        origin[1] + y + line_baseline - ascent,
+                        0,
+                        ascent + descent,
+                    ]);
+                }
+            }
             continue;
         }
         // The line is the current paragraph's unless its source starts over

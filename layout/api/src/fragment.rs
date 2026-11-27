@@ -10,6 +10,7 @@ use std::{
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Fragment {
     pub node: NodeKey,
+    /// Zero-based fragment order for this node. Inline pieces use line order.
     pub index: u32,
     pub key: (SpaceId, Epoch),
     pub size: LayoutSize,

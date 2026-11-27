@@ -1,24 +1,24 @@
 # family	matched	differs	refused	trapped	unpublished
-replaced	475	25	0	0	0
-all	475	25	0	0	0
+replaced	500	0	0	0	0
+all	500	0	0	0	0
 # differing documents that also hold an unpublished inline box	0
 # variety	documents	layout shapes	topologies
 replaced	500	445	87
 # stratum	matched	differs	refused	trapped	unpublished
 one visible box	0	0	0	0	0
 an authored zero width or height	0	0	0	0	0
-an empty leaf box	475	25	0	0	0
-text at line-height: normal	121	7	0	0	0
+an empty leaf box	500	0	0	0	0
+text at line-height: normal	128	0	0	0	0
 a percentage that is not a binary fraction	95	0	0	0	0
 right-to-left	0	0	0	0	0
 a reversed flex axis	0	0	0	0	0
 # scenario	matched	differs	refused	trapped	unpublished
-both dimensions automatic	60	3	0	0	0
+both dimensions automatic	63	0	0	0	0
 specified width	63	0	0	0	0
 specified height	63	0	0	0	0
 both dimensions specified	63	0	0	0	0
-authored preferred ratio	50	12	0	0	0
-minimum and maximum sizes	52	10	0	0	0
+authored preferred ratio	62	0	0	0	0
+minimum and maximum sizes	62	0	0	0	0
 flex item under space pressure	62	0	0	0	0
 grid item under space pressure	62	0	0	0	0
 # seed	family	outcome	first difference or diagnostic
@@ -27,14 +27,14 @@ grid item under space pressure	62	0	0	0	0
 12002	replaced	matched
 12003	replaced	matched
 12004	replaced	matched
-12005	replaced	differs	0 height 7019 7018
+12005	replaced	matched
 12006	replaced	matched
 12007	replaced	matched
 12008	replaced	matched
 12009	replaced	matched
 12010	replaced	matched
 12011	replaced	matched
-12012	replaced	differs	1 width 6264 6272
+12012	replaced	matched
 12013	replaced	matched
 12014	replaced	matched
 12015	replaced	matched
@@ -98,7 +98,7 @@ grid item under space pressure	62	0	0	0	0
 12073	replaced	matched
 12074	replaced	matched
 12075	replaced	matched
-12076	replaced	differs	5 width 1087 1088
+12076	replaced	matched
 12077	replaced	matched
 12078	replaced	matched
 12079	replaced	matched
@@ -131,7 +131,7 @@ grid item under space pressure	62	0	0	0	0
 12106	replaced	matched
 12107	replaced	matched
 12108	replaced	matched
-12109	replaced	differs	1 width 3646 3648
+12109	replaced	matched
 12110	replaced	matched
 12111	replaced	matched
 12112	replaced	matched
@@ -139,7 +139,7 @@ grid item under space pressure	62	0	0	0	0
 12114	replaced	matched
 12115	replaced	matched
 12116	replaced	matched
-12117	replaced	differs	3 width 2495 2496
+12117	replaced	matched
 12118	replaced	matched
 12119	replaced	matched
 12120	replaced	matched
@@ -163,14 +163,14 @@ grid item under space pressure	62	0	0	0	0
 12138	replaced	matched
 12139	replaced	matched
 12140	replaced	matched
-12141	replaced	differs	5 width 4542 4544
+12141	replaced	matched
 12142	replaced	matched
 12143	replaced	matched
 12144	replaced	matched
 12145	replaced	matched
 12146	replaced	matched
 12147	replaced	matched
-12148	replaced	differs	0 height 3107 3108
+12148	replaced	matched
 12149	replaced	matched
 12150	replaced	matched
 12151	replaced	matched
@@ -178,7 +178,7 @@ grid item under space pressure	62	0	0	0	0
 12153	replaced	matched
 12154	replaced	matched
 12155	replaced	matched
-12156	replaced	differs	3 width 1727 1728
+12156	replaced	matched
 12157	replaced	matched
 12158	replaced	matched
 12159	replaced	matched
@@ -186,7 +186,7 @@ grid item under space pressure	62	0	0	0	0
 12161	replaced	matched
 12162	replaced	matched
 12163	replaced	matched
-12164	replaced	differs	5 width 1279 1280
+12164	replaced	matched
 12165	replaced	matched
 12166	replaced	matched
 12167	replaced	matched
@@ -235,7 +235,7 @@ grid item under space pressure	62	0	0	0	0
 12210	replaced	matched
 12211	replaced	matched
 12212	replaced	matched
-12213	replaced	differs	3 width 4478 4480
+12213	replaced	matched
 12214	replaced	matched
 12215	replaced	matched
 12216	replaced	matched
@@ -267,7 +267,7 @@ grid item under space pressure	62	0	0	0	0
 12242	replaced	matched
 12243	replaced	matched
 12244	replaced	matched
-12245	replaced	differs	4 width 5119 5120
+12245	replaced	matched
 12246	replaced	matched
 12247	replaced	matched
 12248	replaced	matched
@@ -330,7 +330,7 @@ grid item under space pressure	62	0	0	0	0
 12305	replaced	matched
 12306	replaced	matched
 12307	replaced	matched
-12308	replaced	differs	0 height 5989 5990
+12308	replaced	matched
 12309	replaced	matched
 12310	replaced	matched
 12311	replaced	matched
@@ -338,11 +338,11 @@ grid item under space pressure	62	0	0	0	0
 12313	replaced	matched
 12314	replaced	matched
 12315	replaced	matched
-12316	replaced	differs	5 width 6015 6016
+12316	replaced	matched
 12317	replaced	matched
 12318	replaced	matched
 12319	replaced	matched
-12320	replaced	differs	0 height 3648 3647
+12320	replaced	matched
 12321	replaced	matched
 12322	replaced	matched
 12323	replaced	matched
@@ -355,7 +355,7 @@ grid item under space pressure	62	0	0	0	0
 12330	replaced	matched
 12331	replaced	matched
 12332	replaced	matched
-12333	replaced	differs	3 width 2687 2688
+12333	replaced	matched
 12334	replaced	matched
 12335	replaced	matched
 12336	replaced	matched
@@ -386,8 +386,8 @@ grid item under space pressure	62	0	0	0	0
 12361	replaced	matched
 12362	replaced	matched
 12363	replaced	matched
-12364	replaced	differs	4 width 3066 3072
-12365	replaced	differs	0 height 10752 10751
+12364	replaced	matched
+12365	replaced	matched
 12366	replaced	matched
 12367	replaced	matched
 12368	replaced	matched
@@ -395,7 +395,7 @@ grid item under space pressure	62	0	0	0	0
 12370	replaced	matched
 12371	replaced	matched
 12372	replaced	matched
-12373	replaced	differs	5 width 2431 2432
+12373	replaced	matched
 12374	replaced	matched
 12375	replaced	matched
 12376	replaced	matched
@@ -410,7 +410,7 @@ grid item under space pressure	62	0	0	0	0
 12385	replaced	matched
 12386	replaced	matched
 12387	replaced	matched
-12388	replaced	differs	3 width 4351 4352
+12388	replaced	matched
 12389	replaced	matched
 12390	replaced	matched
 12391	replaced	matched
@@ -418,7 +418,7 @@ grid item under space pressure	62	0	0	0	0
 12393	replaced	matched
 12394	replaced	matched
 12395	replaced	matched
-12396	replaced	differs	0 height 3301 3302
+12396	replaced	matched
 12397	replaced	matched
 12398	replaced	matched
 12399	replaced	matched
@@ -442,7 +442,7 @@ grid item under space pressure	62	0	0	0	0
 12417	replaced	matched
 12418	replaced	matched
 12419	replaced	matched
-12420	replaced	differs	4 width 5118 5120
+12420	replaced	matched
 12421	replaced	matched
 12422	replaced	matched
 12423	replaced	matched
@@ -470,7 +470,7 @@ grid item under space pressure	62	0	0	0	0
 12445	replaced	matched
 12446	replaced	matched
 12447	replaced	matched
-12448	replaced	differs	0 height 6976 6975
+12448	replaced	matched
 12449	replaced	matched
 12450	replaced	matched
 12451	replaced	matched
@@ -486,12 +486,12 @@ grid item under space pressure	62	0	0	0	0
 12461	replaced	matched
 12462	replaced	matched
 12463	replaced	matched
-12464	replaced	differs	0 height 2624 2623
+12464	replaced	matched
 12465	replaced	matched
 12466	replaced	matched
 12467	replaced	matched
-12468	replaced	differs	0 height 5557 5558
-12469	replaced	differs	7 width 3775 3776
+12468	replaced	matched
+12469	replaced	matched
 12470	replaced	matched
 12471	replaced	matched
 12472	replaced	matched

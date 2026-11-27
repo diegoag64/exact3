@@ -379,8 +379,90 @@ pub fn recoverable(corpus: Corpus, stored: &[Vec<Capture>; 2]) -> Vec<u64> {
         .collect()
 }
 
+/// The outcome of one stored capture. A development document is also scored
+/// as the held-out set scores it, by the digest of its stored frames: the two
+/// verdicts must agree, so the halves compare by one function.
+pub(crate) fn scored(
+    corpus: Corpus,
+    document: &str,
+    expected: &Expected,
+    reading: Reading,
+) -> Result<Outcome, String> {
+    scored_by(corpus, document, expected, reading, frames_digest)
+}
+
+fn scored_by(
+    corpus: Corpus,
+    document: &str,
+    expected: &Expected,
+    reading: Reading,
+    digest: fn(Corpus, &str, &Frames) -> String,
+) -> Result<Outcome, String> {
+    // The held-out verdict on this document: its digest equal to the stored
+    // frames' digest and no unpublished box, as `Outcome::from_reading`
+    // scores a held-out row.
+    let held_out = match (expected, &reading) {
+        (Expected::Frames(frames), Reading::Frames(actual)) => Some(
+            digest(corpus, document, frames) == digest(corpus, document, actual)
+                && unpublished(actual) == 0,
+        ),
+        _ => None,
+    };
+    let outcome = Outcome::from_reading(corpus, document, expected, reading);
+    match held_out {
+        Some(held_out) if held_out != (outcome == Outcome::Matched) => Err(format!(
+            "the held-out comparison reads {} where the development comparison reads {}",
+            if held_out { "matched" } else { "differs" },
+            outcome.row()
+        )),
+        _ => Ok(outcome),
+    }
+}
+
+/// The development documents that matched at the recorded base revision
+/// (`data/matched-before.tsv`, runs of seeds): each must still match.
+fn matched_before() -> Result<Vec<std::ops::RangeInclusive<u64>>, String> {
+    let path = data_path("matched-before.tsv");
+    let text = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    text.lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| match line.split_once('\t') {
+            Some((a, b)) => match (a.parse(), b.parse()) {
+                (Ok(a), Ok(b)) if a <= b => Ok(a..=b),
+                _ => Err(format!("invalid run {line:?}")),
+            },
+            None => Err(format!("invalid run {line:?}")),
+        })
+        .collect()
+}
+
+/// Every listed document of this corpus that no longer matches, by seed.
+fn regressions(
+    corpus: Corpus,
+    before: &[std::ops::RangeInclusive<u64>],
+    matched: &BTreeMap<u64, bool>,
+) -> Result<(), String> {
+    let lost: Vec<String> = before
+        .iter()
+        .flat_map(|run| run.clone())
+        .filter(|seed| corpus.seeds(Set::Development).contains(seed))
+        .filter(|seed| matched.get(seed) != Some(&true))
+        .map(|seed| seed.to_string())
+        .collect();
+    if lost.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "development documents that matched before and do not now: {}",
+            lost.join(", ")
+        ))
+    }
+}
+
 /// Both ledgers as they read now. An instrument failure is an error.
 fn run(corpus: Corpus) -> Result<[String; 2], String> {
+    let before = matched_before()?;
+    let mut matched = BTreeMap::new();
     let stored = load_both(corpus)?;
     let recoverable = recoverable(corpus, &stored);
     let mut ledgers = Vec::new();
@@ -400,11 +482,16 @@ fn run(corpus: Corpus) -> Result<[String; 2], String> {
             }
             let reading =
                 read_for(corpus, &document).map_err(|error| format!("seed {seed}: {error}"))?;
-            let outcome = Outcome::from_reading(corpus, &digest, &expected, reading);
+            let outcome = scored(corpus, &digest, &expected, reading)
+                .map_err(|error| format!("seed {seed}: {error}"))?;
             if set == Set::Development {
                 writeln!(rows, "{seed}\t{family}\t{}", outcome.row()).unwrap();
+                matched.insert(seed, outcome == Outcome::Matched);
             }
             summary.add(seed, family, &outcome, &document);
+        }
+        if set == Set::Development {
+            regressions(corpus, &before, &matched)?;
         }
         let mut output = summary.render(corpus, set);
         println!("{}\n{output}", set.name());
@@ -494,6 +581,24 @@ mod tests {
         verify().unwrap();
     }
 
+    /// The seed: a listed document read as differing is refused by seed,
+    /// even where the family's total is unchanged.
+    #[test]
+    fn seeded_lost_document_is_refused_by_seed() {
+        let corpus = crate::ranges::selected("margins").unwrap();
+        let before = matched_before().unwrap();
+        assert!(before.iter().any(|run| run.contains(&10094)));
+        let mut matched: BTreeMap<u64, bool> = corpus
+            .seeds(Set::Development)
+            .map(|seed| (seed, true))
+            .collect();
+        assert_eq!(regressions(corpus, &before, &matched), Ok(()));
+        matched.insert(10094, false);
+        matched.insert(10007, true);
+        let refusal = regressions(corpus, &before, &matched).unwrap_err();
+        assert!(refusal.ends_with(": 10094"), "{refusal}");
+    }
+
     #[test]
     fn seeded_ledger_refuses_a_changed_detail_even_with_equal_totals() {
         let original = "all\t1\t1\t0\t0\n2\tblock\tdiffers\t1 x 0 64\n";
@@ -539,36 +644,98 @@ mod tests {
     }
 
     #[test]
-    fn seeded_held_out_digest_is_keyed_by_its_document_and_skips_unpublished_pieces() {
+    fn seeded_held_out_digest_is_keyed_by_its_document_and_compares_what_development_compares() {
         use crate::geometry::Frame;
         let corpus = crate::ranges::selected("inline").unwrap();
         let span = Frame {
-            text: Some(vec![[0, 0, 128, 1024]]),
-            pieces: Some(vec![[0, 0, 192, 1024]]),
+            text: Some(vec![[0, 0, 128, 1024], [0, 1024, 64, 1024]]),
+            pieces: Some(vec![[0, 0, 192, 1024], [0, 1024, 128, 1024]]),
             ..Frame::new([0, 0, 192, 1024], [0, 0], None)
         };
         let browser = vec![
-            Some(Frame::new([0, 0, 640, 1024], [10, 16], None)),
+            Some(Frame::new(
+                [0, 0, 640, 2048],
+                [10, 32],
+                Some([0, 0, 640, 2048]),
+            )),
             Some(span.clone()),
         ];
-        let mut engine = browser.clone();
-        engine[1].as_mut().unwrap().pieces = Some(vec![]);
+        let stored = Expected::Frames(browser.clone());
+        let verdicts = |engine: &Frames| {
+            let reading = || Reading::Frames(engine.clone());
+            let digest = Expected::Digest(frames_digest(corpus, "a", &browser));
+            (
+                scored(corpus, "a", &stored, reading()).unwrap(),
+                Outcome::from_reading(corpus, "a", &digest, reading()),
+            )
+        };
+        assert_eq!(verdicts(&browser), (Outcome::Matched, Outcome::Matched));
+        // The inline box's own rectangle is not compared by either half.
+        let mut own = browser.clone();
+        own[1].as_mut().unwrap().rect = [5, 5, 5, 5];
+        assert_eq!(verdicts(&own), (Outcome::Matched, Outcome::Matched));
+        // Each compared field of an inline box differs in both halves: no
+        // pieces, a moved piece, two pieces in the other order, a port.
+        let mut none = browser.clone();
+        none[1].as_mut().unwrap().pieces = Some(vec![]);
+        let mut moved = browser.clone();
+        moved[1].as_mut().unwrap().pieces.as_mut().unwrap()[1][3] += 64;
+        let mut swapped = browser.clone();
+        swapped[1]
+            .as_mut()
+            .unwrap()
+            .pieces
+            .as_mut()
+            .unwrap()
+            .swap(0, 1);
+        let mut port = browser.clone();
+        port[1].as_mut().unwrap().port = Some([0, 0, 1, 1]);
+        let mut root_port = browser.clone();
+        root_port[0].as_mut().unwrap().port.as_mut().unwrap()[2] -= 1;
+        for (name, engine) in [
+            ("none", none),
+            ("moved", moved),
+            ("swapped", swapped),
+            ("port", port),
+            ("root port", root_port),
+        ] {
+            let (development, held_out) = verdicts(&engine);
+            assert_ne!(development, Outcome::Matched, "{name}");
+            assert!(held_out.row().starts_with("differs"), "{name}");
+        }
+        // The same frames under another document's key do not match.
         let digest = Expected::Digest(frames_digest(corpus, "a", &browser));
         assert_eq!(
-            Outcome::from_reading(corpus, "a", &digest, Reading::Frames(engine.clone())),
-            Outcome::Unpublished(1)
+            Outcome::from_reading(corpus, "b", &digest, Reading::Frames(browser.clone())),
+            Outcome::Differs(None, 0)
         );
-        // The same frames under another document's key do not match.
-        assert_eq!(
-            Outcome::from_reading(corpus, "b", &digest, Reading::Frames(engine.clone())),
-            Outcome::Differs(None, 1)
-        );
-        // A moved line of the span's text is compared.
-        engine[1].as_mut().unwrap().text.as_mut().unwrap()[0][0] += 1;
-        assert_eq!(
-            Outcome::from_reading(corpus, "a", &digest, Reading::Frames(engine)),
-            Outcome::Differs(None, 1)
-        );
+    }
+
+    /// The seed for the equal-verdict check: a held-out digest that leaves
+    /// an inline box's pieces out (the former mask) scores a document whose
+    /// pieces differ as matched, and `scored_by` refuses it.
+    #[test]
+    fn seeded_masked_digest_is_refused_by_the_equal_verdict_check() {
+        use crate::geometry::Frame;
+        fn masked(corpus: Corpus, document: &str, frames: &Frames) -> String {
+            let mut frames = frames.clone();
+            for frame in frames.iter_mut().flatten() {
+                frame.pieces = frame.pieces.as_ref().map(|_| vec![[0; 4]]);
+            }
+            frames_digest(corpus, document, &frames)
+        }
+        let corpus = crate::ranges::selected("inline").unwrap();
+        let browser = vec![Some(Frame {
+            pieces: Some(vec![[0, 0, 64, 64]]),
+            ..Frame::new([0, 0, 64, 64], [0, 0], None)
+        })];
+        let mut engine = browser.clone();
+        engine[0].as_mut().unwrap().pieces.as_mut().unwrap()[0][2] += 1;
+        let stored = Expected::Frames(browser);
+        let reading = || Reading::Frames(engine.clone());
+        assert!(scored_by(corpus, "a", &stored, reading(), frames_digest).is_ok());
+        let refusal = scored_by(corpus, "a", &stored, reading(), masked).unwrap_err();
+        assert!(refusal.contains("reads matched where"), "{refusal}");
     }
 
     #[test]

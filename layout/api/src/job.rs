@@ -46,6 +46,7 @@ pub struct FlexPathCounts {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LayoutWork {
     pub line_boxes: u32,
+    pub inline_pieces: u32,
     pub grid_ratio_items: u32,
     pub flex_items: u32,
     pub child_questions: u32,

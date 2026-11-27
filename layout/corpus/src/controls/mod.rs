@@ -10,9 +10,31 @@
 //! boxes.
 mod client;
 mod families;
+#[cfg(test)]
+mod floats;
+#[cfg(test)]
+mod grid_stretch;
+#[cfg(test)]
+mod inline;
+#[cfg(test)]
+mod leading;
+#[cfg(test)]
+mod margins;
 mod read;
 #[cfg(test)]
+mod repairs;
+#[cfg(test)]
+mod replaced;
+#[cfg(test)]
+mod scroll_flex;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trailing_space;
+#[cfg(test)]
+mod vertical_align;
+#[cfg(test)]
+mod wrapping;
 
 use crate::property::Property;
 use exact_layout::{BoxStyle, FloatSide, LayoutUnit, TextStyle, UnicodeBidi};
