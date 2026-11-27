@@ -64,3 +64,6 @@ retained_transfer_seed_stage_reading = "The outside check refuses the staged ret
 [suspension]
 suspension_receiver_follows_in_flight_work = "Select the receiver by link for a clock, a request, an app call or an image, and omit it for Hello and a static two-screen plan."
 legacy_wake_refusal_does_not_leave_a_stale_interval = "Refuse a suspended wake without posting its old interval. The first wake after Running uses the new reading and leaves no second clock input queued."
+
+[collection_window]
+navigation = "The device Navigation product selects no lists entry and has no List node, yet links the collection window realisation: its scroll node selects the scroll-capable constructor, whose captured scroll input reaches the window through the pin release. Awaits a scroll input that reaches list code only through the lists entry."

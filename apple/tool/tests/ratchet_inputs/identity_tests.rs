@@ -1,6 +1,6 @@
 use super::{
-    check_stored, compare, digest, require_no_turn_record_readers, symbol_differences, symbols,
-    word, Artifact, Image, Symbol,
+    check_stored, collection_window_symbols, compare, digest, require_collection_window_selection,
+    require_no_turn_record_readers, symbol_differences, symbols, word, Artifact, Image, Symbol,
 };
 use std::{fmt::Write, fs, path::Path, process::Command, time::Instant};
 
@@ -105,6 +105,29 @@ fn only_live_turn_record_readers_refuse_a_device_release() {
         require_no_turn_record_readers("Notes", dead.as_bytes()).unwrap();
     }
     assert!(require_no_turn_record_readers("Notes", b"").is_err());
+}
+
+#[test]
+fn live_collection_windows_follow_the_device_registry_selection() {
+    let main = format!("{MAP_HEADER}{MAIN_ROW}");
+    let window = "__ZN10Collection23realize_window_with_row17h1234567890abcdefE";
+    let live = format!("{main}0x1004\t0x2\t[  1] {window}\n0x1006\t0x2\t[  1] {window}.1\n");
+    let windows = collection_window_symbols(live.as_bytes()).unwrap();
+    require_collection_window_selection("List", true, &windows).unwrap();
+    let failure = require_collection_window_selection("Hello", false, &windows).unwrap_err();
+    assert_eq!(
+        failure,
+        format!("Hello: device release links 2 live collection window symbols (first {window}); a product that selects no lists entry must not link the collection window; find what takes its address at construction")
+    );
+    let dead = format!("{main}# Dead Stripped Symbols:\n<<dead>>\t0x2\t[  1] {window}\n");
+    let windows = collection_window_symbols(dead.as_bytes()).unwrap();
+    require_collection_window_selection("Hello", false, &windows).unwrap();
+    let failure = require_collection_window_selection("List", true, &windows).unwrap_err();
+    assert_eq!(
+        failure,
+        "List: a product that selects the lists entry has no live collection window symbols; update the matcher"
+    );
+    assert!(collection_window_symbols(b"").is_err());
 }
 
 fn synthetic_executable() -> Vec<u8> {

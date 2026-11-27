@@ -288,6 +288,33 @@ pub(super) fn require_no_turn_record_readers(app: &str, map: &[u8]) -> Compariso
     Ok(())
 }
 
+pub(super) fn collection_window_symbols(map: &[u8]) -> Comparison<Vec<&[u8]>> {
+    let needle = b"realize_window";
+    Ok(symbols(map)?
+        .into_iter()
+        .map(|row| row.name)
+        .filter(|name| name.windows(needle.len()).any(|part| part == needle))
+        .collect())
+}
+
+pub(super) fn require_collection_window_selection(
+    app: &str,
+    selects_lists: bool,
+    windows: &[&[u8]],
+) -> Comparison<()> {
+    match (selects_lists, windows.first()) {
+        (false, Some(first)) => Err(format!(
+            "{app}: device release links {} live collection window symbols (first {}); a product that selects no lists entry must not link the collection window; find what takes its address at construction",
+            windows.len(),
+            String::from_utf8_lossy(first)
+        )),
+        (true, None) => Err(format!(
+            "{app}: a product that selects the lists entry has no live collection window symbols; update the matcher"
+        )),
+        _ => Ok(()),
+    }
+}
+
 // In the link map (man ld, -map), the linker prints unnamed atoms as l%03u.
 fn is_anonymous_label(name: &[u8]) -> bool {
     let Some(digits) = name.strip_prefix(b"l") else {

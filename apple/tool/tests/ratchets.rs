@@ -278,11 +278,17 @@ fn check_device_products(
         toml::from_str(include_str!("../../ledger.toml")).unwrap();
     for &app in DEVICE_PRODUCTS {
         let product: build::Product = serde_json::from_value(evidence[app].clone()).unwrap();
-        match product_link_map(&product)
-            .and_then(|map| identity::require_no_turn_record_readers(app, &map).map_err(Into::into))
-        {
-            Ok(()) => eprintln!("{app}: device release link map has no turn-record reader"),
-            Err(error) => paired_failures.push(error.to_string()),
+        match product_link_map(&product) {
+            Ok(map) => {
+                match identity::require_no_turn_record_readers(app, &map) {
+                    Ok(()) => eprintln!("{app}: device release link map has no turn-record reader"),
+                    Err(error) => paired_failures.push(error),
+                }
+                if let Err(error) = check_collection_window(app, &product, &map) {
+                    paired_failures.push(error.to_string());
+                }
+            }
+            Err(error) => paired_failures.push(format!("{app}: {error}")),
         }
         if app == "reference" {
             continue;
@@ -342,6 +348,55 @@ fn product_link_map(product: &build::Product) -> Result<Vec<u8>> {
     let path = directory.join("link.map");
     fs::read(&path)
         .map_err(|error| format!("read {}: {error}; rebuild the product", path.display()).into())
+}
+
+fn check_collection_window(app: &str, product: &build::Product, map: &[u8]) -> Result<()> {
+    // The native reference product has neither a generated registry nor a plan.
+    let (selects_lists, has_list) = if app == "reference" {
+        (false, false)
+    } else {
+        let directory = product
+            .bundle
+            .parent()
+            .ok_or("product has no build directory")?;
+        let path = directory.join("Links.swift");
+        let registry = fs::read_to_string(&path)
+            .map_err(|error| format!("read {}: {error}; rebuild the product", path.display()))?;
+        let selects_lists = registry
+            .lines()
+            .any(|line| line.trim() == "exact_links_lists(links)");
+        let bytes = fs::read(product.bundle.join("hello.plan"))
+            .map_err(|error| format!("{app}: read bundled plan: {error}"))?;
+        let plan = exact_plan::Plan::decode(&bytes)
+            .map_err(|error| format!("{app}: decode bundled plan: {error}"))?;
+        (selects_lists, exact_apple_tool::selection::reports(&plan))
+    };
+    let windows =
+        identity::collection_window_symbols(map).map_err(|error| format!("{app}: {error}"))?;
+    eprintln!(
+        "{app}: selects lists entry {selects_lists}, plan has List node {has_list}, {} live collection window symbols",
+        windows.len()
+    );
+    let checked = identity::require_collection_window_selection(app, selects_lists, &windows);
+    // A product named under [collection_window] in the awaited table is known to fail this
+    // check. Its row must leave the table in the change that makes it pass.
+    let table: toml::Value = toml::from_str(include_str!("../../awaited.toml"))
+        .map_err(|error| format!("read apple/awaited.toml: {error}"))?;
+    let awaited = table
+        .get("collection_window")
+        .and_then(|rows| rows.get(app))
+        .is_some();
+    match (checked, awaited) {
+        (Err(error), true) => {
+            eprintln!("{app}: awaited: {error}");
+            Ok(())
+        }
+        (Ok(()), true) => Err(format!(
+            "{app}: the collection window check passes; remove its row from [collection_window] in apple/awaited.toml"
+        )
+        .into()),
+        (checked, false) => Ok(checked?),
+    }
 }
 
 fn development_turn_record_control() -> Result<()> {
