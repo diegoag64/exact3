@@ -193,18 +193,18 @@ fn catalogue_snapshot_clones_only_committed_entries_and_keeps_writes_private() {
 #[test]
 fn catalogue_refuses_a_pre_store_stamp() {
     const LEGACY_STAMP: &str = "65e2a31b843fe7a916d4c9027b4edc39c188fe7fba3536a97a4dee228ef18ce6";
-    let directory = root()
-        .join("target")
-        .join(format!("catalogue-legacy-test-{}", std::process::id()));
+    let expected = format!("{:x}", Sha256::digest(b"current catalogue inputs"));
+    let fixture = fixture_directory("catalogue-legacy-test");
+    let _cleanup = prebuilt::Building(fixture.clone());
+    let directory = fixture.join(&expected);
     fs::create_dir_all(&directory).unwrap();
-    let _cleanup = prebuilt::Building(directory.clone());
     let stamp = directory.join("stamp");
     fs::write(&stamp, LEGACY_STAMP).unwrap();
 
-    assert!(verify(&directory, false, "current-key")
+    assert!(verify(&directory, false, &expected)
         .unwrap_err()
         .to_string()
-        .contains("current-key was not published"));
+        .contains(&format!("{expected} was not published")));
     assert_eq!(fs::read_to_string(stamp).unwrap(), LEGACY_STAMP);
 }
 

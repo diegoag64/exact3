@@ -1004,7 +1004,9 @@ pub(super) fn settings(
         let bytes = read(&workspace.join(file)).map_err(|e| format!("read {file}: {e}"))?;
         if file == "Cargo.toml" {
             // Key Cargo's root settings here. The reached package records carry the
-            // resolved effects of the workspace member lists.
+            // resolved effects of the workspace member lists. The audit refuses a build
+            // whose compiler or declared build-script inputs read the raw manifest; a
+            // build script that reads it without declaring it is not seen.
             frame(&mut hash, root_manifest_input(&bytes)?.as_bytes());
         } else {
             frame(&mut hash, &bytes);

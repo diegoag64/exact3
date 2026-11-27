@@ -507,11 +507,8 @@ fn hash_files(
         hash.update(file.as_bytes());
         let bytes = read(&workspace.join(path))
             .map_err(|e| format!("host input {file}: {e}; restore the input before rebuilding"))?;
-        let bytes = if file == "Cargo.toml" {
-            catalogue::root_manifest_input(&bytes)?.into_bytes()
-        } else {
-            bytes
-        };
+        // The resident build has no input audit, so hash the raw root manifest bytes.
+        // The archive audit refuses builds that read the raw manifest.
         hash.update((bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     }
@@ -520,7 +517,7 @@ fn hash_files(
 
 #[cfg(test)]
 #[test]
-fn resident_key_excludes_root_member_lists_and_keeps_the_whole_lockfile() {
+fn resident_key_includes_raw_root_manifest_and_whole_lockfile() {
     let digest = |manifest: &str, lock: &str| {
         let mut hash = Sha256::new();
         hash_files(
@@ -539,19 +536,19 @@ fn resident_key_excludes_root_member_lists_and_keeps_the_whole_lockfile() {
         .unwrap();
         hash.finalize()
     };
-    let baseline = "[workspace]\nmembers=['reached']\n";
-    let added = "[workspace]\nmembers=['reached','unrelated']\n";
-    let lock = "version = 4\n[[package]]\nname='reached'\nversion='0.1.0'\n";
-    let expanded_lock = format!("{lock}[[package]]\nname='unrelated'\nversion='0.1.0'\n");
-    assert_eq!(
-        digest(baseline, lock),
-        digest(added, lock),
-        "adding a member changed the root manifest contribution"
+    let baseline = "[workspace]\nmembers=['reached','unrelated']\n";
+    let reordered = "[workspace]\nmembers=['unrelated','reached']\n";
+    let reached_lock = "version = 4\n[[package]]\nname='reached'\nversion='0.1.0'\n";
+    let lock = format!("{reached_lock}[[package]]\nname='unrelated'\nversion='0.1.0'\n");
+    assert_ne!(
+        digest(baseline, &lock),
+        digest(reordered, &lock),
+        "reordering members with the lockfile fixed must change the resident key"
     );
     assert_ne!(
-        digest(added, lock),
-        digest(added, &expanded_lock),
-        "adding an unrelated record did not change the lockfile contribution"
+        digest(reordered, reached_lock),
+        digest(reordered, &lock),
+        "adding an unrelated record with the manifest fixed must change the resident key"
     );
 }
 

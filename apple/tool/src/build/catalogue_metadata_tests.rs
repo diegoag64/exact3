@@ -471,12 +471,16 @@ fn catalogue_and_resident_keys_include_reached_workspace_membership() {
         ),
     ];
     let lock = fixture.workspace.join("Cargo.lock");
+    let manifest = fixture.workspace.join("Cargo.toml");
     let mut original_lock = None;
+    let mut original_manifest = None;
     let [(archive, resident), unchanged, (new_archive, new_resident)] =
         states.map(|(members, exclusion, debug_assertions)| {
             let recipe = fixture.lock(&members, &format!("{exclusion}{profile}"));
             let bytes = fs::read(&lock).unwrap();
             assert_eq!(original_lock.get_or_insert_with(|| bytes.clone()), &bytes);
+            let fixed_manifest =
+                original_manifest.get_or_insert_with(|| fs::read(&manifest).unwrap());
             let mut command = strings(&[
                 "run",
                 "--release",
@@ -497,7 +501,14 @@ fn catalogue_and_resident_keys_include_reached_workspace_membership() {
                 &["reached"],
                 "iphonesimulator",
                 "fixture",
-                |path| fs::read(path),
+                |path| {
+                    // Cargo reads the edited manifest. Hold the bytes fed to the key
+                    // fixed so this comparison isolates reached package membership.
+                    if path == manifest {
+                        return Ok(fixed_manifest.clone());
+                    }
+                    fs::read(path)
+                },
             )
             .unwrap();
             (fixture.reached_keys(&recipe), resident.key)
