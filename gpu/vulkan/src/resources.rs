@@ -40,7 +40,8 @@ resources! {
 
 pub(super) struct Shader {
     pub artifact: BakedVulkanShader,
-    pub module: ffi::Owned<vk::ShaderModule>,
+    /// The module of each reflected entry, in the reflection's order.
+    pub modules: Vec<ffi::Owned<vk::ShaderModule>>,
 }
 
 pub(super) struct Texture {
@@ -101,6 +102,9 @@ pub(super) fn extent(size: Size) -> vk::Extent3D {
 }
 
 pub(super) struct View {
+    /// The executor's own identity for the view, never reused on the device; a driver may
+    /// give separately created views one handle value.
+    pub id: legacy::ViewId,
     sampled: Option<ffi::Owned<vk::ImageView>>,
     attachment: Option<ffi::Owned<vk::ImageView>>,
     pub texture: Rc<Texture>,
@@ -112,6 +116,7 @@ impl View {
         cx: &Rc<ffi::Context>,
         texture: Rc<Texture>,
         texture_index: u32,
+        id: legacy::ViewId,
         counters: &mut Counters,
     ) -> Result<Self, ffi::Error> {
         let usage = texture.desc.usage;
@@ -139,6 +144,7 @@ impl View {
             .then(|| create(1, counters))
             .transpose()?;
         Ok(Self {
+            id,
             sampled,
             attachment,
             texture,
@@ -158,6 +164,8 @@ impl View {
 pub(super) struct Sampler {
     raw: ffi::Owned<vk::Sampler>,
     pub compare: bool,
+    /// Linear filtering at any level.
+    pub linear: bool,
 }
 
 impl Sampler {
@@ -176,6 +184,7 @@ impl Sampler {
         Ok(Self {
             raw: cx.sampler(&info)?,
             compare: d.compare.is_some(),
+            linear: [d.min, d.mag, d.mipmap].contains(&Filter::Linear),
         })
     }
 }
@@ -210,7 +219,9 @@ pub(super) struct Group {
     pub set: vk::DescriptorSet,
     pub buffers: Vec<(u32, Rc<ffi::Buffer>, Scope)>,
     pub images: Vec<(Rc<View>, Stage)>,
-    _samplers: Vec<Rc<Sampler>>,
+    /// Keeps the set's samplers alive; the device-model boundary reads them in tests.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub samplers: Vec<Rc<Sampler>>,
 }
 
 impl Group {
@@ -282,7 +293,7 @@ impl Group {
             set,
             buffers,
             images,
-            _samplers: samplers,
+            samplers,
         })
     }
 }
@@ -314,8 +325,10 @@ impl Pipeline {
         desc: &PipelineDesc,
         shader: &Shader,
         layout: Rc<PipelineLayout>,
+        pass: Option<vk::RenderPass>,
     ) -> Result<Self, ffi::Error> {
         let mut entries = Vec::new();
+        let mut modules = Vec::new();
         let mut names = Vec::new();
         for (stage, range) in [
             (Stages::Vertex, Some(desc.vertex_entry)),
@@ -323,24 +336,23 @@ impl Pipeline {
         ] {
             let Some(range) = range else { continue };
             let name = arena(frame, range)?;
-            let entry = shader
-                .artifact
-                .reflection
-                .entries
+            let reflected = &shader.artifact.reflection.entries;
+            let index = reflected
                 .iter()
-                .find(|e| e.stage == stage && e.name.as_bytes() == name)
+                .position(|e| e.stage == stage && e.name.as_bytes() == name)
                 .expect("preflight matched the entry");
-            entries.push(entry);
+            entries.push(&reflected[index]);
+            modules.push(shader.modules[index].raw);
             names.push(CString::new(name).expect("preflight refused a null byte"));
         }
         let minimums = crate::preflight::minimums(&entries);
         let stages: Vec<_> = entries
             .iter()
-            .zip(&names)
-            .map(|(entry, name)| {
+            .zip(modules.into_iter().zip(&names))
+            .map(|(entry, (module, name))| {
                 vk::PipelineShaderStageCreateInfo::default()
                     .stage(cv::stages(entry.stage))
-                    .module(shader.module.raw)
+                    .module(module)
                     .name(name)
             })
             .collect();
@@ -427,8 +439,18 @@ impl Pipeline {
             .depth_stencil_state(&depth)
             .color_blend_state(&blend)
             .dynamic_state(&dynamic)
-            .layout(layout.raw.raw)
-            .push_next(&mut rendering);
+            .layout(layout.raw.raw);
+        #[cfg(test)]
+        crate::model::pipeline(
+            &info,
+            &formats,
+            desc.depth.as_ref().map(|d| cv::format(d.format)),
+        );
+        let info = if let Some(pass) = pass {
+            info.render_pass(pass)
+        } else {
+            info.push_next(&mut rendering)
+        };
         Ok(Self {
             raw: cx.pipeline(info)?,
             layout,
@@ -443,7 +465,15 @@ impl Pipeline {
 
 impl VulkanDevice {
     /// Makes this frame's objects. A failure names its command; nothing is kept from it.
-    pub(super) fn stage(&mut self, frame: &Frame) -> Result<Objects, (u32, ffi::Error)> {
+    pub(super) fn stage(
+        &mut self,
+        frame: &Frame,
+        pass_delta: &mut legacy::Cache,
+    ) -> Result<Objects, (u32, ffi::Error)> {
+        let mut passes = legacy::Passes {
+            live: &self.passes,
+            pending: pass_delta,
+        };
         use Command::*;
         let mut staged = Objects::new();
         for (i, c) in frame.commands.iter().enumerate() {
@@ -469,10 +499,16 @@ impl VulkanDevice {
                 CreateMipTexture(_, d, levels) => {
                     Object::Texture(Rc::new(Texture::new(cx, d, *levels).map_err(fail)?))
                 }
-                CreateTextureView(_, h) => Object::TextureView(Rc::new(
-                    View::new(cx, r.texture(h.index).clone(), h.index, &mut self.counters)
-                        .map_err(fail)?,
-                )),
+                CreateTextureView(_, h) => {
+                    self.view_ids += 1;
+                    #[cfg(test)]
+                    if self.cx.trace.borrow().seed == crate::trace::Seed::AliasedViews {
+                        self.view_ids = u64::from(h.index);
+                    }
+                    let texture = r.texture(h.index).clone();
+                    let view = View::new(cx, texture, h.index, self.view_ids, &mut self.counters);
+                    Object::TextureView(Rc::new(view.map_err(fail)?))
+                }
                 CreateSampler(_, d) => Object::Sampler(Rc::new(Sampler::new(cx, d).map_err(fail)?)),
                 CreateBakedShaderModule(_, key, _) => {
                     Object::ShaderModule(self.shaders[key].clone())
@@ -494,12 +530,17 @@ impl VulkanDevice {
                     .map_err(fail)?,
                 )),
                 CreateRenderPipeline(_, d) => {
+                    let pass = (cx.profile.rendering == Path::Legacy)
+                        .then(|| passes.pass(cx, legacy::PassKey::pipeline(d), &mut self.counters))
+                        .transpose()
+                        .map_err(|e| fail(e.into()))?;
                     let pipeline = Pipeline::new(
                         cx,
                         frame,
                         d,
                         r.shader(d.shader.index),
                         r.pipeline_layout(d.layout.index).clone(),
+                        pass,
                     )
                     .map_err(fail)?;
                     self.counters.pipelines(1);

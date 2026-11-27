@@ -1,7 +1,15 @@
 //! Vulkan calls. All handles belong to one graphics queue and its owning thread.
 #![allow(unsafe_code)]
 
+pub(crate) mod adapter;
+mod copies;
+mod legacy_barriers;
+mod render_pass;
+
+use crate::profile::{Path, Profile};
+use adapter::{Adapter, Extensions};
 use ash::{Entry, ext, khr, vk};
+use exact_gpu_device::Capabilities;
 use gpu_allocator::{
     AllocationSizes, MemoryLocation,
     vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator, AllocatorCreateDesc},
@@ -17,6 +25,7 @@ pub(super) type Result<T> = std::result::Result<T, vk::Result>;
 pub(super) type Diagnostics = Mutex<Vec<String>>;
 
 struct Instance {
+    api: u32,
     raw: ash::Instance,
     messenger: vk::DebugUtilsMessengerEXT,
     debug: Option<ext::debug_utils::Instance>,
@@ -49,8 +58,15 @@ unsafe extern "system" fn diagnostic(
             CStr::from_ptr((*info).p_message),
         )
     };
+    let message = message.to_string_lossy();
+    // Tests judge the executor: this performance warning is about content that loads or
+    // stores a multisampled attachment, and only the first-generation constructor reports it.
+    #[cfg(test)]
+    if message.contains("BestPractices-vkCreateRenderPass-image-requires-memory") {
+        return vk::FALSE;
+    }
     if let Ok(mut log) = log.lock() {
-        log.push(format!("{severity:?}: {}", message.to_string_lossy()));
+        log.push(format!("{severity:?}: {message}"));
     }
     vk::FALSE
 }
@@ -59,6 +75,16 @@ impl Instance {
     fn open(validation: bool) -> std::result::Result<Self, String> {
         // SAFETY: Load the platform Vulkan loader. Instance retains it for its whole lifetime.
         let entry = unsafe { Entry::load() }.map_err(|e| format!("Vulkan loader: {e}"))?;
+        // SAFETY: This is a loader-level query before any instance is created.
+        let api = unsafe { entry.try_enumerate_instance_version() }
+            .map_err(|e| format!("query Vulkan loader version: {e:?}"))?
+            .unwrap_or(vk::API_VERSION_1_0);
+        if api < vk::API_VERSION_1_1 {
+            return Err("Vulkan 1.1 loader required; fix: update the Vulkan loader".into());
+        }
+        let api = api.min(vk::make_api_version(0, 1, 3, 4095));
+        #[cfg(test)]
+        let api = crate::profile_tests::api(api);
         let diagnostics = Arc::new(Diagnostics::default());
         let layers = [c"VK_LAYER_KHRONOS_validation".as_ptr()];
         let extensions = [ext::debug_utils::NAME.as_ptr()];
@@ -91,7 +117,7 @@ impl Instance {
             .pfn_user_callback(Some(diagnostic))
             .user_data(Arc::as_ptr(&diagnostics).cast_mut().cast());
         let mut creation_messenger = messenger;
-        let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
+        let app = vk::ApplicationInfo::default().api_version(api);
         let mut info = vk::InstanceCreateInfo::default().application_info(&app);
         if validation {
             info = info
@@ -102,12 +128,13 @@ impl Instance {
         }
         // SAFETY: Info, names and callback data stay live through creation and instance destruction.
         let raw = unsafe { entry.create_instance(&info, None) }
-            .map_err(|e| format!("create Vulkan instance: {e:?}; fix: provide a Vulkan 1.3 loader and any requested layer"))?;
+            .map_err(|e| format!("create Vulkan instance: {e:?}; fix: provide a Vulkan 1.1 loader and any requested layer"))?;
         // Enabling the messenger that collects these diagnostics is itself reported once.
         diagnostics.lock().unwrap().retain(|m| {
             !m.contains("BestPractices-vkCreateInstance-specialuse-extension-debugging")
         });
         let mut instance = Self {
+            api,
             raw,
             messenger: vk::DebugUtilsMessengerEXT::null(),
             debug: None,
@@ -123,19 +150,6 @@ impl Instance {
         }
         Ok(instance)
     }
-}
-
-struct Adapter {
-    physical: vk::PhysicalDevice,
-    family: u32,
-    properties: vk::PhysicalDeviceProperties,
-    features: vk::PhysicalDeviceFeatures,
-    timeline: bool,
-    sized_indices: bool,
-    robust_indices: bool,
-    max_buffer_size: u64,
-    #[cfg_attr(not(all(test, feature = "corpus")), allow(dead_code))]
-    driver: vk::PhysicalDeviceDriverProperties<'static>,
 }
 
 struct MemoryPools {
@@ -163,14 +177,12 @@ pub(super) struct Context {
     semaphore: vk::Semaphore,
     fences: [vk::Fence; 3],
     memory: RefCell<Option<MemoryPools>>,
-    sized_indices: Option<khr::maintenance5::Device>,
-    pub robust_indices: bool,
+    extensions: Extensions,
+    pub profile: Profile,
     pub properties: vk::PhysicalDeviceProperties,
     pub max_buffer_size: u64,
     #[cfg(all(test, feature = "corpus"))]
     pub driver: vk::PhysicalDeviceDriverProperties<'static>,
-    pub indirect_first_instance: bool,
-    pub independent_blend: bool,
     #[cfg(test)]
     pub trace: RefCell<crate::trace::Trace>,
 }
@@ -192,152 +204,26 @@ impl Drop for Context {
 }
 
 impl Context {
-    pub fn open(validation: bool, use_timeline: bool) -> std::result::Result<Rc<Self>, String> {
+    pub fn open(
+        validation: bool,
+        timeline: bool,
+        requested: Capabilities,
+    ) -> std::result::Result<Rc<Self>, String> {
         let instance = Instance::open(validation)?;
-        let driver = &instance.raw;
-        // SAFETY: Instance and its dispatch table are live during adapter queries.
-        let physicals = unsafe { driver.enumerate_physical_devices() }
-            .map_err(|e| format!("enumerate Vulkan adapters: {e:?}"))?;
-        let candidates = physicals.into_iter().filter_map(|physical| {
-            // SAFETY: The physical device came from this instance. Query chains are stack-owned.
-            unsafe {
-                let properties = driver.get_physical_device_properties(physical);
-                if properties.api_version < vk::API_VERSION_1_3 {
-                    return None;
-                }
-                let family = driver
-                    .get_physical_device_queue_family_properties(physical)
-                    .iter()
-                    .position(|q| {
-                        q.queue_count > 0 && q.queue_flags.contains(vk::QueueFlags::GRAPHICS)
-                    })? as u32;
-                let extensions = driver
-                    .enumerate_device_extension_properties(physical)
-                    .ok()?;
-                let has = |name: &CStr| {
-                    extensions
-                        .iter()
-                        .any(|e| CStr::from_ptr(e.extension_name.as_ptr()) == name)
-                };
-                let mut timeline = vk::PhysicalDeviceTimelineSemaphoreFeatures::default();
-                let mut rendering = vk::PhysicalDeviceDynamicRenderingFeatures::default();
-                let mut sync = vk::PhysicalDeviceSynchronization2Features::default();
-                let mut maintenance5 = vk::PhysicalDeviceMaintenance5FeaturesKHR::default();
-                let mut robustness2 = vk::PhysicalDeviceRobustness2FeaturesEXT::default();
-                let mut features = vk::PhysicalDeviceFeatures2::default()
-                    .push_next(&mut timeline)
-                    .push_next(&mut rendering)
-                    .push_next(&mut sync);
-                if has(khr::maintenance5::NAME) {
-                    features = features.push_next(&mut maintenance5);
-                }
-                if has(ext::robustness2::NAME) {
-                    features = features.push_next(&mut robustness2);
-                }
-                driver.get_physical_device_features2(physical, &mut features);
-                let features = features.features;
-                if rendering.dynamic_rendering == 0
-                    || sync.synchronization2 == 0
-                    || features.robust_buffer_access == 0
-                {
-                    return None;
-                }
-                let mut maintenance4 = vk::PhysicalDeviceMaintenance4Properties::default();
-                let mut about = vk::PhysicalDeviceDriverProperties::default();
-                let chain = vk::PhysicalDeviceProperties2::default().push_next(&mut maintenance4);
-                driver.get_physical_device_properties2(physical, &mut chain.push_next(&mut about));
-                Some(Adapter {
-                    physical,
-                    family,
-                    properties,
-                    features,
-                    timeline: use_timeline && timeline.timeline_semaphore != 0,
-                    sized_indices: maintenance5.maintenance5 != 0,
-                    robust_indices: robustness2.robust_buffer_access2 != 0,
-                    max_buffer_size: maintenance4.max_buffer_size,
-                    driver: vk::PhysicalDeviceDriverProperties {
-                        p_next: std::ptr::null_mut(),
-                        ..about
-                    },
-                })
-            }
-        });
-        let priority = |a: &Adapter| match a.properties.device_type {
-            vk::PhysicalDeviceType::DISCRETE_GPU => 0,
-            vk::PhysicalDeviceType::INTEGRATED_GPU => 1,
-            vk::PhysicalDeviceType::VIRTUAL_GPU => 2,
-            vk::PhysicalDeviceType::CPU => 3,
-            _ => 4,
-        };
-        let adapter = candidates.min_by_key(priority).ok_or(
-            "no Vulkan 1.3 graphics adapter with dynamic rendering, synchronization2 and robustBufferAccess; fix: provide a compatible driver",
-        )?;
-        Self::create(instance, adapter).map(Rc::new)
-    }
-
-    fn create(instance: Instance, a: Adapter) -> std::result::Result<Self, String> {
-        let priorities = [1.0];
-        let queues = [vk::DeviceQueueCreateInfo::default()
-            .queue_family_index(a.family)
-            .queue_priorities(&priorities)];
-        let mut rendering =
-            vk::PhysicalDeviceDynamicRenderingFeatures::default().dynamic_rendering(true);
-        let mut sync = vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
-        let mut timeline =
-            vk::PhysicalDeviceTimelineSemaphoreFeatures::default().timeline_semaphore(a.timeline);
-        let mut maintenance5 =
-            vk::PhysicalDeviceMaintenance5FeaturesKHR::default().maintenance5(true);
-        let mut robustness2 =
-            vk::PhysicalDeviceRobustness2FeaturesEXT::default().robust_buffer_access2(true);
-        let mut extensions = Vec::new();
-        if a.sized_indices {
-            extensions.push(khr::maintenance5::NAME.as_ptr());
-        }
-        if a.robust_indices {
-            extensions.push(ext::robustness2::NAME.as_ptr());
-        }
-        let features = vk::PhysicalDeviceFeatures::default()
-            .robust_buffer_access(true)
-            .independent_blend(a.features.independent_blend != 0)
-            .draw_indirect_first_instance(a.features.draw_indirect_first_instance != 0);
-        let mut info = vk::DeviceCreateInfo::default()
-            .queue_create_infos(&queues)
-            .enabled_extension_names(&extensions)
-            .enabled_features(&features)
-            .push_next(&mut rendering)
-            .push_next(&mut sync)
-            .push_next(&mut timeline);
-        if a.sized_indices {
-            info = info.push_next(&mut maintenance5);
-        }
-        if a.robust_indices {
-            info = info.push_next(&mut robustness2);
-        }
-        // SAFETY: All requested features and the queue were reported by this physical device.
-        let (raw, queue) = unsafe {
-            let raw = instance
-                .raw
-                .create_device(a.physical, &info, None)
-                .map_err(|e| format!("create Vulkan device: {e:?}"))?;
-            let queue = raw.get_device_queue(a.family, 0);
-            (raw, queue)
-        };
-        let sized_indices = a
-            .sized_indices
-            .then(|| khr::maintenance5::Device::new(&instance.raw, &raw));
+        let a = Adapter::select(&instance, timeline, requested)?;
+        let (raw, queue) = a.create(&instance, requested)?;
+        let extensions = Extensions::load(a.profile, &instance.raw, &raw);
         let mut device = Self {
             raw,
             instance,
             queue,
-            sized_indices,
+            extensions,
             physical: a.physical,
-            robust_indices: a.robust_indices && a.sized_indices,
+            profile: a.profile,
             properties: a.properties,
             max_buffer_size: a.max_buffer_size,
             #[cfg(all(test, feature = "corpus"))]
             driver: a.driver,
-            indirect_first_instance: a.features.draw_indirect_first_instance != 0,
-            independent_blend: a.features.independent_blend != 0,
             #[cfg(test)]
             trace: Default::default(),
             pool: vk::CommandPool::null(),
@@ -347,7 +233,7 @@ impl Context {
             memory: RefCell::new(None),
         };
         device
-            .prepare(a.family, a.timeline)
+            .prepare(a.family)
             .map_err(|e| format!("initialize Vulkan queue: {e:?}"))?;
         let allocator = || {
             Allocator::new(&AllocatorCreateDesc {
@@ -365,10 +251,10 @@ impl Context {
             device: allocator()?,
             staging: allocator()?,
         });
-        Ok(device)
+        Ok(Rc::new(device))
     }
 
-    fn prepare(&mut self, family: u32, timeline: bool) -> Result<()> {
+    fn prepare(&mut self, family: u32) -> Result<()> {
         // SAFETY: This queue family owns all command buffers and the initial queue has no work.
         unsafe {
             self.pool = self.raw.create_command_pool(
@@ -378,7 +264,7 @@ impl Context {
             self.cache = self
                 .raw
                 .create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)?;
-            if timeline {
+            if self.profile.completion != Path::Legacy {
                 let mut ty = vk::SemaphoreTypeCreateInfo::default()
                     .semaphore_type(vk::SemaphoreType::TIMELINE);
                 self.semaphore = self.raw.create_semaphore(
@@ -405,14 +291,16 @@ impl Context {
         std::mem::take(&mut *self.instance.diagnostics.lock().unwrap())
     }
 
-    pub fn format_features(&self, format: vk::Format) -> vk::FormatFeatureFlags {
+    pub fn format_features(&self, format: vk::Format) -> vk::FormatProperties {
         // SAFETY: The physical device belongs to this instance.
-        unsafe {
+        let properties = unsafe {
             self.instance
                 .raw
                 .get_physical_device_format_properties(self.physical, format)
-        }
-        .optimal_tiling_features
+        };
+        #[cfg(test)]
+        let properties = crate::model::format(format, properties);
+        properties
     }
 
     pub fn image_limits(
@@ -421,7 +309,7 @@ impl Context {
         usage: vk::ImageUsageFlags,
     ) -> Result<vk::ImageFormatProperties> {
         // SAFETY: The physical device and format belong to this instance and match create_image.
-        unsafe {
+        let limits = unsafe {
             self.instance
                 .raw
                 .get_physical_device_image_format_properties(
@@ -432,7 +320,10 @@ impl Context {
                     usage,
                     vk::ImageCreateFlags::empty(),
                 )
-        }
+        }?;
+        #[cfg(test)]
+        let limits = crate::model::image_limits(format, usage, limits);
+        Ok(limits)
     }
 
     pub fn begin(self: &Rc<Self>) -> Result<Encoder> {
@@ -459,6 +350,8 @@ impl Context {
     }
 
     pub fn end(&self, encoder: &Encoder) -> Result<()> {
+        #[cfg(test)]
+        self.inject(Point::End)?;
         // SAFETY: The encoder is recording outside rendering on this device.
         unsafe { self.raw.end_command_buffer(encoder.cmd) }
     }
@@ -467,7 +360,7 @@ impl Context {
     /// other error leaves it unsubmitted.
     pub fn submit(&self, encoder: &Encoder, serial: u64) -> Result<()> {
         let command = [encoder.cmd];
-        let slot = self.fences[serial as usize % self.fences.len()];
+        let slot = self.fences[fence_slot(serial)];
         // SAFETY: The encoder belongs to this queue and only a retired fence slot is reset.
         let submitted = unsafe {
             let info = vk::SubmitInfo::default().command_buffers(&command);
@@ -498,15 +391,11 @@ impl Context {
         // SAFETY: Only submitted serials are queried, before their fence slot is reused.
         unsafe {
             if self.semaphore == vk::Semaphore::null() {
-                self.raw
-                    .get_fence_status(self.fences[serial as usize % self.fences.len()])
+                self.raw.get_fence_status(self.fences[fence_slot(serial)])
             } else {
                 // A zero-timeout wait reads the same value and is host synchronization the
                 // validation layer recognizes, unlike a counter read.
-                let info = vk::SemaphoreWaitInfo::default()
-                    .semaphores(std::slice::from_ref(&self.semaphore))
-                    .values(std::slice::from_ref(&serial));
-                match self.raw.wait_semaphores(&info, 0) {
+                match self.wait_timeline(serial, 0) {
                     Ok(()) => Ok(true),
                     Err(vk::Result::TIMEOUT) => Ok(false),
                     Err(e) => Err(e),
@@ -524,15 +413,23 @@ impl Context {
         // SAFETY: The serial is in flight on the queue, and completion is awaited on its own object.
         unsafe {
             if self.semaphore == vk::Semaphore::null() {
-                self.raw.wait_for_fences(
-                    &[self.fences[serial as usize % self.fences.len()]],
-                    true,
-                    timeout,
-                )
+                self.raw
+                    .wait_for_fences(&[self.fences[fence_slot(serial)]], true, timeout)
             } else {
-                let info = vk::SemaphoreWaitInfo::default()
-                    .semaphores(std::slice::from_ref(&self.semaphore))
-                    .values(std::slice::from_ref(&serial));
+                self.wait_timeline(serial, timeout)
+            }
+        }
+    }
+
+    fn wait_timeline(&self, serial: u64, timeout: u64) -> Result<()> {
+        let info = vk::SemaphoreWaitInfo::default()
+            .semaphores(std::slice::from_ref(&self.semaphore))
+            .values(std::slice::from_ref(&serial));
+        // SAFETY: The device's selected timeline signals this serial from its queue.
+        unsafe {
+            if let Some(ext) = &self.extensions.timeline {
+                ext.wait_semaphores(&info, timeout)
+            } else {
                 self.raw.wait_semaphores(&info, timeout)
             }
         }
@@ -639,6 +536,8 @@ impl Context {
         self: &Rc<Self>,
         info: &vk::ImageCreateInfo<'_>,
     ) -> std::result::Result<Image, Error> {
+        #[cfg(test)]
+        crate::model::image(info);
         // SAFETY: The image descriptor was checked against the physical device.
         let (handle, needs, dedicated) = unsafe {
             let handle = Owned::new(self.raw.create_image(info, None)?, self);
@@ -690,6 +589,15 @@ impl crate::VulkanDevice {
     }
 }
 
+/// The fence of a serial, from the full 64-bit serial on every target.
+pub(super) fn fence_slot(serial: u64) -> usize {
+    #[cfg(test)]
+    if crate::model::truncated_fence_serials() {
+        return serial as u32 as usize % 3;
+    }
+    (serial % 3) as usize
+}
+
 pub(super) fn failure(e: vk::Result) -> String {
     format!("Vulkan operation failed: {e:?}; fix: check device limits and availability")
 }
@@ -732,6 +640,8 @@ impl From<String> for Error {
 pub(super) enum Point {
     Allocate,
     Begin,
+    #[cfg(test)]
+    End,
     /// After the work reached the queue.
     Submit,
     Completed,
@@ -778,6 +688,8 @@ owned! {
     PipelineLayout: destroy_pipeline_layout,
     ShaderModule: destroy_shader_module,
     Pipeline: destroy_pipeline,
+    RenderPass: destroy_render_pass,
+    Framebuffer: destroy_framebuffer,
 }
 
 pub(super) struct Owned<T: Destroy> {
@@ -888,6 +800,7 @@ macro_rules! create {
 }
 create! {
     view: create_image_view(ImageViewCreateInfo) -> ImageView,
+    framebuffer: create_framebuffer(FramebufferCreateInfo) -> Framebuffer,
     sampler: create_sampler(SamplerCreateInfo) -> Sampler,
     pipeline_layout: create_pipeline_layout(PipelineLayoutCreateInfo) -> PipelineLayout,
     shader: create_shader_module(ShaderModuleCreateInfo) -> ShaderModule,
@@ -976,14 +889,24 @@ impl Encoder {
         &self,
         buffers: &[vk::BufferMemoryBarrier2<'_>],
         images: &[vk::ImageMemoryBarrier2<'_>],
-    ) {
+    ) -> u64 {
+        if self.cx.profile.barriers == Path::Legacy {
+            return self.legacy_barriers(buffers, images);
+        }
         #[cfg(test)]
         let (buffers, images) = &self.cx.trace.borrow_mut().barriers(buffers, images);
         let info = vk::DependencyInfo::default()
             .buffer_memory_barriers(buffers)
             .image_memory_barriers(images);
         // SAFETY: Barriers are outside rendering, from tracked scopes on the only queue family.
-        unsafe { self.cx.raw.cmd_pipeline_barrier2(self.cmd, &info) };
+        unsafe {
+            if let Some(ext) = &self.cx.extensions.sync {
+                ext.cmd_pipeline_barrier2(self.cmd, &info);
+            } else {
+                self.cx.raw.cmd_pipeline_barrier2(self.cmd, &info);
+            }
+        }
+        1
     }
 
     pub fn zero_buffer(&self, buffer: &Buffer) {
@@ -1019,59 +942,41 @@ impl Encoder {
         }
     }
 
-    pub fn copy_buffer(&self, src: &Buffer, dst: &Buffer, regions: &[vk::BufferCopy]) {
-        // SAFETY: The belt and destination are different buffers, with validated transfer ranges.
-        unsafe {
-            self.cx
-                .raw
-                .cmd_copy_buffer(self.cmd, src.raw(), dst.raw(), regions)
-        };
-        #[cfg(test)]
-        self.cx
-            .trace
-            .borrow_mut()
-            .buffer_copy_bytes
-            .extend(regions.iter().map(|r| r.size));
-    }
-
-    pub fn write_image(&self, src: &Buffer, dst: &Image, region: vk::BufferImageCopy) {
-        // SAFETY: The chosen subresource is in transfer-destination layout and the belt span covers its rows.
-        unsafe {
-            self.cx.raw.cmd_copy_buffer_to_image(
-                self.cmd,
-                src.raw(),
-                dst.raw(),
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &[region],
-            );
-        }
-    }
-
-    pub fn read_image(&self, src: &Image, dst: &Buffer, region: vk::BufferImageCopy) {
-        // SAFETY: The chosen subresource is in transfer-source layout and the readback buffer covers its rows.
-        unsafe {
-            self.cx.raw.cmd_copy_image_to_buffer(
-                self.cmd,
-                src.raw(),
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                dst.raw(),
-                &[region],
-            );
-        }
-    }
-
     pub fn start_pass(&self, info: &vk::RenderingInfo<'_>) {
         #[cfg(test)]
         if self.cx.trace.borrow().seed == crate::trace::Seed::ObjectPerPass {
             drop(self.cx.sampler(&vk::SamplerCreateInfo::default()));
         }
         // SAFETY: Attachment layouts and hazards were resolved before starting dynamic rendering.
-        unsafe { self.cx.raw.cmd_begin_rendering(self.cmd, info) };
+        unsafe {
+            if let Some(ext) = &self.cx.extensions.rendering {
+                ext.cmd_begin_rendering(self.cmd, info);
+            } else {
+                self.cx.raw.cmd_begin_rendering(self.cmd, info);
+            }
+        }
+    }
+
+    pub fn start_legacy_pass(&self, info: &vk::RenderPassBeginInfo<'_>) {
+        // SAFETY: A compatible framebuffer and its attachment views remain live through execution.
+        unsafe {
+            self.cx
+                .raw
+                .cmd_begin_render_pass(self.cmd, info, vk::SubpassContents::INLINE)
+        };
     }
 
     pub fn end_pass(&self) {
         // SAFETY: The validated pass started rendering on this command buffer.
-        unsafe { self.cx.raw.cmd_end_rendering(self.cmd) };
+        unsafe {
+            if self.cx.profile.rendering == Path::Legacy {
+                self.cx.raw.cmd_end_render_pass(self.cmd);
+            } else if let Some(ext) = &self.cx.extensions.rendering {
+                ext.cmd_end_rendering(self.cmd);
+            } else {
+                self.cx.raw.cmd_end_rendering(self.cmd);
+            }
+        }
     }
 
     pub fn viewport(&self, v: vk::Viewport) {
@@ -1108,23 +1013,40 @@ impl Encoder {
     }
 
     pub fn bind_vertex(&self, slot: u32, b: &Buffer, offset: u64, size: u64) {
-        // SAFETY: Preflight checked the slot and the range. Robust fetch uses the bound size.
+        // SAFETY: Preflight checked the slot and range, and any use of an unsized binding.
         unsafe {
-            self.cx.raw.cmd_bind_vertex_buffers2(
-                self.cmd,
-                slot,
-                &[b.raw()],
-                &[offset],
-                Some(&[size]),
-                None,
-            );
+            if self.cx.profile.vertex_binding == Path::Legacy {
+                self.cx
+                    .raw
+                    .cmd_bind_vertex_buffers(self.cmd, slot, &[b.raw()], &[offset]);
+            } else if let Some(ext) = &self.cx.extensions.vertices {
+                ext.cmd_bind_vertex_buffers2(
+                    self.cmd,
+                    slot,
+                    &[b.raw()],
+                    &[offset],
+                    Some(&[size]),
+                    None,
+                );
+            } else {
+                self.cx.raw.cmd_bind_vertex_buffers2(
+                    self.cmd,
+                    slot,
+                    &[b.raw()],
+                    &[offset],
+                    Some(&[size]),
+                    None,
+                );
+            }
         }
     }
 
     pub fn bind_index(&self, b: &Buffer, kind: vk::IndexType, offset: u64, size: u64) {
+        #[cfg(test)]
+        crate::model::index(kind);
         // SAFETY: Direct index spans are checked. Indirect indexed draws require sized, robust index access.
         unsafe {
-            if let Some(ext) = &self.cx.sized_indices {
+            if let Some(ext) = &self.cx.extensions.indices {
                 ext.cmd_bind_index_buffer2(self.cmd, b.raw(), offset, size, kind);
             } else {
                 self.cx

@@ -1,6 +1,9 @@
 use crate::reflect::Shader;
 use exact_gpu_device::{VertexFormat, VertexLayout};
-use exact_gpu_manifest::{vertex_layouts_digest, vulkan::BakedVulkanShader};
+use exact_gpu_manifest::{
+    vertex_layouts_digest,
+    vulkan::{BakedVulkanShader, ScalarKind, StageInterface, Varying},
+};
 use naga::{
     back::spv::{self, BindingInfo, Capability, WriterFlags},
     proc::{BoundsCheckPolicies, BoundsCheckPolicy},
@@ -101,7 +104,70 @@ fn vertex_types(module: &naga::Module, layouts: &[&[VertexLayout]]) -> Result<()
     Ok(())
 }
 
-/// Bakes the shared binary once and binds it to the vertex layouts that may use it.
+/// Each entry point's user-defined inputs and outputs between stages, from its arguments and
+/// result, with struct members flattened.
+fn interfaces(module: &naga::Module) -> Result<Vec<StageInterface>, String> {
+    use naga::{Binding, ShaderStage, TypeInner};
+    let varying = |binding: &Option<Binding>, ty: naga::Handle<naga::Type>, out: &mut Vec<_>| {
+        let Some(Binding::Location { location, .. }) = binding else {
+            return Ok(());
+        };
+        let (scalar, components) = match module.types[ty].inner {
+            TypeInner::Scalar(s) => (s, 1),
+            TypeInner::Vector { scalar, size } => (scalar, size as u32),
+            _ => {
+                return Err(format!(
+                    "unsupported stage interface type at location {location}"
+                ));
+            }
+        };
+        let kind = match scalar.kind {
+            naga::ScalarKind::Float => ScalarKind::Float,
+            naga::ScalarKind::Sint => ScalarKind::Sint,
+            naga::ScalarKind::Uint => ScalarKind::Uint,
+            _ => {
+                return Err(format!(
+                    "unsupported stage interface kind at location {location}"
+                ));
+            }
+        };
+        out.push(Varying {
+            location: *location,
+            kind,
+            components,
+        });
+        Ok(())
+    };
+    let flatten = |binding: &Option<Binding>, ty, out: &mut Vec<_>| -> Result<(), String> {
+        if let TypeInner::Struct { members, .. } = &module.types[ty].inner {
+            for m in members {
+                varying(&m.binding, m.ty, out)?;
+            }
+            Ok(())
+        } else {
+            varying(binding, ty, out)
+        }
+    };
+    let mut all = Vec::new();
+    for ep in &module.entry_points {
+        let mut interface = StageInterface::default();
+        if ep.stage == ShaderStage::Fragment {
+            for arg in &ep.function.arguments {
+                flatten(&arg.binding, arg.ty, &mut interface.inputs)?;
+            }
+        }
+        if let Some(result) = &ep.function.result {
+            flatten(&result.binding, result.ty, &mut interface.outputs)?;
+        }
+        interface.inputs.sort();
+        interface.outputs.sort();
+        all.push(interface);
+    }
+    Ok(all)
+}
+
+/// Bakes a module for each entry point, holding that entry point alone, and binds them to the
+/// vertex layouts that may use them. `BakedVulkanShader::modules` says why.
 pub fn bake_vulkan(
     wgsl: &str,
     layouts: &[&[VertexLayout]],
@@ -157,9 +223,17 @@ pub fn bake_vulkan(
         use_storage_input_output_16: false,
         ..Default::default()
     };
-    let words = spv::write_vec(&shader.module, &shader.info, &options, None)
-        .map_err(|e| format!("Vulkan shader translation: {e}"))?;
-    validator.validate(&words)?;
+    let mut modules = Vec::new();
+    for entry in &shader.module.entry_points {
+        let pipeline = spv::PipelineOptions {
+            shader_stage: entry.stage,
+            entry_point: entry.name.clone(),
+        };
+        let words = spv::write_vec(&shader.module, &shader.info, &options, Some(&pipeline))
+            .map_err(|e| format!("Vulkan shader translation of {}: {e}", entry.name))?;
+        validator.validate(&words)?;
+        modules.push(words);
+    }
     let mut artifact = BakedVulkanShader {
         reflection: shader.reflection,
         vertex_layouts: layouts
@@ -169,7 +243,8 @@ pub fn bake_vulkan(
             .into_iter()
             .collect(),
         manifest_sha256: [0; 32],
-        words,
+        interfaces: interfaces(&shader.module)?,
+        modules,
     };
     artifact.manifest_sha256 = artifact.digest();
     artifact.verify()?;
@@ -190,7 +265,13 @@ mod tests {
         )
         .unwrap();
         let artifact = bake_vulkan(SHADER, &[&[]], &validator).unwrap();
-        assert_eq!(artifact.words[1], 0x0001_0300);
+        assert_eq!(artifact.modules[0][1], 0x0001_0300);
+        artifact.verify().unwrap();
+        // Verification admits each module only with its one reflected entry point.
+        let two =
+            format!("{SHADER} @fragment fn fs() -> @location(0) vec4f {{ return vec4f(1.); }}");
+        let artifact = bake_vulkan(&two, &[&[]], &validator).unwrap();
+        assert_eq!(artifact.modules.len(), 2);
         artifact.verify().unwrap();
     }
 
@@ -230,8 +311,8 @@ mod tests {
         )
         .unwrap();
         let mut artifact = bake_vulkan(SHADER, &[&[]], &validator).unwrap();
-        artifact.words[5] &= 0xffff;
-        let error = validator.validate(&artifact.words).unwrap_err();
+        artifact.modules[0][5] &= 0xffff;
+        let error = validator.validate(&artifact.modules[0]).unwrap_err();
         assert!(error.contains("word count"), "{error}");
     }
 }

@@ -2,7 +2,7 @@ use crate::sha256;
 use exact_gpu_device::{ShaderEntryReflection, ShaderReflection, Stages};
 
 /// Descriptor set and binding numbers are the reflected WGSL group and binding.
-pub const VULKAN_SHADER_ABI: &str = "vulkan-1.1/spirv-1.3/naga-30.0.2/spirv-tools-2025.1/restrict/negative-viewport/wgsl-invariance";
+pub const VULKAN_SHADER_ABI: &str = "vulkan-1.1/spirv-1.3/one-entry-point-modules/naga-30.0.2/spirv-tools-2025.1/restrict/negative-viewport/wgsl-invariance";
 
 const MAGIC: u32 = 0x0723_0203;
 const VERSION: u32 = 0x0001_0300;
@@ -11,9 +11,10 @@ const CAPABILITIES: [u32; 5] = [1, 43, 44, 50, 51];
 
 /// Checks the shape of a SPIR-V module before any driver sees it: the header, that every
 /// instruction's word count is positive and within the module, that it declares only the
-/// bake's capabilities and extended instruction set, and that each reflected entry point is
-/// declared with its stage. The pinned validator's other rules are established by the bake.
-fn instructions(words: &[u32], reflection: &ShaderReflection) -> Result<(), String> {
+/// bake's capabilities and extended instruction set, and that its one entry point is the
+/// reflected entry, with its stage. The pinned validator's other rules are established by the
+/// bake.
+fn instructions(words: &[u32], entry: &ShaderEntryReflection) -> Result<(), String> {
     let malformed = |what: &str| {
         Err(format!(
             "malformed SPIR-V: {what}; fix: run the Vulkan bake"
@@ -52,12 +53,12 @@ fn instructions(words: &[u32], reflection: &ShaderReflection) -> Result<(), Stri
         i += count;
     }
     // Execution models: vertex 0, fragment 4.
-    let declared = |e: &ShaderEntryReflection| {
-        let model = if e.stage == Stages::Vertex { 0 } else { 4 };
-        entries.contains(&(model, Some(e.name.clone())))
-    };
-    if !reflection.entries.iter().all(declared) {
-        return malformed("an entry point the reflection names is missing");
+    let model = if entry.stage == Stages::Vertex { 0 } else { 4 };
+    if entries.len() > 1 {
+        return malformed("more than one entry point in a module");
+    }
+    if entries != [(model, Some(entry.name.clone()))] {
+        return malformed("the entry point the reflection names is missing");
     }
     Ok(())
 }
@@ -67,19 +68,97 @@ pub struct BakedVulkanShader {
     pub reflection: ShaderReflection,
     pub vertex_layouts: Vec<[u8; 32]>,
     pub manifest_sha256: [u8; 32],
-    pub words: Vec<u32>,
+    /// One SPIR-V module for each reflected entry, in the reflection's order, declaring only
+    /// that entry point and the globals it uses, as the reference executor's translator gives
+    /// a driver. Qualcomm's Adreno 620 driver build 4783c89 (Vulkan 1.1.128) fails on modules
+    /// with several entry points: its compiler recurses until the stack is gone on a vertex
+    /// and a fragment entry point named `vs` and `fs` (or `v` and `f`) in one module, and it
+    /// fails to link a module that declares a built-in variable more than once, as each
+    /// vertex entry point declares its own.
+    pub modules: Vec<Vec<u32>>,
+    /// Each entry's user-defined inputs and outputs between stages, in the reflection's order:
+    /// a vertex entry's outputs and a fragment entry's inputs and outputs. Vertex inputs are
+    /// the reflection's.
+    pub interfaces: Vec<StageInterface>,
+}
+
+/// One user-defined input or output: its location, scalar kind and component count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Varying {
+    pub location: u32,
+    pub kind: ScalarKind,
+    pub components: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ScalarKind {
+    Float = 0,
+    Sint = 1,
+    Uint = 2,
+}
+
+/// The stage's inputs and outputs, each ordered by location.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StageInterface {
+    pub inputs: Vec<Varying>,
+    pub outputs: Vec<Varying>,
+}
+
+impl StageInterface {
+    /// Refuses a vertex entry (`self`) and fragment entry whose interface does not match
+    /// (`feeds`), or exceeds a device's `[maxVertexOutputComponents,
+    /// maxFragmentInputComponents, maxFragmentOutputAttachments]`, or writes a float target
+    /// with an integer output, before any driver sees the pair.
+    pub fn pair(
+        &self,
+        fragment: Option<&Self>,
+        limits: [u32; 3],
+        targets: usize,
+    ) -> Result<(), String> {
+        let components = |list: &[Varying]| list.last().map_or(0, |v| (v.location + 1) * 4);
+        let fragment = fragment.map_or(Ok(None), |f| self.feeds(f).map(|()| Some(f)))?;
+        let outputs = fragment.map_or(&[][..], |f| &f.outputs);
+        if components(&self.outputs) > limits[0]
+            || fragment.is_some_and(|f| components(&f.inputs) > limits[1])
+            || outputs.iter().any(|o| {
+                o.location >= limits[2]
+                    || ((o.location as usize) < targets && o.kind != ScalarKind::Float)
+            })
+        {
+            return Err("Vulkan stage interface exceeds the device's limits or a target's type; fix: use fewer locations or float outputs".into());
+        }
+        Ok(())
+    }
+
+    /// Refuses a fragment entry that reads a location the vertex entry does not write, with
+    /// another kind or more components.
+    pub fn feeds(&self, fragment: &Self) -> Result<(), String> {
+        for input in &fragment.inputs {
+            let written = self.outputs.iter().find(|o| o.location == input.location);
+            if !written.is_some_and(|o| o.kind == input.kind && o.components >= input.components) {
+                return Err(format!(
+                    "Vulkan stage interface mismatch at location {}; fix: write every fragment input from the vertex entry with its type",
+                    input.location
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl BakedVulkanShader {
     pub fn digest(&self) -> [u8; 32] {
-        let mut record = b"exact-vulkan-shader-v1\0".to_vec();
+        let mut record = b"exact-vulkan-shader-v3\0".to_vec();
         let put_count =
             |record: &mut Vec<u8>, n: usize| record.extend_from_slice(&(n as u64).to_le_bytes());
         record.extend_from_slice(VULKAN_SHADER_ABI.as_bytes());
         record.push(0);
         record.extend_from_slice(&self.reflection.key.0);
-        let words: Vec<u8> = self.words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        record.extend_from_slice(&sha256(&words));
+        put_count(&mut record, self.modules.len());
+        for module in &self.modules {
+            let words: Vec<u8> = module.iter().flat_map(|w| w.to_le_bytes()).collect();
+            record.extend_from_slice(&sha256(&words));
+        }
         put_count(&mut record, self.vertex_layouts.len());
         for layout in &self.vertex_layouts {
             record.extend_from_slice(layout);
@@ -102,11 +181,46 @@ impl BakedVulkanShader {
                 record.extend_from_slice(&binding.min_binding_size.to_le_bytes());
             }
         }
+        put_count(&mut record, self.interfaces.len());
+        for interface in &self.interfaces {
+            for list in [&interface.inputs, &interface.outputs] {
+                put_count(&mut record, list.len());
+                for v in list {
+                    record.extend_from_slice(&v.location.to_le_bytes());
+                    record.push(v.kind as u8);
+                    record.extend_from_slice(&v.components.to_le_bytes());
+                }
+            }
+        }
         sha256(&record)
     }
 
     pub fn verify(&self) -> Result<(), String> {
-        instructions(&self.words, &self.reflection)?;
+        let ordered = |list: &[Varying]| {
+            list.windows(2).all(|w| w[0].location < w[1].location)
+                && list.iter().all(|v| (1..=4).contains(&v.components))
+        };
+        if self.interfaces.len() != self.reflection.entries.len()
+            || self
+                .interfaces
+                .iter()
+                .zip(&self.reflection.entries)
+                .any(|(i, e)| {
+                    !ordered(&i.inputs)
+                        || !ordered(&i.outputs)
+                        || (e.stage == Stages::Vertex && !i.inputs.is_empty())
+                })
+        {
+            return Err("invalid Vulkan stage interface; fix: rebake".into());
+        }
+        if self.modules.len() != self.reflection.entries.len() {
+            return Err(
+                "malformed SPIR-V: one module per reflected entry; fix: run the Vulkan bake".into(),
+            );
+        }
+        for (words, entry) in self.modules.iter().zip(&self.reflection.entries) {
+            instructions(words, entry)?;
+        }
         if self.vertex_layouts.is_empty()
             || !self.vertex_layouts.windows(2).all(|pair| pair[0] < pair[1])
         {

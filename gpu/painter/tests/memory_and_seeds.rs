@@ -49,6 +49,7 @@ fn seeded_whole_area_coverage_fails_cost_law() {
     assert_eq!(bytes, 512 * 512);
     eprintln!("dense output refused: {bytes} coverage bytes instead of zero");
 }
+#[cfg(target_os = "macos")]
 const WHITE: Color = Color {
     r: 255,
     g: 255,

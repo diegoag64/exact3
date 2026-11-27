@@ -1,4 +1,5 @@
 use super::*;
+use exact_gpu_manifest::vulkan::{ScalarKind, StageInterface, Varying};
 use exact_gpu_painter::{PAINTER_WGSL, Painter};
 use exact_gpu_wgpu::{WgpuDevice, WgpuShaderSource};
 use std::time::{Duration, Instant};
@@ -46,18 +47,19 @@ fn same_adapter(native: &VulkanDevice, reference: &WgpuDevice) {
         )
     };
     eprintln!(
-        "adapter {used:?}, Vulkan {:?}, driver version {:#x}",
+        "adapter {used:?}, Vulkan {:?}, driver version {:#x}, profile Vulkan {:?} {:?}",
         version(api),
-        properties.driver_version
+        properties.driver_version,
+        version(native.profile().api_version),
+        native.profile()
     );
-    assert_eq!(
-        used,
-        (
-            adapter.name.clone(),
-            adapter.driver.clone(),
-            adapter.driver_info.clone()
-        )
-    );
+    assert_eq!(used.0, adapter.name);
+    if !used.1.is_empty() {
+        assert_eq!(
+            (used.1, used.2),
+            (adapter.driver.clone(), adapter.driver_info.clone())
+        );
+    }
 }
 
 /// The order the interface gives one device's replies: a submission's completion replies
@@ -209,9 +211,33 @@ fn rewrite(frame: &Frame, shaders: &[(&str, BakedVulkanShader)]) -> Frame {
 }
 
 fn parity(case: &fixtures::Case, drop_draw: bool, validation: bool) -> usize {
-    let mut vk = VulkanDevice::open(case.capabilities, validation, true)
-        .expect("open the Vulkan executor, with the Khronos layer when asked for");
-    let mut wgpu = oracle(case.capabilities);
+    let open = |caps| VulkanDevice::open(caps, validation, true);
+    let mut vk = match open(case.capabilities) {
+        Ok(device) => device,
+        Err(e)
+            if case.direct.is_some()
+                && e.contains("ungranted Vulkan capabilities IndirectFirstInstance") =>
+        {
+            eprintln!("{}: {e}", case.name);
+            open(Capabilities::BASE_INSTANCE).unwrap()
+        }
+        Err(e) => panic!("{}: open the Vulkan executor: {e}", case.name),
+    };
+    let mut wgpu = match pollster::block_on(WgpuDevice::new_native_comparison(case.capabilities)) {
+        Ok(device) => device,
+        Err(e)
+            if case.direct.is_some()
+                && e.contains("unavailable capability IndirectFirstInstance") =>
+        {
+            assert!(!vk.profile().indirect_first_instance, "{e}");
+            eprintln!(
+                "{}: reference refused IndirectFirstInstance; comparing both direct draws",
+                case.name
+            );
+            oracle(Capabilities::BASE_INSTANCE)
+        }
+        Err(e) => panic!("{}: open the reference executor: {e}", case.name),
+    };
     same_adapter(&vk, &wgpu);
     let shaders = baked();
     let mut keys = Vec::new();
@@ -246,16 +272,61 @@ fn parity(case: &fixtures::Case, drop_draw: bool, validation: bool) -> usize {
             );
         }
         let id = SubmissionId(i as u64 + 1);
-        let expected = replay(&mut wgpu, id, &f);
-        if std::env::var_os("EXACT_VULKAN_CASE").is_some() {
-            eprintln!("{}: frame {} accepted by reference", case.name, i + 1);
-        }
-        let mut changed = f;
+        let mut changed = f.clone();
         if drop_draw {
             let n = changed.commands.len();
             changed.commands.retain(|c| !matches!(c, Command::Draw(..)));
             assert_eq!(n, changed.commands.len() + 1, "quad fixture draw");
         }
+        if let Some(direct) = &case.direct {
+            let p = vk.profile();
+            let reason = if !p.indirect_first_instance {
+                Some("ungranted IndirectFirstInstance")
+            } else if matches!(direct, Command::DrawIndexed(..))
+                && !(p.maintenance5 && p.robustness2)
+            {
+                Some("requires sized robust index fetch")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                let index = changed
+                    .commands
+                    .iter()
+                    .position(|c| {
+                        matches!(
+                            c,
+                            Command::DrawIndirect(..) | Command::DrawIndexedIndirect(..)
+                        )
+                    })
+                    .unwrap();
+                let made = vk.cx.trace.borrow().created;
+                vk.submit(id, &changed);
+                let replies = std::mem::take(&mut vk.replies);
+                assert!(
+                    matches!(&replies[..], [Reply { submission, body: ReplyBody::Refused(r), .. }]
+                    if *submission == id && r.command_index as usize == index && r.reason.contains(reason)),
+                    "{} expected {reason}: {replies:?}",
+                    case.name
+                );
+                assert_eq!(vk.cx.trace.borrow().created, made);
+                eprintln!(
+                    "{}: refused command {index} ({reason}); comparing its direct draw",
+                    case.name
+                );
+                changed.commands[index] = direct.clone();
+            }
+        }
+        let expected_frame = if case.direct.is_some()
+            && !wgpu
+                .capabilities()
+                .contains(Capabilities::INDIRECT_FIRST_INSTANCE)
+        {
+            &changed
+        } else {
+            &f
+        };
+        let expected = replay(&mut wgpu, id, expected_frame);
         let actual = replay(&mut vk, id, &changed);
         bytes += pixels(case.name, &actual, &expected);
     }
@@ -437,7 +508,6 @@ fn seeded_object_per_pass_is_refused_by_the_frame_law() {
 fn steady_frames(seed: crate::trace::Seed) {
     use exact_gpu_ring_fixture::case;
     let mut d = native(Capabilities::default());
-    d.cx.trace.borrow_mut().seed = seed;
     let shaders = baked();
     let setup = rewrite(&case(1, 15, 0), &shaders);
     let key = setup
@@ -457,6 +527,18 @@ fn steady_frames(seed: crate::trace::Seed) {
     )
     .unwrap();
     replay(&mut d, SubmissionId(1), &setup);
+    let legacy = d.profile().rendering == Path::Legacy;
+    assert_eq!(d.counters().render_passes, u64::from(legacy));
+    d.reset_counters();
+    replay(&mut d, SubmissionId(2), &case(1, 16, 1));
+    let warm = d.counters();
+    assert_eq!(warm.framebuffers, u64::from(legacy));
+    assert!(warm.render_passes <= u64::from(legacy));
+    eprintln!(
+        "render warmup: {} new render passes, {} framebuffers",
+        warm.render_passes, warm.framebuffers
+    );
+    d.cx.trace.borrow_mut().seed = seed;
     for draws in [4, 32] {
         let mut frame = case(1, 16, draws);
         let pipeline = frame
@@ -480,11 +562,12 @@ fn steady_frames(seed: crate::trace::Seed) {
         d.reset_counters();
         let made = d.cx.trace.borrow().created;
         let start = Instant::now();
-        replay(&mut d, SubmissionId(2), &frame);
+        replay(&mut d, SubmissionId(2 + u64::from(draws)), &frame);
         let c = d.counters();
         // Each frame's one command buffer is the only thing allocated.
         let made = d.cx.trace.borrow().created - made - c.command_buffers;
         assert_eq!(made, 0, "a steady frame makes no Vulkan object");
+        assert_eq!((c.render_passes, c.framebuffers), (0, 0));
         eprintln!("{draws} draws: {c:?}, wall={:?}", start.elapsed());
         assert_eq!(
             (
@@ -518,7 +601,118 @@ fn steady_frames(seed: crate::trace::Seed) {
     assert!(diagnostics.is_empty(), "{}", diagnostics.join("\n"));
 }
 
+#[path = "device_frames.rs"]
+mod device_frames;
 #[path = "generated.rs"]
 mod generated;
 #[path = "generated_frames.rs"]
 mod generated_frames;
+#[path = "model_tests.rs"]
+mod model_tests;
+#[path = "probe.rs"]
+mod probe;
+#[path = "repair_tests.rs"]
+mod repair_tests;
+
+#[test]
+fn restricted_draws_are_refused_before_recording() {
+    let mut d = native(Capabilities::default());
+    let p = d.profile();
+    if p.vertex_binding != Path::Legacy && p.independent_blend {
+        return;
+    }
+    if p.indirect_first_instance {
+        d = native(Capabilities::BASE_INSTANCE | Capabilities::INDIRECT_FIRST_INSTANCE);
+    }
+    let shaders = baked();
+    let mut frame = rewrite(&fixtures::cases()[0].frames[0], &shaders);
+    let keys: Vec<_> = frame
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::CreateBakedShaderModule(_, key, _) => Some(*key),
+            _ => None,
+        })
+        .collect();
+    d.register(
+        shaders
+            .into_iter()
+            .filter(|(_, shader)| keys.contains(&shader.reflection.key))
+            .map(|(_, shader)| shader)
+            .collect(),
+    )
+    .unwrap();
+    let assert_refused = |d: &mut VulkanDevice, frame: &Frame, index: usize, name: &str| {
+        let made = d.cx.trace.borrow().created;
+        d.submit(SubmissionId(1), frame);
+        let replies = std::mem::take(&mut d.replies);
+        assert!(
+            matches!(&replies[..], [Reply { body: ReplyBody::Refused(r), .. }]
+            if r.command_index as usize == index && r.reason.contains(name)),
+            "{replies:?}"
+        );
+        assert_eq!(d.cx.trace.borrow().created, made);
+        assert_eq!(d.serial, 0);
+        eprintln!("command {index}: {name}");
+    };
+    if !p.independent_blend {
+        let index = frame
+            .commands
+            .iter()
+            .position(|c| matches!(c, Command::CreateRenderPipeline(..)))
+            .unwrap();
+        let mut mixed = frame.clone();
+        mixed.commands.truncate(index + 1);
+        let Command::CreateRenderPipeline(_, desc) = &mut mixed.commands[index] else {
+            unreachable!()
+        };
+        let mut second = desc.targets[0].clone();
+        second.write_mask ^= 1;
+        desc.targets.push(second);
+        assert_refused(&mut d, &mixed, index, "independent blending unavailable");
+    }
+    if p.vertex_binding == Path::Legacy && p.indirect_first_instance {
+        let case = fixtures::cases()
+            .into_iter()
+            .find(|c| matches!(c.direct, Some(Command::Draw(..))))
+            .unwrap();
+        frame = rewrite(&case.frames[0], &baked());
+        assert!(d.check(&frame).is_ok());
+        let vertex = frame
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                Command::SetVertexBuffer(_, h, ..) => Some(*h),
+                _ => None,
+            })
+            .unwrap();
+        let desc = frame
+            .commands
+            .iter_mut()
+            .find_map(|c| match c {
+                Command::CreateBuffer(h, desc) if *h == vertex => Some(desc),
+                _ => None,
+            })
+            .unwrap();
+        desc.size += 4;
+        let index = frame
+            .commands
+            .iter()
+            .position(|c| matches!(c, Command::DrawIndirect(..)))
+            .unwrap();
+        assert_refused(
+            &mut d,
+            &frame,
+            index,
+            "GPU-selected vertices need the whole buffer",
+        );
+        frame.commands[index] = case.direct.unwrap();
+        let replies = replay(&mut d, SubmissionId(2), &frame);
+        assert!(
+            replies
+                .iter()
+                .any(|r| matches!(r.body, ReplyBody::Readback { .. }))
+        );
+    }
+    assert_clean(d, "restricted draws");
+}

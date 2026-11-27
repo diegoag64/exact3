@@ -13,7 +13,7 @@ pub(super) enum Seed {
     None,
     /// Drops every image layout transition after initialization.
     Transition,
-    /// Drops image barriers that keep their layout.
+    /// Drops visibility between a transfer clear and a later upload in the same layout.
     ImageVisibility,
     /// Drops buffer barriers whose destination is a shader read.
     BufferVisibility,
@@ -31,6 +31,8 @@ pub(super) enum Seed {
     IgnoreHold,
     /// Keeps one idle staging chunk per size in use instead of three.
     OneIdleChunk,
+    /// Gives two views of one texture one identity, as a driver may give them one handle.
+    AliasedViews,
 }
 
 /// How many observations (completion reads and timed waits) each submission reads as
@@ -210,6 +212,70 @@ impl Trace {
         true
     }
 
+    /// Seeds and records a first-generation call's barriers, as lowered, by the same rules as
+    /// a second-generation call's.
+    pub fn lowered(
+        &mut self,
+        src: vk::Flags,
+        dst: vk::Flags,
+        buffers: &mut Vec<vk::BufferMemoryBarrier<'static>>,
+        images: &mut Vec<vk::ImageMemoryBarrier<'static>>,
+    ) {
+        let stage = |s: vk::Flags| Stage::from_raw(u64::from(s));
+        let access = |a: vk::AccessFlags| Access::from_raw(u64::from(a.as_raw()));
+        let b2: Vec<_> = buffers
+            .iter()
+            .map(|b| {
+                vk::BufferMemoryBarrier2::default()
+                    .src_stage_mask(stage(src))
+                    .dst_stage_mask(stage(dst))
+                    .src_access_mask(access(b.src_access_mask))
+                    .dst_access_mask(access(b.dst_access_mask))
+            })
+            .collect();
+        let i2: Vec<_> = images
+            .iter()
+            .map(|b| {
+                vk::ImageMemoryBarrier2::default()
+                    .src_stage_mask(stage(src))
+                    .dst_stage_mask(stage(dst))
+                    .src_access_mask(access(b.src_access_mask))
+                    .dst_access_mask(access(b.dst_access_mask))
+                    .old_layout(b.old_layout)
+                    .new_layout(b.new_layout)
+            })
+            .collect();
+        let (kept_buffers, kept_images) = self.barriers(&b2, &i2);
+        let keep = |all: &[vk::BufferMemoryBarrier2<'_>], b: &vk::BufferMemoryBarrier2<'_>| {
+            all.iter().any(|k| {
+                k.src_access_mask == b.src_access_mask && k.dst_access_mask == b.dst_access_mask
+            })
+        };
+        let mut i = 0;
+        buffers.retain(|_| {
+            i += 1;
+            keep(&kept_buffers, &b2[i - 1])
+        });
+        let mut i = 0;
+        images.retain(|_| {
+            i += 1;
+            let b = &i2[i - 1];
+            kept_images.iter().any(|k| {
+                (
+                    k.old_layout,
+                    k.new_layout,
+                    k.src_access_mask,
+                    k.dst_access_mask,
+                ) == (
+                    b.old_layout,
+                    b.new_layout,
+                    b.src_access_mask,
+                    b.dst_access_mask,
+                )
+            })
+        });
+    }
+
     pub fn barriers<'a>(
         &mut self,
         buffers: &[vk::BufferMemoryBarrier2<'a>],
@@ -234,7 +300,11 @@ impl Trace {
                 Seed::Transition => {
                     b.old_layout == b.new_layout || b.old_layout == Layout::UNDEFINED
                 }
-                Seed::ImageVisibility => b.old_layout != b.new_layout,
+                Seed::ImageVisibility => {
+                    b.old_layout != b.new_layout
+                        || !b.src_access_mask.contains(Access::TRANSFER_WRITE)
+                        || !b.dst_access_mask.contains(Access::TRANSFER_WRITE)
+                }
                 _ => true,
             })
             .copied()

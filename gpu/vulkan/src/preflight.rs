@@ -12,10 +12,30 @@ use exact_gpu_manifest::vertex_layouts_digest;
 /// Metal preflight apply; a device's own alignment can only make it stricter.
 pub(super) const BINDING_ALIGNMENT: u64 = 256;
 
-pub(super) type Formats = BTreeMap<(vk::Format, vk::ImageUsageFlags), vk::ImageFormatProperties>;
+/// Each format's image limits for every usage the executor asks for, and the features of every
+/// texture and vertex format, read once at device creation so the preflight makes no Vulkan
+/// call.
+#[derive(Default)]
+pub(super) struct Formats {
+    images: BTreeMap<(vk::Format, vk::ImageUsageFlags), vk::ImageFormatProperties>,
+    features: BTreeMap<vk::Format, vk::FormatProperties>,
+}
 
-/// Reads each format's image limits for every usage the executor asks for, once, so the
-/// preflight makes no Vulkan call.
+impl Formats {
+    fn optimal(&self, format: vk::Format) -> vk::FormatFeatureFlags {
+        self.features[&format].optimal_tiling_features
+    }
+}
+
+const VERTEX_FORMATS: [VertexFormat; 6] = [
+    VertexFormat::Float32,
+    VertexFormat::Float32x2,
+    VertexFormat::Float32x3,
+    VertexFormat::Float32x4,
+    VertexFormat::Uint32,
+    VertexFormat::Unorm8x4,
+];
+
 pub(super) fn formats(cx: &ffi::Context) -> Formats {
     use vk::{FormatFeatureFlags as F, ImageUsageFlags as U};
     let usages = [
@@ -24,7 +44,10 @@ pub(super) fn formats(cx: &ffi::Context) -> Formats {
         (U::COLOR_ATTACHMENT, F::COLOR_ATTACHMENT),
         (U::DEPTH_STENCIL_ATTACHMENT, F::DEPTH_STENCIL_ATTACHMENT),
     ];
-    let mut formats = Formats::new();
+    let mut formats = Formats::default();
+    for format in VERTEX_FORMATS.map(cv::vertex) {
+        formats.features.insert(format, cx.format_features(format));
+    }
     for format in [
         Format::Rgba8Unorm,
         Format::Rgba8UnormSrgb,
@@ -36,7 +59,9 @@ pub(super) fn formats(cx: &ffi::Context) -> Formats {
     ] {
         let format = cv::format(format);
         // Only combinations the format's features allow are queried; others are unsupported.
-        let features = cx.format_features(format);
+        let properties = cx.format_features(format);
+        formats.features.insert(format, properties);
+        let features = properties.optimal_tiling_features;
         for subset in 0..1u32 << usages.len() {
             let chosen = (0..usages.len()).filter(|i| subset >> i & 1 == 1);
             let (usage, needs) = chosen.fold((U::TRANSFER_DST, F::TRANSFER_DST), |(u, f), i| {
@@ -45,7 +70,7 @@ pub(super) fn formats(cx: &ffi::Context) -> Formats {
             if features.contains(needs)
                 && let Ok(limits) = cx.image_limits(format, usage)
             {
-                formats.insert((format, usage), limits);
+                formats.images.insert((format, usage), limits);
             }
         }
     }
@@ -57,8 +82,16 @@ struct Pass {
     size: (u32, u32),
     samples: Option<SampleCount>,
     pipeline: Option<u32>,
-    vertices: BTreeMap<u32, u64>,
+    vertices: BTreeMap<u32, Bound>,
     index: Option<(IndexFormat, u64)>,
+}
+
+/// A vertex slice: its size and offset, and whether it is its whole buffer.
+#[derive(Clone, Copy)]
+struct Bound {
+    size: u64,
+    offset: u64,
+    whole: bool,
 }
 
 pub(super) struct Preflight<'a> {
@@ -69,7 +102,9 @@ pub(super) struct Preflight<'a> {
     frame: &'a Frame,
     caps: Capabilities,
     modules: BTreeMap<u32, ShaderKey>,
-    samplers: BTreeMap<u32, bool>,
+    buffer_sizes: BTreeMap<u32, u64>,
+    /// This frame's samplers: comparison, and linear filtering at any level.
+    samplers: BTreeMap<u32, (bool, bool)>,
     minimums: BTreeMap<u32, Minimums>,
     pass: Pass,
 }
@@ -174,6 +209,15 @@ pub(super) fn minimums(entries: &[&ShaderEntryReflection]) -> Minimums {
     minimums
 }
 
+/// The alignment of a vertex attribute's address: its component size.
+fn vertex_alignment(format: VertexFormat) -> u64 {
+    if format == VertexFormat::Unorm8x4 {
+        1
+    } else {
+        4
+    }
+}
+
 pub(super) fn vertex_width(format: VertexFormat) -> u64 {
     match format {
         VertexFormat::Float32 | VertexFormat::Uint32 | VertexFormat::Unorm8x4 => 4,
@@ -195,6 +239,7 @@ impl<'a> Preflight<'a> {
             modules: BTreeMap::new(),
             samplers: BTreeMap::new(),
             minimums: BTreeMap::new(),
+            buffer_sizes: BTreeMap::new(),
             pass: Pass::default(),
         }
     }
@@ -214,10 +259,23 @@ impl<'a> Preflight<'a> {
         }
     }
 
-    fn compare_sampler(&self, index: u32) -> bool {
-        self.samplers.get(&index).copied().unwrap_or_else(
-            || matches!(self.live(Kind::Sampler, index), Some(Object::Sampler(s)) if s.compare),
-        )
+    /// The sampler's comparison and linear filtering.
+    fn sampler(&self, index: u32) -> (bool, bool) {
+        self.samplers.get(&index).copied().unwrap_or_else(|| {
+            match self.live(Kind::Sampler, index) {
+                Some(Object::Sampler(s)) => (s.compare, s.linear),
+                _ => (false, false),
+            }
+        })
+    }
+
+    fn buffer_size(&self, index: u32) -> Option<u64> {
+        self.buffer_sizes.get(&index).copied().or_else(|| {
+            match self.live.get(&(Kind::Buffer as u32, index)) {
+                Some(Object::Buffer(b)) => Some(b.size),
+                _ => None,
+            }
+        })
     }
 
     fn pipeline_minimums(&self, index: u32) -> Option<&Minimums> {
@@ -252,16 +310,19 @@ impl<'a> Preflight<'a> {
                 }
                 self.modules.insert(h.index, *key);
             }
-            CreateBuffer(_, d) => {
-                d.size
+            CreateBuffer(h, d) => {
+                let size = d
+                    .size
                     .checked_next_multiple_of(4)
                     .filter(|&s| s <= self.cx.max_buffer_size)
                     .ok_or("Vulkan buffer limit; fix: reduce buffer size")?;
+                self.buffer_sizes.insert(h.index, size);
             }
             CreateTexture(_, d) => self.texture(d, 1)?,
             CreateMipTexture(_, d, levels) => self.texture(d, *levels)?,
             CreateSampler(h, d) => {
-                self.samplers.insert(h.index, d.compare.is_some());
+                let linear = [d.min, d.mag, d.mipmap].contains(&Filter::Linear);
+                self.samplers.insert(h.index, (d.compare.is_some(), linear));
             }
             CreateBindGroup(_, layout, entries) => {
                 let layout = view.bindings(layout)?;
@@ -285,9 +346,7 @@ impl<'a> Preflight<'a> {
                             }
                         }
                         BindingResource::Sampler(s) => {
-                            if self.compare_sampler(s.index)
-                                != (kind == BindingKind::ComparisonSampler)
-                            {
+                            if self.sampler(s.index).0 != (kind == BindingKind::ComparisonSampler) {
                                 return Err("Vulkan sampler kind mismatch; fix: match sampler comparison to the layout".into());
                             }
                         }
@@ -335,14 +394,20 @@ impl<'a> Preflight<'a> {
                     "Vulkan bind group slot limit; fix: use a slot inside the device limit".into(),
                 );
             }
-            SetVertexBuffer(slot, _, _, size) => {
+            SetVertexBuffer(slot, h, offset, size) => {
                 if *slot >= limits.max_vertex_input_bindings {
                     return Err(
                         "Vulkan vertex buffer slot limit; fix: use a slot inside the device limit"
                             .into(),
                     );
                 }
-                self.pass.vertices.insert(*slot, *size);
+                let whole = *offset == 0 && self.buffer_size(h.index) == Some(*size);
+                let bound = Bound {
+                    size: *size,
+                    offset: *offset,
+                    whole,
+                };
+                self.pass.vertices.insert(*slot, bound);
             }
             SetIndexBuffer(_, format, _, size) => self.pass.index = Some((*format, *size)),
             SetScissor(s) => {
@@ -390,7 +455,8 @@ impl<'a> Preflight<'a> {
 
     fn texture(&self, d: &TextureDesc, levels: u32) -> Result<(), String> {
         let usage = cv::texture_usage(d);
-        let limits = self.formats.get(&(cv::format(d.format), usage)).ok_or(
+        let format = cv::format(d.format);
+        let limits = self.formats.images.get(&(format, usage)).ok_or(
             "Vulkan image format and usage unsupported; fix: choose another format or usage",
         )?;
         if d.size.width > limits.max_extent.width
@@ -404,8 +470,91 @@ impl<'a> Preflight<'a> {
                     .into(),
             );
         }
+        // Texel bytes over every level, layer and sample, before any allocation padding.
+        let layers = u64::from(d.layers.max(1)) * u64::from(cv::samples(d.samples).as_raw());
+        let bytes = (0..levels.min(32)).try_fold(0u64, |sum, level| {
+            let (w, h) = (
+                (d.size.width >> level).max(1),
+                (d.size.height >> level).max(1),
+            );
+            u64::from(w)
+                .checked_mul(u64::from(h) * u64::from(d.format.bytes_per_pixel()) * layers)
+                .and_then(|n| n.checked_add(sum))
+        });
+        if bytes.is_none_or(|n| n > limits.max_resource_size) {
+            return Err(format!(
+                "Vulkan image exceeds maxResourceSize ({} bytes); fix: lower dimensions, layers, mips or samples",
+                limits.max_resource_size
+            ));
+        }
+        if d.usage.contains(TextureUsage::RENDER_ATTACHMENT)
+            && !self
+                .framebuffer_samples(format)
+                .contains(cv::samples(d.samples))
+        {
+            return Err("Vulkan framebuffer sample count unsupported for this attachment; fix: use a sample count in the device's framebuffer limits".into());
+        }
         if d.samples != SampleCount::One && !d.usage.contains(TextureUsage::RENDER_ATTACHMENT) {
             return Err("multisampled image needs attachment usage; fix: use one sample or declare RENDER_ATTACHMENT".into());
+        }
+        Ok(())
+    }
+
+    fn framebuffer_samples(&self, format: vk::Format) -> vk::SampleCountFlags {
+        let limits = &self.cx.properties.limits;
+        if format == vk::Format::D32_SFLOAT {
+            limits.framebuffer_depth_sample_counts
+        } else {
+            limits.framebuffer_color_sample_counts
+        }
+    }
+
+    /// Refuses a target, depth or vertex format without the feature its role needs, and a
+    /// sample count outside the framebuffer limits, before any render pass or pipeline exists.
+    fn pipeline_formats(&self, desc: &PipelineDesc) -> Result<(), String> {
+        use vk::FormatFeatureFlags as F;
+        let samples = cv::samples(desc.samples);
+        let targets = desc.targets.iter().map(|t| {
+            let needs = if t.blend.is_some() {
+                F::COLOR_ATTACHMENT | F::COLOR_ATTACHMENT_BLEND
+            } else {
+                F::COLOR_ATTACHMENT
+            };
+            (t.format, needs)
+        });
+        let depth = desc
+            .depth
+            .iter()
+            .map(|d| (d.format, F::DEPTH_STENCIL_ATTACHMENT));
+        for (format, needs) in targets.chain(depth) {
+            let native = cv::format(format);
+            if !self.formats.optimal(native).contains(needs) {
+                return Err(format!(
+                    "Vulkan format {format:?} lacks {needs:?}; fix: choose another target format or drop blending"
+                ));
+            }
+            if !self.framebuffer_samples(native).contains(samples) {
+                return Err("Vulkan framebuffer sample count unsupported for this pipeline; fix: use a sample count in the device's framebuffer limits".into());
+            }
+        }
+        for vertex in &desc.vertices {
+            for a in &vertex.attributes {
+                let align = vertex_alignment(a.format);
+                if !self.formats.features[&cv::vertex(a.format)]
+                    .buffer_features
+                    .contains(F::VERTEX_BUFFER)
+                {
+                    return Err(format!(
+                        "Vulkan vertex format {:?} unsupported; fix: choose another attribute format",
+                        a.format
+                    ));
+                }
+                if a.offset % align != 0 || vertex.stride % align != 0 {
+                    return Err(format!(
+                        "Vulkan vertex attribute address unaligned; fix: align offset and stride to {align} bytes"
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -416,6 +565,7 @@ impl<'a> Preflight<'a> {
         view: &ValidationView<'_, '_>,
     ) -> Result<Minimums, String> {
         let limits = self.cx.properties.limits;
+        self.pipeline_formats(desc)?;
         let shader = self
             .shader(desc.shader.index)
             .ok_or("unknown Vulkan shader module; fix: create it from a registered shader")?;
@@ -434,7 +584,7 @@ impl<'a> Preflight<'a> {
         {
             return Err("Vulkan pipeline attachment or vertex binding count exceeded".into());
         }
-        if !self.cx.independent_blend
+        if !self.cx.profile.independent_blend
             && desc
                 .targets
                 .windows(2)
@@ -444,6 +594,7 @@ impl<'a> Preflight<'a> {
         }
         let groups = view.layout(&desc.layout)?;
         let mut entries = Vec::new();
+        let mut stages = Vec::new();
         for (stage, range) in [
             (Stages::Vertex, Some(desc.vertex_entry)),
             (Stages::Fragment, desc.fragment_entry),
@@ -453,15 +604,15 @@ impl<'a> Preflight<'a> {
             if name.contains(&0) {
                 return Err("Vulkan entry contains a null byte".into());
             }
-            let entry = shader
-                .artifact
-                .reflection
-                .entries
+            let reflected = &shader.artifact.reflection.entries;
+            let position = reflected
                 .iter()
-                .find(|e| e.stage == stage && e.name.as_bytes() == name)
+                .position(|e| e.stage == stage && e.name.as_bytes() == name)
                 .ok_or(
                     "Vulkan shader entry mismatch; fix: name a baked entry of the correct stage",
                 )?;
+            let entry = &reflected[position];
+            stages.push(&shader.artifact.interfaces[position]);
             for b in &entry.bindings {
                 let found = match groups.get(b.group as usize) {
                     Some(g) => view.bindings(g)?.iter().find(|e| e.binding == b.binding),
@@ -476,6 +627,13 @@ impl<'a> Preflight<'a> {
             }
             entries.push(entry);
         }
+        let l = &self.cx.properties.limits;
+        let bounds = [
+            l.max_vertex_output_components,
+            l.max_fragment_input_components,
+            l.max_fragment_output_attachments,
+        ];
+        stages[0].pair(stages.get(1).copied(), bounds, desc.targets.len())?;
         let mut locations = std::collections::BTreeSet::new();
         for vertex in &desc.vertices {
             if vertex.stride > u64::from(limits.max_vertex_input_binding_stride) {
@@ -523,18 +681,50 @@ impl<'a> Preflight<'a> {
                 );
             }
         }
+        self.sampling(pipeline, view)?;
+        for (slot, vertex) in pipeline.vertices.iter().enumerate() {
+            let bound = self.pass.vertices.get(&(slot as u32));
+            for a in &vertex.attributes {
+                if bound.is_some_and(|b| b.offset % vertex_alignment(a.format) != 0) {
+                    return Err("Vulkan vertex buffer offset unaligned for its attribute; fix: align the offset to the component size".into());
+                }
+            }
+        }
+        // Only a sized binding with robustBufferAccess2 keeps a GPU-selected fetch inside a
+        // partial slice: robustBufferAccess may return any bytes of the buffer.
+        let strict = self.cx.profile.vertex_binding != Path::Legacy && self.cx.profile.robustness2;
+        let check_vertex_slices = |indirect: bool| {
+            pipeline.vertices.iter().enumerate().try_for_each(|(slot, vertex)| {
+                if (indirect || vertex.step == VertexStep::Vertex)
+                    && !vertex.attributes.is_empty()
+                    && !strict
+                    && !self.pass.vertices[&(slot as u32)].whole
+                {
+                    return Err("Vulkan GPU-selected vertices need the whole buffer bound without a sized binding and robustBufferAccess2; fix: bind the whole buffer or use direct spans".into());
+                }
+                Ok(())
+            })
+        };
         let (span, instances, indexed) = match c {
             Draw(s, i) => (s, i, false),
             DrawIndexed(s, _, i) => (s, i, true),
-            DrawIndexedIndirect(..) if !self.cx.robust_indices => {
-                return Err("Vulkan indexed indirect requires sized robust index fetch; fix: use DrawIndexed".into());
+            DrawIndexedIndirect(..)
+                if !(self.cx.profile.maintenance5 && self.cx.profile.robustness2) =>
+            {
+                return Err("Vulkan indexed indirect requires sized robust index fetch (maintenance5 and robustness2); fix: use DrawIndexed".into());
             }
-            _ => return Ok(()),
+            DrawIndexedIndirect(..) => {
+                self.index_values()?;
+                return check_vertex_slices(true);
+            }
+            DrawIndirect(..) => return check_vertex_slices(true),
+            _ => unreachable!("draw commands only"),
         };
         if instances.start != 0 && !self.caps.contains(Capabilities::BASE_INSTANCE) {
             return Err("ungranted BaseInstance; fix: use first instance zero".into());
         }
         if indexed {
+            self.index_values()?;
             let (format, size) = self.pass.index.ok_or("validated index buffer")?;
             let width = match format {
                 IndexFormat::Uint16 => 2,
@@ -547,13 +737,20 @@ impl<'a> Preflight<'a> {
             }
         }
         if span.start < span.end && instances.start < instances.end {
+            if indexed {
+                check_vertex_slices(false)?;
+            }
             for (slot, vertex) in pipeline.vertices.iter().enumerate() {
                 let end = match vertex.step {
                     VertexStep::Instance => instances.end,
                     VertexStep::Vertex if indexed => continue,
                     VertexStep::Vertex => span.end,
                 };
-                let size = self.pass.vertices.get(&(slot as u32)).copied().unwrap_or(0);
+                let size = self
+                    .pass
+                    .vertices
+                    .get(&(slot as u32))
+                    .map_or(0, |bound| bound.size);
                 for attr in &vertex.attributes {
                     let used = u64::from(end - 1)
                         .checked_mul(vertex.stride)
@@ -568,6 +765,60 @@ impl<'a> Preflight<'a> {
             }
         }
         Ok(())
+    }
+}
+
+impl Preflight<'_> {
+    /// Without `fullDrawIndexUint32` a 32-bit index above 2^24 - 1 is out of range, and the
+    /// values are GPU data no preflight reads.
+    fn index_values(&self) -> Result<(), String> {
+        if self
+            .pass
+            .index
+            .is_some_and(|(f, _)| f == IndexFormat::Uint32)
+            && !self.cx.profile.full_draw_index
+        {
+            return Err(
+                "Vulkan 32-bit index values need fullDrawIndexUint32; fix: use Uint16 indices"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Refuses a draw that can sample a format without linear filtering through a linear
+    /// sampler; the pairing is the shader's, so every pair the bound groups allow is checked.
+    fn sampling(
+        &self,
+        pipeline: &PipelineDesc,
+        view: &ValidationView<'_, '_>,
+    ) -> Result<(), String> {
+        let groups = view.layout(&pipeline.layout)?.len() as u32;
+        let (mut linear, mut unfiltered) = (false, None);
+        for slot in 0..groups {
+            for b in view.group(slot)? {
+                match b.resource {
+                    BindingResource::Sampler(s) => linear |= self.sampler(s.index).1,
+                    BindingResource::Texture(v) => {
+                        let format = view.attachment(&v)?.format;
+                        if !self
+                            .formats
+                            .optimal(cv::format(format))
+                            .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
+                        {
+                            unfiltered = Some(format);
+                        }
+                    }
+                    BindingResource::Buffer(..) => {}
+                }
+            }
+        }
+        match unfiltered {
+            Some(format) if linear => Err(format!(
+                "Vulkan linear filtering of {format:?} unavailable; fix: use a nearest sampler with this texture"
+            )),
+            _ => Ok(()),
+        }
     }
 }
 

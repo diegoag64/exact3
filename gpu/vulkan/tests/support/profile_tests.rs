@@ -1,0 +1,208 @@
+use crate::{Capabilities, VulkanDevice, profile::Path};
+use ash::vk;
+use std::ffi::CStr;
+
+pub(crate) const VULKAN_11_API: u32 = vk::make_api_version(0, 1, 1, 128);
+
+pub(crate) fn restriction() -> Option<String> {
+    std::env::var("EXACT_VULKAN_PROFILE").ok()
+}
+
+pub(crate) fn api(reported: u32) -> u32 {
+    if let Some(m) = crate::model::selected() {
+        return reported.min(m.api());
+    }
+    match restriction().as_deref() {
+        Some("vulkan11") => reported.min(VULKAN_11_API),
+        Some("extensions11") => reported.min(vk::API_VERSION_1_1),
+        _ => reported,
+    }
+}
+
+pub(crate) fn extension(name: &CStr) -> bool {
+    use ash::khr;
+    if let Some(m) = crate::model::selected() {
+        return m.extension(name);
+    }
+    restriction().as_deref() != Some("vulkan11")
+        || [
+            khr::create_renderpass2::NAME,
+            khr::maintenance1::NAME,
+            khr::swapchain::NAME,
+        ]
+        .contains(&name)
+}
+
+pub(crate) fn restrict(profile: &mut crate::Profile) {
+    match restriction().as_deref() {
+        None | Some("full" | "vulkan11" | "extensions11") => {}
+        Some("adreno620" | "minimum11" | "render_pass1" | "narrow_formats") => {}
+        Some("rendering") => profile.rendering = Path::Legacy,
+        Some("render_pass2") => profile.render_pass2 = Path::Legacy,
+        Some("barriers") => profile.barriers = Path::Legacy,
+        Some("copies") => profile.copies = Path::Legacy,
+        Some("timeline") => profile.completion = Path::Legacy,
+        Some("vertices") => profile.vertex_binding = Path::Legacy,
+        Some("maintenance5") => profile.maintenance5 = false,
+        Some("robustness2") => profile.robustness2 = false,
+        Some("independent_blend") => profile.independent_blend = false,
+        Some("indirect_first_instance") => profile.indirect_first_instance = false,
+        Some("sample_count_two") => profile.sample_count_two = false,
+        Some(profile) => panic!("unknown Vulkan test profile {profile:?}"),
+    }
+}
+
+#[test]
+#[ignore = "requires the qualification Vulkan driver"]
+fn profile_matches_requested_device_and_removals() {
+    use Path::{Core, Extension, Legacy};
+    let Some(restriction) = restriction() else {
+        return;
+    };
+    let d = VulkanDevice::new(Capabilities::default()).unwrap();
+    let p = d.profile();
+    let api = p.api_version;
+    if let Some(model) =
+        crate::model::selected().filter(|m| *m != crate::model::Model::NarrowFormats)
+    {
+        assert_eq!(api, model.api());
+        assert_eq!(
+            (p.rendering, p.barriers, p.copies),
+            (Legacy, Legacy, Legacy)
+        );
+        assert_eq!((p.completion, p.vertex_binding), (Legacy, Legacy));
+        let second = if model == crate::model::Model::Adreno620 {
+            Extension
+        } else {
+            Legacy
+        };
+        assert_eq!(p.render_pass2, second);
+        eprintln!("selected {restriction}: {p:?}");
+        return;
+    }
+    let mut expected = if restriction == "vulkan11" {
+        assert_eq!(api, VULKAN_11_API);
+        crate::Profile {
+            api_version: api,
+            rendering: Legacy,
+            render_pass2: Extension,
+            barriers: Legacy,
+            copies: Legacy,
+            completion: Legacy,
+            vertex_binding: Legacy,
+            maintenance5: false,
+            robustness2: false,
+            ..p
+        }
+    } else {
+        let path = if restriction == "extensions11" {
+            assert_eq!(api, vk::API_VERSION_1_1);
+            Extension
+        } else {
+            assert!(api >= vk::API_VERSION_1_3);
+            Core
+        };
+        crate::Profile {
+            api_version: api,
+            rendering: path,
+            render_pass2: path,
+            barriers: path,
+            copies: path,
+            completion: path,
+            vertex_binding: path,
+            maintenance5: true,
+            robustness2: true,
+            independent_blend: true,
+            indirect_first_instance: true,
+            ..p
+        }
+    };
+    // Keep the expected selection independent of the restriction implementation.
+    match restriction.as_str() {
+        "rendering" => expected.rendering = Legacy,
+        "render_pass2" => expected.render_pass2 = Legacy,
+        "barriers" => expected.barriers = Legacy,
+        "copies" => expected.copies = Legacy,
+        "timeline" => expected.completion = Legacy,
+        "vertices" => expected.vertex_binding = Legacy,
+        "maintenance5" => expected.maintenance5 = false,
+        "robustness2" => expected.robustness2 = false,
+        "independent_blend" => expected.independent_blend = false,
+        "indirect_first_instance" => expected.indirect_first_instance = false,
+        "sample_count_two" => assert!(!p.sample_count_two),
+        _ => {}
+    }
+    assert_eq!(p, expected);
+    eprintln!("selected {restriction}: {p:?}");
+}
+
+#[test]
+fn seeded_missing_robust_buffer_access_refuses_the_adapter() {
+    let result = crate::Profile::select(
+        vk::API_VERSION_1_1,
+        &Default::default(),
+        |_| false,
+        &Default::default(),
+    );
+    assert!(matches!(result, Err(reason) if reason.contains("robustBufferAccess")));
+}
+
+/// Three consecutive serials, across the 32-bit boundary, use three different fences.
+fn check_fence_slots() {
+    for first in [0, 0xffff_fffe, 0xffff_ffff, u64::from(u32::MAX) * 3] {
+        let slots: Vec<_> = (first..first + 3).map(crate::ffi::fence_slot).collect();
+        assert!(
+            slots[0] != slots[1] && slots[1] != slots[2] && slots[0] != slots[2],
+            "fence slots {slots:?} from serial {first:#x} collide"
+        );
+    }
+}
+
+#[test]
+fn fence_slots_come_from_the_whole_serial() {
+    check_fence_slots();
+}
+
+#[test]
+#[should_panic(expected = "collide")]
+fn seeded_fence_slots_from_a_truncated_serial_are_refused() {
+    crate::model::truncate_fence_serials(true);
+    check_fence_slots();
+}
+
+fn adapters() -> Vec<(vk::PhysicalDeviceType, Result<u32, String>)> {
+    vec![
+        (vk::PhysicalDeviceType::CPU, Ok(3)),
+        (
+            vk::PhysicalDeviceType::DISCRETE_GPU,
+            Err("ungranted IndirectFirstInstance".into()),
+        ),
+        (vk::PhysicalDeviceType::INTEGRATED_GPU, Ok(1)),
+    ]
+}
+
+#[test]
+fn a_preferred_adapter_lacking_a_capability_does_not_hide_one_that_has_it() {
+    assert_eq!(crate::ffi::adapter::choose(adapters()), Ok(1));
+    let none = vec![(
+        vk::PhysicalDeviceType::DISCRETE_GPU,
+        Err::<u32, _>("ungranted X".into()),
+    )];
+    assert!(
+        crate::ffi::adapter::choose(none)
+            .unwrap_err()
+            .contains("ungranted X")
+    );
+}
+
+#[test]
+#[should_panic(expected = "ungranted")]
+fn seeded_ranking_before_the_grant_is_refused() {
+    // Ranks every adapter that probed, then grants only the winner.
+    let ranked: Vec<_> = adapters()
+        .into_iter()
+        .map(|(kind, granted)| (kind, Ok(granted)))
+        .collect();
+    let chosen = crate::ffi::adapter::choose(ranked).unwrap();
+    assert_eq!(chosen, Ok(1));
+}

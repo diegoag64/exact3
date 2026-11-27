@@ -30,6 +30,7 @@ impl<'a> Recording<'a> {
         frame: &Frame,
         r: &Resources<'_>,
         belt: &mut Belt,
+        passes: &mut legacy::Passes<'_>,
         count: &mut Counters,
     ) -> Result<(), (u32, ffi::Error)> {
         use Command::*;
@@ -150,7 +151,16 @@ impl<'a> Recording<'a> {
                         .iter()
                         .position(|c| matches!(c, EndRenderPass))
                         .expect("validated closed pass");
-                    render::pass(encoder, &mut self.access, r, desc, &rest[..n], count);
+                    render::pass(
+                        encoder,
+                        &mut self.access,
+                        r,
+                        desc,
+                        &rest[..n],
+                        passes,
+                        count,
+                    )
+                    .map_err(fail)?;
                     i += n + 1;
                 }
                 Present {

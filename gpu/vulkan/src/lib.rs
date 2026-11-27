@@ -6,7 +6,9 @@ mod convert;
 mod encode;
 mod ffi;
 mod hazards;
+mod legacy;
 mod preflight;
+mod profile;
 mod render;
 mod resources;
 mod transfer;
@@ -14,6 +16,7 @@ mod transfer;
 use ash::vk;
 use exact_gpu_device::*;
 use exact_gpu_manifest::vulkan::BakedVulkanShader;
+pub use profile::{Path, Profile};
 use resources::{Object, Objects, Resources, Shader};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -55,6 +58,8 @@ counters!(
     resources,
     views,
     pipelines,
+    render_passes,
+    framebuffers,
     barrier_calls,
     image_barriers,
     buffer_barriers,
@@ -68,6 +73,7 @@ struct Flight {
     serial: u64,
     id: SubmissionId,
     _encoder: ffi::Encoder,
+    _unaccepted_passes: Option<legacy::Cache>,
     transfers: Transfers,
 }
 
@@ -76,14 +82,17 @@ pub struct VulkanDevice {
     cx: Rc<ffi::Context>,
     table: ResourceTable,
     shaders: BTreeMap<ShaderKey, Rc<Shader>>,
+    flight: VecDeque<Flight>,
+    passes: legacy::Cache,
     objects: Objects,
     hazards: hazards::Hazards,
     formats: preflight::Formats,
     replies: Vec<Reply>,
-    flight: VecDeque<Flight>,
     retired: VecDeque<(u64, Object)>,
     belt: Belt,
     serial: u64,
+    /// The last view identity given.
+    view_ids: u64,
     completed: u64,
     validation: bool,
     timeline: bool,
@@ -103,23 +112,7 @@ impl VulkanDevice {
     }
 
     fn open(requested: Capabilities, validation: bool, timeline: bool) -> Result<Self, String> {
-        let cx = ffi::Context::open(validation, timeline)?;
-        let mut supported = Capabilities::BASE_INSTANCE;
-        if cx.indirect_first_instance {
-            supported = supported | Capabilities::INDIRECT_FIRST_INSTANCE;
-        }
-        let limits = cx.properties.limits;
-        if (limits.framebuffer_color_sample_counts & limits.framebuffer_depth_sample_counts)
-            .contains(vk::SampleCountFlags::TYPE_2)
-        {
-            supported = supported | Capabilities::SAMPLE_COUNT_TWO;
-        }
-        if !supported.contains(requested) {
-            return Err(format!(
-                "ungranted Vulkan capabilities {:#x}; fix: lower requirements",
-                requested.0 & !supported.0
-            ));
-        }
+        let cx = ffi::Context::open(validation, timeline, requested)?;
         let adapter = identity(&cx);
         let formats = preflight::formats(&cx);
         Ok(Self {
@@ -128,12 +121,14 @@ impl VulkanDevice {
             table: ResourceTable::new(1, requested).with_adapter(adapter),
             shaders: BTreeMap::new(),
             objects: Objects::new(),
+            passes: Default::default(),
             hazards: Default::default(),
             replies: vec![],
             flight: VecDeque::new(),
             retired: VecDeque::new(),
             belt: Default::default(),
             serial: 0,
+            view_ids: 0,
             completed: 0,
             validation,
             timeline,
@@ -179,14 +174,22 @@ impl VulkanDevice {
             if self.shaders.contains_key(&key) {
                 continue;
             }
-            let module = self
-                .cx
-                .shader(&vk::ShaderModuleCreateInfo::default().code(&artifact.words))
-                .map_err(ffi::failure)?;
-            staged.insert(key, Rc::new(Shader { artifact, module }));
+            let modules = artifact
+                .modules
+                .iter()
+                .map(|words| {
+                    let info = vk::ShaderModuleCreateInfo::default().code(words);
+                    self.cx.shader(&info).map_err(ffi::failure)
+                })
+                .collect::<Result<_, _>>()?;
+            staged.insert(key, Rc::new(Shader { artifact, modules }));
         }
         self.shaders.extend(staged);
         Ok(())
+    }
+
+    pub fn profile(&self) -> Profile {
+        self.cx.profile
     }
 
     pub fn adapter_identity(&self) -> AdapterIdentity {
@@ -312,9 +315,19 @@ impl VulkanDevice {
             .front()
             .is_some_and(|(serial, _)| *serial <= self.completed)
         {
-            self.retired.pop_front();
+            if let Some((_, Object::TextureView(view))) = self.retired.pop_front()
+                && self.cx.profile.rendering == Path::Legacy
+                && view
+                    .texture
+                    .desc
+                    .usage
+                    .contains(TextureUsage::RENDER_ATTACHMENT)
+            {
+                self.passes.retire(view.id);
+            }
             self.counters.retired(1);
         }
+        self.passes.evict(self.completed);
         Ok(())
     }
 
@@ -352,6 +365,7 @@ impl VulkanDevice {
         id: SubmissionId,
         frame: &Frame,
         staged: &Objects,
+        pass_delta: &mut legacy::Cache,
     ) -> Result<(), (Refusal, bool)> {
         let unavailable = |reason: String| {
             (
@@ -393,11 +407,16 @@ impl VulkanDevice {
             live: &self.objects,
             staged,
         };
+        let mut passes = legacy::Passes {
+            live: &self.passes,
+            pending: pass_delta,
+        };
         let recorded = recording.run(
             &encoder,
             frame,
             &resources,
             &mut self.belt,
+            &mut passes,
             &mut self.counters,
         );
         let encode::Recording { access, transfers } = recording;
@@ -419,6 +438,7 @@ impl VulkanDevice {
                     serial,
                     id,
                     _encoder: encoder,
+                    _unaccepted_passes: Some(std::mem::take(pass_delta)),
                     transfers,
                 });
                 return Err((refusal, true));
@@ -442,6 +462,7 @@ impl VulkanDevice {
             serial,
             id,
             _encoder: encoder,
+            _unaccepted_passes: None,
             transfers,
         });
         Ok(())
@@ -453,17 +474,20 @@ impl VulkanDevice {
         {
             self.counters.validation_entries += changes.entries_visited();
         }
-        let staged = match self.stage(frame) {
+        let mut pass_delta = legacy::Cache::default();
+        let staged = match self.stage(frame, &mut pass_delta) {
             Ok(staged) => staged,
             Err((index, e)) => return Err(self.stopped(index, e)),
         };
         if encode::has_work(frame) {
-            if let Err((refusal, submitted)) = self.submit_work(id, frame, &staged) {
+            if let Err((refusal, submitted)) = self.submit_work(id, frame, &staged, &mut pass_delta)
+            {
                 if submitted {
                     let serial = self.serial;
                     self.retired
                         .extend(staged.into_values().map(|object| (serial, object)));
                 }
+                drop(pass_delta);
                 return Err(refusal);
             }
             #[cfg(test)]
@@ -472,9 +496,11 @@ impl VulkanDevice {
                     commands: vec![],
                     bytes: vec![],
                 };
-                self.submit_work(id, &empty, &staged).map_err(|(r, _)| r)?;
+                self.submit_work(id, &empty, &staged, &mut pass_delta)
+                    .map_err(|(r, _)| r)?;
             }
         }
+        self.passes.commit(pass_delta, self.serial);
         self.objects.extend(staged);
         self.table.commit(changes);
         for c in &frame.commands {
@@ -548,6 +574,7 @@ impl Drop for VulkanDevice {
                 std::mem::forget(std::mem::take(&mut self.flight));
                 std::mem::forget(std::mem::take(&mut self.retired));
                 std::mem::forget(std::mem::take(&mut self.objects));
+                std::mem::forget(std::mem::take(&mut self.passes));
                 std::mem::forget(std::mem::take(&mut self.belt));
                 std::mem::forget(self.cx.clone());
             }
@@ -555,6 +582,12 @@ impl Drop for VulkanDevice {
     }
 }
 
+#[cfg(test)]
+#[path = "../tests/support/model.rs"]
+mod model;
+#[cfg(test)]
+#[path = "../tests/support/profile_tests.rs"]
+mod profile_tests;
 #[cfg(test)]
 #[path = "../tests/support/tests.rs"]
 mod tests;

@@ -1,4 +1,6 @@
 //! Bakes the parity fixtures' shaders when the test executable is compiled.
+#[path = "device_frames.rs"]
+mod device_frames;
 #[path = "fixtures.rs"]
 mod fixtures;
 #[path = "generated_frames.rs"]
@@ -14,6 +16,7 @@ pub fn main() {
         "tests/support/fixtures.rs",
         "tests/support/generated_frames.rs",
         "tests/support/bake_corpus.rs",
+        "tests/support/device_frames.rs",
         "../wgpu/tests/fixtures/arrays.rs",
         "../wgpu/tests/fixtures/render_modes.rs",
         "../wgpu/tests/fixtures/packed_upload.rs",
@@ -36,12 +39,28 @@ pub fn main() {
     let generated = fixtures::Case {
         name: "generated",
         bytes: 0,
+        direct: None,
         capabilities: Capabilities::default(),
         frames: generated_frames::sequence(1),
     };
-    for fixture in fixtures::cases().into_iter().chain([generated]) {
+    let device = fixtures::Case {
+        name: "device",
+        bytes: 0,
+        direct: None,
+        capabilities: Capabilities::default(),
+        frames: device_frames::frames()
+            .into_iter()
+            .map(|g| g.frame)
+            .collect(),
+    };
+    for fixture in fixtures::cases().into_iter().chain([generated, device]) {
         // Build and replay use the same fixtures. The runtime opens only this baked index.
-        let _ = (fixture.name, fixture.bytes, fixture.capabilities);
+        let _ = (
+            fixture.name,
+            fixture.bytes,
+            fixture.capabilities,
+            fixture.direct,
+        );
         let mut handles = BTreeMap::new();
         for frame in &fixture.frames {
             for command in &frame.commands {
@@ -69,7 +88,11 @@ pub fn main() {
         let shader = bake_vulkan(&wgsl, &layout_refs, &tool)
             .unwrap_or_else(|error| panic!("cannot bake parity fixture: {error}\n{wgsl}"));
         writeln!(generated, "({wgsl:?}, BakedVulkanShader {{").unwrap();
-        writeln!(generated, "words: vec!{:?},", shader.words).unwrap();
+        generated.push_str("modules: vec![\n");
+        for words in &shader.modules {
+            writeln!(generated, "vec!{words:?},").unwrap();
+        }
+        generated.push_str("],\n");
         writeln!(generated, "manifest_sha256: {:?},", shader.manifest_sha256).unwrap();
         writeln!(
             generated,
@@ -92,7 +115,27 @@ pub fn main() {
             }
             generated.push_str("] },\n");
         }
-        generated.push_str("] } }),\n");
+        generated.push_str("] },\ninterfaces: vec![\n");
+        for interface in &shader.interfaces {
+            generated.push_str("StageInterface {");
+            for (name, list) in [
+                ("inputs", &interface.inputs),
+                ("outputs", &interface.outputs),
+            ] {
+                write!(generated, "{name}: vec![").unwrap();
+                for v in list {
+                    write!(
+                        generated,
+                        "Varying {{ location: {}, kind: ScalarKind::{:?}, components: {} }},",
+                        v.location, v.kind, v.components
+                    )
+                    .unwrap();
+                }
+                generated.push_str("],");
+            }
+            generated.push_str("},\n");
+        }
+        generated.push_str("] }),\n");
     }
     generated.push_str("] }");
     let output = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("baked.rs");

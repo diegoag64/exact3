@@ -38,6 +38,7 @@ pub struct Case {
     pub frames: Vec<Frame>,
     pub capabilities: Capabilities,
     pub bytes: usize,
+    pub direct: Option<Command>,
 }
 
 pub fn cases() -> Vec<Case> {
@@ -48,6 +49,7 @@ pub fn cases() -> Vec<Case> {
             frames: vec![frame],
             capabilities: Capabilities::default(),
             bytes,
+            direct: None,
         })
     };
     one("instanced quads", scene(1), 256 * 256 * 4);
@@ -204,24 +206,31 @@ pub fn cases() -> Vec<Case> {
         .iter_mut()
         .find(|c| matches!(c, Command::DrawIndexed(..)))
         .unwrap() = Command::DrawIndexedIndirect(index_args, 0);
-    for (name, frame, capabilities, bytes) in [
+    for (name, frame, capabilities, bytes, direct) in [
         (
             "indirect first instance",
             indirect,
             Capabilities::INDIRECT_FIRST_INSTANCE,
             256 * 256 * 4,
+            Some(direct.commands[dispatch].clone()),
         ),
         (
             "direct first instance",
             direct,
             Capabilities::BASE_INSTANCE,
             256 * 256 * 4,
+            None,
         ),
         (
             "indexed indirect strip",
             indexed_indirect,
             Capabilities::INDIRECT_FIRST_INSTANCE,
             256,
+            Some(Command::DrawIndexed(
+                Span { start: 1, end: 5 },
+                -1,
+                Span { start: 0, end: 1 },
+            )),
         ),
     ] {
         out.push(Case {
@@ -229,6 +238,7 @@ pub fn cases() -> Vec<Case> {
             frames: vec![frame],
             capabilities,
             bytes,
+            direct,
         });
     }
 
@@ -281,6 +291,7 @@ pub fn cases() -> Vec<Case> {
         ],
         capabilities: Capabilities::default(),
         bytes: 2 * data.len(),
+        direct: None,
     });
     out
 }

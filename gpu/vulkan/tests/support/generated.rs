@@ -11,7 +11,10 @@ const UPLOAD_RUN: u64 = 2 << 20;
 type Output = BTreeMap<(u64, u64), (u32, u32, Format, Vec<u8>)>;
 
 /// Submits every frame before polling, so up to all of them are in flight together.
-fn collect(device: &mut impl Device, frames: &[(SubmissionId, Frame)]) -> Result<Output, String> {
+pub(super) fn collect(
+    device: &mut impl Device,
+    frames: &[(SubmissionId, Frame)],
+) -> Result<Output, String> {
     let readbacks = frames
         .iter()
         .flat_map(|(_, f)| &f.commands)
@@ -105,7 +108,7 @@ pub(super) fn compare(
         // The pinned layer does not follow host waits on a timeline semaphore, so memory
         // retired on that path and reused would be reported. Those sequences each get a
         // device; the fence path reuses one device and its memory across every sequence.
-        if validation && timeline && n > 0 {
+        if validation && vk.profile().completion != Path::Legacy && n > 0 {
             late += withheld(&vk);
             let log = vk.cx.diagnostic_log();
             vk = open();
@@ -245,13 +248,13 @@ fn seeded(seed: Seed, rule: &str, validation: bool) {
 #[test]
 #[ignore = "needs the Khronos validation layer"]
 fn validated_seeded_missing_transition_is_refused() {
-    seeded(Seed::Transition, "SYNC-HAZARD", true);
+    seeded(Seed::Transition, "InvalidImageLayout", true);
 }
 
 #[test]
 #[ignore = "needs the Khronos validation layer"]
 fn validated_seeded_missing_image_visibility_is_refused() {
-    seeded(Seed::ImageVisibility, "SYNC-HAZARD-READ-AFTER-WRITE", true);
+    seeded(Seed::ImageVisibility, "SYNC-HAZARD-WRITE-AFTER-WRITE", true);
 }
 
 #[test]
@@ -315,7 +318,7 @@ fn registration_refuses_a_conflicting_record_whole() {
 fn registration_refuses_a_malformed_module_before_the_driver() {
     let mut vk = native(Capabilities::default());
     let mut broken = generated_shader();
-    broken.words.push(0);
+    broken.modules[0].push(0);
     let broken = sealed(broken);
     let made = vk.cx.trace.borrow().created;
     let error = vk.register(vec![broken]).unwrap_err();

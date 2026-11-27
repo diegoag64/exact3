@@ -1,10 +1,10 @@
 [surfaces]
 swapchain = "Graphics and present queue selection, per-image render-finished semaphores, resize recovery and consumer release depend on a host surface."
 android = "Android device discovery, surface lifecycle, queue priority and device-loss qualification require an Android host."
-legacy_rendering = "Drivers without dynamic rendering require the cached render-pass and framebuffer path."
 
 [admission]
-real_gpu = "No hourly row runs on a GPU. The validated rows have been run by hand on Mesa RADV (a Radeon 680M, Linux) and the rows that need no layer on AMD's Windows driver (a Radeon 8060S). The frame, pipeline and delivered-byte bars are read on no GPU, and no Android hardware has run the corpus."
+real_gpu = "No hourly row runs on a GPU. The validated rows have been run by hand on Mesa RADV (a Radeon 680M, Linux) and the rows that need no layer on AMD's Windows driver (a Radeon 8060S), each under the full profile and, forced, under the Vulkan 1.1.128 profile, the first-generation render-pass profile and delayed completion. On an Adreno 620 phone (Vulkan 1.1.128) the development row runs by hand and passes whole in one process (60 passed, the 6 validated rows filtered). A shader whose entry points share one SPIR-V module crashes that driver's shader compiler or fails to link (28 and 4 of the 32 corpus pipelines, each made alone), so the bake emits a module for each entry point. The validated and late-completion rows have not run on the phone, which has no device-visible layer. The frame, pipeline and delivered-byte bars are read on no GPU."
+two_samples = "No driver this branch has run reports two-sample framebuffers (Mesa's CPU driver reports one and four), so every two-sample frame is refused by the shared capability check and the two-sample render path has not executed. Closes with a run on a driver that grants SampleCountTwo."
 transient_attachments = "Grant transient textures by format and samples on drivers with a compatible lazily allocated memory type and measure their commitment."
 
 [validation]

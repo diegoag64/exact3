@@ -598,3 +598,75 @@ fn seeded_belt_of_one_idle_chunk_is_refused_under_late_completion() {
     belt_check(Some(Delay::Fixed(0)), Seed::OneIdleChunk);
     belt_check(Some(Delay::Fixed(3)), Seed::OneIdleChunk);
 }
+
+#[test]
+fn legacy_pass_cache_commits_at_acceptance_and_retires_with_its_views() {
+    use Command::*;
+    let mut d = native(Capabilities::default());
+    if d.profile().rendering != Path::Legacy {
+        return;
+    }
+    let red = [255, 0, 0, 255].repeat(6);
+    let original = clear([1., 0., 0., 1.]);
+    let mut refused = original.clone();
+    refused.commands.insert(
+        3,
+        SetScissor(Rect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 2,
+        }),
+    );
+    assert_refused(&mut d, 1, &refused, 3, "scissor exceeds");
+    assert_eq!(d.passes.counts(), (0, 0));
+
+    d.cx.trace
+        .borrow_mut()
+        .faults
+        .push((ffi::Point::End, vk::Result::ERROR_OUT_OF_HOST_MEMORY, 1));
+    assert_refused(&mut d, 2, &original, 0, "ERROR_OUT_OF_HOST_MEMORY");
+    assert_eq!(
+        d.passes.counts(),
+        (0, 0),
+        "aborted render objects must not be cached"
+    );
+    assert_eq!(image(replay(&mut d, SubmissionId(3), &original)), red);
+    assert_eq!(d.passes.counts(), (1, 1));
+
+    let mut load = frame(original.commands[2..].to_vec());
+    let BeginRenderPass(desc) = &mut load.commands[0] else {
+        unreachable!()
+    };
+    desc.colors[0].load = ColorLoad::Load;
+    assert_eq!(image(replay(&mut d, SubmissionId(4), &load)), red);
+    assert_eq!(
+        d.passes.counts(),
+        (2, 1),
+        "compatible pass reuses attachment views"
+    );
+
+    d.cx.trace.borrow_mut().hold = true;
+    d.submit(SubmissionId(5), &load);
+    d.submit(
+        SubmissionId(6),
+        &frame(vec![Destroy(Kind::TextureView, Handle::new(0, 1))]),
+    );
+    let held = d.poll();
+    assert!(
+        held.iter()
+            .any(|r| r.submission == SubmissionId(6) && r.body == ReplyBody::Committed)
+    );
+    assert!(
+        !held
+            .iter()
+            .any(|r| matches!(r.body, ReplyBody::Readback { .. }))
+    );
+    assert_eq!(d.passes.counts(), (2, 1), "view is still in flight");
+    d.cx.trace.borrow_mut().hold = false;
+    d.cx.wait(d.serial, u64::MAX).unwrap();
+    assert_eq!(image(d.poll()), red);
+    assert_eq!(d.passes.counts(), (2, 0));
+    let diagnostics = d.take_validation_messages();
+    assert!(diagnostics.is_empty(), "{}", diagnostics.join("\n"));
+}

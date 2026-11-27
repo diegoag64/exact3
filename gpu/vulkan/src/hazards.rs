@@ -265,8 +265,7 @@ impl<'a> Accesses<'a> {
 
     pub fn flush(&mut self, encoder: &ffi::Encoder, count: &mut Counters) {
         if !self.images.is_empty() || !self.buffers.is_empty() {
-            encoder.barrier(&self.buffers, &self.images);
-            count.barrier_calls(1);
+            count.barrier_calls(encoder.barrier(&self.buffers, &self.images));
             count.image_barriers(self.images.len() as u64);
             count.buffer_barriers(self.buffers.len() as u64);
             self.images.clear();

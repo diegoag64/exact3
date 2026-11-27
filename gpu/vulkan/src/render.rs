@@ -8,15 +8,18 @@ pub(super) fn pass(
     r: &Resources<'_>,
     desc: &PassDesc,
     commands: &[Command],
+    passes: &mut legacy::Passes<'_>,
     count: &mut Counters,
-) {
+) -> Result<(), ffi::Error> {
     let view = desc
         .colors
         .first()
         .map(|a| a.view)
         .or_else(|| desc.depth.as_ref().map(|a| a.view))
         .expect("preflight refused an empty pass");
-    let size = r.view(view.index).texture.desc.size;
+    let target = &r.view(view.index).texture.desc;
+    let size = target.size;
+    let legacy = encoder.cx.profile.rendering == Path::Legacy;
     // Contents a discarding store left undefined read as zero, as on the reference.
     let loaded = desc
         .colors
@@ -48,16 +51,20 @@ pub(super) fn pass(
     let mut attachment = |view: &resources::View, texture: u32, layout, scope| {
         let image = &view.texture;
         access.image(texture, image, image.range(0, 1, 0, 1), layout, scope, true);
-        vk::RenderingAttachmentInfo::default()
-            .image_view(view.attachment())
-            .image_layout(layout)
+        (
+            vk::RenderingAttachmentInfo::default()
+                .image_view(view.attachment())
+                .image_layout(layout),
+            cv::format(image.desc.format),
+        )
     };
     let mut colors = Vec::new();
+    let mut formats = Vec::new();
     for color in &desc.colors {
         let view = r.view(color.view.index);
         let layout = Layout::COLOR_ATTACHMENT_OPTIMAL;
-        let mut info =
-            attachment(view, view.texture_index, layout, COLOR).store_op(cv::store(color.store));
+        let (info, format) = attachment(view, view.texture_index, layout, COLOR);
+        let mut info = info.store_op(cv::store(color.store));
         info = match color.load {
             ColorLoad::Load => info.load_op(vk::AttachmentLoadOp::LOAD),
             ColorLoad::Clear(v) => {
@@ -78,17 +85,20 @@ pub(super) fn pass(
                 .resolve_mode(vk::ResolveModeFlags::AVERAGE);
         }
         colors.push(info);
+        if legacy {
+            formats.push((format, view.id, color.resolve.map(|h| r.view(h.index).id)));
+        }
     }
     let depth = desc.depth.as_ref().map(|depth| {
         let view = r.view(depth.view.index);
-        let info = attachment(
+        let (info, format) = attachment(
             view,
             view.texture_index,
             Layout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
             DEPTH,
-        )
-        .store_op(cv::store(depth.store));
-        match depth.load {
+        );
+        let info = info.store_op(cv::store(depth.store));
+        let info = match depth.load {
             DepthLoad::Load => info.load_op(vk::AttachmentLoadOp::LOAD),
             DepthLoad::Clear(value) => {
                 info.load_op(vk::AttachmentLoadOp::CLEAR)
@@ -99,7 +109,8 @@ pub(super) fn pass(
                         },
                     })
             }
-        }
+        };
+        (info, format)
     });
 
     // Rendering has only reads of buffers. Collect their scopes before beginning the pass.
@@ -159,14 +170,27 @@ pub(super) fn pass(
     }
     access.flush(encoder, count);
     let area = rect(0, 0, size.width, size.height);
-    let mut info = vk::RenderingInfo::default()
-        .render_area(area)
-        .layer_count(1)
-        .color_attachments(&colors);
-    if let Some(d) = &depth {
-        info = info.depth_attachment(d);
+    if legacy {
+        passes.begin(
+            encoder,
+            area,
+            colors.into_iter().zip(formats),
+            depth
+                .as_ref()
+                .zip(desc.depth.as_ref().map(|d| r.view(d.view.index).id)),
+            cv::samples(target.samples),
+            count,
+        )?;
+    } else {
+        let mut info = vk::RenderingInfo::default()
+            .render_area(area)
+            .layer_count(1)
+            .color_attachments(&colors);
+        if let Some((d, _)) = &depth {
+            info = info.depth_attachment(d);
+        }
+        encoder.start_pass(&info);
     }
-    encoder.start_pass(&info);
     count.passes(1);
     encoder.viewport(viewport(
         0.,
@@ -202,6 +226,7 @@ pub(super) fn pass(
             depth.store == Store::Store,
         );
     }
+    Ok(())
 }
 
 fn rect(x: u32, y: u32, width: u32, height: u32) -> vk::Rect2D {
@@ -294,6 +319,10 @@ impl RenderState {
                 if self.layout.replace(layout) != Some(layout) {
                     self.dirty_groups.extend(0..pipeline.groups() as u32);
                 }
+                #[cfg(test)]
+                crate::model::sampling(
+                    (0..pipeline.groups() as u32).map(|s| groups[&self.groups[&s]].as_ref()),
+                );
                 for slot in std::mem::take(&mut self.dirty_groups) {
                     if (slot as usize) < pipeline.groups() {
                         let group = groups[&self.groups[&slot]];
