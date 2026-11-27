@@ -37,9 +37,9 @@ use exact_game_core::components;
 use exact_game_core::math::Vec3;
 
 pub use producer::models::{ArrivalFault, ModelArrival, ModelAssets, ModelLook};
-pub use producer::Solids;
 #[doc(hidden)]
 pub use producer::SolidsFault;
+pub use producer::{Solids, MODEL_PARTS, RESERVED_PARTS};
 pub use shapes::{Shape, Vertex};
 
 /// A shape a [`Solids`] producer was given: its place among them.

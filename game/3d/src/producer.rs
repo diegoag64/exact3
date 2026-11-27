@@ -45,11 +45,17 @@ const BLENDED: u64 = 16;
 /// agree in every pass that draws it ([`Solids::draw`] picks the triangles for a
 /// class, colour and depth alike).
 const MIRRORED: u64 = 4;
-/// The part of its owner a solid's record is.
+/// An owner's parts the producer's records are: a solid's, and past a model's
+/// (1 to [`MODEL_PARTS`]), its stand-in's, a lamp's, a spot's and the sky's.
 const SOLID_PART: u32 = 0;
-/// The sky's part: past the 256 a model's parts use (LLP 1183.007), so a model
-/// on the environment's owner never meets it.
-const SKY_PART: u32 = u16::MAX as u32;
+const STAND_PART: u32 = 65532;
+pub(crate) const LAMP_PART: u32 = 65533;
+pub(crate) const SPOT_PART: u32 = 65534;
+const SKY_PART: u32 = 65535;
+#[doc(hidden)]
+pub const RESERVED_PARTS: [u32; 5] = [SOLID_PART, STAND_PART, LAMP_PART, SPOT_PART, SKY_PART];
+/// The most parts a model has (LLP 1183.007).
+pub const MODEL_PARTS: u32 = 256;
 /// Word 1's bit for a solid whose payload is its own, not its material's.
 const OWN: u32 = 1 << 31;
 /// Word 1's bits that hold the shape.
@@ -161,6 +167,24 @@ pub enum SolidsFault {
     /// A move that turns an owner's handedness leaves its model counted in the
     /// winding it was drawn in.
     TurnsUncounted,
+    /// A model's stand-ins are drawn after it has arrived.
+    StandInKept,
+    /// The placeholder is drawn under a stand-in.
+    PlaceholderUnderStandIn,
+    /// The parts of an owner whose stand-in was written are not drawn once
+    /// its model has arrived.
+    StoodUndrawn,
+    /// A stand-in drawn is not in the look report.
+    StandInUnreported,
+    /// A model not arrived draws no placeholder for an owner with no stand-in.
+    StoodWithoutStandIn,
+    /// An override's metallic and roughness are not read.
+    MetalUnread,
+    /// A model's stand-in is the record of its owner's spot.
+    StandInOnSpot,
+    /// A model's parts are given a batch of each class and winding, whoever
+    /// draws in them.
+    EmptyBatches,
 }
 
 /// A shape as it is drawn: where its indices, as given and reversed, and its
@@ -554,6 +578,11 @@ impl Solids {
                 "if (false) {",
             ),
             (
+                SolidsFault::MetalUnread,
+                "if ((flags & 12u) != 0u) {",
+                "if (false) {",
+            ),
+            (
                 SolidsFault::FinestSkipped,
                 "for (var i = 0u; i < LIT_CASCADES; i++) {",
                 "for (var i = 1u; i < LIT_CASCADES; i++) {",
@@ -675,6 +704,156 @@ impl Solids {
             slots[28] = env.fog.base;
         }
         bytes(&slots)
+    }
+
+    /// Makes the record of `part` of `owner` the solid's, or removes it: its
+    /// sort key a solid's with `key`'s bits added (a model's stand-in's).
+    fn put(
+        &mut self,
+        changes: &Changes<'_>,
+        out: &mut Records<'_>,
+        (owner, part): (&Owner, u32),
+        solid: Option<&Solid>,
+        key: u64,
+    ) {
+        let had = out.record(owner, part);
+        let mut own = had
+            .filter(|had| had.words[1] & OWN != 0)
+            .and_then(|had| had.payload);
+        if self.fault(SolidsFault::OwnershipScanned) {
+            let mut shared = |p: &PayloadId| {
+                self.materials.iter().any(|(_, s)| {
+                    self.visits += 1;
+                    s.as_ref() == Some(p)
+                })
+            };
+            own = had.and_then(|had| had.payload).filter(|p| !shared(p));
+        }
+        let Some(solid) = solid else {
+            if had.is_some() {
+                out.remove(owner, part);
+            }
+            if let Some(own) = own {
+                out.free_payload(own);
+            }
+            return;
+        };
+        assert!(
+            (solid.shape.0 as usize) < self.shapes.len()
+                && (solid.material.0 as usize) < self.materials.len(),
+            "a `Solid` names shape {} and material {}, and the producer was given {} and {}: \
+             name ones given to `Solids::shape` and `Solids::material`",
+            solid.shape.0,
+            solid.material.0,
+            self.shapes.len(),
+            self.materials.len()
+        );
+        self.visits += 1;
+        let payload = self.payload(out, solid, own);
+        let (material, shared) = &self.materials[solid.material.0 as usize];
+        let class = class(material);
+        let index = match owner {
+            Owner::Entity(entity) => entity.index,
+            Owner::Instance { .. } => u32::MAX,
+        };
+        let sort = key | class << 56 | (solid.shape.0 as u64) << 32 | index as u64;
+        let rule = self.drawn.as_ref().expect("a registered producer").rule;
+        let sort = rule(sort, &changes.pose(owner));
+        let mine = (*shared != Some(payload)) as u32 * OWN;
+        let mut words = [0, solid.shape.0 | mine];
+        if self.fault(SolidsFault::WordZeroScribbled) {
+            words[0] = u32::MAX;
+        }
+        let same = had
+            .is_some_and(|had| (had.payload, had.words, had.sort) == (Some(payload), words, sort));
+        if !same {
+            let draw = Draw::new(sort).payload(payload).words(words);
+            out.set(owner, part, draw.ordered_by_pose(true));
+        }
+        if let Some(own) = own.filter(|own| *own != payload) {
+            out.free_payload(own);
+        }
+    }
+
+    /// The batch of each class and shape of `pairs`, its keys a solid's with
+    /// `key`'s bits added: the solids' (0), or a model's stand-ins', of the
+    /// first 256 shapes. Returns how many it gave.
+    pub(crate) fn batches(
+        &self,
+        (role, pass): (Role, &mut Pass<'_>),
+        [sun, lit]: [usize; 2],
+        key: u64,
+        pairs: impl Iterator<Item = (u64, usize)>,
+    ) -> u64 {
+        let drawn = self.drawn.as_ref().expect("a registered producer");
+        let colour = role == Role::Color;
+        let casting = self.fault(SolidsFault::PaneCasts);
+        let mut given = 0;
+        for (class, shape) in pairs {
+            let blended = class & BLENDED != 0;
+            let declined = class & NO_CAST != 0 && !self.fault(SolidsFault::DeclinedCasts);
+            if !colour && (blended && !casting || sun == 1 && declined) {
+                continue;
+            }
+            let kind = match blended {
+                true => 4 | class as usize & 1,
+                false => class as usize & 3,
+            };
+            let pipeline = match (colour, kind >= 4) {
+                (true, false) => drawn.pipelines[drawn.at[lit][0] + kind],
+                (true, true) => drawn.pipelines[drawn.at[lit][2] + kind - 4],
+                (false, _) => drawn.pipelines[drawn.at[sun][1] + (kind & 3)],
+            };
+            let held = &self.shapes[shape].1;
+            let first = key | class << 56 | (shape as u64) << 32;
+            let start = match class & MIRRORED {
+                0 => held.first_index,
+                _ => held.reversed,
+            };
+            let batch = Batch::new(pipeline, drawn.solids)
+                .range(start, held.count)
+                .base_vertex(held.base_vertex)
+                .keys(first..first + (1 << 32));
+            pass.draw(batch);
+            given += 1;
+        }
+        given
+    }
+
+    /// The rectangle around a solid's box where its owner's pose puts it, and its
+    /// base colour as linear bytes.
+    pub(crate) fn place(&self, view: &ViewMath, posed: &Posed<'_>) -> Option<Placed> {
+        let shape = posed.record.words[1] & SHAPE;
+        let (low, high) = self.shapes[shape as usize].1.bounds;
+        let pose = self.drawn(posed);
+        let place = |at: Vec3| view.project(pose.transform(at));
+        let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for corner in 0..8 {
+            let pick = |bit: u32, low: f32, high: f32| match corner >> bit & 1 {
+                0 => low,
+                _ => high,
+            };
+            let at = Vec3::new(
+                pick(0, low.x, high.x),
+                pick(1, low.y, high.y),
+                pick(2, low.z, high.z),
+            );
+            let [x, y, _] = place(at)?;
+            rect = [
+                rect[0].min(x),
+                rect[1].min(y),
+                rect[2].max(x),
+                rect[3].max(y),
+            ];
+        }
+        let depth = place((low + high) * 0.5)?[2];
+        let p = posed.payload;
+        let tint = [0, 1, 2, 3].map(|c| {
+            let at = c * 4;
+            let float = f32::from_le_bytes([p[at], p[at + 1], p[at + 2], p[at + 3]]);
+            (float * 255.0 + 0.5) as u8
+        });
+        Some(Placed::new(rect, depth).tint(tint))
     }
 
     /// The payload a solid draws with: its material's, shared, or one of its own
@@ -1031,67 +1210,30 @@ impl Producer for Solids {
             }
         }
         let rule = self.drawn.as_ref().expect("a registered producer").rule;
+        let mut stand_ins = Vec::new();
         if let Some((models, hooks)) = &self.models {
-            (hooks.sync)(models, changes, out, rule);
+            (hooks.sync)(models, changes, out, rule, &mut stand_ins);
+        }
+        let part = [STAND_PART, SPOT_PART][usize::from(self.fault(SolidsFault::StandInOnSpot))];
+        let stand = |out: &Records<'_>, owner| out.record(owner, part).map(|r| r.sort);
+        let stand = |out: &Records<'_>, owner| stand(out, owner).filter(|s| s >> 63 == 1);
+        for (owner, solid, key) in &stand_ins {
+            let old = stand(out, owner);
+            self.put(changes, out, (owner, part), solid.as_ref(), *key);
+            if let Some((models, hooks)) = &self.models {
+                (hooks.count)(models, old, stand(out, owner));
+            }
+        }
+        if let Some((models, hooks)) = &self.models {
+            // A move that turns a stand-in's handedness, which the core re-sorts after.
+            for (owner, pose) in changes.changed_poses() {
+                if let Some(old) = stand(out, owner) {
+                    (hooks.count)(models, Some(old), Some(rule(old, pose)));
+                }
+            }
         }
         for (owner, solid) in changes.of::<Solid>() {
-            let had = out.record(owner, SOLID_PART);
-            let mut own = had
-                .filter(|had| had.words[1] & OWN != 0)
-                .and_then(|had| had.payload);
-            if self.fault(SolidsFault::OwnershipScanned) {
-                let mut shared = |p: &PayloadId| {
-                    self.materials.iter().any(|(_, s)| {
-                        self.visits += 1;
-                        s.as_ref() == Some(p)
-                    })
-                };
-                own = had.and_then(|had| had.payload).filter(|p| !shared(p));
-            }
-            let Some(solid) = solid else {
-                if had.is_some() {
-                    out.remove(owner, SOLID_PART);
-                }
-                if let Some(own) = own {
-                    out.free_payload(own);
-                }
-                continue;
-            };
-            assert!(
-                (solid.shape.0 as usize) < self.shapes.len()
-                    && (solid.material.0 as usize) < self.materials.len(),
-                "a `Solid` names shape {} and material {}, and the producer was given {} and {}: \
-                 name ones given to `Solids::shape` and `Solids::material`",
-                solid.shape.0,
-                solid.material.0,
-                self.shapes.len(),
-                self.materials.len()
-            );
-            self.visits += 1;
-            let payload = self.payload(out, solid, own);
-            let (material, shared) = &self.materials[solid.material.0 as usize];
-            let class = class(material);
-            let index = match owner {
-                Owner::Entity(entity) => entity.index,
-                Owner::Instance { .. } => u32::MAX,
-            };
-            let sort = class << 56 | (solid.shape.0 as u64) << 32 | index as u64;
-            let sort = rule(sort, &changes.pose(owner));
-            let mine = (*shared != Some(payload)) as u32 * OWN;
-            let mut words = [0, solid.shape.0 | mine];
-            if self.fault(SolidsFault::WordZeroScribbled) {
-                words[0] = u32::MAX;
-            }
-            let same = had.is_some_and(|had| {
-                (had.payload, had.words, had.sort) == (Some(payload), words, sort)
-            });
-            if !same {
-                let draw = Draw::new(sort).payload(payload).words(words);
-                out.set(owner, SOLID_PART, draw.ordered_by_pose(true));
-            }
-            if let Some(own) = own.filter(|own| *own != payload) {
-                out.free_payload(own);
-            }
+            self.put(changes, out, (owner, SOLID_PART), solid, 0);
         }
     }
 
@@ -1106,38 +1248,11 @@ impl Producer for Solids {
         let sun = NAMES.contains(&pass.name()) as usize;
         let lit = (colour && pass.reads(NAMES[0])) as usize;
         if let Some((models, hooks)) = &self.models {
-            (hooks.draw)(models, role, pass, sun, lit);
+            (hooks.draw)(models, self, role, pass, [sun, lit]);
         }
-        let casting = self.fault(SolidsFault::PaneCasts);
         let classes = (0..SKY).filter(|class| drawn.classes >> (class & !MIRRORED) & 1 != 0);
-        for class in classes {
-            let blended = class & BLENDED != 0;
-            let declined = class & NO_CAST != 0 && !self.fault(SolidsFault::DeclinedCasts);
-            if !colour && (blended && !casting || sun == 1 && declined) {
-                continue;
-            }
-            let kind = match blended {
-                true => 4 | class as usize & 1,
-                false => class as usize & 3,
-            };
-            let pipeline = match (colour, kind >= 4) {
-                (true, false) => drawn.pipelines[drawn.at[lit][0] + kind],
-                (true, true) => drawn.pipelines[drawn.at[lit][2] + kind - 4],
-                (false, _) => drawn.pipelines[drawn.at[sun][1] + (kind & 3)],
-            };
-            for (shape, (_, held)) in self.shapes.iter().enumerate() {
-                let first = class << 56 | (shape as u64) << 32;
-                let start = match class & MIRRORED {
-                    0 => held.first_index,
-                    _ => held.reversed,
-                };
-                let batch = Batch::new(pipeline, drawn.solids)
-                    .range(start, held.count)
-                    .base_vertex(held.base_vertex)
-                    .keys(first..first + (1 << 32));
-                pass.draw(batch);
-            }
-        }
+        let all = classes.flat_map(|class| (0..self.shapes.len()).map(move |shape| (class, shape)));
+        self.batches((role, pass), [sun, lit], 0, all);
         if colour {
             let sky = Batch::new(drawn.sky, drawn.triangle);
             pass.draw(sky.keys(SKY << 56..(SKY + 1) << 56));
@@ -1156,40 +1271,10 @@ impl Producer for Solids {
                     return Some(placed);
                 }
             }
-            if posed.record.sort >> 56 >= SKY {
-                return None;
+            match posed.record.sort >> 56 >= SKY {
+                true => None,
+                false => self.place(view, posed),
             }
-            let shape = posed.record.words[1] & SHAPE;
-            let (low, high) = self.shapes[shape as usize].1.bounds;
-            let pose = self.drawn(posed);
-            let place = |at: Vec3| view.project(pose.transform(at));
-            let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-            for corner in 0..8 {
-                let pick = |bit: u32, low: f32, high: f32| match corner >> bit & 1 {
-                    0 => low,
-                    _ => high,
-                };
-                let at = Vec3::new(
-                    pick(0, low.x, high.x),
-                    pick(1, low.y, high.y),
-                    pick(2, low.z, high.z),
-                );
-                let [x, y, _] = place(at)?;
-                rect = [
-                    rect[0].min(x),
-                    rect[1].min(y),
-                    rect[2].max(x),
-                    rect[3].max(y),
-                ];
-            }
-            let depth = place((low + high) * 0.5)?[2];
-            let p = posed.payload;
-            let tint = [0, 1, 2, 3].map(|c| {
-                let at = c * 4;
-                let float = f32::from_le_bytes([p[at], p[at + 1], p[at + 2], p[at + 3]]);
-                (float * 255.0 + 0.5) as u8
-            });
-            Some(Placed::new(rect, depth).tint(tint))
         });
     }
 

@@ -8,8 +8,9 @@ import { join } from 'node:path';
 
 // The corpus pinned: each crop's soil mound its own model, and each stage
 // below mature at its rule's fraction of the mature plant, the seedling the
-// first stage's plant, smaller.
-export const PINNED = '8920b583a3b247ef7134eb8b58af98b1e99fbbaa9b855ff1be555e01812932bb';
+// first stage's plant, smaller; no gold fruit, which is the ripe fruit with
+// its skin's metal overridden (`src/look.rs`).
+export const PINNED = '2546fb634c4446902b5bacf0055c25eac41c5868e1a199d3ad9cc8168f591bd9';
 
 /** The files under `out`, in name order. */
 export function files(out) {

@@ -50,6 +50,17 @@ fn draw(out: &mut Out<'_>, owner: Entity, frame: Pose, pieces: &[Piece]) {
     }
 }
 
+/// A seed's crop pieces, with no stand-in: every crop's, or the second's.
+fn unstood(seeded: crate::Seeded, kind: u8, pieces: &mut [Piece]) {
+    use crate::Seeded::{CropStandInOff, StandInsOff};
+    let off = seeded == StandInsOff || seeded == CropStandInOff && kind == 1;
+    for piece in pieces.iter_mut().filter(|_| off) {
+        if let Piece::Model(_, look) = piece {
+            look.stand_in = None;
+        }
+    }
+}
+
 fn at(p: Vec3) -> Pose {
     Pose {
         translation: p,
@@ -85,6 +96,11 @@ fn fruit_frame(read: &Read, e: Entity, f: &Fruit) -> Pose {
 pub fn present(read: &Read, present: &mut Present) {
     scenery(read, present);
     sky(read, present);
+    // A development build's seed; a delivery build reads none.
+    let seeded = match cfg!(debug_assertions) {
+        true => read.resource::<crate::Rules>().seeded,
+        false => crate::Seeded::None,
+    };
     // How far a growth from `since` to `until` has come, in its steps, read against the clock.
     let grown = |out: &mut Out<'_>, since, until| {
         let now = read.tick().0 + out.resource::<GardenClock>(read).away;
@@ -99,13 +115,10 @@ pub fn present(read: &Read, present: &mut Present) {
         } else {
             0.0
         };
-        let pieces = look::plant(p.kind, p.stage, within, p.watered);
-        draw(
-            out,
-            e,
-            look::plant_frame(plant_anchor(p.tile), p.tile),
-            &pieces,
-        );
+        let mut pieces = look::plant(p.kind, p.stage, within, p.watered);
+        unstood(seeded, p.kind, &mut pieces);
+        let frame = look::plant_frame(plant_anchor(p.tile), p.tile);
+        draw(out, e, frame, &pieces);
     });
     present.each::<Fruit>(read, |e, f, out| {
         let ripened = if !f.ripe && shown(read).smooth {
@@ -114,7 +127,8 @@ pub fn present(read: &Read, present: &mut Present) {
             0.5
         };
         let size = exact_game_core::math::sqrt(f.weight / crop(f.kind).weight);
-        let piece = look::fruit(f.kind, f.ripe, f.muts, size, ripened);
+        let mut piece = look::fruit(f.kind, f.ripe, f.muts, size, ripened);
+        unstood(seeded, f.kind, std::slice::from_mut(&mut piece));
         draw(out, e, fruit_frame(read, e, f), &[piece]);
     });
     present.each::<Gardener>(read, |e, g, out| {
@@ -212,11 +226,8 @@ fn fence(span: f32, pieces: &mut Vec<Piece>) {
             pieces.push(model(art::FENCE_POST, post, 0.0));
             pieces.push(model(art::FENCE_RAIL, post + along, -turn));
             if n % 4 == 2 {
-                pieces.push(model(
-                    art::LANTERN,
-                    post,
-                    core::f32::consts::FRAC_PI_2 - turn,
-                ));
+                let facing = core::f32::consts::FRAC_PI_2 - turn;
+                pieces.push(model(art::LANTERN, post, facing));
             }
         }
         for n in 0..posts {
@@ -245,22 +256,13 @@ fn scenery(read: &Read, present: &mut Present) {
         let middle = v(half, 0.0, -half);
         let slab = rgb(110, 78, 50);
         let meadow = ((4.0 * span + 80.0) / 600.0).max(1.0);
+        let (ground, barrel) = (middle - v(0.0, 0.06, 0.0), BARREL + v(0.0, 0.45, 0.0));
         let mut pieces = vec![
-            Piece::model(
-                art::MEADOW,
-                middle - v(0.0, 0.06, 0.0),
-                0.0,
-                v(meadow, 1.0, meadow),
-            ),
+            Piece::model(art::MEADOW, ground, 0.0, v(meadow, 1.0, meadow)),
             Piece::Part(
                 Part::scenery(CUBE, slab).at(middle - v(0.0, 0.05, 0.0), v(span, 0.1, span)),
             ),
-            Piece::model(
-                art::BARREL,
-                BARREL + v(0.0, 0.45, 0.0),
-                0.0,
-                v(0.7, 0.9, 0.7),
-            ),
+            Piece::model(art::BARREL, barrel, 0.0, v(0.7, 0.9, 0.7)),
         ];
         // The stall faces the plots; its keeper stands behind the counter.
         let facing = core::f32::consts::FRAC_PI_2;

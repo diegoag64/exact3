@@ -24,17 +24,13 @@ macro_rules! crops {
             Model::named(concat!("art/plant-", $id, "-3.glb")),
             Model::named(concat!("art/plant-", $id, "-4.glb")),
         ]),*];
-        /// Each crop's fruit, ripe and with a gold skin: an unripe fruit is the
-        /// ripe one with its body recoloured (`look::fruit`), one geometry.
-        pub const FRUIT: [[Model; 2]; KINDS] = [$([
-            Model::named(concat!("art/fruit-", $id, ".glb")),
-            Model::named(concat!("art/fruit-", $id, "-gold.glb")),
-        ]),*];
-        const CROP_PATHS: [[&str; 7]; KINDS] = [$([
+        /// Each crop's fruit: an unripe one is it with its skin recoloured, and
+        /// a gold one with its skin a metal (`look::fruit`).
+        pub const FRUIT: [Model; KINDS] = [$(Model::named(concat!("art/fruit-", $id, ".glb"))),*];
+        const CROP_PATHS: [[&str; 6]; KINDS] = [$([
             concat!("art/plant-", $id, "-0.glb"), concat!("art/plant-", $id, "-1.glb"),
             concat!("art/plant-", $id, "-2.glb"), concat!("art/plant-", $id, "-3.glb"),
             concat!("art/plant-", $id, "-4.glb"), concat!("art/fruit-", $id, ".glb"),
-            concat!("art/fruit-", $id, "-gold.glb"),
         ]),*];
     };
 }

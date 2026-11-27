@@ -7,7 +7,7 @@ pub(super) fn register(a: &mut Attached, solids: &mut Solids, r: &mut Registrar<
     r.look::<ModelLook>();
     // A move can turn an owner's handedness, and with it the winding it is drawn in.
     r.poses();
-    a.turns_uncounted = solids.fault(SolidsFault::TurnsUncounted);
+    a.faults = solids.faults;
     solids.light = Some(r.payload_record(&[0; PAYLOAD]));
     let mut s = a.assets.0.borrow_mut();
     assert!(
@@ -125,10 +125,19 @@ pub(super) fn register(a: &mut Attached, solids: &mut Solids, r: &mut Registrar<
     }
 }
 
-pub(super) fn draw(a: &Attached, role: Role, pass: &mut Pass<'_>, sun: usize, lit: usize) {
-    let colour = role == Role::Color;
+pub(super) fn draw(a: &Attached, solids: &Solids, role: Role, pass: &mut Pass<'_>, at: [usize; 2]) {
+    let ([sun, lit], colour) = (at, role == Role::Color);
     let s = a.assets.0.borrow();
-    for m in &s.models {
+    let (every, mut given) = (a.seeded(SolidsFault::EmptyBatches), 0);
+    for (i, m) in s.models.iter().enumerate() {
+        // Owners whose stand-in was written draw it until the model has arrived.
+        if !m.ready || a.seeded(SolidsFault::StandInKept) {
+            let key = STAND << 56 | (i as u64) << 40;
+            given += solids.batches((role, &mut *pass), at, key, m.stands.iter().map(|e| e.0));
+        }
+        // And their parts once it has: the placeholder is drawn of the others.
+        let stood = m.ready && !a.seeded(SolidsFault::StoodUndrawn)
+            || a.seeded(SolidsFault::PlaceholderUnderStandIn);
         for (part, &kind) in m.kinds.iter().enumerate() {
             if !m.ready && part != 0 {
                 continue;
@@ -146,9 +155,8 @@ pub(super) fn draw(a: &Attached, role: Role, pass: &mut Pass<'_>, sun: usize, li
                     (false, _) => a.pipelines[a.at[sun][1] + kind],
                 }
             };
-            // A winding no owner draws the model in is not submitted.
-            let windings = [0, MIRRORED].into_iter().zip(m.drawn);
-            for (mirrored, _) in windings.filter(|w| w.1 != 0) {
+            // A class and winding no owner draws the model in is not submitted.
+            for (w, mirrored) in [0, MIRRORED].into_iter().enumerate() {
                 let (geometry, start, count, base) = if m.ready {
                     let p = m.parts[part];
                     (
@@ -165,15 +173,24 @@ pub(super) fn draw(a: &Attached, role: Role, pass: &mut Pass<'_>, sun: usize, li
                         0,
                     )
                 };
-                let first = (CLASS | mirrored) << 56 | u64::from(m.first + part as u32) << 32;
-                pass.draw(
-                    Batch::new(pipeline, geometry)
-                        .range(start, count)
-                        .base_vertex(base)
-                        .keys(first..first + (1 << 32)),
-                );
+                for (c, class) in [CLASS, CLASS | STOOD].into_iter().enumerate() {
+                    if !every && (m.drawn[c][w] == 0 || c == 1 && !stood) {
+                        continue;
+                    }
+                    let first = (class | mirrored) << 56 | u64::from(m.first + part as u32) << 32;
+                    pass.draw(
+                        Batch::new(pipeline, geometry)
+                            .range(start, count)
+                            .base_vertex(base)
+                            .keys(first..first + (1 << 32)),
+                    );
+                    given += 1;
+                }
             }
         }
+    }
+    if cfg!(debug_assertions) {
+        s.work[0].set(s.work[0].get() + given);
     }
 }
 
@@ -232,12 +249,19 @@ pub(super) fn text(a: &Attached, text: &mut String) {
 pub(super) fn report(a: &Attached, solids: &Solids, view: &ViewMath, out: &mut Reported<'_>) {
     let s = a.assets.0.borrow();
     out.each(|posed| {
-        if posed.record.sort >> 56 & !MIRRORED != CLASS {
+        let class = posed.record.sort >> 56;
+        if class & STAND != 0 {
+            let m = &s.models[(posed.record.sort >> 40 & 0xffff) as usize];
+            let kept = a.seeded(SolidsFault::StandInKept);
+            let shown = (!m.ready || kept) && !a.seeded(SolidsFault::StandInUnreported);
+            return solids.place(view, posed).filter(|_| shown);
+        }
+        if class & !(MIRRORED | STOOD) != CLASS {
             return None;
         }
         let m = &s.models[(posed.record.words[1] & SHAPE) as usize];
         let part = ((posed.record.sort >> 32) as u32 & SHAPE) - m.first;
-        if !m.ready && part != 0 {
+        if !m.ready && (part != 0 || class & STOOD != 0) {
             return None;
         }
         let bounds = if m.ready {

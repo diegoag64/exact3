@@ -122,6 +122,11 @@ pub enum Seeded {
     PublishEveryRow,
     /// Each tick visits every plant.
     VisitEveryPlant,
+    /// No crop's model is drawn as its stand-in until its group arrives
+    /// (development builds).
+    StandInsOff,
+    /// The second crop's model is not drawn as its stand-in (development builds).
+    CropStandInOff,
 }
 
 /// What a host or a scenario passes the game.

@@ -29,9 +29,10 @@ import { make } from '../art/pin.mjs';
  * phone's, saying what the world prompts.
  *
  * The art (`art/art.mjs`, written and held to its pin before the build, as `build.mjs` does) arrives before the first frame: the opening
- * garden draws no placeholder, and neither does the carrot the session plants, whose models are
- * a group of their own. Built with `--seed crop-late`, whose carrots' models never arrive, the
- * planted carrot draws the placeholder and the check refuses it.
+ * garden draws no placeholder, and the carrot the session plants, whose models are a group of
+ * their own, draws its models and not its stand-in. Built with `--seed crop-late`, whose carrots'
+ * models never arrive, the planted carrot draws its stand-in, its stage's sprout, and still no
+ * placeholder.
  *
  * Built with `--seed unlit-post`, whose garden asks for its lit view with no lit post, the check
  * is that the page shows the session's refusal of it (E0179), and nothing panics.
@@ -47,8 +48,8 @@ function native(directory, attached, settled) {
   execFileSync('game/target/debug/examples/frame', [join(directory, 'assets'), ...[...attached, ...settled].map(String), ...out], { stdio: 'inherit' });
   return out.map(file => createHash('sha256').update(readFileSync(file)).digest('hex'));
 }
-/** The SHA-256 of each encoded frame: the opening garden and the grown one, the same on every build. */
-const PINS = { opening: '9586959d56aa0f85974315dd643e8d065d02b8ce6e7bb024887dfa4132f9e875', grown: 'f52cf428d505a8f25a8aed43b3cee8e6fac121eb5f86f45a7841dd7d70d9e4f6' };
+/** The SHA-256 of each encoded frame: the opening garden and the grown one, the same on every build, and with `--seed crop-late`. */
+const PINS = { opening: '41bb7d5cc6c658deb14e9a5325089a0618af0af85a0a9ea4d6d8e9f6d3c2e114', grown: '5c039d31301b389516d54a30c7978309f2cea98adb69f14f0dcbf05850749b62' };
 const KEPT = 'game.keep(undefined, { at: savedAt = Math.max(Date.now(), savedAt) })', LATER = 'savedAt = Math.max(Date.now(), savedAt)';
 const html = (...edits) => ({ 'index.html': edits });
 /**
@@ -99,6 +100,8 @@ async function placeholders(page) {
     return n;
   }, png.toString('base64'));
 }
+/** The tint the look report gives a crop's sprout, its stand-in until its group has arrived (`src/look.rs`). */
+const SPROUT = [31, 107, 20, 255];
 /** The colour of the window's caption glyphs, which no page frame draws. */
 const CAPTION = [255, 255, 240, 255];
 const KEYS = { act: 'KeyE', water: 'KeyQ', refill: 'KeyR', feed: 'KeyF', north: 'ArrowUp', south: 'ArrowDown', east: 'ArrowRight', west: 'KeyA' };
@@ -167,7 +170,7 @@ async function play(browser, origin, profile, directory) {
       await call(page, 'advance', s.wait);
     }
     // A frame after each step: the HUD reads what it published.
-    await call(page, 'draw', 1);
+    return call(page, 'draw', 1);
   };
   const command = async value => { await page.evaluate(v => window.game.then(g => g.send('plant-life.command', v)), value); await advance(1); };
   try {
@@ -201,11 +204,13 @@ async function play(browser, origin, profile, directory) {
         await page.click('[data-action="water"]'); await settle();
         await call(page, 'advance', 25);
       }
-      await step(s);
+      const drawn = await step(s);
       first ??= (await notes())[0];
       if (first === 'Planted Carrot.' && found.placeholders.carrot === undefined) {
         found.placeholders.carrot = await placeholders(page);
-        assert.equal(found.placeholders.carrot, 0, `${profile}: the carrot bought and planted draws its models, not a placeholder`);
+        assert.equal(found.placeholders.carrot, 0, `${profile}: the carrot bought and planted draws no placeholder`);
+        found.sprout = drawn.report.colours.some(c => c.rgba.every((v, i) => v === SPROUT[i]));
+        assert.equal(found.sprout, BUILT === 'crop-late', `${profile}: the planted carrot draws ${BUILT === 'crop-late' ? 'its stand-in until its models arrive' : 'its models'}`);
       }
     }
     const world = await call(page, 'state');

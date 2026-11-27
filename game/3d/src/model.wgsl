@@ -7,6 +7,10 @@ fn model_material(in: LitOut) -> array<vec4f, 8> {
             let flags = u32(o[3].x);
             if ((flags & 1u) != 0u) { m[0] = o[0]; }
             if ((flags & 2u) != 0u) { m[1] = vec4f(o[1].rgb, m[1].w); }
+            if ((flags & 12u) != 0u) {
+                m[1].w = select(m[1].w, o[1].w, (flags & 4u) != 0u);
+                m[2].x = select(m[2].x, o[2].x, (flags & 8u) != 0u);
+            }
         }
     }
     return m;

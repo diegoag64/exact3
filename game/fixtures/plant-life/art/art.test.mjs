@@ -56,7 +56,7 @@ function fails(out) {
   if (!rises(out, 'meadow').every(y => y > 0)) failed.push('meadow');
   const g = groups(out), crops = JSON.parse(readFileSync(join(HERE, 'crops.json'), 'utf8')).map(c => c.id);
   const opening = ['meadow', 'stall', 'barrel', 'farmer-body', 'keeper-body', 'fence-post', 'lantern', 'plant-apple-4'];
-  const own = crops.flatMap(id => [`plant-${id}-0`, `fruit-${id}`, `fruit-${id}-gold`].map(n => [n, `crop-${id}`]));
+  const own = crops.flatMap(id => [`plant-${id}-0`, `fruit-${id}`].map(n => [n, `crop-${id}`]));
   const named = Object.values(g).every(v => v === 'start' || crops.some(id => v === `crop-${id}`));
   if (!named || opening.some(n => g[n] !== 'start') || own.some(([n, want]) => g[n] !== want)) failed.push('groups');
   return failed;

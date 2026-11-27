@@ -3,7 +3,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "../../../asset-bake/tests/common/encode.rs"]
-mod encode;
+pub(crate) mod encode;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "../../../asset-bake/tests/models/mod.rs"]
 pub(crate) mod files;

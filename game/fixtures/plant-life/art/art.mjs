@@ -8,9 +8,9 @@
 // Deterministic: the same script writes the same bytes.
 //
 // Naming is the contract with `src/look.rs`: plant-<crop>-<stage>,
-// fruit-<crop>[-gold]; a fruit's body is material 0, which the game
-// recolours for each mutation and while it is unripe, and a lantern's glass is
-// material 0.
+// fruit-<crop>; a fruit's body is material 0, which the game recolours for
+// each mutation and while it is unripe, and makes a metal when gold; a
+// lantern's glass is material 0.
 import { mkdirSync, writeFileSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { encodePng } from '../../../../tools/browser/png.mjs';
@@ -744,27 +744,6 @@ for (const who of Object.keys(PEOPLE)) {
   out(`${who}-body`, body(who));
   out(`${who}-arm`, arm(who));
   out(`${who}-leg`, leg(who));
-}
-// Gold changes only the fruit skin's material, to a metal; stems, geometry and
-// textures remain byte for byte the same as the ordinary model.
-const GOLD_ROUGHNESS = 0.22;
-for (const [id] of CROPS) {
-  const source = readFileSync(resolve(ART, `fruit-${id}.glb`));
-  const jsonLength = source.readUInt32LE(12);
-  const gltf = JSON.parse(source.subarray(20, 20 + jsonLength).toString('utf8'));
-  const skin = gltf.materials[0].pbrMetallicRoughness ??= {};
-  skin.metallicFactor = 1;
-  skin.roughnessFactor = GOLD_ROUGHNESS;
-  const json = Buffer.from(JSON.stringify(gltf));
-  const padded = Buffer.alloc((json.length + 3) & ~3, 0x20);
-  json.copy(padded);
-  const rest = source.subarray(20 + jsonLength);
-  const header = Buffer.from(source.subarray(0, 20));
-  header.writeUInt32LE(20 + padded.length + rest.length, 8);
-  header.writeUInt32LE(padded.length, 12);
-  const output = Buffer.concat([header, padded, rest]);
-  writeFileSync(resolve(ART, `fruit-${id}-gold.glb`), output);
-  written(`fruit-${id}-gold`, output.length, gltf.meshes.reduce((sum, mesh) => sum + mesh.primitives.reduce((n, primitive) => n + gltf.accessors[primitive.indices].count / 3, 0), 0));
 }
 if (process.env.ART_VERBOSE) console.log(`triangles (stages 0-4, fruit):\n${table.join('\n')}`);
 console.log(`art: ${files} glb files, ${Object.keys(TEXTURES).length} textures, ${(bytes / 1024).toFixed(0)} KiB, ${tris} triangles`);

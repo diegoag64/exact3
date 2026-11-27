@@ -11,16 +11,20 @@ use exact_game_core::math::{sin_cos, Pose, Quat, Vec3};
 /// The shapes a picture is drawn with, in the order [`solids`] registers them.
 pub const CUBE: ShapeId = ShapeId(0);
 pub const BALL: ShapeId = ShapeId(1);
+/// A crop's stand-ins until its group has arrived: a sprout as tall as stage
+/// `s` is ([`plant`]) is shape `SPROUT + s`, and a fruit a ball.
+pub const SPROUT: u32 = 2;
+pub const FRUIT_BALL: ShapeId = ShapeId(SPROUT + 5);
 
 /// The material, as [`solids`] registers it; a part's colour is its own.
 pub const MATTE: MaterialId = MaterialId(0);
 
-/// One primitive of something drawn: its shape and material, its pose in its
-/// owner's frame (a unit shape scaled to its size), and its colour, linear.
+/// One primitive of something drawn, of the one material: its shape, its pose
+/// in its owner's frame (a unit shape scaled to its size), and its colour,
+/// linear.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Part {
     pub shape: ShapeId,
-    pub material: MaterialId,
     pub pose: Pose,
     pub colour: [f32; 3],
     pub glow: f32,
@@ -31,7 +35,6 @@ impl Part {
     pub fn scenery(shape: ShapeId, colour: [f32; 3]) -> Part {
         Part {
             shape,
-            material: MATTE,
             pose: Pose::IDENTITY,
             colour,
             glow: 0.0,
@@ -48,7 +51,7 @@ impl Part {
     /// The solid it draws.
     pub fn solid(&self) -> Solid {
         let [r, g, b] = self.colour;
-        let mut solid = Solid::new(self.shape, self.material).base([r, g, b, 1.0]);
+        let mut solid = Solid::new(self.shape, MATTE).base([r, g, b, 1.0]);
         if self.glow > 0.0 {
             solid.over.emissive = Some([r * self.glow, g * self.glow, b * self.glow]);
         }
@@ -74,6 +77,14 @@ impl Piece {
             scale,
         };
         Piece::Model(pose, ModelLook::of(model))
+    }
+
+    /// The model, drawn as `solid` until its group has arrived.
+    pub fn or(mut self, solid: Solid) -> Piece {
+        if let Piece::Model(_, look) = &mut self {
+            look.stand_in = Some(solid);
+        }
+        self
     }
 
     /// Its pose in its owner's frame.
@@ -106,6 +117,15 @@ pub fn solids() -> Solids {
     let mut solids = Solids::new();
     solids.shape(Shape::cuboid(Vec3::splat(0.5)));
     solids.shape(Shape::sphere(0.5, 14));
+    for stage in 0..5 {
+        let (radius, half) = (0.05 + 0.03 * stage as f32, 0.03 + 0.1 * stage as f32);
+        let mut sprout = Shape::capsule(radius, half, 8);
+        for v in &mut sprout.vertices {
+            v.position.y += radius + half;
+        }
+        solids.shape(sprout);
+    }
+    solids.shape(Shape::sphere(0.2, 10));
     solids.material(Material::new([1.0; 3]).roughness(0.9));
     solids
 }
@@ -189,7 +209,10 @@ pub fn plant(kind: u8, stage: u8, within: f32, watered: bool) -> [Piece; 2] {
         *look = look.clone().material(0).base([0.55, 0.55, 0.55, 1.0]);
     }
     let top = v(0.0, MOUND_TOP, 0.0);
-    [soil, Piece::model(model, top, 0.0, Vec3::splat(scale))]
+    let sprout = Solid::new(ShapeId(SPROUT + u32::from(stage)), MATTE);
+    let sprout = sprout.base([0.12, 0.42, 0.08, 1.0]);
+    let crop = Piece::model(model, top, 0.0, Vec3::splat(scale));
+    [soil, crop.or(sprout)]
 }
 
 /// Where a slot's fruit hangs in its plant's frame: on the shapes the art
@@ -275,28 +298,28 @@ fn unripe(kind: u8) -> [f32; 3] {
 
 /// A fruit in its own frame, at its size (√ of its weight's ratio) and ripened
 /// `ripened` of the way from set (0) to ripe (1): the crop's fruit, its skin
-/// (material 0) green while unripe, gold-skinned when gold, and recoloured by
-/// its mutation once ripe.
+/// (material 0) green while unripe, a metal when gold, and recoloured by its
+/// mutation once ripe; a ball of its skin's colour until its group has arrived.
 pub fn fruit(kind: u8, ripe: bool, muts: u8, size: f32, ripened: f32) -> Piece {
     let grown = if ripe {
         1.0
     } else {
         0.35 + 0.55 * ripened.clamp(0.0, 1.0)
     };
-    let gold = ripe && muts & (GOLD | RAINBOW) == GOLD;
-    let model = art::FRUIT[kind as usize][usize::from(gold)];
-    let mut piece = Piece::model(model, Vec3::ZERO, 0.0, Vec3::splat(size * grown));
     let skin = match ripe {
         true => mutation(kind, muts),
         false => Some((unripe(kind), [0.0; 3])),
     };
-    if let (Some((colour, light)), Piece::Model(_, look)) = (skin, &mut piece) {
-        let [r, g, b] = colour;
+    let [r, g, b] = skin.map_or(FRUIT_ART[kind as usize].0.map(|c| c * c), |s| s.0);
+    let ball = Solid::new(FRUIT_BALL, MATTE).base([r, g, b, 1.0]);
+    let model = art::FRUIT[kind as usize];
+    let mut piece = Piece::model(model, Vec3::ZERO, 0.0, Vec3::splat(size * grown)).or(ball);
+    if let (Some((_, light)), Piece::Model(_, look)) = (skin, &mut piece) {
         let skinned = look.clone().material(0).base([r, g, b, 1.0]);
-        *look = if ripe {
-            skinned.emissive(light)
-        } else {
-            skinned
+        *look = match (ripe, muts & (GOLD | RAINBOW) == GOLD) {
+            (true, true) => skinned.emissive(light).metallic(1.0).roughness(0.22),
+            (true, false) => skinned.emissive(light),
+            _ => skinned,
         };
     }
     piece

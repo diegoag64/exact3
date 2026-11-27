@@ -181,6 +181,8 @@ fn cases(k: ManifoldKey, other: Entity) -> Vec<Case> {
         generation: other.generation + 1,
         ..other
     };
+    // A row of the table below: a name, the key's change and the entity it uses.
+    #[allow(clippy::type_complexity)]
     let keyed: [(&str, fn(ManifoldKey, EntityKey) -> ManifoldKey, EntityKey); 6] = [
         ("high gone", |k, e| ManifoldKey { high: e, ..k }, gone),
         (
@@ -303,7 +305,7 @@ fn unchecked_count(w: &mut World) -> Result<StepReport, StepError> {
     let last = rows
         .iter()
         .map(|m| m.features[usize::from(m.count) - 1])
-        .last();
+        .next_back();
     std::hint::black_box(last);
     step(w)
 }

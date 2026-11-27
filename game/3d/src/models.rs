@@ -2,6 +2,7 @@
 
 use super::*;
 use exact_game_asset::model::{ModelRecord, Node, Part, NONE};
+use exact_game_asset::record::ReadSeed;
 use exact_game_asset::{Arrival, Catalogue, Cells, Entry, Kind, Model, Refused, Shelf};
 use exact_gpu_device::{AddressMode, Format};
 use std::cell::RefCell;
@@ -30,13 +31,18 @@ const POOLS: [&str; 6] = [
 ];
 
 /// A rigid asset at its owner's pose. An override names one material index;
-/// it allocates one payload shared by all of this instance's parts.
+/// it allocates one payload shared by all of this instance's parts. Until the
+/// model's group has arrived its stand-in is drawn, a solid of the producer's
+/// (under 256 shapes and 65,536 models), or with none the placeholder.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelLook {
     pub model: Model,
     pub material: u32,
     pub base: Option<[f32; 4]>,
     pub emissive: Option<[f32; 3]>,
+    pub metallic: Option<f32>,
+    pub roughness: Option<f32>,
+    pub stand_in: Option<Solid>,
 }
 
 impl ModelLook {
@@ -46,6 +52,9 @@ impl ModelLook {
             material: 0,
             base: None,
             emissive: None,
+            metallic: None,
+            roughness: None,
+            stand_in: None,
         }
     }
     pub fn material(mut self, index: u32) -> Self {
@@ -60,6 +69,18 @@ impl ModelLook {
         self.emissive = Some(colour);
         self
     }
+    pub fn metallic(mut self, metallic: f32) -> Self {
+        self.metallic = Some(metallic);
+        self
+    }
+    pub fn roughness(mut self, roughness: f32) -> Self {
+        self.roughness = Some(roughness);
+        self
+    }
+    pub fn stand_in(mut self, solid: Solid) -> Self {
+        self.stand_in = Some(solid);
+        self
+    }
 }
 
 struct HeldModel {
@@ -71,15 +92,21 @@ struct HeldModel {
     kinds: Vec<usize>,
     nodes: Vec<Node>,
     ready: bool,
-    /// The owners drawing it unmirrored and mirrored: a winding no owner has
-    /// is not drawn.
-    drawn: [u32; 2],
+    /// The owners drawing its parts, plain and [`STOOD`], unmirrored and
+    /// mirrored: a class and winding no owner has is not drawn.
+    drawn: [[u32; 2]; 2],
+    /// Its owners' stand-ins by class and shape, ordered: what is drawn of them.
+    stands: Vec<((u64, usize), u32)>,
 }
 struct State {
     shelf: Shelf,
     catalogue: Vec<u8>,
     models: Vec<HeldModel>,
     layers: [u32; 6],
+    /// Each pool's layers a completed write holds, a bit a layer.
+    resident: [[u64; 4]; 6],
+    /// Development counts: batches given to passes, and owners visited at sync.
+    work: [std::cell::Cell<u64>; 2],
     registered: bool,
 }
 
@@ -94,10 +121,12 @@ fn pool(e: &Entry) -> usize {
 
 impl ModelAssets {
     /// Checks catalogue counts before reserving storage. Shares the host's shelf
-    /// and arrival's digest checks; refuses malformed catalogue bytes.
+    /// and arrival's digest checks; refuses malformed catalogue bytes, and panics
+    /// naming two pictures placed on one layer.
     pub fn new(shelf: Shelf, catalogue: &[u8]) -> Result<Self, Refused> {
         let c = Catalogue::read(catalogue)?;
         let mut layers = [0; 6];
+        let mut on = vec![None; 6 * 256];
         let mut first = 0;
         let mut geometry_bytes = 0u64;
         for i in 0..c.len() {
@@ -122,6 +151,13 @@ impl ModelAssets {
                     return Err(Refused::Bound);
                 }
                 layers[pool(&e)] = layers[pool(&e)].max(count);
+                let (digest, handle) =
+                    *on[pool(&e) * 256 + e.layer as usize].get_or_insert((e.digest, e.handle));
+                let (other, layer, pool) = (e.handle, e.layer, POOLS[pool(&e)]);
+                assert!(
+                    digest == e.digest || shelf.seeded(ReadSeed::PlaceUnchecked),
+                    "M-layer: pictures {handle:#x} and {other:#x} are both on layer {layer} of {pool}: bake each picture into a layer of its own"
+                );
             }
         }
         let pool_bytes: u64 = layers
@@ -154,7 +190,8 @@ impl ModelAssets {
                 kinds: vec![0; parts as usize],
                 nodes: Vec::new(),
                 ready: false,
-                drawn: [0; 2],
+                drawn: [[0; 2]; 2],
+                stands: Vec::new(),
             });
             first += parts;
         }
@@ -163,8 +200,17 @@ impl ModelAssets {
             catalogue: catalogue.to_vec(),
             models,
             layers,
+            resident: [[0; 4]; 6],
+            work: Default::default(),
             registered: false,
         }))))
+    }
+    /// The batches its models gave passes and the owners their syncs visited,
+    /// counted in development builds.
+    #[doc(hidden)]
+    pub fn work(&self) -> [u64; 2] {
+        let s = self.0.borrow();
+        [s.work[0].get(), s.work[1].get()]
     }
     pub fn ready(&self, model: Model) -> bool {
         let s = self.0.borrow();
@@ -217,17 +263,21 @@ pub(crate) struct Attached {
     at: [[usize; 3]; 2],
     placeholder: Option<GeometryId>,
     missing: Vec<PipelineId>,
-    /// A seed: a move that turns an owner's handedness is not counted.
-    turns_uncounted: bool,
+    /// The producer's seeded faults, as it was given them.
+    faults: u64,
 }
 
 type PoseOrder = fn(u64, &Pose) -> u64;
 
+/// Each owner whose stand-in is written (`Some`) or removed, and its key's bits.
+type StandIns = Vec<(Owner, Option<Solid>, u64)>;
+
 pub(crate) struct Hooks {
     pub register: fn(&mut Attached, &mut Solids, &mut Registrar<'_>),
     pub text: fn(&Attached, &mut String),
-    pub sync: fn(&Attached, &Changes<'_>, &mut Records<'_>, PoseOrder),
-    pub draw: fn(&Attached, Role, &mut Pass<'_>, usize, usize),
+    pub sync: fn(&Attached, &Changes<'_>, &mut Records<'_>, PoseOrder, &mut StandIns),
+    pub count: fn(&Attached, Option<u64>, Option<u64>),
+    pub draw: fn(&Attached, &Solids, Role, &mut Pass<'_>, [usize; 2]),
     pub report: fn(&Attached, &Solids, &ViewMath, &mut Reported<'_>),
     pub layer: fn(&mut Attached, u32, u32) -> &mut [u8],
 }
@@ -236,10 +286,17 @@ static HOOKS: Hooks = Hooks {
     register: draw::register,
     text: draw::text,
     sync,
+    count,
     draw: draw::draw,
     report: draw::report,
     layer: |m, binding, layer| &mut m.pixels[(binding - 2) as usize][layer as usize],
 };
+
+impl Attached {
+    fn seeded(&self, fault: SolidsFault) -> bool {
+        cfg!(debug_assertions) && self.faults & 1 << fault as u64 != 0
+    }
+}
 
 impl Solids {
     /// Adds rigid models before registration. Their pool, geometry and material
@@ -256,7 +313,7 @@ impl Solids {
                 at: [[0; 3]; 2],
                 placeholder: None,
                 missing: Vec::new(),
-                turns_uncounted: false,
+                faults: 0,
             },
             &HOOKS,
         ));
@@ -266,18 +323,50 @@ impl Solids {
 /// Word 1's bit of a model's first part that says its owner is counted as
 /// drawing it mirrored ([`HeldModel::drawn`]).
 const TURNED: u32 = 1 << 30;
+/// The class bit of a model's parts whose owner's stand-in was written: not
+/// drawn until the model has arrived, when the placeholder is not.
+const STOOD: u64 = 8;
+/// The class bit of a stand-in: a solid's class and shape, then its model's
+/// index above the shape's eight bits.
+const STAND: u64 = 128;
+
+/// Moves a stand-in's record from the count of its old class and shape to its new.
+fn count(a: &Attached, old: Option<u64>, new: Option<u64>) {
+    let mut s = a.assets.0.borrow_mut();
+    for (sort, up) in [(old, false), (new, true)].iter().filter(|_| old != new) {
+        let Some(sort) = sort else { continue };
+        let key = (sort >> 56 & !STAND, (sort >> 32 & 255) as usize);
+        let stands = &mut s.models[(sort >> 40 & 0xffff) as usize].stands;
+        match (stands.binary_search_by_key(&key, |e| e.0), up) {
+            (Ok(i), true) => stands[i].1 += 1,
+            (Err(i), true) => stands.insert(i, (key, 1)),
+            (Ok(i), false) if stands[i].1 > 1 => stands[i].1 -= 1,
+            (at, false) => drop(stands.remove(at.expect("a stand-in counted"))),
+        }
+    }
+}
 
 /// The winding a first part's record is counted in: 0 unmirrored, 1 mirrored.
 fn winding(words: [u32; 2]) -> usize {
     usize::from(words[1] & TURNED != 0)
 }
 
-fn sync(a: &Attached, changes: &Changes<'_>, out: &mut Records<'_>, rule: fn(u64, &Pose) -> u64) {
+fn sync(
+    a: &Attached,
+    changes: &Changes<'_>,
+    out: &mut Records<'_>,
+    rule: PoseOrder,
+    stand: &mut StandIns,
+) {
     let mut s = a.assets.0.borrow_mut();
+    let stand_part = [STAND_PART, SPOT_PART][usize::from(a.seeded(SolidsFault::StandInOnSpot))];
+    let mut visits = 0;
     for (owner, look) in changes.of::<ModelLook>() {
+        visits += 1;
         let had = out.record(owner, 1);
         if let Some(h) = had {
-            let drawn = &mut s.models[(h.words[1] & SHAPE) as usize].drawn[winding(h.words)];
+            let m = &mut s.models[(h.words[1] & SHAPE) as usize];
+            let drawn = &mut m.drawn[usize::from(h.sort >> 56 & STOOD != 0)][winding(h.words)];
             *drawn = drawn.saturating_sub(1);
         }
         let own = had
@@ -299,13 +388,15 @@ fn sync(a: &Attached, changes: &Changes<'_>, out: &mut Records<'_>, rule: fn(u64
                 look.base
                     .into_iter()
                     .flatten()
+                    .chain(look.metallic)
+                    .chain(look.roughness)
                     .all(|f| (0.0..=1.0).contains(&f))
                     && look
                         .emissive
                         .into_iter()
                         .flatten()
                         .all(|f| f.is_finite() && (0.0..60000.0).contains(&f)),
-                "M-factor: give finite base in 0..1 and emission in 0..60000"
+                "M-factor: give finite base, metallic and roughness in 0..1 and emission in 0..60000"
             );
             i
         });
@@ -315,19 +406,47 @@ fn sync(a: &Attached, changes: &Changes<'_>, out: &mut Records<'_>, rule: fn(u64
                 out.remove(owner, part as u32 + 1);
             }
         }
+        // A stand-in while the model has not arrived; one written before is kept
+        // until its owner's look changes, and not drawn once the model is.
+        let stands = look
+            .zip(next)
+            .and_then(|(l, i)| l.stand_in.clone().filter(|_| !s.models[i].ready));
+        if stands.is_some() || out.record(owner, stand_part).is_some() {
+            let i = next.unwrap_or(0);
+            assert!(
+                i < 1 << 16 && stands.as_ref().is_none_or(|solid| solid.shape.0 < 256),
+                "M-stand: a stand-in names shape {:?} of model {i}: give one of the first 256 shapes, under 65,536 models",
+                stands.as_ref().map(|solid| solid.shape.0)
+            );
+            stand.push((
+                owner.clone(),
+                stands.clone(),
+                STAND << 56 | (i as u64) << 40,
+            ));
+        }
         let Some((look, i)) = look.zip(next) else {
             if let Some(own) = own {
                 out.free_payload(own);
             }
             continue;
         };
-        let overrides = look.base.is_some() || look.emissive.is_some();
+        let unready = a.seeded(SolidsFault::StoodWithoutStandIn) && !s.models[i].ready;
+        let class = CLASS | (STOOD * u64::from(stands.is_some() || unready));
+        let set = [
+            look.base.is_some(),
+            look.emissive.is_some(),
+            look.metallic.is_some(),
+            look.roughness.is_some(),
+        ];
+        let overrides = set.contains(&true);
         let payload = overrides.then(|| {
             let mut slots = [0.0; 32];
             slots[..4].copy_from_slice(&look.base.unwrap_or([0.0; 4]));
             slots[4..7].copy_from_slice(&look.emissive.unwrap_or([0.0; 3]));
+            slots[7] = look.metallic.unwrap_or(0.0);
+            slots[8] = look.roughness.unwrap_or(0.0);
             slots[11] = look.material as f32;
-            slots[12] = (look.base.is_some() as u32 | (look.emissive.is_some() as u32) << 1) as f32;
+            slots[12] = (0..4).map(|b| u32::from(set[b]) << b).sum::<u32>() as f32;
             let bytes = bytes(&slots);
             match own {
                 Some(p) => {
@@ -344,10 +463,10 @@ fn sync(a: &Attached, changes: &Changes<'_>, out: &mut Records<'_>, rule: fn(u64
         };
         let pose = changes.pose(owner);
         let turned = rule(CLASS << 56, &pose) >> 56 & MIRRORED != 0;
-        m.drawn[usize::from(turned)] += 1;
+        m.drawn[usize::from(class != CLASS)][usize::from(turned)] += 1;
         for (part, &shared) in m.payloads.iter().enumerate() {
             let sort = rule(
-                CLASS << 56 | u64::from(m.first + part as u32) << 32 | u64::from(tie),
+                class << 56 | u64::from(m.first + part as u32) << 32 | u64::from(tie),
                 &pose,
             );
             let counted = if part == 0 && turned { TURNED } else { 0 };
@@ -373,11 +492,14 @@ fn sync(a: &Attached, changes: &Changes<'_>, out: &mut Records<'_>, rule: fn(u64
         }
     }
     // A move that turns an owner's handedness moves it to the other winding's count.
-    let moved = changes.changed_poses().filter(|_| !a.turns_uncounted);
+    let moved = changes
+        .changed_poses()
+        .filter(|_| !a.seeded(SolidsFault::TurnsUncounted));
     for (owner, pose) in moved {
+        visits += 1;
         let Some(h) = out
             .record(owner, 1)
-            .filter(|h| h.sort >> 56 & !MIRRORED == CLASS)
+            .filter(|h| h.sort >> 56 & !(MIRRORED | STOOD) == CLASS)
         else {
             continue;
         };
@@ -386,7 +508,8 @@ fn sync(a: &Attached, changes: &Changes<'_>, out: &mut Records<'_>, rule: fn(u64
         if usize::from(turned) == was {
             continue;
         }
-        let drawn = &mut s.models[(h.words[1] & SHAPE) as usize].drawn;
+        let stood = usize::from(h.sort >> 56 & STOOD != 0);
+        let drawn = &mut s.models[(h.words[1] & SHAPE) as usize].drawn[stood];
         drawn[was] = drawn[was].saturating_sub(1);
         drawn[usize::from(turned)] += 1;
         let sort = rule(h.sort, pose);
@@ -400,5 +523,8 @@ fn sync(a: &Attached, changes: &Changes<'_>, out: &mut Records<'_>, rule: fn(u64
                 .words(words)
                 .ordered_by_pose(true),
         );
+    }
+    if cfg!(debug_assertions) {
+        s.work[1].set(s.work[1].get() + visits);
     }
 }

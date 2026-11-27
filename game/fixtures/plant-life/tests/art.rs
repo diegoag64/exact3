@@ -5,10 +5,10 @@
 
 mod support;
 
-use exact_game_core::{data, ViewId};
+use exact_game_core::{data, Owner, ViewId};
 use exact_game_plant_life::art::ArtSeed;
 use exact_game_plant_life::balance::{crop, KINDS};
-use exact_game_plant_life::{art, host, look, Args, Drawn, IDENTITY, SEED};
+use exact_game_plant_life::{art, host, look, Args, Drawn, Fruit, Plant, Seeded, IDENTITY, SEED};
 use exact_game_session::{Arrives, Origin, Refusal, Renderer, Seed, Session};
 use support::art::{arrived, arrived_with, baked, Baked, Bound};
 
@@ -59,7 +59,7 @@ fn every_model_the_look_names_is_baked_in_its_group() {
     };
     let named = |g: &str| data::fnv1a(g.as_bytes());
     let paths = art::paths();
-    assert_eq!(paths.len(), 122);
+    assert_eq!(paths.len(), 108);
     for path in &paths {
         let crop = art::IDS.iter().find(|id| {
             path.starts_with(&format!("art/plant-{id}-"))
@@ -85,9 +85,9 @@ fn a_session_arrives_every_group_before_its_first_frame_in_steps_of_its_bytes() 
     let (mut s, steps) = arrived(&b, [640.0, 400.0]);
     let missing = s.arrives(|m: &mut art::Models| m.unarrived()).unwrap();
     assert_eq!(missing, Vec::<&str>::new(), "a model left a placeholder");
-    // Each group's records and the pictures its models name again, a mebibyte
-    // a step, and a step for each record's end: 15 groups of at most 12.
-    let most = (2 * bytes).div_ceil(1 << 20) as u32 + 15 * 12;
+    // Each group's records and each picture once, a mebibyte a step, and a
+    // step for each record's end: 15 groups of at most 12.
+    let most = bytes.div_ceil(1 << 20) as u32 + 15 * 12;
     assert!(
         steps <= most,
         "{steps} steps for {bytes} bytes, over {most}"
@@ -254,4 +254,151 @@ fn the_art_by_group() {
         ));
     }
     println!("{{{}}}", rows.join(","));
+}
+
+/// A plant's crop, or a fruit: the instance its piece is drawn for.
+fn crop_owner(e: exact_game_core::Entity, part: u8) -> Owner {
+    let mut key = [e.index.to_le_bytes(), e.generation.to_le_bytes()].concat();
+    key.push(part);
+    Owner::Instance {
+        scope: (0, e.index),
+        key: key.into(),
+    }
+}
+
+/// What a frame's report draws for each crop owner: its records, its
+/// stand-ins, and whether its model is in a crop's group, not `start`'s.
+fn crops_drawn(
+    report: &exact_game_render_core::LookReport,
+    c: &exact_game_asset::Catalogue,
+    owners: &[Owner],
+) -> Vec<(Owner, [usize; 3])> {
+    let start = data::fnv1a(b"start");
+    let groups: Vec<u64> = (0..c.len())
+        .filter_map(|i| c.entry(i))
+        .filter(|e| e.kind == exact_game_asset::Kind::Model)
+        .map(|e| e.group)
+        .collect();
+    let drawn = |owner: &Owner| {
+        let seen = report.seen.iter().filter(|s| s.owner == *owner);
+        let mut drawn = [0; 3];
+        for s in seen {
+            let stand = s.record.sort >> 63 == 1;
+            let model = match stand {
+                true => (s.record.sort >> 40 & 0xffff) as usize,
+                false => (s.record.words[1] & 0xff_ffff) as usize,
+            };
+            drawn[0] += 1;
+            drawn[1] += usize::from(stand);
+            drawn[2] = drawn[2].max(usize::from(groups[model] != start));
+        }
+        (owner.clone(), drawn)
+    };
+    owners.iter().map(drawn).collect()
+}
+
+/// A garden of every crop planted while no crop's group has arrived (the
+/// carrot's, the first, withheld): each plant's crop and each fruit whose
+/// model is in a crop's group draws its stand-in and nothing else, and once
+/// the groups have arrived each crop draws its model and no stand-in.
+fn stand_ins(seeded: Seeded) -> Result<(), String> {
+    use exact_game_core::{Settings, Size, View};
+    let b = baked();
+    let c = exact_game_asset::Catalogue::read(&b.catalogue).unwrap();
+    let carrot = data::fnv1a(b"crop-carrot");
+    let late: Vec<u64> = (0..c.len())
+        .filter_map(|i| c.entry(i))
+        .filter(|e| e.group == carrot)
+        .map(|e| e.digest)
+        .collect();
+    let mut r = Renderer::new(Default::default(), 1, 1);
+    host::producers(&mut r);
+    let mut models = art::add(&mut r, &exact_game_asset::Shelf::default(), &b.catalogue).unwrap();
+    for (digest, bytes) in b.records.iter().filter(|r| !late.contains(&r.0)) {
+        models.record(*digest, bytes.clone()).unwrap();
+    }
+    assert!(
+        !models.step(&mut r, u32::MAX).unwrap(),
+        "the carrot's group waits"
+    );
+    let args = Args {
+        seeded,
+        ..Args::default()
+    };
+    let mut sim = exact_game_core::Sim::new::<Drawn>(args, SEED, IDENTITY).unwrap();
+    let mut g = support::Garden::of(sim);
+    g.send(exact_game_plant_life::Command::Fill(2 * KINDS as u32));
+    g.step(support::s(16 * 60));
+    sim = g.sim;
+    let mut owners = Vec::new();
+    let world = sim.world();
+    world
+        .query::<&Plant>()
+        .for_each_entity(|e, _| owners.push(crop_owner(e, 1)));
+    world
+        .query::<&Fruit>()
+        .for_each_entity(|e, _| owners.push(crop_owner(e, 0)));
+    let size = Size {
+        width: 640.0,
+        height: 400.0,
+    };
+    let mut view = View::new(ViewId(0), size, 1.0).lit();
+    let settings = Settings::default();
+    r.advance(&mut sim, &mut [&mut view], 1, &settings);
+    let waiting = crops_drawn(&r.report(&sim, &view, 1.0), &c, &owners);
+    for (digest, bytes) in b.records.iter().filter(|r| late.contains(&r.0)) {
+        models.record(*digest, bytes.clone()).unwrap();
+    }
+    while !models.step(&mut r, u32::MAX).unwrap() {}
+    r.advance(&mut sim, &mut [&mut view], 1, &settings);
+    let arrived = crops_drawn(&r.report(&sim, &view, 1.0), &c, &owners);
+    let unarrived = models.unarrived();
+    let stood = waiting.iter().filter(|w| w.1[2] == 1).count();
+    // The garden's 120 crops, of which six have their model in `start`.
+    if !unarrived.is_empty() || (stood, owners.len()) != (114, 120) {
+        return Err(format!(
+            "{stood} of {} crops waiting; {unarrived:?}",
+            owners.len()
+        ));
+    }
+    for (owner, [records, stands, crop]) in waiting {
+        if crop == 1 && (records, stands) != (1, 1) || crop == 0 && (records == 0 || stands != 0) {
+            return Err(format!(
+                "{owner:?} waiting draws {records} records, {stands} stand-ins"
+            ));
+        }
+    }
+    for (owner, [records, stands, _]) in arrived {
+        if stands != 0 || records == 0 {
+            return Err(format!(
+                "{owner:?} arrived draws {records} records, {stands} stand-ins"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn crops_planted_before_their_groups_arrive_draw_stand_ins_then_their_models() {
+    stand_ins(Seeded::None).unwrap();
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn seeded_stand_ins_off_every_look_are_refused() {
+    let refused = stand_ins(Seeded::StandInsOff).unwrap_err();
+    assert!(
+        refused.contains("waiting draws 1 records, 0 stand-ins"),
+        "{refused}"
+    );
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn seeded_stand_in_off_one_crops_look_is_refused() {
+    let refused = stand_ins(Seeded::CropStandInOff).unwrap_err();
+    assert!(
+        refused.contains("waiting draws 1 records, 0 stand-ins"),
+        "{refused}"
+    );
 }

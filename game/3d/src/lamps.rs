@@ -44,7 +44,6 @@ impl Spot {
     }
 }
 components! { looks: [Lamp, Spot] }
-pub(crate) const PART: u32 = 65533;
 pub(crate) const CLASS: u64 = 127;
 type Row = (Option<ViewId>, Owner, u32, Lamp, [f32; 2]);
 #[derive(Default)]
@@ -164,11 +163,11 @@ impl Lamps {
     fn sync(&mut self, c: &Changes<'_>, out: &mut Records<'_>) {
         let lamps = c
             .of::<Lamp>()
-            .map(|(o, v)| (o, PART, v.map(|v| (*v, [-1.0, -1.0]))));
+            .map(|(o, v)| (o, crate::producer::LAMP_PART, v.map(|v| (*v, [-1.0, -1.0]))));
         let spots = c.of::<Spot>().map(|(o, v)| {
             (
                 o,
-                PART + 1,
+                crate::producer::SPOT_PART,
                 v.map(|v| {
                     let Spot { lamp, inner, outer } = *v;
                     assert!(

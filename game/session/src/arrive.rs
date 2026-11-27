@@ -84,7 +84,7 @@ impl Session {
         call!(self, |s| {
             s.ready()?;
             let shelf = Shelf::default();
-            let arrival = Arrival::begin(&shelf, catalogue, BOUND);
+            let arrival = Arrival::begin(&shelf, catalogue, begun(s));
             #[cfg_attr(not(debug_assertions), allow(unused_mut))]
             let mut arrival = arrival.map_err(|why| refusal::catalogue(why.code(), why.fix()))?;
             let renderer = s.renderer.as_mut().expect("checked ready");
@@ -193,10 +193,10 @@ impl Session {
 
     /// The bytes a step of arrival and a frame write into layers, at most
     /// (`Renderer::layer_bound`): a shelf's arrival, a game's own included
-    /// ([`Arrives::step`]), is given it at each step from the next. A shelf
-    /// of the game's ([`shelve_with`](Self::shelve_with)) begins at the bound
-    /// set before it; a shelf of pictures begins at [`BOUND`], and a host that
-    /// lowers it does so once it has shelved.
+    /// ([`Arrives::step`]), is given it at each step from the next. A shelf,
+    /// of pictures or of the game's ([`shelve_with`](Self::shelve_with)),
+    /// begins at the bound set before it, and a picture's row wider than it
+    /// is refused by its arrival.
     pub fn layer_bound(&mut self, bytes: u32) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
@@ -352,4 +352,12 @@ fn arrives_of<A: Arrives>(s: &mut Session) -> Result<&mut A, Refusal> {
         .and_then(|a| a.1.downcast_mut::<ArrivingWith>());
     let a = a.and_then(|a| a.arrives.downcast_mut::<A>());
     a.ok_or_else(refusal::unshelved)
+}
+
+/// The bound a shelf of pictures begins its arrival at: the renderer's, as
+/// the host set it before shelving.
+fn begun(s: &Session) -> u32 {
+    let default = s.seeded(crate::Seed::ShelfBoundDefault);
+    let renderer = s.renderer.as_ref().expect("checked ready");
+    [renderer.layer_bound_now(), BOUND][usize::from(default)]
 }

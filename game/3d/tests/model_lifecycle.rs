@@ -368,3 +368,136 @@ fn seeded_picture_written_a_row_a_step_is_refused() {
         assert!(refused.unwrap_err().contains("steps for a picture of 256"));
     }
 }
+
+/// Two groups, `a` and `b`, each one model of `pictures` triangles whose
+/// materials name the same `pictures` pictures of 256 on a side, with mips.
+fn shared(pictures: u32) -> (Vec<u8>, Vec<(u64, Vec<u8>)>) {
+    let triangle = files::triangle();
+    let source = model::ModelRecord::read(&triangle).unwrap();
+    let handles: Vec<u64> = (0..u64::from(pictures)).map(|j| 10 + j).collect();
+    let materials: Vec<_> = (0..pictures)
+        .map(|j| {
+            let mut material = source.material(0).unwrap();
+            material.pictures[0] = [j, 0];
+            material
+        })
+        .collect();
+    let parts: Vec<_> = (0..pictures)
+        .map(|j| model::Part {
+            vertices: [j * 3, 3],
+            indices: [j * 3, 3],
+            material: j,
+            ..source.part(0).unwrap()
+        })
+        .collect();
+    let vertices = source.vertices().repeat(pictures as usize);
+    let indices = [0, 1, 2].repeat(pictures as usize);
+    let bytes = model::write(&vertices, &indices, &parts, &materials, &[], &handles).unwrap();
+    let (catalogue, mut records) = records_with(true, 256);
+    let picture = Catalogue::read(&catalogue).unwrap().find(3).unwrap();
+    let mut entries = Vec::new();
+    for (handle, group) in [(1, "a"), (2, "b")] {
+        entries.push(Entry {
+            handle,
+            digest: digest(&bytes),
+            group: data::fnv1a(group.as_bytes()),
+            bytes: bytes.len() as u32,
+            size: [pictures * 3; 2],
+            cells: Cells::Grid([pictures, pictures]),
+            ..Catalogue::read(&catalogue).unwrap().find(1).unwrap()
+        });
+    }
+    for (layer, &handle) in handles.iter().enumerate() {
+        entries.push(Entry {
+            handle,
+            layer: layer as u32,
+            ..picture
+        });
+    }
+    records.push((digest(&bytes), bytes));
+    let catalogue = exact_game_asset::catalogue::write(256, [0; 2], &entries, &[]);
+    Catalogue::read(&catalogue).unwrap();
+    (catalogue, records)
+}
+
+/// The texture bytes of the frames that write what waits, until none does.
+fn uploaded(r: &mut Renderer) -> u64 {
+    let mut bytes = 0;
+    while r.writing() {
+        for c in r.upload().commands {
+            if let exact_gpu_device::Command::WriteTexture(_, _, b, ..)
+            | exact_gpu_device::Command::WriteTextureMip(_, _, b, ..) = c
+            {
+                bytes += u64::from(b.length);
+            }
+        }
+    }
+    bytes
+}
+
+/// Group `a`, then `b`, of [`shared`] at `bound` a step: each group's steps
+/// and bytes written, the texture bytes uploaded after each, and after a
+/// rebuilt device.
+fn twice(pictures: u32, bound: u32, fault: Option<ArrivalFault>) -> [[u64; 3]; 3] {
+    let (catalogue, records) = shared(pictures);
+    let assets = ModelAssets::new(Shelf::default(), &catalogue).unwrap();
+    let mut solids = Solids::new();
+    solids.models(assets.clone());
+    let mut r = Renderer::new(Default::default(), 1, 1);
+    r.add(solids);
+    let mut read = [[0; 3]; 3];
+    for (n, group) in ["a", "b"].into_iter().enumerate() {
+        let mut arrival = assets.group(group, bound).unwrap();
+        if let Some(fault) = fault {
+            arrival.inject(fault);
+        }
+        loop {
+            let Some(digest) = arrival.wanted().next() else {
+                break;
+            };
+            let bytes = records.iter().find(|v| v.0 == digest).unwrap().1.clone();
+            arrival.record(digest, bytes).unwrap();
+        }
+        let mut done = false;
+        while !done {
+            done = arrival.step(&mut r).unwrap();
+            read[n][0] += 1;
+            read[n][1] += u64::from(arrival.written());
+        }
+        read[n][2] = uploaded(&mut r);
+    }
+    r.rebuild(2);
+    read[2][2] = uploaded(&mut r);
+    read
+}
+
+/// A picture another group wrote is not written again: group `b` writes its
+/// model's geometry and materials and no picture, in one step at the
+/// default bound, at one and eight pictures; `a` writes each picture once,
+/// and a rebuilt device is written each once again.
+fn once(fault: Option<ArrivalFault>) -> Result<(), String> {
+    for pictures in [1, 8] {
+        let all = u64::from(texels(256) * pictures);
+        let [a, b, rebuilt] = twice(pictures, 1 << 20, fault);
+        let law = a[1] == b[1] + all && a[2] == all && b[2] == 0 && b[0] == 1;
+        if !law || rebuilt[2] != all {
+            return Err(format!(
+                "{pictures} pictures of {all} bytes: a {a:?}, b {b:?}, rebuilt {rebuilt:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_picture_another_group_wrote_is_not_written_again_at_two_sizes() {
+    once(None).unwrap();
+}
+
+#[test]
+fn seeded_picture_written_again_is_refused() {
+    let refused = once(Some(ArrivalFault::WrittenAgain));
+    if cfg!(debug_assertions) {
+        assert!(refused.unwrap_err().starts_with("1 pictures"));
+    }
+}

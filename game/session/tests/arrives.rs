@@ -338,3 +338,126 @@ fn a_session_shelved_for_pictures_refuses_a_games_arrival() {
         "a picture shelf is given to a game's arrival"
     );
 }
+
+/// The layer the picture path writes a picture into, as wide as the picture.
+struct Wide(Vec<u8>, u32);
+impl Producer for Wide {
+    fn register(&mut self, r: &mut Registrar<'_>) {
+        r.name("arrives-wide");
+        r.shader("@vertex fn v(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{return vec4f(f32(i),0,0,1);}@fragment fn f()->@location(0) vec4f{return vec4f(1);}");
+        r.pipeline(Pipeline::new(Role::Color, "v", &[]).fragment("f"));
+        r.array(0, "arrives.wide", [self.1, SIDE], 1);
+    }
+    fn sync(&mut self, _: &Changes<'_>, _: &mut Records<'_>) {}
+    fn draw(&self, _: Role, _: &mut Pass<'_>) {}
+    fn report(&self, _: &ViewMath, _: &mut Reported<'_>) {}
+    fn layer(&mut self, _: u32, _: u32) -> &mut [u8] {
+        &mut self.0
+    }
+}
+
+/// A picture `width` pixels wide and 16 high shelved on the picture path
+/// under a host's `bound`, set before shelving when `before` and once shelved
+/// otherwise, advanced and uploaded until it has arrived: the steps it took,
+/// or what was refused, or the first upload that wrote more than the bound.
+fn picture(seed: Option<Seed>, width: u32, bound: u32, before: bool) -> Result<u32, String> {
+    use exact_game_asset::catalogue::{self, Cells, Entry, Place};
+    use exact_game_asset::record::{self, Cut, Sampling};
+    let mut s = made(seed)?;
+    if before {
+        s.layer_bound(bound).map_err(String::from)?;
+    }
+    let pixels = vec![9; (width * SIDE * 4) as usize];
+    let cut = Cut::Grid { cols: 1, rows: 1 };
+    let bytes = record::write_picture([width, SIDE], Sampling::Nearest, 0, cut, &pixels);
+    let mut hash = data::Hasher::new();
+    hash.bytes(&bytes);
+    let entry = Entry {
+        handle: 1,
+        digest: hash.finish(),
+        group: exact_game_asset::START,
+        bytes: bytes.len() as u32,
+        kind: exact_game_asset::Kind::Picture,
+        place: Place::Nearest,
+        sampling: Sampling::Nearest,
+        border: 0,
+        layer: 0,
+        origin: [0; 2],
+        size: [width, SIDE],
+        cells: Cells::Grid([1; 2]),
+        keepers: 0,
+    };
+    let catalogue = catalogue::write(width.max(SIDE), [1, 0], &[entry], &[]);
+    let add: fn(&mut Renderer, &Shelf) = |r, _| r.add(Wide(vec![0; 128 * 64], 128));
+    let arrive: exact_game_session::Arrive = |r, arrival| {
+        arrival.step(&mut |_, rect, rows| r.write_layer("arrives.wide", 0, rect, rows))
+    };
+    s.shelve(catalogue, add, arrive).map_err(String::from)?;
+    s.attach(ViewId(0), [64.0, 48.0], 1.0)
+        .map_err(String::from)?;
+    if !before {
+        s.layer_bound(bound).map_err(String::from)?;
+    }
+    s.record(entry.digest, bytes).map_err(String::from)?;
+    let mut steps = 0;
+    while !s.arrived() && steps < 10_000 {
+        steps += 1;
+        s.advance(1).map_err(String::from)?;
+        // Every row the step gave the producers, uploaded within the bound.
+        let mut rows = 0;
+        loop {
+            let (wrote, pitch) = queued(&s.upload().map_err(String::from)?);
+            if wrote > bound || pitch > bound {
+                return Err(format!(
+                    "an upload of step {steps} wrote {wrote} bytes in rows of {pitch}"
+                ));
+            }
+            if wrote == 0 {
+                break;
+            }
+            rows += wrote;
+        }
+        if rows > bound {
+            return Err(format!(
+                "step {steps} wrote {rows} bytes of rows, over {bound}, before {before}"
+            ));
+        }
+    }
+    Ok(steps)
+}
+
+/// In both orders the picture path arrives a row at a time under a bound of
+/// one row, and refuses, by the bound's code, a row wider than the bound.
+fn picture_law(seed: Option<Seed>) -> Result<(), String> {
+    for before in [false, true] {
+        let steps = picture(seed, 64, 256, before)?;
+        if steps < SIDE {
+            return Err(format!(
+                "{steps} steps for {SIDE} rows of the bound, before {before}"
+            ));
+        }
+        match picture(seed, 128, 256, before) {
+            Err(refusal) if refusal.starts_with("E0") && !refusal.contains("poisoned") => {}
+            other => {
+                return Err(format!(
+                    "a row wider than the bound, before {before}: {other:?}"
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_picture_paths_arrival_begins_at_the_hosts_bound_in_either_order() {
+    picture_law(None).unwrap();
+}
+
+#[test]
+fn seeded_picture_shelf_begun_at_the_default_bound_is_refused() {
+    let refused = picture_law(Some(Seed::ShelfBoundDefault));
+    if cfg!(debug_assertions) {
+        let refused = refused.unwrap_err();
+        assert!(refused.contains("over 256, before true"), "{refused}");
+    }
+}

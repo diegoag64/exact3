@@ -28,6 +28,8 @@ pub enum ArrivalFault {
     LastWhole,
     /// A picture is written a row a step, whatever the bound.
     RowAStep,
+    /// A picture another group's arrival wrote is written again.
+    WrittenAgain,
 }
 
 impl ModelArrival {
@@ -102,10 +104,17 @@ impl ModelArrival {
                 true => u32::MAX - self.written,
                 false => self.bound.saturating_sub(self.written),
             };
+            // A picture's layer is its own: one a completed write holds is not
+            // written again, and a rebuilt device is written from what is kept.
             let complete = if e.kind == Kind::Model {
                 self.write_model(renderer, e, &data, room)?
             } else {
-                self.write_picture(renderer, e, &data, room)?
+                let (word, bit) = (e.layer as usize / 64, 1 << (e.layer % 64));
+                let held = self.assets.0.borrow().resident[pool(&e)][word] & bit != 0;
+                let done = held && !self.fault(ArrivalFault::WrittenAgain)
+                    || self.write_picture(renderer, e, &data, room)?;
+                self.assets.0.borrow_mut().resident[pool(&e)][word] |= bit * u64::from(done);
+                done
             };
             if !complete {
                 self.pending = Some((e, data));
