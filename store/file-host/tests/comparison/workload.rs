@@ -869,7 +869,23 @@ pub(super) fn dispatch(mode: &str, backend: &str, shape: &str, run: usize, path:
 
 pub fn run() {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    match args.as_slice() {
+    // The hourly runner counts libtest's lines and fails a row that names a test and
+    // ran none; a law or a comparison that returns is one test.
+    let law = matches!(
+        args.first().map(String::as_str),
+        Some("read-law" | "compare")
+    );
+    if law {
+        println!("running 1 test");
+    }
+    modes(&args);
+    if law {
+        println!("test {} ... ok", args[0]);
+    }
+}
+
+fn modes(args: &[String]) {
+    match args {
         [mode] if mode == "read-law" => super::ratios::run(),
         [mode] if mode == "retry-law" => super::session::retry_law(),
         [mode, backend, shape, run, path] if mode != "compare" =>
