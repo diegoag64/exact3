@@ -23,7 +23,7 @@ fn number(value: &str) -> Option<f32> {
         .filter(|n| n.is_finite() && n.abs() <= 1_000_000.)
 }
 
-fn dimension(value: &str) -> Option<(f32, &str)> {
+fn dimension(value: &str) -> Option<(f32, &'static str)> {
     for unit in ["rem", "px", "em", "ex", "ch", "%"] {
         if let Some(value) = value.strip_suffix(unit) {
             return Some((number(value)?, unit));
@@ -37,7 +37,7 @@ fn dim(value: &str, negative: bool) -> bool {
 }
 
 fn length(value: &str, auto: bool, negative: bool) -> bool {
-    (auto && value == "auto") || dim(value, negative)
+    (auto && value == "auto") || dim(value, negative) || calc_terms(value).is_some()
 }
 
 fn split(value: &str, delimiter: impl Fn(char) -> bool) -> Option<Vec<&str>> {
@@ -65,6 +65,32 @@ fn words(value: &str) -> Vec<&str> {
         .into_iter()
         .filter(|word| !word.is_empty())
         .collect()
+}
+
+fn calc_terms(value: &str) -> Option<Vec<(f32, &'static str)>> {
+    let body = value.strip_prefix("calc(")?.strip_suffix(')')?;
+    let mut words = words(body).into_iter();
+    let term = |word: &str| {
+        let (number, unit) = dimension(word)?;
+        word.ends_with(unit).then_some((number, unit))
+    };
+    let mut terms = vec![term(words.next()?)?];
+    while let Some(op) = words.next() {
+        let sign = match op {
+            "+" => 1.,
+            "-" => -1.,
+            _ => return None,
+        };
+        let (number, unit) = term(words.next()?)?;
+        terms.push((sign * number, unit));
+    }
+    let percentages = terms.iter().filter(|(_, unit)| *unit == "%");
+    if percentages.clone().next().is_some()
+        && percentages.map(|(n, _)| f64::from(*n)).sum::<f64>() == 0.
+    {
+        return None;
+    }
+    Some(terms)
 }
 
 fn color(value: &str) -> bool {
@@ -414,10 +440,11 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         "max-width" | "max-height" => value == "none" || length(value, false, false),
         "top" | "right" | "bottom" | "left" => length(value, true, true),
         "aspect-ratio" => {
-            let value = value.strip_prefix("auto ").unwrap_or(value);
+            // `auto` alone, or a ratio with an optional `auto` before it.
+            let ratio = value.strip_prefix("auto ").unwrap_or(value);
             value == "auto"
-                || value.split_once('/').map_or_else(
-                    || number(value).is_some_and(|n| n > 0.),
+                || ratio.split_once('/').map_or_else(
+                    || number(ratio).is_some_and(|n| n > 0.),
                     |(a, b)| {
                         [a, b]
                             .into_iter()
@@ -455,7 +482,7 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         ),
         "grid-auto-rows" | "grid-auto-columns" => words.iter().all(|track| single_track(track)),
         "row-gap" | "column-gap" => value == "normal" || length(value, false, false),
-        "overflow-x" | "overflow-y" => one_of(value, "visible hidden clip"),
+        "overflow-x" | "overflow-y" => one_of(value, "visible hidden clip auto"),
         "font-family" => font_family(value),
         "font-weight" => one_of(value, "normal bold 400 700"),
         "font-size" => dim(value, false),
@@ -516,7 +543,7 @@ fn track_function<'a>(value: &'a str, name: &str) -> Option<(&'a str, &'a str)> 
 
 fn track_breadth(value: &str, flex: bool) -> bool {
     one_of(value, "auto min-content max-content")
-        || dim(value, false)
+        || length(value, false, false)
         || (flex
             && value
                 .strip_suffix("fr")
@@ -534,9 +561,9 @@ fn single_track(value: &str) -> bool {
 
 fn fixed_track(value: &str) -> bool {
     if let Some((min, max)) = track_function(value, "minmax") {
-        dim(min, false) || dim(max, false)
+        length(min, false, false) || length(max, false, false)
     } else {
-        dim(value, false)
+        length(value, false, false)
     }
 }
 
@@ -585,22 +612,53 @@ fn tracks(value: &str, explicit: bool) -> bool {
 pub struct Units {
     pub em: f32,
     pub rem: f32,
+    pub ahem: bool,
 }
 
 impl Units {
-    pub fn px(self, n: f32, unit: &str) -> Result<f32, String> {
-        let scale = match unit {
+    fn scale(self, unit: &str) -> Result<f32, String> {
+        Ok(match unit {
             "px" => 1.,
             "em" => self.em,
             "rem" => self.rem,
+            "ch" if self.ahem => self.em,
+            "ex" if self.ahem => self.em * 0.8,
             "ch" | "ex" => return Err("font".into()),
             _ => return Err(format!("unit {unit}")),
-        };
-        let pixels = n * scale;
-        bounded(pixels)
+        })
+    }
+
+    pub fn px(self, n: f32, unit: &str) -> Result<f32, String> {
+        bounded(n * self.scale(unit)?)
     }
 
     pub fn translate(self, value: &str) -> Result<String, String> {
+        self.translate_length(value, false)
+    }
+
+    pub fn translate_length(self, value: &str, signed: bool) -> Result<String, String> {
+        if let Some(terms) = calc_terms(value) {
+            // Terms cancel in f64 and narrow once, as the browser's
+            // calculation does not lose a fraction to a large cancelled term.
+            let (mut px, mut percentage) = (0f64, 0f64);
+            for (n, unit) in terms {
+                if unit == "%" {
+                    percentage += f64::from(n);
+                } else {
+                    self.px(n, unit)?;
+                    px += f64::from(n) * f64::from(self.scale(unit)?);
+                }
+            }
+            let (px, percentage) = (bounded(px as f32)?, bounded(percentage as f32)?);
+            if !signed && (px < 0. || percentage < 0.) {
+                return Err("calc range".into());
+            }
+            return Ok(if percentage == 0. {
+                format!("{px}px")
+            } else {
+                format!("calc({px}px + {percentage}%)")
+            });
+        }
         if let Some((n, unit)) = dimension(value) {
             return if unit == "%" {
                 Ok(format!("{n}%"))

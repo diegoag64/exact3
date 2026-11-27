@@ -70,6 +70,8 @@ pub struct Difference {
 
 #[derive(Clone, Debug, Default)]
 pub struct Reading {
+    pub harness_tests: usize,
+    pub calls: usize,
     pub elements: usize,
     pub expectations: usize,
     pub difference: Option<Difference>,
@@ -134,7 +136,27 @@ fn integer_px(value: LengthValue) -> bool {
 impl<'a> Checks<'a> {
     pub fn new(doc: &'a Document<'_>, case: &Case) -> Result<Self, String> {
         let mut by_element = Vec::new();
-        for &index in &doc.checked {
+        for visits in &doc.checked {
+            let before = by_element.len();
+            Self::visit(doc, case, visits, &mut by_element)?;
+            // The checker's subtest for this target asserts nothing.
+            if by_element.len() == before {
+                return Err("unchecked target".into());
+            }
+        }
+        if by_element.is_empty() {
+            return Err("no checked expectations".into());
+        }
+        Ok(Self { by_element })
+    }
+
+    fn visit(
+        doc: &'a Document<'_>,
+        case: &Case,
+        visits: &[usize],
+        by_element: &mut Vec<(usize, Vec<Assertion<'a>>)>,
+    ) -> Result<(), String> {
+        for &index in visits {
             let node = &doc.elements[index];
             for name in node.attrs.keys().filter(|name| name.starts_with("data-")) {
                 if !name.starts_with("data-test")
@@ -190,10 +212,7 @@ impl<'a> Checks<'a> {
                 by_element.push((index, assertions));
             }
         }
-        if by_element.is_empty() {
-            return Err("no checked expectations".into());
-        }
-        Ok(Self { by_element })
+        Ok(())
     }
 
     pub fn compare(
@@ -201,14 +220,19 @@ impl<'a> Checks<'a> {
         doc: &Document<'_>,
         nodes: &[NodeKey],
         hidden: &[bool],
+        rtl: bool,
         laid: &LaidOut,
         select: impl Fn(&str) -> bool,
     ) -> Result<Reading, String> {
         let frames = frames(laid);
-        if viewport_has_overflow(laid, &frames) {
+        if viewport_has_overflow(laid, &frames, rtl) {
             return Err("scrollbar geometry".into());
         }
-        let mut reading = Reading::default();
+        let mut reading = Reading {
+            harness_tests: doc.harness_tests,
+            calls: doc.calls,
+            ..Reading::default()
+        };
         for (index, checks) in &self.by_element {
             let index = *index;
             let mut count_element = false;
@@ -309,7 +333,33 @@ fn snap(length: f64, start: f64) -> f64 {
     round(start + length) - round(start)
 }
 
-fn viewport_has_overflow(laid: &LaidOut, frames: &HashMap<NodeKey, BoxGeometry>) -> bool {
+/// The largest a margin can be: a percentage or `calc()` resolves against a
+/// containing block no wider than the widest box or the viewport.
+fn margin_bound(laid: &LaidOut, value: LengthValue, widest: f64) -> f64 {
+    let (px, fraction) = match value {
+        LengthValue::Px(px) => (f64::from(px), 0.),
+        LengthValue::Percent(percent) => (0., f64::from(percent) / 100.),
+        LengthValue::Calc(id) => {
+            let calc = laid.job.tree().calc.get(id);
+            (calc.px, calc.fraction)
+        }
+        LengthValue::Auto => (0., 0.),
+    };
+    (px + fraction.max(0.) * widest).max(0.)
+}
+
+/// Whether any box, with its end margin, reaches past the viewport on a side
+/// that can be scrolled to: the right and bottom, and the left as well when
+/// the viewport is right-to-left.
+fn viewport_has_overflow(
+    laid: &LaidOut,
+    frames: &HashMap<NodeKey, BoxGeometry>,
+    rtl: bool,
+) -> bool {
+    let widest = frames
+        .values()
+        .map(|frame| frame.fragment.size.width.to_f64())
+        .fold(f64::from(crate::VIEWPORT[0]), f64::max);
     frames.values().any(|frame| {
         let f = &frame.fragment;
         let o = f.overflow;
@@ -318,13 +368,12 @@ fn viewport_has_overflow(laid: &LaidOut, frames: &HashMap<NodeKey, BoxGeometry>)
             f.size.height.to_f64().max(o.y.to_f64() + o.height.to_f64()),
         ];
         let margin = laid.job.tree().style(f.node).margin;
-        [0, 1].into_iter().any(|axis| {
-            let trailing = match margin[1 + axis] {
-                LengthValue::Px(px) => f64::from(px).max(0.),
-                _ => 0.,
-            };
+        let past_end = [0, 1].into_iter().any(|axis| {
+            let trailing = margin_bound(laid, margin[1 + axis], widest);
             frame.origin[axis] + end[axis] + trailing > f64::from(crate::VIEWPORT[axis])
-        })
+        });
+        let start = o.x.to_f64().min(0.) - margin_bound(laid, margin[3], widest);
+        past_end || (rtl && frame.origin[0] + start < 0.)
     })
 }
 

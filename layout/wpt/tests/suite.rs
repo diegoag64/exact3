@@ -1,8 +1,19 @@
-use crate::{document, evaluate, input, Font, Outcome};
+use crate::{
+    document, evaluate, input,
+    input::Files,
+    replay::{browser, replay},
+    Font, Outcome,
+};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fmt::Write, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+    path::Path,
+};
 
 const LEDGER: &str = include_str!("../ledger.tsv");
+const BROWSER: &str = include_str!("../browser.tsv");
+const BROWSER_HEADER: &str = "file\tbrowser\tharness-tests\tcalls\n";
 const HEADER: &str =
     "directory\tselected\tmatched\tdiffers\tunsupported\trefused\ttrapped\tmatched-sha256\n";
 
@@ -27,6 +38,60 @@ fn css_path(path: &Path) -> Option<(&str, &str)> {
     let mut parts = path.strip_prefix("css").ok()?.iter();
     let directory = parts.next()?.to_str()?;
     Some((directory, parts.next_back()?.to_str()?))
+}
+
+/// Checks the browser record against the converter's candidates and returns
+/// the candidates whose reading the browser computes differently.
+fn browser_record<'a>(candidates: &[(&'a str, &crate::Run)], files: &Files) -> BTreeSet<&'a str> {
+    let rows: Vec<Vec<&str>> = BROWSER
+        .strip_prefix(BROWSER_HEADER)
+        .expect("browser record header")
+        .lines()
+        .map(|line| line.split('\t').collect())
+        .collect();
+    let mut refused = BTreeSet::new();
+    let mut expected = BROWSER_HEADER.to_owned();
+    for ((path, run), row) in candidates
+        .iter()
+        .zip(rows.iter().map(Some).chain(std::iter::repeat(None)))
+    {
+        let status = match row {
+            Some(row)
+                if row.first() == Some(path)
+                    && matches!(row.get(1), Some(&("pass" | "reading-differs"))) =>
+            {
+                row[1]
+            }
+            _ => "?",
+        };
+        if status == "reading-differs" {
+            refused.insert(*path);
+        }
+        writeln!(
+            expected,
+            "{path}\t{status}\t{}\t{}",
+            run.reading.harness_tests, run.reading.calls
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        BROWSER, expected,
+        "browser record differs from converter admission or checker counts; replay the pinned harness before updating layout/wpt/browser.tsv"
+    );
+    let Some(browser) = browser() else {
+        return refused;
+    };
+    let pages: Vec<_> = candidates
+        .iter()
+        .map(|(path, run)| (*path, run.html.as_deref().expect("admitted reading")))
+        .collect();
+    let record = replay(&browser, files, &pages);
+    if record != BROWSER {
+        print!("{record}");
+    }
+    assert_eq!(record, BROWSER, "browser replay changed");
+    println!("browser-passed\t{}", candidates.len() - refused.len());
+    refused
 }
 
 #[test]
@@ -56,6 +121,7 @@ fn held_out_geometry_ledger() {
     let show_details = std::env::var_os("EXACT_WPT_DETAILS").is_some();
     let mut areas: BTreeMap<&str, [usize; 5]> = BTreeMap::new();
     let mut reasons = BTreeMap::new();
+    let mut runs = Vec::new();
     let mut selected = 0;
     let mut elements = 0;
     let mut expectations = 0;
@@ -63,9 +129,9 @@ fn held_out_geometry_ledger() {
         let Some((directory, name)) = css_path(Path::new(path)) else {
             continue;
         };
-        let Some(directory) = directories.get_mut(directory) else {
+        if !directories.contains_key(directory) {
             continue;
-        };
+        }
         if ![".html", ".htm", ".xht", ".xhtml", ".svg", ".xml"]
             .iter()
             .any(|suffix| name.ends_with(suffix))
@@ -85,6 +151,19 @@ fn held_out_geometry_ledger() {
         } else {
             evaluate(&source, path, &files, &font, |_| true)
         };
+        runs.push((path.as_str(), directory, run));
+    }
+    let candidates: Vec<_> = runs
+        .iter()
+        .filter(|(_, _, run)| run.outcome.state() <= 1)
+        .map(|(path, _, run)| (*path, run))
+        .collect();
+    let refused = browser_record(&candidates, &files);
+    for (path, directory, mut run) in runs {
+        if refused.contains(path) {
+            run.outcome = Outcome::Unsupported("browser reading differs".into());
+        }
+        let directory = directories.get_mut(directory).unwrap();
         selected += 1;
         directory.selected += 1;
         let state = run.outcome.state();

@@ -9,17 +9,27 @@ use exact_layout::*;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
-pub struct FontStyle {
-    pub ahem: bool,
-    pub size: f32,
-    pub weight: u16,
+struct FontStyle {
+    ahem: bool,
+    monospace: bool,
+    absolute_size: bool,
+    size: f32,
+    weight: u16,
     line_height: LineHeight,
+}
+
+impl FontStyle {
+    fn ready(self, doc: &Document<'_>) -> bool {
+        self.ahem && self.weight == 400 && doc.loads_ahem
+    }
 }
 
 impl Default for FontStyle {
     fn default() -> Self {
         Self {
             ahem: false,
+            monospace: false,
+            absolute_size: false,
             size: 16.,
             weight: 400,
             line_height: LineHeight::Normal,
@@ -29,6 +39,7 @@ impl Default for FontStyle {
 
 struct Resolved {
     css: String,
+    reading: String,
     font: FontStyle,
     display: Display,
     direction: Direction,
@@ -44,6 +55,10 @@ pub struct Case {
     tree: SimpleTree,
     pub nodes: Vec<NodeKey>,
     pub hidden: Vec<bool>,
+    /// Each element's computed style as the browser reads CSS, for the reading replay.
+    pub reading: Vec<String>,
+    /// The root or the body is right-to-left, so the viewport can scroll leftward.
+    pub rtl: bool,
     shaper: Ahem,
     pub area: &'static str,
 }
@@ -103,8 +118,98 @@ fn inline(display: Display) -> bool {
     )
 }
 
+// HTML rendering §15.3.6, in the order font size and block margin.
+fn heading(name: &str) -> Option<(f32, f32)> {
+    Some(match name {
+        "h1" => (2., 0.67),
+        "h2" => (1.5, 0.83),
+        "h3" => (1.17, 1.),
+        "h4" => (1., 1.33),
+        "h5" => (0.83, 1.67),
+        "h6" => (0.67, 2.33),
+        _ => return None,
+    })
+}
+
+/// The style adapter's declarations, written as the browser parses them.
+/// Every element states every property the converter models, so no user-agent
+/// default or author sheet supplies a value the converter did not use.
+fn browser_css(css: &str) -> String {
+    let mut out = String::new();
+    for declaration in css.split(';').filter(|d| !d.is_empty()) {
+        let (name, value) = declaration.split_once(':').expect("adapter declaration");
+        let name = match name
+            .strip_prefix("border-")
+            .and_then(|rest| rest.split_once('-'))
+        {
+            Some((kind @ ("width" | "style"), side)) => format!("border-{side}-{kind}"),
+            _ => name.to_owned(),
+        };
+        let value = match (name.as_str(), value) {
+            ("font-size", size) => format!("{size}px"),
+            ("max-width" | "max-height", "auto") => "none".into(),
+            _ => value.to_owned(),
+        };
+        out.push_str(&format!("{name}:{value};"));
+    }
+    out
+}
+
+fn overflow_name(value: Overflow) -> &'static str {
+    match value {
+        Overflow::Hidden => "hidden",
+        Overflow::Clip => "clip",
+        Overflow::Auto => "auto",
+        _ => "visible",
+    }
+}
+
+fn float_name(value: FloatSide) -> &'static str {
+    match value {
+        FloatSide::Left => "left",
+        FloatSide::Right => "right",
+        FloatSide::InlineStart => "inline-start",
+        FloatSide::InlineEnd => "inline-end",
+        _ => "none",
+    }
+}
+
+fn clear_name(value: ClearSide) -> &'static str {
+    match value {
+        ClearSide::Left => "left",
+        ClearSide::Right => "right",
+        ClearSide::Both => "both",
+        ClearSide::InlineStart => "inline-start",
+        ClearSide::InlineEnd => "inline-end",
+        _ => "none",
+    }
+}
+
+fn align_name(value: TextAlign) -> &'static str {
+    match value {
+        TextAlign::End => "end",
+        TextAlign::Left => "left",
+        TextAlign::Right => "right",
+        TextAlign::Center => "center",
+        TextAlign::Justify => "justify",
+        _ => "start",
+    }
+}
+
+fn bidi_name(value: UnicodeBidi) -> &'static str {
+    match value {
+        UnicodeBidi::Embed => "embed",
+        UnicodeBidi::Isolate => "isolate",
+        UnicodeBidi::BidiOverride => "bidi-override",
+        UnicodeBidi::IsolateOverride => "isolate-override",
+        UnicodeBidi::Plaintext => "plaintext",
+        _ => "normal",
+    }
+}
+
 fn compute(doc: &Document<'_>) -> Result<Vec<Resolved>, String> {
     let mut styles: Vec<Resolved> = vec![];
+    let mut root_overflow = [Overflow::Visible; 2];
     for (index, cascade) in doc.cascades().enumerate() {
         let cascade = cascade?;
         let element = &doc.elements[index];
@@ -124,26 +229,41 @@ fn compute(doc: &Document<'_>) -> Result<Vec<Resolved>, String> {
         }
         let get = |key: &str| rules.get(key).map(String::as_str);
         let inherited = parent.map_or(FontStyle::default(), |style| style.font);
-        let ahem = get("font-family").map_or(inherited.ahem, values::ahem_family);
+        let family = get("font-family").or(matches!(name, "pre" | "code").then_some("monospace"));
+        let ahem = family.map_or(inherited.ahem, values::ahem_family);
+        let monospace = family.map_or(inherited.monospace, |value| value == "monospace");
+        let heading = heading(name);
         let weight = match get("font-weight") {
             Some("bold" | "700") => 700,
             Some("normal" | "400") => 400,
+            _ if heading.is_some() => 700,
             _ => inherited.weight,
         };
         let initial_rem = styles.first().map_or(16., |root| root.font.size);
-        let size = match get("font-size") {
+        let authored_size = get("font-size");
+        let absolute_size = inherited.absolute_size
+            || authored_size.is_some_and(|v| v.ends_with("px") || v.ends_with("rem") || v == "0");
+        let size = match authored_size {
             Some(value) => values::font_size(
                 value,
                 Units {
                     em: inherited.size,
                     rem: initial_rem,
+                    ahem: inherited.ready(doc),
                 },
             )?,
-            None => inherited.size,
+            None => inherited.size * heading.map_or(1., |(size, _)| size),
+        };
+        // The browser profile uses 16px proportional and 13px fixed defaults.
+        let size = match (absolute_size, inherited.monospace, monospace) {
+            (false, false, true) => size * (13. / 16.),
+            (false, true, false) => size * (16. / 13.),
+            _ => size,
         };
         let units = Units {
             em: size,
             rem: if index == 0 { size } else { initial_rem },
+            ahem: ahem && weight == 400 && doc.loads_ahem,
         };
         let line_height = get("line-height")
             .map(|v| LineHeight::compute(v, units))
@@ -151,6 +271,8 @@ fn compute(doc: &Document<'_>) -> Result<Vec<Resolved>, String> {
             .unwrap_or(inherited.line_height);
         let font = FontStyle {
             ahem,
+            monospace,
+            absolute_size,
             size,
             weight,
             line_height,
@@ -241,19 +363,24 @@ fn compute(doc: &Document<'_>) -> Result<Vec<Resolved>, String> {
                 "rtl"
             },
         );
-        if name == "body" || name == "p" || name == "figure" {
+        if matches!(name, "body" | "p" | "figure" | "pre") || heading.is_some() {
             for (index, side) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
                 let key = format!("margin-{side}");
                 if !rules.contains_key(&key) {
                     let value = match name {
                         "body" => "8px".into(),
                         "figure" if index % 2 == 1 => "40px".into(),
-                        _ if index % 2 == 0 => format!("{size}px"),
+                        _ if index % 2 == 0 => {
+                            format!("{}px", size * heading.map_or(1., |(_, margin)| margin))
+                        }
                         _ => "0px".into(),
                     };
                     emit(&key, &value);
                 }
             }
+        }
+        if name == "pre" && get("white-space").is_none() {
+            emit("white-space", "pre");
         }
         let mut overflow = [Overflow::Visible; 2];
         for (name, value) in &rules {
@@ -266,8 +393,10 @@ fn compute(doc: &Document<'_>) -> Result<Vec<Resolved>, String> {
                     overflow[usize::from(name == "overflow-y")] = match value.as_str() {
                         "hidden" => Overflow::Hidden,
                         "clip" => Overflow::Clip,
+                        "auto" => Overflow::Auto,
                         _ => Overflow::Visible,
                     };
+                    continue;
                 }
                 "justify-items" if !grid(display) => {
                     if value != "normal" && !flex(display) {
@@ -317,6 +446,8 @@ fn compute(doc: &Document<'_>) -> Result<Vec<Resolved>, String> {
                     position.to_owned()
                 }
                 "flex-grow" | "flex-shrink" | "order" | "aspect-ratio" => value.clone(),
+                "top" | "right" | "bottom" | "left" => units.translate_length(value, true)?,
+                _ if name.starts_with("margin-") => units.translate_length(value, true)?,
                 _ => units.translate(value)?,
             };
             let canonical_name = match name
@@ -328,13 +459,39 @@ fn compute(doc: &Document<'_>) -> Result<Vec<Resolved>, String> {
             };
             emit(&canonical_name, &canonical);
         }
-        if overflow[0] != overflow[1]
-            || (matches!(name, "html" | "body") && overflow[0] != Overflow::Visible)
-        {
+        if name == "html" {
+            root_overflow = overflow;
+        } else if name != "body" || root_overflow != [Overflow::Visible; 2] {
+            if overflow[0] != overflow[1] || overflow[0] == Overflow::Auto {
+                return Err("scrollbar geometry".into());
+            }
+            match overflow[0] {
+                Overflow::Hidden => emit("overflow", "hidden"),
+                Overflow::Clip => emit("overflow", "clip"),
+                _ => (),
+            }
+        }
+        if name == "body" && overflow != [Overflow::Visible; 2] && display == Display::None {
             return Err("scrollbar geometry".into());
         }
+        let mut reading = browser_css(&css);
+        if name == "html" || (name == "body" && root_overflow == [Overflow::Visible; 2]) {
+            // The viewport takes this overflow; the browser propagates it the same way.
+            for (axis, value) in ["overflow-x", "overflow-y"].into_iter().zip(overflow) {
+                reading.push_str(&format!("{axis}:{};", overflow_name(value)));
+            }
+        }
+        reading.push_str(&format!(
+            "font-family:Ahem;font-weight:{};float:{};clear:{};text-align:{};unicode-bidi:{};",
+            font.weight,
+            float_name(float),
+            clear_name(clear),
+            align_name(text_align),
+            bidi_name(bidi),
+        ));
         styles.push(Resolved {
             css,
+            reading,
             font,
             display,
             direction,
@@ -408,10 +565,17 @@ pub fn convert(doc: &Document<'_>, font: &Font<'_>) -> Result<Case, String> {
     };
     let sizes = styles.iter().map(|style| style.font.size).collect();
     let hidden = styles.iter().map(|style| style.hidden).collect();
+    let reading = styles.iter().map(|style| style.reading.clone()).collect();
+    let rtl = styles.iter().enumerate().any(|(index, style)| {
+        matches!(doc.elements[index].name.as_str(), "html" | "body")
+            && style.direction == Direction::Rtl
+    });
     Ok(Case {
         tree,
         nodes,
         hidden,
+        reading,
+        rtl,
         area,
         shaper: Ahem::new(sizes, glyphs),
     })
@@ -527,7 +691,12 @@ impl Build<'_, '_, '_> {
             computed.text.white_space,
             WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine | WhiteSpace::BreakSpaces
         );
-        let verified_font = style.font.ahem && style.font.weight == 400 && self.doc.loads_ahem;
+        let verified_font = style.font.ready(self.doc);
+        // An in-flow inline box takes part in its line with its own font's
+        // metrics, even when it is empty.
+        if !style.hidden && !verified_font && style.display == Display::Inline {
+            return Err("font".into());
+        }
         if !style.hidden && !verified_font && !atomic(style.display)
             && node.children.iter().any(|child| matches!(child, Child::Element(id)
                 if !self.styles[*id].hidden && !self.styles[*id].positioned

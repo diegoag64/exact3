@@ -20,28 +20,39 @@ pub struct Selectors(Vec<(Selector, Specificity)>);
 impl Selectors {
     pub fn parse(source: &str) -> Result<Self, String> {
         const IDENT: &str = r"-?[_a-zA-Z][-_a-zA-Z0-9]*";
+        const ATTR_VALUE: &str = r#"(?:'[-_a-zA-Z0-9 ]+'|"[-_a-zA-Z0-9 ]+"|[-_a-zA-Z0-9]+)"#;
         static SELECTOR: LazyLock<Regex> = LazyLock::new(|| {
-            let suffix = format!(r"(?:[.#]{IDENT}|\[\s*{IDENT}\s*\]|:nth-child\([1-9][0-9]*\))");
+            let attribute = format!(r"\[\s*{IDENT}\s*(?:[~|^$*]?=\s*{ATTR_VALUE}\s*)?\]");
+            let structural = r":(?:root|(?:first|last|only)-(?:child|of-type)|nth-(?:last-)?(?:child|of-type)\((?:odd|even|[+-]?[0-9]+|[+-]?[0-9]*n(?:\s*[+-]\s*[0-9]+)?)\))";
+            let suffix = format!(r"(?:[.#]{IDENT}|{attribute}|{structural})");
             let compound = format!(r"(?:(?:{IDENT}|\*){suffix}*|{suffix}+)");
-            Regex::new(&format!(r"^{compound}(?:(?:\s*>\s*|\s+){compound})*$")).unwrap()
+            Regex::new(&format!(r"^{compound}(?:(?:\s*[>+~]\s*|\s+){compound})*$")).unwrap()
         });
+        static CONTENT: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\[[^\]]*\]|\([^)]*\)").unwrap());
         static TYPE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(&format!(r"(?:^|[\s>]){IDENT}")).unwrap());
+            LazyLock::new(|| Regex::new(&format!(r"(?:^|[\s>+~]){IDENT}")).unwrap());
         let mut selectors = Vec::new();
         for part in source.split(',').map(|s| s.trim_matches(space)) {
             if !part.is_ascii() || part.contains('\x0b') || !SELECTOR.is_match(part) {
                 return Err(format!("selector {part}"));
             }
-            // Spaces within an attribute selector cannot introduce a type selector.
-            let without_attributes = part.split('[').fold(String::new(), |mut out, part| {
-                out.push_str(part.split_once(']').map_or(part, |(_, suffix)| suffix));
-                out
-            });
-            let count = |c| part.bytes().filter(|byte| *byte == c).count();
+            let structure =
+                CONTENT.replace_all(
+                    part,
+                    |c: &regex::Captures<'_>| {
+                        if c[0].starts_with('[') {
+                            "[]"
+                        } else {
+                            "()"
+                        }
+                    },
+                );
+            let count = |c| structure.bytes().filter(|byte| *byte == c).count();
             let specificity = (
                 count(b'#'),
                 count(b'.') + count(b'[') + count(b':'),
-                TYPE.find_iter(&without_attributes).count(),
+                TYPE.find_iter(&structure).count(),
             );
             selectors.push((
                 Selector::parse(part).map_err(|_| format!("selector {part}"))?,
@@ -131,7 +142,7 @@ fn declarations(input: &mut Parser<'_, '_>) -> Result<Vec<RawDeclaration>, Strin
         .collect()
 }
 
-pub struct Rule(Selectors, Vec<RawDeclaration>);
+pub struct Rule(Selectors, Result<Vec<RawDeclaration>, String>);
 struct Rules;
 impl<'i> AtRuleParser<'i> for Rules {
     type Prelude = ();
@@ -156,8 +167,10 @@ impl<'i> QualifiedRuleParser<'i> for Rules {
         _: &ParserState,
         input: &mut Parser<'i, 't>,
     ) -> Result<Rule, ParseError<'i, String>> {
-        let declarations = declarations(input).map_err(|reason| input.new_custom_error(reason))?;
-        Ok(Rule(selectors, declarations))
+        // Finish the block even when declaration collection stops at its first error.
+        let source = raw(input);
+        let mut input = ParserInput::new(source);
+        Ok(Rule(selectors, declarations(&mut Parser::new(&mut input))))
     }
 }
 
@@ -213,7 +226,11 @@ impl Cascade {
         let mut cascade = Self::default();
         for Rule(selectors, declarations) in rules {
             if let Some(specificity) = selectors.specificity(element) {
-                cascade.add(declarations, false, specificity);
+                cascade.add(
+                    declarations.as_ref().map_err(Clone::clone)?,
+                    false,
+                    specificity,
+                );
             }
         }
         if let Some(style) = element.attr("style") {

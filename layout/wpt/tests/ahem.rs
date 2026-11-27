@@ -19,6 +19,11 @@ impl<'a> Font<'a> {
             if f32::from(face.ascender()) / em != 0.8
                 || f32::from(-face.descender()) / em != 0.2
                 || face.line_gap() != 0
+                || face.x_height().map(f32::from) != Some(em * 0.8)
+                || face
+                    .glyph_index('0')
+                    .and_then(|id| face.glyph_hor_advance(id))
+                    != Some(face.units_per_em())
             {
                 return Err("unexpected metrics in pinned Ahem font".into());
             }

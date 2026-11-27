@@ -49,7 +49,7 @@ fn collect(root: &Path, path: &Path, files: &mut Files) -> Result<(), String> {
     Ok(())
 }
 
-fn checkout_path(dir: &Path) -> PathBuf {
+pub fn checkout_path(dir: &Path) -> PathBuf {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     crate_dir.parent().and_then(Path::parent).unwrap().join(dir)
 }

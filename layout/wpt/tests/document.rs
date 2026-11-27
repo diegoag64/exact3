@@ -8,7 +8,7 @@ use scraper::{ElementRef, Html};
 use std::{collections::BTreeMap, sync::LazyLock};
 
 const CHECKER: &str = "/resources/check-layout-th.js";
-const AHEM: &str = "/fonts/ahem.css";
+pub const AHEM: &str = "/fonts/ahem.css";
 const HARNESS: [&str; 3] = [
     "/resources/testharness.js",
     "/resources/testharnessreport.js",
@@ -103,6 +103,18 @@ pub fn helpers(files: &Files) -> Vec<&str> {
 enum When {
     Here,
     Deferred,
+    Load,
+    LoadAndFonts,
+}
+
+impl When {
+    fn installs_load_handler(self) -> bool {
+        matches!(self, Self::Load | Self::LoadAndFonts)
+    }
+
+    fn waits_for_fonts(self) -> bool {
+        matches!(self, Self::Deferred | Self::LoadAndFonts)
+    }
 }
 
 struct Call {
@@ -131,8 +143,17 @@ fn parse_script(source: &str) -> Result<(When, Vec<Call>, bool), String> {
         return Err("script characters".into());
     }
     static WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?s)^document\.fonts\.ready\.then\(\s*\(\s*\)\s*=>\s*(.*?)\s*\)\s*;?$")
+        Regex::new(r"(?s)^document\.fonts\.ready\.then\(\s*\(\s*\)[\t\x0B\x0C \u{A0}\u{FEFF}\p{Zs}]*=>\s*(.*?)\s*\)\s*;?$")
             .unwrap()
+    });
+    static LOAD_LISTENER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?s)^window\.addEventListener\(\s*(?:'load'|"load")\s*,\s*(?:function\s*\(\s*\)|\(\s*\)[\t\x0B\x0C \u{A0}\u{FEFF}\p{Zs}]*=>)\s*\{(.*)\}\s*\)\s*;?$"#).unwrap()
+    });
+    static LOAD_PROPERTY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?s)^window\.onload\s*=\s*(?:function\s*\(\s*\)|\(\s*\)[\t\x0B\x0C \u{A0}\u{FEFF}\p{Zs}]*=>)\s*\{(.*)\}\s*;?$",
+        )
+        .unwrap()
     });
     static CALL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"^\s*(?:window\.)?checkLayout\s*\(\s*(?:'([^'\\]*)'|"([^"\\]*)")\s*(?:,\s*(true|false)\s*)?\)\s*(;|$)"#).unwrap()
@@ -141,10 +162,23 @@ fn parse_script(source: &str) -> Result<(When, Vec<Call>, bool), String> {
         Regex::new(r"^setup\(\s*\{\s*explicit_done\s*:\s*true\s*,?\s*\}\s*\)\s*;?$").unwrap()
     });
     let mut body = skip_comments(source)?;
+    for directive in [r#""use strict";"#, "'use strict';"] {
+        if let Some(rest) = body.strip_prefix(directive) {
+            body = skip_comments(rest)?;
+            break;
+        }
+    }
     if SETUP.is_match(body) {
         return Ok((When::Here, vec![], true));
     }
     let mut when = When::Here;
+    if let Some(captures) = LOAD_LISTENER
+        .captures(body)
+        .or_else(|| LOAD_PROPERTY.captures(body))
+    {
+        body = skip_comments(captures.get(1).unwrap().as_str())?;
+        when = When::Load;
+    }
     let mut expression = false;
     if let Some(captures) = WRAPPER.captures(body) {
         body = captures.get(1).unwrap().as_str().trim_matches(js_space);
@@ -153,7 +187,11 @@ fn parse_script(source: &str) -> Result<(When, Vec<Call>, bool), String> {
         } else {
             expression = true;
         }
-        when = When::Deferred;
+        when = if when == When::Load {
+            When::LoadAndFonts
+        } else {
+            When::Deferred
+        };
     }
     let mut calls = Vec::new();
     while !body.is_empty() {
@@ -174,13 +212,23 @@ fn parse_script(source: &str) -> Result<(When, Vec<Call>, bool), String> {
         });
         body = skip_comments(&body[captures.get(0).unwrap().end()..])?;
     }
+    if when.installs_load_handler() && calls.is_empty() {
+        return Err("script".into());
+    }
     Ok((when, calls, false))
 }
+
+/// The checker's visits are bounded before they are stored: a selector that
+/// matches many elements, called many times, multiplies into the visit list.
+pub const MAX_VISITS: usize = 1 << 16;
 
 pub struct Document<'a> {
     pub rules: Vec<Rule>,
     pub elements: Vec<DomNode>,
-    pub checked: Vec<usize>,
+    /// One visit list per selected element of each call: its parent, then its subtree in preorder.
+    pub checked: Vec<Vec<usize>>,
+    pub harness_tests: usize,
+    pub calls: usize,
     pub loads_ahem: bool,
     pub inline_call: bool,
     html: &'a Html,
@@ -202,10 +250,9 @@ pub fn default_display(name: &str) -> Option<Display> {
     Some(match name {
         "head" | "style" | "script" | "title" | "meta" | "link" => Display::None,
         "html" | "body" | "div" | "p" | "section" | "article" | "main" | "header" | "footer"
-        | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" => {
-            Display::Block
-        }
-        "span" | "a" | "br" => Display::Inline,
+        | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" | "h1"
+        | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" => Display::Block,
+        "span" | "a" | "br" | "code" => Display::Inline,
         _ => return None,
     })
 }
@@ -233,7 +280,7 @@ fn tag(element: ElementRef<'_>) -> Result<(), String> {
             | ("script", "src" | "type")
             | ("style", "media" | "type")
             | ("link", "rel" | "href" | "media" | "type")
-            | ("meta", "content") => (),
+            | ("meta", "content" | "assert") => (),
             ("meta", "name") if matches!(value, "assert" | "flags" | "description" | "author") => {
                 ()
             }
@@ -310,6 +357,10 @@ fn load_stylesheet(
     {
         return Err("stylesheet media or type".into());
     }
+    if name == "style" && element.attr("title").is_some() {
+        // A titled sheet joins a named set, and only the first set is enabled.
+        return Err("stylesheet title".into());
+    }
     let source;
     let text = if name == "style" {
         source = element.text().collect::<String>();
@@ -340,6 +391,8 @@ impl<'a> Document<'a> {
             rules: vec![],
             elements: vec![],
             checked: vec![],
+            harness_tests: 0,
+            calls: 0,
             loads_ahem: false,
             inline_call: false,
             html,
@@ -383,7 +436,7 @@ impl<'a> Document<'a> {
             tag(element)?;
             if let Some(value) = element.attr("onload") {
                 let (when, found, is_setup) = parse_script(value)?;
-                if found.is_empty() || is_setup {
+                if found.is_empty() || is_setup || when.installs_load_handler() {
                     return Err("script event handler".into());
                 }
                 load_calls.push((when, found));
@@ -411,14 +464,19 @@ impl<'a> Document<'a> {
                     }
                     let source = element.text().collect::<String>();
                     let (when, found, is_setup) = parse_script(&source)?;
-                    if (is_setup || !found.is_empty()) && scripts != HARNESS.len() {
+                    if (is_setup && scripts == 0) || (!found.is_empty() && scripts != HARNESS.len())
+                    {
                         return Err("script harness order".into());
                     }
                     if is_setup {
-                        if setup || !calls.is_empty() {
+                        if setup || !calls.is_empty() || !load_calls.is_empty() {
                             return Err("script order".into());
                         }
                         setup = true;
+                    }
+                    if when.installs_load_handler() {
+                        load_calls.push((when, found));
+                        continue;
                     }
                     if !found.is_empty() {
                         if !element
@@ -447,7 +505,7 @@ impl<'a> Document<'a> {
             inline_time = Some(when);
             calls = found;
         }
-        result.loads_ahem = font_sheet && inline_time == Some(When::Deferred);
+        result.loads_ahem = font_sheet && inline_time.is_some_and(When::waits_for_fonts);
         if scripts != HARNESS.len() {
             return Err("script harness order".into());
         }
@@ -464,17 +522,32 @@ impl<'a> Document<'a> {
             .filter_map(ElementRef::wrap)
             .collect();
         assert_eq!(elements.len(), result.elements.len());
+        let mut subtree = vec![1usize; result.elements.len()];
+        for index in (1..subtree.len()).rev() {
+            if let Some(parent) = result.elements[index].parent {
+                subtree[parent] += subtree[index];
+            }
+        }
+        result.calls = calls.len();
+        let mut visits = 0usize;
         for call in calls {
-            for (index, element) in elements
+            for (index, _) in elements
                 .iter()
                 .enumerate()
                 .filter(|(_, element)| call.selectors.matches(**element))
             {
-                if let Some(parent) = result.elements[index].parent {
-                    result.checked.push(parent);
+                let parent = result.elements[index].parent;
+                visits += usize::from(parent.is_some()) + subtree[index];
+                if visits > MAX_VISITS {
+                    return Err("checker visits".into());
                 }
-                let descendants = element.descendants().filter_map(ElementRef::wrap).count();
-                result.checked.extend(index..index + descendants);
+                result.harness_tests += 1;
+                result.checked.push(
+                    parent
+                        .into_iter()
+                        .chain(index..index + subtree[index])
+                        .collect(),
+                );
             }
         }
         Ok(result)

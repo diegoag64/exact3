@@ -3,10 +3,14 @@ mod ahem;
 mod compare;
 mod css;
 mod document;
+#[cfg(test)]
+mod findings;
 mod input;
 mod model;
 #[path = "../../parity/tests/suite/style.rs"]
 mod parity;
+mod reading;
+mod replay;
 mod suite;
 mod values;
 
@@ -44,6 +48,8 @@ struct Run {
     outcome: Outcome,
     area: Option<&'static str>,
     reading: Reading,
+    /// The converter's reading of the document as HTML, for the browser replay.
+    html: Option<String>,
 }
 
 impl Run {
@@ -52,6 +58,7 @@ impl Run {
             outcome: Outcome::Unsupported(reason),
             area: None,
             reading: Reading::default(),
+            html: None,
         }
     }
 }
@@ -64,6 +71,7 @@ fn evaluate(
     select: impl Fn(&str) -> bool,
 ) -> Run {
     let mut area = None;
+    let mut html_reading = None;
     let result = catch_unwind(AssertUnwindSafe(|| {
         let html = Html::parse_document(source);
         document::encoding(source, &html)?;
@@ -71,8 +79,10 @@ fn evaluate(
         let case = model::convert(&doc, font)?;
         let checks = Checks::new(&doc, &case)?;
         area = Some(case.area);
+        html_reading = Some(reading::html(&doc, &case.reading));
         let nodes = case.nodes.clone();
         let hidden = case.hidden.clone();
+        let rtl = case.rtl;
         let laid = match case.run() {
             Ok(laid) => laid,
             Err(exact_layout::LayoutRefusal::InvalidLength(_)) => {
@@ -82,7 +92,7 @@ fn evaluate(
                 return Ok((Outcome::Refused(format!("{reason:?}")), Reading::default()));
             }
         };
-        let reading = checks.compare(&doc, &nodes, &hidden, &laid, select)?;
+        let reading = checks.compare(&doc, &nodes, &hidden, rtl, &laid, select)?;
         let outcome = reading
             .difference
             .clone()
@@ -94,6 +104,7 @@ fn evaluate(
             outcome,
             area,
             reading,
+            html: html_reading,
         },
         Ok(Err(reason)) => Run::unsupported(reason),
         Err(payload) => {
@@ -106,6 +117,7 @@ fn evaluate(
                 outcome: Outcome::Trapped(reason.into()),
                 area,
                 reading: Reading::default(),
+                html: None,
             }
         }
     }
@@ -145,14 +157,14 @@ mod seeds {
         );
     }
 
-    const HARNESS: &str = concat!(
+    pub(crate) const HARNESS: &str = concat!(
         r#"<script src="/resources/testharness.js"></script>"#,
         r#"<script src="/resources/testharnessreport.js"></script>"#,
         r#"<script src="/resources/check-layout-th.js"></script>"#,
     );
-    const CHECK: &str = "<script>checkLayout('#t')</script>";
+    pub(crate) const CHECK: &str = "<script>checkLayout('#t')</script>";
 
-    fn fixture_files() -> Files {
+    pub(crate) fn fixture_files() -> Files {
         [
             "resources/testharness.js",
             "resources/testharnessreport.js",
@@ -163,11 +175,11 @@ mod seeds {
         .map(|path| (path.into(), Vec::new()))
         .collect()
     }
-    fn fixture(source: &str, script: &str, harness: &str) -> Run {
+    pub(crate) fn fixture(source: &str, script: &str, harness: &str) -> Run {
         fixture_with(source, script, harness, |_| true)
     }
 
-    fn fixture_with(
+    pub(crate) fn fixture_with(
         source: &str,
         script: &str,
         harness: &str,
@@ -182,7 +194,7 @@ mod seeds {
         )
     }
 
-    fn admit(source: &str, script: &str) {
+    pub(crate) fn admit(source: &str, script: &str) {
         let result = fixture(source, script, HARNESS);
         assert!(
             matches!(result.outcome, Outcome::Matched),
@@ -191,7 +203,7 @@ mod seeds {
         );
     }
 
-    fn refuse(source: &str, script: &str, reason: &str) {
+    pub(crate) fn refuse(source: &str, script: &str, reason: &str) {
         let result = fixture(source, script, HARNESS);
         assert!(
             matches!(&result.outcome, Outcome::Unsupported(r) if r == reason),
@@ -280,7 +292,9 @@ mod seeds {
 
     #[test]
     fn seeded_tree_and_font_admission() {
-        for tag in ["datalist", "dir", "frameset", "noframes", "code", "nobr"] {
+        for tag in [
+            "datalist", "dir", "frameset", "noframes", "nobr", "img", "li",
+        ] {
             let doc = format!(r#"<{tag} id="t" data-expected-display="inline"></{tag}>"#);
             refuse(&doc, CHECK, &format!("element {tag}"));
         }
@@ -294,8 +308,8 @@ mod seeds {
                 "selector  .case",
             ),
             (
-                r#"<style>div:first-child {width:20px}</style><div id="t"></div>"#,
-                "selector div:first-child",
+                r#"<style>div:hover {width:20px}</style><div id="t"></div>"#,
+                "selector div:hover",
             ),
             (
                 r#"<style>#t{border:1px solid; border-width-inline-start:20px}</style><div id="t" data-expected-height="2"></div>"#,
@@ -446,5 +460,118 @@ A<br>AB<br>B
     #[test]
     fn seeded_cascade_keeps_each_precedence_comparison_visible() {
         admit(include_str!("fixtures/cascade.html"), CHECK);
+    }
+
+    #[test]
+    fn seeded_unmatched_rules_do_not_supply_declarations() {
+        let source = r#"<style>.unused{writing-mode:vertical-rl;justify-items:right}</style>
+            <div id="t" data-expected-height="0"></div>"#;
+        admit(source, CHECK);
+        refuse(&source.replace(".unused", "#t"), CHECK, "writing mode");
+        refuse(
+            &source.replace(".unused", "#t:hover"),
+            CHECK,
+            "selector #t:hover",
+        );
+    }
+
+    #[test]
+    fn seeded_html_defaults_keep_heading_and_monospace_geometry() {
+        admit(
+            r#"<h3 id="t" style="font-size:20px" data-expected-margin-top="20"></h3>"#,
+            CHECK,
+        );
+        admit(
+            r#"<pre id="t" data-expected-margin-top="13"><code style="display:block;width:2em"
+            data-expected-width="26"></code></pre>"#,
+            CHECK,
+        );
+        refuse(
+            r#"<pre><code id="t" data-expected-display="inline">Text</code></pre>"#,
+            CHECK,
+            "font",
+        );
+    }
+
+    #[test]
+    fn seeded_viewport_propagation_requires_room_on_both_axes() {
+        let page = r#"<style>body{overflow:auto}</style>
+            <div id="t" style="width:20px;height:40px" data-expected-height="40"></div>"#;
+        admit(page, CHECK);
+        for (small, large) in [
+            ("width:20px", "width:900px"),
+            ("height:40px", "height:700px"),
+        ] {
+            refuse(&page.replace(small, large), CHECK, "scrollbar geometry");
+        }
+        refuse(
+            &page.replace("overflow:auto", "overflow:scroll"),
+            CHECK,
+            "value overflow-x",
+        );
+    }
+
+    #[test]
+    fn seeded_ahem_units_require_the_face_at_the_check() {
+        let page = r#"<link rel="stylesheet" href="/fonts/ahem.css"><style>body{font:10px Ahem}</style>
+            <div id="t" style="font-size:2ch;width:4ch;height:5ex" data-expected-width="80"
+            data-expected-height="80"></div>"#;
+        let ready = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
+        admit(page, ready);
+        refuse(page, CHECK, "font");
+        refuse(&page.replace("10px Ahem", "10px monospace"), ready, "font");
+    }
+
+    #[test]
+    fn seeded_static_selectors_and_additive_lengths_keep_their_meaning() {
+        let page = r#"
+          <style>
+          main > div:first-child + div:nth-child(2n)[data-test="case"] {width:calc(25% + 1em - 2px)}
+          main > div + div {width:1px}
+          </style>
+          <main style="width:200px;font:12px serif"><div></div>
+          <div id="t" data-test="case" data-expected-width="60"></div></main>"#;
+        admit(page, CHECK);
+        refuse(
+            &page.replace(":first-child", ":hover"),
+            CHECK,
+            "selector main > div:hover + div:nth-child(2n)[data-test=\"case\"]",
+        );
+        for calc in ["calc(25%+1em)", "calc(50% - 50% + 60px)", "calc(1vw + 1px)"] {
+            refuse(
+                &page.replace("calc(25% + 1em - 2px)", calc),
+                CHECK,
+                "value width",
+            );
+        }
+    }
+
+    #[test]
+    fn seeded_load_callbacks_admit_only_literal_checks() {
+        let page = r#"<script>window.addEventListener("load", function () {checkLayout('#t');});</script>
+            <div id="t" style="height:20px" data-expected-height="20"></div>"#;
+        admit(page, "");
+        let assigned = page
+            .replace(
+                r#"window.addEventListener("load", function () "#,
+                "window.onload = () => ",
+            )
+            .replace("});</script>", "};</script>");
+        admit(&assigned, "");
+        for effect in [
+            "document.body.offsetHeight;",
+            "document.body.style.width='1px';",
+        ] {
+            refuse(
+                &page.replace("checkLayout", &format!("{effect}checkLayout")),
+                "",
+                "script",
+            );
+        }
+        refuse(
+            &page.replace(r#""load""#, r#""DOMContentLoaded""#),
+            "",
+            "script",
+        );
     }
 }
