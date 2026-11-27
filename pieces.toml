@@ -2420,15 +2420,20 @@ grow = [
 [[piece]]
 path = "layout/flex"
 check = "cargo test -p exact-layout-flex"
-seeded = "cargo test -p exact-layout-flex --test fast_path_equal equality_refuses_dropped_maximum_and_indefinite_stretch -- --exact"
+seeded = "cargo test -p exact-layout-flex --tests -- --exact equality_refuses_dropped_maximum_and_indefinite_stretch intrinsic_ratio_seed_refuses_the_missing_transfer intrinsic_ratio_seed_refuses_a_lost_content_floor ratio_width_seed_refuses_stretch_to_the_whole_offer definite_width_ratio_seed_refuses_losing_the_content_floor static_position_seed_refuses_centering_only_the_border_box relative_inset_seed_refuses_the_unshifted_geometry questions::zero_basis_seed_refuses_the_content_minimum_of_a_nonempty_item questions::column_text_seed_refuses_the_offered_width_in_place_of_fit_content questions::column_text_work_seed_refuses_a_repeated_intrinsic_question"
 interface = "layout/flex/src/lib.rs"
 ceiling = 2500
+# Awaited: content-height probes and definiteness for aspect-ratio items shared with block and grid.
+# Awaited: a standalone flex root needs to consume its absolute descendants when no ancestor solver receives their containing block.
+# Awaited: preserve cyclic percentage and min-content bases in wrapping flex items and intrinsic wrapped columns.
+# Awaited: resolve nested grid fit-content, alignment keywords and root margins with their owning solvers.
+# Awaited: compare scroll extents, host blocks, replaced and control metrics, sticky, fragmentation and paint order when admitted by the ledger.
 
 # Seeded refusals are kept as tests.
 [[piece]]
 path = "layout/grid"
 check = "cargo test -p exact-layout-grid"
-seeded = "cargo test -p exact-layout-grid --tests -- --exact placement::tests::an_occupied_probe_batch_stops_after_64_cells non_finite_fractional_tracks_refuse_before_layout"
+seeded = "cargo test -p exact-layout-grid --tests -- --exact placement::tests::an_occupied_probe_batch_stops_after_64_cells non_finite_fractional_tracks_refuse_before_layout registered_grid_reads_item_placement_and_container_style static_grid_forwards_descendants_at_the_placed_item_offset positioned_grid_uses_its_padding_box_and_rtl_static_rectangle grid_transfers_its_definite_width_through_aspect_ratio grid_stretch_preserves_item_minimum_and_maximum distributed_grid_content_alignment_starts_on_overflow grid_auto_repeat_reserves_fill_tracks_and_collapses_fit_gutters grid_repeat_and_position_work_stays_within_the_charged_track_bound grid_style_edit_matches_a_fresh_solve_and_refusal_preserves_the_old_fragment grid_transfers_item_block_minimum_into_intrinsic_inline_tracks"
 interface = "layout/grid/src/lib.rs"
 ceiling = 2600
 grow = [
