@@ -123,6 +123,7 @@ members = [
     "layout/flex",
     "layout/grid",
     "layout/parity",
+    "layout/wpt",
     "layout/shapes",
     "layout/unit",
     "text/balance",

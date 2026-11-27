@@ -2767,3 +2767,11 @@ seeded = "cargo test -p exact-core-link selected_bodies_boot_and_refuse_a_foreig
 interface = "engine/core-link/src/lib.rs"
 ceiling = 110
 grow = []
+
+[[piece]]
+path = "layout/wpt"
+check = "cargo test --release -p exact-layout-wpt -- --include-ignored --nocapture"
+seeded = "cargo test -p exact-layout-wpt seeded_"
+interface = "layout/wpt/README.md"
+ceiling = 3264
+grow = []
