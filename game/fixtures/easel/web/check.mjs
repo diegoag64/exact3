@@ -14,7 +14,6 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { chromium as choose } from '../../../../tools/browser/launch.mjs';
 import { serve } from '../../../web/build.mjs';
 import { call } from '../../../web/tests/browser.mjs';
 import { Steps, limits } from '../../../web/tests/steps.mjs';
@@ -23,6 +22,7 @@ import { ownedDirectory, ownedProcess, ownedServer, reportCleanup } from '../../
 import { assertBunVersion } from '../../../web/bun-pin.mjs';
 
 assertBunVersion();
+const { chromium: choose } = await import('../../../../tools/browser/launch.mjs');
 
 const owner = new Owner();
 

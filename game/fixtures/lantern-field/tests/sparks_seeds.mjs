@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../../web/bun-pin.mjs';
+assertBunVersion();
 // Each mutation changes the game's declaration; the acceptance stays unchanged.
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';

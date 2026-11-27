@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { optimizeWasm } from '../../scripts/optimizer.mjs';
-import { chromium as choose } from '../../../tools/browser/launch.mjs';
+const { chromium: choose } = await import('../../../tools/browser/launch.mjs');
 
 const SEEDS = ['bound', 'ring-layer', 'ring-view'];
 const seed = process.argv.includes('--seed') ? process.argv[process.argv.indexOf('--seed') + 1] : '';

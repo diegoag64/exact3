@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../../web/bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { checkPage } from '../../../web/tests/page.mjs';
 

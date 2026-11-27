@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../web/bun-pin.mjs';
+assertBunVersion();
 // Run after the page's wasm build; inspect data and named functions before stripping.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';

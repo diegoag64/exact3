@@ -1,16 +1,15 @@
-import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { call } from '../../../web/tests/browser.mjs';
-import { assertPresented, checkPage } from '../../../web/tests/page.mjs';
-import { make } from '../art/pin.mjs';
-import { hidden, starting } from './hidden.mjs';
-import { migrate } from './migrate.mjs';
 import { assertBunVersion } from '../../../web/bun-pin.mjs';
-
 assertBunVersion();
+const { default: assert } = await import('node:assert/strict');
+const { execFileSync } = await import('node:child_process');
+const { createHash } = await import('node:crypto');
+const { mkdirSync, readFileSync } = await import('node:fs');
+const { join } = await import('node:path');
+const { call } = await import('../../../web/tests/browser.mjs');
+const { assertPresented, checkPage } = await import('../../../web/tests/page.mjs');
+const { make } = await import('../art/pin.mjs');
+const { hidden, starting } = await import('./hidden.mjs');
+const { migrate } = await import('./migrate.mjs');
 
 /**
  * Plant Life's browser check. It plays the hostless scenario's session through the page's
@@ -85,7 +84,9 @@ const SEEDS = {
   'page-unfollowed': html(["if (key === 'backpack' || key === 'shown') queueMicrotask(follow);", '']),
   'notes-overwritten': html(['log.append(note); while', 'log.replaceChildren(note); while']),
   'pad-pointer-only': html(["b.addEventListener('keydown', e => { if (key(e) && !keyed) { keyed = true; sent(game.press(action)); } });", '']),
-  'reset-warning-dropped': html(["if (!confirm('Starting a new garden permanently discards any save that could not be kept. Continue?')) return;", '']),
+  'reset-warning-dropped': html(["if (refusedHeld && !confirm('Starting a new garden permanently discards any save that could not be kept. Continue?')) return;", '']),
+  'reset-warning-always': html(["if (refusedHeld && !confirm('Starting a new garden permanently discards any save that could not be kept. Continue?')) return;", "if (!confirm('Starting a new garden permanently discards any save that could not be kept. Continue?')) return;"]),
+  'reset-warning-once': html(["if (refusedHeld && !confirm('Starting a new garden permanently discards any save that could not be kept. Continue?')) return;", "if (refusedHeld && !window.resetPrompted && (window.resetPrompted = true) && !confirm('Starting a new garden permanently discards any save that could not be kept. Continue?')) return;"]),
 };
 const SEED = process.env.PLANT_LIFE_SEED ?? '';
 assert(!SEED || SEEDS[SEED], `unknown seed ${SEED}; fix: name one of ${Object.keys(SEEDS).join(', ')}`);
@@ -156,6 +157,22 @@ async function play(browser, origin, profile, directory, owner) {
     await page.evaluate(() => window.game);
     await page.waitForFunction(() => document.querySelector('#wallet').textContent !== 'Connecting…');
   };
+  const holdRefused = async () => {
+    await page.evaluate(async () => {
+      const game = await window.game; await game.keep();
+      const opened = () => new Promise((resolve, reject) => { const request = indexedDB.open('exact-game-small-store', 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const done = tx => new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = tx.onabort = () => reject(tx.error); });
+      const db = await opened(), read = db.transaction('blobs').objectStore('blobs').get('plant-life-garden');
+      const bytes = await new Promise((resolve, reject) => { read.onsuccess = () => resolve(new Uint8Array(read.result)); read.onerror = () => reject(read.error); });
+      bytes[16] ^= 1;
+      const tx = db.transaction(['blobs', 'meta'], 'readwrite');
+      tx.objectStore('blobs').put(bytes, 'plant-life-garden');
+      tx.objectStore('meta').add({ save: 'plant-life-garden', identity: { logic: 'older', content: 'older' }, bytes: Uint8Array.of(1) }, ['refused', 'plant-life-garden', 'older', 'older']);
+      await done(tx); db.close();
+    });
+    await open();
+    await page.waitForFunction(() => document.querySelector('#error').textContent.includes('not kept aside'));
+  };
   const advance = async n => { await call(page, 'advance', n); await call(page, 'draw', 1); };
   const key = async (code, edge) => { await page.focus('canvas'); await page.keyboard[edge](code); await call(page, 'barrier'); };
   const shot = async (name, picture) => {
@@ -191,10 +208,27 @@ async function play(browser, origin, profile, directory, owner) {
     await page.goto(`${origin}/index.html?held`);
     await page.evaluate(() => window.game.then(g => g.forget()));
     await open();
-    let resetWarning;
+    let resetWarning = null;
+    const cleanDialog = async dialog => { resetWarning = dialog.message(); await dialog.dismiss(); };
+    page.on('dialog', cleanDialog);
+    await page.click('#forget');
+    page.off('dialog', cleanDialog);
+    assert.equal(resetWarning, null, `${profile}: a clean New garden starts without a warning`);
+    await open();
+    await holdRefused();
+    resetWarning = null;
     page.once('dialog', async dialog => { resetWarning = dialog.message(); await dialog.dismiss(); });
     await page.click('#forget');
-    assert.equal(resetWarning, 'Starting a new garden permanently discards any save that could not be kept. Continue?', `${profile}: New garden warns before reset`);
+    assert.equal(resetWarning, 'Starting a new garden permanently discards any save that could not be kept. Continue?', `${profile}: a held refused save warns before reset`);
+    assert(await page.evaluate(() => window.game.then(g => g.keep().then(() => false, error => /stays where it is/.test(error.message)))), `${profile}: declining leaves the refused save held`);
+    resetWarning = null;
+    page.once('dialog', async dialog => { resetWarning = dialog.message(); await dialog.accept(); });
+    await Promise.all([page.waitForNavigation(), page.click('#forget')]);
+    assert.equal(resetWarning, 'Starting a new garden permanently discards any save that could not be kept. Continue?', `${profile}: accepting names the held save's loss`);
+    await page.evaluate(() => window.game);
+    assert(await page.evaluate(() => window.game.then(g => g.keep().then(() => true, () => false))), `${profile}: accepting discards the held save and enables keeping`);
+    await page.evaluate(() => window.game.then(async g => { await g.forgetRefused(); await g.forget(); }));
+    await open();
     const opening = await call(page, 'draw', 1);
     assert.equal(typeof opening?.digest, 'string', `${profile}: the opening garden returns a drawn frame`);
     const found = { opening: await shot('opening', opening) };

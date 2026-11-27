@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../web/bun-pin.mjs';
+assertBunVersion();
 // What the replay crate's reader and a replay from tick zero add to the first game's page:
 // the check page (this directory's crate) and the page's own wasm, each built as a delivery
 // is built (the pinned nightly, the standard library rebuilt for size, panics that abort at

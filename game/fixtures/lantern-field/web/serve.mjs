@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../../web/bun-pin.mjs';
+assertBunVersion();
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 

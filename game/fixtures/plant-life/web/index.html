@@ -208,11 +208,12 @@ const bagFrom = first => sent(game?.send(PAGE, first));
 let asked;
 const follow = () => { const b = state.backpack, s = state.shown; if (!b || !s || b.first === s.first) asked = undefined; else if (asked !== b.first) bagFrom(asked = b.first); };
 const keep = () => game.keep().then(() => true, error => { $('#error').textContent = error.message; return false; });
+let refusedHeld = false;
 window.game = open($('canvas'), {
   held: query.has('held'), keyTarget: $('#garden'), allowFallback: query.has('allow-fallback'),
   onPublish(key, value) { state[key] = value; if (value !== null) render[key]?.(value); if (key === 'backpack' || key === 'shown') queueMicrotask(follow); },
   onMessage(topic, value) { if (topic === 'plant-life.note') say(words(value)); },
-  onError(error) { $('#error').textContent = error; },
+  onError(error) { refusedHeld ||= String(error).startsWith('the refused save was not kept aside'); $('#error').textContent = error; },
 });
 game = await window.game.catch(error => { $('#error').textContent = error.message; throw error; });
 for (const b of document.querySelectorAll('[data-action]')) {
@@ -238,7 +239,7 @@ $('#expand').onclick = () => command({ name: 'Expand' });
 $('#harvest-all').onclick = () => command({ name: 'HarvestAll' });
 for (const b of document.querySelectorAll('[data-fill]')) b.onclick = () => command({ name: 'Fill', 0: Number(b.dataset.fill) });
 $('#save').onclick = () => sent(keep().then(kept => kept && say('Saved.')));
-$('#forget').onclick = async () => { if (!confirm('Starting a new garden permanently discards any save that could not be kept. Continue?')) return; await game.forget(); location.reload(); };
+$('#forget').onclick = async () => { if (refusedHeld && !confirm('Starting a new garden permanently discards any save that could not be kept. Continue?')) return; await game.forget(); location.reload(); };
 if (!query.has('held')) {
   setInterval(keep, 10_000);
   document.addEventListener('visibilitychange', () => { if (document.hidden) keep(); });

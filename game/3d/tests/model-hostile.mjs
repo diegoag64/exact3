@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../web/bun-pin.mjs';
+assertBunVersion();
 // Native acceptance and wasm must give the same hostile codes and valid records.
 import assert from 'node:assert/strict';
 

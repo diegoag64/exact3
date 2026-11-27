@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { loadavg } from 'node:os';
-import { selectGame } from '../../../web/pages.mjs';
+const { selectGame } = await import('../../../web/pages.mjs');
 
 const output = resolve(process.argv[2] ?? 'game/trials/compare/browser/dist/profiles');
 await mkdir(output, { recursive: true });

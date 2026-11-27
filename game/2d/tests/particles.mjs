@@ -1,8 +1,10 @@
+import { assertBunVersion } from '../../web/bun-pin.mjs';
+assertBunVersion();
 // The installed particle evaluator, read back against Rust in a WebGPU page.
 import assert from 'node:assert/strict';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { chromium as choose } from '../../../tools/browser/launch.mjs';
+const { chromium: choose } = await import('../../../tools/browser/launch.mjs');
 import { chromium } from 'playwright-core';
 import { optimizeWasm } from '../../scripts/optimizer.mjs';
 import { brotliCompressSync } from 'node:zlib';

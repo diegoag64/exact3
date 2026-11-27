@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../web/bun-pin.mjs';
+assertBunVersion();
 // A page with no 3D producer holds no function of exact-game-3d, by module path,
 // and none of its shader text (LLP 1183.007 law 11). Reads the named wasm each
 // page's delivery build leaves under game/target (run the pages' builds first),

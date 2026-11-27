@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { loadavg } from 'node:os';
-import { chromium } from '../../../../tools/browser/launch.mjs';
+const { chromium } = await import('../../../../tools/browser/launch.mjs');
 import { Steps } from '../../../web/tests/steps.mjs';
 const option = (key, fallback) => process.argv.includes(key) ? process.argv[process.argv.indexOf(key) + 1] : fallback;
 const runs = Number(option('--runs', 5));

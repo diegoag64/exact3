@@ -2,8 +2,8 @@ import { assertBunVersion } from '../bun-pin.mjs';
 assertBunVersion();
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
-import { seeds } from './browser.mjs';
-import { pageSeeds } from './inject.mjs';
+const { seeds } = await import('./browser.mjs');
+const { pageSeeds } = await import('./inject.mjs');
 
 /**
  * Each declared seed and the failure its check must report. A pattern is matched against the reason the

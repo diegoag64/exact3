@@ -81,6 +81,7 @@ grow = [
   [1, "The native store's service row joins the rows main landed beside it: the cold replay reads 13242.713 seconds."],
   [8, "The JavaScript forced-collection run over the generated programs and the JavaScript fuel sweep extend the cold replay to 13250.786 s."],
   [47, "The rigid-body geometry corpus, swept scenes, swept traces and edit-sequence rows extend the cold replay."],
+  [3, "The art unit and the web script rows extend the cold replay."],
 ]
 
 [shared_writers]
@@ -149,6 +150,7 @@ grow = [
   [3, "The native, optimized typography and image-role engine comparisons each build the reader with their selected host configuration."],
   [4, "The Canvas adapter unit and the standalone development, release and parity checks own their build directories."],
   [8, "The rigid-body geometry, scene, trace and matrix rows build in the game workspace."],
+  [1, "The art unit and the web script rows add writers that each build in their own workspace's build directory."],
 ]
 
 [measured_seconds]

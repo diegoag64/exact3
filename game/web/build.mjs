@@ -4,24 +4,25 @@ import { basename, extname, isAbsolute, join, posix, relative, resolve, sep } fr
 import { homedir } from 'node:os';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { execFileSync } from 'node:child_process';
-import { rolldown } from 'rolldown';
-import { parseAst } from 'rolldown/parseAst';
-import { minifySync } from 'rolldown/utils';
 import { inspectWasm } from '../../gpu/ring/tests/wasm-bytes.mjs';
 import { assertNoPost } from '../post/tests/linked.mjs';
 import { stripNames, ledger, compareLedger, assertNoOrderedMap } from './build-ledger.mjs';
-import { CEILING, games, selectGame, pageSeams, assertTierLinks } from './pages.mjs';
 import { placeStart } from './head.mjs';
 import { publication } from './plain.mjs';
 import { assertBunVersion } from './bun-pin.mjs';
 
+assertBunVersion();
+const { rolldown } = await import('rolldown');
+const { parseAst } = await import('rolldown/parseAst');
+const { minifySync } = await import('rolldown/utils');
+const pages = await import('./pages.mjs');
+export const { CEILING, TIERS, LINKED, games, selectGame, readPage, pageSeams, assertTierLinks } = pages;
 export const NIGHTLY = 'nightly-2026-08-21';
 export const NIGHTLY_CARGO = ['-Zbuild-std=std,panic_abort', '-Zbuild-std-features=optimize_for_size'];
 export const NIGHTLY_RUSTC = ['-Zunstable-options', '-Cpanic=immediate-abort', '-Zlocation-detail=none'];
 import { optimizeWasm, OPTIMIZER_VERSION, resolveOptimizer } from '../scripts/optimizer.mjs';
 export { optimizeWasm, OPTIMIZER_VERSION, assertOptimizerVersion } from '../scripts/optimizer.mjs';
 import { assertNoDeviceRules } from './tests/devices.mjs';
-export { CEILING, TIERS, LINKED, games, selectGame, readPage, pageSeams, assertTierLinks } from './pages.mjs';
 const named = 'fix: pass --toolchain stable or --toolchain nightly-YYYY-MM-DD, or set EXACT_GAME_WEB_TOOLCHAIN to one';
 export function selectToolchain(argv, env) {
   const at = argv.indexOf('--toolchain');
@@ -346,7 +347,6 @@ export function serve(port, root, seen = () => {}) {
   } });
 }
 export async function build(argv = process.argv) {
-  assertBunVersion();
   let game = await selectGame(argv);
   const dist = resolve(process.env.GAME_WEB_DIST ?? game.dist);
   const development = argv.includes('--development'), seeded = argv.includes('--seed');

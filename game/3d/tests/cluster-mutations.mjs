@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../web/bun-pin.mjs';
+assertBunVersion();
 // Each source mutation must fail through the same native acceptance path.
 // Sources are restored before the next mutation, including on a failed check.
 import assert from 'node:assert/strict';

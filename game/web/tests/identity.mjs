@@ -5,8 +5,8 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { NIGHTLY } from '../build.mjs';
-import { games } from '../pages.mjs';
+const { NIGHTLY } = await import('../build.mjs');
+const { games } = await import('../pages.mjs');
 
 /**
  * The SHA-256 of every file a page's build writes, for each game and each of its builds (the

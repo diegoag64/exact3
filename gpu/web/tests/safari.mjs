@@ -1,9 +1,9 @@
 import { createServer } from 'node:http';
-import { listenOn } from '../../../tools/browser/launch.mjs';
 import { ownedProcess, ownedServer } from '../../../game/scripts/check-resources.mjs';
 
 /** A refusal to automate is a named not-run result; settings are never changed. */
 export async function safariCheck(origin, owner, { driver = ['/usr/bin/safaridriver'], stdio = 'ignore' } = {}) {
+  const { listenOn } = await import('../../../tools/browser/launch.mjs');
   if (process.platform !== 'darwin') return { status: 'not run', reason: 'system Safari is unavailable' };
   const temporary = ownedServer(owner, () => createServer(), server => listenOn(server, 0));
   const port = (await temporary.ready).address().port;

@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
-import { chromium as choose } from '../../../tools/browser/launch.mjs';
+const { chromium: choose } = await import('../../../tools/browser/launch.mjs');
 import { NIGHTLY, NIGHTLY_CARGO, NIGHTLY_RUSTC, assertNoRefusalSentences } from '../../web/build.mjs';
 
 const seed = process.argv.includes('--seed') ? process.argv[process.argv.indexOf('--seed') + 1] : '';

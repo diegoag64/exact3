@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile, writeFile,copyFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { chromium as chooseChromium, listenOn } from '../../tools/browser/launch.mjs';
+const { chromium: chooseChromium, listenOn } = await import('../../tools/browser/launch.mjs');
 import { qualify, adaptersIn } from '../web/tests/qualification.mjs';
 import { measureInBrowsers, treeStatus, unchangedTree } from './tests/blocks-run.mjs';
 const record=process.argv.includes('--record'), initialStatus=await treeStatus();

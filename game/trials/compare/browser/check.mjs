@@ -4,12 +4,12 @@ import assert from 'node:assert/strict';
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { loadavg } from 'node:os';
-import { chromium } from '../../../../tools/browser/launch.mjs';
+const { chromium } = await import('../../../../tools/browser/launch.mjs');
 import { Steps } from '../../../web/tests/steps.mjs';
-import { NIGHTLY, NIGHTLY_CARGO, NIGHTLY_RUSTC, optimizeWasm, serve } from '../../../web/build.mjs';
+const { NIGHTLY, NIGHTLY_CARGO, NIGHTLY_RUSTC, optimizeWasm, serve } = await import('../../../web/build.mjs');
 import { stripNames } from '../../../web/build-ledger.mjs';
 import { ordinaryWorker, stationaryAcceptance } from './ordinary.mjs';
-import { countAllocations } from '../../../../gpu/ring/tests/allocations.mjs';
+const { countAllocations } = await import('../../../../gpu/ring/tests/allocations.mjs');
 
 const root = 'game/trials/compare/browser';
 const option = (name, fallback) => { const at = process.argv.indexOf(name); return at < 0 ? fallback : process.argv[at + 1]; };

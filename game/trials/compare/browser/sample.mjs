@@ -1,10 +1,12 @@
+import { assertBunVersion } from '../../../web/bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { cp, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { chromium } from '../../../../tools/browser/launch.mjs';
+const { chromium } = await import('../../../../tools/browser/launch.mjs');
 import { Steps } from '../../../web/tests/steps.mjs';
-import { serve } from '../../../web/build.mjs';
+const { serve } = await import('../../../web/build.mjs');
 
 const [source, named, output, cell = '5'] = process.argv.slice(2);
 assert(source && named && output, 'pass a built page, its named wasm and an output path');

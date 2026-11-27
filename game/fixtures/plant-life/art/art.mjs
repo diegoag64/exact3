@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
-const { assertBunVersion } = await import('../../../web/bun-pin.mjs').catch(() =>
-  import(`${process.cwd()}/../../web/bun-pin.mjs`),
-);
+const PNG = '../../../../tools/browser/png.mjs';
+const GUARD = new URL('../../game/web/bun-pin.mjs', import.meta.resolve(PNG));
+const { assertBunVersion } = await import(GUARD);
 assertBunVersion();
 // Plant Life's art, authored as code: every plant stage, fruit shape, prop,
 // the gardener and the stall keeper are procedural meshes written as binary
@@ -17,8 +17,8 @@ assertBunVersion();
 // lantern's glass is material 0.
 import { mkdirSync, writeFileSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { encodePng } from '../../../../tools/browser/png.mjs';
 import { setOut, writeGlb } from './kit.mjs';
+const { encodePng } = await import(PNG);
 
 const ART = resolve(process.argv[2] ?? resolve(import.meta.dir, '../assets/art'));
 setOut(ART);

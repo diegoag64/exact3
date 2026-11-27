@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../web/bun-pin.mjs';
+assertBunVersion();
 // Runs `drive_exports!` as wasm32 (the `scenario_drive_wasm` example) under Bun: a
 // thousand drives and a thousand refused drives in one instance leave its memory the
 // size the first pair left it, and a length the instance cannot hold is refused through

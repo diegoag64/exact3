@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../web/bun-pin.mjs';
+assertBunVersion();
 // Run the same public-interface limit checks as native tests, on wasm32.
 // --seeds restores each source file after an out-of-band mutation and requires
 // the same exported acceptance check to trap. Seeds use development builds only.

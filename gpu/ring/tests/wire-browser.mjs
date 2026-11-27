@@ -2,7 +2,7 @@ import { assertBunVersion } from '../../../game/web/bun-pin.mjs';
 assertBunVersion();
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chromium } from '../../../tools/browser/launch.mjs';
+const { chromium } = await import('../../../tools/browser/launch.mjs');
 import { serve } from '../../../game/web/build.mjs';
 import { Steps } from '../../../game/web/tests/steps.mjs';
 import { nativeOnlyFrames } from './native-only-frames.mjs';

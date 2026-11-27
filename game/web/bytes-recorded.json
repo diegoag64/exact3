@@ -207,7 +207,8 @@
       {"bytes": 1432, "for": "a model look's stand-in drawn until its group has arrived, its metallic and roughness overridden, a picture written once, a picture shelf begun at the host's bound, and the garden's stand-ins"},
       {"bytes": 1312, "for": "a model's stand-in a part of its own, its batches counted by class, winding and shape so a pass is given only those an owner draws in, and a catalogue refused that places two pictures on one layer"},
       {"bytes": 20, "for": "a refused save kept with its bytes before a fresh world replaces it, in the page that keeps a save"},
-      {"bytes": 339, "for": "a refused save kept in the store's own place under its save and identity, never over an earlier one, and held where it is when it cannot be kept"}
+      {"bytes": 339, "for": "a refused save kept in the store's own place under its save and identity, never over an earlier one, and held where it is when it cannot be kept"},
+      {"bytes": 294, "for": "the reset prompt only while a refused save is held and the page's declared time away, captured with its save and admitted before the next tick"}
     ]
   },
   "plant-life-stable": {
@@ -223,7 +224,8 @@
       {"bytes": 1644, "for": "a model look's stand-in drawn until its group has arrived, its metallic and roughness overridden, a picture written once, a picture shelf begun at the host's bound, and the garden's stand-ins"},
       {"bytes": 1300, "for": "a model's stand-in a part of its own, its batches counted by class, winding and shape so a pass is given only those an owner draws in, and a catalogue refused that places two pictures on one layer"},
       {"bytes": 20, "for": "a refused save kept with its bytes before a fresh world replaces it, in the page that keeps a save"},
-      {"bytes": 339, "for": "a refused save kept in the store's own place under its save and identity, never over an earlier one, and held where it is when it cannot be kept"}
+      {"bytes": 339, "for": "a refused save kept in the store's own place under its save and identity, never over an earlier one, and held where it is when it cannot be kept"},
+      {"bytes": 18, "for": "the reset prompt only while a refused save is held and the page's declared time away, captured with its save and admitted before the next tick"}
     ],
     "tierAllowance": {"bytes": 49152, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   }

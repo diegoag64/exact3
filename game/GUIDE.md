@@ -4,9 +4,12 @@ This is the start-to-finish authoring path for the exact3 game engine. It assume
 
 Every Rust block below is the exact text between a named marker in `game/guide/src/lib.rs`. Read the blocks in order as one small game. The guide crate compiles them together, runs their scenario and direct checks, and rejects any block that differs from its source marker while naming its section.
 
-## 1. The shape of a game
+## Pinned Bun
 
-The one thing to know is that a game has one saved simulation and any number of read-only presentations of it.
+- Install the version in the root `package.json` with `curl -fsSL https://bun.com/install | BUN_INSTALL="$HOME/.bun-<version>" bash -s "bun-v<version>"`, replacing both `<version>`s.
+- Run commands with `$HOME/.bun-<version>/bin/bun`.
+
+## 1. The shape of a game
 
 `Args` is host- or scenario-supplied data. `registration` fixes the schema, tick rate, capabilities, and pause field before a world exists. `setup` writes the initial world once. `tick` receives `World`, `Input`, and `Args`; its authority is saved state plus deterministic caches rebuilt from saved state. It may write saved components and resources. `present` receives only `Read` and declares looks; it cannot change the simulation. `view` also receives `Read`, but configures one attached viewer's camera and a retained set of world-space looks seen by that view alone. What a person sees must be declared in `present` or that view set; it is never inferred from a component.
 
@@ -43,8 +46,6 @@ impl Game for GuideGame {
 What goes wrong: register each list once. A duplicate is refused as “the list `NAME` is registered twice”.
 
 ## 2. State
-
-The one thing to know is that `components!` declares both storage and authority.
 
 A saved component belongs to an entity; a resource is one saved value for the world; a look is presentation only; a cue is output. Register the generated `list()`. Spawn bundles with `spawn`, add and remove one component with `insert` and `remove`, and remove an entity with `despawn`. Queries run in entity order.
 

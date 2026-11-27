@@ -2,7 +2,7 @@ import { assertBunVersion } from '../bun-pin.mjs';
 assertBunVersion();
 import { Owner } from '../../scripts/check-owner.mjs';
 import { connectedBrowser, ownedDirectory, ownedProcess, ownedServer, reportCleanup } from '../../scripts/check-resources.mjs';
-import { chromium } from '../../../tools/browser/launch.mjs';
+const { chromium } = await import('../../../tools/browser/launch.mjs');
 import { safariCheck } from '../../../gpu/web/tests/safari.mjs';
 
 const mode = process.argv[2], owner = new Owner();

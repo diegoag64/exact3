@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../web/bun-pin.mjs';
+assertBunVersion();
 // Source mutations execute the same acceptance through the production sync and bake.
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';

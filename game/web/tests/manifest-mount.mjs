@@ -1,8 +1,10 @@
+import { assertBunVersion } from '../bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, copyFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
-import { chromium } from '../../../tools/browser/launch.mjs';
+const { chromium } = await import('../../../tools/browser/launch.mjs');
 import { serve } from '../build.mjs';
 import { Steps, limits } from './steps.mjs';
 

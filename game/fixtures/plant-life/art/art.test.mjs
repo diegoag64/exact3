@@ -4,7 +4,7 @@
 // change to the generator's source, run the same way, that a check refuses.
 // `bun test game/fixtures/plant-life/art`.
 import { expect, test } from 'bun:test';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
@@ -13,21 +13,36 @@ import { digest, files, PINNED } from './pin.mjs';
 
 const HERE = import.meta.dir;
 const PNG = resolve(HERE, '../../../../tools/browser/png.mjs');
+const runs = [];
 
 /** Runs the generator, its source changed by `seed` (a `[from, to]` text replacement), into a fresh directory. */
-function generate(seed) {
+function generate(seed, png = PNG) {
   const dir = mkdtempSync(join(tmpdir(), 'plant-life-art-'));
-  for (const file of ['art.mjs', 'kit.mjs', 'crops.json']) cpSync(join(HERE, file), join(dir, file));
-  let source = readFileSync(join(dir, 'art.mjs'), 'utf8').replace('../../../../tools/browser/png.mjs', PNG);
-  if (seed) {
-    expect(source.includes(seed[0])).toBe(true);
-    source = source.replace(seed[0], seed[1]);
+  runs.push(dir);
+  try {
+    for (const file of ['art.mjs', 'kit.mjs', 'crops.json']) cpSync(join(HERE, file), join(dir, file));
+    let source = readFileSync(join(dir, 'art.mjs'), 'utf8')
+      .replace('../../../../tools/browser/png.mjs', png);
+    if (seed) {
+      expect(source.includes(seed[0])).toBe(true);
+      source = source.replace(seed[0], seed[1]);
+    }
+    writeFileSync(join(dir, 'art.mjs'), source);
+    const run = Bun.spawnSync([process.execPath, join(dir, 'art.mjs'), join(dir, 'out')], { stderr: 'pipe' });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    return join(dir, 'out');
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
   }
-  writeFileSync(join(dir, 'art.mjs'), source);
-  const run = Bun.spawnSync([process.execPath, join(dir, 'art.mjs'), join(dir, 'out')], { stderr: 'pipe' });
-  expect(run.exitCode, run.stderr.toString()).toBe(0);
-  return join(dir, 'out');
 }
+
+test('the copied generator resolves the shared guard independently of its working directory', () => {
+  const before = runs.length;
+  expect(() => generate(undefined, '../../../../tools/browser/png.mjs')).toThrow(/Cannot find module/);
+  expect(runs.length).toBe(before + 1);
+  expect(existsSync(runs.at(-1))).toBe(false);
+});
 
 /** Each triangle's normal's height in a model's first primitive, by its winding. */
 function rises(out, name) {
@@ -64,8 +79,7 @@ function fails(out) {
   return failed;
 }
 
-const runs = [];
-const once = seed => { const out = generate(seed); runs.push(resolve(out, '..')); return out; };
+const once = seed => generate(seed);
 
 test('the generated corpus is the pinned one, written alike twice, its meadow facing up, its groups as the garden opens', () => {
   const a = once(), b = once();

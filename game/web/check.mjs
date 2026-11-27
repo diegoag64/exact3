@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
-import { chromium as choose } from '../../tools/browser/launch.mjs';
 import { lifecycle } from './tests/lifecycle.mjs';
 import { fix2Checks } from './tests/fix2.mjs';
 import { roundChecks } from './tests/round.mjs';
@@ -16,6 +15,7 @@ import { ownedDirectory, ownedServer, runCommand, reportCleanup } from '../scrip
 import { assertBunVersion } from './bun-pin.mjs';
 
 assertBunVersion();
+const { chromium: choose } = await import('../../tools/browser/launch.mjs');
 
 const seed = process.argv.includes('--seed') ? process.argv[process.argv.indexOf('--seed') + 1] : '';
 assert(!seed || [...seeds, ...deadlineSeeds].includes(seed), 'unknown seeded failure');

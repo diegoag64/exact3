@@ -1,8 +1,10 @@
+import { assertBunVersion } from '../../web/bun-pin.mjs';
+assertBunVersion();
 // Real browser readbacks of every native boundary, range and lifecycle fixture.
 import assert from 'node:assert/strict';
 import { mkdir, readdir, writeFile, copyFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { chromium as choose } from '../../../tools/browser/launch.mjs';
+const { chromium: choose } = await import('../../../tools/browser/launch.mjs');
 const dist=resolve('game/target/cluster-revision-page');
 await mkdir(`${dist}/shared`,{recursive:true});
 const run=Bun.spawn(['cargo','test','--manifest-path','game/Cargo.toml','-p','exact-game-3d','--test','cluster_revision','--test','cluster_slices'],{stdout:'inherit',stderr:'inherit',env:{...process.env,CARGO_BUILD_JOBS:'4',CARGO_PROFILE_DEV_DEBUG:'0',CARGO_INCREMENTAL:'0',CLUSTER_REVISION_RECORD:dist}});

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
-import { chromium as choose } from '../../../tools/browser/launch.mjs';
 import { selectGame, serve } from '../build.mjs';
 import { Steps, limits } from './steps.mjs';
 import { Owner } from '../../scripts/check-owner.mjs';
@@ -19,6 +18,7 @@ export const pageBuild = (name, profile, seed) => [process.execPath, 'game/web/b
  * one verdict, with `summary(results)`, and exits nonzero on any failure.
  */
 export async function checkPage(name, { check, agree = () => {}, summary = () => ({}) }) {
+  const { chromium: choose } = await import('../../../tools/browser/launch.mjs');
   const argv = process.argv, option = flag => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : '');
   const owner = new Owner(), seed = option('--seed'), only = option('--toolchain'), steps = new Steps('', owner), started = performance.now();
   const result = await owner.run(async () => {

@@ -4,7 +4,7 @@ assertBunVersion();
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile, copyFile, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { chromium as choose } from '../../../tools/browser/launch.mjs';
+const { chromium: choose } = await import('../../../tools/browser/launch.mjs');
 const seed = process.argv.includes('--seed-bias');
 const dist = resolve('game/target/lit-page');
 const env = { ...process.env, CARGO_BUILD_JOBS: '6', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' };

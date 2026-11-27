@@ -1,8 +1,10 @@
+import { assertBunVersion } from '../../web/bun-pin.mjs';
+assertBunVersion();
 // The game's encoded frames and presented pixels, against the native reading.
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { chromium as choose } from '../../../tools/browser/launch.mjs';
+const { chromium: choose } = await import('../../../tools/browser/launch.mjs');
 import { chromium } from 'playwright-core';
 import { NIGHTLY, NIGHTLY_CARGO, NIGHTLY_RUSTC, optimizeWasm, serve } from '../../web/build.mjs';
 import { canvasPixels } from '../../web/tests/page.mjs';
