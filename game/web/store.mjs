@@ -31,6 +31,13 @@ export function pack(save, resume) {
   return bytes;
 }
 
+// The identity a save was written under: its logic and content words, after its magic and version.
+function identityOf(save) {
+  if (save.length < 28 || new TextDecoder().decode(save.subarray(0, 8)) !== 'EXACT3GS') return null;
+  const view = new DataView(save.buffer, save.byteOffset), word = at => `0x${view.getBigUint64(at, true).toString(16).padStart(16, '0')}`;
+  return { logic: word(12), content: word(20) };
+}
+
 export function unpack(bytes) {
   if (bytes.length < 4) throw refusal('fault');
   const n = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
@@ -85,17 +92,29 @@ export async function page(keys, config, supplied) {
     tail = done.catch(() => {});
     return done;
   };
-  const write = async (world, next, name = config.save) => {
+  let holding = null; // while a refused save holds its place, why the store writes nothing
+  const write = async (world, next, name = config.save, reset = false) => {
+    if (holding && !reset) throw Error(holding);
     const resume = { ...world?.resume, settings: next };
     await storage.put(name, pack(world?.save ?? [], resume));
-    if (name === config.save) stored = world;
+    if (name === config.save) { stored = world; holding = null; }
   };
-  const forget = () => enqueue(() => write(null, settings()));
+  const forget = () => enqueue(() => write(null, settings(), config.save, true));
   return {
     keys,
     get stored() { return stored; },
     error: surfaced,
-    discard: forget,
+    // A refused save is kept aside, never over an earlier one, before a fresh world replaces it.
+    reject: report => enqueue(async () => {
+      try {
+        if (await storage.refused(config.save)) throw Error('one is kept already');
+        await storage.putRefused(config.save, identityOf(stored.save), storedBlob);
+        await write(null, settings());
+      } catch (error) {
+        holding = `the refused save was not kept aside (${error.message}): it stays where it is, and nothing is kept until a reset; reset permanently discards this save; fix: free storage or forgetRefused(), then reload; or reset`;
+        report(holding);
+      }
+    }),
     controls({ request, release, held, contacts, stop }) {
       return {
         storage: () => storage.status,
@@ -116,6 +135,8 @@ export async function page(keys, config, supplied) {
           await put;
         }),
         forget,
+        refused: () => enqueue(() => storage.refused(config.save)),
+        forgetRefused: () => enqueue(() => storage.dropRefused(config.save)),
         rebind: value => enqueue(async () => {
           const next = { ...settings(), keys: plain(value) ? { ...value } : null };
           if (!settingsValid(next)) throw Error('invalid bindings; fix: map codes to actions');
@@ -195,6 +216,7 @@ export async function open(config, database = 'exact-game-small-store', factory 
   validName(config.save); validName(config.settings);
   let db;
   try { db = await opened(database, factory); } catch (error) { throw error?.code ? error : refusal('unavailable'); }
+  const aside = save => IDBKeyRange.bound(['refused', save], ['refused', save, []]);
   const read = (store, key) => transaction(db, store, 'readonly', (object, result) => {
     const request = object.get(key); request.onsuccess = () => result(request.result);
   });
@@ -225,6 +247,13 @@ export async function open(config, database = 'exact-game-small-store', factory 
     async drop(name) {
       validName(name); await transaction(db, 'blobs', 'readwrite', object => object.delete(name));
     },
+    // A refused save is kept in the store's own `meta`, which no author's name reaches, by its save's name and identity.
+    refused: save => read('meta', aside(save)).then(kept => kept ?? null),
+    async putRefused(save, identity, bytes) {
+      const kept = { save, identity, bytes: Uint8Array.from(bytes) };
+      await transaction(db, 'meta', 'readwrite', object => object.add(kept, ['refused', save, identity?.logic ?? '', identity?.content ?? '']), kept.bytes.byteLength);
+    },
+    dropRefused: save => transaction(db, 'meta', 'readwrite', object => object.delete(aside(save))),
     async names() {
       const keys = await transaction(db, 'blobs', 'readonly', (object, result) => {
         const request = object.getAllKeys(); request.onsuccess = () => result(request.result);

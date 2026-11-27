@@ -14,13 +14,14 @@ test('the host and shipped script source stay within their ceilings', async () =
   const host = await count('host.mjs') + await count('worker.mjs');
   let shipped = 0;
   for await (const file of new Bun.Glob('**/*.mjs').scan('game/web')) {
-    if (/^(dist|target)\/|(^|\/)tests\/|(^|\/)page\.mjs$/.test(file) || ['build.mjs', 'build-ledger.mjs', 'pages.mjs', 'head.mjs', 'check.mjs'].includes(file)) continue;
+    if (/^(dist|target)\/|(^|\/)tests\/|(^|\/)page\.mjs$/.test(file) || ['build.mjs', 'build-ledger.mjs', 'pages.mjs', 'head.mjs', 'check.mjs', 'bun-pin.mjs'].includes(file)) continue;
     shipped += await count(file);
   }
-  const accept = (host, shipped) => assert(host <= 435 && shipped <= 1227, `host ${host}/435; shipped ${shipped}/1227`);
+  // Shipped: 1227, and 28 for a refused save kept in the store's own place and held where it is when it cannot be.
+  const accept = (host, shipped) => assert(host <= 435 && shipped <= 1227 + 28, `host ${host}/435; shipped ${shipped}/${1227 + 28}`);
   accept(host, shipped);
   assert.throws(() => accept(436, shipped), /host 436/);
-  assert.throws(() => accept(host, 1228), /shipped 1228/);
+  assert.throws(() => accept(host, 1227 + 29), /shipped 1256/);
 });
 
 test('the same structural walk converts values and describes their plain forms', () => {

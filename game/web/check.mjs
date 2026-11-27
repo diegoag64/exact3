@@ -13,6 +13,9 @@ import { heardChecks } from './tests/heard.mjs';
 import { startChecks, startServed } from './tests/start.mjs';
 import { Owner } from '../scripts/check-owner.mjs';
 import { ownedDirectory, ownedServer, runCommand, reportCleanup } from '../scripts/check-resources.mjs';
+import { assertBunVersion } from './bun-pin.mjs';
+
+assertBunVersion();
 
 const seed = process.argv.includes('--seed') ? process.argv[process.argv.indexOf('--seed') + 1] : '';
 assert(!seed || [...seeds, ...deadlineSeeds].includes(seed), 'unknown seeded failure');
@@ -37,19 +40,19 @@ const outcome = await owner.run(async () => {
     else await steps.group('seed', () => Promise.resolve());
     throw Error('seed was not refused');
   }
-  await run(['bun', 'game/web/tests/wire.mjs']);
+  await run([process.execPath, 'game/web/tests/wire.mjs']);
   // The layered example: a page's frames are a window's, and the ring draws them (LLP 1183.006 lane 0).
-  await run(['bun', 'game/2d/tests/layered.mjs']);
-  await run(['bun', 'game/post/tests/lit.mjs']);
-  await run(['bun', 'game/3d/tests/page.mjs']);
+  await run([process.execPath, 'game/2d/tests/layered.mjs']);
+  await run([process.execPath, 'game/post/tests/lit.mjs']);
+  await run([process.execPath, 'game/3d/tests/page.mjs']);
   const checkStore = async (label, flags, result) => {
-    await run(['bun', 'game/web/build.mjs', '--game', 'drift', ...flags, '--store'], `${directory}/kept`);
+    await run([process.execPath, 'game/web/build.mjs', '--game', 'drift', ...flags, '--store'], `${directory}/kept`);
     const storeBrowser = await steps.launch(selected.executable, `${label}.durable-store`);
     await steps.group(`${label}.durable-store`, () => durableStore(storeBrowser, `${origin}/kept`));
     result.checks.push('durable-store');
     await steps.close(`${label}.durable-store`);
   };
-  await run(['bun', 'game/web/build.mjs', '--game', 'drift', '--development', '--check']);
+  await run([process.execPath, 'game/web/build.mjs', '--game', 'drift', '--development', '--check']);
   let browser = await steps.launch(selected.executable, 'development');
   const development = await steps.group('development.acceptance', () => acceptance(browser, origin, '', 'development', directory, served));
   assert.equal(development.failures.length, 0, JSON.stringify(development.failures));
@@ -58,7 +61,7 @@ const outcome = await owner.run(async () => {
   console.log(JSON.stringify({ profile: 'development', checks: development.checks, failures: development.failures }));
   const runDelivery = async (label, flags) => {
     const begin = performance.now();
-    await run(['bun', 'game/web/build.mjs', '--game', 'drift', ...flags]);
+    await run([process.execPath, 'game/web/build.mjs', '--game', 'drift', ...flags]);
     assert.equal(JSON.parse(await readFile(`${directory}/bytes.json`, 'utf8')).seed, seed || null, 'a seeded build says so');
     // Whether a panic aborts at once is the built delivery's, whichever toolchain selected it.
     const aborts = await builtAborts(directory);
@@ -89,13 +92,13 @@ const outcome = await owner.run(async () => {
     await steps.close(label);
     await checkStore(label, flags, result);
     // The sounding page, on the same toolchain: what a game with sound is heard to do.
-    await run(['bun', 'game/web/build.mjs', '--game', 'sounding', ...flags], `${directory}/sounding`);
+    await run([process.execPath, 'game/web/build.mjs', '--game', 'sounding', ...flags], `${directory}/sounding`);
     browser = await steps.launch(selected.executable, `${label}.sound`);
     const sound = await steps.group(`${label}.sound`, () => heardChecks(browser, origin, served));
     console.log(JSON.stringify({ delivery: label, sound: sound.results }));
     assert(sound.results.every(r => r.status === 'PASS'), JSON.stringify(sound.results.filter(r => r.status !== 'PASS')));
     await steps.close(`${label}.sound`);
-    await run(['bun', 'game/web/build.mjs', '--game', 'host-count', ...flags], `${directory}/bridge`);
+    await run([process.execPath, 'game/web/build.mjs', '--game', 'host-count', ...flags], `${directory}/bridge`);
     browser = await steps.launch(selected.executable, `${label}.bridge`);
     const bridgePage = await browser.newPage();
     const messages = JSON.parse(await readFile('game/web/messages.json', 'utf8'));

@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../game/web/bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { readFile,writeFile } from 'node:fs/promises';
 import { frameSchema } from '../ring/frame-schema.mjs';

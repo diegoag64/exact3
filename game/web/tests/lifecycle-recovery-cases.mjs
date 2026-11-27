@@ -28,21 +28,34 @@ export const recoveryCases = {
     }
   },
   async storedRefusals(s) {
-    for (const mounted of [false, true]) for (const callback of [false, true]) for (const corrupt of [false, true]) {
-      const values = new Map([['whole-save', new Uint8Array([1])]]), dropped = [], written = [];
-      const storage = { get: async name => values.get(name), drop: async name => { dropped.push(name); values.delete(name); }, put: async (name, bytes) => { written.push(name); values.set(name, bytes); }, close() {} };
-      const store = compile(s.store.replace('export default function use', 'function use'), {}, '({ page, pack, unpack })');
-      if (!corrupt) values.set('whole-save', store.pack([1], {}));
-      const sentence = 'E0112: saved game refused; fix: reset the save';
+    for (const mounted of [false, true]) for (const callback of [false, true]) for (const kind of ['corrupt', 'kept', 'quota']) {
+      const corrupt = kind === 'corrupt', values = new Map([['whole-save', new Uint8Array([1])]]), dropped = [], written = [], aside = [];
+      const store = compile(s.store.replace('export default function use', 'function use'), {}, '({ page, pack, unpack, refusal })');
+      const storage = { get: async name => values.get(name), drop: async name => { dropped.push(name); values.delete(name); }, put: async (name, bytes) => { written.push(name); values.set(name, bytes); }, close() {},
+        refused: async () => aside[0] ?? null, dropRefused: async () => { aside.length = 0; },
+        putRefused: async (save, identity, bytes) => { if (kind === 'quota') throw store.refusal('quota', bytes.length); aside.push({ save, identity, bytes: Uint8Array.from(bytes) }); } };
+      const refused = !corrupt && store.pack([1], {});
+      if (refused) values.set('whole-save', refused);
+      const sentence = 'E0112: saved game refused; fix: load a compatible save', where = `mount=${mounted}, callback=${callback}, ${kind}`;
       const h = await pageHost(mounted ? s.storedMount : s.storedHost, {
         flags: { EMBED: mounted }, embed: mounted && s.embed, callback,
         started: corrupt ? {} : { storeError: sentence },
         env: { loadModule: async () => ({ default: (kind, keys, config) => store.page(keys, config, storage) }) },
-      });
+      }).catch(error => ({ failed: error }));
+      check(!h.failed, `a page whose refused save cannot be kept still opens: ${where}: ${h.failed}`);
       try {
-        check(h.errors.length === 1 && (corrupt ? /E0743:.*fix:/.test(h.errors[0]) : h.errors[0] === sentence), `one stored refusal reaches its sink: mount=${mounted}, callback=${callback}, corrupt=${corrupt}: ${h.errors}`);
-        check(h.sinks.join() === (callback ? 'callback' : 'console'), 'the configured sink reports once');
-        check(corrupt ? dropped.length === 1 : written.length === 1 && store.unpack(values.get('whole-save')).save.length === 0, 'the rejected stored state was discarded');
+        const reports = kind === 'quota' ? 2 : 1;
+        check(h.errors.length === reports && (corrupt ? /E0743:.*fix:/.test(h.errors[0]) : h.errors[0] === sentence), `the load's refusal reaches its sink: ${where}: ${h.errors}`);
+        check(kind !== 'quota' || /E0742:.*stays where it is.*fix:/.test(h.errors[1]), `the storage's refusal is reported beside it: ${where}: ${h.errors}`);
+        check(h.sinks.length === reports && h.sinks.every(sink => sink === (callback ? 'callback' : 'console')), 'the configured sink reports each');
+        const same = (a, b) => a?.length === b.length && a.every((byte, i) => byte === b[i]);
+        if (kind === 'kept') check(written.join() === 'whole-save' && store.unpack(values.get('whole-save')).save.length === 0 && aside.length === 1 && aside[0].save === 'whole-save' && same(aside[0].bytes, refused), `a load refusal is kept aside before the fresh world replaces it: ${where}`);
+        if (kind === 'quota') check(!written.length && values.get('whole-save') === refused && !aside.length, `a copy that cannot be written writes nothing: ${where}`);
+        if (corrupt) check(dropped.length === 1, 'corrupt stored state is dropped');
+        if (!corrupt && !mounted) {
+          if (kind === 'kept') check(same((await h.game.refused()).bytes, refused), 'the page host reads the kept copy');
+          await h.game.forget(); check(aside.length === (kind === 'kept' ? 1 : 0) && written.at(-1) === 'whole-save', 'a reset writes a fresh world and leaves the kept copy');
+        }
       } finally { await h.game.close(); h.remove(); }
     }
   },

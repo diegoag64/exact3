@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { test } from 'bun:test';
 import { access, chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
@@ -53,23 +55,23 @@ async function childCheck(args, { at, again, status = 143, cleanup = 'PASS', sig
 
 for (const seed of ['never-settles', 'page-never-settles', 'close-never-settles', 'launch-never-settles']) {
   test(`the real game check refuses ${seed} and releases every owned resource`, async () => {
-    const { err } = await childCheck(['bun', 'game/web/check.mjs', '--seed', seed], { status: 1 });
+    const { err } = await childCheck([process.execPath, 'game/web/check.mjs', '--seed', seed], { status: 1 });
     assert.match(err, /deadline/);
   }, 65000);
 }
 test('SIGTERM after browser spawn owns cleanup before any connection exists', async () => {
-  const { events } = await childCheck(['bun', 'game/web/check.mjs', '--seed', 'never-settles'], { at: 'seed.process' });
+  const { events } = await childCheck([process.execPath, 'game/web/check.mjs', '--seed', 'never-settles'], { at: 'seed.process' });
   assert(!events.some(event => event.step === 'seed.connection'), 'interrupted startup never opens a connection');
 }, 65000);
 test('a second signal changes status without cutting GPU cleanup', async () => {
-  await childCheck(['bun', 'gpu/web/check.mjs', '--fix', 'all'], { at: 'browser.process', again: 'browser.closing', status: 130 });
+  await childCheck([process.execPath, 'gpu/web/check.mjs', '--fix', 'all'], { at: 'browser.process', again: 'browser.closing', status: 130 });
 }, 65000);
 test('a signal during ordinary cleanup cannot exit zero', async () => {
-  await childCheck(['bun', 'game/web/tests/owner-child.mjs', 'ordinary-cleanup'], { at: 'ordinary-cleanup.closing' });
+  await childCheck([process.execPath, 'game/web/tests/owner-child.mjs', 'ordinary-cleanup'], { at: 'ordinary-cleanup.closing' });
 }, 65000);
 for (const [mode, at] of [['safari', 'safari.session'], ['ignores-term', 'ignores-term'], ['profile-removal', 'fixture.ready']]) {
   test(`the real ${mode} child releases its process, server and directories`, async () => {
-    const { events } = await childCheck(['bun', 'game/web/tests/owner-child.mjs', mode], { at });
+    const { events } = await childCheck([process.execPath, 'game/web/tests/owner-child.mjs', mode], { at });
     if (mode === 'safari') {
       assert(events.some(event => event.step === 'stand-in.session-released'), 'the same Safari path deletes its session');
       assert(events.some(event => event.step === 'stand-in.exit' && event.session === false), 'driver exits after deleting its session');
@@ -91,7 +93,7 @@ test('the real check fails and names unknown signing ownership when its inspecti
   try {
     const executable = join(directory, 'lsof');
     await writeFile(executable, '#!/bin/sh\nexit 0\n'); await chmod(executable, 0o755);
-    const { err, out } = await childCheck(['bun', 'game/web/check.mjs', '--seed', 'never-settles'], {
+    const { err, out } = await childCheck([process.execPath, 'game/web/check.mjs', '--seed', 'never-settles'], {
       status: 1, cleanup: 'FAIL', signing: 'unknown', env: { PATH: `${directory}:${process.env.PATH}` },
     });
     assert.match(err, /signing (?:copy|ownership) unknown/);
@@ -104,7 +106,7 @@ test('signing ownership follows the recorded process instead of shared directory
   const root = await mkdtemp(join(tmpdir(), 'signing-ownership-')), other = join(root, 'code_sign_clone.other'), owned = join(root, 'code_sign_clone.owned');
   await mkdir(other); const before = (await readdir(root)).length;
   await mkdir(owned); const held = join(owned, 'held'); await writeFile(held, 'held');
-  const child = Bun.spawn(['bun', '-e', `import { open } from 'node:fs/promises'; const file=await open(process.argv[1]); console.log('ready'); setInterval(()=>file,1000);`, held], { stdout: 'pipe', stderr: 'ignore' });
+  const child = Bun.spawn([process.execPath, '-e', `import { open } from 'node:fs/promises'; const file=await open(process.argv[1]); console.log('ready'); setInterval(()=>file,1000);`, held], { stdout: 'pipe', stderr: 'ignore' });
   try {
     await child.stdout.getReader().read();
     const evidence = await signingCopyOf(child.pid, root);

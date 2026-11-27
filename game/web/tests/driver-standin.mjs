@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../bun-pin.mjs';
+assertBunVersion();
 // The driver protocol, held in a child when Safari automation is unavailable.
 const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
 let session = false;

@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../web/bun-pin.mjs';
+assertBunVersion();
 // Loads the digest example built for wasm32 and prints the table of samples' digest.
 const bytes = await Bun.file(process.argv[2]).arrayBuffer();
 const { instance } = await WebAssembly.instantiate(bytes, {});

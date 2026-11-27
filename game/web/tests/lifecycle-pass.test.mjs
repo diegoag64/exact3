@@ -92,8 +92,11 @@ test('every generated capability kind stops at every startup await', async () =>
 const seeds = [
   ['recoveryEnds', 'worker', 'current(); recovering = false;', 'current(); losses = 0; recovering = false;'],
   ['recoveryEnds', 'worker', 'repaint = false; losses = 0;', 'repaint = false;'],
-  ['storedRefusals', 'pages', 'report(String(keeper.error))', 'options.onError?.(String(keeper.error))'],
-  ['storedRefusals', 'pages', 'report(started.storeError)', 'options.onError?.(started.storeError)'],
+  ['storedRefusals', 'pages', 'report(String(keeper.error))', 'options.onError?.(String(keeper.error))', /reaches its sink|sink reports each/],
+  ['storedRefusals', 'pages', 'report(started.storeError)', 'options.onError?.(started.storeError)', /reaches its sink|sink reports each/],
+  ['storedRefusals', 'store', 'await storage.putRefused(config.save, identityOf(stored.save), storedBlob);', '', /a load refusal is kept aside before the fresh world/],
+  ['storedRefusals', 'store', 'report(holding);', 'throw Error(holding);', /cannot be kept still opens/],
+  ['storedRefusals', 'store', "const forget = () => enqueue(() => write(null, settings(), config.save, true));", "const forget = () => enqueue(async () => { await write(null, settings(), config.save, true); await storage.dropRefused(config.save); });", /leaves the kept copy/],
   ['fatalRejections', 'host', 'reason?.reported || ', ''],
   ['fatalRejections', 'host', '{ reported: fatal }', '{ reported: false }'],
   ['fatalRejections', 'embed', 'if (!error.reported) report(error)', 'report(error)'],
@@ -110,10 +113,11 @@ const seeds = [
   ['assetProgress', 'assets', 'signal: h.signal', 'signal: AbortSignal.any([h.signal, AbortSignal.timeout(5000)])'],
   ['assetProgress', 'assets', 'signal: h.signal', 'signal: new AbortController().signal'],
 ];
-for (const [name, file, from, to] of seeds) test(`lifecycle pass seed ${name}/${file} is refused`, async () => {
+for (const [name, file, from, to, reason] of seeds) test(`lifecycle pass seed ${name}/${file} is refused`, async () => {
   assert(sources[file].includes(from), `seed exists: ${from}`);
   const result = await run(name, { ...sources, [file]: sources[file].replace(from, to) });
-  assert(result.error && !/ReferenceError|SyntaxError/.test(result.error), `seed refused by acceptance: ${result.error}`);
+  assert(result.error && !/ReferenceError|SyntaxError|TypeError/.test(result.error), `seed refused by acceptance: ${result.error}`);
+  if (reason) assert.match(result.error, reason, 'the seed is refused by the check it is for');
 }, 60000);
 test('removing the generated restore guard is refused by the await enumeration', async () => {
   const v = variant(3);

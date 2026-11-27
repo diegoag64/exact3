@@ -1,4 +1,8 @@
 #!/usr/bin/env bun
+const { assertBunVersion } = await import('../../../web/bun-pin.mjs').catch(() =>
+  import(`${process.cwd()}/../../web/bun-pin.mjs`),
+);
+assertBunVersion();
 // Plant Life's art, authored as code: every plant stage, fruit shape, prop,
 // the gardener and the stall keeper are procedural meshes written as binary
 // glTF, sampling seven shared textures (each written once, by name, however

@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../../web/bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';

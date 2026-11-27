@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../web/bun-pin.mjs';
+assertBunVersion();
 if (process.argv.length !== 4) {
   console.error('usage: architectures.mjs <wasm> <drive-file>');
   process.exit(2);

@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../../game/web/bun-pin.mjs';
+assertBunVersion();
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 const text=new TextDecoder();

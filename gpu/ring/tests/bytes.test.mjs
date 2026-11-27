@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../../game/web/bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { inspectWasm } from './wasm-bytes.mjs';
 const u = n => { const out=[]; do {const b=n&127;n>>>=7;out.push(b|(n?128:0));}while(n);return out; };

@@ -20,6 +20,10 @@ import { call } from '../../../web/tests/browser.mjs';
 import { Steps, limits } from '../../../web/tests/steps.mjs';
 import { Owner } from '../../../scripts/check-owner.mjs';
 import { ownedDirectory, ownedProcess, ownedServer, reportCleanup } from '../../../scripts/check-resources.mjs';
+import { assertBunVersion } from '../../../web/bun-pin.mjs';
+
+assertBunVersion();
+
 const owner = new Owner();
 
 const TICKS = 24, sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -154,11 +158,11 @@ const outcome = await owner.run(async () => {
   dist = await ownedDirectory(owner, resolve('game/fixtures/easel/web/dist/run-')).ready;
   cases = join(dist, 'cases');
   assert(Object.hasOwn(BUILDS, profile), `unknown profile ${profile}; fix: pass --toolchain ${Object.keys(BUILDS).join(', --toolchain ')}`);
-  await steps.step('build', 'the page and its bake', limits.build * 3, () => run(['bun', 'game/web/build.mjs', '--game', 'easel', ...BUILDS[profile]], { GAME_WEB_DIST: dist }));
+  await steps.step('build', 'the page and its bake', limits.build * 3, () => run([process.execPath, 'game/web/build.mjs', '--game', 'easel', ...BUILDS[profile]], { GAME_WEB_DIST: dist }));
   await run(['cargo', 'run', '-q', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-easel', '--example', 'hostile', '--', join(dist, 'assets'), cases]);
   // The seed of the losses, in a development page: a rebuild that leaves the gate open.
   const open = join(dist, 'open');
-  if (profile === 'development') await steps.step('build', 'the seeded page', limits.build * 3, () => run(['bun', 'game/web/build.mjs', '--game', 'easel', '--development', '--seed', 'rebuild-gate-open'], { GAME_WEB_DIST: open }));
+  if (profile === 'development') await steps.step('build', 'the seeded page', limits.build * 3, () => run([process.execPath, 'game/web/build.mjs', '--game', 'easel', '--development', '--seed', 'rebuild-gate-open'], { GAME_WEB_DIST: open }));
   server = await served(dist);
   const origin = `http://127.0.0.1:${server.port}`, selected = choose({ needs: ['gpu'] });
   assert(!selected.unavailable, selected.unavailable);
@@ -209,7 +213,7 @@ const outcome = await owner.run(async () => {
     let caught = 'not run: the seed is planted in a development page';
     if (profile === 'development') {
       const dir = join(dist, 'seeded');
-      await run(['bun', 'game/web/build.mjs', '--game', 'easel', '--development', '--seed', 'digest-unchecked'], { GAME_WEB_DIST: dir });
+      await run([process.execPath, 'game/web/build.mjs', '--game', 'easel', '--development', '--seed', 'digest-unchecked'], { GAME_WEB_DIST: dir });
       seeded = await served(dir);
       caught = (await starts(browser, `http://127.0.0.1:${seeded.port}`)).digest;
       assert.equal(caught, 'started', `${profile}: the seed DigestUnchecked did not start the page on another record's bytes, so the digest check is not what refuses it: ${caught}`);

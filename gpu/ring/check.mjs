@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../game/web/bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile, writeFile,copyFile } from 'node:fs/promises';
@@ -16,7 +18,7 @@ async function run(args,env={}) { const p=Bun.spawn(args,{stdout:'inherit',stder
 if(process.argv.includes('--seeds')) {
   const results=[];
   for(const mutation of seeds) {
-    const p=Bun.spawn(['bun','gpu/ring/check.mjs','--seed',mutation],{stdout:'pipe',stderr:'pipe'});
+    const p=Bun.spawn([process.execPath,'gpu/ring/check.mjs','--seed',mutation],{stdout:'pipe',stderr:'pipe'});
     const [out,err,status]=await Promise.all([new Response(p.stdout).text(),new Response(p.stderr).text(),p.exited]);
     const failure=err.split('\n').findLast(line=>line.startsWith('{"status":"FAIL"'));
     assert.equal(status,1,`${mutation} must fail the same acceptance path`);
@@ -31,23 +33,23 @@ if(process.argv.includes('--seeds')) {
 }
 let browser,server;
 try {
-  await run(['bun','gpu/ring/tests/blocks.test.mjs']);
-  await run(['bun','test','gpu/ring/tests/reply-corpus.test.mjs','gpu/ring/tests/version5-legacy.test.mjs']);
-  await run(['bun','gpu/ring/tests/session.test.mjs']);
-  await run(['bun','gpu/ring/tests/session.test.mjs','--seeds']);
-  await run(['bun','gpu/ring/build.mjs']);
-  await run(['bun','gpu/ring/build.mjs','--development']);
-  await run(['bun','gpu/device/generate-reader.mjs','--check']);
+  await run([process.execPath,'gpu/ring/tests/blocks.test.mjs']);
+  await run([process.execPath,'test','gpu/ring/tests/reply-corpus.test.mjs','gpu/ring/tests/version5-legacy.test.mjs']);
+  await run([process.execPath,'gpu/ring/tests/session.test.mjs']);
+  await run([process.execPath,'gpu/ring/tests/session.test.mjs','--seeds']);
+  await run([process.execPath,'gpu/ring/build.mjs']);
+  await run([process.execPath,'gpu/ring/build.mjs','--development']);
+  await run([process.execPath,'gpu/device/generate-reader.mjs','--check']);
   const {exportsCheck}=await import('./tests/exports.mjs');await exportsCheck();
-  await run(['bun','gpu/ring/tests/bytes.test.mjs']);
+  await run([process.execPath,'gpu/ring/tests/bytes.test.mjs']);
   const {codec}=await import('./tests/codec.mjs'); report.codec=await codec(seed);
   const {readerCheck}=await import('./tests/reader.mjs');report.generatedHotCases=await readerCheck(seed);
-  await run(['bun','gpu/web/build.mjs']);
-  await run(['bun','gpu/web/build.mjs','--check']);
-  if(process.argv.includes('--functional')) await run(['bun','gpu/ring/tests/wire-browser.mjs']);
-  await run(['bun','gpu/ring/tests/artifacts.test.mjs']);
-  await run(['bun','gpu/ring/tests/compression.test.mjs']);
-  await run(['bun','gpu/ring/tests/compression.test.mjs','--seeds']);
+  await run([process.execPath,'gpu/web/build.mjs']);
+  await run([process.execPath,'gpu/web/build.mjs','--check']);
+  if(process.argv.includes('--functional')) await run([process.execPath,'gpu/ring/tests/wire-browser.mjs']);
+  await run([process.execPath,'gpu/ring/tests/artifacts.test.mjs']);
+  await run([process.execPath,'gpu/ring/tests/compression.test.mjs']);
+  await run([process.execPath,'gpu/ring/tests/compression.test.mjs','--seeds']);
   await run(['cargo','test','--manifest-path','gpu/Cargo.toml','-p','exact-gpu-web-fixture','--test','record'],{GPU_WEB_RECORD:resolve('gpu/ring/dist')});
   for(const name of ['scene','draw','wrong-clear'])await copyFile(`gpu/ring/dist/${name}.bin`,`gpu/ring/dist/development/${name}.bin`);
   server=createServer(async(req,res)=>{

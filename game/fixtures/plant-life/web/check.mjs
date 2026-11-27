@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { call } from '../../../web/tests/browser.mjs';
 import { assertPresented, checkPage } from '../../../web/tests/page.mjs';
 import { make } from '../art/pin.mjs';
+import { assertBunVersion } from '../../../web/bun-pin.mjs';
+
+assertBunVersion();
 
 /**
  * Plant Life's browser check. It plays the hostless scenario's session through the page's
@@ -82,6 +85,7 @@ const SEEDS = {
   'page-unfollowed': html(["if (key === 'backpack' || key === 'shown') queueMicrotask(follow);", '']),
   'notes-overwritten': html(['log.append(note); while', 'log.replaceChildren(note); while']),
   'pad-pointer-only': html(["b.addEventListener('keydown', e => { if (key(e) && !keyed) { keyed = true; sent(game.press(action)); } });", '']),
+  'reset-warning-dropped': html(["if (!confirm('Starting a new garden permanently discards any save that could not be kept. Continue?')) return;", '']),
 };
 const SEED = process.env.PLANT_LIFE_SEED ?? '';
 assert(!SEED || SEEDS[SEED], `unknown seed ${SEED}; fix: name one of ${Object.keys(SEEDS).join(', ')}`);
@@ -177,6 +181,10 @@ async function play(browser, origin, profile, directory) {
     await page.goto(`${origin}/index.html?held`);
     await page.evaluate(() => window.game.then(g => g.forget()));
     await open();
+    let resetWarning;
+    page.once('dialog', async dialog => { resetWarning = dialog.message(); await dialog.dismiss(); });
+    await page.click('#forget');
+    assert.equal(resetWarning, 'Starting a new garden permanently discards any save that could not be kept. Continue?', `${profile}: New garden warns before reset`);
     const opening = await call(page, 'draw', 1);
     const found = { opening: await shot('opening', opening) };
     found.presented = await assertPresented(page, opening, SOIL, `${profile}: the opening garden's soil`);

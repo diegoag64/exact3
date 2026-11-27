@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../../game/web/bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 export function adaptersIn(value) {
   return Object.entries(value ?? {}).flatMap(([key, item]) => key === 'adapter' ? [item] : key === 'adapters' ? item : item && typeof item === 'object' ? adaptersIn(item) : []);

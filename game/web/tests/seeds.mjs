@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { seeds } from './browser.mjs';
@@ -117,7 +119,7 @@ if (import.meta.main) {
   const unknown = only.filter(seed => !Object.hasOwn(expectations, seed));
   assert.deepEqual(unknown, [], `unknown seed selector ${unknown.join(', ')}; fix: name one of ${Object.keys(expectations).join(', ')}`);
   for (const [seed, expected] of Object.entries(expectations).filter(([seed]) => !only.length || only.includes(seed))) {
-    const child = Bun.spawn(['bun', expected.check ?? 'game/web/check.mjs', '--seed', seed], { stdout: 'pipe', stderr: 'pipe' });
+    const child = Bun.spawn([process.execPath, expected.check ?? 'game/web/check.mjs', '--seed', seed], { stdout: 'pipe', stderr: 'pipe' });
     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     // The check's failure is the record with a reason that is not its cleanup's; its cleanup, read apart, must have passed.
     const records = (out + '\n' + err).split('\n').filter(s => s.startsWith('{"status":')).map(s => JSON.parse(s));

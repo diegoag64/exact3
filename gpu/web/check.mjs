@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../game/web/bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -21,8 +23,8 @@ export async function check() {
   let server, owned, browser;
   const run = (args, env = {}) => runCommand(owner, args, env);
   const outcome = await owner.run(async () => {
-    await run(['bun', 'gpu/web/build.mjs']);
-    await run(['bun', 'gpu/web/build.mjs', '--check']);
+    await run([process.execPath, 'gpu/web/build.mjs']);
+    await run([process.execPath, 'gpu/web/build.mjs', '--check']);
     await run(['cargo', 'test', '--manifest-path', 'gpu/Cargo.toml', '-p', 'exact-gpu-web-fixture', '--test', 'record', '--', '--nocapture'], { GPU_WEB_RECORD: resolve('gpu/web/dist') });
     server = await ownedServer(owner, () => createServer(async (req, res) => {
       const path = new URL(req.url, 'http://localhost').pathname;

@@ -30,7 +30,7 @@ describe('the seed table', () => {
     assert(!refusedAsExpected(expectations['sound-rollback'], reason, 'AssertionError: something else'));
   });
   test('the runner refuses every unknown selector before starting a browser check', async () => {
-    const child = Bun.spawn(['bun', 'game/web/tests/seeds.mjs', 'sound-drpo'], { stdout: 'pipe', stderr: 'pipe' });
+    const child = Bun.spawn([process.execPath, 'game/web/tests/seeds.mjs', 'sound-drpo'], { stdout: 'pipe', stderr: 'pipe' });
     const [code, output] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     assert.notEqual(code, 0);
     assert.match(output, /unknown seed selector.*sound-drpo.*fix: name one of/);

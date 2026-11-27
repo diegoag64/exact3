@@ -1,4 +1,4 @@
-import { descriptionGuard, missingRowGuard, recordGuard } from './build-guards.mjs';
+import { descriptionGuard, importsAt, missingRowGuard, recordGuard } from './build-guards.mjs';
 import assert from 'node:assert/strict';
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -25,6 +25,9 @@ import {
   assertToolchainsAgree,
   assertRecorded,
   recordedRow,
+  tierLimit,
+  SLACK,
+  recordKindFor,
   toolchainEnv,
   assertSeed,
   NIGHTLY,
@@ -57,7 +60,7 @@ import { pictureCheck } from './inject.mjs';
 
 test('build help spellings print usage without building', async () => {
   for (const args of [['--help'], ['-h'], ['--game', 'missing', '--help'], ['-h', '--check']]) {
-    const child = Bun.spawn(['bun', 'game/web/build.mjs', ...args], { stdout: 'pipe', stderr: 'pipe' });
+    const child = Bun.spawn([process.execPath, 'game/web/build.mjs', ...args], { stdout: 'pipe', stderr: 'pipe' });
     const [code, out, err] = await Promise.all([
       child.exited,
       new Response(child.stdout).text(),
@@ -385,13 +388,13 @@ describe('the delivery toolchain', () => {
 describe('the recorded reading', () => {
   const row = { total: 200_000, grow: [] };
   test('holds at and just under its record', () => {
-    assertRecorded(200_000, row, 'nightly');
-    assertRecorded(200_000 - 1024, row, 'nightly');
-    assertRecorded(200_100, { total: 200_000, grow: [{ bytes: 100, for: 'the second view' }] }, 'nightly');
+    assertRecorded(200_000, row, 'nightly', 201_000);
+    assertRecorded(200_000 - 1024, row, 'nightly', 201_000);
+    assertRecorded(200_100, { total: 200_000, grow: [{ bytes: 100, for: 'the second view' }] }, 'nightly', 201_000);
   });
   test('refuses a seeded build that grows without an entry, and names both ways out', () => {
-    assert.throws(() => assertRecorded(200_513, row, 'nightly'), /513 over its record of 200000 \(512 are allowed for where the tree is checked out\); fix: remove the bytes, or add \{"bytes": 513, "for": "what they buy"\} to nightly.grow/);
-    assertRecorded(200_512, row, 'nightly');
+    assert.throws(() => assertRecorded(200_513, row, 'nightly', 201_000), /513 over its record of 200000 \(512 are allowed for where the tree is checked out\); fix: remove the bytes, or add \{"bytes": 513, "for": "what they buy"\} to nightly.grow/);
+    assertRecorded(200_512, row, 'nightly', 201_000);
   });
   test('refuses a missing row, naming the row to add, and a seeded grow entry that is not one', () => {
     assert.equal(recordedRow({ nightly: row }, 'nightly', 'its command'), row);
@@ -402,25 +405,97 @@ describe('the recorded reading', () => {
     assert.throws(() => recordedRow({ nightly: { total: '1', grow: [] } }, 'nightly', 1), /needs a positive integer total/);
   });
   test('a real description refuses a missing recorded row and a removed lookup', missingRowGuard, 120000);
-  test('the first record above its tier needs a stated exception before either record is written', recordGuard, 120000);
+  test('the first record above its tier needs a numeric allowance before either record is written', recordGuard, 120000);
   test('refuses a seeded record left high, and names the number to write', () => {
     assert.throws(() => assertRecorded(198_975, row, 'stable'), /1025 under its record of 200000; fix: write "total": 198975, "grow": \[\] for stable/);
   });
-  test('holds the ceiling itself once the record is under it', () => {
-    assert.throws(() => assertRecorded(CEILING + 10, { total: CEILING, grow: [{ bytes: 20, for: 'a seeded entry' }] }, 'nightly'), /over the ceiling of 163840/);
-    assertRecorded(CEILING + 10, { total: CEILING + 1, grow: [{ bytes: 20, for: 'above the ceiling the record alone holds' }] }, 'nightly');
-    assert.throws(() => assertRecorded(TIERS.capabilities.ceiling + 1, { total: TIERS.capabilities.ceiling, grow: [{ bytes: 10, for: 'a seeded entry' }] }, 'lantern-field', TIERS.capabilities.ceiling), new RegExp(`over the ceiling of ${TIERS.capabilities.ceiling}`));
-    assertRecorded(TIERS.capabilities.ceiling, { total: TIERS.capabilities.ceiling, grow: [] }, 'lantern-field', TIERS.capabilities.ceiling);
-  });
-  test('a stated tier exception retains the recorded byte bound', () => {
-    const row = { total: CEILING, grow: [{ bytes: 20, for: 'an installed kind' }], exception: 'the installed kind exceeds the tier' };
-    assertRecorded(CEILING + 20, row, 'nightly');
-    assert.throws(() => assertRecorded(CEILING + 533, row, 'nightly'), /over its record/);
-    assert.throws(() => recordedRow({ nightly: { ...row, exception: ' ' } }, 'nightly', 'build'), /exception needs a reason/);
+  test("a tier's limit is its ceiling, the row's allowance and the record's slack, at each limit and one byte past", () => tierBoundaries(assertRecorded));
+  test('a seeded tier limit without the slack is refused at the limit', async () => {
+    const source = await readFile('game/web/build.mjs', 'utf8');
+    const seeded = source.replace('+ (row?.tierAllowance?.bytes ?? 0) + SLACK;', '+ (row?.tierAllowance?.bytes ?? 0);');
+    assert.notEqual(seeded, source, 'the seed changes the limit');
+    const dir = await mkdtemp(join(tmpdir(), 'tier-seed-')), file = join(dir, 'build.mjs');
+    try {
+      await writeFile(file, importsAt(seeded, resolve('game/web/build.mjs')));
+      const { assertRecorded: seededRecorded } = await import(file);
+      assert.throws(() => tierBoundaries(seededRecorded), /over its tier's limit/);
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
 });
 
+// A row over its tier and the bytes it is allowed above it, with why: raising one is an edit to this table.
+// Each is today's excess rounded up to the next kibibyte. `--record` never writes one for an existing row.
+const STABLE = "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds";
+const LF = "every capability crate the tier admits, linked with Lantern Field's own rules and content, reads over the tier's budget for those crates";
+const ALLOWANCES = {
+  'stable': [19456, STABLE],
+  'lantern-field': [8192, LF],
+  'lantern-field-stable': [48128, `${STABLE}, over Lantern Field's own excess on nightly`],
+  'sounding-stable': [24576, STABLE],
+  'belfry-stable': [16384, STABLE],
+  'drift-kept-stable': [20480, STABLE],
+  'sounding-kept-stable': [25600, STABLE],
+  'host-count-stable': [19456, STABLE],
+  'plant-life-stable': [49152, STABLE],
+};
+const recordOf = row => row.total + row.grow.reduce((n, g) => n + g.bytes, 0);
+async function recordedPages() {
+  const records = JSON.parse(await readFile('game/web/bytes-recorded.json', 'utf8')), pages = [];
+  for (const name of Object.keys(games)) {
+    const page = await selectGame(['--game', name]); pages.push(page);
+    if (page.check?.instrument) pages.push(await selectGame(['--game', name, '--check', '--store']));
+  }
+  const rows = pages.flatMap(page => ['nightly', 'stable'].map(kind => {
+    const key = recordKindFor(page, kind);
+    return { key, row: recordedRow(records, key, 'record it'), ceiling: page.ceiling };
+  }));
+  return { records, rows };
+}
+// What a table of allowances and the records disagree on; nothing when they agree.
+function allowancesHeld(records, rows, table) {
+  const failures = [];
+  for (const { key, row, ceiling } of rows) {
+    const stated = row.tierAllowance && [row.tierAllowance.bytes, row.tierAllowance.for];
+    if (JSON.stringify(stated) !== JSON.stringify(table[key])) failures.push(`${key} states ${JSON.stringify(stated)}, and the table ${JSON.stringify(table[key])}`);
+    if (recordOf(row) + SLACK > tierLimit(ceiling, row)) failures.push(`${key}'s record and its slack are over its tier's limit`);
+  }
+  for (const key of Object.keys(table)) if (!rows.some(r => r.key === key)) failures.push(`the table names ${key}, which no page records`);
+  if (rows.length !== Object.keys(records).length) failures.push('a recorded row belongs to no page and toolchain');
+  return failures;
+}
+function tierBoundaries(assertRecorded) {
+  const allowance = { bytes: 2048, for: 'a seeded allowance' }, limit = CEILING + 2048 + SLACK;
+  // The tier binds: a record high enough that its own check passes past the tier's limit.
+  const high = { total: limit + 100, grow: [], tierAllowance: allowance };
+  assertRecorded(limit, high, 'stable');
+  assert.throws(() => assertRecorded(limit + 1, high, 'stable'), /1 byte over its tier's limit: the ceiling of 163840, its tierAllowance of 2048 and 512 for where the tree is checked out; fix: remove the bytes/);
+  // The record binds: one byte over the record passes both, its slack past it is refused by the record.
+  const at = { total: CEILING + 1024, grow: [{ bytes: 100, for: 'a seeded entry' }], tierAllowance: allowance };
+  assertRecorded(CEILING + 1124 + 1, at, 'stable'); assertRecorded(CEILING + 1124 + SLACK, at, 'stable');
+  assert.throws(() => assertRecorded(CEILING + 1124 + SLACK + 1, at, 'stable'), /513 over its record of 164964/);
+  // A row with no allowance: its tier's ceiling and the slack.
+  const plain = { total: CEILING, grow: [] };
+  assertRecorded(CEILING + SLACK, plain, 'nightly');
+  assert.throws(() => assertRecorded(CEILING + SLACK + 1, { total: CEILING + 1000, grow: [] }, 'nightly'), /1 byte over its tier's limit: the ceiling of 163840 and 512/);
+  for (const bad of [{ bytes: 1000, for: 'x' }, { bytes: 1024, for: ' ' }, { bytes: 1024 }, 1024]) assert.throws(() => recordedRow({ stable: { ...plain, tierAllowance: bad } }, 'stable', 'build'), /tierAllowance needs whole kibibytes and a reason/, JSON.stringify(bad));
+}
+
 describe('game selection and allowances', () => {
+  test('every row over its tier states the allowance the table holds, and no other row states one', async () => {
+    const { records, rows } = await recordedPages();
+    assert.deepEqual(allowancesHeld(records, rows, ALLOWANCES), []);
+  });
+  test('a seeded allowance raised in the records alone is refused, and so is one dropped', async () => {
+    const { records, rows } = await recordedPages(), raised = rows.find(r => r.key === 'stable');
+    raised.row = { ...raised.row, tierAllowance: { ...raised.row.tierAllowance, bytes: raised.row.tierAllowance.bytes + 1024 } };
+    assert.match(allowancesHeld(records, rows, ALLOWANCES).join(), /stable states \[\d+,/);
+    raised.row = { ...raised.row, tierAllowance: undefined };
+    assert.match(allowancesHeld(records, rows, ALLOWANCES).join(), /stable states undefined/);
+  });
+  test("a page one byte over its record passes its record's check and its tier's", async () => {
+    for (const { key, row, ceiling } of (await recordedPages()).rows) assertRecorded(recordOf(row) + 1, row, key, ceiling);
+  });
+
   test('selects a game by name or directory, keeps its record rows, and refuses no game or an unknown one', async () => {
     await assert.rejects(selectGame([]), /no game named; fix: pass --game /);
     const lf = await selectGame(['--game', 'lantern-field']);
@@ -482,7 +557,7 @@ describe('stable delivery name checking through the build path', () => {
   const runBuild = async (args, inspect) => {
     const dir = await mkdtemp(join(tmpdir(), 'exact-game-stable-names-'));
     try {
-      const child = Bun.spawn(['bun', 'game/web/build.mjs', ...args], {
+      const child = Bun.spawn([process.execPath, 'game/web/build.mjs', ...args], {
         stdout: 'pipe',
         stderr: 'pipe',
         env: { ...process.env, GAME_WEB_DIST: dir, CARGO_BUILD_JOBS: '4' },
@@ -540,7 +615,7 @@ describe('delivery JavaScript bundling and minification', () => {
   const runBuild = async (args, staleStore = false) => {
     const dir = await mkdtemp(join(tmpdir(), 'exact-game-js-min-'));
     if (staleStore) await writeFile(join(dir, 'store.mjs'), 'export const stale = true;\n');
-    const child = Bun.spawn(['bun', 'game/web/build.mjs', ...args], {
+    const child = Bun.spawn([process.execPath, 'game/web/build.mjs', ...args], {
       stdout: 'pipe',
       stderr: 'pipe',
       env: { ...process.env, GAME_WEB_DIST: dir, CARGO_BUILD_JOBS: '4' },
@@ -712,7 +787,7 @@ describe('delivery JavaScript bundling and minification', () => {
       'game/scripts/optimizer.mjs',
       'game/web/tests/devices.mjs',
       'package.json',
-      'game/web/build.mjs', 'game/web/plain.mjs',
+      'game/web/build.mjs', 'game/web/bun-pin.mjs', 'game/web/store.mjs', 'game/web/plain.mjs',
       'game/web/build-ledger.mjs',
       'game/web/pages.mjs',
       'game/web/head.mjs',
@@ -774,7 +849,7 @@ describe('delivery JavaScript bundling and minification', () => {
         }
         console.log(JSON.stringify(out));
       `;
-      const child = Bun.spawn(['bun', '-e', script], { cwd, stdout: 'pipe', stderr: 'pipe' });
+      const child = Bun.spawn([process.execPath, '-e', script], { cwd, stdout: 'pipe', stderr: 'pipe' });
       const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
       assert.equal(code, 0, `bundle in ${cwd} failed:\n${err}`);
       return JSON.parse(out);

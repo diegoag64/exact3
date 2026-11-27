@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'bun:test';
-import { assertTierLinks, games, pageSeams, readPage } from '../pages.mjs';
+import { assertTierLinks, CEILING, EMBED, games, pageSeams, readPage } from '../pages.mjs';
 import { NIGHTLY, refusalSources, selectGame, selectToolchain } from '../build.mjs';
 import { BUILDS as IDENTITY_BUILDS, differences, main as identityMain } from './identity.mjs';
 import { pageBuild } from './page.mjs';
@@ -85,7 +85,7 @@ describe('a description is refused before anything compiles', () => {
       const dir = await mkdtemp(join(root, 'seed-'));
       await writeFile(join(dir, 'page.mjs'), good.replace(" tier: 'simple',", ''));
       await writeFile(join(dir, 'Cargo.toml'), crate);
-      const child = Bun.spawn(['bun', 'game/web/build.mjs', '--game', dir, '--development'], { stdout: 'pipe', stderr: 'pipe' });
+      const child = Bun.spawn([process.execPath, 'game/web/build.mjs', '--game', dir, '--development'], { stdout: 'pipe', stderr: 'pipe' });
       const [code, err] = await Promise.all([child.exited, new Response(child.stderr).text()]);
       assert.notEqual(code, 0);
       assert.match(err, /page\.mjs has no tier; fix: add tier:/);
@@ -135,7 +135,7 @@ describe('a description is refused before anything compiles', () => {
     const drift = await selectGame(['--game', 'drift', '--check', '--store']);
     const sources = { './host.mjs': 'PAGE_KEYS_SETUP /* PAGE_STORE_OPTIONS */ /* PAGE_STORE_STARTED */ /* PAGE_STORE_API */ /* PAGE_STORE_CLOSE */', './worker.mjs': '/* PAGE_STORE_RESTORE */ PAGE_START' };
     pageSeams(sources, drift);
-    assert.match(sources['./host.mjs'], /import\('\.\/store\.mjs'\).*worker\.terminate.*discard.*keeper\.controls.*keeper\.close/);
+    assert.match(sources['./host.mjs'], /import\('\.\/store\.mjs'\).*worker\.terminate.*reject.*keeper\.controls.*keeper\.close/);
     assert.match(sources['./worker.mjs'], /import\('\.\/store\.mjs'\).*options\.stored.*bodies: options\.bodies/);
     assert.throws(() => pageSeams({ './host.mjs': 'const keys = {};', './worker.mjs': 'PAGE_START' }, drift), /host\.mjs holds no single PAGE_KEYS_SETUP/);
     assert.throws(() => pageSeams({ './host.mjs': 'PAGE_KEYS_SETUP /* PAGE_STORE_OPTIONS */ /* PAGE_STORE_STARTED */ /* PAGE_STORE_API */ /* PAGE_STORE_CLOSE */', './worker.mjs': '/* PAGE_STORE_RESTORE */ PAGE_START PAGE_START' }, drift), /worker\.mjs holds no single PAGE_START/);
@@ -150,6 +150,13 @@ test('the guide\'s worked page is Belfry\'s description, and a seeded edit of ei
   assert(guideExample(guide, description), 'GUIDE.md section 14 shows Belfry\'s page.mjs as written; fix: copy it there');
   assert(!guideExample(guide.replace("tier: 'whole'", "tier: 'capabilities'"), description));
   assert(!guideExample(guide, description.replace("KeyR: 'restart'", "KeyR: 'reset'")));
+});
+
+test('the guide and Plant Life warn that reset permanently discards an uncopied save before reset runs', async () => {
+  const guide = await readFile('game/GUIDE.md', 'utf8'), plant = await readFile('game/fixtures/plant-life/web/index.html', 'utf8');
+  assert.match(guide, /forget\(\).*permanently discards the refused save that could not be kept/);
+  assert.match(plant, /confirm\([^)]*permanently discards any save that could not be kept[^)]*\).*await game\.forget\(\)/s);
+  assert.doesNotMatch(plant.replace(/confirm\([^)]*\)/s, ''), /permanently discards any save that could not be kept/);
 });
 
 test('the byte-identity table names each file that changed, went missing or is new, and nothing else', () => {
@@ -178,6 +185,19 @@ describe('a page claims no lower tier than its links', () => {
     assert.throws(() => assertTierLinks({ ...page['lantern-field'], tier: 'capabilities' }, { ...rows['lantern-field'], 'code/exact-game-audio': 1 }), /links exact-game-audio \(sound\), which its tier capabilities does not admit; fix: write tier: 'whole'/);
     assert.throws(() => assertTierLinks({ ...page.belfry, tier: 'capabilities' }, rows.belfry), /links exact-game-audio \(sound\), .*exact-game-clips \(whole\), exact-game-tiles \(whole\), which its tier capabilities does not admit; fix: write tier: 'whole'/);
   });
+});
+
+// The bridge page built with its mount and without it, at one path, read 164,534 and 161,730 bytes
+// on nightly and 185,354 and 182,550 on stable: the mount is 2,804 on both.
+const MOUNT = 2804;
+const mountHeld = (allowance, rows, records) => allowance === (Math.floor(MOUNT / 1024) + 1) * 1024
+  && rows.every(key => !records[key].tierAllowance || key.endsWith('-stable'))
+  && records['host-count-nightly'].total + records['host-count-nightly'].grow.reduce((n, g) => n + g.bytes, 0) <= CEILING + allowance;
+test("an app mount adds the next kibibyte above the mount's cost, and the bridge's nightly page is held to it", async () => {
+  const records = JSON.parse(await readFile('game/web/bytes-recorded.json', 'utf8')), rows = ['host-count-nightly', 'host-count-stable'];
+  assert(mountHeld(EMBED, rows, records));
+  assert(!mountHeld(6 * 1024, rows, records), 'the seeded blanket allowance is refused');
+  assert(!mountHeld(694, rows, records), "the seeded allowance of the page's excess is refused");
 });
 
 test('a page\'s refusal table is the engine\'s rows and its own game\'s, and no other game\'s', () => {
@@ -229,7 +249,7 @@ test('a check page is its description\'s page, with a store only where the descr
 
 describe('the byte-identity command compares something, or is refused before it builds or writes', () => {
   const run = async args => {
-    const child = Bun.spawn(['bun', 'game/web/tests/identity.mjs', ...args], { stdout: 'pipe', stderr: 'pipe' });
+    const child = Bun.spawn([process.execPath, 'game/web/tests/identity.mjs', ...args], { stdout: 'pipe', stderr: 'pipe' });
     const [code, err] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     return { code, err };
   };

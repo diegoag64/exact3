@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../../game/web/bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { sizes } from '../build.mjs';

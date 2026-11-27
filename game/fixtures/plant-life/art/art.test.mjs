@@ -4,9 +4,11 @@
 // change to the generator's source, run the same way, that a check refuses.
 // `bun test game/fixtures/plant-life/art`.
 import { expect, test } from 'bun:test';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
+import { encodePng } from '../../../../tools/browser/png.mjs';
 import { digest, files, PINNED } from './pin.mjs';
 
 const HERE = import.meta.dir;
@@ -22,7 +24,7 @@ function generate(seed) {
     source = source.replace(seed[0], seed[1]);
   }
   writeFileSync(join(dir, 'art.mjs'), source);
-  const run = Bun.spawnSync(['bun', join(dir, 'art.mjs'), join(dir, 'out')], { stderr: 'pipe' });
+  const run = Bun.spawnSync([process.execPath, join(dir, 'art.mjs'), join(dir, 'out')], { stderr: 'pipe' });
   expect(run.exitCode, run.stderr.toString()).toBe(0);
   return join(dir, 'out');
 }
@@ -71,7 +73,19 @@ test('the generated corpus is the pinned one, written alike twice, its meadow fa
   expect(fails(a)).toEqual([]);
 });
 
-// Seeds: each must be refused.
+test('the pin reads a picture by its decoded pixels, not its compression', () => {
+  const a = mkdtempSync(join(tmpdir(), 'plant-life-pin-a-')), b = mkdtempSync(join(tmpdir(), 'plant-life-pin-b-'));
+  runs.push(a, b); mkdirSync(join(a, 'textures')); mkdirSync(join(b, 'textures'));
+  const image = { width: 1, height: 1, data: Uint8Array.of(1, 2, 3, 255) }, png = encodePng(image);
+  const raw = Uint8Array.of(0, ...image.data), compressed = deflateSync(raw, { level: 0 });
+  const body = Buffer.concat([Buffer.from('IDAT'), compressed]), chunk = Buffer.alloc(body.length + 8);
+  chunk.writeUInt32BE(compressed.length); body.copy(chunk, 4); chunk.writeUInt32BE(crc32(body), chunk.length - 4);
+  const other = Buffer.concat([png.subarray(0, 33), chunk, png.subarray(png.length - 12)]);
+  writeFileSync(join(a, 'model.glb'), 'same'); writeFileSync(join(b, 'model.glb'), 'same');
+  writeFileSync(join(a, 'textures/picture.png'), png); writeFileSync(join(b, 'textures/picture.png'), other);
+  expect(digest(a)).toBe(digest(b));
+});
+
 // Seeds: each must be refused by the check it names.
 const SEEDS = {
   'meadow-down': [['0, (v - 0.5) * L]', '0, (0.5 - v) * L]'], ['digest', 'meadow']],

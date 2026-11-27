@@ -21,7 +21,7 @@ try {
       await build(['--game', 'easel', ...${JSON.stringify(flags)}]);
     `;
     await steps.step(`${profile}.build`, 'asset-backed embedding delivery', limits.build, async () => {
-      child = Bun.spawn(['bun', '-e', script], { env: { ...process.env, GAME_WEB_DIST: built }, stdout: 'inherit', stderr: 'inherit' });
+      child = Bun.spawn([process.execPath, '-e', script], { env: { ...process.env, GAME_WEB_DIST: built }, stdout: 'inherit', stderr: 'inherit' });
       assert.equal(await child.exited, 0); child = undefined;
     });
     const manifest = JSON.parse(await readFile(join(built, 'bridge.json')));

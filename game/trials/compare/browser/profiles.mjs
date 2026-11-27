@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../../web/bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -17,7 +19,7 @@ for (const speed of settings) {
       const args = ['--game', game, '--toolchain', toolchain, '--check'];
       const page = await selectGame(args), bytesFile = `${page.dist}/bytes.json`;
       await rm(bytesFile, { force: true });
-      const child = Bun.spawn(['bun', 'game/web/build.mjs', ...args], { env, stdout: 'pipe', stderr: 'pipe' });
+      const child = Bun.spawn([process.execPath, 'game/web/build.mjs', ...args], { env, stdout: 'pipe', stderr: 'pipe' });
       const [out, err, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
       await writeFile(`${output}/${name}-${game}-${toolchain}.log`, out + err);
       let bytes;
@@ -27,7 +29,7 @@ for (const speed of settings) {
     }
   }
   const timing = `${output}/${name}-timing.json`;
-  const args = ['bun', 'game/trials/compare/browser/check.mjs', '--cell', '3', '--runs', '5', '--output', timing, '--dist', `${output}/${name}-page`];
+  const args = [process.execPath, 'game/trials/compare/browser/check.mjs', '--cell', '3', '--runs', '5', '--output', timing, '--dist', `${output}/${name}-page`];
   if (speed) args.push('--against', `${output}/size-page`);
   if (speed) args.push('--speed', speed);
   const child = Bun.spawn(args, { env, stdout: 'pipe', stderr: 'pipe' });

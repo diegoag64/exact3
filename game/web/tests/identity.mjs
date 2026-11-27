@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -30,7 +32,7 @@ async function files(root, at = '') {
 export async function digests(game, build) {
   const dist = await mkdtemp(join(tmpdir(), 'exact-game-identity-'));
   try {
-    const child = Bun.spawn(['bun', 'game/web/build.mjs', '--game', game, ...BUILDS[build]], { stdout: 'ignore', stderr: 'inherit', env: { ...process.env, GAME_WEB_DIST: dist } });
+    const child = Bun.spawn([process.execPath, 'game/web/build.mjs', '--game', game, ...BUILDS[build]], { stdout: 'ignore', stderr: 'inherit', env: { ...process.env, GAME_WEB_DIST: dist } });
     assert.equal(await child.exited, 0, `${game} ${build} build failed`);
     return Object.fromEntries(Object.entries(await files(dist)).sort(([a], [b]) => (a < b ? -1 : 1)));
   } finally { await rm(dist, { recursive: true, force: true }); }

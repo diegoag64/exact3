@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../../web/bun-pin.mjs';
+assertBunVersion();
 import { build, serve } from '../../../web/build.mjs';
 
 const args = ['bun', 'build.mjs', '--game', 'lantern-field', ...process.argv.slice(2)];

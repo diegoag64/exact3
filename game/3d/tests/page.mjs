@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../web/bun-pin.mjs';
+assertBunVersion();
 // The example's frames, with no shadow and then with the sun's, built natively
 // and in a page under both toolchains, drawn by the browser's ring: equal encoded
 // frames, digest for digest, and pictures within LLP 1183 D14's band of the
@@ -40,14 +42,14 @@ for (const [name, cargo, rustc, more] of pages) {
   });
   await copyFile(`${target}/wasm32-unknown-unknown/release/examples/${example}.wasm`, `${dist}/${name}.wasm`);
   if (models) assertNoRefusalSentences(await readFile(`${dist}/${name}.wasm`));
-  if (models) await run(['bun', 'game/scripts/optimizer.mjs', `${dist}/${name}.wasm`, `${dist}/${name}-optimized.wasm`]);
+  if (models) await run([process.execPath, 'game/scripts/optimizer.mjs', `${dist}/${name}.wasm`, `${dist}/${name}-optimized.wasm`]);
   if (models) {
     await run(['cargo', 'build', '--release', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--example', 'sampling_wasm', '--target', 'wasm32-unknown-unknown', ...cargo], {
       ...more, CARGO_TARGET_DIR: target, CARGO_ENCODED_RUSTFLAGS: [...remaps, ...rustc].join('\x1f'),
       CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z', CARGO_PROFILE_RELEASE_STRIP: 'debuginfo',
     });
     await copyFile(`${target}/wasm32-unknown-unknown/release/examples/sampling_wasm.wasm`, `${dist}/sampling-${name}.wasm`);
-    await run(['bun', 'game/scripts/optimizer.mjs', `${dist}/sampling-${name}.wasm`, `${dist}/sampling-${name}-optimized.wasm`]);
+    await run([process.execPath, 'game/scripts/optimizer.mjs', `${dist}/sampling-${name}.wasm`, `${dist}/sampling-${name}-optimized.wasm`]);
   }
 }
 await run(['cargo', 'build', '--release', '--manifest-path', 'gpu/Cargo.toml', '-p', 'exact-gpu-ring-fixture', '--target', 'wasm32-unknown-unknown'], { CARGO_TARGET_DIR: resolve('gpu/target/lit-ring'), CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true' });

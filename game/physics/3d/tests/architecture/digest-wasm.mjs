@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../../../web/bun-pin.mjs';
+assertBunVersion();
 const [planar, spatial] = process.argv.slice(2);
 for (const [dimension, path] of [['2d', planar], ['3d', spatial]]) {
   const { instance } = await WebAssembly.instantiate(await Bun.file(path).arrayBuffer());

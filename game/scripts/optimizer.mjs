@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../web/bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';

@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../web/bun-pin.mjs';
+assertBunVersion();
 // The same nine pins as the native suites, read through compiler and delivery modules.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';

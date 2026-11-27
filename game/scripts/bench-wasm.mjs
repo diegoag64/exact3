@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../web/bun-pin.mjs';
+assertBunVersion();
 // Times the copies cells of the bench built for wasm32: the same worlds and ticks
 // as the native table, timed from outside because wasm32 has no clock.
 const bytes = await Bun.file(process.argv[2]).arrayBuffer();

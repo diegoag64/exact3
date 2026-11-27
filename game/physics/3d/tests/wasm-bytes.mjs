@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../../web/bun-pin.mjs';
+assertBunVersion();
 // Run from the repository root with the wasm32 target installed.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

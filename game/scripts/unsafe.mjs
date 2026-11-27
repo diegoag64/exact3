@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../web/bun-pin.mjs';
+assertBunVersion();
 // Holds the engine's `unsafe` to the store. The compiler enforces it: every target of a
 // shipping crate that Cargo lists (library, binary, build script, procedural macro)
 // carries `#![forbid(unsafe_code)]` at its root, or, in a crate listed under `deny`,

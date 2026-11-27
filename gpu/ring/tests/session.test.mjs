@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../../game/web/bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { uploadChecks } from './session-uploads.mjs';
@@ -39,7 +41,7 @@ const seeds = {
 if (process.argv.includes('--seeds')) {
   const refusals = [];
   for (const name of Object.keys(seeds)) {
-    const p = Bun.spawn(['bun', import.meta.path, '--seed', name], { stdout: 'pipe', stderr: 'pipe' });
+    const p = Bun.spawn([process.execPath, import.meta.path, '--seed', name], { stdout: 'pipe', stderr: 'pipe' });
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
     assert.equal(code, 1, `${name} must fail`); assert.equal(err, '', 'seed must fail an assertion');
     const check=seeds[name][2]??name,result = JSON.parse(out); assert(result.some(r => r.name === check && r.status === 'FAIL'));

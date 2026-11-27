@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../../web/bun-pin.mjs';
+assertBunVersion();
 // Runs the played session's encoded drive in a wasm build of `examples/wasm_drive.rs`
 // and prints each pin as the native example does: tick, world hash, emitted digest.
 // Usage: bun drive.mjs <wasm> <drive-file>

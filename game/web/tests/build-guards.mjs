@@ -6,7 +6,7 @@ import { parseAst } from 'rolldown/parseAst';
 
 // Mutate the executed module, never the working tree. Imports still resolve to this tree,
 // and every compiler, optimizer, bundle and guard runs through the real build function.
-function importsAt(source, file) {
+export function importsAt(source, file) {
   const edits = [];
   const walk = node => {
     if (!node || typeof node !== 'object') return;
@@ -25,7 +25,7 @@ function change(source, from, to) {
   assert(source.includes(from), `build mutation has no target: ${from}`);
   return source.replace(from, to);
 }
-async function buildCase({ fault, removedGuard, record, reason } = {}) {
+async function buildCase({ fault, removedGuard, record, allowance } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'game-build-guard-'));
   try {
     const records = JSON.parse(await readFile('game/web/bytes-recorded.json', 'utf8'));
@@ -57,11 +57,11 @@ async function buildCase({ fault, removedGuard, record, reason } = {}) {
       `if (kind === '${fault}') sources[entry] += '\\nglobalThis.__equivalenceFault = 1;';\n      const without = await bundleJs(entry, sources, { minify })`);
     if (removedGuard === 'equivalence') source = change(source, source.split('\n').find(line => line.includes('assert(JSON.stringify(files(shipped))')), '');
     if (removedGuard === 'row') source = change(source, source.split('\n').find(line => line.includes('const recorded = recordKind && recordedRow')), '  const recorded = null;');
-    if (removedGuard === 'ceiling') source = change(source, source.split('\n').find(line => line.includes('assert(total.brotli <= game.ceiling || exception')), '');
+    if (removedGuard === 'ceiling') source = change(source, source.split('\n').find(line => line.includes('assert(total.brotli <= tierLimit(game.ceiling')), '');
     if (removedGuard === 'history') source = change(source, '  assertBridgeExports(exports);', '');
     const module = join(dir, 'build.mjs');
     await writeFile(module, importsAt(source, resolve('game/web/build.mjs')));
-    const args = ['bun', module, '--game', fault === 'history' ? 'plant-life' : dir, ...(fault === 'history' ? ['--development'] : record ? ['--record', '--toolchain', 'stable'] : ['--check']), ...(reason ? ['--record-exception', reason] : [])];
+    const args = [process.execPath, module, '--game', fault === 'history' ? 'plant-life' : dir, ...(fault === 'history' ? ['--development'] : record ? ['--record', '--toolchain', 'stable'] : ['--check']), ...(allowance ? ['--record-allowance', String(allowance.bytes), allowance.for] : [])];
     const child = Bun.spawn(args, { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, GAME_WEB_DIST: join(dir, 'dist'), CARGO_BUILD_JOBS: '4', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' } });
     const watchdog = setTimeout(() => child.kill('SIGKILL'), 60000);
     const [status, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
@@ -111,15 +111,15 @@ export async function recordGuard() {
   const accept = async removedGuard => {
     const result = await buildCase({ record: true, removedGuard });
     assert.notEqual(result.status, 0, 'expected the first over-ceiling record to be refused');
-    assert.match(result.err, /above.*ceiling.*--record-exception/);
+    assert.match(result.err, /above.*ceiling.*--record-allowance \d+ "what exceeds the tier"/);
     assert(!Object.hasOwn(result.records, result.key), 'a refusal writes no byte row');
     assert.equal(result.afterLedger, result.beforeLedger, 'a refusal writes no ledger row');
   };
   await accept();
-  const reason = 'The selected stable compiler retains its panic support.';
-  const allowed = await buildCase({ record: true, reason });
+  const allowance = { bytes: 98 * 1024, for: 'a seeded stable baseline over its tier' };
+  const allowed = await buildCase({ record: true, allowance });
   assert.equal(allowed.status, 0, allowed.err);
-  assert.equal(allowed.records[allowed.key].exception, reason);
+  assert.deepEqual(allowed.records[allowed.key].tierAllowance, allowance);
   await assert.rejects(accept('ceiling'), /expected the first over-ceiling record to be refused/);
-  console.log(JSON.stringify({ guard: 'initial record ceiling', removed: 'REFUSED', exception: 'retained in row' }));
+  console.log(JSON.stringify({ guard: 'initial record ceiling', removed: 'REFUSED', tierAllowance: 'retained in row' }));
 }

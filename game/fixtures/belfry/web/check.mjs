@@ -3,6 +3,9 @@ import { createHash } from 'node:crypto';
 import { versionFour } from './frame-v4.mjs';
 import { call } from '../../../web/tests/browser.mjs';
 import { assertPresented, checkPage } from '../../../web/tests/page.mjs';
+import { assertBunVersion } from '../../../web/bun-pin.mjs';
+
+assertBunVersion();
 
 /** Ten seconds of keys, by the tick at which each goes down or up: walk, jump through the ledges, turn back. */
 const SCRIPT = [

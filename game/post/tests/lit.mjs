@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../web/bun-pin.mjs';
+assertBunVersion();
 // The same lit frames built natively and as wasm, drawn by the browser's ring.
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile, copyFile, rm } from 'node:fs/promises';

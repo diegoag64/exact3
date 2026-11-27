@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -399,9 +401,47 @@ export async function durableStore(browser, origin) {
   try {
     const durableOpen = async () => {
       const keptPage = await browser.newProfilePage({ viewport: { width: 800, height: 800 }, deviceScaleFactor: 1 }); pages.push(keptPage);
+      await keptPage.addInitScript(() => {
+        globalThis.statusChanges = [];
+        const text = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+        Object.defineProperty(Node.prototype, 'textContent', { ...text, set(value) { if (this.id === 'status') globalThis.statusChanges.push(String(value)); text.set.call(this, value); } });
+        // A stand-in quota, as the browser reports one: an add larger than the room left aborts its transaction with QuotaExceededError.
+        const add = IDBObjectStore.prototype.add;
+        IDBObjectStore.prototype.add = function (value, key) {
+          const request = add.call(this, value, key), room = Number(sessionStorage.getItem('room') ?? Infinity);
+          if (value?.bytes?.byteLength > room) { const tx = this.transaction; Object.defineProperty(tx, 'error', { value: new DOMException('quota', 'QuotaExceededError') }); tx.abort(); }
+          return request;
+        };
+      });
       await keptPage.goto(`${origin}/check/index.html?held`); await keptPage.evaluate(() => window.game);
       return keptPage;
     };
+    // What the store holds, by SHA-256: each author's blob by name, and each row the store keeps of its own (refused saves).
+    const held = page => page.evaluate(async () => {
+      const request = indexedDB.open('exact-game-small-store', 1), db = await new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const tx = db.transaction(['blobs', 'meta']), all = name => [tx.objectStore(name).getAllKeys(), tx.objectStore(name).getAll()], [names, blobs] = all('blobs'), [keys, rows] = all('meta');
+      await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = tx.onabort = () => reject(tx.error); }); db.close();
+      const sha = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(b => b.toString(16).padStart(2, '0')).join('');
+      return {
+        blobs: Object.fromEntries(await Promise.all(names.result.map(async (name, i) => [name, await sha(blobs.result[i])]))),
+        kept: await Promise.all(keys.result.map((key, i) => [key, rows.result[i]]).filter(([key]) => Array.isArray(key)).map(async ([key, row]) => ({ key, save: row.save, identity: row.identity, sha: await sha(row.bytes) }))),
+      };
+    });
+    // Writes `original` with one byte of its identity changed, and `pad` random bytes in its record, as another build's save; gives its SHA-256.
+    const foreign = (page, original, at, pad = 0) => page.evaluate(async ({ original, at, pad }) => {
+      const open = () => new Promise((resolve, reject) => { const request = indexedDB.open('exact-game-small-store', 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const done = tx => new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = tx.onabort = () => reject(tx.error); });
+      let db, tx, bytes = Uint8Array.from(original);
+      const n = new DataView(bytes.buffer).getUint32(0, true), save = bytes.slice(4, 4 + n); save[at - 4] ^= 1;
+      const resume = JSON.parse(new TextDecoder().decode(bytes.slice(4 + n)));
+      if (pad) { const noise = new Uint8Array(pad / 2); for (let at = 0; at < noise.length; at += 65536) crypto.getRandomValues(noise.subarray(at, at + 65536)); resume.pad = [...noise].map(b => b.toString(16).padStart(2, '0')).join(''); }
+      const tail = new TextEncoder().encode(JSON.stringify(resume));
+      bytes = new Uint8Array(4 + n + tail.length); new DataView(bytes.buffer).setUint32(0, n, true); bytes.set(save, 4); bytes.set(tail, 4 + n);
+      db = await open(); tx = db.transaction('blobs', 'readwrite'); tx.objectStore('blobs').put(bytes, 'whole-save'); await done(tx); db.close();
+      const logic = new DataView(bytes.buffer).getBigUint64(16, true), content = new DataView(bytes.buffer).getBigUint64(24, true), hex = v => `0x${v.toString(16).padStart(16, '0')}`;
+      return { sha: [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(b => b.toString(16).padStart(2, '0')).join(''), identity: { logic: hex(logic), content: hex(content) } };
+    }, { original, at, pad });
+    const reopened = async page => { await page.reload(); await page.evaluate(() => window.game); return page.evaluate(() => statusChanges); };
     let page = await durableOpen();
     await call(page, 'rebind', { KeyJ: 'right', Space: 'gust' });
     await call(page, 'volume', 'master', 425); await call(page, 'advance', 7);
@@ -425,6 +465,48 @@ export async function durableStore(browser, origin) {
     await assert.rejects(call(page, 'stopDuringKeep'), /E0741: storage is unavailable/);
     await page.close(); page = await durableOpen();
     assert.equal((await call(page, 'state')).hash, kept.hash, 'an interrupted transaction leaves the old save');
-    await call(page, 'forget');
+    const authors = Object.keys((await held(page)).blobs);
+    const original = await page.evaluate(async () => {
+      const request = indexedDB.open('exact-game-small-store', 1), db = await new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const get = db.transaction('blobs').objectStore('blobs').get('whole-save'); await new Promise(resolve => { get.onsuccess = resolve; }); db.close();
+      return [...new Uint8Array(get.result)];
+    });
+    const refused = await foreign(page, original, 16);
+    let reported = await reopened(page);
+    assert(reported.some(value => /fix:/.test(value)), `the load refusal reaches onError with its fix: ${reported}`);
+    assert.notEqual((await call(page, 'state')).hash, kept.hash, 'a refused save starts a fresh world');
+    let store = await held(page);
+    assert.deepEqual(store.kept.map(row => [row.key.slice(0, 2), row.save, row.identity, row.sha]), [[['refused', 'whole-save'], 'whole-save', refused.identity, refused.sha]], 'the refused bytes are kept exactly, once, in the store\'s own place under their save and identity');
+    assert.deepEqual(Object.keys(store.blobs), authors, 'nothing is written beside the author\'s blobs');
+    const read = await page.evaluate(async () => { const row = await (await window.game).refused(); return { save: row.save, identity: row.identity, sha: [...new Uint8Array(await crypto.subtle.digest('SHA-256', row.bytes))].map(b => b.toString(16).padStart(2, '0')).join('') }; });
+    assert.deepEqual(read, { save: 'whole-save', identity: refused.identity, sha: refused.sha }, 'refused() gives the kept bytes and their identity');
+    await reopened(page);
+    assert.deepEqual((await held(page)).kept, store.kept, 'a reload still has the refused bytes');
+    const later = await foreign(page, original, 17);
+    reported = await reopened(page);
+    assert(reported.some(value => /one is kept already.*stays where it is.*fix:/.test(value)), `a later refusal is reported as not kept: ${reported}`);
+    assert.deepEqual((await held(page)).kept, store.kept, 'a later refusal never replaces the kept copy');
+    assert.equal((await held(page)).blobs['whole-save'], later.sha, 'the later refused save stays where it is');
+    await assert.rejects(call(page, 'keep'), /stays where it is/, 'a keep is refused while it does');
+    await call(page, 'forget'); await call(page, 'keep');
+    store = await held(page);
+    assert.notEqual(store.blobs['whole-save'], later.sha, 'a reset replaces it, and keeping is on again');
+    assert.deepEqual(store.kept.map(row => row.sha), [refused.sha], 'a reset leaves the kept copy');
+    await call(page, 'forgetRefused');
+    assert.deepEqual((await held(page)).kept, [], 'forgetRefused removes it');
+    // A quota with room to replace a large refused save with a fresh one, and not to hold two of it: the
+    // stand-in quota, since headless Chromium's quota override answers and does not bind.
+    const large = await foreign(page, original, 16, 4 << 20), room = (4 << 20) / 2;
+    await page.evaluate(room => sessionStorage.setItem('room', String(room)), room);
+    try {
+      reported = await reopened(page);
+      assert(reported.some(value => /fix:/.test(value) && !/E0742/.test(value)) && reported.some(value => /E0742: storage quota refused.*stays where it is.*fix:/.test(value)), `the load's refusal and the storage's are both reported: ${reported}`);
+      assert.deepEqual((await held(page)).kept, [], 'a copy that cannot be written is not kept');
+      assert.equal((await held(page)).blobs['whole-save'], large.sha, 'the refused save stays where it is');
+      await call(page, 'advance', 1);
+      await assert.rejects(call(page, 'keep'), /stays where it is.*fix:/, 'the session runs fresh and refuses a keep, saying why');
+      await call(page, 'forget'); await call(page, 'keep');
+      assert.notEqual((await held(page)).blobs['whole-save'], large.sha, 'a reset replaces it within the quota, and keeping is on again');
+    } finally { await page.evaluate(() => sessionStorage.removeItem('room')); }
   } finally { await Promise.all(pages.filter(p => !p.isClosed()).map(p => p.close())); }
 }

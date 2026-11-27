@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../../game/web/bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -102,7 +104,7 @@ export async function measureInBrowsers(chromium, choice, origin, smoke = false)
     if (smoke) processes.push(await measureProcess(chromium, choice, origin, index, true));
     else {
       if (index >= resume) {
-        const child = Bun.spawn(['bun', import.meta.path, origin, choice.executable, String(index), ...(record?['--record']:[])], { stdout: 'pipe', stderr: 'inherit' });
+        const child = Bun.spawn([process.execPath, import.meta.path, origin, choice.executable, String(index), ...(record?['--record']:[])], { stdout: 'pipe', stderr: 'inherit' });
         const output = await new Response(child.stdout).text();
         assert.equal(await child.exited, 0, `browser process ${index + 1} must complete`);
         const lines=output.trim().split('\n');console.log(lines.filter(line=>!line.startsWith('{"result":')).join('\n'));

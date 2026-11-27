@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../bun-pin.mjs';
+assertBunVersion();
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { decodeReport, encode } from '../wire.mjs';

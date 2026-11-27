@@ -1,3 +1,5 @@
+import { assertBunVersion } from '../../web/bun-pin.mjs';
+assertBunVersion();
 // The layered example in a page (LLP 1183.006 §6, lane 0): the script's frames, built as
 // wasm, must be the frames a window builds natively, byte for byte; the ring must run
 // them and draw what the native executor drew, within a band of two levels; and the
@@ -18,7 +20,7 @@ const seed = process.argv.includes('--seed') ? process.argv[process.argv.indexOf
 assert(!seed || SEEDS.includes(seed), `unknown seed ${seed}; fix: name one of ${SEEDS.join(', ')}`);
 if (process.argv.includes('--seeds')) {
   for (const name of SEEDS) {
-    const child = Bun.spawn(['bun', import.meta.path, '--seed', name], { stdout: 'pipe', stderr: 'pipe' });
+    const child = Bun.spawn([process.execPath, import.meta.path, '--seed', name], { stdout: 'pipe', stderr: 'pipe' });
     const [out, status] = [await new Response(child.stdout).text(), await child.exited];
     const refusal = out.split('\n').find(line => line.startsWith('{"refused"'));
     assert(status === 1 && refusal, `seed ${name} was not refused: ${out}`);

@@ -13,6 +13,7 @@ import { stripNames, ledger, compareLedger, assertNoOrderedMap } from './build-l
 import { CEILING, games, selectGame, pageSeams, assertTierLinks } from './pages.mjs';
 import { placeStart } from './head.mjs';
 import { publication } from './plain.mjs';
+import { assertBunVersion } from './bun-pin.mjs';
 
 export const NIGHTLY = 'nightly-2026-08-21';
 export const NIGHTLY_CARGO = ['-Zbuild-std=std,panic_abort', '-Zbuild-std-features=optimize_for_size'];
@@ -46,19 +47,23 @@ export function recordedRow(records, kind, command) {
   const row = records[kind];
   assert(row, `${RECORD} has no "${kind}" row; fix: run ${command}, which records this reading as its row`);
   assert(Number.isInteger(row.total) && row.total > 0 && Array.isArray(row.grow), `the ${kind} row of ${RECORD} needs a positive integer total and a grow list`);
-  assert(row.exception === undefined || (typeof row.exception === 'string' && row.exception.trim()), `the ${kind} tier exception needs a reason; fix: state what exceeds the tier`);
+  assert(row.tierAllowance === undefined || allowanceValid(row.tierAllowance), `the ${kind} tierAllowance needs whole kibibytes and a reason; fix: write "tierAllowance": {"bytes": <a multiple of 1024>, "for": "what exceeds the tier"}`);
   for (const g of row.grow) assert(Number.isInteger(g.bytes) && g.bytes > 0 && typeof g.for === 'string' && g.for.trim(), `a ${kind} grow entry needs a positive integer of bytes and a sentence: ${JSON.stringify(g)}`);
   return row;
 }
 /** The brotli total only falls and stays under its reached ceiling; growth says what it buys.
- * `SLACK` covers checkout-path differences in symbol hashes. */
+ * `SLACK` covers checkout-path differences in symbol hashes. A row over its tier states a fixed
+ * `tierAllowance` in whole kibibytes with its reason; its tier's limit is the ceiling, that and `SLACK`. */
 export const SLACK = 512;
+const allowanceValid = a => Number.isInteger(a?.bytes) && a.bytes > 0 && a.bytes % 1024 === 0 && typeof a.for === 'string' && !!a.for.trim();
+export const tierLimit = (ceiling, row) => ceiling + (row?.tierAllowance?.bytes ?? 0) + SLACK;
 export function assertRecorded(bytes, row, kind, ceiling = CEILING, allowance = 0) {
   const limit = row.total + row.grow.reduce((n, g) => n + g.bytes, 0);
   const room = allowance ? `${allowance} are allowed for the page's optional parts, and ${SLACK} for where the tree is checked out` : `${SLACK} are allowed for where the tree is checked out`;
   assert(bytes <= limit + allowance + SLACK, `the ${kind} delivery is ${bytes} bytes under brotli, ${bytes - limit} over its record of ${limit} (${room}); fix: remove the bytes, or add {"bytes": ${bytes - limit}, "for": "what they buy"} to ${kind}.grow in ${RECORD}`);
   assert(bytes >= limit - 1024, `the ${kind} delivery is ${bytes} bytes under brotli, ${limit - bytes} under its record of ${limit}; fix: write "total": ${bytes}, "grow": [] for ${kind} in ${RECORD}`);
-  if (row.total <= ceiling && !row.exception) assert(bytes <= ceiling, `the ${kind} delivery is ${bytes} bytes under brotli, over the ceiling of ${ceiling}; fix: remove the bytes`);
+  const over = bytes - tierLimit(ceiling, row);
+  assert(over <= 0, `the ${kind} delivery is ${bytes} bytes under brotli, ${over} byte${over === 1 ? '' : 's'} over its tier's limit: the ceiling of ${ceiling}${row.tierAllowance ? `, its tierAllowance of ${row.tierAllowance.bytes}` : ''} and ${SLACK} for where the tree is checked out; fix: remove the bytes`);
 }
 export const deliveryRefusalMarkers = [
   ['unsupported save version', "the save's format is version"],
@@ -341,6 +346,7 @@ export function serve(port, root, seen = () => {}) {
   } });
 }
 export async function build(argv = process.argv) {
+  assertBunVersion();
   let game = await selectGame(argv);
   const dist = resolve(process.env.GAME_WEB_DIST ?? game.dist);
   const development = argv.includes('--development'), seeded = argv.includes('--seed');
@@ -360,6 +366,7 @@ export async function build(argv = process.argv) {
     else if (file === 'pages.mjs') assert(lines <= 105, `page description reader ceiling: ${lines}/105 lines`);
     else if (file === 'plain.mjs') { assert(lines <= 50, `plain conversion ceiling: ${lines}/50`); shippedJsLines += lines; }
     else if (file === 'head.mjs') assert(lines <= 100, `the head's reader ceiling: ${lines}/${100} lines`);
+    else if (file === 'bun-pin.mjs') assert(lines <= 15, `the Bun pin's guard ceiling: ${lines}/15 lines`);
     else if (file === 'build.mjs') buildJsLines += lines;
     else shippedJsLines += lines;
   }
@@ -369,8 +376,8 @@ export async function build(argv = process.argv) {
   assert(publicationRust.reduce((a, b) => a + b, 0) <= 680, 'publication production Rust ceiling: 590 + 90 lines');
   const jsLines = shippedJsLines + buildJsLines;
   // Capability and build ceilings count their source even when a page omits them.
-  // The optional host bridge adds Rust 120, 86 script lines (typed input, callbacks, withdrawals, acknowledged packets, bounded sends, holds reconciled) and this file 11; a page's record kept with its save, 1; a tier exception's reason, 1; the bake's refusal naming what makes a page's assets, 1; the page host's lifecycle rules (close, stop, loss, suspension and refusals), 6 script lines.
-  const ceilings = [946 + 685 + 120 + 120, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1];
+  // The optional host bridge adds Rust 120, 86 script lines (typed input, callbacks, withdrawals, acknowledged packets, bounded sends, holds reconciled) and this file 11; a page's record kept with its save, 1; a tier allowance, 1; the bake's refusal naming what makes a page's assets, 1; the page host's lifecycle rules (close, stop, loss, suspension and refusals), 6 script lines; one refused save kept for reset, 1 script line; every byte row's numeric tier allowance and the Bun pin, 8 build lines; a refused save kept in the store's own place, never over an earlier one, and held in place when it cannot be, 28 script lines; the Bun pin's guard in a module of its own, which every door imports, and a tier's limit with the record's slack, -1 build line.
+  const ceilings = [946 + 685 + 120 + 120, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
   const markers = [...deliveryRefusalMarkers, ...(game.refusals?.marker ? [[`${game.name} refusal`, game.refusals.marker]] : [])];
@@ -542,10 +549,10 @@ export async function build(argv = process.argv) {
   const recordCommand = `bun game/web/build.mjs --game ${game.name}${argv.includes('--store') ? ' --check --store' : ''}${toolchain.name === NIGHTLY ? '' : ` --toolchain ${toolchain.name}`} --record`;
   const recording = argv.includes('--record') && recordKind && !seed;
   const records = JSON.parse(await readFile(RECORD, 'utf8'));
-  const exception = argv.includes('--record-exception') ? argv[argv.indexOf('--record-exception') + 1] : undefined;
-  assert(!argv.includes('--record-exception') || typeof exception === 'string' && exception.trim() && !exception.startsWith('--'), '--record-exception needs a reason; fix: supply a nonempty sentence');
+  const at = argv.indexOf('--record-allowance'), tierAllowance = at < 0 ? undefined : { bytes: Number(argv[at + 1]), for: argv[at + 2] };
+  assert(!tierAllowance || allowanceValid(tierAllowance), '--record-allowance needs whole kibibytes and a reason; fix: pass --record-allowance <a multiple of 1024> "what exceeds the tier"');
   if (recording && !records[recordKind]) {
-    assert(total.brotli <= game.ceiling || exception, `the first ${recordKind} record is ${total.brotli} bytes, above its ceiling of ${game.ceiling}; fix: remove the bytes, or pass --record-exception "why this baseline exceeds its tier", which is kept in the row`);
+    assert(total.brotli <= tierLimit(game.ceiling, { tierAllowance }), `the first ${recordKind} record is ${total.brotli} bytes, above its ceiling of ${game.ceiling}; fix: remove the bytes, or pass --record-allowance ${(Math.floor((total.brotli - game.ceiling) / 1024) + 1) * 1024} "what exceeds the tier", which is kept in the row and goes in the allowances of game/web/tests/bytes.test.mjs`);
   }
   const ledgers = JSON.parse(await readFile('game/web/bytes-ledger-recorded.json', 'utf8'));
   if (recording && ledgerKind) { const { functions: _f, ...reference } = wasmLedger; ledgers[ledgerKind] = reference; await writeFile('game/web/bytes-ledger-recorded.json', JSON.stringify(ledgers, null, 2) + '\n'); }
@@ -569,7 +576,7 @@ export async function build(argv = process.argv) {
     if (development) for (const [id, code] of Object.entries(checkSources).filter(([id]) => id.startsWith('./check/'))) await writeFile(`${dist}/${id.slice(2)}`, marked(code));
     else for (const entry of ['./check/host.mjs', './check/worker.mjs']) { const b = await bundleJs(entry, checkSources, { marks: true }), emitted = b.chunks.map(c => c.file); for (const c of b.chunks) { assertMinifiedJs(c.file, c.code, emitted); await writeFile(`${dist}/check/${c.file}`, c.code); } if (entry.endsWith('worker.mjs')) assertWorkerWasmUrl(b.main.code, true); }
   }
-  if (recording && !records[recordKind]) await writeFile(RECORD, JSON.stringify({ ...records, [recordKind]: { total: total.brotli, grow: [], ...(exception ? { exception } : {}) } }, null, 2) + '\n');
+  if (recording && !records[recordKind]) await writeFile(RECORD, JSON.stringify({ ...records, [recordKind]: { total: total.brotli, grow: [], ...(tierAllowance ? { tierAllowance } : {}) } }, null, 2) + '\n');
   const recorded = recordKind && recordedRow(JSON.parse(await readFile(RECORD, 'utf8')), recordKind, recordCommand);
   if (argv.includes('--check') && recorded && !seed) assertRecorded(total.brotli, recorded, recordKind, game.ceiling);
   const result = { build: 'plain exports', game: game.name, profile, toolchain: `${toolchain.name} (${toolchain.version})`, seed: seed || null, bytes: total, ceiling: game.ceiling, recorded: recorded ? recorded.total + recorded.grow.reduce((n, g) => n + g.bytes, 0) : null, source: { rustLines, jsLines, shippedJsLines, buildJsLines } };
@@ -579,7 +586,7 @@ export async function build(argv = process.argv) {
 }
 
 if (import.meta.main) {
-  if (process.argv.some(arg => arg === '--help' || arg === '-h')) console.log(`usage: bun game/web/build.mjs --game <${Object.keys(games).join(' | ')} | the directory of a page.mjs> [--development] [--toolchain stable|nightly] [--check [--store]] [--bytes] [--record [--record-exception "reason"]] [--serve]`);
+  if (process.argv.some(arg => arg === '--help' || arg === '-h')) console.log(`usage: bun game/web/build.mjs --game <${Object.keys(games).join(' | ')} | the directory of a page.mjs> [--development] [--toolchain stable|nightly] [--check [--store]] [--bytes] [--record [--record-allowance bytes "reason"]] [--serve]`);
   else {
     const { game, dist } = await build();
     if (process.argv.includes('--serve')) console.log(`${game.title}: http://127.0.0.1:${serve(8000, dist).port}`);

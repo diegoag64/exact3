@@ -9,7 +9,7 @@ import { ownedDirectory, ownedServer, runCommand, reportCleanup } from '../../sc
 /** The page builds a browser check runs, by profile. */
 const BUILDS = { development: ['--development'], nightly: [], stable: ['--toolchain', 'stable'] };
 /** A profile's build of a page with its check, and the seed, if any, on every profile. */
-export const pageBuild = (name, profile, seed) => ['bun', 'game/web/build.mjs', '--game', name, ...BUILDS[profile], '--check', ...(seed ? ['--seed', seed] : [])];
+export const pageBuild = (name, profile, seed) => [process.execPath, 'game/web/build.mjs', '--game', name, ...BUILDS[profile], '--check', ...(seed ? ['--seed', seed] : [])];
 
 /**
  * A game's browser check, driven from its description: each profile (`--toolchain development`,

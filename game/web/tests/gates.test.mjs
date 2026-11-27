@@ -51,7 +51,7 @@ test('the cells architecture gate refuses an empty run and the measure gate prop
 
 test('seed selectors inherited from Object.prototype are refused before a run', async () => {
   for (const selector of ['toString', 'constructor']) {
-    const child = Bun.spawn(['bun', 'game/web/tests/seeds.mjs', selector], { stdout: 'pipe', stderr: 'pipe' });
+    const child = Bun.spawn([process.execPath, 'game/web/tests/seeds.mjs', selector], { stdout: 'pipe', stderr: 'pipe' });
     const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     assert.notEqual(status, 0, `${selector} ran no seed and passed`);
     assert.match(stderr, /unknown seed selector/, `${selector} was not refused as an unknown selector`);

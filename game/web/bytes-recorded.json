@@ -24,20 +24,23 @@
       {"bytes": 334, "for": "local lights in a lit view and an app's mount of a world: what a page reads with the view's buffers, the clusters and the bounded bridge in the tree"},
       {"bytes": 504, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"},
       {"bytes": 308, "for": "the page host's lifecycle rules with the particle kind's pictures and Plant Life's art in the tree: close, stop, loss, suspension and refusals"}
-    ]
+    ],
+    "tierAllowance": {"bytes": 19456, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   },
   "lantern-field": {
     "total": 231903,
     "grow": [
       {"bytes": 581, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"},
       {"bytes": 189, "for": "the page host's lifecycle rules with the particle kind's pictures and Plant Life's art in the tree: close, stop, loss, suspension and refusals"}
-    ]
+    ],
+    "tierAllowance": {"bytes": 8192, "for": "every capability crate the tier admits, linked with Lantern Field's own rules and content, reads over the tier's budget for those crates"}
   },
   "lantern-field-stable": {
     "total": 271973,
     "grow": [
       {"bytes": 931, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"}
-    ]
+    ],
+    "tierAllowance": {"bytes": 48128, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, over Lantern Field's own excess on nightly"}
   },
   "sounding-nightly": {
     "total": 194580,
@@ -66,7 +69,8 @@
       {"bytes": 759, "for": "a session asks a lit renderer for lit views, and a present tells world scopes from one place apart (checkout-dependent; within about 500 of noise)"},
       {"bytes": 604, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"},
       {"bytes": 319, "for": "the page host's lifecycle rules with the particle kind's pictures and Plant Life's art in the tree: close, stop, loss, suspension and refusals"}
-    ]
+    ],
+    "tierAllowance": {"bytes": 24576, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   },
   "belfry-nightly": {
     "total": 278140,
@@ -87,7 +91,8 @@
       {"bytes": 786, "for": "where a sound is heard and on which clock, and a heightfield that states its version"},
       {"bytes": 936, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"},
       {"bytes": 912, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"}
-    ]
+    ],
+    "tierAllowance": {"bytes": 16384, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   },
   "easel-nightly": {
     "total": 181085,
@@ -117,7 +122,9 @@
       {"bytes": 977, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"},
       {"bytes": 571, "for": "the particle kind in the 2D producer: what a page that does not install it reads with the displayed tick's writer in the tree"},
       {"bytes": 339, "for": "local lights in a lit view and an app's mount of a world: what a page reads with the view's buffers, the clusters and the bounded bridge in the tree"},
-      {"bytes": 564, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"}
+      {"bytes": 564, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"},
+      {"bytes": 16, "for": "a refused save kept with its bytes before a fresh world replaces it, in the page that keeps a save"},
+      {"bytes": 343, "for": "a refused save kept in the store's own place under its save and identity, never over an earlier one, and held where it is when it cannot be kept"}
     ]
   },
   "drift-kept-stable": {
@@ -131,8 +138,11 @@
       {"bytes": 685, "for": "the particle kind in the 2D producer: what a page that does not install it reads with the displayed tick's writer in the tree"},
       {"bytes": 259, "for": "local lights in a lit view and an app's mount of a world: what a page reads with the view's buffers, the clusters and the bounded bridge in the tree"},
       {"bytes": 651, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"},
-      {"bytes": 133, "for": "the page host's lifecycle rules with the particle kind's pictures and Plant Life's art in the tree: close, stop, loss, suspension and refusals"}
-    ]
+      {"bytes": 133, "for": "the page host's lifecycle rules with the particle kind's pictures and Plant Life's art in the tree: close, stop, loss, suspension and refusals"},
+      {"bytes": 16, "for": "a refused save kept with its bytes before a fresh world replaces it, in the page that keeps a save"},
+      {"bytes": 343, "for": "a refused save kept in the store's own place under its save and identity, never over an earlier one, and held where it is when it cannot be kept"}
+    ],
+    "tierAllowance": {"bytes": 20480, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   },
   "sounding-kept-nightly": {
     "total": 197468,
@@ -143,7 +153,9 @@
       {"bytes": 2075, "for": "a page's start begun early, the renderer's fixes, a store's settings held to one rule, and clips, cameras and curves at their boundaries"},
       {"bytes": 1354, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"},
       {"bytes": 858, "for": "a session asks a lit renderer for lit views, and a present tells world scopes from one place apart (checkout-dependent; within about 500 of noise)"},
-      {"bytes": 794, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"}
+      {"bytes": 794, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"},
+      {"bytes": 9, "for": "a refused save kept with its bytes before a fresh world replaces it, in the page that keeps a save"},
+      {"bytes": 345, "for": "a refused save kept in the store's own place under its save and identity, never over an earlier one, and held where it is when it cannot be kept"}
     ]
   },
   "sounding-kept-stable": {
@@ -156,8 +168,11 @@
       {"bytes": 1116, "for": "a world's publications and a page's controls, and the render core's seams for particles: what each leaves in a page that uses neither"},
       {"bytes": 641, "for": "a session asks a lit renderer for lit views, and a present tells world scopes from one place apart (checkout-dependent; within about 500 of noise)"},
       {"bytes": 958, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"},
-      {"bytes": 149, "for": "the page host's lifecycle rules with the particle kind's pictures and Plant Life's art in the tree: close, stop, loss, suspension and refusals"}
-    ]
+      {"bytes": 149, "for": "the page host's lifecycle rules with the particle kind's pictures and Plant Life's art in the tree: close, stop, loss, suspension and refusals"},
+      {"bytes": 9, "for": "a refused save kept with its bytes before a fresh world replaces it, in the page that keeps a save"},
+      {"bytes": 345, "for": "a refused save kept in the store's own place under its save and identity, never over an earlier one, and held where it is when it cannot be kept"}
+    ],
+    "tierAllowance": {"bytes": 25600, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   },
   "host-count-nightly": {
     "total": 150337,
@@ -177,7 +192,8 @@
       {"bytes": 7224, "for": "local lights in a lit view and an app's mount of a world: what a page reads with the view's buffers, the clusters and the bounded bridge in the tree"},
       {"bytes": 608, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"},
       {"bytes": 169, "for": "the page host's lifecycle rules with the particle kind's pictures and Plant Life's art in the tree: close, stop, loss, suspension and refusals"}
-    ]
+    ],
+    "tierAllowance": {"bytes": 19456, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   },
   "plant-life-nightly": {
     "total": 268603,
@@ -189,7 +205,9 @@
       {"bytes": 254, "for": "a plant drawn as its soil mound and its model on it, the orchard's trees with theirs"},
       {"bytes": 789, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"},
       {"bytes": 1432, "for": "a model look's stand-in drawn until its group has arrived, its metallic and roughness overridden, a picture written once, a picture shelf begun at the host's bound, and the garden's stand-ins"},
-      {"bytes": 1312, "for": "a model's stand-in a part of its own, its batches counted by class, winding and shape so a pass is given only those an owner draws in, and a catalogue refused that places two pictures on one layer"}
+      {"bytes": 1312, "for": "a model's stand-in a part of its own, its batches counted by class, winding and shape so a pass is given only those an owner draws in, and a catalogue refused that places two pictures on one layer"},
+      {"bytes": 20, "for": "a refused save kept with its bytes before a fresh world replaces it, in the page that keeps a save"},
+      {"bytes": 339, "for": "a refused save kept in the store's own place under its save and identity, never over an earlier one, and held where it is when it cannot be kept"}
     ]
   },
   "plant-life-stable": {
@@ -203,7 +221,10 @@
       {"bytes": 643, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"},
       {"bytes": 472, "for": "the page host's lifecycle rules with the particle kind's pictures and Plant Life's art in the tree: close, stop, loss, suspension and refusals"},
       {"bytes": 1644, "for": "a model look's stand-in drawn until its group has arrived, its metallic and roughness overridden, a picture written once, a picture shelf begun at the host's bound, and the garden's stand-ins"},
-      {"bytes": 1300, "for": "a model's stand-in a part of its own, its batches counted by class, winding and shape so a pass is given only those an owner draws in, and a catalogue refused that places two pictures on one layer"}
-    ]
+      {"bytes": 1300, "for": "a model's stand-in a part of its own, its batches counted by class, winding and shape so a pass is given only those an owner draws in, and a catalogue refused that places two pictures on one layer"},
+      {"bytes": 20, "for": "a refused save kept with its bytes before a fresh world replaces it, in the page that keeps a save"},
+      {"bytes": 339, "for": "a refused save kept in the store's own place under its save and identity, never over an earlier one, and held where it is when it cannot be kept"}
+    ],
+    "tierAllowance": {"bytes": 49152, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   }
 }
