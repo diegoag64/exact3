@@ -73,8 +73,9 @@ fn fill(path: &Path, native: Option<&NativeDirectory>, files: &Directory, rows: 
             result.unwrap();
         }
         if native.is_some() {
+            // A freeze watermark of one byte: an ordinary slice freezes the lane's log.
             while h.layout_counts().written[0] == descriptor.written[0] {
-                assert!(h.maintain_for_commit().unwrap());
+                assert!(h.maintain().unwrap());
             }
         } else {
             while h.maintain().unwrap() {}

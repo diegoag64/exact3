@@ -93,6 +93,8 @@ pub(super) struct Session<'a, S> {
     pending: fn(&mut S, Request) -> Result<bool, Refusal>,
     retries: &'a Cell<u64>,
     native: bool,
+    /// The worker's service before an offer: the work owed ahead of it.
+    pub serve: fn(&mut S, Request) -> Result<(), Refusal>,
 }
 
 impl<'a, S: Store> Session<'a, S> {
@@ -111,6 +113,7 @@ impl<'a, S: Store> Session<'a, S> {
             pending,
             retries,
             native,
+            serve: |_, _| Ok(()),
         }
     }
 
@@ -134,6 +137,7 @@ impl<'a, S: Store> Session<'a, S> {
     ) -> Result<Duration, Refusal> {
         let held = OnceCell::new();
         let start = Instant::now();
+        (self.serve)(self.inner.as_mut().unwrap(), request(batch))?;
         let offered = retry(
             self,
             self.retries,

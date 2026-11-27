@@ -11,11 +11,15 @@ mod disk;
 mod fault;
 #[cfg(test)]
 mod held_tests;
+#[cfg(test)]
+mod service_tests;
 
 mod pool;
 
 use browser_debt::{share, Debt};
-use debt::Request;
+#[cfg(any(test, feature = "observe"))]
+pub use debt::ServiceSeed;
+use debt::{Request, Service};
 use disk::{host_error, Disk};
 use exact_store_api::{
     Batch, Durability, Epoch, Range, Refusal, Space, Store, StoreDirectory, Value,
@@ -127,6 +131,7 @@ impl Directory {
             store,
             disk,
             debt: RefCell::new(debt),
+            service: Service::default(),
             options: self.options,
             #[cfg(any(test, feature = "observe"))]
             slices: Default::default(),
@@ -165,6 +170,7 @@ pub struct Handle {
     store: Native<Disk>,
     disk: Disk,
     debt: RefCell<Debt>,
+    service: Service,
     options: Options,
     #[cfg(any(test, feature = "observe"))]
     slices: std::cell::Cell<u64>,
@@ -180,15 +186,15 @@ impl Handle {
         io
     }
 
-    /// Whether a native bulk request must wait. Pass zero bytes to distinguish
-    /// pacing debt from a sized request that needs log room. Light writes check
-    /// their actual durability and room when offered.
+    /// Whether a native bulk request waits: for the slices owed before the next bulk
+    /// commit, or for log room. Pass zero bytes to ask for the owed slices alone. Light
+    /// writes check their actual durability and room when offered.
     pub fn commit_held(&self, request_bytes: usize, entries: usize) -> bool {
         if !matches!(self.disk, Disk::Two(_)) {
             return false;
         }
         if request_bytes == 0 {
-            return self.debt.borrow().owed();
+            return self.service.owed > 0;
         }
         let request = Request {
             bytes: request_bytes as u64,
@@ -202,10 +208,44 @@ impl Handle {
             &self.options,
             Durability::Strict,
         ) {
-            Ok(()) => self.debt.borrow().owed(),
+            Ok(()) => self.service.owed > 0,
             Err(Refusal::Busy) => true,
             Err(_) => false,
         }
+    }
+
+    /// Whether the worker serves one more light commit, read or due refill before owed
+    /// work, and counts it if so. Eight go in a row; then an owed slice, or the waiting
+    /// bulk request where no slice is owed, comes first.
+    pub fn jump(&self, bulk_waits: bool) -> bool {
+        !matches!(self.disk, Disk::Two(_)) || self.service.jump(bulk_waits)
+    }
+
+    /// Withdraws a refused request: the worker no longer owes its need for log room.
+    pub fn withdraw(&mut self, request_bytes: usize, entries: usize) {
+        let request = Request {
+            bytes: request_bytes as u64,
+            entries: entries as u64,
+        };
+        self.service.need[usize::from(request.light())] = false;
+    }
+
+    /// Records, entries and charged extent in both logs.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn log_occupancy(&self) -> (u64, u64, u64) {
+        self.store.log_occupancy()
+    }
+
+    /// Seeds a defect of the worker's service for its checks.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn seed_service(&mut self, seed: ServiceSeed) {
+        self.service.seed = seed;
+    }
+
+    /// The slices owed before the next bulk commit.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn owed_slices(&self) -> u64 {
+        self.service.owed
     }
 
     /// What the part layout counted of its work, where the host lists parts.
@@ -266,14 +306,14 @@ impl Handle {
         answer
     }
 
-    /// Runs one slice for a retained offer that encountered a full log.
-    pub fn maintain_for_commit(&mut self) -> Result<bool, Refusal> {
-        self.maintain_slice(matches!(self.disk, Disk::Two(_)))
-    }
-
-    fn maintain_slice(&mut self, flush_log: bool) -> Result<bool, Refusal> {
+    fn maintain_slice(&mut self) -> Result<bool, Refusal> {
         self.disk.begin(false)?;
+        // A refused request's need for log room freezes the live log below its watermark.
+        let flush_log = self.service.needs_room();
         let result = self.slice(flush_log);
+        if matches!(self.disk, Disk::Two(_)) {
+            self.service.sliced(*result.as_ref().unwrap_or(&true));
+        }
         self.disk.settle(false, result)
     }
 
@@ -337,7 +377,7 @@ impl Store for Handle {
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
-        self.maintain_slice(false)
+        self.maintain_slice()
     }
 
     fn space(&self) -> Result<Space, Refusal> {
@@ -355,12 +395,24 @@ impl Handle {
         let request = Request::measure(batch);
         let mut bytes = request.bytes as usize;
         if let Disk::Two(v) = &self.disk {
-            request.admit(self.store.log_occupancy(), &self.options, durability)?;
-            if !request.light() && self.debt.borrow().owed() {
+            let room = request.admit(self.store.log_occupancy(), &self.options, durability);
+            if room == Err(Refusal::Busy) {
+                self.service.refused(&request);
+            }
+            room?;
+            #[cfg(any(test, feature = "observe"))]
+            if self.service.seed == debt::ServiceSeed::DebtGate
+                && !request.light()
+                && self.debt.borrow().owed()
+            {
                 return Err(Refusal::Busy);
             }
             v.borrow_mut().admit(batch, durability)?;
-            self.store.commit(batch, durability)?;
+            let committed = self.store.commit(batch, durability);
+            if committed == Err(Refusal::Busy) {
+                self.service.refused(&request);
+            }
+            committed?;
             bytes = if request.light() {
                 browser_debt::LIGHT
             } else {
@@ -382,8 +434,10 @@ impl Handle {
         self.debt
             .get_mut()
             .charge(self.store.written(), size, bytes);
-        // Native publication and the trailing floor belong to the worker's next step.
+        // Native publication and the trailing floor belong to the worker's next step, and
+        // the commit's records owe it slices while work is owed.
         if matches!(self.disk, Disk::Two(_)) {
+            self.service.committed(&request, self.store.written().owes);
             return Ok(());
         }
         let after_commit = self.disk.serve(&self.store).and_then(|_| {

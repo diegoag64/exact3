@@ -20,35 +20,36 @@ fn image(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 #[derive(Clone, Copy)]
 enum Seed {
     Sound,
-    Wait,
     Append,
-    Admit,
-    Unpaid,
+    NoNeed,
 }
 
+/// A bulk page that fits only into empty logs, refused beside a log below the freeze
+/// watermark: each refusal leaves the partition as it was and runs no maintenance, and
+/// the worker's slices for its recorded need admit it within a freeze and a flush.
 fn held(seed: Seed) -> Result<(), &'static str> {
     let root = tempfile::tempdir().unwrap();
     let directory = NativeDirectory::new(1, Options::default());
     let mut writer = directory.create(root.path(), 1, 1).unwrap();
+    while writer.maintain().unwrap() {}
+    if matches!(seed, Seed::NoNeed) {
+        writer.seed_service(ServiceSeed::NoNeed);
+    }
+    let small = 900_000;
+    writer.commit(&row(1, small), Durability::Strict).unwrap();
+    while writer.maintain().unwrap() {}
     let active = directory.active(root.path()).unwrap();
-    let large = row(1, 2_300_000);
-    writer.commit(&large, Durability::Strict).unwrap();
-    let next = row(2, 65_536);
+    let next = row(2, 3_200_000);
     let before = image(&active);
     let start = writer.store.written().maintained;
+    writer.take_io();
     for attempt in 0..128 {
-        if matches!(seed, Seed::Wait) {
-            writer.waiting(65_549).unwrap();
-        }
-        if attempt == 8 && matches!(seed, Seed::Admit) {
-            *writer.debt.get_mut() = Debt::default();
-        }
         let reply = writer.commit(&next, Durability::Relaxed);
         if writer.store.written().maintained != start || writer.slices.get() != 0 {
             return Err("a commit ran maintenance");
         }
         if reply != Err(Refusal::Busy) {
-            return Err("a retry escaped the hold without maintenance");
+            return Err("a page beside a nonempty log was admitted");
         }
         if attempt == 0 {
             if matches!(seed, Seed::Append) {
@@ -61,32 +62,22 @@ fn held(seed: Seed) -> Result<(), &'static str> {
                 return Err("a held commit changed the partition bytes");
             }
         }
-        assert!(writer.commit_held(65_549, 1));
+        assert!(writer.commit_held(3_200_013, 1));
     }
     assert_eq!(image(&active), before);
     assert_eq!(writer.get(&[2]).unwrap(), None);
-    writer.commit(&row(3, 4_083), Durability::Strict).unwrap();
-    assert!(writer.commit_held(65_537, 1));
-    // No replay refusal has charged a flush. Light commits leave the captured
-    // figure alone. Every slice pays at least one unit or reaches rest.
-    let bound = writer.debt.borrow().waited().div_ceil(pool::UNIT as u64) + 1;
+    // A freeze, the flush of a small log in parts and its publication.
+    let bound = 2 * (small + 4096).div_ceil(Options::default().slice_bytes) as u64 + 8;
     let mut calls = 0;
-    while writer.commit_held(65_549, 1) {
+    while writer.commit_held(3_200_013, 1) {
         calls += 1;
         if calls > bound {
             return Err("held bulk exceeded its slice bound");
         }
-        if matches!(seed, Seed::Unpaid) {
-            // Run the real slice but discard its payment.
-            let unpaid = writer.debt.take();
-            writer.maintain().unwrap();
-            writer.debt.replace(unpaid);
-        } else {
-            writer.maintain().unwrap();
-        }
+        writer.maintain().unwrap();
     }
     writer.commit(&next, Durability::Relaxed).unwrap();
-    assert_eq!(writer.get(&[2]).unwrap(), Some(vec![2; 65_536]));
+    assert_eq!(writer.get(&[2]).unwrap(), Some(vec![2; 3_200_000]));
     Ok(())
 }
 
@@ -98,10 +89,8 @@ fn native_commit_yields_with_the_partition_unchanged() {
 #[test]
 fn native_hold_refuses_each_mutation() {
     for (seed, reason) in [
-        (Seed::Wait, "a commit ran maintenance"),
         (Seed::Append, "a held commit changed the partition bytes"),
-        (Seed::Unpaid, "held bulk exceeded its slice bound"),
-        (Seed::Admit, "a retry escaped the hold without maintenance"),
+        (Seed::NoNeed, "held bulk exceeded its slice bound"),
     ] {
         assert_eq!(held(seed), Err(reason));
         println!("{reason}");
@@ -120,7 +109,6 @@ fn replay_refusal_does_not_seal_the_preceding_strict_group() {
     let active = directory.active(root.path()).unwrap();
     let before = image(&active);
     let batch = row(2, 3_050_000);
-    assert!(!writer.commit_held(0, 0));
     writer.take_io();
     assert_eq!(
         writer.commit(&batch, Durability::Relaxed),
@@ -145,14 +133,6 @@ fn native_light_edit_passes_bulk_without_a_slice() {
         );
         writer.take_io();
         assert!(!writer.commit_held(65_536, 32));
-        assert!(writer.commit_held(65_537, 32));
-        assert!(writer.commit_held(65_536, 33));
-        let many = Batch::new((3..=35).map(|key| Operation::Put(vec![key], vec![key]))).unwrap();
-        assert_eq!(
-            writer.commit(&many, Durability::Strict),
-            Err(Refusal::Busy),
-            "33 entries bypassed the debt"
-        );
         assert_eq!(
             writer.commit(&row(1, 16_384), Durability::Strict),
             Ok(()),
@@ -169,4 +149,12 @@ fn native_light_edit_passes_bulk_without_a_slice() {
             (0, 1, 0, 0)
         );
     }
+}
+
+#[test]
+fn a_light_request_is_32_entries_and_65_536_request_bytes() {
+    let light = |bytes, entries| debt::Request { bytes, entries }.light();
+    assert!(light(65_536, 32));
+    assert!(!light(65_537, 32));
+    assert!(!light(65_536, 33));
 }

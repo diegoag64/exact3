@@ -692,6 +692,7 @@ fn drive<S: Store>(
     close: impl Fn(S) -> Result<(), Refusal>,
     take: impl Fn(&S) -> FileIo,
     pending: fn(&mut S, Request) -> Result<bool, Refusal>,
+    serve: fn(&mut S, Request) -> Result<(), Refusal>,
 ) {
     let retries = Cell::new(0);
     let openings = RefCell::new(Vec::new());
@@ -699,7 +700,7 @@ fn drive<S: Store>(
         let start = Instant::now();
         let inner = open(path);
         let elapsed = start.elapsed();
-        let store = Session::new(
+        let mut store = Session::new(
             inner,
             &close,
             &take,
@@ -707,6 +708,7 @@ fn drive<S: Store>(
             &retries,
             reading.backend == "native",
         );
+        store.serve = serve;
         let io = store.take();
         openings.borrow_mut().push((elapsed, io));
         (store, (elapsed, io))
@@ -767,6 +769,22 @@ fn new_store(path: &Path) -> bool {
     }
 }
 
+/// The worker's service before a native offer (LLP 1172.026.004.002.002 §3.3): a bulk
+/// request waits for the slices owed before it, and a light one goes ahead of them,
+/// eight in a row.
+pub(super) fn serve(store: &mut Handle, (bytes, entries): Request) -> Result<(), Refusal> {
+    if bytes <= 65_536 && entries <= 32 {
+        if !store.jump(false) {
+            store.maintain()?;
+        }
+        return Ok(());
+    }
+    while store.commit_held(0, 0) {
+        store.maintain()?;
+    }
+    Ok(())
+}
+
 pub(super) fn dispatch(mode: &str, backend: &str, shape: &str, run: usize, path: &Path) {
     let reading = Reading {
         backend,
@@ -796,6 +814,7 @@ pub(super) fn dispatch(mode: &str, backend: &str, shape: &str, run: usize, path:
                 close,
                 Handle::take_io,
                 |store, _| store.maintain(),
+                |_, _| Ok(()),
             );
         }
         "native" => {
@@ -812,13 +831,14 @@ pub(super) fn dispatch(mode: &str, backend: &str, shape: &str, run: usize, path:
                 |path| directory.open(path, 1).unwrap(),
                 |store| directory.close(store),
                 Handle::take_io,
-                |store, (bytes, entries)| {
-                    if store.commit_held(0, 0) && store.commit_held(bytes, entries) {
-                        store.maintain()
-                    } else {
-                        store.maintain_for_commit()
+                // A refused request waits for room: slices until it fits.
+                |store, (bytes, entries)| loop {
+                    let more = store.maintain()?;
+                    if !more || !store.commit_held(bytes, entries) {
+                        return Ok(more);
                     }
                 },
+                serve,
             );
         }
         "sqlite" => {
@@ -840,6 +860,7 @@ pub(super) fn dispatch(mode: &str, backend: &str, shape: &str, run: usize, path:
                 close,
                 |_| vfs.take(),
                 |store, _| store.maintain(),
+                |_, _| Ok(()),
             );
         }
         _ => panic!("unknown comparison backend {backend}: use files, native or sqlite"),

@@ -37,6 +37,14 @@ impl Request {
         )
     }
 
+    /// The record this request appends to the log: its encoded entries and the record's
+    /// framing.
+    pub fn record(&self) -> u64 {
+        let payload = self.bytes.saturating_sub(REQUEST_COUNT);
+        payload.saturating_sub(self.entries * (REQUEST_HEADER - ENTRY_HEADER_BYTES as u64))
+            + RECORD_OVERHEAD
+    }
+
     pub fn light(&self) -> bool {
         self.bytes <= LIGHT_BYTES && self.entries <= LIGHT_ENTRIES
     }
@@ -102,4 +110,92 @@ fn charge(record: u64, durability: Durability) -> u64 {
     record
         + continuation * record.div_ceil(unit - continuation)
         + (unit - 1) * u64::from(durability == Durability::Strict)
+}
+
+/// Records committed for each slice the worker owes while work is owed.
+pub(crate) const SLICE_RECORDS: u64 = 256 << 10;
+/// Light commits, reads and refills served in a row before owed work.
+pub(crate) const JUMPS: u32 = 8;
+
+/// The worker's service on format 2 (LLP 1172.026.004.002.002 §3.3): the slices owed
+/// before the next bulk commit, the requests served ahead of them, and a refused
+/// request's need for log room. Nothing here refuses a commit.
+#[derive(Default)]
+pub(crate) struct Service {
+    pub owed: u64,
+    pub jumped: std::cell::Cell<u32>,
+    /// A bulk and a light request refused at the logs' bound, until admitted or withdrawn.
+    pub need: [bool; 2],
+    #[cfg(any(test, feature = "observe"))]
+    pub seed: ServiceSeed,
+}
+
+/// A defect of the service that its checks refuse.
+#[cfg(any(test, feature = "observe"))]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ServiceSeed {
+    #[default]
+    None,
+    /// A bulk commit is refused while debt is owed.
+    DebtGate,
+    /// A refused request's need for room is not recorded.
+    NoNeed,
+    /// Requests jump owed work without limit.
+    UnlimitedJumps,
+    /// Each commit owes one slice, whatever its records.
+    OnePerCommit,
+}
+
+impl Service {
+    /// An admitted commit: its need is met, a bulk commit ends a run of jumps, and while
+    /// work is owed its records owe slices.
+    pub fn committed(&mut self, request: &Request, owes: bool) {
+        let light = request.light();
+        self.need[usize::from(light)] = false;
+        if !light {
+            self.jumped.set(0);
+        }
+        if owes {
+            #[cfg(any(test, feature = "observe"))]
+            if self.seed == ServiceSeed::OnePerCommit {
+                self.owed += 1;
+                return;
+            }
+            self.owed += request.record().div_ceil(SLICE_RECORDS);
+        }
+    }
+
+    /// A request refused at the logs' bound: its need for room is owed work.
+    pub fn refused(&mut self, request: &Request) {
+        #[cfg(any(test, feature = "observe"))]
+        if self.seed == ServiceSeed::NoNeed {
+            return;
+        }
+        self.need[usize::from(request.light())] = true;
+    }
+
+    /// A slice ran: one owed slice is paid, and none is owed once nothing is.
+    pub fn sliced(&mut self, more: bool) {
+        self.jumped.set(0);
+        self.owed = if more { self.owed.saturating_sub(1) } else { 0 };
+    }
+
+    pub fn needs_room(&self) -> bool {
+        self.need.contains(&true)
+    }
+
+    /// Whether one more light commit, read or refill goes before owed work: eight in a
+    /// row, then an owed slice, or a waiting bulk request where no slice is owed.
+    pub fn jump(&self, bulk_waits: bool) -> bool {
+        #[cfg(any(test, feature = "observe"))]
+        if self.seed == ServiceSeed::UnlimitedJumps {
+            return true;
+        }
+        let owed = self.owed > 0 || self.needs_room() || bulk_waits;
+        if owed && self.jumped.get() >= JUMPS {
+            return false;
+        }
+        self.jumped.set(self.jumped.get() + 1);
+        true
+    }
 }

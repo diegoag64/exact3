@@ -30,7 +30,8 @@ fn worker<'a>() -> sync_run::NativeWorker<Metered<'a, Handle>> {
     sync_run::NativeWorker {
         held: |s, bytes, entries| s.inner.commit_held(bytes, entries),
         accepted_page: Metered::accepted_page,
-        flush_log: |s| s.flush_log(Handle::maintain_for_commit),
+        // A refused page recorded its need for log room, which an ordinary slice owes.
+        flush_log: |s| s.flush_log(<Handle as exact_store_api::Store>::maintain),
         slice_bound: |s| s.inner.held_slice_bound(),
     }
 }
@@ -718,8 +719,9 @@ struct RestState {
 }
 
 /// The rest states the level rules reach (§4), by the pace of maintenance beside the first
-/// sync's commits. Where a first sync rests with two runs, the replaces hold the slice's
-/// bounds of 0.9 and 1.8 MB. One slice after each commit leaves the most runs, four, and
+/// sync's commits. Where a first sync rests with two runs, and where only the logs' bound
+/// runs maintenance and it rests with three, the replaces hold the slice's bounds of 0.9
+/// and 1.8 MB. One slice after each commit leaves the most runs, four, and
 /// its worst page is a merge into the oldest run, the unsolved worst page (§3, K7); two
 /// slices rest with two runs whose worst page joins into the newer one. Each of those is
 /// held to its reading and a twentieth more.
@@ -735,10 +737,10 @@ const REST_STATES: [RestState; 4] = [
     },
     RestState {
         pace: Pace::Counted { slices: 0 },
-        runs: 2,
+        runs: 3,
         mean: 0.9,
         worst: 1.8,
-        why: "maintenance only when admission holds a commit",
+        why: "maintenance only when the logs' bound holds a commit: three runs, read 0.751 and 1.551",
     },
     RestState {
         pace: Pace::Counted { slices: 1 },
@@ -772,7 +774,7 @@ fn page_replaces_at_512_000_rows() {
     let mut failures = Vec::new();
     for (state, r) in REST_STATES.iter().zip(&read) {
         println!("{}: {}", state.why, r.reading);
-        let four = state.runs > 2;
+        let four = state.runs > 3;
         if r.runs != state.runs || r.first > 1.8 || r.mean > state.mean || r.worst > state.worst {
             failures.push(format!(
                 "{}: {} runs at rest where {} are stated, or past first 1.8, mean {} or worst {} MB",

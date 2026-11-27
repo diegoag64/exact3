@@ -1,6 +1,7 @@
 use exact_store_api::{Batch, Durability, Operation, Refusal, Store, StoreDirectory};
-use exact_store_file_host::NativeDirectory;
+use exact_store_file_host::{NativeDirectory, ServiceSeed};
 use exact_store_web::Options;
+use std::collections::BTreeMap;
 
 /// The caller pays one slice, then checks admission again. A paced offer never
 /// reaches the store's refusal at either replay bound.
@@ -20,17 +21,17 @@ fn strict_fill_stays_inside_the_log_bounds() {
         .unwrap();
         let bytes = 4 + 100 * (8 + 4 + 342);
         let mut slices = 0;
+        let bound = h.held_slice_bound();
+        // The slices owed before a bulk commit, then as many as a refused one needs.
+        while h.commit_held(0, 0) && h.maintain().unwrap() {
+            slices += 1;
+        }
         if h.commit_held(bytes, 100) {
             assert_eq!(h.commit(&batch, Durability::Strict), Err(Refusal::Busy));
             holds += 1;
         }
-        let bound = h.held_slice_bound();
         while h.commit_held(bytes, 100) {
-            if h.commit_held(0, 0) {
-                h.maintain().unwrap();
-            } else {
-                h.maintain_for_commit().unwrap();
-            }
+            h.maintain().unwrap();
             slices += 1;
             assert!(slices <= bound, "bulk admission exceeded {bound} slices");
         }
@@ -44,7 +45,8 @@ fn strict_fill_stays_inside_the_log_bounds() {
         max = max.max(slices);
     }
     while h.maintain().unwrap() {}
-    assert!(holds > 0);
+    // The service keeps every paced offer inside the logs' bound.
+    assert_eq!(holds, 0);
     drop(h);
     let h = NativeDirectory::new(1, options)
         .open(dir.path(), 1)
@@ -72,18 +74,20 @@ fn strict_fill_stays_inside_the_log_bounds() {
     );
 }
 
+/// The slices of one freeze and the flush of the log it froze: the bound counts both
+/// logs, so the freeze alone makes no room.
+const FREEZE: usize = 3;
+
 fn row(key: u8, bytes: usize) -> Batch {
     Batch::new([Operation::Put(vec![key], vec![key; bytes])]).unwrap()
 }
 
-fn replay_room(
-    small: usize,
-    mut slice: impl FnMut(&mut exact_store_file_host::Handle) -> Result<bool, Refusal>,
-) -> Result<(), &'static str> {
+fn replay_room(small: usize, seed: ServiceSeed) -> Result<(), &'static str> {
     let dir = tempfile::tempdir().unwrap();
     let options = Options::default();
     let directory = NativeDirectory::new(1, options);
     let mut store = directory.create(dir.path(), 1, 1).unwrap();
+    store.seed_service(seed);
     while store.maintain().unwrap() {}
     store.commit(&row(1, small), Durability::Relaxed).unwrap();
 
@@ -108,7 +112,9 @@ fn replay_room(
         (0, 0, 0)
     );
 
-    // The pending offer was dropped. A normal queue turn leaves the small log alone.
+    // The refused offer was withdrawn, and its need for room with it. A normal queue
+    // turn leaves the small log alone.
+    store.withdraw(limit + 13, 1);
     assert!(!store.maintain().unwrap());
     assert_eq!(store.pace().added, before);
     assert_eq!(store.take_io().write_calls, 0);
@@ -118,8 +124,10 @@ fn replay_room(
     // for the file requests, freeze, run metadata, publication and retirement.
     let bound = 2 * (small + 4096).div_ceil(options.slice_bytes) + 8;
     let started = std::time::Instant::now();
+    // The refusal records the page's need for room, which the worker's slices owe.
+    assert_eq!(store.commit(&page, Durability::Relaxed), Err(Refusal::Busy));
     for calls in 1..=bound {
-        let more = slice(&mut store).unwrap();
+        let more = store.maintain().unwrap();
         match store.commit(&page, Durability::Relaxed) {
             Err(Refusal::Busy) if !more => return Err("large page still busy at rest"),
             Err(Refusal::Busy) => continue,
@@ -143,14 +151,23 @@ fn replay_room(
             Err(Refusal::Busy),
             "replay ceiling allowed a second edit after the reservation filled"
         );
+        // The second edit's need freezes the live log at once; it waits for that freeze
+        // and its flush.
+        let mut waited = 0;
+        while store.commit(&row(3, 0), Durability::Relaxed) == Err(Refusal::Busy) {
+            waited += 1;
+            if !store.maintain().unwrap() || waited > FREEZE {
+                return Err("a light edit waited past one freeze");
+            }
+        }
         while store.maintain().unwrap() {}
         drop(store);
         let store = directory.open(dir.path(), 1).unwrap();
         assert_eq!(store.get(&[1]).unwrap(), Some(vec![1; 65_536 - 13]));
         assert_eq!(store.get(&[2]).unwrap(), Some(vec![2; limit]));
-        assert_eq!(store.get(&[3]).unwrap(), None);
+        assert_eq!(store.get(&[3]).unwrap(), Some(Vec::new()));
         println!(
-            "{small} log bytes, {calls}/{bound} slices, one edit barrier, {:?}",
+            "{small} log bytes, {calls}/{bound} slices, one edit barrier, second edit after {waited} slices, {:?}",
             started.elapsed()
         );
         return Ok(());
@@ -161,12 +178,10 @@ fn replay_room(
 #[test]
 fn native_replay_room_is_reserved_for_a_light_edit() {
     for small in [120 << 10, 960 << 10] {
-        assert_eq!(
-            replay_room(small, exact_store_file_host::Handle::maintain_for_commit),
-            Ok(())
-        );
+        assert_eq!(replay_room(small, ServiceSeed::None), Ok(()));
     }
-    let refusal = replay_room(120 << 10, Store::maintain).unwrap_err();
+    // The seed: the need for room is not recorded, so the worker owes nothing.
+    let refusal = replay_room(120 << 10, ServiceSeed::NoNeed).unwrap_err();
     assert_eq!(refusal, "large page still busy at rest");
     println!("{refusal}");
 }
@@ -233,4 +248,227 @@ fn native_replay_entry_bound_leaves_thirty_two_entries_for_the_edit() {
         Err(Refusal::Busy)
     );
     assert_eq!(store.take_io().write_calls, 0);
+}
+
+/// A recorded history of mixed rows (LLP 1172.026.004.002.002 §1): values alternate 100
+/// bytes and 16 KiB.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum History {
+    Sequential,
+    Scattered,
+    Edits,
+    Aged,
+}
+
+fn mixed(key: u32, revision: u32) -> Operation {
+    let mut value = vec![(key % 251) as u8; if key % 2 == 0 { 100 } else { 16 << 10 }];
+    let tail = value.len() - 4;
+    value[tail..].copy_from_slice(&revision.to_be_bytes());
+    Operation::Put(key.to_be_bytes().to_vec(), value)
+}
+
+/// The history's commits after its preparation: fills in batches of 350, every tenth
+/// strict; sustained edits in batches of 100 scattered rows; and the aged history's
+/// strict batches of 100 at fixed size, 1,024 at 24,000 rows.
+fn commits(history: History, rows: u32) -> Vec<(Batch, Durability)> {
+    let scatter = |at: u32| (u64::from(at) * 7_919 % u64::from(rows)) as u32;
+    let every_tenth = |n: usize| match (n + 1) % 10 {
+        0 => Durability::Strict,
+        _ => Durability::Relaxed,
+    };
+    let chunks = |width: u32, count: u32, key: &dyn Fn(u32) -> u32, revision: u32| {
+        (0..count)
+            .map(|n| {
+                let keys = n * width..(n + 1) * width;
+                Batch::new(keys.map(|at| mixed(key(at % rows), revision + n))).unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let batches = match history {
+        History::Sequential => chunks(350, rows.div_ceil(350), &|at| at, 0),
+        History::Scattered => chunks(350, rows.div_ceil(350), &scatter, 0),
+        History::Edits => chunks(100, rows / 100, &scatter, 1),
+        History::Aged => chunks(100, rows * 1_024 / 24_000, &scatter, 1),
+    };
+    let strict = history == History::Aged;
+    let mut commits: Vec<_> = (batches.into_iter().enumerate())
+        .map(|(n, b)| {
+            (
+                b,
+                if strict {
+                    Durability::Strict
+                } else {
+                    every_tenth(n)
+                },
+            )
+        })
+        .collect();
+    commits.push((Batch::default(), Durability::Strict));
+    commits
+}
+
+/// What a history served at a supply of worker opportunities wrote and held.
+#[derive(Debug, Default)]
+struct Served {
+    input: u64,
+    written: u64,
+    offers: u64,
+    waits: u64,
+    /// Requests refused at least once.
+    waited: u64,
+    /// The most runs listed, and both logs' most records, entries and charged extent.
+    runs: usize,
+    logs: (u64, u64, u64),
+    /// The most one commit call wrote, its syncs and the slices it ran.
+    call: (u64, u64, u64),
+    /// The slices the service owed and the records' 256 KiB units of the commits that
+    /// owed them.
+    owed: (u64, u64),
+    rest: f64,
+}
+
+/// Serves `history` at `rows`: `supply` worker slices before each offer, or with `None`
+/// the service of §3.3 (the slices owed, then as many as a refused request needs).
+fn serve(history: History, rows: u32, supply: Option<usize>) -> Served {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = NativeDirectory::new(1, Options::default())
+        .create(dir.path(), 1, 1)
+        .unwrap();
+    let mut live = BTreeMap::new();
+    let put = |batch: &Batch, live: &mut BTreeMap<Vec<u8>, usize>| {
+        for (key, value) in batch.entries() {
+            live.insert(key.to_vec(), key.len() + value.map_or(0, <[u8]>::len));
+        }
+    };
+    if matches!(history, History::Edits | History::Aged) {
+        for (batch, durability) in commits(History::Sequential, rows) {
+            put(&batch, &mut live);
+            while h.commit(&batch, durability) == Err(Refusal::Busy) {
+                h.maintain().unwrap();
+            }
+        }
+        while h.maintain().unwrap() {}
+    }
+    h.take_io();
+    let mut s = Served::default();
+    let sample = |h: &mut exact_store_file_host::Handle, s: &mut Served| {
+        let (records, entries, extent) = h.log_occupancy();
+        s.logs = (
+            s.logs.0.max(records),
+            s.logs.1.max(entries),
+            s.logs.2.max(extent),
+        );
+        s.runs = s.runs.max(h.layout_tables().unwrap().len());
+    };
+    let slice = |h: &mut exact_store_file_host::Handle, s: &mut Served| {
+        let io = h.take_io();
+        let more = h.maintain().unwrap();
+        s.written += io.write_bytes + h.take_io().write_bytes;
+        sample(h, s);
+        more
+    };
+    for (batch, durability) in commits(history, rows) {
+        put(&batch, &mut live);
+        s.input += batch
+            .entries()
+            .map(|(k, v)| k.len() + v.map_or(0, <[u8]>::len))
+            .sum::<usize>() as u64;
+        let bytes = 4 + batch
+            .entries()
+            .map(|(k, v)| 8 + k.len() + v.map_or(0, <[u8]>::len))
+            .sum::<usize>();
+        let entries = batch.entries().count();
+        let offers = s.offers;
+        loop {
+            match supply {
+                Some(k) => {
+                    for _ in 0..k {
+                        if !slice(&mut h, &mut s) {
+                            break;
+                        }
+                    }
+                }
+                None => while h.commit_held(bytes, entries) && slice(&mut h, &mut s) {},
+            }
+            s.written += h.take_io().write_bytes;
+            s.offers += 1;
+            let owed = h.owed_slices();
+            let reply = h.commit(&batch, durability);
+            let io = h.take_io();
+            s.written += io.write_bytes;
+            assert_eq!(io.maintenance_slices, 0, "a commit call ran maintenance");
+            s.call = (s.call.0.max(io.write_bytes), s.call.1.max(io.sync_calls), 0);
+            sample(&mut h, &mut s);
+            match reply {
+                Ok(()) => {
+                    if h.owed_slices() > owed {
+                        s.owed.0 += h.owed_slices() - owed;
+                        s.owed.1 +=
+                            (bytes as u64 - 4 - 4 * entries as u64 + 32).div_ceil(256 << 10);
+                    }
+                    s.waited += u64::from(s.offers > offers + 1);
+                    break;
+                }
+                Err(Refusal::Busy) => s.waits += 1,
+                Err(e) => panic!("{history:?} refused {e:?}"),
+            }
+        }
+    }
+    while slice(&mut h, &mut s) {}
+    let disk: u64 = std::fs::read_dir(dir.path())
+        .unwrap()
+        .flat_map(|e| {
+            let e = e.unwrap();
+            match e.file_type().unwrap().is_dir() {
+                true => std::fs::read_dir(e.path())
+                    .unwrap()
+                    .map(|f| f.unwrap().metadata().unwrap().len())
+                    .collect(),
+                false => vec![e.metadata().unwrap().len()],
+            }
+        })
+        .sum();
+    s.rest = disk as f64 / live.values().sum::<usize>() as f64;
+    s
+}
+
+/// The four histories at one, two and three worker opportunities an offer and under the
+/// service: no commit call runs maintenance, the runs a read consults never pass six, and
+/// both logs stay inside their bound. Waits and bytes are recorded, not bounded.
+#[test]
+#[ignore = "the four mixed histories at 24,000 rows (EXACT_HISTORY_ROWS), hourly"]
+fn four_histories_keep_runs_and_logs_within_their_bounds() {
+    let rows = std::env::var("EXACT_HISTORY_ROWS").map_or(24_000, |r| r.parse().unwrap());
+    let only = std::env::var("EXACT_HISTORY").ok();
+    for history in [
+        History::Sequential,
+        History::Scattered,
+        History::Edits,
+        History::Aged,
+    ] {
+        if only
+            .as_ref()
+            .is_some_and(|o| !format!("{history:?}").eq_ignore_ascii_case(o))
+        {
+            continue;
+        }
+        for supply in [Some(1), Some(2), Some(3), None] {
+            let started = std::time::Instant::now();
+            let s = serve(history, rows, supply);
+            println!(
+                "HISTORY {history:?} {rows} supply {supply:?}: {:.3} written a byte, {} waits of {} offers by {} requests, runs {}, logs {:?}, call {:?}, owed {:?}, rest {:.3}, {:?}",
+                s.written as f64 / s.input as f64, s.waits, s.offers, s.waited, s.runs, s.logs, s.call, s.owed, s.rest, started.elapsed()
+            );
+            let options = Options::default();
+            let (records, entries, extent) = s.logs;
+            assert!(s.runs <= 6, "{history:?} consulted {} runs", s.runs);
+            assert!(
+                records <= (exact_store_api::MAX_BATCH_BYTES + 32) as u64
+                    && entries <= options.replay_entries
+                    && extent <= options.backpressure_bytes,
+                "{history:?} passed the logs' bound: {:?}",
+                s.logs
+            );
+        }
+    }
 }

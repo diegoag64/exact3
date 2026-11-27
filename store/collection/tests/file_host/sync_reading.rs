@@ -497,7 +497,8 @@ fn native_worker<'a>() -> sync_run::NativeWorker<Metered<'a, Handle>> {
     sync_run::NativeWorker {
         held: |s, bytes, entries| s.inner.commit_held(bytes, entries),
         accepted_page: Metered::accepted_page,
-        flush_log: |s| s.flush_log(Handle::maintain_for_commit),
+        // A refused page recorded its need for log room, which an ordinary slice owes.
+        flush_log: |s| s.flush_log(<Handle as exact_store_api::Store>::maintain),
         slice_bound: |s| s.inner.held_slice_bound(),
     }
 }

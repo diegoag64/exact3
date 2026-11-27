@@ -107,7 +107,16 @@ fn agrees_from(seed: exact_store_web::native::runs::Seed, start: u64) -> Result<
             // After a stop within a cleaning, the first call freezes the log, so a flush and
             // the merges it makes due follow beside it.
             let more = match (call, midway_cleaning) {
-                (0, true) => h.maintain_for_commit(),
+                (0, true) => {
+                    // A page that fits only into empty logs is refused, and its need for
+                    // room freezes the live log.
+                    let page = vec![0; 3_200_000];
+                    let page = Batch::new([Operation::Put(b"page".to_vec(), page)]).unwrap();
+                    assert_eq!(h.commit(&page, Durability::Relaxed), Err(Refusal::Busy));
+                    let more = h.maintain();
+                    h.withdraw(4 + 8 + 4 + 3_200_000, 1);
+                    more
+                }
                 _ => h.maintain(),
             };
             let more = more.map_err(|e| format!("{e:?}"))?;
