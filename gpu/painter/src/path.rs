@@ -20,6 +20,27 @@ fn mid(a: Point, b: Point) -> Point {
 // One sixteenth is the device-space ceiling. Reserve three quarters of it
 // for stroke offsets and the final eight-bit edge-color comparison.
 pub(crate) const TOL: f32 = 0.0625 / 4.;
+/// Points a caller may still generate. Flattening and stroking take one
+/// point from it before each point they append, and stop when it is spent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Allowance(pub usize);
+/// The allowance was spent before the geometry was complete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exhausted;
+impl Allowance {
+    pub fn unlimited() -> Self {
+        Self(usize::MAX)
+    }
+    pub fn take(&mut self, points: usize) -> Result<(), Exhausted> {
+        self.0 = self.0.checked_sub(points).ok_or(Exhausted)?;
+        Ok(())
+    }
+}
+pub(crate) fn push(out: &mut Vec<Point>, p: Point, left: &mut Allowance) -> Result<(), Exhausted> {
+    left.take(1)?;
+    out.push(p);
+    Ok(())
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform(pub [f32; 6]);
 impl Transform {
@@ -50,9 +71,82 @@ impl Transform {
     pub fn map_point(self, p: Point) -> Point {
         add(self.vector(p), [self.0[4], self.0[5]])
     }
-    pub(crate) fn device(self, p: Point) -> Point {
-        self.map_point(p).map(|x| x.clamp(-1048576., 1048576.))
+    /// Map to device space, clipped to the ±2²⁰ coordinate box.
+    pub fn clip_to_device(self, points: Vec<Point>) -> Vec<Point> {
+        const LIMIT: f64 = 1048576.;
+        let mapped: Vec<_> = points.iter().map(|&p| self.map_point(p)).collect();
+        if mapped.iter().flatten().all(|v| v.abs() <= LIMIT as f32) {
+            return mapped;
+        }
+        let [a, b, c, d, e, f] = self.0.map(f64::from);
+        let mut polygon: Vec<_> = points
+            .into_iter()
+            .map(|p| {
+                let [x, y] = p.map(f64::from);
+                [a * x + c * y + e, b * x + d * y + f]
+            })
+            .collect();
+        if !polygon.iter().flatten().all(|v| v.is_finite()) {
+            return vec![];
+        }
+        // Fill contours are implicitly closed. Connect the crossings along
+        // each box edge so clipping preserves the enclosed winding.
+        for (axis, bound, side) in [
+            (0, -LIMIT, 1.),
+            (0, LIMIT, -1.),
+            (1, -LIMIT, 1.),
+            (1, LIMIT, -1.),
+        ] {
+            let input = std::mem::take(&mut polygon);
+            let Some(&last) = input.last() else { break };
+            let other = 1 - axis;
+            let distance = |p: [f64; 2]| (p[axis] - bound) * side;
+            let mut prev = last;
+            for p in input {
+                let (u, v) = (distance(prev), distance(p));
+                if (u < 0.) != (v < 0.) {
+                    let mut cross = [bound; 2];
+                    cross[other] = crossing(prev, p, axis, bound);
+                    polygon.push(cross);
+                }
+                if v >= 0. {
+                    polygon.push(p);
+                }
+                prev = p;
+            }
+        }
+        polygon.into_iter().map(|p| p.map(|v| v as f32)).collect()
     }
+}
+// Error-free product and sum (IEEE `+`, `−`, `×` only), so a line between
+// coordinates far outside the box keeps its crossing with the box.
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let v = s - a;
+    (s, (a - (s - v)) + (b - v))
+}
+fn split(a: f64) -> (f64, f64) {
+    let c = 134_217_729. * a;
+    let hi = c - (c - a);
+    (hi, a - hi)
+}
+fn two_product(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    let ((ah, al), (bh, bl)) = (split(a), split(b));
+    (p, ((ah * bh - p) + ah * bl + al * bh) + al * bl)
+}
+/// The other coordinate where segment `a`–`b` meets `axis = bound`, from the
+/// line equation `(x − x₀)·dy = (y − y₀)·dx` summed without cancellation.
+fn crossing(a: [f64; 2], b: [f64; 2], axis: usize, bound: f64) -> f64 {
+    let other = 1 - axis;
+    let (dk, dt) = (b[axis] - a[axis], b[other] - a[other]);
+    let mut sum = (0., 0.);
+    for (x, y) in [(bound, dt), (-a[axis], dt), (a[other], dk)] {
+        let (p, e) = two_product(x, y);
+        let (s, f) = two_sum(sum.0, p);
+        sum = (s, sum.1 + e + f);
+    }
+    (sum.0 + sum.1) / dk
 }
 #[derive(Debug, Clone)]
 pub enum PathVerb {
@@ -162,17 +256,36 @@ impl Path {
         })
     }
     pub fn flatten(&self, t: Transform) -> Vec<Contour> {
-        let mut cs = self.user_contours(t);
+        self.flatten_within(t, &mut Allowance::unlimited())
+            .expect("an unlimited allowance")
+    }
+    /// Flatten to device space, taking each generated point from `left`.
+    pub fn flatten_within(
+        &self,
+        t: Transform,
+        left: &mut Allowance,
+    ) -> Result<Vec<Contour>, Exhausted> {
+        let mut cs = self.user_contours_within(t, left)?;
         for c in &mut cs {
-            for p in &mut c.points {
-                *p = t.device(*p)
-            }
+            let n = c.points.len();
+            c.points = t.clip_to_device(std::mem::take(&mut c.points));
+            // Box clipping adds at most two points per crossed edge.
+            left.take(c.points.len().saturating_sub(n))?;
         }
-        cs
+        Ok(cs)
     }
     pub(crate) fn user_contours(&self, t: Transform) -> Vec<Contour> {
+        self.user_contours_within(t, &mut Allowance::unlimited())
+            .expect("an unlimited allowance")
+    }
+    /// Flatten in user space at the device tolerance of `t`.
+    pub fn user_contours_within(
+        &self,
+        t: Transform,
+        left: &mut Allowance,
+    ) -> Result<Vec<Contour>, Exhausted> {
         if t.0.iter().any(|v| !v.is_finite()) {
-            return vec![];
+            return Ok(vec![]);
         }
         let mut out = Vec::new();
         let mut c = Contour::default();
@@ -184,7 +297,7 @@ impl Path {
                         out.push(std::mem::take(&mut c))
                     }
                     current = Some(p);
-                    c.points.push(p)
+                    push(&mut c.points, p, left)?
                 }
                 PathVerb::Close => {
                     if let Some(&start) = c.points.first() {
@@ -201,11 +314,11 @@ impl Path {
                     };
                     let from = current.unwrap_or(first);
                     if c.points.is_empty() {
-                        c.points.push(from)
+                        push(&mut c.points, from, left)?
                     }
                     let end = match *v {
                         PathVerb::Line(p) => {
-                            c.points.push(p);
+                            push(&mut c.points, p, left)?;
                             p
                         }
                         PathVerb::Quad(b, p) => {
@@ -219,15 +332,16 @@ impl Path {
                                     p,
                                 ],
                                 0,
-                            );
+                                left,
+                            )?;
                             p
                         }
                         PathVerb::Cubic(b, d, p) => {
-                            curve(&mut c.points, t, [from, b, d, p], 0);
+                            curve(&mut c.points, t, [from, b, d, p], 0, left)?;
                             p
                         }
                         PathVerb::QuarterArc(o, a, b) => {
-                            arc(&mut c.points, o, a, b, t, 0);
+                            arc(&mut c.points, o, a, b, t, 0, left)?;
                             add(o, b)
                         }
                         _ => unreachable!(),
@@ -239,11 +353,17 @@ impl Path {
         if !c.points.is_empty() {
             out.push(c)
         }
-        out
+        Ok(out)
     }
 }
 // Bound the deviation from the chord parameterized as a cubic. Also catches collinear reversals.
-fn curve(out: &mut Vec<Point>, t: Transform, [a, b, c, d]: [Point; 4], depth: u8) {
+fn curve(
+    out: &mut Vec<Point>,
+    t: Transform,
+    [a, b, c, d]: [Point; 4],
+    depth: u8,
+    left: &mut Allowance,
+) -> Result<(), Exhausted> {
     let chord = sub(d, a);
     let flat = [
         sub(sub(b, a), times(chord, 1. / 3.)),
@@ -255,30 +375,44 @@ fn curve(out: &mut Vec<Point>, t: Transform, [a, b, c, d]: [Point; 4], depth: u8
         dot(v, v) <= TOL * TOL
     });
     if flat || depth >= 18 {
-        out.push(d);
-        return;
+        return push(out, d, left);
     }
     let (ab, bc, cd) = (mid(a, b), mid(b, c), mid(c, d));
     let (abc, bcd) = (mid(ab, bc), mid(bc, cd));
     let m = mid(abc, bcd);
-    curve(out, t, [a, ab, abc, m], depth + 1);
-    curve(out, t, [m, bcd, cd, d], depth + 1)
+    curve(out, t, [a, ab, abc, m], depth + 1, left)?;
+    curve(out, t, [m, bcd, cd, d], depth + 1, left)
 }
 
-// Append the minor arc from a to b. Antipodal caps are two quarter arcs.
-pub(crate) fn arc(out: &mut Vec<Point>, o: Point, a: Point, b: Point, t: Transform, depth: u8) {
+// Append the minor arc from a to b. At exactly half a turn use the positive side.
+pub(crate) fn arc(
+    out: &mut Vec<Point>,
+    o: Point,
+    a: Point,
+    b: Point,
+    t: Transform,
+    depth: u8,
+    left: &mut Allowance,
+) -> Result<(), Exhausted> {
     let chord_mid = times(add(a, b), 0.5);
-    let bisector = times(
-        times(chord_mid, 1. / dot(chord_mid, chord_mid).sqrt()),
-        dot(a, a).sqrt(),
-    );
+    let scale = chord_mid[0].abs().max(chord_mid[1].abs());
+    let bisector = if scale == 0. {
+        [-a[1], a[0]]
+    } else {
+        let dir = chord_mid.map(|v| v / scale);
+        times(dir, (dot(a, a) / dot(dir, dir)).sqrt())
+    };
     // The spectral norm is bounded by the Frobenius norm, for every arc direction.
     let [xx, xy, yx, yy, _, _] = t.0;
     let error = sub(bisector, chord_mid);
     if dot(error, error) * (xx * xx + xy * xy + yx * yx + yy * yy) > TOL * TOL && depth < 16 {
-        arc(out, o, a, bisector, t, depth + 1);
-        arc(out, o, bisector, b, t, depth + 1)
+        arc(out, o, a, bisector, t, depth + 1, left)?;
+        arc(out, o, bisector, b, t, depth + 1, left)
     } else {
-        out.push(add(o, b))
+        push(out, add(o, b), left)
     }
 }
+
+#[cfg(test)]
+#[path = "path_tests.rs"]
+mod tests;

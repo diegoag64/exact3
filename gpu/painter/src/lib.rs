@@ -13,6 +13,7 @@ pub use {
     path::*,
     raster::*,
     shaders::{PAINTER_WGSL, vertex_layout},
+    stroke::stroke_within,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +67,13 @@ pub enum CompositeOp {
 pub enum PainterCommand {
     Save,
     Restore,
+    /// A device-space path, shared between draws, with its colour.
+    Draw {
+        path: std::sync::Arc<Path>,
+        rule: FillRule,
+        ink: Ink,
+        op: CompositeOp,
+    },
     Clip {
         path: Path,
         rule: FillRule,

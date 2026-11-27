@@ -3,9 +3,9 @@
 mod atlas_overflow;
 #[path = "support/cpu.rs"]
 mod cpu;
-#[path = "support/device.rs"]
+#[path = "../../../gpu/painter/tests/support/device.rs"]
 mod device;
-#[path = "support/scenes.rs"]
+#[path = "../../../gpu/painter/tests/support/scenes.rs"]
 mod scenes;
 use device::*;
 use exact_gpu_device::*;

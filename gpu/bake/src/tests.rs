@@ -49,3 +49,20 @@ fn size_words_match_the_emitted_msl_struct() {
     assert!(msl.contains("[[buffer(30)]]"));
     assert!(msl.contains("_buffer_sizes.buffer_size29 / 8"));
 }
+
+#[test]
+fn sampled_integer_textures_are_refused_at_their_binding() {
+    for kind in ["u32", "i32"] {
+        let wgsl = format!(
+            "@group(0) @binding(3) var tex: texture_2d<{kind}>;
+             @fragment fn f() -> @location(0) vec4f {{
+                 return vec4f(textureLoad(tex, vec2i(0), 0));
+             }}"
+        );
+        let err = super::reflect::reflect_wgsl(&wgsl).unwrap_err();
+        assert!(
+            err.contains("unsupported resource at group 0 binding 3"),
+            "{err}"
+        );
+    }
+}

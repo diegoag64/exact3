@@ -835,6 +835,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-canvas-painter"
+version = "0.1.0"
+dependencies = [
+ "exact-canvas",
+ "exact-gpu-painter",
+]
+
+[[package]]
 name = "exact-cli"
 version = "0.1.0"
 dependencies = [
@@ -1292,6 +1300,17 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 1.2.1+spec-1.1.0",
+]
+
+[[package]]
+name = "exact-gpu-device"
+version = "0.1.0"
+
+[[package]]
+name = "exact-gpu-painter"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-device",
 ]
 
 [[package]]

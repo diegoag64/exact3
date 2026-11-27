@@ -9,13 +9,25 @@ fn unit(v: Point) -> Point {
 }
 
 pub(crate) fn outline(path: &Path, style: StrokeStyle, t: Transform) -> Vec<Contour> {
+    stroke_within(path.user_contours(t), style, t, &mut Allowance::unlimited())
+        .expect("an unlimited allowance")
+}
+
+/// Expand user-space centerlines to a device-space outline whose nonzero
+/// union is the stroke, taking each generated point from `left`.
+pub fn stroke_within(
+    cs: Vec<Contour>,
+    style: StrokeStyle,
+    t: Transform,
+    left: &mut Allowance,
+) -> Result<Vec<Contour>, Exhausted> {
     let half = style.width * 0.5;
     let mut contours = vec![];
     if !half.is_finite() || half <= 0. {
-        return contours;
+        return Ok(contours);
     }
     // All patches wind in the same direction; their nonzero union is the stroke.
-    let mut patch = |mut pts: Vec<Point>| {
+    let mut patch = |mut pts: Vec<Point>, left: &mut Allowance| -> Result<(), Exhausted> {
         let origin = pts[0];
         let area: f32 = pts
             .windows(2)
@@ -24,12 +36,16 @@ pub(crate) fn outline(path: &Path, style: StrokeStyle, t: Transform) -> Vec<Cont
         if area < 0. {
             pts.reverse()
         }
+        let n = pts.len();
+        let points = t.clip_to_device(pts);
+        left.take(points.len().saturating_sub(n))?;
         contours.push(Contour {
-            points: pts.into_iter().map(|p| t.device(p)).collect(),
+            points,
             closed: true,
-        })
+        });
+        Ok(())
     };
-    for mut c in path.user_contours(t) {
+    for mut c in cs {
         c.points.dedup();
         if c.closed && c.points.first() == c.points.last() {
             c.points.pop();
@@ -54,16 +70,18 @@ pub(crate) fn outline(path: &Path, style: StrokeStyle, t: Transform) -> Vec<Cont
                     b = add(b, times(dir, half))
                 }
             }
-            patch(vec![add(a, v), add(b, v), sub(b, v), sub(a, v)]);
+            left.take(4)?;
+            patch(vec![add(a, v), add(b, v), sub(b, v), sub(a, v)], left)?;
             if !c.closed && style.cap == LineCap::Round {
                 for (end, tip) in [(i == 0, (a, -half)), (i + 1 == segments, (b, half))] {
                     if end {
                         let (o, h) = tip;
                         let ahead = times(dir, h);
+                        left.take(2)?;
                         let mut ps = vec![o, add(o, v)];
-                        arc(&mut ps, o, v, ahead, t, 0);
-                        arc(&mut ps, o, ahead, times(v, -1.), t, 0);
-                        patch(ps)
+                        arc(&mut ps, o, v, ahead, t, 0, left)?;
+                        arc(&mut ps, o, ahead, times(v, -1.), t, 0, left)?;
+                        patch(ps, left)?
                     }
                 }
             }
@@ -77,13 +95,16 @@ pub(crate) fn outline(path: &Path, style: StrokeStyle, t: Transform) -> Vec<Cont
             let o = c.points[i];
             let side = if turn > 0. { -half } else { half };
             let (a, b) = (times(normal(before), side), times(normal(after), side));
+            left.take(4)?;
             let mut ps = vec![o, add(o, a)];
             match style.join {
-                LineJoin::Round if dot(add(a, b), add(a, b)) > 0. => arc(&mut ps, o, a, b, t, 0),
+                LineJoin::Round if dot(add(a, b), add(a, b)) > 0. => {
+                    arc(&mut ps, o, a, b, t, 0, left)?
+                }
                 LineJoin::Round => {
                     let tip = times(before, half);
-                    arc(&mut ps, o, a, tip, t, 0);
-                    arc(&mut ps, o, tip, b, t, 0)
+                    arc(&mut ps, o, a, tip, t, 0, left)?;
+                    arc(&mut ps, o, tip, b, t, 0, left)?
                 }
                 LineJoin::Miter => {
                     let sum = add(a, b);
@@ -98,8 +119,8 @@ pub(crate) fn outline(path: &Path, style: StrokeStyle, t: Transform) -> Vec<Cont
                 }
                 LineJoin::Bevel => ps.push(add(o, b)),
             }
-            patch(ps)
+            patch(ps, left)?
         }
     }
-    contours
+    Ok(contours)
 }

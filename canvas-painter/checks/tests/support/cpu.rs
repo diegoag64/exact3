@@ -107,6 +107,9 @@ pub fn reference(list: &PaintList, w: u32, h: u32, scale: u32) -> Vec<u8> {
                 }
                 continue;
             }
+            PainterCommand::Draw { .. } => {
+                panic!("shaded device draws are read by the Canvas oracle")
+            }
             PainterCommand::Clip {
                 path: p,
                 rule: r,

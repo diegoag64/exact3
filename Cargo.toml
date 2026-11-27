@@ -17,6 +17,7 @@ members = [
     "apps/forma-workload",
     "apps/hello/data",
     "canvas",
+    "canvas-painter",
     "cli",
     "cli/governs",
     "cli/op",
@@ -138,7 +139,7 @@ members = [
     "web",
     "web/tests/routes",
 ]
-exclude = ["vendor", "gpu", "game"]
+exclude = ["vendor", "gpu", "game", "canvas-painter/checks"]
 resolver = "2"
 
 [workspace.package]

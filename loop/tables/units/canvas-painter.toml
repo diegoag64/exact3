@@ -1,0 +1,15 @@
+check = "cargo test -p exact-canvas-painter --lib"
+measured_ms = 276
+budget_ms = 600
+readings_ms = [268, 271, 271, 271, 276]
+
+gate = true
+
+package = "exact-canvas-painter"
+
+paths = ["canvas/src", "gpu/device/src", "gpu/painter/src"]
+
+builds = "Cargo compiles the Canvas adapter's unit tests and supplies their executable."
+exclusive = ["build-directory"]
+
+reason = "The adapter's suite checks state kept between callbacks and restored after a refusal, the framing and record-table refusals, the point budget, shared path geometry, and its record and dash work laws with their seeds."

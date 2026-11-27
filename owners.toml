@@ -65,6 +65,14 @@ path = "canvas"
 owner = "runner"
 
 [[owner]]
+path = "canvas-painter"
+owner = "web"
+
+[[owner]]
+path = "canvas-painter/checks"
+owner = "web"
+
+[[owner]]
 path = "runner"
 owner = "runner"
 

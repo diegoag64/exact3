@@ -4,8 +4,8 @@ use exact_gpu_device::{
 };
 use exact_gpu_manifest::sha256;
 use naga::{
-    AddressSpace, Binding, ImageClass, ImageDimension, Module, ShaderStage, StorageAccess,
-    TypeInner,
+    AddressSpace, Binding, ImageClass, ImageDimension, Module, ScalarKind, ShaderStage,
+    StorageAccess, TypeInner,
     proc::Layouter,
     valid::{Capabilities, ModuleInfo, ValidationFlags, Validator},
 };
@@ -117,7 +117,11 @@ fn binding_kind(space: AddressSpace, ty: &TypeInner, size: u32) -> Option<(Bindi
             TypeInner::Image {
                 dim: ImageDimension::D2,
                 arrayed,
-                class: ImageClass::Sampled { multi: false, .. },
+                class:
+                    ImageClass::Sampled {
+                        kind: ScalarKind::Float,
+                        multi: false,
+                    },
             },
         ) => (if *arrayed { TextureArray } else { Texture }, 0),
         (

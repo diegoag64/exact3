@@ -1,0 +1,362 @@
+# Chrome 158.0.8127.37 · 64x64 · DPR 1 · premultiplied RGBA8
+# case	status	interior over/max	edge over/max	signed area/allowance	worst x,y/delta	digest	judged at	note
+opaque-rectangle	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+faint-rectangle-pixel	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+opaque-rectangle-quarter	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+faint-rectangle-quarter	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+opaque-rectangle-eighth	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+faint-fractional-quarter	matched	0/0	0/1	-	8,8/1	b401c5b3414c3990	bitmap	-
+solid-interior	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+circle-radius	matched	0/0	106/38	-	22,44/38	82ab7b35e008cc41	bitmap	-
+stroke-width	matched	0/0	165/23	-	19,23/23	9d9f48a57f11c363	bitmap	-
+miter-length	matched	0/0	199/32	-	32,25/32	7d3cb9e1937aec65	bitmap	-
+right-angle-join	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+rectangular-clip	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+dash-phase	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+sliver-fill-rule	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+gradient-stop	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+opaque-overwrite	matched	0/0	0/0	-	0,0/0	54ae4fbd977a57b8	bitmap	-
+rectangle/00	matched	0/0	0/1	-	0,8/1	95c3930637f15bfc	bitmap	-
+winding/00	matched	0/0	182/33	-	30,53/33	cf425ddc08254334	bitmap	-
+curve-arc/00	matched	0/0	86/47	-	35,34/47	f958cdb3e56c2268	bitmap	-
+ellipse/00	matched	0/0	109/40	-	8,27/40	7ede0f0f289ba06a	bitmap	-
+round-rectangle/00	matched	0/0	36/40	-	49,32/40	2f715ccc72aa2403	bitmap	-
+join-cap/00	matched	0/0	173/28	-	28,6/28	f0233db45aaf1747	bitmap	-
+current-path-transform/00	matched	0/0	181/28	-	22,10/28	f86faf6ac434bb2c	bitmap	-
+transformed-path2d/00	matched	0/0	105/48	-	35,35/48	5d54408493fed790	bitmap	-
+clip-stack/00	matched	0/0	90/47	-	35,34/47	f9d7ccd0d78ecf00	bitmap	-
+coincident-clip/00	matched	0/0	0/1	-	4,4/1	d88d68e8c45f2411	bitmap	-
+translucent/00	differs	0/1	0/0	-	19,17/1	625329c3057b610a	bitmap	one-step
+clear-rect/00	differs	0/0	27/49	-	17,7/49	325b2f0701734e04	bitmap	edges
+bitmap-reset/00	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/00	matched	0/0	0/0	-	0,0/0	ed3363437b99a632	bitmap	-
+destination-out/00	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+dash/00	differs	1/15	187/40	-	39,25/40	872042924cbce8ec	bitmap	-
+gradient/00	differs	0/1	131/33	-	57,16/33	6c0d8fc9212d282e	bitmap	one-step
+rectangle/01	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+winding/01	matched	0/0	85/24	-	63,58/24	975c2801d7dc72c9	bitmap	-
+curve-arc/01	matched	0/0	104/47	-	35,34/47	eb255d86d63bebf2	bitmap	-
+ellipse/01	differs	8/25	113/57	-	49,24/57	b7c33c097ca448a8	bitmap	-
+round-rectangle/01	matched	0/0	41/45	-	48,8/45	712d24f550c7d42d	bitmap	-
+join-cap/01	matched	0/0	132/17	-	27,7/17	b5d71ee97f3a029c	bitmap	-
+current-path-transform/01	matched	0/0	174/32	-	56,37/32	6d15698bd2002506	bitmap	-
+transformed-path2d/01	differs	0/0	113/57	-	46,38/57	7969ac40ee3e65bc	bitmap	edges
+clip-stack/01	matched	0/0	91/47	-	35,34/47	549171890e8c39ba	bitmap	-
+coincident-clip/01	matched	0/0	0/1	-	5,4/1	fb6c4d8b0d32b2c1	bitmap	-
+translucent/01	differs	0/1	0/0	-	19,17/1	bf6a481ef40dd69d	bitmap	one-step
+clear-rect/01	differs	0/0	31/49	-	17,7/49	69657df256fd3a9a	bitmap	edges
+bitmap-reset/01	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/01	matched	0/0	0/0	-	0,0/0	ed3363437b99a632	bitmap	-
+destination-out/01	matched	0/0	0/1	-	5,10/1	87b352c780951c2b	bitmap	-
+dash/01	differs	1/10	106/22	-	33,18/22	a7cefc7af7ffe780	bitmap	-
+gradient/01	differs	0/1	0/0	-	9,7/1	3a317b50e4fcf3c1	bitmap	one-step
+rectangle/02	matched	0/0	0/1	-	9,8/1	28a41caa562f1d40	bitmap	-
+winding/02	matched	0/0	216/34	-	39,41/34	d70a38ae55da6f51	bitmap	-
+curve-arc/02	matched	0/0	107/47	-	35,34/47	68fe571626ec4f88	bitmap	-
+ellipse/02	differs	0/0	117/50	-	44,40/50	75da0b7f09ac08ab	bitmap	edges
+round-rectangle/02	matched	0/0	41/48	-	50,12/48	9ce9d3a0f67157cd	bitmap	-
+join-cap/02	matched	0/0	189/27	-	25,6/27	72fa276dd3cd4d70	bitmap	-
+current-path-transform/02	matched	0/0	184/33	-	52,36/33	2357a7ed18fe166e	bitmap	-
+transformed-path2d/02	differs	0/0	130/60	-	37,32/60	e95e70721f065b32	bitmap	edges
+clip-stack/02	matched	0/0	90/47	-	35,34/47	5418725e0d2b3d9e	bitmap	-
+coincident-clip/02	matched	0/0	0/1	-	6,4/1	a0c60c0bf197fff1	bitmap	-
+translucent/02	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+clear-rect/02	differs	0/0	35/49	-	17,7/49	9522a8c49597594b	bitmap	edges
+bitmap-reset/02	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/02	matched	0/0	0/1	-	12,7/1	5552886bbdae648e	bitmap	-
+destination-out/02	matched	0/0	0/0	-	0,0/0	d0dfbc3ec582400c	bitmap	-
+dash/02	matched	0/0	163/27	-	25,6/27	90a269d5bb3198a1	bitmap	-
+gradient/02	differs	0/1	0/0	-	17,7/1	d78a4f176b938e35	bitmap	one-step
+rectangle/03	matched	0/0	0/1	-	8,9/1	f5738e6c4a8c71db	bitmap	-
+winding/03	matched	0/0	103/24	-	62,17/24	d080de916a989d2c	bitmap	-
+curve-arc/03	matched	0/0	111/47	-	35,34/47	37bb1eb39eead1ec	bitmap	-
+ellipse/03	differs	0/0	117/51	-	27,15/51	32ed460270ecc090	bitmap	edges
+round-rectangle/03	matched	0/0	38/40	-	49,35/40	0a181496f2327a1b	bitmap	-
+join-cap/03	matched	0/0	112/17	-	21,13/17	0e5be2379e9c3248	bitmap	-
+current-path-transform/03	differs	12/27	172/23	-	52,39/27	53775cd85dd141ef	bitmap	-
+transformed-path2d/03	matched	0/0	112/35	-	36,38/35	234aae3f37f6c95b	bitmap	-
+clip-stack/03	matched	0/0	90/47	-	35,34/47	510e54728bc5f094	bitmap	-
+coincident-clip/03	matched	0/0	0/1	-	5,4/1	ee35e21cad0aa881	bitmap	-
+translucent/03	differs	0/1	0/0	-	19,17/1	7f34da2dc841562f	bitmap	one-step
+clear-rect/03	differs	0/0	31/49	-	17,7/49	e2bfa349a95d1a00	bitmap	edges
+bitmap-reset/03	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/03	matched	0/0	0/1	-	11,7/1	473c9bd94b561994	bitmap	-
+destination-out/03	matched	0/0	0/1	-	36,10/1	10bccd44b512c0df	bitmap	-
+dash/03	differs	4/7	106/27	-	30,17/27	dd2f34b3282d36f9	bitmap	-
+gradient/03	differs	0/1	0/0	-	27,7/1	5adaf8eb6340bb06	bitmap	one-step
+rectangle/04	matched	0/0	0/1	-	0,8/1	5d9df14d7365d594	bitmap	-
+winding/04	matched	0/0	178/32	-	44,22/32	701202f955990419	bitmap	-
+curve-arc/04	matched	0/0	92/47	-	35,34/47	844aaa9e6a3ac771	bitmap	-
+ellipse/04	differs	0/0	109/51	-	44,42/51	7deae1eacd19a197	bitmap	edges
+round-rectangle/04	matched	0/0	36/46	-	48,8/46	121fd3041a85378e	bitmap	-
+join-cap/04	matched	0/0	178/32	-	8,42/32	355eb3afe792b4a9	bitmap	-
+current-path-transform/04	matched	0/0	171/33	-	5,41/33	e66d999f84a4a339	bitmap	-
+transformed-path2d/04	differs	0/0	122/77	-	37,34/77	bb8d463fec1543e7	bitmap	edges
+clip-stack/04	matched	0/0	90/47	-	35,34/47	e81b6f1550fb6f12	bitmap	-
+coincident-clip/04	matched	0/0	0/1	-	4,4/1	8b06935ac759f547	bitmap	-
+translucent/04	differs	0/1	0/0	-	19,17/1	34cc2d06809805ba	bitmap	one-step
+clear-rect/04	differs	0/0	28/49	-	17,7/49	d78acc337c125629	bitmap	edges
+bitmap-reset/04	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/04	matched	0/0	0/1	-	41,7/1	37bc44a23b31b18a	bitmap	-
+destination-out/04	matched	0/0	0/0	-	0,0/0	16f233b9e949e982	bitmap	-
+dash/04	matched	0/0	147/41	-	16,26/41	33d58ddd2d093399	bitmap	-
+gradient/04	differs	0/1	129/18	-	47,14/18	d8845676dfa8c0da	bitmap	one-step
+rectangle/05	matched	0/0	0/1	-	24,10/1	41f5fa5f12aff8e4	bitmap	-
+winding/05	matched	0/0	122/21	-	24,58/21	2b21bd6a5795e29d	bitmap	-
+curve-arc/05	matched	0/0	111/47	-	35,34/47	209bba765b625ea3	bitmap	-
+ellipse/05	differs	0/0	116/57	-	29,42/57	1871ec26c30c06b2	bitmap	edges
+round-rectangle/05	matched	0/0	41/48	-	50,12/48	abf6b966c1851962	bitmap	-
+join-cap/05	matched	0/0	168/27	-	3,43/27	ac02ec8d511ff1d8	bitmap	-
+current-path-transform/05	matched	0/0	186/32	-	49,37/32	272ae994aaebab8d	bitmap	-
+transformed-path2d/05	differs	0/0	162/71	-	51,43/71	61be7ef0f310e154	bitmap	edges
+clip-stack/05	matched	0/0	90/47	-	35,34/47	db6b5ac121cb6abe	bitmap	-
+coincident-clip/05	matched	0/0	0/1	-	45,4/1	3835442d3d04c43d	bitmap	-
+translucent/05	differs	0/1	0/0	-	19,17/1	b057e5c78de031dd	bitmap	one-step
+clear-rect/05	differs	0/0	33/49	-	17,7/49	4fdd3474e5d0787b	bitmap	edges
+bitmap-reset/05	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/05	matched	0/0	0/1	-	42,7/1	181277fb22ce6951	bitmap	-
+destination-out/05	matched	0/0	0/0	-	0,0/0	1fd2a36d71913f08	bitmap	-
+dash/05	matched	0/0	167/31	-	43,43/31	8a7e6b003b39cda7	bitmap	-
+gradient/05	differs	0/1	0/0	-	7,7/1	096c3be08ef04fbb	bitmap	one-step
+rectangle/06	matched	0/0	0/1	-	8,9/1	607104a0932bb8df	bitmap	-
+winding/06	matched	0/0	199/34	-	37,41/34	6fa1b13e7d607758	bitmap	-
+curve-arc/06	matched	0/0	98/47	-	35,34/47	55b41832817214a3	bitmap	-
+ellipse/06	differs	0/0	116/78	-	44,24/78	90d9d9064f0e44cd	bitmap	edges
+round-rectangle/06	differs	0/0	34/67	-	10,40/67	50199922ab9b5a15	bitmap	edges
+join-cap/06	matched	0/0	108/19	-	27,6/19	1f0db937a8301bf2	bitmap	-
+current-path-transform/06	matched	0/0	210/31	-	46,43/31	00aa010b7960969b	bitmap	-
+transformed-path2d/06	differs	0/0	110/51	-	46,37/51	819d547460c35528	bitmap	edges
+clip-stack/06	matched	0/0	90/47	-	35,34/47	be13c918037b6480	bitmap	-
+coincident-clip/06	matched	0/0	0/0	-	0,0/0	c3ef83a1e8c9fb2a	bitmap	-
+translucent/06	differs	0/1	0/0	-	3,4/1	a76b38eaa51c5d82	bitmap	one-step
+clear-rect/06	differs	0/0	29/49	-	17,7/49	07c9be0bafa6ea00	bitmap	edges
+bitmap-reset/06	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/06	matched	0/0	0/1	-	11,7/1	3c4d53eb6e6e68f5	bitmap	-
+destination-out/06	matched	0/0	0/0	-	0,0/0	ff6dbb4baa61df86	bitmap	-
+dash/06	differs	0/0	126/49	-	31,15/49	4413ec5ebd9b6380	bitmap	edges
+gradient/06	differs	0/1	0/0	-	22,7/1	78fb0bc20d45a671	bitmap	one-step
+rectangle/07	matched	0/0	0/1	-	25,9/1	71b833c130173a0d	bitmap	-
+winding/07	matched	0/0	94/29	-	11,12/29	8ad37eb4d57c8c10	bitmap	-
+curve-arc/07	matched	0/0	116/47	-	35,34/47	259e69350f987fda	bitmap	-
+ellipse/07	differs	0/0	112/50	-	44,44/50	1db12eeb77493036	bitmap	edges
+round-rectangle/07	differs	0/1	36/41	-	49,9/41	1d0de49237d593b3	bitmap	one-step
+join-cap/07	matched	0/0	122/19	-	5,40/19	eba208cdef2d52c4	bitmap	-
+current-path-transform/07	differs	1/6	143/31	-	49,39/31	d3f6436421ee0daf	bitmap	-
+transformed-path2d/07	matched	0/0	115/42	-	34,39/42	86c31253ef2fa0c0	bitmap	-
+clip-stack/07	matched	0/0	90/47	-	35,34/47	39899e3ca6c66b74	bitmap	-
+coincident-clip/07	matched	0/0	0/1	-	44,4/1	ecf73e052539ffad	bitmap	-
+translucent/07	differs	0/1	0/0	-	19,17/1	f9efabce3d79deb9	bitmap	one-step
+clear-rect/07	differs	0/0	27/49	-	17,7/49	5ab25e028ee3b7ad	bitmap	edges
+bitmap-reset/07	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/07	matched	0/0	0/1	-	10,7/1	629c34fdc9a6c45f	bitmap	-
+destination-out/07	matched	0/0	0/0	-	0,0/0	d32beec2349e440d	bitmap	-
+dash/07	matched	0/0	146/47	-	44,34/47	85a4bf6bcf5620e4	bitmap	-
+gradient/07	differs	0/1	0/0	-	10,7/1	73d835282bc43466	bitmap	one-step
+rectangle/08	matched	0/0	0/1	-	0,8/1	5d032a58b52a03e2	bitmap	-
+winding/08	matched	0/0	210/32	-	28,42/32	9b0c5260bc4ef057	bitmap	-
+curve-arc/08	matched	0/0	105/47	-	35,34/47	fd35c96411a762f4	bitmap	-
+ellipse/08	matched	0/0	121/44	-	16,33/44	b38e7585f7fc7dbf	bitmap	-
+round-rectangle/08	differs	0/1	34/42	-	47,7/42	10b6afb6ee4a85fb	bitmap	one-step
+join-cap/08	matched	0/0	118/19	-	27,6/19	29d8da27062d5e71	bitmap	-
+current-path-transform/08	matched	0/0	143/29	-	46,43/29	cbb6c75857286444	bitmap	-
+transformed-path2d/08	differs	0/0	55/19	0/0	32,32/19	992dc0ccf69124e2	shape 0	-
+clip-stack/08	matched	0/0	90/47	-	35,34/47	b226ae1dc1198ccd	bitmap	-
+coincident-clip/08	matched	0/0	0/1	-	4,4/1	82c0fa4a439849c1	bitmap	-
+translucent/08	differs	0/1	0/0	-	3,4/1	d28fd7de60c1205e	bitmap	one-step
+clear-rect/08	differs	0/0	26/49	-	17,7/49	a1d8bcac5d5f314c	bitmap	edges
+bitmap-reset/08	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/08	matched	0/0	0/1	-	10,7/1	629c34fdc9a6c45f	bitmap	-
+destination-out/08	matched	0/0	0/0	-	0,0/0	d32beec2349e440d	bitmap	-
+dash/08	matched	0/0	148/22	-	28,10/22	08838e9392ed5293	bitmap	-
+gradient/08	differs	0/1	56/19	-	22,50/19	2e885154177c0320	bitmap	one-step
+rectangle/09	matched	0/0	0/1	-	8,8/1	0e5d2cf2a5fb3e3c	bitmap	-
+winding/09	matched	0/0	124/18	-	11,10/18	a9d5ea2c79432bf7	bitmap	-
+curve-arc/09	matched	0/0	126/47	-	35,34/47	40ce9a59f4efedef	bitmap	-
+ellipse/09	differs	0/0	105/52	-	45,28/52	8f54f496d57c4fbe	bitmap	edges
+round-rectangle/09	matched	0/0	36/40	-	49,41/40	d1fb71349dcce1e3	bitmap	-
+join-cap/09	matched	0/0	136/11	-	28,6/11	bdfc7c6113987e07	bitmap	-
+current-path-transform/09	matched	0/0	172/22	-	38,23/22	f0a7cfecf26634fc	bitmap	-
+transformed-path2d/09	differs	0/0	107/81	-	34,30/81	c67c0b37cd4fdd17	bitmap	edges
+clip-stack/09	matched	0/0	90/47	-	35,34/47	3fbf4c229f762df7	bitmap	-
+coincident-clip/09	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+translucent/09	differs	0/1	0/0	-	3,4/1	553bb80886e4ce8b	bitmap	one-step
+clear-rect/09	differs	0/0	29/49	-	17,7/49	4a401c86f1b81d84	bitmap	edges
+bitmap-reset/09	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/09	matched	0/0	0/0	-	0,0/0	ed3363437b99a632	bitmap	-
+destination-out/09	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+dash/09	differs	12/32	117/43	-	41,33/43	7069c20f7eb2e5a5	bitmap	-
+gradient/09	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+rectangle/10	matched	0/0	0/1	-	9,8/1	f68f20ba23bbd5f9	bitmap	-
+winding/10	matched	0/0	165/30	-	23,52/30	7f3740f2cd7e8fbc	bitmap	-
+curve-arc/10	matched	0/0	128/47	-	35,34/47	5bc21adb8d615336	bitmap	-
+ellipse/10	differs	4/24	117/62	-	44,45/62	7166c6cca1009465	bitmap	-
+round-rectangle/10	matched	0/0	39/44	-	50,12/44	db3830920efc0267	bitmap	-
+join-cap/10	matched	0/0	135/44	-	45,44/44	72b53d609563cbc3	bitmap	-
+current-path-transform/10	matched	0/0	173/38	-	62,38/38	d0ed5d23b2d7a7a7	bitmap	-
+transformed-path2d/10	differs	0/0	141/78	-	43,32/78	b74fd19eef5df2f6	bitmap	edges
+clip-stack/10	matched	0/0	90/47	-	35,34/47	8b2b2afb3a0c5416	bitmap	-
+coincident-clip/10	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+translucent/10	differs	0/1	0/0	-	19,17/1	d44b258d46c8016f	bitmap	one-step
+clear-rect/10	differs	0/0	35/49	-	17,7/49	7b91a57852097241	bitmap	edges
+bitmap-reset/10	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/10	matched	0/0	0/0	-	0,0/0	ed3363437b99a632	bitmap	-
+destination-out/10	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+dash/10	differs	0/0	168/57	-	20,23/57	0a8d9933c1e55daf	bitmap	edges
+gradient/10	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+rectangle/11	matched	0/0	0/1	-	8,8/1	da6faba36a3d90cd	bitmap	-
+winding/11	matched	0/0	116/31	-	63,16/31	2f51b5d486502d5c	bitmap	-
+curve-arc/11	matched	0/0	122/47	-	35,34/47	04ab947afda6ef82	bitmap	-
+ellipse/11	matched	0/0	115/45	-	34,14/45	50c2f0be22bfc417	bitmap	-
+round-rectangle/11	differs	0/0	36/54	-	10,45/54	bdfbd4c05cdfac06	bitmap	edges
+join-cap/11	differs	6/17	157/21	-	51,41/21	a022ba580891e9f0	bitmap	-
+current-path-transform/11	matched	0/0	210/34	-	52,43/34	10ab44e7450792c2	bitmap	-
+transformed-path2d/11	differs	0/0	137/104	-	35,32/104	c1ae50b30ec1af7a	bitmap	edges
+clip-stack/11	matched	0/0	90/47	-	35,34/47	15e477e2226f1d41	bitmap	-
+coincident-clip/11	matched	0/0	0/1	-	5,4/1	642724ab9d41061e	bitmap	-
+translucent/11	differs	0/1	0/0	-	19,17/1	7f34da2dc841562f	bitmap	one-step
+clear-rect/11	differs	0/0	29/49	-	17,7/49	bc6a515a7ad3c3b4	bitmap	edges
+bitmap-reset/11	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/11	matched	0/0	0/1	-	11,7/1	3c4d53eb6e6e68f5	bitmap	-
+destination-out/11	matched	0/0	0/1	-	5,10/1	27cb94e7f4062786	bitmap	-
+dash/11	matched	0/0	152/20	-	43,43/20	18542fa00a910c73	bitmap	-
+gradient/11	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+rectangle/12	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+winding/12	matched	0/0	177/26	-	12,10/26	3efe6f5bb2f68378	bitmap	-
+curve-arc/12	matched	0/0	115/47	-	35,34/47	61e32ad742661b8d	bitmap	-
+ellipse/12	differs	0/0	117/49	-	44,32/49	e9498ea0c9e2e31f	bitmap	edges
+round-rectangle/12	differs	0/0	38/68	-	10,46/68	2cb13d04c13ab078	bitmap	edges
+join-cap/12	matched	0/0	139/19	-	26,4/19	0154c275c5d23275	bitmap	-
+current-path-transform/12	matched	0/0	191/24	-	60,37/24	35e289222e0785ed	bitmap	-
+transformed-path2d/12	differs	0/0	125/96	-	42,33/96	f38315324028b19c	bitmap	edges
+clip-stack/12	matched	0/0	90/47	-	35,34/47	7621dc38575b0f10	bitmap	-
+coincident-clip/12	matched	0/0	0/1	-	46,4/1	4e80b3ff8835b5bc	bitmap	-
+translucent/12	differs	0/1	0/0	-	19,17/1	f312ddea55700f75	bitmap	one-step
+clear-rect/12	differs	0/0	38/49	-	17,7/49	8709827b3eb21e8b	bitmap	edges
+bitmap-reset/12	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/12	matched	0/0	0/1	-	12,7/1	2a75b8316b16f306	bitmap	-
+destination-out/12	matched	0/0	0/1	-	37,10/1	48097deeb24659e2	bitmap	-
+dash/12	differs	2/11	207/72	-	42,33/72	4aed53f153162b2c	bitmap	-
+gradient/12	differs	0/1	114/30	-	25,45/30	a046182ebfa0a069	bitmap	one-step
+rectangle/13	matched	0/0	0/1	-	8,9/1	00362a30347193f0	bitmap	-
+winding/13	matched	0/0	108/23	-	63,61/23	52ce9287c894167a	bitmap	-
+curve-arc/13	matched	0/0	123/47	-	35,34/47	a3c517269f0692c8	bitmap	-
+ellipse/13	matched	0/0	114/39	-	20,9/39	ca0ab4b2ce7cf75e	bitmap	-
+round-rectangle/13	matched	0/0	36/48	-	49,9/48	b226f9a33919ba82	bitmap	-
+join-cap/13	matched	0/0	162/34	-	6,42/34	11397c5fdc737f9f	bitmap	-
+current-path-transform/13	matched	0/0	166/44	-	7,42/44	aa9f61e5b4e4f8ff	bitmap	-
+transformed-path2d/13	matched	0/0	117/47	-	34,35/47	b114dec682bdd573	bitmap	-
+clip-stack/13	matched	0/0	90/47	-	35,34/47	5d318fe38925d3c6	bitmap	-
+coincident-clip/13	matched	0/0	0/1	-	4,4/1	8a7be414e27b14e7	bitmap	-
+translucent/13	differs	0/1	0/0	-	3,4/1	7db3a3084dfbeab2	bitmap	one-step
+clear-rect/13	differs	0/0	30/255	-	6,21/255	80d7c80583847d42	bitmap	-
+bitmap-reset/13	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/13	matched	0/0	0/1	-	41,7/1	37bc44a23b31b18a	bitmap	-
+destination-out/13	matched	0/0	0/0	-	0,0/0	16f233b9e949e982	bitmap	-
+dash/13	differs	1/10	144/42	-	35,24/42	d60dcae2ceff4ae3	bitmap	-
+gradient/13	differs	0/1	0/0	-	9,7/1	3a317b50e4fcf3c1	bitmap	one-step
+rectangle/14	matched	0/0	0/1	-	7,9/1	02c3381379388214	bitmap	-
+winding/14	matched	0/0	153/36	-	28,44/36	a9bd42e06794a441	bitmap	-
+curve-arc/14	matched	0/0	138/47	-	35,34/47	84b373792c40a585	bitmap	-
+ellipse/14	matched	0/0	122/45	-	22,8/45	61e157825f669326	bitmap	-
+round-rectangle/14	matched	0/0	33/40	-	49,46/40	44bdb6ddfcaa68ae	bitmap	-
+join-cap/14	matched	0/0	155/24	-	47,42/24	c76850abecc99363	bitmap	-
+current-path-transform/14	matched	0/0	147/24	-	47,40/24	2a200d2a26b63dc6	bitmap	-
+transformed-path2d/14	differs	0/0	108/55	-	41,38/55	1502c294d6a498ee	bitmap	-
+clip-stack/14	matched	0/0	90/47	-	35,34/47	1dc71cc42cbfc04b	bitmap	-
+coincident-clip/14	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+translucent/14	differs	0/1	0/0	-	19,17/1	bb356ef8ee26ffbd	bitmap	one-step
+clear-rect/14	differs	0/0	29/255	-	6,21/255	14048cef8be0db59	bitmap	-
+bitmap-reset/14	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/14	matched	0/0	0/0	-	0,0/0	ed3363437b99a632	bitmap	-
+destination-out/14	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+dash/14	matched	0/0	125/25	-	42,35/25	b957dd5545fa77c4	bitmap	-
+gradient/14	differs	0/1	0/0	-	11,7/1	789cf561053c2223	bitmap	one-step
+rectangle/15	matched	0/0	0/1	-	8,9/1	6993f5f80b16507c	bitmap	-
+winding/15	matched	0/0	151/28	-	22,54/28	f430c0c912645e52	bitmap	-
+curve-arc/15	matched	0/0	131/46	-	35,34/46	c8f829577ae181d5	bitmap	-
+ellipse/15	differs	0/0	111/49	-	25,47/49	8382b5ddac3feff5	bitmap	edges
+round-rectangle/15	matched	0/0	37/42	-	9,48/42	a35553512986cb41	bitmap	-
+join-cap/15	matched	0/0	181/27	-	26,5/27	eada8507aa1cb1ba	bitmap	-
+current-path-transform/15	matched	0/0	179/36	-	52,37/36	0a3e6d7e6c1ea298	bitmap	-
+transformed-path2d/15	matched	0/0	114/48	-	47,39/48	54075fa6c22100b2	bitmap	-
+clip-stack/15	matched	0/0	90/47	-	35,34/47	6c23678fa934549f	bitmap	-
+coincident-clip/15	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+translucent/15	differs	0/1	0/0	-	19,17/1	b39d859c7048d617	bitmap	one-step
+clear-rect/15	differs	0/0	29/49	-	17,7/49	90cb6fe811854498	bitmap	edges
+bitmap-reset/15	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+copy/15	matched	0/0	0/0	-	0,0/0	ed3363437b99a632	bitmap	-
+destination-out/15	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+dash/15	differs	11/28	118/32	-	30,17/32	6612a677c8af30dc	bitmap	-
+gradient/15	differs	0/1	0/0	-	27,7/1	5adaf8eb6340bb06	bitmap	one-step
+composite/source-in	unsupported	source-in
+composite/source-out	unsupported	source-out
+composite/source-atop	unsupported	source-atop
+composite/destination-over	unsupported	destination-over
+composite/destination-in	unsupported	destination-in
+composite/destination-atop	unsupported	destination-atop
+composite/lighter	unsupported	lighter
+composite/xor	unsupported	xor
+composite/multiply	unsupported	multiply
+composite/screen	unsupported	screen
+composite/overlay	unsupported	overlay
+composite/darken	unsupported	darken
+composite/lighten	unsupported	lighten
+composite/color-dodge	unsupported	color-dodge
+composite/color-burn	unsupported	color-burn
+composite/hard-light	unsupported	hard-light
+composite/soft-light	unsupported	soft-light
+composite/difference	unsupported	difference
+composite/exclusion	unsupported	exclusion
+composite/hue	unsupported	hue
+composite/saturation	unsupported	saturation
+composite/color	unsupported	color
+composite/luminosity	unsupported	luminosity
+gradient/duplicate-stops-and-save	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+gradient/stroke-and-mutation	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+gradient/no-stops	matched	0/0	0/0	-	0,0/0	ed3363437b99a632	bitmap	-
+gradient/radial-outside-cone	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+dash/closed-seam	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+dash/zero-off-at-join	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+copy/fractional-clip	matched	0/0	0/0	-	0,0/0	ed3363437b99a632	bitmap	-
+miter/nearly-parallel	differs	2/24	129/59	-	4,32/59	2f2cdab6983b14b3	bitmap	-
+miter/nearly-parallel-limited	differs	0/0	17/59	-	4,32/59	6f005c539b609141	bitmap	edges
+curve/small-radius	matched	0/0	145/25	-	20,49/25	7ed31b2425f363b4	bitmap	-
+fill/self-crossing-nonzero	matched	0/0	52/8	-	15,57/8	c63c5770bdcbe284	bitmap	-
+fill/self-crossing-evenodd	matched	0/0	76/8	-	15,57/8	8beb02d705ffb57f	bitmap	-
+cap/zero-length-round	matched	0/0	45/21	-	24,22/21	a8042ebf03949368	bitmap	-
+cap/zero-length-square	matched	0/0	0/1	-	16,24/1	b3a073d66890d53b	bitmap	-
+cap/zero-length-butt	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+dash/zero-on-round	differs	1/7	108/31	-	23,20/31	452dfeb98f1ca2a0	bitmap	-
+dash/zero-on-square	differs	12/26	53/26	-	52,33/26	1090d82140eae040	bitmap	-
+dash/closed-seam-at-zero	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+copy/dash-covers-nothing	matched	0/0	0/0	-	0,0/0	ed3363437b99a632	bitmap	-
+gradient/zero-length-linear	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+gradient/global-alpha-0	differs	0/1	0/0	-	6,6/1	0ffcc5849dfc66a8	bitmap	one-step
+gradient/global-alpha-1	differs	0/1	0/0	-	7,6/1	58a2addf557b81d7	bitmap	one-step
+coordinates/huge-finite	differs	2080/255	0/0	-	0,1/255	1aacda863103b759	bitmap	-
+coordinates/translated-stroke	differs	84/255	142/255	-	11,19/255	e48c0d9ebdaf2ae9	bitmap	-
+callbacks/style-then-draw	matched	0/0	109/18	-	31,42/18	f4e22f5c9ea09a76	bitmap	-
+callbacks/clip-path-and-gradient	differs	0/1	51/13	-	10,20/13	6c3379c1bb56f2a9	bitmap	one-step
+refusal/image	unsupported	DrawImage
+refusal/pattern	unsupported	Pattern
+refusal/shadow-color	unsupported	ShadowColor
+refusal/shadow-blur	unsupported	ShadowBlur
+refusal/shadow-offset	unsupported	ShadowOffset
+recorder/reset returns every attribute to its default	matched	0/0	0/0	-	0,0/0	cbf29ce484222325	bitmap	-
+recorder/geometry resolves the same in both languages	differs	1/19	460/65	-	16,30/65	005211c4d12b8f64	bitmap	-
+recorder/arcTo nearly doubles back to the corner	matched	0/0	0/2	-	0,49/2	92f8925a43392810	bitmap	-
+recorder/arcTo outside the collinear tolerance keeps the arc	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+recorder/stage 2: every compositing operator is accepted	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
+recorder/stage 2: shadows ignore invalid values	unsupported	ShadowColor
+recorder/a display-p3 canvas keeps each colour's serialisation (display-p3)	unsupported	ShadowColor
+recorder/stage 2: conic gradients and pixels throw by the IDL	unsupported	PutImageData
+recorder/stage 2: text records its font, alignment and baseline	unsupported	FillText
+recorder/stage 2: Path2D paints under the matrix at the paint and keeps the current path	differs	1/32	30/46	-	22,22/46	c1a47cfacd0eb133	bitmap	-
+recorder/fillText and strokeText draw nothing with an infinite maxWidth	unsupported	FillText
+recorder/clip under a singular matrix is ignored, as Chrome ignores it	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
+recorder/CSS predefined rec2020	matched	0/0	40/22	-	1,1/22	030582a0fbac0ea7	bitmap	-
+recorder/CSS predefined a98-rgb	matched	0/0	40/21	-	1,1/21	5b648d5ce9109540	bitmap	-
+recorder/CSS predefined prophoto-rgb	matched	0/0	40/22	-	1,1/22	4bc66772d4a5db3a	bitmap	-
+recorder/CSS predefined rec2020 (display-p3)	matched	0/0	40/18	-	1,1/18	106280a3c89bb8d9	bitmap	-
+recorder/CSS predefined a98-rgb (display-p3)	matched	0/0	40/16	-	1,1/16	7821ec9776c71fb6	bitmap	-
+recorder/CSS predefined prophoto-rgb (display-p3)	matched	0/0	40/17	-	1,1/17	28094c632a9e76ad	bitmap	-

@@ -27,7 +27,7 @@ mod pieces {
     #[test]
     fn excluded_workspace_subsystems_are_explicitly_capped() {
         fn check_excludes(manifest: &str) -> Vec<String> {
-            const ALLOWED: &[&str] = &["vendor", "gpu", "game"];
+            const ALLOWED: &[&str] = &["vendor", "gpu", "game", "canvas-painter/checks"];
             let table: toml::Table = toml::from_str(manifest).expect("parse Cargo.toml");
             let excludes = table
                 .get("workspace")
@@ -55,8 +55,7 @@ mod pieces {
             std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml"))
                 .unwrap();
         refuses_none(check_excludes(&manifest));
-        let seeded =
-            "[workspace]\nmembers = []\nexclude = [\"vendor\", \"gpu\", \"game\", \"extra\"]\n";
+        let seeded = "[workspace]\nmembers = []\nexclude = [\"vendor\", \"gpu\", \"game\", \"canvas-painter/checks\", \"extra\"]\n";
         refused(
             check_excludes(seeded),
             "extra: unattached workspace exclusion",

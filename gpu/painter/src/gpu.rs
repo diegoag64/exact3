@@ -11,9 +11,39 @@ use std::collections::VecDeque;
 pub const PAINTER_MEMORY_CAP_BYTES: u64 = 8 * 1024 * 1024;
 const ATLAS_DIM: u32 = 2048;
 const SOLID: u32 = u32::MAX;
+/// Per-pixel premultiplied colour for a shaded draw, sampled at the pixel's
+/// integer coordinates.
+pub trait Shade: std::fmt::Debug + Send + Sync {
+    fn sample(&self, x: u32, y: u32) -> [f32; 4];
+}
+/// A draw's premultiplied colour: one for every pixel, or one sampled per
+/// covered pixel, which costs one instance a pixel.
+#[derive(Clone, Debug)]
+pub enum Ink {
+    Solid([f32; 4]),
+    Shaded(std::sync::Arc<dyn Shade>),
+}
+impl Ink {
+    fn solid(color: Color, alpha: f32) -> Self {
+        let a = color.a as f32 / 255. * alpha.clamp(0., 1.);
+        Self::Solid([
+            color.r as f32 / 255. * a,
+            color.g as f32 / 255. * a,
+            color.b as f32 / 255. * a,
+            a,
+        ])
+    }
+    fn sample(&self, x: u32, y: u32) -> [f32; 4] {
+        match self {
+            Self::Solid(color) => *color,
+            Self::Shaded(shade) => shade.sample(x, y),
+        }
+    }
+}
 struct Batch {
     spans: std::vec::IntoIter<RowSpan>,
-    color: [f32; 4],
+    leading: u32,
+    ink: Ink,
     pipeline: u32,
     scissor: d::Rect,
 }
@@ -36,7 +66,7 @@ impl Replay {
         let mut batches = VecDeque::new();
         let mut clips = ClipStack::new(width, height);
         for cmd in &list.0 {
-            let (shape, color, alpha, op) = match cmd {
+            let (shape, ink, op) = match cmd {
                 PainterCommand::Save => {
                     clips.save();
                     continue;
@@ -45,6 +75,16 @@ impl Replay {
                     clips.restore();
                     continue;
                 }
+                PainterCommand::Draw {
+                    path,
+                    rule,
+                    ink,
+                    op,
+                } => (
+                    rasterize(path, *rule, Transform::identity(), width, height),
+                    ink.clone(),
+                    *op,
+                ),
                 PainterCommand::Clip {
                     path,
                     rule,
@@ -66,9 +106,8 @@ impl Replay {
                     }
                     (
                         rasterize(path, *rule, *transform, width, height),
-                        color,
-                        alpha,
-                        op,
+                        Ink::solid(*color, *alpha),
+                        *op,
                     )
                 }
                 PainterCommand::Stroke {
@@ -89,13 +128,12 @@ impl Replay {
                             width,
                             height,
                         ),
-                        color,
-                        alpha,
-                        op,
+                        Ink::solid(*color, *alpha),
+                        *op,
                     )
                 }
             };
-            let mut push = |m: SparseStripMask, color, pipeline| {
+            let mut push = |m: SparseStripMask, ink, pipeline| {
                 if !m.spans.is_empty() {
                     batches.push_back(Batch {
                         scissor: match &clips.current {
@@ -108,7 +146,8 @@ impl Replay {
                             },
                         },
                         spans: m.spans.into_iter(),
-                        color,
+                        leading: 0,
+                        ink,
                         pipeline,
                     })
                 }
@@ -117,22 +156,12 @@ impl Replay {
                 CompositeOp::SourceOver => 0,
                 CompositeOp::DestinationOut => 1,
                 CompositeOp::Copy => {
-                    push(clips.extent(), [1.; 4], 1);
+                    push(clips.extent(), Ink::Solid([1.; 4]), 1);
                     2
                 }
             };
-            let a = color.a as f32 / 255. * alpha.clamp(0., 1.);
-            if a > 0. {
-                push(
-                    clips.apply(shape),
-                    [
-                        color.r as f32 / 255. * a,
-                        color.g as f32 / 255. * a,
-                        color.b as f32 / 255. * a,
-                        a,
-                    ],
-                    pipeline,
-                )
+            if !matches!(ink, Ink::Solid(c) if c[3] <= 0.) {
+                push(clips.apply(shape), ink, pipeline);
             }
         }
         Self {
@@ -338,6 +367,7 @@ impl Painter {
         }
         let Some(r) = self.resources else {
             self.fault = None;
+            self.trimming = false;
             return Ok(Progress::Complete);
         };
         self.trimming = true;
@@ -379,26 +409,36 @@ fn encode(f: &mut Frame, r: Resources, dim: u32, slot: u32, replay: &mut Replay)
         if atlas.len() as u32 > capacity || (!s.bytes.is_empty() && free == 0) {
             break;
         }
-        let span = batch.spans.as_mut_slice().first_mut().unwrap();
-        let width = if span.bytes.is_empty() {
-            span.width
-        } else {
-            span.width.min(free)
+        let left = s.width - batch.leading;
+        // A shaded draw samples its colour once a pixel, one instance each.
+        let width = match batch.ink {
+            Ink::Shaded(_) => 1,
+            _ if s.bytes.is_empty() => left,
+            _ => left.min(free),
         };
-        let origin = if span.bytes.is_empty() {
+        let x = s.x + batch.leading;
+        let origin = if s.bytes.is_empty() {
             SOLID
         } else {
             let start = atlas_base + atlas.len() as u32;
-            atlas.extend_from_slice(&span.bytes[..width as usize]);
+            atlas.extend_from_slice(
+                &s.bytes[batch.leading as usize..(batch.leading + width) as usize],
+            );
             start
         };
         instances.extend(
-            [span.x as f32, span.y as f32, width as f32, 1.]
+            [x as f32, s.y as f32, width as f32, 1.]
                 .into_iter()
                 .flat_map(f32::to_le_bytes),
         );
         instances.extend(origin.to_le_bytes());
-        instances.extend(batch.color.into_iter().flat_map(f32::to_le_bytes));
+        instances.extend(
+            batch
+                .ink
+                .sample(x, s.y)
+                .into_iter()
+                .flat_map(f32::to_le_bytes),
+        );
         if let Some((pipe, scissor, n)) = draws.last_mut()
             && *pipe == batch.pipeline
             && *scissor == batch.scissor
@@ -407,13 +447,11 @@ fn encode(f: &mut Frame, r: Resources, dim: u32, slot: u32, replay: &mut Replay)
         } else {
             draws.push((batch.pipeline, batch.scissor.clone(), 1))
         }
-        if width == span.width {
+        if width == left {
             batch.spans.next();
+            batch.leading = 0;
         } else {
-            span.x += width;
-            span.width -= width;
-            span.bytes.drain(..width as usize);
-            break;
+            batch.leading += width;
         }
     }
     let rows = atlas.len() as u32 / dim;
@@ -481,3 +519,7 @@ fn encode(f: &mut Frame, r: Resources, dim: u32, slot: u32, replay: &mut Replay)
     }
     f.commands.push(Command::EndRenderPass)
 }
+
+#[cfg(test)]
+#[path = "gpu_tests.rs"]
+mod tests;

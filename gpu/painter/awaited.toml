@@ -1,0 +1,16 @@
+# What the painter and its Canvas adapter (canvas-painter/) do not yet do, the
+# program that shows it, and what closes it. The browser rows are read with
+# `cargo test --manifest-path canvas-painter/checks/Cargo.toml --test canvas_browser -- --include-ignored --test-threads=1`.
+
+[ceiling]
+painter_lines = "gpu/painter counts 1,990 source lines against its ceiling of 1,809 (`cargo test -p exact-governs --test pieces every_fresh_piece_is_under_its_ceiling -- --include-ignored`): about 70 for clipping to the coordinate box with an error-free crossing, 70 for the point allowance flattening and stroking take, and 45 for the shaded device-path draw. Close when the row records that growth or the painter is cut under its ceiling."
+
+[ledger]
+clear_rect_ties = "Two of sixteen transformed aliased clears, clear-rect/13 and clear-rect/14, clear one pixel the pinned browser keeps, where the edge passes 0.002 pixel from the pixel centre; the adapter's fixed-point edge stepping matches the other fourteen. Close when the browser's first-row rounding is reproduced and both rows differ only at the clip's antialiased edge."
+unexplained_rows = "Twenty-three rows differ without a note. Dashes (dash/00, 01, 03, 09, 12, 13, 15, zero-on-round, zero-on-square): dash ends and zero-length dots sit up to a tenth of a pixel from where the browser places them. Transformed strokes and joins (current-path-transform/03 and 07, join-cap/11, transformed-path2d/08 and 14, miter/nearly-parallel, recorder/geometry resolves the same in both languages, recorder/stage 2: Path2D paints under the matrix at the paint and keeps the current path) and ellipse/01 and ellipse/10: a pixel the browser decides wholly at the bitmap's scale is partial in the painter, by up to 32 steps. The two clear ties and the two culled rows are named here separately. Close when each is matched or carries a note the shape rule backs."
+one_step_quantisation = "Thirty-three rows fail only by one channel step inside a shape, with edges in the band (stacked translucent fills and non-solid gradients, note `one-step`): 8-bit rounding of colour, not geometry. Close when the painter rounds blended colour as the browser does and those rows are `matched`."
+browser_edges = "Thirty-eight rows are `differs` only at the bitmap's edge pixels, by less than half a pixel's coverage, while every shape matches the browser drawn at four times the scale (note `edges`): the browser's own coverage at the bitmap's scale, chiefly of transformed strokes and ellipses, is outside the 48-step band. Close when the bitmap rule accounts for pixels two edges cross and for the browser's outline approximation without admitting any calibration seed."
+browser_culls_huge_paths = "The pinned browser draws nothing for coordinates/huge-finite (a triangle with 2^80 corners) and coordinates/translated-stroke (a stroke under a 2^28 translation); the painter draws both as Canvas 2D defines, as its unit tests check. Close when the comparison has a reference for such geometry other than this browser."
+
+[geometry]
+huge_line_width = "A line width whose square overflows f32 (1e30) makes the cap and join arcs non-finite, and their outline is dropped, so the stroke draws nothing where the browser covers the bitmap. Close when stroke expansion rebases such widths and the case is in the ledger."

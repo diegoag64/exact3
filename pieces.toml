@@ -2791,3 +2791,19 @@ seeded = "cargo test -p exact-layout-corpus seeded_"
 interface = "layout/corpus/README.md"
 ceiling = 4641
 grow = []
+
+[[piece]]
+path = "canvas-painter"
+check = "cargo test -p exact-canvas-painter --lib"
+seeded = "cargo test -p exact-canvas-painter --lib seeded_"
+interface = "canvas-painter/src/lib.rs"
+ceiling = 1300
+grow = []
+
+[[piece]]
+path = "canvas-painter/checks"
+check = "cargo test --manifest-path canvas-painter/checks/Cargo.toml --test locks"
+seeded = "cargo test --manifest-path canvas-painter/checks/Cargo.toml --test locks seeded_new_registry_version_is_refused"
+interface = "canvas-painter/checks/Cargo.toml"
+ceiling = 0
+grow = []
