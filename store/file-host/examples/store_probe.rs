@@ -18,15 +18,32 @@ fn main() {
         [directory, mode, case, layout] if matches!(mode.as_str(), "barrier" | "loaded") => {
             barriers::run(Path::new(directory), case, layout, mode == "loaded");
         }
-        [directory, mode, backend, shape, run] if matches!(mode.as_str(), "store" | "maintenance") => {
-            store(Path::new(directory), mode, backend, shape, run.parse().unwrap());
+        [directory, mode, backend, shape, run, choice @ ..]
+            if matches!(mode.as_str(), "store" | "maintenance") && choice.len() <= 1 =>
+        {
+            assert!(
+                choice.is_empty() || shape != "collections",
+                "collections do not edit byte-store values"
+            );
+            let edits = values::EditKind::argument(choice.first().map(String::as_str));
+            store(
+                Path::new(directory),
+                mode,
+                backend,
+                shape,
+                run.parse().unwrap(),
+                edits,
+            );
         }
-        _ => panic!("usage: store-probe DIRECTORY barrier|loaded CASE LAYOUT or store-probe DIRECTORY store|maintenance files|native|sqlite SHAPE SESSION"),
+        _ => panic!(
+            "usage: store-probe DIRECTORY barrier|loaded CASE LAYOUT or store-probe DIRECTORY store|maintenance files|native|sqlite SHAPE SESSION [edits=KIND]\n{}",
+            values::EditKind::USAGE
+        ),
     }
 }
 
 #[cfg(unix)]
-fn store(root: &Path, mode: &str, backend: &str, shape: &str, run: usize) {
+fn store(root: &Path, mode: &str, backend: &str, shape: &str, run: usize, edits: values::EditKind) {
     assert!(
         matches!(
             shape,
@@ -40,7 +57,7 @@ fn store(root: &Path, mode: &str, backend: &str, shape: &str, run: usize) {
         "maintenance" if shape != "collections" => "probe-maintenance",
         _ => panic!("maintenance needs a byte-store shape"),
     };
-    crate::workload::dispatch(probe, backend, shape, run, temporary.path());
+    crate::workload::dispatch(probe, backend, shape, run, temporary.path(), edits);
     #[cfg(target_os = "android")]
     {
         let status = std::fs::read_to_string("/proc/self/status").unwrap();

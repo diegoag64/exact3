@@ -133,22 +133,50 @@ impl<'a, S: Store> Session<'a, S> {
         &mut self,
         batch: &Batch,
         mode: Durability,
+        progress: impl FnMut(&mut Self, Request) -> Result<(), Refusal>,
+    ) -> Result<Duration, Refusal> {
+        self.commit_using(batch, progress, |store| {
+            store.inner.as_mut().unwrap().commit(batch, mode)
+        })
+    }
+
+    fn commit_using(
+        &mut self,
+        batch: &Batch,
         mut progress: impl FnMut(&mut Self, Request) -> Result<(), Refusal>,
+        offer: impl FnMut(&mut Self) -> Result<(), Refusal>,
     ) -> Result<Duration, Refusal> {
         let held = OnceCell::new();
         let start = Instant::now();
         (self.serve)(self.inner.as_mut().unwrap(), request(batch))?;
-        let offered = retry(
-            self,
-            self.retries,
-            |store| store.inner.as_mut().unwrap().commit(batch, mode),
-            |store| progress(store, *held.get_or_init(|| request(batch))),
-        )?;
+        let offered = retry(self, self.retries, offer, |store| {
+            progress(store, *held.get_or_init(|| request(batch)))
+        })?;
         Ok(if self.native {
             start.elapsed()
         } else {
             offered
         })
+    }
+
+    pub fn commit_counted(
+        &mut self,
+        batch: &Batch,
+        mode: Durability,
+        offers: &mut FileIo,
+        service: &mut FileIo,
+    ) -> Duration {
+        self.commit_using(
+            batch,
+            |store, request| store.pending(request).map(|_| ()),
+            |store| {
+                super::workload::count_io(service, store.take());
+                let reply = store.inner.as_mut().unwrap().commit(batch, mode);
+                super::workload::count_io(offers, store.take());
+                reply
+            },
+        )
+        .unwrap()
     }
 
     pub fn commit_timed(&mut self, batch: &Batch, mode: Durability) -> Duration {

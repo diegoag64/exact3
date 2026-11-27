@@ -1,7 +1,10 @@
 use super::{
     collection,
     session::{Request, Session},
-    vfs, FileIo,
+    values::{EditKind, Revisions, Row},
+    vfs,
+    write::StrictIo,
+    FileIo,
 };
 use exact_store_api::{Batch, Bound, Durability, Operation, Range, Refusal, Store, StoreDirectory};
 use exact_store_file_host::{Directory, Handle, NativeDirectory};
@@ -21,6 +24,7 @@ pub(super) struct Reading<'a> {
     pub backend: &'a str,
     pub shape: &'a str,
     run: usize,
+    pub edits: EditKind,
     json: bool,
     collection_evicted: bool,
 }
@@ -49,8 +53,13 @@ impl Reading<'_> {
                 self.shape, reading.runs, reading.merged_runs, reading.nanos, reading.spans
             );
         }
+        let edit = if matches!(phase, "strict" | "relaxed" | "put-1000") {
+            format!(",edits={}", self.edits)
+        } else {
+            String::new()
+        };
         println!(
-            "ROW,{},{},{},{phase},{ms:.6},{},{},{},{},{},{a},{b}",
+            "ROW,{},{},{},{phase},{ms:.6},{},{},{},{},{},{a},{b}{edit}",
             self.backend,
             self.shape,
             self.run,
@@ -89,7 +98,9 @@ impl Reading<'_> {
                 r#"{{"kind":"store","backend":"{backend}","shape":"{shape}","session":{run},"phase":"disk-rest","ns":[],"io":[0,0,0,0,0],"a":{allocated},"b":{apparent},"live_bytes":{live},"rest_ratio":{ratio:.6},"allocated_ratio":{allocated_ratio:.6}}}"#
             );
         } else {
-            println!("ROW,{backend},{shape},{run},disk-rest,0,0,0,0,0,0,{allocated},{apparent},{live},{ratio:.6},{allocated_ratio:.6}");
+            println!(
+                "ROW,{backend},{shape},{run},disk-rest,0,0,0,0,0,0,{allocated},{apparent},{live},{ratio:.6},{allocated_ratio:.6}"
+            );
         }
     }
 }
@@ -138,24 +149,14 @@ pub(super) fn shape(label: &str) -> Shape {
     }
 }
 
-fn value(shape: Shape, id: u32) -> Vec<u8> {
-    let len = match (shape.mixed, id % 2) {
-        (false, _) => 200,
-        (true, 0) => 100,
-        (true, _) => 16 * 1024,
-    };
-    vec![(id % 251) as u8; len]
+impl Shape {
+    pub fn row(self, id: u32) -> Row {
+        Row::new(self.mixed, id)
+    }
 }
 
 pub(super) fn put(shape: Shape, id: u32) -> Operation {
-    Operation::Put(id.to_be_bytes().into(), value(shape, id))
-}
-
-pub(super) fn change(shape: Shape, id: u32, revision: u32) -> Operation {
-    let mut bytes = value(shape, id);
-    let tail = bytes.len() - 4;
-    bytes[tail..].copy_from_slice(&revision.to_be_bytes());
-    Operation::Put(id.to_be_bytes().into(), bytes)
+    shape.row(id).put(None, EditKind::Stamp)
 }
 
 pub(super) fn durability(i: usize) -> Durability {
@@ -260,7 +261,7 @@ fn cold<S: Store>(reading: Reading<'_>, store: &Session<'_, S>, opened: (Duratio
     let id = shape(reading.shape).rows / 2;
     assert_eq!(
         store.get(&id.to_be_bytes()).unwrap(),
-        Some(value(shape(reading.shape), id))
+        Some(shape(reading.shape).row(id).value(None, EditKind::Stamp))
     );
     elapsed_sum(
         reading,
@@ -332,13 +333,30 @@ const READS: [(&str, u32, usize); 7] = [
 const SHORT_READS: [(&str, u32, usize); 2] =
     [("short-forward", 100, 16), ("short-reverse", 100, 16)];
 
-fn query(store: &impl Store, shape: Shape, phase: &str, n: u32, limit: usize) {
+fn query(
+    store: &impl Store,
+    shape: Shape,
+    phase: &str,
+    n: u32,
+    limit: usize,
+    edits: Option<&Revisions>,
+) {
+    let check = |key, bytes: &[u8]| {
+        if let Some(edits) = edits {
+            let row = shape.row(key);
+            let revision = edits.get(key);
+            assert_eq!(bytes[0], row.first(revision, edits.kind));
+            assert_eq!(bytes.len(), row.len(revision, edits.kind));
+        } else {
+            assert_eq!(bytes[0], (key % 251) as u8);
+        }
+    };
     let id = |n: u32| n.wrapping_mul(2_654_435_761) % shape.rows;
     match phase {
         "gets" => {
             let key = id(n);
             let found = store.get(&key.to_be_bytes()).unwrap().unwrap();
-            assert_eq!(found[0], (key % 251) as u8);
+            check(key, &found);
             black_box(found);
         }
         "absent" => assert!(store
@@ -371,7 +389,7 @@ fn query(store: &impl Store, shape: Shape, phase: &str, n: u32, limit: usize) {
                     &mut |key, bytes| {
                         let expected = if reverse { last - rows } else { first + rows };
                         assert_eq!(key, expected.to_be_bytes());
-                        assert_eq!(bytes[0], (expected % 251) as u8);
+                        check(expected, bytes);
                         black_box(bytes);
                         rows += 1;
                         true
@@ -392,9 +410,10 @@ fn probe_read<S: Store>(
     take: impl Fn(&S) -> FileIo,
     (phase, count, limit): (&str, u32, usize),
     opened: Option<(Instant, FileIo)>,
+    edits: Option<&Revisions>,
 ) {
     let shape = shape(reading.shape);
-    let query = |n| query(store, shape, phase, n, limit);
+    let query = |n| query(store, shape, phase, n, limit, edits);
     if state == "settled" {
         (0..count).for_each(query);
     }
@@ -434,7 +453,7 @@ fn reads(reading: Reading<'_>, store: &impl Store, take: impl Fn() -> FileIo) {
         let start = start_read(reading, &take);
         let shape = shape(reading.shape);
         for n in 0..count {
-            query(store, shape, phase, n, limit);
+            query(store, shape, phase, n, limit, None);
         }
         reading.row(phase, start, take(), count as u64 * limit as u64, 0);
     }
@@ -450,8 +469,9 @@ fn elapsed_sum(
     reading.elapsed_row(name, elapsed, take, count, 0);
 }
 
-fn writes<S: Store>(reading: Reading<'_>, store: &mut Session<'_, S>, path: &Path) {
+fn writes<S: Store>(reading: Reading<'_>, store: &mut Session<'_, S>, path: &Path) -> Revisions {
     let shape = shape(reading.shape);
+    let mut edits = Revisions::new(reading.edits, shape.rows);
     for (phase, mode, width, n, first) in [
         ("strict", Durability::Strict, 1, 200, 0),
         ("relaxed", Durability::Relaxed, 1, 2_000, 10_000),
@@ -463,11 +483,12 @@ fn writes<S: Store>(reading: Reading<'_>, store: &mut Session<'_, S>, path: &Pat
         store.take();
         let times: Vec<_> = (0..n)
             .map(|n| {
-                let batch =
-                    Batch::new((0..width).map(|i| {
-                        change(shape, ((n * width + i) * 7_919) % shape.rows, first + n + 1)
-                    }))
-                    .unwrap();
+                let batch = Batch::new((0..width).map(|i| {
+                    let id = ((n * width + i) * 7_919) % shape.rows;
+                    let revision = edits.next(id, first + n + 1);
+                    shape.row(id).put(Some(revision), reading.edits)
+                }))
+                .unwrap();
                 store.commit_timed(&batch, mode).as_nanos() as u64
             })
             .collect();
@@ -481,14 +502,19 @@ fn writes<S: Store>(reading: Reading<'_>, store: &mut Session<'_, S>, path: &Pat
         }
     }
     if reading.json {
-        return;
+        return edits;
     }
 
     let step = if shape.mixed { 2 } else { 1 };
-    let edits = Batch::new((0..1_000).map(|id| change(shape, id * step, 20_001))).unwrap();
+    let page = Batch::new((0..1_000).map(|index| {
+        let id = index * step;
+        let revision = edits.next(id, 20_001);
+        shape.row(id).put(Some(revision), reading.edits)
+    }))
+    .unwrap();
     store.take();
     let start = Instant::now();
-    store.commit_timed(&edits, Durability::Strict);
+    store.commit_timed(&page, Durability::Strict);
     reading.row("put-1000", start, store.take(), 1_000, 0);
     drain(store);
     store.take();
@@ -522,7 +548,10 @@ fn writes<S: Store>(reading: Reading<'_>, store: &mut Session<'_, S>, path: &Pat
         apparent,
     );
     assert_eq!(store.get(&0_u32.to_be_bytes()).unwrap(), None);
-    assert_eq!(store.get(&2_u32.to_be_bytes()).unwrap().unwrap()[0], 2);
+    assert_eq!(
+        store.get(&2_u32.to_be_bytes()).unwrap(),
+        Some(shape.row(2).value(edits.get(2), reading.edits))
+    );
     if reading.backend == "sqlite" {
         let start = Instant::now();
         let db = rusqlite::Connection::open(path.join("store.sqlite")).unwrap();
@@ -542,6 +571,7 @@ fn writes<S: Store>(reading: Reading<'_>, store: &mut Session<'_, S>, path: &Pat
             apparent,
         );
     }
+    edits
 }
 
 fn collection_work<'a, S: Store + 'a>(
@@ -584,19 +614,19 @@ fn byte_work<'a, S: Store + 'a>(
     #[cfg(feature = "profile-reads")]
     if reading.json {
         for leg in READS.into_iter().chain(SHORT_READS) {
-            probe_read(reading, "settled", &store, meter, leg, None);
+            probe_read(reading, "settled", &store, meter, leg, None, None);
         }
         let profile =
             reading.backend == "files" && std::env::var_os("EXACT_STORE_WRITE_PROFILE").is_some();
         if profile {
             exact_store_web::observe::write::start(|_, _| {});
         }
-        writes(reading, &mut store, path);
+        let edits = writes(reading, &mut store, path);
         if profile {
             exact_store_web::observe::write::driver("reads");
         }
         for leg in READS.into_iter().chain(SHORT_READS) {
-            probe_read(reading, "written", &store, meter, leg, None);
+            probe_read(reading, "written", &store, meter, leg, None, Some(&edits));
         }
         // The preceding query's second pass counts consulted runs. Its file calls
         // belong to that query. The empty strict barrier belongs to the drain.
@@ -628,6 +658,7 @@ fn byte_work<'a, S: Store + 'a>(
                 meter,
                 leg,
                 (phase == "first-50").then(|| (Instant::now() - elapsed, io)),
+                Some(&edits),
             );
         }
         return;
@@ -664,12 +695,23 @@ fn byte_work<'a, S: Store + 'a>(
     writes(reading, &mut store, path);
 }
 
-pub(super) fn child(exe: &Path, mode: &str, backend: &str, shape: &str, run: usize, path: &Path) {
-    let status = Command::new(exe)
+pub(super) fn child(
+    exe: &Path,
+    mode: &str,
+    backend: &str,
+    shape: &str,
+    run: usize,
+    path: &Path,
+    edits: EditKind,
+) {
+    let mut command = Command::new(exe);
+    command
         .args([mode, backend, shape, &run.to_string()])
-        .arg(path)
-        .status()
-        .unwrap();
+        .arg(path);
+    if edits != EditKind::Stamp {
+        command.arg(format!("edits={edits}"));
+    }
+    let status = command.status().unwrap();
     assert!(
         status.success(),
         "{backend} {shape} {mode} run {run}: {status}"
@@ -693,7 +735,7 @@ fn drive<S: Store>(
     take: impl Fn(&S) -> FileIo,
     pending: fn(&mut S, Request) -> Result<bool, Refusal>,
     serve: fn(&mut S, Request) -> Result<(), Refusal>,
-) {
+) -> Option<StrictIo> {
     let retries = Cell::new(0);
     let openings = RefCell::new(Vec::new());
     let open = |path: &Path| {
@@ -713,6 +755,7 @@ fn drive<S: Store>(
         openings.borrow_mut().push((elapsed, io));
         (store, (elapsed, io))
     };
+    let mut strict = None;
     match mode {
         "open" => {
             let (store, opened) = open(path);
@@ -728,17 +771,28 @@ fn drive<S: Store>(
         }
         "fill" => fill(reading, &mut open(path).0, path),
         mode if mode.starts_with("write-") => {
-            let run =
-                || super::write::run(reading.backend, mode, reading.shape, path, || open(path).0);
+            let run = || {
+                super::write::run(
+                    reading.backend,
+                    mode,
+                    reading.shape,
+                    reading.edits,
+                    path,
+                    || open(path).0,
+                )
+            };
             #[cfg(feature = "profile-reads")]
             if std::env::var_os("EXACT_STORE_WRITE_MEMORY").is_some() {
-                let ((), count, _) = super::allocations::measured(1, run);
+                let (result, count, _) = super::allocations::measured(1, run);
+                strict = result;
                 println!("ALLOC,{},{},{}", count.calls, count.bytes, count.peak);
             } else {
-                run();
+                strict = run();
             }
             #[cfg(not(feature = "profile-reads"))]
-            run();
+            {
+                strict = run();
+            }
         }
         "read" => {
             let (store, _) = open(path);
@@ -759,6 +813,7 @@ fn drive<S: Store>(
         retries.get(),
         0,
     );
+    strict
 }
 
 fn new_store(path: &Path) -> bool {
@@ -785,11 +840,19 @@ pub(super) fn serve(store: &mut Handle, (bytes, entries): Request) -> Result<(),
     Ok(())
 }
 
-pub(super) fn dispatch(mode: &str, backend: &str, shape: &str, run: usize, path: &Path) {
+pub(super) fn dispatch(
+    mode: &str,
+    backend: &str,
+    shape: &str,
+    run: usize,
+    path: &Path,
+    edits: EditKind,
+) -> Option<StrictIo> {
     let reading = Reading {
         backend,
         shape,
         run,
+        edits,
         json: matches!(mode, "probe" | "probe-maintenance"),
         collection_evicted: false,
     };
@@ -815,7 +878,7 @@ pub(super) fn dispatch(mode: &str, backend: &str, shape: &str, run: usize, path:
                 Handle::take_io,
                 |store, _| store.maintain(),
                 |_, _| Ok(()),
-            );
+            )
         }
         "native" => {
             let directory = NativeDirectory::new(1, Default::default());
@@ -839,7 +902,7 @@ pub(super) fn dispatch(mode: &str, backend: &str, shape: &str, run: usize, path:
                     }
                 },
                 serve,
-            );
+            )
         }
         "sqlite" => {
             let vfs = vfs::Meter::new();
@@ -861,36 +924,73 @@ pub(super) fn dispatch(mode: &str, backend: &str, shape: &str, run: usize, path:
                 |_| vfs.take(),
                 |store, _| store.maintain(),
                 |_, _| Ok(()),
-            );
+            )
         }
         _ => panic!("unknown comparison backend {backend}: use files, native or sqlite"),
     }
 }
 
-pub fn run() {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+pub fn run(args: &[String]) {
     // The hourly runner counts libtest's lines and fails a row that names a test and
     // ran none; a law or a comparison that returns is one test.
     let law = matches!(
         args.first().map(String::as_str),
-        Some("read-law" | "compare")
+        Some("read-law" | "compare" | "edit-law")
     );
     if law {
         println!("running 1 test");
     }
-    modes(&args);
+    modes(args);
     if law {
         println!("test {} ... ok", args[0]);
     }
 }
 
 fn modes(args: &[String]) {
+    const USAGE: &str = "usage: compare RUNS SHAPE... [edits=KIND] or MODE BACKEND SHAPE RUN PATH [edits=KIND] or read-law | retry-law | edit-law";
     match args {
+        [mode] if mode == "--help" => println!("{USAGE}\n{}", EditKind::USAGE),
         [mode] if mode == "read-law" => super::ratios::run(),
+        [mode] if mode == "edit-law" => super::strict::run(),
         [mode] if mode == "retry-law" => super::session::retry_law(),
-        [mode, backend, shape, run, path] if mode != "compare" =>
-            dispatch(mode, backend, shape, run.parse().unwrap(), Path::new(path)),
+        [mode, backend, shape, run, path, choice @ ..]
+            if mode != "compare" && choice.len() <= 1 =>
+        {
+            if !choice.is_empty() {
+                assert!(
+                    matches!(
+                        mode.as_str(),
+                        "byte"
+                            | "probe"
+                            | "probe-maintenance"
+                            | "write-edit"
+                            | "write-page"
+                            | "write-relaxed"
+                            | "write-strict"
+                    ) && shape != "collections",
+                    "{mode} {shape} does not edit byte-store values"
+                );
+            }
+            let edits = EditKind::argument(choice.first().map(String::as_str));
+            dispatch(
+                mode,
+                backend,
+                shape,
+                run.parse().unwrap(),
+                Path::new(path),
+                edits,
+            );
+        }
         [command, runs, shapes @ ..] if command == "compare" => {
+            let (shapes, choice) = match shapes.split_last() {
+                Some((word, shapes)) if word.starts_with("edits=") => (shapes, Some(word.as_str())),
+                _ => (shapes, None),
+            };
+            let edits = EditKind::argument(choice);
+            assert!(
+                choice.is_none() || shapes.iter().any(|shape| shape != "collections"),
+                "choose a byte-store shape when selecting an edit kind"
+            );
             let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
             let root = tempfile::tempdir_in(target).unwrap();
             let exe = std::env::current_exe().unwrap();
@@ -909,13 +1009,29 @@ fn modes(args: &[String]) {
                         if label == "collections" {
                             let base = root.path().join(format!("base-{backend}"));
                             if !base.exists() {
-                                child(&exe, "collection-fill", backend, label, run, &base);
+                                child(
+                                    &exe,
+                                    "collection-fill",
+                                    backend,
+                                    label,
+                                    run,
+                                    &base,
+                                    EditKind::Stamp,
+                                );
                             }
                             fs::create_dir(&path).unwrap();
                             copy_files(&base, &path);
-                            child(&exe, "collection", backend, label, run, &path);
+                            child(
+                                &exe,
+                                "collection",
+                                backend,
+                                label,
+                                run,
+                                &path,
+                                EditKind::Stamp,
+                            );
                         } else {
-                            child(&exe, "byte", backend, label, run, &path);
+                            child(&exe, "byte", backend, label, run, &path, edits);
                         }
                         fs::remove_dir_all(path).unwrap();
                     }
@@ -926,7 +1042,7 @@ fn modes(args: &[String]) {
             if options
                 .iter()
                 .all(|arg| arg == "--nocapture" || arg.starts_with("--test-threads=")) => {}
-        _ => panic!("usage: compare <runs> <1000|64000|512000|mixed-3000|mixed|collections>... or read-law or retry-law"),
+        _ => panic!("{USAGE}\n{}", EditKind::USAGE),
     }
 }
 
@@ -957,7 +1073,8 @@ impl Reading<'_> {
             _ => String::new(),
         };
         println!(
-            r#"{{"kind":"store","backend":"{backend}","shape":"{shape}","session":{run},"phase":"{phase}","ns":{times:?},"io":{io:?},"a":{a},"b":{b}{details}}}"#
+            r#"{{"kind":"store","backend":"{backend}","shape":"{shape}","session":{run},"phase":"{phase}","ns":{times:?},"io":{io:?},"a":{a},"b":{b},"edits":"{}"{details}}}"#,
+            self.edits
         );
     }
 }

@@ -8,7 +8,15 @@ include!("shared.rs");
 
 #[cfg(unix)]
 fn main() {
-    workload::run();
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--ignored") {
+        // Cargo shares these arguments with the service row's libtest harnesses.
+        if args.iter().any(|arg| arg == "edit-law") {
+            workload::run(&["edit-law".into()]);
+        }
+    } else {
+        workload::run(&args);
+    }
 }
 
 #[cfg(not(unix))]

@@ -3,7 +3,7 @@
 //! listings, by the file they name, with the bytes CRC-32 and CRC-32C sum and the
 //! allocations, after a close that leaves the log empty and after a sealing close that
 //! leaves records in it.
-use crate::pace::{commits, History};
+use crate::pace::{commits, EditKind, History};
 use exact_store_api::{Batch, Durability, Operation, Refusal, Store, StoreDirectory};
 use exact_store_file_host::Handle;
 use exact_store_file_host::NativeDirectory;
@@ -97,7 +97,7 @@ pub(crate) fn controls(host: &NativeDirectory, path: &Path, rows: u64) {
 /// A store of `rows` mixed rows by the scattered history, maintained to idle.
 pub(crate) fn mixed(host: &NativeDirectory, path: &Path, rows: u32) {
     let mut h = host.create(path, 11, 1).unwrap();
-    for (batch, mode) in commits(History::Scattered, rows) {
+    for (batch, mode) in commits(History::Scattered, rows, EditKind::Stamp) {
         while h.commit(&batch, mode) == Err(Refusal::Busy) {
             h.maintain().unwrap();
         }

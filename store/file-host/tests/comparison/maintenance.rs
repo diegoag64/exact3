@@ -1,6 +1,7 @@
 use super::{
     session::{Request, Session},
-    workload::{change, count_io, disk, durability, put, shape, Reading, Shape},
+    values::EditKind,
+    workload::{count_io, disk, durability, put, shape, Reading, Shape},
     FileIo,
 };
 use exact_store_api::{Batch, Durability, Refusal, Store};
@@ -13,6 +14,8 @@ struct Fill<'a> {
     path: &'a Path,
     shape: Shape,
     next_edit: Instant,
+    kind: EditKind,
+    edit_bytes: u64,
     edits: Vec<u64>,
     slices: Vec<u64>,
     peak: u64,
@@ -44,13 +47,16 @@ impl Fill<'_> {
 
     fn publish_edits<S: Store>(&mut self, store: &mut Session<'_, S>) -> Result<(), Refusal> {
         while self.next_edit <= Instant::now() {
-            let edit = change(self.shape, 0, self.edits.len() as u32 + 1);
+            let row = self.shape.row(0);
+            let revision = Some(self.edits.len() as u32 + 1);
+            let edit = row.put(revision, self.kind);
             let batch = Batch::new([edit]).unwrap();
             store.commit_with(&batch, Durability::Strict, |store, request| {
                 count_io(&mut self.edit_io, store.take());
                 self.slice(store, Some(request)).map(|_| ())
             })?;
             self.edits.push(super::nanos(self.next_edit));
+            self.edit_bytes += (4 + row.len(revision, self.kind)) as u64;
             count_io(&mut self.edit_io, store.take());
             self.next_edit += Duration::from_millis(500);
             self.record_disk();
@@ -88,6 +94,8 @@ pub(super) fn run<S: Store>(reading: Reading<'_>, mut store: Session<'_, S>, pat
         path,
         shape,
         next_edit: start,
+        kind: reading.edits,
+        edit_bytes: 0,
         edits: Vec::new(),
         slices: Vec::new(),
         peak: disk(path).0,
@@ -121,8 +129,7 @@ pub(super) fn run<S: Store>(reading: Reading<'_>, mut store: Session<'_, S>, pat
     }
     let rest_ns = super::nanos(rest);
     let bytes = disk(path);
-    let edit_bytes = if shape.mixed { 104 } else { 204 };
-    let input = shape.payload() + fill.edits.len() as u64 * edit_bytes;
+    let input = shape.payload() + fill.edit_bytes;
     count_io(&mut fill.fill_io, fill.slice_io);
     count_io(&mut fill.fill_io, fill.edit_io);
     reading.row(
@@ -141,10 +148,10 @@ pub(super) fn run<S: Store>(reading: Reading<'_>, mut store: Session<'_, S>, pat
         fill.peak.max(bytes.0),
         bytes.0,
     );
-    reading.resting(bytes, shape.payload());
+    let row = shape.row(0);
+    let revision = Some(fill.edits.len() as u32);
+    let live = shape.payload() + (row.len(revision, fill.kind) - row.len(None, fill.kind)) as u64;
+    reading.resting(bytes, live);
     let found = store.get(&0_u32.to_be_bytes()).unwrap().unwrap();
-    assert_eq!(
-        &found[found.len() - 4..],
-        &(fill.edits.len() as u32).to_be_bytes()
-    );
+    assert_eq!(found, row.value(revision, fill.kind));
 }

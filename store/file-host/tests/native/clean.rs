@@ -1,13 +1,15 @@
 //! Cleaning of value files under the worker's service (LLP 1172.026.004.002.002, its fourth
 //! slice), each law counted at 3,000 and 24,000 mixed rows, eightfold apart.
-use crate::pace::{serve_shaped, History, Served};
+use crate::pace::{history_edits, serve_shaped, EditKind, History, Served};
 use exact_store_web::native::runs::Seed;
 
 /// One history's reading under the service.
 fn line(history: History, rows: u32, s: &Served) -> String {
     format!(
-        "{history:?} {rows}: {:.3} written a byte, {} refusals of {} offers, stuck {}, dead value bytes peak {} rest {}, rest {:.3} of live, largest slice {}, values {:?} plan {} admitted {}, files {:?}",
+        "{history:?} {rows}: {:.3} written a byte ({} / {}), {} refusals of {} offers, stuck {}, dead value bytes peak {} rest {}, rest {:.3} of live, largest slice {}, values {:?} plan {} admitted {}, files {:?}",
         s.written as f64 / s.input as f64,
+        s.written,
+        s.input,
         s.waits,
         s.offers,
         s.stuck,
@@ -28,6 +30,7 @@ fn mixed_histories_reading() {
     let rows = std::env::var("EXACT_HISTORY_ROWS").map_or(24_000, |r| r.parse().unwrap());
     let only = std::env::var("EXACT_HISTORY").ok();
     let control = std::env::var("EXACT_CONTROL").is_ok();
+    let edits = history_edits();
     for history in [
         History::Sequential,
         History::Scattered,
@@ -48,7 +51,7 @@ fn mixed_histories_reading() {
             Ok("rest") => Seed::FlatRestAllowance,
             _ => Seed::None,
         };
-        let s = serve_shaped(history, rows, control, None, seed);
+        let s = serve_shaped(history, rows, control, None, edits, seed);
         println!("{} {:?}", line(history, rows, &s), started.elapsed());
     }
 }
@@ -197,7 +200,15 @@ fn bound(
         Ok("aged") => History::Aged,
         _ => History::Accreting,
     };
-    let s = crate::pace::serve_seeded(history, rows, false, Some(1), seed, service);
+    let s = crate::pace::serve_seeded(
+        history,
+        rows,
+        false,
+        Some(1),
+        history_edits(),
+        seed,
+        service,
+    );
     let reading = format!(
         "{}, refused on space {}, refused writes {} B, most slices waiting on space {}",
         line(history, rows, &s),
@@ -222,6 +233,7 @@ fn the_space_bound_binds_and_the_worker_releases_it() {
         24_000,
         false,
         Some(1),
+        EditKind::Stamp,
         Seed::None,
         ServiceSeed::None,
     );
@@ -237,6 +249,7 @@ fn the_space_bound_binds_and_the_worker_releases_it() {
         24_000,
         false,
         Some(1),
+        EditKind::Stamp,
         Seed::None,
         ServiceSeed::NoSpaceBound,
     );
@@ -547,7 +560,7 @@ fn histories(seed: Seed, only: &[(History, u32)]) -> Vec<Result<String, String>>
             scope.spawn(|| loop {
                 let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some(&figure) = chosen.get(at) else { break };
-                let s = serve_shaped(figure.0, figure.1, figure.2, None, seed);
+                let s = serve_shaped(figure.0, figure.1, figure.2, None, EditKind::Stamp, seed);
                 results.lock().unwrap().push((at, judged(figure, &s)));
             });
         }

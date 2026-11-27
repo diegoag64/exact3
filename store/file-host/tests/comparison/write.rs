@@ -1,63 +1,37 @@
 //! Real-file write workloads, one fresh process per reading.
 
-use super::{session::Session, workload, FileIo};
-use exact_store_api::{Batch, Durability, Operation, Store};
+use super::{
+    session::Session,
+    values::{EditKind, Revisions, Row},
+    workload, FileIo,
+};
+use exact_store_api::{Batch, Durability, Store};
 use std::{path::Path, time::Instant};
 
-#[derive(Clone, Copy)]
-struct Shape {
-    rows: u32,
-    mixed: bool,
-    scattered: bool,
-}
-
-fn shape(label: &str) -> Shape {
-    let (label, scattered) = label
-        .strip_suffix("-scattered")
-        .map_or((label, false), |label| (label, true));
-    let workload::Shape { rows, mixed } = workload::shape(label);
-    Shape {
-        rows,
-        mixed,
-        scattered,
-    }
-}
-
-impl Shape {
-    fn put(self, at: u32, revision: u32) -> Operation {
-        let key = if self.scattered {
-            // Both workload sizes are coprime to 7,919. Reduce after multiplying.
-            (u64::from(at) * 7_919 % u64::from(self.rows)) as u32
-        } else {
-            at
-        };
-        let bytes = match (self.mixed, key % 2) {
-            (false, _) => 200,
-            (true, 0) => 100,
-            (true, _) => 16 * 1024,
-        };
-        let mut value = vec![(key % 251) as u8; bytes];
-        value[bytes - 4..].copy_from_slice(&revision.to_be_bytes());
-        Operation::Put(key.to_be_bytes().into(), value)
-    }
+fn row(shape: workload::Shape, id: u32) -> Row {
+    shape.row(id).stamped_fill(0)
 }
 
 struct Phase {
     start: Instant,
+    edits: EditKind,
     input: usize,
     calls: Vec<u64>,
     drain: Vec<u64>,
+    strict_io: Option<(FileIo, FileIo)>,
     #[cfg(feature = "profile-reads")]
     profile: bool,
 }
 
 impl Phase {
-    fn new() -> Self {
+    fn new(edits: EditKind) -> Self {
         Self {
             start: Instant::now(),
+            edits,
             input: 0,
             calls: Vec::new(),
             drain: Vec::new(),
+            strict_io: None,
             #[cfg(feature = "profile-reads")]
             profile: false,
         }
@@ -66,13 +40,18 @@ impl Phase {
     fn commit(&mut self, store: &mut Session<'_, impl Store>, batch: Batch, mode: Durability) {
         #[cfg(feature = "profile-reads")]
         for (key, value) in batch.entries().filter(|_| self.profile) {
-            profile::input(key, value.unwrap());
+            profile::input(key, value.unwrap(), self.edits);
         }
         self.input += batch
             .entries()
             .map(|(k, v)| k.len() + v.unwrap().len())
             .sum::<usize>();
-        let elapsed = store.commit_timed(&batch, mode);
+        let elapsed = match &mut self.strict_io {
+            Some((offers, service)) if batch.entries().next().is_some() => {
+                store.commit_counted(&batch, mode, offers, service)
+            }
+            _ => store.commit_timed(&batch, mode),
+        };
         self.calls.push(elapsed.as_nanos() as u64);
     }
 
@@ -107,30 +86,50 @@ impl Phase {
             io.write_bytes,
             io.sync_calls,
         ];
+        let edit = if name == "write-fill" {
+            String::new()
+        } else {
+            format!(",edits={}", self.edits)
+        };
         println!(
-            "WRITE,{name},{kept},{drain},{},{wall},{settle},{},{},{},{max_slice},{reads},{read},{writes},{written},{syncs},{disk}",
-            self.input, p(95), p(99), p(100),
+            "WRITE,{name},{kept},{drain},{},{wall},{settle},{},{},{},{max_slice},{reads},{read},{writes},{written},{syncs},{disk}{edit}",
+            self.input,
+            p(95),
+            p(99),
+            p(100),
         );
     }
 }
 
 pub(super) fn run<'a, S: Store + 'a>(
-    _backend: &str,
+    backend: &str,
     mode: &str,
     label: &str,
+    edits: EditKind,
     path: &Path,
     open: impl Fn() -> Session<'a, S>,
-) {
-    let shape = shape(label);
+) -> Option<StrictIo> {
+    let (label, scattered) = label
+        .strip_suffix("-scattered")
+        .map_or((label, false), |label| (label, true));
+    let shape = workload::shape(label);
+    let scatter = |at| (u64::from(at) * 7_919 % u64::from(shape.rows)) as u32;
+    let mut check = None;
     let mut store = open();
     store.take();
     #[cfg(feature = "profile-reads")]
-    let profile = _backend == "files" && std::env::var_os("EXACT_STORE_WRITE_PROFILE").is_some();
+    let profile = backend == "files" && std::env::var_os("EXACT_STORE_WRITE_PROFILE").is_some();
     #[cfg(feature = "profile-reads")]
     if profile {
-        exact_store_web::observe::write::start(profile::output);
+        exact_store_web::observe::write::start(match edits {
+            EditKind::Stamp => profile::output_stamp,
+            EditKind::Whole | EditKind::Resize => profile::output_replacement,
+        });
     }
-    let mut phase = Phase::new();
+    let mut phase = Phase::new(edits);
+    if mode == "write-strict" {
+        phase.strict_io = Some(Default::default());
+    }
     #[cfg(feature = "profile-reads")]
     {
         phase.profile = profile;
@@ -139,9 +138,11 @@ pub(super) fn run<'a, S: Store + 'a>(
         "write-fill" => {
             let width = if shape.mixed { 350 } else { 1_000 };
             for (n, at) in (0..shape.rows).step_by(width).enumerate() {
-                let batch =
-                    Batch::new((at..shape.rows.min(at + width as u32)).map(|at| shape.put(at, 0)))
-                        .unwrap();
+                let batch = Batch::new((at..shape.rows.min(at + width as u32)).map(|at| {
+                    let id = if scattered { scatter(at) } else { at };
+                    row(shape, id).put(None, EditKind::Stamp)
+                }))
+                .unwrap();
                 phase.commit(&mut store, batch, workload::durability(n));
             }
             phase.commit(&mut store, Batch::default(), Durability::Strict);
@@ -149,34 +150,34 @@ pub(super) fn run<'a, S: Store + 'a>(
         "write-edit" | "write-page" => {
             // The single edit is to a large value in the mixed workload.
             let width = if mode == "write-edit" { 1 } else { 1_000 };
-            let page = Shape {
-                scattered: false,
-                ..shape
-            };
-            let small = shape.mixed && width > 1;
+            let step = if shape.mixed && width > 1 { 2 } else { 1 };
             let first = shape.rows / 2 + u32::from(width == 1);
-            let step = if small { 2 } else { 1 };
-            let batch = Batch::new((0..width).map(|at| page.put(first + at * step, 1))).unwrap();
+            let batch = Batch::new((0..width).map(|at| {
+                let id = first + at * step;
+                row(shape, id).put(Some(1), edits)
+            }))
+            .unwrap();
             phase.commit(&mut store, batch, Durability::Strict);
         }
         "write-relaxed" | "write-strict" => {
-            let (width, count, mode) = if mode == "write-relaxed" {
+            let (width, count, durability) = if mode == "write-relaxed" {
                 (1, 2_000, Durability::Relaxed)
             } else {
                 (100, 100, Durability::Strict)
             };
+            let mut revisions = Revisions::new(edits, shape.rows);
             for n in 0..count {
                 let batch = Batch::new((n * width..(n + 1) * width).map(|at| {
-                    Shape {
-                        scattered: true,
-                        ..shape
-                    }
-                    .put(at, n + 1)
+                    let id = scatter(at);
+                    row(shape, id).put(Some(revisions.next(id, n + 1)), edits)
                 }))
                 .unwrap();
-                phase.commit(&mut store, batch, mode);
+                phase.commit(&mut store, batch, durability);
             }
             phase.commit(&mut store, Batch::default(), Durability::Strict);
+            if mode == "write-strict" {
+                check = Some(revisions);
+            }
         }
         _ => unreachable!("{mode}"),
     }
@@ -188,11 +189,45 @@ pub(super) fn run<'a, S: Store + 'a>(
     let io = store.take();
     let wall = super::nanos(phase.start);
     let (_, disk) = workload::disk(path);
-    phase.emit(mode, io, disk, wall);
+    let strict = phase.strict_io.map(|(offer, mut service)| {
+        workload::count_io(&mut service, io);
+        let batches = phase.calls.len() - 1;
+        assert_eq!(batches, 100);
+        println!(
+            "STRICT-IO,{backend},{label},{edits},{batches},{},{},{},{},{wall}",
+            offer.write_bytes, offer.sync_calls, service.write_bytes, service.sync_calls,
+        );
+        StrictIo { offer, service }
+    });
+    let mut total = io;
+    if let Some(reading) = &strict {
+        total = reading.service;
+        workload::count_io(&mut total, reading.offer);
+    }
+    phase.emit(mode, total, disk, wall);
     #[cfg(feature = "profile-reads")]
     if profile {
-        finish_profile(io, None);
+        finish_profile(total, None);
     }
+    if let Some(revisions) = check {
+        drop(store);
+        let store = open();
+        for id in 0..shape.rows {
+            if let Some(revision) = revisions.get(id) {
+                assert_eq!(
+                    store.get(&id.to_be_bytes()).unwrap(),
+                    Some(row(shape, id).value(Some(revision), edits)),
+                    "{edits} edit of row {id} disagrees after reopen"
+                );
+            }
+        }
+    }
+    strict
+}
+
+pub(super) struct StrictIo {
+    pub offer: FileIo,
+    service: FileIo,
 }
 
 #[cfg(feature = "profile-reads")]
@@ -202,36 +237,53 @@ pub(super) fn finish_profile(io: FileIo, driver: Option<&str>) {
 
 #[cfg(feature = "profile-reads")]
 mod profile {
-    use super::FileIo;
+    use super::{EditKind, FileIo};
     use exact_store_web::observe::write::{self, Cause, Work};
     use std::{
         cell::RefCell,
         collections::{BTreeMap, HashMap},
+        hash::{DefaultHasher, Hash, Hasher},
     };
 
-    type Version = (u32, u32, usize);
+    type Version = (u32, u64, usize, bool);
     thread_local! {
         static VERSIONS: RefCell<HashMap<Version, u32>> = RefCell::new(HashMap::new());
     }
 
-    fn version(key: &[u8], value: &[u8]) -> Version {
-        (
-            u32::from_be_bytes(key.try_into().unwrap()),
-            u32::from_be_bytes(value[value.len() - 4..].try_into().unwrap()),
-            value.len(),
-        )
+    fn version(key: &[u8], value: &[u8], edits: EditKind) -> Version {
+        let id = u32::from_be_bytes(key.try_into().unwrap());
+        let (fingerprint, edited) = match edits {
+            EditKind::Stamp => {
+                let revision = u32::from_be_bytes(value[value.len() - 4..].try_into().unwrap());
+                (u64::from(revision), revision != 0)
+            }
+            EditKind::Whole | EditKind::Resize => {
+                let mut version = DefaultHasher::new();
+                value.hash(&mut version);
+                (version.finish(), value[0] != (id % 251) as u8)
+            }
+        };
+        (id, fingerprint, value.len(), edited)
     }
 
-    pub(super) fn input(key: &[u8], value: &[u8]) {
+    pub(super) fn input(key: &[u8], value: &[u8], edits: EditKind) {
         VERSIONS.with_borrow_mut(|rows| {
-            assert!(rows.insert(version(key, value), 0).is_none());
+            assert!(rows.insert(version(key, value, edits), 0).is_none());
         });
     }
 
-    pub(super) fn output(key: &[u8], value: &[u8]) {
+    fn output(key: &[u8], value: &[u8], edits: EditKind) {
         VERSIONS.with_borrow_mut(|rows| {
-            *rows.entry(version(key, value)).or_default() += 1;
+            *rows.entry(version(key, value, edits)).or_default() += 1;
         });
+    }
+
+    pub(super) fn output_stamp(key: &[u8], value: &[u8]) {
+        output(key, value, EditKind::Stamp);
+    }
+
+    pub(super) fn output_replacement(key: &[u8], value: &[u8]) {
+        output(key, value, EditKind::Whole);
     }
 
     fn check_io(read: Work, written: Work, sync: Work, io: FileIo) -> Result<(), &'static str> {
@@ -283,8 +335,8 @@ mod profile {
         }
         VERSIONS.with_borrow(|rows| {
             let mut buckets = BTreeMap::new();
-            for (&(_, revision, size), &depth) in rows {
-                *buckets.entry((revision != 0, size, depth)).or_insert(0) += 1;
+            for (&(_, _, size, edited), &depth) in rows {
+                *buckets.entry((edited, size, depth)).or_insert(0) += 1;
             }
             for ((edited, size, depth), count) in buckets {
                 println!("HIST {edited},{size},{depth},{count}");

@@ -4,7 +4,7 @@
 //! values owing a merge, a sliced merge counting dropped pointers only at its boundary, and
 //! an open that splits streams and spares from the root alone.
 use super::*;
-use crate::pace::{commits, serve, History};
+use crate::pace::{commits, serve, EditKind, History};
 use exact_store_api::{Bound, Range};
 use exact_store_web::native::runs::Seed;
 
@@ -15,7 +15,7 @@ fn fills(sizes: &[u32], seed: Seed) -> Result<String, String> {
     let mut out = Vec::new();
     for &rows in sizes {
         for (history, bound) in [(History::Sequential, 2.2), (History::Scattered, 2.3)] {
-            let s = serve(history, rows, None, seed);
+            let s = serve(history, rows, None, EditKind::Stamp, seed);
             let ratio = s.written as f64 / s.input as f64;
             out.push(format!("{history:?} {rows}: {ratio:.3}"));
             if ratio > bound {
@@ -65,11 +65,13 @@ fn filled(
             h.maintain().unwrap();
         }
     };
-    for (batch, _) in commits(History::Scattered, rows) {
+    for (batch, _) in commits(History::Scattered, rows, EditKind::Stamp) {
         apply(&mut h, &batch);
     }
     for chunk in (0..rows / 10).collect::<Vec<u32>>().chunks(100) {
-        let edits = chunk.iter().map(|n| crate::pace::mixed(n * 7 % rows, 9));
+        let edits = chunk
+            .iter()
+            .map(|n| crate::pace::mixed(n * 7 % rows, 9, EditKind::Stamp));
         apply(&mut h, &Batch::new(edits).unwrap());
         let deletes = chunk.iter().map(|n| (n * 11 % rows).to_be_bytes().to_vec());
         apply(&mut h, &Batch::new(deletes.map(Operation::Delete)).unwrap());
@@ -312,7 +314,7 @@ fn sliced(rows: u32, samples: u32, seed: Seed) -> Result<String, String> {
     for revision in 0..2 {
         for chunk in (0..rows).collect::<Vec<u32>>().chunks(100) {
             let puts: Vec<_> = (chunk.iter())
-                .map(|&n| crate::pace::mixed(scatter(n), revision))
+                .map(|&n| crate::pace::mixed(scatter(n), revision, EditKind::Stamp))
                 .collect();
             for put in &puts {
                 if let Operation::Put(k, v) = put {

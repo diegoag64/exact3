@@ -1,3 +1,4 @@
+use super::values::EditKind;
 use std::{path::Path, process::Command};
 
 const PHASES: [&str; 4] = ["gets", "gathers", "forward", "reverse"];
@@ -56,7 +57,7 @@ pub(super) fn run() {
     for (shape, baseline) in RATIOS {
         let paths = CONTROL.map(|backend| root.path().join(format!("{shape}-{backend}")));
         for (backend, path) in CONTROL.into_iter().zip(&paths) {
-            super::workload::child(&exe, "fill", backend, shape, 0, path);
+            super::workload::child(&exe, "fill", backend, shape, 0, path, EditKind::Stamp);
         }
         let mut times = [[[0.0; REPEATS]; 4]; CONTROL.len()];
         for run in 0..REPEATS {
@@ -69,7 +70,15 @@ pub(super) fn run() {
         }
         // Keep the two sides of the existing timing limit adjacent.
         let native_path = root.path().join(format!("{shape}-native"));
-        super::workload::child(&exe, "fill", "native", shape, 0, &native_path);
+        super::workload::child(
+            &exe,
+            "fill",
+            "native",
+            shape,
+            0,
+            &native_path,
+            EditKind::Stamp,
+        );
         let native_times =
             std::array::from_fn(|run| timed(&exe, "native", shape, run, &native_path));
         for (at, phase) in PHASES.into_iter().enumerate() {

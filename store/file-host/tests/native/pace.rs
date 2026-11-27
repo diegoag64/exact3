@@ -3,6 +3,11 @@ use exact_store_file_host::{NativeDirectory, ServiceSeed};
 use exact_store_web::Options;
 use std::collections::BTreeMap;
 
+#[path = "../comparison/values.rs"]
+mod values;
+pub(crate) use values::EditKind;
+use values::{Revisions, Row};
+
 /// The caller pays one slice, then checks admission again. A paced offer never
 /// reaches the store's refusal at either replay bound.
 #[test]
@@ -265,55 +270,78 @@ pub(crate) enum History {
     Accreting,
 }
 
-pub(crate) fn mixed(key: u32, revision: u32) -> Operation {
-    let mut value = vec![(key % 251) as u8; if key % 2 == 0 { 100 } else { 16 << 10 }];
-    let tail = value.len() - 4;
-    value[tail..].copy_from_slice(&revision.to_be_bytes());
-    Operation::Put(key.to_be_bytes().to_vec(), value)
+pub(crate) fn mixed(key: u32, revision: u32, edits: EditKind) -> Operation {
+    Row::new(true, key)
+        .stamped_fill(0)
+        .put((revision != 0).then_some(revision), edits)
 }
 
-/// The history's commits after its preparation: fills in batches of 350, every tenth
-/// strict; sustained edits in batches of 100 scattered rows; and the aged history's
-/// strict batches of 100 at fixed size, 1,024 at 24,000 rows.
-pub(crate) fn commits(history: History, rows: u32) -> Vec<(Batch, Durability)> {
-    shaped(history, rows, false)
+const FILL_WIDTH: u32 = 350;
+
+/// The mixed history's commits after its preparation.
+pub(crate) fn commits(history: History, rows: u32, edits: EditKind) -> Vec<(Batch, Durability)> {
+    shaped(history, rows, false, edits)
 }
 
-/// The control's row: the comparison's 200-byte value, its revision in its last bytes.
-fn control(key: u32, revision: u32) -> Operation {
-    let mut value = vec![(key % 251) as u8; 200];
-    value[196..].copy_from_slice(&revision.to_be_bytes());
-    Operation::Put(key.to_be_bytes().to_vec(), value)
-}
-
-/// The history's commits of mixed rows, or with `control` of the comparison's control rows,
-/// whose fills go in batches of 1,000.
-pub(crate) fn shaped(history: History, rows: u32, control: bool) -> Vec<(Batch, Durability)> {
-    let row = if control { self::control } else { mixed };
-    let fill = if control { 1_000 } else { 350 };
+/// The control uses 200-byte rows with stamped tails and fills in batches of 1,000.
+/// Mixed fills use batches of 350. Edits run in batches of 100, strict for the aged
+/// and accreting histories and every tenth otherwise.
+fn shaped(history: History, rows: u32, control: bool, edits: EditKind) -> Vec<(Batch, Durability)> {
+    let edits = if control { EditKind::Stamp } else { edits };
+    let fill = if control { 1_000 } else { FILL_WIDTH };
+    let fill_count = rows.div_ceil(fill);
+    let wrapped = fill_count * fill - rows;
     let scatter = |at: u32| (u64::from(at) * 7_919 % u64::from(rows)) as u32;
     let every_tenth = |n: usize| match (n + 1) % 10 {
         0 => Durability::Strict,
         _ => Durability::Relaxed,
     };
-    let chunks = |width: u32, count: u32, key: &dyn Fn(u32) -> u32, revision: u32| {
+    let chunks = |width: u32,
+                  count: u32,
+                  key: &dyn Fn(u32) -> u32,
+                  put: &mut dyn FnMut(u32, u32) -> Operation| {
         (0..count)
             .map(|n| {
                 let keys = n * width..(n + 1) * width;
-                Batch::new(keys.map(|at| row(key(at % rows), revision + n))).unwrap()
+                Batch::new(keys.map(|at| put(key(at % rows), n))).unwrap()
             })
             .collect::<Vec<_>>()
     };
+    let mut filled = |id, n| {
+        Row::new(!control, id)
+            .stamped_fill(n)
+            .put(None, EditKind::Stamp)
+    };
+    let aged_count = rows * 1_024 / 24_000;
+    let new_rows = if history == History::Accreting {
+        aged_count * 10
+    } else {
+        0
+    };
+    let mut revisions = Revisions::new(edits, rows + new_rows);
+    let mut edited = |id, n| {
+        let mut row = Row::new(!control, id);
+        if id < rows {
+            // The last preparation batch wraps to the first rows.
+            let stamp = if id < wrapped {
+                fill_count - 1
+            } else {
+                id / fill
+            };
+            row = row.stamped_fill(stamp);
+        }
+        row.put(Some(revisions.next(id, n + 1)), edits)
+    };
     let batches = match history {
-        History::Sequential => chunks(fill, rows.div_ceil(fill), &|at| at, 0),
-        History::Scattered => chunks(fill, rows.div_ceil(fill), &scatter, 0),
-        History::Edits => chunks(100, rows / 100, &scatter, 1),
-        History::Aged => chunks(100, rows * 1_024 / 24_000, &scatter, 1),
-        History::Accreting => (0..rows * 1_024 / 24_000)
+        History::Sequential => chunks(fill, fill_count, &|at| at, &mut filled),
+        History::Scattered => chunks(fill, fill_count, &scatter, &mut filled),
+        History::Edits => chunks(100, rows / 100, &scatter, &mut edited),
+        History::Aged => chunks(100, aged_count, &scatter, &mut edited),
+        History::Accreting => (0..aged_count)
             .map(|n| {
-                let hot = (0..90).map(|at| row(scatter((n * 90 + at) % rows), 1 + n));
-                let new = (0..10).map(|at| row(rows + n * 10 + at, 1 + n));
-                Batch::new(hot.chain(new)).unwrap()
+                let hot = (0..90).map(|at| scatter((n * 90 + at) % rows));
+                let new = rows + n * 10..rows + (n + 1) * 10;
+                Batch::new(hot.chain(new).map(|id| edited(id, n))).unwrap()
             })
             .collect(),
     };
@@ -382,9 +410,10 @@ pub(crate) fn serve(
     history: History,
     rows: u32,
     supply: Option<usize>,
+    edits: EditKind,
     seed: exact_store_web::native::runs::Seed,
 ) -> Served {
-    serve_shaped(history, rows, false, supply, seed)
+    serve_shaped(history, rows, false, supply, edits, seed)
 }
 
 /// `serve` of mixed rows, or with `control` of the control rows.
@@ -393,9 +422,18 @@ pub(crate) fn serve_shaped(
     rows: u32,
     control: bool,
     supply: Option<usize>,
+    edits: EditKind,
     seed: exact_store_web::native::runs::Seed,
 ) -> Served {
-    serve_seeded(history, rows, control, supply, seed, ServiceSeed::None)
+    serve_seeded(
+        history,
+        rows,
+        control,
+        supply,
+        edits,
+        seed,
+        ServiceSeed::None,
+    )
 }
 
 /// `serve_shaped` with the worker's service seeded.
@@ -404,6 +442,7 @@ pub(crate) fn serve_seeded(
     rows: u32,
     control: bool,
     supply: Option<usize>,
+    edits: EditKind,
     seed: exact_store_web::native::runs::Seed,
     service: ServiceSeed,
 ) -> Served {
@@ -420,7 +459,7 @@ pub(crate) fn serve_seeded(
         }
     };
     if matches!(history, History::Edits | History::Aged | History::Accreting) {
-        for (batch, durability) in shaped(History::Sequential, rows, control) {
+        for (batch, durability) in shaped(History::Sequential, rows, control, EditKind::Stamp) {
             put(&batch, &mut live);
             while h.commit(&batch, durability) == Err(Refusal::Busy) {
                 h.maintain().unwrap();
@@ -453,7 +492,7 @@ pub(crate) fn serve_seeded(
         sample(h, s);
         more
     };
-    for (batch, durability) in shaped(history, rows, control) {
+    for (batch, durability) in shaped(history, rows, control, edits) {
         put(&batch, &mut live);
         s.input += batch
             .entries()
@@ -560,6 +599,7 @@ pub(crate) fn serve_seeded(
 fn four_histories_keep_runs_and_logs_within_their_bounds() {
     let rows = std::env::var("EXACT_HISTORY_ROWS").map_or(24_000, |r| r.parse().unwrap());
     let only = std::env::var("EXACT_HISTORY").ok();
+    let edits = history_edits();
     for history in [
         History::Sequential,
         History::Scattered,
@@ -574,13 +614,14 @@ fn four_histories_keep_runs_and_logs_within_their_bounds() {
         }
         for supply in [Some(1), Some(2), Some(3), None] {
             let started = std::time::Instant::now();
-            let s = serve(history, rows, supply, Default::default());
+            let s = serve(history, rows, supply, edits, Default::default());
             println!(
-                "HISTORY {history:?} {rows} supply {supply:?}: {:.3} written a byte, {} waits of {} offers by {} requests, runs {}, logs {:?}, call {:?}, owed {:?}, rest {:.3}, largest slice {}, dead value bytes {}, {:?}",
+                "HISTORY {history:?} {rows} edits={edits} supply {supply:?}: {:.3} written a byte, {} waits of {} offers by {} requests, runs {}, logs {:?}, call {:?}, owed {:?}, rest {:.3}, largest slice {}, dead value bytes {}, {:?}",
                 s.written as f64 / s.input as f64, s.waits, s.offers, s.waited, s.runs, s.logs, s.call, s.owed, s.rest, s.slice, s.dead, started.elapsed()
             );
             let options = Options::default();
             let (records, entries, extent) = s.logs;
+            assert!(!s.stuck, "{history:?} refused a request at rest");
             assert!(s.runs <= 6, "{history:?} consulted {} runs", s.runs);
             assert!(
                 records <= (exact_store_api::MAX_BATCH_BYTES + 32) as u64
@@ -598,12 +639,13 @@ fn four_histories_keep_runs_and_logs_within_their_bounds() {
 #[test]
 #[ignore = "timed strict batches of the aged history, run alternately against a control"]
 fn strict_batches_from_enqueue_to_reply() {
+    let edits = history_edits();
     for rows in [3_000, 24_000] {
-        let mut t = serve(History::Aged, rows, None, Default::default()).strict;
+        let mut t = serve(History::Aged, rows, None, edits, Default::default()).strict;
         t.sort_unstable();
         let at = |q: f64| t[((t.len() - 1) as f64 * q).round() as usize] as f64 / 1e6;
         println!(
-            "STRICT {rows}: {} batches, p50 {:.2} ms, p95 {:.2}, p99 {:.2}, most {:.2}",
+            "STRICT {rows} edits={edits}: {} batches, p50 {:.2} ms, p95 {:.2}, p99 {:.2}, most {:.2}",
             t.len(),
             at(0.5),
             at(0.95),
@@ -611,4 +653,11 @@ fn strict_batches_from_enqueue_to_reply() {
             at(1.0)
         );
     }
+}
+
+pub(crate) fn history_edits() -> EditKind {
+    let word = std::env::var("EXACT_HISTORY_EDITS")
+        .ok()
+        .map(|kind| format!("edits={kind}"));
+    EditKind::argument(word.as_deref())
 }
