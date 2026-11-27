@@ -110,14 +110,7 @@ impl<'a, E: Boundary> Subject<'a, E> {
         let hiding = self.senders.iter().any(|&sender| hides(sender));
         // On Counter and Timer a hiding retires the sender's work on both sides.
         let retires_on_both = matches!(self.harness.app, Fixture::Counter | Fixture::Timer);
-        let visibility = matches!(
-            command,
-            Command::Retire(_)
-                | Command::Life {
-                    life: Life::Active | Life::HiddenKept | Life::Inactive | Life::Retired,
-                    ..
-                }
-        );
+        let visibility = matches!(command, Command::Retire(_) | Command::Life { .. });
         let lacks = match command {
             Command::Suspend | Command::Resume if self.post_activity.is_none() => {
                 "Engine has no selected lifecycle receiver"
@@ -126,11 +119,12 @@ impl<'a, E: Boundary> Subject<'a, E> {
                 life: Life::HiddenPaused,
                 ..
             } => "Engine has no entry to pause one owner",
-            // Every fixture control but the subject's own press, which the
-            // observation's queue carries: a suspended engine queues it unseen.
-            _ if (visibility || matches!(command, Command::Drop(_))) && self.observed.suspended => {
+            // The observation carries the subject's press, but not a queued
+            // visibility control.
+            _ if visibility && self.observed.suspended => {
                 "a fixture control is a press, which a suspended session queues until resume"
             }
+            Command::Drop(_) if self.observed.suspended => "no host cancellation door",
             Command::Reload => {
                 "Engine has no code reload preserving state and advancing generation"
             }
@@ -359,6 +353,7 @@ impl<'a, E: Boundary> Subject<'a, E> {
                     .ok_or("foreign engine issued no capability")?;
                 Ok(host.deliver(&work, completion, false, false))
             }
+            Command::Drop(_) if witness.verdict == Verdict::Suspended => Ok(Verdict::Suspended),
             Command::Drop(ticket) => {
                 let (session, work) = self
                     .bindings
@@ -405,10 +400,16 @@ impl<'a, E: Boundary> Subject<'a, E> {
     }
 
     fn project(&mut self, response: &mut Response) {
-        let observed = &mut response.observation;
         if let Some(host) = &mut self.host {
             self.waiting.extend(host.deliveries());
             self.settled.extend(host.cancelled());
+        }
+        self.project_collected(response);
+    }
+
+    fn project_collected(&mut self, response: &mut Response) {
+        let observed = &mut response.observation;
+        if let Some(host) = &self.host {
             let record = response.records.last_mut().expect("witness record");
             let mut missing = BTreeSet::new();
             for &ticket in &record.released {
@@ -433,11 +434,10 @@ impl<'a, E: Boundary> Subject<'a, E> {
                 self.problems
                     .push("Engine issued work without a released fixture intent".into());
             }
+            observed.state = host.state();
+        } else {
+            observed.state.clone_from(&self.observed.state);
         }
-        observed.state = self
-            .host
-            .as_ref()
-            .map_or_else(|| self.observed.state.clone(), Host::state);
         observed.queued = self
             .queue
             .iter()

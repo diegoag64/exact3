@@ -112,17 +112,21 @@ const STREAM_HIDING: Gap = Gap {
         test: "a_stream_under_a_paused_or_hidden_sender",
     },
 };
-const SUSPENDED: Gap = Gap {
+const SUSPENDED_VISIBILITY: Gap = Gap {
     lacks: "a fixture control is a press, which a suspended session queues until resume",
     fixtures: &[],
-    state: Open(
-        "A visibility change or an authored cancellation while the session is suspended: \
-         the engine queues the authored control, which the observation does not carry, \
-         and runs it after Resume. Taken past the refusal, a visibility change differs at \
-         the step (model Accepted, engine Suspended) and a cancellation at the next drain \
-         (model Idle, engine Accepted); the suspension comparison, whose sides agree, is \
-         not this cell. Not driven.",
-    ),
+    state: Contracted {
+        records: &["visibility-waits-for-resume"],
+        test: "visibility_waits_for_resume",
+    },
+};
+const SUSPENDED_DROP: Gap = Gap {
+    lacks: "no host cancellation door",
+    fixtures: &[],
+    state: Contracted {
+        records: &["drop-while-suspended"],
+        test: "drop_while_suspended_keeps_the_ticket",
+    },
 };
 const QUEUED: &str = "fixture visibility cannot overtake queued presses";
 const RELOAD: &str = "Engine has no code reload preserving state and advancing generation";
@@ -288,7 +292,7 @@ const ROWS: &[Row] = &[
                 fixtures: &[],
                 state: WAITS,
             },
-            SUSPENDED,
+            SUSPENDED_DROP,
         ],
         witnesses: &[
             (ENDED_OTHER, &[]),
@@ -350,7 +354,7 @@ const ROWS: &[Row] = &[
                 },
             },
             STREAM_HIDING,
-            SUSPENDED,
+            SUSPENDED_VISIBILITY,
             Gap {
                 lacks: QUEUED,
                 fixtures: &[],
@@ -390,7 +394,7 @@ const ROWS: &[Row] = &[
     Row {
         family: "Life Active",
         reach: Built(SEARCH),
-        gaps: &[SUSPENDED],
+        gaps: &[SUSPENDED_VISIBILITY],
         witnesses: &[
             (UNCHANGED, &[]),
             (
@@ -413,7 +417,7 @@ const ROWS: &[Row] = &[
     Row {
         family: "Life HiddenKept",
         reach: Built(SEARCH),
-        gaps: &[SUSPENDED],
+        gaps: &[SUSPENDED_VISIBILITY],
         witnesses: &[
             (UNCHANGED, &[]),
             (
@@ -491,7 +495,7 @@ const ROWS: &[Row] = &[
                 },
             },
             STREAM_HIDING,
-            SUSPENDED,
+            SUSPENDED_VISIBILITY,
             Gap {
                 lacks: QUEUED,
                 fixtures: &[],
@@ -678,6 +682,25 @@ struct Inputs<'a> {
     contracts: &'a BTreeMap<String, Vec<Fixture>>,
     findings: &'a [Finding],
     cells: &'a Cells,
+    suspended_drops: &'a BTreeMap<(String, u16), usize>,
+}
+
+fn suspended_drop_refusals() -> BTreeMap<(String, u16), usize> {
+    Fixture::ALL
+        .into_iter()
+        .map(|app| {
+            let harness = Harness::new(&Prepared::compile(app).unwrap()).unwrap();
+            let mut engine = harness.subject(exact_model::PressMode::Posted);
+            for step in app.setup().into_iter().chain([Command::Suspend]) {
+                engine.try_step(step).unwrap();
+            }
+            let refusal = engine
+                .try_step(Command::Drop(1))
+                .expect_err("suspended Drop must be refused");
+            assert_eq!(refusal.lacks, SUSPENDED_DROP.lacks, "{app:?}");
+            ((refusal.lacks, app as u16), 1)
+        })
+        .collect()
 }
 
 /// The verdicts, model then engine, at each measured failure's last step.
@@ -800,7 +823,8 @@ fn row_refusals(row: &Row, families: &BTreeSet<&str>, inputs: Inputs) -> Vec<Str
             Some(None) => {}
         }
     }
-    for ((lacks, app), count) in tally.lacks.iter().chain(&tally.unreplayed) {
+    let direct = inputs.suspended_drops.iter().filter(|_| name == "Drop");
+    for ((lacks, app), count) in tally.lacks.iter().chain(&tally.unreplayed).chain(direct) {
         let app = Fixture::from_id(*app).unwrap();
         let covering: Vec<_> = row
             .gaps
@@ -950,6 +974,8 @@ fn every_model_transition_family_has_its_measured_state() {
     let alphabet = alphabet();
     let (tests, contracts, findings) = (tests(), contracts(), records::findings());
     let cells = cells(&table);
+    let suspended_drops = suspended_drop_refusals();
+    println!("direct suspended Drop refusals: {}", suspended_drops.len());
     let inputs = Inputs {
         alphabet: &alphabet,
         family,
@@ -959,6 +985,7 @@ fn every_model_transition_family_has_its_measured_state() {
         contracts: &contracts,
         findings: &findings,
         cells: &cells,
+        suspended_drops: &suspended_drops,
     };
     print(inputs);
     println!(
@@ -1048,6 +1075,23 @@ fn seeds(inputs: Inputs, outcomes: &[(Fixture, Outcome)]) {
         rows
     };
     let tally_of = |family: &str| inputs.table.get(family).unwrap();
+
+    let mut contracts = inputs.contracts.clone();
+    let record = "drop-while-suspended";
+    let listed = contracts.get_mut(record).unwrap();
+    listed.retain(|&app| app != F::Counter);
+    let expected = format!(
+        "Drop: 1 Counter schedules lack `{reason}`, CONTRACTED by {records:?}, which list {listed:?}",
+        reason = SUSPENDED_DROP.lacks,
+        records = [record],
+    );
+    refused(
+        Inputs {
+            contracts: &contracts,
+            ..inputs
+        },
+        vec![expected],
+    );
 
     // 1. A family added to the match, as a person adds one: an arm of the table
     // both `family` and `alphabet` are made from. The measurement then produces it.
@@ -1355,6 +1399,24 @@ fn seeds(inputs: Inputs, outcomes: &[(Fixture, Outcome)]) {
         },
         vec![format!(
             "RestoreFrom: BUILT, but the adapter drove none of its {count} schedules"
+        )],
+    );
+
+    // An open gap still needs a reason.
+    let rows = rows_with("Life Active", &|row| {
+        row.gaps = &[Gap {
+            state: Open(""),
+            ..SUSPENDED_VISIBILITY
+        }];
+    });
+    refused(
+        Inputs {
+            rows: &rows,
+            ..inputs
+        },
+        vec![format!(
+            "Life Active: OPEN gap `{}` says nothing",
+            SUSPENDED_VISIBILITY.lacks
         )],
     );
 

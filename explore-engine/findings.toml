@@ -613,6 +613,33 @@ fixtures = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 test = "a_refusal_and_a_hiding_wait_behind_a_queued_press"
 
 [[contract]]
+name = "visibility-waits-for-resume"
+class = "boundary-gap"
+reason = "The engine queues a fixture control that changes visibility while suspended and runs it after Resume. The model applies its command during suspension. For HiddenKept on an active owner the adapter supplies Accepted from its model witness. The sender stays shown and the engine receives no control, issues no work, and has no extra turn to drain. The adapter also supplies OwnerGone from its model witness when asked to activate a retired owner. It skips the control and the engine keeps the sender hidden without issuing work. Pressing the authored activate control directly shows the sender again without issuing work. Each side reaches the same outcome it reaches when it takes the same command and drains while running."
+fixtures = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+test = "visibility_waits_for_resume"
+cells = [
+  { family = "Retire", command = "retire 3", verdicts = "Accepted/Suspended" },
+  { family = "Life Active", command = "life 3 Active", verdicts = "Accepted/Suspended" },
+  { family = "Life HiddenKept", command = "life 3 HiddenKept", from = "Inactive", verdicts = "Accepted/Suspended" },
+  { family = "Life HiddenKept", command = "life 3 HiddenKept", from = "Active", verdicts = "Accepted/Accepted" },
+  { family = "Life Inactive", command = "life 3 Inactive", verdicts = "Accepted/Suspended" },
+]
+
+[[contract]]
+name = "drop-while-suspended"
+class = "boundary-gap"
+reason = "The model refuses a Drop while suspended and keeps the ticket. The engine boundary has no host cancellation door. The adapter refuses the Drop on every fixture without posting an input. When the test bypasses that refusal on Counter, the adapter supplies UnknownCapability from its model witness. Counter issued no native work and the adapter has no ticket to bind or cancel. An explicitly pressed authored cancel, including the timer's disarm, waits for Resume and settles the ticket as a running Drop does. While suspended the clock boundary exposes no current arm for the adapter to match to the disarm control."
+family = "Drop"
+fixtures = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+test = "drop_while_suspended_keeps_the_ticket"
+press_test = "authored_cancel_pressed_while_suspended_waits_for_resume"
+cells = [
+  { fixtures = [1, 2, 3, 4, 5, 6, 7, 8, 9], verdicts = "Suspended/Suspended" },
+  { fixtures = [0], verdicts = "UnknownCapability/UnknownCapability" },
+]
+
+[[contract]]
 name = "reload-has-no-engine-input"
 class = "boundary-gap"
 reason = "On each fixture after its setup the model accepts a reload and advances the generation; the adapter refuses it with its observation and records unchanged."

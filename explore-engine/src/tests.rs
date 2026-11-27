@@ -2,6 +2,8 @@ use super::*;
 use exact_engine_api::*;
 use exact_explore_runner::{Prepared, differential::schedules};
 
+mod suspended_controls;
+
 fn schedule(app: Fixture, tail: &[Command]) -> Schedule {
     Schedule {
         scenario: app as u16,
@@ -937,10 +939,12 @@ fn suspended_after(
     };
     let outcome = match taken {
         Err(refused) => {
-            assert!(
-                refused.lacks.contains("suspended session queues"),
-                "{refused}"
-            );
+            let reason = if matches!(command, Command::Drop(_)) {
+                "no host cancellation door"
+            } else {
+                "suspended session queues"
+            };
+            assert!(refused.lacks.contains(reason), "{refused}");
             assert_eq!((engine.observe(), engine.records()), (before, records));
             "refused"
         }
@@ -1045,6 +1049,11 @@ fn every_fixture_press_under_suspension_is_queued_or_refused() {
     assert_eq!(count("drop", "refused"), 10);
     assert_eq!(count("retire", "refused") + count("life", "refused"), 30);
     assert_eq!(count("deliver", "taken"), 1);
+    // Bypassing the Drop refusal still posts no authored control.
+    assert_eq!(
+        check_suspended_press(Fixture::Overlap, &Command::Drop(1), SuspendedSeed::PastGate),
+        Ok("taken")
+    );
     // Seeds: the subject's queued press left out of the observation, and each
     // fixture control taken past the gate.
     let seeds = [
@@ -1054,13 +1063,6 @@ fn every_fixture_press_under_suspension_is_queued_or_refused() {
             SuspendedSeed::ForgetPress,
             "call post 3 0 then resume: \
           engine Accepted [], model Accepted [(3, 0)]",
-        ),
-        (
-            Fixture::Overlap,
-            Command::Drop(1),
-            SuspendedSeed::PastGate,
-            "drop 1 then drain: \
-          engine Accepted [], model Idle []",
         ),
         (
             Fixture::Counter,

@@ -47,6 +47,15 @@ A posted control or fixture refusal waits behind a queued press
 adapter drives a sender's hiding unless the model would retire that sender's
 pending, held or queued work.
 
+The adapter refuses suspended visibility and Drop commands by name.
+`visibility-waits-for-resume` compares each side's drained outcome with its
+own running control. A posted visibility control waits for Resume, while
+the model applies the command immediately. `drop-while-suspended` checks
+that a refused Drop keeps its ticket. A separately pressed authored cancel
+waits for Resume and reaches the outcome of a running Drop. On Timer, the
+test presses the shown disarm directly because the clock boundary hides
+the current arm during suspension.
+
 The routed engine checks exercise a timer, resource and mutation with the
 invoking visit visible, covered and removed. A gate that stays true lets
 the original work settle. A gate on the top visit disarms the task and
