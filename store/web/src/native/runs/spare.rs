@@ -5,7 +5,6 @@
 //! creates a file. A root names each spare as a file with nothing past its header; an open
 //! takes such files as the streams' spares, and a spare a cut left unnamed is removed with
 //! the other files no root names and made again.
-use super::write::Appends;
 use super::{Parts, RunFile, RunFiles};
 use crate::format::file_error;
 use crate::maintenance::Job;
@@ -101,6 +100,11 @@ impl Parts {
             from: 0,
             to: 0,
         };
-        self.publish(s, &Appends::none(), none)
+        // The list's pages, where the new file passes some to the overflow, go to the
+        // third stream.
+        let mut out = self.appends(2, s.ahead);
+        self.publish(s, &mut out, 2, none)?;
+        s.written.1 += out.written[1];
+        Ok(())
     }
 }

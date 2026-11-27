@@ -1,7 +1,9 @@
 //! The root slot's run-file list (LLP 1172.026.004.002.000 §2.6): 28 bytes a file, each with
 //! its identity, and the count of files a slot holds.
 use super::super::super::runs::{Layout, RunFile};
-use super::super::super::{layout_slot_bytes, read_layout, read_slot, Slot, SLOT_FILES};
+use super::super::super::{
+    crc32, fits, layout_slot_bytes, read_layout, read_slot, Slot, SLOT_FILES,
+};
 
 fn layout(files: usize) -> Layout {
     let file = |n: usize| RunFile {
@@ -49,7 +51,17 @@ fn a_slot_holds_138_run_files_with_their_identities() {
 
 #[test]
 fn a_list_of_139_run_files_is_refused() {
-    let over = layout(SLOT_FILES + 1);
-    let b = layout_slot_bytes(slot(), true, &over);
+    // A layout of 139 inline files is not written; a slot whose count says 139, sealed,
+    // is not read.
+    assert!(!fits(&layout(SLOT_FILES + 1)));
+    let mut b = layout_slot_bytes(slot(), true, &layout(SLOT_FILES));
+    let count = 120 + 96;
+    b[count..count + 4].copy_from_slice(&(SLOT_FILES as u32 + 1).to_le_bytes());
+    let sum = crc32(&[&b[..4092]]);
+    b[4092..].copy_from_slice(&sum.to_le_bytes());
     assert!(read_slot(&b, true).is_none());
+    b[count..count + 4].copy_from_slice(&(SLOT_FILES as u32).to_le_bytes());
+    let sum = crc32(&[&b[..4092]]);
+    b[4092..].copy_from_slice(&sum.to_le_bytes());
+    assert!(read_slot(&b, true).is_some());
 }

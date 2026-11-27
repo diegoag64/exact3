@@ -1711,6 +1711,7 @@ grow = [
     [19, "A run file's 64-byte header states the store's identity and its own under a CRC-32, which the reader compares with the root's and with the root's 28-byte entry for the file, and a part's leaf entry carries its block's CRC-32C after the filter, which the reader compares (LLP 1172.026.004.002.001 §5). 1,504 to 1,523 counted lines."],
     [27, "A reader in another process (LLP 1172.026.004.002.001 §2): each log the selected root names read only to the synced end the newer valid head gives it, or to its header; logs named by number alone, with no recovery flag. 1,504 to 1,531 counted lines."],
     [26, "The independent reader reads a group frame only when its data is exactly one engine record, and refuses a counter at its maximum as the writer's open does (LLP 1172.026.004.002.001 §6). 1,550 to 1,576 counted lines."],
+    [91, "The independent reader reads the run-file list past the root slot (LLP 1172.026.004.002.000 §2.6): the slot's 20-byte reference to the overflow's root and count, each list page's level, count, store identity, zero tail and checksum against its reference, children's first numbers, each page within a listed file's published end and apart from every named range, and file entries merged with the slot's, checked against their files as before. 1,576 to 1,667 counted lines."],
 ]
 
 [[piece]]
@@ -2341,6 +2342,7 @@ grow = [
     [23, "A run file's header holds the store's identity and its own under a CRC-32, and the root's run-file list names each file's identity in a 28-byte entry, 138 a slot (LLP 1172.026.004.002.001 §5). 808 to 831 counted lines."],
     [31, "The chain reports whether it ends where a session may begin and its first floor's copy, a close's floor after any group, a manifest shown with the open's epoch and next file number, and no recovery flag bits. 808 to 839 counted lines."],
     [26, "A group frame's data is exactly one engine record by its own length field and its complement, with the seeded reading that takes a frame of any length (LLP 1172.026.004.002.001 §6). 862 to 888 counted lines."],
+    [53, "The root slot's layout names the run-file list's overflow after at most 137 inline files: the 20-byte reference written and read by both slot readers, and the rule for whether a layout fits the slot (LLP 1172.026.004.002.000 §2.6). 888 to 941 counted lines."],
 ]
 
 [[piece]]
@@ -2362,6 +2364,7 @@ grow = [
     [313, "Native format 2's open of slice 3 (LLP 1172.026.004.002.001 §3): the clean test with its write-free open, certification with its ends, the later head after a first head, the selector published again until a root records it, recovery into l<k> at the next file number with its manifest, root, first head and retirement in that order, removal of unnamed files before allocation and in the first maintenance slice, files made at their final names with no staging name or rename, the close's floor and synced head, the engine read before the open writes and again after a recovery, and the seeds of nine laws; the staging, debris and identity-named recovery code goes. 1,559 to 1,872 counted lines."],
     [9, "The open's cut laws seed a root to the slot holding neither of the two newest, an open resting on its first head, and a clean test that takes a head under any root."],
     [174, "Native format 2's creation and destroy of slice 4 and the counters of slice 5 (LLP 1172.026.004.002.001 §5, §6): the partition directory's renames, the incarnation staged and renamed, the selector, then the root recording it, the content test that judges every leftover before removing any, the partition swept of other incarnations once a root records its selector, format 1's guard by exact names and headers, a refused publication's manifest view restored, and the counters refused at open by name. 1,900 to 2,076 counted lines."],
+    [30, "The open reads the run-file list's overflow pages through the host's names and joins their entries to the slot's, a layout is refused at publication where its inline files do not fit the slot, and a check's builder scales the slot's file count (LLP 1172.026.004.002.000 §2.6). 2,076 to 2,106 counted lines."],
 ]
 
 [[piece]]
@@ -2378,6 +2381,7 @@ grow = [
     [10, "Release the file borrow before a range visitor reads through the same handle, and check the root commit before opening its logs."],
     [11, "Cleaning by the 1.5 rule waits for 4 MiB dead and takes only a file a quarter dead or more, and a maintenance call freezes an owed log before it makes a missing spare (LLP 1172.026.004.002.000 §2.5, §2.6). 2,375 to 2,386 counted lines."],
     [45, "A run file's identity is drawn at its creation and checked with its sum at its first use, the engine keeps no stop state of its own, and a part's reader names the level its leaf entries are read at, with the three seeds the checks refuse (LLP 1172.026.004.002.001 §4, §5). 2,386 to 2,431 counted lines."],
+    [434, "The run-file list past the root slot (LLP 1172.026.004.002.000 §2.6): a tree of immutable 4 KiB list pages, its encoder and both checks of a page, the read of the tree under the slot's root, the rebuild that keeps every page whose entries are unchanged and writes the rest with their ancestors, sealed files passed to the overflow until 73 remain in the slot, list pages counted as live bytes for cleaning and retirement, the publication that appends them before its syncs, and the counts and four seeds its checks refuse. 2,431 to 2,865 counted lines."],
 ]
 
 # Seeded refusals are kept as tests.

@@ -32,6 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 mod clean;
+pub mod list;
 mod policy;
 mod read;
 mod slice;
@@ -63,6 +64,8 @@ pub struct Layout {
     pub store: u128,
     pub tables: Vec<Ref>,
     pub files: Vec<RunFile>,
+    /// The entries of `files` that lie past the slot, in list pages.
+    pub list: list::Tree,
     pub commit: u64,
 }
 
@@ -124,6 +127,9 @@ pub(crate) struct Parts {
     /// Each stream's file appends go to and its spare: flushes; joins and level merges;
     /// merges into the oldest run and cleaning.
     streams: [spare::Stream; 3],
+    /// The published list's entries past the slot, and its pages' bytes by file.
+    listed: list::Tree,
+    list_bytes: BTreeMap<u32, u64>,
     /// The file cleaning empties, and the bytes nothing reached when it was chosen.
     cleaning: Option<(u32, u64)>,
     /// Set when cleaning a file left no fewer dead bytes; an ordinary job clears it.
@@ -141,6 +147,9 @@ pub(crate) struct Parts {
     slice: u64,
     #[cfg(any(test, feature = "observe"))]
     limits: super::parts::Limits,
+    /// The run files a slot lists before its list passes to list pages; zero for 138.
+    #[cfg(any(test, feature = "observe"))]
+    slot: usize,
     /// Parts opened for reading, by file and offset.
     opened: RefCell<BTreeMap<(u32, u64), Rc<crate::run::Run>>>,
     wide: Rc<crate::format::Wide>,
@@ -200,6 +209,11 @@ pub struct Counts {
     pub files: [u64; 2],
     /// Merges begun while a file's cleaning was in progress.
     pub beside: u64,
+    /// Bytes of run-file list pages written, the most one publication wrote, the
+    /// publications that wrote any, and the barriers on files synced only for them.
+    pub list: [u64; 4],
+    /// Run files named at the last publication, and those of them past the slot.
+    pub run_files: [u64; 2],
 }
 
 /// The mutations the layout's checks refuse (LLP 1177.010 W1), compiled only where a
@@ -252,6 +266,12 @@ pub enum Seed {
     SumOnly,
     /// An open checks the header of every run file the root names.
     OpenChecksAll,
+    /// The slot holds the whole run-file list, as before the list's overflow.
+    SlotOnly,
+    /// A publication that changes the list's overflow writes every page of it again.
+    WholeList,
+    /// A publication writes the list's new root over the page the previous root names.
+    ListInPlace,
 }
 
 /// What a host gives the layout beside its files: the key families, and in a
@@ -271,6 +291,10 @@ pub struct Config {
     /// The part limits, scaled down for a check's short history.
     #[cfg(any(test, feature = "observe"))]
     pub limits: super::parts::Limits,
+    /// The run files a slot lists before its list passes to list pages, so a store of 16
+    /// MiB files takes the list's path at a few files; zero for 138.
+    #[cfg(any(test, feature = "observe"))]
+    pub slot: usize,
 }
 
 /// A store whose runs are part tables where its host gives a layout.
@@ -297,6 +321,8 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             store: layout.store,
             checked: RefCell::default(),
             streams: spare::Stream::of(&layout.files),
+            listed: list::Tree::default(),
+            list_bytes: BTreeMap::new(),
             cleaning: None,
             stalled: false,
             frozen_last: None,
@@ -307,6 +333,8 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             slice: 0,
             #[cfg(any(test, feature = "observe"))]
             limits: config.limits,
+            #[cfg(any(test, feature = "observe"))]
+            slot: config.slot,
             opened: RefCell::default(),
             wide: Rc::new(crate::format::Wide::new()),
             pages: RefCell::default(),
@@ -317,6 +345,7 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             #[cfg(any(test, feature = "observe"))]
             origin: RefCell::default(),
         };
+        parts.listed(layout.list.clone());
         #[cfg(any(test, feature = "observe"))]
         if config.seal != 0 {
             parts.seal = config.seal;

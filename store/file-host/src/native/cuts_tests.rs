@@ -354,7 +354,7 @@ fn flush_publication_pays_for_its_new_and_retired_names() {
     }
 }
 
-fn digest(image: &BTreeMap<String, Vec<u8>>) -> u64 {
+pub(super) fn digest(image: &BTreeMap<String, Vec<u8>>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     image.hash(&mut h);
@@ -559,14 +559,14 @@ fn an_earlier_logs_bytes_in_new_units_never_return() {
 }
 
 /// Whether `path` names a run file.
-fn run_file(path: &Path) -> bool {
+pub(super) fn run_file(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|n| n.to_string_lossy().starts_with('r'))
 }
 
 /// A restart from `image`: the writer recovers `expected` and, once its maintenance has
 /// served the open's requests, leaves no run file its layout does not name.
-fn restart(
+pub(super) fn restart(
     image: &BTreeMap<String, Vec<u8>>,
     expected: &[(Vec<u8>, Vec<u8>)],
 ) -> Result<(), String> {
@@ -752,7 +752,7 @@ fn layout_cuts_with(
 /// Moves each run file's unlink before the sync of the last root written ahead of it. A
 /// root is written to one of the slots file's first three units, and its first head after
 /// its sync.
-fn unlink_early(ops: &mut Vec<NativeOp>, slots: u64) {
+pub(super) fn unlink_early(ops: &mut Vec<NativeOp>, slots: u64) {
     let mut at = 0;
     while at < ops.len() {
         if matches!(&ops[at], NativeOp::Unlink(path) if run_file(path)) {

@@ -33,7 +33,7 @@ impl Parts {
     fn totals(&self) -> (u64, u64) {
         let files = self.files.values();
         files.fold((0, 0), |(end, live), f| {
-            (end + used(f), live + f.referenced)
+            (end + used(f), live + self.live(f))
         })
     }
 
@@ -69,12 +69,12 @@ impl Parts {
             _ => quarter,
         };
         let dead = |f: &&super::RunFile| {
-            let dead = used(f).saturating_sub(f.referenced);
+            let dead = used(f).saturating_sub(self.live(f));
             dead > 0 && dead.saturating_mul(quarter) >= used(f)
         };
         let sparsest = |a: &&super::RunFile, b: &&super::RunFile| {
-            let ratio = (u128::from(a.referenced) * u128::from(used(b)))
-                .cmp(&(u128::from(b.referenced) * u128::from(used(a))));
+            let ratio = (u128::from(self.live(a)) * u128::from(used(b)))
+                .cmp(&(u128::from(self.live(b)) * u128::from(used(a))));
             #[cfg(any(test, feature = "observe"))]
             let ratio = match self.seed {
                 super::Seed::DensestFirst => ratio.reverse(),
@@ -185,7 +185,7 @@ impl Parts {
             to: 0,
         };
         let stalled = self.stalled;
-        self.finish_job(s, &out, none, 2)?;
+        self.finish_job(s, &mut out, none, 2)?;
         self.stalled = stalled;
         // Retired once nothing reachable lies in it, by the publication that dropped it.
         if !self.files.contains_key(&victim) {

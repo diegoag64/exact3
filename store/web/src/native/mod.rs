@@ -178,14 +178,39 @@ pub fn layout_slot_bytes(s: Slot, head: bool, layout: &runs::Layout) -> Vec<u8> 
         b.extend(root.map_or(0, |r| r.offset).to_le_bytes());
         b.extend(root.map_or(0, |r| r.checksum).to_le_bytes());
     }
-    b.extend((layout.files.len() as u32).to_le_bytes());
-    for f in &layout.files {
+    let inline: Vec<&runs::RunFile> = layout
+        .files
+        .iter()
+        .filter(|f| !layout.list.holds(f.number))
+        .collect();
+    assert!(fits(layout), "the slot holds the layout's inline files");
+    b.extend((inline.len() as u32).to_le_bytes());
+    for f in inline {
         b.extend(f.number.to_le_bytes());
         b.extend(f.id.to_le_bytes());
         b.extend(f.end.to_le_bytes());
         b.extend(f.referenced.to_le_bytes());
     }
+    if let Some(root) = layout.list.root {
+        b.extend(root.file.to_le_bytes());
+        b.extend(root.offset.to_le_bytes());
+        b.extend(root.checksum.to_le_bytes());
+        b.extend(layout.list.count.to_le_bytes());
+    }
     finish(b, UNIT)
+}
+
+/// Whether a slot holds the files `layout` lists inline: at most 138, or 137 beside the
+/// reference to the list's overflow.
+pub fn fits(layout: &runs::Layout) -> bool {
+    let overflow = layout.list.count as usize;
+    let inline = layout.files.len().checked_sub(overflow);
+    let most = if layout.list.root.is_some() {
+        LISTED_FILES
+    } else {
+        SLOT_FILES
+    };
+    inline.is_some_and(|n| n <= most) && layout.list.root.is_some() == (overflow > 0)
 }
 
 /// A run file's entry in the layout.
@@ -193,12 +218,40 @@ const RUN_ENTRY: usize = 28;
 /// The most run files a slot names: what fits a head between its list and the checksum,
 /// 138.
 pub const SLOT_FILES: usize = (UNIT - 4 - HEAD - 100) / RUN_ENTRY;
+/// The reference to the list's overflow: its root's file, offset and checksum, and the
+/// count of entries beneath it.
+const LIST_REF: usize = 20;
+/// The most a slot names beside that reference, 137.
+pub const LISTED_FILES: usize = (UNIT - 4 - HEAD - 100 - LIST_REF) / RUN_ENTRY;
 
-fn layout_at(b: &[u8], base: usize) -> Option<runs::Layout> {
+/// Where a slot's layout ends: its inline entries, and the overflow's reference where the
+/// bytes after them name one (all zero where none). `None` where they do not fit.
+fn layout_end(b: &[u8], base: usize) -> Option<(usize, Option<(parts::table::Ref, u32)>)> {
     let count = u32_at(b, base + 96)? as usize;
+    let at = base + 100 + RUN_ENTRY * count.min(SLOT_FILES);
     if count > SLOT_FILES {
         return None;
     }
+    let zero = b
+        .get(at..(at + LIST_REF).min(UNIT - 4))?
+        .iter()
+        .all(|&x| x == 0);
+    if zero {
+        return Some((at, None));
+    }
+    let root = parts::table::Ref {
+        file: u32_at(b, at)?,
+        offset: u64_at(b, at + 4)?,
+        checksum: u32_at(b, at + 12)?,
+    };
+    let listed = u32_at(b, at + 16)?;
+    let named = count <= LISTED_FILES && root.file != 0 && listed > 0;
+    named.then_some((at + LIST_REF, Some((root, listed))))
+}
+
+fn layout_at(b: &[u8], base: usize) -> Option<runs::Layout> {
+    let count = u32_at(b, base + 96)? as usize;
+    let (_, list) = layout_end(b, base)?;
     let mut layout = runs::Layout {
         store: u128::from_le_bytes(word(b, 16)?),
         commit: u64_at(b, 88)?,
@@ -226,19 +279,29 @@ fn layout_at(b: &[u8], base: usize) -> Option<runs::Layout> {
             referenced: u64_at(b, at + 20)?,
         });
     }
+    if let Some((root, count)) = list {
+        layout.list = runs::list::Tree {
+            root: Some(root),
+            count,
+            levels: Vec::new(),
+        };
+    }
     Some(layout)
 }
 
-/// The layout a root names, where its count of run files fits the slot.
+/// The layout a root names, where its count of run files fits the slot: the files it lists
+/// inline, and the reference to the overflow, whose pages `runs::list::read` reads.
 pub fn read_layout(b: &[u8]) -> Option<runs::Layout> {
     layout_at(b, ROOT)
 }
 
 pub fn read_slot(b: &[u8], head: bool) -> Option<Slot> {
     let base = if head { HEAD } else { ROOT };
-    let count = u32_at(b, base + 96)? as usize;
-    let used = base + 100 + RUN_ENTRY * count.min(SLOT_FILES);
-    if b.len() != UNIT || !valid(b, if head { 6 } else { 5 }, UNIT, used) {
+    if b.len() != UNIT {
+        return None;
+    }
+    let (used, _) = layout_end(b, base)?;
+    if !valid(b, if head { 6 } else { 5 }, UNIT, used) {
         return None;
     }
     layout_at(b, base)?;

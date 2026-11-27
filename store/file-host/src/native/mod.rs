@@ -6,7 +6,7 @@ use exact_store_web::native::runs::Layout;
 use exact_store_web::native::{
     change_header, header_version, layout_slot_bytes, manifest_file, manifest_files, manifest_logs,
     manifest_slot, manifest_with, read_selector, read_slots, run_header, selector_bytes, Group,
-    Ids, Selector, Slot, SELECTED, SLOTS, SLOT_FILES, UNIT,
+    Ids, Selector, Slot, SELECTED, SLOTS, UNIT,
 };
 use std::{
     collections::BTreeMap,
@@ -221,6 +221,13 @@ impl NativeDirectory {
     #[cfg(any(test, feature = "observe"))]
     pub fn with_seed(mut self, seed: exact_store_web::native::runs::Seed) -> Self {
         self.parts.seed = seed;
+        self
+    }
+
+    /// Passes the run-file list to list pages past `files`, for a check's store of few files.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn with_slot(mut self, files: usize) -> Self {
+        self.parts.slot = files;
         self
     }
 
@@ -467,6 +474,8 @@ mod explore_tests;
 mod fence_tests;
 #[cfg(test)]
 mod laws_tests;
+#[cfg(test)]
+mod list_tests;
 #[cfg(test)]
 mod names_tests;
 #[cfg(test)]

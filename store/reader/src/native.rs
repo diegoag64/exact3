@@ -579,12 +579,75 @@ pub fn native_log_end(store: [u8; 16], file: u64, b: &[u8]) -> Result<(usize, bo
 
 /// The root slot's layout after its first 96 bytes (LLP 1172.026.004.002.000 §2.6): six
 /// table roots, newest run first, then the run files with their published ends and
-/// referenced bytes, and each one's identity.
+/// referenced bytes, and each one's identity; and where the list outgrows the slot, the
+/// root of its overflow's pages and the count of entries they hold.
 struct Layout {
     tables: Vec<(u32, u64, u32)>,
     files: Vec<(u32, u64, u64)>,
     ids: Vec<u64>,
+    list: Option<((u32, u64, u32), u32)>,
     used: usize,
+}
+
+/// A run-file list page: its level with bit 6 set, its count, the store's identity, its
+/// entries, and a checksum (§2.6).
+const LIST_HEAD: usize = 20;
+
+/// The overflow's entries under `root`, level by level, each page this store's, within a
+/// file the image holds and sealed by the checksum its reference states; the pages are
+/// recorded in `pages`.
+fn list(
+    files: &Image,
+    store: &[u8],
+    root: (u32, u64, u32),
+    level: Option<u8>,
+    pages: &mut Vec<(u32, u64, u64)>,
+) -> Option<Vec<(u32, u64, u64, u64)>> {
+    let (file, offset, sum) = root;
+    let start = usize::try_from(offset).ok()?;
+    let page = files
+        .get(&format!("r{file}"))?
+        .get(start..start.checked_add(PAGE)?)?;
+    let at = page[0]
+        .checked_sub(0x40)
+        .filter(|&l| l <= 8 && level.is_none_or(|w| w == l))?;
+    let count = usize::from(u16_at(page, 2)?);
+    let entry = if at == 0 { 28 } else { 20 };
+    let end = LIST_HEAD + count * entry;
+    if crc(&page[..PAGE - 4]) != sum
+        || u32_at(page, PAGE - 4) != Some(sum)
+        || page[4..20] != *store
+        || page[1] != 0
+        || count == 0
+        || end > PAGE - 4
+        || page[end..PAGE - 4].iter().any(|&b| b != 0)
+    {
+        return None;
+    }
+    pages.push((file, offset, PAGE as u64));
+    let mut out = Vec::new();
+    for e in (LIST_HEAD..end).step_by(entry) {
+        if at == 0 {
+            out.push((
+                u32_at(page, e)?,
+                u64_at(page, e + 4)?,
+                u64_at(page, e + 12)?,
+                u64_at(page, e + 20)?,
+            ));
+        } else {
+            let child = (
+                u32_at(page, e + 4)?,
+                u64_at(page, e + 8)?,
+                u32_at(page, e + 16)?,
+            );
+            let below = list(files, store, child, Some(at - 1), pages)?;
+            if below.first().map(|f| f.0) != u32_at(page, e) {
+                return None;
+            }
+            out.extend(below);
+        }
+    }
+    Some(out)
 }
 
 fn layout(b: &[u8]) -> Option<Layout> {
@@ -605,10 +668,25 @@ fn layout(b: &[u8]) -> Option<Layout> {
         .map(|at| Some((u32_at(b, at)?, u64_at(b, at + 12)?, u64_at(b, at + 20)?)))
         .collect::<Option<Vec<_>>>()?;
     let ids = at().map(|at| u64_at(b, at + 4)).collect::<Option<_>>()?;
+    let reference = b.get(used..(used + 20).min(UNIT - 4))?;
+    let (list, used) = match reference.iter().all(|&x| x == 0) {
+        true => (None, used),
+        false => {
+            let root = (
+                u32_at(b, used)?,
+                u64_at(b, used + 4)?,
+                u32_at(b, used + 12)?,
+            );
+            let count = u32_at(b, used + 16)?;
+            let named = root.0 != 0 && count > 0 && files.len() <= SLOT_FILES - 1;
+            (Some((root, count)).filter(|_| named)?.into(), used + 20)
+        }
+    };
     (used <= UNIT - 4).then_some(Layout {
         tables,
         files,
         ids,
+        list,
         used,
     })
 }
@@ -729,16 +807,23 @@ fn table(
     Some(parts)
 }
 
-/// §2.6: each part in a file the slot lists and within its published end, no two named
-/// ranges overlapping, each run's intervals disjoint and in key order, and each file's
-/// referenced bytes those of the parts and pages named in it.
+/// §2.6: each part and list page in a file the slot lists and within its published end, no
+/// two named ranges overlapping, each run's intervals disjoint and in key order, and each
+/// file's referenced bytes those of the parts and table pages named in it.
 fn checked(
     files: &[(u32, u64, u64)],
     runs: &[Vec<Named>],
     pages: &[(u32, u64, u64)],
+    listed: &[(u32, u64, u64)],
     checks: Checks,
 ) -> bool {
     let ends: BTreeMap<u32, u64> = files.iter().map(|&(n, end, _)| (n, end)).collect();
+    let within = |&(file, offset, length): &(u32, u64, u64)| {
+        offset >= UNIT as u64 && ends.get(&file).is_some_and(|&end| offset + length <= end)
+    };
+    if !listed.iter().all(within) {
+        return false;
+    }
     let mut ranges: Vec<(u32, u64, u64)> = pages.to_vec();
     for run in runs {
         for (at, part) in run.iter().enumerate() {
@@ -753,6 +838,7 @@ fn checked(
             ranges.push((part.file, part.offset, part.length.into()));
         }
     }
+    ranges.extend_from_slice(listed);
     ranges.sort_unstable();
     let apart = ranges
         .windows(2)
@@ -761,9 +847,10 @@ fn checked(
     let apart = apart || checks == Checks::OverlapUnchecked;
     #[cfg(not(test))]
     let _ = checks;
+    // A list page is counted from the tree, not in its file's referenced bytes.
     let referenced = files.iter().all(|&(n, _, referenced)| {
-        let named: u64 = ranges.iter().filter(|r| r.0 == n).map(|r| r.2).sum();
-        named == referenced
+        let parts = ranges.iter().filter(|r| r.0 == n && !listed.contains(r));
+        parts.map(|r| r.2).sum::<u64>() == referenced
     });
     let listed = files.windows(2).all(|w| w[0].0 < w[1].0);
     apart && referenced && listed
@@ -772,7 +859,20 @@ fn checked(
 /// A store whose manifest lists no run of format 1: the runs the root slot's layout names,
 /// each part read as format 1 reads a run, newest run first, then the logs the root names.
 fn parted(root: &[u8], selector: &[u8], m: &Manifest, files: &Image) -> Result<Outcome, Outcome> {
-    let l = layout(root).ok_or(Outcome::CannotRecover(Rule::Manifest))?;
+    let mut l = layout(root).ok_or(Outcome::CannotRecover(Rule::Manifest))?;
+    let mut listed = Vec::new();
+    if let Some((at, count)) = l.list {
+        let over = list(files, &root[16..32], at, None, &mut listed)
+            .filter(|o| o.len() == count as usize)
+            .ok_or(Outcome::CannotRecover(Rule::RunIndex))?;
+        let mut all: Vec<_> = (l.files.iter().zip(&l.ids))
+            .map(|(&(n, end, referenced), &id)| (n, id, end, referenced))
+            .chain(over)
+            .collect();
+        all.sort_unstable_by_key(|f| f.0);
+        l.files = all.iter().map(|&(n, _, end, r)| (n, end, r)).collect();
+        l.ids = all.iter().map(|f| f.1).collect();
+    }
     let mut image = BTreeMap::new();
     for (&(n, end, _), id) in l.files.iter().zip(&l.ids) {
         let bytes = files
@@ -802,7 +902,7 @@ fn parted(root: &[u8], selector: &[u8], m: &Manifest, files: &Image) -> Result<O
         .map(|&root| table(&image, &ends, root, None, &mut pages))
         .collect::<Option<Vec<_>>>()
         .ok_or(Outcome::CannotRecover(Rule::RunIndex))?;
-    if !checked(&l.files, &runs, &pages, Checks::Sound) {
+    if !checked(&l.files, &runs, &pages, &listed, Checks::Sound) {
         return refuse(Rule::RunFooter);
     }
     let commit = u64_at(root, 88).unwrap();
@@ -936,7 +1036,7 @@ mod part_checks {
     fn refused(checks: Checks) -> Vec<&'static str> {
         cases()
             .into_iter()
-            .filter(|(_, files, runs)| !checked(files, runs, &pages(), checks))
+            .filter(|(_, files, runs)| !checked(files, runs, &pages(), &[], checks))
             .map(|(name, ..)| name)
             .collect()
     }

@@ -176,6 +176,7 @@ impl Volume {
             });
         }
         (v.root, v.layout, v.roots, v.heads) = (root, slots.layout, slots.roots, slots.heads);
+        v.layout = list_past_slot(&mut v.names, &v.dir, v.layout)?;
         v.anchor = Some(slots.anchor);
         // The anchor's first head is the older head under it: a later one never overwrites it.
         let anchor = slots.roots[slots.anchor].map(|r| r.generation);
@@ -645,7 +646,7 @@ impl Volume {
         let mut manifest = self.manifests[slot as usize & 1].clone();
         change_header(&mut manifest, 1, 2).map_err(data_error)?;
         let (_, runs, logs, _) = manifest_files(&manifest).map_err(data_error)?;
-        if !runs.is_empty() || logs[1] == 0 || layout.files.len() > SLOT_FILES {
+        if !runs.is_empty() || logs[1] == 0 || !exact_store_web::native::fits(layout) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         for f in &layout.files {
@@ -985,4 +986,28 @@ fn first_one(b: &[u8]) -> Vec<u8> {
         Some(one)
     });
     view.unwrap_or_else(|| b.to_vec())
+}
+
+/// The layout with the run files its root lists past the slot, read from their pages.
+fn list_past_slot(names: &mut Names, dir: &Path, mut l: Layout) -> Result<Layout, Refusal> {
+    let Some(root) = l.list.root else {
+        return Ok(l);
+    };
+    let mut read = |at: exact_store_web::native::parts::table::Ref| {
+        let path = dir.join(format!("r{}", at.file));
+        names.read(&path).map_err(host_error)?;
+        let mut page = vec![0; exact_store_web::native::runs::list::PAGE];
+        let file = File::open(&path).map_err(missing)?;
+        file.read_exact_at(&mut page, at.offset).map_err(missing)?;
+        Ok(page)
+    };
+    let trust = exact_store_web::native::runs::list::Trust::default();
+    l.list =
+        exact_store_web::native::runs::list::read(root, l.list.count, l.store, trust, &mut read)?;
+    l.files.extend(l.list.files());
+    l.files.sort_unstable_by_key(|f| f.number);
+    if l.files.windows(2).any(|w| w[0].number == w[1].number) {
+        return Err(damage("the run-file list names a file twice"));
+    }
+    Ok(l)
 }

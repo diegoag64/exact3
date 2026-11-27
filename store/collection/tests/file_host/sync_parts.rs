@@ -295,6 +295,18 @@ fn run_bytes(dir: &Path) -> u64 {
 /// fixed; each batch's maintenance run out. Answers the reading, and whether it holds rest,
 /// the slice's bound and `bound` bytes written a byte the batches wrote.
 fn aged(rows: usize, batches: usize, seed: Seed, bound: f64) -> Result<String, String> {
+    aged_past(0, rows, batches, seed, bound)
+}
+
+/// An aged store whose run-file list passes to list pages past `slot` files (zero for the
+/// slot's 138), and whose open files, spares and newest files the slot lists.
+fn aged_past(
+    slot: usize,
+    rows: usize,
+    batches: usize,
+    seed: Seed,
+    bound: f64,
+) -> Result<String, String> {
     use exact_store_api::{Batch, Bound, Durability, Operation, Range, Store};
     let dir = tempfile::tempdir().unwrap();
     let case = Case {
@@ -306,7 +318,8 @@ fn aged(rows: usize, batches: usize, seed: Seed, bound: f64) -> Result<String, S
     let (run, _, _) = parts_in(case, seed, dir.path(), COUNTED);
     let directory = NativeDirectory::new(1, Default::default())
         .with_families(families())
-        .with_seed(seed);
+        .with_seed(seed)
+        .with_slot(slot);
     let mut h = directory.open(dir.path(), 3).unwrap();
     let prefix = [b'C', 1, 0, 0, 0, 7, 1];
     let end = [b'C', 1, 0, 0, 0, 7, 2];
@@ -376,12 +389,14 @@ fn aged(rows: usize, batches: usize, seed: Seed, bound: f64) -> Result<String, S
     let at_rest = size(dir.path());
     let ratio = written as f64 / body as f64;
     let reading = format!(
-        "aged {rows} rows and {batches} batches: {ratio:.2} bytes written a byte the batches wrote, rest {:.3} of live (run files {} B over {} B referenced), at most {worst:.3} of live at every 128th batch, {parts} parts in {} runs, the largest publication {} B; cleaning wrote {} B in {} publications and emptied {} files; written by kind {:?}, by stream {:?}, dead by stream {:?}; {:?}",
+        "aged {rows} rows and {batches} batches: {ratio:.2} bytes written a byte the batches wrote, rest {:.3} of live (run files {} B over {} B referenced), at most {worst:.3} of live at every 128th batch, {parts} parts in {} runs, the largest publication {} B; {:?} run files, past the slot and list bytes written {:?}; cleaning wrote {} B in {} publications and emptied {} files; written by kind {:?}, by stream {:?}, dead by stream {:?}; {:?}",
         at_rest as f64 / live as f64,
         run_bytes(dir.path()),
         counts.files[1],
         tables.len(),
         counts.largest,
+        counts.run_files,
+        counts.list,
         counts.cleaned,
         counts.cleanings,
         counts.emptied,
@@ -390,6 +405,11 @@ fn aged(rows: usize, batches: usize, seed: Seed, bound: f64) -> Result<String, S
         counts.dead,
         started.elapsed(),
     );
+    if slot != 0 && (counts.list[2] == 0 || counts.run_files[0] <= slot as u64) {
+        return Err(format!(
+            "{reading}: the run-file list did not pass the slot"
+        ));
+    }
     rest(dir.path(), &counts).map_err(|e| format!("{reading}: {e}"))?;
     if counts.largest > SLICE {
         return Err(format!("{reading}: a publication wrote more than 4 MiB"));
@@ -410,6 +430,21 @@ fn an_aged_store_at_64_000_rows_rests_within_its_bound() {
 #[ignore = "an aged store of 512,000 rows, hourly"]
 fn an_aged_store_at_512_000_rows_rests_within_its_bound() {
     println!("{}", aged(512_000, 1_024, Seed::None, 25.0).unwrap());
+}
+
+#[test]
+#[ignore = "an aged store of 512,000 rows, hourly"]
+fn an_aged_store_at_512_000_rows_past_a_slot_of_eight_files_rests_within_its_bound() {
+    let reading = aged_past(8, 512_000, 1_024, Seed::None, 25.0).unwrap();
+    println!("{reading}");
+}
+
+#[test]
+#[ignore = "an aged store of 512,000 rows, hourly"]
+fn seeded_store_past_a_slot_of_eight_files_without_cleaning_is_refused_at_rest() {
+    let refusal = aged_past(8, 512_000, 1_024, Seed::NoCleaning, 25.0).unwrap_err();
+    assert!(refusal.contains("at rest over"), "{refusal}");
+    println!("{refusal}");
 }
 
 #[test]
