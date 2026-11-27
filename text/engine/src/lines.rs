@@ -95,6 +95,16 @@ pub(crate) fn height(m: FontMetrics, s: &TextStyle) -> f64 {
     )
 }
 impl Prepared {
+    /// The resolved base direction of the paragraph `line` begins in. Under
+    /// `unicode-bidi: plaintext` it is the direction of the paragraph's first
+    /// strong character; otherwise it is the container's.
+    pub fn line_direction(&self, line: &Line) -> Direction {
+        match self.bases.get(self.flow.index(line.bytes.start)) {
+            Some(1) => Direction::Rtl,
+            Some(_) => Direction::Ltr,
+            None => self.settings.direction,
+        }
+    }
     pub fn new(
         items: &Items,
         styles: &[TextStyle],
@@ -638,6 +648,41 @@ impl Render {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_reports_its_paragraph_base_direction() {
+        let mut shaper = DeterministicShaper { em: 1. };
+        let mut directions = |text: &str, bidi: UnicodeBidi, direction: Direction| {
+            let style = TextStyle {
+                unicode_bidi: bidi,
+                white_space: WhiteSpace::PreLine,
+                ..TextStyle::default()
+            };
+            let p = Prepared::new(
+                &Items::plain(text),
+                &[style],
+                Settings {
+                    width: LayoutUnit::from_raw(64 * 64),
+                    direction,
+                    ..Settings::default()
+                },
+                &mut shaper,
+            );
+            let lines = p.layout(&mut shaper, None);
+            lines
+                .iter()
+                .map(|line| p.line_direction(line))
+                .collect::<Vec<_>>()
+        };
+        use Direction::{Ltr, Rtl};
+        let plaintext = UnicodeBidi::Plaintext;
+        assert_eq!(directions("\u{200f}xx", plaintext, Ltr), [Rtl]);
+        assert_eq!(directions("xx", plaintext, Rtl), [Ltr]);
+        assert_eq!(directions("\u{200f}xx", UnicodeBidi::Isolate, Ltr), [Ltr]);
+        assert_eq!(directions("xx", UnicodeBidi::Isolate, Rtl), [Rtl]);
+        // Each paragraph resolves its own base.
+        assert_eq!(directions("xx\n\u{5d0}x", plaintext, Ltr), [Ltr, Rtl]);
+    }
 
     fn check_paint_law(
         law: std::ops::RangeInclusive<usize>,

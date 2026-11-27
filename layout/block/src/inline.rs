@@ -38,6 +38,10 @@ pub(crate) struct Paragraph {
     indexed: usize,
     emit: Option<crate::line_output::LineOutput>,
     balanced: Option<std::vec::IntoIter<Line>>,
+    /// By text style index: the inline boxes with block-axis padding or
+    /// border that enclose its text, each as the text style that gives its
+    /// content area and the padding plus border above and below it.
+    box_edges: HashMap<usize, Vec<(usize, [U; 2])>>,
 }
 pub(crate) enum InlineStep {
     Work(FrameStep),
@@ -75,6 +79,7 @@ impl Paragraph {
             bands: bands::Bands::default(),
             indexed: 0,
             emit: None,
+            box_edges: HashMap::new(),
             balanced: None,
         };
         if let Some(node) = text {
@@ -297,6 +302,26 @@ impl Paragraph {
                 text = self.styles.len();
                 self.styles.push(baseline(&self.styles[style]));
             }
+            // An inline box's border box extends its content area by its
+            // block-axis padding and border (CSS Inline 3 §5, CSS Overflow 3
+            // §2.2).
+            // An enclosing box's edges extend the content inside it too.
+            let mut chain = self
+                .stack
+                .iter()
+                .rev()
+                .find_map(|span| span.style)
+                .and_then(|outer| self.box_edges.get(&outer))
+                .cloned()
+                .unwrap_or_default();
+            let edges = [p.top + s.border.top, p.bottom + s.border.bottom];
+            if edges != [Z; 2] {
+                chain.push((text, edges));
+            }
+            if !chain.is_empty() {
+                self.box_edges.insert(style, chain.clone());
+                self.box_edges.insert(text, chain);
+            }
             self.text_cursor = Some((n, 0, text));
             self.stack.push(Span {
                 node: n,
@@ -338,7 +363,14 @@ impl Paragraph {
         budget: &mut Budget,
     ) -> InlineStep {
         if let Some(output) = &mut self.emit {
-            match output.step(f, ctx, &self.fragments) {
+            match output.step(
+                f,
+                ctx,
+                &self.fragments,
+                self.prepared.as_ref().unwrap(),
+                &self.box_edges,
+                &mut self.shaper,
+            ) {
                 Ok(true) => self.emit = None,
                 Ok(false) => (),
                 Err(error) => return InlineStep::Work(error.into()),
@@ -460,8 +492,27 @@ impl Paragraph {
                         {
                             budget.layout_work.line_boxes += 1;
                         }
+                        // An overfull line stays aligned to the start edge of
+                        // its paragraph's resolved base, whatever `text-align`
+                        // says (CSS Text 3 §6.1). A right-to-left start is the
+                        // right end of the line's own offer.
+                        let inline_shift = if p.line_direction(&line) == Direction::Rtl {
+                            let offer = if f.rects.is_empty() {
+                                p.settings.width
+                            } else {
+                                bands(line.block, line.block + line.height)
+                                    .first()
+                                    .map_or(p.settings.width, |&(_, right)| right)
+                            };
+                            (offer - line.origin - line.used).min(Z)
+                        } else {
+                            Z
+                        };
                         self.emit = Some(crate::line_output::LineOutput::new(
-                            f, line, self.start, ctx,
+                            f,
+                            line,
+                            self.start,
+                            inline_shift,
                         ));
                     }
                 }

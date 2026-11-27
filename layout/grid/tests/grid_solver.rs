@@ -309,7 +309,7 @@ fn positioned_grid_uses_its_padding_box_and_rtl_static_rectangle() {
     let (id, _, _) = run(&mut job, root, 16);
     let positions = geometry(&job, id);
     assert_eq!(positions.len(), 3);
-    assert_eq!(positions[0].0, point(80, 5));
+    assert_eq!(positions[0].0, point(88, 0));
     assert_eq!(
         positions[1].0,
         LayoutPoint {
@@ -317,7 +317,7 @@ fn positioned_grid_uses_its_padding_box_and_rtl_static_rectangle() {
             y: LayoutUnit::from_raw(1760)
         }
     );
-    assert_eq!(positions[2].0, point(44, 5));
+    assert_eq!(positions[2].0, point(44, 0));
     assert!(job.arena().get(id).out_of_flow.is_empty());
 }
 
@@ -1369,4 +1369,61 @@ fn absolute_grid_lines_define_the_inset_and_percentage_basis() {
             3
         ]
     );
+}
+
+#[test]
+fn grid_alignment_quantizes_the_shared_gap_before_repeating_it() {
+    let cases: &[(AlignContent, &[i32])] = &[
+        (AlignContent::SpaceAround, &[5, 15, 25, 35, 45, 55]),
+        (AlignContent::SpaceBetween, &[0, 12, 24, 36, 48, 60]),
+        (AlignContent::SpaceEvenly, &[9, 18, 27, 36, 45, 54]),
+    ];
+    for &(align_content, expected) in cases {
+        let style = BoxStyle {
+            align_content,
+            size: [LengthValue::Px(20.), LengthValue::Px(1.)],
+            ..source(vec![length(20.)], vec![length(0.); expected.len()])
+        };
+        let (mut tree, root, children) = fixture(style, expected.len());
+        for child in children {
+            tree.set_style(
+                child,
+                BoxStyle {
+                    size: [LengthValue::Px(4.), LengthValue::Px(0.)],
+                    ..Default::default()
+                },
+            );
+        }
+        let mut job = LayoutJob::new(1, 1, tree, registry());
+        let (id, _, _) = run(&mut job, root, 1);
+        let offsets = geometry(&job, id)
+            .iter()
+            .map(|(position, _)| position.y.raw())
+            .collect::<Vec<_>>();
+        assert_eq!(offsets, expected, "{align_content:?}");
+    }
+}
+
+#[test]
+fn grid_center_truncates_an_odd_negative_half_to_the_layout_unit() {
+    let style = BoxStyle {
+        align_content: AlignContent::Center,
+        size: [LengthValue::Px(1.); 2],
+        ..source(vec![length(1.)], vec![length(65. / 64.)])
+    };
+    let (mut tree, root, children) = fixture(style, 1);
+    tree.set_style(
+        children[0],
+        BoxStyle {
+            size: [LengthValue::Px(65. / 64.), LengthValue::Px(0.)],
+            grid_item: GridItemStyle {
+                justify_self: GridAlignment::Standard(AlignSelf::Center),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let (id, _, _) = run(&mut job, root, 1);
+    assert_eq!(geometry(&job, id)[0].0, LayoutPoint::default());
 }

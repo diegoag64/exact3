@@ -92,7 +92,8 @@ impl Item {
             && cross_sides.iter().all(|&i| !auto[i]);
         let inner_base = |v: U| match s.box_sizing {
             BoxSizing::ContentBox => (v - s.gutter_extent(axis)).max(ZERO),
-            BoxSizing::BorderBox => v.max(ZERO) - metrics.edges[axis],
+            // CSS Box Sizing 3 §3.1: the content box is floored at zero.
+            BoxSizing::BorderBox => (v.max(ZERO) - metrics.edges[axis]).max(ZERO),
         };
         let explicit = resolve_length(s.flex_basis, basis[c.main], calc)?.map(inner_base);
         let specified = resolve_length(s.size[axis], basis[c.main], calc)?.map(inner_base);
@@ -116,7 +117,7 @@ impl Item {
         let base = base.or_else(|| {
             transfer_cross
                 .and_then(|v| metrics.ratio(s, axis, v))
-                .map(|v| v - metrics.edges[axis])
+                .map(|v| (v - metrics.edges[axis]).max(ZERO))
         });
         Ok(Self {
             node,

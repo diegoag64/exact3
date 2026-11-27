@@ -101,6 +101,7 @@ pub(crate) struct Placement {
     pub first: [i64; 2],
     pub end: [i64; 2],
     pub coverage: [Option<BTreeMap<i64, i64>>; 2],
+    children: BoxChildren,
     phase: Phase,
     ordered: BTreeMap<(i32, usize), Item>,
     queue: [Vec<usize>; 3],
@@ -119,6 +120,7 @@ impl Placement {
     pub fn new(
         explicit: [usize; 2],
         flow: GridAutoFlow,
+        node: NodeKey,
         children: usize,
     ) -> Result<Self, LayoutRefusal> {
         if explicit.into_iter().any(|count| count > MAX_GRID_TRACKS) {
@@ -132,6 +134,7 @@ impl Placement {
             first: [0; 2],
             end: explicit.map(|n| n as i64),
             coverage: Default::default(),
+            children: BoxChildren::new(node),
             phase: Phase::Gather(0),
             ordered: BTreeMap::new(),
             queue: Default::default(),
@@ -170,15 +173,16 @@ impl Placement {
         let major = 1 - minor;
         match self.phase {
             Phase::Gather(i) => {
-                let Some(&node) = ctx.tree.children(ctx.node).get(i) else {
-                    self.phase = Phase::Sort;
-                    return Ok(false);
+                let node = match self.children.step(ctx.tree) {
+                    Some(Some(node)) => node,
+                    Some(None) => return Ok(false),
+                    None => {
+                        self.phase = Phase::Sort;
+                        return Ok(false);
+                    }
                 };
                 self.phase = Phase::Gather(i + 1);
                 let style = ctx.tree.style(node);
-                if style.display == Display::None {
-                    return Ok(false);
-                }
                 if matches!(style.position, Position::Absolute | Position::Fixed) {
                     self.out_of_flow.push(node);
                     return Ok(false);
@@ -395,7 +399,8 @@ mod tests {
 
     #[test]
     fn an_occupied_probe_batch_stops_after_64_cells() {
-        let mut grid = Placement::new([2_000, 1], GridAutoFlow::default(), 1).unwrap();
+        let mut grid =
+            Placement::new([2_000, 1], GridAutoFlow::default(), NodeKey::default(), 1).unwrap();
         for column in 0..2_000 {
             let (key, bit) = occupancy_location([column, 0]);
             *grid.occupied.entry(key).or_default() |= bit;

@@ -6,6 +6,8 @@ mod flow;
 mod geometry;
 mod inline;
 mod line_output;
+#[cfg(all(test, debug_assertions))]
+mod overflow_seed;
 mod position;
 pub mod positioned;
 mod shaper;
@@ -121,6 +123,8 @@ pub struct BlockFrame {
     alignment: content_alignment::Alignment,
     overflow: LayoutRect,
     scroll_content: Option<ScrollContent>,
+    #[cfg(debug_assertions)]
+    unused_overflow_folds: u32,
     measured: bool,
     /// Records translated by content alignment, counted where each moves.
     #[cfg(debug_assertions)]
@@ -188,6 +192,8 @@ impl BlockFrame {
             alignment: content_alignment::Alignment::default(),
             overflow: LayoutRect::default(),
             scroll_content: None,
+            #[cfg(debug_assertions)]
+            unused_overflow_folds: 0,
             measured: true,
             #[cfg(debug_assertions)]
             aligned_records: 0,
@@ -221,11 +227,14 @@ impl BlockFrame {
         ctx.arena.retain(id);
         self.refs.push(id);
     }
-    fn child_space(&self, ctx: &StepContext<'_>, n: NodeKey) -> ConstraintSpace {
-        let basis = [
+    fn child_percent_basis(&self) -> [Option<U>; 2] {
+        [
             self.metrics.inner(0),
             self.metrics.inner(1).filter(|_| self.metrics.definite[1]),
-        ];
+        ]
+    }
+    fn child_space(&self, ctx: &StepContext<'_>, n: NodeKey) -> ConstraintSpace {
+        let basis = self.child_percent_basis();
         ConstraintSpace {
             available: [
                 basis[0].map_or(self.space.available[0], Available::Definite),
@@ -304,14 +313,11 @@ impl BlockFrame {
                 scroll.include_in_flow(r, offset, port, axes);
             }
         }
-        let x = self.overflow.x.min(offset.x + r.x);
-        let y = self.overflow.y.min(offset.y + r.y);
-        self.overflow = LayoutRect {
-            x,
-            y,
-            width: (self.overflow.x + self.overflow.width).max(offset.x + r.x + r.width) - x,
-            height: (self.overflow.y + self.overflow.height).max(offset.y + r.y + r.height) - y,
-        };
+        // One accumulator a contribution: a scroll container publishes its
+        // scroll bounds, any other box its overflow rectangle.
+        if self.scroll_content.is_none() && has_scrollable_area(r) {
+            self.include_overflow(r, offset);
+        }
         if !f.out_of_flow.is_empty() {
             self.bubbles.push_back(Bubble {
                 fragment: f,
@@ -319,6 +325,25 @@ impl BlockFrame {
                 index: 0,
             });
         }
+    }
+    fn include_overflow(&mut self, r: LayoutRect, offset: LayoutPoint) {
+        // A scroll container discards this rectangle; a fold into it is
+        // counted with the scroll work, so the work law sees it.
+        #[cfg(debug_assertions)]
+        if self.scroll_content.is_some() {
+            self.unused_overflow_folds += 1;
+        }
+        let left = offset.x + r.x;
+        let top = offset.y + r.y;
+        let before = self.overflow;
+        let x = before.x.min(left);
+        let y = before.y.min(top);
+        self.overflow = LayoutRect {
+            x,
+            y,
+            width: (before.x + before.width).max(left + r.width) - x,
+            height: (before.y + before.height).max(top + r.height) - y,
+        };
     }
     fn baseline(&mut self, first: Option<U>, last: Option<U>, y: U) {
         if self.baselines.first.is_none() {
@@ -354,7 +379,9 @@ impl BlockFrame {
         if self.adjoins {
             self.pending = self.leading;
         }
-        self.own_text = !ctx.tree.text(ctx.node).is_empty();
+        // White space alone that collapses starts no anonymous block: at a
+        // paragraph's start it is removed (CSS Text 3 §4.1.1).
+        self.own_text = rendered_text(ctx.tree, ctx.node);
         self.scroll_content = s.is_scroll_container().then(ScrollContent::default);
         self.alignment = content_alignment::Alignment::new(s);
         let leaf = ctx.tree.children(ctx.node).is_empty();
@@ -429,7 +456,7 @@ impl BlockFrame {
             Some(n) if ctx.tree.style(n).display == Display::Contents => {
                 self.bump();
                 self.walk.push((n, 0));
-                if ctx.tree.text(n).is_empty() {
+                if !rendered_text(ctx.tree, n) {
                     FlowChild::Advanced
                 } else {
                     FlowChild::Text(n)
@@ -546,12 +573,26 @@ impl BlockFrame {
         } else {
             self.exclusion_id(ctx)
         };
-        self.overflow.width = self
-            .overflow
-            .width
-            .max(size.width - self.overflow.x)
-            .max(self.width + self.metrics.start.x - self.overflow.x);
-        self.overflow.height = self.overflow.height.max(size.height - self.overflow.y);
+        let style = ctx.tree.style(ctx.node);
+        let scroll = self.scroll_content.and_then(|content| {
+            content.finish(
+                style,
+                size,
+                style.writing.reversed_physical_axes(),
+                [false; 2],
+            )
+        });
+        if scroll.is_none() {
+            self.include_overflow(
+                LayoutRect {
+                    width: size.width,
+                    height: size.height,
+                    ..Default::default()
+                },
+                LayoutPoint::default(),
+            );
+        }
+        let overflow = scroll.map_or(self.overflow, |scroll| scroll.border_overflow(size));
         let id = ctx.arena.insert(Fragment {
             node: ctx.node,
             key: ctx.key.unwrap(),
@@ -559,20 +600,12 @@ impl BlockFrame {
             lines,
             children: std::mem::take(&mut self.children).into(),
             padding: self.metrics.padding,
-            border: Some(ctx.tree.style(ctx.node))
+            border: Some(style)
                 .filter(|s| s.display != Display::None)
                 .map_or_else(LayoutSides::default, |s| s.border),
             baselines: self.baselines,
-            overflow: self.overflow,
-            scroll: self.scroll_content.and_then(|scroll| {
-                let style = ctx.tree.style(ctx.node);
-                scroll.finish(
-                    style,
-                    size,
-                    style.writing.reversed_physical_axes(),
-                    [false; 2],
-                )
-            }),
+            overflow,
+            scroll,
             bfc_block_offset: Some(self.space.bfc_offset.map_or(self.resolved_leading, |p| p.y)),
             self_collapsing: collapsing,
             end_margin_strut: end,
@@ -743,6 +776,7 @@ impl SolverFrame for BlockFrame {
         {
             budget.layout_work.scroll_rectangles +=
                 self.scroll_content.map_or(0, ScrollContent::visits) - scroll_before;
+            budget.layout_work.scroll_rectangles += std::mem::take(&mut self.unused_overflow_folds);
             budget.layout_work.aligned_block_records += self.aligned_records - aligned_before;
             budget.layout_work.exclusion_visits += self.exclusion_visits - self.exclusion_reported;
             self.exclusion_reported = self.exclusion_visits;

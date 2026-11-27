@@ -13,6 +13,7 @@ pub(crate) struct BatchShaper {
     paragraphs: HashSet<Rc<str>>,
     pub services: Option<Box<dyn Shaper>>,
     em: HashMap<FontId, f32>,
+    metrics: HashMap<FontId, FontMetrics>,
     revision: u64,
 }
 impl BatchShaper {
@@ -81,13 +82,19 @@ impl Shaper for BatchShaper {
         .shape(r)
     }
     fn metrics(&mut self, font: FontId) -> FontMetrics {
-        if let Some(host) = &mut self.services {
-            return host.metrics(font);
+        if let Some(&metrics) = self.metrics.get(&font) {
+            return metrics;
         }
-        DeterministicShaper {
-            em: self.em.get(&font).copied().unwrap_or(16.),
-        }
-        .metrics(font)
+        let metrics = if let Some(host) = &mut self.services {
+            host.metrics(font)
+        } else {
+            DeterministicShaper {
+                em: self.em.get(&font).copied().unwrap_or(16.),
+            }
+            .metrics(font)
+        };
+        self.metrics.insert(font, metrics);
+        metrics
     }
     fn fallback(
         &mut self,

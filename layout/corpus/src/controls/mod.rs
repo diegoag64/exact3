@@ -1,0 +1,197 @@
+//! Controls outside the generator's range: small parametric families, one a
+//! solver rule, whose parameters go past what the generator emits. They are
+//! development only: they are not part of either seed set, and the corpus
+//! ledgers do not count them. Each control is written by the shared
+//! declaration table (`Property::declaration` for the browser and
+//! `Property::apply` for the engine) plus the few declarations the table has
+//! no row for, which `Extra` writes to both sides. Inline spans and runs of
+//! text after an element are not principal boxes: the browser measures only
+//! the boxes marked `data-box`, and the engine's frames are read for the same
+//! boxes.
+mod client;
+mod families;
+mod read;
+#[cfg(test)]
+mod tests;
+
+use crate::property::Property;
+use exact_layout::{BoxStyle, FloatSide, LayoutUnit, TextStyle, UnicodeBidi};
+use std::fmt::Write;
+
+/// A declaration the shared table has no row for, written to both sides.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Extra {
+    UnicodeBidiPlaintext,
+    /// `line-height` in sixty-fourths of a pixel.
+    LineHeightUnits(i32),
+    Float(FloatSide),
+}
+
+impl Extra {
+    fn css(self) -> (&'static str, String) {
+        match self {
+            Self::UnicodeBidiPlaintext => ("unicode-bidi", "plaintext".into()),
+            Self::LineHeightUnits(units) => {
+                ("line-height", format!("{}px", f64::from(units) / 64.))
+            }
+            Self::Float(side) => (
+                "float",
+                match side {
+                    FloatSide::Left => "left",
+                    FloatSide::Right => "right",
+                    _ => "none",
+                }
+                .into(),
+            ),
+        }
+    }
+
+    fn apply(self, style: &mut BoxStyle, text: &mut TextStyle) {
+        match self {
+            Self::UnicodeBidiPlaintext => text.unicode_bidi = UnicodeBidi::Plaintext,
+            Self::LineHeightUnits(units) => text.line_height = Some(LayoutUnit::from_raw(units)),
+            Self::Float(side) => style.float = side,
+        }
+    }
+}
+
+/// One child of a control box: a run of text or an element.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    Text(String),
+    Box(C),
+}
+
+/// A control box: a measured `div`, or an inline `span` that is not.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct C {
+    pub span: bool,
+    pub properties: Vec<Property>,
+    pub extra: Vec<Extra>,
+    pub parts: Vec<Part>,
+}
+
+impl C {
+    pub fn div() -> Self {
+        Self::default()
+    }
+
+    pub fn span() -> Self {
+        Self {
+            span: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn p(mut self, property: Property) -> Self {
+        self.properties.push(property);
+        self
+    }
+
+    pub fn x(mut self, extra: Extra) -> Self {
+        self.extra.push(extra);
+        self
+    }
+
+    pub fn text(mut self, text: &str) -> Self {
+        self.parts.push(Part::Text(text.into()));
+        self
+    }
+
+    pub fn child(mut self, child: C) -> Self {
+        self.parts.push(Part::Box(child));
+        self
+    }
+
+    pub fn children(mut self, children: impl IntoIterator<Item = C>) -> Self {
+        self.parts.extend(children.into_iter().map(Part::Box));
+        self
+    }
+
+    /// The measured boxes in preorder.
+    pub fn count(&self) -> usize {
+        usize::from(!self.span)
+            + self
+                .parts
+                .iter()
+                .map(|part| match part {
+                    Part::Box(c) => c.count(),
+                    Part::Text(_) => 0,
+                })
+                .sum::<usize>()
+    }
+
+    fn write(&self, html: &mut String, index: &mut usize) {
+        let tag = if self.span { "span" } else { "div" };
+        write!(html, "<{tag}").unwrap();
+        if !self.span {
+            write!(html, " data-box=\"{index}\"").unwrap();
+            *index += 1;
+        }
+        let declarations: Vec<_> = self
+            .properties
+            .iter()
+            .map(Property::declaration)
+            .chain(self.extra.iter().map(|e| e.css()))
+            .collect();
+        if !declarations.is_empty() {
+            html.push_str(" style=\"");
+            for (i, (name, value)) in declarations.iter().enumerate() {
+                if i != 0 {
+                    html.push(';');
+                }
+                write!(html, "{name}:{value}").unwrap();
+            }
+            html.push('"');
+        }
+        html.push('>');
+        for part in &self.parts {
+            match part {
+                Part::Text(text) => {
+                    for ch in text.chars() {
+                        match ch {
+                            '&' => html.push_str("&amp;"),
+                            '<' => html.push_str("&lt;"),
+                            '>' => html.push_str("&gt;"),
+                            '\u{200f}' => html.push_str("&#x200f;"),
+                            '\t' => html.push_str("&#9;"),
+                            _ => html.push(ch),
+                        }
+                    }
+                }
+                Part::Box(child) => child.write(html, index),
+            }
+        }
+        write!(html, "</{tag}>").unwrap();
+    }
+
+    /// The page the browser measures: the corpus's viewport shell around the
+    /// control.
+    pub fn browser_html(&self) -> String {
+        let mut html = String::from("<div style=\"");
+        for (i, property) in crate::document::viewport().properties.iter().enumerate() {
+            let (name, value) = property.declaration();
+            if i != 0 {
+                html.push(';');
+            }
+            write!(html, "{name}:{value}").unwrap();
+        }
+        html.push_str("\">");
+        self.write(&mut html, &mut 0);
+        html.push_str("</div>");
+        html
+    }
+}
+
+/// One control: its family, a name that states its parameters, the document,
+/// and whether the engine lays the control's root out as the job's root
+/// instead of inside the viewport shell.
+#[derive(Clone, Debug)]
+pub struct Control {
+    pub family: &'static str,
+    pub name: String,
+    pub root: C,
+    pub job_root: bool,
+}
+
+pub use families::all;

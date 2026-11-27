@@ -1,6 +1,6 @@
 use crate::alignment::*;
 use crate::distribution::{Resolution, Target};
-use crate::fast_path::{in_flow, Admission, Bases, Children, Stack};
+use crate::fast_path::{in_flow, Admission, Bases, Stack};
 use crate::geometry::*;
 use crate::item::*;
 use exact_layout::*;
@@ -56,7 +56,7 @@ pub(crate) struct Layout {
     c: Container,
     space: ConstraintSpace,
     phase: Phase,
-    children: Children,
+    children: BoxChildren,
     in_source_order: VecDeque<NodeKey>,
     ordered: BTreeMap<(i32, usize), NodeKey>,
     positioned: Vec<NodeKey>,
@@ -126,7 +126,7 @@ impl Layout {
             } else {
                 Phase::Collect
             },
-            children: Children::new(node),
+            children: BoxChildren::new(node),
             in_source_order: VecDeque::new(),
             ordered: BTreeMap::new(),
             positioned: vec![],
@@ -300,7 +300,7 @@ impl Layout {
         if s.flex_wrap == FlexWrap::Nowrap {
             l.cross = self.cross;
         } else if stretch {
-            let share = |i: usize| (i as i128 * i128::from(free) / n as i128) as i64;
+            let share = |i| share_prefix(free, i, n, c.flex_reverse[b]);
             l.cross = l.cross + unit(share(self.line + 1) - share(self.line));
         } else {
             self.line_offset +=
@@ -328,7 +328,7 @@ impl Layout {
         let distribute_auto = l.auto_margins > 0 && free > 0;
         let offset =
             if distribute_auto {
-                (i128::from(free) * self.auto_index as i128 / l.auto_margins as i128) as i64
+                share_prefix(free, self.auto_index, l.auto_margins, c.flex_reverse[a])
             } else {
                 Packing::justify(ctx.tree.style(ctx.node).justify_content, c.flex_reverse[a])
                     .before(self.i - l.start, l.end - l.start, free)
@@ -360,7 +360,10 @@ impl Layout {
         if style.position == Position::Relative {
             match relative_offset(
                 style.inset,
-                self.inner().map(Some),
+                [
+                    Some(self.inner()[0]),
+                    c.definite[1].then_some(self.inner()[1]),
+                ],
                 c.writing,
                 ctx.tree.calc_table(),
             ) {
@@ -405,7 +408,8 @@ impl Layout {
         }
         self.proved &= f.proof != HeightProof::Unproved;
         let parent = ctx.tree.style(ctx.node);
-        if parent.is_scroll_container() {
+        let scrolling = parent.is_scroll_container();
+        if scrolling {
             let port = parent.scrollport(self.border_size());
             let axes = self.scroll_axes(parent);
             self.bounds
@@ -413,13 +417,19 @@ impl Layout {
         } else {
             self.bounds.include(f.overflow_for_parent(style), offset);
         }
-        self.bounds.include_flow(
-            flow_offset,
-            f.size,
-            outer(item.margin),
-            c.metrics.padding,
-            c.physical_reverse(),
-        );
+        // Only a scroll container's area holds the in-flow rectangle with
+        // its margins and end padding (CSS Overflow 3 §2.2). Any other flex
+        // container projects what its items show: a relatively shifted item
+        // where it is drawn.
+        if scrolling {
+            self.bounds.include_flow(
+                flow_offset,
+                f.size,
+                outer(item.margin),
+                c.metrics.padding,
+                c.physical_reverse(),
+            );
+        }
         self.descendants = 0;
         self.phase = Phase::Descendants;
         FrameStep::Continue
@@ -536,12 +546,12 @@ impl Layout {
         let mut start = [false; 2];
         start[physical(a, c.writing)] = matches!(
             Packing::justify(parent.justify_content, c.flex_reverse[a]),
-            Packing::Center | Packing::End
+            Packing::Center(_) | Packing::End
         );
         start[physical(b, c.writing)] = parent.flex_wrap != FlexWrap::Nowrap
             && matches!(
                 Packing::lines(parent.align_content, c.flex_reverse[b]),
-                Packing::Center | Packing::End
+                Packing::Center(_) | Packing::End
             );
         [c.physical_reverse(), start]
     }
@@ -988,9 +998,12 @@ impl Layout {
             Phase::Finish => {
                 let inner = self.inner();
                 let size = self.border_size();
-                let overflow = self.bounds.border_overflow(size);
                 let [reverse, start] = self.scroll_axes(parent);
                 let scroll = self.bounds.finish(parent, size, reverse, start);
+                let overflow = scroll.map_or_else(
+                    || self.bounds.border_overflow(size),
+                    |scroll| scroll.border_overflow(size),
+                );
                 let definite = c.definite[1] && (c.ratio_axis != Some(1) || c.definite[0]);
                 let proof = if definite && c.inner[1] == Some(inner[1]) {
                     HeightProof::Definite

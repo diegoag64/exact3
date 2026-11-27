@@ -445,8 +445,12 @@ fn relative_inset_seed_refuses_the_unshifted_geometry() {
 fn refusing_or_cancelling_an_inset_keeps_the_accepted_fragment() {
     let parent = container();
     let initial = item(20.);
-    let (tree, root) = flat(parent.clone(), &[initial.clone()]);
+    let (mut tree, root) = flat(parent.clone(), &[initial.clone()]);
     let child = tree.children(root)[0];
+    let infinite = tree.calc.insert(CalcExpression {
+        fraction: f64::INFINITY,
+        ..Default::default()
+    });
     let mut registry = SolverRegistry::new(|_, _| Err(LayoutRefusal::UnlinkedSolver("block")));
     exact_layout_flex::register_flex(&mut registry);
     let mut job = LayoutJob::new(1, 1, tree, registry);
@@ -504,16 +508,29 @@ fn refusing_or_cancelling_an_inset_keeps_the_accepted_fragment() {
     };
     assert_eq!(cached.root, moved_layout.root);
 
-    let mut invalid = moved;
-    invalid.size[1] = LengthValue::Px(0.);
-    invalid.inset[0] = LengthValue::Percent(f32::INFINITY);
-    job.write(move |tree| tree.set_style(child, invalid));
-    start(&mut job);
-    assert!(matches!(
-        job.step(&mut Budget::new(u32::MAX)),
-        Poll::Refused(LayoutRefusal::InvalidLength(UnitDiagnostic::NanInput))
-    ));
-    assert_eq!(job.accepted_root(), Some(moved_layout.root));
+    // An infinite fraction is refused in either representation, on the
+    // indefinite block axis and the definite inline axis alike, and the
+    // accepted root stays.
+    for (side, value) in [
+        (0, LengthValue::Percent(f32::INFINITY)),
+        (0, LengthValue::Calc(infinite)),
+        (3, LengthValue::Percent(f32::INFINITY)),
+        (3, LengthValue::Calc(infinite)),
+    ] {
+        let mut invalid = moved.clone();
+        invalid.size[1] = LengthValue::Px(0.);
+        invalid.inset[side] = value;
+        job.write(move |tree| tree.set_style(child, invalid));
+        start(&mut job);
+        assert!(
+            matches!(
+                job.step(&mut Budget::new(u32::MAX)),
+                Poll::Refused(LayoutRefusal::InvalidLength(UnitDiagnostic::NanInput))
+            ),
+            "side {side} accepted {value:?}"
+        );
+        assert_eq!(job.accepted_root(), Some(moved_layout.root));
+    }
 }
 
 #[test]
@@ -664,7 +681,10 @@ mod captures;
 mod questions;
 
 #[test]
-fn negative_border_box_base_can_hit_the_zero_content_floor() {
+fn a_border_box_basis_inside_its_padding_has_a_zero_content_base() {
+    // CSS Box Sizing 3 §3.1 floors the content box at zero, so the padded
+    // item's outer base is its 60 px of padding. The pinned browser gives
+    // 80 and 20 (the corpus control "padded pair 30+30px").
     let padded = BoxStyle {
         box_sizing: BoxSizing::BorderBox,
         padding: [
@@ -684,7 +704,7 @@ fn negative_border_box_base_can_hit_the_zero_content_floor() {
         let (tree, root) = flat(container(), &[padded.clone(), other.clone()]);
         let result = run(tree, root, ConstraintSpace::default(), factory, 1).0;
         let boxes = children(&result);
-        assert_eq!([boxes[0].1.width, boxes[1].1.width], [px(60.), px(40.)]);
+        assert_eq!([boxes[0].1.width, boxes[1].1.width], [px(80.), px(20.)]);
     }
 }
 
@@ -853,5 +873,153 @@ fn insets_use_the_vertical_containing_blocks_logical_start_sides() {
             let after = children(&solve(parent, &[child]))[0].0;
             assert_eq!((after.x - before.x, after.y - before.y), (px(dx), px(dy)));
         }
+    }
+}
+
+#[test]
+fn flex_rounds_each_share_of_the_remaining_space() {
+    let cases: &[(i32, &[i32], &[i32])] = &[
+        (64, &[64, 2624], &[2, 62]),
+        (64, &[128, 64], &[43, 21]),
+        (64, &[1, 64], &[1, 63]),
+        (63, &[32, 32], &[32, 31]),
+        (64, &[0, 0, 0], &[21, 22, 21]),
+        (1, &[0, 0], &[0, 1]),
+        (64, &[0; 7], &[9, 10, 9, 9, 9, 9, 9]),
+    ];
+    for direction in [
+        FlexDirection::Row,
+        FlexDirection::RowReverse,
+        FlexDirection::Column,
+        FlexDirection::ColumnReverse,
+    ] {
+        let axis = usize::from(matches!(
+            direction,
+            FlexDirection::Column | FlexDirection::ColumnReverse
+        ));
+        for factory in [flex_factory, exact_layout_flex::general_flex_factory] {
+            for &(capacity, bases, expected) in cases {
+                let mut parent = BoxStyle {
+                    flex_direction: direction,
+                    size: [LengthValue::Px(50.); 2],
+                    ..container()
+                };
+                parent.size[axis] = LengthValue::Px(capacity as f32 / 64.);
+                let items = bases
+                    .iter()
+                    .map(|&base| {
+                        let mut child = BoxStyle {
+                            flex_grow: 1.,
+                            flex_basis: LengthValue::Auto,
+                            size: [LengthValue::Px(6.); 2],
+                            min_size: [LengthValue::Px(0.); 2],
+                            ..item(0.)
+                        };
+                        child.size[axis] = LengthValue::Px(base as f32 / 64.);
+                        child
+                    })
+                    .collect::<Vec<_>>();
+                let (tree, root) = flat(parent, &items);
+                let result = run(tree, root, ConstraintSpace::default(), factory, 1).0;
+                let extents = children(&result)
+                    .iter()
+                    .map(|(_, size)| [size.width.raw(), size.height.raw()][axis])
+                    .collect::<Vec<_>>();
+                assert_eq!(extents, expected, "{direction:?} {capacity} {bases:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn flex_distributes_alignment_remainders_in_logical_order() {
+    let cases = [
+        (
+            JustifyContent::SpaceAround,
+            AlignContent::SpaceAround,
+            [5, 16, 26, 37, 48, 58],
+        ),
+        (
+            JustifyContent::SpaceBetween,
+            AlignContent::SpaceBetween,
+            [0, 13, 26, 38, 51, 64],
+        ),
+        (
+            JustifyContent::SpaceEvenly,
+            AlignContent::SpaceEvenly,
+            [9, 18, 27, 36, 46, 55],
+        ),
+    ];
+    let item = BoxStyle {
+        size: [LengthValue::Px(0.), LengthValue::Px(0.)],
+        ..item(0.)
+    };
+    for (justify, align, expected) in cases {
+        for reverse in [false, true] {
+            let parent = BoxStyle {
+                size: [LengthValue::Px(1.); 2],
+                justify_content: justify,
+                flex_direction: if reverse {
+                    FlexDirection::RowReverse
+                } else {
+                    FlexDirection::Row
+                },
+                ..container()
+            };
+            let expected = if reverse {
+                std::array::from_fn(|i| expected[5 - i])
+            } else {
+                expected
+            };
+            let result = children(&solve(parent, &vec![item.clone(); 6]));
+            assert_eq!(
+                result.iter().map(|(p, _)| p.x.raw()).collect::<Vec<_>>(),
+                expected
+            );
+
+            let parent = BoxStyle {
+                size: [LengthValue::Px(1.); 2],
+                align_content: align,
+                flex_wrap: if reverse {
+                    FlexWrap::WrapReverse
+                } else {
+                    FlexWrap::Wrap
+                },
+                ..container()
+            };
+            let column = BoxStyle {
+                flex_basis: LengthValue::Px(1.),
+                ..item.clone()
+            };
+            let result = children(&solve(parent, &vec![column; 6]));
+            assert_eq!(
+                result.iter().map(|(p, _)| p.y.raw()).collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    for reverse in [false, true] {
+        let parent = BoxStyle {
+            size: [LengthValue::Px(1.); 2],
+            flex_direction: if reverse {
+                FlexDirection::RowReverse
+            } else {
+                FlexDirection::Row
+            },
+            ..container()
+        };
+        let mut item = item.clone();
+        item.margin[3] = LengthValue::Auto;
+        let result = children(&solve(parent, &vec![item; 6]));
+        let expected = if reverse {
+            [64, 53, 43, 32, 21, 11]
+        } else {
+            [11, 21, 32, 43, 53, 64]
+        };
+        assert_eq!(
+            result.iter().map(|(p, _)| p.x.raw()).collect::<Vec<_>>(),
+            expected
+        );
     }
 }

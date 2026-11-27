@@ -509,3 +509,569 @@ fn an_unreachable_in_flow_box_extends_neither_axis() {
         }
     }
 }
+
+#[test]
+fn positioned_zero_area_boxes_only_contribute_their_nonempty_overflow() {
+    for (display, solver) in [
+        (Display::Block, Solver::Block),
+        (Display::Flex, Solver::Flex),
+        (Display::Grid, Solver::Grid),
+    ] {
+        for position in [Position::Absolute, Position::Relative] {
+            for (width, height, has_descendant, bottom) in [
+                (20., 0., false, 30),
+                (0., 8., false, 30),
+                (-10., 8., false, 30),
+                (0., 0., true, 71),
+                (20., 8., false, 68),
+            ] {
+                let mut tree = SimpleTree::default();
+                let root = tree.insert(
+                    None,
+                    BoxStyle {
+                        display,
+                        position: Position::Relative,
+                        overflow: [Overflow::Hidden; 2],
+                        ..sized(50., 30.)
+                    },
+                );
+                let item = tree.insert(
+                    Some(root),
+                    BoxStyle {
+                        position,
+                        inset: [
+                            LengthValue::Px(60.),
+                            LengthValue::Auto,
+                            LengthValue::Auto,
+                            LengthValue::Auto,
+                        ],
+                        ..sized(width, height)
+                    },
+                );
+                if has_descendant {
+                    tree.insert(Some(item), sized(14., 11.));
+                }
+                let mut job = session(tree);
+                job.start(root, space(50), solver).unwrap();
+                let placed = finish(&mut job, 1);
+                let fragment = job.arena().get(placed.root);
+                assert_eq!(
+                    fragment.children.get(0).unwrap().offset.y,
+                    px(60),
+                    "{display:?} {position:?}"
+                );
+                assert_eq!(
+                    fragment.scroll.unwrap().overflow.height,
+                    px(bottom),
+                    "{display:?} {position:?} {width} {height} {has_descendant}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_short_line_scrolls_to_the_font_content_edge() {
+    for (line_height, expected) in [(0, 10), (8, 14), (20, 20), (30, 30)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                overflow: [Overflow::Hidden; 2],
+                ..sized(70., 0.)
+            },
+        );
+        let child = tree.insert(Some(root), block());
+        tree.set_text(child, "X".into());
+        tree.set_text_style(
+            child,
+            TextStyle {
+                font: FontStyle {
+                    size: 20.,
+                    ..Default::default()
+                },
+                line_height: Some(px(line_height)),
+                ..Default::default()
+            },
+        );
+        let mut job = session(tree);
+        let page = run(&mut job, root, 70, 1);
+        let root = job.arena().get(page.root);
+        let child = job.arena().get(root.children.get(0).unwrap().fragment);
+        assert_eq!(child.size.height, px(line_height));
+        assert_eq!(root.scroll.unwrap().overflow.height, px(expected));
+    }
+}
+
+#[test]
+fn relative_percentage_insets_use_the_containing_blocks_definite_height() {
+    for (display, solver, axis, wrap) in [
+        (
+            Display::Block,
+            Solver::Block,
+            FlexDirection::Row,
+            FlexWrap::Nowrap,
+        ),
+        (
+            Display::Grid,
+            Solver::Grid,
+            FlexDirection::Row,
+            FlexWrap::Nowrap,
+        ),
+        (
+            Display::Flex,
+            Solver::Flex,
+            FlexDirection::Row,
+            FlexWrap::Nowrap,
+        ),
+        (
+            Display::Flex,
+            Solver::Flex,
+            FlexDirection::RowReverse,
+            FlexWrap::WrapReverse,
+        ),
+        (
+            Display::Flex,
+            Solver::Flex,
+            FlexDirection::ColumnReverse,
+            FlexWrap::Wrap,
+        ),
+    ] {
+        for height in [LengthValue::Auto, LengthValue::Px(60.)] {
+            let make = |inset| {
+                let mut tree = SimpleTree::default();
+                let root = tree.insert(
+                    None,
+                    BoxStyle {
+                        display,
+                        position: Position::Relative,
+                        size: [LengthValue::Px(80.), height],
+                        flex_direction: axis,
+                        flex_wrap: wrap,
+                        ..block()
+                    },
+                );
+                tree.insert(
+                    Some(root),
+                    BoxStyle {
+                        position: Position::Relative,
+                        inset,
+                        ..sized(40., 20.)
+                    },
+                );
+                let mut job = session(tree);
+                job.start(root, space(80), solver).unwrap();
+                let accepted = finish(&mut job, 1);
+                job.arena()
+                    .get(accepted.root)
+                    .children
+                    .get(0)
+                    .unwrap()
+                    .offset
+            };
+            let auto = [LengthValue::Auto; 4];
+            let base = make(auto);
+            let basis = if height == LengthValue::Auto {
+                if solver == Solver::Grid {
+                    20
+                } else {
+                    0
+                }
+            } else {
+                60
+            };
+            for (side, sign) in [(0, 1), (2, -1)] {
+                let mut inset = auto;
+                inset[side] = LengthValue::Percent(0.25);
+                inset[3] = LengthValue::Percent(0.25);
+                let shifted = make(inset);
+                assert_eq!(shifted.x - base.x, px(20), "{display:?} {axis:?}");
+                assert_eq!(
+                    shifted.y - base.y,
+                    px(sign * basis / 4),
+                    "{display:?} {height:?} {axis:?} {side}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn only_definite_block_sizes_supply_a_percentage_basis() {
+    for (display, solver) in [
+        (Display::Block, Solver::Block),
+        (Display::Flex, Solver::Flex),
+        (Display::Grid, Solver::Grid),
+    ] {
+        for definite in [true, false] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, BoxStyle { display, ..block() });
+            let child = tree.insert(
+                Some(root),
+                BoxStyle {
+                    size: [LengthValue::Px(30.), LengthValue::Percent(0.5)],
+                    ..block()
+                },
+            );
+            tree.insert(Some(child), sized(10., 8.));
+            let mut job = session(tree);
+            let mut constraint = space(90);
+            constraint.fixed[1] = Some((px(80), Definite(definite)));
+            job.start(root, constraint, solver).unwrap();
+            let page = finish(&mut job, 1);
+            let root = job.arena().get(page.root);
+            let size = job.arena().get(root.children.get(0).unwrap().fragment).size;
+            let expected = if definite || solver == Solver::Grid {
+                40
+            } else {
+                8
+            };
+            assert_eq!(size.height, px(expected), "{display:?} {definite}");
+        }
+    }
+}
+
+#[test]
+fn an_inline_box_uses_the_same_relative_percentage_basis_as_a_block() {
+    for definite in [false, true] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        tree.insert(
+            Some(root),
+            BoxStyle {
+                display: Display::InlineBlock,
+                position: Position::Relative,
+                inset: [
+                    LengthValue::Percent(0.25),
+                    LengthValue::Auto,
+                    LengthValue::Px(-2.),
+                    LengthValue::Auto,
+                ],
+                ..sized(15., 20.)
+            },
+        );
+        let mut job = session(tree);
+        let mut offer = space(80);
+        offer.fixed[1] = Some((px(60), Definite(definite)));
+        job.start(root, offer, Solver::Block).unwrap();
+        let accepted = finish(&mut job, 1);
+        let root = job.arena().get(accepted.root);
+        let item = root.children.get(0).unwrap();
+        assert_eq!(item.offset.y, px(if definite { 15 } else { 2 }));
+    }
+}
+
+#[test]
+fn an_overlong_line_starts_at_the_logical_start_edge() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for width in [0, 24] {
+            for overflow in [Overflow::Visible, Overflow::Hidden] {
+                let writing = Writing {
+                    direction,
+                    ..Default::default()
+                };
+                let mut tree = SimpleTree::default();
+                let root = tree.insert(
+                    None,
+                    BoxStyle {
+                        writing,
+                        ..sized(100., 50.)
+                    },
+                );
+                let child = tree.insert(
+                    Some(root),
+                    BoxStyle {
+                        writing,
+                        overflow: [overflow; 2],
+                        ..sized(width as f32, 20.)
+                    },
+                );
+                tree.set_text(child, "XXXX".into());
+                tree.set_text_style(
+                    child,
+                    TextStyle {
+                        text_align: TextAlign::Center,
+                        ..Default::default()
+                    },
+                );
+                let mut job = session(tree);
+                let mut offer = space(100);
+                offer.writing = writing;
+                job.start(root, offer, Solver::Block).unwrap();
+                let page = finish(&mut job, 1);
+                let root = job.arena().get(page.root);
+                let child = job.arena().get(root.children.get(0).unwrap().fragment);
+                let left = if direction == Direction::Rtl {
+                    width - 64
+                } else {
+                    0
+                };
+                assert_eq!(line_summaries(job.arena(), &child)[0].1, px(left));
+                assert_eq!(child.overflow.x, px(left));
+                assert_eq!(child.overflow.width, px(64));
+                if overflow == Overflow::Hidden {
+                    assert_eq!(child.scroll.unwrap().overflow, rect(left, 0, 64, 20));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn flex_end_padding_follows_items_only_for_a_scroll_container() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for axis in [FlexDirection::Column, FlexDirection::ColumnReverse] {
+            for overflow in [Overflow::Visible, Overflow::Hidden, Overflow::Clip] {
+                let writing = Writing {
+                    direction,
+                    ..Default::default()
+                };
+                let mut tree = SimpleTree::default();
+                let root = tree.insert(
+                    None,
+                    BoxStyle {
+                        display: Display::Flex,
+                        writing,
+                        flex_direction: axis,
+                        overflow: [overflow; 2],
+                        padding: [5., 6., 7., 8.].map(LengthValue::Px),
+                        ..sized(100., 0.)
+                    },
+                );
+                tree.insert(
+                    Some(root),
+                    BoxStyle {
+                        writing,
+                        flex_shrink: 0.,
+                        ..sized(50., 80.)
+                    },
+                );
+                let mut job = session(tree);
+                let mut offer = space(114);
+                offer.writing = writing;
+                job.start(root, offer, Solver::Flex).unwrap();
+                let page = finish(&mut job, 1);
+                let f = job.arena().get(page.root);
+                let reverse = axis == FlexDirection::ColumnReverse;
+                let y = if reverse { -75 } else { 5 };
+                assert_eq!(f.children.get(0).unwrap().offset.y, px(y));
+                if overflow == Overflow::Hidden {
+                    let start = if reverse { -80 } else { 0 };
+                    assert_eq!(f.scroll.unwrap().overflow, rect(0, start, 114, 92));
+                } else {
+                    let bounds = if reverse {
+                        rect(0, -75, 114, 87)
+                    } else {
+                        rect(0, 0, 114, 85)
+                    };
+                    assert_eq!(f.overflow, bounds, "{direction:?} {axis:?} {overflow:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn grid_static_alignment_uses_grid_area_only_for_its_own_positioned_boxes() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for contains in [false, true] {
+            for lines in [false, true] {
+                let mut tree = SimpleTree::default();
+                let root = tree.insert(
+                    None,
+                    BoxStyle {
+                        display: Display::Block,
+                        position: Position::Relative,
+                        ..Default::default()
+                    },
+                );
+                let writing = Writing {
+                    direction,
+                    ..Default::default()
+                };
+                let grid = tree.insert(
+                    Some(root),
+                    BoxStyle {
+                        writing,
+                        border: LayoutSides {
+                            top: px(2),
+                            right: px(2),
+                            bottom: px(2),
+                            left: px(2),
+                        },
+                        padding: [5., 8., 3., 6.].map(LengthValue::Px),
+                        position: if contains {
+                            Position::Relative
+                        } else {
+                            Position::Static
+                        },
+                        size: [LengthValue::Px(100.), LengthValue::Px(50.)],
+                        display: Display::Grid,
+                        grid: GridStyle {
+                            columns: [30., 40.]
+                                .map(|n| GridTrackSize::Length(LengthValue::Px(n)))
+                                .into(),
+                            rows: vec![GridTrackSize::Length(LengthValue::Px(20.))],
+                        },
+                        ..Default::default()
+                    },
+                );
+                let mut item = BoxStyle {
+                    writing,
+                    position: Position::Absolute,
+                    size: [LengthValue::Px(20.), LengthValue::Px(10.)],
+                    ..Default::default()
+                };
+                if lines {
+                    item.grid_item.placement = [
+                        [GridLine::Line(2), GridLine::Line(3)],
+                        [GridLine::Line(1), GridLine::Line(2)],
+                    ];
+                }
+                let item = tree.insert(Some(grid), item);
+                let mut job = LayoutJob::new(1, 1, tree, registry());
+                job.start(root, space(150), Solver::Block).unwrap();
+                let id = finish(&mut job, 1).root;
+                let root = job.arena().get(id);
+                let cb = if contains {
+                    job.arena().get(root.children.get(0).unwrap().fragment)
+                } else {
+                    root
+                };
+                let offset = cb
+                    .children
+                    .iter()
+                    .find(|p| job.arena().get(p.fragment).node == item)
+                    .unwrap()
+                    .offset;
+                let (x, y) = match (direction, contains, lines) {
+                    (Direction::Ltr, false, _) => (8, 7),
+                    (Direction::Rtl, false, _) => (88, 7),
+                    (Direction::Ltr, true, false) => (2, 2),
+                    (Direction::Rtl, true, false) => (96, 2),
+                    (Direction::Ltr, true, true) => (38, 7),
+                    (Direction::Rtl, true, true) => (58, 7),
+                };
+                assert_eq!(
+                    offset,
+                    LayoutPoint { x: px(x), y: px(y) },
+                    "{direction:?} {contains} {lines}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn block_overflow_keeps_zero_area_flow_only_for_scrolling_padding() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for overflow in [Overflow::Visible, Overflow::Hidden, Overflow::Clip] {
+            for height in [0, 4] {
+                let writing = Writing {
+                    direction,
+                    ..Default::default()
+                };
+                let mut tree = SimpleTree::default();
+                let root = tree.insert(
+                    None,
+                    BoxStyle {
+                        writing,
+                        overflow: [overflow; 2],
+                        padding: [0., 3., 0., 5.].map(LengthValue::Px),
+                        ..sized(0., 30.)
+                    },
+                );
+                tree.insert(
+                    Some(root),
+                    BoxStyle {
+                        writing,
+                        margin: [0., 7., 0., 11.].map(LengthValue::Px),
+                        ..sized(50., height as f32)
+                    },
+                );
+                let mut job = session(tree);
+                let mut offer = space(100);
+                offer.writing = writing;
+                job.start(root, offer, Solver::Block).unwrap();
+                let page = finish(&mut job, 1);
+                let f = job.arena().get(page.root);
+                let expected = match (overflow, direction, height) {
+                    (Overflow::Hidden, Direction::Ltr, _) => rect(0, 0, 76, 30),
+                    (Overflow::Hidden, Direction::Rtl, _) => rect(-68, 0, 76, 30),
+                    (_, _, 0) => rect(0, 0, 8, 30),
+                    (_, Direction::Ltr, _) => rect(0, 0, 66, 30),
+                    (_, Direction::Rtl, _) => rect(-52, 0, 60, 30),
+                };
+                assert_eq!(f.overflow, expected, "{direction:?} {overflow:?} {height}");
+                if let Some(scroll) = f.scroll {
+                    assert_eq!(scroll.overflow, expected);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_scrolling_fragment_publishes_only_reachable_overflow() {
+    for (display, solver) in [
+        (Display::Block, Solver::Block),
+        (Display::Flex, Solver::Flex),
+        (Display::Grid, Solver::Grid),
+    ] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            for position in [Position::Relative, Position::Absolute] {
+                let writing = Writing {
+                    direction,
+                    ..Default::default()
+                };
+                let mut tree = SimpleTree::default();
+                let root = tree.insert(
+                    None,
+                    BoxStyle {
+                        display,
+                        writing,
+                        position: Position::Relative,
+                        overflow: [Overflow::Hidden; 2],
+                        ..sized(50., 30.)
+                    },
+                );
+                let left = if direction == Direction::Ltr {
+                    -75.
+                } else {
+                    75.
+                };
+                tree.insert(
+                    Some(root),
+                    BoxStyle {
+                        writing,
+                        position,
+                        inset: [
+                            LengthValue::Px(60.),
+                            LengthValue::Auto,
+                            LengthValue::Auto,
+                            LengthValue::Px(left),
+                        ],
+                        ..sized(20., 10.)
+                    },
+                );
+                let mut job = session(tree);
+                let mut offer = space(50);
+                offer.writing = writing;
+                job.start(root, offer, solver).unwrap();
+                let page = finish(&mut job, 1);
+                let f = job.arena().get(page.root);
+                assert_eq!(f.children.get(0).unwrap().offset.y, px(60));
+                assert_eq!(
+                    f.scroll.unwrap().overflow,
+                    rect(0, 0, 50, 30),
+                    "{display:?} {direction:?} {position:?}"
+                );
+                assert_eq!(
+                    f.overflow,
+                    rect(0, 0, 50, 30),
+                    "{display:?} {direction:?} {position:?}"
+                );
+            }
+        }
+    }
+}

@@ -1,8 +1,6 @@
 //! CSS §9.7. Round and item cursors survive a budget boundary.
-use crate::geometry::{unit, U, ZERO};
-use exact_layout_unit::{distribute_phase, resolve_flexible_lengths, DistributionRule, FlexItem};
-
-pub(crate) const RULE: DistributionRule = DistributionRule::CumulativeFloor;
+use crate::geometry::{U, ZERO};
+use exact_layout_unit::FlexItem;
 pub(crate) const ONE: i128 = 1 << 43;
 pub(crate) fn factor(v: f32) -> i128 {
     if v > 0. {
@@ -36,77 +34,45 @@ impl Target {
     }
 }
 
-// The wide product occurs for long shrink lines. Divide its high and low
-// contributions by doubling a remainder bounded by the weight sum.
-fn prefix_share(total: i128, prefix: i128, sum: i128, denominator: i128) -> i128 {
-    if sum == 0 {
-        return 0;
-    }
-    if let Some(p) = total.checked_mul(prefix) {
-        return p.div_euclid(sum).div_euclid(denominator);
-    }
-    let mut quotient = 0;
-    let mut rem = 0;
+// A scaled shrink weight includes the base length. Divide wide products
+// one bit at a time, keeping the remainder bounded by the weight sum.
+fn rounded_share(total: i128, weight: i128, sum: i128) -> i128 {
     let magnitude = total.abs();
-    for bit in (0..128 - magnitude.leading_zeros()).rev() {
-        let next = rem * 2 + ((magnitude >> bit) & 1) * prefix;
-        quotient = quotient * 2 + next / sum;
-        rem = next % sum;
-    }
-    let signed = if total < 0 {
-        -quotient - i128::from(rem != 0)
+    let (quotient, remainder) = if let Some(product) = magnitude.checked_mul(weight) {
+        (product / sum, product % sum)
     } else {
-        quotient
+        let mut quotient = 0;
+        let mut remainder = 0;
+        for bit in (0..128 - magnitude.leading_zeros()).rev() {
+            let next = remainder * 2 + ((magnitude >> bit) & 1) * weight;
+            quotient = quotient * 2 + next / sum;
+            remainder = next % sum;
+        }
+        (quotient, remainder)
     };
-    signed.div_euclid(denominator)
+    total.signum() * (quotient + i128::from(remainder >= sum - remainder))
 }
 
+/// Shares run from the last CSS item to the first. Rounding each share
+/// also reduces the space left for the next item (CSS Flexbox 1 §9.7).
 #[derive(Default)]
 pub(crate) struct PhaseShares {
-    total: i128,
-    denominator: i128,
+    remaining: i128,
     weights: i128,
-    prefix: i128,
-    assigned: i128,
-    short: Option<Vec<U>>,
 }
+
 impl PhaseShares {
-    pub fn new(
-        total: i128,
-        denominator: i128,
-        weights: i128,
-        grow: bool,
-        items: &[Target],
-    ) -> Self {
-        // Bound the unit crate's atomic batch operation. A long line carries
-        // its prefix across charges and performs the same cumulative division.
-        let short = if grow && items.len() <= 32 && denominator == 1 {
-            i32::try_from(total).ok().map(|raw| {
-                let factors: Vec<_> = items
-                    .iter()
-                    .map(|t| if t.frozen { 0. } else { t.css.grow })
-                    .collect();
-                distribute_phase(U::from_raw(raw), &factors, RULE).0
-            })
-        } else {
-            None
-        };
-        Self {
-            total,
-            denominator,
-            weights,
-            short,
-            ..Default::default()
-        }
+    pub fn new(remaining: i128, weights: i128) -> Self {
+        Self { remaining, weights }
     }
-    pub fn next(&mut self, index: usize, weight: i128) -> i128 {
-        if let Some(shares) = &self.short {
-            return i128::from(shares[index].raw());
+
+    pub fn next(&mut self, weight: i128) -> i128 {
+        if weight == 0 {
+            return 0;
         }
-        self.prefix += weight;
-        let end = prefix_share(self.total, self.prefix, self.weights, self.denominator);
-        let share = end - self.assigned;
-        self.assigned = end;
+        let share = rounded_share(self.remaining, weight, self.weights);
+        self.remaining -= share;
+        self.weights -= weight;
         share
     }
 }
@@ -126,7 +92,6 @@ pub(crate) struct Resolution {
     capacity: i64,
     initial: i128,
     free: i128,
-    denominator: i128,
     factors: i128,
     weights: i128,
     violations: i128,
@@ -143,7 +108,6 @@ impl Resolution {
             growing,
             initial: i128::from(capacity),
             free: 0,
-            denominator: 1,
             factors: 0,
             weights: 0,
             violations: 0,
@@ -157,17 +121,11 @@ impl Resolution {
         self.weights = 0;
         self.free = self.capacity.into();
         self.factors = 0;
-        self.denominator = 1;
         self.violations = 0;
         self.active = 0;
     }
     /// One item, or one round boundary. No input-sized atomic distribution.
     pub fn step(&mut self, items: &mut [Target]) -> bool {
-        if items.len() == 1 && i32::try_from(self.capacity).is_ok() {
-            items[0].size =
-                resolve_flexible_lengths(unit(self.capacity), &[items[0].css], RULE).0[0];
-            return true;
-        }
         if self.index == items.len() {
             self.index = 0;
             match self.pass {
@@ -179,16 +137,9 @@ impl Resolution {
                     if self.factors < ONE
                         && (self.initial * self.factors).abs() < self.free.abs() * ONE
                     {
-                        self.free = self.initial * self.factors;
-                        self.denominator = ONE;
+                        self.free = self.initial * self.factors / ONE;
                     }
-                    self.shares = PhaseShares::new(
-                        self.free,
-                        self.denominator,
-                        self.weights,
-                        self.growing,
-                        items,
-                    );
+                    self.shares = PhaseShares::new(self.free, self.weights);
                     self.pass = Pass::Shares;
                 }
                 Pass::Shares if self.violations == 0 => return true,
@@ -197,8 +148,12 @@ impl Resolution {
             }
             return false;
         }
-        let index = self.index;
-        let t = &mut items[self.index];
+        let index = if matches!(self.pass, Pass::Shares) {
+            items.len() - self.index - 1
+        } else {
+            self.index
+        };
+        let t = &mut items[index];
         self.index += 1;
         let base = i128::from(t.css.base.raw());
         let weight = factor(if self.growing {
@@ -236,7 +191,7 @@ impl Resolution {
                 }
             }
             Pass::Shares if !t.frozen => {
-                let raw = base + self.shares.next(index, t.weight);
+                let raw = base + self.shares.next(t.weight);
                 let clamped = raw
                     .min(t.css.max.raw().into())
                     .max(t.css.min.raw().into())
@@ -257,8 +212,79 @@ impl Resolution {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // A batch rendition of the captured flex rule. The integer solver
+    // must agree across suspension points and when the weight product is wide.
+    fn reference(capacity: U, items: &[FlexItem]) -> Vec<U> {
+        let clamp = |i: usize, raw: f64| {
+            raw.min(f64::from(items[i].max.raw()))
+                .max(f64::from(items[i].min.raw()))
+                .max(0.)
+        };
+        let base: Vec<_> = items.iter().map(|i| f64::from(i.base.raw())).collect();
+        let hypothetical: Vec<_> = base.iter().enumerate().map(|(i, &n)| clamp(i, n)).collect();
+        let capacity = f64::from(capacity.raw());
+        let growing = hypothetical.iter().sum::<f64>() < capacity;
+        let factors: Vec<_> = items
+            .iter()
+            .map(|i| f64::from(if growing { i.grow } else { i.shrink }))
+            .collect();
+        let mut frozen: Vec<_> = (0..items.len())
+            .map(|i| {
+                factors[i] == 0.
+                    || if growing {
+                        base[i] > hypothetical[i]
+                    } else {
+                        base[i] < hypothetical[i]
+                    }
+            })
+            .collect();
+        let mut sizes = hypothetical.clone();
+        let free = |sizes: &[f64], frozen: &[bool]| {
+            capacity
+                - (0..items.len())
+                    .map(|i| if frozen[i] { sizes[i] } else { base[i] })
+                    .sum::<f64>()
+        };
+        let initial = free(&sizes, &frozen);
+        loop {
+            let active: Vec<_> = (0..items.len()).filter(|&i| !frozen[i]).collect();
+            let sum = active.iter().map(|&i| factors[i]).sum::<f64>();
+            let mut remaining = free(&sizes, &frozen);
+            if sum < 1. {
+                let limited = (initial * sum).trunc();
+                if limited.abs() < remaining.abs() {
+                    remaining = limited;
+                }
+            }
+            let weight = |i| factors[i] * if growing { 1. } else { f64::max(base[i], 0.) };
+            let mut total = active.iter().map(|&i| weight(i)).sum::<f64>();
+            let mut violations = Vec::new();
+            for i in active.into_iter().rev() {
+                let weight = weight(i);
+                let share = if weight == 0. {
+                    0.
+                } else {
+                    (remaining * (weight / total)).round()
+                };
+                remaining -= share;
+                total -= weight;
+                let desired = base[i] + share;
+                sizes[i] = clamp(i, desired);
+                violations.push((i, sizes[i] - desired));
+            }
+            let violation = violations.iter().map(|(_, v)| *v).sum::<f64>();
+            if violation == 0. {
+                break;
+            }
+            for (i, v) in violations {
+                frozen[i] = v != 0. && v.signum() == violation.signum();
+            }
+        }
+        sizes.into_iter().map(|n| U::from_raw(n as i32)).collect()
+    }
+
     #[test]
-    fn resumable_rounds_match_the_unit_oracle() {
+    fn resumable_rounds_match_the_batch_rule() {
         let mut state = 139u64;
         let mut next = || {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -281,7 +307,7 @@ mod tests {
                 });
             }
             let cap = U::from_raw((next() >> 1) as i32);
-            let expected = resolve_flexible_lengths(cap, &items, RULE).0;
+            let expected = reference(cap, &items);
             let mut targets: Vec<_> = items.into_iter().map(Target::new).collect();
             let hyp = targets
                 .iter()

@@ -1397,3 +1397,73 @@ fn standalone_roots_resolve_positioned_children_after_nested_use() {
         assert_eq!(placed(&again), Some(vec![px(175), px(8)]), "{display:?}");
     }
 }
+
+#[test]
+fn contents_descendants_enter_the_surrounding_formatting_context() {
+    for (display, solver) in [
+        (Display::Block, Solver::Block),
+        (Display::Flex, Solver::Flex),
+        (Display::Grid, Solver::Grid),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                display,
+                grid: GridStyle {
+                    columns: vec![GridTrackSize::Length(LengthValue::Px(30.)); 3],
+                    rows: vec![GridTrackSize::Length(LengthValue::Px(40.))],
+                },
+                ..sized(90., 40.)
+            },
+        );
+        let before = tree.insert(Some(root), sized(30., 10.));
+        let wrapper = tree.insert(
+            Some(root),
+            BoxStyle {
+                display: Display::Contents,
+                position: Position::Absolute,
+                padding: [LengthValue::Px(70.); 4],
+                ..block()
+            },
+        );
+        let inner = tree.insert(
+            Some(wrapper),
+            BoxStyle {
+                display: Display::Contents,
+                ..block()
+            },
+        );
+        let hidden = tree.insert(
+            Some(inner),
+            BoxStyle {
+                display: Display::None,
+                ..block()
+            },
+        );
+        tree.insert(Some(hidden), sized(30., 10.));
+        let middle = tree.insert(Some(inner), sized(30., 10.));
+        let after = tree.insert(Some(root), sized(30., 10.));
+        let mut job = session(tree);
+        job.start(root, space(90), solver).unwrap();
+        let accepted = finish(&mut job, 1);
+        let fragment = job.arena().get(accepted.root);
+        let placements: Vec<_> = fragment
+            .children
+            .iter()
+            .map(|child| (job.arena().get(child.fragment).node, child.offset))
+            .collect();
+        let nodes = [before, middle, after];
+        let expected: [_; 3] = std::array::from_fn(|i| {
+            let node = nodes[i];
+            let i = i as i32;
+            let (x, y) = if solver == Solver::Block {
+                (0, i * 10)
+            } else {
+                (i * 30, 0)
+            };
+            (node, LayoutPoint { x: px(x), y: px(y) })
+        });
+        assert_eq!(placements, expected, "{display:?}");
+    }
+}

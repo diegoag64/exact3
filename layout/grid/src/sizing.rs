@@ -596,19 +596,23 @@ impl AxisSizing {
     }
 
     fn position(&mut self) {
-        let index = self.active_index as i128;
-        let count = self.active_count as i128;
+        let index = self.active_index as i64;
+        let count = self.active_count as i64;
         let active = !self.tracks[self.index].collapsed;
         if active && self.active_index > 0 {
             self.offset += i64::from(self.gap.raw());
         }
         let positive = self.free.max(0);
+        // Grid gutters have one used length. Quantize distributed alignment's
+        // shared gap before adding it to each inter-track gutter.
         let spacing = match self.align {
             ContentAlign::End => self.free,
-            ContentAlign::Center => self.free.div_euclid(2),
-            ContentAlign::Between if count > 1 => share(positive, index, count - 1),
-            ContentAlign::Around if count > 0 => share(positive, index * 2 + 1, count * 2),
-            ContentAlign::Evenly => share(positive, index + 1, count + 1),
+            ContentAlign::Center => self.free / 2,
+            ContentAlign::Between if count > 1 => index * (positive / (count - 1)),
+            ContentAlign::Around if count > 0 => {
+                positive / (2 * count) + index * (positive / count)
+            }
+            ContentAlign::Evenly => (index + 1) * (positive / (count + 1)),
             _ => 0,
         };
         let track = &mut self.tracks[self.index];

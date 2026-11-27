@@ -5,6 +5,33 @@ pub struct NodeKey {
     pub index: u32,
     pub generation: u32,
 }
+impl NodeKey {
+    /// The generation bit that marks an anonymous text key. A tree's own
+    /// generations stay below it.
+    pub const ANONYMOUS_TEXT: u32 = 1 << 31;
+    /// The anonymous block box that holds this node's own text where it
+    /// becomes a flex or grid item (CSS Display 3 §2.5, CSS Flexbox 1 §4,
+    /// CSS Grid 2 §6). A tree answers for this key: no children, the
+    /// owner's text and text style, and a block style that inherits only
+    /// the owner's writing mode and direction.
+    pub fn anonymous_text(self) -> Self {
+        Self {
+            index: self.index,
+            generation: self.generation | Self::ANONYMOUS_TEXT,
+        }
+    }
+    pub fn is_anonymous_text(self) -> bool {
+        self.generation & Self::ANONYMOUS_TEXT != 0
+    }
+    /// The node whose text an anonymous text key holds; the key itself
+    /// otherwise.
+    pub fn owner(self) -> Self {
+        Self {
+            index: self.index,
+            generation: self.generation & !Self::ANONYMOUS_TEXT,
+        }
+    }
+}
 macro_rules! id_types {
     ($($name:ident: $raw:ty),+ $(,)?) => {
         $(

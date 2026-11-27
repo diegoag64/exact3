@@ -2,6 +2,8 @@ mod browser;
 mod captures;
 #[cfg(test)]
 mod computed;
+#[cfg(test)]
+mod controls;
 mod document;
 mod engine;
 mod generate;

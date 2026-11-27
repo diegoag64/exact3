@@ -37,11 +37,25 @@ struct RepeatedTraversal {
 /// records through the production rectangle counter.
 fn repeat_scroll_rectangles(ctx: &StepContext<'_>, id: FragmentId, budget: &mut Budget) {
     let mut content = ScrollContent::default();
-    for item in ctx.arena.get(id).children.iter() {
+    let fragment = ctx.arena.get(id);
+    for item in fragment.children.iter() {
         let child = ctx.arena.get(item.fragment);
         let none = LayoutSides::default();
         content.include_flow(item.offset, child.size, none, none, [false; 2]);
         content.include(child.overflow, item.offset);
+    }
+    if fragment.lines.is_some() {
+        for (_, x, y, width) in line_summaries(ctx.arena, &fragment) {
+            content.include(
+                LayoutRect {
+                    x,
+                    y,
+                    width,
+                    height: px(1),
+                },
+                LayoutPoint::default(),
+            );
+        }
     }
     budget.layout_work.scroll_rectangles += content.visits();
 }
@@ -409,6 +423,51 @@ fn scroll_geometry_visits_two_rectangles_per_in_flow_box() {
                 let (_, unchanged) = measure(&mut job, root, solver, 200, operation);
                 assert_eq!(unchanged.visits, 0);
             }
+        }
+    }
+}
+
+#[test]
+fn scroll_overflow_visits_each_emitted_line_once() {
+    for n in [8, 64] {
+        for seeded in [false, true] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    overflow: [Overflow::Hidden; 2],
+                    ..sized(80., 0.)
+                },
+            );
+            let style = TextStyle {
+                white_space: WhiteSpace::Pre,
+                line_height: Some(px(8)),
+                ..Default::default()
+            };
+            tree.set_text_style(root, style);
+            tree.set_text(root, vec!["X"; n].join("\n"));
+            let operation = Operation::ScrollRectangles;
+            let registry = if seeded {
+                seeded_registry(operation)
+            } else {
+                registry()
+            };
+            let mut job = LayoutJob::new(1, 1, tree, registry);
+            for edit in [false, true] {
+                if edit {
+                    job.write(move |tree| tree.set_text(root, vec!["XX"; n].join("\n")));
+                }
+                let (id, reading) = measure(&mut job, root, Solver::Block, 80, operation);
+                let f = job.arena().get(id);
+                assert_eq!(line_summaries(job.arena(), &f).len(), n);
+                assert!(f.scroll.unwrap().overflow.height > px(8 * n as i32));
+                let bound = n as u32;
+                println!("scroll lines {n}, edit {edit}, seed {seeded}: {reading:?}");
+                assert_eq!(reading.visits, if seeded { 2 * bound } else { bound });
+                assert_eq!(reading.visits <= bound, !seeded);
+            }
+            let (_, cached) = measure(&mut job, root, Solver::Block, 80, operation);
+            assert_eq!(cached.visits, 0);
         }
     }
 }

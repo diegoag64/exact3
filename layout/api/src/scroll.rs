@@ -81,6 +81,23 @@ pub struct ScrollGeometry {
     pub overflow: LayoutRect,
 }
 
+impl ScrollGeometry {
+    /// The reachable bounds and the border box, in border-box coordinates.
+    pub fn border_overflow(self, size: LayoutSize) -> LayoutRect {
+        let left = raw(self.port.x) + raw(self.overflow.x);
+        let top = raw(self.port.y) + raw(self.overflow.y);
+        border_union(
+            [
+                left,
+                top,
+                left + raw(self.overflow.width),
+                top + raw(self.overflow.height),
+            ],
+            size,
+        )
+    }
+}
+
 /// Accumulates visual and flow bounds before the scrollport size is known.
 #[derive(Clone, Copy)]
 pub struct ScrollContent {
@@ -110,6 +127,22 @@ fn unit(n: i64) -> U {
     LayoutSum::from_raw(n).saturate_to_unit()
 }
 
+fn border_union([left, top, right, bottom]: [i64; 4], size: LayoutSize) -> LayoutRect {
+    let x = left.min(0);
+    let y = top.min(0);
+    LayoutRect {
+        x: unit(x),
+        y: unit(y),
+        width: unit(right.max(raw(size.width)) - x),
+        height: unit(bottom.max(raw(size.height)) - y),
+    }
+}
+
+/// Zero-area border boxes contribute only their visible descendant overflow.
+pub fn has_scrollable_area(rect: LayoutRect) -> bool {
+    rect.width > Z && rect.height > Z
+}
+
 impl ScrollContent {
     #[cfg(debug_assertions)]
     pub fn visits(self) -> u32 {
@@ -117,15 +150,7 @@ impl ScrollContent {
     }
 
     pub fn border_overflow(self, size: LayoutSize) -> LayoutRect {
-        let [x, y, right, bottom] = self.bounds;
-        let x = x.min(0);
-        let y = y.min(0);
-        LayoutRect {
-            x: unit(x),
-            y: unit(y),
-            width: unit(right.max(raw(size.width)) - x),
-            height: unit(bottom.max(raw(size.height)) - y),
-        }
+        border_union(self.bounds, size)
     }
 
     pub fn include(&mut self, r: LayoutRect, p: LayoutPoint) {
@@ -137,6 +162,9 @@ impl ScrollContent {
     }
 
     fn include_visual(&mut self, r: LayoutRect, p: LayoutPoint) {
+        if !has_scrollable_area(r) {
+            return;
+        }
         let x = raw(r.x) + raw(p.x);
         let y = raw(r.y) + raw(p.y);
         include(
@@ -192,12 +220,23 @@ impl ScrollContent {
         {
             self.visits += 1;
         }
-        if overflow.width <= Z || overflow.height <= Z {
+        if !has_scrollable_area(overflow) {
             return;
         }
+        // With no border area, reachability belongs to the overflow itself.
+        let (offset_x, offset_y, width, height) = if size.width > Z && size.height > Z {
+            (offset.x, offset.y, size.width, size.height)
+        } else {
+            (
+                offset.x + overflow.x,
+                offset.y + overflow.y,
+                overflow.width,
+                overflow.height,
+            )
+        };
         let axes = [
-            (port.x, port.width, offset.x, size.width),
-            (port.y, port.height, offset.y, size.height),
+            (port.x, port.width, offset_x, width),
+            (port.y, port.height, offset_y, height),
         ];
         for (axis, (origin, extent, start, length)) in axes.into_iter().enumerate() {
             let (low, high) = self.start_edges(axis, origin, extent, allow_start[axis]);
@@ -279,15 +318,26 @@ impl ScrollContent {
             };
             (unit(low - raw(origin)), unit(high - low))
         });
-        Some(ScrollGeometry {
-            port,
-            overflow: LayoutRect {
-                x: axes[0].0,
-                y: axes[1].0,
-                width: axes[0].1,
-                height: axes[1].1,
-            },
-        })
+        let overflow = LayoutRect {
+            x: axes[0].0,
+            y: axes[1].0,
+            width: axes[0].1,
+            height: axes[1].1,
+        };
+        // The scrollport united with every contribution is discarded when it
+        // has no area: the scrollable area is then the scrollport alone (the
+        // pinned browser's zero-area controls, both axes).
+        let overflow = if has_scrollable_area(overflow) {
+            overflow
+        } else {
+            LayoutRect {
+                x: Z,
+                y: Z,
+                width: port.width,
+                height: port.height,
+            }
+        };
+        Some(ScrollGeometry { port, overflow })
     }
 }
 

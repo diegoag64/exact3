@@ -80,6 +80,9 @@ pub(crate) fn physical_offset(
 }
 
 pub(crate) fn union(a: LayoutRect, b: LayoutRect, offset: LayoutPoint) -> LayoutRect {
+    if !has_scrollable_area(b) {
+        return a;
+    }
     let ax = i64::from(a.x.raw());
     let ay = i64::from(a.y.raw());
     let bx = i64::from(b.x.raw()) + i64::from(offset.x.raw());
@@ -294,6 +297,7 @@ pub(crate) struct ItemGeometry {
     pub space: ConstraintSpace,
     pub origin: [i64; 2],
     pub size: [LayoutUnit; 2],
+    pub fit_inline: bool,
 }
 
 impl ItemGeometry {
@@ -328,6 +332,20 @@ impl ItemGeometry {
         let mut basis = [Some(size[0]), (!measure).then_some(size[1])];
         let orthogonal = (style.writing.mode == WritingMode::HorizontalTb)
             != (parent.writing.mode == WritingMode::HorizontalTb);
+        // A ratio item that fits its content inline under an explicit
+        // alignment takes the ratio transfer of its stretched block size
+        // under `normal`; its block size then follows from that inline size,
+        // each transfer rounded down (the pinned browser's grid-ratio
+        // controls).
+        let ratio_block_stretch = |axis: usize| {
+            !measure
+                && !orthogonal
+                && axis == 1
+                && style.aspect_ratio.is_some()
+                && style.size == [LengthValue::Auto; 2]
+                && !matches!(align[0], AlignSelf::Normal | AlignSelf::Stretch)
+                && !style.leaf_sizing.is_replaced()
+        };
         for axis in 0..if measure { 1 } else { 2 } {
             let child_axis = if orthogonal { 1 - axis } else { axis };
             let available_size = (size[axis]
@@ -345,7 +363,9 @@ impl ItemGeometry {
                 && resolve_length(style.size[1], basis[block_axis], calc)?.is_none();
             let stretch = align[axis] == AlignSelf::Stretch
                 || (align[axis] == AlignSelf::Normal
-                    && (style.aspect_ratio.is_none() || normal_inline));
+                    && (style.aspect_ratio.is_none()
+                        || normal_inline
+                        || ratio_block_stretch(axis)));
             if stretch
                 && !style.leaf_sizing.is_replaced()
                 && margin[axis].iter().all(Option::is_some)
@@ -387,11 +407,35 @@ impl ItemGeometry {
             }
             available[axis] = Available::Definite(available_size);
         }
+        if let (None, Some((block, _)), true) = (fixed[0], fixed[1], ratio_block_stretch(1)) {
+            if let Some(ratio) = AspectRatio::preferred(style.aspect_ratio)? {
+                let edges = box_edges(style, basis[0], calc)?;
+                let e = if style.box_sizing == BoxSizing::ContentBox {
+                    edges
+                } else {
+                    [LayoutUnit::ZERO; 2]
+                };
+                let inline = ratio.transfer(block - e[1], true) + e[0];
+                let inline = clamp_stretch(style, 0, inline, basis[0], basis[0], calc)?;
+                fixed[0] = Some((inline, Definite(true)));
+                // The block size follows from the inline size again.
+                fixed[1] = None;
+            }
+        }
         if orthogonal {
             available.swap(0, 1);
             fixed.swap(0, 1);
             basis.swap(0, 1);
         }
+        let fit_inline = fixed[0].is_none()
+            && matches!(available[0], Available::Definite(_))
+            && style.size[0] == LengthValue::Auto
+            // CSS Grid §6.2: an item with a preferred ratio stretches under
+            // `normal`; an explicit non-stretch alignment fits its content
+            // and the ratio transfers that size to the block axis.
+            && (style.aspect_ratio.is_none()
+                || !matches!(align[0], AlignSelf::Normal | AlignSelf::Stretch))
+            && !style.leaf_sizing.is_replaced();
         Ok(Self {
             align,
             safe: alignments.map(|(_, safe)| safe),
@@ -407,6 +451,7 @@ impl ItemGeometry {
             },
             origin: area.map(|a| a.0),
             size,
+            fit_inline,
         })
     }
 
@@ -454,7 +499,7 @@ impl ItemGeometry {
             (Some(_), Some(_)) if self.safe[axis] && free < 0 => 0,
             (Some(_), Some(_)) => match self.align[axis] {
                 AlignSelf::End | AlignSelf::FlexEnd => free,
-                AlignSelf::Center => free.div_euclid(2),
+                AlignSelf::Center => free / 2,
                 _ => 0,
             },
         };

@@ -73,8 +73,10 @@ pub fn resolve_length(
     let px = match value {
         LengthValue::Auto => return Ok(None),
         LengthValue::Px(px) => f64::from(px),
+        // A programmatic fraction that is not finite is refused whether or
+        // not the basis is definite, in either representation.
         LengthValue::Percent(p) => {
-            if p.is_nan() {
+            if !p.is_finite() {
                 return Err(UnitDiagnostic::NanInput);
             }
             let Some(basis) = basis else { return Ok(None) };
@@ -83,7 +85,7 @@ pub fn resolve_length(
         LengthValue::AuthoredPercent(p) => return Ok(basis.map(|basis| p.against(basis))),
         LengthValue::Calc(id) => {
             let expr = calc.get(id);
-            if expr.has_nan() {
+            if expr.has_nan() || expr.fraction.is_infinite() {
                 return Err(UnitDiagnostic::NanInput);
             }
             let basis = if !expr.reads_basis() {
@@ -436,6 +438,55 @@ pub trait LayoutTree {
     fn deps(&self, node: NodeKey) -> &SubtreeDeps;
     fn calc_table(&self) -> &CalcTable;
 }
+/// Source-order principal box children for flex and grid item discovery.
+/// A node's own text comes before its children: the container's own text and
+/// a `display: contents` wrapper's text each yield the owner's anonymous text
+/// key (`NodeKey::anonymous_text`), unless the text is collapsible white
+/// space only.
+pub struct BoxChildren(Vec<(NodeKey, usize)>);
+impl BoxChildren {
+    pub fn new(node: NodeKey) -> Self {
+        Self(vec![(node, 0)])
+    }
+    /// Advance over at most one tree edge, including display:contents ancestors.
+    pub fn step(&mut self, tree: &dyn LayoutTree) -> Option<Option<NodeKey>> {
+        let (parent, i) = self.0.last_mut()?;
+        let parent = *parent;
+        if *i == 0 {
+            *i = 1;
+            return Some(rendered_text(tree, parent).then(|| parent.anonymous_text()));
+        }
+        let Some(&child) = tree.children(parent).get(*i - 1) else {
+            self.0.pop();
+            return Some(None);
+        };
+        *i += 1;
+        match tree.style(child).display {
+            Display::None => Some(None),
+            Display::Contents => {
+                self.0.push((child, 0));
+                Some(None)
+            }
+            _ => Some(Some(child)),
+        }
+    }
+}
+
+/// Whether a node's own text generates a box: text that is not only white
+/// space the node's `white-space` collapses away (CSS Text 3 §4.1.1).
+pub fn rendered_text(tree: &dyn LayoutTree, node: NodeKey) -> bool {
+    let text = tree.text(node);
+    let collapses = matches!(
+        tree.text_style(node).white_space,
+        WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine
+    );
+    let blank = |c: char| {
+        matches!(c, ' ' | '\t' | '\u{c}' | '\r')
+            || (c == '\n' && tree.text_style(node).white_space != WhiteSpace::PreLine)
+    };
+    !text.is_empty() && !(collapses && text.chars().all(blank))
+}
+
 struct TreeNode {
     parent: Option<NodeKey>,
     children: Vec<NodeKey>,
@@ -444,9 +495,20 @@ struct TreeNode {
     text: String,
     epoch: Epoch,
     deps: SubtreeDeps,
+    /// The style of the node's anonymous text box.
+    anonymous: Box<BoxStyle>,
+}
+fn anonymous_style(style: &BoxStyle) -> Box<BoxStyle> {
+    Box::new(BoxStyle {
+        display: Display::Block,
+        writing: style.writing,
+        ..BoxStyle::default()
+    })
 }
 #[derive(Default)]
 pub struct SimpleTree {
+    /// The dependencies of every anonymous text box: none.
+    anonymous_deps: SubtreeDeps,
     pub(crate) leaves: Option<Box<dyn crate::leaf::LeafTable>>,
     slots: Vec<(u32, Option<TreeNode>)>,
     free: Vec<u32>,
@@ -461,7 +523,7 @@ impl SimpleTree {
     }
     fn node(&self, key: NodeKey) -> &TreeNode {
         let (generation, n) = &self.slots[key.index as usize];
-        assert_eq!(*generation, key.generation);
+        assert_eq!(*generation, key.owner().generation);
         n.as_ref().expect("removed node")
     }
     fn node_mut(&mut self, key: NodeKey) -> &mut TreeNode {
@@ -469,10 +531,12 @@ impl SimpleTree {
         assert_eq!(*generation, key.generation);
         n.as_mut().expect("removed node")
     }
+    /// Whether the node is in the tree; an anonymous text key is while its
+    /// owner is.
     pub fn contains(&self, key: NodeKey) -> bool {
         self.slots
             .get(key.index as usize)
-            .is_some_and(|(g, n)| *g == key.generation && n.is_some())
+            .is_some_and(|(g, n)| *g == key.owner().generation && n.is_some())
     }
     pub fn touch(&mut self, key: NodeKey) {
         let mut next = Some(key);
@@ -505,6 +569,7 @@ impl SimpleTree {
         let n = TreeNode {
             parent,
             children: vec![],
+            anonymous: anonymous_style(&style),
             style,
             text_style: TextStyle::default(),
             text: String::new(),
@@ -533,6 +598,7 @@ impl SimpleTree {
         style.overflow = Overflow::computed_pair(style.overflow);
         let old = self.style(k).dependencies(&self.calc);
         let new = style.dependencies(&self.calc);
+        self.node_mut(k).anonymous = anonymous_style(&style);
         self.node_mut(k).style = style;
         self.adjust(Some(k), old, new);
         self.touch(k);
@@ -594,7 +660,11 @@ impl SimpleTree {
             }
             let slot = &mut self.slots[key.index as usize];
             pending.extend(slot.1.take().unwrap().children);
-            slot.0 = slot.0.checked_add(1).expect("node generation exhausted");
+            slot.0 += 1;
+            assert!(
+                slot.0 < NodeKey::ANONYMOUS_TEXT,
+                "node generation exhausted"
+            );
             self.free.push(key.index);
             if let Some(removed) = &mut self.removed {
                 removed.push(key)
@@ -606,18 +676,31 @@ impl LayoutTree for SimpleTree {
     /// Table membership, not source availability: a leaf awaiting a post
     /// for its current font is still a leaf, and its frame refuses.
     fn has_measured_leaf(&self, node: NodeKey) -> bool {
-        self.leaves
-            .as_ref()
-            .is_some_and(|table| table.get(node).is_some())
+        !node.is_anonymous_text()
+            && self
+                .leaves
+                .as_ref()
+                .is_some_and(|table| table.get(node).is_some())
     }
     fn children(&self, k: NodeKey) -> &[NodeKey] {
+        if k.is_anonymous_text() {
+            return &[];
+        }
         &self.node(k).children
     }
     fn parent(&self, k: NodeKey) -> Option<NodeKey> {
+        if k.is_anonymous_text() {
+            return Some(k.owner());
+        }
         self.node(k).parent
     }
     fn style(&self, k: NodeKey) -> &BoxStyle {
-        &self.node(k).style
+        let n = self.node(k);
+        if k.is_anonymous_text() {
+            &n.anonymous
+        } else {
+            &n.style
+        }
     }
     fn text_style(&self, k: NodeKey) -> &TextStyle {
         &self.node(k).text_style
@@ -629,6 +712,9 @@ impl LayoutTree for SimpleTree {
         self.node(k).epoch
     }
     fn deps(&self, k: NodeKey) -> &SubtreeDeps {
+        if k.is_anonymous_text() {
+            return &self.anonymous_deps;
+        }
         &self.node(k).deps
     }
     fn calc_table(&self) -> &CalcTable {

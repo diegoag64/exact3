@@ -15,30 +15,6 @@ pub(crate) fn in_flow(s: &BoxStyle) -> bool {
     !matches!(s.position, Position::Absolute | Position::Fixed)
 }
 
-pub(crate) struct Children(Vec<(NodeKey, usize)>);
-impl Children {
-    pub fn new(node: NodeKey) -> Self {
-        Self(vec![(node, 0)])
-    }
-    /// Advance over at most one tree edge, including display:contents ancestors.
-    pub fn step(&mut self, tree: &dyn LayoutTree) -> Option<Option<NodeKey>> {
-        let (parent, i) = self.0.last_mut()?;
-        let Some(&child) = tree.children(*parent).get(*i) else {
-            self.0.pop();
-            return Some(None);
-        };
-        *i += 1;
-        match tree.style(child).display {
-            Display::None => Some(None),
-            Display::Contents => {
-                self.0.push((child, 0));
-                Some(None)
-            }
-            _ => Some(Some(child)),
-        }
-    }
-}
-
 const SIZE: [&str; 2] = ["width", "height"];
 const MIN: [&str; 2] = ["min-width", "min-height"];
 const MAX: [&str; 2] = ["max-width", "max-height"];
@@ -196,22 +172,15 @@ pub(crate) struct Bases {
     pub growing_total: i128,
     pub grows: i128,
     pub shrink: Option<NodeKey>,
-    floor: Option<(NodeKey, i128, i128)>,
 }
 impl Bases {
+    /// An inner base is never negative: the content box is floored at zero.
     pub fn add(&mut self, node: NodeKey, base: U, s: &BoxStyle) {
-        let raw = base.raw();
-        let grow = factor(s.flex_grow);
-        self.growing_total += i128::from(if grow == 0 { raw.max(0) } else { raw });
-        self.grows += grow;
+        debug_assert!(base >= ZERO, "a flex base below the content floor");
+        self.growing_total += i128::from(base.raw());
+        self.grows += factor(s.flex_grow);
         if s.flex_shrink > 0. {
             self.shrink.get_or_insert(node);
-        }
-        if raw < 0 && grow > 0 {
-            let deficit = -i128::from(raw);
-            if self.floor.is_none_or(|(_, d, w)| deficit * w > d * grow) {
-                self.floor = Some((node, deficit, grow));
-            }
         }
     }
     pub fn exit(&self, capacity: i64, hypothetical: i64) -> Option<FastPathExitReason> {
@@ -220,17 +189,6 @@ impl Bases {
                 return Some(FastPathExitReason {
                     node,
                     property: "flex-shrink",
-                });
-            }
-        }
-        // A border-box basis smaller than padding has a negative inner base.
-        // Even its rounded share must reach the zero content floor.
-        if let Some((node, deficit, weight)) = self.floor {
-            let free = i128::from(capacity) - self.growing_total;
-            if free * weight < deficit * self.grows {
-                return Some(FastPathExitReason {
-                    node,
-                    property: "flex-basis",
                 });
             }
         }
@@ -246,17 +204,17 @@ impl Stack {
     pub fn new(capacity: i64, bases: &Bases, items: &[Target]) -> Self {
         let free = (i128::from(capacity) - bases.growing_total).max(0);
         Self {
-            index: 0,
-            shares: PhaseShares::new(free, 1, bases.grows, true, items),
+            index: items.len(),
+            shares: PhaseShares::new(free, bases.grows),
         }
     }
     pub fn step(&mut self, items: &mut [Target]) -> bool {
+        self.index -= 1;
         let t = &mut items[self.index];
-        let share = self.shares.next(self.index, factor(t.css.grow));
+        let share = self.shares.next(factor(t.css.grow));
         let raw = i128::from(t.css.base.raw()) + share;
         t.size = U::from_raw(raw.clamp(0, i32::MAX.into()) as i32);
-        self.index += 1;
-        self.index == items.len()
+        self.index == 0
     }
 }
 
@@ -271,7 +229,7 @@ pub fn diagnose_fast_path_exit(
     let calc = tree.calc_table();
     let c = Container::new(s, space, calc)?;
     let mut admission = Admission::new(node, s, c, space, calc);
-    let mut children = Children::new(node);
+    let mut children = BoxChildren::new(node);
     let mut known = Some(Bases::default());
     let mut outer = LayoutSum::ZERO;
     let mut extras = 0;

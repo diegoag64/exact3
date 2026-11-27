@@ -4,8 +4,11 @@ use exact_layout::*;
 pub(crate) enum Packing {
     Start,
     End,
-    Center,
-    Between,
+    /// Centered; on a reversed axis the floored half is measured from the
+    /// end, where a non-reversed line starts (the pinned browser's
+    /// flex-alignment controls, positive and negative free space).
+    Center(bool),
+    Between(bool),
     Around(bool),
     Evenly(bool),
 }
@@ -16,8 +19,8 @@ impl Packing {
             JustifyContent::FlexEnd => Self::End,
             JustifyContent::Start if reverse => Self::End,
             JustifyContent::End if !reverse => Self::End,
-            JustifyContent::Center => Self::Center,
-            JustifyContent::SpaceBetween => Self::Between,
+            JustifyContent::Center => Self::Center(reverse),
+            JustifyContent::SpaceBetween => Self::Between(reverse),
             JustifyContent::SpaceAround => Self::Around(reverse),
             JustifyContent::SpaceEvenly => Self::Evenly(reverse),
             _ => Self::Start,
@@ -28,24 +31,38 @@ impl Packing {
             AlignContent::FlexEnd => Self::End,
             AlignContent::Start if reverse => Self::End,
             AlignContent::End if !reverse => Self::End,
-            AlignContent::Center => Self::Center,
-            AlignContent::SpaceBetween => Self::Between,
+            AlignContent::Center => Self::Center(reverse),
+            AlignContent::SpaceBetween => Self::Between(reverse),
             AlignContent::SpaceAround => Self::Around(reverse),
             AlignContent::SpaceEvenly => Self::Evenly(reverse),
             _ => Self::Start,
         }
     }
     pub fn before(self, index: usize, count: usize, free: i64) -> i64 {
-        let i = index as i128;
-        let n = count as i128;
-        let f = i128::from(free);
         match self {
             Self::Start => 0,
             Self::End => free,
-            Self::Center => free / 2,
-            Self::Between if free > 0 && n > 1 => (f * i / (n - 1)) as i64,
-            Self::Around(_) if free > 0 => (f * (2 * i + 1) / (2 * n)) as i64,
-            Self::Evenly(_) if free > 0 => (f * (i + 1) / (n + 1)) as i64,
+            Self::Center(false) => free / 2,
+            Self::Center(true) => free - free / 2,
+            Self::Between(reverse) if free > 0 && count > 1 => {
+                spaced_offset(free, 0, count - 1, index, count, reverse)
+            }
+            Self::Around(reverse) if free > 0 => spaced_offset(
+                free,
+                free / (2 * count as i64),
+                count,
+                index,
+                count,
+                reverse,
+            ),
+            Self::Evenly(reverse) if free > 0 => spaced_offset(
+                free,
+                free / (count as i64 + 1),
+                count + 1,
+                index,
+                count,
+                reverse,
+            ),
             Self::Around(true) | Self::Evenly(true) => free,
             _ => 0,
         }
@@ -54,9 +71,9 @@ impl Packing {
     pub fn static_alignment(self, reverse: bool) -> StaticAlignment {
         use StaticAlignment::*;
         match (self, reverse) {
-            (Self::End, false) | (Self::Start | Self::Between, true) => Far,
-            (Self::End, true) | (Self::Start | Self::Between, false) => Near,
-            (Self::Center, _) => Center,
+            (Self::End, false) | (Self::Start | Self::Between(_), true) => Far,
+            (Self::End, true) | (Self::Start | Self::Between(_), false) => Near,
+            (Self::Center(_), _) => Center,
             (Self::Around(fallback_end) | Self::Evenly(fallback_end), reverse) => {
                 if fallback_end ^ reverse {
                     SafeCenterFar
@@ -67,12 +84,43 @@ impl Packing {
         }
     }
 }
+
+/// The nearest raw prefix of equal shares, with ties toward the next unit.
+/// The boundary counts refer to logical order, including on a reversed axis.
+pub(crate) fn share_prefix(free: i64, index: usize, count: usize, reverse: bool) -> i64 {
+    let prefix = |i: usize| {
+        let count = count as i128;
+        ((2 * i128::from(free) * i as i128 + count) / (2 * count)) as i64
+    };
+    if reverse {
+        free - prefix(count - index)
+    } else {
+        prefix(index)
+    }
+}
+
+fn spaced_offset(
+    free: i64,
+    start: i64,
+    buckets: usize,
+    index: usize,
+    count: usize,
+    reverse: bool,
+) -> i64 {
+    let logical_index = if reverse { count - 1 - index } else { index };
+    let offset = start + share_prefix(free, logical_index, buckets, false);
+    if reverse {
+        free - offset
+    } else {
+        offset
+    }
+}
 pub(crate) fn cross_packing(a: AlignItems, reverse: bool) -> Packing {
     match a {
         AlignItems::FlexEnd => Packing::End,
         AlignItems::Start if reverse => Packing::End,
         AlignItems::End if !reverse => Packing::End,
-        AlignItems::Center => Packing::Center,
+        AlignItems::Center => Packing::Center(reverse),
         _ => Packing::Start,
     }
 }

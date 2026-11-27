@@ -6,6 +6,7 @@ type U = LayoutUnit;
 const Z: U = U::ZERO;
 
 /// CSS Position 3 §3.3 resolves over-constrained insets from the start edge.
+/// A percentage on an indefinite axis has no used inset.
 pub fn relative_offset(
     inset: [LengthValue; 4],
     basis: [Option<U>; 2],
@@ -17,7 +18,8 @@ pub fn relative_offset(
     } else {
         [basis[1], basis[0]]
     };
-    let [top, right, bottom, left] = resolve_lengths(inset, [height, width, height, width], calc)?;
+    let physical_basis = [height, width, height, width];
+    let [top, right, bottom, left] = resolve_lengths(inset, physical_basis, calc)?;
     let reverse = writing.reversed_physical_axes();
     let shift = |reversed, near, far: Option<U>| {
         let far = far.map(|v| Z - v);

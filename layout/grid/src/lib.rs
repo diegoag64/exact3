@@ -40,6 +40,7 @@ enum Phase {
 
 enum Pending {
     Contribution(usize, usize),
+    FitInline(usize, ItemGeometry, bool),
     Layout(usize, ItemGeometry),
     PositionedIntrinsic(Positioned),
     PositionedLayout(Positioned),
@@ -200,6 +201,7 @@ impl GridFrame {
         let mut placement = Placement::new(
             std::array::from_fn(|axis| self.repeats[axis].count(explicit[axis])),
             style.grid_container.auto_flow,
+            ctx.node,
             ctx.tree.children(ctx.node).len(),
         )?;
         placement.coverage = std::array::from_fn(|axis| {
@@ -291,6 +293,39 @@ impl GridFrame {
         )
     }
 
+    fn ask_in_flow(
+        &mut self,
+        ctx: &StepContext<'_>,
+        index: usize,
+        geometry: ItemGeometry,
+        measure: bool,
+    ) -> FrameStep {
+        let node = self.item(index).node;
+        if geometry.fit_inline {
+            let space = &geometry.space;
+            let kind = QuestionKind::Intrinsic(IntrinsicInput {
+                writing: space.writing,
+                epoch: ctx.tree.epoch(node),
+                env: space.env,
+                percent_basis: space.percent_basis,
+                definite_block: space.fixed[1].filter(|v| v.1 .0).map(|v| v.0),
+                ignore_preferred_inline_size: false,
+                ignore_inline_bounds: false,
+            });
+            self.pending = Some(Pending::FitInline(index, geometry, measure));
+            return Self::child_question(ctx, node, kind);
+        }
+        let kind = if measure {
+            self.pending = Some(Pending::Contribution(1, index));
+            QuestionKind::Measure(geometry.space)
+        } else {
+            let kind = QuestionKind::Layout(geometry.space.clone());
+            self.pending = Some(Pending::Layout(index, geometry));
+            kind
+        };
+        Self::child_question(ctx, node, kind)
+    }
+
     fn collect(
         &mut self,
         ctx: &StepContext<'_>,
@@ -303,33 +338,33 @@ impl GridFrame {
         if !sizing.needs_contribution(&range) {
             return Ok(None);
         }
+        if axis == 1 {
+            let geometry = self.item_geometry(ctx, item, true)?;
+            return Ok(Some(self.ask_in_flow(ctx, index, geometry, true)));
+        }
         let parent = self.geometry.as_ref().unwrap();
         let child = ctx.tree.style(item.node);
-        let kind = if axis == 0 {
-            if let Some(contribution) = self.inline_contributions.get(&index) {
-                let part = match contribution.revised {
-                    Some((max_pass, revised))
-                        if self.reviewed_columns && max_pass == self.intrinsic_min.is_some() =>
-                    {
-                        revised
-                    }
-                    _ => contribution.initial,
-                };
-                sizing.contribution(range, part);
-                return Ok(None);
-            }
-            QuestionKind::Intrinsic(IntrinsicInput {
-                writing: child.writing,
-                epoch: ctx.tree.epoch(item.node),
-                env: parent.env,
-                percent_basis: [None, parent.basis[1]],
-                definite_block: None,
-                ignore_preferred_inline_size: false,
-                ignore_inline_bounds: false,
-            })
-        } else {
-            QuestionKind::Measure(self.item_geometry(ctx, item, true)?.space)
-        };
+        if let Some(contribution) = self.inline_contributions.get(&index) {
+            let part = match contribution.revised {
+                Some((max_pass, revised))
+                    if self.reviewed_columns && max_pass == self.intrinsic_min.is_some() =>
+                {
+                    revised
+                }
+                _ => contribution.initial,
+            };
+            sizing.contribution(range, part);
+            return Ok(None);
+        }
+        let kind = QuestionKind::Intrinsic(IntrinsicInput {
+            writing: child.writing,
+            epoch: ctx.tree.epoch(item.node),
+            env: parent.env,
+            percent_basis: [None, parent.basis[1]],
+            definite_block: None,
+            ignore_preferred_inline_size: false,
+            ignore_inline_bounds: false,
+        });
         self.pending = Some(Pending::Contribution(axis, index));
         Ok(Some(Self::child_question(ctx, item.node, kind)))
     }
@@ -681,9 +716,13 @@ impl GridFrame {
         in_flow: bool,
     ) {
         let f = ctx.arena.get(id);
-        self.overflow = union(self.overflow, border_box(f.size), offset);
         let overflow = f.overflow_for_parent(ctx.tree.style(f.node));
-        self.overflow = union(self.overflow, overflow, offset);
+        // One accumulator a contribution: a scroll container publishes its
+        // scroll bounds; any other grid its overflow rectangle, which a
+        // child's contribution already unites with its border box.
+        if self.scroll_content.is_none() {
+            self.overflow = union(self.overflow, overflow, offset);
+        }
         if in_flow {
             if self.scroll_content.is_some() {
                 let style = ctx.tree.style(ctx.node);
@@ -739,11 +778,14 @@ impl GridFrame {
         let size = self.logical_size();
         let style = ctx.tree.style(node);
         let root = matches!(&self.kind, QuestionKind::Layout(s) | QuestionKind::Measure(s) if s.layout_root);
-        let contains = inherited.is_some_and(|entry| entry.containing_block.is_some())
-            || root
-            || ctx.tree.parent(ctx.node).is_none()
+        // The grid area is the containing block only where the grid
+        // establishes it (CSS Grid 2 §10). A root grid also resolves a child
+        // nobody above it can, but a static one keeps the child's static
+        // position and its own padding box.
+        let establishes = inherited.is_some_and(|entry| entry.containing_block.is_some())
             || (ctx.tree.style(ctx.node).position != Position::Static
                 && style.position != Position::Fixed);
+        let contains = establishes || root || ctx.tree.parent(ctx.node).is_none();
         if !contains {
             if let Some(entry) = inherited {
                 self.out_of_flow.push(entry);
@@ -751,7 +793,7 @@ impl GridFrame {
             }
         }
         let mut edges = [[None; 2]; 2];
-        if contains
+        if establishes
             && style.position == Position::Absolute
             && inherited.is_none_or(|entry| entry.containing_block.is_none())
         {
@@ -766,7 +808,7 @@ impl GridFrame {
                 })
             });
         }
-        let position = Positioned::new(ctx, geometry, size, node, inherited, contains, edges)?;
+        let position = Positioned::new(ctx, geometry, size, node, inherited, establishes, edges)?;
         if !contains {
             if !position.needs_static_size(style) {
                 self.out_of_flow
@@ -856,7 +898,7 @@ impl GridFrame {
             },
             padding: geometry.padding,
             border: style.border,
-            overflow: self.overflow,
+            overflow: scroll.map_or(self.overflow, |scroll| scroll.border_overflow(size)),
             scroll,
             proof,
             provisional: ctx.provisional,
@@ -879,6 +921,32 @@ impl GridFrame {
                         if let Err(error) = self.record_contribution(ctx, axis, index, answer) {
                             return error.into();
                         }
+                    }
+                    Pending::FitInline(index, mut geometry, measure) => {
+                        let FrameAnswer::Intrinsic(sizes) = answer else {
+                            unreachable!("fit-content question returns inline sizes")
+                        };
+                        let Available::Definite(offer) = geometry.space.available[0] else {
+                            unreachable!("fit-content question has a definite offer")
+                        };
+                        let width = sizes.max_content.min(offer).max(sizes.min_content);
+                        let basis = geometry.space.percent_basis[0];
+                        let style = ctx.tree.style(self.item(index).node);
+                        let width = match clamp_stretch(
+                            style,
+                            0,
+                            width,
+                            basis,
+                            basis,
+                            ctx.tree.calc_table(),
+                        ) {
+                            Ok(width) => width,
+                            Err(error) => return error.into(),
+                        };
+                        geometry.space.available[0] = Available::Definite(width);
+                        geometry.space.fixed[0] = Some((width, Definite(true)));
+                        geometry.fit_inline = false;
+                        return self.ask_in_flow(ctx, index, geometry, measure);
                     }
                     Pending::Layout(index, geometry) => {
                         let FrameAnswer::Layout(id) = answer else {
@@ -989,14 +1057,9 @@ impl GridFrame {
                             Ok(geometry) => geometry,
                             Err(error) => return error.into(),
                         };
-                        let question = Self::child_question(
-                            ctx,
-                            item.node,
-                            QuestionKind::Layout(geometry.space.clone()),
-                        );
-                        self.pending = Some(Pending::Layout(self.index, geometry));
+                        let index = self.index;
                         self.index += 1;
-                        return question;
+                        return self.ask_in_flow(ctx, index, geometry, false);
                     }
                     self.index = 0;
                     self.phase = Phase::Position;

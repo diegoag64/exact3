@@ -1,5 +1,5 @@
 //! Intrinsic inline contributions are separate resumable questions (§9.9).
-use crate::fast_path::{in_flow, Children};
+use crate::fast_path::in_flow;
 use crate::geometry::*;
 use crate::item::{child_answer, intrinsic_input, Item};
 use exact_layout::*;
@@ -7,7 +7,7 @@ use exact_layout::*;
 pub(crate) struct Intrinsic {
     input: IntrinsicInput,
     c: Container,
-    children: Children,
+    children: BoxChildren,
     pending: Option<Item>,
     sums: [LayoutSum; 2],
     count: usize,
@@ -32,7 +32,7 @@ impl Intrinsic {
         Ok(Self {
             input,
             c: Container::new(ctx.tree.style(node), &space, ctx.tree.calc_table())?,
-            children: Children::new(node),
+            children: BoxChildren::new(node),
             pending: None,
             sums: [LayoutSum::ZERO; 2],
             count: 0,

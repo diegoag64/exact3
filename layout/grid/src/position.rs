@@ -32,7 +32,7 @@ impl Axis {
             + match self.align {
                 _ if self.safe && free < ZERO => ZERO,
                 AlignSelf::End | AlignSelf::FlexEnd => free,
-                AlignSelf::Center => U::from_raw(free.raw().div_euclid(2)),
+                AlignSelf::Center => U::from_raw(free.raw() / 2),
                 _ => ZERO,
             }
     }
@@ -50,7 +50,7 @@ impl Axis {
                     [Some(_), Some(_)] => match self.align {
                         _ if self.safe && free < ZERO => ZERO,
                         AlignSelf::End | AlignSelf::FlexEnd => free,
-                        AlignSelf::Center => U::from_raw(free.raw().div_euclid(2)),
+                        AlignSelf::Center => U::from_raw(free.raw() / 2),
                         _ => ZERO,
                     },
                 };
@@ -82,7 +82,7 @@ impl Positioned {
         size: [U; 2],
         node: NodeKey,
         inherited: Option<OutOfFlow>,
-        contains: bool,
+        establishes: bool,
         track_edges: [[Option<U>; 2]; 2],
     ) -> Result<Self, UnitDiagnostic> {
         let container = ctx.tree.style(ctx.node);
@@ -138,22 +138,21 @@ impl Positioned {
             } else {
                 item_alignment(container, style, axis)
             };
-            let align_in_padding = contains
-                && matches!(
-                    align,
-                    AlignSelf::Center | AlignSelf::End | AlignSelf::FlexEnd
-                );
+            // CSS Position 3 §3.5.2: a grid that establishes the containing
+            // block also supplies the positioned grid area's static rectangle.
+            let static_grid_area =
+                establishes && inherited.is_none() && style.position == Position::Absolute;
             Axis {
                 bounds: bounds[axis],
                 origin: origins[axis],
                 inset: inset[axis],
                 margin: margin[axis],
-                static_start: if align_in_padding {
+                static_start: if static_grid_area {
                     origins[axis]
                 } else {
                     parent.start[axis]
                 },
-                static_size: if align_in_padding {
+                static_size: if static_grid_area {
                     bounds[axis]
                 } else {
                     size[axis] - parent.edges[axis]
