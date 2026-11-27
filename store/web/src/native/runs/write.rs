@@ -441,7 +441,7 @@ impl Parts {
                 self.checked.borrow_mut().insert(number);
             }
         }
-        self.stalled = false;
+        (self.stalled, self.values_stalled) = (false, false);
         self.publish(s, out, stream, job)?;
         s.written.1 += out.total();
         #[cfg(any(test, feature = "observe"))]
@@ -856,7 +856,8 @@ impl Parts {
         // The values a published pointer names are synced before the root that names it.
         let apart = out.apart.as_deref().map_or(&[][..], |a| &a.touched[..]);
         #[cfg(any(test, feature = "observe"))]
-        let late = self.seed == super::Seed::RootBeforeValues;
+        let late = self.seed == super::Seed::RootBeforeValues
+            || (self.seed == super::Seed::RelocationBeforeValues && self.relocating.is_some());
         #[cfg(not(any(test, feature = "observe")))]
         let late = false;
         if !early {

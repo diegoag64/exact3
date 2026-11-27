@@ -208,7 +208,7 @@ impl Handle {
             &self.options,
             Durability::Strict,
         ) {
-            Ok(()) => self.service.owed > 0,
+            Ok(()) => self.service.owed > 0 || self.over_space(&request),
             Err(Refusal::Busy) => true,
             Err(_) => false,
         }
@@ -228,6 +228,28 @@ impl Handle {
             entries: entries as u64,
         };
         self.service.need[usize::from(request.light())] = false;
+        self.service.space = false;
+    }
+
+    /// Whether the run files are over the space bound `request` is admitted under: twice
+    /// their referenced bytes plus 16 MiB for a bulk commit, three times plus 32 MiB for a
+    /// light one (LLP 1172.026.004.002.002 §3.2).
+    fn over_space(&self, request: &Request) -> bool {
+        #[cfg(any(test, feature = "observe"))]
+        if self.service.seed == debt::ServiceSeed::NoSpaceBound {
+            return false;
+        }
+        self.store.over_space(request.light())
+    }
+
+    /// Whether a bound is near: the logs past half their records, or the run files past
+    /// 1.5 times their referenced bytes plus 16 MiB (LLP 1172.026.004.002.002 §3.3).
+    fn near_bound(&self) -> bool {
+        let records = self.store.log_occupancy().0;
+        let space = self.store.run_space();
+        let space =
+            space.is_some_and(|(physical, referenced)| physical * 2 > referenced * 3 + (32 << 20));
+        records * 2 > self.options.replay_bytes || space
     }
 
     /// Records, entries and charged extent in both logs.
@@ -252,6 +274,21 @@ impl Handle {
     #[cfg(any(test, feature = "observe"))]
     pub fn layout_counts(&self) -> exact_store_web::native::runs::Counts {
         self.store.counts()
+    }
+
+    /// Whether a bulk commit is over the space bound now.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn space_binds(&self) -> bool {
+        self.over_space(&Request {
+            bytes: 1 << 20,
+            entries: 1,
+        })
+    }
+
+    /// Each value file's number, bytes, referenced bytes and mark.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn value_files(&self) -> Vec<(u32, u64, u64, bool)> {
+        self.store.value_files()
     }
 
     #[cfg(any(test, feature = "observe"))]
@@ -310,9 +347,16 @@ impl Handle {
         self.disk.begin(false)?;
         // A refused request's need for log room freezes the live log below its watermark.
         let flush_log = self.service.needs_room();
-        let result = self.slice(flush_log);
+        self.store.serving(self.service.serving());
+        let serving = self.service.serving();
+        let mut result = self.slice(flush_log);
         if matches!(self.disk, Disk::Two(_)) {
             self.service.sliced(*result.as_ref().unwrap_or(&true));
+            // The worker comes to rest: what the rest rule owes is owed now.
+            if result == Ok(false) && serving && !self.service.serving() {
+                self.store.serving(false);
+                result = Ok(self.store.written().owes);
+            }
         }
         self.disk.settle(false, result)
     }
@@ -400,6 +444,12 @@ impl Handle {
                 self.service.refused(&request);
             }
             room?;
+            // A commit over the space bound is refused before it writes, and the worker
+            // cleans until it fits.
+            if self.over_space(&request) {
+                self.service.space = true;
+                return Err(Refusal::Busy);
+            }
             #[cfg(any(test, feature = "observe"))]
             if self.service.seed == debt::ServiceSeed::DebtGate
                 && !request.light()
@@ -437,7 +487,9 @@ impl Handle {
         // Native publication and the trailing floor belong to the worker's next step, and
         // the commit's records owe it slices while work is owed.
         if matches!(self.disk, Disk::Two(_)) {
-            self.service.committed(&request, self.store.written().owes);
+            let near = self.near_bound();
+            self.service
+                .committed(&request, self.store.written().owes, near);
             return Ok(());
         }
         let after_commit = self.disk.serve(&self.store).and_then(|_| {

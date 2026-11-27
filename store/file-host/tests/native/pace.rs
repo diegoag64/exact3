@@ -260,6 +260,9 @@ pub(crate) enum History {
     Scattered,
     Edits,
     Aged,
+    /// The aged history's strict batches, each of 90 overwrites and 10 new keys, so every
+    /// value file keeps a tenth of its values for good.
+    Accreting,
 }
 
 pub(crate) fn mixed(key: u32, revision: u32) -> Operation {
@@ -273,6 +276,21 @@ pub(crate) fn mixed(key: u32, revision: u32) -> Operation {
 /// strict; sustained edits in batches of 100 scattered rows; and the aged history's
 /// strict batches of 100 at fixed size, 1,024 at 24,000 rows.
 pub(crate) fn commits(history: History, rows: u32) -> Vec<(Batch, Durability)> {
+    shaped(history, rows, false)
+}
+
+/// The control's row: the comparison's 200-byte value, its revision in its last bytes.
+fn control(key: u32, revision: u32) -> Operation {
+    let mut value = vec![(key % 251) as u8; 200];
+    value[196..].copy_from_slice(&revision.to_be_bytes());
+    Operation::Put(key.to_be_bytes().to_vec(), value)
+}
+
+/// The history's commits of mixed rows, or with `control` of the comparison's control rows,
+/// whose fills go in batches of 1,000.
+pub(crate) fn shaped(history: History, rows: u32, control: bool) -> Vec<(Batch, Durability)> {
+    let row = if control { self::control } else { mixed };
+    let fill = if control { 1_000 } else { 350 };
     let scatter = |at: u32| (u64::from(at) * 7_919 % u64::from(rows)) as u32;
     let every_tenth = |n: usize| match (n + 1) % 10 {
         0 => Durability::Strict,
@@ -282,17 +300,24 @@ pub(crate) fn commits(history: History, rows: u32) -> Vec<(Batch, Durability)> {
         (0..count)
             .map(|n| {
                 let keys = n * width..(n + 1) * width;
-                Batch::new(keys.map(|at| mixed(key(at % rows), revision + n))).unwrap()
+                Batch::new(keys.map(|at| row(key(at % rows), revision + n))).unwrap()
             })
             .collect::<Vec<_>>()
     };
     let batches = match history {
-        History::Sequential => chunks(350, rows.div_ceil(350), &|at| at, 0),
-        History::Scattered => chunks(350, rows.div_ceil(350), &scatter, 0),
+        History::Sequential => chunks(fill, rows.div_ceil(fill), &|at| at, 0),
+        History::Scattered => chunks(fill, rows.div_ceil(fill), &scatter, 0),
         History::Edits => chunks(100, rows / 100, &scatter, 1),
         History::Aged => chunks(100, rows * 1_024 / 24_000, &scatter, 1),
+        History::Accreting => (0..rows * 1_024 / 24_000)
+            .map(|n| {
+                let hot = (0..90).map(|at| row(scatter((n * 90 + at) % rows), 1 + n));
+                let new = (0..10).map(|at| row(rows + n * 10 + at, 1 + n));
+                Batch::new(hot.chain(new)).unwrap()
+            })
+            .collect(),
     };
-    let strict = history == History::Aged;
+    let strict = matches!(history, History::Aged | History::Accreting);
     let mut commits: Vec<_> = (batches.into_iter().enumerate())
         .map(|(n, b)| {
             (
@@ -331,8 +356,23 @@ pub(crate) struct Served {
     pub(crate) slice: u64,
     /// Each strict batch's time from its enqueueing to its reply, in nanoseconds.
     pub(crate) strict: Vec<u64>,
-    /// At rest, the value files' bytes no listed pointer names.
+    /// At rest, the value files' bytes no listed pointer names, and their most at any
+    /// sample.
     pub(crate) dead: u64,
+    pub(crate) peak_dead: u64,
+    /// A request refused with no slice left to run: the store refuses it for good.
+    pub(crate) stuck: bool,
+    /// The bytes of every live key and value at the end.
+    pub(crate) live: u64,
+    /// What the layout counted, at rest.
+    pub(crate) counts: exact_store_web::native::runs::Counts,
+    /// Offers refused while the space bound bound, the bytes refused offers wrote, and the
+    /// most slices one request waited on space.
+    pub(crate) space: (u64, u64, u64),
+    /// Worker slices run.
+    pub(crate) slices: u64,
+    /// At rest, the value files' bytes past their header units and their referenced bytes.
+    pub(crate) values: (u64, u64),
 }
 
 /// Serves `history` at `rows`: `supply` worker slices before each offer, or with `None`
@@ -344,19 +384,43 @@ pub(crate) fn serve(
     supply: Option<usize>,
     seed: exact_store_web::native::runs::Seed,
 ) -> Served {
+    serve_shaped(history, rows, false, supply, seed)
+}
+
+/// `serve` of mixed rows, or with `control` of the control rows.
+pub(crate) fn serve_shaped(
+    history: History,
+    rows: u32,
+    control: bool,
+    supply: Option<usize>,
+    seed: exact_store_web::native::runs::Seed,
+) -> Served {
+    serve_seeded(history, rows, control, supply, seed, ServiceSeed::None)
+}
+
+/// `serve_shaped` with the worker's service seeded.
+pub(crate) fn serve_seeded(
+    history: History,
+    rows: u32,
+    control: bool,
+    supply: Option<usize>,
+    seed: exact_store_web::native::runs::Seed,
+    service: ServiceSeed,
+) -> Served {
     let dir = tempfile::tempdir().unwrap();
     let mut h = NativeDirectory::new(1, Options::default())
         .with_seed(seed)
         .create(dir.path(), 1, 1)
         .unwrap();
+    h.seed_service(service);
     let mut live = BTreeMap::new();
     let put = |batch: &Batch, live: &mut BTreeMap<Vec<u8>, usize>| {
         for (key, value) in batch.entries() {
             live.insert(key.to_vec(), key.len() + value.map_or(0, <[u8]>::len));
         }
     };
-    if matches!(history, History::Edits | History::Aged) {
-        for (batch, durability) in commits(History::Sequential, rows) {
+    if matches!(history, History::Edits | History::Aged | History::Accreting) {
+        for (batch, durability) in shaped(History::Sequential, rows, control) {
             put(&batch, &mut live);
             while h.commit(&batch, durability) == Err(Refusal::Busy) {
                 h.maintain().unwrap();
@@ -374,9 +438,14 @@ pub(crate) fn serve(
             s.logs.2.max(extent),
         );
         s.runs = s.runs.max(h.layout_tables().unwrap().len());
+        s.peak_dead = s.peak_dead.max(h.layout_counts().dead[3]);
     };
     let slice = |h: &mut exact_store_file_host::Handle, s: &mut Served| {
+        if s.stuck {
+            return false;
+        }
         let io = h.take_io();
+        s.slices += 1;
         let more = h.maintain().unwrap();
         let wrote = h.take_io().write_bytes;
         s.written += io.write_bytes + wrote;
@@ -384,7 +453,7 @@ pub(crate) fn serve(
         sample(h, s);
         more
     };
-    for (batch, durability) in commits(history, rows) {
+    for (batch, durability) in shaped(history, rows, control) {
         put(&batch, &mut live);
         s.input += batch
             .entries()
@@ -397,22 +466,42 @@ pub(crate) fn serve(
         let entries = batch.entries().count();
         let offers = s.offers;
         let enqueued = std::time::Instant::now();
-        loop {
+        let mut idle = 0;
+        let mut waited_on_space = None;
+        while !s.stuck {
             match supply {
                 Some(k) => {
-                    for _ in 0..k {
+                    for at in 0..k {
                         if !slice(&mut h, &mut s) {
+                            idle += usize::from(at == 0);
                             break;
                         }
                     }
                 }
-                None => while h.commit_held(bytes, entries) && slice(&mut h, &mut s) {},
+                None => loop {
+                    if !h.commit_held(bytes, entries) {
+                        break;
+                    }
+                    if !slice(&mut h, &mut s) {
+                        idle += 1;
+                        break;
+                    }
+                    idle = 0;
+                },
             }
             s.written += h.take_io().write_bytes;
             s.offers += 1;
             let owed = h.owed_slices();
+            let binds = h.space_binds();
             let reply = h.commit(&batch, durability);
             let io = h.take_io();
+            if reply.is_err() {
+                s.space.1 += io.write_bytes;
+            }
+            if reply == Err(Refusal::Busy) && binds {
+                s.space.0 += 1;
+                waited_on_space.get_or_insert(s.slices);
+            }
             s.written += io.write_bytes;
             assert_eq!(io.maintenance_slices, 0, "a commit call ran maintenance");
             s.call = (s.call.0.max(io.write_bytes), s.call.1.max(io.sync_calls), 0);
@@ -428,15 +517,23 @@ pub(crate) fn serve(
                             (bytes as u64 - 4 - 4 * entries as u64 + 32).div_ceil(256 << 10);
                     }
                     s.waited += u64::from(s.offers > offers + 1);
+                    if let Some(since) = waited_on_space {
+                        s.space.2 = s.space.2.max(s.slices - since);
+                    }
                     break;
                 }
-                Err(Refusal::Busy) => s.waits += 1,
+                Err(Refusal::Busy) => {
+                    s.waits += 1;
+                    s.stuck = idle > 2 || s.waits > 1_000_000;
+                }
                 Err(e) => panic!("{history:?} refused {e:?}"),
             }
         }
     }
     while slice(&mut h, &mut s) {}
     s.dead = h.layout_counts().dead[3];
+    s.counts = h.layout_counts();
+    s.values = (h.value_files().iter()).fold((0, 0), |(u, r), f| (u + f.1, r + f.2));
     let disk: u64 = std::fs::read_dir(dir.path())
         .unwrap()
         .flat_map(|e| {
@@ -450,7 +547,8 @@ pub(crate) fn serve(
             }
         })
         .sum();
-    s.rest = disk as f64 / live.values().sum::<usize>() as f64;
+    s.live = live.values().sum::<usize>() as u64;
+    s.rest = disk as f64 / s.live as f64;
     s
 }
 

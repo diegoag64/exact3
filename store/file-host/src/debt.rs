@@ -126,6 +126,9 @@ pub(crate) struct Service {
     pub jumped: std::cell::Cell<u32>,
     /// A bulk and a light request refused at the logs' bound, until admitted or withdrawn.
     pub need: [bool; 2],
+    /// A request refused at the space bound, until admitted or withdrawn: the worker runs
+    /// slices until it fits.
+    pub space: bool,
     #[cfg(any(test, feature = "observe"))]
     pub seed: ServiceSeed,
 }
@@ -144,14 +147,17 @@ pub enum ServiceSeed {
     UnlimitedJumps,
     /// Each commit owes one slice, whatever its records.
     OnePerCommit,
+    /// No space bound: a bulk commit is admitted whatever the run files hold.
+    NoSpaceBound,
 }
 
 impl Service {
     /// An admitted commit: its need is met, a bulk commit ends a run of jumps, and while
-    /// work is owed its records owe slices.
-    pub fn committed(&mut self, request: &Request, owes: bool) {
+    /// work is owed its records owe slices, twice as many `near` a bound.
+    pub fn committed(&mut self, request: &Request, owes: bool, near: bool) {
         let light = request.light();
         self.need[usize::from(light)] = false;
+        self.space = false;
         if !light {
             self.jumped.set(0);
         }
@@ -161,7 +167,7 @@ impl Service {
                 self.owed += 1;
                 return;
             }
-            self.owed += request.record().div_ceil(SLICE_RECORDS);
+            self.owed += request.record().div_ceil(SLICE_RECORDS) << u8::from(near);
         }
     }
 
@@ -184,6 +190,11 @@ impl Service {
         self.need.contains(&true)
     }
 
+    /// Whether the worker serves requests: slices owed, or a request waiting for room.
+    pub fn serving(&self) -> bool {
+        self.owed > 0 || self.needs_room() || self.space
+    }
+
     /// Whether one more light commit, read or refill goes before owed work: eight in a
     /// row, then an owed slice, or a waiting bulk request where no slice is owed.
     pub fn jump(&self, bulk_waits: bool) -> bool {
@@ -191,7 +202,7 @@ impl Service {
         if self.seed == ServiceSeed::UnlimitedJumps {
             return true;
         }
-        let owed = self.owed > 0 || self.needs_room() || bulk_waits;
+        let owed = self.serving() || bulk_waits;
         if owed && self.jumped.get() >= JUMPS {
             return false;
         }

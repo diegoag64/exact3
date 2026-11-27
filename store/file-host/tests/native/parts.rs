@@ -5,6 +5,10 @@ use super::*;
 #[path = "apart.rs"]
 mod apart;
 
+#[cfg(feature = "observe")]
+#[path = "clean.rs"]
+mod clean;
+
 fn options() -> exact_store_web::Options {
     exact_store_web::Options {
         freeze_bytes: 1,

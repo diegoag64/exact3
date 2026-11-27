@@ -35,6 +35,7 @@ mod clean;
 pub mod list;
 mod policy;
 mod read;
+mod relocate;
 mod slice;
 mod spare;
 mod values;
@@ -181,6 +182,15 @@ pub(crate) struct Parts {
     cleaning: Option<(u32, u64)>,
     /// Set when cleaning a file left no fewer dead bytes; an ordinary job clears it.
     stalled: bool,
+    /// The value file a relocation empties, value cleaning's own stalled mark, the
+    /// pointers each confirmed part names within its listed interval, and whether the
+    /// worker serves requests (LLP 1172.026.004.002.002 §2.6).
+    relocating: Option<relocate::Relocating>,
+    values_stalled: bool,
+    confirmed: RefCell<BTreeMap<(u32, u64, Vec<u8>), Rc<Vec<values::Pointer>>>>,
+    serving: bool,
+    /// The value files the last choice found named by more parts than R allows.
+    marked: BTreeSet<u32>,
     /// The last commit of the frozen log, from its freeze or from the live log's header.
     frozen_last: Option<u64>,
     /// The last commit the runs hold.
@@ -265,6 +275,16 @@ pub struct Counts {
     pub list: [u64; 4],
     /// Run files named at the last publication, and those of them past the slot.
     pub run_files: [u64; 2],
+    /// Value cleaning: value bytes copied, part bytes rewritten, files retired, slices of
+    /// owed merges, part bytes read to confirm candidates, parts rewritten that moved no
+    /// pointer, and slices.
+    pub values: [u64; 7],
+    /// The most a retired file's rewritten part bytes exceeded its plan's R, and the most
+    /// a plan's R exceeded the bound it was taken under.
+    pub plan: i64,
+    pub admitted: i64,
+    /// What owed merges of marked files wrote, and the bytes of the files they retired.
+    pub forced: [u64; 2],
 }
 
 /// The mutations the layout's checks refuse (LLP 1177.010 W1), compiled only where a
@@ -335,6 +355,8 @@ pub enum Seed {
     UncheckedValues,
     /// The root is written before the value files a flush appended to are synced.
     RootBeforeValues,
+    /// A relocation's root is published before its value file is synced.
+    RelocationBeforeValues,
     /// A run file's tail past its published end is not counted.
     PublishedTails,
     /// A run's level and its deletes are weighed by its part bytes alone.
@@ -344,6 +366,29 @@ pub enum Seed {
     DropsAsMet,
     /// An open takes each run file's kind from its header.
     KindFromHeader,
+    /// Value cleaning is owed by the flat 16 MiB dead and takes files a quarter dead
+    /// while the worker serves requests.
+    FlatValueTrigger,
+    /// Value files rest with 16 MiB dead whatever they reference.
+    FlatRestAllowance,
+    /// Value cleaning takes the fullest file with any dead byte, eligible or not.
+    FullestValuesFirst,
+    /// Value cleaning shares the part streams' stalled mark.
+    SharedStalled,
+    /// No merge is owed over a marked file's parts.
+    NoOwedMerge,
+    /// A relocation rewrites every part its file's bit suggests, confirmed or not.
+    Unconfirmed,
+    /// R is summed from the parts a file's bit suggests, each once.
+    SetOnlyR,
+    /// A relocation passes over one part naming its file and counts its pointers moved.
+    SkipsOnePart,
+    /// A relocated pointer names the byte after its value's.
+    RelocatedMoved,
+    /// A part's first relocated row is dropped from its rewrite.
+    RelocatedDropped,
+    /// A relocated pointer names the bytes of the pointer relocated before it.
+    RelocatedDuplicated,
 }
 
 /// What a host gives the layout beside its files: the key families, and in a
@@ -421,6 +466,11 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             list_bytes: BTreeMap::new(),
             cleaning: None,
             stalled: false,
+            relocating: None,
+            values_stalled: false,
+            confirmed: RefCell::default(),
+            serving: false,
+            marked: BTreeSet::new(),
             frozen_last: None,
             commit: layout.commit,
             merging: None,
@@ -522,6 +572,25 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         })
     }
 
+    /// Each value file: its number, its bytes past its header unit, its referenced bytes,
+    /// and whether the last choice marked it. A check's view.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn value_files(&self) -> Vec<(u32, u64, u64, bool)> {
+        let Some(parts) = &self.parts else {
+            return Vec::new();
+        };
+        let files = parts.files.values().filter(|f| f.values);
+        let view = |f: &RunFile| {
+            (
+                f.number,
+                parts.used(f),
+                f.referenced,
+                parts.marked.contains(&f.number),
+            )
+        };
+        files.map(view).collect()
+    }
+
     /// The listed runs' tables: their parts, read whole. A check's view.
     #[cfg(any(test, feature = "observe"))]
     pub fn tables(&mut self) -> Result<Vec<Vec<Part>>, Refusal> {
@@ -559,7 +628,31 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             || !s.requests.finished.is_empty()
             || parts.merge_job(&s.options).is_some()
             || parts.lacking().is_some()
+            || parts.values_owed()
             || parts.cleaning_owed()
+    }
+
+    /// Whether the worker serves requests: value cleaning then takes files half dead and
+    /// keeps no rest allowance (LLP 1172.026.004.002.002 §2.6).
+    pub fn serving(&mut self, serving: bool) {
+        if let Some(parts) = &mut self.parts {
+            parts.serving = serving;
+        }
+    }
+
+    /// The space bound's figures (LLP 1172.026.004.002.002 §3.2): the run files at their
+    /// physical length, and the bytes listed parts, pages and pointers name.
+    pub fn run_space(&self) -> Option<(u64, u64)> {
+        self.parts.as_ref().map(Parts::space)
+    }
+
+    /// Whether a bulk commit, or a `light` one, is refused at the space bound: the run
+    /// files over it while the worker owes work that can bring them under. A store the
+    /// worker can do nothing for is admitted, and its rest is what a check judges.
+    pub fn over_space(&self, light: bool) -> bool {
+        self.parts
+            .as_ref()
+            .is_some_and(|p| p.over(light) && self.owes(p))
     }
 
     /// One worker slice with a freeze owed below the usual bound.
@@ -600,6 +693,9 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         }
         if let Some(job) = parts.merge_job(&s.options) {
             return parts.run_job(s, job).map(|()| true);
+        }
+        if parts.values_owed() {
+            return parts.clean_values(s).map(|()| true);
         }
         if parts.cleaning_owed() {
             return parts.clean(s).map(|()| true);

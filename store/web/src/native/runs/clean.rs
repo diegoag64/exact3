@@ -48,7 +48,8 @@ impl Parts {
         let (end, live) = self.totals();
         let dead = end.saturating_sub(live);
         let over = (end * 2 > live * 3 && dead > self.seal / 4) || dead > self.seal;
-        over && !self.stalled && self.merging.is_none() && self.victim().is_some()
+        let quiet = self.merging.is_none() && self.relocating.is_none();
+        over && !self.stalled && quiet && self.victim().is_some()
     }
 
     /// The file cleaning empties: the one in progress, else the sparsest sealed file a
@@ -184,9 +185,9 @@ impl Parts {
             from: 0,
             to: 0,
         };
-        let stalled = self.stalled;
+        let stalled = (self.stalled, self.values_stalled);
         self.finish_job(s, &mut out, none, 2)?;
-        self.stalled = stalled;
+        (self.stalled, self.values_stalled) = stalled;
         // Retired once nothing reachable lies in it, by the publication that dropped it.
         if !self.files.contains_key(&victim) {
             let (end, live) = self.totals();

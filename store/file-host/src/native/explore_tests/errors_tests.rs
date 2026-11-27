@@ -23,6 +23,8 @@ struct History {
     name: &'static str,
     options: Options,
     steps: Vec<Step>,
+    /// Where run files are sealed; zero for 16 MiB.
+    seal: u64,
 }
 fn maintained() -> Options {
     Options {
@@ -37,6 +39,7 @@ fn histories() -> Vec<History> {
         name,
         options,
         steps,
+        seal: 0,
     };
     let d = Options::default;
     vec![
@@ -168,6 +171,30 @@ fn histories() -> Vec<History> {
                 Close,
             ],
         ),
+        // Of two values in a value file of a 64 KiB seal, one is overwritten apart and the
+        // other inline, so cleaning relocates the new value and retires the file (LLP
+        // 1172.026.004.002.002 §2.6).
+        History {
+            seal: 64 << 10,
+            ..h(
+                "relocate",
+                Options {
+                    level_bytes: 200,
+                    level_ratio: std::num::NonZeroU64::new(2).unwrap(),
+                    ..maintained()
+                },
+                vec![
+                    Create,
+                    Commit(1, Strict, 6_000),
+                    Commit(2, Strict, 6_000),
+                    Maintain,
+                    Commit(1, Strict, 4_100),
+                    Commit(2, Strict, 20),
+                    Maintain,
+                    Close,
+                ],
+            )
+        },
     ]
 }
 
@@ -291,8 +318,10 @@ struct Run<'a> {
     created: bool,
     /// Rows a strict acknowledgement covers.
     promised: BTreeMap<Vec<u8>, Vec<u8>>,
-    refused: BTreeSet<Vec<u8>>,
-    submitted: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// The value of each key's refused commit.
+    refused: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Every value submitted for each key, in order: a key may be overwritten.
+    submitted: BTreeMap<Vec<u8>, Vec<Vec<u8>>>,
     /// The stop: a `HostFailure` the read after it repeated, which every later call answers.
     stop: Option<Refusal>,
     /// A definite refusal the last call answered, after which the next call succeeds.
@@ -312,7 +341,10 @@ struct Run<'a> {
 impl<'a> Run<'a> {
     fn new(history: &'a History, fault: Option<Fault>, cache: &Cache) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let host = NativeDirectory::new(PARTITION, history.options);
+        let mut host = NativeDirectory::new(PARTITION, history.options);
+        if history.seal != 0 {
+            host = host.with_seal(history.seal);
+        }
         let fired = Rc::new(Cell::new(None));
         if let Some(f) = fault {
             let (seen, mut i) = (fired.clone(), 0);
@@ -335,7 +367,7 @@ impl<'a> Run<'a> {
             epoch: 1,
             created: false,
             promised: BTreeMap::new(),
-            refused: BTreeSet::new(),
+            refused: BTreeMap::new(),
             submitted: BTreeMap::new(),
             stop: None,
             definite: None,
@@ -501,7 +533,8 @@ impl<'a> Run<'a> {
                 let before = published(self.path());
                 let Some(h) = &mut self.handle else { return };
                 let batch = put(&[key], size);
-                self.submitted.insert(vec![key], value(&[key], size));
+                let submitted = value(&[key], size);
+                (self.submitted.entry(vec![key]).or_default()).push(submitted.clone());
                 let mut answer = h.commit(&batch, mode);
                 let fired = self.fired.get().is_some();
                 if self.seed == Some(Seed::FullAfterDurable) && answer.is_ok() && mode == Strict {
@@ -509,8 +542,8 @@ impl<'a> Run<'a> {
                 }
                 if let Err(e) = &answer {
                     if definite(e) {
-                        self.refused.insert(vec![key]);
-                        if h.get(&[key]).ok().flatten().is_some() {
+                        self.refused.insert(vec![key], submitted.clone());
+                        if h.get(&[key]).ok().flatten() == Some(submitted) {
                             self.violation(
                                 "refusal-applied",
                                 format!("step {i}: {e:?}, yet the row is read at once"),
@@ -677,7 +710,7 @@ impl<'a> Run<'a> {
                 let rows: BTreeMap<_, _> = all_rows(&h).unwrap_or_default().into_iter().collect();
                 self.judge_rows("in the same process", &rows);
                 let key = vec![200];
-                self.submitted.insert(key.clone(), value(&key, 20));
+                (self.submitted.entry(key.clone()).or_default()).push(value(&key, 20));
                 if h.commit(&put(&key, 20), Strict).is_ok() {
                     self.handle = Some(h);
                     self.strict_covers();
@@ -697,16 +730,28 @@ impl<'a> Run<'a> {
     }
 
     fn judge_rows(&mut self, at: &str, rows: &BTreeMap<Vec<u8>, Vec<u8>>) {
-        if let Some((k, _)) = self.promised.iter().find(|(k, v)| rows.get(*k) != Some(v)) {
+        // A promise is kept by its value or by a value submitted for its key after it.
+        let kept = |k: &Vec<u8>, promised: &Vec<u8>| {
+            let values = self.submitted.get(k).map_or(&[][..], Vec::as_slice);
+            let from = values
+                .iter()
+                .rposition(|v| v == promised)
+                .unwrap_or(values.len());
+            rows.get(k)
+                .is_some_and(|v| v == promised || values[from..].contains(v))
+        };
+        if let Some((k, _)) = self.promised.iter().find(|(k, v)| !kept(k, v)) {
             self.violation("acknowledged-lost", format!("row {k:?} is missing {at}"));
         }
-        if let Some(k) = self.refused.iter().find(|k| rows.contains_key(*k)) {
+        if let Some((k, _)) = (self.refused.iter()).find(|(k, v)| rows.get(*k) == Some(v)) {
             self.violation(
                 "refusal-applied",
                 format!("refused row {k:?} is present {at}"),
             );
         }
-        if let Some((k, _)) = rows.iter().find(|(k, v)| self.submitted.get(*k) != Some(v)) {
+        let submitted =
+            |k: &Vec<u8>, v: &Vec<u8>| self.submitted.get(k).is_some_and(|s| s.contains(v));
+        if let Some((k, _)) = rows.iter().find(|(k, v)| !submitted(k, v)) {
             self.violation(
                 "unsubmitted-row",
                 format!("row {k:?} {at} was never submitted"),

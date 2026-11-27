@@ -13,8 +13,8 @@ fn mixed(key: u32, revision: u32) -> Operation {
 }
 
 /// What the driver saw: offers refused while the logs had room and those refused at
-/// their bound, the slices owed against the records' 256 KiB units, and the most a strict
-/// batch of 100 wrote and synced in its call.
+/// their bound, the slices owed against the records' 256 KiB units (twice them near a
+/// bound), and the most a strict batch of 100 wrote and synced in its call.
 #[derive(Debug, Default)]
 struct Calls {
     refused: u64,
@@ -46,9 +46,11 @@ fn offer(h: &mut Handle, batch: &Batch, mode: Durability, calls: &mut Calls) -> 
         }
         match reply {
             Ok(()) => {
+                // Twice the units near a bound, read where the commit reads it.
                 if h.owed_slices() > owed {
                     calls.owed += h.owed_slices() - owed;
-                    calls.units += request.record().div_ceil(SLICE_RECORDS);
+                    let near = u8::from(h.near_bound());
+                    calls.units += request.record().div_ceil(SLICE_RECORDS) << near;
                 }
                 if entries == 100 && mode == Durability::Strict {
                     calls.strict.0 = calls.strict.0.max(io.write_bytes);

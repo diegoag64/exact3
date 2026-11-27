@@ -80,7 +80,7 @@ fn bases(keep: &dyn Fn(&str) -> bool) -> Vec<Base> {
         level_ratio: std::num::NonZeroU64::new(2).unwrap(),
         ..Default::default()
     };
-    let histories: [(&str, Options, Vec<Commit>); 5] = [
+    let histories: [(&str, Options, Vec<Commit>); 6] = [
         (
             "groups",
             Options::default(),
@@ -131,6 +131,21 @@ fn bases(keep: &dyn Fn(&str) -> bool) -> Vec<Base> {
                 Strict(3, 4096),
                 Drain,
                 Strict(4, 6000),
+                Drain,
+            ],
+        ),
+        // Of two values in a value file, one is overwritten apart and the other inline, so
+        // cleaning relocates the new value, rewrites the part that names it and retires
+        // the file.
+        (
+            "relocated",
+            layered,
+            vec![
+                Strict(1, 6000),
+                Strict(2, 6000),
+                Drain,
+                Strict(1, 4100),
+                Strict(2, 20),
                 Drain,
             ],
         ),

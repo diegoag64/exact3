@@ -642,7 +642,7 @@ fn explore(
     root: &Path,
     range: std::ops::RangeInclusive<usize>,
     seen: &mut BTreeSet<u64>,
-    key: fn(usize) -> u8,
+    (key, value): (fn(usize) -> u8, fn(usize) -> Vec<u8>),
     seed: exact_store_web::native::runs::Seed,
 ) -> Result<usize, String> {
     let (mut count, mut restarts) = (0, 0);
@@ -661,8 +661,9 @@ fn explore(
             return;
         };
         let n = s.last_commit as usize;
-        let mut expected: Vec<_> = (1..=n).map(|i| (vec![key(i)], value(i))).collect();
-        expected.sort();
+        // A later commit's value of a key replaces an earlier one's.
+        let rows: BTreeMap<_, _> = (1..=n).map(|i| (vec![key(i)], value(i))).collect();
+        let expected: Vec<_> = rows.into_iter().collect();
         if !range.contains(&n) || s.rows != expected {
             error = Some(format!(
                 "the reader found {} rows through commit {n}",
@@ -685,6 +686,12 @@ fn value(n: usize) -> Vec<u8> {
     vec![n as u8; if n % 2 == 1 { 4096 } else { 50 }]
 }
 
+/// Commit `n`'s value where values are relocated: every odd commit's 6,000 bytes, so a
+/// file's dead values pay for a relocation's padding.
+fn relocated(n: usize) -> Vec<u8> {
+    vec![n as u8; if n % 2 == 1 { 6_000 } else { 50 }]
+}
+
 /// The layout's crash explorer (LLP 1172.026.004.002.000 §4): rows committed one by one
 /// under a small level size and seal, so flushes, joins, level merges, merges into the
 /// oldest run, run files created and run files retired all occur, with a cut at each
@@ -701,6 +708,17 @@ fn layout_cuts_with(
     sliced: bool,
     early: bool,
 ) -> Result<String, String> {
+    layout_cuts_in(seed, sliced, early, false)
+}
+
+/// The explorer, with `relocating` a history of five keys each written four times, so value
+/// files die in part and cleaning relocates them (LLP 1172.026.004.002.002 §2.6).
+fn layout_cuts_in(
+    seed: exact_store_web::native::runs::Seed,
+    sliced: bool,
+    early: bool,
+    relocating: bool,
+) -> Result<String, String> {
     let options = Options {
         freeze_bytes: 1,
         level_bytes: 200,
@@ -713,10 +731,12 @@ fn layout_cuts_with(
         .with_seal(32 << 10);
     // Sliced, each commit's key lies in the next of four key families, so a merge's
     // output is parts a slice can stop between.
-    let key: fn(usize) -> u8 = match sliced {
-        true => |n| ((n - 1) % 4 * 5 + (n - 1) / 4 + 1) as u8,
-        false => |n| n as u8,
+    let key: fn(usize) -> u8 = match (sliced, relocating) {
+        (true, _) => |n| ((n - 1) % 4 * 5 + (n - 1) / 4 + 1) as u8,
+        (false, true) => |n| ((n - 1) % 5 + 1) as u8,
+        (false, false) => |n| n as u8,
     };
+    let body: fn(usize) -> Vec<u8> = if relocating { relocated } else { value };
     if sliced {
         let starts = [6u8, 11, 16].map(|n| vec![n]).to_vec();
         let limits = exact_store_web::native::parts::Limits::default();
@@ -731,7 +751,7 @@ fn layout_cuts_with(
     for n in 1..=20u8 {
         let base = Base::take(root.path().to_owned());
         events(&h);
-        let row = Operation::Put(vec![key(n.into())], value(n.into()));
+        let row = Operation::Put(vec![key(n.into())], body(n.into()));
         h.commit(&Batch::new([row]).unwrap(), Durability::Strict)
             .unwrap();
         while h.maintain().map_err(|e| format!("{e:?}"))? {}
@@ -749,22 +769,27 @@ fn layout_cuts_with(
         let n = usize::from(n);
         let mut m = base.model();
         for op in ops.iter().filter(|op| op.changes()) {
-            images += explore(&m, root.path(), n - 1..=n, &mut seen, key, seed)?;
+            images += explore(&m, root.path(), n - 1..=n, &mut seen, (key, body), seed)?;
             m.step(op);
         }
-        images += explore(&m, root.path(), n..=n, &mut seen, key, seed)?;
+        images += explore(&m, root.path(), n..=n, &mut seen, (key, body), seed)?;
     }
     let counts = h.layout_counts();
     let reading = format!(
-        "{images} images, {} restarts; jobs {:?}, {} publications of jobs and cleaning; {created} run files created, {retired} retired; {} cleaning publications emptied {} files; {:?}",
+        "{images} images, {} restarts; jobs {:?}, {} publications of jobs and cleaning; {created} run files created, {retired} retired; {} cleaning publications emptied {} files; {} relocation slices retired {} value files; {:?}",
         seen.len(),
         counts.jobs,
         counts.slices,
         counts.cleanings,
         counts.emptied,
+        counts.values[6],
+        counts.values[2],
         started.elapsed()
     );
     let jobs: u64 = counts.jobs.iter().sum();
+    if relocating && counts.values[2] == 0 {
+        return Err(format!("{reading}: no value file was relocated"));
+    }
     if sliced && counts.slices < jobs + 8 {
         return Err(format!("{reading}: too few merges were sliced"));
     }
@@ -801,6 +826,23 @@ pub(super) fn unlink_early(ops: &mut Vec<NativeOp>, slots: u64) {
 fn every_cut_of_a_layout_publication_keeps_each_acknowledged_row() {
     let reading = layout_cuts(exact_store_web::native::runs::Seed::None, false).unwrap();
     println!("{reading}");
+}
+
+#[test]
+#[ignore = "every cut of twenty commits that relocate value files, hourly"]
+fn every_cut_of_a_relocation_keeps_each_acknowledged_row() {
+    let seed = exact_store_web::native::runs::Seed::None;
+    println!("{}", layout_cuts_in(seed, false, false, true).unwrap());
+}
+
+#[test]
+#[ignore = "every cut of twenty commits that relocate value files, hourly"]
+fn seeded_relocation_root_before_its_value_file_is_synced_is_refused() {
+    let seed = exact_store_web::native::runs::Seed::RelocationBeforeValues;
+    // The host refuses a root naming a relocation's file not synced.
+    let refusal = layout_cuts_in(seed, false, false, true).unwrap_err();
+    assert!(refusal.contains("invalid data"), "{refusal}");
+    println!("{refusal}");
 }
 
 #[test]
