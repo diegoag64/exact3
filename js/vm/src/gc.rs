@@ -1,0 +1,248 @@
+use super::*;
+use heap::Location;
+struct Marker<'a> {
+    heap: &'a mut Heap,
+    attributes: &'a BTreeMap<u32, properties::Attributes>,
+    stack: &'a mut Vec<u32>,
+    overflow: bool,
+    visits: u64,
+    remaining: &'a mut u64,
+    spent: &'a mut u64,
+}
+impl Marker<'_> {
+    fn visit(&mut self) -> Run<()> {
+        if self.visits.is_multiple_of(64) {
+            debit(self.remaining, self.spent, 1)?
+        }
+        self.visits += 1;
+        Ok(())
+    }
+    fn mark(&mut self, v: V) -> bool {
+        let Some((kind, id)) = v.reference() else {
+            return false;
+        };
+        let Some(entry) = self
+            .heap
+            .entries
+            .get_mut(id as usize)
+            .and_then(Option::as_mut)
+            .filter(|e| e.kind == kind)
+        else {
+            return false;
+        };
+        if entry.marked {
+            return false;
+        }
+        entry.marked = true;
+        if let Location::Small { page, slot, .. } = entry.loc {
+            self.heap.pages[page as usize].as_mut().unwrap().marked[slot as usize / 64] |=
+                1 << (slot % 64)
+        }
+        if self.stack.len() < self.stack.capacity() {
+            self.stack.push(id)
+        } else {
+            self.overflow = true
+        }
+        true
+    }
+    fn alive(&self, v: V) -> bool {
+        v.reference().is_none_or(|(kind, id)| {
+            self.heap
+                .entries
+                .get(id as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(|e| e.kind == kind && e.marked)
+        })
+    }
+    fn scan(&mut self, id: u32) -> Run<()> {
+        let e = self.heap.entries[id as usize].as_mut().unwrap();
+        if e.scanned {
+            return Ok(());
+        }
+        e.scanned = true;
+        let kind = e.kind;
+        if let Some(p) = self.attributes.get(&id).and_then(|a| a.prototype) {
+            self.mark(p);
+        }
+        self.visit()?;
+        if matches!(kind, K::ArrayBuffer | K::String) {
+            return Ok(());
+        }
+        let v = V::handle(kind, id);
+        let count = self.heap.bytes(v)?.len() / 8;
+        for i in (0..count).step_by(64) {
+            if i != 0 && i % 4096 == 0 {
+                self.visit()?;
+            }
+            let mut batch = [V::UNDEFINED; 64];
+            let len = (count - i).min(batch.len());
+            for (out, child) in batch[..len].iter_mut().zip(self.heap.words(v)?.skip(i)) {
+                *out = child;
+            }
+            for &child in &batch[..len] {
+                self.mark(child);
+            }
+        }
+        Ok(())
+    }
+    fn drain(&mut self) -> Run<()> {
+        loop {
+            while let Some(id) = self.stack.pop() {
+                self.scan(id)?
+            }
+            if !self.overflow {
+                break;
+            }
+            self.overflow = false;
+            for id in 0..self.heap.entries.len() {
+                self.visit()?;
+                if self.heap.entries[id]
+                    .as_ref()
+                    .is_some_and(|e| e.marked && !e.scanned)
+                {
+                    self.scan(id as u32)?
+                }
+            }
+        }
+        Ok(())
+    }
+}
+impl Realm {
+    #[cfg(test)]
+    pub(crate) fn collect(&mut self) -> Run<()> {
+        self.collect_roots(&[], None)
+    }
+    pub(crate) fn collect_roots(&mut self, extra: &[V], old: Option<V>) -> Run<()> {
+        self.invalidate_prototypes();
+        for e in self.state.heap.entries.iter_mut().flatten() {
+            e.marked = false;
+            e.scanned = false
+        }
+        for p in self.state.heap.pages.iter_mut().flatten() {
+            p.marked.fill(0)
+        }
+        let mut m = Marker {
+            heap: &mut self.state.heap,
+            attributes: &self.state.attributes,
+            stack: &mut self.mark_stack,
+            overflow: false,
+            visits: 0,
+            remaining: &mut self.remaining,
+            spent: &mut self.state.fuel,
+        };
+        m.mark(self.incoming);
+        m.mark(self.state.object_proto);
+        for &v in extra {
+            m.mark(v);
+        }
+        if let Some(v) = old {
+            m.mark(v);
+        }
+        if let Some(v) = self.thrown {
+            m.mark(v);
+        }
+        for &v in self
+            .regs
+            .iter()
+            .chain(&self.roots)
+            .chain(&self.kept)
+            .chain(&self.state.globals)
+            .chain(&self.state.shared)
+            .chain(self.state.pending.values())
+        {
+            m.mark(v);
+        }
+        for f in &self.frames {
+            m.mark(f.closure);
+        }
+        for (v, _) in self.state.calls.values() {
+            m.mark(*v);
+        }
+        for j in &self.jobs {
+            for v in [j.callback, j.arg, j.target] {
+                m.mark(v);
+            }
+        }
+        for row in &self.state.weak {
+            if row.kind == WeakKind::Cleanup {
+                m.mark(row.owner);
+                m.mark(row.value);
+            }
+        }
+        loop {
+            m.drain()?;
+            let mut changed = false;
+            for row in &self.state.weak {
+                m.visit()?;
+                if m.alive(row.owner)
+                    && (row.kind == WeakKind::Registration
+                        || row.kind == WeakKind::Map && m.alive(row.key))
+                {
+                    changed |= m.mark(row.value)
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let batch = self
+            .state
+            .weak
+            .iter()
+            .filter(|r| r.kind == WeakKind::Cleanup)
+            .map(|r| r.batch)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(oom)?;
+        self.state.weak.retain_mut(|row| {
+            if !m.alive(row.owner) {
+                return false;
+            }
+            if row.kind == WeakKind::Registration && !m.alive(row.key) {
+                row.kind = WeakKind::Cleanup;
+                let Some(callback) = m
+                    .heap
+                    .words(row.owner)
+                    .ok()
+                    .and_then(|mut words| words.next())
+                else {
+                    return false;
+                };
+                row.owner = callback;
+                row.batch = batch;
+                row.key = V::UNDEFINED;
+            }
+            m.alive(row.key)
+        });
+
+        for id in 0..self.state.heap.entries.len() {
+            if self.state.heap.entries[id]
+                .as_ref()
+                .is_some_and(|e| !e.marked)
+            {
+                if let Some(v) = self.state.views.remove(&(id as u32)) {
+                    self.state.view_bytes -= v.charge;
+                }
+                if let Some(idx) = self.state.strings.remove(&(id as u32)) {
+                    self.state.index_bytes -= 64 + 4 * idx.offsets.len()
+                }
+                if let Some(row) = self.state.attributes.remove(&(id as u32)) {
+                    self.state.attr_bytes -= row.charge()
+                }
+                self.state.heap.remove(id as u32)?
+            }
+        }
+        let heap = &mut self.state.heap;
+        for list in &mut heap.free {
+            list.retain(|&(id, _)| heap.pages[id as usize].is_some())
+        }
+        let t = self.state.threshold;
+        self.state.threshold = if (self.charged() as u64) < t / 4 {
+            (t / 2).max(256 << 10)
+        } else {
+            t.saturating_mul(2).min(1 << 63)
+        };
+        Ok(())
+    }
+}

@@ -359,3 +359,47 @@ owner = "kernel"
 [[owner]]
 path = "layout/parity"
 owner = "kernel"
+
+[[owner]]
+path = "js/vm-api"
+owner = "runner"
+
+[[owner]]
+path = "js/vm"
+owner = "runner"
+
+[[owner]]
+path = "js/syntax"
+owner = "runner"
+
+[[owner]]
+path = "js/compile"
+owner = "runner"
+
+[[owner]]
+path = "js/conformance"
+owner = "runner"
+
+[[owner]]
+path = "js/builtins/core"
+owner = "runner"
+
+[[owner]]
+path = "js/builtins/typed-arrays"
+owner = "runner"
+
+[[owner]]
+path = "js/bridge"
+owner = "runner"
+
+[[owner]]
+path = "js/bench"
+owner = "runner"
+
+[[owner]]
+path = "js/test262"
+owner = "runner"
+
+[[owner]]
+path = "js/vm-fixtures"
+owner = "runner"

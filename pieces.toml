@@ -2632,3 +2632,93 @@ grow = [
   [4, "Use the existing source shader command on the web so native shader keys do not enter the browser wire."],
   [5, "Load the measured fixture with its persisted digest and remove the small-atlas test hook."],
 ]
+
+[[piece]]
+path = "js/vm-api"
+check = "cargo test -p exact-js-vm-api"
+seeded = "cargo test -p exact-js-vm-api seeded_"
+interface = "js/vm-api/src/lib.rs"
+ceiling = 700
+grow = []
+
+[[piece]]
+path = "js/vm"
+check = "cargo test -p exact-js-vm"
+seeded = "cargo test -p exact-js-vm seeded_"
+interface = "js/vm-api/src/lib.rs"
+ceiling = 9500
+grow = []
+
+[[piece]]
+path = "js/syntax"
+check = "cargo test -p exact-js-syntax"
+seeded = "cargo test -p exact-js-syntax seeded_"
+interface = "js/syntax/src/lib.rs"
+ceiling = 2500
+grow = []
+
+[[piece]]
+path = "js/compile"
+check = "cargo test -p exact-js-compile"
+seeded = "cargo test -p exact-js-compile seeded_"
+interface = "js/syntax/src/lib.rs"
+ceiling = 6000
+grow = []
+
+[[piece]]
+path = "js/conformance"
+check = "cargo test -p exact-js-conformance"
+seeded = "cargo test -p exact-js-conformance seeded_"
+interface = "js/vm-api/src/lib.rs"
+ceiling = 1200
+grow = []
+
+[[piece]]
+path = "js/builtins/core"
+check = "cargo test -p exact-js-builtins-core"
+seeded = "cargo test -p exact-js-builtins-core seeded_"
+interface = "js/vm-api/src/lib.rs"
+ceiling = 5000
+grow = []
+
+[[piece]]
+path = "js/builtins/typed-arrays"
+check = "cargo test -p exact-js-typed-arrays"
+seeded = "cargo test -p exact-js-typed-arrays seeded_"
+interface = "js/vm/src/typed.rs"
+ceiling = 2000
+grow = []
+
+[[piece]]
+path = "js/bridge"
+check = "cargo test -p exact-js-bridge"
+seeded = "cargo test -p exact-js-bridge seeded_"
+interface = "js/vm-api/src/lib.rs"
+ceiling = 1200
+grow = []
+
+[[piece]]
+path = "js/bench"
+check = "cargo test -p exact-js-bench"
+seeded = "cargo test -p exact-js-bench seeded_"
+interface = "js/vm-api/src/lib.rs"
+ceiling = 800
+grow = []
+
+[[piece]]
+path = "js/test262"
+check = "cargo test -p exact-js-test262"
+seeded = "cargo test -p exact-js-test262 seeded_"
+interface = "js/test262/src/lib.rs"
+# The suite's rules, a runner generic over the engine, the Rust VM's adapter,
+# the checkout's verification, totals and the ledger, and the parallel driver.
+ceiling = 1444
+grow = []
+
+[[piece]]
+path = "js/vm-fixtures"
+check = "cargo test -p exact-js-vm --test overhead_bound"
+seeded = "cargo test -p exact-js-conformance --test containment seeded_byte_cap_sparse_pages"
+interface = "js/vm-api/src/bytecode.rs"
+ceiling = 50
+grow = []

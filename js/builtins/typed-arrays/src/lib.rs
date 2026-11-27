@@ -1,0 +1,538 @@
+#![forbid(unsafe_code)]
+//! Fixed-width views share a realm-owned byte buffer.
+use exact_js_vm::{
+    BufferView, BuiltinResult as R, HandleKind as K, JsValue as V, Realm, TypedArrayProvider,
+};
+use exact_js_vm_api::Failure;
+use std::ops::Range;
+pub struct TypedArrays;
+const TYPES: [&[u8]; 10] = [
+    b"ArrayBuffer",
+    b"DataView",
+    b"Int8Array",
+    b"Uint8Array",
+    b"Int16Array",
+    b"Uint16Array",
+    b"Int32Array",
+    b"Uint32Array",
+    b"Float32Array",
+    b"Float64Array",
+];
+const WIDTH: [usize; 10] = [1, 1, 1, 1, 2, 2, 4, 4, 4, 8];
+const METHODS: [&[u8]; 15] = [
+    b"slice",
+    b"subarray",
+    b"fill",
+    b"set",
+    b"getUint8",
+    b"setUint8",
+    b"getInt32",
+    b"setInt32",
+    b"getUint32",
+    b"setUint32",
+    b"getFloat32",
+    b"setFloat32",
+    b"getFloat64",
+    b"setFloat64",
+    b"bufferSlice",
+];
+const BASE: u16 = 16;
+fn range() -> Failure {
+    Failure::Thrown("RangeError".into())
+}
+fn ty() -> Failure {
+    Failure::Thrown("TypeError".into())
+}
+fn index(n: f64) -> R<usize> {
+    let n = n.trunc();
+    if n.is_nan() {
+        return Ok(0);
+    }
+    if n < 0. || n > u32::MAX as f64 {
+        return Err(range());
+    }
+    Ok(n as usize)
+}
+fn relative(r: &Realm, arg: Option<&V>, len: usize, default: usize) -> usize {
+    let Some(&v) = arg.filter(|&&v| v != V::UNDEFINED) else {
+        return default;
+    };
+    let n = r.builtin_number(v).trunc();
+    if n < 0. {
+        (len as f64 + n).max(0.) as usize
+    } else {
+        (n as usize).min(len)
+    }
+}
+fn kind(v: V) -> Option<K> {
+    v.reference().map(|(k, _)| k)
+}
+fn width(kind: u8) -> R<usize> {
+    WIDTH.get(usize::from(kind)).copied().ok_or_else(ty)
+}
+fn offset(view: BufferView, i: usize, width: usize) -> R<usize> {
+    i.checked_mul(width)
+        .and_then(|n| n.checked_add(view.offset as usize))
+        .ok_or_else(range)
+}
+fn byte_range(start: usize, size: usize) -> R<Range<usize>> {
+    Ok(start..start.checked_add(size).ok_or_else(range)?)
+}
+const NAN32: f32 = f32::from_bits(0x7fc0_0000);
+const NAN64: f64 = f64::from_bits(0x7ff8_0000_0000_0000);
+
+fn decode(kind: u8, bytes: &[u8], little: bool) -> R<f64> {
+    let width = width(kind)?;
+    let mut raw = [0; 8];
+    raw[..width].copy_from_slice(bytes.get(..width).ok_or_else(range)?);
+    if !little {
+        raw[..width].reverse()
+    }
+    let u = u64::from_le_bytes(raw);
+    Ok(match kind {
+        2 => u as i8 as f64,
+        3 => u as u8 as f64,
+        4 => u as i16 as f64,
+        5 => u as u16 as f64,
+        6 => u as i32 as f64,
+        7 => u as u32 as f64,
+        8 => {
+            let n = f32::from_bits(u as u32);
+            if n.is_nan() {
+                NAN64
+            } else {
+                f64::from(n)
+            }
+        }
+        9 => {
+            let n = f64::from_bits(u);
+            if n.is_nan() {
+                NAN64
+            } else {
+                n
+            }
+        }
+        _ => return Err(ty()),
+    })
+}
+fn encode(kind: u8, n: f64, bytes: &mut [u8], little: bool) -> R<()> {
+    let width = width(kind)?;
+    let bits = match kind {
+        2..=7 => (n.trunc() % 4294967296.) as i64 as u64,
+        8 => u64::from(if n.is_nan() { NAN32 } else { n as f32 }.to_bits()),
+        9 => if n.is_nan() { NAN64 } else { n }.to_bits(),
+        _ => return Err(ty()),
+    };
+    let out = bytes.get_mut(..width).ok_or_else(range)?;
+    out.copy_from_slice(&bits.to_le_bytes()[..width]);
+    if !little {
+        out.reverse()
+    }
+    Ok(())
+}
+impl TypedArrays {
+    fn construct(&self, r: &mut Realm, k: u8, args: &[V]) -> R<V> {
+        let arg = args.first().copied().unwrap_or(V::UNDEFINED);
+        let width = width(k)?;
+        if k == 0 {
+            return r.allocate_buffer(index(r.builtin_number(arg))?);
+        }
+        let (buf, off, len) = if kind(arg) == Some(K::ArrayBuffer) {
+            let total = r.buffer_bytes(arg)?.len();
+            let off = index(args.get(1).map_or(0., |v| r.builtin_number(*v)))?;
+            let left = total.checked_sub(off).ok_or_else(range)?;
+            if off % width != 0 {
+                return Err(range());
+            }
+            let len = if let Some(v) = args.get(2).filter(|&&v| v != V::UNDEFINED) {
+                index(r.builtin_number(*v))?
+            } else {
+                if left % width != 0 {
+                    return Err(range());
+                }
+                left / width
+            };
+            if len > u32::MAX as usize || len > left / width {
+                return Err(range());
+            }
+            (arg, off, len)
+        } else {
+            if k == 1 {
+                return Err(ty());
+            }
+            let len = match kind(arg) {
+                Some(K::Array) => r.array_length(arg)?,
+                Some(K::TypedArray) => {
+                    let view = r.view(arg)?;
+                    r.buffer_bytes(view.buffer)?;
+                    view.length as usize
+                }
+                _ => index(r.builtin_number(arg))?,
+            };
+            let size = len
+                .checked_mul(width)
+                .filter(|&n| n <= u32::MAX as usize)
+                .ok_or_else(range)?;
+            let buf = r.allocate_buffer(size)?;
+            (buf, 0, len)
+        };
+        r.builtin_root(buf)?;
+        let view = r.allocate_view(BufferView {
+            buffer: buf,
+            kind: k,
+            offset: off as u32,
+            length: len as u32,
+        })?;
+        if matches!(kind(arg), Some(K::Array | K::TypedArray)) {
+            r.builtin_root(view)?;
+            self.copy(r, view, arg, 0)?;
+        }
+        Ok(view)
+    }
+    fn copy_bytes(
+        &self,
+        r: &mut Realm,
+        src: V,
+        from: usize,
+        dst: V,
+        to: usize,
+        len: usize,
+        width: usize,
+    ) -> R<()> {
+        let size = len.checked_mul(width).ok_or_else(range)?;
+        r.buffer_bytes(src)?
+            .get(byte_range(from, size)?)
+            .ok_or_else(range)?;
+        r.buffer_bytes(dst)?
+            .get(byte_range(to, size)?)
+            .ok_or_else(range)?;
+        let backwards = src == dst && to > from;
+        for copied in (0..len).step_by(4096) {
+            let count = (len - copied).min(4096);
+            r.builtin_spend(count)?;
+            let offset = if backwards {
+                len - copied - count
+            } else {
+                copied
+            } * width;
+            let from = from + offset;
+            let to = to + offset;
+            let bytes = count * width;
+            if src == dst {
+                r.writable_buffer(dst)?.copy_within(from..from + bytes, to)
+            } else {
+                r.builtin_reserve(bytes)?;
+                let chunk = r
+                    .buffer_bytes(src)?
+                    .get(from..from + bytes)
+                    .ok_or_else(range)?
+                    .to_vec();
+                r.writable_buffer(dst)?
+                    .get_mut(to..to + bytes)
+                    .ok_or_else(range)?
+                    .copy_from_slice(&chunk)
+            }
+        }
+        Ok(())
+    }
+    fn copy(&self, r: &mut Realm, dst: V, src: V, start: usize) -> R<()> {
+        let dest = r.view(dst)?;
+        r.buffer_bytes(dest.buffer)?;
+        let source = if kind(src) == Some(K::TypedArray) {
+            Some(r.view(src)?)
+        } else {
+            None
+        };
+        let len = if let Some(v) = source {
+            r.buffer_bytes(v.buffer)?;
+            v.length as usize
+        } else {
+            r.array_length(src)?
+        };
+        if len
+            > (dest.length as usize)
+                .checked_sub(start)
+                .ok_or_else(range)?
+        {
+            return Err(range());
+        }
+        if let Some(v) = source.filter(|v| v.kind == dest.kind) {
+            let width = width(v.kind)?;
+            let from = v.offset as usize;
+            let to = offset(dest, start, width)?;
+            self.copy_bytes(r, v.buffer, from, dest.buffer, to, len, width)?;
+            return Ok(());
+        }
+        r.builtin_reserve(len.checked_mul(8).ok_or_else(range)?)?;
+        let mut vals = Vec::with_capacity(len);
+        for i in 0..len {
+            r.builtin_spend(1)?;
+            vals.push(if source.is_some() {
+                self.read(r, src, i)?.ok_or_else(ty)?
+            } else {
+                r.array_element(src, i)?
+            })
+        }
+        for (i, v) in vals.into_iter().enumerate() {
+            r.builtin_spend(1)?;
+            self.write(r, dst, start + i, v)?
+        }
+        Ok(())
+    }
+}
+impl TypedArrayProvider for TypedArrays {
+    fn is_constructor(&self, id: u16) -> bool {
+        usize::from(id) < TYPES.len()
+    }
+    fn global(&self, name: &[u8]) -> Option<u16> {
+        TYPES.iter().position(|n| *n == name).map(|i| i as u16)
+    }
+    fn valid(&self, v: BufferView, bytes: usize, detached: bool) -> bool {
+        let Ok(w) = width(v.kind) else {
+            return false;
+        };
+        v.kind != 0
+            && (v.offset as usize).is_multiple_of(w)
+            && (detached || offset(v, v.length as usize, w).is_ok_and(|end| end <= bytes))
+    }
+    fn property(&self, r: &Realm, receiver: V, name: &[u8]) -> R<Option<V>> {
+        if kind(receiver) == Some(K::ArrayBuffer) {
+            return Ok(match name {
+                b"byteLength" => Some(V::number(
+                    r.buffer_bytes(receiver).map_or(0, <[u8]>::len) as f64
+                )),
+                b"slice" => Some(V::typed_method(BASE + 14)),
+                _ => None,
+            });
+        }
+        let v = r.view(receiver)?;
+        let live = r.buffer_bytes(v.buffer).is_ok();
+        if v.kind == 1 && !live && matches!(name, b"byteLength" | b"byteOffset") {
+            return Err(ty());
+        }
+        Ok(match name {
+            b"length" if v.kind != 1 => Some(V::number(if live { v.length } else { 0 } as f64)),
+            b"byteLength" => Some(V::number(if live {
+                v.length as f64 * width(v.kind)? as f64
+            } else {
+                0.
+            })),
+            b"byteOffset" => Some(V::number(if live { v.offset } else { 0 } as f64)),
+            b"buffer" => Some(v.buffer),
+            _ => METHODS[..14]
+                .iter()
+                .position(|&n| n == name)
+                .filter(|&i| (i >= 4) == (v.kind == 1))
+                .map(|i| V::typed_method(BASE + i as u16)),
+        })
+    }
+    fn read(&self, r: &Realm, view: V, i: usize) -> R<Option<V>> {
+        let (v, bytes) = r.view_bytes(view)?;
+        if i >= v.length as usize || v.kind == 1 {
+            return Ok(None);
+        }
+        let Some(bytes) = bytes else {
+            return Ok(None);
+        };
+        if v.kind == 3 {
+            let byte = *bytes.get(v.offset as usize + i).ok_or_else(range)?;
+            return Ok(Some(V::number(f64::from(byte))));
+        }
+        let width = width(v.kind)?;
+        let part = byte_range(offset(v, i, width)?, width)?;
+        Ok(Some(V::number(decode(
+            v.kind,
+            bytes.get(part).ok_or_else(range)?,
+            true,
+        )?)))
+    }
+    fn uint8_elements<'a>(&self, r: &'a Realm, view: V) -> Option<&'a [u8]> {
+        let (v, bytes) = r.view_bytes(view).ok()?;
+        if v.kind != 3 {
+            return None;
+        }
+        let start = v.offset as usize;
+        bytes?.get(start..start + v.length as usize)
+    }
+    fn write(&self, r: &mut Realm, view: V, i: usize, value: V) -> R<()> {
+        let v = r.view(view)?;
+        if i >= v.length as usize || v.kind == 1 || r.buffer_bytes(v.buffer).is_err() {
+            return Ok(());
+        }
+        let n = r.builtin_number(value);
+        let width = width(v.kind)?;
+        let part = byte_range(offset(v, i, width)?, width)?;
+        let out = r
+            .writable_buffer(v.buffer)?
+            .get_mut(part)
+            .ok_or_else(range)?;
+        encode(v.kind, n, out, true)
+    }
+    fn call(&self, r: &mut Realm, id: u16, recv: V, args: &[V]) -> R<V> {
+        if id < TYPES.len() as u16 {
+            return self.construct(r, id as u8, args);
+        }
+        let method = id.checked_sub(BASE).ok_or_else(ty)?;
+        if method == 14 {
+            let len = r.buffer_bytes(recv)?.len();
+            let a = relative(r, args.first(), len, 0);
+            let b = relative(r, args.get(1), len, len).max(a);
+            let out = r.allocate_buffer(b - a)?;
+            r.builtin_root(out)?;
+            self.copy_bytes(r, recv, a, out, 0, b - a, 1)?;
+            return Ok(out);
+        }
+        let v = r.view(recv)?;
+        r.buffer_bytes(v.buffer)?;
+        let len = v.length as usize;
+        if method < 4 && v.kind == 1 {
+            return Err(ty());
+        }
+        match method {
+            0 | 1 => {
+                let a = relative(r, args.first(), len, 0);
+                let b = relative(r, args.get(1), len, len).max(a);
+                let sub = r.allocate_view(BufferView {
+                    offset: offset(v, a, width(v.kind)?)?
+                        .try_into()
+                        .map_err(|_| range())?,
+                    length: (b - a) as u32,
+                    ..v
+                })?;
+                if method == 1 {
+                    return Ok(sub);
+                }
+                r.builtin_root(sub)?;
+                self.construct(r, v.kind, &[sub])
+            }
+            2 => {
+                let width = width(v.kind)?;
+                let n = args.first().map_or(f64::NAN, |&v| r.builtin_number(v));
+                let a = relative(r, args.get(1), len, 0);
+                let b = relative(r, args.get(2), len, len).max(a);
+                for start in (a..b).step_by(4096) {
+                    let end = start.saturating_add(4096).min(b);
+                    r.builtin_spend(end - start)?;
+                    let part = offset(v, start, width)?..offset(v, end, width)?;
+                    let out = r
+                        .writable_buffer(v.buffer)?
+                        .get_mut(part)
+                        .ok_or_else(range)?;
+                    for elem in out.chunks_exact_mut(width) {
+                        encode(v.kind, n, elem, true)?
+                    }
+                }
+                Ok(recv)
+            }
+            3 => {
+                let off = index(args.get(1).map_or(0., |&v| r.builtin_number(v)))?;
+                self.copy(r, recv, *args.first().ok_or_else(ty)?, off)?;
+                Ok(V::UNDEFINED)
+            }
+            4..=13 if v.kind == 1 => {
+                let k = [3, 6, 7, 8, 9][((method - 4) / 2) as usize];
+                let set = method % 2 == 1;
+                let i = index(args.first().map_or(0., |&v| r.builtin_number(v)))?;
+                let width = width(k)?;
+                if byte_range(i, width)?.end > len {
+                    return Err(range());
+                }
+                let part = byte_range(offset(v, i, 1)?, width)?;
+                let le = args
+                    .get(if set { 2 } else { 1 })
+                    .is_some_and(|&v| r.builtin_truthy(v));
+                if set {
+                    let n = args.get(1).map_or(f64::NAN, |&v| r.builtin_number(v));
+                    let out = r
+                        .writable_buffer(v.buffer)?
+                        .get_mut(part)
+                        .ok_or_else(range)?;
+                    encode(k, n, out, le)?;
+                    Ok(V::UNDEFINED)
+                } else {
+                    let bytes = r.buffer_bytes(v.buffer)?.get(part).ok_or_else(range)?;
+                    Ok(V::number(decode(k, bytes, le)?))
+                }
+            }
+            _ => Err(ty()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeded_float_nan_payloads_are_canonical_in_both_byte_orders() {
+        let input = f64::from_bits(0xfff0_0000_0000_0042);
+        for (kind, raw, canonical, width) in [
+            (8, 0xff80_0042u64, 0x7fc0_0000u64, 4),
+            (9, 0xfff0_0000_0000_0042, 0x7ff8_0000_0000_0000, 8),
+        ] {
+            for little in [true, false] {
+                let bytes = |bits: u64| {
+                    let mut bytes = bits.to_le_bytes()[..width].to_vec();
+                    if !little {
+                        bytes.reverse();
+                    }
+                    bytes
+                };
+                let mut out = [0; 8];
+                encode(kind, input, &mut out, little).unwrap();
+                assert_eq!(&out[..width], bytes(canonical));
+                assert_eq!(
+                    decode(kind, &bytes(raw), little).unwrap().to_bits(),
+                    NAN64.to_bits()
+                );
+                encode(kind, -0., &mut out, little).unwrap();
+                assert_eq!(
+                    decode(kind, &out, little).unwrap().to_bits(),
+                    (-0.0f64).to_bits()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn seeded_view_kind_and_end_bounds_are_checked() {
+        let mut r = Realm::with_builtins(Default::default(), Default::default(), &TypedArrays);
+        let buffer = r.allocate_buffer(16).unwrap();
+        let view = BufferView {
+            buffer,
+            kind: 1,
+            offset: 8,
+            length: 8,
+        };
+        let data = r.allocate_view(view).unwrap();
+        let get_f64 = BASE + 12;
+        for index in [1., u32::MAX as f64] {
+            assert_eq!(
+                TypedArrays.call(&mut r, get_f64, data, &[V::number(index)]),
+                Err(range())
+            );
+        }
+        assert_eq!(
+            TypedArrays.call(&mut r, get_f64, data, &[V::int(0)]),
+            Ok(V::number(0.))
+        );
+        assert!(r
+            .allocate_view(BufferView {
+                kind: u8::MAX,
+                ..view
+            })
+            .is_err());
+        assert!(r
+            .allocate_view(BufferView {
+                kind: 9,
+                length: u32::MAX,
+                ..view
+            })
+            .is_err());
+        assert_eq!(decode(u8::MAX, &[], true), Err(ty()));
+        assert_eq!(encode(u8::MAX, 0., &mut [], true), Err(ty()));
+    }
+}
+
+#[cfg(test)]
+mod hot_path_tests;
