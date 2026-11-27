@@ -1,25 +1,40 @@
-// The tuning session's requests as HTTP on the development server's own address, and
-// what ending a session says.
+// The tuning session's requests as HTTP on the serving build's own address, who may make them,
+// what it serves beside them, and what ending a session says.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
-import { tune } from '../serve.mjs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import * as serve from '../serve.mjs';
 import { ending } from '../session.mjs';
 import { TUNING, open, shared_, tidy } from './harness.mjs';
+import { seeded, tidySeeds } from './seeded.mjs';
 
 setDefaultTimeout(60_000); // a watchdog for a hang, and no bound on work
 beforeAll(shared_, 600_000); // builds the checker and the description
 afterAll(tidy);
-let server;
-afterAll(() => server?.stop(true));
+afterAll(tidySeeds);
+const servers = [];
+afterAll(() => servers.forEach(s => s.stop(true)));
+
+const RADIUS = 'Tuning/default/bell_radius';
+
+/** A session served by `module`'s `start` over a page directory holding an `index.html`. */
+async function served(module = serve) {
+  const { session, disk, dir } = await open();
+  const dist = join(dir, 'page');
+  await mkdir(dist);
+  await writeFile(join(dist, 'index.html'), '<!doctype html><title>A game</title><canvas></canvas>');
+  const s = module.start({ session, dist, port: 0 });
+  servers.push(s.server);
+  const at = path => `${s.origin}/tune/${path}`;
+  const post = (path, body, headers = { 'X-Tune-Token': s.token }) => fetch(at(path), { method: 'POST', headers, body: JSON.stringify(body) }).then(r => r.json());
+  return { ...s, session, disk, at, post };
+}
 
 test('describe, set, changed, revert and save answer as JSON over HTTP', async () => {
-  const { session, disk } = await open();
-  const answer = tune(session);
-  server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: async request => (await answer(request)) ?? new Response('Not found', { status: 404 }) });
-  const at = path => `http://127.0.0.1:${server.port}/tune/${path}`;
-  const post = (path, body) => fetch(at(path), { method: 'POST', body: JSON.stringify(body) }).then(r => r.json());
+  const { at, post, disk, token } = await served();
   const described = await fetch(at('describe')).then(r => r.json());
   const radius = described.types.Tuning[0].fields.find(f => f.name === 'bell_radius');
-  expect(radius).toEqual({ name: 'bell_radius', type: 'f32', unit: '', variants: [], value: '8.25', path: 'Tuning/default/bell_radius', saved: '8.25', written: '8.25', shape: { kind: 'f32' }, fields: [] });
+  expect(radius).toEqual({ name: 'bell_radius', type: 'f32', unit: '', variants: [], value: '8.25', path: RADIUS, saved: '8.25', written: '8.25', shape: { kind: 'f32' }, fields: [] });
   expect(described.types.Tuning.map(r => r.key)).toEqual(['default', 'storm']);
   const set = await post('set', { path: radius.path, value: 9.5, revision: described.revision });
   expect([set.ok, typeof set.part, set.revision]).toEqual([true, 'string', described.revision + 1]);
@@ -33,7 +48,64 @@ test('describe, set, changed, revert and save answer as JSON over HTTP', async (
   expect((await post('save', {})).saved).toEqual(['tuning.scene']);
   expect(await disk('tuning.scene')).toBe(TUNING.replace('round: 90s', 'round: 100s'));
   expect((await fetch(at('fly')).then(r => r.json())).refused).toBe('request');
-  expect((await fetch(at('set'), { method: 'POST', body: 'not json' }).then(r => r.json())).refused).toBe('request');
+  expect((await fetch(at('set'), { method: 'POST', headers: { 'X-Tune-Token': token }, body: 'not json' }).then(r => r.json())).refused).toBe('request');
+});
+
+// Who may call: a change carries the token, from the serving build's own origin and host.
+async function callers(module) {
+  const s = await served(module), body = { path: RADIUS, value: '1', revision: 99 };
+  expect(s.server.hostname).toBe('127.0.0.1');
+  expect(s.address).toBe(`${s.origin}/tune/panel#${s.token}`);
+  const refused = [
+    await s.post('set', body, {}),
+    await s.post('set', body, { 'X-Tune-Token': `${s.token}0` }),
+    await s.post('revert', {}, {}),
+    await s.post('save', {}, {}),
+    await s.post('set', body, { 'X-Tune-Token': s.token, Origin: 'http://127.0.0.1:1' }),
+    await s.post('set', body, { 'X-Tune-Token': s.token, Host: 'tuning.example:80' }),
+    await fetch(s.at('describe'), { headers: { Origin: 'https://example.com' } }).then(r => r.json()),
+  ];
+  expect(refused.map(a => a.refused)).toEqual(Array(7).fill('caller'));
+  expect((await s.session.changed()).changed).toEqual([]);
+  const own = await s.post('set', { ...body, revision: s.session.revision }, { 'X-Tune-Token': s.token, Origin: s.origin });
+  expect(own.ok).toBe(true);
+}
+
+test('item 5: a change without the token, or from another origin or host, is refused', () => callers(serve));
+test('item 5 seed: a serving build that takes a change without its token is refused', async () => {
+  const open = await seeded('serve.mjs', "request.headers.get('X-Tune-Token') !== token", 'false');
+  await expect(callers(open)).rejects.toThrow();
+});
+test('item 5 seed: a serving build that takes a change from another origin is refused', async () => {
+  const open = await seeded('serve.mjs', 'host !== origin || from !== origin ||', '');
+  await expect(callers(open)).rejects.toThrow();
+});
+
+test('the panel, its module and the page\'s subscriber are served, and the game\'s page loads the subscriber', async () => {
+  const s = await served();
+  const get = path => fetch(`${s.origin}${path}`).then(async r => [r.status, r.headers.get('Content-Type'), await r.text()]);
+  const [panel, module, subscriber, index] = await Promise.all(['/tune/panel', '/tune/panel.mjs', '/tune/page.mjs', '/'].map(get));
+  expect([panel[0], panel[1]]).toEqual([200, 'text/html']);
+  expect(panel[2]).toContain('<script type="module" src="/tune/panel.mjs">');
+  expect([module[0], module[1], subscriber[0], subscriber[1]]).toEqual([200, 'text/javascript', 200, 'text/javascript']);
+  expect(index[2]).toEndWith('<canvas></canvas>\n<script type="module" src="/tune/page.mjs"></script>\n');
+});
+
+test('the stream tells the part the session holds, then each part a change answers', async () => {
+  const s = await served(), events = [];
+  const response = await fetch(s.at('stream'));
+  expect(response.headers.get('Content-Type')).toBe('text/event-stream');
+  const reader = response.body.getReader(), decoder = new TextDecoder();
+  const next = async () => {
+    const { value } = await reader.read();
+    for (const line of decoder.decode(value).split('\n')) if (line.startsWith('data: ')) events.push(JSON.parse(line.slice(6)));
+  };
+  await next();
+  expect(events[0]).toEqual({ revision: s.session.revision, part: s.session.last.part, digest: s.session.last.digest });
+  const set = await s.post('set', { path: RADIUS, value: '9', revision: s.session.revision });
+  await next();
+  expect(events[1]).toEqual({ revision: set.revision, part: set.part, digest: set.digest });
+  await reader.cancel();
 });
 
 test('ending a session says how many changes were not saved', () => {

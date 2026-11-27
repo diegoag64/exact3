@@ -160,7 +160,7 @@ function commandDiscovery(root = ROOT, { scanLaunchers = true } = {}) {
     return found;
   }));
   const unimported = modules.filter(file => {
-    if (file.endsWith('.test.mjs') || ['page.mjs', 'worker.mjs', 'worklet.mjs'].includes(file.split('/').at(-1)) || imported.has(file)) return false;
+    if (file.endsWith('.test.mjs') || ['page.mjs', 'worker.mjs', 'worklet.mjs'].includes(file.split('/').at(-1)) || file === 'game/dev/panel.mjs' || imported.has(file)) return false;
     if (!file.includes('/tests/')) return true;
     return /\b(?:Bun\.)?spawn(?:Sync)?\(|\bexecFileSync\(|from ['"]node:child_process['"]/.test(readFileSync(join(root, file), 'utf8'));
   });

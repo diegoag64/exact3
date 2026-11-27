@@ -1,22 +1,31 @@
 // `bun game/dev/serve.mjs --game NAME [--looks DIR] [--description FILE] [--port N]`: the
-// development build served as `build.mjs --development --serve` serves it, with a tuning
-// session of the game's look files answered under `/tune/` (LLP 1183.012 V6 to V8):
-// `describe`, `set` (`{ path, value, revision }`), `changed`, `revert` (`{ path }` or
-// nothing) and `save`, each a JSON object in and out. Ending it says what was unsaved.
+// development build served as `build.mjs --development --serve` serves it, with a tuning session
+// of the game's look files under `/tune/` (LLP 1183.012 V6 to V8): `describe`, `set` (`{ path,
+// value, revision }`), `changed`, `revert` (`{ path }` or nothing) and `save`, JSON in and out;
+// the panel at `/tune/panel` and the game page's stream at `/tune/stream`, on the loopback
+// address alone. Ending it says what was unsaved.
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
 import { checkerBinary, resident } from './checker.mjs';
 import { ending, Session } from './session.mjs';
 
-/** The answer of a request under `/tune/`, or null for any other path. */
-export function tune(session) {
+const CHANGES = ['set', 'revert', 'save'];
+
+/** The answer of a request under `/tune/`, or null for any other path. A change without
+ * `token`, or any request from a host or an `Origin` other than `origin`, is refused. */
+export function tune(session, { token, origin, stream = () => null }) {
   return async request => {
-    const { pathname } = new URL(request.url);
+    const { pathname, origin: host } = new URL(request.url);
     if (!pathname.startsWith('/tune/')) return null;
+    const op = pathname.slice('/tune/'.length), from = request.headers.get('Origin') ?? origin;
+    if (host !== origin || from !== origin || (CHANGES.includes(op) && request.headers.get('X-Tune-Token') !== token)) {
+      const message = `/tune/${op} is refused: a change is asked from ${origin} with the token of the panel's address as X-Tune-Token`;
+      return Response.json({ ok: false, refused: 'caller', message }, { status: 403 });
+    }
+    if (op === 'stream') return stream();
     const body = request.method === 'POST' ? await request.json().catch(() => null) : {};
     if (body === null || typeof body !== 'object') return Response.json({ ok: false, refused: 'request', message: 'a request to /tune/ is a JSON object' });
-    const op = pathname.slice('/tune/'.length);
     const ops = {
       describe: () => session.describe(),
       set: () => session.set(body.path, body.value, body.revision),
@@ -29,15 +38,47 @@ export function tune(session) {
   };
 }
 
-/** A file of the built page, as the development build serves it. */
+const TYPES = { '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html' };
+const OWN = { '/tune/panel': 'panel.html', '/tune/panel.mjs': 'panel.mjs', '/tune/page.mjs': 'page.mjs' };
+
+/** A file of the built page, as the development build serves it, or of the panel; the game's page loads the subscriber. */
 async function served(dist, pathname) {
   const { servedFile } = await import('../web/build.mjs');
-  const file = servedFile(dist, pathname);
+  const file = OWN[pathname] ? join(import.meta.dir, OWN[pathname]) : servedFile(dist, pathname);
   if (!file) return new Response('Forbidden', { status: 403 });
   const body = Bun.file(file);
   if (!(await body.exists())) return new Response('Not found', { status: 404 });
-  const type = { '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html' }[extname(file)];
-  return new Response(body, { headers: { 'Content-Type': type ?? 'application/octet-stream' } });
+  const headers = { 'Content-Type': TYPES[extname(file)] ?? (OWN[pathname] ? 'text/html' : 'application/octet-stream') };
+  const page = file === join(dist, 'index.html') && `${await body.text()}\n<script type="module" src="/tune/page.mjs"></script>\n`;
+  return new Response(page || body, { headers });
+}
+
+/** Serves `dist` and `session` on the loopback address; `address` is the panel's, with its token. */
+export function start({ session, dist, port = 8000, token = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString('hex') }) {
+  const streams = new Set(), now = () => `data: ${JSON.stringify({ revision: session.revision, part: session.last?.part, digest: session.last?.digest })}\n\n`;
+  const stream = () => {
+    let held;
+    const start = c => {
+      streams.add((held = c));
+      c.enqueue(now());
+    };
+    const body = new ReadableStream({ start, cancel: () => void streams.delete(held) });
+    return new Response(body, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' } });
+  };
+  let answer, told = session.last;
+  const fetch = async request => {
+    const pathname = decodeURIComponent(new URL(request.url).pathname);
+    const done = (!OWN[pathname] && (await answer(request))) || (await served(resolve(dist), pathname));
+    if (session.last !== told) {
+      told = session.last;
+      for (const s of streams) try { s.enqueue(now()); } catch { streams.delete(s); }
+    }
+    return done;
+  };
+  const server = Bun.serve({ port, hostname: '127.0.0.1', idleTimeout: 0, fetch });
+  const origin = `http://127.0.0.1:${server.port}`;
+  answer = tune(session, { token, origin, stream });
+  return { server, token, origin, address: `${origin}/tune/panel#${token}` };
 }
 
 /** The authoring description the game's `description` example writes. */
@@ -58,9 +99,8 @@ if (import.meta.main) {
   const description = resolve(flag('--description') ?? (await described(game)));
   const checker = resident(await checkerBinary());
   const session = await new Session({ checker, description, dir: resolve(flag('--looks') ?? join(game.dir, 'content')) }).open();
-  const answer = tune(session), root = resolve(dist);
-  const server = Bun.serve({ port: Number(flag('--port') ?? 8000), hostname: '127.0.0.1', fetch: async request => (await answer(request)) ?? served(root, decodeURIComponent(new URL(request.url).pathname)) });
-  console.log(`${game.title}: http://127.0.0.1:${server.port}, its look files tuned at /tune/ (${session.dir})`);
+  const { server, origin, address } = start({ session, dist, port: Number(flag('--port') ?? 8000) });
+  console.log(`${game.title}: ${origin}, its look files (${session.dir}) tuned at ${address}`);
   const end = async () => {
     console.log(ending(session.unsaved()));
     server.stop(true);

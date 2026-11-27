@@ -155,6 +155,7 @@ grow = [
   [1, "The art unit and the web script rows add writers that each build in their own workspace's build directory."],
   [2, "The scene-text and development-session rows add writers that each build in their own workspace's build directory."],
   [3, "The generated planar and spatial turning rows and the planar seeded row each build what they run."],
+  [1, "The development panel's rows add writers that each build in their own workspace's build directory."],
 ]
 
 [measured_seconds]
