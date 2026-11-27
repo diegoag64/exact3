@@ -1,44 +1,79 @@
 use crate::{
-    captures::{atomic_write, data_path, frames_digest, load_both, Expected},
+    captures::{
+        atomic_write, data_path, document_digest, frames_digest, load_both, Capture, Expected,
+    },
     document::Node,
-    engine::{read, Reading},
-    generate::{generate, Family, Set},
-    geometry::{compare, Difference},
-    property::{Kind, Property},
+    engine::{read_for, Reading},
+    generate::{generate, stratum, Family},
+    geometry::{compare_all, Difference, Frames},
+    property::{Css, Kind, Property},
+    ranges::{Corpus, Set, CORPORA, PER_FAMILY},
 };
 use exact_layout::{Direction, Display, FlexDirection, FlexWrap};
-use std::{fmt::Write, fs};
+use std::{collections::BTreeMap, fmt::Write, fs};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Matched,
-    /// The first difference, where the stored capture has frames.
-    Differs(Option<Difference>),
+    /// Everything compared agrees, but this many inline boxes the browser
+    /// measured in pieces have no fragment in the engine's interface.
+    Unpublished(usize),
+    /// The first difference, where the stored capture has frames, and the
+    /// unpublished inline boxes met before it.
+    Differs(Option<Difference>, usize),
     Refused(String),
     Trapped(String),
 }
 
+/// The engine's inline boxes with no fragment: those it reads with pieces
+/// and none of them.
+fn unpublished(frames: &Frames) -> usize {
+    frames
+        .iter()
+        .flatten()
+        .filter(|f| f.pieces.as_ref().is_some_and(Vec::is_empty))
+        .count()
+}
+
 impl Outcome {
-    pub fn from_reading(expected: &Expected, reading: Reading) -> Self {
+    /// `document` is the document's digest, which keys a held-out digest.
+    pub fn from_reading(
+        corpus: Corpus,
+        document: &str,
+        expected: &Expected,
+        reading: Reading,
+    ) -> Self {
         match (reading, expected) {
-            (Reading::Frames(actual), Expected::Frames(expected)) => compare(expected, &actual)
-                .map_or(Self::Matched, |difference| Self::Differs(Some(difference))),
-            (Reading::Frames(actual), Expected::Digest(digest)) => {
-                if frames_digest(&actual) == *digest {
-                    Self::Matched
-                } else {
-                    Self::Differs(None)
+            (Reading::Frames(actual), Expected::Frames(expected)) => {
+                let comparison = compare_all(expected, &actual);
+                match comparison.difference {
+                    Some(d) => Self::Differs(Some(d), comparison.unpublished),
+                    None if comparison.unpublished > 0 => Self::Unpublished(comparison.unpublished),
+                    None => Self::Matched,
                 }
             }
-            (Reading::Fragments { node, count }, expected) => Self::Differs(match expected {
-                Expected::Frames(frames) => Some(Difference {
-                    node,
-                    edge: "fragments",
-                    expected: Some(i32::from(frames[node].is_some())),
-                    actual: Some(count as i32),
-                }),
-                Expected::Digest(_) => None,
-            }),
+            (Reading::Frames(actual), Expected::Digest(digest)) => {
+                let unpublished = unpublished(&actual);
+                if frames_digest(corpus, document, &actual) != *digest {
+                    Self::Differs(None, unpublished)
+                } else if unpublished > 0 {
+                    Self::Unpublished(unpublished)
+                } else {
+                    Self::Matched
+                }
+            }
+            (Reading::Fragments { node, count }, expected) => Self::Differs(
+                match expected {
+                    Expected::Frames(frames) => Some(Difference {
+                        node,
+                        edge: "fragments",
+                        expected: Some(i32::from(frames[node].is_some())),
+                        actual: Some(count as i32),
+                    }),
+                    Expected::Digest(_) => None,
+                },
+                0,
+            ),
             (Reading::Refused(reason), _) => Self::Refused(reason),
             (Reading::Trapped(reason), _) => Self::Trapped(reason),
         }
@@ -47,17 +82,26 @@ impl Outcome {
     fn index(&self) -> usize {
         match self {
             Self::Matched => 0,
-            Self::Differs(_) => 1,
+            Self::Differs(..) => 1,
             Self::Refused(_) => 2,
             Self::Trapped(_) => 3,
+            Self::Unpublished(_) => 4,
         }
     }
 
     fn row(&self) -> String {
+        let tail = |n: usize| {
+            if n == 0 {
+                String::new()
+            } else {
+                format!("\tunpublished {n}")
+            }
+        };
         match self {
             Self::Matched => "matched".into(),
-            Self::Differs(Some(d)) => format!("differs\t{d}"),
-            Self::Differs(None) => "differs".into(),
+            Self::Unpublished(n) => format!("unpublished\t{n}"),
+            Self::Differs(Some(d), n) => format!("differs\t{d}{}", tail(*n)),
+            Self::Differs(None, n) => format!("differs{}", tail(*n)),
             Self::Refused(reason) => format!("refused\t{reason}"),
             Self::Trapped(reason) => format!("trapped\t{reason}"),
         }
@@ -124,41 +168,105 @@ pub fn strata(document: &Node) -> [bool; 7] {
 
 #[derive(Default)]
 struct Summary {
-    counts: [[usize; 4]; 6],
-    strata: [[usize; 4]; 7],
+    counts: BTreeMap<Family, [usize; 6]>,
+    scenarios: BTreeMap<&'static str, [usize; 6]>,
+    refusals: BTreeMap<String, usize>,
+    strata: [[usize; 6]; 7],
+    /// Differing documents that also hold an unpublished inline box.
+    differing_unpublished: usize,
+    documents: Vec<String>,
+    shapes: Vec<String>,
+    topologies: Vec<String>,
 }
 
-fn table(output: &mut String, title: &str, rows: impl Iterator<Item = (String, [usize; 4])>) {
-    writeln!(output, "# {title}\tmatched\tdiffers\trefused\ttrapped").unwrap();
-    for (name, [m, d, r, t]) in rows {
-        writeln!(output, "{name}\t{m}\t{d}\t{r}\t{t}").unwrap();
+/// The column a held-out row takes when its digest is that of a development
+/// capture's frames: its answer is in the tree, so it is not scored.
+const RECOVERABLE: usize = 5;
+const COLUMNS: [&str; 6] = [
+    "matched",
+    "differs",
+    "refused",
+    "trapped",
+    "unpublished",
+    "recoverable",
+];
+
+fn table(
+    output: &mut String,
+    title: &str,
+    columns: usize,
+    rows: impl Iterator<Item = (String, [usize; 6])>,
+) {
+    writeln!(output, "# {title}\t{}", COLUMNS[..columns].join("\t")).unwrap();
+    for (name, counts) in rows {
+        let counts: Vec<_> = counts[..columns].iter().map(ToString::to_string).collect();
+        writeln!(output, "{name}\t{}", counts.join("\t")).unwrap();
     }
 }
 
+/// A document's layout shape: each box's element, display and whether it
+/// has text, with its ordered children; with `kinds` false, its topology,
+/// the ordered children alone.
+pub fn shape(node: &Node, kinds: bool) -> String {
+    let mut output = String::new();
+    if kinds {
+        write!(
+            output,
+            "{}{}{}",
+            node.element.tag(),
+            node.display().css(),
+            if node.text.is_empty() { "" } else { "+t" }
+        )
+        .unwrap();
+    }
+    output.push('(');
+    for child in &node.children {
+        output.push_str(&shape(child, kinds));
+    }
+    output.push(')');
+    output
+}
+
+fn distinct(values: &[String]) -> usize {
+    values
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
 impl Summary {
-    fn add(&mut self, family: Family, outcome: &Outcome, document: &Node) {
-        self.counts[family as usize][outcome.index()] += 1;
+    fn add(&mut self, seed: u64, family: Family, outcome: &Outcome, document: &Node) {
+        self.count(seed, family, outcome.index(), document);
+        if let (Some(_), Outcome::Refused(reason)) = (stratum(seed), outcome) {
+            *self.refusals.entry(reason.clone()).or_default() += 1;
+        }
+        if matches!(outcome, Outcome::Differs(_, n) if *n > 0) {
+            self.differing_unpublished += 1;
+        }
+    }
+
+    fn count(&mut self, seed: u64, family: Family, column: usize, document: &Node) {
+        self.counts.entry(family).or_default()[column] += 1;
+        if let Some(label) = stratum(seed) {
+            self.scenarios.entry(label).or_default()[column] += 1;
+        }
         for (stratum, member) in self.strata.iter_mut().zip(strata(document)) {
             if member {
-                stratum[outcome.index()] += 1;
+                stratum[column] += 1;
             }
         }
     }
 
-    fn assert_admission(&self, set: Set) -> Result<(), String> {
-        let failures: Vec<_> = Family::ALL
-            .into_iter()
-            .zip(self.counts)
-            .filter_map(|(family, [matched, differs, refused, trapped])| {
-                let accepted = matched + differs;
-                (accepted < 400 || accepted + refused + trapped != 500).then(|| {
-                    format!(
-                        "{} {family}: accepted {accepted} of 500, requires at least 400",
-                        set.name()
-                    )
-                })
+    fn assert_admission(&self, corpus: Corpus, set: Set) -> Result<(), String> {
+        let failures: Vec<_> = corpus.families().iter().filter_map(|family| {
+            let [matched, differs, refused, trapped, unpublished, recoverable] = self.counts.get(family).copied().unwrap_or_default();
+            let accepted = matched + differs + unpublished;
+            let required = 400;
+            let total = PER_FAMILY as usize;
+            (accepted < required || accepted + refused + trapped + recoverable != total).then(|| {
+                format!("{} {family}: accepted {accepted}, refused {refused}, trapped {trapped}, recoverable {recoverable}; expected {total} documents and at least {required} accepted", set.name())
             })
-            .collect();
+        }).collect();
         if failures.is_empty() {
             Ok(())
         } else {
@@ -166,25 +274,71 @@ impl Summary {
         }
     }
 
-    fn render(&self) -> String {
+    fn render(&self, corpus: Corpus, set: Set) -> String {
+        let columns = match (corpus.current(), set) {
+            (false, _) => 4,
+            (true, Set::Development) => 5,
+            (true, Set::HeldOut) => 6,
+        };
         let mut output = String::new();
-        let mut total = [0; 4];
-        for counts in self.counts {
+        let mut total = [0; 6];
+        for counts in self.counts.values() {
             for (all, n) in total.iter_mut().zip(counts) {
                 *all += n;
             }
         }
-        let families = Family::ALL.into_iter().map(|f| f.to_string());
+        let families = self
+            .counts
+            .iter()
+            .map(|(family, counts)| (family.to_string(), *counts));
         table(
             &mut output,
             "family",
-            families.zip(self.counts).chain([("all".into(), total)]),
+            columns,
+            families.chain([("all".into(), total)]),
         );
+        if corpus.current() {
+            writeln!(
+                output,
+                "# differing documents that also hold an unpublished inline box\t{}",
+                self.differing_unpublished
+            )
+            .unwrap();
+            writeln!(
+                output,
+                "# variety\tdocuments\tlayout shapes\ttopologies\n{}\t{}\t{}\t{}",
+                corpus,
+                distinct(&self.documents),
+                distinct(&self.shapes),
+                distinct(&self.topologies)
+            )
+            .unwrap();
+        }
         table(
             &mut output,
             "stratum",
+            columns,
             STRATA.iter().map(|s| s.to_string()).zip(self.strata),
         );
+        if let Some(family) = corpus.family {
+            table(
+                &mut output,
+                "scenario",
+                columns,
+                family.strata().iter().map(|label| {
+                    (
+                        (*label).into(),
+                        self.scenarios.get(label).copied().unwrap_or_default(),
+                    )
+                }),
+            );
+            if !self.refusals.is_empty() {
+                output.push_str("# refusal reason\tcount\n");
+                for (reason, count) in &self.refusals {
+                    writeln!(output, "{reason}\t{count}").unwrap();
+                }
+            }
+        }
         output
     }
 }
@@ -196,9 +350,39 @@ fn path(set: Set) -> &'static str {
     }
 }
 
+/// The held-out rows whose digest is that of some development capture's
+/// frames under the held-out document's key: their answer is in the tree.
+pub fn recoverable(corpus: Corpus, stored: &[Vec<Capture>; 2]) -> Vec<u64> {
+    if !corpus.current() {
+        return Vec::new();
+    }
+    let mut by_count: BTreeMap<usize, Vec<&Frames>> = BTreeMap::new();
+    for (_, expected) in &stored[0] {
+        if let Expected::Frames(frames) = expected {
+            by_count.entry(frames.len()).or_default().push(frames);
+        }
+    }
+    stored[1]
+        .iter()
+        .filter_map(|(seed, expected)| {
+            let Expected::Digest(digest) = expected else {
+                return None;
+            };
+            let document = generate(*seed);
+            let key = document_digest(corpus, &document);
+            by_count
+                .get(&document.count())?
+                .iter()
+                .any(|frames| frames_digest(corpus, &key, frames) == *digest)
+                .then_some(*seed)
+        })
+        .collect()
+}
+
 /// Both ledgers as they read now. An instrument failure is an error.
-fn run() -> Result<[String; 2], String> {
-    let stored = load_both()?;
+fn run(corpus: Corpus) -> Result<[String; 2], String> {
+    let stored = load_both(corpus)?;
+    let recoverable = recoverable(corpus, &stored);
     let mut ledgers = Vec::new();
     for (set, captures) in [Set::Development, Set::HeldOut].into_iter().zip(stored) {
         let mut summary = Summary::default();
@@ -206,16 +390,25 @@ fn run() -> Result<[String; 2], String> {
         for (seed, expected) in captures {
             let document = generate(seed);
             let family = Family::for_seed(seed);
-            let reading = read(&document).map_err(|error| format!("seed {seed}: {error}"))?;
-            let outcome = Outcome::from_reading(&expected, reading);
+            let digest = document_digest(corpus, &document);
+            summary.shapes.push(shape(&document, true));
+            summary.topologies.push(shape(&document, false));
+            summary.documents.push(digest.clone());
+            if set == Set::HeldOut && recoverable.contains(&seed) {
+                summary.count(seed, family, RECOVERABLE, &document);
+                continue;
+            }
+            let reading =
+                read_for(corpus, &document).map_err(|error| format!("seed {seed}: {error}"))?;
+            let outcome = Outcome::from_reading(corpus, &digest, &expected, reading);
             if set == Set::Development {
                 writeln!(rows, "{seed}\t{family}\t{}", outcome.row()).unwrap();
             }
-            summary.add(family, &outcome, &document);
+            summary.add(seed, family, &outcome, &document);
         }
-        let mut output = summary.render();
+        let mut output = summary.render(corpus, set);
         println!("{}\n{output}", set.name());
-        summary.assert_admission(set)?;
+        summary.assert_admission(corpus, set)?;
         if set == Set::Development {
             output.push_str(&rows);
         }
@@ -247,18 +440,30 @@ fn ledger_difference(before: &str, after: &str) -> Option<String> {
 }
 
 pub fn verify() -> Result<(), String> {
-    let live = run()?;
+    let failures: Vec<_> = CORPORA
+        .iter()
+        .filter_map(|&corpus| verify_corpus(corpus).err())
+        .collect();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+fn verify_corpus(corpus: Corpus) -> Result<(), String> {
+    let live = run(corpus)?;
     let mut failures = Vec::new();
     for (set, live) in [Set::Development, Set::HeldOut].into_iter().zip(live) {
-        let stored = fs::read_to_string(data_path(path(set)))
+        let stored = fs::read_to_string(data_path(&corpus.file(path(set))))
             .map_err(|error| format!("read ledger: {error}"))?;
         if let Some(difference) = ledger_difference(&stored, &live) {
             failures.push(format!("{} ledger changed\n{difference}", set.name()));
         } else if set == Set::Development {
-            let clusters = fs::read_to_string(data_path("development-clusters.tsv"))
+            let clusters = fs::read_to_string(data_path(&corpus.file("development-clusters.tsv")))
                 .map_err(|error| format!("read clusters: {error}"))?;
-            if let Err(error) = crate::reduce::verify_clusters(&clusters, &stored)
-                .and_then(|()| crate::representatives::verify(&clusters).map(drop))
+            if let Err(error) = crate::reduce::verify_clusters(corpus, &clusters, &stored)
+                .and_then(|()| crate::representatives::verify(corpus, &clusters).map(drop))
             {
                 failures.push(error);
             }
@@ -271,10 +476,13 @@ pub fn verify() -> Result<(), String> {
     }
 }
 
-pub fn refresh() -> Result<(), String> {
-    let [development, held_out] = run()?;
-    atomic_write(&data_path(path(Set::Development)), &development)?;
-    atomic_write(&data_path(path(Set::HeldOut)), &held_out)
+pub fn refresh(corpus: Corpus) -> Result<(), String> {
+    let [development, held_out] = run(corpus)?;
+    atomic_write(
+        &data_path(&corpus.file(path(Set::Development))),
+        &development,
+    )?;
+    atomic_write(&data_path(&corpus.file(path(Set::HeldOut))), &held_out)
 }
 
 #[cfg(test)]
@@ -301,12 +509,13 @@ mod tests {
 
     #[test]
     fn seeded_outcomes_keep_refusals_distinct_and_held_out_differences_bare() {
+        use crate::{engine::read, ranges::LEGACY};
         let frames = Expected::Frames(vec![None, None]);
         let mut wide_grid = Node::default().with(Property::Display(Display::Grid));
         wide_grid
             .children
             .push(Node::default().with(Property::GridColumnEnd(crate::property::Line::span(5000))));
-        let refused = Outcome::from_reading(&frames, read(&wide_grid).unwrap());
+        let refused = Outcome::from_reading(LEGACY, "", &frames, read(&wide_grid).unwrap());
         assert!(
             refused.row().starts_with("refused\tGridTrackLimit"),
             "{refused:?}"
@@ -317,15 +526,48 @@ mod tests {
         };
         let mut wrong = actual.clone();
         wrong[0].as_mut().unwrap().rect[2] += 1;
-        let held_out = |frames| Expected::Digest(frames_digest(frames));
+        let held_out = |frames| Expected::Digest(frames_digest(LEGACY, "", frames));
         let reading = || read(&leaf).unwrap();
         assert_eq!(
-            Outcome::from_reading(&held_out(&actual), reading()),
+            Outcome::from_reading(LEGACY, "", &held_out(&actual), reading()),
             Outcome::Matched
         );
         assert_eq!(
-            Outcome::from_reading(&held_out(&wrong), reading()).row(),
+            Outcome::from_reading(LEGACY, "", &held_out(&wrong), reading()).row(),
             "differs"
+        );
+    }
+
+    #[test]
+    fn seeded_held_out_digest_is_keyed_by_its_document_and_skips_unpublished_pieces() {
+        use crate::geometry::Frame;
+        let corpus = crate::ranges::selected("inline").unwrap();
+        let span = Frame {
+            text: Some(vec![[0, 0, 128, 1024]]),
+            pieces: Some(vec![[0, 0, 192, 1024]]),
+            ..Frame::new([0, 0, 192, 1024], [0, 0], None)
+        };
+        let browser = vec![
+            Some(Frame::new([0, 0, 640, 1024], [10, 16], None)),
+            Some(span.clone()),
+        ];
+        let mut engine = browser.clone();
+        engine[1].as_mut().unwrap().pieces = Some(vec![]);
+        let digest = Expected::Digest(frames_digest(corpus, "a", &browser));
+        assert_eq!(
+            Outcome::from_reading(corpus, "a", &digest, Reading::Frames(engine.clone())),
+            Outcome::Unpublished(1)
+        );
+        // The same frames under another document's key do not match.
+        assert_eq!(
+            Outcome::from_reading(corpus, "b", &digest, Reading::Frames(engine.clone())),
+            Outcome::Differs(None, 1)
+        );
+        // A moved line of the span's text is compared.
+        engine[1].as_mut().unwrap().text.as_mut().unwrap()[0][0] += 1;
+        assert_eq!(
+            Outcome::from_reading(corpus, "a", &digest, Reading::Frames(engine)),
+            Outcome::Differs(None, 1)
         );
     }
 

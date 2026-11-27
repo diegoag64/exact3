@@ -1,0 +1,235 @@
+//! The engine's published lines, read back as the browser measures text: a
+//! rectangle for each line an authored box's own text lies on. The block
+//! solver's line records carry each glyph's inline position, advance, source
+//! range and baseline; the source range addresses the paragraph's text, which
+//! the solver collects in tree order (a box's own text, then its inline
+//! children; an atomic inline takes one byte; floats and positioned boxes
+//! none). A paragraph ends at a block-level child.
+use crate::document::Node;
+use exact_layout::{rendered_text, Display, FloatSide, LayoutTree, NodeKey, Position};
+use std::ops::Range;
+
+/// One paragraph of a block container: whose text each source range is, at
+/// what font size, and whether it can make a line at all.
+#[derive(Clone, Debug, Default)]
+pub struct Paragraph {
+    segments: Vec<(usize, Range<usize>, f32)>,
+    /// The paragraph's source text, an atomic inline as the one byte U+0001
+    /// (the solver counts it as one source byte).
+    text: String,
+}
+
+impl Paragraph {
+    /// Whether a line of these glyphs (character, source start) can be this
+    /// paragraph's: each glyph is the source character it names, a
+    /// transformed white space being a space.
+    fn holds(&self, glyphs: &[(u32, usize)]) -> bool {
+        glyphs.iter().all(|&(id, start)| {
+            let Some(found) = self.text.get(start..).and_then(|t| t.chars().next()) else {
+                return false;
+            };
+            char::from_u32(id) == Some(found)
+                || (id == u32::from(' ') && found.is_ascii_whitespace())
+        })
+    }
+}
+
+/// Every authored box's paragraphs, in preorder, read from the engine's own
+/// tree: a box's own text when the solver renders it (white space alone
+/// that collapses starts no paragraph), then its inline children's.
+pub fn paragraphs(tree: &dyn LayoutTree, keys: &[NodeKey]) -> Vec<Vec<Paragraph>> {
+    fn text(tree: &dyn LayoutTree, paragraph: &mut Paragraph, key: NodeKey) {
+        let text = tree.text(key);
+        if text.is_empty() {
+            return;
+        }
+        let start = paragraph.text.len();
+        paragraph.text.push_str(text);
+        paragraph.segments.push((
+            key.index as usize - 1,
+            start..paragraph.text.len(),
+            tree.text_style(key).font.size,
+        ));
+    }
+    fn members(
+        tree: &dyn LayoutTree,
+        paragraph: &mut Paragraph,
+        done: &mut Vec<Paragraph>,
+        key: NodeKey,
+    ) {
+        for &child in tree.children(key) {
+            let style = tree.style(child);
+            let out_of_flow = style.float != FloatSide::None
+                || matches!(style.position, Position::Absolute | Position::Fixed);
+            match style.display {
+                Display::None => (),
+                _ if out_of_flow => (),
+                Display::Contents => {
+                    // At a paragraph's start the solver's flow walk applies
+                    // the rendered-text rule; inside one, any text counts.
+                    if !paragraph.text.is_empty() || rendered_text(tree, child) {
+                        text(tree, paragraph, child);
+                    }
+                    members(tree, paragraph, done, child);
+                }
+                Display::Inline if !tree.has_measured_leaf(child) => {
+                    text(tree, paragraph, child);
+                    members(tree, paragraph, done, child);
+                }
+                Display::Inline
+                | Display::InlineBlock
+                | Display::InlineFlex
+                | Display::InlineGrid => {
+                    paragraph.text.push('\u{1}');
+                }
+                _ => done.push(std::mem::take(paragraph)),
+            }
+        }
+    }
+    keys.iter()
+        .map(|&key| {
+            let mut done = Vec::new();
+            let mut paragraph = Paragraph::default();
+            if rendered_text(tree, key) {
+                text(tree, &mut paragraph, key);
+            }
+            members(tree, &mut paragraph, &mut done, key);
+            done.push(paragraph);
+            done
+        })
+        .collect()
+}
+
+/// An empty line list for every box with text of its own.
+pub fn owners(document: &Node) -> Vec<Option<Vec<[i32; 4]>>> {
+    fn visit(node: &Node, owners: &mut Vec<Option<Vec<[i32; 4]>>>) {
+        owners.push((!node.text.is_empty()).then(Vec::new));
+        for child in &node.children {
+            visit(child, owners);
+        }
+    }
+    let mut owners = Vec::new();
+    visit(document, &mut owners);
+    owners
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn take(&mut self, n: usize) -> Result<&[u8], String> {
+        if self.0.len() < n {
+            return Err("the line records end early; their format has changed".into());
+        }
+        let (head, rest) = self.0.split_at(n);
+        self.0 = rest;
+        Ok(head)
+    }
+    fn int(&mut self) -> Result<i32, String> {
+        Ok(i32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn word(&mut self) -> Result<u32, String> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn count(&mut self) -> Result<usize, String> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()) as usize)
+    }
+    fn range(&mut self) -> Result<Range<usize>, String> {
+        Ok(self.count()?..self.count()?)
+    }
+}
+
+/// Adds the text rectangles of one block fragment's lines to their owners:
+/// for each box, on each line, the span of its glyphs' inline positions and
+/// advances, from the baseline less the ascent to the descent below it.
+/// `origin` is the fragment's page position; `metrics` gives the ascent and
+/// descent in sixty-fourths at a font size.
+pub fn attribute(
+    bytes: &[u8],
+    paragraphs: &[Paragraph],
+    origin: [i32; 2],
+    text: &mut [Option<Vec<[i32; 4]>>],
+    metrics: &dyn Fn(f32) -> [i32; 2],
+) -> Result<(), String> {
+    let mut reader = Reader(bytes);
+    let mut paragraph = 0;
+    let mut previous_end = 0;
+    let mut first = true;
+    while !reader.0.is_empty() {
+        reader.range()?;
+        let source = reader.range()?;
+        reader.take(20)?;
+        reader.take(1)?;
+        // Each glyph: its advance, source range, inline position and baseline.
+        let mut glyphs = Vec::new();
+        for _ in 0..reader.count()? {
+            let [id, _, _, advance, _, _] = [(); 6].map(|()| reader.word());
+            let advance = f32::from_bits(advance?);
+            glyphs.push((id?, advance, reader.range()?, reader.int()?, reader.int()?));
+        }
+        let atomics = reader.count()?;
+        reader.take(atomics.saturating_mul(40))?;
+        // An empty line (white space the solver kept no glyph of) belongs to
+        // no paragraph the browser draws.
+        if glyphs.is_empty() && atomics == 0 {
+            continue;
+        }
+        // The line is the current paragraph's unless its source starts over
+        // or its glyphs are not that paragraph's text; then it is the next
+        // paragraph's whose text they are (white space the browser draws no
+        // line for can still make one in the solver).
+        let characters: Vec<_> = glyphs
+            .iter()
+            .map(|(id, _, range, ..)| (*id, range.start))
+            .collect();
+        let restart = !first && source.start < previous_end;
+        first = false;
+        previous_end = source.end;
+        let from = if restart { paragraph + 1 } else { paragraph };
+        paragraph = (from..paragraphs.len())
+            .find(|&p| paragraphs[p].holds(&characters))
+            .ok_or_else(|| {
+                format!(
+                    "a line at source {source:?} is the text of none of the {} paragraphs from {from}",
+                    paragraphs.len()
+                )
+            })?;
+        let segments = paragraphs[paragraph].segments.as_slice();
+        // Per box on this line: left, right, baseline.
+        let mut line: Vec<(usize, [i32; 3], f32)> = Vec::new();
+        for (_, advance, glyph, inline, baseline) in glyphs {
+            let Some(&(owner, _, size)) =
+                segments.iter().find(|(_, r, _)| r.contains(&glyph.start))
+            else {
+                return Err(format!("a glyph at source {} has no owner", glyph.start));
+            };
+            let right = inline + (f64::from(advance) * 64.).round() as i32;
+            // A box's glyphs on one line share a baseline; one drawn at
+            // another baseline (a collapsed space kept in a neighbour's
+            // style) is a rectangle of its own, which the browser's count
+            // of lines refuses.
+            match line
+                .iter_mut()
+                .find(|(o, [.., b], _)| *o == owner && *b == baseline)
+            {
+                Some((_, [l, r, _], _)) => {
+                    *l = (*l).min(inline);
+                    *r = (*r).max(right);
+                }
+                None => line.push((owner, [inline, right, baseline], size)),
+            }
+        }
+        for (owner, [left, right, baseline], size) in line {
+            let [ascent, descent] = metrics(size);
+            text[owner]
+                .as_mut()
+                .ok_or_else(|| format!("box {owner} has glyphs and no text"))?
+                .push([
+                    origin[0] + left,
+                    origin[1] + baseline - ascent,
+                    right - left,
+                    ascent + descent,
+                ]);
+        }
+    }
+    Ok(())
+}

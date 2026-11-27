@@ -1,3 +1,6 @@
+#[cfg(test)]
+use crate::ranges::Set;
+use crate::ranges::{Corpus, PER_FAMILY};
 use crate::{
     document::Node,
     property::{
@@ -6,33 +9,8 @@ use crate::{
     },
 };
 use exact_layout::*;
+use std::fmt;
 use std::num::NonZeroU8;
-use std::{fmt, ops::Range};
-
-pub const SET_SIZE: u64 = 3000;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Set {
-    Development,
-    HeldOut,
-}
-
-impl Set {
-    pub fn seeds(self) -> Range<u64> {
-        let start = match self {
-            Self::Development => 0,
-            Self::HeldOut => SET_SIZE,
-        };
-        start..start + SET_SIZE
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Development => "development",
-            Self::HeldOut => "held-out",
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Family {
@@ -42,10 +20,18 @@ pub enum Family {
     Positioned,
     Mixed,
     Text,
+    Wrapping,
+    Inline,
+    Floats,
+    Scroll,
+    Margins,
+    Sizing,
+    Replaced,
+    Deep,
 }
 
 impl Family {
-    pub const ALL: [Self; 6] = [
+    pub const LEGACY: [Self; 6] = [
         Self::Block,
         Self::Flex,
         Self::Grid,
@@ -55,7 +41,9 @@ impl Family {
     ];
 
     pub fn for_seed(seed: u64) -> Self {
-        Self::ALL[(seed % Self::ALL.len() as u64) as usize]
+        Corpus::for_seed(seed)
+            .family
+            .unwrap_or_else(|| Self::LEGACY[(seed % Self::LEGACY.len() as u64) as usize])
     }
 }
 
@@ -68,6 +56,14 @@ impl fmt::Display for Family {
             Self::Positioned => "positioned",
             Self::Mixed => "mixed",
             Self::Text => "text",
+            Self::Wrapping => "wrapping",
+            Self::Inline => "inline",
+            Self::Floats => "floats",
+            Self::Scroll => "scroll",
+            Self::Margins => "margins",
+            Self::Sizing => "sizing",
+            Self::Replaced => "replaced",
+            Self::Deep => "deep",
         })
     }
 }
@@ -87,6 +83,17 @@ impl Random {
 
     fn chance(&mut self, denominator: u64) -> bool {
         self.below(denominator) == 0
+    }
+
+    /// A value in `low..=high`.
+    fn between(&mut self, low: u16, high: u16) -> u16 {
+        low + self.below(u64::from(high - low) + 1) as u16
+    }
+
+    fn shuffle<T>(&mut self, items: &mut [T]) {
+        for i in (1..items.len()).rev() {
+            items.swap(i, self.below(i as u64 + 1) as usize);
+        }
     }
 }
 
@@ -117,7 +124,44 @@ pub fn generate(seed: u64) -> Node {
         Family::Positioned => positioned(&mut random),
         Family::Mixed => mixed(&mut random),
         Family::Text => text(&mut random),
+        Family::Wrapping => scenarios::wrapping(&mut random, scenario(seed).unwrap()),
+        Family::Inline => scenarios::inline(&mut random, scenario(seed).unwrap()),
+        Family::Floats => scenarios::floats(&mut random, scenario(seed).unwrap()),
+        Family::Scroll => scenarios::scroll(&mut random, scenario(seed).unwrap()),
+        Family::Margins => scenarios::margins(&mut random, scenario(seed).unwrap()),
+        Family::Sizing => scenarios::sizing(&mut random, scenario(seed).unwrap()),
+        Family::Replaced => scenarios::replaced(&mut random, scenario(seed).unwrap()),
+        Family::Deep => scenarios::deep(&mut random, scenario(seed).unwrap()),
     }
+}
+
+#[path = "scenarios.rs"]
+mod scenarios;
+
+impl Family {
+    pub fn strata(self) -> &'static [&'static str] {
+        match self {
+            Self::Wrapping => scenarios::WRAPPING,
+            Self::Inline => scenarios::INLINE,
+            Self::Floats => scenarios::FLOATS,
+            Self::Scroll => scenarios::SCROLL,
+            Self::Margins => scenarios::MARGINS,
+            Self::Sizing => scenarios::SIZING,
+            Self::Replaced => scenarios::REPLACED,
+            Self::Deep => scenarios::DEEP,
+            _ => &[],
+        }
+    }
+}
+
+fn scenario(seed: u64) -> Option<usize> {
+    let strata = Family::for_seed(seed).strata();
+    (!strata.is_empty()).then(|| (seed % PER_FAMILY) as usize % strata.len())
+}
+
+pub fn stratum(seed: u64) -> Option<&'static str> {
+    let family = Family::for_seed(seed);
+    scenario(seed).map(|i| family.strata()[i])
 }
 
 fn container(r: &mut Random) -> Node {
@@ -585,6 +629,49 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
+    fn deeper_trees_keep_all_the_contexts_at_the_declared_depths() {
+        fn depth(node: &Node) -> usize {
+            1 + node.children.iter().map(depth).max().unwrap_or(0)
+        }
+        fn visit(node: &Node, f: &mut impl FnMut(&Node)) {
+            f(node);
+            for child in &node.children {
+                visit(child, f);
+            }
+        }
+        let corpus = crate::ranges::selected("deep").unwrap();
+        for set in Set::BOTH {
+            let mut depths = BTreeSet::new();
+            for seed in corpus.seeds(set) {
+                let document = generate(seed);
+                let depth = depth(&document);
+                assert!(depth >= 4 + scenario(seed).unwrap(), "seed {seed}");
+                depths.insert(depth);
+                let mut kinds = BTreeSet::new();
+                let (mut image, mut scroller, mut text, mut inline) = (false, false, false, false);
+                visit(&document, &mut |node| {
+                    image |= node.element.pixels().is_some();
+                    scroller |= node
+                        .properties
+                        .iter()
+                        .any(|p| matches!(p, Property::OverflowX(_) | Property::OverflowY(_)));
+                    inline |= matches!(
+                        node.display(),
+                        exact_layout::Display::Inline | exact_layout::Display::InlineBlock
+                    );
+                    text |= node.text.split_ascii_whitespace().count() > 1;
+                    kinds.extend(node.properties.iter().map(Property::kind));
+                });
+                assert!(image && scroller && inline && text, "seed {seed}");
+                for kind in [Kind::Float, Kind::MarginBottom, Kind::GridColumns] {
+                    assert!(kinds.contains(&kind), "seed {seed} lacks {kind:?}");
+                }
+            }
+            assert!(depths.len() > 3, "{depths:?}");
+        }
+    }
+
+    #[test]
     fn generator_has_balanced_bounded_sets_and_uses_every_property() {
         fn collect(node: &Node, kinds: &mut BTreeSet<Kind>) {
             kinds.extend(node.properties.iter().map(Property::kind));
@@ -595,18 +682,28 @@ mod tests {
         for set in [Set::Development, Set::HeldOut] {
             let mut families = BTreeMap::new();
             let mut kinds = BTreeSet::new();
-            for seed in set.seeds() {
+            for seed in crate::ranges::seeds(set) {
                 *families.entry(Family::for_seed(seed)).or_insert(0) += 1;
                 let document = generate(seed);
+                let bounds = match Family::for_seed(seed) {
+                    Family::Deep => 20..=80,
+                    family if family.strata().is_empty() => 1..=10,
+                    _ => 1..=30,
+                };
                 assert!(
-                    (2..=10).contains(&document.count()),
+                    bounds.contains(&document.count()),
                     "seed {seed} has {} boxes",
                     document.count()
                 );
                 assert_eq!(document, generate(seed));
                 collect(&document, &mut kinds);
             }
-            assert_eq!(families, BTreeMap::from(Family::ALL.map(|f| (f, 500))));
+            let declared = crate::ranges::CORPORA
+                .iter()
+                .flat_map(|corpus| corpus.families().iter().copied())
+                .map(|family| (family, 500))
+                .collect();
+            assert_eq!(families, declared);
             let unused: Vec<_> = Property::samples()
                 .iter()
                 .map(Property::kind)
@@ -618,5 +715,105 @@ mod tests {
                 set.name()
             );
         }
+    }
+}
+
+/// Each added family's variety in a set: distinct documents, layout shapes
+/// and topologies.
+#[cfg(test)]
+pub fn variety(corpus: Corpus, set: Set) -> [usize; 3] {
+    use std::collections::BTreeSet;
+    let mut seen: [BTreeSet<String>; 3] = Default::default();
+    for seed in corpus.seeds(set) {
+        let document = generate(seed);
+        seen[0].insert(document.html());
+        seen[1].insert(crate::ledger::shape(&document, true));
+        seen[2].insert(crate::ledger::shape(&document, false));
+    }
+    seen.map(|s| s.len())
+}
+
+/// The least variety each added family must keep in each set: documents,
+/// layout shapes, topologies.
+#[cfg(test)]
+const FLOORS: [usize; 3] = [495, 60, 30];
+
+#[cfg(test)]
+#[test]
+fn added_families_are_independent_across_sets_and_varied_in_tree() {
+    use std::collections::BTreeSet;
+    let mut failures = Vec::new();
+    for &corpus in crate::ranges::CORPORA.iter().filter(|c| c.current()) {
+        let development: BTreeSet<_> = corpus
+            .seeds(Set::Development)
+            .map(|seed| crate::captures::document_digest(corpus, &generate(seed)))
+            .collect();
+        let shared = corpus
+            .seeds(Set::HeldOut)
+            .filter(|&seed| {
+                development.contains(&crate::captures::document_digest(corpus, &generate(seed)))
+            })
+            .count();
+        if shared != 0 {
+            failures.push(format!(
+                "{corpus}: {shared} held-out documents are development documents"
+            ));
+        }
+        for set in Set::BOTH {
+            let counts = variety(corpus, set);
+            println!("{corpus}\t{}\t{counts:?}", set.name());
+            for ((count, floor), what) in
+                counts
+                    .iter()
+                    .zip(FLOORS)
+                    .zip(["documents", "layout shapes", "topologies"])
+            {
+                if *count < floor {
+                    failures.push(format!(
+                        "{corpus} {}: {count} {what}, under {floor}",
+                        set.name()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[cfg(test)]
+#[test]
+fn seeded_variety_refuses_a_family_of_one_tree() {
+    use crate::property::Size;
+    let fixed = Node::default().with(Width(Size::Px(10)));
+    let mut wider = fixed.clone();
+    wider.set(Width(Size::Px(11)));
+    // Two documents, one shape: numbers alone do not vary a tree.
+    assert_eq!(
+        crate::ledger::shape(&fixed, true),
+        crate::ledger::shape(&wider, true)
+    );
+    let mut nested = fixed.clone();
+    nested.children.push(Node::default());
+    assert_ne!(
+        crate::ledger::shape(&fixed, false),
+        crate::ledger::shape(&nested, false)
+    );
+    let mut span = nested.clone();
+    span.children[0].element = crate::document::Element::Span;
+    assert_ne!(
+        crate::ledger::shape(&nested, true),
+        crate::ledger::shape(&span, true)
+    );
+    assert_eq!(
+        crate::ledger::shape(&nested, false),
+        crate::ledger::shape(&span, false)
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn wrapping_family_uses_new_seeds_in_both_sets() {
+    for seed in [6000, 6499, 6500, 6999] {
+        assert_eq!(Family::for_seed(seed).to_string(), "wrapping");
     }
 }

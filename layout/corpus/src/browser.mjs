@@ -95,7 +95,7 @@ async function loadFont(base64) {
     style.textContent = `
         @font-face { font-family: Ahem; src: url(data:font/ttf;base64,${base64}); }
         html, body { margin: 0; overflow: hidden; font: 16px Ahem; }
-        ::-webkit-scrollbar { display: none; }
+        ::-webkit-scrollbar { width: 13px; height: 11px; }
     `;
     document.head.append(style);
     const faces = await document.fonts.load("16px Ahem", "X");
@@ -106,7 +106,13 @@ async function loadFont(base64) {
         document.documentElement.clientWidth !== 800 || document.documentElement.clientHeight !== 600) {
         throw new Error("Capture needs a standards-mode 800 × 600 viewport without scrollbars");
     }
-    return true;
+    const probe = document.createElement("div");
+    probe.style.cssText = "width:100px;height:100px;overflow:scroll;position:absolute";
+    document.body.append(probe);
+    const gutter = [probe.offsetWidth - probe.clientWidth, probe.offsetHeight - probe.clientHeight];
+    probe.remove();
+    if (gutter[0] !== 13 || gutter[1] !== 11) throw new Error(`Expected 13px and 11px classic scrollbars, got ${gutter}`);
+    return gutter;
 }
 
 function computed({ documents, names }) {
@@ -120,7 +126,7 @@ function computed({ documents, names }) {
     });
 }
 
-function capture(documents) {
+async function capture({ documents, scrollbar }) {
     const unit = px => {
         const raw = px * 64;
         if (!Number.isSafeInteger(raw)) throw new Error(`Non-layout-unit browser coordinate ${px}`);
@@ -128,18 +134,77 @@ function capture(documents) {
     };
     // Rectangles are relative to the page shell, so a subtree moved as a whole
     // moves its root. Every principal box reports its whole-pixel extents.
-    return documents.map(html => {
+    const frames = [];
+    for (const html of documents) {
         document.body.innerHTML = html;
         const shell = document.body.firstElementChild;
+        for (const image of shell.querySelectorAll("img[data-natural]")) {
+            await image.decode();
+            if (image.dataset.natural !== `${image.naturalWidth}x${image.naturalHeight}`) {
+                throw new Error(`Unexpected decoded image dimensions at box ${image.dataset.box}`);
+            }
+        }
         const origin = shell.getBoundingClientRect();
         if (origin.x !== 0 || origin.y !== 0) throw new Error("The page shell is not at the origin");
-        return Array.from(shell.querySelectorAll("[data-box]"), (box, index) => {
+        let error;
+        const boxes = Array.from(shell.querySelectorAll("[data-box]"), (box, index) => {
             if (box.dataset.box !== String(index)) throw new Error("Unexpected authored box order");
             if (!box.getClientRects().length) return null;
-            const { x, y, width, height } = box.getBoundingClientRect();
-            return [...[x, y, width, height].map(unit), box.scrollWidth, box.scrollHeight];
+            const rect = r => [r.x, r.y, r.width, r.height].map(unit);
+            const { width, height } = box.getBoundingClientRect();
+            const frame = { f: [...rect(box.getBoundingClientRect()), box.scrollWidth, box.scrollHeight] };
+            const style = getComputedStyle(box);
+            // The box's own text, a rectangle for each line it lies on.
+            const text = box.firstChild;
+            if (text?.nodeType === Node.TEXT_NODE && text.data.length) {
+                const range = document.createRange();
+                range.selectNodeContents(text);
+                // The browser may split a line's text into fragments; a line
+                // is one rectangle, their union.
+                const lines = [];
+                for (const r of range.getClientRects()) {
+                    const last = lines.at(-1);
+                    if (last && last.top === r.top && last.height === r.height) {
+                        const right = Math.max(last.right, r.right);
+                        last.left = Math.min(last.left, r.left);
+                        last.right = right;
+                    } else {
+                        lines.push({ left: r.left, right: r.right, top: r.top, height: r.height });
+                    }
+                }
+                frame.t = lines.map(r => [r.left, r.top, r.right - r.left, r.height].map(unit));
+            }
+            // A non-atomic inline box, a piece for each line it lies on.
+            if (style.display === "inline" && box.localName !== "img") {
+                frame.i = Array.from(box.getClientRects(), rect);
+            }
+            const scrollable = value => ["hidden", "auto", "scroll"].includes(value);
+            if (!scrollable(style.overflowX) && !scrollable(style.overflowY)) return frame;
+
+            // The bars the browser shows, read from its client geometry.
+            const edges = ["Left", "Top", "Right", "Bottom"].map(side => parseFloat(style[`border${side}Width`]));
+            const [left, top, right, bottom] = edges;
+            const shown = [
+                box.offsetWidth - box.clientWidth - Math.round(left) - Math.round(right),
+                box.offsetHeight - box.clientHeight - Math.round(top) - Math.round(bottom),
+            ];
+            const [vertical, horizontal] = shown.map((n, axis) => n * 2 > scrollbar[axis] ? scrollbar[axis] : 0);
+            const port = [
+                left + (style.direction === "rtl" ? vertical : 0),
+                top,
+                Math.max(0, width - left - right - vertical),
+                Math.max(0, height - top - bottom - horizontal),
+            ];
+            const client = [box.clientLeft, box.clientTop, box.clientWidth, box.clientHeight];
+            if (port.some((n, axis) => Math.round(n) !== client[axis])) {
+                error ??= `box ${index} expected client rectangle ${port}, browser ${client}`;
+            }
+            frame.p = port.map(unit);
+            return frame;
         });
-    });
+        frames.push(error ?? boxes);
+    }
+    return frames;
 }
 
 async function measure(chrome, font) {
@@ -148,7 +213,7 @@ async function measure(chrome, font) {
     let cdp;
     try {
         child = Bun.spawn([
-            chrome, "--headless", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+            chrome, "--headless", "--no-sandbox", "--disable-gpu", "--disable-features=OverlayScrollbar",
             "--disable-background-networking", "--disable-component-update", "--no-first-run",
             "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
             `--user-data-dir=${profile}`, `--disk-cache-dir=${profile}`, "about:blank",
@@ -167,7 +232,7 @@ async function measure(chrome, font) {
             width: 800, height: 600, deviceScaleFactor: 1, mobile: false,
         });
         const markup = `<!doctype html><meta http-equiv="Content-Security-Policy"
-            content="default-src 'none'; font-src data:; style-src 'unsafe-inline'">
+            content="default-src 'none'; font-src data:; img-src data:; style-src 'unsafe-inline'">
             <title>Layout corpus</title>`;
         await cdp.call("Page.navigate", { url: `data:text/html,${encodeURIComponent(markup)}` });
         // The navigation response can precede the new execution context. Poll the title through it.
@@ -179,8 +244,8 @@ async function measure(chrome, font) {
             }
             await delay(20);
         }
-        await evaluate(loadFont, font.toString("base64"));
-        process.stdout.write("ready\n");
+        const scrollbar = await evaluate(loadFont, font.toString("base64"));
+        process.stdout.write(JSON.stringify(scrollbar) + "\n");
         const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
         for await (const line of lines) {
             const { documents, properties, names } = JSON.parse(line);
@@ -188,7 +253,7 @@ async function measure(chrome, font) {
                 ? await evaluate(rows => rows.map(([name, value]) => CSS.supports(name, value)), properties)
                 : names
                 ? await evaluate(computed, { documents, names })
-                : await evaluate(capture, documents);
+                : await evaluate(capture, { documents, scrollbar });
             await new Promise((resolve, reject) => {
                 process.stdout.write(JSON.stringify(value) + "\n", error => error ? reject(error) : resolve());
             });

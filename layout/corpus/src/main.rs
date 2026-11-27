@@ -9,11 +9,15 @@ mod engine;
 mod generate;
 mod geometry;
 mod ledger;
+mod lines;
 #[cfg(test)]
 mod observe;
 mod property;
+mod ranges;
 mod reduce;
 mod representatives;
+mod scroll_hosts;
+mod shape;
 
 fn run(args: &[String]) -> Result<(), String> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
@@ -28,17 +32,26 @@ fn run(args: &[String]) -> Result<(), String> {
         seed.parse::<u64>()
             .map_err(|_| "Expected a development seed number".to_owned())
     };
+    let each = |action: fn(ranges::Corpus) -> Result<(), String>| {
+        for &corpus in ranges::CORPORA {
+            action(corpus)?;
+        }
+        Ok(())
+    };
     match args.as_slice() {
-        ["capture"] => captures::record(),
+        ["capture"] => each(captures::record),
+        ["capture", family] => captures::record(ranges::selected(family)?),
         ["recapture"] => captures::rotation()
             .and_then(captures::validate_sample)
             .map(|n| println!("Recaptured {n} documents")),
         ["check"] => engine().and_then(|()| ledger::verify()),
-        ["refresh-ledger"] => engine().and_then(|()| ledger::refresh()),
+        ["refresh-ledger"] => engine().and_then(|()| each(ledger::refresh)),
+        ["refresh-ledger", family] => engine().and_then(|()| ledger::refresh(ranges::selected(family)?)),
         ["case", seed] => engine().and_then(|()| reduce::inspect(seed_number(seed)?)),
         ["reduce", seed] => engine().and_then(|()| reduce::one(seed_number(seed)?)),
-        ["cluster"] => engine().and_then(|()| reduce::all()),
-        _ => Err("usage: exact-layout-corpus capture | recapture | check | refresh-ledger | case SEED | reduce SEED | cluster".into()),
+        ["cluster"] => engine().and_then(|()| each(reduce::all)),
+        ["cluster", family] => engine().and_then(|()| reduce::all(ranges::selected(family)?)),
+        _ => Err("usage: exact-layout-corpus capture [FAMILY] | recapture | check | refresh-ledger [FAMILY] | case SEED | reduce SEED | cluster [FAMILY]".into()),
     }
 }
 

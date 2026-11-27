@@ -26,6 +26,8 @@ keywords! {
     Direction { Ltr => "ltr", Rtl => "rtl" }
     BoxSizing { ContentBox => "content-box", BorderBox => "border-box" }
     Overflow { Visible => "visible", Hidden => "hidden", Clip => "clip", Scroll => "scroll", Auto => "auto" }
+    FloatSide { None => "none", Left => "left", Right => "right", InlineStart => "inline-start", InlineEnd => "inline-end" }
+    ClearSide { None => "none", Left => "left", Right => "right", Both => "both", InlineStart => "inline-start", InlineEnd => "inline-end" }
     FlexDirection { Row => "row", RowReverse => "row-reverse", Column => "column", ColumnReverse => "column-reverse" }
     FlexWrap { Nowrap => "nowrap", Wrap => "wrap", WrapReverse => "wrap-reverse" }
     JustifyContent {
@@ -51,7 +53,56 @@ keywords! {
         PreLine => "pre-line", BreakSpaces => "break-spaces",
     }
     TextAlign { Start => "start", End => "end", Left => "left", Right => "right", Center => "center", Justify => "justify" }
+    OverflowWrap { Normal => "normal", BreakWord => "break-word", Anywhere => "anywhere" }
+    WordBreak { Normal => "normal", BreakAll => "break-all", KeepAll => "keep-all", BreakWord => "break-word" }
     GridFlowAxis { Row => "row", Column => "column" }
+}
+
+/// The keywords and signed pixel offset used in an inline formatting context.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Vertical {
+    Baseline,
+    Sub,
+    Super,
+    Top,
+    TextTop,
+    Middle,
+    Bottom,
+    TextBottom,
+    Offset(i16),
+}
+
+impl Vertical {
+    fn engine(self) -> VerticalAlign {
+        match self {
+            Self::Baseline => VerticalAlign::Baseline,
+            Self::Sub => VerticalAlign::Sub,
+            Self::Super => VerticalAlign::Super,
+            Self::Top => VerticalAlign::Top,
+            Self::TextTop => VerticalAlign::TextTop,
+            Self::Middle => VerticalAlign::Middle,
+            Self::Bottom => VerticalAlign::Bottom,
+            Self::TextBottom => VerticalAlign::TextBottom,
+            Self::Offset(px) => VerticalAlign::Length(LengthValue::Px(f32::from(px))),
+        }
+    }
+}
+
+impl Css for Vertical {
+    fn css(&self) -> String {
+        match self {
+            Self::Baseline => "baseline",
+            Self::Sub => "sub",
+            Self::Super => "super",
+            Self::Top => "top",
+            Self::TextTop => "text-top",
+            Self::Middle => "middle",
+            Self::Bottom => "bottom",
+            Self::TextBottom => "text-bottom",
+            Self::Offset(px) => return format!("{px}px"),
+        }
+        .into()
+    }
 }
 
 // The value types admit only declarations CSS accepts: a negative size,
@@ -782,6 +833,14 @@ properties! {
         Length::Px(7) => "7px", |b, _t| b.inset[3] == LengthValue::Px(7.);
     Overflow(Overflow) "overflow", |v, b, _t| { b.overflow = [*v; 2]; },
         Overflow::Hidden => "hidden", |b, _t| b.overflow == [Overflow::Hidden; 2];
+    OverflowX(Overflow) "overflow-x", |v, b, _t| { b.overflow[0] = *v; },
+        Overflow::Scroll => "scroll", |b, _t| b.overflow[0] == Overflow::Scroll;
+    OverflowY(Overflow) "overflow-y", |v, b, _t| { b.overflow[1] = *v; },
+        Overflow::Auto => "auto", |b, _t| b.overflow[1] == Overflow::Auto;
+    Float(FloatSide) "float", |v, b, _t| { b.float = *v; },
+        FloatSide::Left => "left", |b, _t| b.float == FloatSide::Left;
+    Clear(ClearSide) "clear", |v, b, _t| { b.clear = *v; },
+        ClearSide::Both => "both", |b, _t| b.clear == ClearSide::Both;
     FlexDirection(FlexDirection) "flex-direction", |v, b, _t| { b.flex_direction = *v; },
         FlexDirection::ColumnReverse => "column-reverse", |b, _t| b.flex_direction == FlexDirection::ColumnReverse;
     FlexWrap(FlexWrap) "flex-wrap", |v, b, _t| { b.flex_wrap = *v; },
@@ -874,6 +933,12 @@ properties! {
         WhiteSpace::PreWrap => "pre-wrap", |_b, t| t.white_space == WhiteSpace::PreWrap;
     TextAlign(TextAlign) "text-align", |v, _b, t| { t.text_align = *v; },
         TextAlign::Center => "center", |_b, t| t.text_align == TextAlign::Center;
+    OverflowWrap(OverflowWrap) "overflow-wrap", |v, _b, t| { t.overflow_wrap = *v; },
+        OverflowWrap::Anywhere => "anywhere", |_b, t| t.overflow_wrap == OverflowWrap::Anywhere;
+    WordBreak(WordBreak) "word-break", |v, _b, t| { t.word_break = *v; },
+        WordBreak::BreakAll => "break-all", |_b, t| t.word_break == WordBreak::BreakAll;
+    VerticalAlign(Vertical) "vertical-align", |v, _b, t| { t.vertical_align = v.engine(); },
+        Vertical::TextTop => "text-top", |_b, t| t.vertical_align == VerticalAlign::TextTop;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

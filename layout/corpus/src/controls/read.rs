@@ -23,7 +23,7 @@ pub fn read(control: &Control) -> Result<Frames, String> {
 /// general path alone.
 pub fn read_with(control: &Control, flex: SolverFactory) -> Result<Frames, String> {
     let mut tree = SimpleTree::default();
-    let (style, text) = viewport().computed(Direction::Ltr, &TextStyle::default());
+    let (style, text) = viewport().computed(Direction::Ltr, &TextStyle::default(), Display::Block);
     let shell = tree.insert(None, style);
     tree.set_text_style(shell, text);
     // Tree key index to measured box.
@@ -72,6 +72,7 @@ fn insert(
     let (mut style, mut text) = node.computed(
         tree.style(parent).writing.direction,
         tree.text_style(parent),
+        tree.style(parent).display,
     );
     if c.span {
         style.display = Display::Inline;
@@ -218,10 +219,11 @@ fn project(
             [o.y.raw(), o.y.raw() + o.height.raw()],
             content.map(|c| (c[1], c[3])),
         );
-        frames[index] = Some(Frame {
-            rect: [x, y, size[0], size[1]],
-            scroll: [sx, sy].map(browser_pixels),
-        });
+        frames[index] = Some(Frame::new(
+            [x, y, size[0], size[1]],
+            [sx, sy].map(browser_pixels),
+            None,
+        ));
     }
     if let Some(node) = seen.iter().position(|&n| n > 1) {
         return Err(format!("box {node} has {} fragments", seen[node]));

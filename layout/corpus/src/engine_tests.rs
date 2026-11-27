@@ -56,7 +56,12 @@ fn seeded_unexpected_fragment_differs_through_projection_and_classification() {
     assert_eq!(frames[1], None);
     let expected = Expected::Frames(frames);
     assert_eq!(
-        Outcome::from_reading(&expected, read(&document).unwrap()),
+        Outcome::from_reading(
+            crate::ranges::LEGACY,
+            "",
+            &expected,
+            read(&document).unwrap()
+        ),
         Outcome::Matched
     );
     let seeds = Seeds {
@@ -64,13 +69,21 @@ fn seeded_unexpected_fragment_differs_through_projection_and_classification() {
         ..Seeds::default()
     };
     assert_eq!(
-        Outcome::from_reading(&expected, read_seeded(&document, &seeds).unwrap()),
-        Outcome::Differs(Some(Difference {
-            node: 1,
-            edge: "box",
-            expected: None,
-            actual: Some(1),
-        }))
+        Outcome::from_reading(
+            crate::ranges::LEGACY,
+            "",
+            &expected,
+            read_seeded(&document, &seeds).unwrap()
+        ),
+        Outcome::Differs(
+            Some(Difference {
+                node: 1,
+                edge: "box",
+                expected: None,
+                actual: Some(1),
+            }),
+            0
+        )
     );
     let seeds = Seeds {
         extra_fragment: Some(0),
@@ -109,7 +122,12 @@ fn seeded_fractional_metrics_lengthen_a_16px_line_by_one_unit() {
         text: "X".into(),
         ..Node::default()
     });
-    let line = |seeds: &Seeds| frames(read_seeded(&document, seeds))[1].unwrap().rect[3];
+    let line = |seeds: &Seeds| {
+        frames(read_seeded(&document, seeds))[1]
+            .as_ref()
+            .unwrap()
+            .rect[3]
+    };
     assert_eq!(line(&Seeds::default()), 1024);
     let fractional = Seeds {
         metrics: Some(|em| DeterministicShaper { em }.metrics(FontId::default())),
@@ -178,6 +196,40 @@ fn every_principal_box_has_scroll_extents_and_an_rtl_end_border_is_read() {
     );
     document.children.push(Node::default());
     let frames = frames(read(&document));
-    assert_eq!(frames[0].unwrap().scroll, [72, 1]);
-    assert_eq!(frames[2].unwrap().scroll, [71, 0]);
+    assert_eq!(frames[0].as_ref().unwrap().scroll, [72, 1]);
+    assert_eq!(frames[2].as_ref().unwrap().scroll, [71, 0]);
+}
+
+#[test]
+fn seeded_overflow_half_a_pixel_off_moves_the_host_bars_at_the_stored_thresholds() {
+    use crate::{
+        captures::load,
+        generate::{generate, stratum},
+        geometry::compare,
+        ranges::{selected, Set},
+    };
+    let corpus = selected("scroll").unwrap();
+    let mut counts = [0; 2];
+    for (seed, expected) in load(corpus, Set::Development).unwrap() {
+        if stratum(seed).is_some_and(|s| s.starts_with("flex and grid")) {
+            continue;
+        }
+        let Expected::Frames(expected) = expected else {
+            unreachable!()
+        };
+        let document = generate(seed);
+        for (bias, count) in [0, 32].into_iter().zip(&mut counts) {
+            let seeds = Seeds {
+                current: true,
+                overflow_bias: bias,
+                ..Seeds::default()
+            };
+            if compare(&expected, &frames(read_seeded(&document, &seeds))).is_some() {
+                *count += 1;
+            }
+        }
+    }
+    println!("threshold documents differing without and with the seed: {counts:?}");
+    assert_eq!(counts[0], 0);
+    assert!(counts[1] >= 40, "{counts:?}");
 }

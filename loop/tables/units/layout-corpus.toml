@@ -1,4 +1,4 @@
-check = "cargo test --release -p exact-layout-corpus -- --nocapture"
+check = "cargo test --locked --release -p exact-layout-corpus -- --nocapture"
 gate = false
 package = "exact-layout-corpus"
 paths = [

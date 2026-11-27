@@ -1,7 +1,12 @@
 use crate::document::{viewport, Node, VIEWPORT};
 use crate::geometry::{Frame, Frames};
+use crate::scroll_hosts::measured_gutters;
+
 use exact_layout::*;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::{
+    panic::{catch_unwind, AssertUnwindSafe},
+    rc::Rc,
+};
 
 /// What the engine made of a document. Only the solver's own execution can
 /// trap; a failure of tree construction, shaping delivery, projection or the
@@ -25,6 +30,9 @@ const SLICES: usize = 4096;
 /// Seeded failures the tests drive through the real reading path.
 #[derive(Default)]
 pub(crate) struct Seeds {
+    /// Read as the added families are read: every scroll container's port,
+    /// text lines, inline pieces and the host's scrollbar decisions.
+    pub current: bool,
     /// Font metrics in place of the pinned face's.
     pub metrics: Option<fn(f32) -> FontMetrics>,
     /// A block solver that panics on its first step.
@@ -34,19 +42,122 @@ pub(crate) struct Seeds {
     pub shift: [i32; 2],
     /// Emits a copy of the root's fragment for this authored box.
     pub extra_fragment: Option<usize>,
+    /// Moves one box's text on one line: box, line and inline offset.
+    pub line_shift: Option<(usize, usize, i32)>,
+    /// A host that shows only the bars `overflow: scroll` asks for.
+    pub never_activates: bool,
+    /// Sixty-fourths added to every published scrollable overflow before
+    /// the host decides its bars.
+    pub overflow_bias: i32,
 }
 
+#[cfg(test)]
 pub fn read(document: &Node) -> Result<Reading, String> {
-    read_seeded(document, &Seeds::default())
+    read_with_gutters(document, measured_gutters())
 }
 
+/// The reading a corpus compares: the added families' harness or the
+/// original one.
+pub fn read_for(corpus: crate::ranges::Corpus, document: &Node) -> Result<Reading, String> {
+    let seeds = Seeds {
+        current: corpus.current(),
+        ..Seeds::default()
+    };
+    read_in_host(document, &seeds, measured_gutters())
+}
+
+#[cfg(test)]
+pub fn read_with_gutters(document: &Node, pixels: [u16; 2]) -> Result<Reading, String> {
+    read_in_host(document, &Seeds::default(), pixels)
+}
+
+#[cfg(test)]
 pub(crate) fn read_seeded(document: &Node, seeds: &Seeds) -> Result<Reading, String> {
-    let (tree, root, count) = build(document)?;
+    read_in_host(document, seeds, measured_gutters())
+}
+
+/// Lays the document out as the host does. Under the current harness the
+/// host shows a bar on an `auto` axis when the published scrollable overflow
+/// exceeds the scrollport, posts its gutter and lays out again, until no bar
+/// changes; bars are only added, so the rounds end.
+fn read_in_host(document: &Node, seeds: &Seeds, pixels: [u16; 2]) -> Result<Reading, String> {
+    let policies = crate::scroll_hosts::policies(document);
+    let mut bars = crate::scroll_hosts::initial(&policies, seeds.current);
+    for _ in 0..=2 * bars.len() + 1 {
+        let laid_out = lay_out(document, seeds, pixels, &bars)?;
+        let (mut emitted, info) = match laid_out {
+            Ok(laid_out) => laid_out,
+            Err(reading) => return Ok(reading),
+        };
+        if seeds.current && !seeds.never_activates {
+            let bias = LayoutUnit::from_raw(seeds.overflow_bias);
+            let published = emitted.iter().map(|e| {
+                let scroll = e.scroll.map(|mut g| {
+                    g.overflow.width = g.overflow.width + bias;
+                    g.overflow.height = g.overflow.height + bias;
+                    g
+                });
+                (e.index, scroll)
+            });
+            let next = crate::scroll_hosts::activate(&policies, &bars, published);
+            if next != bars {
+                bars = next;
+                continue;
+            }
+        }
+        for fragment in &mut emitted {
+            fragment.origin[0] += seeds.shift[0];
+            fragment.origin[1] += seeds.shift[1];
+        }
+        if let Some(index) = seeds.extra_fragment {
+            let copy = Emitted {
+                index,
+                ..emitted
+                    .first()
+                    .ok_or("no authored fragment to copy")?
+                    .clone()
+            };
+            emitted.push(copy);
+        }
+        let mut text = if seeds.current {
+            info.text
+        } else {
+            vec![None; info.inline.len()]
+        };
+        if let Some((node, line, dx)) = seeds.line_shift {
+            text[node].as_mut().ok_or("no text to shift")?[line][0] += dx;
+        }
+        let inline = if seeds.current {
+            info.inline
+        } else {
+            vec![false; text.len()]
+        };
+        return project(&emitted, &inline, text);
+    }
+    Err("the host's scrollbar decisions did not settle".into())
+}
+
+/// What the document says about each authored box beyond its fragments.
+struct Info {
+    /// A non-atomic inline box, compared by its pieces.
+    inline: Vec<bool>,
+    /// The box's own text a rectangle a line, where it has text.
+    text: Vec<Option<Vec<[i32; 4]>>>,
+}
+
+fn lay_out(
+    document: &Node,
+    seeds: &Seeds,
+    pixels: [u16; 2],
+    bars: &[[bool; 2]],
+) -> Result<Result<(Vec<Emitted>, Info), Reading>, String> {
+    let (tree, root, inline, keys) = build(document, pixels, bars)?;
     let metrics = seeds.metrics.unwrap_or(face_metrics);
     let panicking = seeds.panicking_solver;
     let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
     exact_layout_flex::register_flex(&mut registry);
     exact_layout_grid::register_grid(&mut registry);
+    registry.register_measured_leaves();
     let registry = registry.with_configured_factory(move |question| {
         (question.solver == Solver::Block).then(|| {
             if panicking {
@@ -60,65 +171,96 @@ pub(crate) fn read_seeded(document: &Node, seeds: &Seeds) -> Result<Reading, Str
     let mut job = LayoutJob::new(1, 1, tree, registry);
     let accepted = match solve(&mut job, root, seeds.slices.unwrap_or(SLICES))? {
         Solved::Done(fragment) => fragment,
-        Solved::Refused(reason) => return Ok(Reading::Refused(format!("{reason:?}"))),
-        Solved::Trapped(reason) => return Ok(Reading::Trapped(reason)),
+        Solved::Refused(reason) => return Ok(Err(Reading::Refused(format!("{reason:?}")))),
+        Solved::Trapped(reason) => return Ok(Err(Reading::Trapped(reason))),
     };
-    let mut emitted = collect(&job, accepted)?;
-    for fragment in &mut emitted {
-        fragment.origin[0] += seeds.shift[0];
-        fragment.origin[1] += seeds.shift[1];
-    }
-    if let Some(index) = seeds.extra_fragment {
-        let copy = Emitted {
-            index,
-            ..emitted
-                .first()
-                .ok_or("no authored fragment to copy")?
-                .clone()
-        };
-        emitted.push(copy);
-    }
-    project(&emitted, count)
+    let paragraphs = crate::lines::paragraphs(job.tree(), &keys);
+    let mut text = crate::lines::owners(document);
+    let emitted = collect(
+        &job,
+        accepted,
+        seeds.current,
+        &paragraphs,
+        &mut text,
+        document,
+    )?;
+    Ok(Ok((emitted, Info { inline, text })))
 }
 
 fn insert(
     node: &Node,
     tree: &mut SimpleTree,
     parent: NodeKey,
-    count: &mut usize,
+    pixels: [u16; 2],
+    bars: &[[bool; 2]],
+    inline: &mut Vec<bool>,
+    keys: &mut Vec<NodeKey>,
+    hidden: bool,
 ) -> Result<(), String> {
-    let (style, text_style) = node.computed(
+    let index = inline.len();
+    let (mut style, text_style) = node.computed(
         tree.style(parent).writing.direction,
         tree.text_style(parent),
+        tree.style(parent).display,
     );
+    style.scrollbar_gutter =
+        crate::scroll_hosts::gutters(bars[index], style.writing.direction, pixels);
+    let hidden = hidden || style.display == Display::None;
+    inline.push(!hidden && style.display == Display::Inline && node.element.pixels().is_none());
     let key = tree.insert(Some(parent), style);
-    *count += 1;
-    if key.index as usize != *count {
+    if key.index as usize != inline.len() {
         return Err(format!(
             "authored box {} has tree key {}",
-            *count - 1,
+            inline.len() - 1,
             key.index
         ));
     }
     tree.set_text_style(key, text_style);
+    keys.push(key);
+    if let Some([width, height]) = node.element.pixels() {
+        let mut metrics =
+            LeafMetrics::fixed([width, height].map(|n| LayoutUnit::from_raw(i32::from(n) * 64)));
+        metrics.ratio = Some(f64::from(width) / f64::from(height));
+        tree.set_measured_leaf(key, tree.epoch(key), Some(Rc::new(metrics)))
+            .map_err(|_| {
+                format!(
+                    "the tree superseded the image measurement for box {}",
+                    key.index - 1
+                )
+            })?;
+    }
     if !node.text.is_empty() {
         tree.set_text(key, node.text.clone());
     }
     for child in &node.children {
-        insert(child, tree, key, count)?;
+        insert(child, tree, key, pixels, bars, inline, keys, hidden)?;
     }
     Ok(())
 }
 
 /// The tree: the 800 × 600 shell at key 0, then the authored boxes in preorder.
-fn build(document: &Node) -> Result<(SimpleTree, NodeKey, usize), String> {
+fn build(
+    document: &Node,
+    pixels: [u16; 2],
+    bars: &[[bool; 2]],
+) -> Result<(SimpleTree, NodeKey, Vec<bool>, Vec<NodeKey>), String> {
     let mut tree = SimpleTree::default();
-    let (style, text) = viewport().computed(Direction::Ltr, &TextStyle::default());
+    let (style, text) = viewport().computed(Direction::Ltr, &TextStyle::default(), Display::Block);
     let root = tree.insert(None, style);
     tree.set_text_style(root, text);
-    let mut count = 0;
-    insert(document, &mut tree, root, &mut count)?;
-    Ok((tree, root, count))
+    let mut inline = Vec::new();
+    let mut keys = Vec::new();
+    insert(
+        document,
+        &mut tree,
+        root,
+        pixels,
+        bars,
+        &mut inline,
+        &mut keys,
+        false,
+    )?;
+    Ok((tree, root, inline, keys))
 }
 
 enum Solved {
@@ -183,6 +325,7 @@ struct Emitted {
     content: Option<[i32; 4]>,
     leftward: bool,
     upward: bool,
+    scroll: Option<ScrollGeometry>,
 }
 
 /// The directions toward which the box's scrolling area extends past its
@@ -215,11 +358,18 @@ pub(crate) fn overflow_directions(style: &BoxStyle) -> (bool, bool) {
     )
 }
 
-fn rect(r: LayoutRect) -> [i32; 4] {
+fn rect_of(r: LayoutRect) -> [i32; 4] {
     [r.x.raw(), r.y.raw(), r.width.raw(), r.height.raw()]
 }
 
-fn collect(job: &LayoutJob, root: FragmentId) -> Result<Vec<Emitted>, String> {
+fn collect(
+    job: &LayoutJob,
+    root: FragmentId,
+    current: bool,
+    paragraphs: &[Vec<crate::lines::Paragraph>],
+    text: &mut [Option<Vec<[i32; 4]>>],
+    document: &Node,
+) -> Result<Vec<Emitted>, String> {
     let tree = job.tree();
     let mut emitted = Vec::new();
     let mut stack = vec![(root, [0, 0])];
@@ -228,7 +378,7 @@ fn collect(job: &LayoutJob, root: FragmentId) -> Result<Vec<Emitted>, String> {
         let mut content: Option<[i32; 4]> = None;
         for child in f.children.iter() {
             let c = job.arena().get(child.fragment);
-            let [cx, cy, cw, ch] = rect(c.overflow_for_parent(tree.style(c.node)));
+            let [cx, cy, cw, ch] = rect_of(c.overflow_for_parent(tree.style(c.node)));
             let r = [
                 child.offset.x.raw() + cx,
                 child.offset.y.raw() + cy,
@@ -249,8 +399,23 @@ fn collect(job: &LayoutJob, root: FragmentId) -> Result<Vec<Emitted>, String> {
             ));
         }
         if let Some(lines) = f.lines {
-            if let Some(r) = line_extent(&job.arena().lines(lines))
-                .map_err(|e| format!("box {}: {e}", f.node.index))?
+            let bytes = job.arena().lines(lines);
+            if current {
+                if let Some(owner) = (f.node.index as usize).checked_sub(1) {
+                    crate::lines::attribute(&bytes, &paragraphs[owner], [x, y], text, &|size| {
+                        let m = face_metrics(size);
+                        [m.ascent, m.descent].map(|n| (n * 64.) as i32)
+                    })
+                    .map_err(|e| {
+                        format!(
+                            "box {owner}: {e} in {}",
+                            crate::document::Node::html(document)
+                        )
+                    })?;
+                }
+            }
+            if let Some(r) =
+                line_extent(&bytes).map_err(|e| format!("box {}: {e}", f.node.index))?
             {
                 content = Some(content.map_or(r, |u| {
                     [
@@ -272,10 +437,15 @@ fn collect(job: &LayoutJob, root: FragmentId) -> Result<Vec<Emitted>, String> {
             origin: [x, y],
             size: [f.size.width.raw(), f.size.height.raw()],
             border: [b.top.raw(), b.right.raw(), b.bottom.raw(), b.left.raw()],
-            overflow: rect(f.overflow),
+            overflow: rect_of(f.overflow),
             content,
             leftward,
             upward,
+            scroll: if current && tree.style(f.node).is_scroll_container() {
+                f.scroll
+            } else {
+                None
+            },
         });
     }
     Ok(emitted)
@@ -389,25 +559,55 @@ fn scroll_extent(e: &Emitted) -> [i32; 2] {
 }
 
 /// Presence comes from the fragments the engine emitted: a box with none is
-/// absent, whatever its style says.
-fn project(emitted: &[Emitted], count: usize) -> Result<Reading, String> {
+/// absent, whatever its style says. A non-atomic inline box is the exception:
+/// its pieces are its fragments, none or several, and its own text is
+/// compared line by line.
+fn project(
+    emitted: &[Emitted],
+    inline: &[bool],
+    mut text: Vec<Option<Vec<[i32; 4]>>>,
+) -> Result<Reading, String> {
+    let count = inline.len();
     let mut frames: Frames = vec![None; count];
     let mut fragments = vec![0; count];
+    let mut pieces = vec![Vec::new(); count];
     for e in emitted {
         let slot = frames
             .get_mut(e.index)
             .ok_or_else(|| format!("a fragment names box {} of {count}", e.index))?;
         fragments[e.index] += 1;
-        *slot = Some(Frame {
-            rect: [e.origin[0], e.origin[1], e.size[0], e.size[1]],
-            scroll: scroll_extent(e),
-        });
+        let rect = [e.origin[0], e.origin[1], e.size[0], e.size[1]];
+        pieces[e.index].push(rect);
+        *slot = Some(Frame::new(
+            rect,
+            e.scroll.map_or_else(
+                || scroll_extent(e),
+                |scroll| {
+                    [scroll.overflow.width.raw(), scroll.overflow.height.raw()].map(browser_pixels)
+                },
+            ),
+            e.scroll.map(|scroll| rect_of(scroll.port)),
+        ));
     }
-    if let Some(node) = fragments.iter().position(|&n| n > 1) {
+    if let Some(node) = (0..count).find(|&n| fragments[n] > 1 && !inline[n]) {
         return Ok(Reading::Fragments {
             node,
             count: fragments[node],
         });
+    }
+    for (node, frame) in frames.iter_mut().enumerate() {
+        if inline[node] {
+            let mut list = std::mem::take(&mut pieces[node]);
+            list.sort_by_key(|r| (r[1], r[0]));
+            let rect = list.first().copied().unwrap_or_default();
+            frame.replace(Frame {
+                pieces: Some(list),
+                ..Frame::new(rect, [0, 0], None)
+            });
+        }
+        if let Some(frame) = frame {
+            frame.text = text[node].take();
+        }
     }
     Ok(Reading::Frames(frames))
 }
@@ -421,8 +621,23 @@ impl SolverFrame for Panicking {
 }
 
 fn shape(request: &ShapeRequest<'_>) -> Result<ShapedRun, String> {
-    if !request.paragraph.is_ascii() {
-        return Err("the corpus shapes only single-em ASCII glyphs".into());
+    let target = request
+        .paragraph
+        .get(request.target.clone())
+        .ok_or("invalid shaping target")?;
+    if target == "\u{fffc}" {
+        // The inline formatting context supplies the atomic box's advance.
+        return Ok(ShapedRun {
+            glyphs: Box::default(),
+            font: request.font,
+            unsafe_to_break: None,
+            unsafe_to_concat: None,
+        });
+    }
+    if !target.is_ascii() {
+        return Err(format!(
+            "the corpus shapes only single-em ASCII glyphs, got {target:?}"
+        ));
     }
     Ok(DeterministicShaper {
         em: request.font.size(),

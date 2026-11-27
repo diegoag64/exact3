@@ -1,11 +1,8 @@
 use super::*;
-use crate::geometry::Frame;
+use crate::{geometry::Frame, ranges::LEGACY};
 
 fn frame(width: i32) -> Option<Frame> {
-    Some(Frame {
-        rect: [0, 0, width, 0],
-        scroll: [0, 0],
-    })
+    Some(Frame::new([0, 0, width, 0], [0, 0], None))
 }
 
 fn reading(document: &Node, expected: &Frames, actual: &Frames) -> Reduced {
@@ -37,9 +34,11 @@ fn seeded_reducer_refuses_lost_target_and_changed_sign_or_magnitude() {
     ] {
         assert_ne!(reading(&doc, &expected, &actual).witness(), witness);
     }
-    assert!(Reduced::measure(Node::default(), vec![frame(51200)])
-        .unwrap()
-        .is_some());
+    assert!(
+        Reduced::measure(LEGACY, Node::default(), vec![frame(51200)])
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -61,7 +60,7 @@ fn cluster_keys_keep_declaration_values_and_the_delta() {
 fn clusters_are_bound_to_the_ledger_reducer_and_captures() {
     let file = read_data(CLUSTERS).unwrap();
     let ledger = read_data("development.tsv").unwrap();
-    verify_clusters(&file, &ledger).unwrap();
+    verify_clusters(LEGACY, &file, &ledger).unwrap();
     // An edited count, an edited representative and a stale ledger.
     let (header, body) = file.split_once('\n').unwrap();
     let mut rows: Vec<_> = body.lines().map(str::to_owned).collect();
@@ -73,15 +72,15 @@ fn clusters_are_bound_to_the_ledger_reducer_and_captures() {
         header.rsplit_once("body ").unwrap().0,
         hex(&recounted)
     );
-    let error = verify_clusters(&restamped, &ledger).unwrap_err();
+    let error = verify_clusters(LEGACY, &restamped, &ledger).unwrap_err();
     assert!(error.contains("ledger has"), "{error}");
     let edited = file.replacen('0', "1", 1);
-    assert!(verify_clusters(&edited, &ledger)
+    assert!(verify_clusters(LEGACY, &edited, &ledger)
         .unwrap_err()
         .contains("not bound"));
     let mut stale = ledger.clone();
     stale.push('\n');
-    assert!(verify_clusters(&file, &stale)
+    assert!(verify_clusters(LEGACY, &file, &stale)
         .unwrap_err()
         .contains("not bound"));
 }
@@ -107,7 +106,7 @@ fn browser_reducer_reaches_a_smaller_document_with_real_geometry() {
     for batch in collect_candidates(&reduced.document, reduced.witness()).chunks(BATCH) {
         let cases = browser.capture(&batch.iter().collect::<Vec<_>>()).unwrap();
         for (candidate, frames) in batch.iter().cloned().zip(cases) {
-            assert!(Reduced::measure(candidate, frames)
+            assert!(Reduced::measure(Corpus::for_seed(seed), candidate, frames)
                 .unwrap()
                 .is_none_or(|r| r.witness() != reduced.witness()));
         }

@@ -1,0 +1,20 @@
+# family	matched	differs	refused	trapped	unpublished	recoverable
+inline	58	322	0	0	120	0
+all	58	322	0	0	120	0
+# differing documents that also hold an unpublished inline box	300
+# variety	documents	layout shapes	topologies
+inline	500	203	106
+# stratum	matched	differs	refused	trapped	unpublished	recoverable
+one visible box	0	0	0	0	0	0
+an authored zero width or height	0	0	0	0	0	0
+an empty leaf box	58	156	0	0	65	0
+text at line-height: normal	46	202	0	0	102	0
+a percentage that is not a binary fraction	0	0	0	0	0	0
+right-to-left	15	75	0	0	32	0
+a reversed flex axis	0	0	0	0	0	0
+# scenario	matched	differs	refused	trapped	unpublished	recoverable
+decorated span beside text	0	69	0	0	31	0
+sized inline-block beside text	41	28	0	0	31	0
+span split across lines	0	93	0	0	7	0
+mixed fonts on one line	0	63	0	0	37	0
+vertical alignment	17	69	0	0	14	0

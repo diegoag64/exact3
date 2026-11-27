@@ -5,10 +5,11 @@ use crate::{
     browser::Browser,
     captures::{atomic_write, data_path, hex, load, render_frames, Expected, BATCH},
     document::Node,
-    engine::{read, Reading},
-    generate::{generate, Set},
+    engine::{read_for, Reading},
+    generate::generate,
     geometry::{compare, Difference, Frames},
-    property::{Css, Kind},
+    property::Kind,
+    ranges::{Corpus, Set},
 };
 use exact_layout::Display;
 use std::{collections::BTreeMap, fmt::Write, fs};
@@ -21,8 +22,8 @@ pub struct Reduced {
 }
 
 impl Reduced {
-    fn measure(document: Node, expected: Frames) -> Result<Option<Self>, String> {
-        let (actual, difference) = match read(&document)? {
+    fn measure(corpus: Corpus, document: Node, expected: Frames) -> Result<Option<Self>, String> {
+        let (actual, difference) = match read_for(corpus, &document)? {
             Reading::Frames(actual) => match compare(&expected, &actual) {
                 Some(difference) => (actual, difference),
                 None => return Ok(None),
@@ -227,6 +228,7 @@ fn collect_candidates(document: &Node, witness: Witness) -> Vec<Node> {
 }
 
 fn minimize(
+    corpus: Corpus,
     browser: &mut Browser,
     mut current: Reduced,
     captures: &mut usize,
@@ -237,10 +239,11 @@ fn minimize(
         let mut next = None;
         for batch in candidates.chunks(BATCH) {
             let documents: Vec<_> = batch.iter().collect();
-            let geometry = browser.capture(&documents)?;
+            let geometry = browser.capture_candidates(&documents)?;
             *captures += geometry.len();
             for (document, frames) in batch.iter().cloned().zip(geometry) {
-                if let Some(reading) = Reduced::measure(document, frames)? {
+                let Ok(frames) = frames else { continue };
+                if let Some(reading) = Reduced::measure(corpus, document, frames)? {
                     if reading.witness() == witness {
                         next = Some(reading);
                         break;
@@ -258,46 +261,8 @@ fn minimize(
     }
 }
 
-/// The reduced tree with every declaration's value.
-fn shape(node: &Node, output: &mut String) {
-    output.push_str(&node.display().css());
-    if !node.text.is_empty() {
-        output.push_str("+text");
-    }
-    output.push('[');
-    let declarations: Vec<_> = node
-        .properties
-        .iter()
-        .filter(|p| p.kind() != Kind::Display)
-        .map(|p| {
-            let (name, value) = p.declaration();
-            format!("{name}:{value}")
-        })
-        .collect();
-    output.push_str(&declarations.join(";"));
-    output.push(']');
-    if !node.children.is_empty() {
-        output.push('(');
-        for (i, child) in node.children.iter().enumerate() {
-            if i != 0 {
-                output.push(',');
-            }
-            shape(child, output);
-        }
-        output.push(')');
-    }
-}
-
 fn cluster(reduced: &Reduced) -> String {
-    let mut key = String::new();
-    shape(&reduced.document, &mut key);
-    let d = reduced.difference;
-    match change(d) {
-        Change::Delta(delta) => write!(key, "/{}:{}{delta:+}", d.node, d.edge),
-        Change::Presence(..) => write!(key, "/{}:{}", d.node, d.edge),
-    }
-    .unwrap();
-    key
+    crate::shape::key(&reduced.document, reduced.difference)
 }
 
 fn compact_frames(frames: &Frames) -> String {
@@ -305,10 +270,10 @@ fn compact_frames(frames: &Frames) -> String {
 }
 
 fn dev_case(seed: u64) -> Result<Frames, String> {
-    if !Set::Development.seeds().contains(&seed) {
-        return Err("Choose a seed from the development range 0–2999".into());
-    }
-    match load(Set::Development)?.swap_remove(seed as usize) {
+    let corpus = Corpus::containing(seed, Set::Development)
+        .ok_or("Choose a seed from a declared development range")?;
+    let offset = seed - corpus.seeds(Set::Development).start;
+    match load(corpus, Set::Development)?.swap_remove(offset as usize) {
         (_, Expected::Frames(frames)) => Ok(frames),
         (_, Expected::Digest(_)) => Err("the development store holds frames".into()),
     }
@@ -318,7 +283,7 @@ pub fn inspect(seed: u64) -> Result<(), String> {
     let expected = dev_case(seed)?;
     let doc = generate(seed);
     println!("{}\nChrome  {}", doc.html(), compact_frames(&expected));
-    match read(&doc)? {
+    match read_for(Corpus::for_seed(seed), &doc)? {
         Reading::Frames(actual) => {
             println!("Engine  {}", compact_frames(&actual));
             if let Some(difference) = compare(&expected, &actual) {
@@ -336,7 +301,7 @@ pub fn inspect(seed: u64) -> Result<(), String> {
 
 pub fn one(seed: u64) -> Result<(), String> {
     let expected = dev_case(seed)?;
-    let mut browser = Browser::start()?;
+    let mut browser = Browser::start_for(Corpus::for_seed(seed))?;
     let mut captures = 0;
     let row = reduce_seed(&mut browser, seed, &expected, &mut captures)?;
     let reduced =
@@ -355,9 +320,10 @@ fn reduce_seed(
     stored: &Frames,
     captures: &mut usize,
 ) -> Result<Option<Reduced>, String> {
+    let corpus = Corpus::for_seed(seed);
     let mut document = generate(seed);
     number(&mut document, &mut 0);
-    let Some(initial) = Reduced::measure(document, stored.clone())? else {
+    let Some(initial) = Reduced::measure(corpus, document, stored.clone())? else {
         return Ok(None);
     };
     let fresh = browser.capture(&[&initial.document])?.pop().unwrap();
@@ -366,10 +332,11 @@ fn reduce_seed(
             "Development seed {seed} drifted before reduction: {diff}"
         ));
     }
-    minimize(browser, initial, captures).map(Some)
+    minimize(corpus, browser, initial, captures).map(Some)
 }
 
-const REDUCER: &str = include_str!("reduce.rs");
+/// The reducer and the cluster key's construction.
+const REDUCER: [&str; 2] = [include_str!("reduce.rs"), include_str!("shape.rs")];
 const CLUSTERS: &str = "development-clusters.tsv";
 const RULES: &str = "cluster-rules.tsv";
 
@@ -379,8 +346,8 @@ fn read_data(name: &str) -> Result<String, String> {
 
 /// The inputs the cluster file was made from, by digest: the development
 /// ledger, this reducer, the rule table and the capture generation.
-fn binding(ledger: &str) -> Result<String, String> {
-    let generation = read_data("development.frames")?
+fn binding(corpus: Corpus, ledger: &str) -> Result<String, String> {
+    let generation = read_data(&corpus.file("development.frames"))?
         .lines()
         .next()
         .and_then(|header| header.split("generation ").nth(1))
@@ -390,7 +357,7 @@ fn binding(ledger: &str) -> Result<String, String> {
     Ok(format!(
         "ledger {}; reducer {}; rules {}; generation {generation}",
         hex(ledger),
-        hex(REDUCER),
+        hex(REDUCER.concat()),
         hex(read_data(RULES)?),
     ))
 }
@@ -406,13 +373,13 @@ fn rules() -> Result<BTreeMap<String, String>, String> {
         .collect())
 }
 
-pub fn all() -> Result<(), String> {
-    let mut browser = Browser::start()?;
+pub fn all(corpus: Corpus) -> Result<(), String> {
+    let mut browser = Browser::start_for(corpus)?;
     let rules = rules()?;
     let mut clusters: BTreeMap<String, (usize, u64, Reduced)> = BTreeMap::new();
     let mut cases = 0;
     let mut candidates = 0;
-    for (seed, stored) in load(Set::Development)? {
+    for (seed, stored) in load(corpus, Set::Development)? {
         let Expected::Frames(stored) = stored else {
             return Err("the development store holds frames".into());
         };
@@ -445,24 +412,27 @@ pub fn all() -> Result<(), String> {
         let rule = rules.get(&shape).map_or("unattributed", String::as_str);
         writeln!(body, "{count}\t{shape}\t{seed}\t{}", smallest.output(rule)).unwrap();
     }
-    let ledger = read_data("development.tsv")?;
+    let ledger = read_data(&corpus.file("development.tsv"))?;
     let header = format!(
         "# layout corpus clusters; {}; body {}",
-        binding(&ledger)?,
+        binding(corpus, &ledger)?,
         hex(&body)
     );
-    atomic_write(&data_path(CLUSTERS), &format!("{header}\n{body}"))
+    atomic_write(
+        &data_path(&corpus.file(CLUSTERS)),
+        &format!("{header}\n{body}"),
+    )
 }
 
 /// Checks the cluster file against what it was made from: the digests, its
 /// own body, a count per differing development case and a rule per cluster.
-pub fn verify_clusters(file: &str, ledger: &str) -> Result<(), String> {
+pub fn verify_clusters(corpus: Corpus, file: &str, ledger: &str) -> Result<(), String> {
     let (header, body) = file
         .split_once('\n')
         .ok_or("the cluster file has no header")?;
     let expected = format!(
         "# layout corpus clusters; {}; body {}",
-        binding(ledger)?,
+        binding(corpus, ledger)?,
         hex(body)
     );
     if header != expected {

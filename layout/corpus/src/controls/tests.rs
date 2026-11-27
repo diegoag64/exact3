@@ -16,7 +16,7 @@ use crate::geometry::{compare, Frame, Frames};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-const MEASURE: &str = include_str!("../browser.mjs");
+const MEASURE: &str = include_str!("../browser-v2.mjs");
 
 fn digest(control: &Control) -> String {
     hex(format!("{MEASURE}\0{}", control.root.browser_html()))
@@ -31,7 +31,7 @@ fn write_frames(frames: &Frames) -> String {
         .iter()
         .map(|f| match f {
             None => "-".into(),
-            Some(Frame { rect, scroll }) => rect
+            Some(Frame { rect, scroll, .. }) => rect
                 .iter()
                 .chain(scroll)
                 .map(i32::to_string)
@@ -47,10 +47,7 @@ fn parse_frames(text: &str) -> Frames {
         .map(|f| {
             (f != "-").then(|| {
                 let n: Vec<i32> = f.split(',').map(|n| n.parse().unwrap()).collect();
-                Frame {
-                    rect: [n[0], n[1], n[2], n[3]],
-                    scroll: [n[4], n[5]],
-                }
+                Frame::new([n[0], n[1], n[2], n[3]], [n[4], n[5]], None)
             })
         })
         .collect()

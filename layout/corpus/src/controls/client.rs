@@ -17,7 +17,7 @@ pub struct Client {
 impl Client {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn start() -> Result<Self, String> {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/browser.mjs");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/browser-v2.mjs");
         let mut child = Command::new("bun")
             .arg(script)
             .stdin(Stdio::piped())
@@ -90,10 +90,7 @@ pub fn frame(value: &Value) -> Result<Option<Frame>, String> {
     let [x, y, w, h, sw, sh] = n[..] else {
         return Err("browser frame needs four coordinates and two extents".into());
     };
-    Ok(Some(Frame {
-        rect: [x, y, w, h],
-        scroll: [sw, sh],
-    }))
+    Ok(Some(Frame::new([x, y, w, h], [sw, sh], None)))
 }
 
 impl Drop for Client {

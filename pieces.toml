@@ -2791,7 +2791,7 @@ grow = []
 
 [[piece]]
 path = "layout/corpus"
-check = "cargo test --release -p exact-layout-corpus -- --nocapture"
+check = "cargo test --locked --release -p exact-layout-corpus -- --nocapture"
 seeded = "cargo test -p exact-layout-corpus seeded_"
 interface = "layout/corpus/README.md"
 ceiling = 4641

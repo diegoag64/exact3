@@ -12,19 +12,35 @@ authored decimal (`29%` as twenty-nine hundredths), not as a binary
 fraction; a row control compares `1%` and `29%` exactly with the browser's
 computed value and the engine's field.
 
-The generator emits 500 documents per family in each set. Development
-seeds are 0–2999. Held-out seeds are 3000–5999. Both sets use the same
-generator. Use the development set for repairs. The held-out set stores,
-a seed, only a digest of the frames the browser measured: the tree says
-whether the engine matched each held-out document and nothing about what
-the browser computed. Its ledger is counts by family and stratum, and the
+The generator emits 500 documents per family in each set. The seed-range
+table in `src/ranges.rs` selects the sets. The original six families use
+0–2999 for development and 3000–5999 for held-out. Each added family
+uses the first and second halves of its own 1,000-seed range. Both sets
+use the same generators. Use the development set for repairs. The
+held-out set stores a digest of the browser's measured frames per seed.
+Those digests support equality checks without publishing geometry. Its ledger is counts by family and stratum, and the
 CLI refuses to print, reduce or compare a held-out case.
+
+In each added family no held-out document is a development document, and
+a held-out digest is keyed by its document's digest, so equal frames in two
+documents do not share one (a test, a family). A held-out row whose digest
+is that of any development capture's frames under the held-out document's
+key has its answer in the tree: the ledger counts it as `recoverable` and
+scores it in no other column. The ledgers publish, a family and a set, the
+number of distinct documents, distinct layout shapes (element, display,
+text presence and ordered children) and distinct topologies (ordered
+children alone); a test holds each family to at least 495, 60 and 30.
 
 ## Comparison
 
 The authored root is inside an 800 × 600 block viewport. Chrome runs in
-standards mode at device scale 1, with scrollbars disabled. Its Ahem face
-is loaded by `@font-face`. Capture begins after the face reports loaded,
+standards mode at device scale 1. The original six families keep the v2
+harness, which disables scrollbars. The added families use the v4
+harness, which disables overlay scrollbars and styles the classic
+scrollbar width to 13 px and height to 11 px. It measures both with a
+scroll probe at startup and checks the published host observation.
+Both harnesses load Ahem with `@font-face`. Capture begins after the face
+reports loaded,
 `document.fonts.ready` resolves, and the viewport and client sizes match.
 
 A frame is a principal box's border-box x, y, width and height in
@@ -34,6 +50,45 @@ CSS pixels. Every principal box has a frame, empty ones included. On the
 engine side, presence comes from the fragments the engine emitted: a box
 with no fragment is absent and a box with two differs, whatever the style
 says. A missing principal box is distinct from a zero-sized box.
+
+The v4 harness measures three more things, each compared exactly:
+
+- **Lines.** For a box with text of its own, the browser's rectangles of
+  a range over that text, merged to one rectangle a line. The engine's
+  are read from the block solver's line records: for each line, the span
+  of the box's glyphs (inline position to position plus advance), from
+  the glyphs' baseline less the font's ascent to its descent below. The
+  source range of each glyph names its box (the solver collects a
+  paragraph's text in tree order). With Ahem the ascent is fixed, so a
+  rectangle's top is its line's baseline less a known amount. A document
+  whose boxes agree and whose lines do not is `differs`.
+- **Inline boxes.** A non-atomic inline box is measured in pieces, the
+  browser's ordered client rectangles, and compared piece by piece with
+  the engine's fragments for that box. The engine's interface publishes a
+  non-atomic inline box as start and end items inside the paragraph
+  (LLP 1186 §5.1) and no fragment, so the engine reads no pieces. Such a
+  box is counted in the `unpublished` class, by family, and the
+  comparison continues: its text's lines, every other box, the ports and
+  the extents are compared. A document that agrees in all of those and
+  holds such a box reads `unpublished`, not `matched`.
+- **Scroll containers.** Every box whose computed overflow makes it a
+  scroll container (`hidden`, `auto` or `scroll` on either axis) has its
+  scrollport measured: the bars the browser shows are read from its
+  client geometry, and the port is the border box less the borders and
+  those bars, checked against the client rectangle. The engine's port is
+  the published `Fragment::scroll` port; its extents are the published
+  scrollable overflow.
+
+The corpus is the host. It posts the observed gutter thickness for the
+bars it shows, on the physical right, or the left under `direction: rtl`,
+and at the bottom. It shows the bars `overflow: scroll` asks for, lays the
+document out, adds a bar on each `auto` axis whose published scrollable
+overflow exceeds its scrollport, and lays out again until no bar changes.
+The pinned browser shows a bar when the overflow rounds, half up, to more
+whole pixels than the scrollport (`src/scroll_hosts.rs`); a control puts
+content one unit under, at and one unit over the scrollport, at 31 and 32
+units over, and with a bar that appears only because the other took space,
+in both directions, and refuses a host that never adds a bar.
 
 The browser's `scrollWidth` and `scrollHeight` are whole pixels. The
 pinned browser rounds the scrolling area's extent half up, whatever the
@@ -48,9 +103,11 @@ around (controls for each direction, flex direction and wrap). The
 fragment's overflow is united with its border box, so an end within the
 end border is read from the children's contributions and the line boxes.
 
-The comparison reports the first difference in box order across presence
-and border boxes, then across the scroll extents. The held-out comparison
-is digest equality of the same frames.
+The comparison reports the first difference in box order across presence,
+border boxes and inline pieces, then lines, then scrollports, then the
+two scroll extents (an inline box has none), and the count of unpublished
+inline boxes it passed. The held-out comparison uses digest equality of
+the same frames, with an inline box's pieces left out of the digest.
 
 The test font is Ahem from the pinned web-platform-tests checkout. Its
 face is ascent 800 and descent 200 of 1,000 units with no line gap; the
@@ -63,14 +120,33 @@ checkout and `EXACT_CORPUS_CHROME` to the executable when the harness
 cannot find them. It checks for `wpt` under the system temporary directory
 and for the browser on PATH or in the Playwright browser cache.
 
+## Writers
+
+Both writers start from the browser's user-agent values: a `div` is a
+block with `unicode-bidi: isolate`, a `span` is inline, and an image is
+inline with `overflow: clip`. A flex or grid item, a float and an
+absolutely positioned box are blockified, so an image directly in a flex
+or grid container is a block on both sides (a control checks a real image
+in block, flex and grid). An image is a measured leaf: the browser decodes
+an inline SVG of fixed positive pixel size and checks its natural size, and
+the engine receives the same size and ratio. The engine is told to take
+the host's ratio only where no preferred `aspect-ratio` is authored, as the
+parity adapter posts it. The computed-style check decodes the engine's
+float and clear sides itself, not through the writers' table (a seed swaps
+a side).
+
 ## Captures
 
 Every stored capture row is bound to a digest of the serialised document
 and the browser script that holds the page fixture and the measuring code.
 Replay fails for a seed whose document the writers would now serialise
-otherwise. Both files carry one generation identity, a digest of both
-bodies, and a mixed pair is refused. The recapture checks 96 consecutive
-seeds of each set, 16 of each family, chosen by `EXACT_CORPUS_ROTATION`.
+otherwise. Each capture pair carries one generation identity, a digest of both
+bodies, and a mixed pair is refused. New families have their own pairs and
+ledgers. A held-out row is a seed and two digests of exactly 32 lowercase
+hexadecimal digits. A v4 development frame appends `;t=` and the text's
+line rectangles and, for an inline box, `;i=` and its pieces, each
+`x,y,w,h` joined by `/`. The recapture checks 16 seeds of each family in each set,
+chosen by `EXACT_CORPUS_ROTATION`.
 The hourly row sets it to `hour`, the hours since the Unix epoch at the
 run, so every document is rechecked every 32 hours; the run prints the
 value, and a failure is reproducible with it.
@@ -78,17 +154,18 @@ value, and a failure is reproducible with it.
 ## Commands
 
 ```sh
-cargo test --release -p exact-layout-corpus -- --nocapture
-EXACT_CORPUS_ROTATION=0 cargo test --release -p exact-layout-corpus browser_ -- --ignored --nocapture
+cargo test --locked --release -p exact-layout-corpus -- --nocapture
+EXACT_CORPUS_ROTATION=0 cargo test --locked --release -p exact-layout-corpus browser_ -- --ignored --nocapture
 cargo run -p exact-layout-corpus -- case 438
 cargo run -p exact-layout-corpus -- reduce 438
 cargo run -p exact-layout-corpus -- cluster
 ```
 
-The first command replays all 6,000 stored readings with no browser,
+The first command replays all stored readings with no browser,
 refuses any ledger difference, requires at least 400 accepted layouts per
-family per set, and checks the cluster file's binding. A failure of tree
-construction, shaping delivery, projection or the harness's slice budget
+family per set, counts named refusals, and checks the cluster file's
+binding. A failure of tree construction, shaping delivery, projection
+or the harness's slice budget
 fails the instrument; only the solver's own execution is a trap. The
 second command recaptures the rotation's sample, compares the browser's
 computed style for an unstyled box and for every declaration the generator
@@ -100,19 +177,22 @@ The reducer considers deleting a subtree, lifting its children, deleting
 declarations or text, and simplifying typed values. It measures each
 candidate in Chrome and in the engine, and keeps a candidate only when its
 first difference is on the same authored box, display and formatting
-context, field, sign and magnitude. The cluster key is the reduced tree
-with every declaration's value, and the first difference's box, field and
-delta. The cluster file carries, a cluster, the rule from
+context, field, sign and magnitude. The cluster key (`src/shape.rs`) is the
+reduced tree with every declaration's value and each box's element and
+natural image size, and the first difference's box, field and delta. Each
+cluster row records the rule from
 `data/cluster-rules.tsv` or the word `unattributed`, and is bound by digest
-to the development ledger, the reducer, the rule table and the capture
-generation; the replay suite checks the binding, its own body and that its
-counts are the ledger's differing cases, and re-runs each cluster's
-document in the engine against its stored frames and first difference. A cluster is a reduced shape, not
-a verified common cause.
+to the development ledger, the reducer and the key's construction, the
+rule table and the capture generation; the replay suite checks the
+binding, its own body and that its counts are the ledger's differing
+cases, and re-runs each cluster's document in the engine against its
+stored frames, first difference and recomputed key.
+Several cases that reduce to one shape can have different causes.
 
-`capture` records both seed sets. `refresh-ledger` replaces the replay
-ledgers after an intended solver change. Review the development outcomes
-and held-out count changes before committing, and run `cluster` after.
+`capture` records both seed sets. `capture`, `refresh-ledger` and
+`cluster` accept a family name or `legacy` to select one capture pair.
+`refresh-ledger` replaces the replay ledgers after an intended solver
+change. Review the outcomes and regenerate the clusters before committing.
 
 ## Strata
 
@@ -124,12 +204,97 @@ flex axis. Each is a predicate over the generated document, so both sets
 are divided alike. The block scenario that only sets `max-*: none` is drawn
 at half the weight of the others.
 
+Every added family varies its tree (counts, nesting, order, and which
+boxes carry which role) as well as its values; sizes are drawn from ranges.
+
+- **Wrapping**: one to three paragraphs of one- to five-glyph words in
+  blocks of drawn width, font size, line height and alignment, among
+  fillers and up to two wrapping blocks; per-paragraph or root
+  right-to-left; preserved and collapsed white space with drawn space and
+  newline runs; a long word anywhere, under each `white-space` mode and
+  drawn `overflow-wrap` and `word-break`, so it may break inside itself;
+  paragraphs as flex items and as grid items in drawn tracks. Lines are
+  compared.
+- **Inline boxes**: a block of text with one to four spans, inline blocks
+  and nested spans; drawn padding, border and margin on either side;
+  spans split across narrow lines; mixed font sizes and line heights;
+  every `vertical-align` keyword and two offsets.
+- **Floats**: one to three floats of drawn size, side and margins, and one
+  to three text or sized blocks in drawn order; clearance on a drawn block,
+  sometimes empty, on a physical or logical side; a container shorter than
+  its floats; right-to-left with physical and logical (`inline-start`,
+  `inline-end`) sides; an `overflow: hidden` block or a new one beside
+  them.
+- **Scroll**: content placed on each axis at an offset from the scrollport
+  drawn from 64 under, 1 under, at, 1 over, 31 over, 32 over, 64 over and
+  640 over (sixty-fourths); a bar that appears only because the other bar
+  took space, and one that does not; the same in right-to-left with the
+  gutter on the left; nested scrollers each at a threshold; flex and grid
+  items with `auto`, `scroll`, `hidden` and `clip`. Each threshold kind
+  holds about one eighth of its stratum's documents.
+- **Margins**: two to five blocks, each a leaf, an empty block or a parent
+  of up to three such, to depth two, with drawn positive and negative
+  margins; parents separated by padding, border or `overflow: hidden`; a
+  float between collapsing siblings with or without clearance, on a sized
+  or empty block; a parent `min-height`.
+- **Sizing**: one to three intrinsic grid columns (`min-content`,
+  `max-content`, `fit-content()`, `auto`) with one to four items; the same
+  keywords on rows of a grid with a definite height, where `auto` takes the
+  free space and the content keywords do not; one to three items with drawn
+  ratios, with content and with conflicting limits; percentage height
+  chains one to four deep, definite and indefinite; both box-sizing values.
+- **Replaced**: one to three images of drawn natural size among sized
+  boxes, with or without a declared display, in block (inline beside text),
+  flex and grid containers of drawn tracks, under every sizing input.
+- **Deeper trees**: the seven fixtures above in a flex column and a grid,
+  in drawn order, one or two levels deeper in two strata.
+
+## Readings at this capture
+
+Development and held-out counts are matched / differs / refused / trapped /
+unpublished (held out also recoverable); variety is distinct documents /
+layout shapes / topologies. The ledgers are the record; this table is their
+reading on the solvers of the capture.
+
+| Family | Development | Held out | Variety (development) |
+|---|---:|---:|---:|
+| Wrapping | 289 / 211 / 0 / 0 / 0 | 292 / 208 / 0 / 0 / 0 / 0 | 500 / 229 / 34 |
+| Inline boxes | 61 / 289 / 0 / 0 / 150 | 58 / 322 / 0 / 0 / 120 / 0 | 500 / 206 / 111 |
+| Floats | 479 / 21 / 0 / 0 / 0 | 473 / 27 / 0 / 0 / 0 / 0 | 500 / 215 / 42 |
+| Scroll | 491 / 9 / 0 / 0 / 0 | 491 / 9 / 0 / 0 / 0 / 0 | 500 / 229 / 200 |
+| Margins | 459 / 41 / 0 / 0 / 0 | 450 / 50 / 0 / 0 / 0 / 0 | 500 / 215 / 215 |
+| Sizing | 500 / 0 / 0 / 0 / 0 | 500 / 0 / 0 / 0 / 0 / 0 | 500 / 127 / 88 |
+| Replaced | 475 / 25 / 0 / 0 / 0 | 476 / 24 / 0 / 0 / 0 / 0 | 500 / 445 / 87 |
+| Deeper trees | 25 / 402 / 0 / 0 / 73 | 25 / 395 / 0 / 0 / 80 / 0 | 500 / 500 / 500 |
+
+The five threshold strata of the scroll family put their decided axis at
+these offsets from the scrollport, development / held out: 64 under 62 /
+51, 1 under 45 / 49, at 45 / 49, 1 over 49 / 59, 31 over 57 / 58, 32 over
+48 / 57, 64 over 56 / 35, 640 over 55 / 59. All 417 of each set match; a
+seed that biases the published overflow by half a pixel makes 365 of the
+development 417 differ.
+
 ## What the generator cannot produce
 
-Floats, inline runs of different styles, vertical writing, tables, sticky
-and fixed boxes, a scrollport other than `overflow: hidden` on a positioned
-container, replaced boxes, mixed-script or bidirectional text, and nesting
-deeper than a container in a container.
+Vertical writing, tables, sticky and fixed boxes, and mixed-script or
+bidirectional text. By family:
+
+- Wrapping: Ahem advances are whole pixels, so no break is decided at a
+  sixty-fourth; no `line-break`, `hyphens` or soft hyphen.
+- Inline boxes: the engine's interface publishes no fragment for a
+  non-atomic inline box, so its border box, padding and border are not
+  compared (the `unpublished` class); its text's lines are.
+- Floats: logical sides only under right-to-left; no float inside an
+  inline box.
+- Scroll: thresholds on block containers without padding; no scroll
+  container's own text; scrollbar thickness is the host's input, not
+  measured per box.
+- Margins: no margins in the inline axis, no percentages.
+- Sizing: no intrinsic keyword as a box's width or height (the box-size
+  fields carry lengths and `auto`); in a row, `min-content`, `max-content`
+  and `fit-content()` size alike for horizontal text, so the row stratum
+  tells `auto` from the content keywords and not those from each other.
+- Replaced: images only, of positive natural size; no `object-fit`.
 
 ## Known limits
 
@@ -143,9 +308,15 @@ deeper than a container in a container.
   overflow contributions and the block solver's line records; a solver that
   leaves a child out of its own overflow there reads as including it. A
   change to the line record format fails the instrument.
-- The browser excludes a zero-area border box from scrollable overflow and
-  serialises `normal` gaps and spacing, which the engine stores as zero;
-  the observation compares those as zero.
-- A held-out digest says per seed whether the engine matched.
+- The browser serialises `normal` gaps and spacing, which the engine
+  stores as zero; the observation compares those as zero.
+- A held-out digest says per seed whether the engine matched. It also
+  confirms a guess: anyone can test candidate frames against it. The
+  ledger counts rows whose answer is a development capture's frames as
+  `recoverable`; frames near a development capture's are not detected.
+- The engine's text rectangles are read from glyph positions and advances
+  with the face's rounded ascent and descent; a line box's own top and
+  height (its strut and leading) are not measured by the browser, only
+  through the boxes' heights.
 - The two capture files are written one after the other; a pair a crash
   leaves mixed is refused by its generation identity, not prevented.

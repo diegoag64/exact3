@@ -143,8 +143,29 @@ pub const ROWS: &[(&str, Read)] = &[
         .into()
     }),
     ("box-sizing", |b, _| b.box_sizing.css()),
-    ("float", |b, _| format!("{:?}", b.float).to_lowercase()),
-    ("clear", |b, _| format!("{:?}", b.clear).to_lowercase()),
+    // Decoded here, not through the writers' table, so a side the writers
+    // spell wrongly reaches the browser and this reading differently.
+    ("float", |b, _| {
+        match b.float {
+            FloatSide::None => "none",
+            FloatSide::Left => "left",
+            FloatSide::Right => "right",
+            FloatSide::InlineStart => "inline-start",
+            FloatSide::InlineEnd => "inline-end",
+        }
+        .into()
+    }),
+    ("clear", |b, _| {
+        match b.clear {
+            ClearSide::None => "none",
+            ClearSide::Left => "left",
+            ClearSide::Right => "right",
+            ClearSide::Both => "both",
+            ClearSide::InlineStart => "inline-start",
+            ClearSide::InlineEnd => "inline-end",
+        }
+        .into()
+    }),
     ("width", |b, _| length(b.size[0])),
     ("height", |b, _| length(b.size[1])),
     ("min-width", |b, _| length(b.min_size[0])),
@@ -227,6 +248,8 @@ pub const ROWS: &[(&str, Read)] = &[
     }),
     ("white-space", |_, t| t.white_space.css()),
     ("text-align", |_, t| t.text_align.css()),
+    ("overflow-wrap", |_, t| t.overflow_wrap.css()),
+    ("word-break", |_, t| t.word_break.css()),
     ("text-wrap-style", |_, t| {
         if t.text_wrap == TextWrap::Balance {
             "balance"
@@ -257,12 +280,16 @@ pub const ROWS: &[(&str, Read)] = &[
         }
         .into()
     }),
-    ("vertical-align", |_, t| {
-        if t.vertical_align == VerticalAlign::Baseline {
-            "baseline".into()
-        } else {
-            format!("{:?}", t.vertical_align)
-        }
+    ("vertical-align", |_, t| match t.vertical_align {
+        VerticalAlign::Baseline => "baseline".into(),
+        VerticalAlign::Sub => "sub".into(),
+        VerticalAlign::Super => "super".into(),
+        VerticalAlign::Top => "top".into(),
+        VerticalAlign::TextTop => "text-top".into(),
+        VerticalAlign::Middle => "middle".into(),
+        VerticalAlign::Bottom => "bottom".into(),
+        VerticalAlign::TextBottom => "text-bottom".into(),
+        VerticalAlign::Length(value) => length(value),
     }),
 ];
 

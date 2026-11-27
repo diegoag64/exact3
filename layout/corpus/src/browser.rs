@@ -1,5 +1,6 @@
 use crate::document::Node;
 use crate::geometry::{Frame, Frames};
+use crate::{ranges::Corpus, scroll_hosts::OBSERVATION};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -14,8 +15,19 @@ pub struct Browser {
 }
 
 impl Browser {
+    #[cfg(test)]
     pub fn start() -> Result<Self, String> {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/browser.mjs");
+        Self::start_for(crate::ranges::LEGACY)
+    }
+
+    pub fn start_for(corpus: Corpus) -> Result<Self, String> {
+        let current = corpus.current();
+        let file = if current {
+            "src/browser.mjs"
+        } else {
+            "src/browser-v2.mjs"
+        };
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
         let mut child = Command::new("bun")
             .arg(script)
             .stdin(Stdio::piped())
@@ -29,8 +41,16 @@ impl Browser {
             input,
             output,
         };
-        if browser.line()? != "ready" {
-            return Err("unexpected browser startup response".into());
+        let expected = if current {
+            OBSERVATION.trim_end()
+        } else {
+            "ready"
+        };
+        let startup = browser.line()?;
+        if startup != expected {
+            return Err(format!(
+                "unexpected browser startup response {startup:?}; expected {expected:?}"
+            ));
         }
         Ok(browser)
     }
@@ -66,6 +86,13 @@ impl Browser {
     }
 
     pub fn capture(&mut self, documents: &[&Node]) -> Result<Vec<Frames>, String> {
+        self.capture_candidates(documents)?.into_iter().collect()
+    }
+
+    pub fn capture_candidates(
+        &mut self,
+        documents: &[&Node],
+    ) -> Result<Vec<Result<Frames, String>>, String> {
         let html: Vec<_> = documents.iter().map(|node| node.browser_html()).collect();
         let output = self.request(json!({ "documents": html }))?;
         let cases = output
@@ -82,6 +109,11 @@ impl Browser {
             .iter()
             .zip(documents)
             .map(|(case, document)| {
+                if let Some(diagnostic) = case.as_str() {
+                    return Ok(Err(format!(
+                        "browser gutter observation disagrees with the host input: {diagnostic}"
+                    )));
+                }
                 let boxes = case.as_array().ok_or("browser did not return a box list")?;
                 if boxes.len() != document.count() {
                     return Err(format!(
@@ -90,7 +122,11 @@ impl Browser {
                         document.count()
                     ));
                 }
-                boxes.iter().map(frame).collect()
+                boxes
+                    .iter()
+                    .map(frame)
+                    .collect::<Result<Frames, _>>()
+                    .map(Ok)
             })
             .collect()
     }
@@ -100,20 +136,56 @@ fn frame(value: &Value) -> Result<Option<Frame>, String> {
     if value.is_null() {
         return Ok(None);
     }
-    let values = value.as_array().ok_or("browser frame was not an array")?;
-    let read = |i| {
+    let units = |value: &Value, n: usize| -> Result<Vec<i32>, String> {
+        let values = value
+            .as_array()
+            .ok_or("a browser frame field was not an array")?;
+        if values.len() != n {
+            return Err(format!("a browser frame field needs {n} integers"));
+        }
         values
-            .get(i)
-            .and_then(Value::as_i64)
-            .and_then(|n| i32::try_from(n).ok())
-            .ok_or_else(|| format!("invalid layout unit at frame index {i}"))
+            .iter()
+            .map(|v| v.as_i64().and_then(|n| i32::try_from(n).ok()))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| "invalid layout unit in a browser frame".to_owned())
     };
-    if values.len() != 6 {
-        return Err("browser frame needs four coordinates and two extents".into());
+    let rects = |value: Option<&Value>| -> Result<Option<Vec<[i32; 4]>>, String> {
+        value
+            .map(|list| {
+                list.as_array()
+                    .ok_or("a rectangle list was not an array")?
+                    .iter()
+                    .map(|r| units(r, 4).map(|r| [r[0], r[1], r[2], r[3]]))
+                    .collect()
+            })
+            .transpose()
+    };
+    // The original harness sends four coordinates and two extents; the
+    // current one sends an object with the frame, port, text and pieces.
+    let Some(object) = value.as_object() else {
+        let f = units(value, 6)?;
+        return Ok(Some(Frame::new(
+            [f[0], f[1], f[2], f[3]],
+            [f[4], f[5]],
+            None,
+        )));
+    };
+    if let Some(key) = object
+        .keys()
+        .find(|k| !["f", "p", "t", "i"].contains(&k.as_str()))
+    {
+        return Err(format!("unknown browser frame field {key}"));
     }
-    let rect = [read(0)?, read(1)?, read(2)?, read(3)?];
-    let scroll = [read(4)?, read(5)?];
-    Ok(Some(Frame { rect, scroll }))
+    let f = units(object.get("f").ok_or("a browser frame has no box")?, 6)?;
+    let port = object.get("p").map(|p| units(p, 4)).transpose()?;
+    let mut frame = Frame::new(
+        [f[0], f[1], f[2], f[3]],
+        [f[4], f[5]],
+        port.map(|p| [p[0], p[1], p[2], p[3]]),
+    );
+    frame.text = rects(object.get("t"))?;
+    frame.pieces = rects(object.get("i"))?;
+    Ok(Some(frame))
 }
 
 impl Drop for Browser {
@@ -147,13 +219,16 @@ mod tests {
         for (row, supported) in rows.iter().zip(support) {
             assert_eq!(supported.as_bool(), Some(true), "browser rejected {row:?}");
         }
-        assert_eq!(rows.len(), 55);
+        assert_eq!(rows.len(), 62);
     }
 
     #[test]
     #[ignore = "requires the pinned browser and font"]
     fn browser_accepts_every_generated_declaration() {
-        use crate::generate::{generate, Set};
+        use crate::{
+            generate::generate,
+            ranges::{seeds, Set},
+        };
         use std::collections::BTreeSet;
         // Every generated declaration and every value the reducer can put in
         // its place.
@@ -169,7 +244,7 @@ mod tests {
         }
         let mut rows = BTreeSet::new();
         for set in [Set::Development, Set::HeldOut] {
-            for seed in set.seeds() {
+            for seed in seeds(set) {
                 collect(&generate(seed), &mut rows);
             }
         }
@@ -210,10 +285,7 @@ mod tests {
         };
         assert_eq!(
             expected,
-            vec![Some(Frame {
-                rect: [0, 0, 2240, 1536],
-                scroll: [35, 24]
-            })]
+            vec![Some(Frame::new([0, 0, 2240, 1536], [35, 24], None))]
         );
         assert_eq!(actual, expected);
     }
@@ -229,12 +301,12 @@ mod tests {
         };
         // Rectangles are relative to the page: the root's 7 px margin and its
         // 17-unit relative offset move every box.
-        assert_eq!(expected[0].unwrap().rect, [448, 17, 8640, 960]);
-        assert_eq!(expected[0].unwrap().scroll, [130, 15]);
-        assert_eq!(expected[1].unwrap().rect, [832, 145, 6465, 832]);
-        assert_eq!(expected[3].unwrap().scroll, [120, 0]);
+        assert_eq!(expected[0].as_ref().unwrap().rect, [448, 17, 8640, 960]);
+        assert_eq!(expected[0].as_ref().unwrap().scroll, [130, 15]);
+        assert_eq!(expected[1].as_ref().unwrap().rect, [832, 145, 6465, 832]);
+        assert_eq!(expected[3].as_ref().unwrap().scroll, [120, 0]);
         assert_eq!(expected[2], None);
-        assert_eq!(expected[3].unwrap().rect[3], 0);
+        assert_eq!(expected[3].as_ref().unwrap().rect[3], 0);
         assert_eq!(
             compare(&expected, &actual),
             None,

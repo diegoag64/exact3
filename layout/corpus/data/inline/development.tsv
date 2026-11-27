@@ -1,0 +1,521 @@
+# family	matched	differs	refused	trapped	unpublished
+inline	61	289	0	0	150
+all	61	289	0	0	150
+# differing documents that also hold an unpublished inline box	178
+# variety	documents	layout shapes	topologies
+inline	500	206	111
+# stratum	matched	differs	refused	trapped	unpublished
+one visible box	0	0	0	0	0
+an authored zero width or height	0	0	0	0	0
+an empty leaf box	61	131	0	0	78
+text at line-height: normal	47	172	0	0	124
+a percentage that is not a binary fraction	0	0	0	0	0
+right-to-left	14	86	0	0	39
+a reversed flex axis	0	0	0	0	0
+# scenario	matched	differs	refused	trapped	unpublished
+decorated span beside text	0	80	0	0	20
+sized inline-block beside text	46	15	0	0	39
+span split across lines	0	86	0	0	14
+mixed fonts on one line	0	47	0	0	53
+vertical alignment	15	61	0	0	24
+# seed	family	outcome	first difference or diagnostic
+7000	inline	differs	2 line-width 6400 7680	unpublished 1
+7001	inline	unpublished	2
+7002	inline	differs	3 line-width 3328 4160	unpublished 1
+7003	inline	unpublished	4
+7004	inline	differs	0 height 8320 7680
+7005	inline	differs	1 line-width 8960 10240	unpublished 1
+7006	inline	matched
+7007	inline	differs	1 line-y 192 224	unpublished 1
+7008	inline	unpublished	3
+7009	inline	matched
+7010	inline	differs	4 line-width 6400 7680	unpublished 4
+7011	inline	matched
+7012	inline	differs	0 height 6656 7488
+7013	inline	unpublished	1
+7014	inline	differs	0 height 3226 3207
+7015	inline	differs	2 line-width 5120 5760	unpublished 2
+7016	inline	differs	0 height 3648 3584
+7017	inline	differs	0 line-x 2496 1728	unpublished 5
+7018	inline	differs	0 height 14144 14304
+7019	inline	differs	0 height 4608 4544
+7020	inline	differs	1 line-x 5184 5312	unpublished 3
+7021	inline	matched
+7022	inline	differs	5 line-width 4160 4992	unpublished 5
+7023	inline	differs	0 height 5120 5152
+7024	inline	differs	0 height 3084 3136
+7025	inline	differs	3 line-x 128 256	unpublished 5
+7026	inline	matched
+7027	inline	differs	2 line-width 2496 3328	unpublished 3
+7028	inline	unpublished	2
+7029	inline	unpublished	1
+7030	inline	differs	5 line-width 5632 6144	unpublished 3
+7031	inline	differs	0 height 9088 9056
+7032	inline	differs	1 line-x -1344 -960	unpublished 3
+7033	inline	unpublished	2
+7034	inline	unpublished	1
+7035	inline	differs	2 line-width 1280 2560	unpublished 1
+7036	inline	matched
+7037	inline	differs	2 line-x 4416 4160	unpublished 7
+7038	inline	differs	1 line-y 64 96	unpublished 3
+7039	inline	differs	0 height 1002 999
+7040	inline	differs	2 line-width 2560 3840	unpublished 2
+7041	inline	matched
+7042	inline	differs	0 height 6400 7680
+7043	inline	unpublished	2
+7044	inline	unpublished	1
+7045	inline	differs	3 line-width 6400 7680	unpublished 4
+7046	inline	matched
+7047	inline	differs	3 line-width 3072 4096	unpublished 3
+7048	inline	differs	0 height 2560 2592
+7049	inline	differs	0 height 6229 6324
+7050	inline	unpublished	4
+7051	inline	matched
+7052	inline	differs	2 line-y 256 288	unpublished 5
+7053	inline	unpublished	4
+7054	inline	differs	0 height 5568 4992
+7055	inline	differs	0 height 5632 7040
+7056	inline	matched
+7057	inline	differs	1 line-width 3200 3840	unpublished 2
+7058	inline	differs	0 height 10176 10048
+7059	inline	differs	0 height 4074 4289
+7060	inline	differs	3 line-x 3328 3648	unpublished 4
+7061	inline	unpublished	2
+7062	inline	unpublished	6
+7063	inline	differs	0 height 3968 4032
+7064	inline	differs	0 height 11327 11420
+7065	inline	unpublished	5
+7066	inline	differs	0 height 5248 5216
+7067	inline	differs	2 line-x 1728 1856	unpublished 2
+7068	inline	differs	2 line-y 384 416	unpublished 3
+7069	inline	unpublished	1
+7070	inline	differs	0 line-y 128 160	unpublished 3
+7071	inline	differs	2 y 2432 2464
+7072	inline	differs	4 line-width 1024 2048	unpublished 5
+7073	inline	unpublished	7
+7074	inline	differs	0 height 3238 3232
+7075	inline	differs	0 height 3328 3968
+7076	inline	matched
+7077	inline	differs	2 line-width 512 1024	unpublished 2
+7078	inline	differs	4 line-y 2816 2848	unpublished 4
+7079	inline	unpublished	1
+7080	inline	differs	3 line-width 5120 6144	unpublished 2
+7081	inline	unpublished	1
+7082	inline	differs	2 line-width 3840 5120	unpublished 5
+7083	inline	unpublished	1
+7084	inline	differs	0 height 3600 3584
+7085	inline	differs	3 line-x 2432 1664	unpublished 5
+7086	inline	matched
+7087	inline	differs	4 line-width 5120 6400	unpublished 5
+7088	inline	differs	0 height 3200 3264
+7089	inline	differs	0 height 1898 1863
+7090	inline	differs	2 line-y 256 288	unpublished 4
+7091	inline	differs	4 line-width 3328 4160	unpublished 2
+7092	inline	differs	2 line-width 4480 5120	unpublished 6
+7093	inline	differs	0 height 9024 8928
+7094	inline	differs	0 height 5525 5524
+7095	inline	differs	1 line-x 1920 2176	unpublished 4
+7096	inline	matched
+7097	inline	differs	4 line-width 5120 6400	unpublished 6
+7098	inline	unpublished	1
+7099	inline	differs	0 line-y 640 672
+7100	inline	unpublished	2
+7101	inline	unpublished	3
+7102	inline	differs	0 height 24768 25600
+7103	inline	differs	3 line-y 640 672	unpublished 3
+7104	inline	matched
+7105	inline	unpublished	5
+7106	inline	unpublished	1
+7107	inline	differs	1 line-x 2048 2240	unpublished 3
+7108	inline	differs	0 height 7040 6976
+7109	inline	differs	0 height 1941 1972
+7110	inline	differs	1 line-width 4096 5120	unpublished 1
+7111	inline	differs	3 line-width 5120 5760	unpublished 5
+7112	inline	differs	3 lines 6 7	unpublished 5
+7113	inline	differs	4 line-width 1536 2048	unpublished 3
+7114	inline	unpublished	1
+7115	inline	differs	2 line-x 832 960	unpublished 5
+7116	inline	unpublished	4
+7117	inline	differs	4 line-x 0 -896	unpublished 6
+7118	inline	differs	4 line-x 2624 2752	unpublished 2
+7119	inline	differs	0 height 1216 1165
+7120	inline	differs	2 line-width 5120 5760	unpublished 1
+7121	inline	matched
+7122	inline	differs	0 height 4672 4032
+7123	inline	differs	0 height 9216 9152
+7124	inline	unpublished	2
+7125	inline	unpublished	3
+7126	inline	unpublished	1
+7127	inline	unpublished	4
+7128	inline	differs	1 line-y 320 352	unpublished 4
+7129	inline	unpublished	1
+7130	inline	differs	2 line-width 1024 1536	unpublished 2
+7131	inline	unpublished	2
+7132	inline	differs	0 line-y 256 288	unpublished 4
+7133	inline	differs	3 line-width 2048 3072	unpublished 4
+7134	inline	differs	0 height 2316 2381
+7135	inline	unpublished	4
+7136	inline	matched
+7137	inline	differs	4 line-width 2048 3072	unpublished 4
+7138	inline	differs	0 line-y 704 736	unpublished 3
+7139	inline	differs	0 height 4373 4468
+7140	inline	differs	6 line-width 7168 8192	unpublished 6
+7141	inline	unpublished	1
+7142	inline	differs	1 line-y 256 288	unpublished 3
+7143	inline	unpublished	6
+7144	inline	differs	0 height 1600 1613
+7145	inline	unpublished	3
+7146	inline	unpublished	4
+7147	inline	unpublished	3
+7148	inline	differs	0 height 8832 8736
+7149	inline	differs	0 height 6783 6780
+7150	inline	differs	0 line-x 1152 1472	unpublished 4
+7151	inline	matched
+7152	inline	differs	1 line-width 3840 5120	unpublished 3
+7153	inline	unpublished	1
+7154	inline	differs	0 height 2740 2765
+7155	inline	unpublished	4
+7156	inline	matched
+7157	inline	differs	2 line-width 4160 4992	unpublished 3
+7158	inline	unpublished	1
+7159	inline	differs	3 y 3520 3609
+7160	inline	differs	3 line-width 6656 7488	unpublished 2
+7161	inline	differs	7 line-width 2048 2560	unpublished 4
+7162	inline	differs	1 line-width 2048 2560	unpublished 1
+7163	inline	unpublished	3
+7164	inline	matched
+7165	inline	differs	7 line-width 2560 3840	unpublished 5
+7166	inline	matched
+7167	inline	differs	1 line-y 128 160	unpublished 6
+7168	inline	differs	0 height 5312 5344
+7169	inline	differs	0 height 7104 6432
+7170	inline	differs	0 line-x 192 0	unpublished 2
+7171	inline	unpublished	3
+7172	inline	differs	3 line-width 4096 5120	unpublished 5
+7173	inline	unpublished	5
+7174	inline	differs	3 line-y 1494 1497	unpublished 2
+7175	inline	differs	5 line-width 5824 6656	unpublished 5
+7176	inline	matched
+7177	inline	differs	0 height 4992 5824
+7178	inline	differs	1 line-y 576 608	unpublished 1
+7179	inline	differs	0 height 3736 3866
+7180	inline	differs	3 line-x 1600 1984	unpublished 3
+7181	inline	matched
+7182	inline	differs	0 line-x 2112 2048	unpublished 3
+7183	inline	unpublished	2
+7184	inline	unpublished	2
+7185	inline	differs	3 line-width 3840 5120	unpublished 2
+7186	inline	matched
+7187	inline	differs	2 line-x 1088 1216	unpublished 3
+7188	inline	differs	0 line-y 192 224	unpublished 3
+7189	inline	differs	0 height 5738 5928
+7190	inline	differs	3 line-x 768 1088	unpublished 6
+7191	inline	unpublished	2
+7192	inline	differs	2 line-x 128 448	unpublished 4
+7193	inline	differs	0 height 4800 4768
+7194	inline	differs	0 height 4658 4736
+7195	inline	unpublished	1
+7196	inline	differs	2 y 1088 1120
+7197	inline	differs	1 line-x 512 704	unpublished 1
+7198	inline	unpublished	7
+7199	inline	unpublished	2
+7200	inline	differs	4 line-width 2496 3328	unpublished 4
+7201	inline	matched
+7202	inline	differs	2 line-width 5120 6400	unpublished 3
+7203	inline	unpublished	4
+7204	inline	unpublished	1
+7205	inline	differs	8 line-width 640 1280	unpublished 6
+7206	inline	unpublished	1
+7207	inline	differs	2 line-width 2560 3200	unpublished 2
+7208	inline	differs	3 line-y -256 -224	unpublished 1
+7209	inline	differs	2 y 1478 1472
+7210	inline	differs	2 line-width 5824 6656	unpublished 5
+7211	inline	unpublished	2
+7212	inline	differs	0 height 4672 5312
+7213	inline	unpublished	5
+7214	inline	differs	0 height 4480 4224
+7215	inline	differs	5 line-width 3840 5120	unpublished 4
+7216	inline	matched
+7217	inline	unpublished	2
+7218	inline	differs	0 height 13824 13888
+7219	inline	matched
+7220	inline	differs	2 line-width 1024 2048	unpublished 2
+7221	inline	matched
+7222	inline	unpublished	3
+7223	inline	differs	0 height 8256 8224
+7224	inline	differs	0 height 4928 4941
+7225	inline	differs	2 line-width 5120 6144	unpublished 1
+7226	inline	matched
+7227	inline	differs	0 line-y 64 96	unpublished 3
+7228	inline	differs	0 line-y 512 544	unpublished 1
+7229	inline	matched
+7230	inline	differs	5 line-width 7040 7680	unpublished 4
+7231	inline	unpublished	1
+7232	inline	differs	3 line-width 3840 4480	unpublished 4
+7233	inline	unpublished	4
+7234	inline	matched
+7235	inline	differs	7 line-width 3840 5120	unpublished 5
+7236	inline	unpublished	3
+7237	inline	unpublished	5
+7238	inline	unpublished	3
+7239	inline	differs	0 height 2593 2752
+7240	inline	differs	5 line-width 5120 5632	unpublished 5
+7241	inline	unpublished	1
+7242	inline	differs	0 height 18560 19200
+7243	inline	unpublished	2
+7244	inline	differs	0 height 4077 4064
+7245	inline	differs	5 line-width 640 1280	unpublished 4
+7246	inline	matched
+7247	inline	unpublished	3
+7248	inline	unpublished	2
+7249	inline	matched
+7250	inline	differs	2 line-x 1280 1664	unpublished 4
+7251	inline	differs	5 x 1280 1664	unpublished 2
+7252	inline	differs	0 line-y 64 96	unpublished 3
+7253	inline	unpublished	5
+7254	inline	unpublished	1
+7255	inline	differs	0 height 10240 10880
+7256	inline	matched
+7257	inline	differs	5 line-width 3200 3840	unpublished 6
+7258	inline	unpublished	3
+7259	inline	differs	0 height 5226 5416
+7260	inline	unpublished	1
+7261	inline	unpublished	1
+7262	inline	differs	1 line-x 1792 2176	unpublished 2
+7263	inline	unpublished	4
+7264	inline	differs	0 height 14133 14460
+7265	inline	differs	5 line-width 4992 5824	unpublished 3
+7266	inline	matched
+7267	inline	differs	3 line-x 960 1024	unpublished 5
+7268	inline	unpublished	2
+7269	inline	differs	0 height 2858 2855
+7270	inline	differs	5 line-width 8704 9216	unpublished 3
+7271	inline	matched
+7272	inline	differs	0 height 6592 7232
+7273	inline	unpublished	1
+7274	inline	unpublished	2
+7275	inline	differs	3 line-y 192 224	unpublished 3
+7276	inline	matched
+7277	inline	differs	0 height 16640 17600
+7278	inline	differs	0 height 7936 7872
+7279	inline	unpublished	2
+7280	inline	differs	1 line-x 2304 768	unpublished 4
+7281	inline	matched
+7282	inline	differs	3 line-width 3072 4096	unpublished 1
+7283	inline	differs	0 height 4224 4192
+7284	inline	differs	3 line-width 4096 5120	unpublished 2
+7285	inline	differs	7 line-width 1280 2560	unpublished 6
+7286	inline	unpublished	2
+7287	inline	differs	1 line-x 1152 1216	unpublished 2
+7288	inline	unpublished	2
+7289	inline	differs	0 height 2330 2272
+7290	inline	differs	6 line-width 3840 5120	unpublished 4
+7291	inline	unpublished	1
+7292	inline	differs	2 lines 7 8	unpublished 3
+7293	inline	unpublished	5
+7294	inline	matched
+7295	inline	unpublished	5
+7296	inline	matched
+7297	inline	differs	2 line-x -384 -256	unpublished 1
+7298	inline	unpublished	2
+7299	inline	matched
+7300	inline	unpublished	7
+7301	inline	unpublished	1
+7302	inline	differs	3 line-x 896 960	unpublished 1
+7303	inline	unpublished	4
+7304	inline	differs	0 height 3674 3680
+7305	inline	differs	3 line-width 3328 4160	unpublished 2
+7306	inline	unpublished	1
+7307	inline	differs	2 line-width 1024 2048	unpublished 2
+7308	inline	differs	0 height 1472 1504
+7309	inline	differs	0 height 3514 3495
+7310	inline	unpublished	2
+7311	inline	unpublished	2
+7312	inline	differs	3 line-width 2496 3328	unpublished 5
+7313	inline	unpublished	2
+7314	inline	matched
+7315	inline	unpublished	4
+7316	inline	unpublished	1
+7317	inline	differs	0 height 9216 9728
+7318	inline	unpublished	4
+7319	inline	differs	0 height 5760 5940
+7320	inline	differs	5 line-width 6400 7680	unpublished 5
+7321	inline	matched
+7322	inline	differs	1 lines 4 5	unpublished 2
+7323	inline	differs	0 height 6016 6080
+7324	inline	differs	0 height 6805 6816
+7325	inline	unpublished	3
+7326	inline	unpublished	2
+7327	inline	differs	4 line-x 2432 2624	unpublished 4
+7328	inline	unpublished	4
+7329	inline	differs	0 height 2022 2048
+7330	inline	differs	2 line-x 1216 960	unpublished 2
+7331	inline	differs	8 line-width 5120 6400	unpublished 6
+7332	inline	differs	4 line-width 3072 4096	unpublished 7
+7333	inline	differs	0 line-y 192 224	unpublished 2
+7334	inline	differs	0 height 2560 2573
+7335	inline	differs	5 line-width 1024 2048	unpublished 3
+7336	inline	unpublished	2
+7337	inline	differs	2 line-x 384 768	unpublished 6
+7338	inline	unpublished	2
+7339	inline	unpublished	2
+7340	inline	differs	2 line-x 2624 1600	unpublished 4
+7341	inline	matched
+7342	inline	differs	1 line-width 3328 4160	unpublished 4
+7343	inline	unpublished	3
+7344	inline	differs	1 line-y 128 160
+7345	inline	differs	3 line-width 6656 7488	unpublished 5
+7346	inline	unpublished	1
+7347	inline	differs	1 line-width 832 1664	unpublished 1
+7348	inline	unpublished	3
+7349	inline	differs	0 height 3930 3936
+7350	inline	unpublished	5
+7351	inline	unpublished	2
+7352	inline	unpublished	8
+7353	inline	differs	0 height 2176 2240
+7354	inline	unpublished	3
+7355	inline	unpublished	3
+7356	inline	unpublished	1
+7357	inline	differs	3 line-width 6400 7680	unpublished 4
+7358	inline	differs	0 height 4608 4704
+7359	inline	differs	3 line-y 619 576	unpublished 2
+7360	inline	differs	3 line-width 2048 3072	unpublished 2
+7361	inline	unpublished	1
+7362	inline	differs	0 height 11776 12288
+7363	inline	unpublished	4
+7364	inline	matched
+7365	inline	differs	3 line-x 3584 3392	unpublished 2
+7366	inline	unpublished	1
+7367	inline	differs	2 line-width 5120 6400	unpublished 6
+7368	inline	differs	4 line-width 1024 2048	unpublished 3
+7369	inline	differs	1 line-y 1133 1120
+7370	inline	differs	7 line-width 1536 2048	unpublished 5
+7371	inline	unpublished	2
+7372	inline	differs	0 height 29376 30400
+7373	inline	differs	1 line-y 192 224	unpublished 6
+7374	inline	differs	2 line-y 1600 1632
+7375	inline	differs	2 line-width 5120 6144	unpublished 2
+7376	inline	unpublished	3
+7377	inline	differs	3 line-width 3072 4096	unpublished 4
+7378	inline	unpublished	3
+7379	inline	differs	0 height 2982 2970
+7380	inline	differs	2 line-width 5120 6400	unpublished 2
+7381	inline	differs	0 height 4096 5120
+7382	inline	differs	3 line-x 5120 5440	unpublished 2
+7383	inline	differs	3 line-width 2560 3072	unpublished 5
+7384	inline	differs	0 height 3264 3200
+7385	inline	differs	2 line-width 5632 6144	unpublished 1
+7386	inline	matched
+7387	inline	differs	1 lines 6 7	unpublished 2
+7388	inline	unpublished	2
+7389	inline	matched
+7390	inline	differs	1 line-width 4160 4992	unpublished 7
+7391	inline	unpublished	1
+7392	inline	differs	3 line-x 832 1152	unpublished 5
+7393	inline	unpublished	1
+7394	inline	differs	0 height 3776 3744
+7395	inline	differs	2 line-width 3840 5120	unpublished 2
+7396	inline	matched
+7397	inline	differs	6 line-width 3328 4160	unpublished 4
+7398	inline	unpublished	1
+7399	inline	unpublished	1
+7400	inline	differs	3 lines 1 2	unpublished 4
+7401	inline	unpublished	1
+7402	inline	differs	3 line-width 2560 3072	unpublished 5
+7403	inline	differs	0 height 8896 8864
+7404	inline	differs	0 height 4942 4960
+7405	inline	differs	4 line-x 4736 4928	unpublished 4
+7406	inline	differs	0 height 1920 1888
+7407	inline	differs	1 line-width 4160 4992	unpublished 5
+7408	inline	differs	0 height 2432 2496
+7409	inline	differs	0 height 1766 1792
+7410	inline	differs	1 line-y 0 32	unpublished 3
+7411	inline	matched
+7412	inline	differs	3 line-x 1600 1856	unpublished 2
+7413	inline	differs	1 line-y 192 224	unpublished 2
+7414	inline	differs	0 height 3053 3040
+7415	inline	differs	5 line-width 2560 3840	unpublished 3
+7416	inline	differs	2 y 1344 1376
+7417	inline	differs	1 line-y 192 224	unpublished 1
+7418	inline	unpublished	3
+7419	inline	unpublished	2
+7420	inline	differs	1 line-width 9152 9984	unpublished 1
+7421	inline	matched
+7422	inline	differs	2 line-x -1152 -896	unpublished 3
+7423	inline	unpublished	1
+7424	inline	differs	0 height 5376 5402
+7425	inline	differs	4 line-x 4672 3904	unpublished 3
+7426	inline	matched
+7427	inline	differs	2 line-y 320 352	unpublished 5
+7428	inline	unpublished	4
+7429	inline	matched
+7430	inline	differs	0 line-y 128 160	unpublished 2
+7431	inline	matched
+7432	inline	differs	2 line-width 3328 4160	unpublished 2
+7433	inline	differs	2 line-x 3392 192	unpublished 7
+7434	inline	unpublished	1
+7435	inline	differs	1 line-width 4096 5120	unpublished 1
+7436	inline	unpublished	1
+7437	inline	unpublished	4
+7438	inline	differs	2 line-y 0 32	unpublished 3
+7439	inline	matched
+7440	inline	differs	1 line-y 0 32	unpublished 5
+7441	inline	matched
+7442	inline	differs	2 line-x 2368 2560	unpublished 2
+7443	inline	unpublished	2
+7444	inline	unpublished	1
+7445	inline	unpublished	3
+7446	inline	matched
+7447	inline	unpublished	2
+7448	inline	unpublished	4
+7449	inline	differs	0 height 11370 11764
+7450	inline	differs	6 line-x 1856 512	unpublished 4
+7451	inline	unpublished	2
+7452	inline	unpublished	2
+7453	inline	differs	2 line-y 128 160	unpublished 2
+7454	inline	differs	0 height 8702 9077
+7455	inline	unpublished	3
+7456	inline	matched
+7457	inline	unpublished	1
+7458	inline	differs	0 height 5632 5504
+7459	inline	matched
+7460	inline	differs	0 line-x 4736 4928	unpublished 1
+7461	inline	matched
+7462	inline	unpublished	3
+7463	inline	differs	0 height 4992 5088
+7464	inline	differs	0 height 1344 1152
+7465	inline	differs	0 height 8960 10240
+7466	inline	unpublished	1
+7467	inline	unpublished	4
+7468	inline	differs	0 height 6912 7040
+7469	inline	differs	0 height 3212 3277
+7470	inline	differs	3 line-width 5120 6144	unpublished 1
+7471	inline	differs	0 height 5760 5728
+7472	inline	differs	2 line-width 3200 3840	unpublished 2
+7473	inline	unpublished	2
+7474	inline	unpublished	1
+7475	inline	differs	5 line-width 3840 5120	unpublished 4
+7476	inline	matched
+7477	inline	differs	2 line-y 320 352	unpublished 4
+7478	inline	unpublished	3
+7479	inline	unpublished	1
+7480	inline	differs	6 line-width 2048 2560	unpublished 5
+7481	inline	matched
+7482	inline	differs	1 line-y 256 288	unpublished 3
+7483	inline	unpublished	2
+7484	inline	differs	0 height 6570 6760
+7485	inline	unpublished	2
+7486	inline	differs	0 height 3328 3296
+7487	inline	differs	3 line-x 576 704	unpublished 2
+7488	inline	differs	0 height 14976 15008
+7489	inline	unpublished	2
+7490	inline	differs	3 line-x 2688 3008	unpublished 2
+7491	inline	matched
+7492	inline	differs	1 line-x 64 448	unpublished 2
+7493	inline	unpublished	2
+7494	inline	differs	0 height 8716 8436
+7495	inline	differs	1 line-x -1152 -960	unpublished 1
+7496	inline	unpublished	1
+7497	inline	differs	0 height 12800 14080
+7498	inline	unpublished	1
+7499	inline	unpublished	2

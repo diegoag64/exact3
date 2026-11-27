@@ -1,4 +1,4 @@
-check = "EXACT_CORPUS_ROTATION=hour cargo test --release -p exact-layout-corpus browser_ -- --ignored --nocapture"
+check = "EXACT_CORPUS_ROTATION=hour cargo test --locked --release -p exact-layout-corpus browser_ -- --ignored --nocapture"
 requires = ["bun layout/corpus/src/browser.mjs --probe"]
 gate = false
 platform = "linux"
