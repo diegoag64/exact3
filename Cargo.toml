@@ -139,6 +139,8 @@ members = [
     "vector",
     "web",
     "web/tests/routes",
+    "js/builtins/regexp",
+    "js/builtins/bigint",
 ]
 exclude = ["vendor", "gpu", "game", "canvas-painter/checks"]
 resolver = "2"

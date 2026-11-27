@@ -59,9 +59,9 @@ impl Reduction {
         }
 
         let [inc_index, inc_from] = pattern.checked_move()?;
-        let [num, convert_from] = pattern.take(ToNumber)?;
+        let [num, convert_from] = pattern.take(ToNumeric)?;
         let [one, imm] = pattern.take(LoadInt)?;
-        let [next_index] = pattern.binary(Add, num, one)?;
+        let [next_index] = pattern.binary(Increment, num, one)?;
         let [index_before_store, inc_again] = pattern.checked_move()?;
         if inc_from != index
             || inc_again != index

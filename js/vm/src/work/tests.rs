@@ -1,0 +1,305 @@
+use super::*;
+use exact_js_builtins_core::{Group, Operation};
+use exact_js_vm_api::bytecode::{BytecodeArtifact, Constant, Function, Op};
+use std::time::Instant;
+
+#[derive(Clone, Copy, Debug)]
+enum Case {
+    StringEqual,
+    ShapeLookup,
+    ElementIndex,
+    DictionaryDelete,
+    EnumerateKeys,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Entry {
+    Opcode(Op),
+    Builtin(Group, Operation),
+}
+
+mod coverage;
+use coverage::{BUILTINS, OPCODES};
+
+struct Local;
+impl Host for Local {
+    fn call_sync(&mut self, _: u32, _: Vec<HostArg>) -> Result<HostValue, String> {
+        panic!("unexpected host call")
+    }
+
+    fn post(&mut self, _: RequestId, _: u32, _: Vec<HostArg>) {
+        panic!("unexpected host request")
+    }
+}
+
+fn fixture(entry: Entry, case: Case, size: usize) -> (Realm, Vec<V>, V) {
+    let mut r = Realm::new(Limits::default(), SessionInputs::default());
+    let mut f = Function::new("run", 4);
+    let mut constants = vec![];
+    let name = vec![b'8'; size];
+    let (args, want) = match case {
+        Case::StringEqual => {
+            let x = r.text(&name).unwrap();
+            r.root(x).unwrap();
+            let y = r.text(&name).unwrap();
+            assert_ne!(x, y);
+            r.root(y).unwrap();
+            if let Entry::Opcode(op) = entry {
+                f.emit(op, &[3, 0, 1]);
+            }
+            (vec![x, y], V::bool(true))
+        }
+        Case::ShapeLookup => {
+            let id = r.transition(shape::ShapeId(0), &name).unwrap();
+            let obj = r
+                .record(K::Object, &[V::number(f64::from(id.0)), V::int(23)], None)
+                .unwrap();
+            r.root(obj).unwrap();
+            match entry {
+                Entry::Opcode(Op::HasProperty) => {
+                    let key = r.text(&name).unwrap();
+                    r.root(key).unwrap();
+                    f.emit(Op::HasProperty, &[3, 1, 0]);
+                    (vec![obj, key], V::bool(true))
+                }
+                Entry::Opcode(Op::GetSuper) => {
+                    let key = r.text(&name).unwrap();
+                    r.root(key).unwrap();
+                    f.emit(Op::GetSuper, &[3, 0, 1, 0]);
+                    (vec![obj, key], V::int(23))
+                }
+                Entry::Opcode(Op::GetProp) => {
+                    f.sites = 1;
+                    constants.push(Constant::String(name));
+                    f.emit(Op::GetProp, &[3, 0, 0, 0]);
+                    (vec![obj], V::int(23))
+                }
+                _ => unreachable!(),
+            }
+        }
+        Case::ElementIndex => {
+            let array = r.record(K::Array, &[V::int(23)], None).unwrap();
+            r.root(array).unwrap();
+            let key = r.text(&name).unwrap();
+            r.root(key).unwrap();
+            f.emit(Op::GetElem, &[3, 0, 1]);
+            (vec![array, key], V::UNDEFINED)
+        }
+        Case::DictionaryDelete | Case::EnumerateKeys => {
+            let obj = dictionary(&mut r, size);
+            r.root(obj).unwrap();
+            match entry {
+                Entry::Opcode(Op::DeleteProp) => {
+                    constants.push(Constant::String(b"field-0000".to_vec()));
+                    f.emit(Op::DeleteProp, &[3, 0, 0]);
+                    (vec![obj], V::bool(true))
+                }
+                Entry::Opcode(Op::DeleteElem) => {
+                    let key = r.text(b"field-0000").unwrap();
+                    r.root(key).unwrap();
+                    f.emit(Op::DeleteElem, &[3, 0, 1]);
+                    (vec![obj, key], V::bool(true))
+                }
+                Entry::Builtin(_, Operation::GetOwnPropertySymbols) => (vec![obj], V::number(0.)),
+                Entry::Builtin(..) => (vec![obj], V::number(size as f64)),
+                _ => unreachable!(),
+            }
+        }
+    };
+    f.emit(Op::Return, &[3]);
+    let mut a = BytecodeArtifact::new(vec![f]);
+    a.constants = constants;
+    // Install verified code before holding temporary operand roots.
+    let program = Realm::verify_bytecode(&a.encode()).unwrap();
+    r.state.program = Some(program);
+    (r, args, want)
+}
+
+fn dictionary(r: &mut Realm, size: usize) -> V {
+    let mut words = vec![V::number(f64::from(u32::MAX))];
+    for i in 0..size {
+        let key = r.text(format!("field-{i:04}").as_bytes()).unwrap();
+        r.root(key).unwrap();
+        words.extend([key, V::int(7)]);
+    }
+    r.record(K::Object, &words, None).unwrap()
+}
+
+fn measure(entry: Entry, case: Case, size: usize, fuel: u64) -> (Run<V>, V, Reading, u64) {
+    let (mut r, args, expected) = fixture(entry, case, size);
+    let before = matches!(case, Case::DictionaryDelete)
+        .then(|| r.state.heap.bytes(args[0]).unwrap().to_vec());
+    r.remaining = fuel;
+    let start = r.state.fuel;
+    r.work_reading.set(Some(Reading {
+        start,
+        ..Reading::default()
+    }));
+    let time = Instant::now();
+    let result = match entry {
+        Entry::Builtin(group, op) => r
+            .core_call((group, op), V::UNDEFINED, &args, &mut Local)
+            .and_then(|answer| {
+                if matches!(case, Case::EnumerateKeys) {
+                    r.array_length(answer).map(|len| V::number(len as f64))
+                } else {
+                    Ok(answer)
+                }
+            }),
+        Entry::Opcode(_) => r.run(0, V::UNDEFINED, &args, &mut Local),
+    };
+    if fuel == 1 {
+        if let Some(before) = before {
+            assert_eq!(r.state.heap.bytes(args[0]).unwrap(), before);
+        }
+    }
+    let reading = r.work_reading.get().unwrap();
+    let spent = r.state.fuel - start;
+    println!(
+        "{case:?} {entry:?} size={size} budget={fuel} work={} fuel={spent} unpaid={} batch={} time={:?} result={result:?}",
+        reading.work,
+        reading.unpaid,
+        reading.batch,
+        time.elapsed()
+    );
+    (result, expected, reading, spent)
+}
+
+#[test]
+fn seeded_operations_pay_before_work() {
+    let mut failures = Vec::new();
+    let instructions = Op::ALL.iter().filter_map(|&op| {
+        OPCODES
+            .iter()
+            .find(|&(candidate, _)| op == *candidate)
+            .map(|&(_, case)| (Entry::Opcode(op), case))
+    });
+    let builtins = (0..=u16::MAX)
+        .filter_map(exact_js_builtins_core::identity)
+        .filter_map(|(group, op)| {
+            BUILTINS
+                .iter()
+                .find(|&(g, o, _)| *g == group && *o == op)
+                .map(|&(_, _, case)| (Entry::Builtin(group, op), case))
+        });
+    let mut exercised = 0;
+    for (entry, case) in instructions.chain(builtins) {
+        exercised += 1;
+        let sizes = match case {
+            Case::StringEqual | Case::ShapeLookup | Case::ElementIndex => [768, 6144],
+            Case::DictionaryDelete | Case::EnumerateKeys => [16, 128],
+        };
+        for size in sizes {
+            let (result, expected, reading, spent) = measure(entry, case, size, 1_000_000);
+            if result != Ok(expected)
+                || !matches!(case, Case::ElementIndex) && reading.work < size as u64
+                || reading.unpaid != 0
+                || reading.work > WORK_PER_FUEL * spent
+                || reading.batch > 4096
+            {
+                failures.push((entry, size, result, reading, spent));
+            }
+            let (stopped, _, refused, _) = measure(entry, case, size, 1);
+            if stopped != Err(Failure::Limit(LimitKind::Fuel)) || refused.unpaid != 0 {
+                failures.push((entry, size, stopped, refused, 1));
+            }
+        }
+    }
+    assert_eq!(exercised, OPCODES.len() + BUILTINS.len());
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn seeded_a_late_debit_cannot_cover_work_already_done() {
+    let mut r = Realm::new(Limits::default(), SessionInputs::default());
+    for units in [32, 256] {
+        let start = r.state.fuel;
+        r.work_reading.set(Some(Reading {
+            start,
+            ..Reading::default()
+        }));
+        observe(&r.work_reading, r.state.fuel, units);
+        r.spend(units as u64).unwrap();
+        let reading = r.work_reading.get().unwrap();
+        assert!(reading.work <= (r.state.fuel - start) * WORK_PER_FUEL);
+        assert_eq!(reading.unpaid, units as u64);
+    }
+}
+
+#[test]
+fn parsing_index_digits_has_constant_cost_for_long_keys() {
+    let mut r = Realm::new(Limits::default(), SessionInputs::default());
+    for size in [1, 8, 768, 6144] {
+        r.remaining = 1_000_000;
+        let key = r.text(&vec![b'8'; size]).unwrap();
+        r.root(key).unwrap();
+        let start = r.state.fuel;
+        let time = Instant::now();
+        r.work_reading.set(Some(Reading {
+            start,
+            ..Reading::default()
+        }));
+        let result = r.element_index(key).unwrap();
+        let measured = r.work_reading.get().unwrap();
+        println!(
+            "IndexDigits size={size} work={} fuel={} time={:?}",
+            measured.work,
+            r.state.fuel - start,
+            time.elapsed()
+        );
+        assert_eq!(measured.unpaid, 0);
+        assert_eq!(measured.work, if size <= 10 { size as u64 } else { 0 });
+        assert_eq!(
+            result,
+            match size {
+                1 => Some(8),
+                8 => Some(88_888_888),
+                _ => None,
+            }
+        );
+    }
+}
+
+#[test]
+fn collection_charges_the_declared_mark_stack_reserve() {
+    for cells in [64, 512] {
+        let limits = Limits {
+            heap_bytes: 72 << 10,
+            ..Limits::default()
+        };
+        let mut r = Realm::new(limits, SessionInputs::default());
+        let mut refs = Vec::with_capacity(cells);
+        for _ in 0..cells {
+            let cell = r.record(K::Cell, &[V::int(1)], None).unwrap();
+            r.root(cell).unwrap();
+            refs.push(cell);
+        }
+        let root = r.record(K::Array, &refs, None).unwrap();
+        r.roots.clear();
+        r.root(root).unwrap();
+        let measure = |r: &mut Realm, seeded: bool| {
+            let before = r.state.fuel;
+            let t = Instant::now();
+            if seeded {
+                r.collect_with_reserve(&[], None, r.mark_stack.capacity())
+                    .unwrap();
+            } else {
+                r.collect().unwrap();
+            }
+            let fuel = r.state.fuel - before;
+            println!(
+                "MarkStack cells={cells} capacity={} fuel={fuel} time={:?}",
+                r.mark_stack.capacity(),
+                t.elapsed()
+            );
+            fuel
+        };
+        let first = measure(&mut r, false);
+        r.mark_stack
+            .reserve(cells + gc::mark_reserve(limits.heap_bytes));
+        assert_eq!(measure(&mut r, false), first);
+        if cells > gc::mark_reserve(limits.heap_bytes) {
+            assert_ne!(measure(&mut r, true), first);
+        }
+    }
+}

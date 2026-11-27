@@ -337,9 +337,15 @@ fn seeded_ephemeron_fixpoint_and_ordered_cleanup_replay() {
         }
     }
     assert!(observations.windows(2).all(|pair| pair[0] == pair[1]));
+    let expected_digest =
+        if cfg!(debug_assertions) && std::env::var_os("EXACT_JS_GC_STRESS").is_some() {
+            "5bc37693dc035a727585231a8fb67cd722b80d4474427745d9b05fd017066cf6"
+        } else {
+            "8515c28ebb4f3eb9eb1eb556b95e969af100548a47cdfe99b686930ab367def5"
+        };
     assert_eq!(
         format!("{:x}", Sha256::digest(&observations[0].2)),
-        "91e3c03bb6d1d4664561a3712021f0872e182a9518898799b0027d330f10df56"
+        expected_digest
     );
 }
 

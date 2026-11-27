@@ -33,15 +33,24 @@ impl Shapes {
         }
         self.node(id).map(|n| n.count as usize)
     }
-    pub fn slot(&self, mut id: ShapeId, name: &[u8]) -> Option<usize> {
-        while id.0 != 0 {
-            let n = self.node(id)?;
-            if &*n.name == name {
-                return Some(n.count as usize * 2);
+    pub(super) fn slot(&self, id: ShapeId, name: &[u8]) -> Option<usize> {
+        self.find_slot(id, |candidate| Ok(candidate == name))
+            .ok()
+            .flatten()
+    }
+
+    pub(super) fn find_slot(
+        &self,
+        mut id: ShapeId,
+        mut matches: impl FnMut(&[u8]) -> Run<bool>,
+    ) -> Run<Option<usize>> {
+        while let Some(n) = self.node(id) {
+            if matches(&n.name)? {
+                return Ok(Some(n.count as usize * 2));
             }
             id = n.parent;
         }
-        None
+        Ok(None)
     }
     pub fn parent(&self, id: ShapeId) -> ShapeId {
         self.node(id).map_or(ShapeId(0), |node| node.parent)
@@ -141,6 +150,21 @@ impl Shapes {
     }
 }
 impl Realm {
+    pub(super) fn shaped_slot(&mut self, shape: ShapeId, key: seam::Key<'_>) -> Run<Option<usize>> {
+        let name = match key {
+            seam::Key::Name(name) => name,
+            seam::Key::Word(value) if self.kind_matches(value, K::String) => {
+                self.state.heap.bytes(value)?
+            }
+            _ => return Ok(None),
+        };
+        let mut meter = meter!(self);
+        self.state.shapes.find_slot(shape, |candidate| {
+            meter.pay(1)?;
+            meter.equal_bytes(candidate, name)
+        })
+    }
+
     pub(crate) fn transition(&mut self, parent: ShapeId, name: &[u8]) -> Run<ShapeId> {
         let Some(count) = self.state.shapes.count(parent) else {
             return Ok(DICTIONARY);
@@ -181,10 +205,11 @@ impl Realm {
             ShapeId(0)
         };
         for index in (start..self.roots.len()).step_by(2) {
-            let bytes = self.state.heap.bytes(self.roots[index])?.to_vec();
-            if shape != DICTIONARY && self.state.shapes.slot(shape, &bytes).is_some() {
+            let key = self.roots[index];
+            if shape != DICTIONARY && self.shaped_slot(shape, seam::Key::Word(key))?.is_some() {
                 return Err(Refusal::new("Shape", "duplicate record field").into());
             }
+            let bytes = self.state.heap.bytes(key)?.to_vec();
             shape = self.transition(shape, &bytes)?;
         }
         let mut words = vec![V::number(shape.0 as f64)];
@@ -235,7 +260,18 @@ impl Realm {
     pub(super) fn keys_in_order(&mut self, obj: V) -> Run<Vec<V>> {
         let shape = self.object_shape(obj)?;
         if shape == DICTIONARY {
-            return Ok(self.state.heap.words(obj)?.skip(1).step_by(2).collect());
+            let count = self.field_count(obj)?;
+            self.spend(1)?;
+            self.ensure_roots(&[], Some(obj), |_| count * 8)?;
+            let mut keys = Vec::with_capacity(count);
+            let mut words = self.state.heap.words(obj)?.skip(1).step_by(2);
+            let mut meter = meter!(self);
+            for start in (0..count).step_by(4096) {
+                let batch = (count - start).min(4096);
+                meter.pay(batch)?;
+                keys.extend(words.by_ref().take(batch));
+            }
+            return Ok(keys);
         }
         let mut out = Vec::new();
         for name in self.state.shapes.names(shape) {

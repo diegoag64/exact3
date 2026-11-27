@@ -169,7 +169,7 @@ impl Realm {
         Ok(obj)
     }
     pub(super) fn next_plan_row(&mut self, obj: V, index: usize) -> Run<Option<V>> {
-        let view = &self.state.views[&obj.reference().unwrap().1];
+        let view = self.view_of(obj)?;
         let (Value::List(rows), Layout::List(row)) = (&view.value, &*view.layout) else {
             return Err(heap::type_error());
         };
@@ -198,7 +198,7 @@ impl Realm {
                     let child = self.import_layout(v, inner)?;
                     self.root(child)?;
                 }
-                self.record_roots(K::Array, base)?
+                self.record_roots(K::Array, base, None)?
             }
             (Value::Record(items), Layout::Record(id, fields)) if items.len() == fields.len() => {
                 let obj = if *id == DICTIONARY {
@@ -220,14 +220,20 @@ impl Realm {
         self.roots.truncate(base);
         Ok(result)
     }
+    fn view_of(&self, obj: V) -> Run<&View> {
+        obj.reference()
+            .and_then(|(_, id)| self.state.views.get(&id))
+            .ok_or_else(heap::type_error)
+    }
     pub(super) fn read_view_slot(&mut self, obj: V, slot: usize) -> Run<V> {
-        let view = &self.state.views[&obj.reference().unwrap().1];
+        let view = self.view_of(obj)?;
         let (Value::Record(items), Layout::Record(_, fields)) = (&view.value, &*view.layout) else {
             return Err(heap::type_error());
         };
-        let i = slot / 2 - 1;
-        let v = items[i].clone();
-        let s = fields[i].1.clone();
+        let i = (slot / 2).checked_sub(1).ok_or_else(heap::type_error)?;
+        let (Some(v), Some((_, s))) = (items.get(i).cloned(), fields.get(i).cloned()) else {
+            return Err(heap::type_error());
+        };
         let child = self.import_layout(&v, &s)?;
         self.write_slot(obj, slot, child)?;
         Ok(child)

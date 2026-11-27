@@ -1,6 +1,7 @@
 //! JSON strings are decoded as UTF-16, including isolated surrogate escapes.
 use super::*;
 use core_builtin::arg;
+use exact_js_builtins_core::Operation as Op;
 use heap::type_error;
 use seam::Key;
 fn syntax() -> Failure {
@@ -224,7 +225,7 @@ impl Realm {
         if depth > 64 {
             return Err(Failure::Thrown("RangeError".into()));
         }
-        let v = self.lookup(parent, Key::Word(key))?.unwrap_or(V::UNDEFINED);
+        let v = self.get_value(parent, Key::Word(key), host)?;
         if matches!(v.reference(), Some((K::Array | K::Object, _))) {
             self.root(v)?;
             for k in self.own_keys(v, false)? {
@@ -250,11 +251,11 @@ impl Realm {
         }
         self.callback(f, parent, &[key, v], host)
     }
-    pub(super) fn json_builtin(&mut self, name: &str, args: &[V], host: &mut dyn Host) -> Run<V> {
+    pub(super) fn json_builtin(&mut self, name: Op, args: &[V], host: &mut dyn Host) -> Run<V> {
         let input = arg(args, 0);
         let callback = arg(args, 1);
-        if name == "parse" {
-            let text = self.to_text(input)?;
+        if name == Op::Parse {
+            let text = self.to_string(input, host)?;
             self.root(text)?;
             self.spend(self.state.heap.bytes(text)?.len() as u64)?;
             let text = self.prepare_units(text)?;
@@ -307,8 +308,15 @@ impl Realm {
                     let k = self.to_text(v)?;
                     self.root(k)?;
                     self.spend(list.len() as u64)?;
-                    if !list.iter().any(|&v| self.equal(k, v)) {
-                        list.push(k)
+                    let mut duplicate = false;
+                    for &value in &list {
+                        if self.equal(k, value)? {
+                            duplicate = true;
+                            break;
+                        }
+                    }
+                    if !duplicate {
+                        list.push(k);
                     }
                 }
             }
@@ -455,7 +463,7 @@ impl Writer {
         mut v: V,
         host: &mut dyn Host,
     ) -> Run<bool> {
-        if v.is_object() {
+        if v.is_object() || v.handle_id(K::BigInt).is_some() {
             let f = r.get_value(v, Key::Name(b"toJSON"), host)?;
             if r.is_callable(f) {
                 v = r.callback(f, v, &[key], host)?;
@@ -465,6 +473,27 @@ impl Writer {
         if r.is_callable(self.replacer) {
             v = r.callback(self.replacer, parent, &[key, v], host)?;
             r.root(v)?
+        }
+        if v.handle_id(K::PrimitiveBox).is_some() {
+            // §25.5.2.2 step 4: a Number or String object serializes as its
+            // conversion, a Boolean or BigInt object as its value.
+            let inner = r.primitive_value(v)?;
+            v = if inner.as_number().is_some() {
+                V::number(r.to_number(v, host)?)
+            } else if r.kind_matches(inner, K::String) {
+                let text = r.to_string(v, host)?;
+                r.root(text)?;
+                text
+            } else if inner.as_bool().is_some() || inner.handle_id(K::BigInt).is_some() {
+                inner
+            } else {
+                v
+            };
+        }
+        if let Ok(primitive) = r.primitive_value(v) {
+            if primitive.handle_id(K::BigInt).is_some() {
+                return Err(type_error());
+            }
         }
         if v == V::NULL {
             self.ascii(r, "null")?
@@ -481,13 +510,7 @@ impl Writer {
             self.ascii(r, if b { "true" } else { "false" })?
         } else if r.kind_matches(v, K::String) {
             self.quote(r, v)?
-        } else if v == V::UNDEFINED
-            || matches!(
-                v.reference(),
-                Some((K::Closure | K::Symbol | K::NativeFn, _))
-            )
-            || v.native().is_some()
-        {
+        } else if v == V::UNDEFINED || r.kind_matches(v, K::Symbol) || r.is_callable(v) {
             return Ok(false);
         } else if v.is_object() {
             if self.ancestors.contains(&v) {
@@ -497,18 +520,23 @@ impl Writer {
                 return Err(Failure::Thrown("RangeError".into()));
             }
             self.ancestors.push(v);
-            let arr = r.kind_matches(v, K::Array);
+            let arr = r.proxy_is_array(v)?;
             self.ascii(r, if arr { "[" } else { "{" })?;
-            let keys = if matches!(v.reference(), Some((K::Object | K::Instance, _))) {
-                if self.keys.is_none() {
-                    r.own_keys(v, false)?
+            let keys =
+                if !arr && matches!(v.reference(), Some((K::Object | K::Instance | K::Proxy, _))) {
+                    if self.keys.is_none() {
+                        r.internal_keys(v, false, true, host)?
+                    } else {
+                        self.keys.clone().unwrap_or_default()
+                    }
                 } else {
-                    self.keys.clone().unwrap_or_default()
-                }
+                    vec![]
+                };
+            let n = if arr {
+                r.array_like_length(v, host)?
             } else {
-                vec![]
+                keys.len()
             };
-            let n = if arr { r.array_length(v)? } else { keys.len() };
             let mut any = false;
             for i in 0..n {
                 let base = r.roots.len();

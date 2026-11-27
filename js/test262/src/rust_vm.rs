@@ -6,14 +6,17 @@
 //! loaded as written. Early errors are first sought in the program text alone,
 //! parsed as what it is (a script as a script, a module as a module), and a
 //! syntax error is reported only from that parse, at its offset in the text;
-//! an error that only the wrapped text has is the wrapper's and is refused. The VM reports a thrown object as `[object Object]`, so
-//! `run` catches what a script throws and rethrows a string that names the
-//! constructor; a module test's own top-level throw stays unnamed.
+//! an error that only the wrapped text has is the wrapper's and is refused.
+//! `run` catches what a script throws and rethrows one string that names the
+//! constructor and the message, so `thrown` reads both whatever was thrown; a
+//! module test's own top-level throw reaches the host as the VM reports it.
 use crate::{Engine, Failure, JsRealm, Kind, Limits, Phase, Profile, Program, Refused};
-use exact_js_compile::compile;
+use exact_js_bigint::{BigIntTypedArrays, BigInts};
+use exact_js_compile::compile_artifact;
+use exact_js_regexp::{RegExp, REGEXP_WITH_PROPERTIES};
 use exact_js_syntax::{analyze, parse, Diagnostic, Mode};
 use exact_js_typed_arrays::TypedArrays;
-use exact_js_vm::Realm;
+use exact_js_vm::{verify_with_units, Realm};
 use exact_js_vm_api::BuiltinUnit;
 
 pub struct RustVm;
@@ -27,7 +30,7 @@ export function printed() { return __t262_printed; }
 ";
 
 const RUN: &str = "export function run() {
-  try { __t262_body(); } catch (e) {
+  try { __t262_body.call(globalThis); } catch (e) {
     let name = typeof e;
     try {
       if (e !== null && typeof e === 'object') {
@@ -43,6 +46,8 @@ const RUN: &str = "export function run() {
 }
 function __t262_body() {
 ";
+// A script's top-level `this` is the global object (ECMA-262 §9.4.4), so the
+// body runs with it as its receiver.
 
 /// The first refusal, naming the word its span starts with; `prefix` is the
 /// length of the text before the program's own.
@@ -77,7 +82,8 @@ fn unsupported(text: &str, prefix: usize, errors: &[Diagnostic]) -> Refused {
 
 pub struct Unit {
     code: <Realm as JsRealm>::VerifiedBytecode,
-    typed_arrays: bool,
+    /// The `BuiltinUnit` bits the program names.
+    units: u32,
 }
 
 impl Engine for RustVm {
@@ -109,7 +115,7 @@ impl Engine for RustVm {
                     code: "e6.sloppy-mode".into(),
                     detail: "the VM runs strict code only".into(),
                     at: None,
-                })
+                });
             }
             Kind::Script { strict: true } => format!("{PRINT}{RUN}"),
             Kind::Module => format!("{PRINT}export function run() {{}}\n"),
@@ -146,17 +152,41 @@ impl Engine for RustVm {
                     None => unsupported(&text, prefix, &errors),
                 }
             })?;
-        let (artifact, code) =
-            compile::<Realm>(&module).map_err(|errors| unsupported(&text, prefix, &errors))?;
-        let typed_arrays = artifact.required_units & BuiltinUnit::TypedArrays as u32 != 0;
-        Ok(Unit { code, typed_arrays })
+        let artifact =
+            compile_artifact(&module).map_err(|errors| unsupported(&text, prefix, &errors))?;
+        // Verified against the units the program names; `instantiate` links
+        // each of them.
+        let code = verify_with_units(&artifact.encode(), artifact.required_units).map_err(|e| {
+            Refused::Unsupported {
+                code: "s2.verification".into(),
+                detail: format!("{}: {}", e.code, e.message),
+                at: None,
+            }
+        })?;
+        Ok(Unit {
+            code,
+            units: artifact.required_units,
+        })
     }
     fn instantiate(&self, unit: Unit, limits: Limits) -> Result<Realm, Failure> {
-        let mut realm = if unit.typed_arrays {
-            Realm::with_builtins(limits, Default::default(), &TypedArrays)
-        } else {
-            Realm::new(limits, Default::default())
+        let has = |u: BuiltinUnit| unit.units & u as u32 != 0;
+        // The 64-bit views replace the typed-array unit when the program
+        // also needs `BigInt` (LLP 1189 §8).
+        let mut realm = match (has(BuiltinUnit::TypedArrays), has(BuiltinUnit::BigInt)) {
+            (true, true) => Realm::with_builtins(limits, Default::default(), &BigIntTypedArrays),
+            (true, false) => Realm::with_builtins(limits, Default::default(), &TypedArrays),
+            (false, _) => Realm::new(limits, Default::default()),
         };
+        if has(BuiltinUnit::BigInt) {
+            realm = realm.with_bigint_provider(&BigInts);
+        }
+        if has(BuiltinUnit::RegExp) {
+            realm = realm.with_regexp(if has(BuiltinUnit::RegExpProperties) {
+                &REGEXP_WITH_PROPERTIES
+            } else {
+                &RegExp
+            });
+        }
         realm.load(unit.code)?;
         Ok(realm)
     }

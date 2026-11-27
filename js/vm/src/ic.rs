@@ -9,15 +9,20 @@ pub struct IcStats {
     pub shape_comparisons: u64,
     pub dictionary_lookups: u64,
     pub shape_tree_walks: u64,
+    /// Reads answered by the dispatcher's inline path alone; counted in
+    /// tests only, since the path is the hottest in the dispatcher.
+    #[cfg(test)]
+    pub inline_reads: u64,
 }
 #[derive(Clone, Copy)]
 struct Slot {
     shape: ShapeId,
+    shape_word: V,
     shapes_generation: u64,
     key: u32,
     offset: usize,
     prototype: Option<(V, V, u64)>,
-    hops: u32,
+    fuel: u64,
 }
 #[derive(Default)]
 struct Site {
@@ -54,6 +59,129 @@ impl verify::Program {
         self.feedback_sites.saturating_mul(1024)
     }
 }
+struct InlineRecord<'a> {
+    receiver: V,
+    prototype: Option<V>,
+    bytes: &'a [u8],
+    shape: V,
+}
+
+impl<'a> InlineRecord<'a> {
+    fn read(heap: &'a Heap, receiver: V) -> Option<Self> {
+        let (own, prototype) = if let Some(id) = receiver.handle_id(K::Instance) {
+            let bytes = heap.entry_bytes(heap.entry_for(id, K::Instance)?).ok()?;
+            (word_at(bytes, 0)?, Some(word_at(bytes, 1)?))
+        } else {
+            (receiver, None)
+        };
+        let entry = heap.entry_for(own.handle_id(K::Object)?, K::Object)?;
+        let bytes = heap.entry_bytes(entry).ok()?;
+        Some(Self {
+            receiver,
+            prototype,
+            bytes,
+            shape: word_at(bytes, 0)?,
+        })
+    }
+}
+
+fn word_at(bytes: &[u8], index: usize) -> Option<V> {
+    let word = bytes.as_chunks::<8>().0.get(index)?;
+    Some(V::word(u64::from_le_bytes(*word)))
+}
+
+pub(super) struct InlineReads<'a> {
+    state: &'a State,
+    sites: Option<&'a [Site]>,
+    stats: &'a mut IcStats,
+    generation: u64,
+    epoch: u32,
+    record: Option<InlineRecord<'a>>,
+}
+
+impl<'a> InlineReads<'a> {
+    pub(super) fn new(state: &'a State, feedback: &'a mut Feedback, func: u32) -> Self {
+        Self {
+            state,
+            sites: feedback.functions.get(&func).map(Vec::as_slice),
+            stats: &mut feedback.stats,
+            generation: feedback.shapes_generation,
+            epoch: feedback.epoch,
+            record: None,
+        }
+    }
+
+    pub(super) fn execute(&mut self, word: dispatch::Word, regs: &[V]) -> Option<(usize, V, u64)> {
+        use exact_js_vm_api::bytecode::Op;
+        if let Some([a, b, key, site]) = word.packed_operands(Op::GetProp) {
+            let (value, fuel) = self.property(regs[b as usize], key, site)?;
+            return Some((a as usize, value, fuel));
+        }
+        let [a, b, c, _] = word.packed_operands(Op::GetElem)?;
+        let index = Realm::index(regs[c as usize])?;
+        let value = self
+            .state
+            .heap
+            .packed_array_element(regs[b as usize], index)?;
+        Some((a as usize, value, 0))
+    }
+
+    fn property(&mut self, receiver: V, key: u32, site: u32) -> Option<(V, u64)> {
+        let site = self.sites?.get(site as usize)?;
+        if site.mega || site.entries.is_empty() {
+            return None;
+        }
+        let heap = &self.state.heap;
+        if self
+            .record
+            .as_ref()
+            .is_none_or(|record| record.receiver != receiver)
+        {
+            self.record = InlineRecord::read(heap, receiver);
+        }
+        let record = self.record.as_ref()?;
+        let matches = |slot: &Slot| slot.key == key && record.shape == slot.shape_word;
+        let (position, slot) = match site.entries.as_slice() {
+            [slot] => (0, matches(slot).then_some(slot)?),
+            entries => entries.iter().enumerate().find(|(_, slot)| matches(slot))?,
+        };
+        if slot.shapes_generation != self.generation || slot.offset / 2 > shape::INLINE {
+            return None;
+        }
+        let bytes = if let Some((prototype, owner, epoch)) = slot.prototype {
+            if (epoch >> 32) as u32 != self.epoch {
+                return None;
+            }
+            let actual = match record.prototype {
+                Some(proto) => proto,
+                None => self.state.object_proto_for(receiver),
+            };
+            if actual != prototype {
+                return None;
+            }
+            heap.entry_bytes(heap.entry_for(owner.handle_id(K::Object)?, K::Object)?)
+                .ok()?
+        } else {
+            record.bytes
+        };
+        let value = word_at(bytes, slot.offset / 2)?;
+        if value == V::UNDEFINED || value.handle_id(K::Getter).is_some() {
+            return None;
+        }
+        self.stats.shape_comparisons += position as u64 + 1;
+        #[cfg(test)]
+        {
+            self.stats.inline_reads += 1;
+        }
+        if site.entries.len() == 1 {
+            self.stats.monomorphic_hits += 1;
+        } else {
+            self.stats.polymorphic_hits += 1;
+        }
+        Some((value, slot.fuel))
+    }
+}
+
 impl Realm {
     pub fn ic_stats(&self) -> IcStats {
         self.feedback.stats
@@ -64,52 +192,6 @@ impl Realm {
         }
         self.feedback.epoch = self.feedback.epoch.wrapping_add(1);
     }
-    pub(super) fn cached_inline_value(&mut self, receiver: V, key: u32, site: u32) -> Option<V> {
-        let func = self.frames.last()?.func;
-        let cache = self.feedback.functions.get(&func)?.get(site as usize)?;
-        if cache.mega || cache.entries.is_empty() {
-            return None;
-        }
-
-        let heap = &self.state.heap;
-        let slot_word = |bytes: &[u8], index: usize| {
-            let word = bytes.get(index * 8..)?.first_chunk()?;
-            Some(V::word(u64::from_le_bytes(*word)))
-        };
-        let own = if let Some(id) = receiver.handle_id(K::Instance) {
-            let entry = heap.entry_for(id, K::Instance)?;
-            slot_word(heap.entry_bytes(entry).ok()?, 0)?
-        } else {
-            receiver
-        };
-        let entry = heap.entry_for(own.handle_id(K::Object)?, K::Object)?;
-        let bytes = heap.entry_bytes(entry).ok()?;
-        let shape = slot_word(bytes, 0)?;
-        let position = cache
-            .entries
-            .iter()
-            .position(|slot| slot.key == key && shape == V::number(f64::from(slot.shape.0)))?;
-        let slot = cache.entries[position];
-        if slot.shapes_generation != self.feedback.shapes_generation
-            || slot.prototype.is_some()
-            || slot.offset / 2 > shape::INLINE
-        {
-            return None;
-        }
-        let value = slot_word(bytes, slot.offset / 2)?;
-        if value == V::UNDEFINED || value.handle_id(K::Getter).is_some() {
-            // A lazy record view or getter can require work beyond an indexed read.
-            return None;
-        }
-        self.feedback.stats.shape_comparisons += position as u64 + 1;
-        if cache.entries.len() == 1 {
-            self.feedback.stats.monomorphic_hits += 1;
-        } else {
-            self.feedback.stats.polymorphic_hits += 1;
-        }
-        Some(value)
-    }
-
     // The immediate prototype distinguishes objects with identical own layouts.
     // The epoch guards every inherited edge, including changes on distant ancestors.
     pub(crate) fn named_slot(
@@ -156,8 +238,8 @@ impl Realm {
                 } else {
                     self.feedback.stats.polymorphic_hits += 1
                 }
-                let (offset, hops) = (s.offset, s.hops);
-                self.spend(u64::from(hops))?;
+                let (offset, fuel) = (s.offset, s.fuel);
+                self.spend(fuel)?;
                 return Ok(Some((owner, offset)));
             }
         }
@@ -167,16 +249,26 @@ impl Realm {
         };
         let mut current = obj;
         let mut eligible = shape != DICTIONARY;
-        let mut hops = 0u32;
+        let before = self.state.fuel;
         loop {
             let owner = self.own_object(current)?;
-            eligible &= self.object_shape(owner)? != DICTIONARY;
-            let Some((offset, _)) = self.property(owner, seam::Key::Name(name))? else {
+            if !self.kind_matches(owner, K::Object) {
+                return Ok(None);
+            }
+            let owner_shape = self.object_shape(owner)?;
+            eligible &= owner_shape != DICTIONARY;
+            let offset = if owner_shape == DICTIONARY {
+                self.property(owner, seam::Key::Name(name))?
+                    .map(|(offset, _)| offset)
+            } else {
+                self.feedback.stats.shape_tree_walks += 1;
+                self.shaped_slot(owner_shape, seam::Key::Name(name))?
+            };
+            let Some(offset) = offset else {
                 if !inherit {
                     return Ok(None);
                 }
                 self.spend(1)?;
-                hops = hops.checked_add(1).ok_or_else(oom)?;
                 current = self.proto_of(current)?;
                 if current == V::NULL {
                     return Ok(None);
@@ -186,13 +278,14 @@ impl Realm {
             if eligible && (owner == own || validity.is_some()) {
                 let slot = Slot {
                     shape,
+                    shape_word: V::number(f64::from(shape.0)),
                     shapes_generation: self.feedback.shapes_generation,
                     key,
                     offset,
                     prototype: validity
                         .filter(|_| owner != own)
                         .map(|epoch| (proto, owner, epoch)),
-                    hops,
+                    fuel: self.state.fuel - before,
                 };
                 let cache = self
                     .feedback
@@ -262,6 +355,15 @@ mod tests {
                 assert_eq!(r.run(0, V::UNDEFINED, &[first], &mut host), Ok(V::int(31)));
             }
             let after = r.ic_stats();
+            // Collecting before every allocation invalidates the inline path,
+            // so only an ordinary realm answers these reads inline.
+            #[cfg(debug_assertions)]
+            let stressed = r.gc_stress;
+            #[cfg(not(debug_assertions))]
+            let stressed = false;
+            if !stressed {
+                assert_eq!(after.inline_reads - before.inline_reads, size);
+            }
             assert_eq!(after.monomorphic_hits - before.monomorphic_hits, size);
             assert_eq!(after.shape_comparisons - before.shape_comparisons, size);
             assert_eq!(after.shape_tree_walks, before.shape_tree_walks);
@@ -303,16 +405,17 @@ mod tests {
             .unwrap();
         let mut other = Realm::fork(&live.snapshot().unwrap()).unwrap();
         let first = live.empty_object().unwrap();
+        live.state.globals[0] = first;
         live.named(first, b"y", V::int(17)).unwrap();
         live.named(first, b"x", V::int(19)).unwrap();
         let second = other.empty_object().unwrap();
+        other.state.globals[0] = second;
         other.named(second, b"x", V::int(23)).unwrap();
         other.named(second, b"y", V::int(29)).unwrap();
         assert_eq!(
             live.object_shape(first).unwrap(),
             other.object_shape(second).unwrap()
         );
-        other.state.globals[0] = second;
         let image = Realm::encode_snapshot(&other.snapshot().unwrap());
 
         live.frame(0, V::UNDEFINED, &[first], 0).unwrap();

@@ -42,8 +42,7 @@ fn load(artifact: BytecodeArtifact, limits: Limits) -> Realm {
 }
 
 #[test]
-#[ignore = "object coercion through ToPrimitive is awaited"]
-fn awaited_primitive_conversion() {
+fn primitive_conversion_calls_value_of_and_to_string() {
     let cases = [
         ("return [1,2]+''", Shape::String, Value::str("1,2")),
         ("return [1]+1", Shape::String, Value::str("11")),
@@ -329,8 +328,7 @@ fn awaited_shape_registration_has_its_own_fuel() {
 }
 
 #[test]
-#[ignore = "engine errors independent of overwritten global constructors are awaited"]
-fn awaited_intrinsic_error_stays_catchable() {
+fn intrinsic_error_stays_catchable() {
     assert_eq!(
         js(
             "globalThis.TypeError=5;try{null.x}catch(e){return e.name==='TypeError'}return false",
@@ -342,8 +340,7 @@ fn awaited_intrinsic_error_stays_catchable() {
 }
 
 #[test]
-#[ignore = "typed or informative thrown errors at the host door are awaited"]
-fn awaited_thrown_error_reports_its_name_and_message() {
+fn thrown_error_reports_its_name_and_message() {
     // Any text that names both the constructor and the message.
     let outcome = js(
         "throw new TypeError('bad answer')",
@@ -412,4 +409,65 @@ fn awaited_cleanup_passes_the_held_value_as_an_argument() {
         settled(Value::Number(7.)),
         "cleanup turn: {turn:?}"
     );
+}
+
+fn truth(body: &str) -> bool {
+    js(body, &Shape::Bool, Limits::default()) == settled(Value::Bool(true))
+}
+
+fn async_truth(body: &str) -> bool {
+    exact_js_conformance::Case {
+        body,
+        expect: exact_js_conformance::Expect::Async,
+    }
+    .run()
+    .is_ok()
+}
+
+#[test]
+#[ignore = "awaited: inherited-cache-invalidation"]
+fn awaited_inherited_lookups_see_intrinsic_prototypes() {
+    assert!(truth("return Object.create([1, 2]).toString() === '1,2'"));
+}
+
+#[test]
+#[ignore = "awaited: json-depth"]
+fn awaited_json_nests_past_sixty_four_levels() {
+    assert!(truth("let v = 0; for (let i = 0; i < 100; i++) v = [v]; return JSON.parse(JSON.stringify(v)).length === 1"));
+}
+
+#[test]
+#[ignore = "awaited: async-delegation"]
+fn awaited_async_yield_star_over_a_sync_iterable_rejects_with_the_value() {
+    assert!(async_truth("async function* g() { yield* [Promise.reject(new Error('boom'))] } g().next().then(() => $DONE('fulfilled'), e => $DONE(e.message === 'boom' ? undefined : e.name))"));
+}
+
+#[test]
+#[ignore = "awaited: promise-adoption-order"]
+fn awaited_returning_a_native_promise_takes_the_specified_jobs() {
+    assert!(async_truth("const log = []; async function f() { return Promise.resolve() } f().then(() => log.push('f')); Promise.resolve().then(() => log.push(1)).then(() => log.push(2)).then(() => log.push(3)).then(() => $DONE(log.join() === '1,2,f,3' ? undefined : log.join()))"));
+}
+
+#[test]
+#[ignore = "awaited: static-block-var-scope"]
+fn awaited_static_block_vars_are_fresh_per_evaluation() {
+    assert!(truth("const seen = []; for (let i = 0; i < 2; i++) { class C { static { var v; seen.push(v); v = i } } } return seen[1] === undefined"));
+}
+
+#[test]
+#[ignore = "awaited: async-generator-return-order"]
+fn awaited_async_generator_return_runs_finally_before_the_operand_then() {
+    assert!(async_truth("const log = []; async function* g() { try { yield 1 } finally { log.push('finally') } } const it = g(); it.next().then(() => it.return({ then(r) { log.push('then'); r(1) } })).then(() => $DONE(log.join() === 'finally,then' ? undefined : log.join()), $DONE)"));
+}
+
+#[test]
+#[ignore = "awaited: using-loop-heads"]
+fn awaited_a_using_loop_head_disposes_each_binding() {
+    assert!(truth("let n = 0; const r = {[Symbol.dispose]() { n++ }}; for (using x of [r, r]) {} return n === 2"));
+}
+
+#[test]
+#[ignore = "awaited: object-literal-super"]
+fn awaited_object_literal_methods_reach_super_through_the_literal() {
+    assert!(truth("const o = { toString() { return super.toString() } }; return o.toString() === '[object Object]'"));
 }

@@ -86,12 +86,7 @@ fn seeded_negative_test_of_wrong_type_changes_the_totals() {
         "the seeded runner left the sample's totals unchanged"
     );
     let passed = |t: &Totals| t.dirs.values().map(|c| c[0] + c[1]).sum::<usize>();
-    let want: usize = LEDGER
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .flat_map(|l| l.split_whitespace().skip(1).take(2))
-        .filter_map(|n| n.parse::<usize>().ok())
-        .sum();
+    let want = passed(&run_sample(judge));
     assert!(
         passed(&seeded) > want,
         "the seed passes more tests: {} against {want}",

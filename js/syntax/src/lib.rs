@@ -2,6 +2,7 @@
 //! Build-time ES module admission and owned, scope-resolved compiler input.
 pub mod hir;
 mod lower;
+pub mod nesting;
 mod profile;
 pub use hir::Span;
 pub const DYNAMIC_FUNCTIONS: [&str; 5] = [
@@ -54,10 +55,10 @@ pub struct Analysis {
 }
 pub type Result<T> = std::result::Result<T, Vec<Diagnostic>>;
 pub fn analyze(source: &str, mode: Mode, options: &Options) -> Result<Analysis> {
-    frontend(source, mode, options, |_, _, a| Ok(a))
+    nesting::on_large_stack(|| frontend(source, mode, options, |_, _, a| Ok(a)))
 }
 pub fn parse(source: &str, mode: Mode, options: &Options) -> Result<hir::Module> {
-    frontend(source, mode, options, lower::module)
+    nesting::on_large_stack(|| frontend(source, mode, options, lower::module))
 }
 fn frontend<T>(
     source: &str,
@@ -65,13 +66,28 @@ fn frontend<T>(
     options: &Options,
     finish: impl FnOnce(&Program, &Semantic, Analysis) -> Result<T>,
 ) -> Result<T> {
+    if let Some(at) = nesting::exceeds(source, nesting::MAX_NESTING) {
+        return Err(vec![Diagnostic::new(
+            "e6.nesting",
+            format!("nesting deeper than {} levels", nesting::MAX_NESTING),
+            Span {
+                start: at as u32,
+                end: at as u32,
+            },
+        )]);
+    }
     let arena = Allocator::default();
     let ty = match mode {
         Mode::Module => SourceType::mjs(),
         Mode::TypeScript => SourceType::ts().with_module(true),
         Mode::Script => SourceType::script(),
     };
-    let parsed = Parser::new(&arena, source, ty).parse();
+    let parsed = Parser::new(&arena, source, ty)
+        .with_options(oxc_parser::ParseOptions {
+            parse_regular_expression: true,
+            ..Default::default()
+        })
+        .parse();
     let mut errors = vec![];
     let diagnostic = |e: oxc_diagnostics::OxcDiagnostic| {
         let (start, end) = e

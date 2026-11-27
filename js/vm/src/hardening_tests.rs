@@ -19,13 +19,61 @@ fn realm() -> Realm {
         .unwrap();
     r
 }
+/// A realm whose program declares `slots` globals, all undefined.
+fn realm_with_globals(slots: u32) -> Realm {
+    let mut f = Function::new("noop", 1);
+    f.emit(Op::Return, &[0]);
+    let mut artifact = BytecodeArtifact::new(vec![f]);
+    artifact.globals = slots;
+    let mut r = Realm::new(Default::default(), Default::default());
+    r.load(Realm::verify_bytecode(&artifact.encode()).unwrap())
+        .unwrap();
+    r
+}
 fn image(r: &Realm) -> EncodedSnapshot {
     Realm::encode_snapshot(&r.snapshot().unwrap())
+}
+
+#[test]
+fn seeded_legacy_checkpoint_keeps_error_constructor_identity() {
+    use sha2::{Digest, Sha256};
+
+    let mut f = Function::new("noop", 1);
+    f.emit(Op::Return, &[0]);
+    let mut artifact = BytecodeArtifact::new(vec![f]);
+    artifact.globals = 2;
+    let mut r = Realm::new(Default::default(), Default::default());
+    r.load(Realm::verify_bytecode(&artifact.encode()).unwrap())
+        .unwrap();
+    r.remaining = 1 << 20;
+    let error = V::builtin("errors", b"Error").unwrap();
+    let type_error = V::builtin("errors", b"TypeError").unwrap();
+    for (slot, identity) in [error, type_error].into_iter().enumerate() {
+        r.state.globals[slot] = r.error_class(identity).unwrap();
+    }
+    for identity in [error, type_error] {
+        r.state
+            .intrinsics
+            .remove(&u32::from(identity.core_id().unwrap()));
+    }
+    r.roots.clear();
+    let mut bytes = image(&r).bytes;
+    bytes[4..8].copy_from_slice(&7u32.to_le_bytes());
+    bytes.truncate(bytes.len() - 4);
+    let saved = EncodedSnapshot {
+        digest: Sha256::digest(&bytes).into(),
+        bytes,
+    };
+    let mut restored = Realm::from_checkpoint(&saved, Default::default()).unwrap();
+    restored.remaining = 1 << 20;
+    let original = restored.state.globals[1];
+    assert_eq!(restored.error_class(type_error).unwrap(), original);
 }
 #[test]
 fn seeded_middle_delete_repackages_and_keeps_descriptors() {
     let mut r = realm();
     let obj = r.empty_object().unwrap();
+    r.root(obj).unwrap();
     for (key, value) in [(b"x", 1), (b"y", 2), (b"z", 3)] {
         r.named(obj, key, V::int(value)).unwrap();
     }
@@ -241,4 +289,199 @@ fn a_straight_line_span_debits_once_at_two_sizes() {
         assert_eq!(r.state.fuel, len + 1);
         assert_eq!(r.block_debits, 1);
     }
+}
+
+#[test]
+fn array_index_search_reads_array_like_receivers() {
+    use exact_js_builtins_core::Operation as Op;
+
+    let mut r = realm();
+    let object = r.empty_object().unwrap();
+    r.root(object).unwrap();
+    r.named(object, b"length", V::int(4)).unwrap();
+    r.named(object, b"0", V::int(9)).unwrap();
+    r.named(object, b"3", V::int(9)).unwrap();
+    for (method, arguments, expected) in [
+        (Op::LastIndexOf, vec![V::int(9)], 3),
+        (Op::LastIndexOf, vec![V::int(9), V::UNDEFINED], 0),
+        (Op::IndexOf, vec![V::int(9), V::int(1)], 3),
+        (Op::IndexOf, vec![V::UNDEFINED], -1),
+    ] {
+        assert_eq!(
+            r.array_method(method, object, &arguments, &mut Door)
+                .unwrap()
+                .as_number(),
+            Some(f64::from(expected))
+        );
+    }
+}
+
+#[test]
+fn seeded_array_search_visits_each_dense_index_once() {
+    use exact_js_builtins_core::Operation as Op;
+
+    for length in [16, 128] {
+        // `scale` 0 is the seeded implementation whose debits are removed.
+        let measure = |scale| {
+            let mut r = realm();
+            let array = r.record(K::Array, &vec![V::int(1); length], None).unwrap();
+            r.root(array).unwrap();
+            let start = std::time::Instant::now();
+            r.debit_scale = scale;
+            let fuel = r.state.fuel;
+            {
+                assert_eq!(
+                    r.array_method(Op::LastIndexOf, array, &[V::int(2)], &mut Door),
+                    Ok(V::int(-1))
+                );
+            }
+            let visits = r.state.fuel - fuel;
+            println!(
+                "lastIndexOf length={length} visits={visits} elapsed={:?}",
+                start.elapsed()
+            );
+            visits
+        };
+        let within_bound = |visits| visits == length as u64;
+        assert!(within_bound(measure(1)));
+        assert!(!within_bound(measure(0)));
+    }
+}
+
+#[test]
+fn seeded_to_spliced_copies_each_published_word_once() {
+    for length in [16, 128] {
+        // `scale` 0 is the seeded implementation whose debits are removed.
+        let measure = |scale| {
+            let mut r = realm();
+            let array = r.record(K::Array, &vec![V::int(4); length], None).unwrap();
+            r.root(array).unwrap();
+            let builtin = V::builtin("array", b"toSpliced").expect("array method");
+            let start = std::time::Instant::now();
+            r.debit_scale = scale;
+            let fuel = r.state.fuel;
+            {
+                let answer = r
+                    .callback(
+                        builtin,
+                        array,
+                        &[V::int(1), V::int(2), V::int(5)],
+                        &mut Door,
+                    )
+                    .unwrap();
+                assert_eq!(r.array_length(answer), Ok(length - 1));
+                assert_eq!(r.array_element(answer, 1), Ok(V::int(5)));
+                assert_eq!(r.array_length(array), Ok(length));
+                assert_eq!(r.array_element(array, 1), Ok(V::int(4)));
+            }
+            let count = r.state.fuel - fuel;
+            println!(
+                "toSpliced length={length} counted={count} elapsed={:?}",
+                start.elapsed()
+            );
+            count
+        };
+        let within_bound = |count| count == (3 + (length - 2) + (length - 1)) as u64;
+        assert!(within_bound(measure(1)));
+        assert!(!within_bound(measure(0)));
+    }
+}
+
+#[test]
+fn seeded_string_parts_cost_one_pass() {
+    for length in [16, 128] {
+        // `scale` 0 is the seeded implementation whose debits are removed.
+        let measure = |scale, raw| {
+            let mut r = realm();
+            let letter = r.text(b"a").unwrap();
+            r.root(letter).unwrap();
+            let (builtin, receiver, args, answer_len) = if raw {
+                let template = r.empty_object().unwrap();
+                r.root(template).unwrap();
+                let segments = r.record(K::Array, &vec![letter; length], None).unwrap();
+                r.named(template, b"raw", segments).unwrap();
+                let mut args = vec![letter; length];
+                args[0] = template;
+                (
+                    V::builtin("String", b"raw").unwrap(),
+                    V::UNDEFINED,
+                    args,
+                    2 * length - 1,
+                )
+            } else {
+                (
+                    V::builtin("string", b"concat").unwrap(),
+                    letter,
+                    vec![letter; length],
+                    length + 1,
+                )
+            };
+            let start = std::time::Instant::now();
+            r.debit_scale = scale;
+            let fuel = r.state.fuel;
+            {
+                let result = r.callback(builtin, receiver, &args, &mut Door).unwrap();
+                assert_eq!(r.state.heap.bytes(result).unwrap(), vec![b'a'; answer_len]);
+            }
+            let work = r.state.fuel - fuel;
+            println!(
+                "string parts length={length} raw={raw} work={work} elapsed={:?}",
+                start.elapsed()
+            );
+            work
+        };
+        for (raw, expected) in [
+            (false, length + 4 * (length + 1)),
+            (true, 2 * length + 3 * (2 * length - 1) + 2),
+        ] {
+            let within_bound = |work| work == expected as u64;
+            assert!(within_bound(measure(1, raw)));
+            assert!(!within_bound(measure(0, raw)));
+        }
+    }
+}
+
+#[test]
+fn seeded_a_boxed_bigint_restores_from_its_checkpoint() {
+    // `Object(1n)` boxes a BigInt; the checkpoint holding it must restore.
+    let mut r = realm_with_globals(1);
+    let limbs = [0, 0, 0, 0, 1, 0, 0, 0];
+    let big = r
+        .state
+        .heap
+        .put(K::BigInt, Payload::Bytes(&limbs), None)
+        .unwrap();
+    r.root(big).unwrap();
+    let boxed = r.box_primitive(big).unwrap();
+    r.root(boxed).unwrap();
+    r.state.globals[0] = boxed;
+    let encoded = image(&r);
+    let restored = Realm::from_checkpoint(&encoded, Limits::default())
+        .unwrap_or_else(|e| panic!("a boxed BigInt was refused at restore: {e:?}"));
+    assert_eq!(image(&restored).bytes, encoded.bytes);
+}
+
+#[test]
+fn seeded_a_class_whose_parent_chain_is_a_cycle_is_refused_at_restore() {
+    let mut r = realm_with_globals(2);
+    let [a, b] = [0, 1].map(|_| {
+        let prototype = r.instance(r.state.object_proto).unwrap();
+        r.root(prototype).unwrap();
+        let class = r
+            .record(K::Class, &[V::UNDEFINED, V::NULL, prototype], None)
+            .unwrap();
+        r.root(class).unwrap();
+        class
+    });
+    r.state.globals[..2].copy_from_slice(&[a, b]);
+    let acyclic = image(&r);
+    if let Err(e) = Realm::from_checkpoint(&acyclic, Limits::default()) {
+        panic!("{e:?}");
+    }
+    r.state.heap.set_word(a, 1, b).unwrap();
+    r.state.heap.set_word(b, 1, a).unwrap();
+    let cyclic = image(&r);
+    let refused = Realm::from_checkpoint(&cyclic, Limits::default());
+    let message = refused.err().map(|e| e.message).unwrap_or_default();
+    assert!(message.contains("prototype cycle"), "{message}");
 }

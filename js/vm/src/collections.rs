@@ -2,6 +2,7 @@
 //! a deleted row keeps its position so active iterators retain their cursor.
 use super::*;
 use core_builtin::arg;
+use exact_js_builtins_core::Operation as Op;
 use heap::type_error;
 fn hash(bytes: &[u8]) -> usize {
     let mut h = 2166136261u32;
@@ -11,8 +12,14 @@ fn hash(bytes: &[u8]) -> usize {
     h as usize
 }
 impl Realm {
-    fn hash_key(&self, key: V) -> Run<usize> {
-        if self.kind_matches(key, K::String) {
+    fn hash_key(&mut self, key: V) -> Run<usize> {
+        if key.handle_id(K::BigInt).is_some() {
+            let size = self.state.heap.bytes(key)?.len();
+            self.spend((size / 4) as u64)?;
+            Ok(hash(self.state.heap.bytes(key)?))
+        } else if self.kind_matches(key, K::String) {
+            let size = self.state.heap.bytes(key)?.len();
+            self.pay_work(size)?;
             Ok(hash(self.state.heap.bytes(key)?))
         } else {
             let bits = if let Some(n) = key.as_number() {
@@ -43,12 +50,12 @@ impl Realm {
             .nth(1)
             .and_then(Self::index)
             .ok_or_else(type_error)?;
-        Ok((
-            buckets,
-            (self.state.heap.bytes(obj)?.len() / 8 - 2 - buckets) / 2,
-        ))
+        let rows = (self.state.heap.bytes(obj)?.len() / 8)
+            .checked_sub(2 + buckets)
+            .ok_or_else(type_error)?;
+        Ok((buckets, rows / 2))
     }
-    fn probe(&mut self, obj: V, key: V) -> Run<(usize, Option<usize>)> {
+    pub(super) fn probe(&mut self, obj: V, key: V) -> Run<(usize, Option<usize>)> {
         let (cap, _) = self.layout(obj)?;
         let hash = self.hash_key(key)?;
         for i in 0..cap {
@@ -70,21 +77,24 @@ impl Realm {
                 .words(obj)?
                 .nth(slot)
                 .ok_or_else(type_error)?;
-            if self.equal(key, other)
+            let equal = self.equal(key, other)?
                 || key.as_number().is_some_and(f64::is_nan)
-                    && other.as_number().is_some_and(f64::is_nan)
-            {
+                    && other.as_number().is_some_and(f64::is_nan);
+            if equal {
                 return Ok((bucket, Some(slot)));
             }
         }
         Err(type_error())
     }
-    fn insert_row(&mut self, obj: V, key: V, val: V) -> Run<()> {
+    pub(super) fn insert_row(&mut self, obj: V, key: V, val: V) -> Run<()> {
         let (bucket, existing) = self.probe(obj, key)?;
+        let k = self.state.heap.get(obj)?.kind;
         if let Some(slot) = existing {
+            if k == K::Set {
+                return Ok(());
+            }
             return self.state.heap.set_word(obj, slot + 1, val);
         }
-        let k = self.state.heap.get(obj)?.kind;
         let (cap, rows) = self.layout(obj)?;
         let key = if key.as_number() == Some(0.) {
             V::number(0.)
@@ -98,7 +108,7 @@ impl Realm {
         self.spend(rows as u64)?;
         let mut words = self.state.heap.words(obj)?.collect::<Vec<_>>();
         words[0] = V::number((self.collection_size(obj)? + 1) as f64);
-        words.extend([key, val]);
+        words.extend([key, if k == K::Set { key } else { val }]);
         if 2 * (rows + 1) > cap {
             let cap2 = cap.checked_mul(2).ok_or_else(oom)?;
             words.splice(2..2 + cap, std::iter::repeat_n(V::UNDEFINED, cap2));
@@ -121,7 +131,7 @@ impl Realm {
         self.record(k, &words, Some(obj))?;
         Ok(())
     }
-    fn weak_operation(&mut self, name: &str, obj: V, key: V, val: V) -> Run<V> {
+    fn weak_operation(&mut self, name: Op, obj: V, key: V, val: V) -> Run<V> {
         let set = self.kind_matches(obj, K::WeakSet);
         self.spend(self.state.weak.len() as u64)?;
         let found = self
@@ -130,9 +140,9 @@ impl Realm {
             .iter()
             .position(|r| r.owner == obj && r.key == key);
         match name {
-            "get" => Ok(found.map_or(V::UNDEFINED, |i| self.state.weak[i].value)),
-            "has" => Ok(V::bool(found.is_some())),
-            "delete" => {
+            Op::Get => Ok(found.map_or(V::UNDEFINED, |i| self.state.weak[i].value)),
+            Op::Has => Ok(V::bool(found.is_some())),
+            Op::Delete => {
                 if let Some(i) = found {
                     self.state.weak.remove(i);
                 }
@@ -156,11 +166,11 @@ impl Realm {
             }
         }
     }
-    pub(super) fn collection_new(&mut self, name: &str, input: V, host: &mut dyn Host) -> Run<V> {
+    pub(super) fn collection_new(&mut self, name: Op, input: V, host: &mut dyn Host) -> Run<V> {
         let k = match name {
-            "Map" => K::Map,
-            "Set" => K::Set,
-            "WeakMap" => K::WeakMap,
+            Op::NewMap => K::Map,
+            Op::NewSet => K::Set,
+            Op::NewWeakMap => K::WeakMap,
             _ => K::WeakSet,
         };
         let weak = matches!(k, K::WeakMap | K::WeakSet);
@@ -182,7 +192,7 @@ impl Realm {
                     (self.array_element(item, 0)?, self.array_element(item, 1)?)
                 };
                 if weak {
-                    self.weak_operation("set", obj, key, val)?;
+                    self.weak_operation(Op::Set, obj, key, val)?;
                 } else {
                     self.insert_row(obj, key, val)?
                 }
@@ -215,7 +225,7 @@ impl Realm {
     }
     pub(super) fn collection_method(
         &mut self,
-        name: &str,
+        name: Op,
         obj: V,
         args: &[V],
         host: &mut dyn Host,
@@ -235,18 +245,25 @@ impl Realm {
             return Err(type_error());
         }
         match name {
-            "set" | "add" => {
+            Op::Union
+            | Op::Intersection
+            | Op::Difference
+            | Op::SymmetricDifference
+            | Op::IsSubsetOf
+            | Op::IsSupersetOf
+            | Op::IsDisjointFrom => self.set_operation(name, obj, key, host),
+            Op::Set | Op::Add => {
                 self.insert_row(obj, key, if k == K::Set { key } else { val })?;
                 Ok(obj)
             }
-            "get" | "has" | "delete" => {
+            Op::Get | Op::Has | Op::Delete => {
                 let (_, slot) = self.probe(obj, key)?;
-                if name == "get" {
+                if name == Op::Get {
                     return Ok(slot
                         .and_then(|i| self.state.heap.words(obj).ok()?.nth(i + 1))
                         .unwrap_or(V::UNDEFINED));
                 }
-                if name == "delete" {
+                if name == Op::Delete {
                     if let Some(i) = slot {
                         let n = self.collection_size(obj)? - 1;
                         self.state.heap.set_word(obj, i, V::HOLE)?;
@@ -256,7 +273,7 @@ impl Realm {
                 }
                 Ok(V::bool(slot.is_some()))
             }
-            "clear" => {
+            Op::Clear => {
                 let (cap, n) = self.layout(obj)?;
                 for row in 0..n {
                     self.spend(1)?;
@@ -267,7 +284,7 @@ impl Realm {
                 self.state.heap.set_word(obj, 0, V::int(0))?;
                 Ok(V::UNDEFINED)
             }
-            "forEach" => {
+            Op::ForEach => {
                 let mut i = 0;
                 loop {
                     let start = self.roots.len();
@@ -294,8 +311,8 @@ impl Realm {
                 &[
                     obj,
                     V::int(match name {
-                        "keys" => 0,
-                        "values" => 1,
+                        Op::Keys => 0,
+                        Op::Values => 1,
                         _ => 2,
                     }),
                     V::int(0),

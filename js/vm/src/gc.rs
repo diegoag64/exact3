@@ -1,9 +1,15 @@
 use super::*;
 use heap::Location;
+pub(super) fn mark_reserve(heap_bytes: usize) -> usize {
+    (heap_bytes / 64 / 4).min(16_384)
+}
+
 struct Marker<'a> {
     heap: &'a mut Heap,
     attributes: &'a BTreeMap<u32, properties::Attributes>,
+    private: &'a BTreeMap<u32, V>,
     stack: &'a mut Vec<u32>,
+    limit: usize,
     overflow: bool,
     visits: u64,
     remaining: &'a mut u64,
@@ -38,7 +44,7 @@ impl Marker<'_> {
             self.heap.pages[page as usize].as_mut().unwrap().marked[slot as usize / 64] |=
                 1 << (slot % 64)
         }
-        if self.stack.len() < self.stack.capacity() {
+        if self.stack.len() < self.limit {
             self.stack.push(id)
         } else {
             self.overflow = true
@@ -61,11 +67,19 @@ impl Marker<'_> {
         }
         e.scanned = true;
         let kind = e.kind;
-        if let Some(p) = self.attributes.get(&id).and_then(|a| a.prototype) {
-            self.mark(p);
+        if let Some(attr) = self.attributes.get(&id) {
+            if let Some(proto) = attr.prototype {
+                self.mark(proto);
+            }
+            if let Some(own) = attr.own {
+                self.mark(own);
+            }
+        }
+        if let Some(&bag) = self.private.get(&id) {
+            self.mark(bag);
         }
         self.visit()?;
-        if matches!(kind, K::ArrayBuffer | K::String) {
+        if matches!(kind, K::ArrayBuffer | K::String | K::BigInt) {
             return Ok(());
         }
         let v = V::handle(kind, id);
@@ -112,7 +126,27 @@ impl Realm {
     pub(crate) fn collect(&mut self) -> Run<()> {
         self.collect_roots(&[], None)
     }
+    #[cfg(debug_assertions)]
+    pub(super) fn stress_collect(&mut self, extra: &[V], old: Option<V>) -> Run<()> {
+        let remaining = std::mem::replace(&mut self.remaining, u64::MAX);
+        let (fuel, threshold) = (self.state.fuel, self.state.threshold);
+        let result = self.collect_roots(extra, old);
+        self.remaining = remaining;
+        self.state.fuel = fuel;
+        self.state.threshold = threshold;
+        result
+    }
+
     pub(crate) fn collect_roots(&mut self, extra: &[V], old: Option<V>) -> Run<()> {
+        self.collect_with_reserve(extra, old, mark_reserve(self.state.limits.heap_bytes))
+    }
+
+    pub(super) fn collect_with_reserve(
+        &mut self,
+        extra: &[V],
+        old: Option<V>,
+        limit: usize,
+    ) -> Run<()> {
         self.invalidate_prototypes();
         for e in self.state.heap.entries.iter_mut().flatten() {
             e.marked = false;
@@ -124,14 +158,17 @@ impl Realm {
         let mut m = Marker {
             heap: &mut self.state.heap,
             attributes: &self.state.attributes,
+            private: &self.state.private,
             stack: &mut self.mark_stack,
+            limit,
             overflow: false,
             visits: 0,
             remaining: &mut self.remaining,
             spent: &mut self.state.fuel,
         };
-        m.mark(self.incoming);
         m.mark(self.state.object_proto);
+        m.mark(self.state.function_proto);
+        m.mark(self.state.function_ctor);
         for &v in extra {
             m.mark(v);
         }
@@ -148,12 +185,28 @@ impl Realm {
             .chain(&self.kept)
             .chain(&self.state.globals)
             .chain(&self.state.shared)
+            .chain(self.state.intrinsics.values())
             .chain(self.state.pending.values())
         {
             m.mark(v);
         }
         for f in &self.frames {
             m.mark(f.closure);
+        }
+        for construction in &self.constructors {
+            m.mark(construction.target);
+            m.mark(construction.receiver);
+        }
+        for (_, delivery) in &self.deliveries {
+            for value in delivery.roots() {
+                m.mark(value);
+            }
+        }
+        for fields in &self.derived_fields {
+            m.mark(fields.classes);
+        }
+        if let Some((frame, _)) = self.pause {
+            m.mark(frame);
         }
         for (v, _) in self.state.calls.values() {
             m.mark(*v);
@@ -230,6 +283,9 @@ impl Realm {
                 if let Some(row) = self.state.attributes.remove(&(id as u32)) {
                     self.state.attr_bytes -= row.charge()
                 }
+                if self.state.private.remove(&(id as u32)).is_some() {
+                    self.state.attr_bytes -= 24;
+                }
                 self.state.heap.remove(id as u32)?
             }
         }
@@ -244,5 +300,75 @@ impl Realm {
             t.saturating_mul(2).min(1 << 63)
         };
         Ok(())
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+
+    struct Local;
+    impl Host for Local {
+        fn call_sync(&mut self, _: u32, _: Vec<HostArg>) -> Result<HostValue, String> {
+            panic!("unexpected synchronous call")
+        }
+
+        fn post(&mut self, _: RequestId, _: u32, _: Vec<HostArg>) {
+            panic!("unexpected host request")
+        }
+    }
+
+    fn stress_realm() -> Realm {
+        let mut realm = Realm::new(Limits::default(), SessionInputs::default());
+        realm.gc_stress = true;
+        realm
+    }
+
+    #[test]
+    fn resolving_a_native_temporary_preserves_the_value() {
+        let mut realm = stress_realm();
+        let value = realm.empty_object().unwrap();
+        let promise = realm.resolved(value, false, &mut Local).unwrap();
+        assert_eq!(realm.status(promise).unwrap(), (1, value));
+        assert!(realm.kind_matches(value, K::Object));
+    }
+
+    #[test]
+    fn seeded_dictionary_key_snapshot_survives_a_removed_property() {
+        fn snapshot(keep: bool) -> Run<Vec<u8>> {
+            let mut realm = stress_realm();
+            let key = realm.text(b"retained").unwrap();
+            let dict = realm.record(
+                K::Object,
+                &[V::number(f64::from(u32::MAX)), key, V::int(4)],
+                None,
+            )?;
+            realm.root(dict)?;
+            let scratch = realm.roots.len();
+            let keys = realm.internal_keys(dict, false, true, &mut Local)?;
+            if !keep {
+                realm.roots.truncate(scratch);
+            }
+            realm.delete_slot(dict, 2)?;
+            realm.record(K::Cell, &[V::int(1)], None)?;
+            realm.state.heap.bytes(keys[0]).map(<[u8]>::to_vec)
+        }
+        assert_eq!(snapshot(true), Ok(b"retained".to_vec()));
+        assert_eq!(snapshot(false), Err(heap::type_error()));
+    }
+
+    #[test]
+    fn seeded_missing_root_fails_at_the_next_allocation() {
+        fn survives(rooted: bool) -> Run<V> {
+            let mut realm = stress_realm();
+            let retained = realm.record(K::Cell, &[V::int(17)], None)?;
+            if rooted {
+                realm.root(retained)?;
+            }
+            realm.text(b"force collection")?;
+            realm.word(retained, K::Cell, 0)
+        }
+        assert_eq!(survives(true), Ok(V::int(17)));
+        assert_eq!(survives(false), Err(heap::type_error()));
     }
 }

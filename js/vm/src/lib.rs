@@ -1,18 +1,30 @@
 #![forbid(unsafe_code)]
 //! Session-owned register VM (LLP 1189).
 mod bytecode;
+mod call;
+mod classes;
+mod descriptors;
 mod dispatch;
 mod door;
+mod enumeration;
+mod errors;
+mod functions;
 mod gc;
+mod generators;
 mod ic;
+mod literals;
 mod shape;
 pub use ic::IcStats;
+mod array_generic;
 mod arrays;
+mod asynchronous;
+mod conversions;
 mod core_builtin;
 mod heap;
 mod heap_image;
 mod object;
 mod reduction;
+mod regexp;
 mod seam;
 mod snapshot;
 mod string;
@@ -22,15 +34,31 @@ mod views;
 pub use arrays::ElementKind;
 pub use views::SeamStats;
 mod collections;
+mod intrinsics;
 mod iter;
 mod json;
 mod promises;
 mod properties;
 mod strings;
-pub use typed::{BufferView, BuiltinResult, TypedArrayProvider};
+mod suspension;
+pub use exact_js_builtins_core::Operation as RegExpOperation;
+pub use regexp::RegExpProvider;
+pub use typed::{BufferView, BuiltinResult, TypedArrayProvider, TypedMember};
+mod array_iteration;
+mod array_mutation;
+mod bigint;
+mod bigint_provider;
+mod date;
+mod internal_methods;
+mod promise_any;
+mod proxy;
+mod set_operations;
 mod verify;
 mod vm;
 mod wire;
+mod work;
+pub use bigint_provider::{BigIntMeter, BigIntOp, BigIntProvider};
+use work::meter;
 
 use exact_js_value::Shape;
 use exact_js_vm_api::*;
@@ -72,9 +100,15 @@ struct Job {
 #[derive(Clone)]
 struct State {
     typed: Option<&'static dyn TypedArrayProvider>,
+    regexp: Option<&'static dyn RegExpProvider>,
+    bigint: Option<&'static dyn BigIntProvider>,
     shapes: shape::Shapes,
     layouts: Vec<shape::ShapeId>,
     object_proto: V,
+    function_proto: V,
+    function_ctor: V,
+    intrinsics: BTreeMap<u32, V>,
+    private: BTreeMap<u32, V>,
     attributes: BTreeMap<u32, properties::Attributes>,
     attr_bytes: usize,
     views: BTreeMap<u32, views::View>,
@@ -105,12 +139,25 @@ struct Frame {
     base: usize,
     closure: V,
     dest: u32,
+    iterator_result: bool,
+}
+struct Construction {
+    depth: usize,
+    target: V,
+    receiver: V,
 }
 pub struct Realm {
     feedback: ic::Feedback,
     resolved_view: Cell<Option<typed::ResolvedView>>,
     seam_stats: SeamStats,
     callback_depth: u32,
+    /// Receivers of the `join` calls in progress; a nested one yields "".
+    joining: Vec<u64>,
+    #[cfg(debug_assertions)]
+    dispatch_depth: u32,
+    #[cfg(debug_assertions)]
+    peak_dispatch_depth: u32,
+    regexp_scratch: usize,
     state: State,
     generation: Generation,
     generations: Rc<Cell<u64>>,
@@ -118,10 +165,28 @@ pub struct Realm {
     remaining: u64,
     #[cfg(test)]
     block_debits: usize,
+    /// A seeded implementation's debits: 1 charges as written, 0 removes every
+    /// debit, so a cost check can be seen to refuse uncharged work.
+    #[cfg(test)]
+    debit_scale: u64,
+    #[cfg(test)]
+    enumeration_work: [usize; 3],
+    #[cfg(test)]
+    suspension_words: [usize; 2],
+    #[cfg(test)]
+    spread_words: [usize; 3],
     frames: Vec<Frame>,
+    constructors: Vec<Construction>,
+    resumptions: Vec<(usize, suspension::Resume)>,
+    deliveries: Vec<(usize, suspension::Delivery)>,
+    derived_fields: Vec<classes::DerivedFields>,
+    pause: Option<(V, suspension::Pause)>,
     regs: Vec<V>,
     roots: Vec<V>,
-    incoming: V,
+    #[cfg(debug_assertions)]
+    gc_stress: bool,
+    #[cfg(debug_assertions)]
+    work_reading: Cell<Option<work::Reading>>,
     thrown: Option<V>,
     kept: Vec<V>,
     jobs: VecDeque<Job>,
@@ -135,6 +200,8 @@ impl State {
         self.heap
             .charge()
             .saturating_add(self.program.as_ref().map_or(0, |p| p.0.feedback_charge()))
+            .saturating_add(usize::from(self.function_proto != V::NULL) * 16)
+            .saturating_add(self.intrinsics.len() * 24)
             .saturating_add(self.attr_bytes)
             .saturating_add(self.view_bytes)
             .saturating_add(self.shapes.charge)
@@ -168,23 +235,45 @@ impl Realm {
             .checked_add(1)
             .ok_or_else(|| Refusal::new("Generation", "generation exhausted"))?;
         generations.set(generation);
-        let reserve = (state.limits.heap_bytes / 64 / 4).min(16384);
+        let reserve = gc::mark_reserve(state.limits.heap_bytes);
         Ok(Self {
             feedback: ic::Feedback::for_shapes(generation),
             resolved_view: Cell::new(None),
             seam_stats: Default::default(),
             callback_depth: 0,
+            joining: Vec::new(),
+            #[cfg(debug_assertions)]
+            dispatch_depth: 0,
+            #[cfg(debug_assertions)]
+            peak_dispatch_depth: 0,
+            regexp_scratch: 0,
             remaining: state.limits.call_fuel,
             #[cfg(test)]
             block_debits: 0,
+            #[cfg(test)]
+            debit_scale: 1,
+            #[cfg(test)]
+            enumeration_work: [0; 3],
+            #[cfg(test)]
+            suspension_words: [0; 2],
+            #[cfg(test)]
+            spread_words: [0; 3],
             state,
             generations,
             generation: Generation(generation),
             retired: false,
             frames: vec![],
+            constructors: vec![],
+            resumptions: vec![],
+            deliveries: vec![],
+            derived_fields: vec![],
+            pause: None,
             regs: vec![],
             roots: vec![],
-            incoming: V::UNDEFINED,
+            #[cfg(debug_assertions)]
+            gc_stress: std::env::var_os("EXACT_JS_GC_STRESS").is_some(),
+            #[cfg(debug_assertions)]
+            work_reading: Cell::new(None),
             thrown: None,
             kept: vec![],
             jobs: VecDeque::new(),
@@ -198,10 +287,17 @@ impl Realm {
         self.state.charge().saturating_add(
             8 * (self.regs.len() + self.roots.len() + self.kept.len() + self.posted.len())
                 + 48 * self.frames.len()
+                + 24 * self.constructors.len()
+                + 16 * self.resumptions.len()
+                + suspension::Delivery::BYTES * self.deliveries.len()
+                + classes::DerivedFields::BYTES * self.derived_fields.len()
+                + self.regexp_scratch
                 + 32 * self.jobs.len(),
         )
     }
     fn spend(&mut self, amount: u64) -> Run<()> {
+        #[cfg(test)]
+        let amount = amount * self.debit_scale;
         debit(&mut self.remaining, &mut self.state.fuel, amount)
     }
     fn ensure(&mut self, additional: impl Fn(&Self) -> usize) -> Run<()> {
@@ -213,6 +309,10 @@ impl Realm {
         old: Option<V>,
         additional: impl Fn(&Self) -> usize,
     ) -> Run<()> {
+        #[cfg(debug_assertions)]
+        if self.gc_stress {
+            self.stress_collect(extra, old)?;
+        }
         let wanted = |r: &Self| r.charged().checked_add(additional(r));
         if wanted(self)
             .is_none_or(|v| v > self.state.limits.heap_bytes || v as u64 > self.state.threshold)
@@ -233,12 +333,12 @@ impl Realm {
         self.ensure_roots(words, old, |r| r.state.heap.additional(bytes, false, old))?;
         self.state.heap.put(kind, Payload::Words(words), old)
     }
-    fn record_roots(&mut self, kind: K, start: usize) -> Run<V> {
+    fn record_roots(&mut self, kind: K, start: usize, old: Option<V>) -> Run<V> {
         let len = (self.roots.len() - start) * 8;
-        self.ensure(|r| r.state.heap.additional(len, false, None))?;
+        self.ensure(|r| r.state.heap.additional(len, false, old))?;
         self.state
             .heap
-            .put(kind, Payload::Words(&self.roots[start..]), None)
+            .put(kind, Payload::Words(&self.roots[start..]), old)
     }
     fn buffer(&mut self, bytes: HostBuffer, host_backing: bool) -> Run<V> {
         self.ensure(|r| r.state.heap.additional(bytes.len(), true, None))?;
@@ -301,11 +401,14 @@ impl Realm {
         }
     }
     fn root(&mut self, v: V) -> Run<()> {
-        self.incoming = v;
-        let result = self.reserve(8);
-        self.incoming = V::UNDEFINED;
-        result?;
+        self.ensure_roots(&[v], None, |_| 8)?;
         self.roots.push(v);
+        Ok(())
+    }
+    fn root_all(&mut self, values: &[V]) -> Run<()> {
+        let bytes = values.len().checked_mul(8).ok_or_else(oom)?;
+        self.ensure_roots(values, None, |_| bytes)?;
+        self.roots.extend_from_slice(values);
         Ok(())
     }
     fn available(&self) -> Run<()> {
@@ -326,6 +429,11 @@ impl Realm {
             self.state.call_shapes = 0;
         }
         self.frames = Vec::new();
+        self.constructors = Vec::new();
+        self.resumptions = Vec::new();
+        self.deliveries = Vec::new();
+        self.derived_fields = Vec::new();
+        self.pause = None;
         self.regs = Vec::new();
         self.roots = Vec::new();
         self.kept = Vec::new();
@@ -349,3 +457,7 @@ fn debit(remaining: &mut u64, spent: &mut u64, amount: u64) -> Run<()> {
 
 #[cfg(test)]
 mod hardening_tests;
+#[cfg(test)]
+mod literal_tests;
+#[cfg(test)]
+mod suspension_tests;

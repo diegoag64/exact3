@@ -2,11 +2,12 @@
 //! Fixed-width views share a realm-owned byte buffer.
 use exact_js_vm::{
     BufferView, BuiltinResult as R, HandleKind as K, JsValue as V, Realm, TypedArrayProvider,
+    TypedMember,
 };
-use exact_js_vm_api::Failure;
+use exact_js_vm_api::{Failure, Host};
 use std::ops::Range;
 pub struct TypedArrays;
-const TYPES: [&[u8]; 10] = [
+const TYPES: [&[u8]; 11] = [
     b"ArrayBuffer",
     b"DataView",
     b"Int8Array",
@@ -17,26 +18,172 @@ const TYPES: [&[u8]; 10] = [
     b"Uint32Array",
     b"Float32Array",
     b"Float64Array",
+    b"Uint8ClampedArray",
 ];
-const WIDTH: [usize; 10] = [1, 1, 1, 1, 2, 2, 4, 4, 4, 8];
-const METHODS: [&[u8]; 15] = [
-    b"slice",
-    b"subarray",
-    b"fill",
-    b"set",
-    b"getUint8",
-    b"setUint8",
-    b"getInt32",
-    b"setInt32",
-    b"getUint32",
-    b"setUint32",
-    b"getFloat32",
-    b"setFloat32",
-    b"getFloat64",
-    b"setFloat64",
-    b"bufferSlice",
-];
+const WIDTH: [usize; 11] = [1, 1, 1, 1, 2, 2, 4, 4, 4, 8, 1];
+const CLAMPED: u8 = 10;
 const BASE: u16 = 16;
+const METHODS: [TypedMember; 14] = [
+    TypedMember {
+        name: b"slice",
+        id: BASE + 0,
+        length: 2,
+        getter: false,
+    },
+    TypedMember {
+        name: b"subarray",
+        id: BASE + 1,
+        length: 2,
+        getter: false,
+    },
+    TypedMember {
+        name: b"fill",
+        id: BASE + 2,
+        length: 1,
+        getter: false,
+    },
+    TypedMember {
+        name: b"set",
+        id: BASE + 3,
+        length: 1,
+        getter: false,
+    },
+    TypedMember {
+        name: b"getUint8",
+        id: BASE + 4,
+        length: 1,
+        getter: false,
+    },
+    TypedMember {
+        name: b"setUint8",
+        id: BASE + 5,
+        length: 2,
+        getter: false,
+    },
+    TypedMember {
+        name: b"getInt32",
+        id: BASE + 6,
+        length: 1,
+        getter: false,
+    },
+    TypedMember {
+        name: b"setInt32",
+        id: BASE + 7,
+        length: 2,
+        getter: false,
+    },
+    TypedMember {
+        name: b"getUint32",
+        id: BASE + 8,
+        length: 1,
+        getter: false,
+    },
+    TypedMember {
+        name: b"setUint32",
+        id: BASE + 9,
+        length: 2,
+        getter: false,
+    },
+    TypedMember {
+        name: b"getFloat32",
+        id: BASE + 10,
+        length: 1,
+        getter: false,
+    },
+    TypedMember {
+        name: b"setFloat32",
+        id: BASE + 11,
+        length: 2,
+        getter: false,
+    },
+    TypedMember {
+        name: b"getFloat64",
+        id: BASE + 12,
+        length: 1,
+        getter: false,
+    },
+    TypedMember {
+        name: b"setFloat64",
+        id: BASE + 13,
+        length: 2,
+        getter: false,
+    },
+];
+
+const ARRAY_BUFFER: &[TypedMember] = &[
+    TypedMember {
+        name: b"slice",
+        id: BASE + 14,
+        length: 2,
+        getter: false,
+    },
+    TypedMember {
+        name: b"byteLength",
+        id: BASE + 15,
+        length: 0,
+        getter: true,
+    },
+];
+const TYPED_ARRAY: &[TypedMember] = &[
+    METHODS[0],
+    METHODS[1],
+    METHODS[2],
+    METHODS[3],
+    TypedMember {
+        name: b"length",
+        id: BASE + 16,
+        length: 0,
+        getter: true,
+    },
+    TypedMember {
+        name: b"byteLength",
+        id: BASE + 17,
+        length: 0,
+        getter: true,
+    },
+    TypedMember {
+        name: b"byteOffset",
+        id: BASE + 18,
+        length: 0,
+        getter: true,
+    },
+    TypedMember {
+        name: b"buffer",
+        id: BASE + 19,
+        length: 0,
+        getter: true,
+    },
+];
+const DATA_VIEW: &[TypedMember] = &[
+    METHODS[4],
+    METHODS[5],
+    METHODS[6],
+    METHODS[7],
+    METHODS[8],
+    METHODS[9],
+    METHODS[10],
+    METHODS[11],
+    METHODS[12],
+    METHODS[13],
+    TypedMember {
+        name: b"byteLength",
+        id: BASE + 20,
+        length: 0,
+        getter: true,
+    },
+    TypedMember {
+        name: b"byteOffset",
+        id: BASE + 21,
+        length: 0,
+        getter: true,
+    },
+    TypedMember {
+        name: b"buffer",
+        id: BASE + 22,
+        length: 0,
+        getter: true,
+    },
+];
 fn range() -> Failure {
     Failure::Thrown("RangeError".into())
 }
@@ -53,16 +200,22 @@ fn index(n: f64) -> R<usize> {
     }
     Ok(n as usize)
 }
-fn relative(r: &Realm, arg: Option<&V>, len: usize, default: usize) -> usize {
+fn relative(
+    r: &mut Realm,
+    arg: Option<&V>,
+    len: usize,
+    default: usize,
+    host: &mut dyn Host,
+) -> R<usize> {
     let Some(&v) = arg.filter(|&&v| v != V::UNDEFINED) else {
-        return default;
+        return Ok(default);
     };
-    let n = r.builtin_number(v).trunc();
-    if n < 0. {
+    let n = r.builtin_number(v, host)?.trunc();
+    Ok(if n < 0. {
         (len as f64 + n).max(0.) as usize
     } else {
         (n as usize).min(len)
-    }
+    })
 }
 fn kind(v: V) -> Option<K> {
     v.reference().map(|(k, _)| k)
@@ -91,7 +244,7 @@ fn decode(kind: u8, bytes: &[u8], little: bool) -> R<f64> {
     let u = u64::from_le_bytes(raw);
     Ok(match kind {
         2 => u as i8 as f64,
-        3 => u as u8 as f64,
+        3 | CLAMPED => u as u8 as f64,
         4 => u as i16 as f64,
         5 => u as u16 as f64,
         6 => u as i32 as f64,
@@ -121,6 +274,7 @@ fn encode(kind: u8, n: f64, bytes: &mut [u8], little: bool) -> R<()> {
         2..=7 => (n.trunc() % 4294967296.) as i64 as u64,
         8 => u64::from(if n.is_nan() { NAN32 } else { n as f32 }.to_bits()),
         9 => if n.is_nan() { NAN64 } else { n }.to_bits(),
+        CLAMPED => n.clamp(0., 255.).round_ties_even() as u64,
         _ => return Err(ty()),
     };
     let out = bytes.get_mut(..width).ok_or_else(range)?;
@@ -131,21 +285,22 @@ fn encode(kind: u8, n: f64, bytes: &mut [u8], little: bool) -> R<()> {
     Ok(())
 }
 impl TypedArrays {
-    fn construct(&self, r: &mut Realm, k: u8, args: &[V]) -> R<V> {
+    fn construct(&self, r: &mut Realm, k: u8, args: &[V], host: &mut dyn Host) -> R<V> {
         let arg = args.first().copied().unwrap_or(V::UNDEFINED);
         let width = width(k)?;
         if k == 0 {
-            return r.allocate_buffer(index(r.builtin_number(arg))?);
+            let length = index(r.builtin_number(arg, host)?)?;
+            return r.allocate_buffer(length);
         }
         let (buf, off, len) = if kind(arg) == Some(K::ArrayBuffer) {
             let total = r.buffer_bytes(arg)?.len();
-            let off = index(args.get(1).map_or(0., |v| r.builtin_number(*v)))?;
+            let off = index(r.builtin_number(args.get(1).copied().unwrap_or(V::UNDEFINED), host)?)?;
             let left = total.checked_sub(off).ok_or_else(range)?;
             if off % width != 0 {
                 return Err(range());
             }
             let len = if let Some(v) = args.get(2).filter(|&&v| v != V::UNDEFINED) {
-                index(r.builtin_number(*v))?
+                index(r.builtin_number(*v, host)?)?
             } else {
                 if left % width != 0 {
                     return Err(range());
@@ -167,7 +322,7 @@ impl TypedArrays {
                     r.buffer_bytes(view.buffer)?;
                     view.length as usize
                 }
-                _ => index(r.builtin_number(arg))?,
+                _ => index(r.builtin_number(arg, host)?)?,
             };
             let size = len
                 .checked_mul(width)
@@ -185,7 +340,7 @@ impl TypedArrays {
         })?;
         if matches!(kind(arg), Some(K::Array | K::TypedArray)) {
             r.builtin_root(view)?;
-            self.copy(r, view, arg, 0)?;
+            self.copy(r, view, arg, 0, host)?;
         }
         Ok(view)
     }
@@ -235,7 +390,7 @@ impl TypedArrays {
         }
         Ok(())
     }
-    fn copy(&self, r: &mut Realm, dst: V, src: V, start: usize) -> R<()> {
+    fn copy(&self, r: &mut Realm, dst: V, src: V, start: usize, host: &mut dyn Host) -> R<()> {
         let dest = r.view(dst)?;
         r.buffer_bytes(dest.buffer)?;
         let source = if kind(src) == Some(K::TypedArray) {
@@ -267,20 +422,36 @@ impl TypedArrays {
         let mut vals = Vec::with_capacity(len);
         for i in 0..len {
             r.builtin_spend(1)?;
-            vals.push(if source.is_some() {
+            let value = if source.is_some() {
                 self.read(r, src, i)?.ok_or_else(ty)?
             } else {
-                r.array_element(src, i)?
-            })
+                let value = r.array_element(src, i)?;
+                r.builtin_root(value)?;
+                value
+            };
+            vals.push(value);
         }
         for (i, v) in vals.into_iter().enumerate() {
             r.builtin_spend(1)?;
-            self.write(r, dst, start + i, v)?
+            self.write(r, dst, start + i, v, host)?
         }
         Ok(())
     }
 }
 impl TypedArrayProvider for TypedArrays {
+    fn constructor_name(&self, id: u16) -> Option<&'static [u8]> {
+        TYPES.get(usize::from(id)).copied()
+    }
+    fn prototype_members(&self, id: u16) -> &'static [TypedMember] {
+        match id {
+            0 => ARRAY_BUFFER,
+            1 => DATA_VIEW,
+            _ => TYPED_ARRAY,
+        }
+    }
+    fn get_f64(&self, r: &mut Realm, view: V, index: V, host: &mut dyn Host) -> R<V> {
+        self.call(r, BASE + 12, view, &[index, V::bool(true)], host)
+    }
     fn is_constructor(&self, id: u16) -> bool {
         usize::from(id) < TYPES.len()
     }
@@ -301,7 +472,6 @@ impl TypedArrayProvider for TypedArrays {
                 b"byteLength" => Some(V::number(
                     r.buffer_bytes(receiver).map_or(0, <[u8]>::len) as f64
                 )),
-                b"slice" => Some(V::typed_method(BASE + 14)),
                 _ => None,
             });
         }
@@ -319,12 +489,11 @@ impl TypedArrayProvider for TypedArrays {
             })),
             b"byteOffset" => Some(V::number(if live { v.offset } else { 0 } as f64)),
             b"buffer" => Some(v.buffer),
-            _ => METHODS[..14]
-                .iter()
-                .position(|&n| n == name)
-                .filter(|&i| (i >= 4) == (v.kind == 1))
-                .map(|i| V::typed_method(BASE + i as u16)),
+            _ => None,
         })
+    }
+    fn read_value(&self, r: &mut Realm, view: V, i: usize) -> R<Option<V>> {
+        self.read(r, view, i)
     }
     fn read(&self, r: &Realm, view: V, i: usize) -> R<Option<V>> {
         let (v, bytes) = r.view_bytes(view)?;
@@ -354,12 +523,12 @@ impl TypedArrayProvider for TypedArrays {
         let start = v.offset as usize;
         bytes?.get(start..start + v.length as usize)
     }
-    fn write(&self, r: &mut Realm, view: V, i: usize, value: V) -> R<()> {
+    fn write(&self, r: &mut Realm, view: V, i: usize, value: V, host: &mut dyn Host) -> R<()> {
+        let n = r.builtin_number(value, host)?;
         let v = r.view(view)?;
         if i >= v.length as usize || v.kind == 1 || r.buffer_bytes(v.buffer).is_err() {
             return Ok(());
         }
-        let n = r.builtin_number(value);
         let width = width(v.kind)?;
         let part = byte_range(offset(v, i, width)?, width)?;
         let out = r
@@ -368,19 +537,32 @@ impl TypedArrayProvider for TypedArrays {
             .ok_or_else(range)?;
         encode(v.kind, n, out, true)
     }
-    fn call(&self, r: &mut Realm, id: u16, recv: V, args: &[V]) -> R<V> {
+    fn call(&self, r: &mut Realm, id: u16, recv: V, args: &[V], host: &mut dyn Host) -> R<V> {
         if id < TYPES.len() as u16 {
-            return self.construct(r, id as u8, args);
+            return self.construct(r, id as u8, args, host);
         }
         let method = id.checked_sub(BASE).ok_or_else(ty)?;
         if method == 14 {
             let len = r.buffer_bytes(recv)?.len();
-            let a = relative(r, args.first(), len, 0);
-            let b = relative(r, args.get(1), len, len).max(a);
+            let a = relative(r, args.first(), len, 0, host)?;
+            let b = relative(r, args.get(1), len, len, host)?.max(a);
             let out = r.allocate_buffer(b - a)?;
             r.builtin_root(out)?;
             self.copy_bytes(r, recv, a, out, 0, b - a, 1)?;
             return Ok(out);
+        }
+        if method >= 15 {
+            let name = match method {
+                15 if kind(recv) == Some(K::ArrayBuffer) => b"byteLength".as_slice(),
+                16..=19 if kind(recv) == Some(K::TypedArray) && r.view(recv)?.kind != 1 => {
+                    TYPED_ARRAY[usize::from(method - 12)].name
+                }
+                20..=22 if kind(recv) == Some(K::TypedArray) && r.view(recv)?.kind == 1 => {
+                    DATA_VIEW[usize::from(method - 10)].name
+                }
+                _ => return Err(ty()),
+            };
+            return self.property(r, recv, name)?.ok_or_else(ty);
         }
         let v = r.view(recv)?;
         r.buffer_bytes(v.buffer)?;
@@ -390,8 +572,8 @@ impl TypedArrayProvider for TypedArrays {
         }
         match method {
             0 | 1 => {
-                let a = relative(r, args.first(), len, 0);
-                let b = relative(r, args.get(1), len, len).max(a);
+                let a = relative(r, args.first(), len, 0, host)?;
+                let b = relative(r, args.get(1), len, len, host)?.max(a);
                 let sub = r.allocate_view(BufferView {
                     offset: offset(v, a, width(v.kind)?)?
                         .try_into()
@@ -403,13 +585,13 @@ impl TypedArrayProvider for TypedArrays {
                     return Ok(sub);
                 }
                 r.builtin_root(sub)?;
-                self.construct(r, v.kind, &[sub])
+                self.construct(r, v.kind, &[sub], host)
             }
             2 => {
                 let width = width(v.kind)?;
-                let n = args.first().map_or(f64::NAN, |&v| r.builtin_number(v));
-                let a = relative(r, args.get(1), len, 0);
-                let b = relative(r, args.get(2), len, len).max(a);
+                let n = r.builtin_number(args.first().copied().unwrap_or(V::UNDEFINED), host)?;
+                let a = relative(r, args.get(1), len, 0, host)?;
+                let b = relative(r, args.get(2), len, len, host)?.max(a);
                 for start in (a..b).step_by(4096) {
                     let end = start.saturating_add(4096).min(b);
                     r.builtin_spend(end - start)?;
@@ -425,14 +607,16 @@ impl TypedArrayProvider for TypedArrays {
                 Ok(recv)
             }
             3 => {
-                let off = index(args.get(1).map_or(0., |&v| r.builtin_number(v)))?;
-                self.copy(r, recv, *args.first().ok_or_else(ty)?, off)?;
+                let off =
+                    index(r.builtin_number(args.get(1).copied().unwrap_or(V::UNDEFINED), host)?)?;
+                self.copy(r, recv, *args.first().ok_or_else(ty)?, off, host)?;
                 Ok(V::UNDEFINED)
             }
             4..=13 if v.kind == 1 => {
                 let k = [3, 6, 7, 8, 9][((method - 4) / 2) as usize];
                 let set = method % 2 == 1;
-                let i = index(args.first().map_or(0., |&v| r.builtin_number(v)))?;
+                let i =
+                    index(r.builtin_number(args.first().copied().unwrap_or(V::UNDEFINED), host)?)?;
                 let width = width(k)?;
                 if byte_range(i, width)?.end > len {
                     return Err(range());
@@ -442,7 +626,7 @@ impl TypedArrayProvider for TypedArrays {
                     .get(if set { 2 } else { 1 })
                     .is_some_and(|&v| r.builtin_truthy(v));
                 if set {
-                    let n = args.get(1).map_or(f64::NAN, |&v| r.builtin_number(v));
+                    let n = r.builtin_number(args.get(1).copied().unwrap_or(V::UNDEFINED), host)?;
                     let out = r
                         .writable_buffer(v.buffer)?
                         .get_mut(part)
@@ -462,6 +646,22 @@ impl TypedArrayProvider for TypedArrays {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use exact_js_vm_api::{HostArg, RequestId};
+
+    struct NoHost;
+    impl Host for NoHost {
+        fn post(&mut self, _: RequestId, _: u32, _: Vec<HostArg>) {
+            panic!("unexpected host request");
+        }
+
+        fn call_sync(
+            &mut self,
+            op: u32,
+            _: Vec<HostArg>,
+        ) -> Result<exact_js_vm_api::HostValue, String> {
+            panic!("unexpected synchronous host operation {op}")
+        }
+    }
 
     #[test]
     fn seeded_float_nan_payloads_are_canonical_in_both_byte_orders() {
@@ -508,12 +708,12 @@ mod tests {
         let get_f64 = BASE + 12;
         for index in [1., u32::MAX as f64] {
             assert_eq!(
-                TypedArrays.call(&mut r, get_f64, data, &[V::number(index)]),
+                TypedArrays.call(&mut r, get_f64, data, &[V::number(index)], &mut NoHost),
                 Err(range())
             );
         }
         assert_eq!(
-            TypedArrays.call(&mut r, get_f64, data, &[V::int(0)]),
+            TypedArrays.call(&mut r, get_f64, data, &[V::int(0)], &mut NoHost),
             Ok(V::number(0.))
         );
         assert!(r

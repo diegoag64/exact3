@@ -334,7 +334,7 @@ fn seeded_vm_recursion_throws_at_the_frame_limit() {
             (NewClosure, &[0, 0, 0, 0]),
             (Call, &[1, 0, 0, 0]),
             (Return, &[1]),
-            (Return, &[1]),
+            (Throw, &[1]),
         ],
     );
     f.handlers.push(HandlerRange {
@@ -346,7 +346,7 @@ fn seeded_vm_recursion_throws_at_the_frame_limit() {
     let mut r = load(BytecodeArtifact::new(vec![f]), Limits::default());
     assert_eq!(
         call(&mut r, "recurse", &[], &Shape::String, &mut Door::default()),
-        Ok(Value::str("RangeError: call stack depth"))
+        Err(Failure::Thrown("RangeError: call stack depth".into()))
     );
     assert!(!r.is_retired());
 }
@@ -409,7 +409,7 @@ fn seeded_verifier_rejects_every_malformed_operand_and_wire_prefix() {
         bad.push(p.encode())
     }
     let mut p = good.clone();
-    p.required_units |= BuiltinUnit::RegExp as u32;
+    p.required_units |= BuiltinUnit::StructuredClone as u32;
     bad.push(p.encode());
     let mut p = good.clone();
     p.functions[0].reg_count = 0;
@@ -421,6 +421,18 @@ fn seeded_verifier_rejects_every_malformed_operand_and_wire_prefix() {
     for (i, b) in bad.iter().enumerate() {
         assert!(Realm::verify_bytecode(b).is_err(), "seed {i}")
     }
+}
+
+#[test]
+fn seeded_an_old_fuel_table_is_refused_before_loading() {
+    let fun = body("run", 1, &[(Return, &[0])]);
+    let mut artifact = BytecodeArtifact::new(vec![fun]).encode();
+    assert!(Realm::verify_bytecode(&artifact).is_ok());
+    artifact[8..12].copy_from_slice(&(FUEL_VERSION - 1).to_le_bytes());
+    assert!(matches!(
+        Realm::verify_bytecode(&artifact),
+        Err(error) if error.message.contains("fuel table version")
+    ));
 }
 
 #[test]
@@ -436,15 +448,16 @@ fn seeded_snapshot_digest_and_rehashed_corruption() {
     );
     assert_eq!(
         format!("{:x}", Sha256::digest(&encoded.bytes)),
-        "74df070d48e0f433745c9037ccb0b53a7691cbd757c784f5a49ada3be42e8fb7"
+        "17b796fe0002a8a334d9ea6fb251cf34ee928d5a5452f61ed51daef125f7fc2e"
     );
-    // The preceding format ends after the weak table. This fixture has no views.
+    // Version 2 ends after the weak table. This fixture has no views or
+    // intrinsic roots.
     let mut previous = encoded.bytes.clone();
     previous[4..8].copy_from_slice(&2u32.to_le_bytes());
-    previous.truncate(previous.len() - 4);
+    previous.truncate(previous.len() - 28);
     assert_eq!(
         format!("{:x}", Sha256::digest(&previous)),
-        "fcb9ac11322cb2877ef2d1c5f17a5f234e30ccfd61cbca7ed6ce377bd89bf505"
+        "1ddcf470c5ea822a5a87a6b4c087cec15ec92fdac22151a336fe2df2043751e4"
     );
     let old = EncodedSnapshot {
         digest: Sha256::digest(&previous).into(),
@@ -463,7 +476,7 @@ fn seeded_snapshot_digest_and_rehashed_corruption() {
     };
     for i in [0, 4, 8, 12, 44, 48] {
         let mut b = encoded.bytes.clone();
-        b[i] ^= 1;
+        b[i] ^= if i == 4 { 0x80 } else { 1 };
         assert!(Realm::from_checkpoint(&reseal(b), Limits::default()).is_err())
     }
     for end in 0..encoded.bytes.len() {

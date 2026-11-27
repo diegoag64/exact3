@@ -32,17 +32,32 @@ pub type Expr = Node<ExprKind>;
 pub type Stmt = Node<StmtKind>;
 pub type Pattern = Node<PatternKind>;
 #[derive(Debug, Clone)]
+pub enum ForInTarget {
+    Binding(Pattern, bool),
+    Assignment(Expr),
+}
+
+#[derive(Debug, Clone)]
 pub enum PatternKind {
     Id(Id),
-    Object(Vec<(String, Pattern)>),
-    Array(Vec<Option<Pattern>>),
+    Object(Vec<(Key, Pattern)>, Option<Box<Pattern>>),
+    Array(Vec<Option<Pattern>>, Option<Box<Pattern>>),
     Default(Box<Pattern>, Expr),
+    Reference(Box<Expr>),
 }
 #[derive(Debug, Clone)]
 pub struct Function {
     pub scope: Id,
     pub name: Option<Id>,
     pub receiver: Option<Id>,
+    pub derived_constructor: bool,
+    pub arguments: Option<Id>,
+    pub new_target: Option<Id>,
+    pub display_name: String,
+    pub source: String,
+    pub constructable: bool,
+    pub generator: bool,
+    pub asynchronous: bool,
     pub params: Vec<Pattern>,
     pub rest: Option<Pattern>,
     pub body: Vec<Stmt>,
@@ -51,12 +66,46 @@ pub struct Function {
 pub enum Key {
     Named(String),
     Computed(Box<Expr>),
+    Private(Id),
 }
 #[derive(Debug, Clone)]
-pub struct Method {
+pub struct Class {
     pub name: String,
-    pub kind: String,
-    pub function: Function,
+    pub binding: Option<Id>,
+    pub prototype: Id,
+    pub value: Id,
+    pub heritage: Option<(Id, Box<Expr>)>,
+    pub private_names: Vec<(String, Id)>,
+    pub constructor: Option<Function>,
+    pub initializer: Option<Function>,
+    pub elements: Vec<ClassElement>,
+}
+#[derive(Debug, Clone)]
+pub enum ClassElement {
+    Method {
+        key: Key,
+        accessor: Option<bool>,
+        is_static: bool,
+        function: Function,
+    },
+    Field {
+        key: Key,
+        captured_key: Option<Id>,
+        static_value: Option<Expr>,
+    },
+    Block(Vec<Stmt>),
+}
+#[derive(Debug, Clone)]
+pub enum ObjectEntry {
+    Property(Key, Expr, Option<bool>),
+    Spread(Expr),
+    /// `__proto__: value` (ECMA-262 §13.2.5.5).
+    Prototype(Expr),
+}
+#[derive(Debug, Clone)]
+pub struct TemplatePart {
+    pub cooked: Option<Vec<u8>>,
+    pub raw: Vec<u8>,
 }
 #[derive(Debug, Clone)]
 pub enum ExprKind {
@@ -68,20 +117,40 @@ pub enum ExprKind {
     Local(Id),
     Global(String),
     Function(Box<Function>),
-    Class(Vec<Method>, Option<(Id, Box<Expr>)>),
-    Object(Vec<(Key, Expr)>),
+    Class(Box<Class>),
+    Object(Vec<ObjectEntry>),
     Array(Vec<Option<Expr>>),
+    Spread(Box<Expr>),
     SuperMember(Box<Expr>, Box<Expr>, Key),
-    SuperCall(Box<Expr>, Box<Expr>, Vec<Expr>),
+    SuperCall {
+        parent: Id,
+        receiver: Id,
+        new_target: Id,
+        class: Id,
+        args: Vec<Expr>,
+    },
+    CheckedThis(Id),
+    PrivateIn(Id, Box<Expr>),
+    DefineField(Box<Expr>, Key, Box<Expr>),
+    Yield(Option<Box<Expr>>, bool),
+    Await(Box<Expr>),
     Member(Box<Expr>, Key),
     Call(Box<Expr>, Vec<Expr>, bool),
+    Chain(Box<Expr>),
+    OptionalMember(Box<Expr>, Key),
+    OptionalCall(Box<Expr>, Vec<Expr>),
     Unary(String, Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
     Update(String, Box<Expr>, bool),
     Assign(String, Box<Expr>, Box<Expr>),
+    Destructure(Box<Pattern>, Box<Expr>),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     Sequence(Vec<Expr>),
     Template(Vec<Expr>),
+    TaggedTemplate(Box<Expr>, Vec<TemplatePart>, Vec<Expr>),
+    RegExp(Vec<u8>, Vec<u8>),
+    /// The magnitude of a BigInt literal, in lowercase hexadecimal digits.
+    BigInt(Vec<u8>),
 }
 #[derive(Debug, Clone)]
 pub enum StmtKind {
@@ -100,7 +169,8 @@ pub enum StmtKind {
         body: Box<Stmt>,
         post: bool,
     },
-    ForOf(Pattern, Expr, Box<Stmt>, bool),
+    ForOf(Pattern, Expr, Box<Stmt>, bool, bool),
+    ForIn(ForInTarget, Expr, Box<Stmt>),
     Switch(Expr, Vec<(Option<Expr>, Vec<Stmt>)>),
     Label(String, Box<Stmt>),
     Break(Option<String>),
@@ -116,9 +186,20 @@ impl Pattern {
     pub fn bindings(&self, out: &mut Vec<Id>) {
         match &self.kind {
             PatternKind::Id(i) => out.push(*i),
-            PatternKind::Object(fields) => fields.iter().for_each(|(_, p)| p.bindings(out)),
-            PatternKind::Array(items) => items.iter().flatten().for_each(|p| p.bindings(out)),
+            PatternKind::Object(fields, rest) => {
+                fields.iter().for_each(|(_, p)| p.bindings(out));
+                if let Some(rest) = rest {
+                    rest.bindings(out);
+                }
+            }
+            PatternKind::Array(items, rest) => {
+                items.iter().flatten().for_each(|p| p.bindings(out));
+                if let Some(rest) = rest {
+                    rest.bindings(out);
+                }
+            }
             PatternKind::Default(p, _) => p.bindings(out),
+            PatternKind::Reference(_) => {}
         }
     }
 }

@@ -6,9 +6,11 @@ use exact_js_vm_api::{
     JsRealm,
 };
 use std::collections::BTreeMap;
+mod classes;
 mod expression;
 mod intrinsics;
 mod statement;
+mod suspension;
 
 /// The same verifier is used at build and by the release realm at load.
 pub fn compile_and_verify<R: JsRealm>(
@@ -18,8 +20,13 @@ pub fn compile_and_verify<R: JsRealm>(
 ) -> Result<(BytecodeArtifact, R::VerifiedBytecode)> {
     compile::<R>(&exact_js_syntax::parse(source, mode, options)?)
 }
+/// The artifact before verification, for a host that verifies it against
+/// the units it links.
+pub fn compile_artifact(module: &Module) -> Result<BytecodeArtifact> {
+    Compiler::new(module).module()
+}
 pub fn compile<R: JsRealm>(module: &Module) -> Result<(BytecodeArtifact, R::VerifiedBytecode)> {
-    let artifact = Compiler::new(module).module()?;
+    let artifact = compile_artifact(module)?;
     let verified = R::verify_bytecode(&artifact.encode()).map_err(|e| {
         vec![Diagnostic::new(
             "s2.verification",
@@ -41,6 +48,9 @@ struct Compiler<'a> {
     p: BytecodeArtifact,
     globals: BTreeMap<Id, u32>,
     strings: BTreeMap<Vec<u8>, u32>,
+    /// One strings-object slot per tagged template in the source, however
+    /// many times its code is emitted (a finally block is emitted per exit).
+    templates: BTreeMap<usize, u32>,
     numbers: BTreeMap<u64, u32>,
     frames: Vec<Frame>,
     eval: Option<u32>,
@@ -72,6 +82,10 @@ struct Frame {
     since_check: u32,
     targets: Vec<Target>,
     finalizers: Vec<(Reg, Vec<(Patch, Exit)>)>,
+    derived_receiver: Option<Id>,
+    asynchronous: bool,
+    /// An async generator's `return` awaits its operand where it stands.
+    async_generator: bool,
 }
 impl Frame {
     fn new(name: &str, args: u32) -> Self {
@@ -83,6 +97,9 @@ impl Frame {
             since_check: 1024,
             targets: vec![],
             finalizers: vec![],
+            derived_receiver: None,
+            asynchronous: false,
+            async_generator: false,
         }
     }
 }
@@ -104,6 +121,7 @@ impl<'a> Compiler<'a> {
             p,
             globals,
             strings: BTreeMap::new(),
+            templates: BTreeMap::new(),
             numbers: BTreeMap::new(),
             frames: vec![],
             eval: None,
@@ -311,9 +329,24 @@ impl<'a> Compiler<'a> {
         }
         self.value(Op::NewClosure, &[idx, base, free.len() as u32])
     }
+    fn call_core(&mut self, name: &[u8], args: &[Reg]) -> Reg {
+        let key = self.string(name);
+        let target = self.value(Op::CoreGlobal, &[key]);
+        let base = self.regs(args.len() as u32);
+        for (i, &arg) in args.iter().enumerate() {
+            self.emit(Op::Move, &[base + i as u32, arg]);
+        }
+        self.value(Op::Call, &[target, base, args.len() as u32])
+    }
     fn closure(&mut self, fun: &'a Function) -> Result<Reg> {
         self.frames
             .push(Frame::new("", 1 + fun.params.len() as u32));
+        self.frame().derived_receiver = fun.receiver.filter(|_| fun.derived_constructor);
+        self.frame().asynchronous = fun.asynchronous;
+        self.frame().async_generator = fun.asynchronous && fun.generator;
+        if fun.asynchronous && !fun.generator {
+            self.call_core(b"\0asyncStart", &[]);
+        }
         self.prepare(fun.scope);
         if let Some(id) = fun.receiver {
             self.write(id, 0)
@@ -324,6 +357,15 @@ impl<'a> Compiler<'a> {
                 self.write(id, me)
             }
         }
+        if let Some(id) = fun.arguments {
+            let items = self.value(Op::RestArgs, &[1]);
+            let object = self.call_core(b"\0arguments", &[items]);
+            self.write(id, object);
+        }
+        if let Some(id) = fun.new_target {
+            let target = self.call_core(b"\0newTarget", &[]);
+            self.write(id, target);
+        }
         for (i, p) in fun.params.iter().enumerate() {
             self.bind(p, i as u32 + 1)?
         }
@@ -331,13 +373,45 @@ impl<'a> Compiler<'a> {
             let rest = self.value(Op::RestArgs, &[1 + fun.params.len() as u32]);
             self.bind(p, rest)?
         }
+        if fun.generator {
+            let start = if fun.asynchronous {
+                b"\0asyncGeneratorStart".as_slice()
+            } else {
+                b"\0generatorStart".as_slice()
+            };
+            self.call_core(start, &[]);
+        }
         self.block(&fun.body)?;
         let u = self.value(Op::LoadUndef, &[]);
-        self.emit(Op::Return, &[u]);
+        self.return_value(u);
         let (idx, free) = self.finish()?;
-        Ok(self.make_closure(idx, &free))
+        let closure = self.make_closure(idx, &free);
+        let name = self.text(fun.display_name.as_bytes());
+        let source = self.text(fun.source.as_bytes());
+        let length = self.number(
+            fun.params
+                .iter()
+                .take_while(|p| !matches!(p.kind, PatternKind::Default(..)))
+                .count() as f64,
+        );
+        let constructable = self.value(Op::LoadBool, &[u32::from(fun.constructable)]);
+        let function = self.call_core(
+            b"\0function",
+            &[closure, name, length, source, constructable],
+        );
+        Ok(if fun.generator {
+            let asynchronous = self.value(Op::LoadBool, &[u32::from(fun.asynchronous)]);
+            self.call_core(b"\0generatorFunction", &[function, asynchronous])
+        } else if fun.asynchronous {
+            self.call_core(b"\0asyncFunction", &[function])
+        } else {
+            function
+        })
     }
-    fn module(mut self) -> Result<BytecodeArtifact> {
+    fn module(self) -> Result<BytecodeArtifact> {
+        exact_js_syntax::nesting::on_large_stack(move || self.module_here())
+    }
+    fn module_here(mut self) -> Result<BytecodeArtifact> {
         self.frames.push(Frame::new("", 0));
         self.prepare(0);
         self.block(&self.m.body)?;

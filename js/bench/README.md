@@ -8,7 +8,7 @@ This procedure builds out-of-tree runners for the checked-in workloads. All time
 | J2 | 512 and 4,096 rows of six fields. The callee measurement prepares JS-resident rows outside the timer, stores the transformed result inside it, and checks every answer field after it. The paired seam run checks the round trip, the full transform and the JSON comparison. It warms each VM leg ten times and also times one standalone host JSON encode and decode per sample. The Hermes HostObject example wraps the input rows individually and reads every output field through JSI. |
 | J3 | The same 1,048,576-byte reply, in and out. Each native runner supplies the string and checks the returned bytes during the measured round trip. |
 | J7 | A new 16 MiB `Uint8Array`, its fill, one changed byte and the checksum of all 16,777,216 elements. Every call checks 50,331,652. |
-| J8 | The same 512-string module and first answer of 64,000. Exact verifies 74,477 bytecode bytes on evaluation and decodes its launch snapshot on restore. The first baseline interpreter runs source and cached bytecode in the recorded comparison. Hermes runs source and optimized HBC. Exact separately checks the two caught-refusal cases with the benchmark's host-call and session-read fixtures. |
+| J8 | The same 512-string module and first answer of 64,000. Exact verifies 74,408 bytecode bytes on evaluation and decodes its launch snapshot on restore. The first baseline interpreter runs source and cached bytecode in the recorded comparison. Hermes runs source and optimized HBC. Exact separately checks the two caught-refusal cases with the benchmark's host-call and session-read fixtures. |
 
 The first baseline used the unchanged modules with a host binding appended. This procedure runs Exact and Hermes. Hermes's script compiler refuses the ES module export declaration in script mode. The Hermes adapter uses strict script mode, removes the export prefix, and publishes the same functions to the host. All function bodies and workload inputs are identical. J2 adds the same entry points for the callee leg. J3 and J8 use the checked-in fixture sizes recorded above. The full SDK bundles for J4–J6 were unavailable offline. The `refusals` command runs their module import, generator, async and RegExp feature probes.
 
@@ -265,7 +265,7 @@ fn j2_measure(n: usize, trials: usize, mode: &str) {
 fn j8_measure(trials: usize) {
     let (a, p) = program(&launch_module());
     let bytes = a.encode();
-    assert_eq!(bytes.len(),74_477);
+    assert_eq!(bytes.len(),74_408);
     let snap = Realm::build_launch_snapshot(p, limits()).unwrap();
     fs::write("input/j8.snapshot",&snap.bytes).unwrap();
     launch_refusal();

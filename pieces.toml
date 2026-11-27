@@ -2831,3 +2831,19 @@ seeded = "cargo test --manifest-path gpu/manifest/Cargo.toml --lib seeded_vulkan
 interface = "gpu/manifest/src/vulkan/mod.rs"
 ceiling = 120
 grow = []
+
+[[piece]]
+path = "js/builtins/regexp"
+check = "cargo test -p exact-js-regexp"
+seeded = "cargo test -p exact-js-regexp seeded_"
+interface = "js/vm/src/regexp.rs"
+ceiling = 2835
+grow = []
+
+[[piece]]
+path = "js/builtins/bigint"
+check = "cargo test -p exact-js-bigint"
+seeded = "cargo test -p exact-js-bigint seeded_limb_multiplication_law"
+interface = "js/vm/src/bigint_provider.rs"
+ceiling = 858
+grow = []

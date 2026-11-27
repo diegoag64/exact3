@@ -42,7 +42,9 @@ fn record(fields: &[(&str, Shape)]) -> Shape {
 fn seeded_cursor_retention_and_linear_work() {
     let mut fuel = Vec::new();
     for n in [1000, 8000, 64000] {
-        let mut r=realm("export function sum(it){let kept=[],i=0,sum=0;for(let s=it.next();!s.done;s=it.next()){const row=s.value;if(i%1000===0)kept.push(row);sum+=row.i;i++}return [sum,kept[0].i,kept[kept.length-1].i,i]}");
+        let mut r = realm(
+            "export function sum(it){let kept=[],i=0,sum=0;for(let s=it.next();!s.done;s=it.next()){const row=s.value;if(i%1000===0)kept.push(row);sum+=row.i;i++}return [sum,kept[0].i,kept[kept.length-1].i,i]}",
+        );
         let payload = Value::str(&"station".repeat(32));
         let rows = (0..n)
             .map(|i| Value::record(vec![Value::Number(i as f64), payload.clone()]))
@@ -107,7 +109,9 @@ fn seeded_every_mutation_preserves_aliases() {
 }
 #[test]
 fn seeded_shared_text_unread_fields_and_cold_restore() {
-    let mut r=realm("let saved;export function save(r){saved=r;return r.text} export function again(){return saved.text} export function amount(){return saved.child.price} export function replace(){saved.child.price=9;return saved.child.price}");
+    let mut r = realm(
+        "let saved;export function save(r){saved=r;return r.text} export function again(){return saved.text} export function amount(){return saved.child.price} export function replace(){saved.child.price=9;return saved.child.price}",
+    );
     let source = Value::str("Line one\nLine two — Central 🚉");
     let v = Value::record(vec![source.clone(), Value::record(vec![Value::Number(7.)])]);
     let sh = record(&[
@@ -175,7 +179,9 @@ fn seeded_direct_json_codec_dependencies() {
 
 #[test]
 fn seeded_partial_cursor_checkpoint_and_independent_rows() {
-    let mut r=realm("let it,first;export function save(cursor){it=cursor;first=it.next().value}export function next(){const row=it.next().value;row.x=4;return first!==row && first.x===3 && row.x===4 && it.next().done}");
+    let mut r = realm(
+        "let it,first;export function save(cursor){it=cursor;first=it.next().value}export function next(){const row=it.next().value;row.x=4;return first!==row && first.x===3 && row.x===4 && it.next().done}",
+    );
     let row = Value::record(vec![Value::Number(3.)]);
     let shape = record(&[("x", Shape::Number)]);
     assert_eq!(

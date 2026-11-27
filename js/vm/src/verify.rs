@@ -5,8 +5,13 @@ use std::{
     rc::Rc,
 };
 
-pub(crate) const LINKED: u32 =
-    BuiltinUnit::Core as u32 | BuiltinUnit::TypedArrays as u32 | BuiltinUnit::WeakRef as u32;
+pub(crate) const LINKED: u32 = BuiltinUnit::Core as u32
+    | BuiltinUnit::TypedArrays as u32
+    | BuiltinUnit::WeakRef as u32
+    | BuiltinUnit::RegExp as u32
+    | BuiltinUnit::RegExpProperties as u32
+    | BuiltinUnit::Proxy as u32;
+const SUPPORTED: u32 = LINKED | BuiltinUnit::BigInt as u32;
 #[derive(Clone, Copy)]
 pub(crate) struct Instruction {
     pub op: Op,
@@ -37,6 +42,7 @@ impl Body {
 pub(crate) struct Program {
     pub feedback_sites: usize,
     pub units: u32,
+    pub uses_date: bool,
     pub wire: Vec<u8>,
     pub constants: Vec<Literal>,
     pub shapes: Vec<Vec<u32>>,
@@ -57,7 +63,12 @@ pub fn verify_with_units(bytes: &[u8], linked: u32) -> Checked<VerifiedBytecode>
     require(r.word()? == VERSION, "bytecode version")?;
     require(r.word()? == FUEL_VERSION, "fuel table version")?;
     let units = r.word()?;
-    let missing = units & !(linked & LINKED);
+    require(
+        units & BuiltinUnit::RegExpProperties as u32 == 0
+            || units & BuiltinUnit::RegExp as u32 != 0,
+        "Unicode properties require RegExp",
+    )?;
+    let missing = units & !(linked & SUPPORTED);
     if missing != 0 {
         let names = [
             BuiltinUnit::Core,
@@ -69,6 +80,7 @@ pub fn verify_with_units(bytes: &[u8], linked: u32) -> Checked<VerifiedBytecode>
             BuiltinUnit::WeakRef,
             BuiltinUnit::Normalize,
             BuiltinUnit::StructuredClone,
+            BuiltinUnit::RegExpProperties,
         ];
         let names = names
             .iter()
@@ -129,6 +141,11 @@ pub fn verify_with_units(bytes: &[u8], linked: u32) -> Checked<VerifiedBytecode>
         shapes.push(keys)
     }
     let mut functions = Vec::new();
+    // Any string constant naming `Date` can reach it: a property read, a
+    // destructuring key, or a computed member such as `globalThis['Date']`.
+    let uses_date = constants
+        .iter()
+        .any(|c| matches!(c, Literal::String(name) if name == b"Date"));
     let mut exports = BTreeMap::new();
     let count = r.word()?;
     for fi in 0..count {
@@ -179,6 +196,8 @@ pub fn verify_with_units(bytes: &[u8], linked: u32) -> Checked<VerifiedBytecode>
                 | Op::WeakRefDeref
                 | Op::NewFinalizationRegistry
                 | Op::FinalizationRegister => BuiltinUnit::WeakRef,
+                Op::RegExpGlobal | Op::RegExpLiteral => BuiltinUnit::RegExp,
+                Op::BigIntLiteral => BuiltinUnit::BigInt,
                 _ => BuiltinUnit::Core,
             };
             require(
@@ -335,6 +354,7 @@ pub fn verify_with_units(bytes: &[u8], linked: u32) -> Checked<VerifiedBytecode>
     Ok(VerifiedBytecode(Rc::new(Program {
         feedback_sites,
         units,
+        uses_date,
         wire: bytes.to_vec(),
         constants,
         shapes,

@@ -34,15 +34,8 @@ impl Realm {
         let id = self.object_shape(obj)?;
         if id != shape::DICTIONARY {
             self.feedback.stats.shape_tree_walks += 1;
-            let name = match key {
-                Key::Name(b) => b,
-                Key::Word(v) if self.kind_matches(v, K::String) => self.state.heap.bytes(v)?,
-                _ => return Ok(None),
-            };
             return self
-                .state
-                .shapes
-                .slot(id, name)
+                .shaped_slot(id, key)?
                 .map(|i| Ok((i, self.slot_value(obj, i)?)))
                 .transpose();
         }

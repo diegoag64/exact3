@@ -1,7 +1,12 @@
 use super::*;
 use core_builtin::arg;
+use exact_js_builtins_core::{Group, Operation as Op};
 use heap::type_error;
-pub(super) fn valid_record(w: &[V]) -> bool {
+pub(super) const ASYNC_FROM_SYNC: i32 = 14;
+pub(super) const CAPABILITY_EXECUTOR: usize = 15;
+pub(super) const ANY_REJECT_ELEMENT: usize = 16;
+
+pub(super) fn valid_record(w: &[V], version: u32) -> bool {
     let kind = |i: usize, k| {
         w.get(i)
             .and_then(|v| v.reference())
@@ -10,6 +15,19 @@ pub(super) fn valid_record(w: &[V]) -> bool {
     match w.first().copied().and_then(Realm::index) {
         Some(0 | 1) => w.len() == 3 && kind(1, K::Promise) && kind(2, K::Cell),
         Some(8) => w.len() == 4 && kind(1, K::Promise),
+        Some(9) => w.len() == 3 && kind(1, K::Promise) && kind(2, K::Suspended),
+        Some(10 | 11) => w.len() == 3 && kind(1, K::AsyncGenerator) && kind(2, K::Suspended),
+        Some(12 | 13) => {
+            w.len() == 3
+                && kind(1, K::AsyncGenerator)
+                && (w[2] == V::UNDEFINED || kind(2, K::Suspended))
+        }
+        Some(14) => {
+            version >= 11
+                && w.len() == 3
+                && w[1].as_bool().is_some()
+                && (w[2] == V::UNDEFINED || kind(2, K::IteratorRecord))
+        }
         Some(2) => w.len() == 3,
         Some(3) => w.len() == 2,
         Some(4 | 5 | 6) => {
@@ -20,12 +38,31 @@ pub(super) fn valid_record(w: &[V]) -> bool {
                 && Realm::index(w[4]).is_some()
         }
         Some(7) => w.len() == 3 && w[2].as_bool().is_some(),
+        Some(CAPABILITY_EXECUTOR) => version >= 12 && w.len() == 2 && kind(1, K::Array),
+        Some(ANY_REJECT_ELEMENT) => {
+            version >= 12
+                && w.len() == 6
+                && kind(1, K::Array)
+                && kind(2, K::Slots)
+                && kind(3, K::Cell)
+                && w[5].as_bool().is_some()
+        }
         _ => false,
     }
 }
 impl Realm {
-    pub(super) fn call_resolver(&mut self, cb: V, arg: V, host: &mut dyn Host) -> Run<V> {
+    pub(super) fn call_resolver(&mut self, cb: V, args: &[V], host: &mut dyn Host) -> Run<V> {
+        let arg = arg(args, 0);
         let tag = self.word(cb, K::NativeFn, 0)?;
+        if tag == V::int(CAPABILITY_EXECUTOR as i32) {
+            return self.capture_promise_capability(cb, args);
+        }
+        if tag == V::int(ANY_REJECT_ELEMENT as i32) {
+            return self.reject_any_element(cb, arg, host);
+        }
+        if tag == V::int(crate::snapshot::PROXY_REVOKE) {
+            return self.revoke_proxy(self.word(cb, K::NativeFn, 1)?);
+        }
         if tag != V::int(0) && tag != V::int(1) {
             return Err(type_error());
         }
@@ -47,33 +84,38 @@ impl Realm {
             return self.settle(p, err, true);
         }
         if !reject && v.is_object() && !self.kind_matches(v, K::Promise) {
-            match self.get_value(v, seam::Key::Name(b"then"), host) {
-                Ok(f) if self.is_callable(f) => {
-                    self.root(f)?;
-                    let adopted = self.promise()?;
-                    self.root(adopted)?;
-                    self.settle(p, adopted, false)?;
-                    let job = self.record(K::NativeFn, &[V::int(8), adopted, f, v], None)?;
-                    self.root(job)?;
-                    self.reserve(32)?;
-                    self.jobs.push_back(Job {
-                        callback: job,
-                        arg: V::UNDEFINED,
-                        target: V::UNDEFINED,
-                        reject: false,
-                    });
-                    return Ok(());
-                }
-                Err(Failure::Thrown(s)) => {
-                    let err = self.thrown_value(&s)?;
-                    self.root(err)?;
-                    return self.settle(p, err, true);
-                }
-                Err(e) => return Err(e),
-                _ => {}
-            }
+            return self.thenable_job(p, v, host);
         }
         self.settle(p, v, reject)
+    }
+    /// Resolves `p` with the object `v`: a callable `then` runs in a job
+    /// (NewPromiseResolveThenableJob), otherwise `v` is the value.
+    fn thenable_job(&mut self, p: V, v: V, host: &mut dyn Host) -> Run<()> {
+        match self.get_value(v, seam::Key::Name(b"then"), host) {
+            Ok(f) if self.is_callable(f) => {
+                self.root(f)?;
+                let adopted = self.promise()?;
+                self.root(adopted)?;
+                self.settle(p, adopted, false)?;
+                let job = self.record(K::NativeFn, &[V::int(8), adopted, f, v], None)?;
+                self.root(job)?;
+                self.reserve(32)?;
+                self.jobs.push_back(Job {
+                    callback: job,
+                    arg: V::UNDEFINED,
+                    target: V::UNDEFINED,
+                    reject: false,
+                });
+                Ok(())
+            }
+            Err(Failure::Thrown(s)) => {
+                let err = self.thrown_value(&s)?;
+                self.root(err)?;
+                self.settle(p, err, true)
+            }
+            Err(e) => Err(e),
+            _ => self.settle(p, v, false),
+        }
     }
     fn invoke_executor(&mut self, p: V, f: V, receiver: V, host: &mut dyn Host) -> Run<()> {
         let used = self.record(K::Cell, &[V::bool(false)], None)?;
@@ -82,11 +124,13 @@ impl Realm {
         self.root(resolve)?;
         let reject = self.record(K::NativeFn, &[V::int(1), p, used], None)?;
         self.root(reject)?;
+        self.native_promise_callback_fields(resolve, 1)?;
+        self.native_promise_callback_fields(reject, 1)?;
         if let Err(e) = self.callback(f, receiver, &[resolve, reject], host) {
             if let Failure::Thrown(s) = e {
                 let err = self.thrown_value(&s)?;
                 self.root(err)?;
-                self.call_resolver(reject, err, host)?;
+                self.call_resolver(reject, &[err], host)?;
             } else {
                 return Err(e);
             }
@@ -102,14 +146,30 @@ impl Realm {
         self.invoke_executor(p, executor, V::UNDEFINED, host)?;
         Ok(p)
     }
-    fn resolved(&mut self, v: V, reject: bool, host: &mut dyn Host) -> Run<V> {
+    /// PromiseResolve(%Promise%, v) (ECMA-262 §27.2.4.7.1): a promise whose
+    /// constructor is %Promise% is itself; anything else is resolved into a
+    /// new promise, a thenable through its own `then`.
+    pub(super) fn resolved(&mut self, v: V, reject: bool, host: &mut dyn Host) -> Run<V> {
+        self.root(v)?;
         if !reject && self.kind_matches(v, K::Promise) {
-            return Ok(v);
+            let constructor = self.get_value(v, seam::Key::Name(b"constructor"), host)?;
+            if constructor == self.core_global(b"Promise")? {
+                return Ok(v);
+            }
+            // Another constructor's promise is a thenable: its own `then` runs
+            // in a job (§27.2.2.2).
+            let p = self.promise()?;
+            self.root(p)?;
+            self.thenable_job(p, v, host)?;
+            return Ok(p);
         }
         let p = self.promise()?;
         self.root(p)?;
         self.settle_js(p, v, reject, host)?;
         Ok(p)
+    }
+    pub(super) fn await_resolved(&mut self, value: V, host: &mut dyn Host) -> Run<V> {
+        self.resolved(value, false, host)
     }
     pub(super) fn named(&mut self, obj: V, name: &[u8], v: V) -> Run<()> {
         self.root(v)?;
@@ -119,16 +179,19 @@ impl Realm {
     }
     pub(super) fn promise_builtin(
         &mut self,
-        group: &str,
-        name: &str,
+        group: Group,
+        name: Op,
         p: V,
         args: &[V],
         host: &mut dyn Host,
     ) -> Run<V> {
         let x = arg(args, 0);
-        if group == "Promise" {
-            if matches!(name, "resolve" | "reject") {
-                return self.resolved(x, name == "reject", host);
+        if group == Group::StaticPromise {
+            if name == Op::Any {
+                return self.promise_any(p, x, host);
+            }
+            if matches!(name, Op::Resolve | Op::Reject) {
+                return self.promise_static_result(p, x, name == Op::Reject, host);
             }
             let result = self.promise()?;
             self.root(result)?;
@@ -139,8 +202,8 @@ impl Realm {
                 let count = self.record(K::Cell, &[V::int(0)], None)?;
                 self.root(count)?;
                 let mode = match name {
-                    "all" => 4,
-                    "race" => 5,
+                    Op::All => 4,
+                    Op::Race => 5,
                     _ => 6,
                 };
                 let mut n = 0usize;
@@ -185,9 +248,9 @@ impl Realm {
         let child = self.promise()?;
         self.root(child)?;
         let cb = match name {
-            "finally" => self.record(K::NativeFn, &[V::int(3), x], None)?,
+            Op::Finally => self.record(K::NativeFn, &[V::int(3), x], None)?,
             _ => {
-                let (ok, err) = if name == "catch" {
+                let (ok, err) = if name == Op::Catch {
                     (V::UNDEFINED, x)
                 } else {
                     (x, arg(args, 1))
@@ -208,6 +271,34 @@ impl Realm {
     ) -> Run<(V, bool)> {
         let tag = Self::index(self.word(cb, K::NativeFn, 0)?).ok_or_else(type_error)?;
         match tag {
+            9 => {
+                let promise = self.word(cb, K::NativeFn, 1)?;
+                let frame = self.word(cb, K::NativeFn, 2)?;
+                self.advance_async(
+                    promise,
+                    frame,
+                    if err {
+                        suspension::Resume::Throw
+                    } else {
+                        suspension::Resume::Next
+                    },
+                    v,
+                    host,
+                )?;
+                Ok((V::UNDEFINED, false))
+            }
+            10..=13 => self
+                .async_generator_job(tag, cb, v, err, host)
+                .map(|()| (V::UNDEFINED, false)),
+            14 => {
+                let iterator = self.word(cb, K::NativeFn, 2)?;
+                if err {
+                    self.close_after_rejection(iterator, host)?;
+                    return Ok((v, true));
+                }
+                let done = self.word(cb, K::NativeFn, 1)? == V::bool(true);
+                Ok((self.iterator_result(v, done)?, false))
+            }
             8 => {
                 let p = self.word(cb, K::NativeFn, 1)?;
                 let f = self.word(cb, K::NativeFn, 2)?;

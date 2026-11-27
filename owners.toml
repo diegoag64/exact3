@@ -423,3 +423,11 @@ owner = "kernel"
 [[owner]]
 path = "engine/core-engine"
 owner = "engine"
+
+[[owner]]
+path = "js/builtins/regexp"
+owner = "runner"
+
+[[owner]]
+path = "js/builtins/bigint"
+owner = "runner"

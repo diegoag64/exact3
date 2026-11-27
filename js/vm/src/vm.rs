@@ -1,6 +1,9 @@
 use super::*;
+use exact_js_builtins_core::Group;
+use exact_js_builtins_core::Operation as Builtin;
 use exact_js_vm_api::bytecode::Op;
 use heap::type_error;
+use suspension::{Delivery, Segment};
 use verify::Literal;
 pub(crate) enum Control {
     Next,
@@ -8,60 +11,6 @@ pub(crate) enum Control {
     Throw(V),
 }
 impl Realm {
-    pub(super) fn thrown_value(&mut self, message: &str) -> Run<V> {
-        if let Some(v) = self.thrown.take() {
-            return Ok(v);
-        }
-        let name = message.split(':').next().unwrap_or(message);
-        if matches!(name, "TypeError" | "RangeError" | "SyntaxError") {
-            if let Some(global) = self
-                .state
-                .globals
-                .get(2)
-                .copied()
-                .filter(|v| self.kind_matches(*v, K::Object))
-            {
-                if let Some((_, cls)) = self.property(global, seam::Key::Name(name.as_bytes()))? {
-                    let proto = self.word(cls, K::Class, 2)?;
-                    let obj = self.instance(proto)?;
-                    self.root(obj)?;
-                    let msg = self.text(
-                        message
-                            .split_once(':')
-                            .map_or("", |(_, s)| s.trim())
-                            .as_bytes(),
-                    )?;
-                    self.named(obj, b"message", msg)?;
-                    let stack = self.stack_text(message.as_bytes())?;
-                    self.named(obj, b"stack", stack)?;
-                    return Ok(obj);
-                }
-            }
-        }
-        if matches!(name, "TypeError" | "RangeError" | "SyntaxError")
-            && self
-                .state
-                .globals
-                .get(2)
-                .is_some_and(|v| self.kind_matches(*v, K::Object))
-        {
-            let obj = self.empty_object()?;
-            self.root(obj)?;
-            let label = self.text(name.as_bytes())?;
-            self.named(obj, b"name", label)?;
-            let msg = self.text(
-                message
-                    .split_once(':')
-                    .map_or("", |(_, s)| s.trim())
-                    .as_bytes(),
-            )?;
-            self.named(obj, b"message", msg)?;
-            let stack = self.stack_text(message.as_bytes())?;
-            self.named(obj, b"stack", stack)?;
-            return Ok(obj);
-        }
-        self.text(message.as_bytes())
-    }
     pub(super) fn stack_text(&mut self, header: &[u8]) -> Run<V> {
         let mut bytes = header.to_vec();
         for f in self.frames.iter().rev().take(32) {
@@ -83,15 +32,19 @@ impl Realm {
             .map(|p| p.0.clone())
             .ok_or_else(|| Refusal::new("NoModule", "load verified bytecode").into())
     }
-    pub(super) fn frame(&mut self, func: u32, closure: V, args: &[V], dest: u32) -> Run<()> {
+    pub(super) fn check_frame_limit(&self) -> Run<()> {
         if self.frames.len() >= 10_000 {
             return Err(Failure::Thrown("RangeError: call stack depth".into()));
         }
+        Ok(())
+    }
+    pub(super) fn frame(&mut self, func: u32, closure: V, args: &[V], dest: u32) -> Run<()> {
+        self.check_frame_limit()?;
         let count = self.program()?.functions[func as usize].registers as usize;
         let keep = self.program()?.functions[func as usize].preserve_args;
         let saved = if keep { args.len() } else { 0 };
         self.spend((count / 4096) as u64)?;
-        self.reserve((count + saved) * 8 + 48)?;
+        self.ensure_roots(args, Some(closure), |_| (count + saved) * 8 + 48)?;
         let base = self.regs.len();
         self.regs.resize(base + count, V::UNDEFINED);
         let n = args.len().min(count);
@@ -106,6 +59,7 @@ impl Realm {
             argc: args.len(),
             pc: 0,
             dest,
+            iterator_result: false,
         });
         Ok(())
     }
@@ -115,99 +69,308 @@ impl Realm {
             .as_number()
             .ok_or_else(type_error)? as u32)
     }
-    fn pop(&mut self) -> Frame {
+    pub(super) fn pop(&mut self) -> Frame {
+        self.take_derived_fields();
+        if self
+            .constructors
+            .last()
+            .is_some_and(|entry| entry.depth == self.frames.len())
+        {
+            self.constructors.pop();
+        }
+        if self
+            .resumptions
+            .last()
+            .is_some_and(|(depth, _)| *depth == self.frames.len())
+        {
+            self.resumptions.pop();
+        }
         let frame = self.frames.pop().unwrap();
         self.regs.truncate(frame.base);
         frame
     }
     pub(crate) fn run(&mut self, func: u32, closure: V, args: &[V], host: &mut dyn Host) -> Run<V> {
-        let p = self.program()?;
         let boundary = self.frames.len();
         self.frame(func, closure, args, 0)?;
+        self.run_current(boundary, host)
+    }
+    #[cfg(debug_assertions)]
+    pub fn peak_native_dispatch_depth(&self) -> u32 {
+        self.peak_dispatch_depth
+    }
+
+    pub(super) fn run_current(&mut self, boundary: usize, host: &mut dyn Host) -> Run<V> {
+        #[cfg(debug_assertions)]
+        {
+            self.dispatch_depth += 1;
+            self.peak_dispatch_depth = self.peak_dispatch_depth.max(self.dispatch_depth);
+        }
+        let result = self.dispatch(boundary, host);
+        #[cfg(debug_assertions)]
+        {
+            self.dispatch_depth -= 1;
+        }
+        result
+    }
+
+    fn dispatch(&mut self, boundary: usize, host: &mut dyn Host) -> Run<V> {
+        let p = self.program()?;
         loop {
-            if self.remaining == 0 {
-                return Err(Failure::Limit(LimitKind::Fuel));
-            }
             let f = self.frames.last().unwrap();
-            let body = &p.functions[f.func as usize];
-            let start = f.pc as usize;
-            let first = body.code[start];
-            if let Some(index) = first.reduction_index() {
-                if self.reduce_bytes(&body.reductions[index], f.base).is_some() {
-                    continue;
+            let (func, base) = (f.func, f.base);
+            let body = &p.functions[func as usize];
+            let mut pc = f.pc;
+            let inst = loop {
+                if self.remaining == 0 {
+                    self.frames.last_mut().unwrap().pc = pc;
+                    return Err(Failure::Limit(LimitKind::Fuel));
                 }
-            }
-            let span = first.span().min(self.remaining) as usize;
-            let f = self.frames.last_mut().unwrap();
-            let regs = &mut self.regs[f.base..];
-            let mut cold = None;
-            let mut used = span;
-            for (offset, &word) in body.code[start..start + span].iter().enumerate() {
-                f.pc += 1;
-                if !word.step(regs, &self.state.globals, &p.constants, &mut f.pc) {
+                let start = pc as usize;
+                let first = body.code[start];
+                if let Some(index) = first.reduction_index() {
+                    if self.reduce_bytes(&body.reductions[index], base).is_some() {
+                        continue;
+                    }
+                }
+                let span = first.span().min(self.remaining) as usize;
+                let mut cold = None;
+                let mut used = span;
+                let mut extra = 0;
+                let mut end = span;
+                let mut inline = ic::InlineReads::new(&self.state, &mut self.feedback, func);
+                let regs = &mut self.regs[base..];
+                for (offset, &word) in body.code[start..start + span].iter().enumerate() {
+                    if offset == end {
+                        used = end;
+                        break;
+                    }
+                    pc += 1;
+                    if word.step(regs, &self.state.globals, &p.constants, &mut pc) {
+                        continue;
+                    }
+                    if let Some((dest, value, fuel)) = inline.execute(word, regs) {
+                        if fuel > self.remaining - (offset as u64 + 1) - extra {
+                            self.frames.last_mut().unwrap().pc = pc;
+                            self.spend(self.remaining)?;
+                            return Err(Failure::Limit(LimitKind::Fuel));
+                        }
+                        extra += fuel;
+                        end = (span as u64).min(self.remaining - extra) as usize;
+                        regs[dest] = value;
+                        continue;
+                    }
                     cold = Some(word);
                     used = offset + 1;
                     break;
                 }
-            }
-            // Pure words can run against reserved fuel. Debit only the prefix
-            // used, and include the next instruction before it can call out.
-            #[cfg(test)]
-            {
-                self.block_debits += 1;
-            }
-            self.spend(used as u64)?;
-            let Some(word) = cold else { continue };
-            let inst = body.unpack(word);
+                // The span reserves its instruction fuel before dispatch. The
+                // metered reads also reserve their surcharge before storing the answer.
+                #[cfg(test)]
+                {
+                    self.block_debits += 1;
+                }
+                self.spend(used as u64 + extra)?;
+                let Some(word) = cold else { continue };
+                self.frames.last_mut().unwrap().pc = pc;
+                break body.unpack(word);
+            };
             let scratch = self.roots.len();
             let step = self.execute(inst, host);
             self.roots.truncate(scratch);
             let thrown = match step {
                 Ok(Control::Next) => continue,
-                Ok(Control::Return(value)) => {
+                Ok(Control::Return(value)) if !self.special_return() => {
+                    let value = self.constructor_result(value);
                     let frame = self.pop();
-                    if self.frames.len() > boundary {
-                        let caller = self.frames.last().unwrap();
-                        self.regs[caller.base + frame.dest as usize] = value;
-                        continue;
+                    if self.frames.len() == boundary {
+                        return Ok(value);
                     }
-                    return Ok(value);
+                    self.store_call(frame.dest, Some(value))?;
+                    continue;
+                }
+                Ok(Control::Return(value)) => {
+                    let segment = match self.pause.take() {
+                        Some((frame, kind)) => Segment::Paused { frame, value, kind },
+                        None => Segment::Returned(value),
+                    };
+                    match self.return_segment(segment, host) {
+                        Ok((dest, value)) => {
+                            if self.frames.len() == boundary {
+                                if let Some(value) = value {
+                                    return Ok(value);
+                                }
+                            }
+                            self.store_call(dest, value)?;
+                            continue;
+                        }
+                        Err(Failure::Thrown(message)) if self.frames.len() > boundary => {
+                            self.thrown_value(&message)?
+                        }
+                        Err(failure) => return Err(failure),
+                    }
                 }
                 Ok(Control::Throw(value)) => value,
                 Err(Failure::Thrown(message)) => self.thrown_value(&message)?,
                 Err(failure) => return Err(failure),
             };
-            loop {
-                let f = self.frames.last_mut().unwrap();
-                let pc = f.pc - 1;
-                debit(
-                    &mut self.remaining,
-                    &mut self.state.fuel,
-                    1 + p.functions[f.func as usize].handlers.len() as u64,
-                )?;
-                if let Some(h) = p.functions[f.func as usize]
-                    .handlers
-                    .iter()
-                    .filter(|h| h.start <= pc && pc < h.end)
-                    .min_by_key(|h| h.end - h.start)
-                {
-                    f.pc = h.handler_pc;
-                    self.regs[f.base + h.catch_reg as usize] = thrown;
-                    break;
-                }
-                let message = if self.frames.len() == boundary + 1 {
-                    Some(self.describe(thrown))
-                } else {
-                    None
-                };
-                self.pop();
-                if let Some(message) = message {
-                    if boundary != 0 || self.callback_depth > 0 {
-                        self.thrown = Some(thrown)
-                    }
-                    return Err(Failure::Thrown(message));
-                }
+            if let Some(value) = self.unwind_throw(&p, boundary, thrown, host)? {
+                return Ok(value);
             }
+        }
+    }
+    fn special_return(&self) -> bool {
+        let depth = self.frames.len();
+        self.pause.is_some()
+            || self.deliveries.last().is_some_and(|(at, _)| *at == depth)
+            || self
+                .derived_fields
+                .last()
+                .is_some_and(|entry| entry.depth == depth)
+            || self.frames.last().unwrap().iterator_result
+    }
+
+    fn constructor_result(&self, value: V) -> V {
+        match self.constructors.last() {
+            Some(entry) if self.frames.len() == entry.depth && !value.is_object() => entry.receiver,
+            _ => value,
+        }
+    }
+
+    #[cold]
+    fn return_segment(&mut self, segment: Segment, host: &mut dyn Host) -> Run<(u32, Option<V>)> {
+        let delivery = self.take_delivery();
+        let fields = self.take_derived_fields();
+        let scratch = self.roots.len();
+        let value = match segment {
+            Segment::Returned(value) | Segment::Paused { value, .. } => value,
+        };
+        let frame = if let Segment::Paused { frame, .. } = segment {
+            frame
+        } else {
+            V::UNDEFINED
+        };
+        let [a, b, c, d] = delivery.as_ref().map_or([V::UNDEFINED; 4], Delivery::roots);
+        let classes = fields.as_ref().map_or(V::UNDEFINED, |entry| entry.classes);
+        let live = [a, b, c, d, value, frame, classes];
+        self.ensure_roots(&live, None, |_| live.len() * 8)?;
+        self.roots.extend(live);
+        let value = self.constructor_result(value);
+        let frame = self.pop();
+        let result = match delivery {
+            Some(Delivery::Generator(generator)) => {
+                self.generator_segment(generator, segment).map(Some)
+            }
+            Some(Delivery::Async(promise)) => self.async_segment(promise, segment, host).map(Some),
+            Some(Delivery::AsyncGenerator { generator, answer }) => self
+                .async_generator_segment(generator, segment, host)
+                .map(|()| Some(answer)),
+            Some(Delivery::Keep(value)) => Ok(Some(value)),
+            Some(Delivery::Constructor {
+                ctor,
+                target,
+                receiver,
+                arguments,
+            }) => {
+                let result = (|| {
+                    let args = self.materialize(arguments)?;
+                    self.constructor_frame(ctor, target, receiver, &args, frame.dest)?;
+                    self.frames.last_mut().unwrap().iterator_result = frame.iterator_result;
+                    Ok(None)
+                })();
+                result
+            }
+            None => {
+                if let Segment::Paused { frame, kind, .. } = segment {
+                    self.pause = Some((frame, kind));
+                }
+                Ok(Some(value))
+            }
+        };
+        let result =
+            result.and_then(|value| self.continue_derived_fields(fields, value, frame.dest));
+        if matches!(result, Ok(None)) {
+            self.frames.last_mut().unwrap().iterator_result = frame.iterator_result;
+        }
+        self.roots.truncate(scratch);
+        let value = result?;
+        let value = if frame.iterator_result {
+            value.map(iter::iterator_object).transpose()?
+        } else {
+            value
+        };
+        Ok((frame.dest, value))
+    }
+
+    #[cold]
+    fn unwind_throw(
+        &mut self,
+        program: &verify::Program,
+        boundary: usize,
+        thrown: V,
+        host: &mut dyn Host,
+    ) -> Run<Option<V>> {
+        loop {
+            let frame = self.frames.last_mut().unwrap();
+            let pc = frame.pc.checked_sub(1);
+            let handlers = &program.functions[frame.func as usize].handlers;
+            self.spend(1 + handlers.len() as u64)?;
+            if let Some(handler) = handlers
+                .iter()
+                .filter(|h| pc.is_some_and(|pc| h.start <= pc && pc < h.end))
+                .min_by_key(|h| h.end - h.start)
+            {
+                let frame = self.frames.last_mut().unwrap();
+                frame.pc = handler.handler_pc;
+                self.regs[frame.base + handler.catch_reg as usize] = thrown;
+                return Ok(None);
+            }
+            match self.take_delivery() {
+                Some(Delivery::Generator(generator)) => self.complete_generator(generator)?,
+                Some(Delivery::Async(promise)) => {
+                    let scratch = self.roots.len();
+                    self.ensure_roots(&[promise, thrown], None, |_| 16)?;
+                    self.roots.extend([promise, thrown]);
+                    let dest = self.pop().dest;
+                    let result = self.settle_js(promise, thrown, true, host);
+                    self.roots.truncate(scratch);
+                    result?;
+                    if self.frames.len() == boundary {
+                        return Ok(Some(promise));
+                    }
+                    self.store_call(dest, Some(promise))?;
+                    return Ok(None);
+                }
+                Some(Delivery::AsyncGenerator { generator, answer }) => {
+                    let scratch = self.roots.len();
+                    let live = [generator, answer, thrown];
+                    self.ensure_roots(&live, None, |_| 24)?;
+                    self.roots.extend(live);
+                    let frame = self.pop();
+                    let result =
+                        self.reject_async_generator(generator, answer, frame.dest, thrown, host);
+                    self.roots.truncate(scratch);
+                    let result = result?;
+                    if let Some(value) = result {
+                        if self.frames.len() == boundary {
+                            return Ok(Some(value));
+                        }
+                        self.store_call(frame.dest, Some(value))?;
+                    } else {
+                        self.frames.last_mut().unwrap().iterator_result = frame.iterator_result;
+                    }
+                    return Ok(None);
+                }
+                Some(Delivery::Keep(_) | Delivery::Constructor { .. }) | None => {}
+            }
+            if self.frames.len() == boundary + 1 {
+                let message = self.describe_thrown(thrown)?;
+                self.pop();
+                if boundary != 0 || self.callback_depth > 0 {
+                    self.thrown = Some(thrown)
+                }
+                return Err(Failure::Thrown(message));
+            }
+            self.pop();
         }
     }
     pub(crate) fn describe(&self, v: V) -> String {
@@ -230,6 +393,8 @@ impl Realm {
             n != 0. && !n.is_nan()
         } else if self.kind_matches(v, K::String) {
             !self.state.heap.bytes(v).unwrap().is_empty()
+        } else if v.handle_id(K::BigInt).is_some() {
+            self.bigint_nonzero(v)
         } else {
             v != V::NULL && v != V::UNDEFINED && v != V::bool(false)
         }
@@ -247,14 +412,22 @@ impl Realm {
         let s = self.describe(v);
         exact_js_builtins_core::string_number(&s)
     }
-    pub(super) fn equal(&self, x: V, y: V) -> bool {
+    pub(super) fn equal(&mut self, x: V, y: V) -> Run<bool> {
         if let (Some(a), Some(b)) = (x.as_number(), y.as_number()) {
-            a == b
-        } else if self.kind_matches(x, K::String) && self.kind_matches(y, K::String) {
-            self.state.heap.bytes(x).unwrap() == self.state.heap.bytes(y).unwrap()
-        } else {
-            x == y
+            return Ok(a == b);
         }
+        if x == y {
+            return Ok(true);
+        }
+        if self.kind_matches(x, K::String) && self.kind_matches(y, K::String) {
+            let a = self.state.heap.bytes(x)?;
+            let b = self.state.heap.bytes(y)?;
+            return meter!(self).equal_bytes(a, b);
+        }
+        if x.handle_id(K::BigInt).is_some() && y.handle_id(K::BigInt).is_some() {
+            return self.bigint_equal(x, y);
+        }
+        Ok(false)
     }
     #[inline(never)]
     fn execute(&mut self, inst: verify::Instruction, host: &mut dyn Host) -> Run<Control> {
@@ -289,7 +462,13 @@ impl Realm {
             CheckFuel | PushTry | PopTry => return Ok(Control::Next),
             LoadGlobal => self.state.globals[b as usize],
             StoreGlobal => {
-                self.state.globals[a as usize] = reg(b);
+                let global = reg(b);
+                // The module initializer publishes its global object before
+                // executing the module body.
+                self.state.globals[a as usize] = global;
+                if a == 4 && self.program()?.exports.get("__init__") == Some(&f.func) {
+                    self.install_selected_globals(self.state.globals[2])?;
+                }
                 return Ok(Control::Next);
             }
             NewCell => self.record(K::Cell, &[reg(b)], None)?,
@@ -310,10 +489,18 @@ impl Realm {
             Call | CallMethod | CallConstructor => {
                 let mut target = reg(b);
                 let (start, len) = if op == Call { (c, d) } else { (d, e) };
+                if self.kind_matches(target, K::BoundFn) || target.handle_id(K::Proxy).is_some() {
+                    let receiver = (op != Call).then(|| reg(c)).unwrap_or(V::UNDEFINED);
+                    let args =
+                        self.regs[base + start as usize..base + (start + len) as usize].to_vec();
+                    let outcome =
+                        self.dispatch_call(target, receiver, args, op == CallConstructor, a, host)?;
+                    return self.store_call(a, outcome);
+                }
                 let mut allocated = None;
                 if self.kind_matches(target, K::Class) {
                     let ctor = self.word(target, K::Class, 0)?;
-                    if !matches!(ctor.native(), Some(("errors", _))) {
+                    if !matches!(ctor.core_operation(), Some((Group::Errors, _))) {
                         return Err(type_error());
                     }
                     let obj = self.instance(self.word(target, K::Class, 2)?)?;
@@ -322,15 +509,16 @@ impl Realm {
                     target = ctor;
                 }
                 if self.kind_matches(target, K::NativeFn) {
-                    let arg = if len > 0 {
-                        self.regs[base + start as usize]
-                    } else {
-                        V::UNDEFINED
-                    };
-                    self.regs[base + a as usize] = self.call_resolver(target, arg, host)?;
+                    let mut args = [V::UNDEFINED; 2];
+                    let count = (len as usize).min(args.len());
+                    let start = base + start as usize;
+                    args[..count].copy_from_slice(&self.regs[start..start + count]);
+                    self.regs[base + a as usize] =
+                        self.call_resolver(target, &args[..count], host)?;
                     return Ok(Control::Next);
                 }
-                if let Some(id) = target.typed_id() {
+                let identity = self.builtin_identity(target)?.unwrap_or(target);
+                if let Some(id) = identity.typed_id() {
                     if (op == CallConstructor) != self.typed()?.is_constructor(id) {
                         return Err(type_error());
                     }
@@ -343,25 +531,11 @@ impl Realm {
                     });
                     let args =
                         self.regs[base + start as usize..base + (start + len) as usize].to_vec();
-                    self.regs[base + a as usize] = self.typed()?.call(self, id, receiver, &args)?;
+                    self.regs[base + a as usize] =
+                        self.typed()?.call(self, id, receiver, &args, host)?;
                     return Ok(Control::Next);
                 }
-                if let Some(method) = target.native() {
-                    let requires_new = matches!(
-                        method,
-                        ("global", "Map" | "Set" | "WeakMap" | "WeakSet" | "Promise")
-                    );
-                    if requires_new && op != CallConstructor
-                        || op == CallConstructor
-                            && !requires_new
-                            && !matches!(
-                                method,
-                                ("global", "Object" | "Array" | "String" | "Number")
-                                    | ("errors", _)
-                            )
-                    {
-                        return Err(type_error());
-                    }
+                if let Some(method) = identity.core_operation() {
                     let receiver = allocated.unwrap_or_else(|| {
                         if op != Call {
                             self.regs[base + c as usize]
@@ -371,9 +545,48 @@ impl Realm {
                     });
                     let args =
                         self.regs[base + start as usize..base + (start + len) as usize].to_vec();
-                    let val = self.core_call(method, receiver, &args, host)?;
-                    self.regs[base + a as usize] = val;
-                    return Ok(Control::Next);
+                    if method.0 == Group::Global {
+                        match method.1 {
+                            Builtin::GeneratorStart => {
+                                return Ok(Control::Return(self.generator_start(false, host)?));
+                            }
+                            Builtin::AsyncGeneratorStart => {
+                                return Ok(Control::Return(self.generator_start(true, host)?));
+                            }
+                            Builtin::AsyncStart => {
+                                self.async_start()?;
+                                return Ok(Control::Next);
+                            }
+                            Builtin::Yield | Builtin::Await => {
+                                self.resumption()?;
+                                let mut value = core_builtin::arg(&args, 0);
+                                let pause = if method.1 == Builtin::Await {
+                                    value = self.await_resolved(value, host)?;
+                                    self.root(value)?;
+                                    suspension::Pause::Await
+                                } else {
+                                    suspension::Pause::Yield(
+                                        core_builtin::arg(&args, 1) == V::bool(true),
+                                    )
+                                };
+                                let frame = self.suspend(V::number(a.into()))?;
+                                self.pause = Some((frame, pause));
+                                return Ok(Control::Return(value));
+                            }
+                            _ => {}
+                        }
+                    }
+                    let construct = op == CallConstructor;
+                    let outcome = if matches!(
+                        method,
+                        (Group::Function, Builtin::Call | Builtin::Apply)
+                            | (Group::Global, Builtin::CallArray)
+                    ) {
+                        self.dispatch_call(identity, receiver, args, construct, a, host)?
+                    } else {
+                        self.dispatch_builtin(method, receiver, args, construct, a, host)?
+                    };
+                    return self.store_call(a, outcome);
                 }
                 let func = self.function(target)?;
                 let mut args = Vec::new();
@@ -411,7 +624,7 @@ impl Realm {
                 }
             }
             Not => V::bool(!self.builtin_truthy(reg(b))),
-            ToNumber => V::number(self.numeric(reg(b))),
+            ToNumber => V::number(self.to_number(reg(b), host)?),
             LoadClosure => closure,
             RestArgs => {
                 let saved = base + self.program()?.functions[f.func as usize].registers as usize;
@@ -433,7 +646,14 @@ impl Realm {
                 self.frame(func, target, &args, a)?;
                 return Ok(Control::Next);
             }
-            Neg => V::number(-self.numeric(reg(b))),
+            Neg => {
+                let value = self.to_primitive(reg(b), conversions::Hint::Number, host)?;
+                if value.handle_id(K::BigInt).is_some() {
+                    self.bigint_negate(value)?
+                } else {
+                    V::number(-self.to_number(value, host)?)
+                }
+            }
             TypeOf => {
                 let v = reg(b);
                 let name = if v.native().is_some() || v.typed_id().is_some() {
@@ -447,67 +667,26 @@ impl Realm {
                 } else {
                     match v.reference() {
                         Some((K::String, _)) => "string",
-                        Some((K::Closure | K::Class | K::NativeFn, _)) => "function",
+                        Some((K::BigInt, _)) => "bigint",
+                        Some((K::Proxy, _)) if self.proxy_flags(v) & 1 != 0 => "function",
+                        Some((
+                            K::Closure | K::Class | K::NativeFn | K::BuiltinFn | K::BoundFn,
+                            _,
+                        )) => "function",
                         Some((K::Symbol, _)) => "symbol",
                         _ => "object",
                     }
                 };
                 self.text(name.as_bytes())?
             }
-            Eq | StrictEq => {
-                let (x, y) = (reg(b), reg(c));
-                let nullish = |v| v == V::NULL || v == V::UNDEFINED;
-                let same = self.equal(x, y);
-                let eq = if same || op == StrictEq {
-                    same
-                } else if nullish(x) || nullish(y) {
-                    nullish(x) && nullish(y)
-                } else if self.kind_matches(x, K::String) && self.kind_matches(y, K::String) {
-                    false
-                } else {
-                    self.numeric(x) == self.numeric(y)
-                };
-                V::bool(eq)
+            StrictEq => V::bool(self.equal(reg(b), reg(c))?),
+            Eq => V::bool(self.abstract_equal(reg(b), reg(c), host)?),
+            Add => self.add_values(reg(b), reg(c), host)?,
+            Lt | Le | Gt | Ge => self.compare_values(op, reg(b), reg(c), host)?,
+            Sub | Mul | Div | Mod | BitAnd | BitOr | BitXor | Shl | Shr | UShr => {
+                self.numeric_binary(op, reg(b), reg(c), host)?
             }
-            Add if self.kind_matches(reg(b), K::String) || self.kind_matches(reg(c), K::String) => {
-                let x = reg(b);
-                let y = reg(c);
-                self.concat(x, y)?
-            }
-            Lt | Le | Gt | Ge
-                if self.kind_matches(reg(b), K::String) && self.kind_matches(reg(c), K::String) =>
-            {
-                let (x, y) = (reg(b), reg(c));
-                let cost = self.str_parts(x)?.1.len.min(self.str_parts(y)?.1.len);
-                self.spend(cost as u64)?;
-                let (xs, xi) = self.str_parts(x)?;
-                let (ys, yi) = self.str_parts(y)?;
-                let order = xi.units(xs, 0).cmp(yi.units(ys, 0));
-                V::bool(match op {
-                    Lt => order.is_lt(),
-                    Le => order.is_le(),
-                    Gt => order.is_gt(),
-                    _ => order.is_ge(),
-                })
-            }
-            Add | Sub | Mul | Div | Mod | Lt | Le | Gt | Ge => {
-                let (x, y) = (self.numeric(reg(b)), self.numeric(reg(c)));
-                dispatch::number_binary(op, x, y)
-            }
-            BitAnd | BitOr | BitXor | Shl | Shr | UShr => {
-                let to_int = |v| (self.numeric(v).trunc() % 4294967296.) as i64 as i32;
-                let (i, j) = (to_int(reg(b)), to_int(reg(c)));
-                match op {
-                    BitAnd => V::int(i & j),
-                    BitOr => V::int(i | j),
-                    BitXor => V::int(i ^ j),
-                    Shl => V::int(i << (j & 31)),
-                    Shr => V::int(i >> (j & 31)),
-                    UShr => V::number(((i as u32) >> (j & 31)) as f64),
-                    _ => unreachable!(),
-                }
-            }
-            _ => return self.data_instruction(inst, base),
+            _ => return self.data_instruction(inst, base, host),
         };
         self.regs[base + a as usize] = value;
         Ok(Control::Next)

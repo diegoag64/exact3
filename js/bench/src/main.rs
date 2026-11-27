@@ -164,7 +164,7 @@ fn launch_refusal() {
 fn j8() {
     let (a, p) = program(&launch_module());
     let bytes = a.encode();
-    assert_eq!(bytes.len(), 74_477, "pinned launch workload");
+    assert_eq!(bytes.len(), 74_408, "pinned launch workload");
     let snapshot = Realm::build_launch_snapshot(p, limits()).unwrap();
     let run = |r: &mut Realm| {
         assert_eq!(

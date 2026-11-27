@@ -23,7 +23,18 @@ fn id(n: &BindingIdentifier) -> usize {
 struct Lower<'s> {
     owner: usize,
     receiver: Option<usize>,
+    arguments: Option<usize>,
+    used_arguments: std::collections::BTreeSet<usize>,
+    source: &'s str,
     superclass: Option<usize>,
+    super_home: Option<usize>,
+    derived_class: Option<usize>,
+    new_target: Option<usize>,
+    asynchronous: bool,
+    used_new_target: std::collections::BTreeSet<usize>,
+    checked_receivers: std::collections::BTreeSet<usize>,
+    private_names: Vec<std::collections::BTreeMap<String, usize>>,
+    class_bindings: Vec<(usize, usize)>,
     scopes: &'s Scoping,
     symbols: Vec<h::Symbol>,
     exports: Vec<(String, usize)>,
@@ -56,7 +67,18 @@ pub(super) fn module(p: &Program, s: &Semantic, analysis: Analysis) -> R<h::Modu
     let mut l = Lower {
         owner: scopes.root_scope_id().index(),
         receiver: None,
+        arguments: None,
+        used_arguments: Default::default(),
+        source: p.source_text,
         superclass: None,
+        super_home: None,
+        derived_class: None,
+        new_target: None,
+        asynchronous: false,
+        used_new_target: Default::default(),
+        checked_receivers: Default::default(),
+        private_names: Vec::new(),
+        class_bindings: Vec::new(),
         scopes,
         symbols,
         exports: vec![],
@@ -79,24 +101,53 @@ impl Lower<'_> {
             p,
             match p {
                 BindingPattern::BindingIdentifier(i) => Id(id(i)),
-                BindingPattern::ObjectPattern(o) if o.rest.is_none() => Object(
+                BindingPattern::ObjectPattern(o) => Object(
                     o.properties
                         .iter()
-                        .map(|k| Ok((self.name(&k.key, k.computed)?, self.pattern(&k.value)?)))
+                        .map(|k| Ok((self.class_key(&k.key, k.computed)?, self.pattern(&k.value)?)))
                         .collect::<R<_>>()?,
+                    o.rest
+                        .as_ref()
+                        .map(|rest| self.pattern(&rest.argument).map(Box::new))
+                        .transpose()?,
                 ),
-                BindingPattern::ArrayPattern(a) if a.rest.is_none() => Array(
+                BindingPattern::ArrayPattern(a) => Array(
                     a.elements
                         .iter()
                         .map(|p| p.as_ref().map(|p| self.pattern(p)).transpose())
                         .collect::<R<_>>()?,
+                    a.rest
+                        .as_ref()
+                        .map(|rest| self.pattern(&rest.argument).map(Box::new))
+                        .transpose()?,
                 ),
                 BindingPattern::AssignmentPattern(a) => {
-                    Default(Box::new(self.pattern(&a.left)?), self.expr(&a.right)?)
+                    let pattern = self.pattern(&a.left)?;
+                    self.default_pattern(pattern, &a.right)?
                 }
-                _ => return unsupported(p, "rest destructuring"),
             },
         ))
+    }
+    fn infer_initializer_name(&self, pattern: &h::Pattern, value: &mut h::Expr) {
+        let name = match &pattern.kind {
+            h::PatternKind::Id(id) => &self.symbols[*id].name,
+            h::PatternKind::Reference(reference) => match &reference.kind {
+                h::ExprKind::Local(id) => &self.symbols[*id].name,
+                h::ExprKind::Global(name) => name,
+                _ => return,
+            },
+            _ => return,
+        };
+        name_anonymous(value, name);
+    }
+    fn default_pattern(
+        &mut self,
+        pattern: h::Pattern,
+        initializer: &Expression,
+    ) -> R<h::PatternKind> {
+        let mut value = self.expr(initializer)?;
+        self.infer_initializer_name(&pattern, &mut value);
+        Ok(h::PatternKind::Default(Box::new(pattern), value))
     }
     fn name(&self, k: &PropertyKey, computed: bool) -> R<String> {
         if !computed
@@ -127,10 +178,12 @@ impl Lower<'_> {
             v.declarations
                 .iter()
                 .map(|d| {
-                    Ok((
-                        self.pattern(&d.id)?,
-                        d.init.as_ref().map(|x| self.expr(x)).transpose()?,
-                    ))
+                    let pattern = self.pattern(&d.id)?;
+                    let mut init = d.init.as_ref().map(|x| self.expr(x)).transpose()?;
+                    if let Some(init) = &mut init {
+                        self.infer_initializer_name(&pattern, init);
+                    }
+                    Ok((pattern, init))
                 })
                 .collect::<R<_>>()?,
             v.kind == VariableDeclarationKind::Var,
@@ -143,6 +196,8 @@ impl Lower<'_> {
                 StmtKind::Function(id(f.id.as_ref().unwrap()), self.function(f)?)
             }
             Declaration::VariableDeclaration(v) => self.vars(v)?,
+            // `declare class` states a type and makes no value.
+            Declaration::ClassDeclaration(c) if c.declare => StmtKind::Empty,
             Declaration::ClassDeclaration(c) => StmtKind::Decl(
                 vec![(
                     at(c.as_ref(), PatternKind::Id(id(c.id.as_ref().unwrap()))),
@@ -195,6 +250,9 @@ impl Lower<'_> {
                         (None, self.expr(x)?, false)
                     }
                 };
+                // §16.2.3.7: an anonymous default export is named "default".
+                let mut expr = expr;
+                name_anonymous(&mut expr, "default");
                 let i = binding.unwrap_or_else(|| {
                     let i = self.symbols.len();
                     self.symbols.push(h::Symbol {
@@ -287,25 +345,46 @@ impl Lower<'_> {
                 body: Box::new(self.stmt(&f.body)?),
                 post: false,
             },
-            A::ForOfStatement(f) if !f.r#await => {
+            A::ForInStatement(f) => {
+                let target = match &f.left {
+                    ForStatementLeft::VariableDeclaration(v) => h::ForInTarget::Binding(
+                        self.pattern(&v.declarations[0].id)?,
+                        v.kind != VariableDeclarationKind::Var,
+                    ),
+                    left => {
+                        let Some(target) = left.as_assignment_target() else {
+                            return unsupported(left, "loop target");
+                        };
+                        match target.as_simple_assignment_target() {
+                            Some(simple) => h::ForInTarget::Assignment(self.target(simple)?),
+                            // `for ({a} in o)` destructures each key, as for-of does.
+                            None => {
+                                h::ForInTarget::Binding(self.assignment_pattern(target)?, false)
+                            }
+                        }
+                    }
+                };
+                StmtKind::ForIn(target, self.expr(&f.right)?, Box::new(self.stmt(&f.body)?))
+            }
+            A::ForOfStatement(f) if !f.r#await || self.asynchronous => {
                 let (p, fresh) = match &f.left {
                     ForStatementLeft::VariableDeclaration(v) => (
                         self.pattern(&v.declarations[0].id)?,
                         v.kind != VariableDeclarationKind::Var,
                     ),
-                    ForStatementLeft::AssignmentTargetIdentifier(r) => {
-                        let h::ExprKind::Local(i) = self.reference(r) else {
-                            return unsupported(s, "unbound loop target");
+                    left => {
+                        let Some(target) = left.as_assignment_target() else {
+                            return unsupported(s, "loop target");
                         };
-                        (at(r.as_ref(), PatternKind::Id(i)), false)
+                        (self.assignment_pattern(target)?, false)
                     }
-                    _ => return unsupported(s, "loop target"),
                 };
                 StmtKind::ForOf(
                     p,
                     self.expr(&f.right)?,
                     Box::new(self.stmt(&f.body)?),
                     fresh,
+                    f.r#await,
                 )
             }
             A::LabeledStatement(l) => {
@@ -347,5 +426,15 @@ impl Lower<'_> {
             _ => return unsupported(s, "statement"),
         };
         Ok(at(s, kind))
+    }
+}
+
+/// NamedEvaluation (ECMA-262 §8.4.5): an anonymous function or class takes the
+/// name of what it is assigned to.
+pub(super) fn name_anonymous(value: &mut h::Expr, name: &str) {
+    match &mut value.kind {
+        h::ExprKind::Function(f) if f.display_name.is_empty() => f.display_name = name.into(),
+        h::ExprKind::Class(class) if class.name.is_empty() => class.name = name.into(),
+        _ => {}
     }
 }

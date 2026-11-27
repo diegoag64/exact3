@@ -17,7 +17,7 @@ impl Host for NoHost {
 }
 #[test]
 fn seeded_unlinked_unit_and_overlapping_subarray() {
-    let src="export function main(){let a=new Uint16Array(4);a.fill(256);a[0]=700;a.set(a.subarray(0,2),1);return a[1]+new DataView(a.buffer).getUint8(2)}";
+    let src = "export function main(){let a=new Uint16Array(4);a.fill(256);a[0]=700;a.set(a.subarray(0,2),1);return a[1]+new DataView(a.buffer).getUint8(2)}";
     let (_, p) = compile_and_verify::<Realm>(src, Mode::Module, &Default::default()).unwrap();
     let mut bare = Realm::new(Limits::default(), Default::default());
     assert!(

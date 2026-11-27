@@ -24,6 +24,18 @@ pub enum HandleKind {
     Getter,
     Symbol,
     Slots,
+    BuiltinFn,
+    BoundFn,
+    PrimitiveBox,
+    Enumeration,
+    Generator,
+    Suspended,
+    IteratorRecord,
+    AsyncGenerator,
+    AsyncRequest,
+    Proxy,
+    BigInt,
+    Date,
 }
 impl HandleKind {
     pub(crate) fn decode(n: u8) -> Option<Self> {
@@ -51,6 +63,18 @@ impl HandleKind {
             Getter,
             Symbol,
             Slots,
+            BuiltinFn,
+            BoundFn,
+            PrimitiveBox,
+            Enumeration,
+            Generator,
+            Suspended,
+            IteratorRecord,
+            AsyncGenerator,
+            AsyncRequest,
+            Proxy,
+            BigInt,
+            Date,
         ]
         .get(n as usize)
         .copied()
@@ -69,17 +93,31 @@ impl JsValue {
     pub fn bool(b: bool) -> Self {
         Self(0x7ffb_0000_0000_0000 | b as u64)
     }
-    pub fn int(n: i32) -> Self {
+    pub const fn int(n: i32) -> Self {
         Self(0x7ffc_0000_0000_0000 | n as u32 as u64)
     }
     pub fn number(n: f64) -> Self {
         Self(if n.is_nan() { NAN } else { n.to_bits() })
     }
     pub(super) fn builtin(group: &str, name: &[u8]) -> Option<Self> {
-        exact_js_builtins_core::resolve(group, name).map(|id| Self(NATIVE + u64::from(id)))
+        exact_js_builtins_core::resolve(group, name).map(Self::core_method)
+    }
+    pub(super) fn core_method(id: u16) -> Self {
+        Self(NATIVE + u64::from(id))
+    }
+    pub(super) fn core_id(self) -> Option<u16> {
+        self.0.checked_sub(NATIVE)?.try_into().ok()
+    }
+    pub(super) fn core_operation(
+        self,
+    ) -> Option<(
+        exact_js_builtins_core::Group,
+        exact_js_builtins_core::Operation,
+    )> {
+        exact_js_builtins_core::identity(self.core_id()?)
     }
     pub(super) fn native(self) -> Option<(&'static str, &'static str)> {
-        exact_js_builtins_core::method(self.0.checked_sub(NATIVE)?.try_into().ok()?)
+        exact_js_builtins_core::method(self.core_id()?)
     }
     pub fn typed_method(id: u16) -> Self {
         Self(NATIVE + 0x10000 + u64::from(id))
@@ -121,12 +159,15 @@ impl JsValue {
             None
         }
     }
-    pub(crate) fn is_object(self) -> bool {
+    pub fn is_object(self) -> bool {
         self.native().is_some()
             || self.typed_id().is_some()
-            || self
-                .reference()
-                .is_some_and(|(k, _)| !matches!(k, HandleKind::String | HandleKind::Symbol))
+            || self.reference().is_some_and(|(k, _)| {
+                !matches!(
+                    k,
+                    HandleKind::String | HandleKind::Symbol | HandleKind::BigInt
+                )
+            })
     }
     pub(crate) fn valid_immediate(self) -> bool {
         self.as_number().is_some()

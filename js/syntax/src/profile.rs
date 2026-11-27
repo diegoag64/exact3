@@ -24,6 +24,53 @@ fn property(n: &str, o: &Options) -> u32 {
         _ => 0,
     }
 }
+fn property_escape(source: &str) -> bool {
+    let mut bytes = source.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'\\' && matches!(bytes.next(), Some(b'p' | b'P')) {
+            return true;
+        }
+    }
+    false
+}
+
+fn constructor_properties<'a>(span: Span, parents: impl Iterator<Item = AstKind<'a>>) -> u32 {
+    let (pattern, flags) = match parents
+        .filter(|p| {
+            !matches!(
+                p,
+                AstKind::ParenthesizedExpression(_)
+                    | AstKind::TSAsExpression(_)
+                    | AstKind::TSNonNullExpression(_)
+            )
+        })
+        .next()
+    {
+        Some(AstKind::CallExpression(call))
+            if call.callee.get_inner_expression().span() == span =>
+        {
+            (call.arguments.first(), call.arguments.get(1))
+        }
+        Some(AstKind::NewExpression(call)) if call.callee.get_inner_expression().span() == span => {
+            (call.arguments.first(), call.arguments.get(1))
+        }
+        _ => return RegExpProperties as u32,
+    };
+    let text = |arg: &'a Argument<'a>| match arg.as_expression()?.get_inner_expression() {
+        Expression::StringLiteral(s) => Some(s.value.as_str()),
+        _ => None,
+    };
+    if pattern.is_none()
+        || pattern.and_then(text).is_some_and(|p| !property_escape(p))
+        || flags.and_then(text).is_some_and(|f| !f.contains('u'))
+        || flags.is_none() && pattern.and_then(text).is_some()
+    {
+        0
+    } else {
+        RegExpProperties as u32
+    }
+}
+
 pub(crate) fn host(n: &str) -> bool {
     matches!(
         n,
@@ -168,7 +215,7 @@ fn guarded<'a>(
                 if u.operator.as_str() == "typeof"
                     && u.argument.get_inner_expression().span() == span =>
             {
-                return true
+                return true;
             }
             AstKind::BinaryExpression(b)
                 if [&b.left, &b.right]
@@ -180,7 +227,7 @@ fn guarded<'a>(
                             || global(e, s) == Some("undefined")
                     }) =>
             {
-                return true
+                return true;
             }
             AstKind::CallExpression(c)
                 if global(&c.callee, s) == Some("Boolean")
@@ -189,7 +236,7 @@ fn guarded<'a>(
                         .as_expression()
                         .is_some_and(|e| member(e, s) == Some(n)) =>
             {
-                return true
+                return true;
             }
             AstKind::IfStatement(i) => {
                 if contains(i.consequent.span()) && implies(&i.test, n, true, s)
@@ -211,9 +258,44 @@ fn guarded<'a>(
                     && matches!(l.operator.as_str(), "&&" | "||")
                     && implies(&l.left, n, l.operator.as_str() == "&&", s) =>
             {
-                return true
+                return true;
             }
             _ => {}
+        }
+    }
+    false
+}
+// A realm without BigInt cannot produce a BigInt operand. A type-dispatched
+// arm can use that optional unit if no preceding arm can enter it directly.
+fn type_dispatched_bigint<'a>(span: Span, ancestors: impl Iterator<Item = AstKind<'a>>) -> bool {
+    for ancestor in ancestors {
+        let switch = match ancestor {
+            AstKind::SwitchStatement(switch) => switch,
+            // A declaration in the switch can have callers outside its arm.
+            AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) => return false,
+            _ => continue,
+        };
+        if !matches!(switch.discriminant.get_inner_expression(),
+            Expression::UnaryExpression(u) if u.operator.as_str() == "typeof")
+        {
+            continue;
+        }
+        for (i, case) in switch.cases.iter().enumerate() {
+            let is_bigint = case.test.as_ref().is_some_and(|test| {
+                matches!(test.get_inner_expression(), Expression::StringLiteral(tag) if tag.value == "bigint")
+            });
+            let in_body = case.consequent.iter().any(|stmt| {
+                let body = stmt.span();
+                body.start <= span.start && span.end <= body.end
+            });
+            let no_fallthrough = i == 0
+                || matches!(
+                    switch.cases[i - 1].consequent.last(),
+                    Some(Statement::BreakStatement(b)) if b.label.is_none()
+                );
+            if is_bigint && in_body && no_fallthrough {
+                return true;
+            }
         }
     }
     false
@@ -342,7 +424,14 @@ pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> 
                     }
                 }
             }
-            AstKind::RegExpLiteral(_) => units |= RegExp as u32,
+            AstKind::RegExpLiteral(r) => {
+                units |= RegExp as u32;
+                if r.regex.flags.to_string().contains('u')
+                    && property_escape(r.regex.pattern.text.as_str())
+                {
+                    units |= RegExpProperties as u32;
+                }
+            }
             AstKind::BigIntLiteral(_) => units |= BigInt as u32,
             AstKind::IdentifierReference(i) => {
                 let Some(reference) = i.reference_id.get() else {
@@ -353,7 +442,12 @@ pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> 
                     continue;
                 }
                 let n = i.name.as_str();
-                units |= unit(n);
+                if n != "BigInt" || !type_dispatched_bigint(span, s.nodes().ancestor_kinds(id)) {
+                    units |= unit(n);
+                }
+                if n == "RegExp" {
+                    units |= constructor_properties(span, s.nodes().ancestor_kinds(id));
+                }
                 if host(n) {
                     absent = Some(n);
                 }
@@ -364,8 +458,16 @@ pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> 
             AstKind::StaticMemberExpression(m) => {
                 let n = m.property.name.as_str();
                 units |= property(n, o);
+                if global(&m.object, s) == Some("Symbol")
+                    && matches!(n, "replace" | "split" | "species")
+                {
+                    units |= RegExp as u32;
+                }
                 if global(&m.object, s) == Some("globalThis") {
                     units |= unit(n);
+                    if n == "RegExp" {
+                        units |= constructor_properties(span, s.nodes().ancestor_kinds(id));
+                    }
                     if host(n) {
                         absent = Some(n);
                     }
@@ -390,12 +492,24 @@ pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> 
                             );
                         }
                         units |= property(k.value.as_str(), o);
+                        if global(&m.object, s) == Some("Symbol")
+                            && matches!(k.value.as_str(), "replace" | "split" | "species")
+                        {
+                            units |= RegExp as u32;
+                        }
                         if is_global {
                             units |= unit(k.value.as_str());
+                            if k.value.as_str() == "RegExp" {
+                                units |= constructor_properties(span, s.nodes().ancestor_kinds(id));
+                            }
                         }
                     }
                     key if known_index_or_symbol(key, s, 0) => {}
-                    _ if is_global => units |= o.computed_global_units.unwrap_or(511),
+                    _ if is_global => {
+                        units |= o
+                            .computed_global_units
+                            .unwrap_or(511 | RegExpProperties as u32)
+                    }
                     _ if matches!(s.nodes().ancestor_kinds(id).find(|p|!matches!(p,AstKind::ParenthesizedExpression(_)|AstKind::TSAsExpression(_)|AstKind::TSNonNullExpression(_))),Some(AstKind::CallExpression(c)) if c.callee.get_inner_expression().span()==span) => {
                         units |= RegExp as u32 | Normalize as u32 | property("localeCompare", o)
                     }

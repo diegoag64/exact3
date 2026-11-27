@@ -1375,6 +1375,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-js-bigint"
+version = "0.1.0"
+dependencies = [
+ "exact-js-compile",
+ "exact-js-syntax",
+ "exact-js-typed-arrays",
+ "exact-js-vm",
+ "exact-js-vm-api",
+]
+
+[[package]]
 name = "exact-js-bridge"
 version = "0.1.0"
 dependencies = [
@@ -1409,8 +1420,11 @@ dependencies = [
 name = "exact-js-conformance"
 version = "0.1.0"
 dependencies = [
+ "exact-js-bigint",
  "exact-js-bridge",
+ "exact-js-builtins-core",
  "exact-js-compile",
+ "exact-js-regexp",
  "exact-js-syntax",
  "exact-js-typed-arrays",
  "exact-js-value",
@@ -1418,6 +1432,17 @@ dependencies = [
  "exact-js-vm-api",
  "exact-js-vm-fixtures",
  "exact-plan",
+]
+
+[[package]]
+name = "exact-js-regexp"
+version = "0.1.0"
+dependencies = [
+ "exact-js-compile",
+ "exact-js-syntax",
+ "exact-js-vm",
+ "exact-js-vm-api",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -1440,7 +1465,9 @@ dependencies = [
 name = "exact-js-test262"
 version = "0.1.0"
 dependencies = [
+ "exact-js-bigint",
  "exact-js-compile",
+ "exact-js-regexp",
  "exact-js-syntax",
  "exact-js-typed-arrays",
  "exact-js-value",

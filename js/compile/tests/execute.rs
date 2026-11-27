@@ -36,16 +36,43 @@ fn num(src: &str, want: f64) {
 }
 #[test]
 fn seeded_execution() {
-    for (src,n) in [
- ("return 3+4*2",11.),("let next=make();return next()+next();function make(){let i=0; return (()=>()=>++i)()}",3.),
- ("return fib(8);function fib(n){return n<2?n:fib(n-1)+fib(n-2)}",21.),
- ("const {a,b:c}={a:3,b:4}; const [x,y]=[5,6];return a*c+x+y",23.),
- ("let s=0; outer:for(let i=0;i<4;i++){for(let j of [1,2]){if(i===2) continue outer;s+=j}}while(s<12)s++;switch(s){case 12:s+=2;break;default:s=0}return s",14.),
- ("let s=0; function f(){try{return ++s}finally{s+=4}}return f()+s",6.),
- ("try{try{throw 3}catch(e){throw e+2}finally{}}catch(e){return e}",5.),
- ("function f(a=3,...xs){return a+xs.length}return f(undefined,2,3)",5.),
- ("class A { constructor(x){this.x=x} get twice(){return this.x*2} add(n){return this.twice+n} }return new A(3).add(4)",10.),
- ]{num(src,n);}
+    for (src, n) in [
+        ("return 3+4*2", 11.),
+        (
+            "let next=make();return next()+next();function make(){let i=0; return (()=>()=>++i)()}",
+            3.,
+        ),
+        (
+            "return fib(8);function fib(n){return n<2?n:fib(n-1)+fib(n-2)}",
+            21.,
+        ),
+        (
+            "const {a,b:c}={a:3,b:4}; const [x,y]=[5,6];return a*c+x+y",
+            23.,
+        ),
+        (
+            "let s=0; outer:for(let i=0;i<4;i++){for(let j of [1,2]){if(i===2) continue outer;s+=j}}while(s<12)s++;switch(s){case 12:s+=2;break;default:s=0}return s",
+            14.,
+        ),
+        (
+            "let s=0; function f(){try{return ++s}finally{s+=4}}return f()+s",
+            6.,
+        ),
+        (
+            "try{try{throw 3}catch(e){throw e+2}finally{}}catch(e){return e}",
+            5.,
+        ),
+        (
+            "function f(a=3,...xs){return a+xs.length}return f(undefined,2,3)",
+            5.,
+        ),
+        (
+            "class A { constructor(x){this.x=x} get twice(){return this.x*2} add(n){return this.twice+n} }return new A(3).add(4)",
+            10.,
+        ),
+    ] {
+        num(src, n);
+    }
 }
 #[test]
 fn refused_forms_eval_at_runtime() {
@@ -56,7 +83,9 @@ fn refused_forms_eval_at_runtime() {
         "new AsyncFunction('')",
         "GeneratorFunction('')",
     ] {
-        let src=format!("export function main(){{try{{{expr};return 'bad'}}catch(e){{return `fallback:${{e.name}}`}}}}");
+        let src = format!(
+            "export function main(){{try{{{expr};return 'bad'}}catch(e){{return `fallback:${{e.name}}`}}}}"
+        );
         assert_eq!(
             call(
                 &mut realm(&src, Mode::Module, Limits::default()),
@@ -86,7 +115,10 @@ fn seeded_limit_bypasses_finally() {
 
 #[test]
 fn seeded_abrupt_completions() {
-    num("let n=0; outer: for(let i=0;i<4;i++){try{if(i==1)continue outer;if(i==2)break outer;n++}finally{n+=10}}return n",31.);
+    num(
+        "let n=0; outer: for(let i=0;i<4;i++){try{if(i==1)continue outer;if(i==2)break outer;n++}finally{n+=10}}return n",
+        31.,
+    );
     num(
         "let n=0; function f(){try{try{return 3}finally{n++}}finally{n+=2}}return f()*10+n",
         33.,
@@ -128,20 +160,38 @@ fn seeded_lexical_captures() {
 }
 #[test]
 fn seeded_operators_and_iterables() {
-    num("let n=0;do{n++}while(n<2); let x=(n++,3);x*=2;x/=3; x<<=2; x|=2; return x+~0+(16>>>2)+(4>>1)+(7%5)",17.);
-    num("let n=0; false && ++n;true || ++n; (null ?? ++n); 0 ?? ++n; return n+(2!='2')+(2!=='2')+(1<=1)+(2>=2)",4.);
+    num(
+        "let n=0;do{n++}while(n<2); let x=(n++,3);x*=2;x/=3; x<<=2; x|=2; return x+~0+(16>>>2)+(4>>1)+(7%5)",
+        17.,
+    );
+    num(
+        "let n=0; false && ++n;true || ++n; (null ?? ++n); 0 ?? ++n; return n+(2!='2')+(2!=='2')+(1<=1)+(2>=2)",
+        4.,
+    );
     num(
         "let o={a:null};let before='a' in o;delete o.a;return before && !('a' in o)?1:0",
         1.,
     );
     num("let n=0;for(let c of 'a😀') n+=c.length;return n", 3.);
-    num("const seq={ [Symbol.iterator]() {let i=0;return {next(){return {value:i++,done:i>3}}}}};let n=0;for(const v of seq)n+=v;return n",3.);
-    num("class A{constructor(x){this.x=x}get v(){return this.x+1}}class B extends A{constructor(x){super(x*2)}}let b=new B(3);return (b instanceof A) && (b instanceof B)?b.v:0",7.);
-    num("let r=globalThis[Symbol.for('effect/GlobalValue')]??={};r.n=3;return globalThis[Symbol.for('effect/GlobalValue')].n",3.);
+    num(
+        "const seq={ [Symbol.iterator]() {let i=0;return {next(){return {value:i++,done:i>3}}}}};let n=0;for(const v of seq)n+=v;return n",
+        3.,
+    );
+    num(
+        "class A{constructor(x){this.x=x}get v(){return this.x+1}}class B extends A{constructor(x){super(x*2)}}let b=new B(3);return (b instanceof A) && (b instanceof B)?b.v:0",
+        7.,
+    );
+    num(
+        "let r=globalThis[Symbol.for('effect/GlobalValue')]??={};r.n=3;return globalThis[Symbol.for('effect/GlobalValue')].n",
+        3.,
+    );
 }
 #[test]
 fn refused_forms_error_identity() {
-    num("try{new globalThis.Function('1')}catch(e){return e instanceof EvalError && e instanceof Error ? 1:0}",1.);
+    num(
+        "try{new globalThis.Function('1')}catch(e){return e instanceof EvalError && e instanceof Error ? 1:0}",
+        1.,
+    );
 }
 #[test]
 fn seeded_exports_and_arguments() {
@@ -220,7 +270,7 @@ fn seeded_sites_fuel_and_wire_operands() {
 
 #[test]
 fn seeded_iterator_close() {
-    let factory="let closed=0; const iterable={[Symbol.iterator](){let i=0;return {next(){return {done:i>=3,value:i++}},return(){closed++;return {}}}}};";
+    let factory = "let closed=0; const iterable={[Symbol.iterator](){let i=0;return {next(){return {done:i>=3,value:i++}},return(){closed++;return {}}}}};";
     for (loop_body, expected) in [
         (
             "for(const v of iterable){if(v<1)continue;break}return closed",
@@ -241,8 +291,14 @@ fn seeded_iterator_close() {
 }
 #[test]
 fn seeded_parameter_scope_and_super() {
-    num("function f(a=b,b=2){return a}try{f()}catch(e){return e.name==='ReferenceError'?1:0}return 0",1.);
-    num("class A{ f(){return this.x}get n(){return this.x+1}} class B extends A{f(){return super.f()+super.n}} let b=new B();b.x=5;return b.f()",11.);
+    num(
+        "function f(a=b,b=2){return a}try{f()}catch(e){return e.name==='ReferenceError'?1:0}return 0",
+        1.,
+    );
+    num(
+        "class A{ f(){return this.x}get n(){return this.x+1}} class B extends A{f(){return super.f()+super.n}} let b=new B();b.x=5;return b.f()",
+        11.,
+    );
 }
 
 #[test]
@@ -275,7 +331,11 @@ fn seeded_corrupt_compiled_site_is_refused_before_load() {
 }
 #[test]
 fn seeded_refused_forms_stand_in_fallback() {
-    let mut r=realm("export function main(){try{new Function('return 1')()}catch(e){return 'fallback:' + e.name}}",Mode::Module,Limits::default());
+    let mut r = realm(
+        "export function main(){try{new Function('return 1')()}catch(e){return 'fallback:' + e.name}}",
+        Mode::Module,
+        Limits::default(),
+    );
     assert_eq!(
         call(&mut r, &Shape::String),
         CallOutcome::Settled(Ok(Value::str("fallback:EvalError")))

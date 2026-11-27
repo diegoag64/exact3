@@ -1,5 +1,7 @@
 use super::*;
 use core_builtin::{arg, range};
+use exact_js_builtins_core::Operation as Op;
+use seam::Key;
 fn whitespace(u: u16) -> bool {
     matches!(u,9..=13|32|0xa0|0x1680|0x2000..=0x200a|0x2028|0x2029|0x202f|0x205f|0x3000|0xfeff)
 }
@@ -32,24 +34,82 @@ impl Realm {
         out.extend_from_slice(s);
         Ok(())
     }
-    fn from_units(&mut self, s: &[u16]) -> Run<V> {
+    pub(super) fn from_units(&mut self, s: &[u16]) -> Run<V> {
         self.reserve(s.len().checked_mul(3).ok_or_else(oom)?)?;
         self.text(&string::encode(s.iter().copied()))
     }
+    fn append_string_value(
+        &mut self,
+        out: &mut Vec<u16>,
+        value: V,
+        host: &mut dyn Host,
+    ) -> Run<()> {
+        let start = self.roots.len();
+        let string = self.to_string(value, host)?;
+        let units = self.units_of(string)?;
+        self.extend_units(out, &units)?;
+        self.roots.truncate(start);
+        Ok(())
+    }
+    fn string_raw(&mut self, args: &[V], host: &mut dyn Host) -> Run<V> {
+        let template = self.to_object(arg(args, 0))?;
+        self.root(template)?;
+        let raw = self.get_value(template, Key::Name(b"raw"), host)?;
+        let raw = self.to_object(raw)?;
+        self.root(raw)?;
+        let length = self.array_like_length(raw, host)?;
+        let mut output = Vec::new();
+        for index in 0..length {
+            self.spend(1)?;
+            let start = self.roots.len();
+            let segment = self.get_value(raw, Key::Word(V::number(index as f64)), host)?;
+            self.append_string_value(&mut output, segment, host)?;
+            if index + 1 < length {
+                if let Some(&substitution) = args.get(index + 1) {
+                    self.append_string_value(&mut output, substitution, host)?;
+                }
+            }
+            self.roots.truncate(start);
+        }
+        self.from_units(&output)
+    }
     pub(super) fn string_method(
         &mut self,
-        name: &str,
+        name: Op,
         recv: V,
         args: &[V],
         host: &mut dyn Host,
     ) -> Run<V> {
         let x = arg(args, 0);
         let y = arg(args, 1);
-        if matches!(name, "fromCharCode" | "fromCodePoint") {
+        let pattern_method = matches!(name, Op::Replace | Op::ReplaceAll | Op::Split);
+        if pattern_method {
+            if let Some(provider) = self.state.regexp {
+                if let Some(value) = provider.string_protocol(self, name, recv, args, host)? {
+                    return Ok(value);
+                }
+            }
+        }
+        if name == Op::Raw {
+            return self.string_raw(args, host);
+        }
+        if name == Op::Concat {
+            if matches!(recv, V::NULL | V::UNDEFINED) {
+                return Err(heap::type_error());
+            }
+            let mut output = Vec::new();
+            for value in std::iter::once(recv).chain(args.iter().copied()) {
+                self.spend(1)?;
+                self.append_string_value(&mut output, value, host)?;
+            }
+            return self.from_units(&output);
+        }
+        if matches!(name, Op::FromCharCode | Op::FromCodePoint) {
+            self.pay_work(args.len())?;
             let mut units = Vec::new();
             for &v in args {
-                let n = self.numeric(v);
-                if name == "fromCharCode" {
+                let n = self.to_number(v, host)?;
+                if name == Op::FromCharCode {
                     units.push((n.trunc() % 65536.) as i32 as u16)
                 } else {
                     if !(0. ..=0x10ffff as f64).contains(&n) || n.fract() != 0. {
@@ -65,9 +125,47 @@ impl Realm {
             }
             return self.from_units(&units);
         }
-        let s = self.units_of(recv)?;
+        let recv = if pattern_method {
+            recv
+        } else {
+            self.primitive_value(recv)?
+        };
+        if matches!(name, Op::ToString | Op::ValueOf) {
+            self.kind(recv, K::String)?;
+            return Ok(recv);
+        }
+        if recv == V::NULL || recv == V::UNDEFINED {
+            return Err(heap::type_error());
+        }
+        let string = self.to_string(recv, host)?;
+        self.root(string)?;
+        if name == Op::SymbolIterator {
+            return self.record(
+                K::Iterator,
+                &[string, V::int(arrays::ITER_STRING), V::int(0)],
+                None,
+            );
+        }
+        let s = self.units_of(string)?;
         let len = s.len();
-        let position = self.numeric(x).trunc();
+        // The first argument is an integer for these; the others convert their
+        // arguments where the specification does, below.
+        let integer_first = matches!(
+            name,
+            Op::CharAt
+                | Op::CharCodeAt
+                | Op::CodePointAt
+                | Op::Slice
+                | Op::Substring
+                | Op::Repeat
+                | Op::PadStart
+                | Op::PadEnd
+        );
+        let position = if integer_first {
+            self.to_integer_or_infinity(x, host)?
+        } else {
+            0.
+        };
         let endpoint = |n: f64, relative: bool| {
             if n < 0. && relative {
                 (len as f64 + n).max(0.) as usize
@@ -76,22 +174,22 @@ impl Realm {
             }
         };
         match name {
-            "charAt" | "charCodeAt" | "codePointAt" => {
+            Op::CharAt | Op::CharCodeAt | Op::CodePointAt => {
                 let u = (position >= 0. || position.is_nan())
                     .then(|| s.get(position as usize))
                     .flatten()
                     .copied();
-                if name == "charAt" {
+                if name == Op::CharAt {
                     return self.from_units(u.as_slice());
                 }
                 let Some(u) = u else {
-                    return Ok(if name == "charCodeAt" {
+                    return Ok(if name == Op::CharCodeAt {
                         V::number(f64::NAN)
                     } else {
                         V::UNDEFINED
                     });
                 };
-                if name == "codePointAt" && (0xd800..=0xdbff).contains(&u) {
+                if name == Op::CodePointAt && (0xd800..=0xdbff).contains(&u) {
                     if let Some(&v) = s
                         .get(position as usize + 1)
                         .filter(|v| (0xdc00..=0xdfff).contains(*v))
@@ -103,13 +201,13 @@ impl Realm {
                 }
                 Ok(V::int(u as i32))
             }
-            "slice" | "substring" => {
-                let relative = name == "slice";
+            Op::Slice | Op::Substring => {
+                let relative = name == Op::Slice;
                 let mut a = endpoint(position, relative);
                 let mut b = if y == V::UNDEFINED {
                     len
                 } else {
-                    endpoint(self.numeric(y).trunc(), relative)
+                    endpoint(self.to_integer_or_infinity(y, host)?, relative)
                 };
                 if a > b {
                     if relative {
@@ -120,24 +218,36 @@ impl Realm {
                 }
                 self.from_units(&s[a..b])
             }
-            "trim" | "trimStart" | "trimEnd" => {
-                let a = if name == "trimEnd" {
+            Op::Trim | Op::TrimStart | Op::TrimEnd => {
+                let a = if name == Op::TrimEnd {
                     0
                 } else {
                     s.iter().position(|&u| !whitespace(u)).unwrap_or(len)
                 };
-                let b = if name == "trimStart" {
+                let b = if name == Op::TrimStart {
                     len
                 } else {
                     s.iter().rposition(|&u| !whitespace(u)).map_or(a, |i| i + 1)
                 };
                 self.from_units(&s[a..b])
             }
-            "toLowerCase" | "toUpperCase" => {
-                let mut out = Vec::new();
+            Op::LocaleCompare => {
+                let other = self.to_string(x, host)?;
+                let other = self.units_of(other)?;
+                Ok(V::int(match s.cmp(&other) {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                }))
+            }
+            Op::ToLowerCase | Op::ToUpperCase | Op::ToLocaleLowerCase | Op::ToLocaleUpperCase => {
+                // A unit maps to at most three, held as UTF-8 then UTF-16.
+                self.reserve(len.checked_mul(10).ok_or_else(oom)?)?;
+                self.pay_work(len.checked_mul(3).ok_or_else(oom)?)?;
+                let mut out = Vec::with_capacity(len);
                 let mut span = String::new();
                 let flush = |span: &mut String, out: &mut Vec<u16>| {
-                    let text = if name == "toLowerCase" {
+                    let text = if matches!(name, Op::ToLowerCase | Op::ToLocaleLowerCase) {
                         span.to_lowercase()
                     } else {
                         span.to_uppercase()
@@ -157,34 +267,36 @@ impl Realm {
                 flush(&mut span, &mut out);
                 self.from_units(&out)
             }
-            "repeat" | "padStart" | "padEnd" => {
-                if name == "repeat" && (position < 0. || position == f64::INFINITY) {
+            Op::Repeat | Op::PadStart | Op::PadEnd => {
+                if name == Op::Repeat && (position < 0. || position == f64::INFINITY) {
                     return Err(range());
                 }
-                let target = if name == "repeat" {
+                let target = if name == Op::Repeat {
                     len.checked_mul(position as usize).ok_or_else(oom)?
                 } else {
                     (position as usize).max(len)
                 };
-                if name != "repeat" && target == len {
-                    return Ok(recv);
+                if name != Op::Repeat && target == len {
+                    return Ok(string);
                 }
-                let fill = if name == "repeat" {
+                let fill = if name == Op::Repeat {
                     s.clone()
                 } else if y == V::UNDEFINED {
                     vec![32]
                 } else {
-                    self.units_of(y)?
+                    let fill = self.to_string(y, host)?;
+                    self.root(fill)?;
+                    self.units_of(fill)?
                 };
                 if fill.is_empty() {
-                    return Ok(recv);
+                    return Ok(string);
                 }
                 self.reserve(target.checked_mul(3).ok_or_else(oom)?)?;
                 let mut out = Vec::with_capacity(target);
-                if name == "padEnd" {
+                if name == Op::PadEnd {
                     out.extend(&s)
                 }
-                let n = if name == "repeat" {
+                let n = if name == Op::Repeat {
                     target
                 } else {
                     target - len
@@ -195,41 +307,63 @@ impl Realm {
                     self.spend(count as u64)?;
                     out.extend(units.by_ref().take(count));
                 }
-                if name == "padStart" {
+                if name == Op::PadStart {
                     out.extend(&s)
                 }
                 self.from_units(&out)
             }
             _ => {
-                if name == "split"
-                    && (y != V::UNDEFINED
-                        && (self.numeric(y).trunc() % 4294967296.) as i64 as u32 == 0)
+                let limit = if name != Op::Split || y == V::UNDEFINED {
+                    u32::MAX as usize
+                } else {
+                    (self.to_number(y, host)?.trunc() % 4294967296.) as i64 as u32 as usize
+                };
+                if matches!(name, Op::Includes | Op::StartsWith | Op::EndsWith)
+                    && self.is_regexp(x, host)?
                 {
+                    return Err(heap::type_error());
+                }
+                let needle_value = self.to_string(x, host)?;
+                self.root(needle_value)?;
+                if name == Op::Split && limit == 0 {
                     return self.record(K::Array, &[], None);
                 }
-                if name == "split" && x == V::UNDEFINED {
-                    return self.record(K::Array, &[recv], None);
+                if name == Op::Split && x == V::UNDEFINED {
+                    return self.record(K::Array, &[string], None);
                 }
-                let needle = self.units_of(x)?;
-                let pos = if name == "lastIndexOf" && self.numeric(y).is_nan()
-                    || name == "endsWith" && y == V::UNDEFINED
-                {
+                let needle = self.units_of(needle_value)?;
+                let pos = if name == Op::EndsWith && y == V::UNDEFINED
+                    || !matches!(
+                        name,
+                        Op::IndexOf
+                            | Op::LastIndexOf
+                            | Op::Includes
+                            | Op::StartsWith
+                            | Op::EndsWith
+                    ) {
                     len
+                } else if name == Op::LastIndexOf {
+                    let n = self.to_number(y, host)?;
+                    if n.is_nan() {
+                        len
+                    } else {
+                        endpoint(n.trunc(), false)
+                    }
                 } else {
-                    endpoint(self.numeric(y).trunc(), false)
+                    endpoint(self.to_integer_or_infinity(y, host)?, false)
                 };
-                if name == "startsWith" {
+                if name == Op::StartsWith {
                     return Ok(V::bool(s[pos..].starts_with(&needle)));
                 }
-                if name == "endsWith" {
+                if name == Op::EndsWith {
                     return Ok(V::bool(s[..pos].ends_with(&needle)));
                 }
                 let m = needle.len();
                 let matches = |i: usize| s.get(i..).is_some_and(|tail| tail.starts_with(&needle));
-                if matches!(name, "lastIndexOf" | "indexOf" | "includes") {
+                if matches!(name, Op::LastIndexOf | Op::IndexOf | Op::Includes) {
                     let mut found = None;
                     for off in 0..=len {
-                        let i = if name == "lastIndexOf" {
+                        let i = if name == Op::LastIndexOf {
                             let Some(i) = pos.checked_sub(off) else { break };
                             i
                         } else {
@@ -245,7 +379,7 @@ impl Realm {
                             break;
                         }
                     }
-                    return Ok(if name == "includes" {
+                    return Ok(if name == Op::Includes {
                         V::bool(found.is_some())
                     } else {
                         V::number(found.map_or(-1., |i| i as f64))
@@ -253,29 +387,25 @@ impl Realm {
                 }
                 let mut parts = Vec::new();
                 let mut out = Vec::new();
-                let replacement = if name == "split" || self.is_callable(y) {
+                let replacement = if name == Op::Split || self.is_callable(y) {
                     vec![]
                 } else {
-                    self.units_of(y)?
-                };
-                let limit = if y == V::UNDEFINED {
-                    u32::MAX
-                } else {
-                    (self.numeric(y).trunc() % 4294967296.) as i64 as u32
+                    let replacement = self.to_string(y, host)?;
+                    self.units_of(replacement)?
                 };
                 let mut start = 0;
                 let mut i = 0;
                 while i <= len {
                     self.spend(m.max(1) as u64)?;
-                    if !matches(i) || (name == "split" && m == 0 && (i == 0 || i == len)) {
+                    if !matches(i) || (name == Op::Split && m == 0 && (i == 0 || i == len)) {
                         i += 1;
                         continue;
                     }
-                    if name == "split" {
+                    if name == Op::Split {
                         let val = self.from_units(&s[start..i])?;
                         self.root(val)?;
                         parts.push(val);
-                        if parts.len() >= limit as usize {
+                        if parts.len() >= limit {
                             break;
                         }
                     } else {
@@ -284,9 +414,10 @@ impl Realm {
                             let text = self.callback(
                                 y,
                                 V::UNDEFINED,
-                                &[x, V::number(i as f64), recv],
+                                &[needle_value, V::number(i as f64), string],
                                 host,
                             )?;
+                            let text = self.to_string(text, host)?;
                             let units = self.units_of(text)?;
                             self.extend_units(&mut out, &units)?;
                         }
@@ -314,12 +445,12 @@ impl Realm {
                     }
                     start = i + m;
                     i += m.max(1);
-                    if name == "replace" {
+                    if name == Op::Replace {
                         break;
                     }
                 }
-                if name == "split" {
-                    if parts.len() < limit as usize && !(s.is_empty() && m == 0) {
+                if name == Op::Split {
+                    if parts.len() < limit && !(s.is_empty() && m == 0) {
                         let v = self.from_units(&s[start..])?;
                         self.root(v)?;
                         parts.push(v)
@@ -331,5 +462,29 @@ impl Realm {
                 }
             }
         }
+    }
+}
+
+impl Realm {
+    /// IsRegExp (ECMA-262 §7.2.6), as far as a program can observe it: an
+    /// object whose `@@match` is truthy, or a pattern object without one.
+    pub(super) fn is_regexp(&mut self, value: V, host: &mut dyn Host) -> Run<bool> {
+        if !value.is_object() {
+            return Ok(false);
+        }
+        if !self
+            .state
+            .globals
+            .get(4)
+            .is_some_and(|&r| self.kind_matches(r, K::Object))
+        {
+            return Ok(false);
+        }
+        let symbol = self.well_known_symbol(b"match")?;
+        let matcher = self.get_value(value, Key::Word(symbol), host)?;
+        if matcher != V::UNDEFINED {
+            return Ok(self.builtin_truthy(matcher));
+        }
+        Ok(false)
     }
 }

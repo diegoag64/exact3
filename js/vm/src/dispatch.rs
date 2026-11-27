@@ -10,8 +10,15 @@ macro_rules! opcode {
     ($($linear:ident => $linear_id:ident),+; $($end:ident => $end_id:ident),+) => {
         $(const $linear_id: u8 = Op::$linear as u8;)+
         $(const $end_id: u8 = Op::$end as u8;)+
+        /// One load per instruction, whatever the opcodes' values.
+        const LINEAR: [bool; 256] = {
+            let mut table = [false; 256];
+            $(table[$linear_id as usize] = true;)+
+            table
+        };
+        #[inline(always)]
         fn linear(opcode: u8) -> bool {
-            matches!(opcode, $($linear_id)|+)
+            LINEAR[opcode as usize]
         }
     };
 }
@@ -19,8 +26,10 @@ opcode! {
     LoadConst => LOAD_CONST, LoadInt => LOAD_INT, LoadUndef => LOAD_UNDEF,
     LoadNull => LOAD_NULL, LoadBool => LOAD_BOOL, LoadGlobal => LOAD_GLOBAL,
     Move => MOVE, CheckBinding => CHECK_BINDING, CheckFuel => CHECK_FUEL,
-    ToNumber => TO_NUMBER, Add => ADD, Sub => SUB, Mul => MUL, Div => DIV,
-    Mod => MOD, Lt => LT, Le => LE, Gt => GT, Ge => GE;
+    ToNumber => TO_NUMBER, ToNumeric => TO_NUMERIC, Add => ADD, Sub => SUB,
+    Increment => INCREMENT, Decrement => DECREMENT, Mul => MUL, Div => DIV,
+    Mod => MOD, Lt => LT, Le => LE, Gt => GT, Ge => GE, GetProp => GET_PROP,
+    GetElem => GET_ELEM;
     Jump => JUMP, JumpIfTrue => JUMP_IF_TRUE, JumpIfFalse => JUMP_IF_FALSE
 }
 const WIDE: u8 = u8::MAX;
@@ -76,6 +85,17 @@ impl Word {
 
     pub(super) fn span(self) -> u64 {
         (self.0 >> SPAN_SHIFT) + 1
+    }
+
+    pub(super) fn packed_operands(self, op: Op) -> Option<[u32; 4]> {
+        (self.0 as u8 == op as u8).then(|| {
+            [
+                self.a() as u32,
+                self.b() as u32,
+                self.c() as u32,
+                (self.0 >> 44) as u8 as u32,
+            ]
+        })
     }
 
     pub(super) fn unpack(self, wide: &[Instruction]) -> Instruction {
@@ -151,14 +171,14 @@ impl Word {
                 }
                 return true;
             }
-            TO_NUMBER => {
+            TO_NUMBER | TO_NUMERIC => {
                 let Some(n) = regs[b].as_number() else {
                     return false;
                 };
                 V::number(n)
             }
-            ADD => numeric!(Add),
-            SUB => numeric!(Sub),
+            ADD | INCREMENT => numeric!(Add),
+            SUB | DECREMENT => numeric!(Sub),
             MUL => numeric!(Mul),
             DIV => numeric!(Div),
             MOD => numeric!(Mod),

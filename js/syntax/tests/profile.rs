@@ -81,7 +81,7 @@ fn seeded_builtin_witnesses() {
         ("new Uint8Array(8)", TypedArrays as u32),
         ("obj[key]('b')", RegExp as u32 | Normalize as u32),
         ("obj[1]()", 0),
-        ("globalThis[key]", 510),
+        ("globalThis[key]", 510 | RegExpProperties as u32),
         (
             "(/a/); 1n; Proxy; Intl; WeakRef; structuredClone",
             2 | 32 | 8 | 16 | 64 | 256,

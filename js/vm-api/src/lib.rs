@@ -139,6 +139,7 @@ pub enum BuiltinUnit {
     WeakRef = 64,
     Normalize = 128,
     StructuredClone = 256,
+    RegExpProperties = 512,
 }
 pub trait JsRealm: Sized {
     type VerifiedBytecode;

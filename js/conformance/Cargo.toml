@@ -17,3 +17,6 @@ exact-js-typed-arrays = { path = "../builtins/typed-arrays" }
 [dev-dependencies]
 exact-js-bridge = { path = "../bridge" }
 exact-js-vm-fixtures = { path = "../vm-fixtures" }
+exact-js-regexp = { path = "../builtins/regexp" }
+exact-js-builtins-core = { path = "../builtins/core" }
+exact-js-bigint = { path = "../builtins/bigint" }

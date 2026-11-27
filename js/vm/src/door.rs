@@ -8,7 +8,9 @@ impl Realm {
     }
     pub(super) fn status(&self, p: V) -> Run<(i32, V)> {
         Ok((
-            self.word(p, K::Promise, 0)?.as_number().unwrap() as i32,
+            self.word(p, K::Promise, 0)?
+                .as_number()
+                .ok_or_else(heap::type_error)? as i32,
             self.word(p, K::Promise, 1)?,
         ))
     }
@@ -39,7 +41,7 @@ impl Realm {
     fn resolve(&mut self, p: V, mut value: V, mut reject: bool) -> Run<()> {
         if !reject && self.kind_matches(value, K::Promise) {
             if value == p {
-                value = self.text(b"TypeError: promise cycle")?;
+                value = self.thrown_value("TypeError: promise cycle")?;
                 self.root(value)?;
                 reject = true
             } else {
@@ -70,6 +72,7 @@ impl Realm {
         Ok(())
     }
     fn drain(&mut self, host: &mut dyn Host) -> Run<()> {
+        let mut first_error = None;
         while let Some(job) = self.jobs.front().copied() {
             self.spend(1)?;
             let base = self.roots.len();
@@ -82,9 +85,18 @@ impl Realm {
                 && self
                     .word(job.callback, K::NativeFn, 0)?
                     .as_number()
-                    .is_some_and(|tag| tag >= 2.);
+                    .is_some_and(|tag| (2. ..=f64::from(promises::ASYNC_FROM_SYNC)).contains(&tag));
             let val = if job.target == V::UNDEFINED && !internal {
-                self.callback(job.callback, V::UNDEFINED, &[], host)?
+                match self.callback(job.callback, V::UNDEFINED, &[], host) {
+                    Ok(value) => value,
+                    Err(Failure::Thrown(message)) => {
+                        self.thrown = None;
+                        first_error.get_or_insert(message);
+                        self.roots.truncate(base);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
             } else if internal {
                 match self.reaction(job.callback, job.arg, reject, host) {
                     Ok((v, err)) => {
@@ -104,7 +116,7 @@ impl Realm {
                     Ok(v) => v,
                     Err(Failure::Thrown(s)) if job.target != V::UNDEFINED => {
                         reject = true;
-                        self.text(s.as_bytes())?
+                        self.thrown_value(&s)?
                     }
                     Err(e) => return Err(e),
                 }
@@ -119,7 +131,7 @@ impl Realm {
             }
             self.roots.truncate(base);
         }
-        Ok(())
+        first_error.map_or(Ok(()), |message| Err(Failure::Thrown(message)))
     }
     fn answer(&mut self, value: V, shape: &Shape) -> Run<Option<Value>> {
         if self.kind_matches(value, K::Promise) {
@@ -127,7 +139,7 @@ impl Realm {
             match status {
                 0 | 3 => Ok(None),
                 1 => Ok(Some(self.export(v, shape, 0)?)),
-                _ => Err(Failure::Thrown(self.describe(v))),
+                _ => Err(Failure::Thrown(self.describe_thrown(v)?)),
             }
         } else {
             Ok(Some(self.export(value, shape, 0)?))
@@ -153,8 +165,14 @@ impl Realm {
             } else {
                 self.state.limits.call_fuel
             })?;
-            body(self, host)?;
-            self.drain(host)?;
+            let body = body(self, host);
+            if matches!(&body, Err(Failure::Limit(_) | Failure::Refused(_))) {
+                return body;
+            }
+            let drained = self.drain(host);
+            if matches!(&drained, Err(Failure::Limit(_) | Failure::Refused(_))) {
+                return drained;
+            }
             let mut after = CallId(0);
             while let Some((&id, (p, s))) = self
                 .state
@@ -179,7 +197,7 @@ impl Realm {
                 self.state.call_shapes -= shape_bytes(&s, 0)?;
                 out.settled.push((id, result));
             }
-            Ok(())
+            body.and(drained)
         })();
         out.failed = self.finish(result).err();
         out.posted = std::mem::take(&mut self.posted);
@@ -194,6 +212,8 @@ impl JsRealm for Realm {
         let mut realm = Self::open(
             State {
                 typed: None,
+                regexp: None,
+                bigint: None,
                 attributes: Default::default(),
                 attr_bytes: 0,
                 views: BTreeMap::new(),
@@ -201,6 +221,10 @@ impl JsRealm for Realm {
                 shapes: Default::default(),
                 layouts: Vec::new(),
                 object_proto: V::NULL,
+                function_proto: V::NULL,
+                function_ctor: V::NULL,
+                intrinsics: BTreeMap::new(),
+                private: BTreeMap::new(),
                 limits,
                 inputs,
                 random,
@@ -240,6 +264,12 @@ impl JsRealm for Realm {
         }
         if code.0.units & BuiltinUnit::TypedArrays as u32 != 0 {
             self.typed()?;
+        }
+        if code.0.units & BuiltinUnit::RegExp as u32 != 0 {
+            regexp::admit(code.0.units, self.state.regexp)?;
+        }
+        if code.0.units & BuiltinUnit::BigInt as u32 != 0 && self.state.bigint.is_none() {
+            return Err(bigint::unlinked().into());
         }
         let n = code.0.globals as usize;
         let result = (|| {
@@ -307,7 +337,7 @@ impl JsRealm for Realm {
             };
         }
         self.turn(host, false, |r, _| {
-            let p = r.state.pending[&request];
+            let p = *r.state.pending.get(&request).ok_or_else(heap::type_error)?;
             r.root(p)?;
             let (v, reject) = match completion {
                 Completion::Ok(v) => (r.host_value(v)?, false),
@@ -399,17 +429,25 @@ impl JsRealm for Realm {
         l: Limits,
         i: Option<SessionInputs>,
     ) -> Result<Self, Refusal> {
-        snapshot::restore(s, l, i, self.generations.clone(), self.state.typed)
+        snapshot::restore(
+            s,
+            l,
+            i,
+            self.generations.clone(),
+            self.state.typed,
+            self.state.regexp,
+            self.state.bigint,
+        )
     }
     fn from_checkpoint(s: &EncodedSnapshot, l: Limits) -> Result<Self, Refusal> {
-        snapshot::restore(s, l, None, Rc::default(), None)
+        snapshot::restore(s, l, None, Rc::default(), None, None, None)
     }
     fn from_launch_snapshot(
         s: &EncodedSnapshot,
         l: Limits,
         i: SessionInputs,
     ) -> Result<Self, Refusal> {
-        snapshot::restore(s, l, Some(i), Rc::default(), None)
+        snapshot::restore(s, l, Some(i), Rc::default(), None, None, None)
     }
     fn charged_bytes(&self) -> usize {
         self.charged()

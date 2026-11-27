@@ -3,31 +3,81 @@ impl<'a> Compiler<'a> {
     pub(super) fn bind(&mut self, p: &'a Pattern, v: Reg) -> Result<()> {
         match &p.kind {
             PatternKind::Id(id) => self.write(*id, v),
-            PatternKind::Object(fields) => {
-                for (n, p) in fields {
-                    let val = self.get(v, n);
-                    self.bind(p, val)?
-                }
+            PatternKind::Object(fields, rest) => {
+                self.bind_properties(fields, rest.as_deref(), v)?
             }
-            PatternKind::Array(items) => {
-                for (i, p) in items.iter().enumerate() {
-                    if let Some(p) = p {
-                        let key = self.number(i as f64);
-                        let val = self.value(Op::GetElem, &[v, key]);
-                        self.bind(p, val)?
-                    }
-                }
+            PatternKind::Array(items, rest) => self.bind_iterator(items, rest.as_deref(), v)?,
+            PatternKind::Default(pattern, initializer) => {
+                let value = self.default_value(v, initializer)?;
+                self.bind(pattern, value)?;
             }
-            PatternKind::Default(p, x) => {
-                let u = self.value(Op::LoadUndef, &[]);
-                let missing = self.value(Op::StrictEq, &[v, u]);
-                let r = self.value(Op::Move, &[v]);
-                let skip = self.jump(Op::JumpIfFalse, &[missing]);
-                let default = self.expr(x)?;
-                self.emit(Op::Move, &[r, default]);
-                self.here(skip);
-                self.bind(p, r)?
+            PatternKind::Reference(reference) => self.assign_existing(reference, v)?,
+        }
+        Ok(())
+    }
+    fn bind_properties(
+        &mut self,
+        fields: &'a [(Key, Pattern)],
+        rest: Option<&'a Pattern>,
+        source: Reg,
+    ) -> Result<()> {
+        self.call_core(b"\0requireCoercible", &[source]);
+        let excluded = rest.map(|_| self.value(Op::NewArray, &[]));
+        for (key, pattern) in fields {
+            let key = self.property_name(key)?;
+            let place = self.prepared_reference(pattern)?;
+            let value = self.value(Op::GetElem, &[source, key]);
+            if let Some(excluded) = excluded {
+                self.emit(Op::ArrayPush, &[excluded, key]);
             }
+            self.bind_prepared(pattern, place, value)?;
+        }
+        if let (Some(pattern), Some(excluded)) = (rest, excluded) {
+            let place = self.prepared_reference(pattern)?;
+            let value = self.call_core(b"\0objectRest", &[source, excluded]);
+            self.bind_prepared(pattern, place, value)?;
+        }
+        Ok(())
+    }
+
+    fn default_value(&mut self, value: Reg, initializer: &'a Expr) -> Result<Reg> {
+        let undef = self.value(Op::LoadUndef, &[]);
+        let missing = self.value(Op::StrictEq, &[value, undef]);
+        let out = self.value(Op::Move, &[value]);
+        let skip = self.jump(Op::JumpIfFalse, &[missing]);
+        let initializer = self.expr(initializer)?;
+        self.emit(Op::Move, &[out, initializer]);
+        self.here(skip);
+        Ok(out)
+    }
+
+    pub(super) fn prepared_reference(
+        &mut self,
+        pattern: &'a Pattern,
+    ) -> Result<Option<expression::Place>> {
+        let part = match &pattern.kind {
+            PatternKind::Default(part, _) => part,
+            _ => pattern,
+        };
+        match &part.kind {
+            PatternKind::Reference(reference) => self.assignment_place(reference).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    pub(super) fn bind_prepared(
+        &mut self,
+        pattern: &'a Pattern,
+        place: Option<expression::Place>,
+        mut value: Reg,
+    ) -> Result<()> {
+        if let Some(place) = place {
+            if let PatternKind::Default(_, initializer) = &pattern.kind {
+                value = self.default_value(value, initializer)?;
+            }
+            self.store(&place, value);
+        } else {
+            self.bind(pattern, value)?;
         }
         Ok(())
     }
@@ -51,16 +101,17 @@ impl<'a> Compiler<'a> {
         match &p.kind {
             PatternKind::Id(i) => self.fresh_id(*i, copy),
             PatternKind::Default(p, _) => self.fresh(p, copy),
-            PatternKind::Array(ps) => {
-                for p in ps.iter().flatten() {
+            PatternKind::Array(ps, rest) => {
+                for p in ps.iter().flatten().chain(rest.as_deref()) {
                     self.fresh(p, copy)
                 }
             }
-            PatternKind::Object(ps) => {
-                for (_, p) in ps {
+            PatternKind::Object(ps, rest) => {
+                for p in ps.iter().map(|(_, p)| p).chain(rest.as_deref()) {
                     self.fresh(p, copy)
                 }
             }
+            PatternKind::Reference(_) => {}
         }
     }
     fn scope(&mut self, statements: impl Iterator<Item = &'a Stmt> + Clone) -> Result<()> {
@@ -117,7 +168,7 @@ impl<'a> Compiler<'a> {
             self.here(p)
         }
     }
-    fn exit(&mut self, mut exit: Exit) {
+    pub(super) fn exit(&mut self, mut exit: Exit) {
         let depth = match exit {
             Exit::Return(_) => 0,
             Exit::Break(i) => self.frame().targets[i].depth,
@@ -139,7 +190,7 @@ impl<'a> Compiler<'a> {
             return;
         }
         match exit {
-            Exit::Return(r) => self.emit(Op::Return, &[r]),
+            Exit::Return(r) => self.return_value(r),
             Exit::Break(i) => {
                 let p = self.jump(Op::Jump, &[]);
                 self.frame().targets[i].breaks.push(p)
@@ -150,12 +201,20 @@ impl<'a> Compiler<'a> {
             }
         }
     }
+    pub(super) fn return_value(&mut self, mut value: Reg) {
+        if let Some(id) = self.frame().derived_receiver {
+            let receiver = self.raw_read(id);
+            value = self.call_core(b"\0derivedResult", &[value, receiver]);
+        }
+        self.emit(Op::Return, &[value]);
+    }
     fn stmt(&mut self, s: &'a Stmt, mut labels: Vec<String>) -> Result<()> {
         if !labels.is_empty()
             && !matches!(
                 &s.kind,
                 StmtKind::Loop { .. }
                     | StmtKind::ForOf(..)
+                    | StmtKind::ForIn(..)
                     | StmtKind::Switch(..)
                     | StmtKind::Label(..)
             )
@@ -186,7 +245,14 @@ impl<'a> Compiler<'a> {
             }
             StmtKind::Return(x) => {
                 let v = if let Some(x) = x {
-                    self.expr(x)?
+                    let v = self.expr(x)?;
+                    // §15.6.2 ReturnStatement: an async generator awaits the
+                    // operand before it completes, inside any try around it.
+                    if self.frame().async_generator {
+                        self.await_value(v)
+                    } else {
+                        v
+                    }
                 } else {
                     self.value(Op::LoadUndef, &[])
                 };
@@ -277,7 +343,37 @@ impl<'a> Compiler<'a> {
                 }
                 self.close();
             }
-            StmtKind::ForOf(p, x, body, fresh) => {
+            StmtKind::ForIn(target, source, body) => {
+                self.target(labels, true, true);
+                let source = self.expr(source)?;
+                let iterator = self.call_core(b"\0forIn", &[source]);
+                let cursor = self.number(0.);
+                let value = self.reg();
+                let done = self.reg();
+                let head = self.pc();
+                self.emit(Op::IteratorStep, &[value, iterator, cursor, done]);
+                let end = self.jump(Op::JumpIfTrue, &[done]);
+                match target {
+                    ForInTarget::Binding(pattern, fresh) => {
+                        if *fresh {
+                            self.fresh(pattern, false);
+                        }
+                        self.bind(pattern, value)?;
+                    }
+                    ForInTarget::Assignment(reference) => {
+                        self.assign_existing(reference, value)?;
+                    }
+                }
+                self.stmt(body, vec![])?;
+                self.continues();
+                self.back(head);
+                self.here(end);
+                self.close();
+            }
+            StmtKind::ForOf(p, x, body, fresh, true) => {
+                self.for_await(p, x, body, *fresh, labels)?;
+            }
+            StmtKind::ForOf(p, x, body, fresh, false) => {
                 self.target(labels, true, true);
                 let obj = self.expr(x)?;
                 let registry = self.value(Op::LoadGlobal, &[WELL_KNOWN]);
@@ -343,12 +439,17 @@ impl<'a> Compiler<'a> {
                 self.target(labels, false, true);
                 let disc = self.expr(x)?;
                 self.scope(cases.iter().flat_map(|(_, ss)| ss.iter()))?;
+                // Each test and each case statement releases its temporaries,
+                // as a block's statements do.
+                let base = self.frame().next;
                 let mut jumps = vec![];
                 for (c, _) in cases {
                     jumps.push(if let Some(c) = c {
                         let r = self.expr(c)?;
                         let eq = self.value(Op::StrictEq, &[disc, r]);
-                        Some(self.jump(Op::JumpIfTrue, &[eq]))
+                        let jump = self.jump(Op::JumpIfTrue, &[eq]);
+                        self.frame().next = base;
+                        Some(jump)
                     } else {
                         None
                     })
@@ -363,7 +464,8 @@ impl<'a> Compiler<'a> {
                         self.here(fallback)
                     }
                     for s in ss {
-                        self.stmt(s, vec![])?
+                        self.stmt(s, vec![])?;
+                        self.frame().next = base;
                     }
                 }
                 if !default {
@@ -390,14 +492,71 @@ impl<'a> Compiler<'a> {
         self.here(skip);
         self.here(builtin);
     }
-    fn iterator_object(&mut self, r: Reg) {
+    fn for_await(
+        &mut self,
+        pattern: &'a Pattern,
+        source: &'a Expr,
+        body: &'a Stmt,
+        fresh: bool,
+        labels: Vec<String>,
+    ) -> Result<()> {
+        self.target(labels, true, true);
+        let source = self.expr(source)?;
+        let iterator = self.call_core(b"\0asyncIteratorRecord", &[source]);
+        let wrap = self.value(Op::LoadBool, &[1]);
+        let head = self.pc();
+        let result = self.call_core(b"\0asyncIteratorNext", &[iterator, wrap]);
+        let result = self.await_value(result);
+        self.iterator_object(result);
+        let done = self.get(result, "done");
+        let end = self.jump(Op::JumpIfTrue, &[done]);
+        let value = self.get(result, "value");
+
+        let saved = self.reg();
+        self.frame().finalizers.push((saved, Vec::new()));
+        self.frame().targets.last_mut().unwrap().continue_depth += 1;
+        let protected = self.pc();
+        self.emit(Op::CheckFuel, &[]);
+        if fresh {
+            self.fresh(pattern, false);
+        }
+        self.bind(pattern, value)?;
+        self.stmt(body, Vec::new())?;
+        let body_end = self.pc();
+        self.continues();
+        self.back(head);
+        let (_, transfers) = self.frame().finalizers.pop().unwrap();
+        let thrown = self.reg();
+        self.handler(protected, body_end, thrown);
+        let close = self.pc();
+        self.close_async_iterator(iterator, wrap);
+        let close_end = self.pc();
+        let ignored = self.reg();
+        self.handler(close, close_end, ignored);
+        self.emit(Op::Throw, &[thrown]);
+        for (patch, exit) in transfers {
+            self.here(patch);
+            self.close_async_iterator(iterator, wrap);
+            self.exit(exit);
+        }
+        self.here(end);
+        self.close();
+        Ok(())
+    }
+
+    fn close_async_iterator(&mut self, iterator: Reg, wrap: Reg) {
+        let result = self.call_core(b"\0asyncIteratorClose", &[iterator, wrap]);
+        let result = self.await_value(result);
+        self.iterator_object(result);
+    }
+    pub(super) fn iterator_object(&mut self, r: Reg) {
         let object = self.value(Op::IsObject, &[r]);
         let yes = self.jump(Op::JumpIfTrue, &[object]);
         let e = self.error("TypeError", "Iterator method must return an object");
         self.emit(Op::Throw, &[e]);
         self.here(yes)
     }
-    fn handler(&mut self, start: u32, end: u32, r: Reg) {
+    pub(super) fn handler(&mut self, start: u32, end: u32, r: Reg) {
         let handler_pc = self.pc();
         self.frame().body.handlers.push(HandlerRange {
             start,

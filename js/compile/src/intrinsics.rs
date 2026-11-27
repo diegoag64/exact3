@@ -3,9 +3,11 @@ use super::*;
 use exact_js_syntax::DYNAMIC_FUNCTIONS;
 const CORE: &[&str] = &[
     "Object",
+    "Function",
     "Array",
     "String",
     "Number",
+    "Boolean",
     "Math",
     "JSON",
     "Map",
@@ -25,6 +27,7 @@ const TYPED: &[&str] = &[
     "DataView",
     "Int8Array",
     "Uint8Array",
+    "Uint8ClampedArray",
     "Int16Array",
     "Uint16Array",
     "Int32Array",
@@ -81,6 +84,11 @@ impl Compiler<'_> {
                 self.expose_globals = true;
                 self.value(Op::LoadGlobal, &[GLOBAL_OBJECT])
             }
+            "RegExp" => {
+                self.core_globals.insert(name.to_owned());
+                let object = self.value(Op::LoadGlobal, &[GLOBAL_OBJECT]);
+                self.get(object, name)
+            }
             n if CORE.contains(&n) || TYPED.contains(&n) => {
                 self.core_globals.insert(n.to_owned());
                 let obj = self.value(Op::LoadGlobal, &[GLOBAL_OBJECT]);
@@ -113,7 +121,22 @@ impl Compiler<'_> {
     pub(super) fn install_intrinsics(&mut self) -> Result<()> {
         let obj = self.value(Op::LoadGlobal, &[GLOBAL_OBJECT]);
         if self.expose_globals {
-            self.set(obj, "globalThis", obj);
+            self.define_global(obj, "globalThis", obj);
+            // §19.1: the value properties are neither writable, enumerable
+            // nor configurable.
+            for (name, value) in [
+                ("undefined", None),
+                ("NaN", Some(f64::NAN)),
+                ("Infinity", Some(f64::INFINITY)),
+            ] {
+                let value = match value {
+                    Some(n) => self.number(n),
+                    None => self.value(Op::LoadUndef, &[]),
+                };
+                let key = self.text(name.as_bytes());
+                let flags = self.value(Op::LoadInt, &[0]);
+                self.call_core(b"\0defineGlobal", &[obj, key, value, flags]);
+            }
             self.dynamics.extend(DYNAMIC_FUNCTIONS.map(str::to_owned));
             for name in ERRORS {
                 self.error_slot(name);
@@ -121,12 +144,24 @@ impl Compiler<'_> {
         }
         if self.expose_globals {
             self.core_globals.extend(CORE.iter().map(|n| n.to_string()));
+            if self.p.required_units & exact_js_vm_api::BuiltinUnit::RegExp as u32 != 0 {
+                self.core_globals.insert("RegExp".to_owned());
+            }
             if self.p.required_units & exact_js_vm_api::BuiltinUnit::TypedArrays as u32 != 0 {
                 self.core_globals
                     .extend(TYPED.iter().map(|s| s.to_string()))
             }
         }
+        self.dynamics.remove("Function");
         for name in std::mem::take(&mut self.core_globals) {
+            if name == "Function" {
+                self.error_slot("EvalError");
+            }
+            if name == "RegExp" {
+                let value = self.value(Op::RegExpGlobal, &[]);
+                self.define_global(obj, &name, value);
+                continue;
+            }
             let key = self.string(name.as_bytes());
             let v = self.value(
                 if TYPED.contains(&name.as_str()) {
@@ -136,11 +171,11 @@ impl Compiler<'_> {
                 },
                 &[key],
             );
-            self.set(obj, &name, v)
+            self.define_global(obj, &name, v)
         }
         for name in std::mem::take(&mut self.dynamics) {
             let f = self.disabled_function()?;
-            self.set(obj, &name, f);
+            self.define_global(obj, &name, f);
         }
         if !self.errors.is_empty() {
             self.error_slot("Error");
@@ -151,10 +186,7 @@ impl Compiler<'_> {
                     let ctor = self.value(Op::ErrorConstructor, &[key]);
                     let class = self.value(Op::NewClass, &[ctor, base]);
                     self.emit(Op::StoreGlobal, &[slot, class]);
-                    self.set(obj, name, class);
-                    let proto = self.get(class, "prototype");
-                    let n = self.text(name.as_bytes());
-                    self.set(proto, "name", n);
+                    self.define_global(obj, name, class);
                     if name == "Error" {
                         base = class
                     }
@@ -162,5 +194,11 @@ impl Compiler<'_> {
             }
         }
         Ok(())
+    }
+    /// A global built-in is writable and configurable but not enumerable (§19).
+    fn define_global(&mut self, obj: Reg, name: &str, value: Reg) {
+        let key = self.text(name.as_bytes());
+        let flags = self.value(Op::LoadInt, &[5]);
+        self.call_core(b"\0defineGlobal", &[obj, key, value, flags]);
     }
 }

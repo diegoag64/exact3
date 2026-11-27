@@ -83,11 +83,14 @@ fn shape(r: &mut Reader<'_>, depth: u32, room: &mut usize) -> Checked<Shape> {
         _ => return Err(invalid("shape tag")),
     })
 }
+/// The envelope this build writes; it reads every version from 2. Each step's
+/// additions are listed in LLP 1189's verification scope.
+pub(crate) const SNAPSHOT_VERSION: u32 = 16;
 pub(crate) fn encode(s: &Snapshot) -> EncodedSnapshot {
     let calls = &s.call_records;
     let s = &s.state;
     let mut w = b"EXSN".to_vec();
-    w.word(3);
+    w.word(SNAPSHOT_VERSION);
     w.word(2);
     let code = s.program.as_ref().map_or(&[][..], |p| p.0.wire.as_slice());
     w.extend(Sha256::digest(code));
@@ -141,6 +144,18 @@ pub(crate) fn encode(s: &Snapshot) -> EncodedSnapshot {
         write_shape(&mut w, &view.layout.shape(), 0).expect("admitted layout");
         w.blob(&view.value.to_bytes());
     }
+    w.long(s.function_proto.bits());
+    w.long(s.function_ctor.bits());
+    w.word(s.intrinsics.len() as u32);
+    for (&id, &value) in &s.intrinsics {
+        w.word(id);
+        w.long(value.bits());
+    }
+    w.word(s.private.len() as u32);
+    for (&owner, &bag) in &s.private {
+        w.word(owner);
+        w.long(bag.bits());
+    }
     EncodedSnapshot {
         digest: Sha256::digest(&w).into(),
         bytes: w,
@@ -157,7 +172,29 @@ fn value(r: &mut Reader<'_>, h: &Heap, k: Option<K>) -> Checked<V> {
     }
     Ok(v)
 }
-fn records(s: &mut State) -> Checked<()> {
+pub(super) const PROXY_REVOKE: i32 = 17;
+
+fn snapshot_callable(v: V) -> bool {
+    v.native().is_some()
+        || v.typed_id().is_some()
+        || matches!(
+            v.reference(),
+            Some((
+                K::Closure | K::NativeFn | K::BuiltinFn | K::BoundFn | K::Class | K::Proxy,
+                _
+            ))
+        )
+}
+pub(super) fn packed_bigint(bytes: &[u8]) -> bool {
+    let (words, remainder) = bytes.as_chunks::<4>();
+    let Some((sign, limbs)) = words.split_first() else {
+        return false;
+    };
+    let sign = u32::from_le_bytes(*sign);
+    remainder.is_empty() && sign <= 1 && limbs.last().map_or(sign == 0, |last| *last != [0; 4])
+}
+
+fn records(s: &mut State, version: u32) -> Checked<()> {
     let h = &s.heap;
     for (id, e) in h.entries.iter().enumerate() {
         let Some(e) = e else { continue };
@@ -180,6 +217,10 @@ fn records(s: &mut State) -> Checked<()> {
             continue;
         }
         if e.kind == K::ArrayBuffer {
+            continue;
+        }
+        if e.kind == K::BigInt {
+            require(version >= 14 && packed_bigint(b), "invalid BigInt record")?;
             continue;
         }
         require(b.len().is_multiple_of(8), "partial value word")?;
@@ -248,26 +289,134 @@ fn records(s: &mut State) -> Checked<()> {
                 valid
             }
             K::Class => {
-                n == 3
+                (n == 3 || version >= 8 && n == 5)
                     && words().next().is_some_and(|v| {
                         v == V::UNDEFINED
                             || has(v, K::Closure)
                             || matches!(v.native(), Some(("errors", _)))
                     })
-                    && words()
-                        .nth(1)
-                        .is_some_and(|v| v == V::NULL || has(v, K::Class))
+                    && words().nth(1).is_some_and(|v| {
+                        v == V::NULL
+                            || has(v, K::Class)
+                            || n == 5 && (v == V::UNDEFINED || snapshot_callable(v))
+                    })
                     && words().nth(2).is_some_and(|v| has(v, K::Instance))
+                    && words()
+                        .nth(3)
+                        .is_none_or(|v| v == V::UNDEFINED || has(v, K::Closure))
+                    && words()
+                        .nth(4)
+                        .is_none_or(|v| v == V::UNDEFINED || has(v, K::Object))
             }
             K::Instance => {
                 n == 2
                     && words().next().is_some_and(|v| has(v, K::Object))
                     && words()
                         .nth(1)
-                        .is_some_and(|v| v == V::NULL || has(v, K::Instance) || has(v, K::Object))
+                        .is_some_and(|v| v == V::NULL || v.is_object())
             }
-            K::Getter => n == 1 && words().next().is_some_and(|v| has(v, K::Closure)),
+            K::Proxy => {
+                let mut fields = words();
+                version >= 13
+                    && n == 3
+                    && match (fields.next(), fields.next(), fields.next()) {
+                        (Some(target), Some(handler), Some(flags)) => {
+                            matches!(Realm::index(flags), Some(0 | 1 | 3))
+                                && (target.is_object() && handler.is_object()
+                                    || target == V::UNDEFINED && handler == V::UNDEFINED)
+                        }
+                        _ => false,
+                    }
+            }
+            K::Getter => {
+                (n == 1 || n == 2) && words().all(|v| v == V::UNDEFINED || snapshot_callable(v))
+            }
+            K::Date => {
+                version >= 15
+                    && n == 1
+                    && words().next().and_then(V::as_number).is_some_and(|n| {
+                        n.is_nan()
+                            || n.abs() <= 8.64e15
+                                && n == n.trunc()
+                                && n.to_bits() != (-0.0_f64).to_bits()
+                    })
+            }
             K::Symbol => n == 1 && words().next().is_some_and(|v| has(v, K::String)),
+            K::Generator if version >= 9 => {
+                n == 3
+                    && matches!(words().next().and_then(Realm::index), Some(0 | 2))
+                    && if words().next() == Some(V::int(0)) {
+                        words().nth(1).is_some_and(|v| has(v, K::Suspended))
+                    } else {
+                        words().nth(1) == Some(V::UNDEFINED)
+                    }
+                    && words().nth(2).is_some_and(V::is_object)
+            }
+            K::Suspended if version >= 9 => {
+                let closure = record.clone().next().filter(|&v| has(v, K::Closure));
+                let function = closure
+                    .and_then(|v| h.words(v).ok()?.next())
+                    .and_then(Realm::index)
+                    .and_then(|i| s.program.as_ref()?.0.functions.get(i));
+                let mut fields = words().skip(1);
+                let pc = fields.next().and_then(Realm::index);
+                let argc = fields.next().and_then(Realm::index);
+                let destination = fields.next();
+                function.is_some_and(|function| {
+                    let registers = function.registers as usize;
+                    pc.is_some_and(|pc| pc < function.code.len())
+                        && argc.is_some_and(|argc| {
+                            registers.checked_add(if function.preserve_args { argc } else { 0 })
+                                == n.checked_sub(4)
+                        })
+                        && destination.is_some_and(|value| {
+                            value == V::UNDEFINED
+                                || Realm::index(value).is_some_and(|d| d < registers)
+                        })
+                })
+            }
+            K::IteratorRecord if version >= 9 => {
+                (n == 4 || version >= 10 && n == 5 && words().nth(4) == Some(V::bool(true)))
+                    && words().nth(3).is_some_and(|v| v.as_bool().is_some())
+                    && words().nth(2).is_some_and(|v| {
+                        if v == V::UNDEFINED {
+                            words().next().is_some_and(V::is_object)
+                        } else {
+                            Realm::index(v).is_some() && words().nth(1) == Some(V::UNDEFINED)
+                        }
+                    })
+            }
+            K::AsyncRequest if version >= 10 => {
+                n == 4
+                    && words()
+                        .next()
+                        .and_then(Realm::index)
+                        .is_some_and(|mode| mode <= 2)
+                    && words().nth(2).is_some_and(|v| has(v, K::Promise))
+                    && words()
+                        .nth(3)
+                        .is_some_and(|v| v == V::UNDEFINED || has(v, K::AsyncRequest))
+            }
+            K::AsyncGenerator if version >= 10 => {
+                let status = words().next().and_then(Realm::index);
+                let frame = words().nth(1);
+                let head = words().nth(3);
+                let tail = words().nth(4);
+                n == 5
+                    && words().nth(2).is_some_and(V::is_object)
+                    && match status {
+                        Some(0) => frame.is_some_and(|v| has(v, K::Suspended)),
+                        Some(1) => {
+                            head.is_some_and(|v| has(v, K::AsyncRequest))
+                                && frame.is_some_and(|v| v == V::UNDEFINED || has(v, K::Suspended))
+                        }
+                        Some(2) => frame == Some(V::UNDEFINED),
+                        _ => false,
+                    }
+                    && ((head == Some(V::UNDEFINED) && tail == Some(V::UNDEFINED))
+                        || head.is_some_and(|v| has(v, K::AsyncRequest))
+                            && tail.is_some_and(|v| has(v, K::AsyncRequest)))
+            }
             K::Cell => n == 1,
             K::Slots => n > 0 && n <= 64 - shape::INLINE,
             K::TypedArray => {
@@ -298,7 +447,78 @@ fn records(s: &mut State) -> Checked<()> {
                 let f = words().next().and_then(V::as_number);
                 f.filter(|&i| i >= 0. && i <= u32::MAX as f64 && i.fract() == 0.)
                     .and_then(|i| s.program.as_ref()?.0.functions.get(i as usize))
-                    .is_some_and(|f| n == 1 + f.captures as usize)
+                    .is_some_and(|f| {
+                        let offset = 1 + f.captures as usize;
+                        if n == offset {
+                            return true;
+                        }
+                        let mut field = words().skip(offset);
+                        n == offset + functions::FUNCTION_FIELDS
+                            && field
+                                .next()
+                                .is_some_and(|v| v == V::UNDEFINED || has(v, K::Object))
+                            && field
+                                .next()
+                                .is_some_and(|v| v == V::UNDEFINED || has(v, K::String))
+                            && field.next().and_then(Realm::index).is_some()
+                            && field
+                                .next()
+                                .is_some_and(|v| v == V::UNDEFINED || has(v, K::String))
+                            && field.next().and_then(V::as_bool).is_some()
+                    })
+            }
+            K::BuiltinFn => {
+                n == 2
+                    && words()
+                        .next()
+                        .is_some_and(|v| v.native().is_some() || v.typed_id().is_some())
+                    && words().nth(1).is_some_and(|v| has(v, K::Object))
+            }
+            K::Enumeration if version >= 7 => {
+                let mut words = words();
+                let cursor = words.next().and_then(Realm::index);
+                let seen = words.next().and_then(Realm::index);
+                if let (Some(cursor), Some(seen)) = (cursor, seen) {
+                    let tail = n.saturating_sub(enumeration::HEADER);
+                    if seen <= tail
+                        && (tail - seen).is_multiple_of(enumeration::CANDIDATE)
+                        && cursor <= (tail - seen) / enumeration::CANDIDATE
+                        && words.by_ref().take(seen).all(|v| v.as_bool().is_some())
+                    {
+                        words
+                            .enumerate()
+                            .all(|(i, v)| match i % enumeration::CANDIDATE {
+                                0 => !matches!(v, V::NULL | V::UNDEFINED),
+                                1 => has(v, K::String),
+                                2 => Realm::index(v).is_some_and(|group| group < seen),
+                                _ => {
+                                    v == V::UNDEFINED
+                                        || Realm::index(v)
+                                            .is_some_and(|slot| slot >= 2 && slot % 2 == 0)
+                                }
+                            })
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            K::PrimitiveBox => {
+                n == 2
+                    && words().next().is_some_and(|v| {
+                        v.as_number().is_some()
+                            || v.as_bool().is_some()
+                            || has(v, K::String)
+                            || has(v, K::Symbol)
+                            || version >= 14 && has(v, K::BigInt)
+                    })
+                    && words().nth(1).is_some_and(|v| has(v, K::Object))
+            }
+            K::BoundFn => {
+                n >= 3
+                    && words().next().is_some_and(snapshot_callable)
+                    && words().nth(2).is_some_and(|v| has(v, K::Object))
             }
             K::Map | K::Set => {
                 let size = words()
@@ -328,16 +548,35 @@ fn records(s: &mut State) -> Checked<()> {
                 }
             }
             K::Iterator => {
+                let target = words().next().unwrap_or(V::HOLE);
                 n == 3
-                    && words().next().is_some_and(|v| {
-                        has(v, K::Map)
-                            || has(v, K::Set)
-                            || (v == V::UNDEFINED && s.views.contains_key(&(id as u32)))
-                    })
-                    && words().nth(1).and_then(Realm::index).is_some_and(|n| n < 3)
+                    && match words().nth(1).and_then(Realm::index) {
+                        Some(0..=2) => {
+                            has(target, K::Map)
+                                || has(target, K::Set)
+                                || (target == V::UNDEFINED && s.views.contains_key(&(id as u32)))
+                        }
+                        Some(3) => true,
+                        Some(4 | 5) => version >= 16,
+                        Some(6) => version >= 16 && has(target, K::String),
+                        _ => false,
+                    }
                     && words().nth(2).and_then(Realm::index).is_some()
             }
-            K::NativeFn => crate::promises::valid_record(words().collect::<Vec<_>>().as_slice()),
+            K::NativeFn if words().next() == Some(V::int(PROXY_REVOKE)) => {
+                version >= 13 && n == 2 && words().nth(1).is_some_and(|v| has(v, K::Proxy))
+            }
+            K::NativeFn => {
+                (version >= 10
+                    || words()
+                        .next()
+                        .and_then(Realm::index)
+                        .is_some_and(|tag| tag <= 8))
+                    && crate::promises::valid_record(
+                        words().collect::<Vec<_>>().as_slice(),
+                        version,
+                    )
+            }
             K::WeakMap | K::WeakSet | K::WeakRef => n == 0,
             K::FinalizationRegistry => n == 1 && words().next().is_some_and(|v| has(v, K::Closure)),
             K::Promise => {
@@ -350,13 +589,25 @@ fn records(s: &mut State) -> Checked<()> {
                                 words().nth(1) == Some(V::UNDEFINED)
                             } else {
                                 words().nth(1).is_some_and(|v| has(v, K::Promise))
-                            }) && words().skip(2).enumerate().all(|(i, w)| {
-                                if i % 2 == 0 {
-                                    w == V::UNDEFINED || has(w, K::Closure) || has(w, K::NativeFn)
-                                } else {
-                                    has(w, K::Promise)
+                            }) && {
+                                let mut reactions = words().skip(2);
+                                let mut valid = true;
+                                while let Some(callback) = reactions.next() {
+                                    let target = reactions.next().unwrap();
+                                    let continuation = version >= 10
+                                        && has(callback, K::NativeFn)
+                                        && h.words(callback)
+                                            .ok()
+                                            .and_then(|mut words| words.next())
+                                            .and_then(Realm::index)
+                                            .is_some_and(|tag| (9..=13).contains(&tag));
+                                    valid &= (callback == V::UNDEFINED
+                                        || snapshot_callable(callback))
+                                        && (has(target, K::Promise)
+                                            || continuation && target == V::UNDEFINED);
                                 }
-                            })
+                                valid
+                            }
                         }
                         Some(1. | 2.) => n == 2,
                         _ => false,
@@ -374,6 +625,8 @@ pub(crate) fn restore(
     inputs: Option<SessionInputs>,
     generations: Rc<Cell<u64>>,
     typed: Option<&'static dyn TypedArrayProvider>,
+    regexp: Option<&'static dyn RegExpProvider>,
+    bigint: Option<&'static dyn BigIntProvider>,
 ) -> Checked<Realm> {
     require(
         <[u8; 32]>::from(Sha256::digest(&encoded.bytes)) == encoded.digest,
@@ -383,7 +636,7 @@ pub(crate) fn restore(
     require(r.take(4)? == b"EXSN", "snapshot magic")?;
     let version = r.word()?;
     require(
-        matches!(version, 2 | 3) && r.word()? == 2,
+        (2..=SNAPSHOT_VERSION).contains(&version) && r.word()? == 2,
         "snapshot format or page ABI",
     )?;
     let digest = r.array::<32>()?;
@@ -395,9 +648,19 @@ pub(crate) fn restore(
     let program = if code.is_empty() {
         None
     } else {
-        let code = verify_bytecode(code)?;
+        let mask = verify::LINKED
+            | if bigint.is_some() {
+                BuiltinUnit::BigInt as u32
+            } else {
+                0
+            };
+        let code = verify_with_units(code, mask)?;
         if code.0.units & BuiltinUnit::TypedArrays as u32 != 0 && typed.is_none() {
             return Err(typed::unlinked());
+        }
+        if code.0.units & BuiltinUnit::RegExp as u32 != 0 {
+            require(version >= 16, "invalid record layout")?;
+            crate::regexp::admit(code.0.units, regexp)?;
         }
         Some(code)
     };
@@ -441,7 +704,13 @@ pub(crate) fn restore(
     )?;
     let mut s = State {
         object_proto,
+        function_proto: V::NULL,
+        function_ctor: V::NULL,
+        intrinsics: BTreeMap::new(),
+        private: BTreeMap::new(),
         typed,
+        regexp,
+        bigint,
         layouts: shapes.layouts(program.as_ref())?,
         shapes,
         attributes: Default::default(),
@@ -508,6 +777,13 @@ pub(crate) fn restore(
         if let Some(p) = row.prototype {
             s.heap.valid(p)?;
             require(p == V::NULL || p.is_object(), "prototype object")?;
+        }
+        if let Some(own) = row.own {
+            s.heap.valid(own)?;
+            require(
+                version >= 5 && own.handle_id(K::Object).is_some() && e.kind != K::Object,
+                "object property storage",
+            )?;
         }
         s.attr_bytes = s
             .attr_bytes
@@ -688,7 +964,73 @@ pub(crate) fn restore(
             s.view_bytes += charge;
         }
     }
-    records(&mut s)?;
+    if version >= 4 {
+        s.function_proto = value(&mut r, &s.heap, None)?;
+        s.function_ctor = value(&mut r, &s.heap, None)?;
+        require(
+            (s.function_proto == V::NULL && s.function_ctor == V::NULL)
+                || (s.function_proto.handle_id(K::BuiltinFn).is_some()
+                    && s.function_ctor.handle_id(K::BuiltinFn).is_some()),
+            "function intrinsic roots",
+        )?;
+    }
+    if version >= 5 {
+        let count = r.word()? as usize;
+        require(
+            count <= 96 && count <= room(&s)? / 24,
+            "intrinsic table length",
+        )?;
+        let mut previous = None;
+        for _ in 0..count {
+            let id = r.word()?;
+            require(
+                id < (1 << 19) && previous.is_none_or(|last| id > last),
+                "intrinsic identity order",
+            )?;
+            let intrinsic = value(&mut r, &s.heap, None)?;
+            require(
+                intrinsic.is_object() && intrinsic.reference().is_some(),
+                "intrinsic object",
+            )?;
+            s.intrinsics.insert(id, intrinsic);
+            previous = Some(id);
+        }
+    }
+    if version >= 8 {
+        let count = r.word()? as usize;
+        require(count <= room(&s)? / 24, "private storage length")?;
+        let mut previous = None;
+        for _ in 0..count {
+            let id = r.word()?;
+            require(
+                previous.is_none_or(|last| id > last),
+                "private storage order",
+            )?;
+            let owner = s
+                .heap
+                .entries
+                .get(id as usize)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| invalid("private storage owner"))?;
+            require(
+                V::handle(owner.kind, id).is_object(),
+                "private storage receiver",
+            )?;
+            let bag = value(&mut r, &s.heap, Some(K::Object))?;
+            s.private.insert(id, bag);
+            s.attr_bytes += 24;
+            previous = Some(id);
+        }
+    }
+    records(&mut s, version)?;
+    // Older module initializers retained the error classes in global slots.
+    if version <= 7 {
+        for &global in &s.globals {
+            if let Some(key) = errors::intrinsic_identity(&s.heap, global) {
+                s.intrinsics.entry(key).or_insert(global);
+            }
+        }
+    }
     validate_prototypes(&s)?;
     r.end()?;
     if let Some(i) = inputs {
@@ -703,14 +1045,23 @@ pub(crate) fn restore(
 
 // Only an encoded override can introduce a new edge from an ordinary object.
 fn validate_prototypes(s: &State) -> Checked<()> {
-    if !s.attributes.values().any(|row| row.prototype.is_some()) {
-        return Ok(());
-    }
     let mut verified = BTreeSet::new();
-    for (&owner, row) in &s.attributes {
-        if row.prototype.is_none() {
-            continue;
-        }
+    // Every chain that does not end at the standard prototypes starts at an
+    // object with an attribute row naming its prototype, or at a class, whose
+    // word 1 is its parent.
+    let overridden = s
+        .attributes
+        .iter()
+        .filter(|(_, row)| row.prototype.is_some())
+        .map(|(&owner, _)| owner);
+    let classes = s.heap.entries.iter().enumerate().filter_map(|(id, entry)| {
+        entry
+            .as_ref()
+            .filter(|entry| entry.kind == K::Class)
+            .map(|_| id as u32)
+    });
+    let owners: Vec<u32> = overridden.chain(classes).collect();
+    for owner in owners {
         let mut path = BTreeSet::new();
         let entry = s.heap.entries[owner as usize]
             .as_ref()
@@ -729,6 +1080,13 @@ fn validate_prototypes(s: &State) -> Checked<()> {
                     .ok_or_else(|| invalid("instance prototype"))?
             } else if let Some(p) = s.attributes.get(&id).and_then(|row| row.prototype) {
                 p
+            } else if kind == K::Class {
+                match s.heap.words(obj).ok().and_then(|mut words| words.nth(1)) {
+                    Some(parent) if parent.reference().is_some() => parent,
+                    _ => s.function_proto,
+                }
+            } else if snapshot_callable(obj) {
+                s.function_proto
             } else if obj == s.object_proto {
                 V::NULL
             } else {
