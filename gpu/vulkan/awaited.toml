@@ -1,0 +1,12 @@
+[surfaces]
+swapchain = "Graphics and present queue selection, per-image render-finished semaphores, resize recovery and consumer release depend on a host surface."
+android = "Android device discovery, surface lifecycle, queue priority and device-loss qualification require an Android host."
+legacy_rendering = "Drivers without dynamic rendering require the cached render-pass and framebuffer path."
+
+[admission]
+real_gpu = "No hourly row runs on a GPU. The validated rows have been run by hand on Mesa RADV (a Radeon 680M, Linux) and the rows that need no layer on AMD's Windows driver (a Radeon 8060S). The frame, pipeline and delivered-byte bars are read on no GPU, and no Android hardware has run the corpus."
+transient_attachments = "Grant transient textures by format and samples on drivers with a compatible lazily allocated memory type and measure their commitment."
+
+[validation]
+timeline_host_waits = "The pinned Khronos layer (1.3.275) does not follow host waits on a timeline semaphore, so memory retired on that path and reused is reported as a queue hazard; validated_generated_sequences_match_on_the_timeline gives each sequence its own device, and the fence path reuses one device's memory across 4,096 sequences under the same retirement code. Closes with a layer that tracks timeline host waits, when that path's sequences share one device."
+windows_check = "The crate builds and its rows that need no layer pass on Windows under AMD's driver, run by hand. The qualification machine has no Windows target and no row checks it. Closes with a row on a Windows host that has the validation layer."

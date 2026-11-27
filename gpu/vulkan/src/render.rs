@@ -1,0 +1,330 @@
+use crate::{convert as cv, ffi, hazards::*, resources::Resources, *};
+use ash::vk;
+use std::collections::BTreeSet;
+
+pub(super) fn pass(
+    encoder: &ffi::Encoder,
+    access: &mut Accesses<'_>,
+    r: &Resources<'_>,
+    desc: &PassDesc,
+    commands: &[Command],
+    count: &mut Counters,
+) {
+    let view = desc
+        .colors
+        .first()
+        .map(|a| a.view)
+        .or_else(|| desc.depth.as_ref().map(|a| a.view))
+        .expect("preflight refused an empty pass");
+    let size = r.view(view.index).texture.desc.size;
+    // Contents a discarding store left undefined read as zero, as on the reference.
+    let loaded = desc
+        .colors
+        .iter()
+        .filter(|c| matches!(c.load, ColorLoad::Load));
+    let depth = desc
+        .depth
+        .iter()
+        .filter(|d| matches!(d.load, DepthLoad::Load));
+    let attachments = loaded
+        .map(|c| c.view)
+        .chain(depth.map(|d| d.view))
+        .map(|h| {
+            let view = r.view(h.index);
+            (view.texture_index, &view.texture, 1, 1)
+        });
+    let reads = desc.reads.iter().map(|h| {
+        let image = r.texture(h.index);
+        (h.index, image, image.levels, image.desc.layers.max(1))
+    });
+    for (id, image, levels, layers) in attachments.chain(reads) {
+        access.define(encoder, count, id, image, image.range(0, levels, 0, layers));
+    }
+    let mut declared_reads: BTreeMap<_, _> = desc
+        .reads
+        .iter()
+        .map(|h| (h.index, Stage::empty()))
+        .collect();
+    let mut attachment = |view: &resources::View, texture: u32, layout, scope| {
+        let image = &view.texture;
+        access.image(texture, image, image.range(0, 1, 0, 1), layout, scope, true);
+        vk::RenderingAttachmentInfo::default()
+            .image_view(view.attachment())
+            .image_layout(layout)
+    };
+    let mut colors = Vec::new();
+    for color in &desc.colors {
+        let view = r.view(color.view.index);
+        let layout = Layout::COLOR_ATTACHMENT_OPTIMAL;
+        let mut info =
+            attachment(view, view.texture_index, layout, COLOR).store_op(cv::store(color.store));
+        info = match color.load {
+            ColorLoad::Load => info.load_op(vk::AttachmentLoadOp::LOAD),
+            ColorLoad::Clear(v) => {
+                info.load_op(vk::AttachmentLoadOp::CLEAR)
+                    .clear_value(vk::ClearValue {
+                        color: vk::ClearColorValue {
+                            float32: v.map(Scalar::value),
+                        },
+                    })
+            }
+        };
+        if let Some(h) = color.resolve {
+            let target = r.view(h.index);
+            let _ = attachment(target, target.texture_index, layout, COLOR);
+            info = info
+                .resolve_image_view(target.attachment())
+                .resolve_image_layout(layout)
+                .resolve_mode(vk::ResolveModeFlags::AVERAGE);
+        }
+        colors.push(info);
+    }
+    let depth = desc.depth.as_ref().map(|depth| {
+        let view = r.view(depth.view.index);
+        let info = attachment(
+            view,
+            view.texture_index,
+            Layout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            DEPTH,
+        )
+        .store_op(cv::store(depth.store));
+        match depth.load {
+            DepthLoad::Load => info.load_op(vk::AttachmentLoadOp::LOAD),
+            DepthLoad::Clear(value) => {
+                info.load_op(vk::AttachmentLoadOp::CLEAR)
+                    .clear_value(vk::ClearValue {
+                        depth_stencil: vk::ClearDepthStencilValue {
+                            depth: value.value(),
+                            stencil: 0,
+                        },
+                    })
+            }
+        }
+    });
+
+    // Rendering has only reads of buffers. Collect their scopes before beginning the pass.
+    let mut buffers = BTreeSet::new();
+    let mut groups = BTreeMap::new();
+    for c in commands {
+        let (h, stages, flags) = match c {
+            Command::SetVertexBuffer(_, h, ..) => (
+                h,
+                Stage::VERTEX_ATTRIBUTE_INPUT,
+                Access::VERTEX_ATTRIBUTE_READ,
+            ),
+            Command::SetIndexBuffer(h, ..) => (h, Stage::INDEX_INPUT, Access::INDEX_READ),
+            Command::DrawIndirect(h, _) | Command::DrawIndexedIndirect(h, _) => {
+                (h, Stage::DRAW_INDIRECT, Access::INDIRECT_COMMAND_READ)
+            }
+            Command::SetBindGroup(_, h) => {
+                let std::collections::btree_map::Entry::Vacant(entry) = groups.entry(h.index)
+                else {
+                    continue;
+                };
+                let group = entry.insert(r.group(h.index));
+                count.group_lookups(1);
+                for (id, b, scope) in &group.buffers {
+                    if buffers.insert((*id, scope.0.as_raw(), scope.1.as_raw())) {
+                        access.buffer(*id, b, *scope, false);
+                    }
+                }
+                for (image, stages) in &group.images {
+                    if let Some(read) = declared_reads.get_mut(&image.texture_index) {
+                        *read |= *stages;
+                    }
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if buffers.insert((h.index, stages.as_raw(), flags.as_raw())) {
+            access.buffer(h.index, r.buffer(h.index), Scope(stages, flags), false);
+        }
+    }
+    for (id, stages) in declared_reads {
+        let image = r.texture(id);
+        let stages = if stages.is_empty() {
+            SHADER_STAGES
+        } else {
+            stages
+        };
+        access.image(
+            id,
+            image,
+            image.range(0, image.levels, 0, image.desc.layers.max(1)),
+            Layout::SHADER_READ_ONLY_OPTIMAL,
+            Scope(stages, Access::SHADER_SAMPLED_READ),
+            false,
+        );
+    }
+    access.flush(encoder, count);
+    let area = rect(0, 0, size.width, size.height);
+    let mut info = vk::RenderingInfo::default()
+        .render_area(area)
+        .layer_count(1)
+        .color_attachments(&colors);
+    if let Some(d) = &depth {
+        info = info.depth_attachment(d);
+    }
+    encoder.start_pass(&info);
+    count.passes(1);
+    encoder.viewport(viewport(
+        0.,
+        0.,
+        size.width as f32,
+        size.height as f32,
+        0.,
+        1.,
+    ));
+    encoder.scissor(area);
+    let mut state = RenderState::default();
+    for c in commands {
+        state.command(encoder, r, &groups, c, count);
+    }
+    encoder.end_pass();
+    for color in &desc.colors {
+        let view = r.view(color.view.index);
+        access.stored(
+            view.texture_index,
+            &view.texture,
+            color.store == Store::Store,
+        );
+        if let Some(h) = color.resolve {
+            let target = r.view(h.index);
+            access.stored(target.texture_index, &target.texture, true);
+        }
+    }
+    if let Some(depth) = &desc.depth {
+        let view = r.view(depth.view.index);
+        access.stored(
+            view.texture_index,
+            &view.texture,
+            depth.store == Store::Store,
+        );
+    }
+}
+
+fn rect(x: u32, y: u32, width: u32, height: u32) -> vk::Rect2D {
+    vk::Rect2D {
+        offset: vk::Offset2D {
+            x: x as i32,
+            y: y as i32,
+        },
+        extent: vk::Extent2D { width, height },
+    }
+}
+
+fn viewport(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    min_depth: f32,
+    max_depth: f32,
+) -> vk::Viewport {
+    vk::Viewport {
+        x,
+        y: y + height,
+        width,
+        height: -height,
+        min_depth,
+        max_depth,
+    }
+}
+
+/// Binds only what changed; the preflight has checked every command.
+#[derive(Default)]
+struct RenderState {
+    pipeline: Option<u32>,
+    groups: BTreeMap<u32, u32>,
+    dirty_groups: BTreeSet<u32>,
+    layout: Option<vk::PipelineLayout>,
+    vertices: BTreeMap<u32, (u32, u64, u64)>,
+    index: Option<(u32, IndexFormat, u64, u64)>,
+}
+
+impl RenderState {
+    fn command(
+        &mut self,
+        encoder: &ffi::Encoder,
+        r: &Resources<'_>,
+        groups: &BTreeMap<u32, &Rc<resources::Group>>,
+        c: &Command,
+        count: &mut Counters,
+    ) {
+        use Command::*;
+        match c {
+            SetPipeline(h) if self.pipeline != Some(h.index) => {
+                let p = r.pipeline(h.index);
+                encoder.bind_pipeline(p.raw.raw);
+                count.pipeline_binds(1);
+                self.pipeline = Some(h.index);
+            }
+            SetBindGroup(slot, h) => {
+                if self.groups.insert(*slot, h.index) != Some(h.index) {
+                    self.dirty_groups.insert(*slot);
+                }
+            }
+            SetVertexBuffer(slot, h, offset, size) => {
+                let value = (h.index, *offset, *size);
+                if self.vertices.insert(*slot, value) != Some(value) {
+                    encoder.bind_vertex(*slot, r.buffer(h.index), *offset, *size);
+                    count.vertex_binds(1);
+                }
+            }
+            SetIndexBuffer(h, kind, offset, size) => {
+                let value = (h.index, *kind, *offset, *size);
+                if self.index.replace(value) != Some(value) {
+                    encoder.bind_index(r.buffer(h.index), cv::index(*kind), *offset, *size);
+                    count.index_binds(1);
+                }
+            }
+            SetScissor(s) => encoder.scissor(rect(s.x, s.y, s.width, s.height)),
+            SetViewport(v) => encoder.viewport(viewport(
+                v.x.value(),
+                v.y.value(),
+                v.width.value(),
+                v.height.value(),
+                v.min_depth.value(),
+                v.max_depth.value(),
+            )),
+            Draw(..) | DrawIndexed(..) | DrawIndirect(..) | DrawIndexedIndirect(..) => {
+                let pipeline = r.pipeline(self.pipeline.expect("validated pipeline"));
+                let layout = pipeline.layout.raw.raw;
+                if self.layout.replace(layout) != Some(layout) {
+                    self.dirty_groups.extend(0..pipeline.groups() as u32);
+                }
+                for slot in std::mem::take(&mut self.dirty_groups) {
+                    if (slot as usize) < pipeline.groups() {
+                        let group = groups[&self.groups[&slot]];
+                        encoder.bind_set(layout, slot, group.set);
+                        count.descriptor_binds(1);
+                    }
+                }
+                match c {
+                    Draw(s, instances) => {
+                        encoder.draw(s, instances);
+                        count.draw_vertices(u64::from(s.end - s.start));
+                        count.draw_instances(u64::from(instances.end - instances.start));
+                    }
+                    DrawIndexed(s, base, instances) => {
+                        encoder.draw_indexed(s, *base, instances);
+                        count.draw_indices(u64::from(s.end - s.start));
+                        count.draw_instances(u64::from(instances.end - instances.start));
+                    }
+                    DrawIndirect(h, o) | DrawIndexedIndirect(h, o) => {
+                        encoder.draw_indirect(
+                            r.buffer(h.index),
+                            *o,
+                            matches!(c, DrawIndexedIndirect(..)),
+                        );
+                    }
+                    _ => unreachable!("draw commands only"),
+                }
+                count.draws(1);
+            }
+            SetPipeline(_) => {}
+            _ => unreachable!("validated pass command"),
+        }
+    }
+}

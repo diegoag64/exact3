@@ -1,0 +1,88 @@
+use ash::vk;
+use exact_gpu_device::*;
+
+macro_rules! convert {
+    ($name:ident, $wire:ident, $native:ident, $($from:ident => $to:ident),+ $(,)?) => {
+        pub(super) fn $name(value: $wire) -> vk::$native {
+            match value { $($wire::$from => vk::$native::$to),+ }
+        }
+    };
+}
+convert!(format, Format, Format,
+    Rgba8Unorm => R8G8B8A8_UNORM, Rgba8UnormSrgb => R8G8B8A8_SRGB,
+    Bgra8Unorm => B8G8R8A8_UNORM, Bgra8UnormSrgb => B8G8R8A8_SRGB,
+    Depth32Float => D32_SFLOAT, R8Unorm => R8_UNORM, Rgba16Float => R16G16B16A16_SFLOAT);
+convert!(samples, SampleCount, SampleCountFlags, One => TYPE_1, Two => TYPE_2, Four => TYPE_4);
+convert!(vertex, VertexFormat, Format,
+    Float32 => R32_SFLOAT, Float32x2 => R32G32_SFLOAT, Float32x3 => R32G32B32_SFLOAT,
+    Float32x4 => R32G32B32A32_SFLOAT, Uint32 => R32_UINT, Unorm8x4 => R8G8B8A8_UNORM);
+convert!(step, VertexStep, VertexInputRate, Vertex => VERTEX, Instance => INSTANCE);
+convert!(topology, Topology, PrimitiveTopology,
+    PointList => POINT_LIST, LineList => LINE_LIST, LineStrip => LINE_STRIP,
+    TriangleList => TRIANGLE_LIST, TriangleStrip => TRIANGLE_STRIP);
+convert!(cull, Cull, CullModeFlags, None => NONE, Front => FRONT, Back => BACK);
+convert!(front, FrontFace, FrontFace, Ccw => COUNTER_CLOCKWISE, Cw => CLOCKWISE);
+convert!(index, IndexFormat, IndexType, Uint16 => UINT16, Uint32 => UINT32);
+convert!(compare, Compare, CompareOp,
+    Never => NEVER, Less => LESS, Equal => EQUAL, LessEqual => LESS_OR_EQUAL,
+    Greater => GREATER, NotEqual => NOT_EQUAL, GreaterEqual => GREATER_OR_EQUAL, Always => ALWAYS);
+convert!(factor, BlendFactor, BlendFactor,
+    Zero => ZERO, One => ONE, Src => SRC_COLOR, OneMinusSrc => ONE_MINUS_SRC_COLOR,
+    SrcAlpha => SRC_ALPHA, OneMinusSrcAlpha => ONE_MINUS_SRC_ALPHA,
+    Dst => DST_COLOR, OneMinusDst => ONE_MINUS_DST_COLOR,
+    DstAlpha => DST_ALPHA, OneMinusDstAlpha => ONE_MINUS_DST_ALPHA);
+convert!(operation, BlendOp, BlendOp,
+    Add => ADD, Subtract => SUBTRACT, ReverseSubtract => REVERSE_SUBTRACT, Min => MIN, Max => MAX);
+convert!(address, AddressMode, SamplerAddressMode,
+    ClampToEdge => CLAMP_TO_EDGE, Repeat => REPEAT, MirrorRepeat => MIRRORED_REPEAT);
+convert!(filter, Filter, Filter, Nearest => NEAREST, Linear => LINEAR);
+convert!(mipmap, Filter, SamplerMipmapMode, Nearest => NEAREST, Linear => LINEAR);
+pub(super) fn stages(value: Stages) -> vk::ShaderStageFlags {
+    match value {
+        Stages::Vertex => vk::ShaderStageFlags::VERTEX,
+        Stages::Fragment => vk::ShaderStageFlags::FRAGMENT,
+        Stages::VertexFragment => vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+    }
+}
+convert!(binding, BindingKind, DescriptorType,
+    Uniform => UNIFORM_BUFFER, StorageRead => STORAGE_BUFFER, Texture => SAMPLED_IMAGE,
+    DepthTexture => SAMPLED_IMAGE, TextureArray => SAMPLED_IMAGE, Sampler => SAMPLER, ComparisonSampler => SAMPLER);
+convert!(store, Store, AttachmentStoreOp, Store => STORE, Discard => DONT_CARE);
+
+pub(super) fn texture_usage(d: &TextureDesc) -> vk::ImageUsageFlags {
+    let mut flags = vk::ImageUsageFlags::TRANSFER_DST;
+    for (ex, vk) in [
+        (TextureUsage::COPY_SRC, vk::ImageUsageFlags::TRANSFER_SRC),
+        (TextureUsage::TEXTURE_BINDING, vk::ImageUsageFlags::SAMPLED),
+        (
+            TextureUsage::RENDER_ATTACHMENT,
+            if d.format == Format::Depth32Float {
+                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+            } else {
+                vk::ImageUsageFlags::COLOR_ATTACHMENT
+            },
+        ),
+    ] {
+        if d.usage.contains(ex) {
+            flags |= vk;
+        }
+    }
+    flags
+}
+
+pub(super) fn buffer_usage(d: &BufferDesc) -> vk::BufferUsageFlags {
+    let mut flags = vk::BufferUsageFlags::TRANSFER_DST;
+    for (ex, vk) in [
+        (BufferUsage::COPY_SRC, vk::BufferUsageFlags::TRANSFER_SRC),
+        (BufferUsage::INDEX, vk::BufferUsageFlags::INDEX_BUFFER),
+        (BufferUsage::VERTEX, vk::BufferUsageFlags::VERTEX_BUFFER),
+        (BufferUsage::UNIFORM, vk::BufferUsageFlags::UNIFORM_BUFFER),
+        (BufferUsage::STORAGE, vk::BufferUsageFlags::STORAGE_BUFFER),
+        (BufferUsage::INDIRECT, vk::BufferUsageFlags::INDIRECT_BUFFER),
+    ] {
+        if d.usage.contains(ex) {
+            flags |= vk;
+        }
+    }
+    flags
+}

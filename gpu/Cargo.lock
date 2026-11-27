@@ -234,6 +234,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-gpu-vulkan"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "exact-gpu-bake",
+ "exact-gpu-device",
+ "exact-gpu-manifest",
+ "exact-gpu-painter",
+ "exact-gpu-ring-fixture",
+ "exact-gpu-web-fixture",
+ "exact-gpu-wgpu",
+ "gpu-allocator",
+ "pollster",
+]
+
+[[package]]
 name = "exact-gpu-web"
 version = "0.1.0"
 dependencies = [

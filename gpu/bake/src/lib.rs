@@ -11,3 +11,8 @@ pub use metal::bake_metal;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "vulkan")]
+mod vulkan;
+#[cfg(feature = "vulkan")]
+pub use vulkan::{SpirvValidator, bake_vulkan};

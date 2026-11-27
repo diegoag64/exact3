@@ -1,5 +1,5 @@
 [workspace]
-members = ["device", "manifest", "bake", "wgpu", "metal", "painter", "web", "web/fixture", "ring/fixture"]
+members = ["device", "manifest", "bake", "wgpu", "metal", "painter", "web", "web/fixture", "ring/fixture", "vulkan"]
 resolver = "2"
 
 [profile.dev]

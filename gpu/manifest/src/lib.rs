@@ -97,3 +97,5 @@ pub use verify::metal_entry_index;
 
 #[cfg(test)]
 mod tests;
+
+pub mod vulkan;

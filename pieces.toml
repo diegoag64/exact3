@@ -2815,3 +2815,19 @@ seeded = "cargo test -p exact-core-engine --test comparison seeded_classifier_re
 interface = "engine/api/src/lib.rs"
 ceiling = 1256
 grow = []
+
+[[piece]]
+path = "gpu/vulkan"
+check = "cargo test --manifest-path gpu/vulkan/Cargo.toml --features corpus --lib"
+seeded = "cargo test --manifest-path gpu/vulkan/Cargo.toml --features corpus --lib seeded_"
+interface = "gpu/device/src/lib.rs"
+ceiling = 3800
+grow = []
+
+[[piece]]
+path = "gpu/manifest/src/vulkan"
+check = "cargo test --manifest-path gpu/manifest/Cargo.toml --lib vulkan"
+seeded = "cargo test --manifest-path gpu/manifest/Cargo.toml --lib seeded_vulkan_artifact_and_layout_substitutions_are_refused"
+interface = "gpu/manifest/src/vulkan/mod.rs"
+ceiling = 120
+grow = []
