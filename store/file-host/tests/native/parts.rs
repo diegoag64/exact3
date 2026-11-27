@@ -118,7 +118,29 @@ fn agrees_from(seed: exact_store_web::native::runs::Seed, start: u64) -> Result<
                     return Err(format!("batch {batch}: get of {key:?} disagrees"));
                 }
             }
+            if h.layout_counts().table_retired != 0 {
+                return Err(format!(
+                    "batch {batch}: a retired file's table pages are still held"
+                ));
+            }
             let probe = format!("k{:08}x", r.below(20_000)).into_bytes();
+            let mut gather: Vec<_> = map
+                .keys()
+                .skip(batch as usize)
+                .step_by(29)
+                .take(6)
+                .map(Vec::as_slice)
+                .collect();
+            gather.reverse();
+            gather.extend([probe.as_slice(), probe.as_slice()]);
+            if h.get_many(&gather).map_err(|e| format!("{e:?}"))?
+                != gather
+                    .iter()
+                    .map(|&key| map.get(key).cloned())
+                    .collect::<Vec<_>>()
+            {
+                return Err(format!("batch {batch}: a gather disagrees"));
+            }
             if h.get(&probe).map_err(|e| format!("{e:?}"))?.is_some() {
                 return Err(format!("batch {batch}: an absent key is found"));
             }
@@ -429,4 +451,15 @@ fn bare_fills() {
             println!("{}", reading.3);
         }
     }
+}
+
+#[test]
+#[ignore = "a seed refused after a published file retirement, hourly"]
+fn seeded_table_pages_kept_after_retirement_are_refused() {
+    let refusal = agrees(exact_store_web::native::runs::Seed::RetainedRetiredTable).unwrap_err();
+    assert!(
+        refusal.contains("a retired file's table pages are still held"),
+        "{refusal}"
+    );
+    println!("{refusal}");
 }

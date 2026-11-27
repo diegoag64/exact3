@@ -1753,6 +1753,7 @@ grow = [
     [2, "Select the native codec only on Unix targets."],
     [23, "A native worker reads both logs' occupancy and requests one forced flush slice for a retained offer."],
     [215, "A part of native format 2 reads its pages 64 levels up, where a leaf entry carries its block's CRC-32C after its filter, written by the part's encoder and compared before the block is used (LLP 1172.026.004.002.001 §5). Each test of a page's level in the run is a macro that reads as format 1's alone where the native store is not built, so the web's modules stay byte-identical and the macros are written for both. 5,338 to 5,553 counted lines."],
+    [84, "Unix arm64 and x86-64 select CRC-32C instructions at runtime, with the portable tables and development byte counts. The wasm checksum path keeps its compiled bytes."],
 ]
 
 [[piece]]
@@ -1768,6 +1769,7 @@ grow = [
     [23, "A lone small unit crosses a gap only when its family already keeps a small part (LLP 1172.026.004.002.000 §3): pairing every straggler across a gap made a sequential first sync write 8.00 bytes a body byte, where it now writes 4.36; with the seed that crosses."],
     [10, "The plan rewrites the parts a merge in progress narrowed wherever they lie, and the cutter goes on from a previous slice's last key and kept families (LLP 1172.026.004.002.000 §3)."],
     [18, "A table rewrite moves every page of a file cleaning empties with its ancestors, even where none of its parts changes (LLP 1172.026.004.002.000 §2.5)."],
+    [201, "A checked part-table page exposes its decoded entries and charge to the native reader. A gather groups its keys along one walk and a range retains one path as it visits successive parts."],
 ]
 
 [[piece]]
@@ -2382,6 +2384,7 @@ grow = [
     [11, "Cleaning by the 1.5 rule waits for 4 MiB dead and takes only a file a quarter dead or more, and a maintenance call freezes an owed log before it makes a missing spare (LLP 1172.026.004.002.000 §2.5, §2.6). 2,375 to 2,386 counted lines."],
     [45, "A run file's identity is drawn at its creation and checked with its sum at its first use, the engine keeps no stop state of its own, and a part's reader names the level its leaf entries are read at, with the three seeds the checks refuse (LLP 1172.026.004.002.001 §4, §5). 2,386 to 2,431 counted lines."],
     [434, "The run-file list past the root slot (LLP 1172.026.004.002.000 §2.6): a tree of immutable 4 KiB list pages, its encoder and both checks of a page, the read of the tree under the slot's root, the rebuild that keeps every page whose entries are unchanged and writes the rest with their ancestors, sealed files passed to the overflow until 73 remain in the slot, list pages counted as live bytes for cleaning and retirement, the publication that appends them before its syncs, and the counts and four seeds its checks refuse. 2,431 to 2,865 counted lines."],
+    [234, "Native reads retain decoded table pages within one MiB, gather by part and block in caller order, and merge ranges in a fixed array as parts arrive. Development counters and seeds hold the read-work and retirement laws."],
 ]
 
 # Seeded refusals are kept as tests.

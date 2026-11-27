@@ -129,3 +129,7 @@ mod native;
 #[cfg(feature = "observe")]
 #[path = "native/pace.rs"]
 mod pace;
+
+#[cfg(feature = "observe")]
+#[path = "native/read_work.rs"]
+mod read_work;

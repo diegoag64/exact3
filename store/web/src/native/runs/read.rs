@@ -4,7 +4,8 @@
 //! run's parts in key order.
 #[cfg(test)]
 use crate::checks::Defect;
-use crate::format::file_error;
+use crate::format::{checksum_by, file_error};
+use crate::manifest::FORMAT_RUNS;
 use crate::rows::Rows;
 use crate::run::{Cursor, Run as Image, HELD};
 use exact_store_api::{Bound, Range, Refusal, Value};
@@ -14,13 +15,98 @@ use std::cmp::Ordering;
 use std::ops::RangeBounds;
 use std::rc::Rc;
 
-use super::super::parts::table::{Pages, Ref, Sums, Table, PAGE};
+use super::super::parts::table::{
+    groups, starting_part, Decoded, Pages, Ref, Sums, Table, Walk, PAGE,
+};
 use super::super::parts::Part;
 use super::{Parts, Run};
 
 /// The bytes of index pages each opened part keeps, and the parts kept open.
 const PART_CACHE: usize = 8 << 10;
-const OPENED: usize = 512;
+const OPENED: usize = 384;
+
+pub(crate) const TABLE_BYTES: usize = 1 << 20;
+const TABLE_SLOTS: usize = 256;
+
+type Place = (u32, u64);
+type Slot = (Place, Rc<Decoded>);
+
+/// Decoded table pages, in address order. The lowest address leaves when space is needed.
+#[derive(Default)]
+pub(crate) struct PageCache {
+    entries: Vec<Slot>,
+    decoded: usize,
+    #[cfg(any(test, feature = "observe"))]
+    pub(crate) peak: usize,
+    #[cfg(any(test, feature = "observe"))]
+    pub(crate) keep_retired: bool,
+}
+
+impl PageCache {
+    fn position(&self, place: Place) -> Result<usize, usize> {
+        self.entries
+            .binary_search_by_key(&place, |(place, _)| *place)
+    }
+
+    fn get(&self, at: Ref) -> Result<Option<Rc<Decoded>>, Refusal> {
+        let Ok(index) = self.position((at.file, at.offset)) else {
+            return Ok(None);
+        };
+        let page = &self.entries[index].1;
+        page.matches(at)?;
+        Ok(Some(page.clone()))
+    }
+
+    fn bytes(&self) -> usize {
+        self.entries.capacity() * size_of::<Slot>() + self.decoded
+    }
+
+    fn insert(&mut self, place: Place, page: Rc<Decoded>) {
+        if self.entries.capacity() == 0 {
+            self.entries = Vec::with_capacity(TABLE_SLOTS);
+        }
+        if let Ok(index) = self.position(place) {
+            self.remove(index);
+        }
+        let charge = page.bytes();
+        while self.entries.len() == TABLE_SLOTS || self.bytes() + charge > TABLE_BYTES {
+            self.remove(0);
+        }
+        let index = self.position(place).expect_err("a new page");
+        self.entries.insert(index, (place, page));
+        self.decoded += charge;
+        #[cfg(any(test, feature = "observe"))]
+        {
+            self.peak = self.peak.max(self.bytes());
+        }
+    }
+
+    fn remove(&mut self, index: usize) {
+        self.decoded -= self.entries.remove(index).1.bytes();
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&Place, &Rc<Decoded>) -> bool) {
+        #[cfg(any(test, feature = "observe"))]
+        if self.keep_retired {
+            return;
+        }
+        self.entries.retain(|(place, page)| {
+            let held = keep(place, page);
+            if !held {
+                self.decoded -= page.bytes();
+            }
+            held
+        });
+    }
+
+    #[cfg(any(test, feature = "observe"))]
+    pub(crate) fn retired(&self, listed: impl Fn(u32) -> bool) -> usize {
+        self.entries
+            .iter()
+            .filter(|((file, _), _)| !listed(*file))
+            .count()
+    }
+}
 
 /// A part's bytes as format 1 reads a run file: every file number names the part.
 pub(crate) struct Window<'a, F> {
@@ -66,29 +152,59 @@ pub(crate) struct PageIo<'a, F> {
 
 impl<F: FileLayer + super::RunFiles> Pages for PageIo<'_, F> {
     fn read(&mut self, at: Ref) -> Result<Vec<u8>, Refusal> {
-        if let Some(page) = self.parts.pages.borrow().get(&(at.file, at.offset)) {
-            return Ok(page.to_vec());
-        }
         let mut page = vec![0; PAGE];
-        self.parts.check(self.files, at.file)?;
-        self.files
-            .read(at.file, at.offset, &mut page)
-            .map_err(file_error)?;
-        self.parts.count_read(0);
-        let held = Rc::new(page.clone());
-        self.parts
-            .pages
-            .borrow_mut()
-            .insert((at.file, at.offset), held);
+        self.read_file(at, &mut page)?;
+        Ok(page)
+    }
+
+    fn checked(&mut self, at: Ref) -> Result<Rc<Decoded>, Refusal> {
+        #[cfg(any(test, feature = "observe"))]
+        {
+            let mut counts = self.parts.counts.get();
+            counts.table_visits += 1;
+            self.parts.counts.set(counts);
+        }
+        #[cfg(any(test, feature = "observe"))]
+        let hold = self.parts.seed != super::Seed::UnheldTable;
+        #[cfg(not(any(test, feature = "observe")))]
+        let hold = true;
+        if hold {
+            if let Some(page) = self.parts.pages.borrow().get(at)? {
+                return Ok(page);
+            }
+        }
+        let mut bytes = [0; PAGE];
+        self.read_file(at, &mut bytes)?;
+        let page = Rc::new(Decoded::read(at, &bytes, |bytes| {
+            checksum_by(Some(&self.parts.wide), bytes)
+        })?);
+        if hold {
+            self.parts
+                .pages
+                .borrow_mut()
+                .insert((at.file, at.offset), page.clone());
+        }
         Ok(page)
     }
 
     fn write(&mut self, page: &[u8]) -> Result<(u32, u64), Refusal> {
         let out = self.out.as_mut().expect("a job writes pages");
+        let sum = u32::from_le_bytes(page[PAGE - 4..].try_into().expect("a page's checksum"));
+        let held = Rc::new(Decoded::written(page, sum)?);
         let at = out.append(self.files, page, super::write::Cause::Table)?;
-        let held = Rc::new(page.to_vec());
         self.parts.pages.borrow_mut().insert(at, held);
         Ok(at)
+    }
+}
+
+impl<F: FileLayer + super::RunFiles> PageIo<'_, F> {
+    fn read_file(&mut self, at: Ref, page: &mut [u8]) -> Result<(), Refusal> {
+        self.parts.check(self.files, at.file)?;
+        self.files
+            .read(at.file, at.offset, page)
+            .map_err(file_error)?;
+        self.parts.count_read(0);
+        Ok(())
     }
 }
 
@@ -247,6 +363,45 @@ impl Parts {
         Ok(None)
     }
 
+    /// Answers unresolved requests in key order, newest run first.
+    pub(crate) fn points(
+        &self,
+        files: &mut (impl FileLayer + super::RunFiles),
+        requests: &mut Vec<(&[u8], usize)>,
+        answers: &mut [Option<Value>],
+    ) -> Result<(), Refusal> {
+        for run in &self.list {
+            if requests.is_empty() {
+                break;
+            }
+            let mut point = |files: &mut _, part: &Part, group: &mut [(&[u8], usize)]| {
+                let image = self.open(files, part)?;
+                image.points(
+                    &mut window(files, part),
+                    group,
+                    answers,
+                    Some(self.wide.clone()),
+                    #[cfg(test)]
+                    Defect::None,
+                )
+            };
+            if let Some(parts) = &*run.held.borrow() {
+                groups(parts, requests, |part, group| point(files, part, group))?;
+            } else {
+                let io = PageIo {
+                    parts: self,
+                    files,
+                    out: None,
+                };
+                Table::new(io).groups(run.root, requests, &mut |io, part, group| {
+                    point(io.files, part, group)
+                })?;
+            }
+            requests.retain(|&(_, position)| position != HELD);
+        }
+        Ok(())
+    }
+
     /// Whether run `at`, or a run after it, may hold `key`: its filter's answer, which is
     /// never no for a key it holds.
     pub(crate) fn may_hold(
@@ -285,15 +440,19 @@ impl Parts {
             return Ok(());
         }
         let bounds = (range.lo, range.hi);
-        let mut sources = {
+        let mut sources: Vec<_> = self
+            .list
+            .iter()
+            .map(|run| Chain::for_run(run, bounds, range.reverse))
+            .collect();
+        #[cfg(any(test, feature = "observe"))]
+        if self.seed == super::Seed::EagerRangeTable {
             let mut files = files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
-            let mut sources = Vec::with_capacity(self.list.len());
-            for at in 0..self.list.len() {
+            for (at, source) in sources.iter_mut().enumerate() {
                 let parts = self.load(&mut *files, at)?;
-                sources.push(Chain::new(parts, bounds, range.reverse, true, 0));
+                *source = Chain::new(parts, bounds, range.reverse, true, 0);
             }
-            sources
-        };
+        }
         let mut live = edits(memory[0], range).peekable();
         let mut frozen = edits(memory[1], range).peekable();
         while range.limit > 0 {
@@ -303,8 +462,20 @@ impl Parts {
                     chain.fill(self, &mut *files, bounds)?;
                 }
             }
-            let mut entries = vec![live.peek().copied(), frozen.peek().copied()];
-            entries.extend(sources.iter().map(Chain::entry));
+            let mut entries = [None; 2 + FORMAT_RUNS];
+            (entries[0], entries[1]) = (live.peek().copied(), frozen.peek().copied());
+            for (entry, chain) in entries[2..].iter_mut().zip(&sources) {
+                *entry = chain.entry();
+            }
+            #[cfg(any(test, feature = "observe"))]
+            let row_local;
+            #[cfg(any(test, feature = "observe"))]
+            let entries = if self.seed == super::Seed::RowLocalCandidates {
+                row_local = entries.to_vec();
+                &row_local[..]
+            } else {
+                &entries
+            };
             let (mut winner, mut same) = (None::<(&[u8], Option<&[u8]>)>, 0u64);
             for (at, entry) in entries.iter().enumerate() {
                 let Some((key, _)) = entry else { continue };
@@ -328,7 +499,6 @@ impl Parts {
                 }
                 range.limit -= 1;
             }
-            drop(entries);
             if same & 1 != 0 {
                 live.next();
             }
@@ -394,11 +564,14 @@ pub(crate) fn window<'a, F>(files: &'a mut F, part: &Part) -> Window<'a, F> {
     }
 }
 
+enum Source {
+    Listed(Rc<Vec<Part>>, usize),
+    Table(Walk),
+}
+
 /// A walk over the entries of a run's parts in key order, either way, within bounds.
 pub(crate) struct Chain {
-    parts: Rc<Vec<Part>>,
-    /// The next part to open, counted from the start of the walk's direction.
-    next: usize,
+    source: Source,
     reverse: bool,
     cached: bool,
     most: usize,
@@ -414,23 +587,20 @@ impl Chain {
         cached: bool,
         most: usize,
     ) -> Self {
-        let next = if reverse {
-            let below = match hi {
-                Bound::Included(key) => parts.partition_point(|p| p.first.as_slice() <= key),
-                Bound::Excluded(key) => parts.partition_point(|p| p.first.as_slice() < key),
-                Bound::Unbounded => parts.len(),
-            };
-            parts.len() - below
-        } else {
-            match lo {
-                Bound::Included(key) => parts.partition_point(|p| p.last.as_slice() < key),
-                Bound::Excluded(key) => parts.partition_point(|p| p.last.as_slice() <= key),
-                Bound::Unbounded => 0,
-            }
-        };
+        let next = starting_part(&parts, if reverse { hi } else { lo }, reverse);
+        Self::with_source(Source::Listed(parts, next), reverse, cached, most)
+    }
+
+    fn for_run(run: &Run, bounds: (Bound<&[u8]>, Bound<&[u8]>), reverse: bool) -> Self {
+        if let Some(parts) = &*run.held.borrow() {
+            return Self::new(parts.clone(), bounds, reverse, true, 0);
+        }
+        Self::with_source(Source::Table(Walk::new(run.root)), reverse, true, 0)
+    }
+
+    fn with_source(source: Source, reverse: bool, cached: bool, most: usize) -> Self {
         Self {
-            parts,
-            next,
+            source,
             reverse,
             cached,
             most,
@@ -445,13 +615,32 @@ impl Chain {
         Self::new(Rc::new(parts), unbounded, false, false, most)
     }
 
-    fn part(&self) -> Option<&Part> {
-        let at = if self.reverse {
-            self.parts.len().checked_sub(self.next + 1)?
-        } else {
-            self.next
-        };
-        self.parts.get(at)
+    fn next_part(
+        &mut self,
+        parts: &Parts,
+        files: &mut (impl FileLayer + super::RunFiles),
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
+    ) -> Result<Option<Part>, Refusal> {
+        match &mut self.source {
+            Source::Listed(parts, next) => {
+                let at = if self.reverse {
+                    parts.len().checked_sub(*next + 1)
+                } else {
+                    Some(*next)
+                };
+                *next += 1;
+                Ok(at.and_then(|at| parts.get(at)).cloned())
+            }
+            Source::Table(walk) => walk.next(
+                &mut PageIo {
+                    parts,
+                    files,
+                    out: None,
+                },
+                if self.reverse { bounds.1 } else { bounds.0 },
+                self.reverse,
+            ),
+        }
     }
 
     /// Loads the next entry within the bounds, opening parts as the walk reaches them.
@@ -463,7 +652,7 @@ impl Chain {
     ) -> Result<(), Refusal> {
         while !self.ended {
             if self.open.is_none() {
-                let Some(part) = self.part().cloned() else {
+                let Some(part) = self.next_part(parts, files, bounds)? else {
                     self.ended = true;
                     break;
                 };
@@ -489,7 +678,6 @@ impl Chain {
                 let cursor =
                     Cursor::new(self.reverse, self.cached, [wide.clone(), wide], self.most);
                 self.open = Some((run, part, cursor));
-                self.next += 1;
             }
             let (run, part, cursor) = self.open.as_mut().expect("an open part");
             // A part is read within its listed interval: a merge in progress narrows a
@@ -554,3 +742,7 @@ impl Run {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/native_parts/cache.rs"]
+mod cache_tests;

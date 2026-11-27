@@ -12,7 +12,8 @@ use super::Part;
 #[cfg(any(test, feature = "observe"))]
 use super::Seed;
 use crate::format::{checksum, damage};
-use exact_store_api::Refusal;
+use exact_store_api::{Bound, Refusal};
+use std::rc::Rc;
 
 pub const PAGE: usize = 4096;
 const HEAD: usize = 52;
@@ -85,6 +86,11 @@ impl Sums {
 pub trait Pages {
     /// The page at `at` as it was written, without checking it.
     fn read(&mut self, at: Ref) -> Result<Vec<u8>, Refusal>;
+    /// The verified page. A file-backed caller can hold the decoded entries.
+    fn checked(&mut self, at: Ref) -> Result<Rc<Decoded>, Refusal> {
+        let page = self.read(at)?;
+        Decoded::read(at, &page, |bytes| checksum(&[bytes])).map(Rc::new)
+    }
     /// Appends a page, and answers its file and offset.
     fn write(&mut self, page: &[u8]) -> Result<(u32, u64), Refusal>;
 }
@@ -100,6 +106,88 @@ struct Child {
 enum Node {
     Leaf(Vec<Part>),
     Inner(Vec<Child>),
+}
+
+/// A table page with its reference checksum and decoded entries.
+pub struct Decoded {
+    level: u8,
+    sum: u32,
+    sums: Sums,
+    node: Node,
+}
+
+impl Decoded {
+    pub(crate) fn read(
+        at: Ref,
+        page: &[u8],
+        sum: impl FnOnce(&[u8]) -> u32,
+    ) -> Result<Self, Refusal> {
+        #[cfg(feature = "observe")]
+        crate::native::runs::TABLE_WORK.with(|work| work.set(work.get() + 1));
+        let body = page
+            .get(..PAGE - 4)
+            .filter(|_| page.len() == PAGE)
+            .ok_or_else(bad_checksum)?;
+        let sum = sum(body);
+        if page[PAGE - 4..] != sum.to_le_bytes() || sum != at.checksum {
+            return Err(bad_checksum());
+        }
+        Self::written(page, sum)
+    }
+
+    pub(crate) fn written(page: &[u8], sum: u32) -> Result<Self, Refusal> {
+        let malformed = || damage("a part table page is malformed");
+        let sums = Reader(&page[4..HEAD]).sums().ok_or_else(malformed)?;
+        let count = u16::from_le_bytes([page[2], page[3]]) as usize;
+        let mut r = Reader(&page[HEAD..PAGE - 4]);
+        let level = page[0];
+        let node = if level == 0 {
+            Node::Leaf(
+                r.entries(count, LEAF_ENTRY, Reader::part)
+                    .ok_or_else(malformed)?,
+            )
+        } else {
+            Node::Inner(
+                r.entries(count, INNER_ENTRY, Reader::child)
+                    .ok_or_else(malformed)?,
+            )
+        };
+        Ok(Self {
+            level,
+            sum,
+            sums,
+            node,
+        })
+    }
+
+    pub(crate) fn matches(&self, at: Ref) -> Result<(), Refusal> {
+        (self.sum == at.checksum)
+            .then_some(())
+            .ok_or_else(bad_checksum)
+    }
+
+    /// Resident allocation, including Rc's two reference counts and owned keys.
+    pub(crate) fn bytes(&self) -> usize {
+        size_of::<Self>()
+            + 2 * size_of::<usize>()
+            + match &self.node {
+                Node::Leaf(parts) => {
+                    parts.capacity() * size_of::<Part>()
+                        + parts
+                            .iter()
+                            .map(|p| p.first.capacity() + p.last.capacity())
+                            .sum::<usize>()
+                }
+                Node::Inner(children) => {
+                    children.capacity() * size_of::<Child>()
+                        + children.iter().map(|c| c.key.capacity()).sum::<usize>()
+                }
+            }
+    }
+}
+
+fn bad_checksum() -> Refusal {
+    damage("a part table page fails its checksum")
 }
 
 /// A run's table over the caller's pages. A lookup reads one page a level and one leaf;
@@ -126,14 +214,14 @@ impl<P: Pages> Table<P> {
 
     /// The run's sums, from its root alone.
     pub fn sums(&mut self, root: Ref) -> Result<Sums, Refusal> {
-        Ok(self.read(root)?.1)
+        Ok(self.pages.checked(root)?.sums)
     }
 
     /// The part whose interval holds `key`.
     pub fn lookup(&mut self, root: Ref, key: &[u8]) -> Result<Option<Part>, Refusal> {
         let mut at = root;
         loop {
-            match self.read(at)?.2 {
+            match &self.pages.checked(at)?.node {
                 Node::Inner(children) => {
                     let below = children.partition_point(|c| c.key.as_slice() <= key);
                     let Some(child) = below.checked_sub(1) else {
@@ -142,7 +230,7 @@ impl<P: Pages> Table<P> {
                     #[cfg(any(test, feature = "observe"))]
                     if self.seed == Seed::ScanLeaves {
                         for before in &children[..child] {
-                            self.read(before.at)?;
+                            self.pages.checked(before.at)?;
                         }
                     }
                     at = children[child].at;
@@ -162,12 +250,41 @@ impl<P: Pages> Table<P> {
         }
     }
 
+    /// Visits the part of each sorted request, sharing its path with the rest of its group.
+    pub(crate) fn groups<'k>(
+        &mut self,
+        at: Ref,
+        mut keys: &mut [(&'k [u8], usize)],
+        visit: &mut impl FnMut(&mut P, &Part, &mut [(&'k [u8], usize)]) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        let page = self.pages.checked(at)?;
+        match &page.node {
+            Node::Leaf(parts) => groups(parts, keys, |part, group| {
+                visit(&mut self.pages, part, group)
+            }),
+            Node::Inner(children) => {
+                while let Some(&(key, _)) = keys.first() {
+                    let next = children.partition_point(|c| c.key.as_slice() <= key);
+                    let count = keys.partition_point(|(key, _)| {
+                        children.get(next).is_none_or(|c| *key < c.key.as_slice())
+                    });
+                    let (group, more) = keys.split_at_mut(count);
+                    keys = more;
+                    if let Some(child) = next.checked_sub(1) {
+                        self.groups(children[child].at, group, visit)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
     /// Every part, in key order: what a writer holds of its runs after an open.
     pub fn parts(&mut self, root: Ref) -> Result<Vec<Part>, Refusal> {
         let (mut parts, mut stack) = (Vec::new(), vec![root]);
         while let Some(at) = stack.pop() {
-            match self.read(at)?.2 {
-                Node::Leaf(mut leaf) => parts.append(&mut leaf),
+            match &self.pages.checked(at)?.node {
+                Node::Leaf(leaf) => parts.extend_from_slice(leaf),
                 Node::Inner(children) => stack.extend(children.iter().rev().map(|c| c.at)),
             }
         }
@@ -179,7 +296,7 @@ impl<P: Pages> Table<P> {
         let (mut pages, mut stack) = (Vec::new(), vec![root]);
         while let Some(at) = stack.pop() {
             pages.push(at);
-            if let Node::Inner(children) = self.read(at)?.2 {
+            if let Node::Inner(children) = &self.pages.checked(at)?.node {
                 stack.extend(children.iter().map(|c| c.at));
             }
         }
@@ -212,13 +329,14 @@ impl<P: Pages> Table<P> {
         remove: &[Vec<u8>],
         insert: &[Part],
     ) -> Result<(u8, Vec<Child>), Refusal> {
-        let (level, _, node) = self.read(at)?;
-        let children = match node {
+        let page = self.pages.checked(at)?;
+        let children = match &page.node {
             Node::Leaf(parts) => {
                 let before = parts.len();
                 let kept = parts
-                    .into_iter()
-                    .filter(|p| remove.binary_search(&p.first).is_err());
+                    .iter()
+                    .filter(|p| remove.binary_search(&p.first).is_err())
+                    .cloned();
                 let mut kept: Vec<Part> = kept.collect();
                 if kept.len() + remove.len() != before {
                     return Err(damage(
@@ -246,7 +364,7 @@ impl<P: Pages> Table<P> {
                 false => out.append(&mut self.edit(child.at, mine, new)?.1),
             }
         }
-        Ok((level, self.inner(level, out)?))
+        Ok((page.level, self.inner(page.level, out)?))
     }
 
     /// Whether a page of the subtree at `at` lies in the file being emptied.
@@ -257,7 +375,7 @@ impl<P: Pages> Table<P> {
         if at.file == file {
             return Ok(true);
         }
-        if let Node::Inner(children) = self.read(at)?.2 {
+        if let Node::Inner(children) = &self.pages.checked(at)?.node {
             for child in children {
                 if self.reaches(child.at)? {
                     return Ok(true);
@@ -349,43 +467,146 @@ impl<P: Pages> Table<P> {
         }
         Ok(children)
     }
+}
 
-    fn read(&mut self, at: Ref) -> Result<(u8, Sums, Node), Refusal> {
-        let page = self.pages.read(at)?;
-        let refused = || damage("a part table page fails its checksum");
-        let body = page
-            .get(..PAGE - 4)
-            .filter(|_| page.len() == PAGE)
-            .ok_or_else(refused)?;
-        let sum = checksum(&[body]);
-        if page[PAGE - 4..] != sum.to_le_bytes() || sum != at.checksum {
-            return Err(refused());
+/// A range keeps one path into the table and asks for another part only when needed.
+pub(crate) struct Walk {
+    root: Option<Ref>,
+    path: Vec<(Rc<Decoded>, usize)>,
+}
+
+impl Walk {
+    pub(crate) fn new(root: Ref) -> Self {
+        Self {
+            root: Some(root),
+            path: Vec::new(),
         }
-        let malformed = || damage("a part table page is malformed");
-        let sums = Reader(&page[4..HEAD]).sums().ok_or_else(malformed)?;
-        let count = u16::from_le_bytes([page[2], page[3]]);
-        let mut r = Reader(&page[HEAD..PAGE - 4]);
-        let node = match page[0] {
-            0 => Node::Leaf(
-                (0..count)
-                    .map(|_| r.part())
-                    .collect::<Option<_>>()
-                    .ok_or_else(malformed)?,
-            ),
-            _ => Node::Inner(
-                (0..count)
-                    .map(|_| r.child())
-                    .collect::<Option<_>>()
-                    .ok_or_else(malformed)?,
-            ),
-        };
-        Ok((page[0], sums, node))
     }
+
+    pub(crate) fn next(
+        &mut self,
+        pages: &mut impl Pages,
+        bound: Bound<&[u8]>,
+        reverse: bool,
+    ) -> Result<Option<Part>, Refusal> {
+        let mut read = self.root.take();
+        loop {
+            if let Some(at) = read.take() {
+                let page = pages.checked(at)?;
+                if self
+                    .path
+                    .last()
+                    .is_some_and(|(parent, _)| parent.level.checked_sub(1) != Some(page.level))
+                {
+                    return Err(damage("a part table child has an invalid level"));
+                }
+                let start = match &page.node {
+                    Node::Leaf(parts) => starting_part(parts, bound, reverse),
+                    Node::Inner(children) => starting_child(children, bound, reverse),
+                };
+                self.path.push((page, start));
+            }
+            let Some((page, next)) = self.path.last_mut() else {
+                return Ok(None);
+            };
+            match &page.node {
+                Node::Leaf(parts) => {
+                    if let Some(part) = take(parts, next, reverse) {
+                        return Ok(Some(part.clone()));
+                    }
+                }
+                Node::Inner(children) => {
+                    if let Some(child) = take(children, next, reverse) {
+                        read = Some(child.at);
+                        continue;
+                    }
+                }
+            }
+            self.path.pop();
+        }
+    }
+}
+
+fn take<'a, T>(items: &'a [T], next: &mut usize, reverse: bool) -> Option<&'a T> {
+    let at = if reverse {
+        items.len().checked_sub(*next + 1)?
+    } else {
+        *next
+    };
+    let item = items.get(at)?;
+    *next += 1;
+    Some(item)
+}
+
+fn starting_child(children: &[Child], bound: Bound<&[u8]>, reverse: bool) -> usize {
+    match (reverse, bound) {
+        (_, Bound::Unbounded) => 0,
+        (false, Bound::Included(key) | Bound::Excluded(key)) => children
+            .partition_point(|c| c.key.as_slice() <= key)
+            .saturating_sub(1),
+        (true, Bound::Included(key)) => {
+            children.len() - children.partition_point(|c| c.key.as_slice() <= key)
+        }
+        (true, Bound::Excluded(key)) => {
+            children.len() - children.partition_point(|c| c.key.as_slice() < key)
+        }
+    }
+}
+
+pub(crate) fn starting_part(parts: &[Part], bound: Bound<&[u8]>, reverse: bool) -> usize {
+    match (reverse, bound) {
+        (_, Bound::Unbounded) => 0,
+        (false, Bound::Included(key)) => parts.partition_point(|p| p.last.as_slice() < key),
+        (false, Bound::Excluded(key)) => parts.partition_point(|p| p.last.as_slice() <= key),
+        (true, Bound::Included(key)) => {
+            parts.len() - parts.partition_point(|p| p.first.as_slice() <= key)
+        }
+        (true, Bound::Excluded(key)) => {
+            parts.len() - parts.partition_point(|p| p.first.as_slice() < key)
+        }
+    }
+}
+
+/// Visits the part intervals that hold requests. Gaps advance to the next interval.
+pub(crate) fn groups<'k>(
+    parts: &[Part],
+    mut keys: &mut [(&'k [u8], usize)],
+    mut visit: impl FnMut(&Part, &mut [(&'k [u8], usize)]) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    while let Some(&(key, _)) = keys.first() {
+        let next = parts.partition_point(|p| p.last.as_slice() < key);
+        let Some(part) = parts.get(next) else { break };
+        let skip = keys.partition_point(|(key, _)| *key < part.first.as_slice());
+        keys = &mut keys[skip..];
+        let count = keys.partition_point(|(key, _)| *key <= part.last.as_slice());
+        if count > 0 {
+            let (group, more) = keys.split_at_mut(count);
+            visit(part, group)?;
+            keys = more;
+        }
+    }
+    Ok(())
 }
 
 struct Reader<'a>(&'a [u8]);
 
 impl Reader<'_> {
+    fn entries<T>(
+        &mut self,
+        count: usize,
+        width: usize,
+        read: fn(&mut Self) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        if count > self.0.len() / width {
+            return None;
+        }
+        let mut entries = Vec::with_capacity(count);
+        for _ in 0..count {
+            entries.push(read(self)?);
+        }
+        Some(entries)
+    }
+
     fn bytes<const N: usize>(&mut self) -> Option<[u8; N]> {
         let (head, rest) = self.0.split_first_chunk::<N>()?;
         self.0 = rest;

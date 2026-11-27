@@ -57,11 +57,11 @@ fn crc_byte(crc: u32, byte: u8) -> u32 {
 /// ships no byte, and an open whose log holds no record no time.
 pub(crate) enum Wide {
     Tables(Box<[[u32; 256]; 16]>),
-    #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
-    Instructions,
+    #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
+    Instructions(native::Instructions),
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
+#[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
 mod native;
 
 pub(crate) const WIDE_BYTES: usize = std::mem::size_of::<[[u32; 256]; 16]>();
@@ -79,9 +79,9 @@ impl Wide {
     }
 
     pub(crate) fn for_reads() -> Self {
-        #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
-        return Self::Instructions;
-        #[cfg(not(all(target_arch = "aarch64", target_feature = "crc")))]
+        #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
+        return native::for_reads();
+        #[cfg(not(all(unix, any(target_arch = "aarch64", target_arch = "x86_64"))))]
         Self::new()
     }
 
@@ -89,29 +89,29 @@ impl Wide {
     pub(crate) fn corrupt(&mut self, table: usize, index: usize) {
         match self {
             Self::Tables(tables) => tables[table][index] ^= 1,
-            #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
-            Self::Instructions => unreachable!("no table in the processor"),
+            #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
+            Self::Instructions(_) => unreachable!("no table in the processor"),
         }
     }
 
     pub(crate) fn update(&self, sum: &mut Checksum, bytes: &[u8]) {
         let tables = match self {
             Self::Tables(tables) => tables,
-            #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
-            Self::Instructions => {
+            #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
+            Self::Instructions(instructions) => {
                 #[cfg(feature = "observe")]
                 let _span = crate::observe::write::span(
                     crate::observe::write::Cause::Checksum,
-                    bytes.len() as u64,
+                    work(2, bytes.len()),
                 );
-                sum.0 = native::crc32c(sum.0, bytes);
+                sum.0 = instructions.update(sum.0, bytes);
                 return;
             }
         };
         #[cfg(feature = "observe")]
         let span = crate::observe::write::span(
             crate::observe::write::Cause::Checksum,
-            (bytes.len() / 16 * 16) as u64,
+            work(1, bytes.len() / 16 * 16),
         );
         let mut words = bytes.chunks_exact(16);
         for word in &mut words {
@@ -141,8 +141,7 @@ impl Default for Checksum {
 impl Checksum {
     pub(crate) fn update(&mut self, bytes: &[u8]) {
         #[cfg(feature = "observe")]
-        let _span =
-            crate::observe::write::span(crate::observe::write::Cause::Checksum, bytes.len() as u64);
+        let _span = scalar_span(bytes.len());
         for &byte in bytes {
             self.0 = crc_byte(self.0, byte);
         }
@@ -165,6 +164,7 @@ impl Checksum {
 
 /// The checksum of a block or of a key for its filter: sixteen bytes a step where a job
 /// has built the tables, and a byte a step otherwise.
+#[cfg(not(all(unix, any(target_arch = "aarch64", target_arch = "x86_64"))))]
 pub(crate) fn checksum_by(wide: Option<&Wide>, bytes: &[u8]) -> u32 {
     #[cfg(test)]
     crate::checks::summed(wide.is_some(), bytes.len());
@@ -175,7 +175,7 @@ pub(crate) fn checksum_by(wide: Option<&Wide>, bytes: &[u8]) -> u32 {
     }
     sum.finish()
 }
-
+#[cfg(not(all(unix, any(target_arch = "aarch64", target_arch = "x86_64"))))]
 pub(crate) fn checksum(parts: &[&[u8]]) -> u32 {
     let mut checksum = Checksum::default();
     for part in parts {
@@ -254,3 +254,29 @@ macro_rules! write_span {
 }
 
 pub(crate) use write_span;
+
+#[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
+pub(crate) use native::{checksum, checksum_by};
+
+#[cfg(all(unix, feature = "observe"))]
+thread_local! {
+    pub(crate) static READ_BYTES: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+
+#[cfg(feature = "observe")]
+fn work(form: usize, bytes: usize) -> u64 {
+    #[cfg(unix)]
+    READ_BYTES.with(|count| {
+        let mut work = count.get();
+        work[form] += bytes;
+        count.set(work);
+    });
+    #[cfg(not(unix))]
+    let _ = form;
+    bytes as u64
+}
+
+#[cfg(feature = "observe")]
+fn scalar_span(bytes: usize) -> crate::observe::write::Span {
+    crate::observe::write::span(crate::observe::write::Cause::Checksum, work(0, bytes))
+}

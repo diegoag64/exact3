@@ -39,6 +39,19 @@ mod slice;
 mod spare;
 mod write;
 
+#[cfg(feature = "observe")]
+thread_local! {
+    pub(crate) static TABLE_WORK: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(feature = "observe")]
+pub fn take_read_work() -> (usize, [usize; 3]) {
+    (
+        TABLE_WORK.replace(0),
+        crate::format::READ_BYTES.replace([0; 3]),
+    )
+}
+
 /// A run file is sealed before an append would carry it past this.
 pub const SEAL: u64 = 16 << 20;
 
@@ -153,8 +166,8 @@ pub(crate) struct Parts {
     /// Parts opened for reading, by file and offset.
     opened: RefCell<BTreeMap<(u32, u64), Rc<crate::run::Run>>>,
     wide: Rc<crate::format::Wide>,
-    /// The pages of every table, by file and offset: the writer holds its tables whole.
-    pages: RefCell<BTreeMap<(u32, u64), Rc<Vec<u8>>>>,
+    /// The decoded pages read from the part tables, held within the index budget.
+    pages: RefCell<read::PageCache>,
     #[cfg(any(test, feature = "observe"))]
     pub(crate) counts: Cell<Counts>,
     #[cfg(any(test, feature = "observe"))]
@@ -175,6 +188,9 @@ pub struct Counts {
     pub parts: [u64; 2],
     /// Table pages read, and parts opened for reading.
     pub reads: [u64; 2],
+    pub table_visits: u64,
+    pub table_peak: usize,
+    pub table_retired: usize,
     /// Jobs by kind, as `written`.
     pub jobs: [u64; 4],
     /// The most one publication appended, and the most one of each kind of job's did.
@@ -272,6 +288,12 @@ pub enum Seed {
     WholeList,
     /// A publication writes the list's new root over the page the previous root names.
     ListInPlace,
+    UnheldTable,
+    ScalarGather,
+    RowLocalCandidates,
+    RetainedRetiredTable,
+    PortableReads,
+    EagerRangeTable,
 }
 
 /// What a host gives the layout beside its files: the key families, and in a
@@ -314,6 +336,13 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         if !store.runs.is_empty() {
             return Err(damage("a native manifest lists a run of format 1"));
         }
+        let wide = crate::format::Wide::for_reads();
+        #[cfg(any(test, feature = "observe"))]
+        let wide = if config.seed == Seed::PortableReads {
+            crate::format::Wide::new()
+        } else {
+            wide
+        };
         let mut parts = Parts {
             list: Vec::new(),
             families: config.families,
@@ -336,7 +365,7 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             #[cfg(any(test, feature = "observe"))]
             slot: config.slot,
             opened: RefCell::default(),
-            wide: Rc::new(crate::format::Wide::new()),
+            wide: Rc::new(wide),
             pages: RefCell::default(),
             #[cfg(any(test, feature = "observe"))]
             counts: Cell::default(),
@@ -346,6 +375,10 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             origin: RefCell::default(),
         };
         parts.listed(layout.list.clone());
+        #[cfg(any(test, feature = "observe"))]
+        {
+            parts.pages.get_mut().keep_retired = config.seed == Seed::RetainedRetiredTable;
+        }
         #[cfg(any(test, feature = "observe"))]
         if config.seal != 0 {
             parts.seal = config.seal;
@@ -398,9 +431,13 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
 
     #[cfg(any(test, feature = "observe"))]
     pub fn counts(&self) -> Counts {
-        self.parts
-            .as_ref()
-            .map_or_else(Counts::default, |p| p.counts.get())
+        self.parts.as_ref().map_or_else(Counts::default, |p| {
+            let mut counts = p.counts.get();
+            let pages = p.pages.borrow();
+            counts.table_peak = pages.peak;
+            counts.table_retired = pages.retired(|file| p.files.contains_key(&file));
+            counts
+        })
     }
 
     /// The listed runs' tables: their parts, read whole. A check's view.
@@ -518,10 +555,35 @@ impl<F: FileLayer + FileInventory + RunFiles> Store for Native<F> {
     }
 
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
-        if self.parts.is_none() {
+        let Some(parts) = &self.parts else {
             return self.store.get_many(keys);
+        };
+        #[cfg(any(test, feature = "observe"))]
+        if parts.seed == Seed::ScalarGather {
+            return keys.iter().map(|key| self.get(key)).collect();
         }
-        keys.iter().map(|key| self.get(key)).collect()
+        for key in keys {
+            validate_key(key)?;
+        }
+        let mut answers = vec![None; keys.len()];
+        let mut requests = Vec::new();
+        for (position, &key) in keys.iter().enumerate() {
+            if let Some(value) = memory(&self.store, key) {
+                answers[position] = value.map(<[u8]>::to_vec);
+            } else if !parts.list.is_empty() {
+                requests.push((key, position));
+            }
+        }
+        if !requests.is_empty() {
+            requests.sort_unstable_by_key(|&(key, _)| key);
+            let mut files = self
+                .store
+                .files
+                .try_borrow_mut()
+                .map_err(|_| Refusal::Busy)?;
+            parts.points(&mut *files, &mut requests, &mut answers)?;
+        }
+        Ok(answers)
     }
 
     fn range(

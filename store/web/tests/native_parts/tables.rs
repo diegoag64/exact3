@@ -416,3 +416,33 @@ fn a_table_in_a_real_file_lists_and_finds_its_parts() {
     std::fs::remove_file(&path).unwrap();
     assert_eq!(length, table.pages.1, "every page written is appended once");
 }
+
+#[test]
+fn checksum_instructions_and_tables_match_through_4200_bytes() {
+    use crate::format::{checksum_by, Checksum, Wide};
+
+    let mut random = Random(0x5eed_4200);
+    let mut bytes = [0; 4208];
+    bytes.fill_with(|| random.next() as u8);
+    let table = Wide::new();
+    let selected = Wide::for_reads();
+    for offset in 0..8 {
+        for length in 0..=4200 {
+            let data = &bytes[offset..offset + length];
+            let mut scalar = Checksum::default();
+            scalar.update(data);
+            let expected = scalar.finish();
+            assert_eq!(
+                checksum_by(Some(&table), data),
+                expected,
+                "tables: {offset}/{length}"
+            );
+            assert_eq!(
+                checksum_by(Some(&selected), data),
+                expected,
+                "selected: {offset}/{length}"
+            );
+        }
+    }
+    assert_eq!(checksum_by(Some(&selected), b"123456789"), 0xe306_9283);
+}
