@@ -357,6 +357,9 @@ pub fn fixture(file: &str, line: &str, variant: Variant) -> RecordedCase {
     let mut case = Case::default();
     let is_position = file == "browser_position.tsv";
     let relative = is_position && matches!(variant, Variant::Original);
+    // The original frames are measured from the fixture's outer rectangle.
+    case.root_margins = relative;
+    case.flex_root_in_viewport = relative;
     let css = |s: &str| {
         if relative && !s.split(';').any(|d| d.starts_with("position:")) {
             format!("position:relative;{s}")
@@ -424,4 +427,43 @@ pub fn fixture(file: &str, line: &str, variant: Variant) -> RecordedCase {
         case,
         ..Default::default()
     }
+}
+
+#[test]
+fn captured_root_margins_are_in_the_viewport_coordinates() {
+    let fixture = include_str!("../../../../kernel/tests/it/fixtures/browser_position.tsv");
+    for display in ["block", "flex", "grid"] {
+        let lead = format!("{display} root: width, margin auto\t");
+        let line = fixture
+            .lines()
+            .find(|line| line.starts_with(&lead))
+            .unwrap();
+        let mut case = self::fixture("browser_position.tsv", line, Variant::Original);
+        assert_eq!(super::engine::evaluate(&case, 0.), Outcome::Matched);
+        case.nodes[0]
+            .css
+            .push_str(";margin-left:0px;margin-right:0px");
+        assert_eq!(
+            super::engine::evaluate(&case, 0.),
+            Outcome::Differs("#1 x expected 350 got 0".into())
+        );
+    }
+}
+
+#[test]
+fn a_positioned_child_of_the_flex_root_reaches_the_viewport_publication() {
+    let line = include_str!("../../../../kernel/tests/it/fixtures/browser_position.tsv")
+        .lines()
+        .find(|line| line.starts_with("flex: absolute, both insets, margin auto\t"))
+        .unwrap();
+    let mut case = fixture("browser_position.tsv", line, Variant::Original);
+    assert_eq!(
+        engine::evaluate(&case, 0.),
+        Outcome::Partial("4/8 frame edges compared; unrecorded #1 (all edges)".into())
+    );
+    case.flex_root_in_viewport = false;
+    assert_eq!(
+        engine::evaluate(&case, 0.),
+        Outcome::Differs("#2 x expected 150 got absent".into())
+    );
 }

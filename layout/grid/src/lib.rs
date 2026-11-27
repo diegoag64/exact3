@@ -29,6 +29,7 @@ enum Phase {
     PrepareRepeat(usize),
     Place,
     Size(usize),
+    ReviewInline,
     Layout,
     Position,
     Forward(usize, bool),
@@ -74,6 +75,11 @@ struct LaidOutItem {
     geometry: ItemGeometry,
 }
 
+struct InlineContribution {
+    initial: Contribution,
+    revised: Option<(bool, Contribution)>,
+}
+
 pub struct GridFrame {
     kind: QuestionKind,
     phase: Phase,
@@ -83,7 +89,10 @@ pub struct GridFrame {
     repeats: [RepeatPlan; 2],
     axes: [Option<AxisSizing>; 2],
     intrinsic_min: Option<LayoutUnit>,
-    inline_contributions: BTreeMap<usize, Contribution>,
+    inline_contributions: BTreeMap<usize, InlineContribution>,
+    row_dependent_columns: bool,
+    reviewed_columns: bool,
+    repeat_columns: bool,
     index: usize,
     refs: ChildFragments,
     laid_out: Vec<LaidOutItem>,
@@ -107,6 +116,9 @@ impl GridFrame {
             axes: [None, None],
             intrinsic_min: None,
             inline_contributions: BTreeMap::new(),
+            row_dependent_columns: false,
+            reviewed_columns: false,
+            repeat_columns: false,
             index: 0,
             refs: ChildFragments::default(),
             laid_out: Vec::new(),
@@ -117,6 +129,14 @@ impl GridFrame {
             overflow: LayoutRect::default(),
             measured_block: true,
         }
+    }
+
+    fn start_layout(&mut self) {
+        self.overflow = border_box(physical_size(
+            self.geometry.as_ref().unwrap().writing,
+            self.logical_size(),
+        ));
+        self.phase = Phase::Layout;
     }
 
     fn minimum_pass(&self, axis: usize) -> bool {
@@ -276,8 +296,16 @@ impl GridFrame {
         let parent = self.geometry.as_ref().unwrap();
         let child = ctx.tree.style(item.node);
         let kind = if axis == 0 {
-            if let Some(&contribution) = self.inline_contributions.get(&index) {
-                sizing.contribution(range, contribution);
+            if let Some(contribution) = self.inline_contributions.get(&index) {
+                let part = match contribution.revised {
+                    Some((max_pass, revised))
+                        if self.reviewed_columns && max_pass == self.intrinsic_min.is_some() =>
+                    {
+                        revised
+                    }
+                    _ => contribution.initial,
+                };
+                sizing.contribution(range, part);
                 return Ok(None);
             }
             QuestionKind::Intrinsic(IntrinsicInput {
@@ -355,7 +383,8 @@ impl GridFrame {
             };
         let calc = ctx.tree.calc_table();
         let specified = resolve_length(style.size[child_axis], None, calc)?;
-        let mut min_size = resolve_length(style.min_size[child_axis], None, calc)?;
+        let authored_min = resolve_length(style.min_size[child_axis], None, calc)?;
+        let mut min_size = authored_min;
         let max_size = resolve_length(style.max_size[child_axis], None, calc)?;
         if axis == 0 && !orthogonal && specified.is_none() {
             if let Some(ratio) = AspectRatio::preferred(style.aspect_ratio)? {
@@ -390,18 +419,23 @@ impl GridFrame {
         };
         let min_content = clamp(min_content);
         let max_content = clamp(max_content).max(min_content);
-        let minimum = if let Some(size) = specified.or(min_size) {
-            outer_size(size).min(max_bound)
-        } else if matches!(
+        let content_minimum = matches!(
             style.overflow[child_axis],
             Overflow::Visible | Overflow::Clip
-        ) {
+        );
+        let minimum = if let Some(size) = specified.or(min_size) {
+            outer_size(size).min(max_bound)
+        } else if content_minimum {
             min_content
         } else {
             edges
         };
         let contribution = Contribution {
+            cap_automatic_minimum: content_minimum
+                && specified.is_none()
+                && style.min_size[child_axis] == LengthValue::Auto,
             minimum: minimum + margins,
+            authored_minimum: authored_min.map_or(edges, outer_size) + margins,
             explicit_minimum: specified
                 .or(min_size)
                 .map_or(edges, outer_size)
@@ -409,16 +443,116 @@ impl GridFrame {
                 + margins,
             min_content: min_content + margins,
             max_content: max_content + margins,
+            ..Default::default()
         };
         let span = self.range(item, axis);
         if axis == 0 {
-            self.inline_contributions.insert(index, contribution);
+            self.inline_contributions.insert(
+                index,
+                InlineContribution {
+                    initial: contribution,
+                    revised: None,
+                },
+            );
+            self.row_dependent_columns |= row_dependent_ratio(style, orthogonal);
         }
         self.axes[axis]
             .as_mut()
             .unwrap()
             .contribution(span, contribution);
         Ok(())
+    }
+
+    fn review_ratio_column(
+        &mut self,
+        ctx: &StepContext<'_>,
+        index: usize,
+    ) -> Result<(), UnitDiagnostic> {
+        let item = self.item(index);
+        let style = ctx.tree.style(item.node);
+        let writing = self.geometry.as_ref().unwrap().writing;
+        let orthogonal = (writing.mode == WritingMode::HorizontalTb)
+            != (style.writing.mode == WritingMode::HorizontalTb);
+        if !row_dependent_ratio(style, orthogonal) {
+            return Ok(());
+        }
+        let calc = ctx.tree.calc_table();
+        let ratio = AspectRatio::preferred(style.aspect_ratio)?.expect("ratio item");
+        let area = self.item_geometry(ctx, item, false)?;
+        let basis = area.space.percent_basis;
+        let edges = box_edges(style, basis[0], calc)?;
+        let Some(block) = area.ratio_block_size(style, edges[1], calc)? else {
+            return Ok(());
+        };
+        let ratio_edges = if style.box_sizing == BoxSizing::ContentBox {
+            edges
+        } else {
+            [LayoutUnit::ZERO; 2]
+        };
+        let inline = ratio.transfer(
+            block - ratio_edges[1],
+            style.writing.mode == WritingMode::HorizontalTb,
+        ) + ratio_edges[0];
+        let minimum = clamp_stretch(style, 0, inline, basis[0], basis[0], calc)?
+            + area.margin[0][0].unwrap_or_default()
+            + area.margin[0][1].unwrap_or_default();
+        let contributions = self.inline_contributions.get_mut(&index).unwrap();
+        let mut contribution = contributions.initial;
+        if minimum > contribution.min_content || minimum > contribution.minimum {
+            contribution.min_content = contribution.min_content.max(minimum);
+            contribution.max_content = contribution.max_content.max(minimum);
+            if contribution.cap_automatic_minimum {
+                contribution.minimum = contribution.minimum.max(minimum);
+            }
+            contributions.revised = Some((self.intrinsic_min.is_some(), contribution));
+            self.repeat_columns = true;
+        }
+        Ok(())
+    }
+
+    fn intrinsic_answer(
+        &mut self,
+        ctx: &StepContext<'_>,
+    ) -> Result<Option<FrameAnswer>, UnitDiagnostic> {
+        let size = self.axes[0].as_ref().unwrap().inner + self.geometry.as_ref().unwrap().edges[0];
+        if let Some(min_content) = self.intrinsic_min {
+            return Ok(Some(FrameAnswer::Intrinsic(MinMaxSizes {
+                min_content,
+                max_content: size.max(min_content),
+            })));
+        }
+        self.intrinsic_min = Some(size);
+        self.reviewed_columns = false;
+        self.repeat_columns = false;
+        self.start_axis(ctx, 0, None)?;
+        Ok(None)
+    }
+
+    fn finish_axis(
+        &mut self,
+        ctx: &StepContext<'_>,
+        axis: usize,
+    ) -> Result<Option<FrameAnswer>, UnitDiagnostic> {
+        let intrinsic = matches!(self.kind, QuestionKind::Intrinsic(_));
+        let sizing = self.axes[axis].as_ref().unwrap();
+        if !(intrinsic && axis == 0) && sizing.needs_definite_pass() {
+            self.start_axis(ctx, axis, Some(sizing.inner))?;
+        } else if axis == 0 {
+            if intrinsic && (!self.row_dependent_columns || self.reviewed_columns) {
+                return self.intrinsic_answer(ctx);
+            }
+            let geometry = self.geometry.as_mut().unwrap();
+            if !intrinsic && geometry.basis[1].is_none() {
+                geometry.set_ratio_size(ctx.tree.style(ctx.node), 1, sizing.inner);
+            }
+            self.start_axis(ctx, 1, None)?;
+        } else if self.row_dependent_columns && !self.reviewed_columns {
+            self.index = 0;
+            self.phase = Phase::ReviewInline;
+        } else {
+            self.start_layout();
+        }
+        Ok(None)
     }
 
     fn record_layout(
@@ -496,7 +630,8 @@ impl GridFrame {
     ) {
         let f = ctx.arena.get(id);
         self.overflow = union(self.overflow, border_box(f.size), offset);
-        self.overflow = union(self.overflow, f.overflow, offset);
+        let overflow = f.overflow_for_parent(ctx.tree.style(f.node));
+        self.overflow = union(self.overflow, overflow, offset);
         self.children.push(PlacedChild {
             offset,
             fragment: id,
@@ -710,40 +845,40 @@ impl SolverFrame for GridFrame {
                             Ok(None) => (),
                             Err(error) => return error.into(),
                         },
-                        Progress::Done if matches!(self.kind, QuestionKind::Intrinsic(_)) => {
-                            let size = sizing.inner + self.geometry.as_ref().unwrap().edges[0];
-                            if let Some(min_content) = self.intrinsic_min {
-                                return FrameStep::Finish(FrameAnswer::Intrinsic(MinMaxSizes {
-                                    min_content,
-                                    max_content: size.max(min_content),
-                                }));
-                            }
-                            self.intrinsic_min = Some(size);
-                            if let Err(error) = self.start_axis(ctx, 0, None) {
-                                return error.into();
-                            }
+                        Progress::Done => match self.finish_axis(ctx, axis) {
+                            Ok(Some(answer)) => return FrameStep::Finish(answer),
+                            Ok(None) => {}
+                            Err(error) => return error.into(),
+                        },
+                    }
+                }
+                Phase::ReviewInline => {
+                    // CSS Grid §12.1 allows one column repeat per size question.
+                    let next = self.inline_contributions.range(self.index..).next();
+                    if let Some((&index, _)) = next {
+                        #[cfg(debug_assertions)]
+                        {
+                            budget.layout_work.grid_ratio_items += 1;
                         }
-                        Progress::Done if sizing.needs_definite_pass() => {
-                            let inner = sizing.inner;
-                            if let Err(error) = self.start_axis(ctx, axis, Some(inner)) {
-                                return error.into();
-                            }
+                        self.index = index + 1;
+                        if let Err(error) = self.review_ratio_column(ctx, index) {
+                            return error.into();
                         }
-                        Progress::Done if axis == 0 => {
-                            let geometry = self.geometry.as_mut().unwrap();
-                            if geometry.basis[1].is_none() {
-                                geometry.set_ratio_size(ctx.tree.style(ctx.node), 1, sizing.inner);
-                            }
-                            if let Err(error) = self.start_axis(ctx, 1, None) {
-                                return error.into();
-                            }
-                        }
-                        Progress::Done => {
-                            self.overflow = border_box(physical_size(
-                                self.geometry.as_ref().unwrap().writing,
-                                self.logical_size(),
-                            ));
-                            self.phase = Phase::Layout;
+                    } else {
+                        self.index = 0;
+                        self.reviewed_columns = true;
+                        let result = if self.repeat_columns {
+                            self.start_axis(ctx, 0, None).map(|_| None)
+                        } else if matches!(self.kind, QuestionKind::Intrinsic(_)) {
+                            self.intrinsic_answer(ctx)
+                        } else {
+                            self.start_layout();
+                            Ok(None)
+                        };
+                        match result {
+                            Ok(Some(answer)) => return FrameStep::Finish(answer),
+                            Ok(None) => {}
+                            Err(error) => return error.into(),
                         }
                     }
                 }

@@ -64,12 +64,21 @@ struct Face {
     advance: f32,
 }
 
-struct Metrics(Rc<Vec<Face>>);
+struct Metrics {
+    faces: Rc<Vec<Face>>,
+    kernel_publication: bool,
+}
 
 impl Shaper for Metrics {
     fn metrics(&mut self, font: FontId) -> FontMetrics {
-        let face = self.0[font.0 as usize];
+        let face = self.faces[font.0 as usize];
         let mut metrics = DeterministicShaper { em: face.height }.metrics(font);
+        if self.kernel_publication {
+            // The kernel publishes the measured height as one value. Splitting
+            // it into independently rounded fractions adds a layout unit.
+            metrics.descent = face.height - metrics.ascent;
+            metrics.ideographic_baseline = -metrics.descent;
+        }
         metrics.x_height = face.size * 0.5;
         metrics
     }
@@ -100,6 +109,62 @@ fn solver(s: &BoxStyle) -> Solver {
     }
 }
 
+struct RootMargins {
+    sides: [Option<LayoutUnit>; 4],
+    inline: Option<LayoutUnit>,
+    rtl: bool,
+}
+
+impl RootMargins {
+    fn resolve(
+        style: &BoxStyle,
+        space: &mut ConstraintSpace,
+        calc: &CalcTable,
+    ) -> Result<Self, UnitDiagnostic> {
+        let inline = space.percent_basis[0];
+        let sides = resolve_lengths(style.margin, [inline; 4], calc)?;
+        let [top, right, bottom, left] = sides.map(Option::unwrap_or_default);
+        for (offer, margins) in space.available.iter_mut().zip([left + right, top + bottom]) {
+            if let Available::Definite(size) = offer {
+                *size = *size - margins;
+            }
+        }
+        Ok(Self {
+            sides,
+            inline,
+            rtl: style.writing.direction == Direction::Rtl,
+        })
+    }
+
+    fn origin(&self, width: LayoutUnit) -> (f64, f64) {
+        let [top, right, _, left] = self.sides;
+        let x = if let Some(inline) = self.inline {
+            let (start, end) = if self.rtl {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            let free = (inline - width - start.unwrap_or_default() - end.unwrap_or_default())
+                .max(LayoutUnit::ZERO);
+            let margin = start.unwrap_or_else(|| {
+                if end.is_none() {
+                    LayoutUnit::from_raw(free.raw() / 2)
+                } else {
+                    free
+                }
+            });
+            if self.rtl {
+                inline - width - margin
+            } else {
+                margin
+            }
+        } else {
+            left.unwrap_or_default()
+        };
+        (x.to_f64(), top.unwrap_or_default().to_f64())
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Geometry {
     edges: [f64; 6],
@@ -110,6 +175,39 @@ struct Geometry {
 struct Frames {
     nodes: HashMap<u32, Geometry>,
     anonymous: HashMap<u32, Geometry>,
+}
+
+fn publish_hidden_rows(
+    case: &Case,
+    computed: &HashMap<u32, Computed>,
+    keys: &HashMap<u32, NodeKey>,
+    placed: &mut HashMap<NodeKey, Geometry>,
+) {
+    let mut hidden = HashSet::new();
+    for node in &case.nodes {
+        if computed[&node.id].style.display != Display::None
+            && node.parent.is_none_or(|id| !hidden.contains(&id))
+        {
+            continue;
+        }
+        hidden.insert(node.id);
+        // No fragment is published for a hidden descendant. The kernel's
+        // node records retain its parent origin with zero size and extent.
+        let origin = match node.parent {
+            Some(parent) => {
+                let Some(parent) = placed.get(&keys[&parent]) else {
+                    continue;
+                };
+                [parent.edges[0], parent.edges[1]]
+            }
+            None => [0.; 2],
+        };
+        placed.entry(keys[&node.id]).or_insert(Geometry {
+            edges: [origin[0], origin[1], 0., 0., 0., 0.],
+            content_origin: origin,
+            first_line_y: None,
+        });
+    }
 }
 
 const GEOMETRY_FIELDS: [&str; 6] = [
@@ -239,24 +337,35 @@ fn judge(
             None
         };
         let s = &computed_style.style;
-        let parent =
-            if parent.is_none() && matches!(s.position, Position::Absolute | Position::Fixed) {
-                // A positioned document root is laid out in the viewport's containing block.
-                let mut viewport = BoxStyle {
-                    display: Display::Block,
-                    position: Position::Relative,
-                    ..Default::default()
-                };
-                viewport.size = case.offer.map(|a| match a {
-                    Available::Definite(v) => LengthValue::Px(v.to_f64() as f32),
-                    _ => LengthValue::Auto,
-                });
-                let cb = tree.insert(None, viewport);
-                root = Some(cb);
-                Some(cb)
-            } else {
-                parent
+        if case.kernel_publication {
+            if s.writing != Writing::default() {
+                return Outcome::unsupported("scroll extent writing mode");
+            }
+            if s.border.right != LayoutUnit::ZERO || s.border.bottom != LayoutUnit::ZERO {
+                return Outcome::unsupported("scroll extent end border");
+            }
+        }
+        let parent = if parent.is_none()
+            && (matches!(s.position, Position::Absolute | Position::Fixed)
+                || (case.flex_root_in_viewport && solver(s) == Solver::Flex))
+        {
+            // Flex returns pending positions to its caller. The fixture's
+            // outer rectangle receives them and lays out positioned roots.
+            let mut viewport = BoxStyle {
+                display: Display::Block,
+                position: Position::Relative,
+                ..Default::default()
             };
+            viewport.size = case.offer.map(|a| match a {
+                Available::Definite(v) => LengthValue::Px(v.to_f64() as f32),
+                _ => LengthValue::Auto,
+            });
+            let cb = tree.insert(None, viewport);
+            root = Some(cb);
+            Some(cb)
+        } else {
+            parent
+        };
         let key = tree.insert(parent, s.clone());
         if root.is_none() {
             root = Some(key);
@@ -297,11 +406,16 @@ fn judge(
         exact_layout_grid::register_grid(&mut registry);
         let faces = Rc::new(faces);
         let metrics = faces.clone();
+        let kernel_publication = case.kernel_publication;
         let registry = registry.with_configured_factory(move |question| {
             let frame: Box<dyn SolverFrame> = match question.solver {
                 Solver::Block => Box::new(
-                    exact_layout_block::BlockFrame::new(&question.kind)
-                        .with_font_services(Box::new(Metrics(metrics.clone()))),
+                    exact_layout_block::BlockFrame::new(&question.kind).with_font_services(
+                        Box::new(Metrics {
+                            faces: metrics.clone(),
+                            kernel_publication,
+                        }),
+                    ),
                 ),
                 Solver::Flex => Box::new(exact_layout_flex::FlexFrame::with_replaced_items(
                     &question.kind,
@@ -313,7 +427,21 @@ fn judge(
         });
         let mut job = LayoutJob::new(1, 1, tree, configure(registry));
         let mut space = ConstraintSpace::root(case.offer, EnvRevision(1));
-        space.writing = job.tree().style(root).writing;
+        let style = job.tree().style(root);
+        space.writing = style.writing;
+        // The generated worlds offer a containing rectangle to a root box.
+        // Its own margins shrink the offer and place its resulting border box.
+        let margins = if case.root_margins
+            && job.tree().parent(keys[&case.nodes[0].id]).is_none()
+            && style.display != Display::None
+        {
+            Some(
+                RootMargins::resolve(style, &mut space, job.tree().calc_table())
+                    .map_err(LayoutRefusal::InvalidLength)?,
+            )
+        } else {
+            None
+        };
         job.start(root, space, root_solver)?;
         let fragment = loop {
             match job.step(&mut Budget::new(4096)) {
@@ -337,18 +465,28 @@ fn judge(
             .filter_map(|(id, check)| check.line_y.and_then(|_| anonymous.get(id).copied()))
             .collect();
         let mut placed = HashMap::new();
-        let mut stack = vec![(fragment, 0., 0.)];
+        let (x, y) = margins.map_or((0., 0.), |m| m.origin(job.arena().get(fragment).size.width));
+        let mut stack = vec![(fragment, x, y)];
         while let Some((id, x, y)) = stack.pop() {
             let f = job.arena().get(id);
-            placed.insert(
-                f.node,
-                geometry(job.arena(), &f, x, y, line_nodes.contains(&f.node)),
-            );
+            let mut frame = geometry(job.arena(), &f, x, y, line_nodes.contains(&f.node));
+            if case.kernel_publication {
+                // Translate the fragment's scroll area to the padding origin.
+                for (axis, border) in [f.border.left, f.border.top].into_iter().enumerate() {
+                    let border = border.to_f64();
+                    let floor = frame.edges[axis + 2] - border;
+                    frame.edges[axis + 4] = (frame.edges[axis + 4] - border).max(floor);
+                }
+            }
+            placed.insert(f.node, frame);
             stack.extend(
                 f.children
                     .iter()
                     .map(|c| (c.fragment, x + c.offset.x.to_f64(), y + c.offset.y.to_f64())),
             );
+        }
+        if case.kernel_publication {
+            publish_hidden_rows(case, &computed, &keys, &mut placed);
         }
         let collect = |keys: HashMap<_, _>| {
             keys.into_iter()
@@ -601,7 +739,11 @@ mod tests {
                 height: 18.,
                 advance: font_size * 0.6,
             }];
-            let metrics = Metrics(Rc::new(faces)).metrics(FontId(0));
+            let metrics = Metrics {
+                faces: Rc::new(faces),
+                kernel_publication: false,
+            }
+            .metrics(FontId(0));
             assert_eq!(Some(metrics.x_height), trimmed.first_baseline);
             assert_eq!(Some(metrics.ascent), untrimmed.first_baseline);
             assert!((metrics.ascent + metrics.descent - untrimmed.height).abs() < 0.001);

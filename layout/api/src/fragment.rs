@@ -28,6 +28,30 @@ pub struct Fragment {
     pub proof: HeightProof,
     pub provisional: Option<EstimateRevision>,
 }
+
+impl Fragment {
+    /// The child's contribution to its parent's overflow (CSS Overflow 3 §2.2).
+    pub fn overflow_for_parent(&self, style: &crate::BoxStyle) -> LayoutRect {
+        use crate::Overflow;
+        let [inline, block] = style.overflow;
+        let [x, y] = if style.writing.mode == WritingMode::HorizontalTb {
+            [inline, block]
+        } else {
+            [block, inline]
+        };
+        let mut rect = self.overflow;
+        if x != Overflow::Visible {
+            rect.x = LayoutUnit::ZERO;
+            rect.width = self.size.width;
+        }
+        if y != Overflow::Visible {
+            rect.y = LayoutUnit::ZERO;
+            rect.height = self.size.height;
+        }
+        rect
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct IntrinsicInput {
     pub writing: Writing,

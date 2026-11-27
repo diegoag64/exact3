@@ -11,6 +11,8 @@ pub struct Budget {
     pub spent: u32,
     #[cfg(debug_assertions)]
     pub flex_paths: Option<FlexPathCounts>,
+    #[cfg(debug_assertions)]
+    pub layout_work: LayoutWork,
 }
 impl Budget {
     pub fn new(units: u32) -> Self {
@@ -19,6 +21,8 @@ impl Budget {
             spent: 0,
             #[cfg(debug_assertions)]
             flex_paths: None,
+            #[cfg(debug_assertions)]
+            layout_work: LayoutWork::default(),
         }
     }
     pub fn charge(&mut self, units: u32) -> bool {
@@ -36,6 +40,15 @@ pub struct FlexPathCounts {
     pub node: NodeKey,
     pub stack: u32,
     pub general: u32,
+}
+/// Actual solver visits in a development layout budget.
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayoutWork {
+    pub line_boxes: u32,
+    pub grid_ratio_items: u32,
+    pub flex_items: u32,
+    pub child_questions: u32,
 }
 #[derive(Debug)]
 pub struct AcceptedLayout {
@@ -625,6 +638,10 @@ impl LayoutJob {
             match next {
                 FrameStep::Continue => {}
                 FrameStep::Ask(q) => {
+                    #[cfg(debug_assertions)]
+                    {
+                        budget.layout_work.child_questions += 1;
+                    }
                     w.clear_answer(&self.arena);
                     if let Err(e) = self.ask(&mut w, q) {
                         return self.refuse(w, e);

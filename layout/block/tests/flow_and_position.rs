@@ -37,6 +37,50 @@ fn ratio_block(ratio: f32, edit: impl FnOnce(&mut BoxStyle)) -> BoxStyle {
     s
 }
 
+#[test]
+fn clipping_limits_overflow_sent_to_the_parent() {
+    for (writing, axes, expected) in [
+        (Writing::default(), [Overflow::Visible; 2], [96, 72]),
+        (Writing::default(), [Overflow::Hidden; 2], [24, 24]),
+        (
+            Writing::default(),
+            [Overflow::Clip, Overflow::Visible],
+            [24, 72],
+        ),
+        (
+            Writing {
+                direction: Direction::Rtl,
+                ..Default::default()
+            },
+            [Overflow::Hidden; 2],
+            [24, 24],
+        ),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, sized(24., 24.));
+        let clip = tree.insert(
+            Some(root),
+            BoxStyle {
+                writing,
+                overflow: axes,
+                ..sized(24., 24.)
+            },
+        );
+        tree.insert(Some(clip), sized(96., 72.));
+        let mut job = session(tree);
+        let root = run(&mut job, root, 24, 1).root;
+        let fragment = job.arena().get(root);
+        assert_eq!(
+            [fragment.overflow.width, fragment.overflow.height],
+            expected.map(px),
+            "{writing:?} {axes:?}"
+        );
+        let child = job.arena().get(fragment.children.get(0).unwrap().fragment);
+        assert_eq!(child.overflow.height, px(72));
+        assert!(child.overflow.width >= px(96));
+    }
+}
+
 /// A ratio-derived size is a preferred size: its automatic minimum is the
 /// content, and the other axis's limits transfer through the ratio.
 #[test]
@@ -690,6 +734,535 @@ fn growable_ratio_height_stretches_after_the_line_is_final() {
         let item = job.arena().get(root.children.get(1).unwrap().fragment);
         assert_eq!((root.size.height, item.size.height), (px(80), px(80)));
         assert_eq!(root.proof, HeightProof::Measured);
+    }
+}
+
+#[test]
+fn flex_items_use_content_floors_in_the_ratio_dependent_cross_axis() {
+    for (writing, direction, wrap) in [
+        (Writing::default(), FlexDirection::Row, FlexWrap::Nowrap),
+        (
+            Writing {
+                direction: Direction::Rtl,
+                ..Default::default()
+            },
+            FlexDirection::RowReverse,
+            FlexWrap::WrapReverse,
+        ),
+    ] {
+        for (alignment, minimum, cap, line_cap, expected, percent_height) in [
+            (
+                AlignSelf::Start,
+                LengthValue::Auto,
+                LengthValue::Auto,
+                LengthValue::Auto,
+                130,
+                50,
+            ),
+            (
+                AlignSelf::Start,
+                LengthValue::Auto,
+                px_f(90.),
+                LengthValue::Auto,
+                90,
+                50,
+            ),
+            (
+                AlignSelf::Start,
+                px_f(0.),
+                LengthValue::Auto,
+                LengthValue::Auto,
+                50,
+                50,
+            ),
+            (
+                AlignSelf::Stretch,
+                LengthValue::Auto,
+                LengthValue::Auto,
+                LengthValue::Auto,
+                130,
+                50,
+            ),
+            (
+                AlignSelf::Stretch,
+                LengthValue::Auto,
+                LengthValue::Auto,
+                px_f(90.),
+                90,
+                90,
+            ),
+        ] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display: Display::Flex,
+                    writing,
+                    flex_direction: direction,
+                    flex_wrap: wrap,
+                    size: [px_f(100.), LengthValue::Auto],
+                    max_size: [LengthValue::Auto, line_cap],
+                    ..Default::default()
+                },
+            );
+            let child = tree.insert(
+                Some(root),
+                ratio_block(2., |s| {
+                    s.writing = writing;
+                    s.size[0] = px_f(100.);
+                    s.min_size[1] = minimum;
+                    s.max_size[1] = cap;
+                    s.align_self = alignment;
+                }),
+            );
+            let nested = tree.insert(Some(child), sized(20., 80.));
+            tree.insert(Some(nested), sized(10., 10.));
+            tree.insert(
+                Some(child),
+                BoxStyle {
+                    size: [px_f(20.), LengthValue::Percent(1.)],
+                    ..block()
+                },
+            );
+            let mut job = session(tree);
+            job.start(root, space(100), Solver::Flex).unwrap();
+            let accepted = finish(&mut job, 1);
+            let parent = job.arena().get(accepted.root);
+            let item = job.arena().get(parent.children.get(0).unwrap().fragment);
+            // Only a single-line container clamps the line to its own cap.
+            let (item_height, percent_height) =
+                if wrap != FlexWrap::Nowrap && line_cap != LengthValue::Auto {
+                    (130, 50)
+                } else {
+                    (expected, percent_height)
+                };
+            assert_eq!(
+                (parent.size.height, item.size.height),
+                (px(expected), px(item_height))
+            );
+            let percent = job.arena().get(item.children.get(1).unwrap().fragment);
+            assert_eq!(percent.size.height, px(percent_height));
+        }
+    }
+}
+
+#[test]
+fn a_ratio_derived_inline_size_keeps_its_automatic_content_minimum() {
+    for (direction, wrap, writing) in [
+        (FlexDirection::Column, FlexWrap::Nowrap, Writing::default()),
+        (
+            FlexDirection::ColumnReverse,
+            FlexWrap::WrapReverse,
+            Writing {
+                direction: Direction::Rtl,
+                ..Default::default()
+            },
+        ),
+    ] {
+        for (min, max, overflow, expected) in [
+            (LengthValue::Auto, LengthValue::Auto, Overflow::Visible, 80),
+            (LengthValue::Auto, px_f(60.), Overflow::Visible, 60),
+            (px_f(0.), LengthValue::Auto, Overflow::Visible, 50),
+            (LengthValue::Auto, LengthValue::Auto, Overflow::Hidden, 50),
+        ] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display: Display::Flex,
+                    size: [px_f(100.), px_f(60.)],
+                    flex_direction: direction,
+                    flex_wrap: wrap,
+                    writing,
+                    align_items: AlignItems::Start,
+                    ..Default::default()
+                },
+            );
+            let item = tree.insert(
+                Some(root),
+                ratio_block(1., |s| {
+                    s.size[1] = px_f(50.);
+                    s.min_size[0] = min;
+                    s.max_size[0] = max;
+                    s.overflow = [overflow; 2];
+                }),
+            );
+            tree.insert(Some(item), sized(80., 10.));
+            let mut job = session(tree);
+            job.start(root, space(100), Solver::Flex).unwrap();
+            let accepted = finish(&mut job, 1);
+            let root = job.arena().get(accepted.root);
+            let item = job.arena().get(root.children.get(0).unwrap().fragment);
+            assert_eq!(item.size.width, px(expected));
+            assert_eq!(item.size.height, px(50));
+        }
+    }
+}
+
+#[test]
+fn intrinsically_sized_grid_tracks_include_a_ratio_items_content_minimum() {
+    let capped = || {
+        GridTrackSize::MinMax(Box::new((
+            GridTrackSize::Auto,
+            GridTrackSize::Length(px_f(60.)),
+        )))
+    };
+    for (track, direction, min_height, width) in [
+        (
+            GridTrackSize::Fr(1.),
+            Direction::Ltr,
+            LengthValue::Auto,
+            120,
+        ),
+        (GridTrackSize::Auto, Direction::Rtl, LengthValue::Auto, 120),
+        (
+            GridTrackSize::MinContent,
+            Direction::Rtl,
+            LengthValue::Auto,
+            120,
+        ),
+        (capped(), Direction::Ltr, LengthValue::Auto, 60),
+        (capped(), Direction::Rtl, px_f(100.), 60),
+    ] {
+        let writing = Writing {
+            direction,
+            ..Default::default()
+        };
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                display: Display::Grid,
+                size: [px_f(50.), LengthValue::Auto],
+                writing,
+                grid: GridStyle {
+                    columns: vec![track],
+                    rows: vec![],
+                },
+                grid_container: GridContainerStyle {
+                    justify_items: GridAlignment::Standard(AlignSelf::Stretch),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let item = tree.insert(
+            Some(root),
+            ratio_block(1., |s| {
+                s.size[1] = px_f(80.);
+                s.max_size[1] = px_f(60.);
+                s.min_size[1] = min_height;
+                s.writing = writing;
+            }),
+        );
+        tree.insert(Some(item), sized(120., 10.));
+        let mut job = session(tree);
+        let mut offer = space(50);
+        offer.writing = writing;
+        job.start(root, offer, Solver::Grid).unwrap();
+        let accepted = finish(&mut job, 1);
+        let root = job.arena().get(accepted.root);
+        let item = root.children.get(0).unwrap();
+        assert_eq!(job.arena().get(item.fragment).size.width, px(width));
+        assert_eq!(
+            item.offset.x,
+            px(if direction == Direction::Ltr {
+                0
+            } else {
+                50 - width
+            })
+        );
+    }
+}
+
+#[test]
+fn grid_rows_update_an_auto_ratio_items_inline_contribution() {
+    for (direction, track, row, minimum, expected) in [
+        (
+            Direction::Ltr,
+            GridTrackSize::Auto,
+            GridTrackSize::Auto,
+            LengthValue::Auto,
+            70,
+        ),
+        (
+            Direction::Rtl,
+            GridTrackSize::Auto,
+            GridTrackSize::Length(px_f(80.)),
+            LengthValue::Auto,
+            80,
+        ),
+        (
+            Direction::Ltr,
+            GridTrackSize::Length(px_f(50.)),
+            GridTrackSize::Auto,
+            LengthValue::Auto,
+            50,
+        ),
+        (
+            Direction::Rtl,
+            GridTrackSize::Auto,
+            GridTrackSize::Length(px_f(30.)),
+            LengthValue::Auto,
+            50,
+        ),
+        (
+            Direction::Ltr,
+            GridTrackSize::Auto,
+            GridTrackSize::Auto,
+            px_f(0.),
+            50,
+        ),
+    ] {
+        let writing = Writing {
+            direction,
+            ..Default::default()
+        };
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                display: Display::Grid,
+                size: [px_f(50.), LengthValue::Auto],
+                writing,
+                grid: GridStyle {
+                    columns: vec![track],
+                    rows: vec![row],
+                },
+                ..Default::default()
+            },
+        );
+        let item = tree.insert(
+            Some(root),
+            ratio_block(1., |s| {
+                s.writing = writing;
+                s.min_size[0] = minimum;
+            }),
+        );
+        tree.insert(Some(item), sized(10., 70.));
+        let mut job = session(tree);
+        let mut offer = space(50);
+        offer.writing = writing;
+        job.start(root, offer, Solver::Grid).unwrap();
+        let accepted = finish(&mut job, 1);
+        let grid = job.arena().get(accepted.root);
+        let child = grid.children.get(0).unwrap();
+        assert_eq!(grid.size.width, px(50));
+        assert_eq!(job.arena().get(child.fragment).size.width, px(expected));
+        assert_eq!(
+            child.offset.x,
+            px(if direction == Direction::Rtl {
+                50 - expected
+            } else {
+                0
+            })
+        );
+    }
+}
+
+#[test]
+fn an_absolute_wrapping_column_measures_all_columns_under_its_block_cap() {
+    for (direction, cap, x) in [
+        (FlexDirection::Column, 100., [0, 30, 60]),
+        (FlexDirection::ColumnReverse, 100., [0, 30, 60]),
+        (FlexDirection::ColumnReverse, 120., [0, 0, 30]),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, sized(300., 300.));
+        let columns = tree.insert(
+            Some(root),
+            absolute(|s| {
+                s.display = Display::Flex;
+                s.flex_direction = direction;
+                s.flex_wrap = FlexWrap::Wrap;
+                s.max_size[1] = px_f(cap);
+            }),
+        );
+        for _ in 0..3 {
+            let mut child = sized(30., 60.);
+            child.flex_shrink = 0.;
+            tree.insert(Some(columns), child);
+        }
+        let placed = boxes(tree, root, 300);
+        assert_eq!(placed[1].1.width, px(x[2] + 30));
+        assert_eq!(
+            placed[2..].iter().map(|(p, _)| p.x).collect::<Vec<_>>(),
+            x.map(px)
+        );
+    }
+}
+
+#[test]
+fn a_definite_flex_cross_size_does_not_cap_the_nonreplaced_row_content_minimum() {
+    for (direction, writing, wrap) in [
+        (FlexDirection::Row, Writing::default(), FlexWrap::Nowrap),
+        (
+            FlexDirection::RowReverse,
+            Writing {
+                direction: Direction::Rtl,
+                ..Default::default()
+            },
+            FlexWrap::Wrap,
+        ),
+    ] {
+        for (minimum, preferred, maximum, expected) in [
+            (LengthValue::Auto, LengthValue::Auto, LengthValue::Auto, 120),
+            (LengthValue::Auto, px_f(90.), LengthValue::Auto, 90),
+            (LengthValue::Auto, LengthValue::Auto, px_f(90.), 90),
+            (px_f(0.), LengthValue::Auto, LengthValue::Auto, 50),
+        ] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display: Display::Flex,
+                    size: [px_f(50.), LengthValue::Auto],
+                    flex_direction: direction,
+                    flex_wrap: wrap,
+                    writing,
+                    ..Default::default()
+                },
+            );
+            let item = tree.insert(
+                Some(root),
+                ratio_block(1., |s| {
+                    s.size = [preferred, px_f(80.)];
+                    s.min_size[0] = minimum;
+                    s.max_size = [maximum, px_f(60.)];
+                }),
+            );
+            tree.insert(Some(item), sized(120., 10.));
+            let mut job = session(tree);
+            job.start(root, space(50), Solver::Flex).unwrap();
+            let accepted = finish(&mut job, 1);
+            let root = job.arena().get(accepted.root);
+            let item = root.children.get(0).unwrap();
+            assert_eq!(job.arena().get(item.fragment).size.width, px(expected));
+        }
+    }
+}
+
+#[test]
+fn a_blocks_intrinsic_contribution_includes_a_nested_contexts_preferred_width() {
+    for display in [Display::Flex, Display::Grid] {
+        for (width, cap, expected) in [(80., 60., 60), (45., 60., 45)] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, sized(300., 300.));
+            let positioned = tree.insert(
+                Some(root),
+                absolute(|s| {
+                    s.size[1] = px_f(50.);
+                }),
+            );
+            let nested = tree.insert(
+                Some(positioned),
+                ratio_block(1., |s| {
+                    s.display = display;
+                    s.size[0] = px_f(width);
+                    s.max_size[0] = px_f(cap);
+                }),
+            );
+            tree.insert(Some(nested), sized(10., 120.));
+            let placed = boxes(tree, root, 300);
+            assert_eq!(placed[1].1.width, px(expected));
+            assert_eq!(placed[2].1.width, px(expected));
+        }
+    }
+}
+
+#[test]
+fn wrapping_rows_resolve_flex_bases_again_after_min_content_sizing() {
+    for direction in [FlexDirection::Row, FlexDirection::RowReverse] {
+        for (width, first_width, expected_height, item_width) in [
+            (LengthValue::Auto, 100, 60, 60),
+            (LengthValue::Percent(0.5), 100, 40, 50),
+            (LengthValue::Percent(0.5), 112, 40, 56),
+        ] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display: Display::Flex,
+                    flex_direction: direction,
+                    flex_wrap: FlexWrap::Wrap,
+                    align_content: AlignContent::Start,
+                    ..Default::default()
+                },
+            );
+            tree.insert(Some(root), sized(first_width as f32, 20.));
+            for _ in 0..2 {
+                let item = tree.insert(
+                    Some(root),
+                    BoxStyle {
+                        size: [width, px_f(20.)],
+                        min_size: [px_f(0.), LengthValue::Auto],
+                        ..block()
+                    },
+                );
+                let inner = tree.insert(
+                    Some(item),
+                    BoxStyle {
+                        display: Display::Flex,
+                        flex_wrap: FlexWrap::Wrap,
+                        ..Default::default()
+                    },
+                );
+                for _ in 0..2 {
+                    tree.insert(Some(inner), sized(30., 5.));
+                }
+            }
+            let mut job = session(tree);
+            let available = [Available::MinContent, Available::MaxContent];
+            job.start(
+                root,
+                ConstraintSpace::root(available, EnvRevision(1)),
+                Solver::Flex,
+            )
+            .unwrap();
+            let accepted = finish(&mut job, 1);
+            let root = job.arena().get(accepted.root);
+            assert_eq!(
+                (root.size.width, root.size.height),
+                (px(first_width), px(expected_height))
+            );
+            let item = root.children.get(1).unwrap();
+            assert_eq!(job.arena().get(item.fragment).size.width, px(item_width));
+            assert_eq!(item.offset.y, px(20));
+        }
+    }
+}
+
+#[test]
+fn a_column_fit_content_probe_admits_shrinkage_without_losing_text_minima() {
+    for (cap, text, expected, wrap) in [
+        (20., "", 20, FlexWrap::Nowrap),
+        (20., "", 20, FlexWrap::Wrap),
+        (70., "aaaaaaaa aaaaaaaa", 100, FlexWrap::Nowrap),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                display: Display::Flex,
+                flex_direction: FlexDirection::ColumnReverse,
+                flex_wrap: wrap,
+                size: [px_f(300.), px_f(cap)],
+                align_items: AlignItems::Start,
+                ..Default::default()
+            },
+        );
+        let item = tree.insert(Some(root), ratio_block(1., |s| s.size[1] = px_f(100.)));
+        if text.is_empty() {
+            tree.insert(Some(item), sized(10., 10.));
+        } else {
+            tree.set_text(item, text.into());
+        }
+        let mut job = session(tree);
+        job.start(root, space(300), Solver::Flex).unwrap();
+        let accepted = finish(&mut job, 1);
+        let root = job.arena().get(accepted.root);
+        let item = job.arena().get(root.children.get(0).unwrap().fragment);
+        assert_eq!(item.size.height, px(expected), "{text:?}");
     }
 }
 

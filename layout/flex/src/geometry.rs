@@ -56,7 +56,7 @@ pub(crate) struct BoxMetrics {
     pub edges: [U; 2],
     pub size: [Option<U>; 2],
     pub min: [U; 2],
-    pub max: [U; 2],
+    pub max: [Option<U>; 2],
     pub sizing: BoxSizing,
     ratio: Option<AspectRatio>,
 }
@@ -98,11 +98,11 @@ impl BoxMetrics {
                 min_inline.unwrap_or(edges[0]),
                 min_block.unwrap_or(edges[1]),
             ],
-            max: border_size(s.max_size)?.map(|v| v.unwrap_or(U::MAX)),
+            max: border_size(s.max_size)?,
         })
     }
     pub fn clamp(&self, axis: usize, v: U) -> U {
-        v.min(self.max[axis]).max(self.min[axis])
+        v.min(self.max[axis].unwrap_or(U::MAX)).max(self.min[axis])
     }
     pub fn ratio(&self, s: &BoxStyle, to: usize, from: U) -> Option<U> {
         let edges = if self.sizing == BoxSizing::ContentBox {
@@ -119,10 +119,8 @@ impl BoxMetrics {
                 size = size.max(min);
             }
         }
-        if self.max[1] < U::MAX {
-            if let Some(max) = self.ratio(style, 0, self.max[1].max(self.min[1])) {
-                return size.min(max);
-            }
+        if let Some(max) = self.max[1].and_then(|v| self.ratio(style, 0, v.max(self.min[1]))) {
+            size = size.min(max);
         }
         size
     }
@@ -133,7 +131,7 @@ pub(crate) struct Container {
     pub metrics: BoxMetrics,
     pub inner: [Option<U>; 2],
     pub definite: [bool; 2],
-    pub ratio_block: bool,
+    pub ratio_axis: Option<usize>,
     pub main: usize,
     pub reverse: [bool; 2], // physical reversal by logical axis
     pub flex_reverse: [bool; 2],
@@ -149,7 +147,7 @@ impl Container {
     ) -> Result<Self, UnitDiagnostic> {
         let metrics = BoxMetrics::new(s, space.percent_basis, space.percent_basis[0], calc)?;
         let mut definite = [false; 2];
-        let mut ratio_block = false;
+        let mut ratio_axis = None;
         let mut inner = [0, 1].map(|a| {
             let specified = metrics.size[a].filter(|_| !space.ignore_own_size[a]);
             let used = space.fixed[a]
@@ -165,7 +163,7 @@ impl Container {
                 {
                     inner[a] = Some(metrics.clamp(a, v) - metrics.edges[a]);
                     definite[a] = definite[1 - a];
-                    ratio_block = a == 1;
+                    ratio_axis = Some(a);
                 } else if a == 0 && s.display == Display::Flex {
                     if let Available::Definite(offer) = space.available[a] {
                         let inline = if space.ignore_own_size[1] {
@@ -204,7 +202,7 @@ impl Container {
             metrics,
             inner,
             definite,
-            ratio_block,
+            ratio_axis,
             main,
             reverse,
             flex_reverse,
@@ -232,7 +230,7 @@ impl Container {
                 let block = metrics.clamp(1, block) - metrics.edges[1];
                 self.inner[1] = Some(block);
                 self.definite[1] = true;
-                self.ratio_block = true;
+                self.ratio_axis = Some(1);
                 self.gap[1] = resolve_length(style.gap[1], Some(block), calc)?
                     .unwrap_or(ZERO)
                     .max(ZERO);

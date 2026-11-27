@@ -13,7 +13,7 @@ pub(super) struct LineOutput {
     atomic: usize,
 }
 impl LineOutput {
-    pub fn new(f: &mut BlockFrame, line: Line, offset: LayoutPoint) -> Self {
+    pub fn new(f: &mut BlockFrame, line: Line, offset: LayoutPoint, ctx: &StepContext<'_>) -> Self {
         f.adjoins = false;
         f.has_content = true;
         f.pending = MarginStrut::default();
@@ -21,6 +21,17 @@ impl LineOutput {
             .add_unit(offset.y)
             .add_unit(line.block)
             .add_unit(line.height);
+        // Scrollable overflow includes line boxes below a fixed block size
+        // (CSS Overflow 3 §2.2). Clipping applies when a parent places us.
+        let line_top = offset.y + line.block;
+        let r = &mut f.overflow;
+        let end_padding = match ctx.tree.style(ctx.node).overflow[1] {
+            Overflow::Hidden | Overflow::Scroll | Overflow::Auto => f.metrics.padding.bottom,
+            Overflow::Visible | Overflow::Clip => Z,
+        };
+        let bottom = (r.y + r.height).max(f.cursor.add_unit(end_padding).saturate_to_unit());
+        r.y = r.y.min(line_top);
+        r.height = bottom - r.y;
         f.width = f.width.max(line.origin + line.used);
         f.baseline(
             Some(line.baseline),

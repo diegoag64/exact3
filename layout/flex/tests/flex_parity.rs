@@ -52,6 +52,41 @@ fn freeze_and_redistribute() {
 }
 
 #[test]
+fn wrapping_columns_use_the_minimum_when_the_maximum_is_smaller() {
+    for direction in [FlexDirection::Column, FlexDirection::ColumnReverse] {
+        let parent = BoxStyle {
+            size: [LengthValue::Px(90.), LengthValue::Auto],
+            min_size: [LengthValue::Auto, LengthValue::Px(120.)],
+            max_size: [LengthValue::Auto, LengthValue::Px(100.)],
+            flex_direction: direction,
+            flex_wrap: FlexWrap::Wrap,
+            align_content: AlignContent::Start,
+            ..container()
+        };
+        let child = BoxStyle {
+            size: [LengthValue::Px(30.), LengthValue::Px(60.)],
+            flex_basis: LengthValue::Auto,
+            flex_shrink: 0.,
+            ..item(0.)
+        };
+        let result = children(&solve(parent, &[child.clone(), child.clone(), child]));
+        assert_eq!(
+            result.iter().map(|(at, _)| at.x).collect::<Vec<_>>(),
+            [px(0.), px(0.), px(30.)]
+        );
+        let y = if direction == FlexDirection::Column {
+            [0., 60., 0.]
+        } else {
+            [60., 0., 60.]
+        };
+        assert_eq!(
+            result.iter().map(|(at, _)| at.y).collect::<Vec<_>>(),
+            y.map(px)
+        );
+    }
+}
+
+#[test]
 fn image_clamps_transferred_height_once() {
     let child = BoxStyle {
         aspect_ratio: Some(AspectRatio::new(200., 656.)),

@@ -82,7 +82,12 @@ impl SolverFrame for FlexFrame {
                 #[cfg(debug_assertions)]
                 budget,
             ),
-            State::Intrinsic(frame) => frame.step(ctx, self.is_replaced),
+            State::Intrinsic(frame) => frame.step(
+                ctx,
+                self.is_replaced,
+                #[cfg(debug_assertions)]
+                budget,
+            ),
         }
     }
 }

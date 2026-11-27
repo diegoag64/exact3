@@ -261,7 +261,7 @@ impl BlockFrame {
             fragment: id,
             offset,
         });
-        let r = f.overflow;
+        let r = f.overflow_for_parent(ctx.tree.style(f.node));
         let x = self.overflow.x.min(offset.x + r.x);
         let y = self.overflow.y.min(offset.y + r.y);
         self.overflow = LayoutRect {
@@ -330,7 +330,7 @@ impl BlockFrame {
             max.available[0] = Available::MaxContent;
             self.phase = Phase::MaxMeasure;
             return self.ask_box(ctx, ctx.node, max);
-        } else if !self.intrinsic() && self.metrics.size[0].is_none() {
+        } else if !self.intrinsic() && (self.metrics.size[0].is_none() || self.metrics.grows[0]) {
             self.phase = Phase::NaturalWidth;
             return FrameStep::Ask(Question {
                 node: ctx.node,
@@ -465,12 +465,9 @@ impl BlockFrame {
     }
     fn publish(&mut self, ctx: &StepContext<'_>) -> FrameStep {
         if self.intrinsic() {
-            // A contribution keeps a ratio-derived width; only the box's own
-            // used width yields to wider content.
-            return FrameStep::Finish(FrameAnswer::Intrinsic(MinMaxSizes {
-                min_content: self.metrics.preferred(0, self.intrinsics.min_content),
-                max_content: self.metrics.preferred(0, self.intrinsics.max_content),
-            }));
+            return FrameStep::Finish(FrameAnswer::Intrinsic(
+                self.metrics.inline_contribution(self.intrinsics),
+            ));
         }
         let size = LayoutSize {
             width: self.metrics.used(0, self.width),
@@ -570,7 +567,7 @@ impl BlockFrame {
                     s.max_content
                 };
                 let mut space = self.space.clone();
-                space.fixed[0] = Some((w, Definite(false)));
+                space.fixed[0] = Some((w, Definite(self.metrics.definite[0])));
                 match Metrics::new(ctx.tree.style(ctx.node), &space, ctx.tree.calc_table()) {
                     Ok(metrics) => self.metrics = metrics,
                     Err(error) => return error.into(),
@@ -613,22 +610,34 @@ impl BlockFrame {
                 let FrameAnswer::Intrinsic(v) = ctx.child.unwrap().unwrap() else {
                     unreachable!()
                 };
-                let m = match sides(
-                    ctx.tree.style(n).margin,
-                    self.metrics.inner(0),
-                    ctx.tree.calc_table(),
-                ) {
+                let style = ctx.tree.style(n);
+                let calc = ctx.tree.calc_table();
+                let m = match sides(style.margin, self.metrics.inner(0), calc) {
                     Ok(margin) => margin,
                     Err(error) => return error.into(),
                 };
+                // CSS Sizing 3 §5.2. The nested context supplies its
+                // intrinsic sizes. The block contribution includes its
+                // preferred size, min/max bounds and margins.
+                let mut space = self.child_space(ctx, n);
+                space.available = [Available::MaxContent; 2];
+                let metrics = match Metrics::new(style, &space, calc) {
+                    Ok(metrics) => metrics,
+                    Err(error) => return error.into(),
+                };
+                let contribution = metrics.inline_contribution(MinMaxSizes {
+                    min_content: v.min_content - metrics.edges[0],
+                    max_content: v.max_content - metrics.edges[0],
+                });
+                let margins = m.left + m.right;
                 self.intrinsics.min_content = self
                     .intrinsics
                     .min_content
-                    .max(v.min_content + m.left + m.right);
+                    .max(contribution.min_content + margins);
                 self.intrinsics.max_content = self
                     .intrinsics
                     .max_content
-                    .max(v.max_content + m.left + m.right);
+                    .max(contribution.max_content + margins);
                 self.phase = Phase::Children
             }
             Phase::Position => return self.position_step(ctx),

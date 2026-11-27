@@ -276,6 +276,9 @@ pub fn compute(
                     keyword!(v,BoxSizing,"border-box"=>BorderBox,"content-box"=>ContentBox)
             }
             "direction" => s.writing.direction = keyword!(v,Direction,"ltr"=>Ltr,"rtl"=>Rtl),
+            "writing-mode" => {
+                s.writing.mode = keyword!(v,WritingMode,"horizontal-tb"=>HorizontalTb,"vertical-rl"=>VerticalRl,"vertical-lr"=>VerticalLr)
+            }
             "aspect-ratio" => {
                 let v = v.trim_start_matches("auto").trim();
                 s.aspect_ratio = if v.is_empty() {

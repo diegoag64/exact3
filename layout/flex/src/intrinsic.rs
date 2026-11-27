@@ -89,7 +89,12 @@ impl Intrinsic {
         }
         self.count += 1;
     }
-    pub fn step(&mut self, ctx: &StepContext<'_>, classify: crate::ReplacedItem) -> FrameStep {
+    pub fn step(
+        &mut self,
+        ctx: &StepContext<'_>,
+        classify: crate::ReplacedItem,
+        #[cfg(debug_assertions)] budget: &mut Budget,
+    ) -> FrameStep {
         let parent = ctx.tree.style(ctx.node);
         if let Some(item) = self.pending.take() {
             let s = ctx.tree.style(item.node);
@@ -109,6 +114,10 @@ impl Intrinsic {
         }
         if let Some(key) = self.children.step(ctx.tree) {
             if let Some(node) = key {
+                #[cfg(debug_assertions)]
+                {
+                    budget.layout_work.flex_items += 1;
+                }
                 let s = ctx.tree.style(node);
                 if in_flow(s) {
                     let item = match Item::new(node, parent, s, self.c, ctx.tree.calc_table()) {
@@ -116,7 +125,7 @@ impl Intrinsic {
                         Err(error) => return error.into(),
                     };
                     let question = if self.c.main == 0 && item.swap == 0 && item.minimum.is_none() {
-                        item.content_question(s, self.c, ctx, self.input.env)
+                        item.content_question(s, self.c, ctx, self.input.env, None)
                     } else {
                         let space = item.base_space(s, self.c, self.input.env);
                         Question {
@@ -144,7 +153,7 @@ impl Intrinsic {
         if self.c.main == 1
             && parent.flex_wrap != FlexWrap::Nowrap
             && self.count > 1
-            && self.c.inner[1].is_some()
+            && (self.c.inner[1].is_some() || self.c.metrics.max[1].is_some())
         {
             if !self.measuring_columns {
                 let mut space = ConstraintSpace {

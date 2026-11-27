@@ -148,10 +148,15 @@ impl Item {
             if let Some(lower) = self.metrics.ratio(s, a, self.metrics.min[cross]) {
                 suggestion = suggestion.max(lower);
             }
-            if self.metrics.max[cross] != U::MAX {
-                if let Some(upper) = self.metrics.ratio(s, a, self.metrics.max[cross]) {
-                    suggestion = suggestion.min(upper);
-                }
+            // Chrome preserves the content minimum for parallel,
+            // non-replaced row items with a definite cross size.
+            let cross_max_caps_content =
+                replaced || a != 0 || self.swap != 0 || self.cross_size_suggestion.is_none();
+            if let Some(upper) = self.metrics.max[cross]
+                .filter(|_| cross_max_caps_content)
+                .and_then(|max| self.metrics.ratio(s, a, max.max(self.metrics.min[cross])))
+            {
+                suggestion = suggestion.min(upper);
             }
             if let Some(transferred) = self
                 .cross_size_suggestion
@@ -165,7 +170,7 @@ impl Item {
             }
             suggestion = suggestion
                 .min(self.metrics.size[a].unwrap_or(U::MAX))
-                .min(self.metrics.max[a]);
+                .min(self.metrics.max[a].unwrap_or(U::MAX));
             self.minimum = Some((suggestion - edges).max(ZERO));
         }
     }
@@ -173,7 +178,7 @@ impl Item {
         FlexItem {
             base: self.base.unwrap(),
             min: self.minimum.unwrap_or(ZERO),
-            max: self.metrics.max[self.axis] - self.metrics.edges[self.axis],
+            max: self.metrics.max[self.axis].unwrap_or(U::MAX) - self.metrics.edges[self.axis],
             grow: s.flex_grow,
             shrink: s.flex_shrink,
         }
@@ -218,16 +223,24 @@ impl Item {
         c: Container,
         ctx: &StepContext<'_>,
         env: EnvRevision,
+        probe_ratio_minimum: bool,
     ) -> Option<(U, Question)> {
-        if self.axis != 1 || self.cross.is_some() || self.stretch {
+        let stretch_is_definite = self.stretch && self.single_line && c.definite[1 - c.main];
+        if self.axis != 1
+            || self.cross.is_some()
+            || stretch_is_definite
+            || (self.stretch && !probe_ratio_minimum)
+        {
             return None;
         }
-        // A definite preferred main size supplies the cross size through the ratio.
-        if self.metrics.size[1].is_some() && s.aspect_ratio.is_some() {
+        let preferred_ratio_cross = self.metrics.size[1].is_some() && s.aspect_ratio.is_some();
+        if preferred_ratio_cross != probe_ratio_minimum {
             return None;
         }
         let mut space = self.base_space(s, c, env);
-        space.ignore_own_size[0] = false;
+        // A definite preferred main size supplies the final cross size
+        // through the ratio, but the content probe needs its own width.
+        space.ignore_own_size[0] = probe_ratio_minimum;
         let Available::Definite(offer) = space.available[0] else {
             return None;
         };
@@ -240,14 +253,23 @@ impl Item {
             },
         ))
     }
+    pub fn fitted_inline(&self, available: U, sizes: MinMaxSizes) -> U {
+        self.metrics
+            .clamp(0, available.min(sizes.max_content).max(sizes.min_content))
+    }
     pub fn content_question(
         &self,
         s: &BoxStyle,
         c: Container,
         ctx: &StepContext<'_>,
         env: EnvRevision,
+        fitted_inline: Option<U>,
     ) -> Question {
         let mut space = self.base_space(s, c, env);
+        if let Some(inline) = fitted_inline {
+            space.fixed[0] = Some((inline, Definite(true)));
+            space.available[0] = Available::Definite(inline);
+        }
         let kind = if self.axis == 0 {
             space.ignore_own_size[0] = self.metrics.size[0].is_some();
             QuestionKind::Intrinsic(intrinsic_input(ctx.tree, self.node, &space))
@@ -293,6 +315,7 @@ impl Item {
         main: U,
         stretch: Option<(U, bool)>,
         measure: bool,
+        ratio_content_floor: bool,
     ) -> Question {
         let mut space = self.base_space(s, c, env);
         let a = self.axis;
@@ -305,8 +328,13 @@ impl Item {
             .or_else(|| {
                 self.cross
                     .or_else(|| {
+                        // Flexbox §9.4 measures the hypothetical cross size
+                        // with the used main size. A ratio-dependent auto
+                        // size can grow to its content floor (Sizing
+                        // 4 §4.3), so pass the main size and let it measure.
                         self.metrics
                             .ratio(s, b, main)
+                            .filter(|_| !ratio_content_floor)
                             .map(|v| self.metrics.clamp(b, v))
                     })
                     .map(|v| (v, Definite(true)))
@@ -314,8 +342,8 @@ impl Item {
         if let Some((v, _)) = space.fixed[b] {
             space.available[b] = Available::Definite(v);
         } else if b == 0 && space.available[b] != Available::MinContent {
-            // An auto, non-stretched cross size is fit-content.
-            space.ignore_own_size[b] = true;
+            // An auto cross size without a ratio is fit-content.
+            space.ignore_own_size[b] = !ratio_content_floor;
         }
         let kind = if measure {
             QuestionKind::Measure(space)
@@ -327,6 +355,14 @@ impl Item {
             node: self.node,
             kind,
         }
+    }
+
+    pub fn uses_ratio_content_floor(&self, s: &BoxStyle) -> bool {
+        let cross = 1 - self.axis;
+        s.aspect_ratio.is_some()
+            && s.size[cross] == LengthValue::Auto
+            && s.min_size[cross] == LengthValue::Auto
+            && matches!(s.overflow[cross], Overflow::Visible | Overflow::Clip)
     }
 }
 

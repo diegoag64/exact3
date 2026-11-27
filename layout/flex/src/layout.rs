@@ -26,10 +26,11 @@ enum Phase {
     InlineSizeAnswer,
     Collect,
     Base,
-    BaseFitAnswer(U),
+    BaseFitAnswer(U, bool),
     BaseAnswer,
     Line,
     Minimum,
+    MinimumFitAnswer(U),
     MinimumAnswer,
     Resolve,
     Cross,
@@ -95,14 +96,22 @@ impl Layout {
         let c = Container::new(s, &space, ctx.tree.calc_table())?;
         let admission = Admission::new(node, s, c, &space, ctx.tree.calc_table());
         let empty = ctx.tree.children(node).is_empty();
-        let intrinsic_ratio =
-            s.aspect_ratio.is_some() && c.inner[1].is_none() && !space.ignore_own_size[1];
+        let intrinsic_ratio = s.aspect_ratio.is_some()
+            && c.inner[1].is_none()
+            && !space.ignore_own_size[0]
+            && !space.ignore_own_size[1];
+        let ratio_inline_floor = c.ratio_axis == Some(0)
+            && s.min_size[0] == LengthValue::Auto
+            && matches!(s.overflow[0], Overflow::Visible | Overflow::Clip)
+            && !classify(ctx.tree, node);
         Ok(Self {
             c,
             space,
             phase: if empty {
                 Phase::Finish
-            } else if c.inner[0].is_none() && (c.main == 0 || intrinsic_ratio) {
+            } else if ratio_inline_floor
+                || (c.inner[0].is_none() && (c.main == 0 || intrinsic_ratio))
+            {
                 Phase::InlineSize
             } else {
                 Phase::Collect
@@ -174,7 +183,7 @@ impl Layout {
         l.auto_margins += c.sides(a).iter().filter(|&&i| item.auto[i]).count();
         self.targets.push(target);
     }
-    fn measure_base(&mut self, ctx: &StepContext<'_>) -> FrameStep {
+    fn measure_base(&mut self, ctx: &StepContext<'_>, fitted_inline: Option<U>) -> FrameStep {
         let item = self.items.last().unwrap();
         if item.base.is_none() || (item.minimum.is_none() && !item.deferred) {
             self.phase = Phase::BaseAnswer;
@@ -183,6 +192,7 @@ impl Layout {
                 self.c,
                 ctx,
                 self.space.env,
+                fitted_inline,
             ));
         }
         self.add_to_line(ctx);
@@ -192,14 +202,12 @@ impl Layout {
     fn wrap_limit(&self) -> Option<U> {
         let a = self.c.main;
         self.c.inner[a].or_else(|| {
-            let max = self.c.metrics.max[a];
             let available = match self.space.available[a] {
-                Available::Definite(v) if a == 0 => v,
-                Available::MinContent => ZERO,
-                _ => U::MAX,
-            };
-            (max.min(available) < U::MAX)
-                .then_some((max.min(available) - self.c.metrics.edges[a]).max(ZERO))
+                Available::Definite(v) if a == 0 => Some(v),
+                Available::MinContent => Some(ZERO),
+                _ => self.c.metrics.max[a],
+            }?;
+            Some((self.c.metrics.clamp(a, available) - self.c.metrics.edges[a]).max(ZERO))
         })
     }
     fn begin_cross(&mut self) {
@@ -216,7 +224,7 @@ impl Layout {
     }
     fn used_inner(&self, axis: usize, content: U) -> U {
         let used = self.c.used_inner(axis, content);
-        if axis == 1 && self.c.ratio_block && self.ratio_block_floor {
+        if axis == 1 && self.c.ratio_axis == Some(1) && self.ratio_block_floor {
             let m = self.c.metrics;
             used.max(m.clamp(axis, content + m.edges[axis]) - m.edges[axis])
         } else {
@@ -488,10 +496,16 @@ impl Layout {
                 let FrameAnswer::Intrinsic(sizes) = child_answer(ctx) else {
                     panic!("expected intrinsic flex sizes")
                 };
-                let border = match self.space.available[0] {
-                    Available::MinContent => sizes.min_content,
-                    Available::MaxContent => sizes.max_content,
-                    Available::Definite(v) => v.min(sizes.max_content).max(sizes.min_content),
+                let border = if let Some(inline) = c.inner[0] {
+                    // A transferred preferred inline size uses the min-content
+                    // floor before line collection (CSS Sizing 4 §4.3).
+                    (inline + c.metrics.edges[0]).max(sizes.min_content)
+                } else {
+                    match self.space.available[0] {
+                        Available::MinContent => sizes.min_content,
+                        Available::MaxContent => sizes.max_content,
+                        Available::Definite(v) => v.min(sizes.max_content).max(sizes.min_content),
+                    }
                 };
                 if let Err(error) = self.c.set_intrinsic_inline(
                     parent,
@@ -501,10 +515,32 @@ impl Layout {
                 ) {
                     return error.into();
                 }
+                // Chrome re-resolves percentage bases on wrapped rows
+                // after determining the used min-content width.
+                if a == 0
+                    && parent.flex_wrap != FlexWrap::Nowrap
+                    && self.space.available[0] == Available::MinContent
+                {
+                    let width = self.c.inner[0].unwrap();
+                    self.c.definite[0] = true;
+                    self.space.available[0] = Available::Definite(width + c.metrics.edges[0]);
+                }
+                if self.c.definite[0] {
+                    self.c.gap[0] =
+                        match resolve_length(parent.gap[0], self.c.inner[0], ctx.tree.calc_table())
+                        {
+                            Ok(gap) => gap.unwrap_or(ZERO).max(ZERO),
+                            Err(error) => return error.into(),
+                        };
+                }
                 self.phase = Phase::Collect;
             }
             Phase::Collect => match self.children.step(ctx.tree) {
                 Some(Some(node)) => {
+                    #[cfg(debug_assertions)]
+                    {
+                        budget.layout_work.flex_items += 1;
+                    }
                     let s = ctx.tree.style(node);
                     if in_flow(s) {
                         if let Err(error) =
@@ -546,13 +582,21 @@ impl Layout {
                         Ok(item) => item,
                         Err(error) => return error.into(),
                     };
-                    let fit = item.fit_inline_question(s, c, ctx, self.space.env);
+                    let mut fitted_minimum = false;
+                    let mut fit = item.fit_inline_question(s, c, ctx, self.space.env, false);
+                    if fit.is_none()
+                        && (item.base.is_none() || (item.minimum.is_none() && !item.deferred))
+                        && !classify(ctx.tree, node)
+                    {
+                        fit = item.fit_inline_question(s, c, ctx, self.space.env, true);
+                        fitted_minimum = fit.is_some();
+                    }
                     self.items.push(item);
                     if let Some((offer, question)) = fit {
-                        self.phase = Phase::BaseFitAnswer(offer);
+                        self.phase = Phase::BaseFitAnswer(offer, fitted_minimum);
                         return FrameStep::Ask(question);
                     }
-                    return self.measure_base(ctx);
+                    return self.measure_base(ctx, None);
                 } else {
                     if let Some(l) = self.lines.last() {
                         self.natural_main =
@@ -566,16 +610,16 @@ impl Layout {
                     self.phase = Phase::Line;
                 }
             }
-            Phase::BaseFitAnswer(offer) => {
+            Phase::BaseFitAnswer(offer, fitted_minimum) => {
                 let FrameAnswer::Intrinsic(sizes) = child_answer(ctx) else {
                     panic!("expected the flex item's intrinsic inline sizes")
                 };
                 let item = self.items.last_mut().unwrap();
-                item.cross = Some(
-                    item.metrics
-                        .clamp(0, offer.min(sizes.max_content).max(sizes.min_content)),
-                );
-                return self.measure_base(ctx);
+                let inline = item.fitted_inline(offer, sizes);
+                if !fitted_minimum {
+                    item.cross = Some(inline);
+                }
+                return self.measure_base(ctx, fitted_minimum.then_some(inline));
             }
             Phase::BaseAnswer => {
                 self.proved &= a != 1 || ctx.child_proof != Some(HeightProof::Unproved);
@@ -639,16 +683,42 @@ impl Layout {
                 } else {
                     let item = &self.items[self.i];
                     if item.minimum.is_none() && self.targets[self.i].css.shrink > 0. {
+                        let style = ctx.tree.style(item.node);
+                        // A replaced item's host measurement supplies its
+                        // content suggestion without a fitted inline probe.
+                        if !classify(ctx.tree, item.node) {
+                            if let Some((offer, question)) =
+                                item.fit_inline_question(style, c, ctx, self.space.env, true)
+                            {
+                                self.phase = Phase::MinimumFitAnswer(offer);
+                                return FrameStep::Ask(question);
+                            }
+                        }
                         self.phase = Phase::MinimumAnswer;
                         return FrameStep::Ask(item.content_question(
-                            ctx.tree.style(item.node),
+                            style,
                             c,
                             ctx,
                             self.space.env,
+                            None,
                         ));
                     }
                     self.i += 1;
                 }
+            }
+            Phase::MinimumFitAnswer(offer) => {
+                let FrameAnswer::Intrinsic(sizes) = child_answer(ctx) else {
+                    panic!("expected the flex item's intrinsic inline sizes");
+                };
+                let item = &self.items[self.i];
+                self.phase = Phase::MinimumAnswer;
+                return FrameStep::Ask(item.content_question(
+                    ctx.tree.style(item.node),
+                    c,
+                    ctx,
+                    self.space.env,
+                    Some(item.fitted_inline(offer, sizes)),
+                ));
             }
             Phase::MinimumAnswer => {
                 self.proved &= a != 1 || ctx.child_proof != Some(HeightProof::Unproved);
@@ -681,7 +751,9 @@ impl Layout {
                     self.phase = Phase::Line;
                 } else {
                     let item = &self.items[self.i];
-                    let growing_ratio_cross = b == 1 && c.ratio_block && self.ratio_block_floor;
+                    let style = ctx.tree.style(item.node);
+                    let growing_ratio_cross =
+                        b == 1 && c.ratio_axis == Some(1) && self.ratio_block_floor;
                     let known = if parent.flex_wrap == FlexWrap::Nowrap {
                         c.inner[b]
                     } else {
@@ -692,12 +764,13 @@ impl Layout {
                         item.stretch && (growing_ratio_cross || (stretch.is_none() && !self.fast));
                     self.phase = Phase::CrossAnswer(measure);
                     return FrameStep::Ask(item.layout_question(
-                        ctx.tree.style(item.node),
+                        style,
                         c,
                         self.space.env,
                         self.targets[self.i].size,
                         stretch,
                         measure,
+                        item.uses_ratio_content_floor(style) && !classify(ctx.tree, item.node),
                     ));
                 }
             }
@@ -716,14 +789,26 @@ impl Layout {
                 } else {
                     let item = &self.items[self.i];
                     if item.final_id.is_none() {
+                        let style = ctx.tree.style(item.node);
+                        let ratio_content_floor =
+                            item.uses_ratio_content_floor(style) && !classify(ctx.tree, item.node);
+                        // Chrome keeps the preferred percentage basis when
+                        // stretching leaves the measured ratio item unchanged.
+                        let measured_auto =
+                            parent.flex_wrap != FlexWrap::Nowrap || c.inner[b].is_none();
+                        let unchanged_ratio_size = ratio_content_floor
+                            && item.axis == 0
+                            && measured_auto
+                            && item.stretched(c, l.cross) == item.natural;
                         self.phase = Phase::PlaceAnswer;
                         return FrameStep::Ask(item.layout_question(
-                            ctx.tree.style(item.node),
+                            style,
                             c,
                             self.space.env,
                             self.targets[self.i].size,
-                            Some((l.cross, true)),
+                            (!unchanged_ratio_size).then_some((l.cross, true)),
                             false,
+                            ratio_content_floor,
                         ));
                     }
                     return self.place(ctx);
@@ -802,7 +887,7 @@ impl Layout {
                     width: unit(r.max(i64::from(size.width.raw())) - x),
                     height: unit(b.max(i64::from(size.height.raw())) - y),
                 };
-                let definite = c.definite[1] && (!c.ratio_block || c.definite[0]);
+                let definite = c.definite[1] && (c.ratio_axis != Some(1) || c.definite[0]);
                 let proof = if definite && c.inner[1] == Some(inner[1]) {
                     HeightProof::Definite
                 } else if self.proved {

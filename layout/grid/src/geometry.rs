@@ -378,6 +378,36 @@ impl ItemGeometry {
         })
     }
 
+    pub fn ratio_block_size(
+        &self,
+        style: &BoxStyle,
+        edges: LayoutUnit,
+        calc: &CalcTable,
+    ) -> Result<Option<LayoutUnit>, UnitDiagnostic> {
+        if let Some((fixed, _)) = self.space.fixed[1] {
+            return Ok(Some(fixed));
+        }
+        let [inline, block] = self.space.percent_basis;
+        let specified =
+            resolve_length(style.size[1], block, calc)?.map(|size| match style.box_sizing {
+                BoxSizing::ContentBox => size.max(LayoutUnit::ZERO) + edges,
+                BoxSizing::BorderBox => size.max(edges),
+            });
+        // Normal alignment sizes an automatic block axis in the grid area.
+        // Start and other fit-content alignments still use the content fit.
+        let stretch = self.align[1] == AlignSelf::Normal
+            && self.margin[1].iter().all(Option::is_some)
+            && self.space.fixed[0].is_none()
+            && style.min_size[0] == LengthValue::Auto
+            && matches!(style.overflow[0], Overflow::Visible | Overflow::Clip);
+        let size = specified.or_else(|| match self.space.available[1] {
+            Available::Definite(v) if stretch => Some(v),
+            _ => None,
+        });
+        size.map(|s| clamp_stretch(style, 1, s, block, inline, calc))
+            .transpose()
+    }
+
     pub fn offset(&self, axis: usize, child_size: LayoutUnit) -> i64 {
         let [before, after] = self.margin[axis];
         let before_raw = i64::from(before.unwrap_or_default().raw());
@@ -400,6 +430,20 @@ impl ItemGeometry {
     }
 }
 
+pub(crate) fn box_edges(
+    style: &BoxStyle,
+    inline: Option<LayoutUnit>,
+    calc: &CalcTable,
+) -> Result<[LayoutUnit; 2], UnitDiagnostic> {
+    let padding = resolve_lengths(style.padding, [inline; 4], calc)?
+        .map(|v| v.unwrap_or_default().max(LayoutUnit::ZERO));
+    let border = logical_sides(style.writing, style.border);
+    let padding = logical_edges(style.writing, padding);
+    Ok(std::array::from_fn(|axis| {
+        border[axis][0] + border[axis][1] + padding[axis][0] + padding[axis][1]
+    }))
+}
+
 pub(crate) fn clamp_stretch(
     style: &BoxStyle,
     axis: usize,
@@ -408,12 +452,7 @@ pub(crate) fn clamp_stretch(
     inline: Option<LayoutUnit>,
     calc: &CalcTable,
 ) -> Result<LayoutUnit, UnitDiagnostic> {
-    let padding = resolve_lengths(style.padding, [inline; 4], calc)?
-        .map(|v| v.unwrap_or_default().max(LayoutUnit::ZERO));
-    let edges = logical_sides(style.writing, style.border)[axis]
-        .into_iter()
-        .chain(logical_edges(style.writing, padding)[axis])
-        .fold(LayoutUnit::ZERO, |sum, value| sum + value);
+    let edges = box_edges(style, inline, calc)?[axis];
     let border_box = |value: LengthValue| -> Result<Option<LayoutUnit>, UnitDiagnostic> {
         Ok(
             resolve_length(value, basis, calc)?.map(|v| match style.box_sizing {
@@ -425,4 +464,12 @@ pub(crate) fn clamp_stretch(
     let min = border_box(style.min_size[axis])?.unwrap_or(edges);
     let max = border_box(style.max_size[axis])?.unwrap_or(LayoutUnit::MAX);
     Ok(size.min(max).max(min))
+}
+
+pub(crate) fn row_dependent_ratio(style: &BoxStyle, orthogonal: bool) -> bool {
+    !orthogonal
+        && style.aspect_ratio.is_some()
+        && style.size[0] == LengthValue::Auto
+        && !style.grid_item.replaced
+        && !style.leaf_sizing.is_replaced()
 }

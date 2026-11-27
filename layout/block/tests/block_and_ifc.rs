@@ -32,6 +32,41 @@ fn child(
     let edge = *job.arena().get(parent).children.get(index).unwrap();
     (edge.offset, job.arena().get(edge.fragment))
 }
+
+#[test]
+fn fixed_block_size_keeps_visible_line_overflow() {
+    for (overflow, extent, propagated) in [
+        (Overflow::Visible, 22, 22),
+        (Overflow::Clip, 22, 10),
+        (Overflow::Hidden, 25, 10),
+        (Overflow::Auto, 25, 10),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, sized(100., 6.));
+        let mut text = sized(80., 5.);
+        text.padding[0] = LengthValue::Px(2.);
+        text.padding[2] = LengthValue::Px(3.);
+        text.overflow = [overflow; 2];
+        let text = tree.insert(Some(root), text);
+        tree.set_text(text, "x".into());
+        tree.set_text_style(
+            text,
+            TextStyle {
+                line_height: Some(px(20)),
+                ..Default::default()
+            },
+        );
+        let mut job = session(tree);
+        let accepted = run(&mut job, root, 100, 1);
+        let (_, text) = child(&job, accepted.root, 0);
+        let parent = job.arena().get(accepted.root);
+        assert_eq!(text.size.height, px(10));
+        assert_eq!(text.overflow.height, px(extent), "{overflow:?}");
+        assert_eq!(parent.size.height, px(6));
+        assert_eq!(parent.overflow.height, px(propagated));
+    }
+}
+
 #[test]
 fn parent_edges_and_empty_chains() {
     for boundary in 0..4 {

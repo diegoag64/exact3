@@ -201,10 +201,13 @@ impl Track {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Contribution {
+    pub cap_automatic_minimum: bool,
     pub minimum: LayoutUnit,
+    pub authored_minimum: LayoutUnit,
     pub explicit_minimum: LayoutUnit,
     pub min_content: LayoutUnit,
     pub max_content: LayoutUnit,
+    pub fixed_max: Option<LayoutUnit>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -264,11 +267,18 @@ impl IntrinsicStage {
     ) -> LayoutUnit {
         match self {
             Self::Minimum if spanning && flexible => c.explicit_minimum,
-            Self::Minimum if constrained && !flexible => c.min_content,
+            Self::Minimum if constrained && !flexible => c
+                .min_content
+                .min(c.fixed_max.unwrap_or(LayoutUnit::MAX))
+                .max(c.minimum),
             Self::Minimum => c.minimum,
             Self::MinContent | Self::MinLimit => c.min_content,
             Self::MaxAuto if !(max_content && spanning && !flexible) => LayoutUnit::ZERO,
-            Self::MaxAuto | Self::MaxContent | Self::MaxLimit => c.max_content,
+            Self::MaxAuto => c
+                .max_content
+                .min(c.fixed_max.unwrap_or(LayoutUnit::MAX))
+                .max(c.minimum),
+            Self::MaxContent | Self::MaxLimit => c.max_content,
         }
     }
 

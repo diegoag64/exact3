@@ -162,7 +162,7 @@ impl Metrics {
         };
         let mut definite = [0, 1].map(|a| size[a].is_some() && sp.fixed[a].is_none_or(|p| p.1 .0));
         let mut grows = [false; 2];
-        if let (None, Some(h), Some(r)) = (size[0], size[1], ratio) {
+        if let (None, Some(h), Some(r), false) = (size[0], size[1], ratio, sp.ignore_own_size[0]) {
             size[0] = Some(raw(h, 0, r).min(max[0]).max(min[0]));
             definite[0] = definite[1];
             grows[0] = content_min(0);
@@ -207,15 +207,24 @@ impl Metrics {
             .min(self.max[axis])
             .max(self.min[axis])
     }
-    pub fn preferred(&self, axis: usize, content: U) -> U {
-        self.size[axis].unwrap_or_else(|| self.natural(axis, content))
-    }
     pub fn used(&self, axis: usize, content: U) -> U {
         let natural = self.natural(axis, content);
         match self.size[axis] {
             Some(size) if self.grows[axis] => size.max(natural),
             Some(size) => size,
             None => natural,
+        }
+    }
+    pub fn inline_contribution(&self, content: MinMaxSizes) -> MinMaxSizes {
+        let min_content = self.used(0, content.min_content);
+        let max_content = if self.size[0].is_some() {
+            min_content
+        } else {
+            self.used(0, content.max_content)
+        };
+        MinMaxSizes {
+            min_content,
+            max_content,
         }
     }
     pub fn inner(&self, axis: usize) -> Option<U> {

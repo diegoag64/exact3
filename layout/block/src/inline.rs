@@ -456,7 +456,13 @@ impl Paragraph {
                     if f.intrinsic() {
                         self.intrinsic_width = self.intrinsic_width.max(line.used);
                     } else {
-                        self.emit = Some(crate::line_output::LineOutput::new(f, line, self.start));
+                        #[cfg(debug_assertions)]
+                        {
+                            budget.layout_work.line_boxes += 1;
+                        }
+                        self.emit = Some(crate::line_output::LineOutput::new(
+                            f, line, self.start, ctx,
+                        ));
                     }
                 }
                 InlineStep::Work(FrameStep::Continue)

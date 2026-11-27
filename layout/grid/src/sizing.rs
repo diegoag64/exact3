@@ -114,13 +114,21 @@ pub(crate) enum Progress {
     Done,
 }
 
+#[derive(Clone, Copy, Default)]
+struct TrackPrefix {
+    intrinsic: usize,
+    flexible: usize,
+    unfixed_max: usize,
+    fixed_max: i64,
+}
+
 pub(crate) struct AxisSizing {
     phase: Phase,
     first: i64,
     count: usize,
     pub tracks: Vec<Track>,
-    // Prefix counts let contribution collection skip fixed spans without walking them.
-    counts: Vec<[usize; 2]>,
+    // Resolve span bounds from their endpoints, without walking the tracks.
+    counts: Vec<TrackPrefix>,
     groups: BTreeMap<GroupKey, Group>,
     baselines: BTreeMap<usize, (LayoutUnit, LayoutUnit)>,
     group_key: GroupKey,
@@ -219,11 +227,24 @@ impl AxisSizing {
     }
 
     pub fn needs_contribution(&self, span: &Range<usize>) -> bool {
-        self.counts[span.start][0] != self.counts[span.end][0]
+        self.counts[span.start].intrinsic != self.counts[span.end].intrinsic
     }
 
-    pub fn contribution(&mut self, span: Range<usize>, contribution: Contribution) {
-        let flexible = self.counts[span.start][1] != self.counts[span.end][1];
+    pub fn contribution(&mut self, span: Range<usize>, mut contribution: Contribution) {
+        let start = self.counts[span.start];
+        let end = self.counts[span.end];
+        let flexible = start.flexible != end.flexible;
+        if contribution.cap_automatic_minimum && start.unfixed_max == end.unfixed_max {
+            // CSS Grid §6.6 limits automatic minima by the maximum of the
+            // spanned tracks and intervening gaps. Authored minima still win.
+            let gaps = span.len().saturating_sub(1) as i64 * i64::from(self.gap.raw());
+            let max = unit(end.fixed_max - start.fixed_max + gaps);
+            contribution.fixed_max = Some(max);
+            contribution.minimum = contribution
+                .minimum
+                .min(max)
+                .max(contribution.authored_minimum);
+        }
         if flexible && !self.min_content && self.basis.is_none() {
             self.flex_items
                 .push((span.clone(), contribution.max_content));
@@ -286,7 +307,7 @@ impl AxisSizing {
         match self.phase {
             Phase::Initialize => {
                 if self.counts.is_empty() {
-                    self.counts.push([0, 0]);
+                    self.counts.push(TrackPrefix::default());
                 }
                 if self.index == self.count {
                     self.index = 0;
@@ -324,13 +345,17 @@ impl AxisSizing {
                     self.active_count += 1;
                 }
                 self.cyclic_percentages |= cyclic_percentage;
-                let [intrinsic, flex] = self.counts[self.index];
+                let mut prefix = self.counts[self.index];
                 let fixed = matches!(track.min, Breadth::Fixed(_))
                     && matches!(track.max, Breadth::Fixed(_));
-                self.counts.push([
-                    intrinsic + usize::from(!fixed),
-                    flex + usize::from(matches!(track.max, Breadth::Flex(_))),
-                ]);
+                prefix.intrinsic += usize::from(!fixed);
+                prefix.flexible += usize::from(matches!(track.max, Breadth::Flex(_)));
+                if let Breadth::Fixed(_) = track.max {
+                    prefix.fixed_max += i64::from(track.limit().raw());
+                } else {
+                    prefix.unfixed_max += 1;
+                }
+                self.counts.push(prefix);
                 self.tracks.push(track);
                 self.index += 1;
             }
@@ -349,9 +374,11 @@ impl AxisSizing {
                         row..row + 1,
                         Contribution {
                             minimum: size,
+                            authored_minimum: size,
                             explicit_minimum: size,
                             min_content: size,
                             max_content: size,
+                            ..Default::default()
                         },
                     );
                 } else {

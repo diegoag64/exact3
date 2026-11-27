@@ -1,4 +1,5 @@
-//! The geometry ledger. Its first line states the four totals of the full comparison.
+//! Geometry ledger for recorded browser cases and generated layout worlds.
+//! The first line of the ledger gives the totals of the full comparison.
 #[path = "suite/corpus.rs"]
 mod corpus;
 #[path = "suite/engine.rs"]
@@ -56,6 +57,9 @@ struct Case {
     extra: String,
     advance: f32,
     relative_pair: Option<(u32, u32)>,
+    root_margins: bool,
+    kernel_publication: bool,
+    flex_root_in_viewport: bool,
 }
 fn definite(w: f32, h: f32) -> [Available; 2] {
     [w, h].map(|n| Available::Definite(style::unit(n)))
@@ -71,6 +75,9 @@ impl Default for Case {
             extra: String::new(),
             advance: 0.625,
             relative_pair: None,
+            root_margins: false,
+            kernel_publication: false,
+            flex_root_in_viewport: false,
         }
     }
 }
