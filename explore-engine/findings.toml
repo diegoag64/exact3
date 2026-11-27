@@ -1,5 +1,106 @@
 # Schedules and controls follow the fixture setup unless setup is false.
 [[contract]]
+name = "posted-press-queue-capacity"
+class = "interface-coarser-than-model"
+reason = "The engine accepts 16 posted inputs (QUEUE_BOUND in engine/interim/src/lib.rs) and the model accepts 8 (posted admission in model/src/engine.rs). Each runs every admitted press once in FIFO order."
+check = "cargo test -p exact-explore-engine --test full_queue posted_press_queue_capacity"
+fixtures = [0, 3]
+difference = "verdict/QueueFull/Queued"
+schedule = '''
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+'''
+control = '''
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+'''
+
+[[contract]]
+name = "no-synchronous-press-receiver"
+class = "boundary-gap"
+reason = "At M2 the engine boundary receives every press as posted input. The synchronous press member of LLP 1172.005 E4 is still to be built. The explorer stands in for it by posting shown input, then using the synchronous agent query as a barrier. The post answers QueueFull at capacity, whether running or suspended. During suspension with room the post answers Queued, and the adapter reports Suspended from the barrier. The model's member drains earlier posts while running and is retained with a Queued verdict during suspension. Apple treats an unexpected posted-input verdict as an error and runs a queued press once. The other hosts have no input retry on Suspended."
+test = "host_methods_have_exact_step_coverage"
+fixtures = [0, 3]
+difference = "verdict/Accepted/QueueFull"
+schedule = '''
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call Press 3 2
+'''
+alternatives = [
+  '''
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+suspend
+call Press 3 2
+''',
+  '''
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+suspend
+call Press 3 2
+''',
+]
+control = '''
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call post 3 2
+call Press 3 2
+'''
+
+[[contract]]
 name = "timer-drop-uses-owner-refusal"
 class = "interface-coarser-than-model"
 reason = "A previously captured wake for a retired arm returns OwnerGone under the clock contract."

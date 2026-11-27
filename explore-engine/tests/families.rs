@@ -7,6 +7,8 @@ mod scan;
 #[allow(dead_code)]
 #[path = "search/support.rs"]
 mod support;
+#[path = "families/tally.rs"]
+mod tally;
 
 use exact_explore_engine::Harness;
 use exact_explore_runner::Prepared;
@@ -18,7 +20,8 @@ use records::Finding;
 use scan::{Tests, scan, tests};
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fs, time::Instant};
-use support::{Corpus, Outcome};
+use support::{Corpus, LastStep, Outcome};
+use tally::{Table, Tally, tally};
 
 /// One arm per family: the pattern that classifies a command, the family's
 /// name and one command of it. `family` and `alphabet` are both made from the
@@ -117,31 +120,6 @@ fn reply() -> Completion {
     }
 }
 
-/// Candidate schedules of the search corpus that contain a family, and what
-/// the family's steps in them did.
-#[derive(Default)]
-struct Tally {
-    contain: usize,
-    matched: usize,
-    differs: usize,
-    refused: usize,
-    /// Schedules whose last step is of the family and was driven at the boundary.
-    driven: usize,
-    /// Schedules whose last step is of the family and supplied only the
-    /// witness, by the adapter's reason and fixture.
-    witness: BTreeMap<(&'static str, u16), usize>,
-    /// Steps of the family the adapter took, at any position of a schedule.
-    taken: usize,
-    /// Law failures at a step of the family: law, fixture, schedule to the failing step.
-    failed: Vec<(String, Fixture, Vec<Command>)>,
-    /// Steps of the family the adapter could not take, by reason and fixture.
-    lacks: BTreeMap<(String, u16), usize>,
-    /// Matched schedules whose step of the family exempts them from the shared laws.
-    unreplayed: BTreeMap<(String, u16), usize>,
-}
-
-type Table = BTreeMap<&'static str, Tally>;
-
 fn measure() -> Vec<(Fixture, Outcome)> {
     std::thread::scope(|scope| {
         let runs: Vec<_> = Fixture::ALL
@@ -163,65 +141,6 @@ fn measure() -> Vec<(Fixture, Outcome)> {
             .flat_map(|run| run.join().unwrap())
             .collect()
     })
-}
-
-fn tally(outcomes: &[(Fixture, Outcome)], family: fn(&Command) -> &'static str) -> Table {
-    let mut table = Table::new();
-    for (app, outcome) in outcomes {
-        let (commands, taken) = match outcome {
-            Outcome::Refused(commands, at, _) => (commands, &commands[..*at]),
-            Outcome::Differs(commands, ..) | Outcome::Matched(commands, ..) => {
-                (commands, &commands[..])
-            }
-        };
-        for name in commands.iter().map(family).collect::<BTreeSet<_>>() {
-            let tally = table.entry(name).or_default();
-            tally.contain += 1;
-            match outcome {
-                Outcome::Refused(..) => tally.refused += 1,
-                Outcome::Differs(..) => tally.differs += 1,
-                Outcome::Matched(..) => tally.matched += 1,
-            }
-        }
-        for step in taken {
-            table.get_mut(family(step)).unwrap().taken += 1;
-        }
-        match outcome {
-            Outcome::Refused(_, index, reason) => {
-                let lacks = &mut table.get_mut(family(&commands[*index])).unwrap().lacks;
-                let mut reason = reason.lacks.clone();
-                if model_ends(*app, &commands[..=*index]) {
-                    reason.push_str(ENDED);
-                }
-                *lacks.entry((reason, *app as u16)).or_default() += 1;
-            }
-            Outcome::Differs(_, law, failing) => {
-                let failure = (law.clone(), *app, failing.clone());
-                let tally = table.get_mut(family(failing.last().unwrap())).unwrap();
-                tally.failed.push(failure);
-            }
-            Outcome::Matched(_, edge, replayed) => {
-                let tally = table.get_mut(family(commands.last().unwrap())).unwrap();
-                match edge {
-                    None => tally.driven += 1,
-                    Some(why) => *tally.witness.entry((why, *app as u16)).or_default() += 1,
-                }
-                let exempt = commands
-                    .iter()
-                    .filter(|step| !replayed && records::presses(step));
-                for name in exempt.map(family).collect::<BTreeSet<_>>() {
-                    let key = (records::UNREPLAYED.to_owned(), *app as u16);
-                    *table
-                        .get_mut(name)
-                        .unwrap()
-                        .unreplayed
-                        .entry(key)
-                        .or_default() += 1;
-                }
-            }
-        }
-    }
-    table
 }
 
 /// A refused step whose model answers Ended is its own case: the host has ended.
@@ -283,7 +202,7 @@ struct Row {
     /// The adapter's reasons for a last step of the family that supplied only
     /// the witness, each with its fixtures (empty covers every fixture).
     witnesses: &'static [(&'static str, &'static [Fixture])],
-    /// Records of `findings.toml` that account for the family's law failures.
+    /// Records of `findings.toml` that account for the family's differences.
     findings: &'static [&'static str],
 }
 
@@ -380,7 +299,7 @@ const ROWS: &[Row] = &[
                 ],
             ),
         ],
-        findings: &[],
+        findings: &[support::press::CAPACITY],
     },
     Row {
         family: "Call Sync Press",
@@ -391,7 +310,7 @@ const ROWS: &[Row] = &[
             state: FIFO_OPEN,
         }],
         witnesses: &[(NO_HOST, &[F::Counter]), (NO_CONTROL, &[F::Counter])],
-        findings: &[],
+        findings: &[support::press::CAPACITY, support::press::SYNC_GAP],
     },
     Row {
         family: "Call Sync Boot",
@@ -1287,7 +1206,10 @@ fn seeds(inputs: Inputs, outcomes: &[(Fixture, Outcome)]) {
     let then_drain = [reload.clone(), vec![Command::Drain]].concat();
     taken.push((F::Timer, Outcome::Matched(then_drain, None, true)));
     let law = "AcceptedEffects".to_owned();
-    taken.push((F::Timer, Outcome::Differs(reload.clone(), law, reload)));
+    taken.push((
+        F::Timer,
+        Outcome::Differs(reload.clone(), law, reload, LastStep::Driven),
+    ));
     let all: Vec<_> = outcomes.iter().cloned().chain(taken).collect();
     let table = tally(&all, family);
     let seeded = Inputs {

@@ -137,9 +137,9 @@ fn clock_contract_refuses_a_changed_model_or_host_verdict() {
 fn clock_contract(
     report: impl Fn(bool, exact_model::Verdict) -> exact_model::Verdict,
 ) -> (usize, Vec<String>) {
-    let rows = support::contracts()
-        .into_iter()
-        .filter(|row| row.class == "interface-coarser-than-model");
+    let rows = support::contracts().into_iter().filter(|row| {
+        row.class == "interface-coarser-than-model" && row.fixtures == [Fixture::Timer]
+    });
     let mut checked = 0;
     let mut failures = vec![];
     for row in rows {

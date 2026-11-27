@@ -74,3 +74,20 @@ probes have their own recorded engine traces.
 ```sh
 cargo test -p exact-explore-engine --test census --test ordering -- --nocapture
 ```
+
+The search compares every driven press verdict with a model replay as it
+checks fixture roots and generated schedules. It counts witness-only presses
+by the reason the adapter could not drive them. The capacity record applies
+when the model has eight queued inputs and returns `QueueFull` while the
+engine has fewer than sixteen and returns `Queued`. Both queues execute
+admitted input in FIFO order.
+`no-synchronous-press-receiver` records that the M2 boundary takes every press
+as posted input. The explorer's synchronous probe posts a shown press and,
+if queued, uses the agent query as a barrier. At capacity the post answers
+`QueueFull` whether running or suspended. With room during suspension the
+post answers `Queued` and the query answers `Suspended`. The model's
+synchronous member drains earlier input when running and answers `Queued`
+when it retains the press for resume. The search attributes a shared
+press-equivalence failure to this record when the same press has the recorded
+verdict pair and a full engine queue. The method census checks the boundary
+and the adapter's post-and-query path so a new receiver reopens the record.

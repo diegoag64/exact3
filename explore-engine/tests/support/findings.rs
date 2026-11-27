@@ -1,8 +1,13 @@
+#[path = "../search/press.rs"]
+#[allow(dead_code)]
+pub mod press;
+
 use exact_explore::{Failure, Law, replay};
 use exact_explore_engine::{Harness, Subject};
 use exact_explore_runner::CannotTake;
 use exact_model::{
-    Call, Command, DoorSubject, PressMode, Schedule, SyncCall, Verdict, fixtures::Fixture,
+    Call, Command, DoorSubject, Observation, PressMode, Schedule, SyncCall, Verdict,
+    fixtures::Fixture,
 };
 
 #[allow(dead_code)] // The named and corpus checks read different fields of the same records.
@@ -31,10 +36,14 @@ impl Finding {
 
     pub fn matches(&self, app: Fixture, kind: &str, commands: &[Command]) -> bool {
         self.fixtures.contains(&app)
-            && [self.difference.as_deref(), self.law.as_deref()].contains(&Some(kind))
-            && self
-                .schedules()
-                .any(|tail| extends(commands, &self.commands(app, tail)))
+            && if matches!(self.name.as_str(), press::CAPACITY | press::SYNC_GAP) {
+                kind.strip_prefix("press verdict/") == Some(self.name.as_str())
+            } else {
+                [self.difference.as_deref(), self.law.as_deref()].contains(&Some(kind))
+                    && self
+                        .schedules()
+                        .any(|tail| extends(commands, &self.commands(app, tail)))
+            }
     }
 }
 
@@ -173,16 +182,29 @@ pub fn checked_subject<'a>(
     harness: &'a Harness,
     schedule: &Schedule,
 ) -> Result<(Option<Failure>, Subject<'a>), (usize, CannotTake)> {
+    inspect_subject(harness, schedule, |_, _, _, _| {})
+}
+
+#[allow(dead_code)] // The search inspects the actual verdict before shared law replay.
+pub fn inspect_subject<'a>(
+    harness: &'a Harness,
+    schedule: &Schedule,
+    mut inspect: impl FnMut(usize, &Observation, &Subject<'a>, Verdict),
+) -> Result<(Option<Failure>, Subject<'a>), (usize, CannotTake)> {
     let mut subject = harness.subject(PressMode::Synchronous);
     let mut failure = None;
     for (index, command) in schedule.commands.iter().enumerate() {
         let before = subject.observe();
-        if let Err(reason) = subject.try_step(command.clone()) {
-            return match failure {
-                Some(failure) => Ok((Some(failure), subject)),
-                None => Err((index, reason)),
-            };
-        }
+        let response = match subject.try_step(command.clone()) {
+            Ok(response) => response,
+            Err(reason) => {
+                return match failure {
+                    Some(failure) => Ok((Some(failure), subject)),
+                    None => Err((index, reason)),
+                };
+            }
+        };
+        inspect(index, &before, &subject, response.verdict);
         if failure.is_none()
             && let Some(detail) = subject.problems().first()
         {

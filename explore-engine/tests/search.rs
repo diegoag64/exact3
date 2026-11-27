@@ -6,14 +6,14 @@ mod support;
 use exact_explore_engine::Harness;
 use exact_explore_runner::{Prepared, search_checked_detailed};
 use exact_model::{
-    Answer, Call, Command, Completion, DoorSubject, Life, OwnerKind, PressMode, SyncCall, Verdict,
-    fixtures::Fixture,
+    Answer, Call, Command, Completion, DoorSubject, Life, Model, OwnerKind, PressMode, SyncCall,
+    Verdict, fixtures::Fixture,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Instant,
 };
-use support::{BOUND, Corpus, SEED, STEPS};
+use support::{BOUND, Corpus, SEED, STEPS, press};
 
 #[test]
 fn ten_counterparts_at_runner_bounds() {
@@ -31,6 +31,7 @@ fn ten_counterparts_at_runner_bounds() {
             app,
         }
         .search();
+        assert!(result.compared > 0, "{app:?} has driven press comparisons");
         assert_eq!(result.exhaustive.bound, BOUND, "{app:?} exhaustive");
         assert_eq!(result.seeded.transitions, STEPS, "{app:?} seeded");
         let runner = search_checked_detailed(&prepared, app, BOUND, SEED, STEPS);
@@ -45,7 +46,13 @@ fn ten_counterparts_at_runner_bounds() {
         println!(
             "{app:?}: engine ({states}, {edges}), runner ({runner_states}, {runner_edges}), {} unavailable kinds, {} failed edges",
             result.unavailable.len(),
-            result.roots.len()
+            result.differences.len()
+        );
+        println!(
+            "  presses compared {}, not compared {}: {:?}",
+            result.compared,
+            result.not_compared.values().sum::<usize>(),
+            result.not_compared,
         );
         println!(
             "  exhaustive engine ({}, {}), runner ({}, {}), seeded engine ({}, {}), runner ({}, {})",
@@ -58,8 +65,8 @@ fn ten_counterparts_at_runner_bounds() {
             runner.seeded.states,
             runner.seeded.transitions
         );
-        for failure in result.roots {
-            let law = format!("{:?}", failure.law);
+        for failure in result.differences {
+            let law = failure.kind;
             if found.insert((
                 law.clone(),
                 failure
@@ -117,6 +124,102 @@ fn reply(ticket: u64) -> Command {
             sequence: 0,
             answer: Answer::Value(1),
         },
+    }
+}
+
+#[test]
+fn search_rejects_a_wrong_eighth_counter_post() {
+    let app = Fixture::Counter;
+    let prepared = Prepared::compile(app).unwrap();
+    let harness = Harness::new(&prepared).unwrap();
+    let corpus = Corpus {
+        harness: &harness,
+        app,
+    };
+    let command = Command::Call {
+        call: Call::Posted,
+        owner: 3,
+        action: 4,
+    };
+    let commands = [app.setup(), vec![command; 8]].concat();
+    assert!(corpus.probe(commands.clone(), 0, None).is_empty());
+    let index = commands.len() - 1;
+    let failures = corpus.probe(commands.clone(), 0, Some((index, Verdict::QueueFull)));
+    assert!(
+        failures.iter().any(|failure| {
+            failure.kind == "press verdict"
+                && failure.schedule.commands == commands
+                && failure
+                    .detail
+                    .contains("engine reported QueueFull, expected Queued")
+        }),
+        "the eighth Counter post must report the seeded QueueFull"
+    );
+}
+
+#[test]
+fn search_rejects_a_wrong_timer_post_after_drain() {
+    let app = Fixture::Timer;
+    let prepared = Prepared::compile(app).unwrap();
+    let harness = Harness::new(&prepared).unwrap();
+    let corpus = Corpus {
+        harness: &harness,
+        app,
+    };
+    let commands = [app.setup(), vec![post(3)]].concat();
+    let index = commands.len() - 1;
+    assert!(corpus.probe(commands.clone(), index, None).is_empty());
+    let failures = corpus.probe(commands.clone(), index, Some((index, Verdict::QueueFull)));
+    assert!(
+        failures.iter().any(|failure| {
+            failure.kind == "press verdict"
+                && failure.schedule.commands == commands
+                && failure
+                    .detail
+                    .contains("engine reported QueueFull, expected Queued")
+        }),
+        "the Timer post after the drain must report the seeded QueueFull"
+    );
+}
+
+#[test]
+fn search_attributes_full_queue_press_equivalence_to_its_cell() {
+    let app = Fixture::Counter;
+    let prepared = Prepared::compile(app).unwrap();
+    let harness = Harness::new(&prepared).unwrap();
+    let corpus = Corpus {
+        harness: &harness,
+        app,
+    };
+    for suspended in [false, true] {
+        let mut commands = [app.setup(), vec![post(3); press::ENGINE_CAPACITY]].concat();
+        if suspended {
+            commands.push(Command::Suspend);
+        }
+        commands.push(Command::Call {
+            call: Call::Sync(SyncCall::Press),
+            owner: 3,
+            action: 0,
+        });
+        let failures = corpus.probe(commands.clone(), 0, None);
+        let kinds: Vec<_> = failures
+            .iter()
+            .filter(|failure| failure.schedule.commands == commands)
+            .map(|failure| failure.kind.as_str())
+            .collect();
+        assert_eq!(
+            kinds,
+            [format!("press verdict/{}", press::SYNC_GAP)],
+            "suspended={suspended}"
+        );
+        let index = commands.len() - 1;
+        let failures = corpus.probe(commands.clone(), index, Some((index, Verdict::Idle)));
+        assert!(
+            failures.iter().any(|failure| {
+                failure.kind == "PressEquivalence" && failure.schedule.commands == commands
+            }),
+            "a different verdict pair still leaves the law failure visible"
+        );
     }
 }
 
@@ -200,5 +303,78 @@ fn unsupported_lifecycle_and_stream_steps_leave_explorer_records_unchanged() {
         assert!(subject.try_step(command).unwrap_err().lacks.contains(why));
         assert_eq!(subject.observe(), before);
         assert_eq!(subject.records(), records);
+    }
+}
+
+#[test]
+fn recorded_press_schedules_and_controls_reproduce() {
+    use Verdict::{Accepted, QueueFull, Queued, Suspended};
+
+    let table = records::contracts();
+    for (name, mode, class, pairs, control) in [
+        (
+            press::CAPACITY,
+            PressMode::Posted,
+            "interface-coarser-than-model",
+            &[(QueueFull, Queued)][..],
+            Queued,
+        ),
+        (
+            press::SYNC_GAP,
+            PressMode::Synchronous,
+            "boundary-gap",
+            &[
+                (Accepted, QueueFull),
+                (Queued, QueueFull),
+                (Queued, Suspended),
+            ],
+            Accepted,
+        ),
+    ] {
+        let row = table.iter().find(|row| row.name == name).expect(name);
+        assert_eq!(row.class, class, "{name}");
+        assert_eq!(row.fixtures, [Fixture::Counter, Fixture::Overlap], "{name}");
+        assert_eq!(row.schedules().count(), pairs.len(), "{name}");
+        for &app in &row.fixtures {
+            let prepared = Prepared::compile(app).unwrap();
+            let harness = Harness::new(&prepared).unwrap();
+            for (tail, expected, verdicts) in row
+                .schedules()
+                .zip(pairs.iter().copied())
+                .map(|(tail, pair)| (tail, Some(name), pair))
+                .chain([(row.control.as_str(), None, (control, control))])
+            {
+                let mut engine = harness.subject(mode);
+                let mut model = Model::new(app, 100, mode);
+                let commands = row.commands(app, tail);
+                let (last, prefix) = commands.split_last().expect(name);
+                for command in prefix {
+                    engine.try_step(command.clone()).unwrap();
+                    model.step(command.clone());
+                }
+                let before = engine.observe();
+                let model_before = model.observe();
+                let actual = engine.try_step(last.clone()).unwrap().verdict;
+                assert_eq!(engine.not_driven(), None, "{name}");
+                let model = model.step(last.clone()).verdict;
+                assert_eq!((model, actual), verdicts, "{app:?} {name}: {tail}");
+                let Command::Call { call, .. } = *last else {
+                    panic!("{name}: expected a press")
+                };
+                assert_eq!(
+                    press::compare(mode, call, &model_before, &before, model, actual)
+                        .map(|cell| cell.map(press::Cell::name)),
+                    Ok(expected),
+                    "{app:?} {name}"
+                );
+                if tail == row.schedule {
+                    assert_eq!(
+                        row.difference.as_deref(),
+                        Some(format!("verdict/{model:?}/{actual:?}").as_str()),
+                        "{name}"
+                    );
+                }
+            }
+        }
     }
 }

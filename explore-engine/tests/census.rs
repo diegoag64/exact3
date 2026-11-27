@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use syn::{Item, TraitItem, Visibility};
+use syn::visit::{self, Visit};
+use syn::{Expr, ImplItem, Item, TraitItem, Visibility};
 
 type Methods = BTreeMap<String, Vec<String>>;
+const PRESS_GAP: &str = "no-synchronous-press-receiver";
 
 // Event and Question enter through post and sync. Reply enters through deliver.
 // ShownInput wraps Event, so its payload is covered by the same inventory.
@@ -95,7 +97,7 @@ fn declarations(items: &[Item], methods: &mut Methods) {
     }
 }
 
-fn sources(dir: &Path, methods: &mut Methods, added_method: bool) {
+fn sources(dir: &Path, methods: &mut Methods, added_method: Option<&TraitItem>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
@@ -105,7 +107,9 @@ fn sources(dir: &Path, methods: &mut Methods, added_method: bool) {
             let mut file = syn::parse_file(&source).unwrap_or_else(|error| {
                 panic!("parse {}: {error}", path.display());
             });
-            if added_method && path.file_name().unwrap() == "lib.rs" {
+            if let Some(method) = added_method
+                && path.file_name().unwrap() == "lib.rs"
+            {
                 let mut engines: Vec<_> = file
                     .items
                     .iter_mut()
@@ -117,16 +121,14 @@ fn sources(dir: &Path, methods: &mut Methods, added_method: bool) {
                 let [engine] = engines.as_mut_slice() else {
                     panic!("one Engine declaration");
                 };
-                engine.items.push(syn::parse_quote!(
-                    fn reload_preserving_durable_work(&mut self);
-                ));
+                engine.items.push(method.clone());
             }
             declarations(&file.items, methods);
         }
     }
 }
 
-fn inventory(added_method: bool) -> Methods {
+fn inventory(added_method: Option<&TraitItem>) -> Methods {
     let mut methods = BTreeMap::new();
     sources(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/api/src"),
@@ -134,6 +136,12 @@ fn inventory(added_method: bool) -> Methods {
         added_method,
     );
     methods
+}
+
+fn reload_method() -> TraitItem {
+    syn::parse_quote!(
+        fn reload_preserving_durable_work(&mut self);
+    )
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -291,9 +299,93 @@ fn compare(methods: &Methods, mapping: &[(&str, Coverage)]) -> Vec<String> {
     errors
 }
 
+#[derive(Default)]
+struct PressCalls(Vec<&'static str>);
+
+fn path_is(path: &syn::Path, kind: &str, variant: &str) -> bool {
+    path.segments.len() == 2 && path.segments[0].ident == kind && path.segments[1].ident == variant
+}
+
+impl<'ast> Visit<'ast> for PressCalls {
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        let operation = match (call.method.to_string().as_str(), call.receiver.as_ref()) {
+            (name @ ("action" | "barrier"), Expr::Path(receiver))
+                if receiver.path.is_ident("host") =>
+            {
+                Some(if name == "action" {
+                    "action"
+                } else {
+                    "barrier"
+                })
+            }
+            ("post", Expr::Path(receiver)) if receiver.path.is_ident("self") => Some("post"),
+            (name @ ("post_shown" | "sync"), Expr::Field(receiver))
+                if matches!(&receiver.member, syn::Member::Named(field) if field == "engine")
+                    && matches!(receiver.base.as_ref(), Expr::Path(base) if base.path.is_ident("self")) =>
+            {
+                match (name, call.args.first()) {
+                    ("post_shown", _) => Some("post_shown"),
+                    ("sync", Some(Expr::Struct(query)))
+                        if path_is(&query.path, "Question", "Find") =>
+                    {
+                        Some("sync Question::Find")
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        self.0.extend(operation);
+        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_expr_struct(&mut self, expression: &'ast syn::ExprStruct) {
+        if path_is(&expression.path, "Event", "Press") {
+            self.0.push("Event::Press");
+        }
+        visit::visit_expr_struct(self, expression);
+    }
+}
+
+fn press_boundary_changes(methods: &Methods, host: &syn::File) -> Vec<String> {
+    let api = syn::parse_file(include_str!("../../engine/api/src/lib.rs")).unwrap();
+    let explorer = syn::parse_file(include_str!("census.rs")).unwrap();
+    let adapter = syn::parse_file(include_str!("../src/lib.rs")).unwrap();
+    let mut errors = compare(methods, MAPPING);
+    errors.extend(input_changes(&api, &explorer));
+    for (file, method, expected) in [
+        (&adapter, "drive", &["action", "barrier"][..]),
+        (host, "action", &["post"]),
+        (host, "post", &["Event::Press", "post_shown"]),
+        (host, "barrier", &["sync Question::Find"]),
+    ] {
+        let mut actual = PressCalls::default();
+        for item in &file.items {
+            let Item::Impl(item) = item else { continue };
+            for member in &item.items {
+                if let ImplItem::Fn(function) = member
+                    && function.sig.ident == method
+                {
+                    actual.visit_block(&function.block);
+                }
+            }
+        }
+        if actual.0 != expected {
+            errors.push(format!(
+                "adapter {method} uses {:?}, expected {expected:?}",
+                actual.0
+            ));
+        }
+    }
+    errors
+        .into_iter()
+        .map(|error| format!("{PRESS_GAP}: {error}"))
+        .collect()
+}
+
 #[test]
 fn host_methods_have_exact_step_coverage() {
-    let methods = inventory(false);
+    let methods = inventory(None);
     for (name, items) in &methods {
         println!("{name}: {}", items.len());
     }
@@ -311,20 +403,65 @@ fn host_methods_have_exact_step_coverage() {
             .filter(|(_, coverage)| matches!(coverage, Step(_)))
             .count()
     );
-    let errors = compare(&methods, MAPPING);
+    let errors = press_boundary_changes(
+        &methods,
+        &syn::parse_file(include_str!("../src/host.rs")).unwrap(),
+    );
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
 #[test]
+fn a_synchronous_press_receiver_requires_revisiting_the_gap() {
+    let method = syn::parse_quote!(
+        fn press_synchronously(&mut self, node: Node) -> Verdict;
+    );
+    let mut host = syn::parse_file(include_str!("../src/host.rs")).unwrap();
+    let changes = press_boundary_changes(&inventory(Some(&method)), &host);
+    println!("Synchronous press receiver seed requires review: {changes:?}");
+    assert_eq!(
+        changes,
+        [format!(
+            "{PRESS_GAP}: Engine::press_synchronously: missing step mapping or named exception"
+        )]
+    );
+
+    let mut barriers: Vec<_> = host
+        .items
+        .iter_mut()
+        .filter_map(|item| match item {
+            Item::Impl(item) => Some(&mut item.items),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|item| match item {
+            ImplItem::Fn(method) if method.sig.ident == "barrier" => Some(method),
+            _ => None,
+        })
+        .collect();
+    let [barrier] = barriers.as_mut_slice() else {
+        panic!("{PRESS_GAP}: expected one adapter barrier");
+    };
+    barrier.block = syn::parse_quote!({ Ok(self.present()) });
+    let changes = press_boundary_changes(&inventory(None), &host);
+    println!("Missing query barrier seed requires review: {changes:?}");
+    assert_eq!(
+        changes,
+        [format!(
+            "{PRESS_GAP}: adapter barrier uses [], expected [\"sync Question::Find\"]"
+        )]
+    );
+}
+
+#[test]
 fn census_refuses_an_added_method_and_a_removed_mapping() {
-    let added = compare(&inventory(true), MAPPING);
+    let added = compare(&inventory(Some(&reload_method())), MAPPING);
     assert_eq!(
         added,
         ["Engine::reload_preserving_durable_work: missing step mapping or named exception"]
     );
     println!("added method refused: {}", added[0]);
 
-    let missing = compare(&inventory(false), &MAPPING[1..]);
+    let missing = compare(&inventory(None), &MAPPING[1..]);
     assert_eq!(
         missing,
         [format!(
@@ -357,7 +494,7 @@ fn durable_gaps_match_the_engine_and_explorer_input_lists() {
     let api = syn::parse_file(include_str!("../../engine/api/src/lib.rs")).unwrap();
     let explorer = syn::parse_file(include_str!("census.rs")).unwrap();
     assert_eq!(
-        durable_gap_rows(&api, &explorer, &inventory(false)),
+        durable_gap_rows(&api, &explorer, &inventory(None)),
         Vec::<String>::new()
     );
 }
@@ -377,7 +514,7 @@ fn a_new_durable_input_requires_revisiting_the_gap() {
             .unwrap();
         input.variants.push(syn::parse_quote!(ImportCheckpoint));
     }
-    let changes = durable_gap_rows(&api, &explorer, &inventory(true));
+    let changes = durable_gap_rows(&api, &explorer, &inventory(Some(&reload_method())));
     println!("Durable input seed requires review: {changes:?}");
     assert_eq!(
         changes,

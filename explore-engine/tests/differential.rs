@@ -3,14 +3,14 @@ mod support;
 
 use exact_explore_engine::Harness;
 use exact_explore_runner::{HostPolicy, Prepared, catalogue_replays, differential::schedules};
-use exact_model::{Schedule, fixtures::Fixture};
+use exact_model::{Command, DoorSubject, PressMode, Schedule, fixtures::Fixture};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
     time::Instant,
 };
-use support::findings;
+use support::{Finding, findings, press};
 
 #[test]
 fn comparable_runner_schedules() {
@@ -94,7 +94,7 @@ fn comparable_runner_schedules() {
                 for diff in report.differences {
                     let prefix = &case.commands[..=diff.step];
                     *distinct.entry((app as u16, diff.kind.clone())).or_insert(0) += 1;
-                    if !known.iter().any(|row| row.matches(app, &diff.kind, prefix)) {
+                    if !recorded(&known, app, &diff.kind, prefix, &prepared, &harness) {
                         let key = (app as u16, diff.kind);
                         let text = Schedule {
                             commands: prefix.to_vec(),
@@ -145,6 +145,92 @@ fn comparable_runner_schedules() {
         unrecorded.is_empty(),
         "{} unrecorded fixture and difference kinds",
         unrecorded.len()
+    );
+}
+
+fn recorded(
+    known: &[Finding],
+    app: Fixture,
+    kind: &str,
+    prefix: &[Command],
+    prepared: &Prepared,
+    harness: &Harness,
+) -> bool {
+    let (last, before) = prefix.split_last().expect("difference at a step");
+    if let Some(call) = press::call(last)
+        && kind.starts_with("verdict/")
+    {
+        let mode = PressMode::Posted;
+        let mut runner = prepared.subject(mode);
+        let mut engine = harness.subject(mode);
+        for command in before {
+            runner
+                .try_step(command.clone())
+                .expect("compared runner prefix");
+            engine
+                .try_step(command.clone())
+                .expect("compared engine prefix");
+        }
+        let cell = press::recorded_pair(mode, call, &runner.observe(), &engine.observe(), kind);
+        return cell.is_some_and(|cell| {
+            known
+                .iter()
+                .any(|row| row.name == cell.name() && row.fixtures.contains(&app))
+        });
+    }
+    known.iter().any(|row| row.matches(app, kind, prefix))
+}
+
+#[test]
+fn capacity_record_rejects_a_queued_seventeenth_post() {
+    let app = Fixture::Counter;
+    let row = findings()
+        .into_iter()
+        .find(|row| row.name == press::CAPACITY)
+        .unwrap();
+    let known = row.commands(app, &row.schedule);
+    assert_eq!(
+        known
+            .iter()
+            .filter(|step| press::call(step).is_some())
+            .count(),
+        press::MODEL_CAPACITY + 1,
+    );
+    let mut full = known.clone();
+    full.extend(std::iter::repeat_n(
+        known.last().unwrap().clone(),
+        press::ENGINE_CAPACITY - press::MODEL_CAPACITY,
+    ));
+    let prepared = Prepared::compile(app).unwrap();
+    let harness = Harness::new(&prepared).unwrap();
+    let case = Schedule {
+        scenario: app as u16,
+        seed: 0,
+        commands: full.clone(),
+    };
+    let report = harness.compare(&prepared, &case);
+    assert_eq!(report.compared, press::ENGINE_CAPACITY + 1);
+    let kind = "verdict/QueueFull/Queued";
+    assert!(
+        report
+            .differences
+            .iter()
+            .any(|diff| diff.step == known.len() - 1 && diff.kind == kind)
+    );
+    assert!(
+        report
+            .differences
+            .iter()
+            .all(|diff| diff.step < full.len() - 1)
+    );
+    let rows = [row];
+    assert!(
+        recorded(&rows, app, kind, &known, &prepared, &harness),
+        "ninth post must match"
+    );
+    assert!(
+        !recorded(&rows, app, kind, &full, &prepared, &harness),
+        "the seeded Queued verdict for the seventeenth post must be unrecorded"
     );
 }
 
