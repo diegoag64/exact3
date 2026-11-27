@@ -61,6 +61,7 @@ pub(super) fn prepare(store: impl Store) {
         }))],
     )));
     for (i, first) in (0..ROWS).step_by(1_000).enumerate() {
+        while engine.maintain().unwrap() {}
         let mut input = batch(
             i as u64 + 2,
             (first..first + 1_000).map(|index| delta(DeltaEdit::Put(row(index)))),
@@ -99,6 +100,9 @@ pub(super) fn run<S: Store>(
     );
     engine.close(lease).unwrap();
 
+    while engine.maintain().unwrap() {}
+    engine.store().take();
+    io(engine.store().store_ref());
     let start = Instant::now();
     let span = Span {
         lo: Cut::Before(at(250_000).position),

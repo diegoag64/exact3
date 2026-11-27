@@ -7,6 +7,8 @@ mod bounds;
 mod counted;
 #[path = "model/durable.rs"]
 mod durable;
+#[path = "model/maintenance.rs"]
+mod maintenance;
 #[path = "model/mark_seeds.rs"]
 mod mark_seeds;
 #[path = "model/mark_work.rs"]

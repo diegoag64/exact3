@@ -137,7 +137,7 @@ impl<S: Store> Trial<S> {
     }
 
     fn reopen(mut self, open: &impl Fn() -> S, close: &impl Fn(S)) -> Self {
-        self.engine.maintain().unwrap();
+        while self.engine.maintain().unwrap() {}
         close(self.engine.into_store().into_inner());
         self.engine = Engine::new(&SCHEMA, FaultStore::new(open())).unwrap();
         self.reference.reopen(self.reference.grant + 1);

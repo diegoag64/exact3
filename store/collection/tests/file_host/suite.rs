@@ -139,13 +139,14 @@ pub(super) fn work() {
             let mut engine = Engine::new(&SCHEMA, FaultStore::new(Counted::new(open()))).unwrap();
             let mut seq = 0;
             for start in (0..n).step_by(1_000) {
+                while engine.maintain().unwrap() {}
                 seq += 1;
                 accepted(engine.source_grant(0).apply(&batch(
                     seq,
                     (start..(start + 1_000).min(n)).map(|i| put(&i.to_string(), f64::from(i))),
                 )));
             }
-            engine.maintain().unwrap();
+            while engine.maintain().unwrap() {}
             engine.store().inner().take();
             let start = Instant::now();
             let mut body = message("0", 0.0);

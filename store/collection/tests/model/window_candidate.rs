@@ -415,6 +415,7 @@ fn check_work<S: Store>(
     ));
     let mut seq = 1;
     for start in (0..n).step_by(2_000) {
+        while engine.maintain().unwrap() {}
         seq += 1;
         let input = batch(
             seq,
@@ -426,7 +427,7 @@ fn check_work<S: Store>(
         };
         assert_eq!(ack.counts.inserted, input.deltas.len() as u32);
     }
-    engine.maintain().unwrap();
+    while engine.maintain().unwrap() {}
     let c = SCHEMA.collection(MESSAGES).unwrap();
     let mut start = demand(Anchor::Start);
     start.after = 49;
@@ -1096,6 +1097,7 @@ fn edit_work<S: Store>(store: S, n: u32, arrangement: &str, multiplier: u32, see
     };
     submit(&mut engine, vec![mark(all(), Coverage::Loaded)]);
     for start in (0..n).step_by(2_000) {
+        while engine.maintain().unwrap() {}
         submit(
             &mut engine,
             (start..n.min(start + 2_000))
@@ -1103,6 +1105,7 @@ fn edit_work<S: Store>(store: S, n: u32, arrangement: &str, multiplier: u32, see
                 .collect(),
         );
     }
+    while engine.maintain().unwrap() {}
     let middle = n / 2;
     let put = |row| delta(DeltaEdit::Put(row));
     let move_row = |i, to| {

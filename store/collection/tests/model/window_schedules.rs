@@ -138,6 +138,7 @@ fn at_size_cap<S: Store>(seed: u64, trace: &mut Trace<S>) -> Demand {
             })
             .collect::<Vec<_>>();
         for edits in large.chunks(6) {
+            while trace.engine.maintain().unwrap() {}
             trace.apply(edits.iter().cloned());
         }
         let mut demand = demand(Anchor::Start);
@@ -148,6 +149,7 @@ fn at_size_cap<S: Store>(seed: u64, trace: &mut Trace<S>) -> Demand {
         oversize.after = 16;
         let expected = trace.reference.window(&oversize, [false; 2]).unwrap_err();
         assert_eq!(trace.engine.move_to(trace.lease, oversize), Err(expected));
+        while trace.engine.maintain().unwrap() {}
         trace.apply((0..19).map(put));
         trace.engine.close(trace.lease).unwrap();
     }

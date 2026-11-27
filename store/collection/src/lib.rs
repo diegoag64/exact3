@@ -106,7 +106,7 @@ impl<'a, S: Store> Engine<'a, S> {
             jobs,
             tickets: RefCell::default(),
             reclaim_steps: 0,
-            maintenance_owed: false,
+            maintenance_owed: true,
             uncertain: Cell::new(false),
             window: Default::default(),
         })
@@ -259,15 +259,16 @@ impl<'a, S: Store> Engine<'a, S> {
         Ok(())
     }
 
-    /// Service debt between applies, including while no further apply is queued.
-    pub fn maintain(&mut self) -> Result<(), Refusal> {
+    /// Runs at most one store slice between applies. True means more is owed.
+    pub fn maintain(&mut self) -> Result<bool, Refusal> {
         if self.uncertain.get() {
             return Err(Refusal::LostAuthority);
         }
         if self.maintenance_owed {
-            self.drain_store()?;
+            let result = self.store.maintain().map_err(store_refusal);
+            self.maintenance_owed = self.fence(result)?;
         }
-        Ok(())
+        Ok(self.maintenance_owed)
     }
 
     fn drain_store(&mut self) -> Result<(), Refusal> {
@@ -417,7 +418,6 @@ impl<'a, S: Store> Engine<'a, S> {
         jobs: reclaim::Jobs,
         tickets: tickets::TicketEdits,
     ) -> Result<(), Refusal> {
-        self.maintain()?;
         self.commit(batch, durability)?;
         tickets.publish(self.tickets.get_mut());
         for (id, new) in jobs {

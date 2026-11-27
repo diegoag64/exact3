@@ -249,6 +249,7 @@ fn fill(store: impl Store, backend: Backend, data: &Data) {
     let rows = data.ids.len();
     let batch_rows = data.batch_rows();
     for (seq, first) in (0..rows).step_by(batch_rows).enumerate() {
+        while engine.maintain().unwrap() {}
         let end = (first + batch_rows).min(rows);
         let mut batch = fixture::batch(
             seq as u64 + 1,

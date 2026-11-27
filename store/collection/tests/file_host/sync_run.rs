@@ -76,7 +76,7 @@ pub(super) fn setup<S: Store>(store: S) -> Session<S> {
                 }))]),
         )),
     );
-    engine.maintain().unwrap();
+    while engine.maintain().unwrap() {}
     engine.store().take();
     engine
 }

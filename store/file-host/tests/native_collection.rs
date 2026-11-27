@@ -5,6 +5,9 @@ mod partition;
 pub use file_host::Handle;
 pub use partition::Directory;
 include!("../../collection/tests/acceptance.rs");
+#[cfg(feature = "observe")]
+#[path = "../../collection/tests/file_host/mark_maintenance.rs"]
+mod mark_maintenance;
 #[path = "../../collection/tests/file_host/suite.rs"]
 mod suite;
 #[test]

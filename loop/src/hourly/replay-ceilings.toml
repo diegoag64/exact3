@@ -74,6 +74,7 @@ grow = [
   [7, "The measured Android probe link and the three-backend comparison bring the cold replay to 12730.879 seconds."],
   [8, "The JavaScript family's hourly rows meet the rows main landed beside them: the cold replay reads 12738.323 seconds after the merge, and the same with the family's last row changes reverted."],
   [6, "The spatial pile unit tests' hourly row, with its sixteen-thousand-box listing bound and every corrupt saved manifold value, adds its 5.36 s run to the cold replay."],
+  [245, "The native and SQLite collection mark checks at 64,000 and 512,000 rows account for their rounded cold replay cost beside the native run-file list check."],
   [199, "The native parts hourly row runs the run-file list's cut explorer, its 5,000-file sizes and an aged store past a scaled slot."],
 ]
 
@@ -139,6 +140,7 @@ grow = [
   [1, "The shader manifest field corruption row builds in the standalone GPU workspace."],
   [4, "The JavaScript family's Test262 suite, release benchmark, size probe and SDK admission rows each build what they run in the shared build directory."],
   [1, "The spatial pile unit tests build their test executable in the shared build directory."],
+  [1, "The collection mark check builds the observed native and SQLite test executables in the shared build directory."],
 ]
 
 [measured_seconds]

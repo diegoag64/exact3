@@ -26,6 +26,7 @@ pub enum Fault {
     ReadRange,
     Maintain,
     SkipMaintenance,
+    DrainBeforeCommit,
     WalkHole,
     ReadRetiredPrimary,
     SameMarkGeneration,
@@ -219,6 +220,10 @@ impl<S: Store> Store for FaultStore<S> {
             }
             Fault::SkipMaintenance => {
                 self.fault.set(Fault::SkipMaintenance);
+                self.inner.commit(batch, durability)
+            }
+            Fault::DrainBeforeCommit => {
+                while self.inner.maintain()? {}
                 self.inner.commit(batch, durability)
             }
             Fault::Busy => Err(StoreError::Busy),
@@ -606,7 +611,7 @@ fn host_failures_from_every_read_and_maintenance_fence_the_partition() {
                     .coverage(MESSAGES, &all().prefix, &Cut::Low, false)
                     .map(drop)
             },
-            Fault::Maintain => |engine: &mut Engine<'_, _>| engine.maintain(),
+            Fault::Maintain => |engine: &mut Engine<'_, _>| engine.maintain().map(drop),
             _ => unreachable!(),
         };
         engine.store().fault.set(fault);

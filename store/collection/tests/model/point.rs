@@ -135,7 +135,7 @@ fn compare<S: Store>(
             | Step::Close => unreachable!("future slices"),
         }
         if index == reopen_at {
-            candidate.maintain().unwrap();
+            while candidate.maintain().unwrap() {}
             close(candidate.into_store().into_inner());
             candidate = Engine::new(schema, FaultStore::new(open())).unwrap();
             for (&collection, rows) in &reference.state.collections {

@@ -74,7 +74,7 @@ fn check_work(n: u32, fault: Fault) -> Result<(), &'static str> {
             n.min(base + chunk_size as u32) - base
         );
     }
-    engine.maintain().unwrap();
+    while engine.maintain().unwrap() {}
 
     let (resumed, resume) = measure(&mut engine, n, "resume", |engine| engine.resume(CHAT));
     assert_eq!(resumed.unwrap().head, seq);
@@ -136,7 +136,8 @@ fn check_work(n: u32, fault: Fault) -> Result<(), &'static str> {
             removed: 1,
         }
     );
-    let ((), idle) = measure(&mut engine, n, "rest", |engine| engine.maintain().unwrap());
+    let (more, idle) = measure(&mut engine, n, "rest", |engine| engine.maintain().unwrap());
+    assert!(!more);
     assert_eq!(idle, (0, 0, 0, 0, 1));
     Ok(())
 }
@@ -217,7 +218,7 @@ fn native_maintenance(fault: Fault, explicit_idle: bool) -> Result<(), &'static 
     engine.store().fault.set(fault);
     let start = Instant::now();
     if explicit_idle {
-        engine.maintain().unwrap();
+        while engine.maintain().unwrap() {}
         if physical_size() > limit {
             return Err("WAL still exceeds admission threshold after idle maintenance");
         }
@@ -225,13 +226,31 @@ fn native_maintenance(fault: Fault, explicit_idle: bool) -> Result<(), &'static 
     let after_idle = physical_size();
     let tiny = fixture::batch(2, [put("tiny", 1.0)]);
     accepted(engine.source_grant(0).apply(&tiny));
-    assert_eq!(engine.store().inner().counts().maintenance, 1);
     let after = physical_size();
-    assert!(after > 0 && after <= limit);
     if explicit_idle {
+        assert_eq!(engine.store().inner().counts().maintenance, 1);
         let admission_checkpoints = usize::from(after_idle > limit);
         assert_eq!(admission_checkpoints, 0);
-        println!("SQLite WAL: {before} crossing, {after_idle} idle, {after} next apply; {admission_checkpoints} admission checkpoints in {:?}", start.elapsed());
+        assert!(after > 0 && after <= limit);
+        println!(
+            "SQLite WAL: {before} crossing, {after_idle} idle, {after} next apply; {admission_checkpoints} admission checkpoints in {:?}",
+            start.elapsed()
+        );
+    } else {
+        assert_eq!(engine.store().inner().counts().maintenance, 0);
+        assert!(after >= before);
+        let mut bulk = fixture::message("bulk", 2.0);
+        bulk.fields[4] = port::Value::Text("x".repeat(96 * 1024));
+        let bulk = fixture::batch(3, [fixture::delta(port::DeltaEdit::Put(bulk))]);
+        assert_eq!(
+            engine.source_grant(0).apply(&bulk),
+            port::ApplyReply::Refused(port::Refusal::Busy)
+        );
+        assert_eq!(physical_size(), after);
+        assert_eq!(engine.resume(CHAT).unwrap().head, 2);
+        assert_eq!(engine.store().inner().counts().maintenance, 0);
+        while engine.maintain().unwrap() {}
+        assert_eq!(accepted(engine.source_grant(0).apply(&bulk)).inserted, 1);
     }
     SqliteDirectory
         .close(engine.into_store().into_inner().into_inner())
