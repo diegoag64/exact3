@@ -787,22 +787,47 @@ fn a_platform_clock_reaches_the_same_press_and_timer() {
         Verdict::Accepted
     );
     probe.show();
+    let at = probe
+        .engine
+        .deadline()
+        .expect("timer pending before press")
+        .at_ms;
     probe.raw("first");
     probe.run_inputs();
-    let at = probe.engine.deadline().expect("timer pending").at_ms;
-    std::thread::sleep(std::time::Duration::from_secs_f64(
-        (at - elapsed()).max(0.) / 1000.,
-    ));
+    if probe.engine.deadline().is_some() {
+        std::thread::sleep(std::time::Duration::from_secs_f64(
+            (at - elapsed()).max(0.) / 1000.,
+        ));
+    }
     let horizon = elapsed().max(at);
     probe.finish_wakes(horizon);
-    let writes: Vec<_> = probe.journal.iter().flat_map(|turn| &turn.writes).collect();
-    let [press, timer] = writes.as_slice() else {
+    let writes: Vec<_> = probe
+        .journal
+        .iter()
+        .flat_map(|turn| turn.writes.iter().map(|write| (write, turn.arrival)))
+        .collect();
+    let [(first, first_arrival), (second, second_arrival)] = writes.as_slice() else {
         panic!("one press and one timer should write: {writes:?}");
     };
-    assert_eq!((&*press.slot, &*timer.slot), ("firstAt", "timerAt"));
-    let press_ms: f64 = press.value.parse().unwrap();
-    let timer_ms: f64 = timer.value.parse().unwrap();
-    assert!(press_ms >= 0. && timer_ms >= at && timer_ms >= press_ms);
+    let first_ms: f64 = first.value.parse().unwrap();
+    let second_ms: f64 = second.value.parse().unwrap();
+    assert!(
+        first_ms <= second_ms,
+        "write times should be in order: {writes:?}"
+    );
+    let (press_ms, timer_ms, press_arrival) = match (first.slot.as_str(), second.slot.as_str()) {
+        ("firstAt", "timerAt") => (first_ms, second_ms, first_arrival),
+        ("timerAt", "firstAt") => (second_ms, first_ms, second_arrival),
+        slots => panic!("expected one write to firstAt and one to timerAt, got {slots:?}"),
+    };
+    assert!(press_ms >= 0. && timer_ms >= at);
+    // The deadline is compared with press ingress, even when both handlers read the same time.
+    let ingress = press_arrival.expect("recorded press ingress").ms();
+    assert_eq!(
+        first.slot == "timerAt",
+        at <= ingress,
+        "write order at press ingress {ingress} with deadline {at}"
+    );
     let shown = text(&probe.shown);
     assert_eq!(
         shown.split('/').nth(1),
