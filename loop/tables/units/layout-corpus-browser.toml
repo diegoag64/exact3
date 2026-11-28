@@ -3,6 +3,6 @@ requires = ["bun layout/corpus/src/browser.mjs --probe"]
 gate = false
 platform = "linux"
 package = "exact-layout-corpus"
-paths = ["layout/corpus"]
+paths = ["layout/corpus", "layout/parity/tests/suite/effects.rs"]
 
 reason = "Observe the two style writers in Chrome and recapture the hour's rotating sample of the two pinned sets."

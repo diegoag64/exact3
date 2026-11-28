@@ -221,6 +221,22 @@ pub(crate) enum IntrinsicStage {
 }
 
 impl IntrinsicStage {
+    pub fn single_track_limit(
+        self,
+        track: &Track,
+        target: LayoutUnit,
+        flexible: bool,
+    ) -> Option<i64> {
+        if self.grows_base() || !self.affected(track, flexible, false) {
+            return None;
+        }
+        let cap = match track.max {
+            Breadth::Fit(cap) => cap,
+            _ => LayoutUnit::MAX,
+        };
+        Some(i64::from(target.min(cap).max(track.limit()).raw()))
+    }
+
     pub fn next(self) -> Option<Self> {
         match self {
             Self::Minimum => Some(Self::MinContent),
@@ -232,7 +248,7 @@ impl IntrinsicStage {
         }
     }
 
-    fn grows_base(self) -> bool {
+    pub fn grows_base(self) -> bool {
         !matches!(self, Self::MinLimit | Self::MaxLimit)
     }
 
@@ -405,15 +421,32 @@ impl Spread {
         &mut self,
         tracks: &[Track],
         planned: &mut std::collections::BTreeMap<usize, i64>,
+        #[cfg(debug_assertions)] budget: &mut Budget,
     ) -> bool {
-        if self.space <= 0 {
+        if self.space <= 0 && (self.stage.grows_base() || !matches!(self.phase, SpreadPhase::Scan))
+        {
             return true;
         }
         if self.first + self.cursor == self.end {
             return self.finish_round();
         }
         match self.phase {
-            SpreadPhase::Scan => self.scan(&tracks[self.first + self.cursor]),
+            SpreadPhase::Scan => {
+                let index = self.first + self.cursor;
+                let track = &tracks[index];
+                self.scan(track);
+                if !self.stage.grows_base() {
+                    // Every track the growth-limit scan visits is counted,
+                    // affected or not.
+                    #[cfg(debug_assertions)]
+                    {
+                        budget.layout_work.grid_limit_tracks += 1;
+                    }
+                    if self.entries[self.cursor].affected && track.limit.is_none() {
+                        planned.entry(index).or_insert(i64::from(track.base.raw()));
+                    }
+                }
+            }
             SpreadPhase::Prepare => self.prepare(),
             SpreadPhase::Distribute => self.distribute(planned),
         }

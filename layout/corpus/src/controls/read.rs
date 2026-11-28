@@ -6,7 +6,7 @@
 //! either engine), and a control laid out as the job's own root.
 use super::{Control, Part, C};
 use crate::document::{viewport, Node, VIEWPORT};
-use crate::engine::{browser_pixels, face_metrics, overflow_directions};
+use crate::engine::{browser_pixels, face_metrics, line_extent, overflow_directions};
 use crate::geometry::{Frame, Frames};
 use exact_layout::*;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -256,46 +256,6 @@ fn axis_extent(
         };
         end - start_border
     }
-}
-
-/// As `engine::line_extent`: the union of the line records' boxes.
-fn line_extent(bytes: &[u8]) -> Result<Option<[i32; 4]>, String> {
-    struct Reader<'a>(&'a [u8]);
-    impl Reader<'_> {
-        fn take(&mut self, n: usize) -> Result<&[u8], String> {
-            if self.0.len() < n {
-                return Err("the line records end early; their format has changed".into());
-            }
-            let (head, rest) = self.0.split_at(n);
-            self.0 = rest;
-            Ok(head)
-        }
-        fn int(&mut self) -> Result<i32, String> {
-            Ok(i32::from_le_bytes(self.take(4)?.try_into().unwrap()))
-        }
-        fn count(&mut self) -> Result<usize, String> {
-            Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()) as usize)
-        }
-    }
-    let mut reader = Reader(bytes);
-    let mut out = None;
-    while !reader.0.is_empty() {
-        reader.take(32)?;
-        let [x, y, height, _baseline, used] = [
-            reader.int()?,
-            reader.int()?,
-            reader.int()?,
-            reader.int()?,
-            reader.int()?,
-        ];
-        reader.take(1)?;
-        let glyphs = reader.count()?;
-        reader.take(glyphs.saturating_mul(48))?;
-        let atomics = reader.count()?;
-        reader.take(atomics.saturating_mul(40))?;
-        out = union(out, [x, y, x + used, y + height]);
-    }
-    Ok(out)
 }
 
 struct Ahem;

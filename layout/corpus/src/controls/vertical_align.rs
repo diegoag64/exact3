@@ -7,7 +7,7 @@ use exact_layout::Display;
 
 const FAMILY: &str = "inline-vertical-align";
 
-fn controls() -> Vec<(String, Node)> {
+pub(super) fn controls() -> Vec<(String, Node)> {
     let mut cases = Vec::new();
     for align in [
         Vertical::Baseline,

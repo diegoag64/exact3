@@ -733,19 +733,23 @@ impl BlockFrame {
                     Ok(margin) => margin,
                     Err(error) => return error.into(),
                 };
-                // CSS Sizing 3 §5.2. The nested context supplies its
-                // intrinsic sizes. The block contribution includes its
-                // preferred size, min/max bounds and margins.
-                let mut space = self.child_space(ctx, n);
-                space.available = [Available::MaxContent; 2];
-                let metrics = match Metrics::new(style, &space, calc) {
-                    Ok(metrics) => metrics,
-                    Err(error) => return error.into(),
+                // A replaced leaf's answer already includes its CSS sizing.
+                // Resolving the preferred width again loses the cyclic
+                // maximum used in its min-content contribution.
+                let contribution = if style.leaf_sizing.is_replaced() {
+                    v
+                } else {
+                    let mut space = self.child_space(ctx, n);
+                    space.available = [Available::MaxContent; 2];
+                    let metrics = match Metrics::new(style, &space, calc) {
+                        Ok(metrics) => metrics,
+                        Err(error) => return error.into(),
+                    };
+                    metrics.inline_contribution(MinMaxSizes {
+                        min_content: v.min_content - metrics.edges[0],
+                        max_content: v.max_content - metrics.edges[0],
+                    })
                 };
-                let contribution = metrics.inline_contribution(MinMaxSizes {
-                    min_content: v.min_content - metrics.edges[0],
-                    max_content: v.max_content - metrics.edges[0],
-                });
                 let margins = m.left + m.right;
                 self.intrinsics.min_content = self
                     .intrinsics

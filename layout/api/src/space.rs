@@ -14,6 +14,8 @@ pub struct ConstraintSpace {
     pub new_formatting_context: bool,
     pub margin_strut: MarginStrut,
     pub bfc_offset: Option<LayoutPoint>,
+    /// The cleared block edge in the shared formatting context.
+    pub clearance_floor: Option<LayoutUnit>,
     pub exclusions: Option<ExclusionSpaceId>,
     pub fragmentainer: Option<Fragmentainer>,
     pub incoming_break: Option<BreakTokenId>,
@@ -31,7 +33,7 @@ impl ConstraintSpace {
         if deps.available_block == 0 {
             key.available[1] = Available::MaxContent
         }
-        if key.exclusions.is_none() && deps.clearance == 0 {
+        if key.exclusions.is_none() && key.clearance_floor.is_none() && deps.clearance == 0 {
             key.bfc_offset = None
         }
         key

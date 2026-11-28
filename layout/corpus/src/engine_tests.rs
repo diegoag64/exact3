@@ -247,7 +247,7 @@ fn seeded_swapped_piece_indices_differ_where_coordinates_are_unchanged() {
     };
     let swapped = Seeds {
         swap_piece_indices: true,
-        ..seeds
+        ..seeds.clone()
     };
     let mut tried = 0;
     for (seed, expected) in &development {

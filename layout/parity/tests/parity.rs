@@ -1,15 +1,21 @@
 //! Geometry ledger for recorded browser cases and generated layout worlds.
 //! The first line of the ledger gives the totals of the full comparison.
+#[path = "suite/census.rs"]
+mod census;
 #[path = "suite/corpus.rs"]
 mod corpus;
 #[path = "suite/engine.rs"]
 mod engine;
+#[path = "suite/floor.rs"]
+mod floor;
 #[path = "suite/generated.rs"]
 mod generated;
 #[path = "suite/style.rs"]
 mod style;
+#[path = "suite/wrapper.rs"]
+mod wrapper;
 use exact_layout::Available;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt::Write, path::Path};
 
 struct Node {
     id: u32,
@@ -83,12 +89,15 @@ impl Default for Case {
         }
     }
 }
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Outcome {
     Matched,
     Differs(String),
     Unsupported(String),
     Partial(String),
+    /// Every recorded field agrees and a field the adapter computes is
+    /// compared too. Never counted as matched.
+    Derived(String),
 }
 impl Outcome {
     fn unsupported(s: &str) -> Self {
@@ -100,6 +109,7 @@ impl Outcome {
             Self::Differs(s) => ("differs", s, 1),
             Self::Unsupported(s) => ("unsupported", s, 2),
             Self::Partial(s) => ("partial", s, 3),
+            Self::Derived(s) => ("derived", s, 4),
         }
     }
 }
@@ -126,13 +136,28 @@ impl Digest {
     }
 }
 const DENOMINATOR: usize = 7703;
-const LEDGER: &str = include_str!("../ledger.tsv");
+fn ledger_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("ledger.tsv")
+}
 
-fn ledger_header(totals: [usize; 4]) -> String {
+fn ledger_header(totals: [usize; 5]) -> String {
     format!(
-        "# {} matched, {} differs, {} unsupported, {} partial",
-        totals[0], totals[1], totals[2], totals[3]
+        "# {} matched, {} differs, {} unsupported, {} partial, {} derived",
+        totals[0], totals[1], totals[2], totals[3], totals[4]
     )
+}
+
+/// The outcome of the recorded fields alone, then of the adapter's derived
+/// fields beside them. A case is `derived` only when the recorded fields
+/// leave it partial and the derived ones complete it; the derived fields
+/// never turn a recorded agreement into a match or a difference.
+fn with_derived(recorded: Outcome, derived: Option<(&str, Outcome)>) -> Outcome {
+    match (recorded, derived) {
+        (Outcome::Partial(fields), Some((rule, Outcome::Matched))) => {
+            Outcome::Derived(format!("{rule}; recorded {fields}"))
+        }
+        (recorded, _) => recorded,
+    }
 }
 
 fn ledger_record(id: &str, outcome: &Outcome, digest: Option<&Digest>) -> String {
@@ -144,7 +169,48 @@ fn ledger_record(id: &str, outcome: &Outcome, digest: Option<&Digest>) -> String
     line
 }
 
-fn check(stride: usize) {
+/// The recorded adapter's rules that change a case's input: an effect
+/// lowered to relative positioning, the captured viewport direction, and
+/// embedded SVG's default overflow. The control-wrapper rule is counted by
+/// the derived class.
+fn adapter_rules(case: &Case) -> Vec<&'static str> {
+    let declared = |node: &Node, names: &[&str]| {
+        node.css
+            .split(';')
+            .filter_map(|d| d.split_once(':'))
+            .any(|(name, value)| names.contains(&name.trim()) && value.trim() != "none")
+    };
+    let mut rules = Vec::new();
+    let effects = [
+        "filter",
+        "backdrop-filter",
+        "transform",
+        "translate",
+        "rotate",
+        "scale",
+    ];
+    if case.nodes.iter().any(|n| declared(n, &effects)) {
+        rules.push("effect containing block");
+    }
+    if case.root_margins {
+        rules.push("viewport direction");
+    }
+    if case
+        .nodes
+        .iter()
+        .any(|n| n.kind == "Svg" && !declared(n, &["overflow", "overflow-x", "overflow-y"]))
+    {
+        rules.push("svg default overflow");
+    }
+    rules
+}
+
+fn matched_id(line: &str) -> Option<&str> {
+    let (id, fields) = line.split_once('\t')?;
+    fields.starts_with("matched\t").then_some(id)
+}
+
+fn check(stride: usize, refresh: bool) {
     let entries = corpus::inventory();
     assert_eq!(entries.len(), DENOMINATOR);
     let mut inventory = BTreeMap::new();
@@ -152,11 +218,16 @@ fn check(stride: usize) {
         *inventory.entry(&e.file).or_insert(0) += 1;
     }
     println!("denominator {DENOMINATOR}; files {inventory:?}");
-    let (header, rows) = LEDGER.split_once('\n').unwrap();
+    let ledger = floor::live(&ledger_path());
+    let (header, rows) = ledger.split_once('\n').unwrap();
     let expected: Vec<_> = rows.lines().collect();
-    let mut file: BTreeMap<String, [usize; 4]> = BTreeMap::new();
-    let mut contexts: BTreeMap<String, [usize; 4]> = BTreeMap::new();
+    let mut file: BTreeMap<String, [usize; 5]> = BTreeMap::new();
+    let mut contexts: BTreeMap<String, [usize; 5]> = BTreeMap::new();
     let mut changes = vec![];
+    let mut current = Vec::new();
+    let mut new_rows = String::new();
+    let mut census = census::Census::default();
+    let mut rules: BTreeMap<&str, BTreeMap<String, usize>> = BTreeMap::new();
     let (mut accepted, mut turns, mut matched_turns) = (0, 0, 0);
     for (index, entry) in entries.iter().enumerate().step_by(stride) {
         let (context, outcome, digest) = match &entry.input {
@@ -168,25 +239,44 @@ fn check(stride: usize) {
                 (world.context, world.outcome, Some(world.digest))
             }
             input => {
-                let c = match input {
+                let mut c = match input {
                     corpus::Input::Rust(line) => corpus::rust_case(line),
                     corpus::Input::Fixture(line, variant) => {
                         corpus::fixture(&entry.file, line, *variant)
                     }
                     _ => unreachable!(),
                 };
+                let recorded = engine::evaluate(&c, 0.);
+                for rule in adapter_rules(&c) {
+                    *rules
+                        .entry(rule)
+                        .or_default()
+                        .entry(recorded.fields().0.to_owned())
+                        .or_insert(0) += 1;
+                }
+                let derived = (entry.file == "browser_controls.rs")
+                    .then(|| wrapper::observe(&mut c))
+                    .flatten()
+                    .map(|rule| (rule, engine::evaluate(&c, 0.)));
                 (
                     engine::context(&c).to_owned(),
-                    engine::evaluate(&c, 0.),
+                    with_derived(recorded, derived),
                     None,
                 )
             }
         };
         let (_, _, k) = outcome.fields();
+        if outcome == Outcome::Matched {
+            current.push(entry.id.as_str());
+        }
         file.entry(entry.file.clone()).or_default()[k] += 1;
         contexts.entry(context.clone()).or_default()[k] += 1;
+        census.add(context, &outcome, &entry.id);
         let line = ledger_record(&entry.id, &outcome, digest.as_ref());
         println!("{line}");
+        if refresh {
+            writeln!(new_rows, "{line}").unwrap();
+        }
         if expected.get(index) != Some(&line.as_str()) {
             changes.push(format!(
                 "{} => {line}",
@@ -194,7 +284,10 @@ fn check(stride: usize) {
             ));
         }
     }
-    println!("matched differs unsupported partial");
+    for (rule, outcomes) in &rules {
+        println!("adapter rule {rule}: {outcomes:?}");
+    }
+    println!("matched differs unsupported partial derived");
     for (label, rows) in [("file", &file), ("context", &contexts)] {
         for (key, counts) in rows {
             println!("{label} {key} {counts:?}");
@@ -202,13 +295,14 @@ fn check(stride: usize) {
     }
     let totals = file
         .values()
-        .fold([0; 4], |a, v| std::array::from_fn(|i| a[i] + v[i]));
+        .fold([0; 5], |a, v| std::array::from_fn(|i| a[i] + v[i]));
     assert_eq!(totals.iter().sum::<usize>(), DENOMINATOR.div_ceil(stride));
     assert!(totals[0] > 0);
     println!(
         "total {totals:?}; generated accepted {accepted}/{turns} turns; matched {matched_turns}"
     );
     if stride == 1 {
+        census.print();
         let stated = ledger_header(totals);
         println!("{stated}");
         if header != stated {
@@ -220,6 +314,29 @@ fn check(stride: usize) {
         accepted >= acceptance_floor,
         "generated input acceptance fell: {accepted} < {acceptance_floor}"
     );
+    if refresh {
+        let matched = |text: &str| -> Vec<String> {
+            text.lines()
+                .skip(1)
+                .filter_map(matched_id)
+                .map(str::to_owned)
+                .collect()
+        };
+        let written = format!("{}\n{new_rows}", ledger_header(totals));
+        if let Err(lost) = floor::refresh(&ledger_path(), matched, &current, &written) {
+            panic!("{}", lost.join("\n"));
+        }
+        return;
+    }
+    let floor_changes = floor::changes(
+        expected
+            .iter()
+            .step_by(stride)
+            .filter_map(|row| matched_id(row)),
+        current,
+        false,
+    );
+    assert!(floor_changes.is_empty(), "{}", floor_changes.join("\n"));
     assert!(
         changes.is_empty() && expected.len() == DENOMINATOR,
         "{} changed rows, {} ledger rows\n{}",
@@ -231,13 +348,79 @@ fn check(stride: usize) {
 
 #[test]
 fn recorded_geometry_sample() {
-    check(20)
+    check(20, false)
 }
 #[test]
 fn recorded_geometry_full() {
     corpus::verify_port_sources();
-    check(1)
+    check(
+        1,
+        std::env::var("EXACT_LAYOUT_PARITY_REFRESH").as_deref() == Ok("1"),
+    )
 }
+
+#[test]
+fn seeded_match_swap_is_refused_by_case_name() {
+    let case = Case {
+        nodes: vec![Node::view(1, None, "width:30px;height:20px".into())],
+        expected: vec![(1, [Some(0.), Some(0.), Some(30.), Some(20.), None, None])],
+        ..Default::default()
+    };
+    let mut case = corpus::RecordedCase {
+        case,
+        ..Default::default()
+    };
+    let ids = ["recorded/one", "recorded/two"];
+    let recorded = ids
+        .iter()
+        .copied()
+        .zip([0., 0.02])
+        .map(|(id, shift)| ledger_record(id, &engine::evaluate(&case, shift), None))
+        .collect::<Vec<_>>();
+    case.case.expected[0].1[0] = Some(0.02);
+    let current = ids
+        .iter()
+        .copied()
+        .zip([0., 0.02])
+        .filter_map(|(id, shift)| {
+            (engine::evaluate(&case, shift) == Outcome::Matched).then_some(id)
+        })
+        .collect::<Vec<_>>();
+    let listed = || recorded.iter().filter_map(|row| matched_id(row));
+    assert_eq!(listed().collect::<Vec<_>>(), [ids[0]]);
+    assert_eq!(current, [ids[1]]);
+    let changes = floor::changes(listed(), current.iter().copied(), false);
+    assert_eq!(
+        changes,
+        [
+            "previous match lost: recorded/one",
+            "new match requires refresh: recorded/two"
+        ]
+    );
+    assert_eq!(
+        floor::changes(listed(), current, true),
+        ["previous match lost: recorded/one"]
+    );
+}
+#[test]
+fn recorded_fixture_uses_the_viewports_containing_direction() {
+    let source = include_str!("../../../kernel/tests/it/fixtures/browser_block_justify.tsv");
+    let line = source
+        .lines()
+        .find(|line| {
+            line.split('\t').next() == Some("Chrome 151 block justify absolute rtl normal")
+        })
+        .unwrap();
+    let mut observed =
+        corpus::fixture("browser_block_justify.tsv", line, corpus::Variant::Original);
+    assert_eq!(engine::evaluate(&observed, 0.), Outcome::Matched);
+    observed.case.root_margins = false;
+    assert_eq!(
+        engine::evaluate(&observed, 0.),
+        Outcome::Differs("#1 x expected 700 got 0".into())
+    );
+}
+
 #[test]
 fn comparison_refuses_an_offset() {
     let mut affected = 0;
@@ -349,7 +532,36 @@ fn a_scroll_view_default_belongs_to_physical_overflow_y() {
     ];
     for (css, expected) in cases {
         let table = &mut exact_layout::CalcTable::default();
-        let style = style::compute_for_node(css, None, table, true).unwrap();
+        let style =
+            style::compute_for_node(css, None, table, style::default_overflow("ScrollView"))
+                .unwrap();
+        assert_eq!(style.style.overflow, expected, "{css}");
+    }
+}
+
+/// An embedded SVG's default hides each physical axis the author leaves out,
+/// before the pair maps to logical axes: a vertical SVG that scrolls on
+/// physical x scrolls on its block axis and hides its inline axis.
+#[test]
+fn svg_overflow_default_fills_the_physical_pair() {
+    use exact_layout::Overflow::{Hidden, Scroll, Visible};
+    let cases = [
+        ("overflow-x:scroll", [Scroll, Hidden]),
+        (
+            "writing-mode:vertical-rl;overflow-x:scroll",
+            [Hidden, Scroll],
+        ),
+        (
+            "writing-mode:vertical-lr;overflow-y:scroll",
+            [Scroll, Hidden],
+        ),
+        ("overflow:visible", [Visible; 2]),
+        ("", [Hidden; 2]),
+    ];
+    for (css, expected) in cases {
+        let table = &mut exact_layout::CalcTable::default();
+        let style =
+            style::compute_for_node(css, None, table, style::default_overflow("Svg")).unwrap();
         assert_eq!(style.style.overflow, expected, "{css}");
     }
 }

@@ -140,6 +140,19 @@ impl PositionedBox {
         }
     }
 
+    fn inline_offer(&self) -> U {
+        let [lo, hi] = SIDES[self.inline];
+        let r = self.containing.padding_box;
+        let origin = [r.x, r.y][self.inline];
+        let bound = [r.width, r.height][self.inline];
+        let m = self.margin;
+        let margins = [m.left + m.right, m.top + m.bottom][self.inline];
+        (match (self.insets[lo], self.insets[hi]) {
+            (None, None) => self.entry.static_offer(self.inline, origin, bound),
+            (lo, hi) => bound - lo.unwrap_or(Z) - hi.unwrap_or(Z),
+        }) - margins
+    }
+
     pub fn step(&mut self, ctx: &StepContext<'_>) -> PositionedStep {
         let node = self.entry.node;
         let style = ctx.tree.style(node);
@@ -147,6 +160,7 @@ impl PositionedBox {
         let question = match self.stage {
             Stage::Start
                 if style.size[0] == LengthValue::Auto
+                    && !style.leaf_sizing.is_replaced()
                     && (self.insets[lo].is_none() || self.insets[hi].is_none()) =>
             {
                 self.stage = Stage::Shrink;
@@ -163,21 +177,18 @@ impl PositionedBox {
                 let FrameAnswer::Intrinsic(v) = ctx.child.unwrap().unwrap() else {
                     unreachable!("positioned intrinsic question returns inline sizes")
                 };
-                let r = self.containing.padding_box;
-                let origin = [r.x, r.y][self.inline];
-                let bound = [r.width, r.height][self.inline];
-                let m = self.margin;
-                let margins = [m.left + m.right, m.top + m.bottom][self.inline];
-                let offer = match (self.insets[lo], self.insets[hi]) {
-                    (None, None) => self.entry.static_offer(self.inline, origin, bound),
-                    (lo, hi) => bound - lo.unwrap_or(Z) - hi.unwrap_or(Z),
-                } - margins;
+                let offer = self.inline_offer();
                 self.space.available[0] =
                     Available::Definite(v.max_content.min(offer).max(v.min_content));
                 self.stage = Stage::Place;
                 QuestionKind::Layout(self.space.clone())
             }
             Stage::Start => {
+                if style.leaf_sizing.is_replaced() && style.size[0] == LengthValue::Auto {
+                    // The leaf uses its natural dimensions when present and
+                    // this offer when only a ratio supplies its size.
+                    self.space.available[0] = Available::Definite(self.inline_offer().max(Z));
+                }
                 self.stage = Stage::Place;
                 QuestionKind::Layout(self.space.clone())
             }

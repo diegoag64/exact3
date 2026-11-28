@@ -11,8 +11,14 @@ const SLICE: u32 = 8;
 enum Operation {
     Lines,
     GridRatio,
+    GridGrowthLimits,
     FlexColumns,
+    FlexBaseline,
+    FlexRatioCross,
     BlockAlignment,
+    Clearance,
+    CyclicLeaf { preferred: bool },
+    PositionedRatio,
     ScrollRectangles,
 }
 
@@ -21,8 +27,13 @@ impl Operation {
         match self {
             Self::Lines => work.line_boxes,
             Self::GridRatio => work.grid_ratio_items,
+            Self::GridGrowthLimits => work.grid_limit_tracks,
             Self::FlexColumns => work.flex_items,
+            Self::FlexBaseline => work.flex_baseline_items,
             Self::BlockAlignment => work.aligned_block_records,
+            Self::Clearance | Self::FlexRatioCross | Self::PositionedRatio => work.child_questions,
+            Self::CyclicLeaf { preferred: false } => work.cyclic_leaf_maxima,
+            Self::CyclicLeaf { preferred: true } => work.cyclic_leaf_preferred,
             Self::ScrollRectangles => work.scroll_rectangles,
         }
     }
@@ -31,6 +42,9 @@ impl Operation {
 struct RepeatedTraversal {
     frame: Box<dyn SolverFrame>,
     seed: Option<Operation>,
+    /// The clearance seed asks each of the solver's child questions three
+    /// times, through the job, before the solver reads its answer.
+    repeat: Option<(Question, u8)>,
 }
 
 /// Repeats the scroll accumulation over a finished fragment's placement
@@ -62,6 +76,19 @@ fn repeat_scroll_rectangles(ctx: &StepContext<'_>, id: FragmentId, budget: &mut 
 
 impl SolverFrame for RepeatedTraversal {
     fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
+        if matches!(self.seed, Some(Operation::Clearance)) {
+            if let Some((question, left)) = self.repeat.take() {
+                if left > 0 {
+                    self.repeat = Some((question.clone(), left - 1));
+                    return FrameStep::Ask(question);
+                }
+            }
+            let step = self.frame.step(ctx, budget);
+            if let FrameStep::Ask(question) = &step {
+                self.repeat = Some((question.clone(), 2));
+            }
+            return step;
+        }
         if matches!(self.seed, Some(Operation::ScrollRectangles)) {
             let step = self.frame.step(ctx, budget);
             if let FrameStep::Finish(FrameAnswer::Layout(id)) = step {
@@ -70,7 +97,12 @@ impl SolverFrame for RepeatedTraversal {
             return step;
         }
         if let Some(operation) = self.seed.take() {
-            for _ in 0..2 {
+            let repeats = if matches!(operation, Operation::Clearance) {
+                6
+            } else {
+                2
+            };
+            for _ in 0..repeats {
                 match operation {
                     Operation::Lines => {
                         for line in ctx.tree.text(ctx.node).lines() {
@@ -78,10 +110,30 @@ impl SolverFrame for RepeatedTraversal {
                             budget.layout_work.line_boxes += 1;
                         }
                     }
+                    Operation::CyclicLeaf { preferred } => {
+                        for &wrapper in ctx.tree.children(ctx.node) {
+                            for &leaf in ctx.tree.children(wrapper) {
+                                let visits = if preferred {
+                                    &mut budget.layout_work.cyclic_leaf_preferred
+                                } else {
+                                    &mut budget.layout_work.cyclic_leaf_maxima
+                                };
+                                std::hint::black_box(ctx.tree.style(leaf).min_size[0]);
+                                *visits += 1;
+                            }
+                        }
+                    }
                     _ => {
                         let visits = match operation {
                             Operation::GridRatio => &mut budget.layout_work.grid_ratio_items,
+                            Operation::GridGrowthLimits => {
+                                &mut budget.layout_work.grid_limit_tracks
+                            }
                             Operation::FlexColumns => &mut budget.layout_work.flex_items,
+                            Operation::FlexBaseline => &mut budget.layout_work.flex_baseline_items,
+                            Operation::Clearance
+                            | Operation::FlexRatioCross
+                            | Operation::PositionedRatio => &mut budget.layout_work.child_questions,
                             _ => unreachable!(),
                         };
                         for &child in ctx.tree.children(ctx.node) {
@@ -99,19 +151,32 @@ impl SolverFrame for RepeatedTraversal {
 fn seeded_registry(operation: Operation) -> SolverRegistry {
     registry().with_configured_factory(move |question| {
         let factory = match (operation, question.solver) {
-            (Operation::Lines | Operation::ScrollRectangles, Solver::Block) => {
-                exact_layout_block::block_factory
-            }
-            (Operation::GridRatio | Operation::ScrollRectangles, Solver::Grid) => registry().grid,
-            (Operation::FlexColumns | Operation::ScrollRectangles, Solver::Flex) => {
-                exact_layout_flex::flex_factory
-            }
+            (
+                Operation::Lines
+                | Operation::Clearance
+                | Operation::PositionedRatio
+                | Operation::ScrollRectangles,
+                Solver::Block,
+            ) => exact_layout_block::block_factory,
+            (
+                Operation::GridRatio | Operation::GridGrowthLimits | Operation::ScrollRectangles,
+                Solver::Grid,
+            ) => registry().grid,
+            (
+                Operation::FlexColumns
+                | Operation::FlexBaseline
+                | Operation::FlexRatioCross
+                | Operation::CyclicLeaf { .. }
+                | Operation::ScrollRectangles,
+                Solver::Flex,
+            ) => exact_layout_flex::flex_factory,
             _ => return None,
         };
         Some(factory(question.node, &question.kind).map(|frame| {
             Box::new(RepeatedTraversal {
                 frame,
                 seed: Some(operation),
+                repeat: None,
             }) as Box<dyn SolverFrame>
         }))
     })
@@ -182,6 +247,166 @@ fn check_bound(
         );
     }
     assert_eq!(accepted, !seeded, "{reading:?}");
+}
+
+#[test]
+fn positioned_replaced_auto_width_asks_only_for_the_layout() {
+    use std::rc::Rc;
+    let operation = Operation::PositionedRatio;
+    for n in [8, 64] {
+        for seeded in [false, true] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, BoxStyle::default());
+            let mut image = LeafMetrics::fixed([px(300), px(150)]);
+            image.ratio = Some(73. / 31.);
+            image.has_natural_size = false;
+            for _ in 0..n {
+                let leaf = tree.insert(
+                    Some(root),
+                    BoxStyle {
+                        position: Position::Absolute,
+                        leaf_sizing: LeafSizing::Replaced {
+                            ratio_from_host: true,
+                        },
+                        ..Default::default()
+                    },
+                );
+                tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(image)))
+                    .unwrap();
+            }
+            let mut factories = if seeded {
+                seeded_registry(operation)
+            } else {
+                registry()
+            };
+            factories.register_measured_leaves();
+            let mut job = LayoutJob::new(1, 1, tree, factories);
+            let (first, cold) = measure(&mut job, root, Solver::Block, 500, operation);
+            let (again, retained) = measure(&mut job, root, Solver::Block, 500, operation);
+            assert_eq!(first, again);
+            assert_eq!(retained.visits, 0);
+            println!("positioned ratio {n} leaves, seed {seeded}: {cold:?}, retained {retained:?}");
+            check_bound(&cold, n..=n, 16 * n + 32, seeded);
+        }
+    }
+}
+
+#[test]
+fn flexed_ratio_cross_uses_the_existing_child_questions() {
+    let operation = Operation::FlexRatioCross;
+    for n in [8, 64] {
+        for seeded in [false, true] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Start,
+                    ..Default::default()
+                },
+            );
+            for _ in 0..n {
+                let item = tree.insert(
+                    Some(root),
+                    BoxStyle {
+                        aspect_ratio: Some(AspectRatio::new(3., 2.)),
+                        ..Default::default()
+                    },
+                );
+                tree.set_text(item, "XX XX".into());
+            }
+            let factories = if seeded {
+                seeded_registry(operation)
+            } else {
+                registry()
+            };
+            let mut job = LayoutJob::new(1, 1, tree, factories);
+            let (first, cold) = measure(&mut job, root, Solver::Flex, 500, operation);
+            let (again, retained) = measure(&mut job, root, Solver::Flex, 500, operation);
+            assert_eq!(first, again);
+            assert_eq!(retained.visits, 0);
+            println!("ratio cross {n} items, seed {seeded}: {cold:?}, retained {retained:?}");
+            check_bound(&cold, n..=4 * n, 100 * n + 32, seeded);
+        }
+    }
+}
+
+#[test]
+fn cyclic_maximum_reads_inline_minimum_once_per_requested_leaf() {
+    cyclic_leaf_reads_inline_minimum_once_per_requested_leaf(false);
+}
+
+#[test]
+fn cyclic_preferred_reads_inline_minimum_once_per_requested_leaf() {
+    cyclic_leaf_reads_inline_minimum_once_per_requested_leaf(true);
+}
+
+fn cyclic_leaf_reads_inline_minimum_once_per_requested_leaf(preferred: bool) {
+    use std::rc::Rc;
+    let operation = Operation::CyclicLeaf { preferred };
+    for n in [8, 64] {
+        for seeded in [false, true] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display: Display::Flex,
+                    ..Default::default()
+                },
+            );
+            for _ in 0..n {
+                let wrapper = tree.insert(Some(root), BoxStyle::default());
+                let leaf = tree.insert(
+                    Some(wrapper),
+                    BoxStyle {
+                        display: Display::Block,
+                        size: [
+                            if preferred {
+                                LengthValue::Percent(1.)
+                            } else {
+                                LengthValue::Px(77.)
+                            },
+                            LengthValue::Auto,
+                        ],
+                        max_size: [
+                            if preferred {
+                                LengthValue::Auto
+                            } else {
+                                LengthValue::Percent(1.)
+                            },
+                            LengthValue::Auto,
+                        ],
+                        leaf_sizing: LeafSizing::Replaced {
+                            ratio_from_host: true,
+                        },
+                        ..Default::default()
+                    },
+                );
+                tree.set_measured_leaf(
+                    leaf,
+                    tree.epoch(leaf),
+                    Some(Rc::new(LeafMetrics::fixed([px(80), px(21)]))),
+                )
+                .unwrap();
+            }
+            let mut factories = if seeded {
+                seeded_registry(operation)
+            } else {
+                registry()
+            };
+            factories.register_measured_leaves();
+            let mut job = LayoutJob::new(1, 1, tree, factories);
+            let (first, cold) = measure(&mut job, root, Solver::Flex, 500, operation);
+            let (again, retained) = measure(&mut job, root, Solver::Flex, 500, operation);
+            assert_eq!(first, again);
+            assert_eq!(retained.visits, 0);
+            println!(
+                "cyclic leaf {n} leaves, preferred {preferred}, seed {seeded}: {cold:?}, retained {retained:?}"
+            );
+            check_bound(&cold, n..=n, 80 * n + 32, seeded);
+        }
+    }
 }
 
 #[test]
@@ -279,7 +504,15 @@ fn grid_ratio_column_review_bounds_the_work_of_each_turn() {
 
 #[test]
 fn capped_column_work_is_bounded_in_cold_and_restarted_layouts() {
-    let operation = Operation::FlexColumns;
+    capped_column_work(Operation::FlexColumns, AlignItems::Normal);
+}
+
+#[test]
+fn column_baseline_work_is_bounded_in_cold_and_restarted_layouts() {
+    capped_column_work(Operation::FlexBaseline, AlignItems::Baseline);
+}
+
+fn capped_column_work(operation: Operation, align_items: AlignItems) {
     for n in [8, 64] {
         for seeded in [false, true] {
             let mut tree = SimpleTree::default();
@@ -291,6 +524,7 @@ fn capped_column_work_is_bounded_in_cold_and_restarted_layouts() {
                     position: Position::Absolute,
                     flex_direction: FlexDirection::ColumnReverse,
                     flex_wrap: FlexWrap::Wrap,
+                    align_items,
                     max_size: [LengthValue::Auto, LengthValue::Px(100.)],
                     ..block()
                 },
@@ -320,8 +554,210 @@ fn capped_column_work_is_bounded_in_cold_and_restarted_layouts() {
                 let flex = job.arena().get(parent.children.get(0).unwrap().fragment);
                 assert_eq!(flex.size.width, px(30 * n as i32 - delta));
                 assert!(reading.questions >= n);
-                println!("{n} flex items, seed {seeded}, delta {delta}: {reading:?}");
-                check_bound(&reading, n..=4 * n, 160 + 100 * n, seeded);
+                println!(
+                    "{operation:?}, {n} flex items, seed {seeded}, delta {delta}: {reading:?}"
+                );
+                let max_visits = if matches!(operation, Operation::FlexBaseline) {
+                    2 * n
+                } else {
+                    4 * n
+                };
+                check_bound(&reading, n..=max_visits, 160 + 100 * n, seeded);
+            }
+            let (_, unchanged) = measure(&mut job, root, Solver::Block, 3000, operation);
+            assert_eq!(unchanged.visits, 0);
+        }
+    }
+}
+
+#[test]
+fn clearance_floor_uses_only_the_existing_block_questions() {
+    let operation = Operation::Clearance;
+    // `nested`: the cleared block's one child holds the k blocks.
+    for nested in [false, true] {
+        for k in [8u32, 64] {
+            // In-flow block boxes in the cleared block's formatting context.
+            let n = k + u32::from(nested);
+            for seeded in [false, true] {
+                let mut tree = SimpleTree::default();
+                let root = tree.insert(None, block());
+                tree.insert(
+                    Some(root),
+                    BoxStyle {
+                        float: FloatSide::Left,
+                        ..sized(53., 143.)
+                    },
+                );
+                let parent = tree.insert(
+                    Some(root),
+                    BoxStyle {
+                        clear: ClearSide::Left,
+                        padding: [
+                            LengthValue::Px(7.),
+                            LengthValue::Auto,
+                            LengthValue::Auto,
+                            LengthValue::Auto,
+                        ],
+                        ..block()
+                    },
+                );
+                let holder = if nested {
+                    tree.insert(
+                        Some(parent),
+                        BoxStyle {
+                            padding: [
+                                LengthValue::Px(1.),
+                                LengthValue::Auto,
+                                LengthValue::Auto,
+                                LengthValue::Auto,
+                            ],
+                            ..block()
+                        },
+                    )
+                } else {
+                    parent
+                };
+                let item = |margin| BoxStyle {
+                    margin: [
+                        LengthValue::Px(margin),
+                        LengthValue::Px(0.),
+                        LengthValue::Px(0.),
+                        LengthValue::Px(0.),
+                    ],
+                    ..sized(200., 10.)
+                };
+                let first = tree.insert(Some(holder), item(-31.));
+                for _ in 1..k {
+                    tree.insert(Some(holder), item(-31.));
+                }
+                let factories = if seeded {
+                    seeded_registry(operation)
+                } else {
+                    registry()
+                };
+                let mut job = LayoutJob::new(1, 1, tree, factories);
+                for edited in [false, true] {
+                    if edited {
+                        job.write(move |tree| tree.set_style(first, item(-41.)));
+                    }
+                    let (id, reading) = measure(&mut job, root, Solver::Block, 367, operation);
+                    let fragment = job.arena().get(id);
+                    let placed = fragment.children.get(1).unwrap();
+                    assert_eq!(placed.offset.y, px(143));
+                    let cleared = job.arena().get(placed.fragment);
+                    let items = if nested {
+                        let holder = cleared.children.get(0).unwrap();
+                        assert_eq!(holder.offset.y, px(7));
+                        job.arena().get(holder.fragment)
+                    } else {
+                        cleared
+                    };
+                    assert_eq!(items.children.len(), k as usize);
+                    // Every item's negative margin stops at the float's edge:
+                    // the cleared block's border edge, 7 px above the holder.
+                    let floor = if nested { px(-7) } else { px(0) };
+                    assert!(items.children.iter().all(|child| child.offset.y == floor));
+                    println!(
+                        "clearance floor, nested {nested}, {n} descendants, seed {seeded}, edit {edited}: {reading:?}"
+                    );
+                    // Each in-flow block is asked once provisionally and once
+                    // placed, again for each ancestor re-laid out when its
+                    // offset resolves: depth h costs 2(h + 1) questions.
+                    let depth = 1 + u32::from(nested);
+                    let bound = 2 * (depth + 1) * n + 16;
+                    if seeded {
+                        assert!(reading.visits > bound, "seed stayed in bound: {reading:?}");
+                    } else {
+                        assert!(
+                            (n..=bound).contains(&reading.visits)
+                                && reading.peak_visits <= SLICE
+                                && reading.charges <= 192 + 80 * n,
+                            "{reading:?}"
+                        );
+                    }
+                }
+                let (_, unchanged) = measure(&mut job, root, Solver::Block, 367, operation);
+                assert_eq!(unchanged.visits, 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn intrinsic_growth_limit_work_follows_contributions() {
+    // `Mixed`: each item spans one auto row and seven fixed rows with a zero
+    // contribution; the scan visits all eight tracks.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Shape {
+        Single,
+        Span,
+        Mixed,
+    }
+    for shape in [Shape::Single, Shape::Span, Shape::Mixed] {
+        let operation = Operation::GridGrowthLimits;
+        for n in [8, 64] {
+            for seeded in [false, true] {
+                let mut tree = SimpleTree::default();
+                let mut grid = BoxStyle {
+                    display: Display::Grid,
+                    ..sized(648., 512.)
+                };
+                if shape == Shape::Mixed {
+                    grid.grid.rows = std::iter::once(GridTrackSize::Auto)
+                        .chain(std::iter::repeat_n(
+                            GridTrackSize::Length(LengthValue::Px(3.)),
+                            7,
+                        ))
+                        .collect();
+                }
+                let root = tree.insert(None, grid);
+                let item = move |width| {
+                    let mut style = sized(width, if shape == Shape::Single { 4. } else { 0. });
+                    match shape {
+                        Shape::Single => {}
+                        Shape::Span => {
+                            style.grid_item.placement[1] = [GridLine::Line(1), GridLine::Line(3)];
+                        }
+                        Shape::Mixed => {
+                            style.grid_item.placement[0] = [GridLine::Line(1), GridLine::Line(2)];
+                            style.grid_item.placement[1] = [GridLine::Line(1), GridLine::Line(9)];
+                        }
+                    }
+                    style
+                };
+                let first = tree.insert(Some(root), item(54.));
+                for _ in 1..n {
+                    tree.insert(Some(root), item(54.));
+                }
+                let factories = if seeded {
+                    seeded_registry(operation)
+                } else {
+                    registry()
+                };
+                let mut job = LayoutJob::new(1, 1, tree, factories);
+                for edited in [false, true] {
+                    if edited {
+                        job.write(move |tree| tree.set_style(first, item(55.)));
+                    }
+                    let (id, reading) = measure(&mut job, root, Solver::Grid, 648, operation);
+                    let fragment = job.arena().get(id);
+                    assert_eq!(fragment.children.len(), n as usize);
+                    println!(
+                        "grid limits, {n} items, {shape:?}, seed {seeded}, edit {edited}: {reading:?}"
+                    );
+                    // Two scans (the two growth-limit stages) of each track
+                    // a contribution covers, over both axes: an item adds
+                    // one column and its rows, 2(n + s) in all.
+                    let tracks = match shape {
+                        Shape::Single => 2,
+                        Shape::Span => 1 + 2,
+                        Shape::Mixed => 1 + 8,
+                    };
+                    let visits = 2 * tracks * n;
+                    check_bound(&reading, visits..=visits, 200 + 192 * n, seeded);
+                }
+                let (_, unchanged) = measure(&mut job, root, Solver::Grid, 648, operation);
+                assert_eq!(unchanged.visits, 0);
             }
         }
     }

@@ -412,3 +412,95 @@ fn a_min_content_width_is_measured_for_its_own_height() {
     };
     assert_eq!([size.width, size.height], [px(40), px(20)]);
 }
+
+/// Asks its first child one intrinsic question and publishes the answer's
+/// min-content contribution as its own width.
+struct AskIntrinsic {
+    ignore: [bool; 2],
+}
+impl SolverFrame for AskIntrinsic {
+    fn step(&mut self, c: &mut StepContext<'_>, _: &mut Budget) -> FrameStep {
+        let leaf = c.tree.children(c.node)[0];
+        match c.child {
+            None => FrameStep::Ask(Question {
+                node: leaf,
+                solver: Solver::Block,
+                kind: QuestionKind::Intrinsic(IntrinsicInput {
+                    epoch: c.tree.epoch(leaf),
+                    ignore_preferred_inline_size: self.ignore[0],
+                    ignore_inline_bounds: self.ignore[1],
+                    ..Default::default()
+                }),
+            }),
+            Some(Ok(FrameAnswer::Intrinsic(sizes))) => {
+                FrameStep::Finish(FrameAnswer::Layout(c.arena.insert(Fragment {
+                    node: c.node,
+                    key: c.key.unwrap(),
+                    size: LayoutSize {
+                        width: sizes.min_content,
+                        height: LayoutUnit::ZERO,
+                    },
+                    ..Default::default()
+                })))
+            }
+            ref other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// A replaced leaf's cyclic percentage branch is taken only for a size the
+/// question does not ignore: with its bounds ignored, an 80 px width with a
+/// cyclic 50% maximum contributes 80 px; with its preferred size ignored, a
+/// cyclic 50% width contributes the content, not the inline minimum.
+#[test]
+fn cyclic_branches_honour_their_ignore_flags() {
+    fn factory(node: NodeKey, _: &QuestionKind) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
+        let ignore = match node.index {
+            0 => [false, false],
+            1 => [false, true],
+            2 => [true, false],
+            _ => [true, true],
+        };
+        Ok(Box::new(AskIntrinsic { ignore }))
+    }
+    let mut answers = Vec::new();
+    for (size, max) in [
+        (LengthValue::Px(80.), LengthValue::Percent(0.5)),
+        (LengthValue::Percent(0.5), LengthValue::Auto),
+    ] {
+        for asker in 0..4u32 {
+            let mut tree = SimpleTree::default();
+            let mut root = tree.insert(None, BoxStyle::default());
+            for _ in 0..asker {
+                root = tree.insert(Some(root), BoxStyle::default());
+            }
+            let leaf = tree.insert(
+                Some(root),
+                BoxStyle {
+                    size: [size, LengthValue::Auto],
+                    max_size: [max, LengthValue::Auto],
+                    leaf_sizing: LeafSizing::Replaced {
+                        ratio_from_host: true,
+                    },
+                    ..Default::default()
+                },
+            );
+            post(
+                &mut tree,
+                leaf,
+                Rc::new(LeafMetrics::fixed([px(30), px(15)])),
+            );
+            let mut registry = SolverRegistry::new(factory);
+            registry.register_measured_leaves();
+            let mut job = LayoutJob::new(1, 1, tree, registry);
+            let id = layout_as(&mut job, root, Solver::Block).unwrap();
+            answers.push(job.arena().get(id).size.width);
+        }
+    }
+    // Asker index: 0 ignores nothing, 1 the bounds, 2 the preferred size, 3 both.
+    assert_eq!(
+        answers,
+        [0, 80, 0, 30, 0, 0, 30, 30].map(px),
+        "cyclic maximum then cyclic preferred"
+    );
+}

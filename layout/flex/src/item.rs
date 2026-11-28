@@ -332,6 +332,7 @@ impl Item {
             .map(|(v, d)| (self.stretched(c, v), Definite(d)))
             .or_else(|| {
                 self.cross
+                    .filter(|_| !self.transfers_flexed_height(s))
                     .or_else(|| {
                         // Flexbox §9.4 measures the hypothetical cross size
                         // with the used main size. A ratio-dependent auto
@@ -365,9 +366,17 @@ impl Item {
     pub fn uses_ratio_content_floor(&self, s: &BoxStyle) -> bool {
         let cross = 1 - self.axis;
         s.aspect_ratio.is_some()
+            && !self.transfers_flexed_height(s)
             && s.size[cross] == LengthValue::Auto
             && s.min_size[cross] == LengthValue::Auto
             && matches!(s.overflow[cross], Overflow::Visible | Overflow::Clip)
+    }
+
+    fn transfers_flexed_height(&self, style: &BoxStyle) -> bool {
+        // The fitted inline size serves the main-size probe. A column item
+        // with no resolved preferred size on either axis transfers its final
+        // flexed block size through the aspect ratio for cross placement.
+        self.axis == 1 && style.aspect_ratio.is_some() && self.metrics.size == [None; 2]
     }
 }
 

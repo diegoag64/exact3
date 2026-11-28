@@ -15,6 +15,7 @@ pub(super) struct LineOutput {
     /// The line's inline content area, top and bottom from the line box's
     /// top, measured from the engine's baselines.
     block_extent: [U; 2],
+    inline_extent: [U; 2],
     font_edges: Option<(usize, [U; 2])>,
     /// The next flow cell to visit, and the end of the line's cells.
     cells: [usize; 2],
@@ -128,8 +129,10 @@ impl LineOutput {
         bytes.push(line.forced.into());
         bytes.extend((line.glyphs.len() as u64).to_le_bytes());
 
+        let left = offset.x + line.origin;
         Self {
             block_extent: [U::MAX, U::MIN],
+            inline_extent: [left, left + line.scrollable_width],
             font_edges: None,
             cells: [usize::MAX; 2],
             cell_extent_cache: None,
@@ -160,13 +163,13 @@ impl LineOutput {
             .then_some(f.metrics.padding.bottom)
             .unwrap_or(Z);
         let end = top + extent[1].max(self.line.height + padding);
-        let left = self.offset.x + self.line.origin;
+        let [left, right] = self.inline_extent;
         if f.scroll_content.is_none() {
             f.include_overflow(
                 LayoutRect {
                     x: left,
                     y: start,
-                    width: self.line.used,
+                    width: right - left,
                     height: end - start,
                 },
                 LayoutPoint::default(),
@@ -176,7 +179,7 @@ impl LineOutput {
             scroll.include_flow(
                 point(left, start),
                 LayoutSize {
-                    width: self.line.used,
+                    width: right - left,
                     height: end - start,
                 },
                 LayoutSides::default(),
@@ -315,7 +318,12 @@ impl LineOutput {
             let style = &prepared.styles[piece.style];
             let extent = font_extents(style, shaper)?;
             let shift = shifts.node(piece.extent_of.unwrap_or(piece.node));
-            self.publish_piece(f, ctx, piece, extent, piece_indices, fragments, shift)?;
+            if let Some(point) =
+                self.publish_piece(f, ctx, piece, extent, piece_indices, fragments, shift)?
+            {
+                self.inline_extent[0] = self.inline_extent[0].min(point);
+                self.inline_extent[1] = self.inline_extent[1].max(point);
+            }
             self.piece += 1;
             #[cfg(debug_assertions)]
             {
@@ -325,6 +333,11 @@ impl LineOutput {
         }
 
         if self.atomic == 0 {
+            // The line's scrollable inline extent, final once its pieces are
+            // placed: the justified ranges and each inline box's edges.
+            for n in self.inline_extent {
+                bytes.extend(n.raw().to_le_bytes());
+            }
             bytes.extend((line.atomics.len() as u64).to_le_bytes());
             self.publish_overflow(f, ctx);
         }
@@ -385,7 +398,7 @@ impl LineOutput {
         indices: &mut HashMap<NodeKey, u32>,
         fragments: &HashMap<NodeKey, FragmentId>,
         shift: LayoutPoint,
-    ) -> Result<(), UnitDiagnostic> {
+    ) -> Result<Option<U>, UnitDiagnostic> {
         // A culled box's rectangle is its own text's content area, a
         // descendant box's border area or an atomic inline's border box; its
         // own padding and border are zero.
@@ -459,6 +472,8 @@ impl LineOutput {
         *index += 1;
         f.refs.push(id);
         f.place(ctx, id, offset);
-        Ok(())
+        // A zero-width inline can place a point beyond the line's text.
+        // Hanging space does not move the line's scrollable edge.
+        Ok((width == Z && height > Z && self.line.hanging.is_none()).then_some(offset.x))
     }
 }

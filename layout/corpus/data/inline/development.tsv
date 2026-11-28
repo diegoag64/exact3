@@ -1,23 +1,23 @@
 # family	matched	differs	refused	trapped	unpublished
-inline	498	2	0	0	0
-all	498	2	0	0	0
+inline	500	0	0	0	0
+all	500	0	0	0	0
 # differing documents that also hold an unpublished inline box	0
 # variety	documents	layout shapes	topologies
 inline	500	206	111
 # stratum	matched	differs	refused	trapped	unpublished
 one visible box	0	0	0	0	0
 an authored zero width or height	0	0	0	0	0
-an empty leaf box	268	2	0	0	0
-text at line-height: normal	341	2	0	0	0
+an empty leaf box	270	0	0	0	0
+text at line-height: normal	343	0	0	0	0
 a percentage that is not a binary fraction	0	0	0	0	0
-right-to-left	137	2	0	0	0
+right-to-left	139	0	0	0	0
 a reversed flex axis	0	0	0	0	0
 # scenario	matched	differs	refused	trapped	unpublished
 decorated span beside text	100	0	0	0	0
-sized inline-block beside text	99	1	0	0	0
+sized inline-block beside text	100	0	0	0	0
 span split across lines	100	0	0	0	0
 mixed fonts on one line	100	0	0	0	0
-vertical alignment	99	1	0	0	0
+vertical alignment	100	0	0	0	0
 # seed	family	outcome	first difference or diagnostic
 7000	inline	matched
 7001	inline	matched
@@ -270,7 +270,7 @@ vertical alignment	99	1	0	0	0
 7248	inline	matched
 7249	inline	matched
 7250	inline	matched
-7251	inline	differs	4 pieces 3 2
+7251	inline	matched
 7252	inline	matched
 7253	inline	matched
 7254	inline	matched
@@ -503,7 +503,7 @@ vertical alignment	99	1	0	0	0
 7481	inline	matched
 7482	inline	matched
 7483	inline	matched
-7484	inline	differs	5 pieces 3 2
+7484	inline	matched
 7485	inline	matched
 7486	inline	matched
 7487	inline	matched

@@ -281,7 +281,11 @@ impl LeafFrame {
         Ok(answer)
     }
 
-    fn answer(&self, ctx: &StepContext<'_>) -> Result<FrameAnswer, LayoutRefusal> {
+    fn answer(
+        &self,
+        ctx: &StepContext<'_>,
+        _budget: &mut Budget,
+    ) -> Result<FrameAnswer, LayoutRefusal> {
         if !ctx.tree.children(ctx.node).is_empty() || !ctx.tree.text(ctx.node).is_empty() {
             return Err(LayoutRefusal::Leaf(LeafFailure::HasChildren));
         }
@@ -370,6 +374,13 @@ impl LeafFrame {
             .and_then(|ratio| ratio_components(ratio, answer.size));
         let authored = authored.filter(|_| !natural_ratio);
         let has_ratio = natural.is_some() || authored.is_some();
+        let cyclic_inline =
+            self.intrinsic && style.leaf_sizing.is_replaced() && space.percent_basis[0].is_none();
+        // An ignored preferred size or ignored bounds take no cyclic branch.
+        let cyclic_preferred = cyclic_inline && !space.ignore_own_size[0] && cyclic(style.size[0]);
+        let cyclic_maximum =
+            cyclic_inline && !space.ignore_own_bounds[0] && cyclic(style.max_size[0]);
+        let round_trip_default = cyclic_preferred && style.size[0].is_percentage_in(calc);
         if style.leaf_sizing.is_replaced() && !answer.has_natural_size && has_ratio {
             // A ratio without a natural size fills a definite offer. Its inline
             // contributions start at zero, or keep the default object width at
@@ -379,26 +390,24 @@ impl LeafFrame {
                 answer.contributions[0].max_content = ZERO;
             }
         }
+        // An authored ratio relates the sizing box; a natural ratio relates the content.
+        let ratio_edges = if !natural_ratio && style.ratio_box_sizing() == BoxSizing::BorderBox {
+            edges
+        } else {
+            [ZERO; 2]
+        };
+        let transfer = |axis: usize, value: U| -> Result<U, UnitDiagnostic> {
+            let from = value + ratio_edges[axis];
+            let to = match (natural, authored) {
+                (Some(ratio), _) => transfer_natural(ratio, natural_components, axis, from)?,
+                (None, Some(ratio)) => ratio.transfer(from, axis == 1),
+                (None, None) => unreachable!("a ratio was selected"),
+            };
+            Ok((to - ratio_edges[1 - axis]).max(ZERO))
+        };
         let size_for = |inline: U, block: U| -> Result<[U; 2], LayoutRefusal> {
             let mut size = [known[0].unwrap_or(inline), known[1].unwrap_or(block)];
             if has_ratio {
-                // An authored ratio relates the sizing box; a natural ratio relates the content.
-                let e = if !natural_ratio && style.box_sizing == BoxSizing::BorderBox {
-                    edges
-                } else {
-                    [ZERO; 2]
-                };
-                let transfer = |axis: usize, v: U| -> Result<U, UnitDiagnostic> {
-                    let from = v + e[axis];
-                    let to = match (natural, authored) {
-                        (Some(ratio), _) => {
-                            transfer_natural(ratio, natural_components, axis, from)?
-                        }
-                        (None, Some(ratio)) => ratio.transfer(from, axis == 1),
-                        (None, None) => unreachable!("a ratio was selected"),
-                    };
-                    Ok((to - e[1 - axis]).max(ZERO))
-                };
                 if known[0].is_none() && known[1].is_some() {
                     size[0] = transfer(1, size[1])?;
                 } else if known[1].is_none() {
@@ -410,7 +419,8 @@ impl LeafFrame {
                     let block = clamp(1, size[1]);
                     if known[0].is_none()
                         && (block != size[1]
-                            || style.leaf_sizing.is_replaced() && answer.has_natural_size)
+                            || style.leaf_sizing.is_replaced()
+                                && (answer.has_natural_size || positioned || round_trip_default))
                     {
                         size[0] = transfer(1, block)?;
                     }
@@ -420,16 +430,20 @@ impl LeafFrame {
         };
         let intrinsic = answer.contributions[0];
         if self.intrinsic {
-            let compressible = style.leaf_sizing.is_replaced()
-                && space.percent_basis[0].is_none()
-                && (cyclic(style.size[0]) || cyclic(style.max_size[0]));
-            let minimum = if compressible {
-                ZERO
+            let min_content = if cyclic_preferred || cyclic_maximum {
+                // The browser's replaced contribution uses the inline minimum.
+                // A direct flex item's transferred suggestion is resolved by flex.
+                #[cfg(debug_assertions)]
+                {
+                    _budget.layout_work.cyclic_leaf_preferred += u32::from(cyclic_preferred);
+                    _budget.layout_work.cyclic_leaf_maxima += u32::from(cyclic_maximum);
+                }
+                min[0] + edges[0]
             } else {
-                intrinsic.min_content
+                size_for(intrinsic.min_content, answer.size[1])?[0]
             };
             return Ok(FrameAnswer::Intrinsic(MinMaxSizes {
-                min_content: size_for(minimum, answer.size[1])?[0],
+                min_content,
                 max_content: size_for(intrinsic.max_content, answer.size[1])?[0],
             }));
         }
@@ -529,8 +543,8 @@ impl LeafFrame {
 }
 
 impl SolverFrame for LeafFrame {
-    fn step(&mut self, ctx: &mut StepContext<'_>, _: &mut Budget) -> FrameStep {
-        match self.answer(ctx) {
+    fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
+        match self.answer(ctx, budget) {
             Ok(answer) => FrameStep::Finish(answer),
             Err(error) => FrameStep::Refuse(error),
         }

@@ -54,7 +54,11 @@ fixtures. Set `EXACT_WPT_DETAILS=1` to print a row per selected file, including
 the first mismatch or refusal. The check prints a proposed directory ledger
 and fails if it differs from [`ledger.tsv`](ledger.tsv). Each matched digest
 covers the full relative file names in bytewise order with zero-byte
-terminators. Every directory is listed, including empty selections.
+terminators. Every directory is listed, including empty selections. The
+ledger also lists each matching file by name. To record new matches after
+replaying the pinned browser, set `EXACT_WPT_REFRESH=1` and run the
+`suite::held_out_geometry_ledger` test with `--ignored --exact`. Both commands
+refuse lost matches by name, and the ordinary replay names new matches.
 
 ## Admission
 

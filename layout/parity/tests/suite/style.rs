@@ -1,6 +1,9 @@
 use exact_layout::*;
 use exact_layout_grid::MAX_GRID_TRACKS;
 
+#[path = "effects.rs"]
+mod effects;
+
 pub type Missing = &'static str;
 
 pub fn unit(value: f32) -> LayoutUnit {
@@ -208,6 +211,7 @@ fn grid_alignment(value: &str) -> Result<GridAlignment, Missing> {
 pub struct Computed {
     pub style: BoxStyle,
     pub text: TextStyle,
+    containing_effect: bool,
 }
 
 pub fn compute(
@@ -215,14 +219,25 @@ pub fn compute(
     parent: Option<&Computed>,
     table: &mut CalcTable,
 ) -> Result<Computed, Missing> {
-    compute_for_node(css, parent, table, false)
+    compute_for_node(css, parent, table, [Overflow::Visible; 2])
+}
+
+/// The user-agent sheet's physical `overflow-x` and `overflow-y` for a node
+/// kind: a ScrollView scrolls vertically, and an embedded SVG hides both
+/// axes (SVG 2 §6.8). The author's declaration replaces either axis.
+pub fn default_overflow(kind: &str) -> [Overflow; 2] {
+    match kind {
+        "ScrollView" => [Overflow::Visible, Overflow::Auto],
+        "Svg" => [Overflow::Hidden; 2],
+        _ => [Overflow::Visible; 2],
+    }
 }
 
 pub fn compute_for_node(
     css: &str,
     parent: Option<&Computed>,
     table: &mut CalcTable,
-    scrolls_by_default: bool,
+    default_overflow: [Overflow; 2],
 ) -> Result<Computed, Missing> {
     let mut s = BoxStyle {
         display: Display::Block,
@@ -242,6 +257,7 @@ pub fn compute_for_node(
     let mut align_items = "normal";
     let mut grid_placement = [["auto"; 2]; 2];
     let mut physical_overflow = [None; 2];
+    let mut effects = [None; 6];
     for declaration in css.split(';').filter(|d| !d.is_empty()) {
         let (name, v) = declaration
             .split_once(':')
@@ -293,8 +309,13 @@ pub fn compute_for_node(
                 s.writing.mode = keyword!(v,WritingMode,"horizontal-tb"=>HorizontalTb,"vertical-rl"=>VerticalRl,"vertical-lr"=>VerticalLr)
             }
             "aspect-ratio" => {
-                let v = v.trim_start_matches("auto").trim();
-                s.aspect_ratio = if v.is_empty() {
+                let value = v.trim();
+                let auto = value
+                    .strip_prefix("auto ")
+                    .or_else(|| value.strip_suffix(" auto"));
+                s.aspect_ratio_content_box = auto.is_some();
+                let v = auto.unwrap_or(value).trim();
+                s.aspect_ratio = if v == "auto" {
                     None
                 } else {
                     let (w, h) = v.split_once('/').unwrap_or((v, "1"));
@@ -390,8 +411,9 @@ pub fn compute_for_node(
             }
             "column-fill" => (),
             "background-color" | "z-index" | "opacity" | "isolation" => (),
-            // The kernel case reader passes none of these rows to layout.
-            "translate" | "transform" | "scale" | "filter" | "backdrop-filter" | "rotate" => (),
+            "translate" | "transform" | "scale" | "filter" | "backdrop-filter" | "rotate" => {
+                effects::Effect::parse(&mut effects, name, v)?;
+            }
             _ if name.starts_with("border-radius-") => (),
             _ if name.starts_with("padding-") => {
                 s.padding[side(&name[8..]).unwrap()] = length(v, table)?
@@ -415,6 +437,18 @@ pub fn compute_for_node(
             "zoom" => return Err("zoom"),
             _ => panic!("unmapped CSS declaration {declaration}"),
         }
+    }
+    // The translation, if set, also establishes the containing block.
+    let effect = effects.into_iter().rev().flatten().next();
+    let ancestor_effect = parent.is_some_and(|p| p.containing_effect);
+    if ancestor_effect && s.position == Position::Fixed {
+        return Err("fixed-in-effect-containing-block");
+    }
+    if let Some(effect) = effect {
+        if matches!(s.display, Display::Inline | Display::Contents) {
+            return Err("effect-inline-geometry");
+        }
+        effect.lower(&mut s)?;
     }
     let grid_child = parent.is_some_and(|p| grid(p.style.display));
     if grid(s.display) {
@@ -446,15 +480,11 @@ pub fn compute_for_node(
     if s.grid.columns.len() > MAX_GRID_TRACKS || s.grid.rows.len() > MAX_GRID_TRACKS {
         return Err("grid-track-limit");
     }
-    // A ScrollView's default belongs to physical `overflow-y`; fill the
-    // physical pair before mapping it to logical axes.
+    // The defaults are physical; fill the physical pair before mapping it
+    // to logical axes.
     let physical = Overflow::computed_pair([
-        physical_overflow[0].unwrap_or(Overflow::Visible),
-        physical_overflow[1].unwrap_or(if scrolls_by_default {
-            Overflow::Auto
-        } else {
-            Overflow::Visible
-        }),
+        physical_overflow[0].unwrap_or(default_overflow[0]),
+        physical_overflow[1].unwrap_or(default_overflow[1]),
     ]);
     let inline = usize::from(s.writing.mode != WritingMode::HorizontalTb);
     s.overflow = [physical[inline], physical[1 - inline]];
@@ -466,5 +496,9 @@ pub fn compute_for_node(
         bottom,
         left,
     };
-    Ok(Computed { style: s, text: t })
+    Ok(Computed {
+        style: s,
+        text: t,
+        containing_effect: ancestor_effect || effect.is_some(),
+    })
 }

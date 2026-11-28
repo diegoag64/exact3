@@ -1592,6 +1592,8 @@ dependencies = [
  "exact-layout-block",
  "exact-layout-flex",
  "exact-layout-grid",
+ "exact-text",
+ "exact-text-balance",
  "serde_json",
  "sha2 0.10.9",
 ]

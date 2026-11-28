@@ -35,9 +35,11 @@ fn seeded_reducer_refuses_lost_target_and_changed_sign_or_magnitude() {
         assert_ne!(reading(&doc, &expected, &actual).witness(), witness);
     }
     assert!(
-        Reduced::measure(LEGACY, Node::default(), vec![frame(51200)])
-            .unwrap()
-            .is_some()
+        Reduced::measure(Node::default(), vec![frame(51200)], &|document| read_for(
+            LEGACY, document
+        ))
+        .unwrap()
+        .is_some()
     );
 }
 
@@ -61,18 +63,16 @@ fn clusters_are_bound_to_the_ledger_reducer_and_captures() {
     let file = read_data(CLUSTERS).unwrap();
     let ledger = read_data("development.tsv").unwrap();
     verify_clusters(LEGACY, &file, &ledger).unwrap();
-    // An edited count, an edited representative and a stale ledger.
-    let (header, body) = file.split_once('\n').unwrap();
-    let mut rows: Vec<_> = body.lines().map(str::to_owned).collect();
-    let count: usize = rows[1].split('\t').next().unwrap().parse().unwrap();
-    rows[1] = rows[1].replacen(&count.to_string(), &(count + 1).to_string(), 1);
-    let recounted = rows.join("\n") + "\n";
+    // Rebind after adding a disagreement without its cluster. This seed
+    // also exercises a development ledger with no real disagreements.
+    let (_, body) = file.split_once('\n').unwrap();
+    let expanded = format!("{ledger}{}\tblock\tdiffers\t0 width 1 0\n", u64::MAX);
     let restamped = format!(
-        "{}body {}\n{recounted}",
-        header.rsplit_once("body ").unwrap().0,
-        hex(&recounted)
+        "# layout corpus clusters; {}; body {}\n{body}",
+        binding(LEGACY, &expanded).unwrap(),
+        hex(body)
     );
-    let error = verify_clusters(LEGACY, &restamped, &ledger).unwrap_err();
+    let error = verify_clusters(LEGACY, &restamped, &expanded).unwrap_err();
     assert!(error.contains("ledger has"), "{error}");
     let edited = file.replacen('0', "1", 1);
     assert!(verify_clusters(LEGACY, &edited, &ledger)
@@ -88,25 +88,56 @@ fn clusters_are_bound_to_the_ledger_reducer_and_captures() {
 #[test]
 #[ignore = "requires the pinned browser and font"]
 fn browser_reducer_reaches_a_smaller_document_with_real_geometry() {
-    let ledger = read_data("development.tsv").unwrap();
-    let seed: u64 = ledger
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-        .find(|line| line.split('\t').nth(2) == Some("differs"))
-        .and_then(|line| line.split('\t').next()?.parse().ok())
-        .unwrap();
-    let stored = dev_case(seed).unwrap();
-    let mut browser = Browser::start().unwrap();
-    let mut candidates = 0;
-    let reduced = reduce_seed(&mut browser, seed, &stored, &mut candidates)
+    use crate::engine::{read_seeded, Seeds};
+    use crate::property::{Property as P, Size};
+
+    let corpus = crate::ranges::CORPORA[1];
+    let mut document = Node {
+        children: vec![
+            Node::default().with(P::Width(Size::Px(29))),
+            Node::default().with(P::Height(Size::Px(13))),
+        ],
+        ..Node::default()
+    }
+    .with(P::Width(Size::Px(73)));
+    number(&mut document, &mut 0);
+    let mut browser = Browser::start_for(corpus).unwrap();
+    let expected = browser.capture(&[&document]).unwrap().pop().unwrap();
+    assert!(
+        Reduced::measure(document.clone(), expected.clone(), &|document| {
+            read_for(corpus, document)
+        })
+        .unwrap()
+        .is_none()
+    );
+    let read = |document: &Node| {
+        read_seeded(
+            document,
+            &Seeds {
+                current: true,
+                shift: [1, 0],
+                ..Seeds::default()
+            },
+        )
+    };
+    let start = score(&document);
+    let initial = Reduced::measure(document, expected, &read)
         .unwrap()
         .unwrap();
-    assert!(score(&reduced.document) <= score(&generate(seed)));
+    let witness = initial.witness();
+    assert_eq!(
+        (witness.id, witness.edge, witness.change),
+        (0, "x", Change::Delta(1))
+    );
+    let mut candidates = 0;
+    let reduced = minimize(&mut browser, initial, &mut candidates, &read).unwrap();
+    assert_eq!(reduced.witness(), witness);
+    assert!(score(&reduced.document) < start);
     assert!(candidates > 0);
     for batch in collect_candidates(&reduced.document, reduced.witness()).chunks(BATCH) {
         let cases = browser.capture(&batch.iter().collect::<Vec<_>>()).unwrap();
         for (candidate, frames) in batch.iter().cloned().zip(cases) {
-            assert!(Reduced::measure(Corpus::for_seed(seed), candidate, frames)
+            assert!(Reduced::measure(candidate, frames, &read)
                 .unwrap()
                 .is_none_or(|r| r.witness() != reduced.witness()));
         }

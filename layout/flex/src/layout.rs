@@ -21,6 +21,11 @@ struct Line {
     auto_margins: usize,
 }
 
+fn has_cross_baseline(c: Container, item: &Item) -> bool {
+    item.align == AlignItems::Baseline
+        && (c.main == 0 || (c.writing.mode == WritingMode::HorizontalTb && item.swap == 0))
+}
+
 #[derive(Clone, Copy)]
 enum Phase {
     InlineSize,
@@ -244,7 +249,12 @@ impl Layout {
             used
         }
     }
-    fn collect_cross(&mut self, ctx: &StepContext<'_>, measure: bool) {
+    fn collect_cross(
+        &mut self,
+        ctx: &StepContext<'_>,
+        measure: bool,
+        #[cfg(debug_assertions)] budget: &mut Budget,
+    ) {
         let FrameAnswer::Layout(id) = child_answer(ctx) else {
             panic!("expected a flex item fragment")
         };
@@ -258,26 +268,31 @@ impl Layout {
         let [before, after] = c.sides(b);
         let outer = item.natural + item.margin[before] + item.margin[after];
         l.cross = l.cross.max(outer);
-        if c.main == 0
-            && item.align == AlignItems::Baseline
-            && !item.auto[before]
-            && !item.auto[after]
-        {
-            let baseline = f
-                .baselines
-                .first
-                .filter(|_| item.swap == 0)
-                .unwrap_or(item.natural);
-            item.baseline = if c.flex_reverse[b] {
-                item.natural - baseline
+        if has_cross_baseline(c, item) && !item.auto[before] && !item.auto[after] {
+            #[cfg(debug_assertions)]
+            {
+                budget.layout_work.flex_baseline_items += 1;
+            }
+            item.baseline = if c.main == 0 {
+                let baseline = f
+                    .baselines
+                    .first
+                    .filter(|_| item.swap == 0)
+                    .unwrap_or(item.natural);
+                if c.flex_reverse[b] {
+                    item.natural - baseline
+                } else {
+                    baseline
+                }
+            } else if c.reverse[b] {
+                item.natural
             } else {
-                baseline
+                ZERO
             };
             let ascent = item.baseline + item.margin[before];
+            let descent = item.natural - item.baseline + item.margin[after];
+            l.descent = l.ascent.map_or(descent, |_| l.descent.max(descent));
             l.ascent = Some(l.ascent.map_or(ascent, |old| old.max(ascent)));
-            l.descent = l
-                .descent
-                .max(item.natural - item.baseline + item.margin[after]);
         }
         if !measure {
             item.final_id = Some(OwnedFragment::borrow(ctx.arena, id));
@@ -348,7 +363,7 @@ impl Layout {
             } else {
                 0
             }
-        } else if item.align == AlignItems::Baseline && a == 0 {
+        } else if has_cross_baseline(c, item) {
             i64::from((l.ascent.unwrap_or(ZERO) - item.baseline - item.margin[before]).raw())
         } else {
             cross_offset(item.align, c.flex_reverse[b], free_cross)
@@ -929,7 +944,12 @@ impl Layout {
                 self.phase = Phase::CrossAnswer(measure);
                 return FrameStep::Ask(question);
             }
-            Phase::CrossAnswer(measure) => self.collect_cross(ctx, measure),
+            Phase::CrossAnswer(measure) => self.collect_cross(
+                ctx,
+                measure,
+                #[cfg(debug_assertions)]
+                budget,
+            ),
             Phase::Pack => self.pack(parent),
             Phase::Place => {
                 let l = &self.lines[self.line];

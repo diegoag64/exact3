@@ -85,6 +85,17 @@ type Edit = std::rc::Rc<dyn Fn(&mut SimpleTree, &Keys)>;
 fn edits() -> Vec<(String, [&'static str; 4], Edit, i32)> {
     let mut out: Vec<(String, [&'static str; 4], Edit, i32)> = vec![];
     let bases: [[&'static str; 4]; 2] = [["ab cd ", "ef gh", "X", "Y"], ["a ", "", "", "Z"]];
+    // From a split span back to left-to-right text: the pieces join.
+    let split: [&'static str; 4] = ["ab cd ", "ef gh", "\u{5d0}", "\u{5d2}ab"];
+    out.push((
+        format!("join a span split by bidi reordering in {split:?}"),
+        split,
+        std::rc::Rc::new(|t, d| {
+            t.set_text(d.leaves[2], "X".into());
+            t.set_text(d.decorated, "Y".into());
+        }),
+        0,
+    ));
     for base in bases {
         for leaf in 0..4 {
             let text = base[leaf];
@@ -132,6 +143,18 @@ fn edits() -> Vec<(String, [&'static str; 4], Edit, i32)> {
             format!("remove a span in {base:?}"),
             base,
             std::rc::Rc::new(|t, d| t.remove(d.plain)),
+            0,
+        ));
+        // A right-to-left run across the decorated span's start (the nested
+        // span's text, then the decorated span's first character) splits the
+        // span into two visual pieces on one line; the reverse edit joins them.
+        out.push((
+            format!("split a span by bidi reordering in {base:?}"),
+            base,
+            std::rc::Rc::new(|t, d| {
+                t.set_text(d.leaves[2], "\u{5d0}".into());
+                t.set_text(d.decorated, "\u{5d2}ab".into());
+            }),
             0,
         ));
         for change in [-1, 1] {
@@ -258,4 +281,29 @@ fn every_generated_inline_edit_equals_a_fresh_layout() {
     );
     assert!(count >= 36, "only {count} edits generated");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The bidi edit splits the decorated span into two pieces on its line: a
+/// right-to-left run crosses its start, so its first character and the rest
+/// are not adjacent in visual order.
+#[test]
+fn the_bidi_edit_splits_one_span_into_two_pieces_on_a_line() {
+    let pieces = |texts: [&str; 4]| {
+        let d = document(texts);
+        let decorated = d.keys.decorated;
+        let mut job = session(d.tree);
+        let a = run(&mut job, d.keys.root, WIDTH, u32::MAX);
+        let root = job.arena().get(a.root);
+        let paragraph = job.arena().get(root.children.get(0).unwrap().fragment);
+        paragraph
+            .children
+            .iter()
+            .filter(|c| job.arena().get(c.fragment).node == decorated)
+            .map(|c| c.offset.y)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pieces(["ab cd ", "ef gh", "X", "Y"]).len(), 1);
+    let split = pieces(["ab cd ", "ef gh", "\u{5d0}", "\u{5d2}ab"]);
+    assert_eq!(split.len(), 2, "{split:?}");
+    assert_eq!(split[0], split[1], "the two pieces share a line");
 }

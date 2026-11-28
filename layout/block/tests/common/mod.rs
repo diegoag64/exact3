@@ -72,7 +72,8 @@ pub fn line_summaries(
             unit(&bytes[48..]),
         ));
         let glyphs = count(&bytes[53..]);
-        bytes = &bytes[61 + 48 * glyphs..];
+        // The glyphs, then the line's scrollable inline extent.
+        bytes = &bytes[61 + 48 * glyphs + 8..];
         let atomics = count(bytes);
         bytes = &bytes[8 + 40 * atomics..];
     }

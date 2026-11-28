@@ -73,8 +73,9 @@ impl Balance {
                     if !self.previous[i].is_finite() {
                         continue;
                     }
-                    let slack = self.width - measure(i, self.end);
-                    if slack < -0.005 && self.end != i + 1 {
+                    let used = measure(i, self.end);
+                    let slack = self.width - used;
+                    if !exact_layout_unit::fits(used, self.width) && self.end != i + 1 {
                         continue;
                     }
                     let cost = self.previous[i] + slack * slack;
@@ -124,6 +125,25 @@ pub fn select(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line 0.01 px over its 3 px offer, across two opportunities, fits
+    /// here as it fits the greedy breaker: one layout unit is allowed. With
+    /// a stricter cutoff no three-line balance exists and the greedy lines
+    /// come back unchanged.
+    #[test]
+    fn a_line_within_one_layout_unit_fits_as_it_does_greedily() {
+        let widths = [0., 1.5, 3.01, 4.51, 6.01, 6.51];
+        let greedy = [2, 4, 5];
+        assert!(exact_layout_unit::fits(widths[2] - widths[0], 3.));
+        let ends = select(
+            widths.len(),
+            &greedy,
+            LayoutUnit::from_raw(3 * 64),
+            6,
+            &mut |i, j| widths[j] - widths[i],
+        );
+        assert!(ends == [1, 3, 5] || ends == [2, 3, 5], "{ends:?}");
+    }
     #[test]
     fn minimizes_squared_slack_at_fixed_count() {
         // A width below three needs four lines. At three, greedy fills 3, 3, 1.
@@ -143,7 +163,7 @@ mod tests {
                     return None;
                 }
                 let slack = 3. - (widths[end] - widths[start]);
-                if slack < -0.005 && end != start + 1 {
+                if !exact_layout_unit::fits(widths[end] - widths[start], 3.) && end != start + 1 {
                     return None;
                 }
                 total += slack * slack;

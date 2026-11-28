@@ -232,6 +232,7 @@ fn judge(
                 });
             }
             Outcome::Matched => (),
+            Outcome::Derived(why) => panic!("a generated world derives no field: {why}"),
         }
     }
     let (context, outcome) = first_difference

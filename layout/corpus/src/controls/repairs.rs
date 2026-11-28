@@ -397,29 +397,9 @@ fn browser_inline_repairs_match_their_captures() {
 /// The cases that still differ, each a known limit: a justified line whose
 /// spare width does not divide by its gaps ends one sixty-fourth past the
 /// available width at the pinned browser and does not in the engine.
-const AWAITED: &[&str] = &[
-    "Ltr justify break-spaces 84px",
-    "Ltr justify break-spaces 85px",
-    "Ltr justify break-spaces 87px",
-    "Rtl justify break-spaces 84px",
-    "Rtl justify break-spaces 85px",
-    "Rtl justify break-spaces 87px",
-];
-
 #[test]
 fn inline_repairs_match_the_browser() {
-    let differences = compare(FAMILY, &controls(), |_| {});
-    let unexpected: Vec<_> = differences
-        .iter()
-        .filter(|(name, _)| !AWAITED.contains(&name.as_str()))
-        .map(|(name, result)| format!("{name}: {result:?}"))
-        .collect();
-    assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
-    let mut awaited: Vec<_> = differences.iter().map(|(name, _)| name.as_str()).collect();
-    let mut expected = AWAITED.to_vec();
-    awaited.sort_unstable();
-    expected.sort_unstable();
-    assert_eq!(awaited, expected, "an awaited case now matches");
+    super::inline::matches_browser(FAMILY, &controls());
 }
 
 #[test]

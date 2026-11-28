@@ -89,11 +89,28 @@ impl Browser {
         self.capture_candidates(documents)?.into_iter().collect()
     }
 
+    /// The documents with each percentage written as `calc()` of itself.
+    #[cfg(test)]
+    pub fn capture_percent_calc(&mut self, documents: &[&Node]) -> Result<Vec<Frames>, String> {
+        self.capture_html(documents, true)?.into_iter().collect()
+    }
+
     pub fn capture_candidates(
         &mut self,
         documents: &[&Node],
     ) -> Result<Vec<Result<Frames, String>>, String> {
-        let html: Vec<_> = documents.iter().map(|node| node.browser_html()).collect();
+        self.capture_html(documents, false)
+    }
+
+    fn capture_html(
+        &mut self,
+        documents: &[&Node],
+        percent_calc: bool,
+    ) -> Result<Vec<Result<Frames, String>>, String> {
+        let html: Vec<_> = documents
+            .iter()
+            .map(|node| node.browser_html_as(percent_calc))
+            .collect();
         let output = self.request(json!({ "documents": html }))?;
         let cases = output
             .as_array()
@@ -219,7 +236,7 @@ mod tests {
         for (row, supported) in rows.iter().zip(support) {
             assert_eq!(supported.as_bool(), Some(true), "browser rejected {row:?}");
         }
-        assert_eq!(rows.len(), 62);
+        assert_eq!(rows.len(), 63);
     }
 
     #[test]

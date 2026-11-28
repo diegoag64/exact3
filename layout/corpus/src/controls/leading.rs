@@ -7,7 +7,7 @@ use exact_layout::Direction;
 
 const FAMILY: &str = "ascent-side-leading";
 
-fn controls() -> Vec<(String, Node)> {
+pub(super) fn controls() -> Vec<(String, Node)> {
     let mut cases = Vec::new();
     for font in [1, 5, 20, 37, 90, 129] {
         let mut heights = vec![0, 1, font - 1, font + 1, 2 * font + 1];

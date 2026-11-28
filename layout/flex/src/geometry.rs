@@ -105,7 +105,7 @@ impl BoxMetrics {
             border: padding_edge,
             edges,
             ratio: AspectRatio::preferred(s.aspect_ratio)?,
-            ratio_edges: match s.box_sizing {
+            ratio_edges: match s.ratio_box_sizing() {
                 BoxSizing::ContentBox => authored_edges,
                 BoxSizing::BorderBox => [ZERO; 2],
             },

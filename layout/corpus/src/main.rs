@@ -45,8 +45,8 @@ fn run(args: &[String]) -> Result<(), String> {
             .and_then(captures::validate_sample)
             .map(|n| println!("Recaptured {n} documents")),
         ["check"] => engine().and_then(|()| ledger::verify()),
-        ["refresh-ledger"] => engine().and_then(|()| each(ledger::refresh)),
-        ["refresh-ledger", family] => engine().and_then(|()| ledger::refresh(ranges::selected(family)?)),
+        ["refresh-ledger"] => engine().and_then(|()| ledger::refresh(ranges::CORPORA)),
+        ["refresh-ledger", family] => engine().and_then(|()| ledger::refresh(&[ranges::selected(family)?])),
         ["case", seed] => engine().and_then(|()| reduce::inspect(seed_number(seed)?)),
         ["reduce", seed] => engine().and_then(|()| reduce::one(seed_number(seed)?)),
         ["cluster"] => engine().and_then(|()| each(reduce::all)),

@@ -55,7 +55,11 @@ fn parse_frames(text: &str) -> Frames {
 
 /// Stored captures by control key: digest and frames.
 fn captures() -> BTreeMap<String, (String, Frames)> {
-    let text = fs::read_to_string(data_path("controls.tsv")).unwrap_or_default();
+    captures_for("controls.tsv")
+}
+
+pub(super) fn captures_for(file: &str) -> BTreeMap<String, (String, Frames)> {
+    let text = fs::read_to_string(data_path(file)).unwrap_or_default();
     text.lines()
         .map(|line| {
             let fields: Vec<_> = line.split('\t').collect();
@@ -73,9 +77,12 @@ fn captures() -> BTreeMap<String, (String, Frames)> {
 #[test]
 #[ignore = "requires the pinned browser and font"]
 fn browser_controls_match_their_captures() {
-    let controls = all();
+    browser_captures("controls.tsv", &all());
+}
+
+pub(super) fn browser_captures(file: &str, controls: &[Control]) {
     let mut client = Client::start().unwrap();
-    let stored = captures();
+    let stored = captures_for(file);
     let mut out = String::new();
     let mut stale = Vec::new();
     for chunk in controls.chunks(32) {
@@ -96,7 +103,7 @@ fn browser_controls_match_their_captures() {
     }
     println!("captured {} controls", controls.len());
     if std::env::var_os("EXACT_CONTROLS_RECORD").is_some() {
-        fs::write(data_path("controls.tsv"), out).unwrap();
+        crate::captures::atomic_write(&data_path(file), &out).unwrap();
         return;
     }
     assert!(
@@ -113,6 +120,14 @@ fn browser_controls_match_their_captures() {
 /// each differing control.
 fn ledger(controls: &[Control], readings: &[Result<Frames, String>]) -> String {
     let stored = captures();
+    ledger_for(controls, readings, &stored)
+}
+
+pub(super) fn ledger_for(
+    controls: &[Control],
+    readings: &[Result<Frames, String>],
+    stored: &BTreeMap<String, (String, Frames)>,
+) -> String {
     let mut families: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut rows = String::new();
     for (control, reading) in controls.iter().zip(readings) {

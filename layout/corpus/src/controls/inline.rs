@@ -22,7 +22,7 @@ pub(super) fn span(text: &str) -> Node {
     }
 }
 
-fn pieces() -> Vec<(String, Node)> {
+pub(super) fn pieces() -> Vec<(String, Node)> {
     let mut cases = Vec::new();
     for direction in [Direction::Ltr, Direction::Rtl] {
         for (width, border, padding, margin) in [

@@ -1,6 +1,6 @@
 use crate::document::{viewport, Node, VIEWPORT};
 use crate::geometry::{Frame, Frames};
-use crate::scroll_hosts::measured_gutters;
+use crate::scroll_hosts::{measured_gutters, Measurements};
 
 use exact_layout::*;
 use std::{
@@ -28,7 +28,7 @@ pub enum Reading {
 const SLICES: usize = 4096;
 
 /// Seeded failures the tests drive through the real reading path.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Seeds {
     /// Read as the added families are read: every scroll container's port,
     /// text lines, inline pieces and the host's scrollbar decisions.
@@ -52,6 +52,14 @@ pub(crate) struct Seeds {
     /// Swaps the published `Fragment.index` of an inline box's first two
     /// pieces, leaving their rectangles where they are.
     pub swap_piece_indices: bool,
+    /// Every percentage length reaches the engine as `calc()` of itself.
+    pub percent_calc: bool,
+    /// Counts the host's work: layouts, measurement posts and lookups.
+    #[cfg(all(test, debug_assertions))]
+    pub host_work: Option<Rc<std::cell::Cell<[usize; 3]>>>,
+    /// Lays each round out twice, the second time as the reading.
+    #[cfg(all(test, debug_assertions))]
+    pub repeat_round: bool,
 }
 
 #[cfg(test)]
@@ -86,23 +94,35 @@ pub(crate) fn read_seeded(document: &Node, seeds: &Seeds) -> Result<Reading, Str
 fn read_in_host(document: &Node, seeds: &Seeds, pixels: [u16; 2]) -> Result<Reading, String> {
     let policies = crate::scroll_hosts::policies(document);
     let mut bars = crate::scroll_hosts::initial(&policies, seeds.current);
+    let measure = seeds.current && policies.iter().any(|p| p.contains(&Overflow::Auto));
+    let mut frozen = vec![false; bars.len()];
     for _ in 0..=2 * bars.len() + 1 {
-        let laid_out = lay_out(document, seeds, pixels, &bars)?;
+        let measurements = measure.then(Measurements::default);
+        #[cfg(all(test, debug_assertions))]
+        if seeds.repeat_round {
+            let repeated = measure.then(Measurements::default);
+            lay_out(document, seeds, pixels, &bars, repeated.as_ref())?.ok();
+            count_host_work(seeds, repeated.as_ref());
+        }
+        let laid_out = lay_out(document, seeds, pixels, &bars, measurements.as_ref())?;
         let (mut emitted, info) = match laid_out {
             Ok(laid_out) => laid_out,
             Err(reading) => return Ok(reading),
         };
         if seeds.current && !seeds.never_activates {
             let bias = LayoutUnit::from_raw(seeds.overflow_bias);
-            let published = emitted.iter().map(|e| {
-                let scroll = e.scroll.map(|mut g| {
-                    g.overflow.width = g.overflow.width + bias;
-                    g.overflow.height = g.overflow.height + bias;
-                    g
-                });
-                (e.index, scroll)
+            let published = emitted.iter().filter_map(|e| {
+                let mut scroll = e.scroll?;
+                let measured = measurements
+                    .as_ref()
+                    .is_some_and(|m| m.agrees(e.index, e.size, scroll));
+                scroll.overflow.width = scroll.overflow.width + bias;
+                scroll.overflow.height = scroll.overflow.height + bias;
+                Some((e.index, scroll, measured))
             });
-            let next = crate::scroll_hosts::activate(&policies, &bars, published);
+            let next = crate::scroll_hosts::activate(&policies, &bars, &mut frozen, published);
+            #[cfg(all(test, debug_assertions))]
+            count_host_work(seeds, measurements.as_ref());
             if next != bars {
                 bars = next;
                 continue;
@@ -151,6 +171,57 @@ fn read_in_host(document: &Node, seeds: &Seeds, pixels: [u16; 2]) -> Result<Read
     Err("the host's scrollbar decisions did not settle".into())
 }
 
+fn percent_as_calc(style: &mut BoxStyle, table: &mut CalcTable) {
+    let mut each = |value: &mut LengthValue| {
+        let expression = match *value {
+            LengthValue::AuthoredPercent(percent) => CalcExpression {
+                percent,
+                ..CalcExpression::default()
+            },
+            LengthValue::Percent(fraction) => CalcExpression {
+                fraction: f64::from(fraction),
+                ..CalcExpression::default()
+            },
+            _ => return,
+        };
+        *value = LengthValue::Calc(table.insert(expression));
+    };
+    let lengths = style
+        .size
+        .iter_mut()
+        .chain(&mut style.min_size)
+        .chain(&mut style.max_size)
+        .chain(&mut style.margin)
+        .chain(&mut style.padding)
+        .chain(&mut style.inset)
+        .chain(&mut style.gap)
+        .chain(std::iter::once(&mut style.flex_basis));
+    lengths.for_each(&mut each);
+}
+
+/// The most lines a balanced paragraph may have before it is laid out
+/// greedily, as the block solver's balance link is configured.
+const BALANCED_LINES: usize = 6;
+
+/// Whether a box declares `text-wrap: balance`, read from the document's
+/// typed declarations: the balance policy is linked only then.
+fn balances(node: &Node) -> bool {
+    matches!(
+        node.get(crate::property::Kind::TextWrap),
+        Some(crate::property::Property::TextWrap(TextWrap::Balance))
+    ) || node.children.iter().any(balances)
+}
+
+/// Adds one layout and its measurement work to the seeds' host counter.
+#[cfg(all(test, debug_assertions))]
+fn count_host_work(seeds: &Seeds, measurements: Option<&Measurements>) {
+    if let Some(work) = &seeds.host_work {
+        let [posts, reads] = measurements.map_or([0; 2], Measurements::work);
+        let [layouts, p, r] = work.get();
+        work.set([layouts + 1, p + posts, r + reads]);
+    }
+}
+
 /// What the document says about each authored box beyond its fragments.
 struct Info {
     /// A non-atomic inline box, compared by its pieces.
@@ -164,23 +235,50 @@ fn lay_out(
     seeds: &Seeds,
     pixels: [u16; 2],
     bars: &[[bool; 2]],
+    measurements: Option<&Measurements>,
 ) -> Result<Result<(Vec<Emitted>, Info), Reading>, String> {
-    let (tree, root, inline, keys) = build(document, pixels, bars)?;
+    let (mut tree, root, inline, keys) = build(document, pixels, bars)?;
+    if seeds.percent_calc {
+        for &key in &keys {
+            let mut style = tree.style(key).clone();
+            percent_as_calc(&mut style, &mut tree.calc);
+            tree.set_style(key, style);
+        }
+    }
     let metrics = seeds.metrics.unwrap_or(face_metrics);
     let panicking = seeds.panicking_solver;
     let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
     exact_layout_flex::register_flex(&mut registry);
     exact_layout_grid::register_grid(&mut registry);
     registry.register_measured_leaves();
+    let (flex, grid) = (registry.flex, registry.grid);
+    let measurements = measurements.cloned();
+    let balance = balances(document).then_some(exact_text::lines::BalancePolicy {
+        select: exact_text_balance::select,
+        max_lines: BALANCED_LINES,
+    });
     let registry = registry.with_configured_factory(move |question| {
-        (question.solver == Solver::Block).then(|| {
-            if panicking {
-                return Ok(Box::new(Panicking) as Box<dyn SolverFrame>);
+        let measured = measurements
+            .as_ref()
+            .filter(|_| matches!(question.kind, QuestionKind::Measure(_)));
+        let frame: Result<Box<dyn SolverFrame>, LayoutRefusal> = match question.solver {
+            Solver::Block if panicking => Ok(Box::new(Panicking)),
+            Solver::Block => Ok(Box::new(
+                exact_layout_block::BlockFrame::new(&question.kind)
+                    .with_font_services(Box::new(Ahem { metrics }))
+                    .with_inline_policies(None, balance),
+            )),
+            Solver::Flex if measured.is_some() => flex(question.node, &question.kind),
+            Solver::Grid if measured.is_some() => grid(question.node, &question.kind),
+            _ => return None,
+        };
+        Some(frame.map(|frame| {
+            if let Some(measured) = measured {
+                measured.observe(frame)
+            } else {
+                frame
             }
-            let frame = exact_layout_block::BlockFrame::new(&question.kind)
-                .with_font_services(Box::new(Ahem { metrics }));
-            Ok(Box::new(frame) as Box<dyn SolverFrame>)
-        })
+        }))
     });
     let mut job = LayoutJob::new(1, 1, tree, registry);
     let accepted = match solve(&mut job, root, seeds.slices.unwrap_or(SLICES))? {
@@ -199,6 +297,69 @@ fn lay_out(
         document,
     )?;
     Ok(Ok((emitted, Info { inline, text })))
+}
+
+#[cfg(all(test, debug_assertions))]
+#[test]
+fn scrollbar_measurement_observes_each_scroller_once_per_round() {
+    use crate::property::{Property as P, Size, Template, Track};
+    use std::time::Instant;
+
+    // Through the host loop the product reads with: each round lays the
+    // document out once, posts one reading per measured item and looks
+    // each published scroller up once.
+    for n in [8, 64] {
+        for display in [Display::Block, Display::Flex, Display::Grid] {
+            let scroller = Node {
+                children: vec![Node::default()
+                    .with(P::Width(Size::Px(83)))
+                    .with(P::Height(Size::Px(90)))],
+                ..Node::default()
+            }
+            .with(P::Height(Size::Px(94)))
+            .with(P::Overflow(Overflow::Auto));
+            let document = Node {
+                children: vec![scroller; n],
+                ..Node::default()
+            }
+            .with(P::Display(display))
+            .with(P::GridColumns(Template::Tracks(vec![Track::fixed(24)])))
+            .with(P::Width(Size::Px(24)));
+            let expected = read_seeded(
+                &document,
+                &Seeds {
+                    current: true,
+                    ..Seeds::default()
+                },
+            )
+            .unwrap();
+            for repeat in [false, true] {
+                let work = Rc::new(std::cell::Cell::new([0; 3]));
+                let seeds = Seeds {
+                    current: true,
+                    host_work: Some(work.clone()),
+                    repeat_round: repeat,
+                    ..Seeds::default()
+                };
+                let start = Instant::now();
+                assert_eq!(read_seeded(&document, &seeds).unwrap(), expected);
+                let [layouts, posts, reads] = work.get();
+                // Only a grid item's measurement is observed here: these flex
+                // items are measured by the block solver and post nothing.
+                let rounds = if display == Display::Grid { 2 } else { 3 };
+                println!(
+                    "{display:?} {n} scrollers, seed {repeat}: {layouts} layouts, {posts} posts, {reads} lookups, {:?}",
+                    start.elapsed()
+                );
+                let measured = if display == Display::Grid { n } else { 0 };
+                let within = layouts == rounds && posts == measured * rounds && reads == n * rounds;
+                assert_eq!(
+                    within, !repeat,
+                    "{display:?} {n}: {layouts} {posts} {reads}"
+                );
+            }
+        }
+    }
 }
 
 fn insert(
@@ -220,7 +381,7 @@ fn insert(
     style.scrollbar_gutter =
         crate::scroll_hosts::gutters(bars[index], style.writing.direction, pixels);
     let hidden = hidden || style.display == Display::None;
-    inline.push(!hidden && style.display == Display::Inline && node.element.pixels().is_none());
+    inline.push(!hidden && style.display == Display::Inline && !node.element.is_replaced());
     let key = tree.insert(Some(parent), style);
     if key.index as usize != inline.len() {
         return Err(format!(
@@ -231,10 +392,7 @@ fn insert(
     }
     tree.set_text_style(key, text_style);
     keys.push(key);
-    if let Some([width, height]) = node.element.pixels() {
-        let mut metrics =
-            LeafMetrics::fixed([width, height].map(|n| LayoutUnit::from_raw(i32::from(n) * 64)));
-        metrics.ratio = Some(f64::from(width) / f64::from(height));
+    if let Some(metrics) = node.element.leaf_metrics() {
         tree.set_measured_leaf(key, tree.epoch(key), Some(Rc::new(metrics)))
             .map_err(|_| {
                 format!(
@@ -396,25 +554,28 @@ fn collect(
         let mut content: Option<[i32; 4]> = None;
         for child in f.children.iter() {
             let c = job.arena().get(child.fragment);
-            let [cx, cy, cw, ch] = rect_of(c.overflow_for_parent(tree.style(c.node)));
-            let r = [
-                child.offset.x.raw() + cx,
-                child.offset.y.raw() + cy,
-                child.offset.x.raw() + cx + cw,
-                child.offset.y.raw() + cy + ch,
-            ];
-            content = Some(content.map_or(r, |u| {
-                [
-                    u[0].min(r[0]),
-                    u[1].min(r[1]),
-                    u[2].max(r[2]),
-                    u[3].max(r[3]),
-                ]
-            }));
             stack.push((
                 child.fragment,
                 [x + child.offset.x.raw(), y + child.offset.y.raw()],
             ));
+            let overflow = c.overflow_for_parent(tree.style(c.node));
+            if has_scrollable_area(overflow) {
+                let [cx, cy, cw, ch] = rect_of(overflow);
+                let r = [
+                    child.offset.x.raw() + cx,
+                    child.offset.y.raw() + cy,
+                    child.offset.x.raw() + cx + cw,
+                    child.offset.y.raw() + cy + ch,
+                ];
+                content = Some(content.map_or(r, |u| {
+                    [
+                        u[0].min(r[0]),
+                        u[1].min(r[1]),
+                        u[2].max(r[2]),
+                        u[3].max(r[3]),
+                    ]
+                }));
+            }
         }
         if let Some(lines) = f.lines {
             let bytes = job.arena().lines(lines);
@@ -511,10 +672,11 @@ fn axis_extent(
     }
 }
 
-/// The union of a fragment's line boxes: each line's inline start and used
-/// width, and its block offset and height, read from the block solver's line
-/// records. A record that does not parse to the end fails the instrument.
-fn line_extent(bytes: &[u8]) -> Result<Option<[i32; 4]>, String> {
+/// The union of a fragment's line boxes: each line's scrollable inline
+/// extent (its justified ranges and inline box edges included), and its block
+/// offset and height, read from the block solver's line records. A record
+/// that does not parse to the end fails the instrument.
+pub(crate) fn line_extent(bytes: &[u8]) -> Result<Option<[i32; 4]>, String> {
     struct Reader<'a>(&'a [u8]);
     impl Reader<'_> {
         fn take(&mut self, n: usize) -> Result<&[u8], String> {
@@ -536,7 +698,7 @@ fn line_extent(bytes: &[u8]) -> Result<Option<[i32; 4]>, String> {
     let mut union: Option<[i32; 4]> = None;
     while !reader.0.is_empty() {
         reader.take(32)?;
-        let [x, y, height, _baseline, used] = [
+        let [_x, y, height, _baseline, _used] = [
             reader.int()?,
             reader.int()?,
             reader.int()?,
@@ -546,9 +708,10 @@ fn line_extent(bytes: &[u8]) -> Result<Option<[i32; 4]>, String> {
         reader.take(1)?;
         let glyphs = reader.count()?;
         reader.take(glyphs.saturating_mul(48))?;
+        let [left, right] = [reader.int()?, reader.int()?];
         let atomics = reader.count()?;
         reader.take(atomics.saturating_mul(40))?;
-        let r = [x, y, x + used, y + height];
+        let r = [left, y, right, y + height];
         union = Some(union.map_or(r, |u| {
             [
                 u[0].min(r[0]),

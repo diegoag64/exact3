@@ -19,3 +19,6 @@ clearance	83	0	0	0	0	0
 float taller than its container	83	0	0	0	0	0
 right-to-left float	83	0	0	0	0	0
 independent formatting context	82	1	0	0	0	0
+# matched seeds (first and last of each run)
+8500	8834
+8836	8999

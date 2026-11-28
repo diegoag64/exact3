@@ -240,12 +240,15 @@ impl Positioned {
         })
     }
 
+    /// A replaced box answers its own automatic size from the offer, as in
+    /// block (CSS 2 §10.3.8): natural dimensions where it has them, the
+    /// inset-modified offer where only a ratio sizes it.
     pub fn needs_intrinsic(&self, style: &BoxStyle) -> bool {
         let inline = self.axes[usize::from(self.flip)];
         style.size[0] == LengthValue::Auto
+            && !style.leaf_sizing.is_replaced()
             && (inline.inset.contains(&None)
-                || !matches!(inline.align, AlignSelf::Normal | AlignSelf::Stretch)
-                || style.leaf_sizing.is_replaced())
+                || !matches!(inline.align, AlignSelf::Normal | AlignSelf::Stretch))
     }
 
     pub fn shrink(&mut self, sizes: MinMaxSizes) {

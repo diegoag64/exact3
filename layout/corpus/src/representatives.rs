@@ -180,7 +180,7 @@ pub fn verify(corpus: Corpus, clusters: &str) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{captures::data_path, ranges::LEGACY};
+    use crate::ranges::LEGACY;
 
     #[test]
     fn text_that_spells_host_attributes_is_only_text() {
@@ -195,22 +195,35 @@ mod tests {
 
     #[test]
     fn seeded_representative_refuses_stale_engine_frames() {
-        let file = std::fs::read_to_string(data_path("development-clusters.tsv")).unwrap();
-        assert_eq!(verify(LEGACY, &file), Ok(file.lines().count() - 2));
-        let row = file.lines().nth(2).unwrap();
-        let engine = row.rsplit('\t').next().unwrap();
-        let stale = engine.replacen('0', "1", 1);
-        let error = verify(LEGACY, &file.replacen(engine, &stale, 1)).unwrap_err();
-        let seed = row.split('\t').nth(2).unwrap();
-        assert!(
-            error.contains(&format!("cluster of seed {seed}: ")),
-            "{error}"
+        let document = Node {
+            children: vec![Node::default()],
+            ..Node::default()
+        };
+        let Reading::Frames(actual) = read_for(LEGACY, &document).unwrap() else {
+            panic!("expected two frames");
+        };
+        let mut wrong = actual.clone();
+        wrong[1].as_mut().unwrap().rect[2] -= 1;
+        let difference = compare(&wrong, &actual).unwrap();
+        let key = crate::shape::key(&document, difference);
+        let engine = render_frames(&actual).replace('\t', " ");
+        let chrome = render_frames(&wrong).replace('\t', " ");
+        let file = format!(
+            "1\t{key}\t0\t{difference}\tunattributed\t{}\t{chrome}\t{engine}\n",
+            document.html()
         );
+        assert_eq!(verify(LEGACY, &file), Ok(1));
+        let stale = engine.replacen('0', "1", 1);
+        let error = verify(
+            LEGACY,
+            &file.replace(&format!("\t{engine}\n"), &format!("\t{stale}\n")),
+        )
+        .unwrap_err();
+        assert!(error.contains("cluster of seed 0: "), "{error}");
         let bad = file.replacen("data-box=\"1\"", "data-box=\"9\"", 1);
         assert!(verify(LEGACY, &bad).unwrap_err().contains("expected box 1"));
         // A stored key the shape construction would not make now.
-        let key = row.split('\t').nth(1).unwrap();
-        let moved = file.replacen(key, &key.replacen('[', "[@", 1), 1);
+        let moved = file.replacen(&key, &key.replacen('[', "[@", 1), 1);
         let error = verify(LEGACY, &moved).unwrap_err();
         assert!(error.contains("the cluster key is now"), "{error}");
     }

@@ -22,8 +22,12 @@ pub struct Reduced {
 }
 
 impl Reduced {
-    fn measure(corpus: Corpus, document: Node, expected: Frames) -> Result<Option<Self>, String> {
-        let (actual, difference) = match read_for(corpus, &document)? {
+    fn measure(
+        document: Node,
+        expected: Frames,
+        read: &impl Fn(&Node) -> Result<Reading, String>,
+    ) -> Result<Option<Self>, String> {
+        let (actual, difference) = match read(&document)? {
             Reading::Frames(actual) => match compare(&expected, &actual) {
                 Some(difference) => (actual, difference),
                 None => return Ok(None),
@@ -228,10 +232,10 @@ fn collect_candidates(document: &Node, witness: Witness) -> Vec<Node> {
 }
 
 fn minimize(
-    corpus: Corpus,
     browser: &mut Browser,
     mut current: Reduced,
     captures: &mut usize,
+    read: &impl Fn(&Node) -> Result<Reading, String>,
 ) -> Result<Reduced, String> {
     let witness = current.witness();
     loop {
@@ -243,7 +247,7 @@ fn minimize(
             *captures += geometry.len();
             for (document, frames) in batch.iter().cloned().zip(geometry) {
                 let Ok(frames) = frames else { continue };
-                if let Some(reading) = Reduced::measure(corpus, document, frames)? {
+                if let Some(reading) = Reduced::measure(document, frames, read)? {
                     if reading.witness() == witness {
                         next = Some(reading);
                         break;
@@ -321,9 +325,10 @@ fn reduce_seed(
     captures: &mut usize,
 ) -> Result<Option<Reduced>, String> {
     let corpus = Corpus::for_seed(seed);
+    let read = |document: &Node| read_for(corpus, document);
     let mut document = generate(seed);
     number(&mut document, &mut 0);
-    let Some(initial) = Reduced::measure(corpus, document, stored.clone())? else {
+    let Some(initial) = Reduced::measure(document, stored.clone(), &read)? else {
         return Ok(None);
     };
     let fresh = browser.capture(&[&initial.document])?.pop().unwrap();
@@ -332,7 +337,7 @@ fn reduce_seed(
             "Development seed {seed} drifted before reduction: {diff}"
         ));
     }
-    minimize(corpus, browser, initial, captures).map(Some)
+    minimize(browser, initial, captures, &read).map(Some)
 }
 
 /// The reducer and the cluster key's construction.

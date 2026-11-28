@@ -10,7 +10,11 @@ use crate::{
     ranges::{Corpus, Set, CORPORA, PER_FAMILY},
 };
 use exact_layout::{Direction, Display, FlexDirection, FlexWrap};
-use std::{collections::BTreeMap, fmt::Write, fs};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+    fs,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -419,56 +423,101 @@ fn scored_by(
     }
 }
 
-/// The development documents that matched at the recorded base revision
-/// (`data/matched-before.tsv`, runs of seeds): each must still match.
-fn matched_before() -> Result<Vec<std::ops::RangeInclusive<u64>>, String> {
-    let path = data_path("matched-before.tsv");
-    let text = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    text.lines()
-        .filter(|line| !line.starts_with('#'))
-        .map(|line| match line.split_once('\t') {
-            Some((a, b)) => match (a.parse(), b.parse()) {
-                (Ok(a), Ok(b)) if a <= b => Ok(a..=b),
-                _ => Err(format!("invalid run {line:?}")),
-            },
-            None => Err(format!("invalid run {line:?}")),
-        })
-        .collect()
-}
+const OUTCOMES: &str = "# seed\tfamily\toutcome\tfirst difference or diagnostic\n";
+const MATCHED_SEEDS: &str = "# matched seeds (first and last of each run)\n";
 
-/// Every listed document of this corpus that no longer matches, by seed.
-fn regressions(
-    corpus: Corpus,
-    before: &[std::ops::RangeInclusive<u64>],
-    matched: &BTreeMap<u64, bool>,
-) -> Result<(), String> {
-    let lost: Vec<String> = before
-        .iter()
-        .flat_map(|run| run.clone())
-        .filter(|seed| corpus.seeds(Set::Development).contains(seed))
-        .filter(|seed| matched.get(seed) != Some(&true))
-        .map(|seed| seed.to_string())
-        .collect();
-    if lost.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "development documents that matched before and do not now: {}",
-            lost.join(", ")
-        ))
+fn matched_seeds(corpus: Corpus, set: Set, ledger: &str) -> Result<BTreeSet<u64>, String> {
+    let read_seed = |s: &str| {
+        s.parse::<u64>()
+            .ok()
+            .filter(|seed| corpus.seeds(set).contains(seed))
+            .ok_or_else(|| format!("{corpus} {}: invalid floor seed {s:?}", set.name()))
+    };
+    match set {
+        Set::Development => ledger
+            .split_once(OUTCOMES)
+            .ok_or_else(|| format!("{corpus}: missing development rows"))?
+            .1
+            .lines()
+            .filter_map(|row| {
+                let mut fields = row.split('\t');
+                let seed = fields.next()?;
+                (fields.nth(1) == Some("matched")).then(|| read_seed(seed))
+            })
+            .collect(),
+        Set::HeldOut => {
+            let mut seeds = BTreeSet::new();
+            let (_, rows) = ledger
+                .split_once(MATCHED_SEEDS)
+                .ok_or_else(|| format!("{corpus}: missing held-out seed floor"))?;
+            for row in rows.lines() {
+                let (first, last) = row
+                    .split_once('\t')
+                    .ok_or_else(|| format!("{corpus}: invalid held-out seed run {row:?}"))?;
+                let (first, last) = (read_seed(first)?, read_seed(last)?);
+                if last < first || seeds.last().is_some_and(|&previous| previous >= first) {
+                    return Err(format!("{corpus}: disordered held-out seed run {row:?}"));
+                }
+                seeds.extend(first..=last);
+            }
+            Ok(seeds)
+        }
     }
 }
 
+fn write_seed_runs(output: &mut String, seeds: &BTreeSet<u64>) {
+    output.push_str(MATCHED_SEEDS);
+    let mut next = seeds.iter().copied().peekable();
+    while let Some(first) = next.next() {
+        let mut last = first;
+        while let Some(seed) = next.next_if_eq(&(last + 1)) {
+            last = seed;
+        }
+        writeln!(output, "{first}\t{last}").unwrap();
+    }
+}
+
+fn check_floor(
+    set: Set,
+    recorded: &BTreeSet<u64>,
+    current: &BTreeSet<u64>,
+    refresh: bool,
+) -> Result<(), String> {
+    let groups = [
+        ("previous matches lost", Some(recorded.difference(current))),
+        (
+            "new matches require refresh",
+            (!refresh).then(|| current.difference(recorded)),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (label, seeds) in groups {
+        let seeds: Vec<_> = seeds.into_iter().flatten().map(u64::to_string).collect();
+        if !seeds.is_empty() {
+            failures.push(format!("{} {label}: {}", set.name(), seeds.join(", ")));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+struct Replay {
+    ledger: String,
+    matched: BTreeSet<u64>,
+}
+
 /// Both ledgers as they read now. An instrument failure is an error.
-fn run(corpus: Corpus) -> Result<[String; 2], String> {
-    let before = matched_before()?;
-    let mut matched = BTreeMap::new();
+fn run(corpus: Corpus) -> Result<[Replay; 2], String> {
     let stored = load_both(corpus)?;
     let recoverable = recoverable(corpus, &stored);
     let mut ledgers = Vec::new();
     for (set, captures) in [Set::Development, Set::HeldOut].into_iter().zip(stored) {
         let mut summary = Summary::default();
-        let mut rows = String::from("# seed\tfamily\toutcome\tfirst difference or diagnostic\n");
+        let mut rows = OUTCOMES.to_owned();
+        let mut matched = BTreeSet::new();
         for (seed, expected) in captures {
             let document = generate(seed);
             let family = Family::for_seed(seed);
@@ -486,20 +535,24 @@ fn run(corpus: Corpus) -> Result<[String; 2], String> {
                 .map_err(|error| format!("seed {seed}: {error}"))?;
             if set == Set::Development {
                 writeln!(rows, "{seed}\t{family}\t{}", outcome.row()).unwrap();
-                matched.insert(seed, outcome == Outcome::Matched);
+            }
+            if outcome == Outcome::Matched {
+                matched.insert(seed);
             }
             summary.add(seed, family, &outcome, &document);
-        }
-        if set == Set::Development {
-            regressions(corpus, &before, &matched)?;
         }
         let mut output = summary.render(corpus, set);
         println!("{}\n{output}", set.name());
         summary.assert_admission(corpus, set)?;
         if set == Set::Development {
             output.push_str(&rows);
+        } else {
+            write_seed_runs(&mut output, &matched);
         }
-        ledgers.push(output);
+        ledgers.push(Replay {
+            ledger: output,
+            matched,
+        });
     }
     Ok([ledgers.remove(0), ledgers.remove(0)])
 }
@@ -544,7 +597,12 @@ fn verify_corpus(corpus: Corpus) -> Result<(), String> {
     for (set, live) in [Set::Development, Set::HeldOut].into_iter().zip(live) {
         let stored = fs::read_to_string(data_path(&corpus.file(path(set))))
             .map_err(|error| format!("read ledger: {error}"))?;
-        if let Some(difference) = ledger_difference(&stored, &live) {
+        if let Err(error) = matched_seeds(corpus, set, &stored)
+            .and_then(|before| check_floor(set, &before, &live.matched, false))
+        {
+            failures.push(error);
+        }
+        if let Some(difference) = ledger_difference(&stored, &live.ledger) {
             failures.push(format!("{} ledger changed\n{difference}", set.name()));
         } else if set == Set::Development {
             let clusters = fs::read_to_string(data_path(&corpus.file("development-clusters.tsv")))
@@ -563,13 +621,35 @@ fn verify_corpus(corpus: Corpus) -> Result<(), String> {
     }
 }
 
-pub fn refresh(corpus: Corpus) -> Result<(), String> {
-    let [development, held_out] = run(corpus)?;
-    atomic_write(
-        &data_path(&corpus.file(path(Set::Development))),
-        &development,
-    )?;
-    atomic_write(&data_path(&corpus.file(path(Set::HeldOut))), &held_out)
+/// Replaces the ledgers after an intended change. The data directory is
+/// locked from reading each stored ledger on disk, through the floor check
+/// of both sets, to the last write, so a second refresh validates the files
+/// the first wrote.
+pub fn refresh(corpora: &[Corpus]) -> Result<(), String> {
+    let mut runs = Vec::new();
+    for &corpus in corpora {
+        runs.push((corpus, run(corpus)?));
+    }
+    let directory = data_path("");
+    let lock = fs::File::open(&directory)
+        .map_err(|error| format!("open {}: {error}", directory.display()))?;
+    lock.lock()
+        .map_err(|error| format!("lock {}: {error}", directory.display()))?;
+    let mut updates = Vec::new();
+    for (corpus, lives) in runs {
+        for (set, live) in Set::BOTH.into_iter().zip(lives) {
+            let path = data_path(&corpus.file(path(set)));
+            let stored = fs::read_to_string(&path)
+                .map_err(|error| format!("read {}: {error}", path.display()))?;
+            let before = matched_seeds(corpus, set, &stored)?;
+            check_floor(set, &before, &live.matched, true)?;
+            updates.push((path, live.ledger));
+        }
+    }
+    for (path, contents) in updates {
+        atomic_write(&path, &contents)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -581,22 +661,62 @@ mod tests {
         verify().unwrap();
     }
 
-    /// The seed: a listed document read as differing is refused by seed,
-    /// even where the family's total is unchanged.
     #[test]
-    fn seeded_lost_document_is_refused_by_seed() {
-        let corpus = crate::ranges::selected("margins").unwrap();
-        let before = matched_before().unwrap();
-        assert!(before.iter().any(|run| run.contains(&10094)));
-        let mut matched: BTreeMap<u64, bool> = corpus
-            .seeds(Set::Development)
-            .map(|seed| (seed, true))
-            .collect();
-        assert_eq!(regressions(corpus, &before, &matched), Ok(()));
-        matched.insert(10094, false);
-        matched.insert(10007, true);
-        let refusal = regressions(corpus, &before, &matched).unwrap_err();
-        assert!(refusal.ends_with(": 10094"), "{refusal}");
+    fn seeded_match_swap_is_refused_by_seed_in_both_sets() {
+        let corpus = crate::ranges::LEGACY;
+        let captures = load_both(corpus).unwrap();
+        for (set, cases) in Set::BOTH.into_iter().zip(captures) {
+            let mut first_family = cases
+                .into_iter()
+                .filter(|(seed, _)| Family::for_seed(*seed) == Family::Block);
+            let (lost, first) = first_family.next().unwrap();
+            let (gained, second) = first_family.next().unwrap();
+            let score = |seed, expected, shifted| {
+                let document = generate(seed);
+                let digest = document_digest(corpus, &document);
+                let Reading::Frames(mut frames) = read_for(corpus, &document).unwrap() else {
+                    panic!("seed {seed} produced no geometry");
+                };
+                if shifted {
+                    frames.iter_mut().flatten().next().unwrap().rect[0] += 1;
+                }
+                scored(corpus, &digest, expected, Reading::Frames(frames)).unwrap()
+            };
+            let matched = |first_shifted, second_shifted| {
+                [
+                    (lost, &first, first_shifted),
+                    (gained, &second, second_shifted),
+                ]
+                .into_iter()
+                .filter_map(|(seed, expected, shifted)| {
+                    let outcome = score(seed, expected, shifted);
+                    if shifted {
+                        assert!(
+                            matches!(outcome, Outcome::Differs(..)),
+                            "{seed}: {outcome:?}"
+                        );
+                    } else {
+                        assert_eq!(outcome, Outcome::Matched, "{seed}");
+                    }
+                    (outcome == Outcome::Matched).then_some(seed)
+                })
+                .collect()
+            };
+            let before = matched(false, true);
+            let after = matched(true, false);
+            let error = check_floor(set, &before, &after, false).unwrap_err();
+            assert_eq!(
+                error,
+                format!(
+                    "{} previous matches lost: {lost}\n{} new matches require refresh: {gained}",
+                    set.name(),
+                    set.name()
+                )
+            );
+            let error = check_floor(set, &before, &after, true).unwrap_err();
+            assert!(error.ends_with(&format!(": {lost}")), "{error}");
+            println!("{error}");
+        }
     }
 
     #[test]

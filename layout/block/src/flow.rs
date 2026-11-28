@@ -120,7 +120,16 @@ impl Child {
             _ => start,
         };
         if rtl {
-            self.r - start - width
+            // A box narrower than its padding, borders and gutters keeps its
+            // inline-end content edge where those edges put it, left of the
+            // clamped content box (CSS 2 §10.3.3 measures from that edge).
+            let end = match f.metrics.size[0] {
+                Some(w) if w < f.metrics.edges[0] && self.r == self.l => {
+                    self.l + w - f.metrics.edges[0]
+                }
+                _ => self.r,
+            };
+            end - start - width
         } else {
             self.l + start
         }
@@ -154,7 +163,7 @@ impl Child {
         if !self.bfc && self.assumed.is_none() {
             lead = frag.bfc_block_offset.unwrap_or(lead)
         }
-        let offset = if self.bfc {
+        let mut offset = if self.bfc {
             self.y
         } else if self.adjoins {
             self.base
@@ -163,6 +172,11 @@ impl Child {
         } else {
             (self.base + lead).max(self.clearance.unwrap_or(U::MIN))
         };
+        if !self.bfc {
+            if let (Some(floor), Some(at)) = (f.space.clearance_floor, f.space.bfc_offset) {
+                offset = offset.max(floor - at.y);
+            }
+        }
         if !self.bfc && !f.rects.is_empty() {
             let produced = (origin.y + offset, frag.exclusions_out, frag.self_collapsing);
             if self.assumed != Some(produced) {
@@ -409,6 +423,11 @@ impl Child {
                 };
                 if !self.bfc {
                     self.space.exclusions = f.exclusion_id(ctx);
+                    self.space.clearance_floor = if let Some(clearance) = self.clearance {
+                        Some((origin.y + clearance).max(f.space.clearance_floor.unwrap_or(U::MIN)))
+                    } else {
+                        f.space.clearance_floor
+                    };
                     self.space.margin_strut = if self.clearance.is_some() {
                         margin(MarginStrut::default(), self.m.top)
                     } else {

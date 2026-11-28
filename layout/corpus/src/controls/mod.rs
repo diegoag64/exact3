@@ -8,18 +8,51 @@
 //! text after an element are not principal boxes: the browser measures only
 //! the boxes marked `data-box`, and the engine's frames are read for the same
 //! boxes.
+#[cfg(test)]
+mod bidi_pieces;
+#[cfg(test)]
+mod bidi_wrap;
+#[cfg(test)]
+mod clearance_nested;
 mod client;
+#[cfg(test)]
+mod cyclic_leaf;
+#[cfg(test)]
+mod cyclic_minimum;
+#[cfg(test)]
+mod cyclic_preferred;
+mod effect_controls;
+#[path = "../../../parity/tests/suite/effects.rs"]
+mod effects;
+#[cfg(test)]
+mod equivalent;
+#[cfg(test)]
+mod equivalent_tests;
+#[cfg(test)]
+mod every_solver;
 mod families;
+mod flex_baseline;
+#[cfg(test)]
+mod flex_column_ratio;
 #[cfg(test)]
 mod floats;
+mod grid_span_limits;
 #[cfg(test)]
 mod grid_stretch;
 #[cfg(test)]
 mod inline;
 #[cfg(test)]
+mod justify_spaces;
+#[cfg(test)]
 mod leading;
 #[cfg(test)]
 mod margins;
+mod overflow_projection;
+#[cfg(test)]
+mod positioned_ratio;
+mod ratio_controls;
+#[cfg(test)]
+mod ratio_minimum;
 mod read;
 #[cfg(test)]
 mod repairs;
@@ -28,11 +61,19 @@ mod replaced;
 #[cfg(test)]
 mod scroll_flex;
 #[cfg(test)]
+mod scroll_measure;
+#[cfg(test)]
+mod svg_default;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod trailing_space;
 #[cfg(test)]
+mod translate_overflow;
+#[cfg(test)]
 mod vertical_align;
+#[cfg(test)]
+mod viewport_direction;
 #[cfg(test)]
 mod wrapping;
 
@@ -47,6 +88,8 @@ pub enum Extra {
     /// `line-height` in sixty-fourths of a pixel.
     LineHeightUnits(i32),
     Float(FloatSide),
+    Effect(effects::Effect),
+    AutoRatio(u16, u16),
 }
 
 impl Extra {
@@ -65,6 +108,15 @@ impl Extra {
                 }
                 .into(),
             ),
+            Self::Effect(effect) => match effect {
+                effects::Effect::Filter => ("filter", "blur(0px)".into()),
+                effects::Effect::BackdropFilter => ("backdrop-filter", "blur(1px)".into()),
+                effects::Effect::Rotate => ("rotate", "0deg".into()),
+                effects::Effect::Scale => ("scale", "1".into()),
+                effects::Effect::Transform => ("transform", "translateX(0px)".into()),
+                effects::Effect::Translate([x, y]) => ("translate", format!("{x}px {y}px")),
+            },
+            Self::AutoRatio(w, h) => ("aspect-ratio", format!("auto {w} / {h}")),
         }
     }
 
@@ -73,6 +125,22 @@ impl Extra {
             Self::UnicodeBidiPlaintext => text.unicode_bidi = UnicodeBidi::Plaintext,
             Self::LineHeightUnits(units) => text.line_height = Some(LayoutUnit::from_raw(units)),
             Self::Float(side) => style.float = side,
+            Self::Effect(_) => {
+                let (name, value) = self.css();
+                let mut slots = [None; 6];
+                effects::Effect::parse(&mut slots, name, &value).unwrap();
+                slots
+                    .into_iter()
+                    .flatten()
+                    .next()
+                    .unwrap()
+                    .lower(style)
+                    .unwrap();
+            }
+            Self::AutoRatio(w, h) => {
+                style.aspect_ratio = Some(exact_layout::AspectRatio::new(w.into(), h.into()));
+                style.aspect_ratio_content_box = true;
+            }
         }
     }
 }

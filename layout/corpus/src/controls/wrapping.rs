@@ -23,7 +23,7 @@ fn paragraph(text: &str, font: u16, width: u16) -> Node {
     .with(P::Width(Size::Units(width)))
 }
 
-fn pre_wrap() -> Vec<(String, Node)> {
+pub(super) fn pre_wrap() -> Vec<(String, Node)> {
     let mut cases = Vec::new();
     for align in [TextAlign::Start, TextAlign::End, TextAlign::Center] {
         for (font, text) in [(7, "    "), (23, "xx   "), (91, "x   \nx    ")] {
@@ -44,7 +44,7 @@ fn pre_wrap() -> Vec<(String, Node)> {
     cases
 }
 
-fn justify() -> Vec<(String, Node)> {
+pub(super) fn justify() -> Vec<(String, Node)> {
     let mut cases = Vec::new();
     for (mode, text) in [
         (WhiteSpace::Normal, "xxxx xxxxx xxxx xxxx"),
@@ -69,7 +69,7 @@ fn justify() -> Vec<(String, Node)> {
     cases
 }
 
-fn long_words() -> Vec<(String, Node)> {
+pub(super) fn long_words() -> Vec<(String, Node)> {
     let mut cases = Vec::new();
     for mode in [
         WhiteSpace::Normal,
@@ -109,7 +109,7 @@ fn long_words() -> Vec<(String, Node)> {
     cases
 }
 
-fn last_space() -> Vec<(String, Node)> {
+pub(super) fn last_space() -> Vec<(String, Node)> {
     let mut cases = Vec::new();
     for (direction, font) in [(Direction::Ltr, 70), (Direction::Rtl, 67)] {
         for leading in [0, 1, 3] {

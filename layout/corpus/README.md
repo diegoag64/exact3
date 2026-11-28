@@ -18,8 +18,15 @@ table in `src/ranges.rs` selects the sets. The original six families use
 uses the first and second halves of its own 1,000-seed range. Both sets
 use the same generators. Use the development set for repairs. The
 held-out set stores a digest of the browser's measured frames per seed.
-Those digests support equality checks without publishing geometry. Its ledger is counts by family and stratum, and the
+Those digests support equality checks without publishing geometry. Its ledger records counts by family and stratum and the seeds that match. The
 CLI refuses to print, reduce or compare a held-out case.
+
+The held-out set is a regression floor, not a count-only evaluation: its
+ledger stores the runs of matching seeds, so the seeds that differ follow
+from the public family ranges (the floats half's one difference is seed
+8835). What it withholds is the browser's geometry of those documents. A
+count-only evaluation would need a third set whose matching seeds are not
+stored, only their count; this corpus has none.
 
 In each added family no held-out document is a development document, and
 a held-out digest is keyed by its document's digest, so equal frames in two
@@ -102,6 +109,8 @@ a flex scroll container's reversed main or cross axis turns its axis
 around (controls for each direction, flex direction and wrap). The
 fragment's overflow is united with its border box, so an end within the
 end border is read from the children's contributions and the line boxes.
+A zero-area child rectangle supplies no extent. A child with visible
+descendant overflow can still supply a nonempty contribution.
 
 The comparison reports the first difference in box order across presence,
 border boxes and inline pieces, then lines, then scrollports, then the
@@ -110,10 +119,11 @@ inline boxes it passed. The held-out comparison is digest equality over exactly 
 development comparison reads (`captures::compared`: an inline box's
 scrollport, lines and ordered pieces; every other box's border box,
 extents, scrollport and lines). Every development document is also scored
-that way during the replay, and the two verdicts must agree. The replay also
-fails, by seed, for any development document listed in
-`data/matched-before.tsv` (those matched at the base revision) that no
-longer matches.
+that way during the replay, and the two verdicts must agree. The replay
+names each seed that ceased to match and each new match that requires a
+ledger refresh. The refresh holds a lock on the data directory from reading
+the stored ledgers on disk to its last write, and refuses to write if a match
+is lost in either set.
 
 The text of a box is read from its glyphs, with two additions where the
 browser draws text that has no glyph: a line the solver ends at a preserved
@@ -132,6 +142,23 @@ checkout and `EXACT_CORPUS_CHROME` to the executable when the harness
 cannot find them. It checks for `wpt` under the system temporary directory
 and for the browser on PATH or in the Playwright browser cache.
 
+## Equivalent inputs
+
+`src/controls/equivalent.rs` rewrites every development document and the
+control families into forms the specifications treat as the same and
+requires the engine's geometry to stay the same: each percentage as
+`calc()` of itself, a box's own text in an undecorated span, the whole
+document mirrored (directions and physical sides swapped; block-level boxes
+compared mirrored about the root), and `box-sizing` swapped with each pixel
+size moved by its padding and border. A rule that does not apply to a
+document leaves it out, and each rule has a floor of documents compared.
+Mirroring leaves out a column flex container's baseline alignment (its
+line-left is physical left), fixed boxes and absolute boxes the viewport
+contains; it compares text lines only for collapsible, start-aligned text,
+whose edges carry no preserved space. Every length reaches the engine in
+pixels, so no rule rewrites units. The pinned browser lays out `calc(p%)`
+as `p%` in every control with a percentage (`browser_` test).
+
 ## Writers
 
 Both writers start from the browser's user-agent values: a `div` is a
@@ -148,6 +175,11 @@ float and clear sides itself, not through the writers' table (a seed swaps
 a side).
 
 ## Captures
+
+In the scroll replay, a bar acquired during a grid or flex item's own
+measurement freezes the other axis while the accepted fragment still has the
+measured size and scroll geometry. If the accepted geometry diverges, it can
+request another bar. Forced bars are present before the first question.
 
 Every stored capture row is bound to a digest of the serialised document
 and the browser script that holds the page fixture and the measuring code.
@@ -333,8 +365,5 @@ bidirectional text. By family:
 - A line's text is otherwise read from glyphs: a preserved tab that starts
   a box's text has no glyph, so the engine's rectangle begins at the next
   glyph where the browser's includes the tab.
-- The inline-repairs controls name the cases still awaited: a justified
-  line whose spare width does not divide by its gaps ends one sixty-fourth
-  past the available width at the browser.
 - The two capture files are written one after the other; a pair a crash
   leaves mixed is refused by its generation identity, not prevented.

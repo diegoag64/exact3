@@ -704,9 +704,12 @@ mod tests {
                 .map(|family| (family, 500))
                 .collect();
             assert_eq!(families, declared);
+            // `text-wrap` is written only by the controls: drawing it would
+            // change every stored document of both sets.
             let unused: Vec<_> = Property::samples()
                 .iter()
                 .map(Property::kind)
+                .filter(|kind| *kind != crate::property::Kind::TextWrap)
                 .filter(|kind| !kinds.contains(kind))
                 .collect();
             assert!(

@@ -7,7 +7,7 @@ use exact_layout::{Direction, WhiteSpace};
 
 const FAMILY: &str = "trailing-inline-space";
 
-fn controls() -> Vec<(String, Node)> {
+pub(super) fn controls() -> Vec<(String, Node)> {
     let mut cases = Vec::new();
     for direction in [Direction::Ltr, Direction::Rtl] {
         for (mode, spaces) in [

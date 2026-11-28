@@ -183,9 +183,8 @@ impl BoxGeometry {
             basis[axis] = size.map(|v| v.max(min).min(max));
         }
         let ratio = AspectRatio::preferred(style.aspect_ratio)?;
-        // The ratio sizes the box that `box-sizing` names; a content-box
-        // length includes a posted gutter, which the track space excludes.
-        let ratio_edges = if style.box_sizing == BoxSizing::BorderBox {
+        // The track space excludes a posted gutter.
+        let ratio_edges = if style.ratio_box_sizing() == BoxSizing::BorderBox {
             edges
         } else {
             [0, 1].map(|axis| style.gutter_extent(axis))
@@ -383,7 +382,7 @@ impl ItemGeometry {
                 if normal_inline && align[axis] == AlignSelf::Normal {
                     if let Some(ratio) = AspectRatio::preferred(style.aspect_ratio)? {
                         let edges = box_edges(style, inline_basis, calc)?;
-                        let e = if style.box_sizing == BoxSizing::ContentBox {
+                        let e = if style.ratio_box_sizing() == BoxSizing::ContentBox {
                             edges
                         } else {
                             [LayoutUnit::ZERO; 2]
@@ -410,7 +409,7 @@ impl ItemGeometry {
         if let (None, Some((block, _)), true) = (fixed[0], fixed[1], ratio_block_stretch(1)) {
             if let Some(ratio) = AspectRatio::preferred(style.aspect_ratio)? {
                 let edges = box_edges(style, basis[0], calc)?;
-                let e = if style.box_sizing == BoxSizing::ContentBox {
+                let e = if style.ratio_box_sizing() == BoxSizing::ContentBox {
                     edges
                 } else {
                     [LayoutUnit::ZERO; 2]

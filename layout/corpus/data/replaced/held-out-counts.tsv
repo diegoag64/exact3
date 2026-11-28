@@ -21,3 +21,5 @@ authored preferred ratio	62	0	0	0	0	0
 minimum and maximum sizes	62	0	0	0	0	0
 flex item under space pressure	62	0	0	0	0	0
 grid item under space pressure	62	0	0	0	0	0
+# matched seeds (first and last of each run)
+12500	12999

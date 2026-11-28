@@ -8,7 +8,7 @@ use exact_layout::Overflow;
 const FAMILY: &str = "minimum-height-end-margin";
 const SCROLL: &str = "scroll-collapsed-block-margins";
 
-fn controls() -> Vec<(String, Node)> {
+pub(super) fn controls() -> Vec<(String, Node)> {
     let mut cases = Vec::new();
     for height in [0u16, 31 * 64 + 1, 173 * 64 + 33] {
         let mut minimums = vec![
@@ -73,7 +73,7 @@ fn seeded_minimum_height_end_margin_is_refused() {
     }));
 }
 
-fn scroll_controls() -> Vec<(String, Node)> {
+pub(super) fn scroll_controls() -> Vec<(String, Node)> {
     let mut cases = Vec::new();
     for margins in [
         vec![(103, 53)],

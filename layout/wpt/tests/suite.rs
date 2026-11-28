@@ -1,5 +1,5 @@
 use crate::{
-    document, evaluate, input,
+    document, evaluate, floor, input,
     input::Files,
     replay::{browser, replay},
     Font, Outcome,
@@ -11,11 +11,14 @@ use std::{
     path::Path,
 };
 
-const LEDGER: &str = include_str!("../ledger.tsv");
+fn ledger_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ledger.tsv")
+}
 const BROWSER: &str = include_str!("../browser.tsv");
 const BROWSER_HEADER: &str = "file\tbrowser\tharness-tests\tcalls\n";
 const HEADER: &str =
     "directory\tselected\tmatched\tdiffers\tunsupported\trefused\ttrapped\tmatched-sha256\n";
+const MATCHED_FILES: &str = "# matched files\n";
 
 #[derive(Default)]
 struct Directory {
@@ -106,6 +109,13 @@ fn seeded_non_css_unicode_path_is_not_selected() {
 #[test]
 #[ignore = "requires the pinned checkout in EXACT_WPT_DIR"]
 fn held_out_geometry_ledger() {
+    let refresh = std::env::var("EXACT_WPT_REFRESH").as_deref() == Ok("1");
+    if refresh {
+        assert!(
+            browser().is_some(),
+            "set EXACT_WPT_BROWSER to refresh the ledger"
+        );
+    }
     let files = input::load().unwrap_or_else(|reason| panic!("{reason}"));
     let font = Font::read(files.get("fonts/Ahem.ttf").map(Vec::as_slice)).expect("pinned Ahem");
     let helpers = document::helpers(&files);
@@ -125,6 +135,7 @@ fn held_out_geometry_ledger() {
     let mut selected = 0;
     let mut elements = 0;
     let mut expectations = 0;
+    let mut matched_paths = Vec::new();
     for (path, bytes) in &files {
         let Some((directory, name)) = css_path(Path::new(path)) else {
             continue;
@@ -174,6 +185,7 @@ fn held_out_geometry_ledger() {
         elements += run.reading.elements;
         expectations += run.reading.expectations;
         if let Outcome::Matched = run.outcome {
+            matched_paths.push(path);
             directory.matched_names.update(path.as_bytes());
             directory.matched_names.update([0]);
         }
@@ -233,5 +245,61 @@ fn held_out_geometry_ledger() {
     for (reason, count) in reasons {
         println!("unsupported\t{count}\t{reason}");
     }
-    assert_eq!(ledger, LEDGER, "held-out ledger changed; inspect the census and the first differences with EXACT_WPT_DETAILS=1 before updating layout/wpt/ledger.tsv");
+    let live = floor::live(&ledger_path());
+    ledger.push_str(MATCHED_FILES);
+    for path in &matched_paths {
+        writeln!(ledger, "{path}").unwrap();
+    }
+    let recorded = |text: &str| -> Vec<String> {
+        let (_, recorded) = text
+            .split_once(MATCHED_FILES)
+            .expect("web-platform-tests ledger needs a match floor");
+        recorded.lines().map(str::to_owned).collect()
+    };
+    if refresh {
+        let current: Vec<&str> = matched_paths.iter().map(|p| p.as_ref()).collect();
+        if let Err(lost) = floor::refresh(&ledger_path(), recorded, &current, &ledger) {
+            panic!("{}", lost.join("\n"));
+        }
+        return;
+    }
+    let before = recorded(&live);
+    let changes = floor::changes(
+        before.iter().map(String::as_str),
+        matched_paths.iter().map(|p| p.as_ref()),
+        false,
+    );
+    assert!(changes.is_empty(), "{}", changes.join("\n"));
+    assert_eq!(ledger, live, "held-out ledger changed; inspect the census and the first differences with EXACT_WPT_DETAILS=1 before updating layout/wpt/ledger.tsv");
+}
+
+#[test]
+fn seeded_match_swap_is_refused_by_file_name() {
+    use crate::seeds::{fixture, CHECK, HARNESS};
+    let paths = ["css/CSS2/first.html", "css/CSS2/second.html"];
+    let matching = |widths| {
+        paths
+            .into_iter()
+            .zip(widths)
+            .filter_map(|(path, width)| {
+                let body = format!(
+                    r#"<div id="t" style="width:{width}px" data-expected-width="20"></div>"#
+                );
+                let run = fixture(&body, CHECK, HARNESS);
+                assert!(run.outcome.state() <= 1, "{path}: {:?}", run.outcome);
+                matches!(run.outcome, Outcome::Matched).then_some(path)
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = matching([20, 30]);
+    let after = matching([30, 20]);
+    assert_eq!(before, [paths[0]]);
+    assert_eq!(after, [paths[1]]);
+    assert_eq!(
+        floor::changes(before, after, false),
+        [
+            "previous match lost: css/CSS2/first.html",
+            "new match requires refresh: css/CSS2/second.html",
+        ]
+    );
 }

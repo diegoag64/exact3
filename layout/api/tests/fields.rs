@@ -50,6 +50,7 @@ fn all_constraint_fields_survive_interning() {
         new_formatting_context: true => false,
         margin_strut: MarginStrut{negative: u(-1), positive: u(2)} => MarginStrut{negative: u(-2), positive: u(2)},
         bfc_offset: Some(point(-4)) => Some(point(-5)),
+        clearance_floor: Some(u(6)) => Some(u(7)),
         exclusions: Some(ExclusionSpaceId(1)) => Some(ExclusionSpaceId(2)),
         fragmentainer: Some(Fragmentainer{available_block: u(7), break_rules: BreakRules(1)}) => Some(Fragmentainer{available_block: u(7), break_rules: BreakRules(2)}),
         incoming_break: Some(BreakTokenId(1)) => Some(BreakTokenId(2)),

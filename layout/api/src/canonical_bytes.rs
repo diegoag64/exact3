@@ -127,6 +127,7 @@ record!(ConstraintSpace {
     new_formatting_context,
     margin_strut,
     bfc_offset,
+    clearance_floor,
     exclusions,
     fragmentainer,
     incoming_break,

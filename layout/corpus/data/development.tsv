@@ -1,19 +1,19 @@
 # family	matched	differs	refused	trapped
-block	499	1	0	0
-flex	496	4	0	0
-grid	486	14	0	0
-positioned	493	7	0	0
-mixed	493	7	0	0
+block	500	0	0	0
+flex	500	0	0	0
+grid	500	0	0	0
+positioned	500	0	0	0
+mixed	500	0	0	0
 text	500	0	0	0
-all	2967	33	0	0
+all	3000	0	0	0
 # stratum	matched	differs	refused	trapped
 one visible box	60	0	0	0
-an authored zero width or height	1549	19	0	0
-an empty leaf box	2394	33	0	0
-text at line-height: normal	417	4	0	0
-a percentage that is not a binary fraction	1812	24	0	0
-right-to-left	1077	13	0	0
-a reversed flex axis	308	7	0	0
+an authored zero width or height	1568	0	0	0
+an empty leaf box	2427	0	0	0
+text at line-height: normal	421	0	0	0
+a percentage that is not a binary fraction	1836	0	0	0
+right-to-left	1090	0	0	0
+a reversed flex axis	315	0	0	0
 # seed	family	outcome	first difference or diagnostic
 0	block	matched
 1	flex	matched
@@ -239,7 +239,7 @@ a reversed flex axis	308	7	0	0
 221	text	matched
 222	block	matched
 223	flex	matched
-224	grid	differs	1 x 320 384
+224	grid	matched
 225	positioned	matched
 226	mixed	matched
 227	text	matched
@@ -251,7 +251,7 @@ a reversed flex axis	308	7	0	0
 233	text	matched
 234	block	matched
 235	flex	matched
-236	grid	differs	1 height 0 1248
+236	grid	matched
 237	positioned	matched
 238	mixed	matched
 239	text	matched
@@ -361,7 +361,7 @@ a reversed flex axis	308	7	0	0
 343	flex	matched
 344	grid	matched
 345	positioned	matched
-346	mixed	differs	3 x 1856 3406
+346	mixed	matched
 347	text	matched
 348	block	matched
 349	flex	matched
@@ -529,7 +529,7 @@ a reversed flex axis	308	7	0	0
 511	flex	matched
 512	grid	matched
 513	positioned	matched
-514	mixed	differs	2 x 5451 8576
+514	mixed	matched
 515	text	matched
 516	block	matched
 517	flex	matched
@@ -553,7 +553,7 @@ a reversed flex axis	308	7	0	0
 535	flex	matched
 536	grid	matched
 537	positioned	matched
-538	mixed	differs	2 x 1152 3520
+538	mixed	matched
 539	text	matched
 540	block	matched
 541	flex	matched
@@ -570,7 +570,7 @@ a reversed flex axis	308	7	0	0
 552	block	matched
 553	flex	matched
 554	grid	matched
-555	positioned	differs	1 scroll-height 0 2
+555	positioned	matched
 556	mixed	matched
 557	text	matched
 558	block	matched
@@ -785,7 +785,7 @@ a reversed flex axis	308	7	0	0
 767	text	matched
 768	block	matched
 769	flex	matched
-770	grid	differs	2 y 2623 2740
+770	grid	matched
 771	positioned	matched
 772	mixed	matched
 773	text	matched
@@ -951,7 +951,7 @@ a reversed flex axis	308	7	0	0
 933	positioned	matched
 934	mixed	matched
 935	text	matched
-936	block	differs	0 scroll-width 70 72
+936	block	matched
 937	flex	matched
 938	grid	matched
 939	positioned	matched
@@ -1037,13 +1037,13 @@ a reversed flex axis	308	7	0	0
 1019	text	matched
 1020	block	matched
 1021	flex	matched
-1022	grid	differs	4 height 215 523
+1022	grid	matched
 1023	positioned	matched
 1024	mixed	matched
 1025	text	matched
 1026	block	matched
 1027	flex	matched
-1028	grid	differs	4 y 2037 2036
+1028	grid	matched
 1029	positioned	matched
 1030	mixed	matched
 1031	text	matched
@@ -1170,7 +1170,7 @@ a reversed flex axis	308	7	0	0
 1152	block	matched
 1153	flex	matched
 1154	grid	matched
-1155	positioned	differs	1 scroll-width 0 3
+1155	positioned	matched
 1156	mixed	matched
 1157	text	matched
 1158	block	matched
@@ -1194,7 +1194,7 @@ a reversed flex axis	308	7	0	0
 1176	block	matched
 1177	flex	matched
 1178	grid	matched
-1179	positioned	differs	1 scroll-width 46 48
+1179	positioned	matched
 1180	mixed	matched
 1181	text	matched
 1182	block	matched
@@ -1331,7 +1331,7 @@ a reversed flex axis	308	7	0	0
 1313	text	matched
 1314	block	matched
 1315	flex	matched
-1316	grid	differs	1 x 1408 864
+1316	grid	matched
 1317	positioned	matched
 1318	mixed	matched
 1319	text	matched
@@ -1384,7 +1384,7 @@ a reversed flex axis	308	7	0	0
 1366	mixed	matched
 1367	text	matched
 1368	block	matched
-1369	flex	differs	1 x 0 1536
+1369	flex	matched
 1370	grid	matched
 1371	positioned	matched
 1372	mixed	matched
@@ -1567,7 +1567,7 @@ a reversed flex axis	308	7	0	0
 1549	flex	matched
 1550	grid	matched
 1551	positioned	matched
-1552	mixed	differs	2 width 3359 3360
+1552	mixed	matched
 1553	text	matched
 1554	block	matched
 1555	flex	matched
@@ -1589,7 +1589,7 @@ a reversed flex axis	308	7	0	0
 1571	text	matched
 1572	block	matched
 1573	flex	matched
-1574	grid	differs	1 height 2144 3456
+1574	grid	matched
 1575	positioned	matched
 1576	mixed	matched
 1577	text	matched
@@ -1615,7 +1615,7 @@ a reversed flex axis	308	7	0	0
 1597	flex	matched
 1598	grid	matched
 1599	positioned	matched
-1600	mixed	differs	1 scroll-width 54 56
+1600	mixed	matched
 1601	text	matched
 1602	block	matched
 1603	flex	matched
@@ -1799,7 +1799,7 @@ a reversed flex axis	308	7	0	0
 1781	text	matched
 1782	block	matched
 1783	flex	matched
-1784	grid	differs	1 y 633 1733
+1784	grid	matched
 1785	positioned	matched
 1786	mixed	matched
 1787	text	matched
@@ -1913,7 +1913,7 @@ a reversed flex axis	308	7	0	0
 1895	text	matched
 1896	block	matched
 1897	flex	matched
-1898	grid	differs	2 x 10304 8736
+1898	grid	matched
 1899	positioned	matched
 1900	mixed	matched
 1901	text	matched
@@ -1992,7 +1992,7 @@ a reversed flex axis	308	7	0	0
 1974	block	matched
 1975	flex	matched
 1976	grid	matched
-1977	positioned	differs	1 scroll-height 0 2
+1977	positioned	matched
 1978	mixed	matched
 1979	text	matched
 1980	block	matched
@@ -2056,7 +2056,7 @@ a reversed flex axis	308	7	0	0
 2038	mixed	matched
 2039	text	matched
 2040	block	matched
-2041	flex	differs	2 x 11776 13824
+2041	flex	matched
 2042	grid	matched
 2043	positioned	matched
 2044	mixed	matched
@@ -2069,7 +2069,7 @@ a reversed flex axis	308	7	0	0
 2051	text	matched
 2052	block	matched
 2053	flex	matched
-2054	grid	differs	1 height 275 883
+2054	grid	matched
 2055	positioned	matched
 2056	mixed	matched
 2057	text	matched
@@ -2149,7 +2149,7 @@ a reversed flex axis	308	7	0	0
 2131	flex	matched
 2132	grid	matched
 2133	positioned	matched
-2134	mixed	differs	4 y 448 987
+2134	mixed	matched
 2135	text	matched
 2136	block	matched
 2137	flex	matched
@@ -2374,7 +2374,7 @@ a reversed flex axis	308	7	0	0
 2356	mixed	matched
 2357	text	matched
 2358	block	matched
-2359	flex	differs	1 x 1976 13064
+2359	flex	matched
 2360	grid	matched
 2361	positioned	matched
 2362	mixed	matched
@@ -2464,7 +2464,7 @@ a reversed flex axis	308	7	0	0
 2446	mixed	matched
 2447	text	matched
 2448	block	matched
-2449	flex	differs	1 x 448 2048
+2449	flex	matched
 2450	grid	matched
 2451	positioned	matched
 2452	mixed	matched
@@ -2515,7 +2515,7 @@ a reversed flex axis	308	7	0	0
 2497	flex	matched
 2498	grid	matched
 2499	positioned	matched
-2500	mixed	differs	2 x 1472 4416
+2500	mixed	matched
 2501	text	matched
 2502	block	matched
 2503	flex	matched
@@ -2640,7 +2640,7 @@ a reversed flex axis	308	7	0	0
 2622	block	matched
 2623	flex	matched
 2624	grid	matched
-2625	positioned	differs	1 scroll-width 1 2
+2625	positioned	matched
 2626	mixed	matched
 2627	text	matched
 2628	block	matched
@@ -2688,7 +2688,7 @@ a reversed flex axis	308	7	0	0
 2670	block	matched
 2671	flex	matched
 2672	grid	matched
-2673	positioned	differs	1 scroll-width 230 233
+2673	positioned	matched
 2674	mixed	matched
 2675	text	matched
 2676	block	matched
@@ -2717,7 +2717,7 @@ a reversed flex axis	308	7	0	0
 2699	text	matched
 2700	block	matched
 2701	flex	matched
-2702	grid	differs	2 y 3104 2496
+2702	grid	matched
 2703	positioned	matched
 2704	mixed	matched
 2705	text	matched
@@ -2807,7 +2807,7 @@ a reversed flex axis	308	7	0	0
 2789	text	matched
 2790	block	matched
 2791	flex	matched
-2792	grid	differs	1 height 149 821
+2792	grid	matched
 2793	positioned	matched
 2794	mixed	matched
 2795	text	matched
@@ -2891,13 +2891,13 @@ a reversed flex axis	308	7	0	0
 2873	text	matched
 2874	block	matched
 2875	flex	matched
-2876	grid	differs	2 height 0 352
+2876	grid	matched
 2877	positioned	matched
 2878	mixed	matched
 2879	text	matched
 2880	block	matched
 2881	flex	matched
-2882	grid	differs	2 y 1792 1417
+2882	grid	matched
 2883	positioned	matched
 2884	mixed	matched
 2885	text	matched
@@ -2970,7 +2970,7 @@ a reversed flex axis	308	7	0	0
 2952	block	matched
 2953	flex	matched
 2954	grid	matched
-2955	positioned	differs	1 scroll-width 0 2
+2955	positioned	matched
 2956	mixed	matched
 2957	text	matched
 2958	block	matched

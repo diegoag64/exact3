@@ -8,8 +8,9 @@ use exact_layout::{ClearSide, Direction, FloatSide, Overflow};
 const BANDS: &str = "block-formatting-context-float-band";
 const EMPTY_OFFER: &str = "zero-width-float-line";
 const CLEAR_EMPTY: &str = "cleared-empty-block-margins";
+const CLEAR_CHILD: &str = "cleared-parent-negative-child";
 
-fn block_bands() -> Vec<(String, Node)> {
+pub(super) fn block_bands() -> Vec<(String, Node)> {
     let mut cases = Vec::new();
     for (width, float_width, font) in [(79u16, 31, 37), (103, 71, 13), (287, 113, 59)] {
         for side in [FloatSide::Left, FloatSide::Right] {
@@ -57,7 +58,7 @@ fn block_bands() -> Vec<(String, Node)> {
     cases
 }
 
-fn empty_offers() -> Vec<(String, Node)> {
+pub(super) fn empty_offers() -> Vec<(String, Node)> {
     let mut cases = Vec::new();
     for direction in [Direction::Ltr, Direction::Rtl] {
         for side in [FloatSide::Left, FloatSide::Right] {
@@ -87,7 +88,7 @@ fn empty_offers() -> Vec<(String, Node)> {
     cases
 }
 
-fn cleared_empty() -> Vec<(String, Node)> {
+pub(super) fn cleared_empty() -> Vec<(String, Node)> {
     let mut cases = Vec::new();
     for (direction, side) in [
         (Direction::Ltr, FloatSide::Right),
@@ -133,6 +134,78 @@ fn cleared_empty() -> Vec<(String, Node)> {
         }
     }
     cases
+}
+
+pub(super) fn cleared_parent_with_negative_child() -> Vec<(String, Node)> {
+    let mut cases = Vec::new();
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for (top, child_height) in [(-179, 251), (-97, 19), (-3, 97), (5, 53)] {
+            for padding in [0, 7] {
+                for prior in [0, 23] {
+                    let float = Node::default()
+                        .with(P::Float(FloatSide::InlineStart))
+                        .with(P::Width(Size::Px(53)))
+                        .with(P::Height(Size::Px(143)));
+                    let child = Node::default()
+                        .with(P::MarginTop(Length::Px(top)))
+                        .with(P::Height(Size::Px(child_height)));
+                    for overflow in [Overflow::Visible, Overflow::Hidden] {
+                        let cleared = Node {
+                            children: vec![child.clone()],
+                            ..Node::default()
+                        }
+                        .with(P::Clear(ClearSide::InlineStart))
+                        .with(P::Overflow(overflow))
+                        .with(P::PaddingTop(crate::property::Extent::Px(padding)));
+                        let root = Node {
+                            children: vec![
+                                float.clone(),
+                                Node::default().with(P::Height(Size::Px(prior))),
+                                cleared,
+                                Node::default().with(P::Height(Size::Px(7))),
+                            ],
+                            ..Node::default()
+                        }
+                        .with(P::Width(Size::Px(367)))
+                        .with(P::Direction(direction));
+                        cases.push((format!("{direction:?} {overflow:?} child {top}px top {child_height}px height, {padding}px padding, {prior}px prior"), root));
+                    }
+                }
+            }
+        }
+    }
+    cases
+}
+
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn browser_cleared_parent_with_negative_child_matches_capture() {
+    browser_matches_capture(CLEAR_CHILD, &cleared_parent_with_negative_child());
+}
+
+#[test]
+fn cleared_parent_with_negative_child_matches_browser() {
+    matches_browser(CLEAR_CHILD, &cleared_parent_with_negative_child());
+}
+
+#[test]
+fn seeded_child_that_crosses_clearance_is_refused() {
+    let cases = cleared_parent_with_negative_child();
+    let index = std::cell::Cell::new(0);
+    let differences = compare(CLEAR_CHILD, &cases, |frames| {
+        let current = index.get();
+        index.set(current + 1);
+        if cases[current].0 == "Ltr Visible child -179px top 251px height, 7px padding, 0px prior" {
+            frames[4].as_mut().unwrap().rect[1] -= 172 * 64;
+        }
+    });
+    assert_eq!(differences.len(), 1, "{differences:?}");
+    let difference = differences[0].1.difference.as_ref().unwrap();
+    assert_eq!((difference.node, difference.edge), (4, "y"));
+    assert_eq!(
+        (difference.expected, difference.actual),
+        (Some(143 * 64), Some(-29 * 64))
+    );
 }
 
 #[test]

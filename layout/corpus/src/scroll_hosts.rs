@@ -3,8 +3,76 @@
 //! gutter's thickness; layout reduces the scrollport by it).
 use crate::document::Node;
 use exact_layout::{
-    Direction, Display, LayoutSides, LayoutUnit, Overflow, ScrollGeometry, TextStyle,
+    Budget, Direction, Display, FrameAnswer, FrameStep, LayoutSides, LayoutUnit, Overflow,
+    ScrollGeometry, SolverFrame, StepContext, TextStyle,
 };
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+type Reading = ([i32; 2], ScrollGeometry);
+
+#[derive(Clone, Default)]
+pub(crate) struct Measurements {
+    readings: Rc<RefCell<HashMap<usize, Reading>>>,
+    #[cfg(all(test, debug_assertions))]
+    work: Rc<std::cell::Cell<[usize; 2]>>,
+}
+
+impl Measurements {
+    pub fn observe(&self, frame: Box<dyn SolverFrame>) -> Box<dyn SolverFrame> {
+        Box::new(ObserveMeasurement {
+            frame,
+            measured: self.clone(),
+        })
+    }
+
+    pub fn agrees(&self, index: usize, size: [i32; 2], scroll: ScrollGeometry) -> bool {
+        #[cfg(all(test, debug_assertions))]
+        self.work.set([self.work.get()[0], self.work.get()[1] + 1]);
+        self.readings.borrow().get(&index) == Some(&(size, scroll))
+    }
+
+    #[cfg(all(test, debug_assertions))]
+    pub fn work(&self) -> [usize; 2] {
+        self.work.get()
+    }
+}
+
+struct ObserveMeasurement {
+    frame: Box<dyn SolverFrame>,
+    measured: Measurements,
+}
+
+impl SolverFrame for ObserveMeasurement {
+    fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
+        let step = self.frame.step(ctx, budget);
+        if let FrameStep::Finish(FrameAnswer::Layout(id)) = step {
+            let parent_is_item_container = ctx.tree.parent(ctx.node).is_some_and(|node| {
+                matches!(
+                    ctx.tree.style(node).display,
+                    Display::Grid | Display::InlineGrid | Display::Flex | Display::InlineFlex
+                )
+            });
+            if parent_is_item_container {
+                let fragment = ctx.arena.get(id);
+                if let (Some(scroll), Some(index)) =
+                    (fragment.scroll, (ctx.node.index as usize).checked_sub(1))
+                {
+                    let size = [fragment.size.width.raw(), fragment.size.height.raw()];
+                    self.measured
+                        .readings
+                        .borrow_mut()
+                        .insert(index, (size, scroll));
+                    #[cfg(all(test, debug_assertions))]
+                    {
+                        let [posts, reads] = self.measured.work.get();
+                        self.measured.work.set([posts + 1, reads]);
+                    }
+                }
+            }
+        }
+        step
+    }
+}
 
 /// Each authored box's computed overflow pair, `[x, y]`, in preorder.
 pub fn policies(document: &Node) -> Vec<[Overflow; 2]> {
@@ -47,11 +115,14 @@ pub fn overflows(extent: i32, port: i32) -> bool {
 pub fn activate(
     policies: &[[Overflow; 2]],
     bars: &[[bool; 2]],
-    published: impl Iterator<Item = (usize, Option<ScrollGeometry>)>,
+    frozen: &mut [bool],
+    published: impl Iterator<Item = (usize, ScrollGeometry, bool)>,
 ) -> Vec<[bool; 2]> {
     let mut next = bars.to_vec();
-    for (index, geometry) in published {
-        let Some(g) = geometry else { continue };
+    for (index, g, measured) in published {
+        if frozen[index] && measured {
+            continue;
+        }
         let [x, y] = policies[index];
         if y == Overflow::Auto && overflows(g.overflow.height.raw(), g.port.height.raw()) {
             next[index][0] = true;
@@ -59,6 +130,7 @@ pub fn activate(
         if x == Overflow::Auto && overflows(g.overflow.width.raw(), g.port.width.raw()) {
             next[index][1] = true;
         }
+        frozen[index] = measured && next[index] != bars[index];
     }
     next
 }

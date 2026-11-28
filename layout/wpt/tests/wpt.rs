@@ -5,6 +5,8 @@ mod css;
 mod document;
 #[cfg(test)]
 mod findings;
+#[path = "../../parity/tests/suite/floor.rs"]
+mod floor;
 mod input;
 mod model;
 #[path = "../../parity/tests/suite/style.rs"]

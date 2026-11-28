@@ -1,6 +1,6 @@
 use super::*;
 use crate::itemize::{InlineBox, InlineEdge};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// What one rectangle of a culled box is: a run of consecutive text of the
 /// box or of one culled descendant (each text its own rectangle, in the
@@ -12,7 +12,7 @@ use std::collections::HashMap;
 pub(super) enum Leaf {
     Text(usize),
     Tab(usize),
-    Box(usize),
+    Box(usize, usize),
     Atomic(NodeKey),
 }
 
@@ -36,10 +36,27 @@ struct Piece {
     left: f64,
     right: f64,
     baseline: LayoutUnit,
+    fragments: Vec<[f64; 2]>,
+    fragment: Option<[f64; 2]>,
+    next_visual: usize,
     /// A culled box's rectangles in visual order, and the visual position
     /// of the last cell inside it: a run continues only across adjacent cells.
     runs: Vec<Run>,
+    descendant_fragments: HashSet<(usize, usize)>,
     last_visual: usize,
+}
+
+impl Piece {
+    fn interval(&self, part: usize) -> [f64; 2] {
+        if self.fragments.is_empty() {
+            [self.left, self.right]
+        } else {
+            self.fragments
+                .get(part)
+                .copied()
+                .unwrap_or_else(|| self.fragment.unwrap())
+        }
+    }
 }
 
 #[derive(Default)]
@@ -99,7 +116,11 @@ impl Pieces {
             left: 0.,
             right: 0.,
             baseline: LayoutUnit::ZERO,
+            fragments: Vec::new(),
+            fragment: None,
+            next_visual: 0,
             runs: Vec::new(),
+            descendant_fragments: HashSet::new(),
             last_visual: usize::MAX,
         });
     }
@@ -138,6 +159,41 @@ impl Pieces {
         }
     }
 
+    /// Keep boxes on either side of reordered content in separate rectangles.
+    /// An ancestor's opening placeholder belongs to that ancestor.
+    pub(super) fn fragment(
+        &mut self,
+        index: usize,
+        cell: usize,
+        visual: usize,
+        [before, after]: [bool; 2],
+        interval: [f64; 2],
+    ) {
+        let piece = &mut self.members[self.indices[&index]];
+        let [left, right] = [
+            if cell == piece.first {
+                piece.left
+            } else {
+                interval[0]
+            },
+            if cell == piece.last {
+                piece.right
+            } else {
+                interval[1]
+            },
+        ];
+        if visual == piece.next_visual && !before {
+            piece.fragment.as_mut().unwrap()[1] = right;
+        } else if let Some(previous) = piece.fragment.replace([left, right]) {
+            piece.fragments.push(previous);
+        }
+        piece.next_visual = if after { 0 } else { visual + 1 };
+    }
+
+    pub(super) fn descendant(&self, index: usize) -> Leaf {
+        Leaf::Box(index, self.members[self.indices[&index]].fragments.len())
+    }
+
     /// One cell of a culled box, at visual position `visual`: it extends
     /// the box's last run when that run has the same source and ended at
     /// the cell before, and starts a run otherwise. A cell with no leaf
@@ -157,9 +213,10 @@ impl Pieces {
         let adjacent = piece.last_visual.wrapping_add(1) == visual;
         piece.last_visual = visual;
         let Some(leaf) = leaf else { return };
-        // A descendant box is one rectangle however its cells are ordered.
-        if matches!(leaf, Leaf::Box(_)) && piece.runs.iter().any(|r| r.leaf == leaf) {
-            return;
+        if let Leaf::Box(child, part) = leaf {
+            if !piece.descendant_fragments.insert((child, part)) {
+                return;
+            }
         }
         match piece.runs.last_mut() {
             Some(run) if adjacent && run.leaf == leaf && run.level == level => {
@@ -177,16 +234,20 @@ impl Pieces {
         }
     }
 
-    fn own(&self, boxes: &[InlineBox], piece: &Piece) -> PlacedInline {
+    fn own(&self, boxes: &[InlineBox], piece: &Piece, part: usize) -> PlacedInline {
         let bx = &boxes[piece.box_index];
-        let inline = unit(piece.left, Rounding::Trunc);
+        let [left, right] = piece.interval(part);
+        let inline = unit(left, Rounding::Trunc);
         PlacedInline {
             node: bx.node,
             style: bx.style,
             inline,
-            width: (unit(piece.right, Rounding::Trunc) - inline).max(LayoutUnit::ZERO),
+            width: (unit(right, Rounding::Trunc) - inline).max(LayoutUnit::ZERO),
             baseline: piece.baseline,
-            edges: piece.present,
+            edges: [
+                part == 0 && piece.present[0],
+                part == piece.fragments.len() && piece.present[1],
+            ],
             extent_of: None,
             atomic: None,
         }
@@ -203,7 +264,7 @@ impl Pieces {
         if run == 0 && i < self.members.len() {
             // The browser lists a culled box's rectangles left to right.
             let left = |r: &Run, members: &[Piece], indices: &HashMap<usize, usize>| match r.leaf {
-                Leaf::Box(k) => members[indices[&k]].left,
+                Leaf::Box(k, part) => members[indices[&k]].interval(part)[0],
                 _ => r.left,
             };
             let mut runs = std::mem::take(&mut self.members[i].runs);
@@ -219,8 +280,12 @@ impl Pieces {
         let piece = self.members.get(i)?;
         let culled = boxes[piece.box_index].culled && !piece.runs.is_empty();
         if !culled {
-            self.cursor = (i + 1, 0);
-            return Some(self.own(boxes, piece));
+            self.cursor = if run < piece.fragments.len() {
+                (i, run + 1)
+            } else {
+                (i + 1, 0)
+            };
+            return Some(self.own(boxes, piece, run));
         }
         let r = piece.runs[run];
         self.cursor = if run + 1 < piece.runs.len() {
@@ -247,8 +312,8 @@ impl Pieces {
                 baseline: piece.baseline,
                 ..text(boxes[piece.box_index].style)
             },
-            Leaf::Box(k) => {
-                let child = self.own(boxes, &self.members[self.indices[&k]]);
+            Leaf::Box(k, part) => {
+                let child = self.own(boxes, &self.members[self.indices[&k]], part);
                 PlacedInline {
                     node,
                     extent_of: Some(child.node),

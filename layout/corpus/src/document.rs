@@ -1,7 +1,7 @@
 use crate::property::{Kind, Property, Size};
 use exact_layout::{
-    AlignSelf, BoxStyle, Direction, Display, GridAlignment, LeafSizing, Overflow, Position,
-    TextStyle, UnicodeBidi, VerticalAlign,
+    AlignSelf, BoxStyle, Direction, Display, GridAlignment, LayoutUnit, LeafMetrics, LeafSizing,
+    Overflow, Position, TextStyle, UnicodeBidi, VerticalAlign,
 };
 use std::{fmt::Write, num::NonZeroU16};
 
@@ -13,6 +13,8 @@ pub enum Element {
     Div,
     Span,
     Image([NonZeroU16; 2]),
+    #[cfg(test)]
+    Svg(Option<[u16; 2]>),
 }
 
 impl Element {
@@ -34,6 +36,8 @@ impl Element {
             Self::Div => "div",
             Self::Span => "span",
             Self::Image(_) => "img",
+            #[cfg(test)]
+            Self::Svg(_) => "svg",
         }
     }
 
@@ -41,7 +45,37 @@ impl Element {
         match self {
             Self::Div => Display::Block,
             Self::Span | Self::Image(_) => Display::Inline,
+            #[cfg(test)]
+            Self::Svg(_) => Display::Inline,
         }
+    }
+
+    pub fn is_replaced(self) -> bool {
+        match self {
+            Self::Image(_) => true,
+            #[cfg(test)]
+            Self::Svg(_) => true,
+            _ => false,
+        }
+    }
+
+    pub fn leaf_metrics(self) -> Option<LeafMetrics> {
+        let fixed = |size: [u16; 2]| {
+            LeafMetrics::fixed(size.map(|n| LayoutUnit::from_raw(i32::from(n) * 64)))
+        };
+        if let Some([w, h]) = self.pixels() {
+            let mut answer = fixed([w, h]);
+            answer.ratio = Some(f64::from(w) / f64::from(h));
+            return Some(answer);
+        }
+        #[cfg(test)]
+        if let Self::Svg(view_box) = self {
+            let mut answer = fixed([300, 150]);
+            answer.has_natural_size = false;
+            answer.ratio = view_box.map(|[w, h]| f64::from(w) / f64::from(h));
+            return Some(answer);
+        }
+        None
     }
 }
 
@@ -99,16 +133,22 @@ impl Node {
         text.unicode_bidi = match self.element {
             Element::Div => UnicodeBidi::Isolate,
             Element::Span | Element::Image(_) => UnicodeBidi::Normal,
+            #[cfg(test)]
+            Element::Svg(_) => UnicodeBidi::Normal,
         };
         text.vertical_align = VerticalAlign::Baseline;
         if self.element.pixels().is_some() {
             // The user-agent style sheet clips a replaced element's overflow.
             style.overflow = [Overflow::Clip; 2];
         }
+        #[cfg(test)]
+        if matches!(self.element, Element::Svg(_)) {
+            style.overflow = [Overflow::Hidden; 2];
+        }
         for property in &self.properties {
             property.apply(&mut style, &mut text);
         }
-        if self.element.pixels().is_some() {
+        if self.element.is_replaced() {
             // The host's natural ratio applies only where no preferred ratio
             // is authored (CSS Sizing 4 §5: `aspect-ratio: w / h` replaces
             // the natural one), as the parity adapter posts it.
@@ -149,20 +189,26 @@ impl Node {
     pub fn html(&self) -> String {
         let mut html = String::new();
         let mut index = Some(0);
-        self.write_html(&mut html, &mut index);
+        self.write_html(&mut html, &mut index, false);
         html
     }
 
     pub fn browser_html(&self) -> String {
+        self.browser_html_as(false)
+    }
+
+    /// The page, with each percentage declaration written as `calc()` of
+    /// itself when `percent_calc` is set.
+    pub fn browser_html_as(&self, percent_calc: bool) -> String {
         let shell = viewport();
         let mut html = String::new();
-        shell.open(&mut html, None);
-        self.write_html(&mut html, &mut Some(0));
+        shell.open(&mut html, None, false);
+        self.write_html(&mut html, &mut Some(0), percent_calc);
         html.push_str("</div>");
         html
     }
 
-    fn open(&self, output: &mut String, index: Option<usize>) {
+    fn open(&self, output: &mut String, index: Option<usize>, percent_calc: bool) {
         write!(output, "<{}", self.element.tag()).unwrap();
         if let Some(index) = index {
             write!(output, " data-box=\"{index}\"").unwrap();
@@ -170,10 +216,17 @@ impl Node {
         if let Some([width, height]) = self.element.pixels() {
             write!(output, " data-natural=\"{width}x{height}\" src=\"data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27%20width=%27{width}%27%20height=%27{height}%27/%3E\"").unwrap();
         }
+        #[cfg(test)]
+        if let Element::Svg(Some([w, h])) = self.element {
+            write!(output, " viewBox=\"0 0 {w} {h}\"").unwrap();
+        }
         if !self.properties.is_empty() {
             output.push_str(" style=\"");
             for (i, property) in self.properties.iter().enumerate() {
-                let (name, value) = property.declaration();
+                let (name, mut value) = property.declaration();
+                if percent_calc && property.percentage().is_some() {
+                    value = format!("calc({value})");
+                }
                 if i != 0 {
                     output.push(';');
                 }
@@ -184,8 +237,8 @@ impl Node {
         output.push('>');
     }
 
-    fn write_html(&self, output: &mut String, index: &mut Option<usize>) {
-        self.open(output, *index);
+    fn write_html(&self, output: &mut String, index: &mut Option<usize>, percent_calc: bool) {
+        self.open(output, *index, percent_calc);
         if let Some(index) = index {
             *index += 1;
         }
@@ -207,7 +260,7 @@ impl Node {
             }
         }
         for child in &self.children {
-            child.write_html(output, index);
+            child.write_html(output, index, percent_calc);
         }
         write!(output, "</{}>", self.element.tag()).unwrap();
     }

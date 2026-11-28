@@ -167,6 +167,8 @@ pub fn attribute(
             let advance = f32::from_bits(advance?);
             glyphs.push((id?, advance, reader.range()?, reader.int()?, reader.int()?));
         }
+        // The line's scrollable inline extent.
+        reader.take(8)?;
         let atomics = reader.count()?;
         reader.take(atomics.saturating_mul(40))?;
         // An empty line (white space the solver kept no glyph of) belongs to

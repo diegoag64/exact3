@@ -432,23 +432,26 @@ impl GridFrame {
         let authored_min = resolve_length(style.min_size[child_axis], None, calc)?;
         let mut min_size = authored_min;
         let max_size = resolve_length(style.max_size[child_axis], None, calc)?;
+        let padding =
+            resolve_lengths(style.padding, [inline_basis; 4], calc)?.map(Option::unwrap_or_default);
+        // A posted gutter lies between border and padding (CSS Overflow 3 §3).
+        let axis_edges = |a: usize| {
+            logical_sides(style.writing, style.padding_edge_inset())[a]
+                .into_iter()
+                .chain(logical_sides(style.writing, sides(padding))[a])
+                .fold(LayoutUnit::ZERO, |sum, value| sum + value)
+        };
+        let edges = axis_edges(child_axis);
         if axis == 0 && !orthogonal && specified.is_none() {
             if let Some(ratio) = AspectRatio::preferred(style.aspect_ratio)? {
                 if let Some(block_min) = resolve_length(style.min_size[1], None, calc)? {
                     let transferred =
-                        ratio.transfer(block_min, style.writing.mode == WritingMode::HorizontalTb);
+                        style.transfer_sized(ratio, block_min, 1, [axis_edges(0), axis_edges(1)]);
                     let transferred = transferred.min(max_size.unwrap_or(LayoutUnit::MAX));
                     min_size = Some(min_size.unwrap_or_default().max(transferred));
                 }
             }
         }
-        let padding =
-            resolve_lengths(style.padding, [inline_basis; 4], calc)?.map(Option::unwrap_or_default);
-        // A posted gutter lies between border and padding (CSS Overflow 3 §3).
-        let edges = logical_sides(style.writing, style.padding_edge_inset())[child_axis]
-            .into_iter()
-            .chain(logical_sides(style.writing, sides(padding))[child_axis])
-            .fold(LayoutUnit::ZERO, |sum, value| sum + value);
         let outer_size = |v: LayoutUnit| style.specified_border_size(v, child_axis, edges);
         let min_bound = min_size.map_or(edges, outer_size);
         let max_bound = max_size.map_or(LayoutUnit::MAX, outer_size).max(min_bound);
@@ -525,7 +528,7 @@ impl GridFrame {
         let Some(block) = area.ratio_block_size(style, edges[1], calc)? else {
             return Ok(());
         };
-        let ratio_edges = if style.box_sizing == BoxSizing::ContentBox {
+        let ratio_edges = if style.ratio_box_sizing() == BoxSizing::ContentBox {
             [0, 1].map(|axis| edges[axis] - style.gutter_extent(axis))
         } else {
             [LayoutUnit::ZERO; 2]
@@ -1006,7 +1009,15 @@ impl GridFrame {
                     let count = self.placement.as_ref().unwrap().items.len();
                     let sizing = self.axes[axis].as_mut().unwrap();
                     let coverage = self.placement.as_ref().unwrap().coverage[axis].as_ref();
-                    match sizing.step(ctx, axis, count, &self.repeats[axis], coverage) {
+                    match sizing.step(
+                        ctx,
+                        axis,
+                        count,
+                        &self.repeats[axis],
+                        coverage,
+                        #[cfg(debug_assertions)]
+                        budget,
+                    ) {
                         Progress::Continue => {}
                         Progress::Refused(error) => return FrameStep::Refuse(error),
                         Progress::Collect(index) => match self.collect(ctx, axis, index) {

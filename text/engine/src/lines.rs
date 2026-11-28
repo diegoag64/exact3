@@ -13,7 +13,7 @@ mod balance;
 mod paint;
 mod pieces;
 pub use balance::{BalancePolicy, BalanceSelector};
-pub const FIT_ALLOWANCE: f64 = 0.005;
+pub use exact_layout::{fits, FIT_ALLOWANCE};
 pub type Exclusions<'a> = dyn Fn(LayoutUnit, LayoutUnit) -> Vec<(LayoutUnit, LayoutUnit)> + 'a;
 pub(crate) fn unit(px: f64, r: Rounding) -> LayoutUnit {
     LayoutUnit::saturating_from_f64(px, r).expect("defined layout length")
@@ -82,6 +82,8 @@ pub struct Line {
     pub height: LayoutUnit,
     pub baseline: LayoutUnit,
     pub used: LayoutUnit,
+    /// Inline extent including the shaped ranges' outward snapping.
+    pub scrollable_width: LayoutUnit,
     pub forced: bool,
     pub empty_inline_line: bool,
     /// The inline interval of the line's hanging white space (CSS Text 3
@@ -455,6 +457,34 @@ struct Measure {
     x: f64,
     origin: f64,
 }
+
+/// The atomic item's own fit starts after the closing inline edge. If that
+/// edge overflows a separately shaped collapsible space, the break must rewind
+/// into the preceding text before the atomic item is considered.
+fn closing_edge_overflows_before_atomic(p: &Prepared, end: usize, used: f64, width: f64) -> bool {
+    if end < 2
+        || p.trim_end[end] != end - 1
+        || !p
+            .flow
+            .cells
+            .get(end)
+            .is_some_and(|c| matches!(c.kind, ItemKind::AtomicInline { .. }))
+    {
+        return false;
+    }
+    let space = &p.flow.cells[end - 1];
+    let edge = p.edge_width[end - 1].1;
+    if edge <= 0.
+        || space.ch != ' '
+        || whitespace::phase_two(p.styles[space.style].white_space) != whitespace::Trailing::Remove
+        || p.bidi.levels[end - 1] == p.bidi.levels[end - 2]
+    {
+        return false;
+    }
+    let through_edge = used + (p.prefix[end] - p.prefix[end - 1]);
+    through_edge - edge <= width && through_edge > width
+}
+
 impl Measure {
     fn new(p: &Prepared, start: usize, origin: f64) -> Self {
         let start = p.trim_start[start];
@@ -510,7 +540,18 @@ pub struct LineJob {
     probe_height: LayoutUnit,
     #[cfg(test)]
     paint_steps: usize,
+    #[cfg(test)]
+    atomic_break_work: AtomicBreakWork,
 }
+
+#[cfg(test)]
+#[derive(Default)]
+struct AtomicBreakWork {
+    candidates: usize,
+    checks: usize,
+    repeat_check: bool,
+}
+
 struct Scan {
     measure: Measure,
     origin: f64,
@@ -579,8 +620,10 @@ impl LineJob {
                 if let Some(b) = available.into_iter().find(|&(left, right)| {
                     let width = right.to_f64() - left.to_f64();
                     width >= p.settings.width.to_f64()
-                        || p.measured(self.start, end, left.to_f64() + indent) + indent
-                            <= width + FIT_ALLOWANCE
+                        || fits(
+                            p.measured(self.start, end, left.to_f64() + indent) + indent,
+                            width,
+                        )
                 }) {
                     segment = b
                 } else {
@@ -622,7 +665,22 @@ impl LineJob {
             };
             scan.measuring = false;
             scan.next += 1;
-            let fits = used <= scan.width + FIT_ALLOWANCE;
+            let width = scan.width + FIT_ALLOWANCE;
+            let mut fits = fits(used, scan.width);
+            if fits && soft {
+                #[cfg(test)]
+                {
+                    self.atomic_break_work.candidates += 1;
+                    self.atomic_break_work.checks += 1;
+                    if self.atomic_break_work.repeat_check {
+                        self.atomic_break_work.checks += 1;
+                        std::hint::black_box(closing_edge_overflows_before_atomic(
+                            p, end, used, width,
+                        ));
+                    }
+                }
+                fits = !closing_edge_overflows_before_atomic(p, end, used, width);
+            }
             if !fits && (!scan.regular.is_empty() || !scan.emergency.is_empty()) {
                 break;
             }
@@ -687,7 +745,7 @@ impl LineJob {
                 return Poll::Pending;
             };
             render.paint = None;
-            let fits = used <= render.width + FIT_ALLOWANCE;
+            let fits = fits(used, render.width);
             match render.attempt {
                 Attempt::Last if !fits && render.choices.len() > 1 => {
                     render.attempt = render.refit();
@@ -744,6 +802,99 @@ impl Render {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_edge_checks_each_fitting_soft_candidate_once() {
+        use exact_layout::{NodeKey, VerticalAlign};
+        use std::time::Instant;
+        let zero = LayoutUnit::ZERO;
+        for paragraphs in [8, 64] {
+            for with_atomic in [false, true] {
+                let mut items = Items::default();
+                for i in 0..paragraphs {
+                    let source = 24 * i;
+                    let node = NodeKey {
+                        index: (2 * i) as u32,
+                        generation: 0,
+                    };
+                    items.push(
+                        ItemKind::InlineBoxStart {
+                            node,
+                            direction: Direction::Rtl,
+                            continuation: false,
+                            padding_start: zero,
+                            border_start: zero,
+                            margin_start: zero,
+                            vertical_align: VerticalAlign::Baseline,
+                            paint_only: false,
+                        },
+                        source..source,
+                        0,
+                    );
+                    items.push_text("X XXXX XXX ", source, 0);
+                    items.push(
+                        ItemKind::InlineBoxEnd {
+                            node,
+                            padding_end: zero,
+                            border_end: zero,
+                            margin_end: LayoutUnit::from_raw(128),
+                        },
+                        source + 11..source + 11,
+                        0,
+                    );
+                    if with_atomic {
+                        items.push(
+                            ItemKind::AtomicInline {
+                                node: NodeKey {
+                                    index: node.index + 1,
+                                    generation: 0,
+                                },
+                                width: zero,
+                                height: zero,
+                                baseline: zero,
+                                vertical_align: VerticalAlign::Baseline,
+                            },
+                            source + 11..source + 12,
+                            0,
+                        );
+                    }
+                    items.push_text("\n", source + 12, 0);
+                }
+                let mut shaper = DeterministicShaper { em: 16. };
+                let p = Prepared::new(
+                    &items,
+                    &[TextStyle {
+                        white_space: WhiteSpace::PreLine,
+                        ..TextStyle::default()
+                    }],
+                    Settings {
+                        width: LayoutUnit::from_raw(177 * 64),
+                        direction: Direction::Rtl,
+                        ..Settings::default()
+                    },
+                    &mut shaper,
+                );
+                for seeded in [false, true] {
+                    let mut job = p.job();
+                    job.atomic_break_work.repeat_check = seeded;
+                    let start = Instant::now();
+                    while !matches!(
+                        job.next(&p, &mut shaper, None, &mut Budget::new(1)),
+                        Poll::Ready(None)
+                    ) {}
+                    let AtomicBreakWork {
+                        candidates, checks, ..
+                    } = job.atomic_break_work;
+                    println!(
+                        "{paragraphs} paragraphs, atomic {with_atomic}, seed {seeded}, {checks}/{candidates} checks in {:?}",
+                        start.elapsed()
+                    );
+                    assert!(candidates >= paragraphs);
+                    assert_eq!(checks <= candidates, !seeded);
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_line_reports_its_paragraph_base_direction() {

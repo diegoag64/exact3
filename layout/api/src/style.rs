@@ -62,6 +62,17 @@ impl LengthValue {
     pub fn is_percentage(self) -> bool {
         matches!(self, Self::Percent(_) | Self::AuthoredPercent(_))
     }
+    /// A percentage, or a `calc()` whose only term is one: CSS Values 4
+    /// §10.10 simplifies `calc(p%)` to `p%`, so both take one path.
+    pub fn is_percentage_in(self, calc: &CalcTable) -> bool {
+        match self {
+            Self::Calc(id) => {
+                let e = calc.get(id);
+                e.px == 0. && e.reads_basis()
+            }
+            other => other.is_percentage(),
+        }
+    }
 }
 
 /// Resolve an authored length once. Indefiniteness is separate from an invalid value.
@@ -280,6 +291,8 @@ pub struct BoxStyle {
     pub gap: [LengthValue; 2],
     pub order: i32,
     pub aspect_ratio: Option<AspectRatio>,
+    /// The authored ratio with `auto` relates content-box dimensions.
+    pub aspect_ratio_content_box: bool,
     pub grid: GridStyle,
     pub grid_container: GridContainerStyle,
     pub grid_item: GridItemStyle,
@@ -317,6 +330,7 @@ impl Default for BoxStyle {
             gap: [LengthValue::Px(0.); 2],
             order: 0,
             aspect_ratio: None,
+            aspect_ratio_content_box: false,
             grid: GridStyle::default(),
             grid_container: GridContainerStyle::default(),
             grid_item: GridItemStyle::default(),
@@ -325,6 +339,14 @@ impl Default for BoxStyle {
     }
 }
 impl BoxStyle {
+    pub fn ratio_box_sizing(&self) -> BoxSizing {
+        if self.aspect_ratio_content_box {
+            BoxSizing::ContentBox
+        } else {
+            self.box_sizing
+        }
+    }
+
     pub fn dependencies(&self, calc: &CalcTable) -> SubtreeDeps {
         let mut deps = self.resolved_deps;
         let mut read = |axis: usize, length: LengthValue| {

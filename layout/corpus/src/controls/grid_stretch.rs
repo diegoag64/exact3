@@ -7,7 +7,7 @@ use exact_layout::{AlignContent, Direction, Display, JustifyContent};
 
 const FAMILY: &str = "grid-auto-track-stretch";
 
-fn controls() -> Vec<(String, Node)> {
+pub(super) fn controls() -> Vec<(String, Node)> {
     let mut cases = Vec::new();
     for count in [2u16, 3, 5, 17, 48] {
         for free in [0u16, 1, 2, 7, 73, 4097, 49153] {

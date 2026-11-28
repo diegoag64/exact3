@@ -377,7 +377,7 @@ fn intrinsic_emergency_and_rounding() {
             2
         );
     }
-    for (width, expected) in [(1.004, 64), (1.006, 65)] {
+    for (width, expected) in [(1.004, 64), (1.006, 64), (1.015625, 64), (1.016, 66)] {
         let mut s = DeterministicShaper { em: width };
         let p = Prepared::new(
             &Items::plain("a"),

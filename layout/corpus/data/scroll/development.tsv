@@ -1,13 +1,13 @@
 # family	matched	differs	refused	trapped	unpublished
-scroll	499	1	0	0	0
-all	499	1	0	0	0
+scroll	500	0	0	0	0
+all	500	0	0	0	0
 # differing documents that also hold an unpublished inline box	0
 # variety	documents	layout shapes	topologies
 scroll	500	229	200
 # stratum	matched	differs	refused	trapped	unpublished
 one visible box	0	0	0	0	0
 an authored zero width or height	0	0	0	0	0
-an empty leaf box	499	1	0	0	0
+an empty leaf box	500	0	0	0	0
 text at line-height: normal	0	0	0	0	0
 a percentage that is not a binary fraction	0	0	0	0	0
 right-to-left	83	0	0	0	0
@@ -18,7 +18,7 @@ inline-axis threshold	84	0	0	0	0
 a bar only because the other bar took space	83	0	0	0	0
 right-to-left gutter at a threshold	83	0	0	0	0
 nested scrollers at their thresholds	83	0	0	0	0
-flex and grid items, scroll and hidden	82	1	0	0	0
+flex and grid items, scroll and hidden	83	0	0	0	0
 # seed	family	outcome	first difference or diagnostic
 9000	scroll	matched
 9001	scroll	matched
@@ -127,7 +127,7 @@ flex and grid items, scroll and hidden	82	1	0	0	0
 9104	scroll	matched
 9105	scroll	matched
 9106	scroll	matched
-9107	scroll	differs	2 port-width 1664 832
+9107	scroll	matched
 9108	scroll	matched
 9109	scroll	matched
 9110	scroll	matched

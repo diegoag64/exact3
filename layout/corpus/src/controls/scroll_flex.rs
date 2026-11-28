@@ -7,7 +7,7 @@ use exact_layout::{BoxSizing, Direction, Display, FlexDirection, Overflow};
 
 const FAMILY: &str = "flex-basis-with-classic-gutter";
 
-fn controls() -> Vec<(String, Node)> {
+pub(super) fn controls() -> Vec<(String, Node)> {
     let mut cases = Vec::new();
     for direction in [Direction::Ltr, Direction::Rtl] {
         for axis in [FlexDirection::Row, FlexDirection::Column] {

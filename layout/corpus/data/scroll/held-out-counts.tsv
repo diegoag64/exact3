@@ -19,3 +19,6 @@ a bar only because the other bar took space	83	0	0	0	0	0
 right-to-left gutter at a threshold	83	0	0	0	0	0
 nested scrollers at their thresholds	83	0	0	0	0	0
 flex and grid items, scroll and hidden	82	1	0	0	0	0
+# matched seeds (first and last of each run)
+9500	9528
+9530	9999

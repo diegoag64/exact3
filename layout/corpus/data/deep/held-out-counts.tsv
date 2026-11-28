@@ -16,3 +16,7 @@ a reversed flex axis	0	0	0	0	0	0
 a block root over a flex column and a grid	166	1	0	0	0	0
 a grid inside flex, one level deeper	167	0	0	0	0	0
 alternating grid and flex, two levels deeper	165	1	0	0	0	0
+# matched seeds (first and last of each run)
+13500	13709
+13711	13972
+13974	13999

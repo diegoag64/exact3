@@ -310,6 +310,7 @@ impl AxisSizing {
         item_count: usize,
         repeat: &RepeatPlan,
         coverage: Option<&BTreeMap<i64, i64>>,
+        #[cfg(debug_assertions)] budget: &mut Budget,
     ) -> Progress {
         match self.phase {
             Phase::Initialize => {
@@ -407,7 +408,12 @@ impl AxisSizing {
             }
             Phase::Intrinsic => {
                 if let Some(spread) = &mut self.spread {
-                    if spread.step(&self.tracks, &mut self.planned) {
+                    if spread.step(
+                        &self.tracks,
+                        &mut self.planned,
+                        #[cfg(debug_assertions)]
+                        budget,
+                    ) {
                         self.spread = None;
                     }
                 } else if let Some((range, c)) = self.group.get(self.group_index) {
@@ -420,7 +426,27 @@ impl AxisSizing {
                         range.len() > 1,
                         flexible,
                     );
-                    if target > LayoutUnit::ZERO {
+                    if range.len() == 1 {
+                        let index = range.start;
+                        if let Some(limit) = self.intrinsic_stage.single_track_limit(
+                            &self.tracks[index],
+                            target,
+                            flexible,
+                        ) {
+                            #[cfg(debug_assertions)]
+                            {
+                                budget.layout_work.grid_limit_tracks += 1;
+                            }
+                            self.planned
+                                .entry(index)
+                                .and_modify(|old| *old = (*old).max(limit))
+                                .or_insert(limit);
+                            return Progress::Continue;
+                        }
+                    }
+                    if target > LayoutUnit::ZERO
+                        || (!flexible && !self.intrinsic_stage.grows_base() && range.len() > 1)
+                    {
                         self.spread = Some(Spread::new(
                             range.clone(),
                             self.intrinsic_stage,

@@ -6,6 +6,16 @@ pub use distribution::*;
 
 pub const SCALE: i32 = 64;
 
+/// A line whose advance is within one layout unit of its offer still fits
+/// (CSS Text 3 §5: the browser compares in layout units). Greedy and
+/// balanced line breaking both decide fit by [`fits`].
+pub const FIT_ALLOWANCE: f64 = 1. / SCALE as f64;
+
+/// Whether an advance of `used` pixels fits an offer of `offer` pixels.
+pub fn fits(used: f64, offer: f64) -> bool {
+    used <= offer + FIT_ALLOWANCE
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LayoutUnit(i32);
 

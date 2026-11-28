@@ -7,6 +7,7 @@ paths = [
     "layout/corpus",
     "layout/flex",
     "layout/grid",
+    "layout/parity/tests/suite/effects.rs",
     "layout/unit",
     "text/engine",
     "text/tables",

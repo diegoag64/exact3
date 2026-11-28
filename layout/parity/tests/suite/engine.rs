@@ -315,7 +315,7 @@ fn judge(
             &node.css,
             node.parent.map(|p| &computed[&p]),
             &mut tree.calc,
-            node.kind == "ScrollView",
+            super::style::default_overflow(&node.kind),
         ) {
             Ok(s) => s,
             Err(reason) => return Outcome::unsupported(reason),
@@ -696,9 +696,11 @@ fn compare(case: &Case, expected: &super::Expected, frames: &Frames, shift: f64)
                 missing_count += 4;
             }
             let extents = recorded.get(&id).map_or([None; 2], |e| [e[4], e[5]]);
-            if extents.iter().any(Option::is_none) {
-                missing.push(format!("#{id} scroll extents"));
-                missing_count += 2;
+            for (field, value) in GEOMETRY_FIELDS[4..].iter().zip(extents) {
+                if value.is_none() {
+                    missing.push(format!("#{id} {field}"));
+                    missing_count += 1;
+                }
             }
         }
         if frames.anonymous.contains_key(&id)

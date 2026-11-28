@@ -1,3 +1,2 @@
-# layout corpus clusters; ledger 415b3e22ee7fa280173e6dcb4c8fa15e; reducer 2968196c0bd3dea6ed7dea5f6dafc5f1; rules 5afafa50ec250c9e9c71b360e0c7953f; generation 4c332158f0c803c412d926e2a4f8f9d6; body 650e42a4fa2eb6d9287dfa32ece90375
+# layout corpus clusters; ledger 9908c014b7c548e687c2980b64f31887; reducer a87cf9142a607b93915168277362fcdc; rules 5afafa50ec250c9e9c71b360e0c7953f; generation 4c332158f0c803c412d926e2a4f8f9d6; body 8b0026fa8c288c3fad224c02f3e49e1b
 # count	shape	development seed	first difference	rule	minimal document	Chrome frames	engine frames
-1	block[](block+text[width:85px;white-space:break-spaces;text-align:justify])/1:line-width-1	6386	1 line-width 5441 5440	unattributed	<div data-box="0"><div data-box="1" style="width:85px;white-space:break-spaces;text-align:justify"> X    </div></div>	0,0,51200,2048,800,32 0,0,5440,2048,85,32;t=0,0,5441,1024/0,1024,1024,1024	0,0,51200,2048,800,32 0,0,5440,2048,85,32;t=0,0,5440,1024/0,1024,1024,1024

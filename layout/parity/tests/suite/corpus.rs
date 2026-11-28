@@ -360,8 +360,10 @@ pub fn fixture(file: &str, line: &str, variant: Variant) -> RecordedCase {
     let mut case = Case::default();
     let is_position = file == "browser_position.tsv";
     let relative = is_position && matches!(variant, Variant::Original);
-    // The original frames are measured from the fixture's outer rectangle.
-    case.root_margins = relative;
+    // These captures measure from the offer, whose inline direction is the
+    // root's. The root's margins take part in its viewport placement.
+    case.root_margins =
+        relative || (file == "browser_block_justify.tsv" && matches!(variant, Variant::Original));
     case.flex_root_in_viewport = relative;
     let css = |s: &str| {
         if relative && !s.split(';').any(|d| d.starts_with("position:")) {

@@ -55,6 +55,7 @@ keywords! {
     TextAlign { Start => "start", End => "end", Left => "left", Right => "right", Center => "center", Justify => "justify" }
     OverflowWrap { Normal => "normal", BreakWord => "break-word", Anywhere => "anywhere" }
     WordBreak { Normal => "normal", BreakAll => "break-all", KeepAll => "keep-all", BreakWord => "break-word" }
+    TextWrap { Wrap => "wrap", Nowrap => "nowrap", Balance => "balance" }
     GridFlowAxis { Row => "row", Column => "column" }
 }
 
@@ -945,6 +946,8 @@ properties! {
         WordBreak::BreakAll => "break-all", |_b, t| t.word_break == WordBreak::BreakAll;
     VerticalAlign(Vertical) "vertical-align", |v, _b, t| { t.vertical_align = v.engine(); },
         Vertical::TextTop => "text-top", |_b, t| t.vertical_align == VerticalAlign::TextTop;
+    TextWrap(TextWrap) "text-wrap", |v, _b, t| { t.text_wrap = *v; },
+        TextWrap::Balance => "balance", |_b, t| t.text_wrap == TextWrap::Balance;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -968,6 +971,41 @@ fn smaller(n: i32) -> impl Iterator<Item = i32> {
 }
 
 impl Property {
+    /// The authored percentage of a length declaration, if it is one.
+    pub fn percentage(&self) -> Option<i32> {
+        let size = |v: &Size| match v {
+            Size::Percent(p) => Some(i32::from(*p)),
+            _ => None,
+        };
+        let extent = |v: &Extent| match v {
+            Extent::Percent(p) => Some(i32::from(*p)),
+            _ => None,
+        };
+        let length = |v: &Length| match v {
+            Length::Percent(p) => Some(i32::from(*p)),
+            _ => None,
+        };
+        match self {
+            Self::Width(v)
+            | Self::Height(v)
+            | Self::MinWidth(v)
+            | Self::MinHeight(v)
+            | Self::FlexBasis(v) => size(v),
+            Self::MaxWidth(Maximum::Length(v)) | Self::MaxHeight(Maximum::Length(v)) => extent(v),
+            Self::PaddingTop(v)
+            | Self::PaddingRight(v)
+            | Self::PaddingBottom(v)
+            | Self::PaddingLeft(v) => extent(v),
+            Self::ColumnGap(v) | Self::RowGap(v) => extent(v),
+            Self::MarginTop(v)
+            | Self::MarginRight(v)
+            | Self::MarginBottom(v)
+            | Self::MarginLeft(v) => length(v),
+            Self::Top(v) | Self::Right(v) | Self::Bottom(v) | Self::Left(v) => length(v),
+            _ => None,
+        }
+    }
+
     pub fn simpler(&self) -> Vec<Self> {
         use Property::*;
         macro_rules! shrink {

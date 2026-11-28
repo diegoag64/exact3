@@ -1,20 +1,20 @@
 # family	matched	differs	refused	trapped	unpublished
-deep	497	3	0	0	0
-all	497	3	0	0	0
+deep	500	0	0	0	0
+all	500	0	0	0	0
 # differing documents that also hold an unpublished inline box	0
 # variety	documents	layout shapes	topologies
 deep	500	500	500
 # stratum	matched	differs	refused	trapped	unpublished
 one visible box	0	0	0	0	0
 an authored zero width or height	0	0	0	0	0
-an empty leaf box	497	3	0	0	0
-text at line-height: normal	497	3	0	0	0
-a percentage that is not a binary fraction	77	1	0	0	0
-right-to-left	273	2	0	0	0
+an empty leaf box	500	0	0	0	0
+text at line-height: normal	500	0	0	0	0
+a percentage that is not a binary fraction	78	0	0	0	0
+right-to-left	275	0	0	0	0
 a reversed flex axis	0	0	0	0	0
 # scenario	matched	differs	refused	trapped	unpublished
-a block root over a flex column and a grid	165	2	0	0	0
-a grid inside flex, one level deeper	166	1	0	0	0
+a block root over a flex column and a grid	167	0	0	0	0
+a grid inside flex, one level deeper	167	0	0	0	0
 alternating grid and flex, two levels deeper	166	0	0	0	0
 # seed	family	outcome	first difference or diagnostic
 13000	deep	matched
@@ -24,7 +24,7 @@ alternating grid and flex, two levels deeper	166	0	0	0	0
 13004	deep	matched
 13005	deep	matched
 13006	deep	matched
-13007	deep	differs	0 height 23060 21460
+13007	deep	matched
 13008	deep	matched
 13009	deep	matched
 13010	deep	matched
@@ -395,7 +395,7 @@ alternating grid and flex, two levels deeper	166	0	0	0	0
 13375	deep	matched
 13376	deep	matched
 13377	deep	matched
-13378	deep	differs	0 height 55762 55378
+13378	deep	matched
 13379	deep	matched
 13380	deep	matched
 13381	deep	matched
@@ -419,7 +419,7 @@ alternating grid and flex, two levels deeper	166	0	0	0	0
 13399	deep	matched
 13400	deep	matched
 13401	deep	matched
-13402	deep	differs	18 pieces 3 2
+13402	deep	matched
 13403	deep	matched
 13404	deep	matched
 13405	deep	matched

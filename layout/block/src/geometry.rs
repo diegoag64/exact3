@@ -144,7 +144,7 @@ impl Metrics {
             };
         }
         let raw = |value: U, to: usize, ratio: AspectRatio| {
-            let e = if s.box_sizing == BoxSizing::ContentBox {
+            let e = if s.ratio_box_sizing() == BoxSizing::ContentBox {
                 [0, 1].map(|a| edges[a] - s.gutter_extent(a))
             } else {
                 [Z; 2]
