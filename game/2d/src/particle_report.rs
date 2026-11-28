@@ -14,8 +14,8 @@ impl Sprites {
         }
     }
 }
-impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool>
-    Particles<HISTORY, REGIONS, REPORT>
+impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool, const FILES: bool>
+    Particles<HISTORY, REGIONS, REPORT, FILES>
 {
     pub(super) fn report_kind(
         &self,
@@ -40,11 +40,12 @@ impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool>
         }
         true
     }
-    fn report_with<S: crate::report::Sample + ?Sized>(
+    #[inline(never)]
+    fn report_with(
         &self,
         view: &ViewMath,
         out: &mut Reported<'_>,
-        source: &S,
+        source: &dyn crate::report::Sample,
     ) {
         let scope = self.scopes.iter().find(|s| s.view == out.view());
         let (tick, phase) = out.frame_time();
@@ -77,7 +78,7 @@ impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool>
                 .take_while(|h| &h.owner == posed.owner)
                 .find(|h| h.payload == posed.record.payload)
                 .expect("drawn generation retained");
-            let effect = checked(self.table.effect(held.look.effect));
+            let effect = particle_effect(&self.table, held.look.effect);
             let reading = Reading {
                 effect,
                 look: &held.look,

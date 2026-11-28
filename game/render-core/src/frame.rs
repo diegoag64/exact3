@@ -877,15 +877,28 @@ impl Renderer {
             .and_then(|pixel| pixel.report_grid(id, &math));
         let pair = |slot: u32| self.poses.pair(slot);
         let all = self.fault(RenderFault::PassNamesIgnored);
-        let mut rejected = Vec::new();
-        let mut particles = None;
-        let (mut seen, mut effects, mut totals) = (Vec::new(), Vec::new(), Totals::default());
+        let mut report = LookReport {
+            tick: sim.tick(),
+            phase,
+            pixels: facts.pixels,
+            pixel_grid,
+            seen: Vec::new(),
+            particles: None,
+            rejected: Vec::new(),
+            effects: Vec::new(),
+            totals: Totals {
+                passes: passes.len() as u64,
+                bytes_uploaded: self.last_sync,
+                ..Totals::default()
+            },
+        };
+        let scopes = self.scopes(id);
         for slot in &self.slots {
-            for scope in &self.scopes(id) {
+            for scope in &scopes {
                 if slot.store.len(*scope) == 0 && !slot.registered.report_empty {
                     continue;
                 }
-                totals.records += slot.store.len(*scope) as u64;
+                report.totals.records += slot.store.len(*scope) as u64;
                 for pass in passes
                     .iter()
                     .filter(|pass| slot.registered.draws(pass, all))
@@ -899,7 +912,7 @@ impl Renderer {
                         pass,
                         validate_reads: self.fault(RenderFault::ReportFixedSchedule),
                         unchecked: self.fault(RenderFault::UncheckedAllocation),
-                        draws: &mut totals.draws,
+                        draws: &mut report.totals.draws,
                     };
                     slot.producer.draw(pass.role, &mut counted);
                 }
@@ -910,27 +923,15 @@ impl Renderer {
                     phase,
                     tick: sim.tick(),
                     producer: slot.registered.name,
-                    seen: &mut seen,
-                    particles: &mut particles,
-                    rejected: &mut rejected,
-                    effects: &mut effects,
+                    seen: &mut report.seen,
+                    particles: &mut report.particles,
+                    rejected: &mut report.rejected,
+                    effects: &mut report.effects,
                 };
                 slot.producer.report(&math, &mut reported);
             }
         }
-        totals.passes = passes.len() as u64;
-        totals.bytes_uploaded = self.last_sync;
-        LookReport {
-            tick: sim.tick(),
-            phase,
-            pixels: facts.pixels,
-            pixel_grid,
-            seen,
-            particles,
-            rejected,
-            effects,
-            totals,
-        }
+        report
     }
 
     /// The frame that destroys what the renderer made for a target: its view of

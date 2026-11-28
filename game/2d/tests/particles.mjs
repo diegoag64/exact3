@@ -6,12 +6,14 @@ import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 const { chromium: choose } = await import('../../../tools/browser/launch.mjs');
 import { chromium } from 'playwright-core';
-import { optimizeWasm } from '../../scripts/optimizer.mjs';
+import { optimizeWasm, sourcePathFlags } from '../../web/build.mjs';
+import { execFileSync } from 'node:child_process';
 import { brotliCompressSync } from 'node:zlib';
 import { ledger, stripNames } from '../../web/build-ledger.mjs';
 import { canvasPixels } from '../../web/tests/page.mjs';
 import { cargoArtifact } from '../../scripts/artifact.mjs';
 
+const pathFlags = sourcePathFlags(execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8' }).trim());
 const dir = resolve('game/target/particle-page');
 const env = { ...process.env, CARGO_BUILD_JOBS: '4', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' };
 async function run(args, more = {}) {
@@ -26,24 +28,40 @@ await copyFile(ringModule, `${dir}/fixture.wasm`);
 for (const file of ['command-reader.mjs', 'reply-schema.mjs', 'page.mjs']) await copyFile(`gpu/ring/${file}`, `${dir}/${file}`);
 await copyFile('gpu/web/shared/replies.mjs', `${dir}/shared/replies.mjs`);
 const build = ['build', '--release', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-2d', '--example', 'particles_wasm', '--target', 'wasm32-unknown-unknown'];
-const buildModule = more => cargoArtifact(build, { name: 'particles_wasm', kind: 'example', extension: 'wasm' }, { env: { ...env, ...more } });
+// Each reading is of the module Cargo reports for its own build, made with a delivery's source-path remapping.
+const buildModule = cfg => cargoArtifact(build, { name: 'particles_wasm', kind: 'example', extension: 'wasm' }, { env: { ...env, CARGO_ENCODED_RUSTFLAGS: [...pathFlags, ...(cfg ? ['--cfg', cfg] : [])].join('\x1f') } });
 let modulePath = await buildModule();
 const installed = await optimizeWasm(modulePath, false);
 await writeFile(`${dir}/particles.wasm`, installed);
-modulePath = await buildModule({ RUSTFLAGS: '--cfg exact_particles_unused' });
+modulePath = await buildModule('exact_particles_unused');
 const absent = await optimizeWasm(modulePath, false);
-const kindBytes = brotliCompressSync(stripNames(installed)).length - brotliCompressSync(stripNames(absent)).length;
-// Local generations and density history, with region frames and CPU reports selected separately.
-function ceiling(value, maximum, label) {
-  assert(value <= maximum, `${label} is ${value} compressed bytes; ceiling ${maximum}`);
+const size = module => {
+  const shipped = stripNames(module);
+  return { raw: shipped.length, brotli: brotliCompressSync(shipped).length };
+};
+const difference = (a, b) => ({ raw: a.raw - b.raw, brotli: a.brotli - b.brotli });
+const kindBytes = difference(size(installed), size(absent));
+function ceiling(value, maximum, label, unit = 'raw') {
+  assert(value <= maximum, `${label} is ${value} ${unit} bytes; ceiling ${maximum}`);
 }
-// Region installations resolve on every ready sync and register optional shelf dispatch.
-const generalCeiling = 16_491, regionCeiling = 19_698;
-for (const [maximum, label] of [[generalCeiling, 'general kind'], [regionCeiling, 'general region kind']]) {
-  assert.throws(() => ceiling(maximum + 1, maximum, label), /compressed bytes; ceiling/);
-  console.log(`PASS ${label} one-byte excess refused`);
+function kind(cost, maximum, label) {
+  ceiling(cost.raw, maximum.raw, label);
+  ceiling(cost.brotli, maximum.brotli + maximum.allowance, label, 'compressed');
+  console.log(JSON.stringify({ kind: label, ...cost, ceiling: maximum }));
 }
-ceiling(kindBytes, generalCeiling, 'general kind');
+// Brotli allows measured checkout-path variation because remapped builds can reorder equal-length code and source-location data.
+const ceilings = {
+  general: { raw: 47_711, brotli: 16_152, allowance: 288 },
+  regions: { raw: 50_650, brotli: 17_111, allowance: 239 },
+};
+const regionExtraCeiling = 1_200, regionExtraAllowance = 49;
+for (const [label, maximum] of Object.entries(ceilings)) {
+  assert.throws(() => kind({ ...maximum, raw: maximum.raw + 1 }, maximum, label), /raw bytes; ceiling/);
+  assert.throws(() => kind({ ...maximum, brotli: maximum.brotli + maximum.allowance + 1 }, maximum, label), /compressed bytes; ceiling/);
+  console.log(`PASS ${label} raw one-byte excess and compressed excess beyond allowance refused`);
+}
+assert.throws(() => ceiling(regionExtraCeiling + regionExtraAllowance + 1, regionExtraCeiling + regionExtraAllowance, 'region overhead', 'compressed'), /compressed bytes; ceiling/);
+kind(kindBytes, ceilings.general, 'general');
 for (const [name, module] of [['installed', installed], ['absent', absent]]) {
   const accounting = ledger(module), shipped = stripNames(module);
   await writeFile(`${dir}/${name}-ledger.json`, JSON.stringify(accounting));
@@ -55,18 +73,20 @@ function unused(module) {
 }
 unused(absent);
 assert.throws(() => unused(installed), /unused displayed-time writer/);
-modulePath = await buildModule({ RUSTFLAGS: '--cfg exact_particles_regions' });
+modulePath = await buildModule('exact_particles_regions');
 const regions = await optimizeWasm(modulePath, false);
-const generalRegionKind = brotliCompressSync(stripNames(regions)).length - brotliCompressSync(stripNames(absent)).length;
-ceiling(generalRegionKind, regionCeiling, 'general region kind');
-console.log(JSON.stringify({ generalKind: kindBytes, generalRegionKind }));
-modulePath = await buildModule({ RUSTFLAGS: '--cfg exact_particles_sparse' });
+const generalRegionKind = difference(size(regions), size(absent));
+kind(generalRegionKind, ceilings.regions, 'regions');
+const overhead = difference(size(regions), size(installed));
+ceiling(overhead.brotli, regionExtraCeiling + regionExtraAllowance, 'region overhead', 'compressed');
+console.log(JSON.stringify({ generalKind: kindBytes, generalRegionKind, regionOverhead: overhead, ceiling: regionExtraCeiling, allowance: regionExtraAllowance }));
+modulePath = await buildModule('exact_particles_sparse');
 await writeFile(`${dir}/sparse.wasm`, await optimizeWasm(modulePath, false));
-modulePath = await buildModule({ RUSTFLAGS: '--cfg exact_particles_arrival' });
+modulePath = await buildModule('exact_particles_arrival');
 await writeFile(`${dir}/arrival.wasm`, await optimizeWasm(modulePath, false));
 assert(!Buffer.from(absent).includes(Buffer.from('fn fx_slot')), 'a page without the kind retains its shader');
 assert(Buffer.from(installed).includes(Buffer.from('fn fx_slot')), 'the installed kind has no particle shader');
-console.log(JSON.stringify({ particleModule: { raw: installed.length, brotli: brotliCompressSync(installed).length }, addedByKind: { raw: installed.length - absent.length, brotli: brotliCompressSync(installed).length - brotliCompressSync(absent).length } }));
+console.log(JSON.stringify({ particleModule: size(installed), addedByKind: kindBytes }));
 const ring = await readFile('gpu/ring/ring.mjs', 'utf8');
 const seeds = [
   ['', ''],

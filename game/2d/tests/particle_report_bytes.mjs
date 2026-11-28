@@ -28,7 +28,7 @@ if (process.argv.includes('--ordinary')) {
 assert.throws(() => ordinary([...reading.functions, { name: '<Reported>::each_many' }]), /many-place walk/);
 
 if (process.argv.includes('--scheduled')) {
-  const scheduledCeiling = 1172;
+  const scheduledCeiling = 1_100;
   function scheduled(functions) {
     const bytes = functions.find(f => f.name === '<exact_game_render_core::renderer::Renderer>::report_scheduled').bytes;
     assert(bytes <= scheduledCeiling, `ordinary report_scheduled is ${bytes} raw bytes; ceiling ${scheduledCeiling}`);

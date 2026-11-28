@@ -95,6 +95,12 @@ pub(super) fn frames(seed: u8, before: bool) -> Vec<(Frame, Frame, Vec<u8>)> {
         let mut s = Sim::new::<Pair>((), 1, Identity::default()).unwrap();
         let mut v = view(64, 64, 1.0);
         r.advance(&mut s, &mut [&mut v], 0, &Settings::default());
+        #[cfg(target_arch = "wasm32")]
+        assert_eq!(
+            r.pending_scopes(0),
+            vec![None],
+            "file picture waits on its shelf"
+        );
         #[cfg(debug_assertions)]
         let initial = r.counters();
         if !before {
@@ -105,6 +111,12 @@ pub(super) fn frames(seed: u8, before: bool) -> Vec<(Frame, Frame, Vec<u8>)> {
             {}
         }
         r.sync(&s, &[&v]);
+        #[cfg(target_arch = "wasm32")]
+        assert_eq!(
+            r.pending_scopes(0).is_empty(),
+            !before,
+            "arrival retires its shelf wait"
+        );
         #[cfg(debug_assertions)]
         assert_eq!(
             r.counters().payloads_written - initial.payloads_written,

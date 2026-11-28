@@ -129,7 +129,7 @@ fn sync_pending(
 // An empty waiting list costs one check and visits no producer.
 // A wait only causes a sync; every sync resolves a ready shelf's pending frames.
 pub(crate) trait Waits {
-    fn scopes(&self, owner: u32) -> Vec<Scope>;
+    fn scopes(&self) -> &KeyMap<ScopeKey, Vec<Waiting>>;
     fn retire(self: Box<Self>, scope: Scope) -> Option<Box<dyn Waits>>;
     fn contains(&self, owner: u32, scope: Scope, shelf: &Rc<dyn Any>) -> bool;
     fn push(&mut self, wait: Waiting);
@@ -192,13 +192,8 @@ impl crate::Records<'_> {
     }
 }
 impl Waits for Shelves {
-    fn scopes(&self, owner: u32) -> Vec<Scope> {
-        self.scopes
-            .values()
-            .flatten()
-            .filter(|w| w.owner == owner)
-            .map(|w| w.scope)
-            .collect()
+    fn scopes(&self) -> &KeyMap<ScopeKey, Vec<Waiting>> {
+        &self.scopes
     }
 
     fn retire(mut self: Box<Self>, scope: Scope) -> Option<Box<dyn Waits>> {
@@ -212,7 +207,6 @@ impl Waits for Shelves {
         #[cfg(all(test, debug_assertions))]
         if self.scan == 1 {
             return self.scopes.iter().any(|(key, waits)| {
-                self.inspect();
                 key == ScopeKey(scope)
                     && waits
                         .iter()
@@ -241,10 +235,7 @@ impl Waits for Shelves {
         let key = if self.scan == 2 {
             self.scopes
                 .iter()
-                .find_map(|(candidate, _)| {
-                    self.inspect();
-                    (candidate == key).then_some(candidate)
-                })
+                .find_map(|(candidate, _)| (candidate == key).then_some(candidate))
                 .unwrap_or(key)
         } else {
             key
@@ -421,9 +412,14 @@ impl Renderer {
     /// Reads registered waiting scopes without synchronizing a producer.
     #[doc(hidden)]
     pub fn pending_scopes(&self, producer: u32) -> Vec<Option<exact_game_core::ViewId>> {
-        self.waiting
-            .as_ref()
-            .map_or_else(Vec::new, |w| w.scopes(producer))
+        self.waiting.as_ref().map_or_else(Vec::new, |w| {
+            w.scopes()
+                .values()
+                .flatten()
+                .filter(|w| w.owner == producer)
+                .map(|w| w.scope)
+                .collect()
+        })
     }
     /// Reads retained draw records and payload bytes without a sync.
     /// This optional inspection is linked only by its caller.
@@ -449,6 +445,7 @@ impl Renderer {
 mod tests {
     use super::*;
     fn scope_work(seed: u8) -> Result<(), &'static str> {
+        // Keyed registration and cancellation use neither index retain nor lower-bound walks.
         for count in [16_u64, 128] {
             let mut waits = Shelves::default();
             let shelf: Rc<dyn Any> = Rc::new(());
@@ -462,6 +459,7 @@ mod tests {
                 waits.push(make(scope as u32));
             }
             waits.scopes.reset_comparisons();
+            waits.scopes.reset_visited();
             waits.inspected.set(0);
             waits.scan = seed;
             let scope = Some(exact_game_core::ViewId(count as u32));
@@ -471,7 +469,7 @@ mod tests {
             assert!(waits.contains(0, scope, &shelf));
             waits.forget(None, scope, None);
             let comparisons = waits.scopes.comparisons();
-            let entries = waits.inspected.get();
+            let entries = waits.inspected.get() + waits.scopes.visited();
             let bound = 16 * (1 + count.ilog2() as u64);
             eprintln!("{count} scopes, seed {seed}: registration and cancellation inspect {entries} scope entries + {comparisons} index comparisons <= {bound}");
             if comparisons + entries > bound {

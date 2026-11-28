@@ -77,19 +77,38 @@ impl Sprites {
                 Definition::Trail(_) => payloads.extend([[0; 48]; 4]),
             }
         }
-        if options.ring_entries == 0 {
-            self.install_particles::<false, REGIONS, REPORT>(table, payloads, options)
-        } else {
-            self.install_particles::<true, REGIONS, REPORT>(table, payloads, options)
+        let files = REGIONS
+            && table.rows().iter().any(|(row, _)| {
+                matches!(row.definition, Definition::Framed(_, frames)
+                if frames.iter().any(|frame| matches!(frame, exact_game_fx::Frame::Picture { .. })))
+            });
+        match (options.ring_entries == 0, files) {
+            (true, false) => {
+                self.install_particles::<false, REGIONS, REPORT, false>(table, payloads, options)
+            }
+            (true, true) => {
+                self.install_particles::<false, REGIONS, REPORT, true>(table, payloads, options)
+            }
+            (false, false) => {
+                self.install_particles::<true, REGIONS, REPORT, false>(table, payloads, options)
+            }
+            (false, true) => {
+                self.install_particles::<true, REGIONS, REPORT, true>(table, payloads, options)
+            }
         }
     }
-    fn install_particles<const HISTORY: bool, const REGIONS: bool, const REPORT: bool>(
+    fn install_particles<
+        const HISTORY: bool,
+        const REGIONS: bool,
+        const REPORT: bool,
+        const FILES: bool,
+    >(
         mut self,
         table: Table,
         payloads: Vec<[u8; 48]>,
         options: ParticleOptions,
     ) -> Self {
-        self.extras = Some(Box::new(Particles::<HISTORY, REGIONS, REPORT> {
+        self.extras = Some(Box::new(Particles::<HISTORY, REGIONS, REPORT, FILES> {
             other: self
                 .extras
                 .take()
@@ -115,6 +134,10 @@ impl Sprites {
 fn checked<T>(value: Result<T, exact_game_fx::Refusal>) -> T {
     value.unwrap_or_else(|r| refusal::particle(r.code, r.effect, r.field, r.fix))
 }
+#[inline(never)]
+fn particle_effect(table: &Table, id: exact_game_fx::Id) -> &exact_game_fx::Compiled {
+    checked(table.effect(id))
+}
 const PART: u32 = 65_532;
 const KIND: u32 = 14;
 
@@ -138,7 +161,7 @@ struct Scope {
     rows: Vec<Held>,
     deadline: Option<Tick>,
 }
-struct Particles<const HISTORY: bool, const REGIONS: bool, const REPORT: bool> {
+struct Particles<const HISTORY: bool, const REGIONS: bool, const REPORT: bool, const FILES: bool> {
     other: Box<dyn Extras>,
     table: Table,
     payloads: Vec<[u8; 48]>,
@@ -215,8 +238,8 @@ impl Held {
         }
     }
 }
-impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool>
-    Particles<HISTORY, REGIONS, REPORT>
+impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool, const FILES: bool>
+    Particles<HISTORY, REGIONS, REPORT, FILES>
 {
     fn pending(&mut self, sprites: &mut SyncState<'_>, out: &mut Records<'_>) {
         if let Some(run) = self.effects.filter(|_| REGIONS) {
@@ -229,12 +252,12 @@ impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool>
         }
     }
 }
-impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool> Extras
-    for Particles<HISTORY, REGIONS, REPORT>
+impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool, const FILES: bool> Extras
+    for Particles<HISTORY, REGIONS, REPORT, FILES>
 {
     fn register(&mut self, r: &mut Registrar<'_>, parts: &mut shader::Parts, faults: u32) {
         self.other.register(r, parts, faults);
-        if REGIONS {
+        if FILES {
             r.pending_pictures();
         }
         r.look::<Emit>();
@@ -290,7 +313,7 @@ impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool> Extras
             self.effects = Some(run);
         }
         // A wait only causes a sync; every sync resolves a ready shelf's pending frames.
-        if REGIONS && !self.pending_frames.is_empty() && !sprites.fault(Fault2d::ArrivalAsleep) {
+        if FILES && !self.pending_frames.is_empty() && !sprites.fault(Fault2d::ArrivalAsleep) {
             if sprites.shelf_ready() {
                 if c.arrival() || !sprites.arrival_seed(1) {
                     self.pending(sprites, out);
@@ -303,7 +326,7 @@ impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool> Extras
             return;
         }
         self.other.sync(sprites, c, out);
-        let restart = c.restart();
+        let restart = if HISTORY { c.restart() } else { None };
         let view = out.view();
         let scope_at = self
             .scopes
@@ -343,7 +366,7 @@ impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool> Extras
                 .enumerate()
             {
                 if let Some(look) = look {
-                    let row = checked(self.table.effect(look.effect));
+                    let row = particle_effect(&self.table, look.effect);
                     if look.burst != (row.effect.count != 0) {
                         refusal::particle(
                             "FX12",
@@ -406,7 +429,7 @@ impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool> Extras
             let mut slots = 0;
             let mut entries = 0;
             for held in &scope.rows[at..end] {
-                slots += checked(self.table.effect(held.look.effect)).slots;
+                slots += particle_effect(&self.table, held.look.effect).slots;
                 entries += held.entries();
             }
             fits &= slots <= remaining && entries <= rings;
@@ -426,7 +449,7 @@ impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool> Extras
                     continue;
                 }
                 let look = held.look;
-                let effect = checked(self.table.effect(look.effect));
+                let effect = particle_effect(&self.table, look.effect);
                 if let Some(ring) = held
                     .history
                     .as_ref()

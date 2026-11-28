@@ -97,18 +97,105 @@ pub enum IndexFault { #[default] None, Linear, AllocatingWalk, SortedVec, CastAf
 #[rustfmt::skip] impl<K: Ord, V> KeyCmp for Probe<'_, K, V> { fn cmp_slot(&self, slot: u32) -> Ordering { self.0.cmp(&self.1[slot as usize].0) } }
 
 #[rustfmt::skip] #[derive(Clone, Copy)] struct Node { key: u64, slot: u32, left: u32, right: u32, height: u8 }
-#[rustfmt::skip] struct Slots<'a> { nodes: &'a [Node], stack: [u32; MAX_HEIGHT], len: usize, #[cfg(debug_assertions)] heap: Option<Vec<u32>>, #[cfg(debug_assertions)] sorted: Option<&'a [(u64, u32)]> }
-#[rustfmt::skip] impl<'a> Slots<'a> {
-    fn empty(t: &'a Tree) -> Self { #[cfg(debug_assertions)] let (heap, sorted) = ((t.fault == IndexFault::AllocatingWalk).then(Vec::new), (t.fault == IndexFault::SortedVec).then_some(t.sorted.as_slice())); Self { nodes: &t.nodes, stack: [0; MAX_HEIGHT], len: 0, #[cfg(debug_assertions)] heap, #[cfg(debug_assertions)] sorted } }
-    fn push(&mut self, at: u32) { #[cfg(debug_assertions)] if let Some(h) = &mut self.heap { h.push(at); return; } assert!(self.len < MAX_HEIGHT, "balanced index height exceeded stack bound"); self.stack[self.len] = at; self.len += 1; }
-    fn pop(&mut self) -> Option<u32> { #[cfg(debug_assertions)] if let Some(h) = &mut self.heap { return h.pop(); } (self.len > 0).then(|| { self.len -= 1; self.stack[self.len] }) }
-    fn left(&mut self, mut at: u32) { #[cfg(debug_assertions)] if self.sorted.is_some() { return; } while at != NONE { self.push(at); at = self.nodes[at as usize].left; } }
+struct Slots<'a> {
+    nodes: &'a [Node],
+    stack: [u32; MAX_HEIGHT],
+    len: usize,
+    #[cfg(debug_assertions)]
+    visited: &'a Cell<u64>,
+    #[cfg(debug_assertions)]
+    heap: Option<Vec<u32>>,
+    #[cfg(debug_assertions)]
+    sorted: Option<&'a [(u64, u32)]>,
 }
-#[rustfmt::skip] impl Iterator for Slots<'_> { type Item = (u64, u32); fn next(&mut self) -> Option<(u64, u32)> { #[cfg(debug_assertions)] if let Some(s) = &mut self.sorted { let (&first, rest) = s.split_first()?; *s = rest; return Some(first); } let at = self.pop()?; let n = self.nodes[at as usize]; self.left(n.right); Some((n.key, n.slot)) } }
+impl<'a> Slots<'a> {
+    fn empty(t: &'a Tree) -> Self {
+        Self {
+            nodes: &t.nodes,
+            stack: [0; MAX_HEIGHT],
+            len: 0,
+            #[cfg(debug_assertions)]
+            visited: &t.visited,
+            #[cfg(debug_assertions)]
+            heap: (t.fault == IndexFault::AllocatingWalk).then(Vec::new),
+            #[cfg(debug_assertions)]
+            sorted: (t.fault == IndexFault::SortedVec).then_some(t.sorted.as_slice()),
+        }
+    }
+    fn push(&mut self, at: u32) {
+        #[cfg(debug_assertions)]
+        if let Some(h) = &mut self.heap {
+            h.push(at);
+            return;
+        }
+        assert!(
+            self.len < MAX_HEIGHT,
+            "balanced index height exceeded stack bound"
+        );
+        self.stack[self.len] = at;
+        self.len += 1;
+    }
+    fn pop(&mut self) -> Option<u32> {
+        #[cfg(debug_assertions)]
+        if let Some(h) = &mut self.heap {
+            return h.pop();
+        }
+        (self.len > 0).then(|| {
+            self.len -= 1;
+            self.stack[self.len]
+        })
+    }
+    fn left(&mut self, mut at: u32) {
+        #[cfg(debug_assertions)]
+        if self.sorted.is_some() {
+            return;
+        }
+        while at != NONE {
+            #[cfg(debug_assertions)]
+            self.visited.set(self.visited.get() + 1);
+            self.push(at);
+            at = self.nodes[at as usize].left;
+        }
+    }
+}
+impl Iterator for Slots<'_> {
+    type Item = (u64, u32);
+    fn next(&mut self) -> Option<(u64, u32)> {
+        #[cfg(debug_assertions)]
+        if let Some(s) = &mut self.sorted {
+            let (&first, rest) = s.split_first()?;
+            *s = rest;
+            self.visited.set(self.visited.get() + 1);
+            return Some(first);
+        }
+        let at = self.pop()?;
+        let n = self.nodes[at as usize];
+        self.left(n.right);
+        Some((n.key, n.slot))
+    }
+}
 
-#[rustfmt::skip] struct Tree { root: u32, nodes: Vec<Node>, free: Vec<u32>, slot_to_node: Vec<u32>, len: usize, #[cfg(debug_assertions)] comparisons: Cell<u64>, #[cfg(debug_assertions)] moves: Cell<u64>, #[cfg(debug_assertions)] sorted: Vec<(u64, u32)>, #[cfg(debug_assertions)] fault: IndexFault, #[cfg(debug_assertions)] limit: u32 }
+struct Tree {
+    root: u32,
+    nodes: Vec<Node>,
+    free: Vec<u32>,
+    slot_to_node: Vec<u32>,
+    len: usize,
+    #[cfg(debug_assertions)]
+    comparisons: Cell<u64>,
+    #[cfg(debug_assertions)]
+    visited: Cell<u64>,
+    #[cfg(debug_assertions)]
+    moves: Cell<u64>,
+    #[cfg(debug_assertions)]
+    sorted: Vec<(u64, u32)>,
+    #[cfg(debug_assertions)]
+    fault: IndexFault,
+    #[cfg(debug_assertions)]
+    limit: u32,
+}
 #[rustfmt::skip] impl Tree {
-    #[inline(never)] fn new() -> Self { Self { root: NONE, nodes: Vec::new(), free: Vec::new(), slot_to_node: Vec::new(), len: 0, #[cfg(debug_assertions)] comparisons: Cell::new(0), #[cfg(debug_assertions)] moves: Cell::new(0), #[cfg(debug_assertions)] sorted: Vec::new(), #[cfg(debug_assertions)] fault: IndexFault::None, #[cfg(debug_assertions)] limit: LIMIT } }
+    #[inline(never)] fn new() -> Self { Self { root: NONE, nodes: Vec::new(), free: Vec::new(), slot_to_node: Vec::new(), len: 0, #[cfg(debug_assertions)] comparisons: Cell::new(0), #[cfg(debug_assertions)] visited: Cell::new(0), #[cfg(debug_assertions)] moves: Cell::new(0), #[cfg(debug_assertions)] sorted: Vec::new(), #[cfg(debug_assertions)] fault: IndexFault::None, #[cfg(debug_assertions)] limit: LIMIT } }
     #[inline(always)] fn add_moves(&self, n: u64) { #[cfg(debug_assertions)] self.moves.set(self.moves.get() + n); #[cfg(not(debug_assertions))] { let _ = n; } }
     #[inline(always)] fn push_moves(&self, len: usize, cap: usize) { self.add_moves(1 + if len == cap { len as u64 } else { 0 }); }
     fn height(&self, at: u32) -> u8 { if at != NONE { self.nodes[at as usize].height } else { 0 } }
@@ -241,6 +328,20 @@ pub enum IndexFault { #[default] None, Linear, AllocatingWalk, SortedVec, CastAf
     #[inline(always)] pub fn clear(&mut self) { *self = Self::new(); } #[inline(always)] pub fn len(&self) -> usize { self.inner.tree.len } #[inline(always)] pub fn is_empty(&self) -> bool { self.inner.tree.len == 0 }
     #[inline(always)] pub fn comparisons(&self) -> u64 { self.inner.tree.comparisons() } #[doc(hidden)] #[inline(always)] pub fn reset_comparisons(&self) { self.inner.tree.reset_comparisons(); } #[inline(always)] pub fn moves(&self) -> u64 { self.inner.tree.moves() } #[doc(hidden)] #[inline(always)] pub fn reset_moves(&self) { self.inner.tree.reset_moves(); } #[doc(hidden)] #[inline(always)] pub fn set_fault(&mut self, fault: IndexFault) { self.inner.tree.set_fault(fault); }
     #[cfg(debug_assertions)] #[doc(hidden)] pub fn set_limit(&mut self, limit: u32) { self.inner.tree.set_limit(limit); }
+}
+
+#[cfg(debug_assertions)]
+impl<K: PackKey, V> KeyMap<K, V> {
+    /// Entries visited inside the index walk, including its prefetched left path.
+    #[doc(hidden)]
+    pub fn visited(&self) -> u64 {
+        self.inner.tree.visited.get()
+    }
+    /// Starts a new measurement of entries visited by iteration.
+    #[doc(hidden)]
+    pub fn reset_visited(&self) {
+        self.inner.tree.visited.set(0);
+    }
 }
 
 /// An ordered set for keys that pack order-preservingly into `u64`, with no value slab.
