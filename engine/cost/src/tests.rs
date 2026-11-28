@@ -367,6 +367,7 @@ fn all_readings(acceptance: bool) {
     let (mut baseline, mut work) = replay();
     let (widened, wide_work) = wide_tests::replay();
     work.extend(wide_work);
+    errors.extend(wide_tests::window_tests::window_hourly());
     for (key, ratio, bound) in rows::positioned_press_laws() {
         println!("LAW {}", json!({"key":key,"ratio":ratio,"bound":bound}));
         baseline.push((key, ratio, bound));
@@ -626,6 +627,7 @@ fn seeded_blocking_acceptance() {
     errors.extend(measured_noise());
     errors.extend(instrument());
     errors.extend(blocking());
+    errors.extend(wide_tests::window_tests::window_blocking());
     finish(errors);
 }
 

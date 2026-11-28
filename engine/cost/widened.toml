@@ -2,6 +2,9 @@
 "window.shell" = "shell does not implement windowed lists"
 [unmeasured]
 "clock.interim" = "The engine interface and interim expose no clock advance."
+[window_causes]
+"interim.input.second-spacer" = "The one-row move in a 10-row list ends with one spacer. A longer list creates and styles a second spacer. Kernel document apply costs 242527 and 352147 inclusive Linux instructions at 10 and 10000 rows."
+"interim.input.size-index-depth" = "Offset lookup and prefix sums walk the size tree by depth. First measurement also updates its ancestors. With the same spacer shape, the Linux input bracket grows from 660614 to 679444 instructions between 100 and 10000 rows."
 [laws]
 "notes.interim.cancelled.first.1.publication-per-node.10-10000" = 2.7036472248827947
 "notes.interim.cancelled.last.1.publication-per-node.10-10000" = 2.7033718908293642

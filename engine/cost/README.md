@@ -68,6 +68,43 @@ acknowledgement, with a second edit already committed.
 | One-row or equal-value list reply | Action after the fixed per-byte decoder subtraction obeys the same flat law |
 | Published change | Instructions per changed node obey the flat law |
 | Cold open, every-row reply, swap, append, delete | At most 12 per measured tenfold; publication and acknowledgement also have independent laws |
+| Host scroll exchanging one row in a fixed window | At most 1.25 for each phase at the same position from 12 rows, and for last against first at each length |
+
+The interim window reading posts the host's scroll observation against the
+applied scene. It moves a 96 px port by one 32 px row, with nine realized rows
+before and after. The 10-row move removes the tail spacer and is recorded
+without a comparison. The blocking reading uses the first full window, the
+middle, and the last window that can exchange a row, at 12 and 100 rows. The
+hourly reading adds 1,000 and 10,000 rows. It also moves the port by 2, 4 and 8
+rows at 10,000. For input and publication, `(cost(2k) - cost(k)) / k` at
+`k = 2, 4` is at most 1.25 times the marginal cost at `k = 1`. The totals for
+the final empty take, acknowledgement and work poll each stay within 1.25
+times the single-row reading. Each publication and
+acknowledgement is counted until an empty take. A fifth bracket counts the
+worker's work take, cancellation take and URL read after every publication
+attempt, including the final empty attempt. Their total has a 20,000-instruction
+ceiling per report (it reads about 18,100 on arm64 macOS, nearly all the
+bracket's own counter calls). The fixture emits no work or cancellations and leaves the
+URL at `/`. The retained row count, spacer shape and the number of entered rows
+are checked outside the brackets. The instruction law uses the cheapest of
+seven samples for each phase. Work paid only on some samples can escape it.
+
+Run the window reading alone with the process instruction counter on arm64
+macOS. Other hosts report elapsed time for this reading.
+
+```sh
+cargo test --release -p exact-engine-cost -- --ignored --exact tests::wide_tests::window_tests::window_move --test-threads=1 --nocapture
+cargo test --release -p exact-engine-cost -- --ignored --exact tests::wide_tests::window_tests::seeded_window_walk_fails_the_input_law --test-threads=1 --nocapture
+cargo test --release -p exact-engine-cost -- --ignored --exact tests::wide_tests::window_tests::seeded_final_work_poll_fails_the_work_law --test-threads=1 --nocapture
+cargo test --release -p exact-engine-cost -- --ignored --exact tests::wide_tests::window_tests::seeded_entered_pairs_fail_the_marginal_law --test-threads=1 --nocapture
+```
+
+The seeded command walks from row zero to the reported offset inside the input
+bracket. The first position passes and the last must fail. A second seed walks
+the retained rows in the final work poll and must fail the work law. A seed
+that visits every pair of entered rows must fail the marginal law in both
+input and publication. The two sources of growth in the Linux reading are
+recorded under `window_causes` in `widened.toml`.
 
 The interim row publication probe presses the first, middle and last entries at
 10 and 10,000 rows. The press bracket includes the runner's lexical frame
@@ -138,10 +175,8 @@ Awaiting other paths:
 
 - The shell refuses virtualized lists at construction. The interim constructs the
   fixture and publishes its rows with their generated `listitem` role. The
-  blocking suite requires the shell's refusal and the interim's publication. In-window and outside-window
-  edits need a flat residual after decoding; a one-row scroll needs flat action,
-  acknowledgement and per-changed-node publication at the fixed window size.
-  Those cost cells await a representable scene, then shell collection support.
+  blocking suite requires the shell's refusal and the interim's publication.
+  In-window and outside-window reply edits still need a flat residual after decoding.
 - The shell's clock advance is exercised between mutation and refresh replies,
   with a mounted clock derive. The engine interface and interim expose no clock
   advance; the corresponding interim cells await that interface.

@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) mod window_tests;
+
 #[test]
 fn seeded_middle_and_acknowledgement_are_measured() {
     let cells: Vec<_> = [10, 100, 1000, 10000]
@@ -329,12 +331,6 @@ fn rows_case<E: Schedule>(e: E, n: usize, target: usize, kind: &str) -> Observat
                 d.text(&format!("row-{other}")),
                 format!("Note {} 1 1 {other}", other + 1)
             );
-        }
-        "scroll" => {
-            let before = d.s.tables();
-            d.tap("scroll", "scroll-one", Verdict::Accepted);
-            d.frame();
-            assert_ne!(d.s.tables(), before, "scroll must rebind the window");
         }
         "queue-refused" => {
             d.tap("twice", "setup", Verdict::Accepted);
@@ -714,8 +710,7 @@ fn widened_shapes() {
     .err()
     .unwrap()
     .contains(pending["construction"]["window.shell"].as_str().unwrap()));
-    // The interim publishes the virtualized fixture: its rows carry `listitem`, which the
-    // scene now has a row for. Its cost cells await the shell's collection support.
+    // The interim alone publishes the virtualized fixture and its listitem roles.
     check("window interim publication".into(), &mut || {
         let mut e = interim(&virtualized);
         e.open("/").unwrap();
