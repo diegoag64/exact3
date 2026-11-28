@@ -3,9 +3,9 @@ use exact_engine_api::{
     Verdict,
 };
 use exact_engine_interim::{
-    Calling, Declared, Linked, Links, ReplyEntry, SelectedLinks, DEFAULT_VIEWPORT, RECEIPTS,
+    Calling, Declared, Linked, Links, ListFeedbackEntry, ReplyEntry, SeekDriver, SelectedLinks,
+    DEFAULT_VIEWPORT, RECEIPTS,
 };
-use exact_runner::runner::SeekDriver;
 
 struct Measure;
 
@@ -20,13 +20,21 @@ impl Platform for Measure {
 }
 
 #[inline(always)]
-pub fn run(links: Links, reply: Option<ReplyEntry<Declared>>, seek: Option<SeekDriver<Declared>>) {
+pub fn run(
+    links: Links,
+    reply: Option<ReplyEntry<Declared>>,
+    seek: Option<SeekDriver<Declared>>,
+    lists: Option<ListFeedbackEntry<Declared>>,
+) {
     let path = std::env::args_os().nth(1).expect("supply a delivered plan");
     let plan = std::fs::read(path).unwrap();
+    // A device host fills its registry at run time: the links are opaque to the constructor, so
+    // an entry it derived from them would be linked into every product.
     let links = std::hint::black_box(SelectedLinks::from_registry(
-        Linked(links, RECEIPTS),
+        std::hint::black_box(Linked(links, RECEIPTS)),
         reply,
         seek,
+        lists,
     ));
     let mut engine =
         Calling::from_plan_selected::<true>(&plan, 7, Box::new(Measure), DEFAULT_VIEWPORT, links)

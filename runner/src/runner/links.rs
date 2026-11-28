@@ -1,10 +1,14 @@
 //! What a host links of the answers the runner gives itself (LLP 1047 D3).
 
 use super::{
-    canvas2d, into_view::SeekDriver, reply::ReplyDriver, router, DataSource, RequestEntry,
-    RequestLinks, Runner, RunnerError, TransportLinks,
+    canvas2d,
+    collection::{FeedbackTransaction, ListFeedbackEntry},
+    into_view::SeekDriver,
+    reply::ReplyDriver,
+    request_links::AppendRequest,
+    router, DataSource, RequestEntry, RequestLinks, Runner, RunnerError, TransportLinks,
 };
-use crate::{instance::collection::IntoView, DataError};
+use crate::{instance::collection::IntoView, DataError, ListLinks};
 use exact_kernel::{
     NodeType::{Canvas, List},
     PropId,
@@ -51,7 +55,8 @@ pub struct RunnerSelection<D: DataSource> {
     pub(super) links: RunnerLinks,
     pub(super) seek: Option<SeekDriver<D>>,
     pub(super) reply: Option<ReplyDriver<D>>,
-    pub(super) request_entry: Option<super::request_links::AppendRequest<D>>,
+    pub(super) request_entry: Option<AppendRequest<D>>,
+    pub(super) list_feedback: Option<FeedbackTransaction<D>>,
 }
 
 impl<D: DataSource> Copy for RunnerSelection<D> {}
@@ -89,25 +94,44 @@ impl<D: DataSource> RunnerSelection<D> {
         seek: Option<SeekDriver<D>>,
     ) -> Self {
         let requests = requests.map(|protocol| (protocol, RequestEntry::LINKED));
-        Self::with_registry_entries(links, requests, reply, seek)
+        let lists = links.lists.map(|_| ListFeedbackEntry::LINKED);
+        Self::with_registry_entries(links, requests, lists, reply, seek)
     }
 
     /// Use the typed entries supplied by a product's registry.
     #[doc(hidden)]
     #[inline(always)]
     pub fn with_registry_entries(
+        links: RunnerLinks,
+        requests: Option<(&'static RequestLinks, RequestEntry<D>)>,
+        lists: Option<ListFeedbackEntry<D>>,
+        reply: Option<ReplyDriver<D>>,
+        seek: Option<SeekDriver<D>>,
+    ) -> Self {
+        // A registry filled at run time supplies the entry itself: deriving it here from the
+        // link would take the feedback transaction's address in every product.
+        let lists = links.lists.zip(lists);
+        Self::with_link_entries(links, requests, lists, reply, seek)
+    }
+
+    #[inline(always)]
+    fn with_link_entries(
         mut links: RunnerLinks,
         requests: Option<(&'static RequestLinks, RequestEntry<D>)>,
+        lists: Option<(&'static ListLinks, ListFeedbackEntry<D>)>,
         reply: Option<ReplyDriver<D>>,
         seek: Option<SeekDriver<D>>,
     ) -> Self {
         let (protocol, request_entry) = requests.map(|(link, entry)| (link, entry.0)).unzip();
+        let (list_link, list_feedback) = lists.map(|(link, entry)| (link, entry.0)).unzip();
         links.requests = protocol;
+        links.lists = list_link;
         Self {
             links,
             seek,
             reply: protocol.and(reply),
             request_entry,
+            list_feedback,
         }
     }
 

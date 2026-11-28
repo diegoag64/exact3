@@ -1,5 +1,5 @@
 use super::*;
-use exact_runner::runner::{RequestEntry, RequestLinks};
+use exact_runner::runner::{ListFeedbackEntry, RequestEntry, RequestLinks};
 use exact_runner::RunnerLinks;
 use std::ops::{Deref, DerefMut};
 
@@ -48,12 +48,17 @@ impl<S: Answering> SelectedLinks<S> {
     #[doc(hidden)]
     pub const SEEK: SeekDriver<S> = Runner::seek_driver();
 
+    /// A lists row installs this entry with its link.
+    #[doc(hidden)]
+    pub const LIST_FEEDBACK: ListFeedbackEntry<S> = ListFeedbackEntry::LINKED;
+
     /// Assemble a product's typed entries from its registry.
     #[doc(hidden)]
     pub fn from_registry(
         Linked(links, publish): Linked,
         reply: Option<ReplyEntry<S>>,
         seek: Option<SeekDriver<S>>,
+        lists: Option<ListFeedbackEntry<S>>,
     ) -> Self {
         let (requests, replies, driver) = match reply {
             Some(entry) => (
@@ -66,7 +71,13 @@ impl<S: Answering> SelectedLinks<S> {
         Self {
             router: links.router,
             publish,
-            runner: RunnerSelection::with_registry_entries(links.runner, requests, driver, seek),
+            runner: RunnerSelection::with_registry_entries(
+                links.runner,
+                requests,
+                lists,
+                driver,
+                seek,
+            ),
             replies,
         }
     }

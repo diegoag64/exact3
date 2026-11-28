@@ -8,5 +8,6 @@ fn main() {
         Links::ALL,
         Some(ReplyEntry::LINKED),
         Some(SelectedLinks::SEEK),
+        Some(SelectedLinks::LIST_FEEDBACK),
     );
 }

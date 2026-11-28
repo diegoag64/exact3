@@ -3,7 +3,8 @@ use crate::canvas::InputSource as RegistrySource;
 #[cfg(not(exact_apple_canvas))]
 use exact_engine_interim::Declared as RegistrySource;
 use exact_engine_interim::{
-    Answering, Linked, Links, ReplyEntry, SeekDriver, SelectedLinks, RECEIPTS, WALK,
+    Answering, Linked, Links, ListFeedbackEntry, ReplyEntry, SeekDriver, SelectedLinks,
+    LISTS_WITHOUT_SEEK, RECEIPTS, WALK,
 };
 use std::ffi::c_void;
 include!("../link_table.rs");
@@ -13,6 +14,7 @@ pub struct Registry<S: Answering = RegistrySource> {
     pub linked: Linked,
     reply: Option<ReplyEntry<S>>,
     seek: Option<SeekDriver<S>>,
+    lists: Option<ListFeedbackEntry<S>>,
 }
 
 pub type FixedRegistry = Registry;
@@ -23,6 +25,7 @@ impl<S: Answering> Registry<S> {
             linked,
             reply: None,
             seek: None,
+            lists: None,
         }
     }
 
@@ -42,7 +45,7 @@ impl<S: Answering> Registry<S> {
 
     pub fn selected(mut self) -> SelectedLinks<S> {
         self.keep_selected_entries();
-        SelectedLinks::from_registry(self.linked, self.reply, self.seek)
+        SelectedLinks::from_registry(self.linked, self.reply, self.seek, self.lists)
     }
 
     fn keep_selected_entries(&mut self) {
@@ -59,9 +62,15 @@ impl<S: Answering> Registry<S> {
         self.reply = Some(ReplyEntry::LINKED);
     }
 
-    pub fn select_seek(&mut self) {
-        self.linked.0.lists = SELECTED.lists;
+    pub fn select_lists(&mut self) {
+        self.linked.0.lists = Some(&LISTS_WITHOUT_SEEK);
         self.linked.1 = RECEIPTS;
+        self.lists = Some(SelectedLinks::<S>::LIST_FEEDBACK);
+    }
+
+    pub fn select_seek(&mut self) {
+        self.select_lists();
+        self.linked.0.lists = SELECTED.lists;
         self.seek = Some(SelectedLinks::<S>::SEEK);
     }
 }
@@ -83,8 +92,6 @@ const SELECTED: Links = Links {
 // The registry has no row for the publisher yet, so each optional link selects receipts with
 // it; a plan that changes its screen with the core alone publishes by walking until it does.
 macro_rules! exports {
-    (@value $field:ident) => { SELECTED.$field };
-    (@value $field:ident = $value:path) => { Some(&$value) };
     (@one request requests => requests) => {
         #[cfg(test)]
         pub mod requests {
@@ -104,18 +111,24 @@ macro_rules! exports {
             }
         }
     };
-    (@one core list_seek => lists) => {
-        pub mod list_seek {
+    (@one core lists => lists) => { exports!(@list lists select_lists); };
+    (@one core list_seek => lists) => { exports!(@list list_seek select_seek); };
+    // A list row installs typed entries, so each archive exports its own for its source.
+    (@list $name:ident $select:ident) => {
+        pub mod $name {
             use super::*;
             /// # Safety
             /// Selection belongs to the fixed archive and is live and exclusive.
-            #[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), export_name = "exact_links_list_seek")]
+            #[cfg_attr(
+                any(not(feature = "captured-archive"), exact_apple_canvas),
+                export_name = concat!("exact_links_", stringify!($name))
+            )]
             pub unsafe extern "C" fn select(raw: *mut c_void) {
-                (*raw.cast::<FixedRegistry>()).select_seek();
+                (*raw.cast::<FixedRegistry>()).$select();
             }
         }
     };
-    (@one core $name:ident => $field:ident $(= $value:path)?) => {
+    (@one core $name:ident => $field:ident) => {
         pub mod $name {
             use super::*;
             /// # Safety
@@ -124,12 +137,12 @@ macro_rules! exports {
             pub unsafe extern "C" fn select(raw: *mut c_void) {
                 // Every archive registry has Linked as its first field.
                 let selection = &mut *raw.cast::<Linked>();
-                (selection.0.$field, selection.1) = (exports!(@value $field $(= $value)?), RECEIPTS);
+                (selection.0.$field, selection.1) = (SELECTED.$field, RECEIPTS);
             }
         }
     };
-    ($($name:ident => $field:ident [$catalogue:ident $(if $requires:ident)? $(= $value:path)?]),*) => {
-        $(exports!(@one $catalogue $name => $field $(= $value)?);)*
+    ($($name:ident => $field:ident [$catalogue:ident $(if $requires:ident)?]),*) => {
+        $(exports!(@one $catalogue $name => $field);)*
     };
 }
 apple_links!(exports);
@@ -152,6 +165,7 @@ mod tests {
                 }
                 let mut registry = FixedRegistry::take(raw);
                 registry.keep_selected_entries();
+                assert!(registry.lists.is_some(), "a list row installs its feedback");
                 assert_eq!(
                     registry.seek.is_some(),
                     seek_last,

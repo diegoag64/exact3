@@ -462,11 +462,12 @@ fn list_seek_registry_archive_keeps_seek_code_outside_the_window_row() {
         .any(|symbol| symbol.ends_with("IntoView>::queue_command")));
 }
 #[cfg(target_os = "macos")]
-const DRIVER_SYMBOLS: [(&str, &str); 4] = [
+const DRIVER_SYMBOLS: [(&str, &str); 5] = [
     ("fulfill_reported", "16fulfill_reported"),
     ("drive_seek", "10drive_seek"),
     ("apply_into_views", "16apply_into_views"),
     ("LiveUndo::restore", "8LiveUndo7restore"),
+    ("collection_feedback_turn", "24collection_feedback_turn"),
 ];
 
 #[cfg(target_os = "macos")]
@@ -559,7 +560,7 @@ fn live_symbols(map: &str) -> impl Iterator<Item = (u64, &str, u64)> {
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Default)]
 struct DriverBytes {
-    total: [u64; 4],
+    total: [u64; 5],
     view_retention: u64,
 }
 
@@ -602,17 +603,18 @@ fn driver_symbol_bytes_count_live_text_closures() {
         "0x0000\t0x0080\t[  2] __RNvM_12exact_runner16apply_into_views\n",
     );
     let bytes = driver_symbol_bytes(map);
-    assert_eq!(bytes.total, [0, 0, 13_184, 0]);
+    assert_eq!(bytes.total, [0, 0, 13_184, 0, 0]);
     assert_eq!(bytes.view_retention, 512);
     assert_eq!(
-        check_driver_selection(bytes, false, false),
+        check_driver_selection(bytes, false, false, false),
         ["apply_into_views: 12672 B"]
     );
     assert!(check_driver_selection(
         DriverBytes {
-            total: [0, 0, bytes.view_retention, 0],
+            total: [0, 0, bytes.view_retention, 0, 0],
             ..bytes
         },
+        false,
         false,
         false,
     )
@@ -620,17 +622,17 @@ fn driver_symbol_bytes_count_live_text_closures() {
 }
 
 #[cfg(target_os = "macos")]
-fn check_driver_selection(bytes: DriverBytes, reply: bool, seek: bool) -> Vec<String> {
+fn check_driver_selection(bytes: DriverBytes, reply: bool, seek: bool, lists: bool) -> Vec<String> {
     // Ordinary document commits also restore their live-time records on refusal.
-    let [reply_bytes, seek_bytes, settlement_bytes, _] = bytes.total;
+    let [reply_bytes, seek_bytes, settlement_bytes, _, feedback_bytes] = bytes.total;
     [
-        (Some(reply), reply_bytes),
-        (Some(seek), seek_bytes),
-        (None, settlement_bytes - bytes.view_retention),
+        (0, Some(reply), reply_bytes),
+        (1, Some(seek), seek_bytes),
+        (2, None, settlement_bytes - bytes.view_retention),
+        (4, Some(lists), feedback_bytes),
     ]
     .into_iter()
-    .enumerate()
-    .filter_map(|(i, (present, bytes))| {
+    .filter_map(|(i, present, bytes)| {
         let wrong = present.map_or(!seek && bytes != 0, |present| present != (bytes != 0));
         wrong.then(|| format!("{}: {bytes} B", DRIVER_SYMBOLS[i].0))
     })
@@ -756,18 +758,21 @@ fn hello_session_archives_omit_unselected_reply_and_seek() {
             for ((symbol, _), bytes) in DRIVER_SYMBOLS.iter().zip(sizes.total) {
                 println!("{stem} {symbol}: {bytes} B");
             }
+            let lists = rows.contains(&"lists");
             failures.extend(
-                check_driver_selection(sizes, reply, seek)
+                check_driver_selection(sizes, reply, seek, lists)
                     .into_iter()
                     .map(|s| format!("{stem} {s}")),
             );
-            if reply || seek {
-                let refusal = check_driver_selection(sizes, false, false).join(", ");
-                let entry = DRIVER_SYMBOLS[usize::from(seek)].0;
-                if !refusal.contains(entry) {
-                    failures.push(format!("{stem} seed accepted without {entry}"));
+            if reply || lists {
+                let refusal = check_driver_selection(sizes, false, false, false).join(", ");
+                for (selected, entry) in [(reply, 0), (seek, 1), (lists, 4)] {
+                    let entry = DRIVER_SYMBOLS[entry].0;
+                    if selected && !refusal.contains(entry) {
+                        failures.push(format!("{stem} seed accepted without {entry}"));
+                    }
                 }
-                println!("{stem} seed refused the extra entry: {refusal}");
+                println!("{stem} seed refused the extra entries: {refusal}");
             }
         }
     }
@@ -884,16 +889,21 @@ fn canvas_product_needs_registry_rows_for_list_window_and_seek() {
                     rows.contains(&row)
                 );
             }
-            let [reply, seek, into_views, undo] = driver_symbol_bytes(&map).total;
+            let [reply, seek, into_views, undo, feedback] = driver_symbol_bytes(&map).total;
             let (windows, window_bytes) = live_symbols(&map)
                 .filter(|(_, name, _)| name.contains("realize_window"))
                 .fold((0, 0), |(count, bytes), (_, _, size)| {
                     (count + 1, bytes + size)
                 });
             let (_, text) = text_section(&map);
-            println!("{configuration}/{name}: fulfill_reported={reply} B, drive_seek={seek} B, apply_into_views={into_views} B, LiveUndo::restore={undo} B, realize_window={windows} symbols/{window_bytes} B, __TEXT,__text={text} B");
+            println!("{configuration}/{name}: fulfill_reported={reply} B, drive_seek={seek} B, apply_into_views={into_views} B, LiveUndo::restore={undo} B, collection_feedback_turn={feedback} B, realize_window={windows} symbols/{window_bytes} B, __TEXT,__text={text} B");
             if (seek != 0) != rows.contains(&"list_seek") {
                 failures.push(format!("{configuration}/{name}: drive_seek: {seek} B"));
+            }
+            if (feedback != 0) != rows.contains(&"lists") {
+                failures.push(format!(
+                    "{configuration}/{name}: collection_feedback_turn: {feedback} B"
+                ));
             }
             if (windows != 0) != rows.contains(&"lists") {
                 failures.push(format!("{configuration}/{name}: realize_window: {windows} live symbols ({window_bytes} B)"));

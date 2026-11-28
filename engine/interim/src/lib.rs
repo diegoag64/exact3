@@ -33,8 +33,8 @@ use exact_engine_host as host;
 use exact_kernel::Kernel;
 use exact_location::Reason;
 use exact_plan::{Plan, Value};
-pub use exact_runner::runner::SeekDriver;
 use exact_runner::runner::{router::Routing, ControlValue, Event as Raw, RunnerError};
+pub use exact_runner::runner::{ListFeedbackEntry, SeekDriver};
 pub use exact_runner::LISTS_WITHOUT_SEEK;
 use exact_runner::{
     agent, DataError, DataSource, FailureKind as RunnerFailure, Outcome, RequestOut, Response,

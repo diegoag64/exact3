@@ -50,9 +50,9 @@ impl<D: DataSource> Runner<D> {
             return None;
         }
         let binding = self
-            .tree
-            .as_ref()?
-            .reorder_collection(list.id)?
+            .links
+            .lists?
+            .mounted_collection(self.tree.as_ref()?, list.id)?
             .reorder_binding(&self.kernel, handle)?;
         let mut at = node;
         loop {
@@ -75,11 +75,7 @@ impl<D: DataSource> Runner<D> {
     }
     /// Latest accepted scroll facts. Hosts also certify their own viewport mapping.
     pub fn reorder_geometry(&self, list: NodeKey) -> Option<ReorderGeometry> {
-        let view = self.kernel.node_by_key(list)?.id;
-        self.tree
-            .as_ref()?
-            .reorder_collection(view)?
-            .reorder_geometry(list)
+        self.reorder_collection(list)?.reorder_geometry(list)
     }
     /// Admit one preview only after the host acquired the existing interaction pin.
     /// Refused identity/facts do not consume a serial or change any styles/pins.
@@ -341,7 +337,9 @@ impl<D: DataSource> Runner<D> {
     }
     pub(super) fn reorder_collection(&self, key: NodeKey) -> Option<&Collection> {
         let id = self.kernel.node_by_key(key)?.id;
-        self.tree.as_ref()?.reorder_collection(id)
+        self.links
+            .lists?
+            .mounted_collection(self.tree.as_ref()?, id)
     }
     pub(super) fn edit_reorder<T>(
         &mut self,

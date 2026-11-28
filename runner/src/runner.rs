@@ -103,6 +103,7 @@ mod delivery;
 mod links;
 mod request_links;
 #[doc(hidden)]
+pub use collection::ListFeedbackEntry;
 pub use into_view::SeekDriver;
 pub use links::{
     CanvasLink, FormatLink, GeometryLink, RouterLink, RunnerLinks, RunnerSelection, SurfaceAnswer,
@@ -607,6 +608,7 @@ pub struct Runner<D: DataSource> {
     seek: Option<into_view::SeekDriver<D>>,
     reply: Option<reply::ReplyDriver<D>>,
     request_entry: Option<request_links::AppendRequest<D>>,
+    list_feedback: Option<collection::FeedbackTransaction<D>>,
     router: Option<Box<dyn router::Routing>>,
     /// What happened, one line each, for the agent API's `logs`: the last
     /// [`JOURNAL_RING`] lines, and how many were dropped before them.
@@ -723,6 +725,7 @@ impl<D: DataSource> Runner<D> {
             seek,
             reply,
             request_entry,
+            list_feedback,
         }: RunnerSelection<D>,
         plan: impl Into<crate::Program>,
         mut data: D,
@@ -1016,6 +1019,7 @@ impl<D: DataSource> Runner<D> {
             seek,
             reply,
             request_entry,
+            list_feedback,
             router,
             full: false,
             row_writes: Default::default(),
@@ -1444,24 +1448,6 @@ impl<D: DataSource> Runner<D> {
     pub fn take_commands(&mut self) -> Vec<Command> {
         self.fragment_command();
         std::mem::take(&mut self.commands)
-    }
-
-    /// Whether resource `name` observed device state (secrets, filesystem,
-    /// or SQLite). Bake marks its compiled value as a placeholder, refreshed
-    /// when the data source becomes ready (LLP 1018 D4 / LLP 1027 D4).
-    pub fn resource_reads_store(&self, name: &str) -> bool {
-        self.resource_rows()
-            .position(|r| self.plan.str(r.name) == name)
-            .is_some_and(|i| self.resources[i].store_reader)
-    }
-
-    /// Whether resource `name` drew secure randomness (LLP 1069.005 D2):
-    /// a device read whose value bake leaves out of the plan, so no random
-    /// value is shared by every install; the device asks it.
-    pub fn resource_draws_entropy(&self, name: &str) -> bool {
-        self.resource_rows()
-            .position(|r| self.plan.str(r.name) == name)
-            .is_some_and(|i| self.resources[i].entropy_reader)
     }
 
     /// Deterministic instance work counters, separate from layout and host costs.

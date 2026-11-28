@@ -79,13 +79,24 @@ fn build_products(
 }
 
 fn check_window(rows: &[(u64, String)], selected: bool) -> Result<usize, String> {
+    let feedback: Vec<_> = rows
+        .iter()
+        .filter(|(bytes, name)| *bytes != 0 && name.ends_with("::collection_feedback_turn"))
+        .collect();
+    let lookup = rows.iter().find(|(bytes, name)| {
+        *bytes != 0
+            && name.ends_with("exact_runner::instance::collection::traversal::find_collection")
+    });
     let window: Vec<_> = rows
         .iter()
         .filter(|(bytes, name)| *bytes != 0 && window_symbol(name))
         .collect();
-    if window.is_empty() == selected {
+    if window.is_empty() == selected
+        || feedback.len() != usize::from(selected)
+        || (!selected && lookup.is_some())
+    {
         return Err(format!(
-            "lists selected = {selected}, window symbols {window:?}"
+            "lists selected = {selected}, feedback body {feedback:?}, collection lookup {lookup:?}, window symbols {window:?}"
         ));
     }
     Ok(window.len())
@@ -173,26 +184,57 @@ fn collection_window_link_check_refuses_direct_feedback() {
     for path in [
         "runner/src/instance.rs",
         "runner/src/instance/collection/traversal.rs",
+        "runner/src/runner.rs",
         "runner/src/runner/collection.rs",
+        "runner/src/runner/links.rs",
+        "runner/src/runner/reorder.rs",
+        "runner/src/runner/reorder_group.rs",
         "engine/interim/examples/scroll-only.rs",
         "engine/interim/examples/support/scroll.rs",
     ] {
         std::fs::copy(root.join(path), seed.path().join(path)).unwrap();
     }
     let source_path = seed.path().join("runner/src/runner/collection.rs");
-    let source = std::fs::read_to_string(&source_path).unwrap();
-    let indirect = "(lists.feedback)(&mut tree, &mut update, feedback, fill)";
-    let direct = "tree.update_collection(&mut update, feedback, fill)";
-    assert_eq!(source.matches(indirect).count(), 1, "feedback call anchor");
-    std::fs::write(source_path, source.replacen(indirect, direct, 1)).unwrap();
-    let binaries = build_products(seed.path(), &seed.path().join("target"), &["scroll-only"]);
-    let delivered = seed.path().join("scroll-only.plan");
-    std::fs::write(&delivered, contract::compile(PLAIN).unwrap().encode()).unwrap();
-    let binary = &binaries["scroll-only"];
-    run_scroll_plan(binary, &delivered).expect("the direct-call seed still scrolls");
-    let error =
-        check_window(&named_text(binary), false).expect_err("the direct call links windows");
-    assert!(error.contains("::release_other_pins"), "{error}");
-    assert!(error.contains("::realize_window_with_row"), "{error}");
-    println!("direct feedback call refused for release_other_pins and realize_window_with_row");
+    let mut source = std::fs::read_to_string(&source_path).unwrap();
+    for (indirect, direct) in [
+        (
+            "transact(self, lists, feedback, fill, result)",
+            "{ let _ = transact; self.collection_feedback_turn(lists, feedback, fill, result) }",
+        ),
+        (
+            "(lists.feedback)(&mut tree, &mut update, feedback, fill)",
+            "tree.update_collection(&mut update, feedback, fill)",
+        ),
+    ] {
+        assert_eq!(
+            source.matches(indirect).count(),
+            1,
+            "{indirect} call anchor"
+        );
+        source = source.replacen(indirect, direct, 1);
+    }
+    std::fs::write(source_path, source).unwrap();
+    let controls = [("scroll-only", PLAIN), ("scroll-navigation", NAVIGATION)];
+    let binaries = build_products(
+        seed.path(),
+        &seed.path().join("target"),
+        &controls.map(|(name, _)| name),
+    );
+    for (name, plan) in controls {
+        let delivered = seed.path().join(format!("{name}.plan"));
+        std::fs::write(&delivered, contract::compile(plan).unwrap().encode()).unwrap();
+        let binary = &binaries[name];
+        run_scroll_plan(binary, &delivered).expect("the direct-call seed still scrolls");
+        let error =
+            check_window(&named_text(binary), false).expect_err("the direct calls link windows");
+        for symbol in [
+            "::collection_feedback_turn",
+            "::traversal::find_collection",
+            "::release_other_pins",
+            "::realize_window_with_row",
+        ] {
+            assert!(error.contains(symbol), "{name}: {error}");
+        }
+        println!("{name}: {error}");
+    }
 }

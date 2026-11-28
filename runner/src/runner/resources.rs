@@ -41,6 +41,24 @@ pub(crate) struct ResourceRow {
 }
 
 impl<D: DataSource> Runner<D> {
+    /// Whether resource `name` observed device state (secrets, filesystem,
+    /// or SQLite). Bake marks its compiled value as a placeholder, refreshed
+    /// when the data source becomes ready (LLP 1018 D4 / LLP 1027 D4).
+    pub fn resource_reads_store(&self, name: &str) -> bool {
+        self.resource_rows()
+            .position(|r| self.plan.str(r.name) == name)
+            .is_some_and(|i| self.resources[i].store_reader)
+    }
+
+    /// Whether resource `name` drew secure randomness (LLP 1069.005 D2):
+    /// a device read whose value bake leaves out of the plan, so no random
+    /// value is shared by every install; the device asks it.
+    pub fn resource_draws_entropy(&self, name: &str) -> bool {
+        self.resource_rows()
+            .position(|r| self.plan.str(r.name) == name)
+            .is_some_and(|i| self.resources[i].entropy_reader)
+    }
+
     /// Runtime rows include list members; declaration walks use the plan.
     pub(super) fn resource_row(&self, i: usize) -> &exact_plan::ResourcesRow {
         if let Some(member) = &self.resources[i].member {

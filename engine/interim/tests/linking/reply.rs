@@ -21,7 +21,8 @@ fn a_plan_without_reply_sources_refuses_delivery_without_publishing() {
     let open = |source, session, links: Links| {
         let bytes = contract::compile(source).unwrap().encode();
         let reply = links.requests.map(|_| ReplyEntry::LINKED);
-        let selected = SelectedLinks::from_registry(links.into(), reply, None);
+        let lists = links.lists.map(|_| SelectedLinks::LIST_FEEDBACK);
+        let selected = SelectedLinks::from_registry(links.into(), reply, None, lists);
         let mut engine = Interim::from_plan_selected::<false>(
             &bytes,
             session,

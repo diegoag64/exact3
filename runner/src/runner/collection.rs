@@ -7,6 +7,22 @@ use crate::instance::collection::{
 
 type CollectionFeedbackInputs<Rows> = (ListAxis, u64, u64, f64, Rows);
 
+pub(super) type FeedbackTransaction<D> = fn(
+    &mut Runner<D>,
+    &'static crate::instance::ListLinks,
+    CollectionFeedback,
+    CollectionFill,
+    Advanced,
+) -> Result<Advanced, RunnerError>;
+
+/// The scroll feedback entry selected by a lists row for this data source.
+#[doc(hidden)]
+pub struct ListFeedbackEntry<D: DataSource>(pub(super) FeedbackTransaction<D>);
+
+impl<D: DataSource> ListFeedbackEntry<D> {
+    pub const LINKED: Self = Self(Runner::collection_feedback_turn);
+}
+
 impl<D: DataSource> Runner<D> {
     /// Mounted collection metadata for a host's post-commit layout/measurement.
     pub fn collections(&self) -> Vec<CollectionSnapshot> {
@@ -47,8 +63,10 @@ impl<D: DataSource> Runner<D> {
         &self,
         view: ViewId,
     ) -> Option<(Option<AnchorCorrection>, bool)> {
-        let lists = self.links.lists?;
-        let (collection, _) = (lists.scroll_collection)(self.tree.as_ref()?, view, None)?;
+        let collection = self
+            .links
+            .lists?
+            .mounted_collection(self.tree.as_ref()?, view)?;
         Some(collection.scroll_settlement())
     }
     /// The committed roots in layout order.
@@ -142,20 +160,31 @@ impl<D: DataSource> Runner<D> {
                 "invalid collection feedback".into(),
             )));
         }
-        let mut result = Advanced {
+        let result = Advanced {
             receipts: Vec::new(),
             now_ms: self.now_ms,
             error: None,
             stopped_on_request: false,
             needs_apply: false,
         };
-        let Some(lists) = self.links.lists else {
+        let (Some(lists), Some(transact)) = (self.links.lists, self.list_feedback) else {
             // A report that reaches no list did no instance work.
             if let Some(tree) = &mut self.tree {
                 tree.last_work = Default::default();
             }
             return Ok(result);
         };
+        transact(self, lists, feedback, fill, result)
+    }
+
+    #[inline(never)]
+    fn collection_feedback_turn(
+        &mut self,
+        lists: &'static crate::instance::ListLinks,
+        feedback: CollectionFeedback,
+        fill: CollectionFill,
+        mut result: Advanced,
+    ) -> Result<Advanced, RunnerError> {
         let view = feedback.view;
         let mut tree = self.tree.take().expect("booted");
         let mut ids = std::mem::take(&mut self.ids);
@@ -361,8 +390,12 @@ impl<D: DataSource> Runner<D> {
     /// route asks its host for a report once the route shows, which offers
     /// the edge it reaches then.
     pub(super) fn release_held_edges(&mut self) -> Result<(), RunnerError> {
+        let Some(lists) = self.links.lists else {
+            return Ok(());
+        };
         for view in std::mem::take(&mut self.held_edges) {
-            if !self.tree.as_ref().expect("booted").has_collection(view) {
+            let tree = self.tree.as_ref().expect("booted");
+            if lists.mounted_collection(tree, view).is_none() {
                 continue;
             }
             if self.inactive(view) {
@@ -382,9 +415,12 @@ impl<D: DataSource> Runner<D> {
     /// continuation tickets, discard unmounted owners, and wake each ready edge
     /// once. Feedback-only commits never replenish this work.
     pub(super) fn wake_deferred_edges(&mut self) -> Result<(), RunnerError> {
+        let Some(lists) = self.links.lists else {
+            return Ok(());
+        };
         let tree = self.tree.as_mut().expect("booted");
         for (view, targets) in std::mem::take(&mut self.deferred_edges) {
-            if !tree.has_collection(view) {
+            if lists.mounted_collection(tree, view).is_none() {
                 continue;
             }
             if self.pending.iter().any(|p| targets.contains(&p.target)) {

@@ -461,9 +461,6 @@ impl Tree {
             collection.reveal_at(u, offset);
         }
     }
-    pub(crate) fn has_collection(&self, view: ViewId) -> bool {
-        find_collection(&self.children, view, None).is_some()
-    }
     /// Publish one fresh set of host measurement identities after a deferred
     /// edge's state change settles. No keys, data or row bodies are evaluated.
     /// Reuses the hosts' bounded feedback scheduling, even for unchanged rows.
@@ -874,9 +871,6 @@ pub(in crate::instance) fn invalidate_typography(
 }
 
 impl Tree {
-    pub(crate) fn reorder_collection(&self, view: ViewId) -> Option<&Collection> {
-        find_collection(&self.children, view, None)
-    }
     pub(crate) fn edit_reorder<T>(
         &mut self,
         view: ViewId,

@@ -2,9 +2,9 @@
   "recorded": "Unsigned release device executables. The content digest excludes the LC_UUID payload and is printed for comparison.",
   "hello": {
     "executable_bytes": 3873064,
-    "sha256": "2142499bb328a70d3898c8b02e3b101579f9a40c84018891252271e584eb73a5",
-    "content_sha256": "5fa5028be710b9dac4988a8a6b6676e6e0fe7cc358c3f9f6947c1eccad5df2d4",
-    "why": "A turn records the state slots it wrote from the runner’s own values, compared by identity, in place of an encoded copy of every slot",
+    "sha256": "83a312e34ce49a2ccc570cc81733898ba04e72008d9f3712c87aabdc4d0c707b",
+    "content_sha256": "e911375d9a85e16199364f17dfaf60baee46979c799b421f3609f4b7228b0d0d",
+    "why": "A lists row installs the list feedback entry, so a product with no list links none of the list feedback turn",
     "sections": {
       "__DATA,__bss": 168,
       "__DATA,__data": 9320,
@@ -16,7 +16,7 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 119496,
+      "__DATA_CONST,__const": 119520,
       "__DATA_CONST,__got": 1880,
       "__DATA_CONST,__objc_classlist": 48,
       "__DATA_CONST,__objc_imageinfo": 8,
@@ -37,15 +37,15 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 270,
       "__TEXT,__swift5_types": 32,
-      "__TEXT,__text": 3320260,
-      "__TEXT,__unwind_info": 22112
+      "__TEXT,__text": 3319416,
+      "__TEXT,__unwind_info": 22136
     }
   },
   "notes": {
     "executable_bytes": 4380656,
-    "sha256": "2d1f048f4a9ddf59ca868b7f72f7497abdd50469b91369bdc422efc209ec51dc",
-    "content_sha256": "c7eede311c4a2de0ece8c91faa819509fcb408d0cac58af688f68951bb332228",
-    "why": "A turn records the state slots it wrote from the runner’s own values, compared by identity, in place of an encoded copy of every slot",
+    "sha256": "63e4f5c24959603145777d7936e74e2b531d30d15435db4d0e86a727e8c9520a",
+    "content_sha256": "f98f002c5da9940b6cb3853ef73db3a7d663ac444f8fc9dba1562209db70cb18",
+    "why": "A lists row installs the list feedback entry, so a product with no list links none of the list feedback turn",
     "sections": {
       "__DATA,__bss": 984,
       "__DATA,__data": 10712,
@@ -65,7 +65,7 @@
       "__TEXT,__const": 256684,
       "__TEXT,__constg_swiftt": 1136,
       "__TEXT,__cstring": 37414,
-      "__TEXT,__eh_frame": 29540,
+      "__TEXT,__eh_frame": 29476,
       "__TEXT,__gcc_except_tab": 3460,
       "__TEXT,__objc_classname": 821,
       "__TEXT,__objc_methlist": 3284,
@@ -81,15 +81,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1700,
       "__TEXT,__swift5_types": 96,
-      "__TEXT,__text": 3754936,
-      "__TEXT,__unwind_info": 26840
+      "__TEXT,__text": 3753968,
+      "__TEXT,__unwind_info": 26776
     }
   },
   "images": {
     "executable_bytes": 4301976,
-    "sha256": "4e7c71e43e7d4da5142110518f5dcda560c331920a1103aacf888a8095ce4a82",
-    "content_sha256": "bf1c08777fe25fa7aab7ed5f1fb69456b58e31baf16b04d64cea399bf5cd0c62",
-    "why": "A turn records the state slots it wrote from the runner’s own values, compared by identity, in place of an encoded copy of every slot",
+    "sha256": "975d4ee0cbd886726866f92e0e141c0ac7a63f4fa9f36add7b1c7b8117b122bb",
+    "content_sha256": "be51fbbffea5ca0590aa8855a9a7e2da113fbc85ed393249fb5f1ab61cb31fb1",
+    "why": "A lists row installs the list feedback entry, so a product with no list links none of the list feedback turn",
     "sections": {
       "__DATA,__bss": 696,
       "__DATA,__data": 11240,
@@ -125,15 +125,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1412,
       "__TEXT,__swift5_types": 104,
-      "__TEXT,__text": 3683648,
-      "__TEXT,__unwind_info": 25920
+      "__TEXT,__text": 3682128,
+      "__TEXT,__unwind_info": 26976
     }
   },
   "list": {
     "executable_bytes": 4459152,
-    "sha256": "5822dbb20670e3f49b6bc5eb1f487185453f341114ec2936751ffbf139eb0ec2",
-    "content_sha256": "39db89a79712be16b336035ce23813b8c516c2df7ada4136e50980b854506ffa",
-    "why": "A turn records the state slots it wrote from the runner’s own values, compared by identity, in place of an encoded copy of every slot",
+    "sha256": "e66546ef7c6d22fbe93b676ca3577dde3d1baf774e1ee77f449cbfbf329e2375",
+    "content_sha256": "4123e272e0bee8976a6dde1d3d75960de8576bea09644f2ca77a847d1beb441d",
+    "why": "A lists row installs the list feedback entry, so a product with no list links none of the list feedback turn",
     "sections": {
       "__DATA,__bss": 216,
       "__DATA,__data": 10776,
@@ -153,7 +153,7 @@
       "__TEXT,__const": 255384,
       "__TEXT,__constg_swiftt": 1060,
       "__TEXT,__cstring": 37726,
-      "__TEXT,__eh_frame": 27668,
+      "__TEXT,__eh_frame": 27604,
       "__TEXT,__gcc_except_tab": 3460,
       "__TEXT,__objc_classname": 789,
       "__TEXT,__objc_methlist": 3044,
@@ -169,15 +169,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1054,
       "__TEXT,__swift5_types": 84,
-      "__TEXT,__text": 3845364,
-      "__TEXT,__unwind_info": 26040
+      "__TEXT,__text": 3845444,
+      "__TEXT,__unwind_info": 26008
     }
   },
   "navigation": {
     "executable_bytes": 4601328,
-    "sha256": "ae67c60b2164b00339954fef479e5b1430e345dcf3a5e4ecaa18a3167aca343b",
-    "content_sha256": "bb73761fefb41f8839414256abcabf16e9dbd9534d604af81be9337ae4989ef0",
-    "why": "A turn records the state slots it wrote from the runner’s own values, compared by identity, in place of an encoded copy of every slot",
+    "sha256": "ff84c9f3cbdedf82a01375ceeaeacf599ac37b785bc315025d32e0d426466ec2",
+    "content_sha256": "964b50681188133ab8242d8d9e693decd1595d8e34f80ab8481b773b528cf8b6",
+    "why": "A lists row installs the list feedback entry, so a product with no list links none of the list feedback turn",
     "sections": {
       "__DATA,__bss": 4920,
       "__DATA,__data": 12024,
@@ -189,15 +189,15 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 131592,
+      "__DATA_CONST,__const": 131232,
       "__DATA_CONST,__got": 3344,
       "__DATA_CONST,__objc_classlist": 168,
       "__DATA_CONST,__objc_imageinfo": 8,
       "__DATA_CONST,__objc_protolist": 48,
-      "__TEXT,__const": 268540,
+      "__TEXT,__const": 268476,
       "__TEXT,__constg_swiftt": 1660,
-      "__TEXT,__cstring": 37979,
-      "__TEXT,__eh_frame": 32908,
+      "__TEXT,__cstring": 37798,
+      "__TEXT,__eh_frame": 32812,
       "__TEXT,__gcc_except_tab": 3456,
       "__TEXT,__objc_classname": 1045,
       "__TEXT,__objc_methlist": 2964,
@@ -210,8 +210,8 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 2227,
       "__TEXT,__swift5_types": 144,
-      "__TEXT,__text": 3946612,
-      "__TEXT,__unwind_info": 28928
+      "__TEXT,__text": 3937808,
+      "__TEXT,__unwind_info": 28824
     },
     "control_linked_text_bytes": 4265572,
     "linked_text_bytes": 4265980,
@@ -222,8 +222,8 @@
   },
   "text-line-height": {
     "executable_bytes": 4162336,
-    "sha256": "c2472d73c8db4038887cfd385c1a99306cd02350066247940e5899ab5b0dedf0",
-    "content_sha256": "fd8648caca02da0c73ca6ed14982c5583e6cfce265bf5537240030c8893a38c1",
-    "why": "A turn records the state slots it wrote from the runner’s own values, compared by identity, in place of an encoded copy of every slot"
+    "sha256": "68a5c0b9d41519139f963298564fc0f9916842d5de154a1632f4675a0ab6cc96",
+    "content_sha256": "3a8624eff141c64a2a30e5b5ebeb3fc79f8aaed57c436e46c06d6f58cc274495",
+    "why": "A lists row installs the list feedback entry, so a product with no list links none of the list feedback turn"
   }
 }

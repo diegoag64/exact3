@@ -79,6 +79,15 @@ impl ListLinks {
     pub fn has_seek(&self) -> bool {
         self.seek.is_some()
     }
+
+    pub(crate) fn mounted_collection<'a>(
+        &self,
+        tree: &'a Tree,
+        view: ViewId,
+    ) -> Option<&'a collection::Collection> {
+        let (collection, _) = (self.scroll_collection)(tree, view, None)?;
+        Some(collection)
+    }
 }
 
 pub(crate) struct ListSeekLinks {

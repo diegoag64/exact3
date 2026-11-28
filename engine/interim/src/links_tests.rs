@@ -63,7 +63,8 @@ fn a_selected_reply_collector_releases_background_work_without_a_request_link() 
         .unwrap()
         .encode();
     assert!(Interim::required_links(&plan).unwrap().requests.is_none());
-    let links = SelectedLinks::from_registry(Links::CORE.into(), Some(ReplyEntry::LINKED), None);
+    let links =
+        SelectedLinks::from_registry(Links::CORE.into(), Some(ReplyEntry::LINKED), None, None);
     let mut engine = Calling(
         Interim::<Background>::calling_with_input(
             &plan,

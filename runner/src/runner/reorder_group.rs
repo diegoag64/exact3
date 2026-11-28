@@ -66,7 +66,7 @@ impl<D: DataSource> Runner<D> {
     /// (D9's left and right).
     pub(super) fn group_lists(&self, group: &str) -> Vec<NodeKey> {
         let arena = self.kernel.arena();
-        let Some(tree) = self.tree.as_ref() else {
+        let (Some(lists), Some(tree)) = (self.links.lists, self.tree.as_ref()) else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -74,7 +74,9 @@ impl<D: DataSource> Runner<D> {
         while let Some(slot) = stack.pop() {
             if arena.node_type(slot) == NodeType::List
                 && arena.props(slot).str(PropId::ReorderGroup) == Some(group)
-                && tree.reorder_collection(arena.local_id(slot)).is_some()
+                && lists
+                    .mounted_collection(tree, arena.local_id(slot))
+                    .is_some()
             {
                 out.push(arena.key(slot));
             }

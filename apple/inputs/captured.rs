@@ -41,6 +41,14 @@ pub unsafe extern "C" fn exact_links_create() -> *mut c_void {
 /// Selection belongs to this captured archive and is live and exclusive.
 #[cfg(not(exact_apple_canvas))]
 #[no_mangle]
+pub unsafe extern "C" fn exact_links_lists(raw: *mut c_void) {
+    (*raw.cast::<ArchiveRegistry>()).select_lists();
+}
+
+/// # Safety
+/// Selection belongs to this captured archive and is live and exclusive.
+#[cfg(not(exact_apple_canvas))]
+#[no_mangle]
 pub unsafe extern "C" fn exact_links_list_seek(raw: *mut c_void) {
     (*raw.cast::<ArchiveRegistry>()).select_seek();
 }

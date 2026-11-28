@@ -17,6 +17,10 @@ unsafe extern "C" fn measure(_: *const u8, _: usize, size: f32, _: f32, out: *mu
 
 impl Host {
     fn new(plan: &[u8], session: u64) -> Self {
+        // The list rows install the typed entries; the links then return to the walked form.
+        let mut registry = exact_apple_session::links::Registry::<Source>::core();
+        registry.select_seek();
+        registry.linked = Linked(Links::ALL, WALK);
         let host = Self(unsafe {
             exact_images_create_inputs(
                 plan.as_ptr(),
@@ -26,8 +30,7 @@ impl Host {
                 844.,
                 17.,
                 Some(measure),
-                exact_apple_session::links::Registry::<Source>::new(Linked(Links::ALL, WALK))
-                    .into_raw(),
+                registry.into_raw(),
             )
         });
         assert!(!host.0.is_null());
