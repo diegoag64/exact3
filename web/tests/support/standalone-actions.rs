@@ -142,19 +142,16 @@ fn read_case_with(
         assert_eq!(receipts.len(), 1, "one timer turn");
     }
     let mut turn_refusal = Value::Null;
-    let dispatch = case
-        .event
-        .and_then(|event| runner.as_mut().map(|runner| (event, runner)))
-        .map_or_else(
-            || "no committed input".into(),
-            |(event, runner)| match runner.dispatch(view(runner, case.control), event) {
-                Ok(_) => "accepted".into(),
-                Err(error) => {
-                    turn_refusal = refusal(&error);
-                    format!("{error:?}")
-                }
-            },
-        );
+    let dispatch = case.event.zip(runner.as_mut()).map_or_else(
+        || "no committed input".into(),
+        |(event, runner)| match runner.dispatch(view(runner, case.control), event) {
+            Ok(_) => "accepted".into(),
+            Err(error) => {
+                turn_refusal = refusal(&error);
+                format!("{error:?}")
+            }
+        },
+    );
     let after = runner
         .as_ref()
         .map(|runner| observe(runner, case.reads))

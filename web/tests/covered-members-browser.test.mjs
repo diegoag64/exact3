@@ -293,13 +293,13 @@ describe('covered collection membership', () => {
     source = once(source, 'const result=turn(apply(decodeReply(entry,reply)));',
       `if(globalThis.rejectReply)globalThis.failureBefore=[...regionCache];
        const result=turn(apply(decodeReply(entry,reply)));`);
-    const delivery = /return result==='CommitRefused'\?(failedTurn\([^)]*\)):/.exec(source);
+    const delivery = /return result==='CommitRefused'\?(\((?:reply\.refused\?\.\(turn\.error\),)?failedTurn\([^)]*\),verdict=result\)):/.exec(source);
     if (!delivery) throw Error('Expected failed resource delivery');
     source = once(source, delivery[0], `return result==='CommitRefused'?(()=>{
-      const result=${delivery[1]};globalThis.replyVerdict=result;
+      const delivered=${delivery[1]};globalThis.replyVerdict=delivered;
       globalThis.failedMark=resources[0].failed;globalThis.failedCacheRestored=
         failureBefore.length===regionCache.size&&failureBefore.every(([key,value])=>regionCache.get(key)===value);
-      return result;})():`);
+      return delivered;})():`);
     return seed ? once(source, 'prepared=view();cacheUndo=null;',
       'if(globalThis.rejectReply&&resources[0].failed)cacheUndo=null;prepared=view();cacheUndo=null;') : source;
   }

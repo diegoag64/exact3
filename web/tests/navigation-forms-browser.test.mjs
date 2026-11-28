@@ -506,6 +506,7 @@ for (const profile of profiles) describe(profile, () => {
     await page.ax('preference', 'button', 'Show item counts', { pressed: 'true' });
     await page.click('items-tab');
     await page.address('/items/1');
+    await wait('the second return restores the editor draft before Cancel', page.form, ['Not saved', '3', 'numeric']);
     await page.click('cancel');
     await wait('Cancel opens discard confirmation after returning', () => page.visible('keep-editing'));
     await page.click('discard-edits');
