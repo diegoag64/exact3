@@ -8,6 +8,7 @@
 mod dash;
 mod gradient;
 mod image;
+mod measure;
 mod records;
 mod shapes;
 mod translate;

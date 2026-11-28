@@ -278,3 +278,36 @@ fn hostile_images_are_refused_by_name_and_charged_while_held() {
     eprintln!("enormous pattern: {result:?}, peak {bytes} B");
     assert!(bytes <= PEAK_BYTES);
 }
+
+/// A short list of very large finite cubics, dashed: the measure takes each
+/// chord from the callback's point allowance as it subdivides, so the list
+/// is refused as exhausted and the bytes held do not grow with the number
+/// of curves (each alone halves to a million chords).
+#[test]
+fn hostile_dashed_cubics_are_refused_within_the_allowance() {
+    let list = |curves: usize| {
+        let mut w = Writer::new();
+        w.op(Op::LineDash, &[3., 2.]);
+        w.op(Op::BeginPath, &[]);
+        let k = 1e15;
+        for i in 0..curves {
+            let x = i as f64;
+            w.op(Op::MoveTo, &[x, 0.]);
+            w.op(Op::CubicTo, &[k, -k, -k, k, x + 1., 1.]);
+        }
+        w.op(Op::Stroke, &[]);
+        w.finish()
+    };
+    let peaks = [2, 16].map(|curves| {
+        let mut cx = setup(SIZE);
+        let (result, bytes) = peak(|| cx.translate(&[&list(curves)]).map(|_| ()));
+        eprintln!("{curves} hostile dashed cubics: {result:?}, peak {bytes} B");
+        assert!(
+            matches!(result, Err(CanvasError::Exhausted(_))),
+            "{curves} cubics: {result:?}"
+        );
+        bytes
+    });
+    assert!(peaks[1] <= peaks[0] + (1 << 20), "{peaks:?}");
+    assert!(peaks.iter().all(|&b| b <= PEAK_BYTES * 2), "{peaks:?}");
+}

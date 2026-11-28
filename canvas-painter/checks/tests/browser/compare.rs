@@ -150,6 +150,15 @@ fn coverage(bgra: &[u8], alpha: &[u8], size: usize) -> Coverage {
     (actual, expected, classes(&partial, size))
 }
 
+/// The painter's pixels' alpha against the browser's, every pixel exactly:
+/// a put's, whose alpha no rasteriser makes.
+pub fn compare_exact(bgra: &[u8], alpha: &[u8], size: usize) -> Comparison {
+    let (actual, expected, class) = coverage(bgra, alpha, size);
+    let mut out = compare_premultiplied(&actual, &expected, &vec![0; class.len()], size);
+    out.matched = out.interior.max == 0;
+    out
+}
+
 /// The painter's shape coverage against the browser's finer one, by pixel
 /// and by signed area.
 pub fn compare_fine(bgra: &[u8], alpha: &[u8], size: usize) -> Comparison {

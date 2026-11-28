@@ -204,6 +204,23 @@ function generated() {
   ];
   const dashLists = ['[7,3]', '[5,2,1]', '[0,5]', '[9,3,0,3]', '[2.5]'];
   const dashFrames = ['', 'ctx.transform(1.6,0,0,0.7,-14,10);', 'ctx.transform(1,0.35,-0.25,1,4,-5);'];
+  // One case a dash rule along curves, each named: an offset, an odd list,
+  // zero-length dashes with caps, a closed subpath's wrap, and a pattern
+  // carried across the segments of one subpath, on arcs, ellipses, arcTo,
+  // rounded rectangles, quadratics and cubics, under a nonuniform scale.
+  const dashCurves = [
+    ["ellipse-offset", 'ctx.setLineDash([6,3]); ctx.lineDashOffset = 1.5; ctx.beginPath(); ctx.ellipse(32,32,24,13,0.4,0,5.5); ctx.stroke();'],
+    ["circle-wrap", 'ctx.setLineDash([5,3]); ctx.beginPath(); ctx.arc(32,32,20,0,2*Math.PI); ctx.closePath(); ctx.stroke();'],
+    ["arc-to-across-segments", 'ctx.setLineDash([4,2]); ctx.beginPath(); ctx.moveTo(6,54); ctx.lineTo(6,20); ctx.arcTo(6,6,20,6,14); ctx.lineTo(58,6); ctx.arcTo(58,40,30,40,10); ctx.stroke();'],
+    ["round-rect-odd", 'ctx.setLineDash([7,2,3]); ctx.beginPath(); ctx.roundRect(8,9,48,44,[14,6,18,3]); ctx.stroke();'],
+    ["quadratic-odd", 'ctx.setLineDash([3,2,1]); ctx.beginPath(); ctx.moveTo(6,56); ctx.quadraticCurveTo(30,-20,58,52); ctx.stroke();'],
+    ["cubic-scaled-negative-offset", 'ctx.transform(1.7,0,0,0.6,-10,14); ctx.setLineDash([6,4]); ctx.lineDashOffset = -3; ctx.beginPath(); ctx.moveTo(8,70); ctx.bezierCurveTo(14,-10,30,90,40,8); ctx.stroke();'],
+    ["arc-zero-length-round", 'ctx.lineCap = "round"; ctx.setLineDash([0,6]); ctx.beginPath(); ctx.arc(32,32,22,0.2,4.9); ctx.stroke();'],
+    ["arc-zero-length-square-scaled", 'ctx.transform(0.8,0.3,-0.2,1.3,8,-6); ctx.lineCap = "square"; ctx.setLineDash([0,7]); ctx.beginPath(); ctx.arc(32,28,18,0,5); ctx.stroke();'],
+  ];
+  for (const [name, body] of dashCurves) {
+    cases.push({ name: "dash-curve/" + name, body: 'ctx.strokeStyle = "#2a50c8"; ctx.lineWidth = 3.5;' + body });
+  }
   for (let i = 0; i < 12; i++) {
     add("dash-range", i, dashFrames[i % 3] + 'ctx.strokeStyle = "#2a50c8"; ctx.lineWidth = ' + [3, 4.5, 6][i % 3]
       + '; ctx.lineCap = "' + ["butt", "round", "square"][i % 3] + '"; ctx.lineJoin = "'
@@ -490,6 +507,24 @@ function past() {
     ['off-canvas', 'ctx.putImageData(d, 70, 10); ctx.putImageData(d, 10, -30);'],
     ['mostly-off', 'ctx.putImageData(d, 55, 58);'],
   ].forEach(([name, put]) => add("put-past/" + name, 'ctx.fillStyle = "#406080"; ctx.fillRect(4,4,50,50);' + data + put));
+  // For the seeded painters: a put whose alpha rises one step in sixteen
+  // across 24 columns, over transparent ground, so a put one column off
+  // moves no pixel by more than its neighbour's alpha; a source of two
+  // opaque colours, so a wrong filter leaves coverage unchanged; and
+  // translucent unblurred shadows with fractional edges.
+  add("put-past/ramp-over-transparent", 'const d = ctx.createImageData(24, 20); for (let i = 0; i < 480; i++) {'
+    + 'd.data[4*i] = 30; d.data[4*i+1] = 90; d.data[4*i+2] = 200; d.data[4*i+3] = 1 + Math.floor(15 * (i % 24) / 23); }'
+    + 'ctx.putImageData(d, 10, 12);');
+  [
+    ['smooth', 'ctx.drawImage(pair, 8, 8, 30, 30);'],
+    ['smooth-fractional', 'ctx.drawImage(pair, 6.5, 7.25, 41, 37);'],
+    ['smooth-rotated', 'ctx.translate(32,32); ctx.rotate(0.3); ctx.drawImage(pair, -18, -16, 36, 32);'],
+    ['sharp-fractional', sharp + 'ctx.drawImage(pair, 6.5, 7.25, 41, 37);'],
+  ].forEach(([name, draw]) => add("image-pair/" + name, ground + draw));
+  add("shadow-past/translucent-half", 'ctx.shadowColor = "rgba(200,30,30,0.5)"; ctx.shadowOffsetX = -3.5; ctx.shadowOffsetY = 2;'
+    + 'ctx.fillStyle = "#30a050"; ctx.fillRect(14,12,30,24);');
+  add("shadow-past/translucent-alpha", 'ctx.globalAlpha = 0.6; ctx.shadowColor = "#203080"; ctx.shadowOffsetX = 2.5;'
+    + 'ctx.shadowOffsetY = 3.5; ctx.fillStyle = "#e0a030"; ctx.fillRect(10,10,30,24);');
   // Each drawn operator: a self-overlapping translucent path over a
   // translucent destination; under a clip with fractional edges; with a
   // pattern source; and stroking an empty outline.

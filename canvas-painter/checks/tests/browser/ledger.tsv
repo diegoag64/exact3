@@ -350,18 +350,26 @@ composite-range/destination-in/translucent	matched	0/0	54/9	-	53,27/9	2ae15c03f2
 composite-range/destination-in/gradient	matched	0/0	87/12	-	29,29/12	a704cf1b52331533	bitmap	-
 composite-range/destination-atop/translucent	matched	0/0	115/13	-	56,28/13	7095e3524e683193	bitmap	-
 composite-range/destination-atop/gradient	matched	0/0	154/14	-	29,24/14	0ca1fb1942a9a1a7	bitmap	-
-dash-range/00	differs	1/7	271/199	-	35,9/199	82d60c4b0a7de64c	bitmap	-
-dash-range/01	differs	0/2	141/51	-	26,31/51	25e02fc00a3a489c	bitmap	-
+dash-curve/ellipse-offset	differs	0/0	237/88	-	50,27/88	f7bf9373d890c018	bitmap	-
+dash-curve/circle-wrap	differs	0/0	296/119	-	50,27/119	3e0f32d5dd67705a	bitmap	-
+dash-curve/arc-to-across-segments	differs	1/5	122/45	-	18,7/45	df1b4d26211bab73	bitmap	-
+dash-curve/round-rect-odd	differs	0/0	235/88	-	42,52/88	9b54b86558cd856a	bitmap	-
+dash-curve/quadratic-odd	differs	0/0	200/38	0/0	23,21/38	0834d782cb78feec	shape 0	-
+dash-curve/cubic-scaled-negative-offset	differs	1/23	186/66	-	30,39/66	7f5e0ad67e9c08b8	bitmap	-
+dash-curve/arc-zero-length-round	differs	0/0	223/133	-	27,9/133	e46e67ba43381427	bitmap	-
+dash-curve/arc-zero-length-square-scaled	differs	0/2	185/68	-	15,28/68	5e5cfce98acc1f85	bitmap	-
+dash-range/00	differs	0/0	263/77	-	35,10/77	71bccdcfeb480eec	bitmap	-
+dash-range/01	differs	0/1	138/51	-	26,31/51	f929c927a1b302c3	bitmap	-
 dash-range/02	differs	0/0	241/77	-	16,35/77	b95c031a1350e568	bitmap	edges
 dash-range/03	matched	0/0	7/17	-	51,12/17	06d49cbac5494fc6	bitmap	-
 dash-range/04	differs	12/27	275/42	-	14,48/42	b8e390b8ba90b7b9	bitmap	sliver
-dash-range/05	differs	1/23	245/193	-	51,30/193	69ddc824707b6d0c	bitmap	-
-dash-range/06	differs	0/0	169/81	-	5,45/81	3245f1d9947cad72	bitmap	-
+dash-range/05	differs	1/23	248/75	-	51,30/75	c15ea7977a926374	bitmap	-
+dash-range/06	differs	0/0	158/83	-102/39	5,45/83	efa8097a383516b7	shape 0	-
 dash-range/07	differs	5/13	318/64	-	31,32/64	3856fdda9a22cb38	bitmap	-
-dash-range/08	differs	1/20	285/255	-	11,10/255	4fc7cfc6ecec83f8	bitmap	-
+dash-range/08	differs	0/0	282/90	-	8,45/90	44348777d47dcea8	bitmap	edges
 dash-range/09	differs	1/3	248/29	-	29,12/29	ee1109e8977c636c	bitmap	sliver
-dash-range/10	differs	1/5	267/67	-	61,19/67	efe642c79605bcca	bitmap	-
-dash-range/11	differs	2/13	159/59	-	12,29/59	3c7ffa70483ecd89	bitmap	-
+dash-range/10	differs	2/3	273/57	-	57,43/57	7120f9040d2ed0c5	bitmap	-
+dash-range/11	differs	2/14	157/60	-	12,29/60	065d415ea565a5f5	bitmap	-
 shadow-range/00	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
 shadow-range/01	differs	0/1	0/1	-	7,10/1	0b971bbcab636bf8	bitmap	one-step
 shadow-range/02	differs	0/2	15/6	-	36,19/6	b02bab463a5b77c7	bitmap	-
@@ -372,16 +380,16 @@ shadow-range/06	differs	2/3	21/8	-	33,13/8	28d8c1bcb8ddddb9	bitmap	-
 shadow-range/07	differs	34/11	62/19	-	22,16/19	fc96e05b718fabe9	bitmap	-
 shadow-range/08	differs	62/22	76/22	-	22,4/22	322e80462f4f7679	bitmap	-
 shadow-range/09	differs	0/1	0/1	-	10,8/1	7a715f099e10efd9	bitmap	one-step
-put-range/00	differs	474/255	36/160	57180/175	19,18/255	cdd59cf5bd8aed82	shape 1	-
-put-range/01	differs	179/255	20/138	21625/94	41,29/255	06d70d8ead962008	shape 1	-
-put-range/02	differs	119/255	9/156	13800/74	31,39/255	001879e438b3378b	shape 1	-
-put-range/03	differs	207/255	24/153	26872/0	2,59/255	b3a00cb565007985	shape 1	-
-put-range/04	differs	167/255	24/156	22700/0	63,3/255	e2452c7c21d3c5ee	shape 1	-
-put-range/05	differs	474/255	36/160	57180/175	19,18/255	cdd59cf5bd8aed82	shape 1	-
-put-range/06	differs	179/255	20/138	21625/94	41,29/255	06d70d8ead962008	shape 1	-
-put-range/07	differs	119/255	9/156	13800/74	31,39/255	001879e438b3378b	shape 1	-
-put-range/08	differs	207/255	24/153	26872/0	2,59/255	b3a00cb565007985	shape 1	-
-put-range/09	differs	167/255	24/156	22700/0	63,3/255	e2452c7c21d3c5ee	shape 1	-
+put-range/00	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
+put-range/01	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
+put-range/02	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
+put-range/03	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
+put-range/04	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
+put-range/05	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
+put-range/06	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
+put-range/07	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
+put-range/08	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
+put-range/09	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
 geometry-range/shared-edge	matched	0/0	116/12	-	54,13/12	d0ae5b4b8de02603	bitmap	-
 geometry-range/huge-scale	differs	0/1	177/52	-	50,39/52	c61c94b148a83f2c	bitmap	-
 geometry-range/tiny-scale	matched	0/0	0/1	-	6,7/1	b491387553fd1872	bitmap	-
@@ -390,12 +398,12 @@ geometry-range/sheared-crossing-evenodd	matched	0/0	237/39	-	24,45/39	6b271ac2b5
 geometry-range/miter-limit-0	differs	2/9	116/16	-	28,19/16	52936505e7130a2c	bitmap	sliver
 geometry-range/miter-limit-1	matched	0/0	130/17	-	26,21/17	68ab3f829a12d7f8	bitmap	-
 geometry-range/rotated-clip-of-clip	differs	0/0	118/54	-	51,25/54	2d142e792227d3c7	bitmap	edges
-image-range/00	differs	0/0	4/60	0/0	10,12/60	8441fa69624ca971	shape 1	-
+image-range/00	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
 image-range/01	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
-image-range/02	matched	0/0	0/1	-	19,8/1	39aa2822b3cfd629	bitmap	-
+image-range/02	matched	0/0	0/1	-	19,8/1	000c51bb1ce799f9	bitmap	-
 image-range/03	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
 image-range/04	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
-image-range/05	differs	0/0	30/68	-	18,12/68	4aa6047d7c43f5ea	bitmap	-
+image-range/05	differs	0/0	30/68	-	18,12/68	86358b2592690047	bitmap	-
 image-range/06	unsupported	imageSmoothingQuality high
 image-range/07	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
 pattern-range/00	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
@@ -440,7 +448,7 @@ coordinates/huge-finite	differs	2080/255	0/0	-	0,1/255	1aacda863103b759	bitmap	-
 coordinates/translated-stroke	differs	84/255	142/255	-	11,19/255	e48c0d9ebdaf2ae9	bitmap	-
 callbacks/style-then-draw	matched	0/0	109/18	-	31,42/18	f4e22f5c9ea09a76	bitmap	-
 callbacks/clip-path-and-gradient	matched	0/0	51/13	-	10,20/13	c99550c6b71a9191	bitmap	-
-refusal/image	matched	0/0	0/1	-	18,16/1	0463fbb6a6aef4ed	bitmap	-
+refusal/image	matched	0/0	0/1	-	18,16/1	0a0a65d0cd64e719	bitmap	-
 refusal/pattern	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
 refusal/shadow-color	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
 refusal/shadow-blur	differs	112/4	0/0	-	9,7/4	2af3b43dc7200d89	bitmap	-
@@ -513,14 +521,14 @@ blur-past/halo-1	differs	25/35	174/62	-	10,13/62	74c4d56ffda9e3ad	bitmap	-
 blur-past/halo-1.5	differs	75/52	120/43	-	41,14/52	588e2f05539eefd9	bitmap	-
 blur-past/halo-2	differs	110/8	172/30	-	9,15/30	7a21db4c3098559f	bitmap	-
 blur-past/transparent-colour	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
-image-past/partly-outside	differs	0/1	0/1	-	23,6/1	161ee465e987ed5b	bitmap	one-step
+image-past/partly-outside	differs	0/1	0/1	-	23,6/1	9e8450a275821f27	bitmap	one-step
 image-past/partly-outside-sharp	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
 image-past/wholly-outside	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
-image-past/negative-sizes	differs	0/1	0/1	-	10,15/1	77576bf9adced195	bitmap	one-step
+image-past/negative-sizes	differs	0/1	0/1	-	10,15/1	992479c5cfade42c	bitmap	one-step
 image-past/zero-size	matched	0/0	0/0	-	0,0/0	11945a6273116f40	bitmap	-
-image-past/smooth-fractional	differs	0/1	0/1	-	11,7/1	69ba0db6ed8e3df0	bitmap	one-step
-image-past/sharp-fractional	differs	0/0	131/128	-6656/2366	6,6/128	edd598a4463e1c12	shape 1	-
-image-past/smooth-crop	differs	0/1	0/1	-	8,8/1	8f9ee6b6740fc73b	bitmap	one-step
+image-past/smooth-fractional	differs	0/1	0/1	-	11,7/1	17fd22b002396cd4	bitmap	one-step
+image-past/sharp-fractional	matched	0/0	0/1	-	42,21/1	e38e128cc58f37dd	bitmap	-
+image-past/smooth-crop	differs	0/1	0/1	-	8,8/1	2f3ee903392be3e2	bitmap	one-step
 image-past/smooth-texel	differs	0/1	0/0	-	10,10/1	c0acc5ebbfc00f75	bitmap	one-step
 pattern-past/repeat/sharp	matched	0/0	53/28	-	63,13/28	8914534a4f8b3efd	bitmap	-
 pattern-past/repeat/smooth	matched	0/0	46/20	-	63,13/20	489854db348a841a	bitmap	-
@@ -530,10 +538,17 @@ pattern-past/repeat-y/sharp	matched	0/0	3/4	-	26,1/4	320fc6fc4f0f072f	bitmap	-
 pattern-past/repeat-y/smooth	matched	0/0	1/4	-	26,1/4	3d4ddf58f35a679f	bitmap	-
 pattern-past/no-repeat/sharp	matched	0/0	0/0	-	0,0/0	e8b2c1c6e9d9402d	bitmap	-
 pattern-past/no-repeat/smooth	matched	0/0	0/0	-	0,0/0	e8b2c1c6e9d9402d	bitmap	-
-put-past/negative-offset-dirty	differs	24/255	7/255	5504/26	3,0/255	7b7fe552d201a3c1	shape 1	-
-put-past/negative-dirty	differs	15/255	4/64	2990/22	14,10/255	052c772d40ceb92e	shape 1	-
-put-past/off-canvas	differs	0/0	42/136	-3840/165	19,3/136	5a5dc51f867b920f	shape 1	-
-put-past/mostly-off	differs	32/255	42/136	6763/0	59,58/255	34cc7434639fcf4e	shape 1	-
+put-past/negative-offset-dirty	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
+put-past/negative-dirty	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
+put-past/off-canvas	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
+put-past/mostly-off	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
+put-past/ramp-over-transparent	matched	0/0	0/0	-	0,0/0	5c17a52d8c66656e	bitmap	-
+image-pair/smooth	differs	0/1	0/0	-	20,16/1	80efb370d6d83c31	bitmap	one-step
+image-pair/smooth-fractional	differs	0/1	37/120	-	47,35/120	6ca16b025f47de35	bitmap	-
+image-pair/smooth-rotated	differs	0/1	80/108	-	26,13/108	ae2cbdae6ad52922	bitmap	-
+image-pair/sharp-fractional	differs	0/0	37/120	-	47,26/120	9003dff5151bd03d	bitmap	-
+shadow-past/translucent-half	differs	0/1	0/0	-	10,14/1	defc781438cf9d3d	bitmap	one-step
+shadow-past/translucent-alpha	differs	0/1	0/0	-	12,13/1	0b3b217d9c8208be	bitmap	one-step
 operator-past/destination-out/self-overlapping	matched	0/0	17/4	-	56,24/4	726ae5a963bf9d77	bitmap	-
 operator-past/destination-out/fractional-clip	matched	0/0	0/0	-	0,0/0	11945a6273116f40	bitmap	-
 operator-past/destination-out/pattern	matched	0/0	0/0	-	0,0/0	11945a6273116f40	bitmap	-
@@ -728,8 +743,8 @@ recorder/arcTo nearly doubles back to the corner	matched	0/0	0/2	-	0,49/2	92f892
 recorder/arcTo outside the collinear tolerance keeps the arc	matched	0/0	0/0	-	0,0/0	73ddd6bf9ceee9f9	bitmap	-
 recorder/stage 2: every compositing operator is accepted	matched	0/0	0/0	-	0,0/0	2c49319bbdfff0d7	bitmap	-
 recorder/stage 2: shadows ignore invalid values	differs	22/14	0/0	-	5,1/14	0e2d83d861ce30b7	bitmap	-
-recorder/a display-p3 canvas keeps each colour's serialisation (display-p3)	differs	92/46	4/46	-	2,0/46	e8803c6a0bdeb784	bitmap	-
-recorder/stage 2: conic gradients and pixels throw by the IDL	matched	0/0	0/0	-	0,0/0	11945a6273116f40	bitmap	-
+recorder/a display-p3 canvas keeps each colour's serialisation (display-p3)	differs	92/46	4/46	-	2,0/46	22f3ae7a835220ab	bitmap	-
+recorder/stage 2: conic gradients and pixels throw by the IDL	matched	0/0	0/0	-	0,0/0	9360ffd3ffddc28b	bitmap	-
 recorder/stage 2: text records its font, alignment and baseline	unsupported	FillText
 recorder/stage 2: Path2D paints under the matrix at the paint and keeps the current path	differs	1/32	30/46	-	22,22/46	c1a47cfacd0eb133	bitmap	-
 recorder/fillText and strokeText draw nothing with an infinite maxWidth	unsupported	FillText

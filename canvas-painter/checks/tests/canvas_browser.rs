@@ -1,4 +1,6 @@
 #![cfg(target_os = "macos")]
+#[path = "browser/clusters.rs"]
+mod clusters;
 #[path = "browser/compare.rs"]
 mod compare;
 #[path = "browser/defects.rs"]
@@ -44,6 +46,8 @@ struct Shape {
     lists: Vec<Vec<String>>,
     alpha: String,
     fine: Option<Coverage>,
+    /// A put's pixels, compared exactly.
+    exact: bool,
 }
 
 /// A shadowed draw alone, opaque black with an opaque black shadow, and
@@ -222,7 +226,18 @@ impl Session {
         classes: &[u8],
     ) -> Result<Verdict, CanvasError> {
         let size = self.size as usize;
-        let pixels = self.draw(name, lists)?;
+        let mut pixels = self.draw(name, lists)?;
+        if let Some(defect @ Defect::ShadowEdgeStep) = self.defect
+            && defect.touches(lists)
+        {
+            // The painter's own shadow edges, drawn without the defect.
+            self.defect = None;
+            for shadow in shadows.iter().filter(|s| s.blur == 0.) {
+                let own = self.draw(name, &shadow.lists)?;
+                defects::step_shadow_edges(&mut pixels, &own, &unhex(&shadow.shape));
+            }
+            self.defect = Some(defect);
+        }
         let mut verdict = (compare::compare(&pixels, browser, classes, size), None);
         // Every comparison that fails, the bitmap's first.
         let mut failed: BTreeSet<String> = BTreeSet::new();
@@ -248,7 +263,10 @@ impl Session {
             };
         for (i, shape) in shapes.iter().enumerate() {
             let pixels = self.draw(name, &shape.lists)?;
-            let geometry = compare::compare_alpha(&pixels, &unhex(&shape.alpha), size);
+            let geometry = match shape.exact {
+                true => compare::compare_exact(&pixels, &unhex(&shape.alpha), size),
+                false => compare::compare_alpha(&pixels, &unhex(&shape.alpha), size),
+            };
             coverage_differs |= !geometry.matched;
             coverage_slivers &= geometry.interior.max <= compare::SLIVER
                 && geometry.edge.max <= compare::EDGE_DELTA;
@@ -297,11 +315,14 @@ impl Session {
             at: verdict.1,
             edges,
             sliver,
+            bitmap: pixels,
         })
     }
 }
 
 struct Verdict {
+    /// The painter's final bitmap.
+    bitmap: Vec<u8>,
     failed: BTreeSet<String>,
     result: Comparison,
     at: Option<String>,
@@ -321,9 +342,9 @@ fn row(v: &Verdict) -> String {
     format!("{}\t{at}\t{note}", v.result)
 }
 
-/// The gallery's images: `tile`, 2 x 2, its first pixel opaque black; and
+/// The gallery's images: `tile`, 2 x 2, its first pixel opaque black;
 /// `photo`, 4 x 4 (`PHOTO` in `capture.mjs`), premultiplied as the browser
-/// stores it.
+/// stores it; and `pair`, 2 x 2 opaque black and white (`PAIR`).
 fn images() -> Vec<(&'static str, Image)> {
     let mut tile = vec![[0; 4]; 4];
     tile[0] = [0, 0, 0, 255];
@@ -352,7 +373,31 @@ fn images() -> Vec<(&'static str, Image)> {
         };
         [p(r), p(g), p(b), a]
     };
+    let pair = [[0, 0, 0, 255], [255; 4], [255; 4], [0, 0, 0, 255]];
+    // Each source opaque, for the destination's geometry alone.
+    let opaque = |name, side: u32| {
+        let pixels = vec![[0, 0, 0, 255]; (side * side) as usize];
+        (
+            name,
+            Image {
+                width: side,
+                height: side,
+                pixels,
+            },
+        )
+    };
     vec![
+        opaque("tile-opaque", 2),
+        opaque("photo-opaque", 4),
+        opaque("pair-opaque", 2),
+        (
+            "pair",
+            Image {
+                width: 2,
+                height: 2,
+                pixels: pair.to_vec(),
+            },
+        ),
         (
             "tile",
             Image {
@@ -378,14 +423,14 @@ fn images() -> Vec<(&'static str, Image)> {
 fn defects_caught(
     session: &mut Session,
     rows: &[Case],
-    judged: &[(usize, BTreeSet<String>)],
+    judged: &[(usize, BTreeSet<String>, bool)],
     size: u32,
 ) -> Vec<String> {
     let mut survived = vec![];
     for defect in Defect::all() {
         session.defect = Some(defect);
         let (mut caught, mut components) = (vec![], vec![]);
-        for (i, failed) in judged {
+        for (i, failed, one_step) in judged {
             let i = *i;
             let case = &rows[i];
             if !defect.touches(&case.lists) {
@@ -402,8 +447,12 @@ fn defects_caught(
                 &classes,
             );
             // A matched case that differs; or, in a case that already
-            // differs, a comparison that passed and now fails.
+            // differs, a comparison that passed and now fails, or a case
+            // within one step that is no longer.
             match verdict {
+                Ok(v) if *one_step && !v.result.one_step() && v.failed.is_subset(failed) => {
+                    components.push(format!("{}: no longer one step", case.name))
+                }
                 Ok(v) if v.failed.is_subset(failed) => {}
                 _ if failed.is_empty() => caught.push(case.name.as_str()),
                 Ok(v) => components.push(format!(
@@ -444,6 +493,7 @@ fn evaluate(thin: bool) -> (String, Vec<String>) {
     let mut names = BTreeSet::new();
     let mut failures = vec![];
     let mut matched_cases = vec![];
+    let mut profiles = vec![];
     for (case_index, case) in rows.iter().enumerate() {
         assert!(
             names.insert(case.name.clone()),
@@ -461,7 +511,19 @@ fn evaluate(thin: bool) -> (String, Vec<String>) {
             &classes,
         );
         if let Ok(v) = &judged {
-            matched_cases.push((case_index, v.failed.clone()));
+            matched_cases.push((case_index, v.failed.clone(), v.result.one_step()));
+            if !v.result.matched {
+                let lists: Vec<_> = case.lists.iter().flatten().map(|s| unhex(s)).collect();
+                profiles.push(clusters::profile(
+                    &case.name,
+                    &lists,
+                    &v.bitmap,
+                    &browser,
+                    &classes,
+                    v.at.as_deref().map(|at| (at, &v.result)),
+                    size as usize,
+                ));
+            }
         }
         let verdict = match judged {
             Ok(result) => {
@@ -491,6 +553,7 @@ fn evaluate(thin: bool) -> (String, Vec<String>) {
             }
             Err(CanvasError::Unsupported(call)) => {
                 totals[2] += 1;
+                profiles.push(clusters::refused(&case.name, call));
                 format!("unsupported\t{call}")
             }
             Err(error) => panic!("{} failed to read its own recording: {error:?}", case.name),
@@ -504,6 +567,13 @@ fn evaluate(thin: bool) -> (String, Vec<String>) {
     );
 
     let [matched, differs, unsupported] = totals;
+    if !thin {
+        let table = clusters::table(&profiles);
+        eprintln!("clusters of the differing and unsupported cases:\n{table}");
+        let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("painter-clusters.tsv"), table).unwrap();
+    }
     eprintln!(
         "{matched} matched, {differs} differs, {unsupported} unsupported; {seeds} seeds; {} equal executor bytes",
         session.bytes_compared
@@ -579,19 +649,17 @@ fn seeded_browser_comparison() {
 fn browser_canvas_ledger() {
     let (actual, survived) = evaluate(false);
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/browser/ledger.tsv");
-    if std::env::var_os("EXACT_PAINTER_LEDGER").as_deref() == Some("candidate".as_ref()) {
-        let candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/painter-ledger.tsv");
-        std::fs::write(candidate, &actual).unwrap();
-    }
     let expected = std::fs::read_to_string(path).expect("checked-in Canvas pixel ledger");
+    if std::env::var_os("EXACT_PAINTER_LEDGER").as_deref() == Some("candidate".as_ref()) {
+        let to = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/painter-ledger.tsv");
+        if let Err(refusal) = candidate(&expected, &actual, &survived, &to) {
+            panic!("{refusal}");
+        }
+    }
     let drift = drift(&expected, &actual);
     eprintln!("{drift}");
-    assert!(
-        survived.is_empty(),
-        "seeded painters survived:\n{}",
-        survived.join("\n")
-    );
-    if actual != expected {
+    let changed = actual != expected;
+    if changed {
         let (mut actual, mut expected) = (actual.lines(), expected.lines());
         loop {
             let (new, old) = (actual.next(), expected.next());
@@ -602,8 +670,43 @@ fn browser_canvas_ledger() {
                 break;
             }
         }
-        panic!("Canvas pixel ledger changed\n{drift}");
     }
+    assert!(
+        survived.is_empty() && !changed,
+        "seeded painters survived: {survived:?}; ledger changed: {changed}\n{drift}"
+    );
+}
+
+/// Write `actual` to `to` as a candidate ledger, only when it loses no
+/// matched case and every seeded painter is refused: a refused candidate
+/// writes nothing.
+fn candidate(
+    expected: &str,
+    actual: &str,
+    survived: &[String],
+    to: &std::path::Path,
+) -> Result<(), String> {
+    let drift = drift(expected, actual);
+    if !drift.lost.is_empty() || !survived.is_empty() {
+        return Err(format!("{drift}; seeded painters survived {survived:?}"));
+    }
+    std::fs::write(to, actual).map_err(|e| e.to_string())
+}
+
+#[test]
+fn seeded_a_refresh_that_loses_a_matched_case_writes_no_candidate() {
+    let before = "# header\na\tmatched\t0/0\nb\tdiffers\t1/1\n";
+    let lost = "# header\na\tdiffers\t0/1\nb\tdiffers\t1/1\n";
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/refresh-check");
+    std::fs::create_dir_all(&dir).unwrap();
+    let to = dir.join("ledger.tsv");
+    let _ = std::fs::remove_file(&to);
+    assert!(candidate(before, lost, &[], &to).is_err());
+    assert!(!to.exists(), "a regression was written as the candidate");
+    assert!(candidate(before, before, &["Defect".into()], &to).is_err());
+    assert!(!to.exists(), "a survived seed was written as the candidate");
+    assert!(candidate(before, before, &[], &to).is_ok());
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), before);
 }
 
 /// Matched cases the candidate loses and gains against the checked-in

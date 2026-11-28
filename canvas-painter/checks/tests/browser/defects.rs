@@ -35,6 +35,19 @@ pub enum Defect {
     LastStopDropped,
     /// An unbounded operator leaves what its shape does not cover.
     EraseSkipped,
+    /// One alpha step more on each pixel a translucent unblurred shadow's
+    /// edge leaves partial, only where it is composited in its colour: the
+    /// isolated shadow, drawn opaque, is unchanged ([`step_shadow_edges`]).
+    ShadowEdgeStep,
+    /// The shadow offset is half a pixel off in x.
+    ShadowHalfPixel,
+    /// `drawImage` of `pair`, whose texels share an alpha, is sampled
+    /// nearest where it is smoothed; patterns are not.
+    PairNearest,
+    /// `drawImage` draws one unit right of its destination.
+    ImageOff,
+    /// `putImageData` writes one column right of its position.
+    PutColumnOff,
 }
 
 impl Defect {
@@ -51,6 +64,11 @@ impl Defect {
             PatternMatrixIgnored,
             LastStopDropped,
             EraseSkipped,
+            ShadowEdgeStep,
+            ShadowHalfPixel,
+            PairNearest,
+            ImageOff,
+            PutColumnOff,
         ];
         for op in [
             "destination-out",
@@ -95,6 +113,7 @@ impl Defect {
                 .iter()
                 .flatten()
                 .any(|hex| decode(hex).iter().any(|(op, _)| *op == Op::Composite)),
+            Defect::ShadowEdgeStep => translucent_shadow(batches),
             _ => self.records(batches).is_some(),
         }
     }
@@ -162,6 +181,7 @@ impl Defect {
             }
         }
         let (mut at, mut patterned, mut stack) = (0usize, [false; 2], vec![]);
+        let mut pairs = vec![];
         for lists in &mut decoded {
             for list in lists {
                 let mut out = vec![];
@@ -218,6 +238,30 @@ impl Defect {
                             }
                         }
                         (PatternMatrixIgnored, Op::PatternTransform) => false,
+                        (ShadowHalfPixel, Op::ShadowOffset) => {
+                            operands[0] += 0.5;
+                            true
+                        }
+                        (PairNearest, Op::Image) => {
+                            if source(&operands) == "pair" {
+                                pairs.push(operands[0]);
+                            }
+                            true
+                        }
+                        (PairNearest, Op::DrawImage) => {
+                            if pairs.contains(&operands[0]) {
+                                out.push((Op::ImageSmoothing, vec![0., 0.]));
+                            }
+                            true
+                        }
+                        (ImageOff, Op::DrawImage) => {
+                            operands[5] += 1.;
+                            true
+                        }
+                        (PutColumnOff, Op::PutImageData) => {
+                            operands[0] += 1.;
+                            true
+                        }
                         (Instead(name, other), Op::Composite) => {
                             if operands[0] == composite(name) {
                                 operands[0] = composite(other);
@@ -242,6 +286,39 @@ impl Defect {
                 .map(|lists| lists.iter().map(encode).collect())
                 .collect()
         })
+    }
+}
+
+/// An `Image` record's source, from its Unicode scalar values.
+fn source(operands: &[f64]) -> String {
+    operands[1..]
+        .iter()
+        .filter_map(|&c| char::from_u32(c as u32))
+        .collect()
+}
+
+/// Whether a case casts an unblurred shadow that is composited translucent:
+/// a shadow colour or global alpha below one.
+fn translucent_shadow(batches: &[Vec<String>]) -> bool {
+    let records: Vec<_> = batches.iter().flatten().flat_map(|h| decode(h)).collect();
+    let shadowed = records
+        .iter()
+        .any(|(op, v)| *op == Op::ShadowColor && v[3] > 0.);
+    let translucent = records.iter().any(|(op, v)| {
+        (*op == Op::ShadowColor && v[3] > 0. && v[3] < 1.) || (*op == Op::GlobalAlpha && v[0] < 1.)
+    });
+    shadowed && translucent
+}
+
+/// [`Defect::ShadowEdgeStep`] on the painter's final BGRA bitmap: one alpha
+/// step more where the painter's own isolated shadow (`own`, BGRA) is
+/// partial and the browser's shape alone (`shape`) leaves it uncovered.
+pub fn step_shadow_edges(bitmap: &mut [u8], own: &[u8], shape: &[u8]) {
+    for (i, p) in bitmap.chunks_exact_mut(4).enumerate() {
+        let a = own[i * 4 + 3];
+        if a > 0 && a < 255 && shape[i] == 0 {
+            p[3] = p[3].saturating_add(1);
+        }
     }
 }
 
