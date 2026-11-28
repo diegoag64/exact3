@@ -1059,19 +1059,26 @@ async function prependAtZero(page, port = 'element') {
   expect(await page.getByTestId('row--12').count()).toBe(1);
 }
 
+const scrollTallWindow = (page, offset) => scroll(page, 'element', offset).then(() => frames(page));
+
+async function fillAndScrollTallWindow(page) {
+  await fill(page, 84);
+  await page.waitForFunction(
+    estimate => document.querySelector('[data-k=window-rail]')?.offsetHeight > estimate,
+    84 * pitch, { timeout: 2000 },
+  ).catch(cause => {
+    throw Error('The first row measurements did not update the tall list extent within 2 seconds', { cause });
+  });
+  await scrollTallWindow(page, 100000);
+  await scrollTallWindow(page, 100000);
+}
+
 async function edgeRearm(page) {
-  await fill(page,84);
-  const reads = () => page.getByTestId('edges').textContent();
-  await scroll(page,'element',100000);
-  await frames(page);
-  await scroll(page,'element',100000);
-  await frames(page);
-  expect(await reads(), 'the laid-out tail reports one edge').toBe('1');
-  await scroll(page,'element',0);
-  await frames(page);
-  await scroll(page,'element',100000);
-  await frames(page);
-  expect(await reads(), 'leaving and returning rearms the same tail').toBe('2');
+  await fillAndScrollTallWindow(page);
+  expect(await page.getByTestId('edges').textContent(), 'the laid-out tail reports one edge').toBe('1');
+  await scrollTallWindow(page, 0);
+  await scrollTallWindow(page, 100000);
+  expect(await page.getByTestId('edges').textContent(), 'leaving and returning rearms the same tail').toBe('2');
 }
 
 async function fragments(page, port) {
@@ -1308,22 +1315,14 @@ test('seed anchors a prepend at zero',async()=>{
 
 async function offPortTail(page){
   const displaced=await page.addStyleTag({content:'[data-testid=row-83]{transform:translateY(-1200px) !important}'});
-  await fill(page,84);
-  await scroll(page,'element',100000);
-  await frames(page);
-  await scroll(page,'element',100000);
-  await frames(page);
-  const bounds=await page.getByTestId('row-83').evaluate(row=>({
-    bottom:row.getBoundingClientRect().bottom,
-    port:row.closest('[data-testid=list]').getBoundingClientRect().top,
-  }));
-  expect(bounds.bottom).toBeLessThan(bounds.port);
+  await fillAndScrollTallWindow(page);
+  const tailBottomFromPortTop = await page.getByTestId('row-83').evaluate(row =>
+    row.getBoundingClientRect().bottom - row.closest('[data-testid=list]').getBoundingClientRect().top);
+  expect(tailBottomFromPortTop).toBeLessThan(0);
   expect(await page.getByTestId('edges').textContent(),'a displaced tail has no laid-out edge').toBe('0');
   await displaced.evaluate(node=>node.remove());
-  await scroll(page,'element',0);
-  await frames(page);
-  await scroll(page,'element',100000);
-  await frames(page);
+  await scrollTallWindow(page, 0);
+  await scrollTallWindow(page, 100000);
   expect(await page.getByTestId('edges').textContent(),'the tail reports when its rect enters the port').toBe('1');
 }
 for(const mode of ['release','development'])test(''+mode+' reads the tail rectangle',()=>
