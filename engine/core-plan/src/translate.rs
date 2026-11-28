@@ -31,7 +31,6 @@ pub(super) fn binding(
     rule: Lower,
     v: Value,
     styles: Option<crate::StyleLink>,
-    clips: Option<crate::ClipUnit>,
 ) -> Option<Binding> {
     match (rule, v) {
         (Lower::Property(Field::Heading), Value::Number(n)) if crate::field::valid_level(n) => {
@@ -57,17 +56,7 @@ pub(super) fn binding(
             )
             .then_some(Binding::NoLayout)
         }
-        (Lower::Overflow, Value::Str(s)) => clips
-            .filter(|unit| (unit.name)(plan.str(s)))
-            .map(|_| Binding::NoLayout),
-        (Lower::BorderWidth, Value::Number(n)) if n >= 0. && (n as f32).is_finite() => {
-            Some(Binding::NoLayout)
-        }
-        (Lower::BorderWidth, Value::Str(s)) => {
-            styles::value(StylePropId::BORDER, styles::Literal::Str(plan.str(s)))
-                .map(|_| Binding::NoLayout)
-        }
-        (Lower::Style(id) | Lower::Edge(id, _), v) => {
+        (Lower::Style(id), v) => {
             let value = match v {
                 Value::Bool(b) => styles::Literal::Bool(b),
                 Value::Number(n) => styles::Literal::Number(n),
@@ -134,9 +123,7 @@ pub(super) fn scene(
                 code::ExpressionError::Shape => format!("invalid literal expression for {key}"),
             })?;
             match lookup(&key)
-                .and_then(|rule| {
-                    binding(p, &b, rule, v, links.styles.map(|u| u.parse), links.clips)
-                })
+                .and_then(|rule| binding(p, &b, rule, v, links.styles.map(|u| u.parse)))
                 .ok_or(key)?
             {
                 Binding::NoLayout => {}

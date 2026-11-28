@@ -19,38 +19,114 @@ fn catalogue(
     }
 }
 
-pub(super) fn census_plans() -> Vec<(String, Run)> {
+fn compile_entry(apps: &Path, app: &str, entry: &str) -> Plan {
+    let dir = apps.join(app);
+    if entry == "app" || entry.ends_with(".contract") {
+        let path = dir.join(if entry == "app" {
+            "app.contract"
+        } else {
+            entry
+        });
+        Plan::decode(&contract::compile_path(&path).unwrap().encode()).unwrap()
+    } else {
+        let manifest = contract::Manifest::read(&dir).unwrap();
+        let entries = contract::snapshot::compile_entries(&dir, &manifest).unwrap();
+        let plan = &entries.get(entry).unwrap().plan;
+        if plan.snapshot_entry.is_empty() {
+            Plan::decode(&plan.encode()).unwrap()
+        } else {
+            Plan::decode_snapshot(&plan.encode(), entry).unwrap()
+        }
+    }
+}
+
+/// Run after applying the test-only admission mutation. Keep every other refusal.
+#[test]
+#[ignore = "probe one admission key using the companion source mutation"]
+fn scenes_after_lifting_flex_shrink() {
     let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
-    let mut runs = Vec::new();
-    let catalogue = catalogue(
+    let mut counts = [0; 4];
+    for row in include_str!("../../../core-plan/tests/census.tsv").lines() {
+        let f: Vec<_> = row.split('\t').collect();
+        if f[0] != "plan"
+            || !f.get(5).is_some_and(|keys| {
+                keys.split_whitespace()
+                    .any(|k| k.starts_with("layout.flex-shrink="))
+            })
+        {
+            continue;
+        }
+        let plan = compile_entry(&apps, f[1], f[2]);
+        let admission = exact_core_link::admit(&plan).unwrap();
+        assert!(
+            !admission.missing.contains_key("layout.flex-shrink"),
+            "apply the probe mutation first"
+        );
+        if !admission.missing.is_empty() {
+            counts[3] += 1;
+            println!("probe {}/{} refused {:?}", f[1], f[2], admission.missing);
+            continue;
+        }
+        let (mut a, mut b) = pair(&plan, false).unwrap();
+        let mut run = Run::default();
+        open(&mut run, &mut a, &mut b);
+        counts[run.class()] += 1;
+        println!(
+            "probe {}/{} {} {:?}",
+            f[1],
+            f[2],
+            run.class(),
+            run.other.or(run.geometry)
+        );
+    }
+    println!("probe plans equal/unit/differs/refused {counts:?}");
+}
+
+fn plan_census() -> &'static str {
+    catalogue(
         include_str!("../../../core-plan/tests/census.tsv"),
         include_str!("../../../core-plan/tests/census-native.tsv"),
         include_str!("../../../core-plan/tests/census-fields.tsv"),
         include_str!("../../../core-plan/tests/census-images.tsv"),
-    );
+    )
+}
+
+pub(super) fn census_plans() -> Vec<(String, Run)> {
+    let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
+    let mut runs = Vec::new();
+    let catalogue = plan_census();
     for row in catalogue.lines() {
         let fields: Vec<_> = row.split('\t').collect();
         if fields.first() != Some(&"plan") || fields[3] != "0" {
             continue;
         }
         let (app, entry) = (fields[1], fields[2]);
-        let dir = apps.join(app);
-        let plan = if entry == "app" || entry.ends_with(".contract") {
-            let path = dir.join(if entry == "app" {
-                "app.contract"
-            } else {
-                entry
-            });
-            Plan::decode(&contract::compile_path(&path).unwrap().encode()).unwrap()
-        } else {
-            let manifest = contract::Manifest::read(&dir).unwrap();
-            let entries = contract::snapshot::compile_entries(&dir, &manifest).unwrap();
-            let plan = &entries.get(entry).unwrap().plan;
-            Plan::decode_snapshot(&plan.encode(), entry).unwrap()
-        };
+        let plan = compile_entry(&apps, app, entry);
         let (mut core, mut interim) = pair(&plan, false).unwrap();
         let mut run = Run::default();
         open(&mut run, &mut core, &mut interim);
+        let scrolls = |snapshot: &Snapshot, ids: &scene::Identities| {
+            snapshot
+                .tables()
+                .items
+                .into_iter()
+                .filter(|item| item.node.flags & exact_scene::flag::SCROLLS != 0)
+                .map(|item| (ids.get(item.node.node), item.node.node))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let reference = scrolls(&interim.scene, &interim.identities);
+        for (normalized, node) in scrolls(&core.scene, &core.identities) {
+            if let Some(&other) = reference.get(&normalized) {
+                compare_scroll(
+                    &mut run,
+                    &format!("scroll {normalized}"),
+                    node,
+                    other,
+                    &mut core,
+                    &mut interim,
+                );
+            }
+        }
         assert!(
             !core.scene.tables().items.is_empty(),
             "{app}/{entry} must publish"
@@ -69,9 +145,10 @@ fn ledger() -> (String, [usize; 4]) {
         .skip(1)
         .take_while(|line| !line.starts_with("case\t"))
         .filter_map(|line| {
-            let [family, equal, diff, unverified, _] =
+            let [family, equal, unit, diff, unverified, _] =
                 line.split('\t').collect::<Vec<_>>().try_into().unwrap();
             let admitted = equal.parse::<usize>().unwrap()
+                + unit.parse::<usize>().unwrap()
                 + diff.parse::<usize>().unwrap()
                 + unverified.parse::<usize>().unwrap();
             (admitted != 0).then_some((family.to_owned(), admitted))
@@ -87,7 +164,7 @@ fn ledger() -> (String, [usize; 4]) {
     let mut totals = [0; 4];
     let mut details = String::new();
     let mut note = |family: &str, case: &str, run: Run| {
-        let class = ["equal", "geometry", "other", "refused"][run.class()];
+        let class = ["equal", "unit", "differs", "refused"][run.class()];
         let detail = match (run.other, run.geometry) {
             (Some(other), _) if run.differences > 1 => {
                 format!("{other} (and {} more)", run.differences - 1)
@@ -106,11 +183,13 @@ fn ledger() -> (String, [usize; 4]) {
         census_totals[run.class()] += 1;
         note("plan", &name, run);
     }
+    let mut oracle_refused = 0;
     for (family, case) in cases {
         let compiled =
             contract_difftest::compile(&case).unwrap_or_else(|e| panic!("{}: {e}", case.name));
         let plan = Plan::decode(&compiled.encode()).unwrap();
         if !exact_core_link::admit(&plan).unwrap().missing.is_empty() {
+            oracle_refused += 1;
             continue;
         }
         *admitted.entry(family.clone()).or_default() += 1;
@@ -124,12 +203,19 @@ fn ledger() -> (String, [usize; 4]) {
     );
     let mut hello_totals = [0; 4];
     hello_totals[hello_class] = 1;
-    let row = |name: &str, counts: [usize; 4]| {
+    let row = |name: &str, counts: [usize; 4], key_refused: usize| {
         let [equal, geometry, other, refused] = counts;
-        format!("{name}\t{equal}\t{geometry}\t{other}\t{refused}\n")
+        format!("{name}\t{equal}\t{geometry}\t{other}\t{refused}\t{key_refused}\n")
     };
-    let header = "script\tequal\tgeometry\tother\trefused\n";
-    let rows = row("hello", hello_totals) + &row("oracle", totals) + &row("plans", census_totals);
+    let header = "script\tequal\tunit\tdiffers\tjoint_refusal\tkey_refusal\n";
+    let key_refused = plan_census()
+        .lines()
+        .filter(|line| line.starts_with("plan\t"))
+        .filter(|line| line.split('\t').nth(3) != Some("0"))
+        .count();
+    let rows = row("hello", hello_totals, 0)
+        + &row("oracle", totals, oracle_refused)
+        + &row("plans", census_totals, key_refused);
     (format!("{header}{rows}{details}"), totals)
 }
 
@@ -177,4 +263,5 @@ fn host_comparison_matches_its_ledger() {
         include_str!("../ledger-images.tsv"),
     );
     check_ledger(&actual, expected).unwrap();
+    assert_eq!(counts[2], 0, "a reference program differs between hosts");
 }

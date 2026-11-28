@@ -30,14 +30,6 @@ pub struct Scene {
 }
 
 impl Scene {
-    pub fn empty() -> Self {
-        Self {
-            count: 0,
-            geometry: Fields::new(),
-            properties: Fields::new(),
-        }
-    }
-
     pub fn read(snapshot: &Snapshot, identities: &mut Identities) -> Self {
         let tables = snapshot.tables();
         let mut pending: Vec<_> = tables.roots.iter().rev().copied().collect();
@@ -99,10 +91,6 @@ impl Scene {
             include!(concat!(env!("OUT_DIR"), "/sides_visit.rs"));
         }
         scene
-    }
-
-    pub fn first_geometry(&self, reference: &Self) -> Option<String> {
-        first_field(&self.geometry, &reference.geometry)
     }
 
     pub fn first_difference(&self, reference: &Self) -> Option<String> {

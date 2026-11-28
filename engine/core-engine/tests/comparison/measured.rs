@@ -9,12 +9,20 @@ struct Styled;
 impl exact_scene::text::StyledPlatform for Styled {
     fn measure(&self, request: &Measurement<'_>) -> Metrics {
         let text: String = request.runs.iter().map(|r| r.text.as_ref()).collect();
+        let style = &request.runs[0].style;
         let width = match request.width {
             AxisOffer::Definite(w) => w,
-            AxisOffer::MinContent => 0.,
+            AxisOffer::MinContent => {
+                text.split_whitespace()
+                    .map(|word| word.chars().count())
+                    .max()
+                    .unwrap_or(0) as f32
+                    * style.font_size
+                    * 0.6
+                    * weight_factor(style)
+            }
             AxisOffer::MaxContent => f32::INFINITY,
         };
-        let style = &request.runs[0].style;
         let size = style.font_size;
         // The size-only answer, widened by weight and by family and given the leading.
         let plain = Measurer.measure(&text, size, width / weight_factor(style));
@@ -114,6 +122,8 @@ fn admitted_text_measures_alike_under_a_measurer_that_sees_style() {
                 ("weight", format!("component App\n  view\n    text \"{long}\" font-weight=700\n")),
                 ("inherited weight", format!("component App\n  view\n    view font-weight=600\n      text \"{long}\"\n")),
                 ("named size", format!("component App\n  view\n    text \"{long}\" font-size=\"-exact-headline\"\n")),
+                ("shrinking word", "component App\n  view\n    row width=100 height=30\n      text \"longword short\"\n      view width=70\n".into()),
+                ("shrinking weighted word", "component App\n  view\n    row width=100 height=30\n      text \"longword short\" font-weight=700\n      view width=70\n".into()),
                 ("plain", format!("component App\n  view\n    text \"{long}\" font-size=14\n")),
             ];
             for (name, source) in sources {

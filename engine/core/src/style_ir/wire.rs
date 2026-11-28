@@ -34,9 +34,17 @@ fn read_value(tag: u8, input: &mut &[u8]) -> Result<StyleValue, CoreFault> {
                 .ok_or(MalformedStyle)?,
         ),
         7 => V::Align(
-            *[Align::Start, Align::Center, Align::End, Align::Stretch]
-                .get(byte(input)? as usize)
-                .ok_or(MalformedStyle)?,
+            *[
+                Align::Start,
+                Align::Center,
+                Align::End,
+                Align::Stretch,
+                Align::FlexStart,
+                Align::FlexEnd,
+                Align::Baseline,
+            ]
+            .get(byte(input)? as usize)
+            .ok_or(MalformedStyle)?,
         ),
         8 => V::Direction(
             *[Direction::Ltr, Direction::Rtl]

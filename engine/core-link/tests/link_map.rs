@@ -14,7 +14,7 @@ struct Product {
     links: &'static str,
 }
 
-const PRODUCTS: [Product; 6] = [
+const PRODUCTS: [Product; 7] = [
     Product {
         name: "state",
         contract: include_str!("fixtures/state.contract"),
@@ -41,6 +41,11 @@ const PRODUCTS: [Product; 6] = [
         links: include_str!("fixtures/products/link.expr"),
     },
     Product {
+        name: "flex",
+        contract: include_str!("fixtures/products/flex.contract"),
+        links: include_str!("fixtures/products/flex.expr"),
+    },
+    Product {
         name: "field",
         contract: include_str!("fixtures/products/field.contract"),
         links: include_str!("fixtures/products/field.expr"),
@@ -53,68 +58,134 @@ const PRODUCTS: [Product; 6] = [
 struct Family {
     path: &'static [&'static str],
     users: &'static [&'static str],
+    /// The most bytes any user may hold, where the family is bounded.
+    bound: Option<u64>,
 }
 
-const ALL: &[&str] = &["state", "style", "colour", "scroll", "link", "field"];
+const ALL: &[&str] = &[
+    "state", "style", "colour", "scroll", "link", "field", "flex",
+];
 /// Plans with state, actions or a property other than text need a session.
 const SESSIONS: &[&str] = &["state", "colour", "link", "field"];
 
 const FAMILIES: &[Family] = &[
     Family {
+        path: &["exact_core", "layout_seam", "container"],
+        users: &["style", "scroll", "link", "flex"],
+        bound: Some(10_823),
+    },
+    Family {
+        path: &["exact_core_layout"],
+        users: &["style", "scroll", "link", "flex"],
+        bound: Some(16_409),
+    },
+    Family {
+        path: &["exact_layout"],
+        users: &["style", "scroll", "link", "flex"],
+        bound: Some(132_191),
+    },
+    Family {
+        path: &["exact_layout_block"],
+        users: &["style", "scroll", "link", "flex"],
+        bound: Some(112_414),
+    },
+    Family {
+        path: &["exact_layout_flex"],
+        users: &["flex"],
+        bound: Some(69_904),
+    },
+    Family {
+        path: &["exact_layout_unit"],
+        users: &["style", "scroll", "link", "flex"],
+        bound: Some(434),
+    },
+    // An exception, bounded: the block solver's inline phase holds the text engine in
+    // every product that links block layout, though every core text reaches the solver
+    // as a measured leaf. Only a block entry without that phase removes it.
+    Family {
+        path: &["exact_text"],
+        users: &["style", "scroll", "link", "flex"],
+        bound: Some(139_881),
+    },
+    Family {
+        path: &["exact_text_tables"],
+        users: &["style", "scroll", "link", "flex"],
+        bound: Some(48_842),
+    },
+    Family {
+        path: &["exact_layout_grid"],
+        users: &[],
+        bound: None,
+    },
+    Family {
         path: &["exact_runner"],
         users: &[],
+        bound: None,
     },
     Family {
         path: &["exact_kernel", "style"],
         users: &[],
+        bound: None,
     },
     Family {
         path: &["exact_kernel", "generated"],
         users: &["scroll"],
+        bound: None,
     },
     Family {
         path: &["exact_color"],
         users: &[],
+        bound: None,
     },
     Family {
         path: &["exact_core_plan", "sites", "clip_axes"],
         users: &["scroll"],
+        bound: None,
     },
     Family {
         path: &["exact_core_plan", "computed", "parse"],
         users: &[],
+        bound: None,
     },
     Family {
         path: &["exact_core_plan", "computed", "bind_style"],
         users: &["colour"],
+        bound: None,
     },
     Family {
         path: &["exact_core_plan", "regions"],
         users: &[],
+        bound: None,
     },
     Family {
         path: &["exact_core_regions", "template", "interval"],
         users: &[],
+        bound: None,
     },
     Family {
         path: &["exact_core_route"],
         users: &[],
+        bound: None,
     },
     Family {
         path: &["exact_core_eval", "run"],
         users: SESSIONS,
+        bound: None,
     },
     Family {
         path: &["exact_core_eval"],
         users: ALL,
+        bound: None,
     },
     Family {
         path: &["exact_core"],
         users: ALL,
+        bound: None,
     },
     Family {
         path: &["exact_core_plan"],
         users: ALL,
+        bound: None,
     },
 ];
 
@@ -317,6 +388,10 @@ fn product(example: &str, plan: &[u8]) -> Map {
     let plan_path = dir.join(format!("{example}.plan"));
     std::fs::write(&plan_path, plan).unwrap();
     let exe = target.join("release/examples").join(example);
+    println!(
+        "{example}: {} executable bytes",
+        exe.metadata().unwrap().len()
+    );
     let run = Command::new(&exe).arg(&plan_path).output().unwrap();
     assert!(
         run.status.success(),
@@ -351,6 +426,13 @@ fn refusals(name: &str, map: &Map) -> Vec<String> {
             ));
         } else if bytes == 0 && used {
             out.push(format!("{name} lacks {}", f.path.join("::")));
+        } else if f.bound.is_some_and(|b| bytes > b) {
+            out.push(format!(
+                "{name} holds {} B of {}, over its bound {} B",
+                bytes,
+                f.path.join("::"),
+                f.bound.unwrap()
+            ));
         }
     }
     out
@@ -369,7 +451,7 @@ fn report(name: &str, map: &Map) {
 }
 
 #[test]
-#[ignore = "builds six release products; the hourly row runs it"]
+#[ignore = "builds seven release products; the hourly row runs it"]
 fn each_product_links_only_what_its_plan_uses() {
     let mut failures = Vec::new();
     for p in &PRODUCTS {
@@ -451,4 +533,26 @@ fn the_map_reader_names_crates_and_modules() {
     assert_eq!(map.total, 64);
     assert_eq!(map.family(&["exact_core"]), 32);
     assert_eq!(map.family(&["exact_color"]), 32);
+}
+
+/// Seed: one byte of the text families over their bound in a product that uses them.
+#[test]
+fn a_family_over_its_bound_is_refused() {
+    let section = |path: &str, size| Section {
+        path: vec![path.to_owned()],
+        object: path.to_owned(),
+        name: String::new(),
+        size,
+    };
+    for (path, bytes) in [("exact_text", 139_881), ("exact_layout_block", 112_414)] {
+        let map = Map {
+            total: bytes + 1,
+            sections: vec![section(path, bytes), section(path, 1)],
+        };
+        let refused = refusals("scroll", &map);
+        assert!(
+            refused.iter().any(|r| r.contains("over its bound")),
+            "{refused:#?}"
+        );
+    }
 }

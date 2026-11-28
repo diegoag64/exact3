@@ -426,11 +426,12 @@ fn ledger(cases: &[(String, String, Disposition)]) -> String {
     for (family, _, disposition) in cases {
         totals.entry(family).or_default()[disposition.column()] += 1;
     }
-    let mut ledger = String::from("family\tequal\tdiffer\tunverified\trefused\n");
+    // The semantic reference compares discrete observations and has no geometric unit cases.
+    let mut ledger = String::from("family\tequal\tunit\tdiffers\tunverified\trefused\n");
     for (family, [equal, differ, unverified, refused]) in totals {
         writeln!(
             ledger,
-            "{family}\t{equal}\t{differ}\t{unverified}\t{refused}"
+            "{family}\t{equal}\t0\t{differ}\t{unverified}\t{refused}"
         )
         .unwrap();
     }

@@ -21,6 +21,8 @@ pub use state::{boot_selected, direct, needs_session, ActionError, Session};
 #[derive(Clone, Copy)]
 pub struct Links {
     pub body: BodyLink,
+    /// Present when a formatting context has child nodes or an attached region.
+    pub layout: Option<exact_core::layout_seam::ContainerSolver>,
     /// Present exactly when the plan needs a session.
     pub run: Option<RunLink>,
     pub styles: Option<StyleUnit>,
@@ -30,6 +32,9 @@ pub struct Links {
     pub regions: Option<RegionLinks>,
     /// Present exactly when the plan has a scroll view or an overflow declaration.
     pub clips: Option<ClipUnit>,
+}
+pub fn needs_layout(p: &Plan) -> bool {
+    p.nodes.iter().any(|n| n.parent.is_some()) || p.regions.iter().any(|r| r.parent.is_some())
 }
 pub type LaunchRoute =
     fn(&Plan, &str) -> Result<(exact_core_eval::routes::Routes, exact_plan::Value), String>;
@@ -48,11 +53,9 @@ pub const ROUTES: RouteLinks = RouteLinks {
 /// axes. A product whose plan has neither a scroll view nor an overflow names none.
 #[derive(Clone, Copy)]
 pub struct ClipUnit {
-    pub name: fn(&str) -> bool,
     pub axes: fn(&Plan, &exact_plan::NodesRow) -> [bool; 2],
 }
 pub const CLIPS: ClipUnit = ClipUnit {
-    name: |name| exact_kernel::Overflow::from_name(name).is_some(),
     axes: sites::clip_axes,
 };
 pub type BodyLink = fn(&[u8]) -> Result<Vec<exact_core_eval::Step>, String>;
@@ -279,14 +282,8 @@ fn inspect(
         if let Some(rule) = rule {
             match scan.literal(p.code(b.expr)) {
                 Ok(value) => {
-                    constant = translate::binding(
-                        p,
-                        &b,
-                        rule,
-                        value,
-                        styles.map(|unit| unit.parse),
-                        clips,
-                    );
+                    constant =
+                        translate::binding(p, &b, rule, value, styles.map(|unit| unit.parse));
                     if constant.is_none() {
                         mapped(format!("value.{key}"), 1);
                     }
@@ -323,6 +320,9 @@ fn inspect(
         bindings.push((key, rule, constant, computed_style));
     }
     use exact_core::layout_seam::eligibility::{tree_gaps, BindingUse, BoxKind, BoxStyle};
+    if links.layout.is_none() && needs_layout(p) {
+        mapped("layout.container-unlinked".into(), 1);
+    }
     let mut boxes = Vec::with_capacity(p.nodes.len());
     let mut children = vec![0usize; p.nodes.len()];
     for n in p.nodes.iter() {
@@ -352,6 +352,26 @@ fn inspect(
             && n.bindings.iter().any(|id| bindings[id.0 as usize].3)
         {
             mapped("style-binding.control-inheritance".into(), 1);
+        }
+        #[cfg(exact_native)]
+        if p.router.is_some()
+            && n.parent.is_some_and(|id| {
+                p.node(id).bindings.iter().any(|id| {
+                    let b = p.binding(id);
+                    b.kind == BindingKind::Prop
+                        && b.id == exact_kernel::PropId::NavigationKey as u16
+                })
+            })
+            && n.bindings.iter().any(|id| {
+                let b = p.binding(id);
+                b.kind == BindingKind::Prop
+                    && b.id == exact_kernel::PropId::SemanticTag as u16
+                    && direct(p.code(b.expr), Opcode::Str).is_none()
+                    && code::closed_values(p, &b, |v| (v.as_str()? != "header").then_some(()))
+                        .is_none()
+            })
+        {
+            mapped("layout.covered-header".into(), 1);
         }
         let key = ordinal("node", catalog::NODES, n.node_type.into());
         let text = matches!(lookup(&key), Some(Lower::Node(k)) if k.is_text());
@@ -402,14 +422,6 @@ fn inspect(
             ))
         {
             mapped("layout.button-table-item".into(), 1);
-        }
-        // The typography scene publishes a text node's first baseline as measured; the
-        // core publishes its frame baseline, which a fixed height clips.
-        if catalog::TYPOGRAPHY
-            && matches!(name, Some("Text" | "TextInput"))
-            && matches!(last(exact_kernel::StyleId::Height), Some(v) if v != Some(StyleValue::Auto))
-        {
-            mapped("layout.typography-text-height".into(), 1);
         }
         // The current engine's scroll range includes a shifted descendant and the
         // overflow of a box whose height is fixed and which does not clip.
@@ -489,9 +501,14 @@ fn inspect(
             }
         }
         let kind = BoxKind {
+            plain_text: name == Some("Text")
+                && n.bindings.iter().any(|id| {
+                    matches!(bindings[id.0 as usize].2, Some(translate::Binding::Text(_)))
+                }),
             text,
             button: sites::button(p, &n),
             control: name == Some("Control"),
+            field: name == Some("TextInput"),
             image: name == Some("Image"),
         };
         if n.parent.is_none() && n.arm.is_none() {
@@ -516,7 +533,6 @@ fn inspect(
             BindingUse {
                 name: key,
                 style: rule.and_then(|r| r.style()).map(|p| (p, value)),
-                edge: rule.and_then(|r| r.edge()),
                 text: matches!(rule, Some(Lower::Property(support::Field::Text))),
             }
         });
@@ -547,6 +563,7 @@ fn inspect(
     }
     tree_gaps(
         &boxes,
+        links.layout.is_some(),
         |i| {
             p.node(exact_plan::NodesId(i as u32))
                 .parent
@@ -602,6 +619,7 @@ mod dynamic_style;
 /// The dynamic loader's links, for this crate's own tests.
 #[cfg(test)]
 const DYNAMIC: Links = Links {
+    layout: Some(exact_core_layout::solve),
     body: exact_core_eval::lower,
     run: Some(exact_core_eval::run),
     styles: Some(StyleUnit {

@@ -19,6 +19,7 @@ pub use style::parse as parse_style;
 
 /// Every link, each answering at run time: the dynamic loader's.
 pub const DYNAMIC: Links = Links {
+    layout: Some(exact_core_layout::solve),
     body: exact_core_eval::lower,
     run: Some(exact_core_eval::run),
     styles: Some(StyleUnit {
@@ -82,6 +83,18 @@ pub fn emit(p: &Plan) -> Result<String, String> {
         }
     }
     out.push_str("        _ => Err(\"unlinked Contract body; regenerate the evaluator links\".into()),\n    },\n");
+    let layout = if !exact_core_plan::needs_layout(p) {
+        "None"
+    } else if p.bindings.iter().any(|b| {
+        b.kind == exact_plan::BindingKind::Style
+            && b.id == exact_kernel::StyleId::Display as u16
+            && exact_core_plan::direct(p.code(b.expr), Opcode::Str)
+                .is_none_or(|id| !matches!(p.str(exact_plan::StrId(id)), "block" | "none"))
+    }) {
+        "Some(exact_core_layout::solve)"
+    } else {
+        "Some(exact_core_layout::solve_block)"
+    };
     let routes = if p.router.is_some() {
         "Some(exact_core_plan::ROUTES)"
     } else {
@@ -105,7 +118,7 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     let styles = linked_styles(p).unwrap_or_else(|| "None".into());
     writeln!(
         out,
-        "    run: {run},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n}}"
+        "    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n}}"
     )
     .unwrap();
     Ok(out)

@@ -90,6 +90,7 @@ grow = [
   [1, "The measured SDK operation row reaches the next rounded second on the cold path after the fuel and collection readings are updated."],
   [94, "The hourly spatial lane comparison, every instrument with each lane group checked against the scalar rows, extends the cold replay."],
   [32, "The hourly spatial lane comparison adds the generated sweep, the measured pile's per-tick saves and the continuations saved before batches, and the physics build variants row runs the pinned traces in three builds."],
+  [102, "The core layout rows' changed commands are apportioned on the shared build directory and extend the cold replay."],
 ]
 
 [shared_writers]
@@ -205,4 +206,5 @@ grow = [
   [33, "The measured resident app-call command includes the pooled HTTP and app-call relaunch check."],
   [136, "The measured UIKit native callback walks extend the measured cold replay on the shared simulator."],
   [55, "The game shader census rows measured on Linux and the three measured on a Mac extend the measured cold replay."],
+  [5, "The core layout rows' changed commands are apportioned on the shared build directory and extend the measured cold replay."],
 ]

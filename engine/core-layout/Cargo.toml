@@ -1,0 +1,12 @@
+[package]
+name = "exact-core-layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-core = { path = "../core" }
+exact-layout = { path = "../../layout/api" }
+exact-layout-block = { path = "../../layout/block" }
+exact-layout-flex = { path = "../../layout/flex" }

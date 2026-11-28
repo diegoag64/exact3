@@ -2891,3 +2891,11 @@ seeded = "cargo test --manifest-path gpu/census/Cargo.toml seeded_missing_or_ext
 interface = "gpu/census/tests/corpus/mod.rs"
 ceiling = 693
 grow = []
+
+[[piece]]
+path = "engine/core-layout"
+check = "cargo test -p exact-core-layout --test fit"
+seeded = "cargo test -p exact-core-layout --test fit a_job_that_lays_a_fitted_root_out_at_the_available_width_is_refused"
+interface = "engine/core/src/layout_seam/container.rs"
+ceiling = 331
+grow = []

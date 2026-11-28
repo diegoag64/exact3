@@ -642,6 +642,7 @@ pub fn boot_selected<'p>(
         mounted: Sites::default(),
     };
     let core = &mut session.core;
+    core.set_container_solver(links.layout);
     let admission = links.admit(p)?;
     admission.require_supported()?;
     let (order, marker) = translate::schedule(p, links.regions);

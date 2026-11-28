@@ -43,6 +43,23 @@ fn basis_points(s: &str) -> Option<i32> {
 }
 
 pub fn value(property: P, value: Literal<'_>) -> Option<V> {
+    if property.border_style_side().is_some() {
+        let Literal::Str(s) = value else {
+            return None;
+        };
+        return ["none", "hidden", "solid", "inset", "dotted", "dashed"]
+            .iter()
+            .position(|&v| v == s)
+            .map(|n| V::Keyword(n as u16));
+    }
+    if property.border_width_side().is_some() {
+        let n = match value {
+            Literal::Number(n) => n,
+            Literal::Str(s) => s.strip_suffix("px")?.parse().ok()?,
+            _ => return None,
+        };
+        return (n >= 0. && (n as f32).is_finite()).then_some(V::Factor((n as f32).to_bits()));
+    }
     if matches!(property, P::LEFT | P::RIGHT | P::TOP | P::BOTTOM) {
         let n = match value {
             Literal::Number(n) => n,
@@ -91,15 +108,59 @@ pub fn value(property: P, value: Literal<'_>) -> Option<V> {
             Some(V::Factor((n as f32).to_bits()))
         }
         (
-            P::WIDTH | P::HEIGHT | P::FONT_SIZE | P::PADDING | P::GAP | P::BORDER,
+            P::WIDTH
+            | P::HEIGHT
+            | P::MIN_WIDTH
+            | P::MIN_HEIGHT
+            | P::MAX_WIDTH
+            | P::MAX_HEIGHT
+            | P::FONT_SIZE
+            | P::PADDING
+            | P::PAD_TOP
+            | P::PAD_RIGHT
+            | P::PAD_BOTTOM
+            | P::PAD_LEFT
+            | P::ROW_GAP
+            | P::COLUMN_GAP
+            | P::GAP
+            | P::BORDER,
             Literal::Number(n),
         ) => fixed(n, 64.).map(V::Length),
-        (P::WIDTH | P::HEIGHT, Literal::Str("auto")) => Some(V::Auto),
-        (P::WIDTH | P::HEIGHT | P::PADDING, Literal::Str(s)) if s.ends_with('%') => {
-            basis_points(s.strip_suffix('%')?).map(V::Percent)
-        }
         (
-            P::WIDTH | P::HEIGHT | P::FONT_SIZE | P::PADDING | P::GAP | P::BORDER,
+            P::WIDTH | P::HEIGHT | P::MIN_WIDTH | P::MIN_HEIGHT | P::MAX_WIDTH | P::MAX_HEIGHT,
+            Literal::Str("auto"),
+        ) => Some(V::Auto),
+        (
+            P::WIDTH
+            | P::HEIGHT
+            | P::MIN_WIDTH
+            | P::MIN_HEIGHT
+            | P::MAX_WIDTH
+            | P::MAX_HEIGHT
+            | P::PADDING
+            | P::PAD_TOP
+            | P::PAD_RIGHT
+            | P::PAD_BOTTOM
+            | P::PAD_LEFT,
+            Literal::Str(s),
+        ) if s.ends_with('%') => basis_points(s.strip_suffix('%')?).map(V::Percent),
+        (
+            P::WIDTH
+            | P::HEIGHT
+            | P::MIN_WIDTH
+            | P::MIN_HEIGHT
+            | P::MAX_WIDTH
+            | P::MAX_HEIGHT
+            | P::FONT_SIZE
+            | P::PADDING
+            | P::PAD_TOP
+            | P::PAD_RIGHT
+            | P::PAD_BOTTOM
+            | P::PAD_LEFT
+            | P::ROW_GAP
+            | P::COLUMN_GAP
+            | P::GAP
+            | P::BORDER,
             Literal::Str(s),
         ) => fixed(s.strip_suffix("px")?.parse().ok()?, 64.).map(V::Length),
         (P::COLOR, Literal::Str(s)) => {
@@ -130,11 +191,53 @@ pub fn value(property: P, value: Literal<'_>) -> Option<V> {
             "rtl" => Direction::Rtl,
             _ => return None,
         })),
+        (P::JUSTIFY | P::ALIGN_CONTENT, Literal::Str(s)) => [
+            "normal",
+            "start",
+            "end",
+            "center",
+            "flex-start",
+            "flex-end",
+            "space-between",
+            "space-around",
+            "space-evenly",
+            "stretch",
+        ]
+        .iter()
+        .position(|&word| word == s)
+        .map(|i| V::Keyword(i as u16)),
+        (P::ALIGN_SELF, Literal::Str(s)) => [
+            "auto",
+            "normal",
+            "start",
+            "end",
+            "center",
+            "flex-start",
+            "flex-end",
+            "stretch",
+            "baseline",
+        ]
+        .iter()
+        .position(|&v| v == s)
+        .map(|v| V::Keyword(v as u16)),
+        (P::OVERFLOW_X | P::OVERFLOW_Y, Literal::Str(s)) => {
+            ["visible", "hidden", "scroll", "auto", "clip"]
+                .iter()
+                .position(|&v| v == s)
+                .map(|v| V::Keyword(v as u16))
+        }
+        (P::WRAP, Literal::Str(s)) => ["nowrap", "wrap", "wrap-reverse"]
+            .iter()
+            .position(|&word| word == s)
+            .map(|i| V::Keyword(i as u16)),
         (P::ALIGN, Literal::Str(s)) => Some(V::Align(match s {
-            "start" | "flex-start" => Align::Start,
-            "end" | "flex-end" => Align::End,
+            "start" => Align::Start,
+            "flex-start" => Align::FlexStart,
+            "end" => Align::End,
+            "flex-end" => Align::FlexEnd,
             "center" => Align::Center,
-            "stretch" => Align::Stretch,
+            "normal" | "stretch" => Align::Stretch,
+            "baseline" => Align::Baseline,
             _ => return None,
         })),
         _ => None,

@@ -1,6 +1,7 @@
 //! Format-6 Contract sessions at the engine boundary.
 #![forbid(unsafe_code)]
 
+mod border;
 mod input;
 mod journal;
 #[cfg(exact_native)]
@@ -114,7 +115,9 @@ fn measure_points(
                 },
                 ..plain
             },
-            width: if r.width.is_finite() {
+            width: if r.min_content {
+                AxisOffer::MinContent
+            } else if r.width.is_finite() {
                 AxisOffer::Definite(r.width)
             } else {
                 AxisOffer::MaxContent

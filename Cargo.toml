@@ -38,6 +38,7 @@ members = [
     "engine/core-difftest",
     "engine/core-eval",
     "engine/core-link",
+    "engine/core-layout",
     "engine/core-regions",
     "engine/core-route",
     "engine/api/images",

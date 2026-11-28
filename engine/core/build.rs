@@ -3,6 +3,7 @@ use exact_kernel::style::{metrics, relative};
 use std::{env, fmt::Write, fs, path::PathBuf};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(exact_typography)");
     let mut out = String::from("const STYLES: &[Named] = &[\n");
     for (id, row) in exact_kernel::TEXT_STYLES.iter().enumerate() {
         let size = relative::text_style_size(id as u8, 16.) * 64.;

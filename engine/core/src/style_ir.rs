@@ -29,6 +29,62 @@ impl StylePropId {
     pub const RIGHT: Self = Self(20);
     pub const BOTTOM: Self = Self(21);
     pub const LEFT: Self = Self(22);
+    pub const WRAP: Self = Self(23);
+    pub const ROW_GAP: Self = Self(24);
+    pub const COLUMN_GAP: Self = Self(25);
+    pub const JUSTIFY: Self = Self(26);
+    pub const ALIGN_CONTENT: Self = Self(27);
+    pub const PAD_TOP: Self = Self(28);
+    pub const PAD_RIGHT: Self = Self(29);
+    pub const PAD_BOTTOM: Self = Self(30);
+    pub const PAD_LEFT: Self = Self(31);
+    pub const BORDER_WIDTH_TOP: Self = Self(36);
+    pub const BORDER_WIDTH_RIGHT: Self = Self(37);
+    pub const BORDER_WIDTH_BOTTOM: Self = Self(38);
+    pub const BORDER_WIDTH_LEFT: Self = Self(39);
+    pub const BORDER_STYLE_TOP: Self = Self(40);
+    pub const BORDER_STYLE_RIGHT: Self = Self(41);
+    pub const BORDER_STYLE_BOTTOM: Self = Self(42);
+    pub const BORDER_STYLE_LEFT: Self = Self(43);
+    pub const MIN_WIDTH: Self = Self(32);
+    pub const MIN_HEIGHT: Self = Self(33);
+    pub const MAX_WIDTH: Self = Self(34);
+    pub const MAX_HEIGHT: Self = Self(35);
+    pub const ALIGN_SELF: Self = Self(44);
+    pub const OVERFLOW_X: Self = Self(45);
+    pub const OVERFLOW_Y: Self = Self(46);
+    const LAST: Self = Self::OVERFLOW_Y;
+    pub fn limit(self) -> Option<(usize, usize)> {
+        match self {
+            Self::MIN_WIDTH => Some((0, 0)),
+            Self::MIN_HEIGHT => Some((0, 1)),
+            Self::MAX_WIDTH => Some((1, 0)),
+            Self::MAX_HEIGHT => Some((1, 1)),
+            _ => None,
+        }
+    }
+    pub fn border_width_side(self) -> Option<usize> {
+        self.0
+            .checked_sub(Self::BORDER_WIDTH_TOP.0)
+            .filter(|&n| n < 4)
+            .map(usize::from)
+    }
+    pub fn border_style_side(self) -> Option<usize> {
+        self.0
+            .checked_sub(Self::BORDER_STYLE_TOP.0)
+            .filter(|&n| n < 4)
+            .map(usize::from)
+    }
+
+    pub fn padding_side(self) -> Option<usize> {
+        match self {
+            Self::PAD_TOP => Some(0),
+            Self::PAD_RIGHT => Some(1),
+            Self::PAD_BOTTOM => Some(2),
+            Self::PAD_LEFT => Some(3),
+            _ => None,
+        }
+    }
     pub fn admission_gap(
         self,
         value: StyleValue,
@@ -59,14 +115,36 @@ impl StylePropId {
         }
         match self {
             Self::TOP | Self::RIGHT | Self::BOTTOM | Self::LEFT => matches!(v, Length(_) | Auto),
-            Self::WIDTH | Self::HEIGHT => matches!(v, Length(_) | Percent(_) | Auto | Calc(_)),
+            Self::WIDTH
+            | Self::HEIGHT
+            | Self::MIN_WIDTH
+            | Self::MIN_HEIGHT
+            | Self::MAX_WIDTH
+            | Self::MAX_HEIGHT => matches!(v, Length(_) | Percent(_) | Auto | Calc(_)),
             Self::FONT_SIZE if matches!(v, NamedFont(id) if named::valid(id)) => true,
-            Self::GAP | Self::PADDING | Self::BORDER | Self::FONT_SIZE => {
+            Self::GAP
+            | Self::ROW_GAP
+            | Self::COLUMN_GAP
+            | Self::PADDING
+            | Self::PAD_TOP
+            | Self::PAD_RIGHT
+            | Self::PAD_BOTTOM
+            | Self::PAD_LEFT
+            | Self::BORDER
+            | Self::FONT_SIZE => {
                 matches!(v, Length(_) | Percent(_) | Calc(_))
             }
             Self::COLOR => matches!(v, Color(_)),
             Self::DISPLAY => matches!(v, Display(_)),
             Self::FLEX_DIRECTION => matches!(v, FlexDirection(_)),
+            Self::JUSTIFY | Self::ALIGN_CONTENT => matches!(v, Keyword(0..=9)),
+            p if p.border_width_side().is_some() => {
+                matches!(v, Factor(bits) if f32::from_bits(bits).is_finite() && f32::from_bits(bits)>=0.)
+            }
+            p if p.border_style_side().is_some() => matches!(v, Keyword(0..=5)),
+            Self::ALIGN_SELF => matches!(v, Keyword(0..=8)),
+            Self::OVERFLOW_X | Self::OVERFLOW_Y => matches!(v, Keyword(0..=4)),
+            Self::WRAP => matches!(v, Keyword(0..=2)),
             Self::ALIGN => matches!(v, Align(_)),
             Self::DIRECTION => matches!(v, Direction(_)),
             Self::WEIGHT => matches!(v, Keyword(1..=1000) | HeadingWeight),
@@ -108,6 +186,9 @@ pub enum Align {
     Center,
     End,
     Stretch,
+    FlexStart,
+    FlexEnd,
+    Baseline,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
@@ -195,7 +276,7 @@ impl StyleRule {
 }
 impl StylePropId {
     fn validate_operand(self, operand: StyleOperand) -> Result<(), CoreFault> {
-        if !(Self::WIDTH.0..=Self::LEFT.0).contains(&self.0) && self.0 < 0x8000 {
+        if !(Self::WIDTH.0..=Self::LAST.0).contains(&self.0) && self.0 < 0x8000 {
             return Err(MalformedStyle);
         }
         let value = match operand {
@@ -342,7 +423,7 @@ impl InlineStyle {
     ) -> Result<bool, CoreFault> {
         if let Some(v) = value {
             p.validate_operand(v)?;
-        } else if !(StylePropId::WIDTH.0..=StylePropId::LEFT.0).contains(&p.0) && p.0 < 0x8000 {
+        } else if !(StylePropId::WIDTH.0..=StylePropId::LAST.0).contains(&p.0) && p.0 < 0x8000 {
             return Err(MalformedStyle);
         }
         match (self.0.binary_search_by_key(&p.0, |pair| pair.0), value) {
@@ -428,7 +509,7 @@ impl StyleSite {
             style.tokens.extend_from_slice(&p.tokens);
         }
         let rules = self.0.as_ref().map_or(&[][..], |ir| ir.rules.as_slice());
-        let mut winners = [None; StylePropId::LEFT.0 as usize];
+        let mut winners = [None; StylePropId::LAST.0 as usize];
         let mut custom = Vec::new();
         let cascade = rules
             .iter()
@@ -590,17 +671,25 @@ impl TextPresentation {
 pub struct ComputedStyle {
     pub text: TextPresentation,
     pub appearance: u8,
+    pub limits: [[StyleValue; 2]; 2],
     pub width: StyleValue,
     pub height: StyleValue,
-    pub padding: StyleValue,
-    pub gap: StyleValue,
+    pub padding: [StyleValue; 4],
+    pub gap: [StyleValue; 2],
+    pub justify: u16,
+    pub align_content: u16,
+    pub align_self: u16,
+    pub overflow: [u16; 2],
     pub border: StyleValue,
+    pub border_style: [u16; 4],
+    pub border_width: [u32; 4],
     pub color: u32,
     pub font_size: i32,
     pub direction: Direction,
     pub display: Display,
     pub flex_direction: FlexDirection,
     pub align: Align,
+    pub wrap: u16,
     pub border_box: bool,
     pub relative: bool,
     insets: [Option<i32>; 4],
@@ -612,17 +701,25 @@ pub struct ComputedStyle {
 impl Default for ComputedStyle {
     fn default() -> Self {
         Self {
+            limits: [[StyleValue::Auto; 2]; 2],
             width: StyleValue::Auto,
             height: StyleValue::Auto,
-            padding: StyleValue::Length(0),
-            gap: StyleValue::Length(0),
+            padding: [StyleValue::Length(0); 4],
+            gap: [StyleValue::Length(0); 2],
+            justify: 0,
+            align_content: 0,
+            align_self: 0,
+            overflow: [0; 2],
             border: StyleValue::Length(0),
+            border_style: [0; 4],
+            border_width: [3.0f32.to_bits(); 4],
             color: 0x000000ff,
             font_size: 16 * 64,
             direction: Direction::Ltr,
             display: Display::Block,
             flex_direction: FlexDirection::Row,
             align: Align::Stretch,
+            wrap: 0,
             border_box: true,
             relative: false,
             insets: [None; 4],
@@ -636,6 +733,15 @@ impl Default for ComputedStyle {
     }
 }
 impl ComputedStyle {
+    pub fn painted_border(&self) -> [f32; 4] {
+        core::array::from_fn(|i| {
+            if self.border_style[i] >= 2 {
+                f32::from_bits(self.border_width[i])
+            } else {
+                0.
+            }
+        })
+    }
     fn set_font_points(&mut self, size: f32) -> Result<(), CoreFault> {
         self.font_size = crate::layout_seam::point_units(size)?;
         self.text.font = true;
@@ -659,10 +765,17 @@ impl ComputedStyle {
         })
     }
     pub(crate) fn layout_equal(&self, other: &Self) -> bool {
-        self.width == other.width
+        self.limits == other.limits
+            && self.width == other.width
             && self.height == other.height
             && self.padding == other.padding
+            && self.justify == other.justify
+            && self.overflow == other.overflow
+            && self.align_self == other.align_self
+            && self.align_content == other.align_content
             && self.gap == other.gap
+            && self.border_style == other.border_style
+            && self.border_width == other.border_width
             && self.border == other.border
             && self.display == other.display
             && self.font_size == other.font_size
@@ -676,6 +789,7 @@ impl ComputedStyle {
             && self.shrink_bits == other.shrink_bits
             && self.relative == other.relative
             && self.insets == other.insets
+            && self.wrap == other.wrap
             && self.align == other.align
     }
     pub(crate) fn inset_shift(&self, direction: Direction) -> [i32; 2] {
@@ -721,6 +835,50 @@ impl ComputedStyle {
                     || self.text.start.leading_said != other.text.start.leading_said,
             ) << 6
     }
+    /// Geometry declarations used by both the admission proof and the retained style.
+    pub(crate) fn apply_box(&mut self, p: StylePropId, v: StyleValue) -> bool {
+        use StylePropId as P;
+        if let Some((group, axis)) = p.limit() {
+            self.limits[group][axis] = v;
+            return true;
+        }
+        if let Some(side) = p.padding_side() {
+            self.padding[side] = v;
+            return true;
+        }
+        if let (Some(side), StyleValue::Keyword(k)) = (p.border_style_side(), v) {
+            self.border_style[side] = k;
+            return true;
+        }
+        if let (Some(side), StyleValue::Factor(bits)) = (p.border_width_side(), v) {
+            self.border_width[side] = bits;
+            return true;
+        }
+        match (p, v) {
+            (P::BOX_SIZING, StyleValue::Keyword(k)) => self.border_box = k == 1,
+            (P::POSITION, StyleValue::Keyword(k)) => self.relative = k == 1,
+            (P::SHRINK, StyleValue::Factor(bits)) => self.shrink_bits = bits,
+            (P::WIDTH, v) => self.width = v,
+            (P::HEIGHT, v) => self.height = v,
+            (P::PADDING, v) => self.padding = [v; 4],
+            (P::GAP, v) => self.gap = [v; 2],
+            (P::ROW_GAP, v) => self.gap[0] = v,
+            (P::COLUMN_GAP, v) => self.gap[1] = v,
+            (P::JUSTIFY, StyleValue::Keyword(k)) => self.justify = k,
+            (P::OVERFLOW_X | P::OVERFLOW_Y, StyleValue::Keyword(k)) => {
+                self.overflow[usize::from(p == P::OVERFLOW_Y)] = k
+            }
+            (P::ALIGN_SELF, StyleValue::Keyword(k)) => self.align_self = k,
+            (P::ALIGN_CONTENT, StyleValue::Keyword(k)) => self.align_content = k,
+            (P::BORDER, v) => self.border = v,
+            (P::DISPLAY, StyleValue::Display(d)) => self.display = d,
+            (P::FLEX_DIRECTION, StyleValue::FlexDirection(d)) => self.flex_direction = d,
+            (P::WRAP, StyleValue::Keyword(k)) => self.wrap = k,
+            (P::ALIGN, StyleValue::Align(a)) => self.align = a,
+            _ => return false,
+        }
+        true
+    }
     pub(crate) fn apply(
         &mut self,
         p: StylePropId,
@@ -728,6 +886,9 @@ impl ComputedStyle {
         parent_font: i32,
     ) -> Result<(), CoreFault> {
         use StylePropId as P;
+        if self.apply_box(p, v) {
+            return Ok(());
+        }
         match (p, v) {
             (P::COLOR, _) => {
                 self.text.colour = true;
@@ -740,14 +901,6 @@ impl ComputedStyle {
             _ => {}
         }
         match (p, v) {
-            (P::BOX_SIZING, StyleValue::Keyword(k)) => self.border_box = k == 1,
-            (P::POSITION, StyleValue::Keyword(k)) => self.relative = k == 1,
-            (P::SHRINK, StyleValue::Factor(bits)) => self.shrink_bits = bits,
-            (P::WIDTH, v) => self.width = v,
-            (P::HEIGHT, v) => self.height = v,
-            (P::PADDING, v) => self.padding = v,
-            (P::GAP, v) => self.gap = v,
-            (P::BORDER, v) => self.border = v,
             (P::TOP | P::RIGHT | P::BOTTOM | P::LEFT, value) => {
                 self.insets[usize::from(p.0 - P::TOP.0)] = match value {
                     StyleValue::Auto => None,
@@ -769,9 +922,6 @@ impl ComputedStyle {
                 self.text.precise_size = 0;
                 self.font_size = v.length(parent_font)?.ok_or(MalformedStyle)?.max(0)
             }
-            (P::DISPLAY, StyleValue::Display(d)) => self.display = d,
-            (P::FLEX_DIRECTION, StyleValue::FlexDirection(d)) => self.flex_direction = d,
-            (P::ALIGN, StyleValue::Align(a)) => self.align = a,
             (P::DIRECTION, StyleValue::Direction(d)) => {
                 self.text.directed = true;
                 self.direction = d;

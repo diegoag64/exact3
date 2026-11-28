@@ -64,7 +64,12 @@ impl Template {
     ) -> Result<Self, &'static str> {
         let span = interval(p).ok_or("regions.container")?.map(|id| id.0);
         let root = p.node(NodesId(span.parent));
-        if root.arm.is_some() || kind(&root) != Some(LayoutKind::Container) {
+        if root.arm.is_some()
+            || !matches!(
+                kind(&root),
+                Some(LayoutKind::Container | LayoutKind::Scroll)
+            )
+        {
             return Err("regions.container");
         }
         let places = p

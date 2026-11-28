@@ -8,30 +8,21 @@ pub(crate) enum Lower {
     Literal,
     Property(Field),
     ControlType,
-    BorderWidth,
-    Overflow,
     PlaceholderColour,
     EmptyShadow,
     Node(LayoutKind),
     Style(P),
-    Edge(P, usize),
 }
 impl Lower {
     pub(super) fn style(self) -> Option<P> {
         match self {
-            Self::Style(p) | Self::Edge(p, _) => Some(p),
-            _ => None,
-        }
-    }
-    pub(super) fn edge(self) -> Option<(P, usize)> {
-        match self {
-            Self::Edge(p, s) => Some((p, s)),
+            Self::Style(p) => Some(p),
             _ => None,
         }
     }
     pub(super) fn field(self, written: bool) -> Option<Field> {
         match self {
-            Self::Style(p) | Self::Edge(p, _) => Some(Field::Style(p, written)),
+            Self::Style(p) => Some(Field::Style(p, written)),
             Self::Property(f) => Some(f),
             _ => None,
         }

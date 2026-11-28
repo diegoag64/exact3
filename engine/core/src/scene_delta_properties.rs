@@ -353,6 +353,9 @@ impl super::TextNode {
             } else {
                 0
             },
+            #[cfg(exact_typography)]
+            baseline: f32::from_bits(layout.content_baseline),
+            #[cfg(not(exact_typography))]
             baseline: layout.points()[4],
             line_height: font * leading,
             has_line_height: leading != 0.,

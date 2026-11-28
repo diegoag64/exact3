@@ -47,6 +47,7 @@ fn main() {
     let level = rows(&heading["fields"]).find(|f| f[0] == "level").unwrap();
     let bounds = &level[2];
     writeln!(out, "pub const HEADING_LEVEL: [u32; 2] = {bounds};").unwrap();
+    println!("cargo:rustc-check-cfg=cfg(exact_native)");
     let native = env::var_os("CARGO_CFG_EXACT_NATIVE").is_some();
     let field_events = native && env::var_os("CARGO_CFG_EXACT_CANVAS_FIELD_EVENTS").is_some();
     let images = env::var_os("CARGO_CFG_EXACT_CANVAS_IMAGES").is_some();
@@ -59,9 +60,6 @@ fn main() {
     )
     .unwrap();
     writeln!(out, "pub const IMAGE_NODES: bool = {image_nodes};").unwrap();
-    // The typography scene publishes a text node's own first baseline.
-    let typography = env::var_os("CARGO_CFG_EXACT_TYPOGRAPHY").is_some();
-    writeln!(out, "pub const TYPOGRAPHY: bool = {typography};").unwrap();
     // Each selection that changes what is admitted records its own census and ledger.
     let catalogue = if image_nodes {
         "-images"

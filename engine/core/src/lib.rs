@@ -79,7 +79,7 @@ pub enum CoreVerdict {
 pub struct CoreSession {
     keyed: keyed::Collections,
     layout: layout_seam::LayoutSeam,
-    measurer: Option<alloc::boxed::Box<dyn layout_seam::TextMeasurer>>,
+    layout_links: layout_seam::LayoutLinks,
     demand: demand::DemandGraph,
     evaluation: demand::DemandTurn,
     door: CompletionDoor,
@@ -104,7 +104,7 @@ impl CoreSession {
         Self {
             keyed: keyed::Collections::new(session_id),
             layout: layout_seam::LayoutSeam::default(),
-            measurer: None,
+            layout_links: Default::default(),
             demand: demand::DemandGraph::default(),
             evaluation: demand::DemandTurn::default(),
             door: CompletionDoor::new(session_id),

@@ -1,8 +1,6 @@
 //! One checkpoint's observation of each host, and the class of their difference.
 //!
-//! `geometry` means every compared table, test identifier lookup and handler probe is
-//! equal and only frames differ, and no frame difference changes which node a hit at a
-//! control's centre selects. Anything else is `other`.
+pub use super::coordinate::Difference;
 use super::scene::{Identities, Scene};
 use exact_scene::Snapshot;
 use std::collections::BTreeMap;
@@ -13,9 +11,9 @@ pub struct Observation {
     pub scene: Scene,
     /// Each authored string that `Find` resolves, to its normalised node.
     pub finds: BTreeMap<String, u32>,
-    /// For each control, by normalised node: its centre and the normalised node a hit
-    /// there selects, in this host's own scene.
-    pub controls: BTreeMap<u32, ((f32, f32), u32)>,
+    /// For each control, by normalised node: points on and around its frame in this
+    /// host's own scene, each with the normalised node a hit there selects.
+    pub controls: BTreeMap<u32, Vec<((f32, f32), u32)>>,
     /// What pressing and typing into each node does on a fresh boot, by normalised node;
     /// probed once, at boot.
     pub handlers: BTreeMap<(u32, &'static str), String>,
@@ -48,9 +46,18 @@ impl Observation {
                 continue;
             }
             let (x, y) = origin[&node];
-            let centre = (x + item.node.width / 2., y + item.node.height / 2.);
-            let hit = hit(snapshot, &ids, centre);
-            controls.insert(ids[&node], (centre, hit));
+            let (w, h) = (item.node.width, item.node.height);
+            // The centre, each corner and edge midpoint, and one layout unit either
+            // side of each edge, which is where a neighbour shares it.
+            let u = 1. / 64.;
+            let xs = [x - u, x, x + u, x + w / 2., x + w - u, x + w, x + w + u];
+            let ys = [y - u, y, y + u, y + h / 2., y + h - u, y + h, y + h + u];
+            let points = xs
+                .iter()
+                .flat_map(|&px| ys.iter().map(move |&py| (px, py)))
+                .map(|at| (at, hit(snapshot, &ids, at)))
+                .collect();
+            controls.insert(ids[&node], points);
         }
         Self {
             published,
@@ -75,27 +82,11 @@ fn hit(snapshot: &Snapshot, ids: &BTreeMap<u32, u32>, (x, y): (f32, f32)) -> u32
         .map_or(0, |n| ids.get(&n).copied().unwrap_or(u32::MAX))
 }
 
-/// The two kinds of difference one checkpoint can show.
-#[derive(Debug, Default, PartialEq)]
-pub struct Difference {
-    pub geometry: Option<String>,
-    pub other: Option<String>,
-}
-
-/// Classify one checkpoint. `before` is each host's previous observation, which decides
-/// whether a revision only one host published changed nothing but geometry.
-pub fn classify(core: &Observation, interim: &Observation, before: [&Scene; 2]) -> Difference {
-    let mut d = Difference::default();
+pub fn classify(core: &Observation, interim: &Observation) -> Difference {
+    let mut d = Difference::scene(&core.scene, &interim.scene);
     let note = |slot: &mut Option<String>, detail: String| {
         slot.get_or_insert(detail);
     };
-    if let Some(detail) = core.scene.first_difference(&interim.scene) {
-        note(&mut d.other, detail);
-    }
-    if core.scene.count != interim.scene.count {
-        let (a, b) = (core.scene.count, interim.scene.count);
-        note(&mut d.other, format!("node count: core {a}, interim {b}"));
-    }
     for name in core.finds.keys().chain(interim.finds.keys()) {
         let (a, b) = (core.finds.get(name), interim.finds.get(name));
         if a != b {
@@ -114,36 +105,47 @@ pub fn classify(core: &Observation, interim: &Observation, before: [&Scene; 2]) 
         }
     }
     for (name, own, reference) in [("core", core, interim), ("interim", interim, core)] {
-        for (control, (centre, selected)) in &own.controls {
-            let there = reference.hit(*centre);
-            if there != *selected {
-                let detail = format!(
-                    "hit at {name} control {control}'s centre {centre:?}: {name} selects {selected}, the other host {there}"
-                );
-                note(&mut d.other, detail);
+        for (control, points) in &own.controls {
+            for (at, selected) in points {
+                let there = reference.hit(*at);
+                if there != *selected {
+                    let detail = format!(
+                        "hit at {at:?} around {name} control {control}: {name} selects {selected}, the other host {there}"
+                    );
+                    note(&mut d.other, detail);
+                }
             }
         }
     }
     if core.published != interim.published {
-        let (name, side, previous) = if core.published {
-            ("core", core, before[0])
-        } else {
-            ("interim", interim, before[1])
-        };
-        let only_frames = side.scene.first_difference(previous).is_none()
-            && side.scene.first_geometry(previous).is_some();
-        let detail = format!("publication: only {name} took a revision");
+        let name = if core.published { "core" } else { "interim" };
         note(
-            if only_frames {
-                &mut d.geometry
-            } else {
-                &mut d.other
-            },
-            detail,
+            &mut d.other,
+            format!("publication: only {name} took a revision"),
         );
     }
-    if let Some(detail) = core.scene.first_geometry(&interim.scene) {
-        note(&mut d.geometry, detail);
-    }
     d
+}
+
+/// Remove only the coordinates already compared from the journal comparison.
+pub fn scroll_positions(core: &mut super::Event, interim: &super::Event, found: &mut Difference) {
+    use super::Event;
+    match (core, interim) {
+        (Event::Shown { input: a, .. }, Event::Shown { input: b, .. }) => {
+            scroll_positions(a, b, found)
+        }
+        (
+            Event::Scroll {
+                position: Some(a), ..
+            },
+            Event::Scroll {
+                position: Some(b), ..
+            },
+        ) => {
+            found.coordinate(|| "scroll offset".into(), a.offset, b.offset);
+            found.coordinate(|| "scroll maximum".into(), a.maximum, b.maximum);
+            *a = *b;
+        }
+        _ => {}
+    }
 }

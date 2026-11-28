@@ -11,6 +11,8 @@ use std::{
 
 #[path = "comparison/classify.rs"]
 mod classify;
+#[path = "comparison/coordinate.rs"]
+mod coordinate;
 #[path = "../../core-difftest/tests/subject.rs"]
 mod oracle;
 #[path = "comparison/scene.rs"]
@@ -76,7 +78,6 @@ struct Host<E> {
     names: Vec<String>,
     /// The revisions this host took, in order; a journal names one by its ordinal.
     received: Vec<u64>,
-    previous: Option<scene::Scene>,
     handlers: Option<BTreeMap<(u32, &'static str), String>>,
 }
 
@@ -89,7 +90,6 @@ impl<E: Engine + Deadlines> Host<E> {
             turns: 0,
             names: plan.strings.iter().map(String::from).collect(),
             received: Vec::new(),
-            previous: None,
             handlers: None,
         }
     }
@@ -214,31 +214,45 @@ impl Run {
         }
     }
 
+    fn journal(
+        &mut self,
+        step: &str,
+        mut left: Vec<Turn>,
+        right: Vec<Turn>,
+        found: &mut classify::Difference,
+    ) {
+        for (a, b) in left.iter_mut().zip(&right) {
+            if let (Cause::Event(a), Cause::Event(b)) = (&mut a.cause, &b.cause) {
+                classify::scroll_positions(a, b, found);
+            }
+        }
+        self.compare(step, "turn journal", left, right);
+    }
+
     fn checkpoint<A: Engine + Deadlines, B: Engine + Deadlines>(
         &mut self,
         step: &str,
         core: &mut Host<A>,
         interim: &mut Host<B>,
     ) {
-        let mut published = [false; 2];
-        for (i, name, verdict) in [
-            (0, "core", core.receive()),
-            (1, "interim", interim.receive()),
-        ] {
-            published[i] = matches!(verdict, Ok(Some(_)));
-            match verdict {
-                Ok(None | Some(Verdict::Accepted)) => {}
-                result => self.difference(step, format!("{name} scene receive: {result:?}")),
-            }
+        let receipts = [core.receive(), interim.receive()];
+        let published = receipts.each_ref().map(|r| matches!(r, Ok(Some(_))));
+        if receipts
+            .iter()
+            .any(|r| !matches!(r, Ok(None) | Ok(Some(Verdict::Accepted))))
+        {
+            self.difference(
+                step,
+                format!(
+                    "scene receipts: core {:?}, interim {:?}",
+                    receipts[0], receipts[1]
+                ),
+            );
         }
         let a = observe(core, published[0]);
         let b = observe(interim, published[1]);
-        let empty = scene::Scene::empty();
-        let before = [
-            core.previous.as_ref().unwrap_or(&empty),
-            interim.previous.as_ref().unwrap_or(&empty),
-        ];
-        let found = classify::classify(&a, &b, before);
+        let mut found = classify::classify(&a, &b);
+        self.journal(step, core.new_turns(), interim.new_turns(), &mut found);
         if let Some(detail) = found.other {
             self.difference(step, detail);
         }
@@ -246,9 +260,6 @@ impl Run {
             self.geometry
                 .get_or_insert_with(|| format!("{step}\t{detail}"));
         }
-        core.previous = Some(a.scene);
-        interim.previous = Some(b.scene);
-        self.compare(step, "turn journal", core.new_turns(), interim.new_turns());
         self.compare(step, "URL", core.engine.url(), interim.engine.url());
         self.compare(
             step,
@@ -276,7 +287,7 @@ impl Run {
         );
     }
 
-    /// Equal, geometry only, other, or refused by both at boot.
+    /// Equal, unit, differs, or refused by both at boot.
     fn class(&self) -> usize {
         match (&self.other, &self.geometry) {
             (Some(_), _) => 2,
@@ -368,6 +379,89 @@ fn hosts(plan: &Plan, selected: bool) -> Result<(Host<CoreEngine<'_>>, Host<Inte
         CoreEngine::new(plan, 7, measured())
     }
     .map_err(|e| format!("core constructor: {e}"))?;
+    Ok((Host::new(core, plan), reference_host(plan)?))
+}
+
+/// Each published node by its path of child indices: its frame's bits.
+fn frames_by_path(scene: &Snapshot) -> BTreeMap<Vec<usize>, [u32; 4]> {
+    let mut out = BTreeMap::new();
+    let mut pending: Vec<_> = scene
+        .tables()
+        .roots
+        .iter()
+        .enumerate()
+        .map(|(i, &r)| (vec![i], r))
+        .collect();
+    while let Some((path, id)) = pending.pop() {
+        let item = scene.item(id).expect("applied live node");
+        let n = &item.node;
+        out.insert(
+            path.clone(),
+            [n.x, n.y, n.width, n.height].map(f32::to_bits),
+        );
+        for (i, &c) in item.children.iter().enumerate() {
+            let mut p = path.clone();
+            p.push(i);
+            pending.push((p, c));
+        }
+    }
+    out
+}
+
+/// The core after edits setting `v` to "0" through `state`, against a cold core booted
+/// with `v` at `state`; `None` where they publish the same frames or the plan is refused.
+fn live_against_cold(source: &str, state: &str) -> Option<String> {
+    let flips = state.parse::<usize>().unwrap() + 1;
+    let cold_source = source
+        .replacen("state v = \"0\"", &format!("state v = \"{state}\""), 1)
+        .replacen(
+            "state f = false",
+            &format!("state f = {}", flips % 2 == 1),
+            1,
+        );
+    let (plan, cold_plan) = (
+        contract::compile(source).ok()?,
+        contract::compile(&cold_source).ok()?,
+    );
+    if !exact_core_link::admit(&plan).is_ok_and(|a| a.missing.is_empty()) {
+        return None;
+    }
+    let (mut live, _) = hosts(&plan, false).ok()?;
+    let (mut cold, _) = hosts(&cold_plan, false).ok()?;
+    for host in [&mut live, &mut cold] {
+        host.engine.open("/").ok()?;
+        host.receive().ok()?;
+    }
+    for i in 0..=state.parse::<usize>().unwrap() {
+        let Ok(Answered::Node(Some(node))) = live.engine.sync(Question::Find {
+            test_id: "label".into(),
+        }) else {
+            return Some("no edit target".into());
+        };
+        live.send(Event::Text {
+            node,
+            text: i.to_string(),
+        });
+        live.receive().ok()?;
+    }
+    let (a, b) = (frames_by_path(&live.scene), frames_by_path(&cold.scene));
+    (a != b).then(|| {
+        let first = a
+            .iter()
+            .find(|(k, v)| b.get(*k) != Some(*v))
+            .map(|(k, v)| {
+                format!(
+                    "{k:?}: live {:?}, cold {:?}",
+                    v.map(f32::from_bits),
+                    b.get(k).map(|v| v.map(f32::from_bits))
+                )
+            })
+            .unwrap_or_else(|| "node sets differ".into());
+        first
+    })
+}
+
+fn reference_host(plan: &Plan) -> Result<Host<Interim>, String> {
     let interim = Interim::from_plan(&plan.encode(), 7, Box::new(Measurer), VIEWPORT, Links::ALL)
         .map_err(|e| format!("interim constructor: {e}"))?;
     #[cfg(exact_native)]
@@ -392,7 +486,7 @@ fn hosts(plan: &Plan, selected: bool) -> Result<(Host<CoreEngine<'_>>, Host<Inte
         }
         interim
     };
-    Ok((Host::new(core, plan), Host::new(interim, plan)))
+    Ok(Host::new(interim, plan))
 }
 
 fn open(
@@ -413,6 +507,55 @@ fn open(
         if opened && revision == 0 {
             run.difference("open", format!("{name} opened without a first revision"));
         }
+    }
+}
+
+fn compare_scroll(
+    run: &mut Run,
+    name: &str,
+    a: u32,
+    b: u32,
+    core: &mut Host<impl Engine + Deadlines>,
+    interim: &mut Host<impl Engine + Deadlines>,
+) {
+    for motion in [ScrollMotion::End, ScrollMotion::Offset(50.)] {
+        let event = |node| Event::Scroll {
+            node,
+            motion,
+            position: None,
+        };
+        let step = format!("{name} {motion:?}");
+        let verdicts = (core.send(event(a)), interim.send(event(b)));
+        run.compare(&step, "scroll verdicts", verdicts.0, verdicts.1);
+        if verdicts.0 != (Verdict::Queued, Verdict::Accepted) {
+            run.difference(
+                &step,
+                format!(
+                    "scroll did not commit: core {:?}, interim {:?}",
+                    verdicts.0, verdicts.1
+                ),
+            );
+        }
+        for (side, turns) in [
+            ("core", core.engine.turns(core.turns)),
+            ("interim", interim.engine.turns(interim.turns)),
+        ] {
+            if !turns.iter().any(|t| {
+                matches!(
+                    &t.cause,
+                    Cause::Event(Event::Scroll {
+                        position: Some(_),
+                        ..
+                    })
+                )
+            }) {
+                run.difference(
+                    &step,
+                    format!("{side} published no settled scroll position"),
+                );
+            }
+        }
+        run.checkpoint(&step, core, interim);
     }
 }
 
@@ -1161,7 +1304,7 @@ fn navigate_from_a_child_dispatches_the_route_handler_and_open_keeps_its_state()
 
 #[cfg(exact_native)]
 #[test]
-fn bound_semantic_header_changes_the_applied_navigation_bar() {
+fn a_bound_native_header_that_can_leave_layout_is_refused() {
     let mut plan = without_styles(
         contract::compile(
             r#"routes nav
@@ -1194,37 +1337,45 @@ component App
     assert_eq!(labels.len(), 1);
     labels.into_iter().next().unwrap().id = exact_kernel::PropId::SemanticTag as u16;
     let plan = Plan::decode(&plan.encode()).unwrap();
-    let (mut core, mut interim) = pair(&plan, false).unwrap();
-    let mut run = Run::default();
-    open(&mut run, &mut core, &mut interim);
-    let cold = core.scene.tables().sides;
-    assert!(run.other.is_none(), "{:?}", run.other);
-    assert_eq!(cold.chrome.values().next().unwrap().0.header, 0);
-    for (tag, title) in [("header", "One two"), ("section", "")] {
+    let admission = exact_core_link::admit(&plan).unwrap();
+    assert_eq!(admission.missing.get("layout.covered-header"), Some(&1));
+    let mut host = reference_host(&plan).unwrap();
+    host.engine.open("/").unwrap();
+    assert_eq!(host.receive(), Ok(Some(Verdict::Accepted)));
+    let height = |host: &Host<Interim>| {
+        let t = host.scene.tables();
+        host.scene.item(t.roots[0]).unwrap().node.height
+    };
+    let initial = height(&host);
+    assert_eq!(initial, (16f32 * 1.2) * 2.);
+    assert_eq!(
+        host.scene
+            .tables()
+            .sides
+            .chrome
+            .values()
+            .next()
+            .unwrap()
+            .0
+            .header,
+        0
+    );
+    for tag in ["header", "section"] {
         let event = contract_difftest::script::Event::Type("send".into(), tag.into());
-        for verdict in [
-            case_input(&mut core, &event),
-            case_input(&mut interim, &event),
-        ] {
-            assert_eq!(verdict, Ok((Verdict::Queued, Verdict::Accepted)));
-        }
-        run.checkpoint(tag, &mut core, &mut interim);
-        let a = core.scene.tables().sides;
-        let b = interim.scene.tables().sides;
-        let (chrome, text) = a.chrome.values().next().unwrap();
-        assert_eq!(text, title);
-        assert_eq!(chrome.header != 0, tag == "header");
-        assert_eq!(a.covered.len(), usize::from(tag == "header"));
+        assert_eq!(
+            case_input(&mut host, &event),
+            Ok((Verdict::Queued, Verdict::Accepted))
+        );
+        let received = host.receive().unwrap();
         if tag == "header" {
-            assert!(run.other.is_none(), "{:?}", run.other);
-            assert_eq!(a.chrome, b.chrome);
-            assert_eq!(a.covered, b.covered);
-        } else {
-            assert_eq!(a, cold);
-            assert!(run.other.as_deref().is_some_and(|d| d.contains("Chrome")));
-            assert_ne!(b.chrome.values().next().unwrap().0.header, 0);
-            assert_eq!(b.chrome.values().next().unwrap().1, "One two");
+            assert_eq!(received, Some(Verdict::Accepted));
         }
+        let sides = host.scene.tables().sides;
+        let (chrome, text) = sides.chrome.values().next().unwrap();
+        assert_ne!(chrome.header, 0);
+        assert_eq!(text, "One two");
+        assert_eq!(sides.covered.len(), 1);
+        assert_eq!(height(&host), initial / 2.);
     }
 }
 

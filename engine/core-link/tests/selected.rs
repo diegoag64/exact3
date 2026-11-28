@@ -45,6 +45,8 @@ fn selected_bodies_boot_and_refuse_a_foreign_body() {
 #[test]
 fn an_alias_and_a_literal_absent_from_the_links_are_refused() {
     let fixture = include_str!("fixtures/state.contract");
+    assert_eq!(fixture.matches("  action refresh").count(), 1);
+    assert_eq!(fixture.matches("  view\n    text label\n").count(), 1);
     let alias = fixture.replace("  action refresh", "  derive copy = n\n  action refresh");
     let literal = fixture.replace(
         "  view\n    text label\n",
@@ -54,16 +56,12 @@ fn an_alias_and_a_literal_absent_from_the_links_are_refused() {
         let p = contract::compile(&source).unwrap();
         assert!(exact_core_link::admit(&p).unwrap().missing.is_empty());
         exact_core_link::boot(&p, 1, Default::default()).unwrap();
-        let refused = exact_core_plan::boot_selected(
-            &p,
-            7,
-            Default::default(),
-            "/",
-            0.,
-            include!("fixtures/body.expr"),
-        )
-        .err()
-        .unwrap();
+        // Keep the body's selection fixed while the new container selects its solver.
+        let mut links = include!("fixtures/body.expr");
+        links.layout = exact_core_plan::needs_layout(&p).then_some(exact_core_layout::solve);
+        let refused = exact_core_plan::boot_selected(&p, 7, Default::default(), "/", 0., links)
+            .err()
+            .unwrap();
         assert!(refused.contains("unlinked Contract body"), "{refused}");
     }
 }

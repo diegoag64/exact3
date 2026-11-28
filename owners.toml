@@ -443,3 +443,7 @@ owner = "runner"
 [[owner]]
 path = "gpu/census"
 owner = "web"
+
+[[owner]]
+path = "engine/core-layout"
+owner = "engine"

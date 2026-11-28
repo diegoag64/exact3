@@ -1,6 +1,33 @@
 use super::*;
 use crate::{demand::ViewQuery, journal::Write, CoreSession, Turn};
-use alloc::boxed::Box;
+use alloc::{boxed::Box, rc::Rc};
+
+enum HostText {
+    Platform(points::PlatformText),
+    Custom(Box<dyn TextMeasurer>),
+}
+
+#[derive(Default, Clone)]
+pub(super) struct TextSource(Option<Rc<HostText>>);
+
+impl core::ops::Deref for TextSource {
+    type Target = dyn TextMeasurer;
+
+    fn deref(&self) -> &Self::Target {
+        match self.0.as_deref() {
+            Some(HostText::Platform(host)) => host,
+            Some(HostText::Custom(host)) => host.as_ref(),
+            None => &MONOSPACE,
+        }
+    }
+}
+
+/// The text source and optional container link occupy the session's two host words.
+#[derive(Default)]
+pub(crate) struct LayoutLinks {
+    pub(super) text: TextSource,
+    pub(super) solver: Option<ContainerSolver>,
+}
 
 /// Inputs consumed when booting a fresh layout session.
 pub struct SessionInputs {
@@ -28,16 +55,19 @@ impl SessionInputs {
     pub fn session(self) -> CoreSession {
         let mut result = CoreSession::new(self.id);
         result.layout.column = self.column;
-        result.measurer = self
+        result.layout_links.text.0 = self
             .measure
-            .map(|callback| Box::new(points::PlatformText(callback)) as Box<dyn TextMeasurer>);
+            .map(|f| Rc::new(HostText::Platform(points::PlatformText(f))));
         result
     }
 }
 impl CoreSession {
+    pub fn set_container_solver(&mut self, solver: Option<ContainerSolver>) {
+        self.layout_links.solver = solver;
+    }
     pub fn with_text_measurer(session_id: u64, measurer: Box<dyn TextMeasurer>) -> Self {
         let mut s = Self::new(session_id);
-        s.measurer = Some(measurer);
+        s.layout_links.text.0 = Some(Rc::new(HostText::Custom(measurer)));
         s
     }
     /// The layout pass measured the children. A scroll reads only the settled container.
@@ -45,16 +75,20 @@ impl CoreSession {
         let r = self.layout.rows.get(id)?;
         let width = r.available.space.width;
         let border = dimension(r.style.border, width).ok()?;
-        let pad = dimension(r.style.padding, width).ok()?;
-        let inner = |v| (i64::from(v) - 2 * i64::from(border)).max(0);
+        let top = dimension(r.style.padding[0], width).ok()?;
+        let bottom = dimension(r.style.padding[2], width).ok()?;
+        let paint = r.style.painted_border();
+        let used = paint.map(|n| points(border) + n);
+        let inner = |size: i32, i: usize, j: usize| (points(size) - used[i] - used[j]).max(0f32);
         // The current engine's range is its binary32 content height and both paddings,
         // less the port, as the measured children reported it.
         let content = r.natural.map_or(points(r.measured.height), f32::from_bits);
-        let extent = points(pad) + content + points(pad);
-        let height = inner(r.rect.height) as f32 / 64.;
+        let extent = points(top) + content + points(bottom);
+        let height = inner(r.rect.height, 0usize, 2usize);
         Some(ScrollPort {
-            border: border as f32 / 64.,
-            width: inner(r.rect.width) as f32 / 64.,
+            left: used[3],
+            top: used[0],
+            width: inner(r.rect.width, 1usize, 3usize),
             height,
             maximum: (f64::from(extent) - f64::from(height)).max(0.),
         })
@@ -66,10 +100,8 @@ impl CoreSession {
         self.layout.style(id)
     }
     pub(crate) fn flush_layout(&mut self) -> Result<(), CoreFault> {
-        self.layout.flush(
-            &mut self.scratch.journal,
-            self.measurer.as_deref().unwrap_or(&MONOSPACE),
-        )
+        self.layout
+            .flush(&mut self.scratch.journal, &self.layout_links)
     }
 }
 impl Turn<'_> {
@@ -132,11 +164,14 @@ impl Turn<'_> {
                 measured: Measurement::default(),
                 precise: None,
                 natural: None,
+                #[cfg(exact_typography)]
+                content_baseline: 0,
                 rect: Rect::default(),
                 baseline: 0,
                 dirty: false,
                 participates: false,
                 caption: false,
+                job: false,
             };
             s.layout.mount(id, row, &mut s.scratch.journal)?;
             if let Some(p) = parent {

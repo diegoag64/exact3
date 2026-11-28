@@ -16,7 +16,7 @@ impl fmt::Display for Disposition {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Equal => write!(f, "equal"),
-            Self::Differ(why) => write!(f, "differ\t{why}"),
+            Self::Differ(why) => write!(f, "differs\t{why}"),
             Self::Unverified(why) => write!(f, "unverified\t{why}"),
             Self::Refused(key) => write!(f, "refused\t{key}"),
         }

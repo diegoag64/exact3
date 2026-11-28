@@ -40,11 +40,66 @@ component App
         (a, b)
     };
     let (control, reference) = fresh(&mut core, &mut interim);
-    let empty = scene::Scene::empty();
-    let unmodified = classify::classify(&control, &reference, [&empty, &empty]);
+    let unmodified = classify::classify(&control, &reference);
     assert_eq!(unmodified.other, None, "the pair agrees before a seed");
     assert!(control.finds.contains_key("a") && control.finds.contains_key("b"));
     assert_eq!(control.controls.len(), 2, "both fields take input");
+    // Start with the same observed frame in both hosts and alter only its x coordinate.
+    for (a, b, changed_text, want) in [
+        (1., 1. + 1. / 64., false, 1),
+        (1., 1. + 2. / 64., false, 2),
+        (1. + 0.5 / 64., 1. + 1.5 / 64., false, 2),
+        (1., 1. + 1. / 64., true, 2),
+    ] {
+        let (mut core, mut interim) = fresh(&mut core, &mut interim);
+        let key = core
+            .scene
+            .geometry
+            .keys()
+            .find(|(_, field)| field == "x")
+            .unwrap()
+            .clone();
+        core.scene.geometry.insert(key.clone(), a.into());
+        interim.scene.geometry.insert(key, b.into());
+        if changed_text {
+            let field = core
+                .scene
+                .properties
+                .keys()
+                .find(|(_, field)| field == "Label")
+                .unwrap()
+                .clone();
+            core.scene.properties.insert(field, "changed text".into());
+        }
+        let d = classify::classify(&core, &interim);
+        let run = Run {
+            geometry: d.geometry,
+            other: d.other,
+            ..Default::default()
+        };
+        println!(
+            "coordinate seed {a} against {b}, changed text {changed_text}: {:?} {:?}",
+            run.geometry, run.other
+        );
+        assert_eq!(
+            run.class(),
+            want,
+            "core {a}, interim {b}, changed text {changed_text}"
+        );
+    }
+    let mut left = core.engine.turns(0);
+    let right = interim.engine.turns(0);
+    assert_eq!(left, right);
+    left.last_mut().unwrap().verdict = Verdict::CommitRefused;
+    let mut found = classify::Difference::default();
+    found.coordinate(|| "width".into(), 1., 1. + 1. / 64.);
+    let mut run = Run {
+        geometry: found.geometry.clone(),
+        ..Default::default()
+    };
+    run.journal("changed turn", left, right, &mut found);
+    assert_eq!(run.class(), 2);
+    assert!(run.other.unwrap().contains("turn journal"));
     let node = |name: &str| control.finds[name];
     let property = |o: &classify::Observation, node: u32, name: &str| {
         o.scene
@@ -94,12 +149,23 @@ component App
         }),
         (
             "a control centred over its sibling",
-            "hit at core control",
+            "around core control",
             {
                 let (a, b) = (node("a"), node("b"));
                 Box::new(move |o, _| {
-                    let over = o.controls[&b].0;
-                    o.controls.insert(a, (over, a));
+                    // The fourth of seven columns and rows is the centre.
+                    let over = o.controls[&b][3 * 7 + 3].0;
+                    o.controls.insert(a, vec![(over, a)]);
+                })
+            },
+        ),
+        (
+            "a point one unit inside a corner selecting the sibling",
+            "around core control",
+            {
+                let (a, b) = (node("a"), node("b"));
+                Box::new(move |o, _| {
+                    o.controls.get_mut(&a).unwrap()[2 * 7 + 2].1 = b;
                 })
             },
         ),
@@ -117,12 +183,7 @@ component App
     for (seed, field, mutate) in seeds {
         let (mut seeded, reference) = fresh(&mut core, &mut interim);
         mutate(&mut seeded, &reference);
-        let previous = [&seeded.scene, &reference.scene].map(|s| scene::Scene {
-            count: s.count,
-            geometry: s.geometry.clone(),
-            properties: s.properties.clone(),
-        });
-        let found = classify::classify(&seeded, &reference, [&previous[0], &previous[1]]);
+        let found = classify::classify(&seeded, &reference);
         let other = found
             .other
             .unwrap_or_else(|| panic!("seed {seed} classed {:?}", found.geometry));

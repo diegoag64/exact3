@@ -371,7 +371,7 @@ fn a_border_width_without_its_style_has_no_frame_or_paint() {
         let mut wrong = Run::default();
         open(&mut wrong, &mut seeded, &mut reference);
         assert!(
-            wrong.geometry.is_some(),
+            wrong.class() == 2,
             "charging the absent border changes a frame"
         );
     }

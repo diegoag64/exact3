@@ -24,6 +24,7 @@ exact_core_plan::Links {
         _ => Err("unlinked Contract body; regenerate the evaluator links".into()),
     },
     run: Some(exact_core_eval::run),
+    layout: None,
     routes: None,
     regions: None,
     clips: None,

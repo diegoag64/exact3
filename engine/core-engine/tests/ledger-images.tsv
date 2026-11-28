@@ -1,11 +1,12 @@
-script	equal	geometry	other	refused
-hello	1	0	0	0
-oracle	203	0	0	1
-plans	11	0	0	0
+script	equal	unit	differs	joint_refusal	key_refusal
+hello	1	0	0	0	0
+oracle	203	0	0	1	585
+plans	12	0	0	0	78
 hello	hello	equal	applied scenes agree
 plan	hello/app	equal	applied scenes agree
 plan	web-fixture/back-hint/app	equal	applied scenes agree
 plan	web-fixture/counter/app	equal	applied scenes agree
+plan	web-fixture/draft/app	equal	applied scenes agree
 plan	web-fixture/form/items/app	equal	applied scenes agree
 plan	web-fixture/routes/navigate/app	equal	applied scenes agree
 plan	web-fixture/turn-shop/push-retained/app	equal	applied scenes agree

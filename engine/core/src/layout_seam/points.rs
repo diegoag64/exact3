@@ -14,11 +14,15 @@ pub struct TextRequest<'a> {
     pub field: bool,
     pub leading: Option<f32>,
     pub width: f32,
+    pub min_content: bool,
 }
 pub type MeasurePoints = Rc<dyn Fn(&TextRequest<'_>) -> [f32; 3]>;
 
 pub(super) struct PlatformText(pub MeasurePoints);
 impl TextMeasurer for PlatformText {
+    fn min_content(&self, text: &str, size: FontSize) -> Result<Measurement, CoreFault> {
+        self.read(text, size, 0., true).map(|m| m.0)
+    }
     fn point_geometry(&self) -> bool {
         true
     }
@@ -28,7 +32,7 @@ impl TextMeasurer for PlatformText {
         size: FontSize,
         width: i32,
     ) -> Result<(Measurement, Option<[f32; 3]>), CoreFault> {
-        self.read(text, size, points(width))
+        self.read(text, size, points(width), false)
     }
     fn unwrapped(
         &self,
@@ -36,7 +40,7 @@ impl TextMeasurer for PlatformText {
         size: FontSize,
         _: i32,
     ) -> Result<(Measurement, Option<[f32; 3]>), CoreFault> {
-        self.read(text, size, f32::INFINITY)
+        self.read(text, size, f32::INFINITY, false)
     }
     fn field_receipt(
         &self,
@@ -53,6 +57,7 @@ impl PlatformText {
         text: &str,
         size: FontSize,
         offer: f32,
+        min_content: bool,
     ) -> Result<(Measurement, Option<[f32; 3]>), CoreFault> {
         let p = (self.0)(&TextRequest {
             text,
@@ -63,6 +68,7 @@ impl PlatformText {
             field: size.field,
             leading: size.leading,
             width: offer,
+            min_content,
         });
         if p[2] > p[1] {
             return Err(CoreFault::OutOfBounds);
@@ -121,6 +127,7 @@ impl PointFlow {
         flow: &Flow,
         occupied: bool,
         extent: f32,
+        inner: i32,
     ) -> [f32; 2] {
         let [_, _, w, h, baseline] = frame;
         let (main, cross) = if flow.row { (w, h) } else { (h, w) };
@@ -130,7 +137,7 @@ impl PointFlow {
         let free = extent - cross;
         let offset = match flow.align {
             Align::Center => free / 2.,
-            Align::End => free,
+            Align::End | Align::FlexEnd => free,
             _ => 0.,
         };
         let (mut x, y) = if flow.row {
@@ -139,14 +146,14 @@ impl PointFlow {
             (offset, self.cursor)
         };
         if flow.rtl {
-            x = points(flow.content.width) - (x + w);
+            x = points(inner) - (x + w);
         }
         if !occupied {
             self.baseline = y + baseline;
         }
         self.cursor += main;
         self.cross = self.cross.max(cross);
-        [x + points(flow.edge), y + points(flow.edge)]
+        [x + points(flow.edge[3]), y + points(flow.edge[0])]
     }
     pub(super) fn observe(&mut self, precise: bool) {
         self.active |= precise;

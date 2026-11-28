@@ -3,6 +3,7 @@ exact_core_plan::Links {
         _ => Err("unlinked Contract body; regenerate the evaluator links".into()),
     },
     run: None,
+    layout: Some(exact_core_layout::solve_block),
     routes: None,
     regions: None,
     clips: None,

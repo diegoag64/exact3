@@ -972,12 +972,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-core-layout"
+version = "0.1.0"
+dependencies = [
+ "exact-core",
+ "exact-layout",
+ "exact-layout-block",
+ "exact-layout-flex",
+]
+
+[[package]]
 name = "exact-core-link"
 version = "0.1.0"
 dependencies = [
  "contract",
  "exact-core",
  "exact-core-eval",
+ "exact-core-layout",
  "exact-core-plan",
  "exact-kernel",
  "exact-plan",
@@ -991,6 +1002,7 @@ dependencies = [
  "contract",
  "exact-core",
  "exact-core-eval",
+ "exact-core-layout",
  "exact-core-link",
  "exact-core-regions",
  "exact-kernel",

@@ -5,12 +5,18 @@
 //! census mostly refuses checks nothing, so each table asserts how many it admitted.
 use super::*;
 
+#[path = "edits.rs"]
+mod edits;
+#[path = "fit.rs"]
+mod fit;
 #[path = "lines.rs"]
 mod lines;
 #[path = "matrix.rs"]
 mod matrix;
 #[path = "measured.rs"]
 mod measured;
+#[path = "shrink.rs"]
+mod shrink;
 #[path = "style_values.rs"]
 mod style_values;
 
@@ -82,17 +88,7 @@ pub fn scrolled(source: &str, edits: usize, ports: &[&str]) -> Outcome {
             }
             continue;
         };
-        for motion in [ScrollMotion::End, ScrollMotion::Offset(50.)] {
-            let event = |node| Event::Scroll {
-                node,
-                motion,
-                position: None,
-            };
-            let step = format!("{port} {motion:?}");
-            let verdicts = (core.send(event(a)), interim.send(event(b)));
-            run.compare(&step, "scroll verdicts", verdicts.0, verdicts.1);
-            run.checkpoint(&step, &mut core, &mut interim);
-        }
+        compare_scroll(&mut run, port, a, b, &mut core, &mut interim);
     }
     Outcome::Ran(run)
 }
@@ -110,12 +106,25 @@ fn find(host: &mut Host<impl Engine + Deadlines>, test_id: &str) -> Option<u32> 
     }
 }
 
+/// The column of this build's catalogue in the tables of cases equal on main: default,
+/// native, fields, native with typography, images.
+pub fn catalogue_column() -> usize {
+    match exact_core_plan::CATALOGUE {
+        "-images" => 4,
+        "-fields" => 2,
+        "-native" if cfg!(exact_typography) => 3,
+        "-native" => 1,
+        _ => 0,
+    }
+}
+
 /// What a table of generated programs did, by outcome.
 #[derive(Default)]
 pub struct Tally {
     pub uncompiled: usize,
     pub refused: BTreeMap<String, usize>,
     pub equal: usize,
+    pub unit: usize,
     /// Each admitted program the engines disagree on, with the first difference.
     pub differ: Vec<String>,
     pub lines: String,
@@ -136,16 +145,20 @@ impl Tally {
                 let detail =
                     "both hosts refused a census-admitted generator input at boot".to_string();
                 self.differ.push(format!("{name}\t{detail}"));
-                ("differ", detail)
+                ("differs", detail)
             }
             Outcome::Ran(run) => match (run.other, run.geometry) {
                 (None, None) => {
                     self.equal += 1;
                     ("equal", String::new())
                 }
-                (Some(d), _) | (None, Some(d)) => {
+                (None, Some(detail)) => {
+                    self.unit += 1;
+                    ("unit", detail)
+                }
+                (Some(d), _) => {
                     self.differ.push(format!("{name}\t{d}"));
-                    ("differ", d)
+                    ("differs", d)
                 }
             },
         };
@@ -153,7 +166,7 @@ impl Tally {
     }
 
     pub fn admitted(&self) -> usize {
-        self.equal + self.differ.len()
+        self.equal + self.unit + self.differ.len()
     }
 
     /// Writes the per-program lines where `EXACT_CORE_GENERATED_OUTPUT` names a
@@ -164,8 +177,9 @@ impl Tally {
             std::fs::write(Path::new(&dir).join(format!("{table}.tsv")), &self.lines).unwrap();
         }
         println!(
-            "{table}: {} equal, {} differ, {} uncompiled, refused {:?}",
+            "{table}: {} equal, {} unit, {} differs, {} uncompiled, refused {:?}",
             self.equal,
+            self.unit,
             self.differ.len(),
             self.uncompiled,
             self.refused
@@ -175,6 +189,20 @@ impl Tally {
             .iter()
             .map(|d| format!("{table}\t{d}"))
             .collect();
+        // Every case this table read as equal on main is equal now, by name.
+        let equal: std::collections::BTreeSet<_> = self
+            .lines
+            .lines()
+            .filter_map(|l| l.strip_suffix("\tequal\t"))
+            .collect();
+        let column = catalogue_column();
+        for line in include_str!("../equal-main.tsv").lines().skip(1) {
+            let (row, flags) = line.rsplit_once('\t').unwrap();
+            let (name, case) = row.split_once('\t').unwrap();
+            if name == table && flags.as_bytes()[column] == b'1' && !equal.contains(case) {
+                failures.push(format!("{table}\t{case}\twas equal on main and is not now"));
+            }
+        }
         if self.admitted() < floor {
             failures.push(format!(
                 "{table}: admitted {} programs, under the floor {floor}",
@@ -183,4 +211,27 @@ impl Tally {
         }
         failures
     }
+}
+
+/// Seed: a case equal on main noted as one unit off is refused by name.
+#[test]
+fn a_case_equal_on_main_and_unit_now_is_refused() {
+    let column = catalogue_column();
+    let (case, table) = include_str!("../equal-main.tsv")
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let (row, flags) = line.rsplit_once('\t')?;
+            let (table, case) = row.split_once('\t')?;
+            (flags.as_bytes()[column] == b'1').then_some((case, table))
+        })
+        .unwrap();
+    let mut tally = Tally::default();
+    tally.unit += 1;
+    writeln!(tally.lines, "{case}\tunit\tseeded").unwrap();
+    let failures = tally.check(table, 0);
+    assert!(
+        failures.iter().any(|f| f.contains("was equal on main")),
+        "{failures:?}"
+    );
 }

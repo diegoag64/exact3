@@ -1,41 +1,41 @@
-family	equal	differ	unverified	refused
-arithmetic	2	0	0	0
-controls	4	0	0	0
-corpus/actions	23	0	0	22
-corpus/components	7	0	0	41
-corpus/counter.contract	1	0	0	0
-corpus/derives	2	0	0	3
-corpus/edge	4	0	0	51
-corpus/fns	1	0	0	4
-corpus/format	0	0	0	13
-corpus/lists	4	0	1	11
-corpus/localized	0	0	0	1
-corpus/localized-formats	0	0	0	1
-corpus/localized-formats-at	0	0	0	1
-corpus/logic	6	0	0	5
-corpus/mutations	0	0	0	17
-corpus/numbers	1	0	0	28
-corpus/options	8	0	0	3
-corpus/persist	0	0	0	4
-corpus/properties	7	0	0	14
-corpus/records	9	0	0	3
-corpus/resources	0	0	0	16
-corpus/routes	4	0	0	28
-corpus/rows	0	0	0	18
-corpus/shell	0	0	0	4
-corpus/text	26	0	0	9
-corpus/timers	4	0	0	32
-corpus/trace	0	0	0	4
-corpus/typescript	0	0	0	206
-corpus/views	4	0	0	12
-departures	2	2	1	0
-events	2	0	0	0
-expression	2	0	0	0
-generated	0	0	0	32
-generated/state	32	0	0	0
-regions	4	0	0	0
-roster	39	0	0	2
-turns	2	0	0	0
+family	equal	unit	differs	unverified	refused
+arithmetic	2	0	0	0	0
+controls	4	0	0	0	0
+corpus/actions	23	0	0	0	22
+corpus/components	7	0	0	0	41
+corpus/counter.contract	1	0	0	0	0
+corpus/derives	2	0	0	0	3
+corpus/edge	4	0	0	0	51
+corpus/fns	1	0	0	0	4
+corpus/format	0	0	0	0	13
+corpus/lists	4	0	0	1	11
+corpus/localized	0	0	0	0	1
+corpus/localized-formats	0	0	0	0	1
+corpus/localized-formats-at	0	0	0	0	1
+corpus/logic	6	0	0	0	5
+corpus/mutations	0	0	0	0	17
+corpus/numbers	1	0	0	0	28
+corpus/options	8	0	0	0	3
+corpus/persist	0	0	0	0	4
+corpus/properties	7	0	0	0	14
+corpus/records	9	0	0	0	3
+corpus/resources	0	0	0	0	16
+corpus/routes	4	0	0	0	28
+corpus/rows	0	0	0	0	18
+corpus/shell	0	0	0	0	4
+corpus/text	26	0	0	0	9
+corpus/timers	4	0	0	0	32
+corpus/trace	0	0	0	0	4
+corpus/typescript	0	0	0	0	206
+corpus/views	4	0	0	0	12
+departures	2	0	2	1	0
+events	2	0	0	0	0
+expression	2	0	0	0	0
+generated	0	0	0	0	32
+generated/state	32	0	0	0	0
+regions	4	0	0	0	0
+roster	39	0	0	0	2
+turns	2	0	0	0	0
 case	corpus/actions	"corpus/actions/calls/chain.contract: chain"	equal
 case	corpus/actions	"corpus/actions/calls/child-same.contract: own action"	refused	slots.late
 case	corpus/actions	"corpus/actions/calls/inject.contract: inject"	refused	slots.late
@@ -81,7 +81,7 @@ case	corpus/actions	"corpus/actions/set-mode/app.contract: setMode is not a host
 case	corpus/actions	"corpus/actions/set-mode/app.contract: setMode beside the runtime's own commands"	refused	command.copyText
 case	corpus/actions	"corpus/actions/swap.contract: swap"	equal
 case	corpus/actions	"corpus/actions/swap.contract: derive read in action is pre-state"	equal
-case	corpus/components	"corpus/components/action-prop-curried.contract: curried action prop"	refused	layout.flex-shrink
+case	corpus/components	"corpus/components/action-prop-curried.contract: curried action prop"	refused	slots.late
 case	corpus/components	"corpus/components/child-derive-nonfinite.contract: child derive goes infinite"	refused	opcode.Div
 case	corpus/components	"corpus/components/curried-capture.contract: a non-finite curried argument refuses no action"	refused	opcode.Div
 case	corpus/components	"corpus/components/deep-derive.contract: deep"	equal
@@ -90,18 +90,18 @@ case	corpus/components	"corpus/components/derive-view-shadow.contract: a child d
 case	corpus/components	"corpus/components/device-facts.contract: child device facts share declarations and preserve function calls"	refused	completion.exactPage
 case	corpus/components	"corpus/components/fill-per-row.contract: each row's fill counts alone"	refused	completion.sources
 case	corpus/components	"corpus/components/fill-state-when.contract: hiding the slot's arm resets the fill's child"	refused	slots.late
-case	corpus/components	"corpus/components/fill-twice.contract: each children is its own instance"	refused	layout.flex-shrink
+case	corpus/components	"corpus/components/fill-twice.contract: each children is its own instance"	refused	slots.late
 case	corpus/components	"corpus/components/fn-binders.contract: binders preserve function calls and handlers still call the action"	equal
 case	corpus/components	"corpus/components/hidden-resets-state.contract: hide and show resets the count"	equal
 case	corpus/components	"corpus/components/init-order.contract: init"	refused	slots.late
 case	corpus/components	"corpus/components/init-order.contract: initializers run once"	refused	slots.late
 case	corpus/components	"corpus/components/nested.contract: slot and nesting"	refused	slots.late
 case	corpus/components	"corpus/components/nonfinite-prop-action.contract: a non-finite prop refuses no action"	refused	opcode.Div
-case	corpus/components	"corpus/components/own-state.contract: independent"	refused	layout.flex-min-content
-case	corpus/components	"corpus/components/own-state.contract: report to parent"	refused	layout.flex-min-content
+case	corpus/components	"corpus/components/own-state.contract: independent"	refused	slots.late
+case	corpus/components	"corpus/components/own-state.contract: report to parent"	refused	slots.late
 case	corpus/components	"corpus/components/prop-event-time.contract: a bound prop follows its argument; a handler reads at its event"	equal
 case	corpus/components	"corpus/components/prop-guarded.contract: an arm not shown evaluates nothing"	refused	opcode.Ge
-case	corpus/components	"corpus/components/prop-sharing-forwarded.contract: forwarded arguments share their reads and keep their timing"	refused	layout.flex-min-content
+case	corpus/components	"corpus/components/prop-sharing-forwarded.contract: forwarded arguments share their reads and keep their timing"	refused	opcode.Ge
 case	corpus/components	"corpus/components/prop-sharing-refused.contract: a shared prop refusal unsets only its display binding"	equal
 case	corpus/components	"corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads"	refused	opcode.Ge
 case	corpus/components	"corpus/components/props.contract: props follow"	equal
@@ -111,8 +111,8 @@ case	corpus/components	"corpus/components/slot-in-rows.contract: fills per row"	
 case	corpus/components	"corpus/components/state-fn.contract: state values leave function calls intact"	refused	slots.late
 case	corpus/components	"corpus/components/tab-eligibility.contract: literal panels defer across components and fills, stopping at a route"	refused	layout.flex-min-content
 case	corpus/components	"corpus/components/tab-eligibility.contract: literal panels defer across components and fills, stopping at a route (prerendered)"	refused	layout.flex-min-content
-case	corpus/components	"corpus/components/tab-list.contract: a virtualized panel keeps its for as its state owner"	refused	layout.flex-shrink
-case	corpus/components	"corpus/components/tab-list.contract: a virtualized panel keeps its for as its state owner (prerendered)"	refused	layout.flex-shrink
+case	corpus/components	"corpus/components/tab-list.contract: a virtualized panel keeps its for as its state owner"	refused	layout.positioned-paint-order
+case	corpus/components	"corpus/components/tab-list.contract: a virtualized panel keeps its for as its state owner (prerendered)"	refused	layout.positioned-paint-order
 case	corpus/components	"corpus/components/tab-order.contract: tab order finds the route and a held route beats aria-selected"	refused	layout.flex-min-content
 case	corpus/components	"corpus/components/tab-order.contract: tab order finds the route and a held route beats aria-selected (prerendered)"	refused	layout.flex-min-content
 case	corpus/components	"corpus/components/tab-order.contract: an unknown root key opens every panel"	refused	layout.flex-min-content
@@ -121,8 +121,8 @@ case	corpus/components	"corpus/components/tab-order.contract: a panel opens when
 case	corpus/components	"corpus/components/tab-order.contract: a panel opens when its tab leaves (prerendered)"	refused	layout.flex-min-content
 case	corpus/components	"corpus/components/tab-panel-in-list.contract: a panel inside its tablist waits until its tab is chosen"	refused	layout.flex-min-content
 case	corpus/components	"corpus/components/tab-panel-in-list.contract: a panel inside its tablist waits until its tab is chosen (prerendered)"	refused	layout.flex-min-content
-case	corpus/components	"corpus/components/tab-panels.contract: first selection initializes state and revisits retain it"	refused	layout.flex-shrink
-case	corpus/components	"corpus/components/tab-panels.contract: first selection initializes state and revisits retain it (prerendered)"	refused	layout.flex-shrink
+case	corpus/components	"corpus/components/tab-panels.contract: first selection initializes state and revisits retain it"	refused	layout.positioned-paint-order
+case	corpus/components	"corpus/components/tab-panels.contract: first selection initializes state and revisits retain it (prerendered)"	refused	layout.positioned-paint-order
 case	corpus/components	"corpus/components/tab-rows.contract: selected rows initialize on first visit and survive reordering"	refused	layout.flex-min-content
 case	corpus/components	"corpus/components/tab-rows.contract: selected rows initialize on first visit and survive reordering (prerendered)"	refused	layout.flex-min-content
 case	corpus/components	"corpus/components/tail-call.contract: tail"	refused	slots.late
@@ -738,8 +738,8 @@ case	controls	"bool-slot"	equal
 case	departures	"refused-text-binding"	equal
 case	departures	"long-decimal"	equal
 case	departures	"empty-arm-key"	unverified	refusal-reason: core `region: PathParameter { pc: 3 }`, reference `refused: a path parameter cannot be empty, `.` or `..``
-case	departures	"clock-limit-stateless"	differ	line 5: core Some("outcome refused"), reference Some("outcome ok")
-case	departures	"clock-limit-state"	differ	line 6: core Some("outcome refused"), reference Some("outcome ok")
+case	departures	"clock-limit-stateless"	differs	line 5: core Some("outcome refused"), reference Some("outcome ok")
+case	departures	"clock-limit-state"	differs	line 6: core Some("outcome refused"), reference Some("outcome ok")
 case	expression	"change-label"	equal
 case	regions	"each"	equal
 case	regions	"nested"	equal

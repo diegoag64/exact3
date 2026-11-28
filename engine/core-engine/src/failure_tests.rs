@@ -4,6 +4,37 @@
 //! slots, the session journal, mounted rows, pending properties, the reader and the applied
 //! scene must be equal after the failure and after the next operation.
 use super::*;
+#[path = "../tests/comparison/coordinate.rs"]
+mod coordinate;
+#[path = "../tests/comparison/scene.rs"]
+mod scene;
+
+/// A refused turn is compared with its unchanged control, which requires exact
+/// restoration even for a difference the cross-engine comparison calls one unit.
+fn restored_frames(a: &Snapshot, b: &Snapshot) -> Result<(), (coordinate::Class, String)> {
+    let (mut left, mut right) = (scene::Identities::default(), scene::Identities::default());
+    let a = scene::Scene::read(a, &mut left);
+    let b = scene::Scene::read(b, &mut right);
+    if left.map() != right.map() {
+        return Err((
+            coordinate::Class::Differs,
+            format!(
+                "restored node identities {:?} and {:?}",
+                left.map(),
+                right.map()
+            ),
+        ));
+    }
+    let difference = coordinate::Difference::scene(&a, &b);
+    if let Some(detail) = difference.other {
+        return Err((coordinate::Class::Differs, detail));
+    }
+    if let Some(detail) = difference.geometry {
+        return Err((coordinate::Class::Unit, detail));
+    }
+    Ok(())
+}
+
 /// The text, size and width a size-only measurer reads from a styled request.
 pub(crate) fn sized(r: &exact_scene::text::Measurement<'_>) -> (String, f32, f32) {
     let width = match r.width {
@@ -275,7 +306,7 @@ pub(crate) struct Row {
 }
 
 /// Run a row and its control, returning the first observable difference.
-pub(crate) fn difference(plan: &Plan, row: &Row) -> Result<String, String> {
+fn difference(plan: &Plan, row: &Row) -> Result<String, (coordinate::Class, String)> {
     let mut failed = Host::new(plan);
     let mut control = Host::new(plan);
     for op in &row.prefix {
@@ -300,21 +331,35 @@ pub(crate) fn difference(plan: &Plan, row: &Row) -> Result<String, String> {
         failed.observe(plan, row.publish),
         control.observe(plan, row.publish),
     );
-    if a != b {
-        return Err(first_line(&a, &b, "after the failure"));
-    }
     if after(journal) != after(control.turns()) {
-        return Err("turn journal after the failure".into());
+        return Err((
+            coordinate::Class::Differs,
+            "turn journal after the failure".into(),
+        ));
+    }
+    restored_frames(&failed.scene, &control.scene)?;
+    if a != b {
+        return Err((
+            coordinate::Class::Differs,
+            first_line(&a, &b, "after the failure"),
+        ));
     }
     for op in &row.next {
         let (x, y) = (failed.apply(op), control.apply(op));
         if x != y {
-            return Err(format!("next {op:?}: failed run {x}, control {y}"));
+            return Err((
+                coordinate::Class::Differs,
+                format!("next {op:?}: failed run {x}, control {y}"),
+            ));
         }
     }
     let (a, b) = (failed.observe(plan, true), control.observe(plan, true));
+    restored_frames(&failed.scene, &control.scene)?;
     if a != b {
-        return Err(first_line(&a, &b, "after the next operation"));
+        return Err((
+            coordinate::Class::Differs,
+            first_line(&a, &b, "after the next operation"),
+        ));
     }
     Ok(outcome)
 }
@@ -434,17 +479,29 @@ fn a_failed_operation_leaves_nothing_a_later_operation_observes() {
     let rows = rows();
     let mut refused = Vec::new();
     let mut failures = Vec::new();
+    let mut counts = [0usize; 3];
     for row in &rows {
-        match difference(&plan, row) {
-            Ok(outcome) if outcome.contains("Accepted") || outcome.starts_with("Ok") => failures
-                .push(format!(
+        let class = match difference(&plan, row) {
+            Ok(outcome) if outcome.contains("Accepted") || outcome.starts_with("Ok") => {
+                failures.push(format!(
                     "{}: the operation did not fail: {outcome}",
                     row.name
-                )),
-            Ok(outcome) => refused.push(format!("{}: {outcome}", row.name)),
-            Err(found) => failures.push(format!("{}: {found}", row.name)),
-        }
+                ));
+                coordinate::Class::Differs
+            }
+            Ok(outcome) => {
+                refused.push(format!("{}: {outcome}", row.name));
+                coordinate::Class::Equal
+            }
+            Err((class, detail)) => {
+                failures.push(format!("{}: {class:?}: {detail}", row.name));
+                class
+            }
+        };
+        counts[class as usize] += 1;
     }
+    let [equal, unit, differs] = counts;
+    println!("failure controls: {equal} equal, {unit} unit, {differs} differs");
     for line in &refused {
         println!("equal after {line}");
     }

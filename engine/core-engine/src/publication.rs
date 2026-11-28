@@ -216,6 +216,11 @@ impl<'p> Sites<'p> {
         #[cfg(exact_native)]
         crate::native::field(sides, node, kind, site, row)?;
         let [x, y, width, height] = core.host_frame(row);
+        if let Some(style) = core.computed_style(row.id) {
+            if let Some(paint) = crate::border::paint(node, style)? {
+                side(sides, paint);
+            }
+        }
         if let Some((positioned, policy)) = row.paint_position() {
             use exact_kernel::paint_order::{rank, Own};
             let own = Own {
@@ -260,10 +265,7 @@ impl<'p> Sites<'p> {
             let p = core
                 .scroll_port(row.id)
                 .ok_or("missing scrollport layout")?;
-            side(
-                sides,
-                ClipRect::new(node, p.border, p.border, p.width, p.height),
-            );
+            side(sides, ClipRect::new(node, p.left, p.top, p.width, p.height));
         }
         let item = Node::new(
             node,

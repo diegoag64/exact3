@@ -5,7 +5,7 @@
 //! style table (`kernel/tables/schema.json`), each kept where the core admits its key;
 //! the value forms come from the property's codec. Each case compares the applied scene,
 //! every frame, the scroll range moved by `End` and `Offset`, and the recorded turns of a
-//! computed edit and of a repeated equal store. A case is equal or refused by key: an
+//! computed edit and of a repeated equal store. A case is equal, unit, or refused by key. An
 //! admitted case that differs, or that neither engine opens, fails.
 use super::*;
 use exact_kernel::NodeType;
@@ -55,6 +55,9 @@ fn attribute(field: &str) -> String {
     match field {
         "text_color" => "color".into(),
         "position_type" => "position".into(),
+        f if f.starts_with("border_style_") => {
+            format!("border-{}-style", &f["border_style_".len()..])
+        }
         f => match f.strip_prefix("border_width_") {
             Some(edge) => format!("border-{edge}-width"),
             None => f.replace('_', "-"),
@@ -243,6 +246,8 @@ struct Case {
     name: String,
     property: String,
     parent: &'static str,
+    witness: String,
+    shape: u64,
     source: String,
     edits: usize,
     ports: Vec<&'static str>,
@@ -273,7 +278,12 @@ fn source(
         ("scroll", s) => s.replace("height=\"50%\"", "height=60"),
         (_, s) => s.to_owned(),
     };
-    s += &format!("  view\n    {}{size}{boxing}\n", PARENTS[parent].1);
+    // A computed case holds its edit label beside the parent, under one root column.
+    let mut root = s + "  view\n";
+    if edit.is_some() {
+        root += "    column\n";
+    }
+    let mut s = format!("    {}{size}{boxing}\n", PARENTS[parent].1);
     let chain = PARENTS[parent].0 == "chain";
     let pad = if chain {
         s += "      view\n        view\n";
@@ -304,7 +314,11 @@ fn source(
     if edit.is_some() {
         s += "    text \"edit\" input=go testId=\"label\"\n";
     }
-    s
+    let indent = if edit.is_some() { "  " } else { "" };
+    for line in s.lines() {
+        root += &format!("{indent}{line}\n");
+    }
+    root
 }
 
 fn cases(kinds: &[NodeType], properties: &[Property]) -> Vec<Case> {
@@ -337,6 +351,14 @@ fn cases(kinds: &[NodeType], properties: &[Property]) -> Vec<Case> {
                         for (boxing, size, edit) in shapes {
                             let mode = if edit.is_some() { "computed" } else { "static" };
                             cases.push(Case {
+                                witness: format!(
+                                    "{tag}\t{}{paired}\t{value}\t{mode}",
+                                    property.key
+                                ),
+                                shape: 1
+                                    << (parent * 9
+                                        + BOXES.iter().position(|&b| b == boxing).unwrap() * 3
+                                        + SIZES.iter().position(|&s| s == size).unwrap()),
                                 name: format!(
                                     "{}{paired}\t{value}\t{mode}\t{}{size}{boxing}",
                                     property.key, PARENTS[parent].0
@@ -363,13 +385,12 @@ fn cases(kinds: &[NodeType], properties: &[Property]) -> Vec<Case> {
     cases
 }
 
-/// Equal, refused by key, differing, uncompiled.
 fn class(outcome: &generated::Outcome) -> usize {
     match outcome {
-        generated::Outcome::Uncompiled => 3,
-        generated::Outcome::Refused(_) => 1,
-        generated::Outcome::Ran(run) if !run.refused && run.class() == 0 => 0,
-        generated::Outcome::Ran(_) => 2,
+        generated::Outcome::Uncompiled => 4,
+        generated::Outcome::Refused(_) => 3,
+        generated::Outcome::Ran(run) if run.refused => 2,
+        generated::Outcome::Ran(run) => run.class(),
     }
 }
 
@@ -413,15 +434,32 @@ fn every_admitted_property_on_every_node_kind_and_parent_matches_the_current_eng
         out.sort_by_key(|r| r.0);
         out
     });
+    // The cases equal on main, by witness, with a mask of parent shapes per catalogue.
+    let column = generated::catalogue_column();
+    let mut expected: BTreeMap<_, _> = include_str!("../equal-matrix.tsv")
+        .lines()
+        .map(|line| {
+            let (name, mask) = line.rsplit_once('\t').unwrap();
+            (
+                name,
+                u64::from_str_radix(mask.split_whitespace().nth(column).unwrap(), 16).unwrap(),
+            )
+        })
+        .collect();
     let mut tally = Tally::default();
-    let mut grid: BTreeMap<(String, &str), [usize; 4]> = BTreeMap::new();
+    let mut grid: BTreeMap<(String, &str), [usize; 5]> = BTreeMap::new();
     let mut compiled: BTreeMap<String, usize> = BTreeMap::new();
     for (i, kind, outcome) in results {
         let case = &all[i];
         let c = class(&outcome);
+        if c == 0 {
+            if let Some(mask) = expected.get_mut(case.witness.as_str()) {
+                *mask &= !case.shape;
+            }
+        }
         grid.entry((case.property.clone(), case.parent))
             .or_default()[c] += 1;
-        *compiled.entry(case.property.clone()).or_default() += usize::from(c != 3);
+        *compiled.entry(case.property.clone()).or_default() += usize::from(c != 4);
         tally.note(&format!("{kind}\t{}", case.name), outcome);
     }
     println!(
@@ -429,15 +467,34 @@ fn every_admitted_property_on_every_node_kind_and_parent_matches_the_current_eng
         kinds.iter().map(|k| k.name()).collect::<Vec<_>>()
     );
     println!("style rows with no source form: {unwritten:?}");
-    println!("property\tparent\tequal\trefused\tdiffer\tuncompiled");
-    for ((property, parent), [e, r, d, u]) in &grid {
-        println!("{property}\t{parent}\t{e}\t{r}\t{d}\t{u}");
+    println!("property\tparent\tequal\tunit\tdiffers\trefused\tuncompiled");
+    for ((property, parent), [e, unit, d, r, u]) in &grid {
+        println!("{property}\t{parent}\t{e}\t{unit}\t{d}\t{r}\t{u}");
     }
     for (property, n) in compiled {
         if n == 0 {
             failures.push(format!("{property}: no case compiled"));
         }
     }
-    failures.extend(tally.check("matrix", 5000));
+    for (name, mask) in expected.into_iter().filter(|(_, mask)| *mask != 0) {
+        failures.push(format!(
+            "{name}: previously equal parent shapes {mask:x} lost exact equality"
+        ));
+    }
+    // The counts LLP 1190 states for the default catalogue.
+    if exact_core_plan::CATALOGUE.is_empty() && (tally.equal < 14_680 || tally.unit > 9) {
+        failures.push(format!(
+            "matrix: {} equal and {} unit, against at least 14,680 and at most 9",
+            tally.equal, tally.unit
+        ));
+    }
+    failures.extend(tally.check(
+        "matrix",
+        if exact_core_plan::CATALOGUE.is_empty() {
+            7516
+        } else {
+            5000
+        },
+    ));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

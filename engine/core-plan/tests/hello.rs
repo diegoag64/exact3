@@ -29,7 +29,7 @@ fn real_hello_publishes_its_text_twice() {
 }
 
 #[test]
-fn compiled_layout_reaches_the_scene_and_asymmetric_edges_are_named() {
+fn compiled_layout_reaches_the_scene_with_asymmetric_padding() {
     use exact_core::layout_seam::Constraints;
     let source = "component App\n  view\n    view display=\"flex\" flex-direction=\"column\" height=40 gap=2\n      text \"First\" height=12 font-size=12 color=\"#224466\"\n      text \"Second\" height=16\n";
     let compile = |s| Plan::decode(&contract::compile(s).unwrap().encode()).unwrap();
@@ -54,14 +54,9 @@ fn compiled_layout_reaches_the_scene_and_asymmetric_edges_are_named() {
     );
     assert_eq!(root.layout.unwrap().rect.height, 40 * 64);
     let asymmetric = compile(&source.replace("gap=2", "gap=2 padding-left=4"));
-    assert_eq!(
-        admit(&asymmetric)
-            .unwrap()
-            .missing
-            .get("nonuniform.style.padding_left"),
-        Some(&1)
-    );
-    assert!(exact_core_link::translate(&asymmetric, Constraints::default()).is_err());
+    assert!(admit(&asymmetric).unwrap().missing.is_empty());
+    let rects = self::layout(&asymmetric);
+    assert_eq!((rects[1].x, rects[2].x), (4 * 64, 4 * 64));
 }
 
 fn compile(source: &str) -> Plan {
@@ -97,7 +92,7 @@ fn explicit_content_width_with_padding_requires_content_box() {
 }
 
 #[test]
-fn a_line_that_can_shrink_is_refused_and_an_automatic_column_is_not() {
+fn a_box_line_shrinks_on_each_axis_and_an_unmeasured_subtree_is_refused() {
     let missing = |source: &str| {
         exact_core_link::admit(&compile(source))
             .unwrap()
@@ -106,11 +101,14 @@ fn a_line_that_can_shrink_is_refused_and_an_automatic_column_is_not() {
     };
     let row =
         "component App\n  view\n    row width=100\n      view width=80\n      view width=80\n";
-    assert!(missing(row));
+    assert!(!missing(row));
+    assert_eq!(layout(&compile(row))[1].width, 50 * 64);
     assert!(!missing(&row.replace("width=100", "width=160")));
     let column = "component App\n  view\n    column\n      view height=80\n      view height=80\n";
     assert!(!missing(column));
-    assert!(missing(&column.replace("column", "column height=100")));
+    let fixed = column.replace("column", "column height=100");
+    assert!(!missing(&fixed));
+    assert_eq!(layout(&compile(&fixed))[1].height, 50 * 64);
     // A row's stretch can give an automatic column a definite height.
     assert!(missing(
         "component App\n  view\n    row height=100\n      column\n        view height=80\n        view height=80\n"
