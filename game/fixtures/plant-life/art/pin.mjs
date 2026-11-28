@@ -2,11 +2,11 @@
 // decoded pixels, by name, in name order. The page's build (`../build.mjs`), a window's bake
 // (`../scripts/art`) and the generator's check (`art.test.mjs`) hold the
 // corpus to it. `bun art/pin.mjs <dir>` writes the art into `dir` and holds it.
+import { assertBunVersion } from '../../../web/bun-pin.mjs';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { decodePng } from '../../../../tools/browser/png.mjs';
-import { assertBunVersion } from '../../../web/bun-pin.mjs';
 
 // The corpus pinned: each crop's soil mound its own model, and each stage
 // below mature at its rule's fraction of the mature plant, the seedling the

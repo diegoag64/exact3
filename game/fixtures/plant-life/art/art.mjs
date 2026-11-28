@@ -1,7 +1,6 @@
 #!/usr/bin/env bun
+import { assertBunVersion } from '../../../web/bun-pin.mjs';
 const PNG = '../../../../tools/browser/png.mjs';
-const GUARD = new URL('../../game/web/bun-pin.mjs', import.meta.resolve(PNG));
-const { assertBunVersion } = await import(GUARD);
 assertBunVersion();
 // Plant Life's art, authored as code: every plant stage, fruit shape, prop,
 // the gardener and the stall keeper are procedural meshes written as binary

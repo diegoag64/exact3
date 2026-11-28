@@ -4,6 +4,7 @@
 // value, revision }`), `changed`, `revert` (`{ path }` or nothing) and `save`, JSON in and out;
 // the panel at `/tune/panel` and the game page's stream at `/tune/stream`, on the loopback
 // address alone. Ending it says what was unsaved.
+import { assertBunVersion } from '../web/bun-pin.mjs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
@@ -91,7 +92,6 @@ async function described(game) {
 }
 
 if (import.meta.main) {
-  const { assertBunVersion } = await import('../web/bun-pin.mjs');
   assertBunVersion();
   const argv = process.argv, flag = name => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
   const { build } = await import('../web/build.mjs');

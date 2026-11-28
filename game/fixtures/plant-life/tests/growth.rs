@@ -112,7 +112,7 @@ fn grows(drawn: Drawn, models: &[[Extent; 5]]) -> Result<(), String> {
 
 #[test]
 fn smooth_growth_rises_through_each_stage_to_the_next_stages_model_for_every_crop() {
-    let models = extents(&baked());
+    let models = extents(baked());
     grows(drawn, &models).unwrap();
     for kind in 0..KINDS as u8 {
         let mature = drawn(kind, 4, 0.5)[1].pose().scale;
@@ -136,7 +136,7 @@ fn old(kind: u8, stage: u8, grown: f32) -> [Piece; 2] {
 
 #[test]
 fn seeded_old_reading_is_refused() {
-    let refused = grows(old, &extents(&baked())).unwrap_err();
+    let refused = grows(old, &extents(baked())).unwrap_err();
     assert!(
         refused.starts_with("carrot's stage 0 is drawn"),
         "{refused}"
@@ -155,7 +155,7 @@ fn mound_scaled(kind: u8, stage: u8, within: f32) -> [Piece; 2] {
 
 #[test]
 fn seeded_mound_scaled_with_its_plant_is_refused() {
-    let refused = grows(mound_scaled, &extents(&baked())).unwrap_err();
+    let refused = grows(mound_scaled, &extents(baked())).unwrap_err();
     assert!(refused.starts_with("crop 0's mound is drawn"), "{refused}");
 }
 

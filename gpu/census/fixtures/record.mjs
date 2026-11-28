@@ -1,9 +1,9 @@
 // Each fixture links separately because page exports have the same names.
+import { assertBunVersion } from '../../../game/web/bun-pin.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { classify, heldToPin } from './places.mjs';
 import { copyFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { assertBunVersion } from '../../../game/web/bun-pin.mjs';
 import { digest, PINNED } from '../../../game/fixtures/plant-life/art/pin.mjs';
 
 assertBunVersion();

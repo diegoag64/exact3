@@ -170,6 +170,7 @@ grow = [
   [1, "The hourly spatial lane comparison builds with its own configuration flag, a shared writer of the game build directory."],
   [1, "The physics build variants row builds the pinned traces with their own flags, a shared writer of the game build directory."],
   [1, "The particle kind's, the effects crate's and the renderer core's rows add writers that each build in their own workspace's build directory."],
+  [1, "The Bun census's, the page checks' and Plant Life's rows add writers that each build in their own workspace's build directory."],
 ]
 
 [measured_seconds]

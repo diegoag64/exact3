@@ -1,3 +1,4 @@
+import { assertBunVersion } from './bun-pin.mjs';
 import assert from 'node:assert/strict';
 import { copyFile, mkdir, readFile, readdir, rm, statfs, writeFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
@@ -9,7 +10,6 @@ import { assertNoPost } from '../post/tests/linked.mjs';
 import { stripNames, ledger, compareLedger, assertNoOrderedMap } from './build-ledger.mjs';
 import { placeStart } from './head.mjs';
 import { publication } from './plain.mjs';
-import { assertBunVersion } from './bun-pin.mjs';
 
 assertBunVersion();
 const { rolldown } = await import('rolldown');

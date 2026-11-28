@@ -10,7 +10,7 @@ use exact_game_plant_life::art::ArtSeed;
 use exact_game_plant_life::balance::{crop, KINDS};
 use exact_game_plant_life::{art, host, look, Args, Drawn, Fruit, Plant, Seeded, IDENTITY, SEED};
 use exact_game_session::{Arrives, Origin, Refusal, Renderer, Seed, Session};
-use support::art::{arrived, arrived_with, baked, Baked, Bound};
+use support::art::{arrived, arrived_with, baked, Bake, Baked, Bound};
 
 /// A number after `"key": ` in a row of `crops.json`.
 fn number(row: &str, key: &str) -> f32 {
@@ -49,7 +49,29 @@ fn the_art_table_is_the_one_the_balance_and_the_look_read() {
 
 #[test]
 fn every_model_the_look_names_is_baked_in_its_group() {
-    let b = baked();
+    let cold = Bake::new("model-check");
+    let b = std::thread::scope(|scope| {
+        let mut calls: Vec<_> = (0..8).map(|_| scope.spawn(|| cold.get())).collect();
+        let b = calls.remove(0).join().unwrap();
+        for call in calls {
+            assert!(std::ptr::eq(call.join().unwrap(), b));
+        }
+        b
+    });
+    assert_eq!(cold.generations(), 1, "eight cold calls generate once");
+
+    let k = "const k = s === 4 ? 1 : (full * (0.3 + 0.7 * s / 4)) / size(m);";
+    let seeded = Bake::seeded("model-check-seeded", (k, "const k = 1;"));
+    assert!(!std::ptr::eq(seeded.get(), b));
+    assert_eq!(seeded.generations(), 1, "a source seed makes its own bake");
+
+    let every = Bake::generates_every_call("model-check-every");
+    assert!(std::ptr::eq(every.get(), every.get()));
+    assert_eq!(
+        every.generations(),
+        2,
+        "the every-call seed is refused by its count"
+    );
     let c = exact_game_asset::Catalogue::read(&b.catalogue).unwrap();
     let group = |path: &str| {
         let handle = data::fnv1a(path.as_bytes());
@@ -82,7 +104,7 @@ fn every_model_the_look_names_is_baked_in_its_group() {
 fn a_session_arrives_every_group_before_its_first_frame_in_steps_of_its_bytes() {
     let b = baked();
     let bytes: usize = b.records.iter().map(|r| r.1.len()).sum();
-    let (mut s, steps) = arrived(&b, [640.0, 400.0]);
+    let (mut s, steps) = arrived(b, [640.0, 400.0]);
     let missing = s.arrives(|m: &mut art::Models| m.unarrived()).unwrap();
     assert_eq!(missing, Vec::<&str>::new(), "a model left a placeholder");
     // Each group's records and each picture once, a mebibyte a step, and a
@@ -100,7 +122,7 @@ fn a_hosts_bound_of_256_set_before_or_after_shelving_arrives_the_whole_art_with_
     let b = baked();
     let bytes: usize = b.records.iter().map(|r| r.1.len()).sum();
     for bound in [Bound::Before(256), Bound::Shelved(256)] {
-        let arrived = arrived_with(&b, &b.catalogue, [640.0, 400.0], bound, None, None);
+        let arrived = arrived_with(b, &b.catalogue, [640.0, 400.0], bound, None, None);
         let (mut s, steps) = arrived.unwrap_or_else(|why| panic!("{bound:?}: {why}"));
         let missing = s.arrives(|m: &mut art::Models| m.unarrived()).unwrap();
         assert_eq!(missing, Vec::<&str>::new(), "a model left a placeholder");
@@ -117,7 +139,7 @@ fn seeded_default_bound_taken_at_shelving_is_refused() {
     let b = baked();
     let seed = Some(Seed::ShelfBoundDefault);
     let size = [640.0, 400.0];
-    let refused = arrived_with(&b, &b.catalogue, size, Bound::Before(256), None, seed);
+    let refused = arrived_with(b, &b.catalogue, size, Bound::Before(256), None, seed);
     if cfg!(debug_assertions) {
         let why = refused.err().expect("refused");
         assert!(
@@ -132,7 +154,7 @@ fn seeded_art_arriving_at_its_own_bound_is_refused() {
     let b = baked();
     let seed = Some(ArtSeed::OwnBound);
     let size = [640.0, 400.0];
-    let refused = arrived_with(&b, &b.catalogue, size, Bound::Shelved(256), seed, None);
+    let refused = arrived_with(b, &b.catalogue, size, Bound::Shelved(256), seed, None);
     if cfg!(debug_assertions) {
         let why = refused.err().expect("refused");
         assert!(
@@ -147,7 +169,7 @@ fn seeded_bound_given_afresh_to_each_group_is_refused() {
     let b = baked();
     let seed = Some(ArtSeed::BoundEachGroup);
     let size = [640.0, 400.0];
-    let refused = arrived_with(&b, &b.catalogue, size, Bound::Shelved(256), seed, None);
+    let refused = arrived_with(b, &b.catalogue, size, Bound::Shelved(256), seed, None);
     if cfg!(debug_assertions) {
         let why = refused.err().expect("refused");
         assert!(why.contains("over the host's bound of 256"), "{why}");
@@ -170,7 +192,7 @@ type Add = fn(&mut Renderer, &exact_game_asset::Shelf, &[u8]) -> Result<art::Mod
 /// the rest of the art: what fails, if anything, of its refusal.
 fn short(add: Add) -> Result<(), String> {
     let b = baked();
-    let catalogue = without(&b, "art/farmer-body.glb");
+    let catalogue = without(b, "art/farmer-body.glb");
     let mut s = Session::new(1, 1);
     let args = data::encode(&Args::default());
     let origin = || Ok(Origin::of::<Drawn>(IDENTITY, args, SEED, host::producers));

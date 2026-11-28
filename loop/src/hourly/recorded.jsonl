@@ -797,3 +797,4 @@
 {"command":"cargo test --release --manifest-path game/Cargo.toml -p exact-game-render-core --test shelf_ready every_shelf_word_through_six -- --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --release -p exact-store-file-host --features observe --lib native::explore_tests -- --ignored --nocapture --skip native::explore_tests::readers_tests::","seconds":131.35,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --release -p exact-store-file-host --features observe --lib native::explore_tests::readers_tests -- --ignored --nocapture --skip readers_reading","seconds":2400.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"bun test game/web/tests/bun-pin.test.mjs","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}

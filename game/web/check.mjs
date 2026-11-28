@@ -1,3 +1,4 @@
+import { assertBunVersion } from './bun-pin.mjs';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
@@ -12,7 +13,6 @@ import { heardChecks } from './tests/heard.mjs';
 import { startChecks, startServed } from './tests/start.mjs';
 import { Owner } from '../scripts/check-owner.mjs';
 import { ownedDirectory, ownedServer, runCommand, reportCleanup } from '../scripts/check-resources.mjs';
-import { assertBunVersion } from './bun-pin.mjs';
 
 assertBunVersion();
 const { chromium: choose } = await import('../../tools/browser/launch.mjs');

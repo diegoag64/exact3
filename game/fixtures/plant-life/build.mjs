@@ -2,10 +2,10 @@
 // (`art/art.mjs`), holds what it wrote to the corpus's pin (`art/pin.mjs`), then
 // runs the common page build with the arguments given, from any directory:
 // `bun game/fixtures/plant-life/build.mjs [--development | --toolchain stable] [--check] [--serve]`.
+import { assertBunVersion } from '../../web/bun-pin.mjs';
 import { join, resolve } from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { assertBunVersion } from '../../web/bun-pin.mjs';
 import { make } from './art/pin.mjs';
 
 assertBunVersion();

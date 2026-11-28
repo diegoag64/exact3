@@ -1,10 +1,10 @@
-// Every door that works under Bun refuses one older than the tree's pin before it works,
-// and accepts the pin and anything newer. Each door is run under a stand-in Bun: a
-// preload that reports another `process.versions.bun` and refuses and logs every spawn,
-// with a `cargo` on the path that logs too. `bun test game/web/tests/bun-pin.test.mjs`.
+// Every command Bun starts first imports the guard itself. A shell or Cargo launcher can
+// act before starting Bun, and a bunfig preload runs before an entry; neither is covered.
+// The census asserts that game/ and gpu/ have no bunfig.toml. Each command is also run
+// with a version-only older stand-in. `bun test game/web/tests/bun-pin.test.mjs`.
 import assert from 'node:assert/strict';
 import { afterAll, describe, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -13,93 +13,29 @@ const PIN = /^bun@(.+)$/.exec(JSON.parse(readFileSync(join(ROOT, 'package.json')
 const scratch = mkdtempSync(join(tmpdir(), 'bun-pin-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const preload = join(scratch, 'stand-in.mjs'), bin = join(scratch, 'bin');
-writeFileSync(preload, `import { mock } from 'bun:test';
-import * as fs from 'node:fs';
-import * as fsp from 'node:fs/promises';
-import * as child from 'node:child_process';
-Object.defineProperty(process.versions, 'bun', { value: process.env.DOOR_VERSION });
-const note = (kind, value) => fs.appendFileSync(process.env.DOOR_LOG, JSON.stringify({ kind, value: String(value) }) + '\\n');
-if (process.env.DOOR_VERSION === '0.1.0') {
-const originalFs = { readFileSync: fs.readFileSync, readFile: fs.readFile };
-const originalFspRead = fsp.readFile;
-const originalBun = { file: Bun.file, write: Bun.write, dlopen: Bun.dlopen };
-const mockedFs = { ...fs };
-for (const name of ['readFileSync', 'readFile']) mockedFs[name] = function (path, ...args) { note('read', path); return originalFs[name](path, ...args); };
-for (const name of ['writeFileSync', 'writeFile', 'mkdirSync', 'rmSync']) mockedFs[name] = path => { note('write', path); throw Error('the stand-in refuses a write'); };
-mock.module('node:fs', () => mockedFs);
-mock.module('node:fs/promises', () => ({ ...fsp, readFile: async (path, ...args) => { note('read', path); return originalFspRead(path, ...args); }, writeFile: async path => { note('write', path); throw Error('the stand-in refuses a write'); } }));
-const mockedChild = { ...child };
-for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync']) mockedChild[name] = command => { note('spawn', command); throw Error('the stand-in refuses a spawn'); };
-mock.module('node:child_process', () => mockedChild);
-for (const k of ['spawn', 'spawnSync']) Bun[k] = command => {
-  note('spawn', Array.isArray(command) ? command : command.cmd);
-  throw Error('the stand-in refuses a spawn');
-};
-for (const k of ['file', 'write']) Bun[k] = (...args) => {
-  if (k === 'file' && typeof args[0] === 'number') return originalBun.file(...args);
-  note(k === 'file' ? 'read' : 'write', args[0]);
-  throw Error('the stand-in refuses Bun.' + k);
-};
-const originalFetch = globalThis.fetch;
-globalThis.fetch = input => { note('fetch', input); throw Error('the stand-in refuses fetch'); };
-const OriginalWorker = globalThis.Worker;
-globalThis.Worker = class extends OriginalWorker {
-  constructor(specifier) { note('worker', specifier); throw Error('the stand-in refuses a worker'); }
-};
-const originalDlopen = process.dlopen;
-process.dlopen = (module, path) => { note('native', path); throw Error('the stand-in refuses a native module'); };
-if (originalBun.dlopen) Bun.dlopen = path => { note('native', path); throw Error('the stand-in refuses a native module'); };
-}
-`);
-mkdirSync(bin); writeFileSync(join(bin, 'cargo'), '#!/bin/sh\necho \'{"kind":"spawn","value":"cargo"}\' >> "$DOOR_LOG"\nexit 1\n'); chmodSync(join(bin, 'cargo'), 0o755);
+writeFileSync(preload, "Object.defineProperty(process.versions, 'bun', { value: process.env.DOOR_VERSION });\n");
+mkdirSync(bin);
 let runs = 0;
-function listing(root) {
-  const found = [];
-  const walk = (directory, prefix = '') => {
-    for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      const name = prefix ? `${prefix}/${entry.name}` : entry.name, path = join(directory, entry.name);
-      if (entry.isDirectory()) { found.push(`directory ${name}`); walk(path, name); }
-      else if (entry.isFile()) found.push(`file ${name} ${readFileSync(path).toString('base64')}`);
-      else found.push(`other ${name}`);
-    }
-  };
-  walk(root);
-  return found;
-}
-function treeListing() {
-  const result = Bun.spawnSync(['git', 'status', '--porcelain', '--untracked-files=all'], { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' });
-  assert.equal(result.exitCode, 0, result.stderr.toString());
-  return result.stdout.toString();
-}
-function door(args, { version = '0.1.0', cwd = ROOT, env = {}, prepare } = {}) {
-  const id = runs++, log = join(scratch, `log-${id}`), home = join(scratch, `home-${id}`), temp = join(scratch, `temp-${id}`);
-  mkdirSync(home); mkdirSync(temp); writeFileSync(log, '');
-  const prepared = prepare?.({ home, temp }) ?? {};
-  const before = { home: listing(home), temp: listing(temp), tree: treeListing() };
+function door(args, { version = '0.1.0', cwd = ROOT, env = {} } = {}) {
+  const id = runs++, home = join(scratch, `home-${id}`), temp = join(scratch, `temp-${id}`);
+  mkdirSync(home); mkdirSync(temp);
   const command = args[0] === 'bun' ? [process.execPath, ...args.slice(1)] : args;
-  const child = Bun.spawnSync(command, { cwd, stdout: 'pipe', stderr: 'pipe', timeout: 60000, env: { ...process.env, HOME: home, TMPDIR: temp, TMP: temp, TEMP: temp, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0', PATH: `${bin}:${dirname(process.execPath)}:${process.env.PATH}`, BUN_OPTIONS: `--preload ${preload}`, DOOR_VERSION: version, DOOR_LOG: log, ...env, ...prepared } });
-  const after = { home: listing(home), temp: listing(temp), tree: treeListing() };
-  const changed = Object.keys(before).filter(place => JSON.stringify(before[place]) !== JSON.stringify(after[place]))
-    .map(place => ({ kind: 'write', value: `${place}: ${JSON.stringify(before[place])} -> ${JSON.stringify(after[place])}` }));
-  return { status: child.exitCode, err: child.stderr.toString(), observed: [...readFileSync(log, 'utf8').split('\n').filter(Boolean).map(JSON.parse), ...changed] };
+  const options = { cwd, stdout: 'pipe', stderr: 'pipe', timeout: 60000, env: { ...process.env, HOME: home, TMPDIR: temp, TMP: temp, TEMP: temp, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0', WS_NO_BUFFER_UTIL: '1', BUN_OPTIONS: `--preload ${preload}`, DOOR_VERSION: version, ...env } };
+  const child = Bun.spawnSync(command, options);
+  return { status: child.exitCode, err: child.stderr.toString() };
 }
 const REFUSAL = new RegExp(`Bun 0\\.1\\.0 is older than the pinned Bun ${PIN.replaceAll('.', '\\.')}`);
 function refused(result, what) {
   assert.notEqual(result.status, 0, `${what} ran under an older Bun`);
-  const packageReads = result.observed.filter(row => row.kind === 'read' && row.value.replace(/^file:\/\//, '') === join(ROOT, 'package.json'));
-  const allowed = row => row.kind === 'read' && (row.value.replace(/^file:\/\//, '') === join(ROOT, 'package.json') || row.value.replace(/^file:\/\//, '').endsWith('.mjs'));
-  assert.deepEqual(result.observed.filter(row => !allowed(row)), [], `${what} did work before refusing`);
   assert.match(result.err, REFUSAL, `${what} names both Buns`);
-  assert(packageReads.length >= 1, `${what} reads package.json before refusing: ${JSON.stringify(result.observed)}`);
 }
 
-function filesUnder(directory, accept) {
-  const found = [];
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    if (entry.isDirectory() && !entry.name.startsWith('.') && !['assets', 'dist', 'node_modules', 'target'].includes(entry.name)) found.push(...filesUnder(join(directory, entry.name), accept));
-    else if (entry.isFile() && accept(entry.name, join(directory, entry.name))) found.push(join(directory, entry.name));
-  }
-  return found;
+function filesUnder(root, accept) {
+  const result = Bun.spawnSync(['git', '-c', 'core.excludesFile=', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: root, stdout: 'pipe', stderr: 'pipe' });
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+  return result.stdout.toString().split('\0').filter(Boolean)
+    .filter(file => accept(file.split('/').at(-1), join(root, file)))
+    .map(file => join(root, file));
 }
 const relative = (root, file) => file.slice(root.length + 1);
 const modulesUnder = root => filesUnder(root, name => name.endsWith('.mjs')).map(file => relative(root, file)).filter(file => file.startsWith('game/') || file.startsWith('gpu/'));
@@ -171,11 +107,33 @@ function commandDiscovery(root = ROOT, { scanLaunchers = true } = {}) {
   return { commands, origins };
 }
 const commandedDoors = (root = ROOT, options) => commandDiscovery(root, options).commands;
+const scanner = new Bun.Transpiler({ loader: 'js' });
+// An import with attributes (`with { type: 'text' }`) or of a later phase names a module and does not
+// evaluate it: the scanner reports it as any other, so the declaration's own text is read for either.
+function evaluated(source, path) {
+  const quoted = `(['"])${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\1`;
+  return !new RegExp(`${quoted}\\s*(?:with|assert)\\b`).test(source)
+    && !new RegExp(`\\bimport\\s+(?:defer\\s*\\*\\s*as\\s+[\\w$]+|source\\s+[\\w$]+)\\s+from\\s*${quoted}`).test(source);
+}
+function firstImport(file) {
+  const source = readFileSync(file, 'utf8').replace(/^#![^\n]*\n/, '\n');
+  const path = scanner.scanImports(source).find(found => found.kind === 'import-statement')?.path;
+  return path !== undefined && evaluated(source, path) ? path : undefined;
+}
+function guardFirstPath(file, guard = join(ROOT, 'game/web/bun-pin.mjs')) {
+  const written = firstImport(file);
+  return written !== undefined && resolve(dirname(file), written) === guard;
+}
+const guardFirst = (file, root = ROOT) => guardFirstPath(join(root, file), join(root, 'game/web/bun-pin.mjs'));
+function initRepository(root) {
+  const result = Bun.spawnSync(['git', 'init', '--quiet'], { cwd: root, stdout: 'pipe', stderr: 'pipe' });
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+}
 function missingGuardMessage(missing, origins = []) {
   const launched = missing.flatMap(command => origins.filter(origin => origin.command === command)
     .map(origin => `${origin.launcher}:${origin.line}`));
   const where = [...new Set(launched)];
-  return `Bun command entries without the guard: ${missing.join(', ')}${where.length ? `\nstarted by: ${where.join(', ')}` : ''}\nfix: import { assertBunVersion } from the command's relative path to game/web/bun-pin.mjs first, then call assertBunVersion(); as the next statement`;
+  return `Bun command entries ${missing.join(', ')}${where.length ? `, started by ${where.join(', ')}` : ''}, must import game/web/bun-pin.mjs itself first; fix: move that guard import before every other import.`;
 }
 
 test('Rust, shell and package launch forms enter the census', () => {
@@ -185,8 +143,6 @@ test('Rust, shell and package launch forms enter the census', () => {
     ['package.json', 'launcher', '{"scripts":{"check":"bun game/trials/compare/browser/profiles.mjs"}}', 'game/trials/compare/browser/profiles.mjs'],
   ];
   for (const [source, kind, text, expected] of fixtures) assert.deepEqual(commandsIn(source, kind, text), [expected]);
-  const rustOnlyWithoutGuard = new Map([['game/scenario/tests/wasm_drive.mjs', 'console.log("work");']]);
-  assert.deepEqual([...rustOnlyWithoutGuard].filter(([, text]) => !/\bassertBunVersion\(\);/.test(text)).map(([file]) => file), ['game/scenario/tests/wasm_drive.mjs'], 'the Rust-only no-guard seed is refused');
 });
 
 test('temporary Rust, shell and package launchers alone enter discovery and the refusal check', () => {
@@ -201,6 +157,7 @@ test('temporary Rust, shell and package launchers alone enter discovery and the 
     mkdirSync(join(fixture, 'game', 'importers', name), { recursive: true });
     writeFileSync(join(fixture, command), 'console.log("work");\n');
     writeFileSync(join(fixture, 'game', 'importers', name, 'page.mjs'), `import '../../commands/${name}.mjs';\n`);
+    initRepository(fixture);
     assert(!commandedDoors(fixture).includes(command), `${command} is absent before its launcher exists`);
     writeFileSync(join(fixture, launcher), text);
     assert(!commandedDoors(fixture, { scanLaunchers: false }).includes(command), 'the removed-launcher-scanning seed loses the command');
@@ -216,25 +173,79 @@ test('the guide and READMEs restore their three documented commands', () => {
   }
 });
 
-test('every declared or launched Bun command asks the shared guard before work', () => {
+test('every declared or launched Bun command imports the shared guard first', () => {
   const { commands, origins } = commandDiscovery();
-  const missing = commands.filter(file => !/\bassertBunVersion\(\);/.test(readFileSync(join(ROOT, file), 'utf8')));
+  const missing = commands.filter(file => !guardFirst(file));
   console.log(JSON.stringify({ bunCommandCount: commands.length, commands }));
   assert.deepEqual(missing, [], missingGuardMessage(missing, origins));
-  const seeded = readFileSync(join(ROOT, 'game/web/build.mjs'), 'utf8').replace(/^ *assertBunVersion\(\);\n/m, '');
-  assert(!/\bassertBunVersion\(\);/.test(seeded), 'the missing-guard seed is refused');
+  const bunfigs = filesUnder(ROOT, name => name === 'bunfig.toml').map(file => relative(ROOT, file))
+    .filter(file => file.startsWith('game/') || file.startsWith('gpu/'));
+  assert.deepEqual(bunfigs, [], `a bunfig preload runs before a command entry: ${bunfigs.join(', ')}`);
 });
 
-test('an external launcher failure names its line and the two-statement fix', () => {
+test('comments, strings, dynamic imports, wrappers, unevaluated and absent imports are not the guard', () => {
+  const fixture = join(scratch, 'source-seeds'), entries = join(fixture, 'game', 'commands');
+  mkdirSync(entries, { recursive: true });
+  mkdirSync(join(fixture, 'game', 'web'), { recursive: true });
+  writeFileSync(join(fixture, 'game', 'web', 'wrapper.mjs'), "export * from './bun-pin.mjs';\n");
+  const seeds = {
+    comment: "// import '../web/bun-pin.mjs';\nconsole.log('work');\n",
+    string: "const claimed = \"import '../web/bun-pin.mjs'\";\n",
+    dynamic: "await import('../web/bun-pin.mjs');\nimport 'node:fs';\n",
+    wrapper: "import '../web/wrapper.mjs';\n",
+    text: "import guard from '../web/bun-pin.mjs' with { type: 'text' };\nconsole.log(guard);\n",
+    asserted: "import guard from '../web/bun-pin.mjs' assert { type: 'text' };\nconsole.log(guard);\n",
+    deferred: "import defer * as guard from '../web/bun-pin.mjs';\nconsole.log('work');\n",
+    absent: "console.log('work');\n",
+  };
+  for (const [name, source] of Object.entries(seeds)) {
+    const command = `game/commands/${name}.mjs`;
+    writeFileSync(join(fixture, command), source);
+    assert(!guardFirst(command, fixture), `${name} is not a direct first import of the guard`);
+  }
+  writeFileSync(join(entries, 'kept.mjs'), "import '../web/bun-pin.mjs';\n");
+  assert(guardFirst('game/commands/kept.mjs', fixture), 'the direct first import is accepted');
+  writeFileSync(join(entries, 'later.mjs'), "import '../web/bun-pin.mjs';\nimport source from './note.txt' with { type: 'text' };\nconsole.log(source);\n");
+  assert(guardFirst('game/commands/later.mjs', fixture), 'a later import with attributes does not refuse a guarded command');
+});
+
+test('an external launcher failure names its file, line and one-statement fix', () => {
   const fixture = join(scratch, 'external-launcher');
   mkdirSync(join(fixture, 'game', 'web'), { recursive: true });
   mkdirSync(join(fixture, 'tools'), { recursive: true });
   writeFileSync(join(fixture, 'game', 'web', 'pages.mjs'), 'console.log("work");\n');
   writeFileSync(join(fixture, 'tools', 'probe.sh'), '\nbun game/web/pages.mjs\n');
-  const { commands, origins } = commandDiscovery(fixture), message = missingGuardMessage(commands, origins);
-  assert.match(message, /Bun command entries without the guard: game\/web\/pages\.mjs/);
+  initRepository(fixture);
+  const { commands, origins } = commandDiscovery(fixture), missing = commands.filter(file => !guardFirst(file, fixture));
+  const message = missingGuardMessage(missing, origins);
+  assert.match(message, /Bun command entries game\/web\/pages\.mjs/);
   assert.match(message, /tools\/probe\.sh:2/);
-  assert.match(message, /fix: import .*bun-pin\.mjs.* first, then call assertBunVersion\(\);/);
+  assert.match(message, /fix: move that guard import before every other import\.$/);
+});
+
+test('a launcher in an ignored directory adds no command', () => {
+  const fixture = join(scratch, 'ignored-launcher');
+  const command = 'game/web/tests/library.test.mjs';
+  mkdirSync(join(fixture, 'game', 'web', 'tests'), { recursive: true });
+  mkdirSync(join(fixture, 'ignored'), { recursive: true });
+  writeFileSync(join(fixture, '.gitignore'), 'ignored/\n');
+  writeFileSync(join(fixture, command), 'export const library = true;\n');
+  writeFileSync(join(fixture, 'ignored', 'README.md'), `bun ${command}\n`);
+  initRepository(fixture);
+  assert(!commandedDoors(fixture).includes(command), 'an ignored launcher does not enter discovery');
+});
+
+test("machine excludes do not hide a repository's untracked command", () => {
+  const fixture = join(scratch, 'machine-excludes');
+  const command = 'game/commands/untracked.mjs';
+  mkdirSync(join(fixture, 'game', 'commands'), { recursive: true });
+  writeFileSync(join(fixture, command), 'console.log("work");\n');
+  const excludes = join(scratch, 'machine-excludes-file');
+  writeFileSync(excludes, 'untracked.mjs\n');
+  initRepository(fixture);
+  const configured = Bun.spawnSync(['git', 'config', 'core.excludesFile', excludes], { cwd: fixture, stdout: 'pipe', stderr: 'pipe' });
+  assert.equal(configured.exitCode, 0, configured.stderr.toString());
+  assert(commandedDoors(fixture).includes(command), 'a machine-only exclude cannot remove the command');
 });
 
 test('every bare Bun starter and printed command names an entry held by the census', () => {
@@ -261,37 +272,8 @@ function copied(file, edit) {
   const to = join(scratch, `seed-${runs}-${file.replaceAll('/', '-')}`); writeFileSync(to, seeded);
   return to;
 }
-const ART = 'game/fixtures/plant-life/assets/art';
-function artDoor(pin) {
-  const out = join(scratch, `art-${runs}`); mkdirSync(out); writeFileSync(join(out, 'kept'), '');
-  refused(door(['bun', pin, out]), "the art's make");
-  assert.deepEqual(readdirSync(out), ['kept'], "the art's make changed its directory");
-}
-const artState = () => existsSync(join(ROOT, ART)) ? statSync(join(ROOT, ART)).mtimeMs : null;
 
-describe('an older Bun does no work at any door', () => {
-  test('the page build', () => {
-    const dist = join(scratch, 'dist');
-    refused(door(['bun', 'game/web/build.mjs', '--game', 'drift'], { env: { GAME_WEB_DIST: dist } }), 'the page build');
-    assert(!existsSync(dist), 'the page build made its output directory');
-  });
-  test("Plant Life's own build, from its own directory", () => {
-    const before = artState();
-    refused(door(['bun', 'build.mjs'], { cwd: join(ROOT, 'game/fixtures/plant-life') }), "Plant Life's build");
-    assert.equal(artState(), before, "Plant Life's build touched its art");
-  });
-  test("the art's make, and scripts/art through it", () => {
-    artDoor('game/fixtures/plant-life/art/pin.mjs');
-    artDoor('game/fixtures/plant-life/art/art.mjs');
-    const before = artState();
-    refused(door(['sh', 'game/fixtures/plant-life/scripts/art']), 'scripts/art');
-    assert.equal(artState(), before, 'scripts/art touched the art');
-  });
-  test('the digest, optimizer and fixture drive commands', () => {
-    for (const file of ['game/scripts/digests.mjs', 'game/scripts/optimizer.mjs', 'game/fixtures/plant-life/scripts/drive.mjs']) {
-      refused(door(['bun', file]), file);
-    }
-  });
+describe('every command refuses the older stand-in at its guard', () => {
   for (const file of commandedDoors()) test(file, () => refused(door(['bun', file]), file), 60000);
 });
 
@@ -341,76 +323,47 @@ describe('the pin is a minimum', () => {
   });
 });
 
-test('a static import that reads before the guard is refused', () => {
-  const read = join(scratch, 'late-read'), helper = join(scratch, 'late-helper.mjs'), command = join(scratch, 'late-command.mjs');
-  writeFileSync(read, 'read');
-  writeFileSync(helper, `import { readFileSync } from 'node:fs'; readFileSync(${JSON.stringify(read)});`);
-  writeFileSync(command, `import ${JSON.stringify(helper)};\nimport { assertBunVersion } from ${JSON.stringify(join(ROOT, 'game/web/bun-pin.mjs'))};\nassertBunVersion();\n`);
-  assert.throws(() => refused(door(['bun', command]), 'the late-import seed'), /did work before refusing/);
+function orderEntry(name, source) {
+  const file = join(scratch, `order-${name}.mjs`);
+  writeFileSync(file, source);
+  return file;
+}
+function heldBeforeBody(file, marker, what) {
+  rmSync(marker, { force: true });
+  refused(door(['bun', file]), what);
+  assert(!existsSync(marker), `${what} reached work after its guard`);
+}
+
+test('the first guard import stops a later writing import, and reversed imports are refused', () => {
+  const marker = join(scratch, 'import-write'), helper = orderEntry('write-helper', `await Bun.write(${JSON.stringify(marker)}, 'written');\n`);
+  const kept = orderEntry('write-kept', `import ${JSON.stringify(join(ROOT, 'game/web/bun-pin.mjs'))};\nimport ${JSON.stringify(helper)};\n`);
+  heldBeforeBody(kept, marker, 'the guarded writing import');
+
+  const seeded = orderEntry('write-seeded', `import ${JSON.stringify(helper)};\nimport ${JSON.stringify(join(ROOT, 'game/web/bun-pin.mjs'))};\n`);
+  refused(door(['bun', seeded]), 'the reversed writing import');
+  assert(existsSync(marker), 'the reversed writing import leaves its file');
+  assert(!guardFirstPath(seeded), 'the first-half check refuses the reversed writing import');
 });
 
-test('Bun file and write, fetch, worker and native loads before the guard are refused', () => {
-  const read = join(scratch, 'operation-read'), written = join(scratch, 'operation-write');
-  writeFileSync(read, 'read');
-  const operations = {
-    'Bun.file': `await Bun.file(${JSON.stringify(read)}).text();`,
-    'Bun.write': `await Bun.write(${JSON.stringify(written)}, 'write');`,
-    fetch: `await fetch('data:text/plain,read').then(response => response.text());`,
-    Worker: `const worker = new Worker('data:text/javascript,postMessage(1)'); worker.terminate();`,
-    native: `try { process.dlopen({}, ${JSON.stringify(join(scratch, 'missing.node'))}); } catch {}`,
-  };
-  for (const [name, operation] of Object.entries(operations)) {
-    const command = join(scratch, `operation-${name}.mjs`);
-    writeFileSync(command, `${operation}\nimport { assertBunVersion } from ${JSON.stringify(join(ROOT, 'game/web/bun-pin.mjs'))};\nassertBunVersion();\n`);
-    assert.throws(() => refused(door(['bun', command]), `${name} seed`), /did work before refusing/);
-  }
+test('the first guard import stops a later spawning import, and reversed imports are refused', () => {
+  const marker = join(scratch, 'import-spawn'), helper = orderEntry('spawn-helper', `Bun.spawnSync(['sh', '-c', 'printf spawned > "$ORDER_MARKER"'], { env: { ...process.env, ORDER_MARKER: ${JSON.stringify(marker)} } });\n`);
+  const kept = orderEntry('spawn-kept', `import ${JSON.stringify(join(ROOT, 'game/web/bun-pin.mjs'))};\nimport ${JSON.stringify(helper)};\n`);
+  heldBeforeBody(kept, marker, 'the guarded spawning import');
+
+  const seeded = orderEntry('spawn-seeded', `import ${JSON.stringify(helper)};\nimport ${JSON.stringify(join(ROOT, 'game/web/bun-pin.mjs'))};\n`);
+  refused(door(['bun', seeded]), 'the reversed spawning import');
+  assert(existsSync(marker), 'the reversed spawning import leaves its child file');
+  assert(!guardFirstPath(seeded), 'the first-half check refuses the reversed spawning import');
 });
 
-test('promise directory changes and a write into the tree before the guard are refused', () => {
-  const guard = JSON.stringify(join(ROOT, 'game/web/bun-pin.mjs'));
-  const command = (name, operation) => {
-    const file = join(scratch, `promise-${name}.mjs`);
-    writeFileSync(file, `import { appendFile, mkdir, rm } from 'node:fs/promises';\n${operation}\nimport { assertBunVersion } from ${guard};\nassertBunVersion();\n`);
-    return file;
-  };
-  const mkdir = command('mkdir', 'await mkdir(process.env.SEED_PATH);');
-  assert.throws(() => refused(door(['bun', mkdir], { prepare: ({ temp }) => ({ SEED_PATH: join(temp, 'made') }) }), 'promise mkdir seed'), /did work before refusing/);
+test('the guard evaluates before an entry body that calls it explicitly later', () => {
+  const marker = join(scratch, 'body-write'), guard = JSON.stringify(join(ROOT, 'game/web/bun-pin.mjs'));
+  const kept = orderEntry('body-kept', `import { assertBunVersion } from ${guard};\nawait Bun.write(${JSON.stringify(marker)}, 'written');\nassertBunVersion();\n`);
+  heldBeforeBody(kept, marker, 'the guarded entry body');
 
-  const remove = command('rm', 'await rm(process.env.SEED_PATH);');
-  assert.throws(() => refused(door(['bun', remove], { prepare: ({ home }) => { const made = join(home, 'made'); writeFileSync(made, 'made'); return { SEED_PATH: made }; } }), 'promise rm seed'), /did work before refusing/);
-
-  const treePath = join(ROOT, '.bun-pin-write-seed');
-  rmSync(treePath, { force: true });
-  try {
-    const tree = command('tree', "await appendFile(process.env.SEED_PATH, 'made');");
-    assert.throws(() => refused(door(['bun', tree], { env: { SEED_PATH: treePath } }), 'tree write seed'), /did work before refusing/);
-  } finally {
-    rmSync(treePath, { force: true });
-  }
-});
-
-// Seeds: each performs a door's old behaviour, a guard after the work or none, and is refused by the door's check.
-const unguarded = text => text
-  .replace(/^const \{ assertBunVersion \} = await import\('\.\.\/\.\.\/\.\.\/web\/bun-pin\.mjs'\);\nassertBunVersion\(\);\n/m, '')
-  .replace(/^const \{ assertBunVersion \} = await import\('\.\.\/\.\.\/\.\.\/web\/bun-pin\.mjs'\)\.catch\(\(\) =>\n  import\(`\$\{process\.cwd\(\)\}\/\.\.\/\.\.\/web\/bun-pin\.mjs`\),\n\);\nassertBunVersion\(\);\n/m, '')
-  .replace(/^ *assertBunVersion\(\);\n/m, '');
-describe('a guard that runs after the work is refused', () => {
-  test("Plant Life's build checking the pin after an unguarded make has written its art", () => {
-    const out = join(scratch, 'seeded-plant-life'); mkdirSync(out);
-    const pin = copied('game/fixtures/plant-life/art/pin.mjs', unguarded);
-    const build = copied('game/fixtures/plant-life/build.mjs', text => text.replace(/^assertBunVersion\(\);\n(make\(.*\);)$/m, '$1\nassertBunVersion();')
-      .replace(/from '[^']*\/art\/pin\.mjs'/, `from '${pin}'`).replace("join(import.meta.dir, 'assets/art')", JSON.stringify(out)));
-    assert.throws(() => refused(door(['bun', build]), 'the seeded build'), /did work before refusing/);
-  });
-  test("the art's make checking the pin after it clears its directory", () => {
-    const pin = copied('game/fixtures/plant-life/art/pin.mjs', text => text.replace(/(export function make\(dir\) \{\n)( *assertBunVersion\(\);\n)( *rmSync.*\n)/, '$1$3$2'));
-    assert.throws(() => artDoor(pin), /did work before refusing/);
-  });
-  test('the art generator without its guard', () => {
-    const art = copied('game/fixtures/plant-life/art/art.mjs', text => unguarded(text)
-      .replace('../../../../tools/browser/png.mjs', join(ROOT, 'tools/browser/png.mjs')));
-    writeFileSync(join(scratch, 'crops.json'), readFileSync(join(ROOT, 'game/fixtures/plant-life/art/crops.json')));
-    writeFileSync(join(scratch, 'kit.mjs'), readFileSync(join(ROOT, 'game/fixtures/plant-life/art/kit.mjs')));
-    assert.throws(() => artDoor(art), /did work before refusing/);
-  }, 60000);
+  const passive = orderEntry('passive-guard', `export function assertBunVersion() { throw Error('Bun 0.1.0 is older than the pinned Bun ${PIN}'); }\n`);
+  const seeded = orderEntry('body-seeded', `import { assertBunVersion } from ${JSON.stringify(passive)};\nawait Bun.write(${JSON.stringify(marker)}, 'written');\nassertBunVersion();\n`);
+  refused(door(['bun', seeded]), 'the passive explicit guard');
+  assert(existsSync(marker), 'the passive explicit guard leaves its file');
+  assert(!guardFirstPath(seeded), 'the first-half check refuses the passive guard');
 });

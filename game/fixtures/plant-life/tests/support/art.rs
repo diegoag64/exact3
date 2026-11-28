@@ -10,6 +10,8 @@ use exact_game_plant_life::{art, host, Args, Drawn, IDENTITY, SEED};
 use exact_game_session::{Arrives, Origin, Seed, Session};
 use exact_gpu_device::{Command, Frame};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 /// A catalogue and every record it names, by digest.
 pub struct Baked {
@@ -17,6 +19,67 @@ pub struct Baked {
     pub catalogue: Vec<u8>,
     pub records: Vec<(u64, Vec<u8>)>,
 }
+
+/// One cached bake boundary and the number of times it invoked the generator.
+pub struct Bake {
+    value: OnceLock<Baked>,
+    generations: AtomicUsize,
+    name: &'static str,
+    seed: Option<(&'static str, &'static str)>,
+    every_call: bool,
+}
+
+impl Bake {
+    /// A boundary that generates once on its first call.
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            value: OnceLock::new(),
+            generations: AtomicUsize::new(0),
+            name,
+            seed: None,
+            every_call: false,
+        }
+    }
+
+    /// A boundary whose one generation uses a changed generator source.
+    pub fn seeded(name: &'static str, seed: (&'static str, &'static str)) -> Self {
+        Self {
+            seed: Some(seed),
+            ..Self::new(name)
+        }
+    }
+
+    /// A seeded boundary that wrongly invokes the generator on every call.
+    pub fn generates_every_call(name: &'static str) -> Self {
+        Self {
+            every_call: true,
+            ..Self::new(name)
+        }
+    }
+
+    /// Generates if needed and lends the boundary's immutable bake.
+    pub fn get(&self) -> &Baked {
+        if self.every_call {
+            let _ = self.value.set(self.generate());
+            self.value.get().expect("the generated bake is kept")
+        } else {
+            self.value.get_or_init(|| self.generate())
+        }
+    }
+
+    /// The number of generator invocations made by this boundary.
+    pub fn generations(&self) -> usize {
+        self.generations.load(Ordering::Relaxed)
+    }
+
+    fn generate(&self) -> Baked {
+        self.generations.fetch_add(1, Ordering::Relaxed);
+        let name = format!("plant-life-art-{}-{}", std::process::id(), self.name);
+        bake_in(self.seed, std::env::temp_dir().join(name))
+    }
+}
+
+static BAKED: Bake = Bake::new("shared");
 
 fn walk(root: &Path, dir: &Path, files: &mut Vec<(String, Vec<u8>)>) {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -35,20 +98,23 @@ fn walk(root: &Path, dir: &Path, files: &mut Vec<(String, Vec<u8>)>) {
     }
 }
 
-/// Runs the generator and bakes what it wrote, every model of `art::paths` declared.
-pub fn baked() -> Baked {
-    baked_from(None)
+/// Runs the generator once for this test binary and lends its baked art.
+pub fn baked() -> &'static Baked {
+    BAKED.get()
 }
 
 /// [`baked`] from the generator with its source changed by `seed`, a text
 /// replacement, as `art/art.test.mjs` seeds it.
 pub fn baked_from(seed: Option<(&str, &str)>) -> Baked {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-    // A directory of this test's own: tests of one binary run at once.
+    // A seeded generator has a directory of its own: tests of one binary run at once.
     let thread = format!("{:?}", std::thread::current().id());
     let thread: String = thread.chars().filter(char::is_ascii_digit).collect();
-    let name = format!("plant-life-art-{}-{thread}", std::process::id());
-    let dir = std::env::temp_dir().join(name);
+    let name = format!("plant-life-art-seeded-{}-{thread}", std::process::id());
+    bake_in(seed, std::env::temp_dir().join(name))
+}
+
+fn bake_in(seed: Option<(&str, &str)>, dir: PathBuf) -> Baked {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut script = fixture.join("art/art.mjs");
     if let Some((from, to)) = seed {
         let source = dir.join("source");
@@ -59,7 +125,13 @@ pub fn baked_from(seed: Option<(&str, &str)>) -> Baked {
         let text = std::fs::read_to_string(&script).expect("the generator's source");
         assert!(text.contains(from), "the seed's text is in the generator");
         let png = fixture.join("../../../tools/browser/png.mjs");
-        let text = text.replace("../../../../tools/browser/png.mjs", &png.to_string_lossy());
+        let guard = fixture.join("../../web/bun-pin.mjs");
+        let text = text
+            .replace("../../../../tools/browser/png.mjs", &png.to_string_lossy())
+            .replace(
+                "from '../../../web/bun-pin.mjs'",
+                &format!("from '{}'", guard.to_string_lossy()),
+            );
         script = source.join("art.mjs");
         std::fs::write(&script, text.replace(from, to)).expect("the seeded source");
     }

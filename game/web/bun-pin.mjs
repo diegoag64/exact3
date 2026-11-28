@@ -1,7 +1,6 @@
-// The Bun the tree pins (`packageManager` in the root package.json) is the oldest that may
-// work here: older versions produce other bytes. Each Bun entry calls this before work;
-// it imports nothing else first. A bare launcher may choose any Bun, so every file it
-// starts is in the census and refuses an older one.
+// The Bun pinned by the root package.json is the oldest that may work here: older versions
+// produce other bytes. Each Bun entry imports this module first, so its evaluation refuses
+// an older runtime before another imported module or the entry body runs.
 import { existsSync, readFileSync } from 'node:fs';
 const PACKAGE = new URL('../../package.json', import.meta.url);
 export function assertBunVersion(running = process.versions.bun, packageManager = JSON.parse(readFileSync(PACKAGE, 'utf8')).packageManager, options = {}) {
@@ -13,3 +12,4 @@ export function assertBunVersion(running = process.versions.bun, packageManager 
   const command = `"$HOME/${executable}"${argv.length ? ` ${argv.map(quote).join(' ')}` : ''}`;
   throw Error(`Bun ${running} is older than the pinned Bun ${pinned}; fix: run ${command}`);
 }
+assertBunVersion();

@@ -22,7 +22,8 @@ function generate(seed, png = PNG) {
   try {
     for (const file of ['art.mjs', 'kit.mjs', 'crops.json']) cpSync(join(HERE, file), join(dir, file));
     let source = readFileSync(join(dir, 'art.mjs'), 'utf8')
-      .replace('../../../../tools/browser/png.mjs', png);
+      .replace('../../../../tools/browser/png.mjs', png)
+      .replace("from '../../../web/bun-pin.mjs'", `from '${resolve(HERE, '../../../web/bun-pin.mjs')}'`);
     if (seed) {
       expect(source.includes(seed[0])).toBe(true);
       source = source.replace(seed[0], seed[1]);

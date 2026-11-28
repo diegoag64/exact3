@@ -9,6 +9,7 @@
 // placeholder, as a development window does, and draws it, read from the canvas's
 // pixels, once a save made with the whole bake is loaded.
 // `bun game/fixtures/easel/web/check.mjs [--toolchain nightly|stable|development]`.
+import { assertBunVersion } from '../../../web/bun-pin.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -19,7 +20,6 @@ import { call } from '../../../web/tests/browser.mjs';
 import { Steps, limits } from '../../../web/tests/steps.mjs';
 import { Owner } from '../../../scripts/check-owner.mjs';
 import { ownedDirectory, ownedProcess, ownedServer, reportCleanup } from '../../../scripts/check-resources.mjs';
-import { assertBunVersion } from '../../../web/bun-pin.mjs';
 
 assertBunVersion();
 const { chromium: choose } = await import('../../../../tools/browser/launch.mjs');
