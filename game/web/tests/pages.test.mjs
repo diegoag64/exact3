@@ -233,7 +233,7 @@ test('a check page is its description\'s page, with a store only where the descr
     const kept = await selectGame(['--game', name, '--check', '--store']);
     const accepts = candidate => {
       assert.equal(candidate.entry, ordinary.check.store);
-      assert.equal(candidate.dist, join(ordinary.dist, 'kept'));
+      assert.equal(candidate.dist, `${ordinary.dist}-kept`);
       assert.equal(candidate.ceiling, ordinary.ceiling + 2 * 1024);
       assert.deepEqual(candidate.record, { nightly: `${name}-kept-nightly`, stable: `${name}-kept-stable` });
       assert.deepEqual(candidate.store, { save: 'whole-save', settings: 'player-settings', persist: true });

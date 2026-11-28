@@ -1,14 +1,14 @@
 import { assertBunVersion } from './bun-pin.mjs';
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
-import { basename, resolve } from 'node:path';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { basename, extname, join, resolve } from 'node:path';
 import { lifecycle } from './tests/lifecycle.mjs';
 import { fix2Checks } from './tests/fix2.mjs';
 import { roundChecks } from './tests/round.mjs';
 import { acceptance, builtAborts, durableStore, seeds, tableFaults } from './tests/browser.mjs';
 import { assertDeliveryReportComplete, assertMessagesRun, ownedCases } from './tests/messages.mjs';
 import { Steps, limits, deadlineSeeds } from './tests/steps.mjs';
-import { serve } from './build.mjs';
+import { serve, servedFile } from './build.mjs';
 import { heardChecks } from './tests/heard.mjs';
 import { startChecks, startServed } from './tests/start.mjs';
 import { Owner } from '../scripts/check-owner.mjs';
@@ -20,19 +20,38 @@ const { chromium: choose } = await import('../../tools/browser/launch.mjs');
 const seed = process.argv.includes('--seed') ? process.argv[process.argv.indexOf('--seed') + 1] : '';
 assert(!seed || [...seeds, ...deadlineSeeds].includes(seed), 'unknown seeded failure');
 const owner = new Owner(), steps = new Steps(seed, owner), started = performance.now();
-let server, directory, report;
-const run = (args, dist = directory) => steps.step(args.join(' '), 'command to exit successfully', limits.build,
+let server, directory, delivery, checks, report;
+const run = (args, dist = delivery) => steps.step(args.join(' '), 'command to exit successfully', limits.build,
   () => runCommand(owner, args, { GAME_WEB_DIST: dist }));
 const outcome = await owner.run(async () => {
   directory = await ownedDirectory(owner, resolve('game/web/dist/run-')).ready;
+  delivery = join(directory, 'delivery');
+  checks = join(directory, 'checks');
+  await mkdir(checks, { recursive: true });
   const selected = choose({ needs: ['gpu'] });
   assert(!selected.unavailable, selected.unavailable);
-  const served = [], faults = tableFaults(directory), policed = startServed(directory);
-  server = await ownedServer(owner, () => serve(0, directory, async path => { served.push(path); return await faults(path) ?? await policed(path); })).ready;
+  const requested = [], faults = tableFaults(delivery), policed = startServed(checks, delivery);
+  const from = async (root, path, prefix = '') => {
+    if (prefix && path !== prefix && !path.startsWith(prefix + '/')) return;
+    const file = servedFile(root, prefix ? path.slice(prefix.length) || '/' : path);
+    if (!file) return;
+    const body = Bun.file(file);
+    if (!await body.exists()) return;
+    return new Response(body, { headers: { 'Content-Type': ({ '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html' })[extname(file)] ?? 'application/octet-stream' } });
+  };
+  server = await ownedServer(owner, () => serve(0, delivery, async path => {
+    requested.push(path);
+    return await faults(path) ?? await policed(path)
+      ?? await from(join(directory, 'kept'), path, '/kept')
+      ?? await from(join(directory, 'sounding'), path, '/sounding')
+      ?? await from(join(directory, 'bridge'), path, '/bridge')
+      ?? await from(join(directory, 'looks'), path, '/looks')
+      ?? await from(checks, path);
+  })).ready;
   const origin = `http://127.0.0.1:${server.port}`;
   console.error(JSON.stringify({ step: 'server', port: server.port, directory: basename(directory) }));
   if (deadlineSeeds.includes(seed)) {
-    await writeFile(`${directory}/index.html`, '<!doctype html><title>deadline seed</title>');
+    await writeFile(`${checks}/index.html`, '<!doctype html><title>deadline seed</title>');
     const browser = await steps.launch(selected.executable, 'seed');
     const page = await browser.newPage();
     await page.goto(origin);
@@ -46,7 +65,7 @@ const outcome = await owner.run(async () => {
   await run([process.execPath, 'game/post/tests/lit.mjs']);
   await run([process.execPath, 'game/3d/tests/page.mjs']);
   const checkStore = async (label, flags, result) => {
-    await run([process.execPath, 'game/web/build.mjs', '--game', 'drift', ...flags, '--store'], `${directory}/kept`);
+    await run([process.execPath, 'game/web/build.mjs', '--game', 'drift', ...flags, '--store'], join(directory, 'kept'));
     const storeBrowser = await steps.launch(selected.executable, `${label}.durable-store`);
     await steps.group(`${label}.durable-store`, () => durableStore(storeBrowser, `${origin}/kept`));
     result.checks.push('durable-store');
@@ -54,7 +73,7 @@ const outcome = await owner.run(async () => {
   };
   await run([process.execPath, 'game/web/build.mjs', '--game', 'drift', '--development', '--check']);
   let browser = await steps.launch(selected.executable, 'development');
-  const development = await steps.group('development.acceptance', () => acceptance(browser, origin, '', 'development', directory, served));
+  const development = await steps.group('development.acceptance', () => acceptance(browser, origin, '', 'development', delivery, requested, checks));
   assert.equal(development.failures.length, 0, JSON.stringify(development.failures));
   await steps.close('development');
   await checkStore('development', ['--development', '--check'], development);
@@ -62,12 +81,12 @@ const outcome = await owner.run(async () => {
   const runDelivery = async (label, flags) => {
     const begin = performance.now();
     await run([process.execPath, 'game/web/build.mjs', '--game', 'drift', ...flags]);
-    assert.equal(JSON.parse(await readFile(`${directory}/bytes.json`, 'utf8')).seed, seed || null, 'a seeded build says so');
+    assert.equal(JSON.parse(await readFile(`${delivery}/bytes.json`, 'utf8')).seed, seed || null, 'a seeded build says so');
     // Whether a panic aborts at once is the built delivery's, whichever toolchain selected it.
-    const aborts = await builtAborts(directory);
+    const aborts = await builtAborts(delivery);
     // A page's start under other HTML: where its early worker comes from, a policy, and a start that fails (tests/start.mjs).
     browser = await steps.launch(selected.executable, `${label}.start`);
-    const start = await steps.group(`${label}.start`, () => startChecks(browser, origin, directory, seed));
+    const start = await steps.group(`${label}.start`, () => startChecks(browser, origin, checks, seed));
     console.log(JSON.stringify({ delivery: label, start }));
     assert(start.every(r => r.status === 'PASS'), JSON.stringify(start.filter(r => r.status !== 'PASS')));
     await steps.close(`${label}.start`);
@@ -84,34 +103,34 @@ const outcome = await owner.run(async () => {
     const visibility = await steps.group(`${label}.lifecycle`, () => lifecycle(selected.executable, origin, steps));
     console.log(JSON.stringify({ delivery: label, visibility }));
     browser = await steps.launch(selected.executable, label);
-    const result = await steps.group(`${label}.acceptance`, () => acceptance(browser, origin, seed, 'release', directory, served));
+    const result = await steps.group(`${label}.acceptance`, () => acceptance(browser, origin, seed, 'release', delivery, requested, checks));
     assert.equal(result.failures.length, 0, JSON.stringify(result.failures));
     assert.deepEqual(result.refusals, development.refusals, `development and ${label} delivery refusals show the same sentence`);
     assert.deepEqual(result.messages, development.messages, `development and ${label} delivery message replies match`);
-    const bytes = JSON.parse(await readFile(`${directory}/bytes.json`, 'utf8')), version = browser.version();
+    const bytes = JSON.parse(await readFile(`${delivery}/bytes.json`, 'utf8')), version = browser.version();
     await steps.close(label);
     await checkStore(label, flags, result);
     // The sounding page, on the same toolchain: what a game with sound is heard to do.
-    await run([process.execPath, 'game/web/build.mjs', '--game', 'sounding', ...flags], `${directory}/sounding`);
+    await run([process.execPath, 'game/web/build.mjs', '--game', 'sounding', ...flags], join(directory, 'sounding'));
     browser = await steps.launch(selected.executable, `${label}.sound`);
-    const sound = await steps.group(`${label}.sound`, () => heardChecks(browser, origin, served));
+    const sound = await steps.group(`${label}.sound`, () => heardChecks(browser, origin, requested));
     console.log(JSON.stringify({ delivery: label, sound: sound.results }));
     assert(sound.results.every(r => r.status === 'PASS'), JSON.stringify(sound.results.filter(r => r.status !== 'PASS')));
     await steps.close(`${label}.sound`);
-    await run([process.execPath, 'game/web/build.mjs', '--game', 'host-count', ...flags], `${directory}/bridge`);
+    await run([process.execPath, 'game/web/build.mjs', '--game', 'host-count', ...flags], join(directory, 'bridge'));
     browser = await steps.launch(selected.executable, `${label}.bridge`);
     const bridgePage = await browser.newPage();
     const messages = JSON.parse(await readFile('game/web/messages.json', 'utf8'));
     const bridge = await steps.group(`${label}.bridge`, () => ownedCases({ page: bridgePage, origin }, messages, 'bridge'));
     await bridgePage.close(); await steps.close(`${label}.bridge`);
     console.log(JSON.stringify({ delivery: label, bridge }));
-    await run([process.execPath, 'game/web/build.mjs', '--game', 'look-rows', '--development', '--check', ...flags], `${directory}/looks`);
+    await run([process.execPath, 'game/web/build.mjs', '--game', 'look-rows', '--development', '--check', ...flags], join(directory, 'looks'));
     const looksBrowser = await steps.launch(selected.executable, `${label}.looks`);
     const looksPage = await looksBrowser.newPage();
     const looks = await steps.group(`${label}.looks`, () => ownedCases({ page: looksPage, origin: `${origin}/looks` }, messages, 'looks'));
     await looksPage.close(); await steps.close(`${label}.looks`);
     assertMessagesRun(messages, { '': Object.keys(result.messages), sound: Object.keys(sound.record.messages ?? {}), bridge: Object.keys(bridge), looks: Object.keys(looks) });
-    const heard = JSON.parse(await readFile(`${directory}/sounding/bytes.json`, 'utf8'));
+    const heard = JSON.parse(await readFile(join(directory, 'sounding', 'bytes.json'), 'utf8'));
     const soundBytes = { files: heard.files, total: heard.total, adds: { raw: heard.total.raw - bytes.total.raw, gzip: heard.total.gzip - bytes.total.gzip, brotli: heard.total.brotli - bytes.total.brotli }, mixer: heard.mixer };
     return { result, start, fixes, round, visibility, bytes, version, sound: { ...sound.record, bytes: soundBytes }, elapsedMs: Math.round(performance.now() - begin) };
   };

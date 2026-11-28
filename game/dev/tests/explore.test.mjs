@@ -43,7 +43,7 @@ class Files {
   }
 }
 function state(session) {
-  return Object.fromEntries(['disk', 'text', 'base', 'view', 'conflicts', 'touched', 'revision', 'last', 'broken', 'description', 'descriptionBytes'].map(k => [k, session[k] instanceof Map ? new Map(session[k]) : session[k]]));
+  return Object.fromEntries(['disk', 'text', 'base', 'view', 'conflicts', 'touched', 'pathTouched', 'revision', 'last', 'broken', 'description', 'descriptionBytes'].map(k => [k, session[k] instanceof Map ? new Map(session[k]) : session[k]]));
 }
 const sorted = rows => rows.toSorted((a, b) => a.path.localeCompare(b.path));
 function compare(session, model, io, order) {
@@ -51,7 +51,7 @@ function compare(session, model, io, order) {
   try {
     expect(Object.fromEntries(session.text)).toEqual(model.text);
     expect(sorted(leaves(session.changes.map(({ path, was, value }) => ({ path, was, is: value }))))).toEqual(sorted(model.changed()));
-    expect(sorted([...session.conflicts.values()])).toEqual(sorted(model.conflicts));
+    expect(sorted([...session.conflicts.values()].map(({ identity, ...c }) => c))).toEqual(sorted(model.conflicts));
     for (const [name, text] of Object.entries(model.disk)) expect(io.bytes.get(name)).toEqual(model.rawDisk?.[name] ?? Buffer.from(text));
   } catch (e) { throw new Error(`${order.join(', ')}: ${e.message}`); }
 }

@@ -54,7 +54,7 @@ const frameTarget = resolve('game/fixtures/plant-life/target/frame');
 const frameBinary = await cargoArtifact(['build', '-q', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--example', 'frame'], { name: 'frame', kind: 'example', executable: true }, { env: { CARGO_TARGET_DIR: frameTarget } });
 /** The SHA-256 of the first, opening, night, storm, grown, twilight, rain, snow and overview frames native sessions draw from the assets served in `directory`, attached at a view's CSS size and ratio and then resized to where the page settled. */
 function native(directory, attached, settled) {
-  const out = ['first', 'opening', 'night', 'storm', 'grown', 'twilight', 'rain', 'snow', 'overview'].map(name => join(directory, `native-${name}.frame`));
+  const out = ['first', 'opening', 'night', 'storm', 'grown', 'twilight', 'rain', 'snow', 'overview'].map(name => join(frameTarget, `native-${name}.frame`));
   execFileSync(frameBinary, [join(directory, 'assets'), ...[...attached, ...settled].map(String), ...out], { stdio: 'inherit' });
   if (SEED === 'native-grown-opening') writeFileSync(out[4], readFileSync(out[1]));
   return out.map(file => createHash('sha256').update(readFileSync(file)).digest('hex'));

@@ -66,7 +66,7 @@ function recipeValue([scalar, ...constructors]) {
   }
   return v;
 }
-const singleRow = value => `table of Row\n  clear { guard: 7, // inside the row\n    ${value === null ? '' : `p: ${value}, `}// same line\n  }\n`;
+const singleRow = value => `${process.env.TUNE_LOOK_BLOCKS ? 'looks' : 'table'} of Row\n  clear { guard: 7, // inside the row\n    ${value === null ? '' : `p: ${value}, `}// same line\n  }\n`;
 const row = value => singleRow(value) + singleRow(value).split('\n').slice(1).join('\n').replace('clear {', 'other {');
 const commented = text => text.replaceAll('// inside the row', '// inside changed').replaceAll('// same line', '// same line changed');
 
@@ -125,7 +125,8 @@ async function property(c, mode, edit, mutate = x => x, phases = ['edit', 'save'
     expect(session.text).toEqual(held.text);
     expect(session.base).toEqual(held.base);
     expect(session.view).toEqual(held.view);
-    expect(refreshed.changed.map(c => c.path)).toEqual([path]);
+    expect(refreshed.changed.map(c => c.path)).toEqual([null]);
+    expect(refreshed.broken.unplaced.map(c => c.path)).toEqual([path]);
     expect((await session.save()).ok).toBe(false);
     saveLaw(row(null), await readFile(join(dir, 'row.scene'), 'utf8'), []);
   }
@@ -310,7 +311,7 @@ async function descriptionWalks(Kind = Session) {
     const answer = await session.save();
     expect(answer.ok).toBe(false);
     saveLaw(disk, await readFile(join(dir, 'row.scene'), 'utf8'), [], { Row: parseValue('{p: 1}') });
-    expect((await session.changed()).changed.map(c => c.path)).toEqual(['Row/clear/p', ...(other ? ['Row/other/guard'] : [])]);
+    expect((await session.changed()).changed.map(c => c.path)).toEqual([null, ...(other ? ['Row/other/guard'] : [])]);
     const reverted = await session.revert(all ? undefined : 'Row/clear/p');
     expect(reverted.ok).toBe(true);
     const adopted = await session.describe();

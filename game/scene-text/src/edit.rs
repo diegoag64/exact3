@@ -8,6 +8,7 @@
 use crate::lex::lex;
 use crate::parse::{alone, parse, Kind, Name, Value, V};
 use crate::{scene, Desc, Diagnostic, Seed, Seeds};
+use exact_game_core::authoring::Role;
 use std::fmt;
 
 /// Files as a check takes them: each a name and its text.
@@ -186,13 +187,38 @@ pub(crate) fn splice(
 }
 
 /// Each block of rows a file writes: its row type and its rows.
-fn blocks(text: &str, seeds: Seeds) -> impl Iterator<Item = (Name, Vec<(Name, Value)>)> {
+fn blocks(text: &str, seeds: Seeds) -> impl Iterator<Item = (Role, Name, Vec<(Name, Value)>)> {
     let mut faults = Vec::new();
     let parts = parse(lex(text, &mut faults, seeds), &mut faults, seeds).0;
     parts.into_iter().filter_map(|p| match p.kind {
-        Kind::Table(ty) => Some((ty, p.rows)),
+        Kind::Table(ty) => Some((Role::Row, ty, p.rows)),
+        Kind::Looks(ty) => Some((Role::Look, ty, p.rows)),
         _ => None,
     })
+}
+
+/// A tuning path's first step must name only one block role, even in different files.
+pub(crate) fn ambiguous_blocks(desc: &Desc, files: &Files) -> Option<String> {
+    let mut seen = Vec::new();
+    let near = crate::near::Near::new(0, Seeds::default());
+    for (_, text) in files {
+        for (role, ty, _) in blocks(text, Seeds::default()) {
+            let Ok((_, qualified)) = desc.tool(role, &ty.text, &near) else {
+                continue;
+            };
+            if let Some((_, _, prior)) = seen
+                .iter()
+                .find(|(name, kind, _)| name == &ty.text && *kind != role)
+            {
+                return Some(format!(
+                    "`{}` names both a table and a look block: write `{prior}` and `{qualified}` as their block types so each tuning path names one value",
+                    ty.text
+                ));
+            }
+            seen.push((ty.text, role, qualified));
+        }
+    }
+    None
 }
 
 /// The file whose block of the path's row type writes the path's value, and
@@ -204,7 +230,7 @@ fn find(files: &Files, path: &str, seeds: Seeds) -> Result<(usize, Place), Unwri
         return Err(Unwritable::Path);
     }
     for (i, (_, text)) in files.iter().enumerate() {
-        if let Some((_, rows)) = blocks(text, seeds).find(|(ty, _)| ty.text == steps[0]) {
+        if let Some((_, _, rows)) = blocks(text, seeds).find(|(_, ty, _)| ty.text == steps[0]) {
             let row = rows
                 .iter()
                 .find(|(k, _)| k.text == steps[1])
@@ -216,14 +242,14 @@ fn find(files: &Files, path: &str, seeds: Seeds) -> Result<(usize, Place), Unwri
 }
 
 /// Parsed rows for projections that must use the checker's values.
-pub(crate) fn trees(files: &Files) -> Vec<(usize, String, String, Value)> {
+pub(crate) fn trees(files: &Files) -> Vec<(usize, Role, String, String, Value)> {
     files
         .iter()
         .enumerate()
         .flat_map(|(i, (_, text))| {
-            blocks(text, Seeds::default()).flat_map(move |(ty, rows)| {
+            blocks(text, Seeds::default()).flat_map(move |(role, ty, rows)| {
                 rows.into_iter()
-                    .map(move |(key, value)| (i, ty.text.clone(), key.text, value))
+                    .map(move |(key, value)| (i, role, ty.text.clone(), key.text, value))
             })
         })
         .collect()

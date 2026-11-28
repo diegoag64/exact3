@@ -138,10 +138,10 @@ test('removing the generated restore guard is refused by the await enumeration',
 test('emitted workers stop at every startup await and registered callback', async () => {
   const pages = [
     ['game/web/dist', false, {}],
-    ['game/web/dist/sounding', false, { SOUND: true }],
+    ['game/web/sounding/dist', false, { SOUND: true }],
     ['game/fixtures/easel/web/dist', false, { ASSETS: true }],
-    ['game/web/dist/kept', true, {}],
-    ['game/web/dist/sounding/kept', true, { SOUND: true }],
+    ['game/web/dist-kept', true, {}],
+    ['game/web/sounding/dist-kept', true, { SOUND: true }],
     ['game/fixtures/bridge/web/dist', false, { BRIDGE: true, EMBED: true }],
     ['game/fixtures/plant-life/web/dist', true, { BRIDGE: true, SOUND: true, ASSETS: true }],
   ];

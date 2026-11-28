@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { checkerBinary, resident, requestBytes } from '../checker.mjs';
 import { Session } from '../session.mjs';
 import { LIGHT, OTHER } from './model.mjs';
+import { seeded, tidySeeds } from './seeded.mjs';
 let root, checker, binary;
 beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'tune-details-'));
@@ -13,7 +14,7 @@ beforeAll(async () => {
   binary = await checkerBinary();
   checker = resident(binary);
 }, 600_000); // Building fixtures may wait for another Cargo command.
-afterAll(async () => { await checker?.close(); await rm(root, { recursive: true, force: true }); });
+afterAll(async () => { await checker?.close(); await tidySeeds(); await rm(root, { recursive: true, force: true }); });
 const ask = (op, more = {}) => checker.ask({ op, description: join(root, 'light'), files: [['light.scene', LIGHT], ['other.scene', OTHER]], ...more });
 async function open(rows = 1, agent = checker) {
   const dir = await mkdtemp(join(root, 'files-'));
@@ -31,6 +32,37 @@ async function pathLaw(session) {
   expect(injected.refused).toBe('path');
 }
 test('paths have one spelling and refuse field injection', async () => pathLaw(await open()));
+async function prefixPaths(Kind = Session) {
+  const session = await open();
+  Object.setPrototypeOf(session, Kind.prototype);
+  for (const path of ['Light/clear/', 'Light/', '/']) {
+    const expected = await session.ask('rewrite', session.text, { path, value: null });
+    expect(expected.ok).toBe(false);
+    expect((await session.set(path, '4', 0)).refused).toBe(expected.refused);
+    expect((await session.revert(path, 0)).refused).toBe(expected.refused);
+  }
+}
+test('revision index prefixes do not become request paths', () => prefixPaths());
+test('seed: accepting a prefix index key as a former request path is refused', async () => {
+  const bad = await seeded('session.mjs', "!path.endsWith('/') && ", '');
+  await expect(prefixPaths(bad.Session)).rejects.toThrow('toBe');
+});
+
+test('a stale indexed request answers with its canonical path and current value', async () => {
+  const session = await open(), seen = session.revision;
+  await session.set('Light/clear/colour', '[2, 1, 1]', seen);
+  const answer = await session.set('Light/clear/colour/00', '3', seen);
+  expect([answer.refused, answer.path, answer.value]).toEqual(['stale', 'Light/clear/colour/0', '2']);
+});
+test('a removed sequence element retains its last change until it returns', async () => {
+  const session = await open(), seen = session.revision, path = 'Light/clear/steps/1';
+  expect((await session.set('Light/clear/steps', '[1]', seen)).ok).toBe(true);
+  expect((await session.set(path, '3', seen)).refused).toBe('stale');
+  expect((await session.revert(path, seen)).refused).toBe('stale');
+  const vacant = session.revision;
+  expect((await session.set('Light/clear/steps', '[1, 2]', vacant)).ok).toBe(true);
+  expect((await session.set(path, '3', vacant)).refused).toBe('stale');
+});
 
 async function noOpLaw(session) {
   const seen = session.revision;
@@ -114,6 +146,37 @@ async function workLaw(repeated = false) {
 test('a set has bounded work at 40 and 320 rows regardless of history', () => workLaw(), 60_000);
 test('the same work law refuses a checker that repeats an edit', async () => {
   await expect(workLaw(true)).rejects.toThrow();
+}, 60_000);
+
+async function historyWork(Kind = Session) {
+  const readings = [];
+  for (const vacated of [10, 1000]) {
+    const session = await open(vacated + 1);
+    Object.setPrototypeOf(session, Kind.prototype);
+    await writeFile(join(session.dir, 'light.scene'), LIGHT);
+    await session.changed();
+    let visits = 0;
+    class Counted extends Map {
+      get(key) { visits += 1; return super.get(key); }
+      *[Symbol.iterator]() { for (const entry of super.entries()) { visits += 1; yield entry; } }
+    }
+    session.touched = new Counted(session.touched);
+    session.pathTouched = new Counted(session.pathTouched);
+    const path = 'Light/clear/sun', bound = 2 * (path.split('/').length + 1);
+    for (const op of ['set', 'revert']) {
+      visits = 0;
+      const answer = op === 'set' ? await session.set(path, '4', session.revision) : await session.revert(path, session.revision);
+      expect(answer.ok).toBe(true);
+      readings.push({ vacated, op, visits, bound });
+    }
+  }
+  console.log(`revision history work: ${JSON.stringify(readings)}`);
+  for (const { visits, bound } of readings) expect(visits).toBeLessThanOrEqual(bound);
+}
+test('revision lookup visits only its prefixes at 10 and 1000 vacated spellings', () => historyWork(), 60_000);
+test('seed: scanning lifetime spelling history exceeds the same work bound', async () => {
+  const bad = await seeded('session.mjs', 'const value = this.view.get(path), key =', '[...this.pathTouched];\n    const value = this.view.get(path), key =');
+  await expect(historyWork(bad.Session)).rejects.toThrow('toBeLessThanOrEqual');
 }, 60_000);
 
 test('the JSON writer round trips every control and escape through the platform parser', async () => {

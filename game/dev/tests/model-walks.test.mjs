@@ -8,7 +8,8 @@ import { Session } from '../session.mjs';
 import { effectiveRows, parseValue, scene, saveLaw, lawCounts } from './save-law.mjs';
 import { Conservation } from './conservation.mjs';
 
-const initial = 'table of Row\n  clear {guard: 7, p: {a: 1, b: 2}, extra: 5} // clear\n  other {guard: 8, p: {a: 1, b: 4}} // other\n';
+const block = process.env.TUNE_LOOK_BLOCKS ? 'looks' : 'table';
+const initial = block + ' of Row\n  clear {guard: 7, p: {a: 1, b: 2}, extra: 5} // clear\n  other {guard: 8, p: {a: 1, b: 4}} // other\n';
 const defaults = { Row: parseValue('{p: {a: 1, b: 1}, extra: 5}') };
 const read = text => {
   const out = {};
@@ -22,7 +23,7 @@ const read = text => {
 const readFiles = files => Object.assign({}, ...Object.values(files).map(read));
 const unique = files => {
   const rows = Object.values(files).flatMap(text => Object.keys(scene(text)));
-  return new Set(rows).size === rows.length && Object.values(files).flatMap(text => [...text.matchAll(/table of Row/g)]).length <= 1;
+  return new Set(rows).size === rows.length && Object.values(files).flatMap(text => [...text.matchAll(/(?:table|looks) of Row/g)]).length <= 1;
 };
 const diskFiles = io => Object.fromEntries([...io.bytes].filter(([n]) => n.endsWith('.scene')).map(([n, b]) => [n, b.toString()]));
 class Model {
@@ -60,7 +61,7 @@ class Model {
     this.conflicts.delete(path);
   }
   revert(path) {
-    if (!this.refresh()) return;
+    if (!this.refresh() && !this.changes().some(p => Object.values(this.disk).filter(text => p in read(text)).length !== 1)) return;
     const gone = this.changes().filter(p => !path || p === path);
     for (const p of gone) { this.values[p] = this.base[p]; this.conflicts.delete(p); }
     if (gone.length) { this.seenDisk = null; this.refresh(); }
@@ -94,7 +95,7 @@ afterAll(async () => {
   await checker?.close(); await rm(root, { recursive: true, force: true });
 });
 const ops = ['set-a', 'back-spelled', 'set-b', 'set-extra', 'set-other', 'remove-field', 'remove-record', 'write-omitted', 'sibling', 'remove-row', 'rename-row', 'reorder', 'comment', 'revert', 'revert-a', 'save', 'move-row', 'empty-file', 'delete-file', 'duplicate-row'];
-const state = session => Object.fromEntries(['disk', 'text', 'base', 'view', 'conflicts', 'touched', 'revision', 'last', 'broken', 'descriptionBytes'].map(k => [k, session[k] instanceof Map ? new Map(session[k]) : session[k]]));
+const state = session => Object.fromEntries(['disk', 'text', 'base', 'view', 'conflicts', 'touched', 'pathTouched', 'revision', 'last', 'broken', 'descriptionBytes'].map(k => [k, session[k] instanceof Map ? new Map(session[k]) : session[k]]));
 async function step(op, model, session, io) {
   const setters = { 'back-spelled': ['Row/clear/p/a', 1], 'set-a': ['Row/clear/p/a', 3], 'set-b': ['Row/clear/p/b', 6], 'set-extra': ['Row/clear/extra', 9], 'set-other': ['Row/other/p/a', 7] };
   if (setters[op]) {
@@ -130,11 +131,11 @@ async function step(op, model, session, io) {
       if (op === 'rename-row') lines[i] = lines[i].replace('clear {', 'renamed {');
       if (op === 'duplicate-row') {
         const destination = file === 'row.scene' ? 'moved.scene' : 'row.scene';
-        model.disk[destination] = 'table of Row\n' + lines[i] + '\n';
+        model.disk[destination] = block + ' of Row\n' + lines[i] + '\n';
       }
     }
     if (op === 'reorder') lines.splice(1, Math.max(0, lines.length - 2), ...lines.slice(1, -1).reverse());
-    if (op === 'comment' && lines[0]) lines[0] = 'table of Row // changed';
+    if (op === 'comment' && lines[0]) lines[0] = block + ' of Row // changed';
     model.disk[file] = lines.join('\n');
     if (op === 'move-row') {
       const destination = file === 'row.scene' ? 'moved.scene' : 'row.scene';

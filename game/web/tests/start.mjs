@@ -34,13 +34,13 @@ const files = {
 };
 /** What the pages need from the server: the policy as a response header, and the delivery's host and worker beside
  * pages of their own, one whose worker throws and one whose module is not there. */
-export function startServed(dir) {
+export function startServed(dir, delivery = dir) {
   const script = text => new Response(text, { headers: { 'Content-Type': 'text/javascript' } });
   return async path => {
     if (path === '/policed-header.html') return new Response(await readFile(`${dir}/policed-header.html`), { headers: { 'Content-Type': 'text/html', 'Content-Security-Policy': POLICY } });
     if (path === '/broken/worker.mjs') return script("throw Error('a worker that does not run');");
     const copied = /^\/(broken|absent)\/(host|worker)\.mjs$/.exec(path);
-    if (copied) return script(await readFile(`${dir}/${copied[2]}.mjs`, 'utf8'));
+    if (copied) return script(await readFile(`${delivery}/${copied[2]}.mjs`, 'utf8'));
   };
 }
 /** The seed `head-pattern`: the start placed by a pattern over the head's text, which reads no comment, string or quote. */

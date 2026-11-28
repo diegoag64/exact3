@@ -34,14 +34,14 @@ test('describe, set, changed, revert and save answer as JSON over HTTP', async (
   const { at, post, disk, token } = await served();
   const described = await fetch(at('describe')).then(r => r.json());
   const radius = described.types.Tuning[0].fields.find(f => f.name === 'bell_radius');
-  expect(radius).toEqual({ name: 'bell_radius', type: 'f32', unit: '', variants: [], value: '8.25', path: RADIUS, saved: '8.25', written: '8.25', shape: { kind: 'f32' }, fields: [] });
+  expect(radius).toEqual({ name: 'bell_radius', type: 'f32', unit: '', variants: [], value: '8.25', path: RADIUS, saved: '8.25', written: '8.25', shape: { kind: 'f32' }, fields: [], hints: { extent: null, step: null, group: null, kind: null } });
   expect(described.types.Tuning.map(r => r.key)).toEqual(['default', 'storm']);
   const set = await post('set', { path: radius.path, value: 9.5, revision: described.revision });
   expect([set.ok, typeof set.part, set.revision]).toEqual([true, 'string', described.revision + 1]);
-  expect((await post('set', { path: radius.path, value: '10' })).refused).toBe('request');
+  expect((await post('set', { path: radius.path, value: '10', revision: null })).refused).toBe('request');
   expect((await fetch(at('changed')).then(r => r.json())).changed).toEqual([{ path: radius.path, was: '8.25', is: '9.5' }]);
   const after = await fetch(at('describe')).then(r => r.json());
-  expect(after.types.Tuning[0].fields.find(f => f.name === 'bell_radius')).toMatchObject({ value: '9.5', saved: '8.25', written: '9.5', shape: { kind: 'f32' }, fields: [] });
+  expect(after.types.Tuning[0].fields.find(f => f.name === 'bell_radius')).toMatchObject({ value: '9.5', saved: '8.25', written: '9.5', shape: { kind: 'f32' }, fields: [], hints: { extent: null, step: null, group: null, kind: null } });
   expect((await post('revert', { path: radius.path })).reverted).toEqual([radius.path]);
   expect((await fetch(at('changed')).then(r => r.json())).changed).toEqual([]);
   await post('set', { path: 'Tuning/storm/round', value: '100s', revision: (await fetch(at('describe')).then(r => r.json())).revision });
@@ -49,6 +49,17 @@ test('describe, set, changed, revert and save answer as JSON over HTTP', async (
   expect(await disk('tuning.scene')).toBe(TUNING.replace('round: 90s', 'round: 100s'));
   expect((await fetch(at('fly')).then(r => r.json())).refused).toBe('request');
   expect((await fetch(at('set'), { method: 'POST', headers: { 'X-Tune-Token': token }, body: 'not json' }).then(r => r.json())).refused).toBe('request');
+});
+
+test('HTTP preserves put-back revisions and answers identify the value changed', async () => {
+  const { post, session } = await served();
+  const seen = session.revision, identity = session.view.get(RADIUS).identity;
+  const answer = await post('set', { path: RADIUS, value: '9' });
+  expect(answer.identity).toEqual(identity);
+  const refused = await post('revert', { path: RADIUS, revision: seen });
+  expect(refused.refused).toBe('stale');
+  expect((await session.changed()).changed).toEqual([{ path: RADIUS, was: '8.25', is: '9' }]);
+  expect((await post('revert', { path: RADIUS, revision: answer.revision })).identity).toEqual(identity);
 });
 
 // Who may call: a change carries the token, from the serving build's own origin and host.

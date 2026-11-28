@@ -1,7 +1,7 @@
 // `bun game/dev/serve.mjs --game NAME [--looks DIR] [--description FILE] [--port N]`: the
 // development build served as `build.mjs --development --serve` serves it, with a tuning session
 // of the game's look files under `/tune/` (LLP 1183.012 V6 to V8): `describe`, `set` (`{ path,
-// value, revision }`), `changed`, `revert` (`{ path }` or nothing) and `save`, JSON in and out;
+// value, revision }`), `changed`, `revert` (`{ path, revision }` or nothing) and `save`, JSON in and out;
 // the panel at `/tune/panel` and the game page's stream at `/tune/stream`, on the loopback
 // address alone. Ending it says what was unsaved.
 import { assertBunVersion } from '../web/bun-pin.mjs';
@@ -31,7 +31,7 @@ export function tune(session, { token, origin, stream = () => null }) {
       describe: () => session.describe(),
       set: () => session.set(body.path, body.value, body.revision),
       changed: () => session.changed(),
-      revert: () => session.revert(body.path ?? undefined),
+      revert: () => session.revert(body.path ?? undefined, body.revision),
       save: () => session.save(),
     };
     const refused = { ok: false, refused: 'request', message: `/tune/${op} is not a request: ask ${Object.keys(ops).join(', ')}` };
@@ -91,15 +91,20 @@ async function described(game) {
   return path;
 }
 
-if (import.meta.main) {
+/** Builds the development page and opens its tuning session from the page description. */
+export async function serving(argv = process.argv) {
   assertBunVersion();
-  const argv = process.argv, flag = name => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
+  const flag = name => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
   const { build } = await import('../web/build.mjs');
-  const { game, dist } = await build([...argv.filter(a => a !== '--serve'), '--development']);
-  const description = resolve(flag('--description') ?? (await described(game)));
+  const { game, dist, description: exported } = await build([...argv.filter(a => a !== '--serve'), '--development']);
+  const description = resolve(flag('--description') ?? (exported || await described(game)));
   const checker = resident(await checkerBinary());
-  const session = await new Session({ checker, description, dir: resolve(flag('--looks') ?? join(game.dir, 'content')) }).open();
-  const { server, origin, address } = start({ session, dist, port: Number(flag('--port') ?? 8000) });
+  const session = await new Session({ checker, description, dir: resolve(flag('--looks') ?? join(game.dir, game.looks ?? 'content')) }).open();
+  return { ...start({ session, dist, port: Number(flag('--port') ?? 8000) }), game, dist, description, session, checker };
+}
+
+if (import.meta.main) {
+  const { server, origin, address, game, session, checker } = await serving();
   console.log(`${game.title}: ${origin}, its look files (${session.dir}) tuned at ${address}`);
   const end = async () => {
     console.log(ending(session.unsaved()));

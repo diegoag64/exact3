@@ -71,12 +71,12 @@ class Model {
     Object.assign(this.count, { shows: '(no number)', typed: '4e', pending: null });
   }
   enqueue(op) {
-    if (op === 'revert' || !this.queue.includes(op)) this.queue.push(op);
+    if (op === 'revert' || !this.queue.includes(op)) this.queue.push(op === 'revert' ? { op, revision: this.seen } : op);
     this.pump();
   }
   pump() {
     if (this.inflight || !this.queue.length) return;
-    const op = this.queue.shift();
+    const next = this.queue.shift(), op = typeof next === 'string' ? next : next.op;
     if (op === 'set' && this.pending === null) return this.pump();
     if (op === 'count' && this.count.pending === null) return this.pump();
     if (op === 'count') {
@@ -84,7 +84,7 @@ class Model {
       this.count.pending = null;
       return;
     }
-    const body = op === 'set' ? { path: PATH, value: this.pending, revision: this.seen } : op === 'revert' ? { path: PATH } : {};
+    const body = op === 'set' ? { path: PATH, value: this.pending, revision: this.seen } : op === 'revert' ? { path: PATH, revision: next.revision } : {};
     if (op === 'set') this.pending = null;
     this.inflight = { op, body };
   }
@@ -98,8 +98,11 @@ class Model {
   answer(a) {
     const { op, body } = this.inflight, stale = a.refused === 'stale';
     this.inflight = null;
+    if (a.ok && body.path === PATH && ['set', 'revert'].includes(op)) {
+      for (const queued of this.queue) if (queued.op === 'revert' && queued.revision === body.revision) queued.revision = a.revision;
+    }
     const jumped = a.revision > this.known + (op === 'set' && a.ok ? 1 : 0);
-    if (op === 'revert' && a.revision === this.known + 1) {
+    if (op === 'revert' && a.ok && a.revision === this.known + 1) {
       this.value = this.saved;
       if (this.pending === null) this.shown(a.revision);
       else this.seen = a.revision;
@@ -180,10 +183,11 @@ async function world(make, { collect = false } = {}) {
     valid: () => true,
     invalid: () => true,
     other: () => true,
-    accept: () => ['set', 'revert'].includes(w.open?.op) && (w.open.op === 'revert' || (session.touched[w.open.body.path] ?? 0) <= w.open.body.revision),
-    stale: () => w.open?.op === 'set' && (session.touched[w.open.body.path] ?? 0) > w.open.body.revision,
+    accept: () => ['set', 'revert'].includes(w.open?.op) && (session.touched[w.open.body.path] ?? 0) <= w.open.body.revision,
+    stale: () => ['set', 'revert'].includes(w.open?.op) && (session.touched[w.open.body.path] ?? 0) > w.open.body.revision,
     refuse: () => w.open?.op === 'set' && (session.touched[w.open.body.path] ?? 0) <= w.open.body.revision,
     describe: () => w.open?.op === 'describe',
+    schema: () => w.open?.op === 'describe',
     held: () => w.open?.op === 'describe' && w.open.then.revision !== session.revision,
     back: () => back().length > 0,
     // The window gains focus with the colour's red box focused, once: the panel asks for a description.
@@ -231,6 +235,11 @@ async function world(make, { collect = false } = {}) {
     },
     refuse: () => model.answer(answer({ ok: false, refused: 'refused', path: w.open.body.path, message: 'the checker refuses it', diagnostics: [], revision: session.revision })),
     describe: () => model.answer(answer(session.describe())),
+    schema: () => {
+      const next = session.describe();
+      next.types.Paint[0].fields[1].hints = { extent: [0, 100], step: 1 };
+      model.answer(answer(next));
+    },
     held: () => model.answer(answer(w.open.then)),
     back: () => {
       back()[0].fire('click');
@@ -334,6 +343,31 @@ const seeded = (from, to) => {
   return PANEL.replace(from, to);
 };
 
+async function queuedPutBack(source) {
+  const w = await world(loader(source));
+  await w.run(['valid', 'accept', 'valid', 'back', 'accept']);
+  expect(w.w.open).toMatchObject({ op: 'revert', body: { path: PATH, revision: 2 } });
+  expect(w.w.differs).toBeNull();
+  await w.run(['accept', 'describe']);
+  expect(w.display()).toEqual(channels(START));
+}
+test('a put back inside a drag follows the delayed answer to the panel’s own set', () => queuedPutBack(PANEL));
+test('seed: a queued put back that retains its revision before the set answer is refused', async () => {
+  await expect(queuedPutBack(seeded('waiting.revision = answer.revision;', 'waiting.revision = body.revision;'))).rejects.toThrow();
+});
+
+test('a queued put back stays stale across an external change or description', async () => {
+  for (const events of [
+    ['valid', 'accept', 'valid', 'back', 'other', 'stale', 'stale', 'describe'],
+    ['valid', 'accept', 'focus', 'back', 'other', 'describe', 'stale', 'describe'],
+  ]) {
+    const w = await world(loader(PANEL));
+    await w.run(events);
+    expect(w.w.differs).toBeNull();
+    expect(w.display()).not.toEqual(channels(START));
+  }
+});
+
 test('a stale answer shows the newer value and sets aside a refused text, so a corrected channel is sent over what was shown', async () => {
   const w = await world(loader(PANEL));
   await w.run(['other', 'valid', 'invalid', 'stale']);
@@ -432,4 +466,20 @@ test('seed: invariant (b) refuses the seven events alone, past the (a) fault bef
   await w.run(['other', 'valid', 'invalid', 'stale', 'valid', 'describe', 'accept']);
   expect(w.w.faults.map(f => [f.step, f.invariant])).toEqual([[6, '(a)'], [7, '(b)']]);
   expect(w.w.faults[1].why).toBe("#18223344 overwrote another caller's #11643344 before the panel showed it");
+});
+
+async function changedSchema(source) {
+  for (const draft of ['invalid', 'valid']) {
+    const w = await world(loader(source));
+    await w.run(['focus', draft, 'schema']);
+    expect(w.w.differs).toBeNull();
+  }
+}
+
+test('a schema change elsewhere retains the focused draft, refusal and seen revision', async () => {
+  await changedSchema(PANEL);
+});
+
+test('seed: rebuilding unchanged controls loses the focused draft and is refused', async () => {
+  await expect(changedSchema(seeded('if (!e || signature(e.f) !== signature(f))', 'if (true)'))).rejects.toThrow();
 });

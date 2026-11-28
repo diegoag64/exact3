@@ -1,7 +1,7 @@
 import { assertBunVersion } from './bun-pin.mjs';
 import assert from 'node:assert/strict';
-import { copyFile, mkdir, readFile, readdir, rm, statfs, writeFile } from 'node:fs/promises';
-import { basename, extname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
+import { copyFile as copyDisk, lstat, mkdir, readFile, readdir, realpath, rename, rm, statfs, writeFile as writeDisk } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { execFileSync } from 'node:child_process';
@@ -254,8 +254,31 @@ export function assertUnbundledDev(files, expected) {
   const missing = expected.filter(f => !files.includes(f));
   assert.deepEqual(missing, [], `development build must stay unbundled; missing: ${missing.join(', ')}`);
 }
+function assertNoSubscriber(file, code) {
+  const bytes = Buffer.from(code);
+  assert(!['tune/page.mjs', 'tuneFollowed', 'tune/stream'].some(mark => bytes.includes(Buffer.from(mark))), `${file} holds the tuning subscriber; fix: attach page.mjs only in the serving build`);
+}
+/** Every entry is inspected without following links, including hidden and empty directories. */
+async function outputEntries(root, at = '') {
+  const found = [], info = await lstat(join(root, at));
+  assert(!info.isSymbolicLink(), `${at || root} is a symbolic link; fix: remove the link from the delivery directory`);
+  if (!info.isDirectory()) {
+    assert(info.isFile(), `${at} is not a regular file; fix: remove it from the delivery directory`);
+    return [[at, false]];
+  }
+  if (at) found.push([at, true]);
+  for (const name of (await readdir(join(root, at))).sort()) found.push(...await outputEntries(root, join(at, name)));
+  return found;
+}
+/** Checks the whole directory against this run's successful writes before reading any content. */
+async function checkOutput(root, written) {
+  const entries = await outputEntries(root);
+  for (const [name, directory] of entries.toSorted((a, b) => Number(a[1]) - Number(b[1]))) assert(directory ? [...written].some(file => file.startsWith(name + sep)) : written.has(name), `${name} was not written by this build; fix: remove it from the delivery directory`);
+  for (const [name, directory] of entries) if (!directory) assertNoSubscriber(name, await readFile(join(root, name)));
+}
 export function assertDeliveryPreserved(hostCode, workerCode, messages, hostExports, workerExports) {
   const exportsOf = code => new Set([...[...code.matchAll(/export\s*\{([^}]+)\}/g)].flatMap(m => m[1].split(',').map(s => s.trim().split(/\s+as\s+/).at(-1))), ...[...code.matchAll(/export\s+(?:async\s+)?(?:function|const|let|var|class)\s+(\w+)/g)].map(m => m[1])]);
+  for (const [file, code] of [['host.mjs', hostCode], ['worker.mjs', workerCode]]) assertNoSubscriber(file, code);
   for (const [file, code, names] of [['host.mjs', hostCode, hostExports], ['worker.mjs', workerCode, workerExports]]) {
     const got = exportsOf(code), miss = names.filter(n => !got.has(n));
     assert.deepEqual(miss, [], `${file} lost exports after minification: ${miss.join(', ')}`);
@@ -276,7 +299,7 @@ export function bridgePublication(shape) {
 }
 export async function runtimeAssets(dist, at = 'assets') {
   const entries = await readdir(join(dist, at), { withFileTypes: true });
-  return (await Promise.all(entries.map(e => e.isDirectory() ? runtimeAssets(dist, `${at}/${e.name}`) : `${at}/${e.name}`))).flat().sort();
+  return (await Promise.all(entries.map(e => { const path = at ? `${at}/${e.name}` : e.name; return e.isDirectory() ? runtimeAssets(dist, path) : path; }))).flat().sort();
 }
 export function sourceAttribution(entries, sources) {
   return Object.fromEntries(entries.map(({ file, modules }) => {
@@ -352,9 +375,23 @@ export function serve(port, root, seen = () => {}) {
     return new Response(body, { headers: { 'Content-Type': ({ '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html' })[extname(file)] ?? 'application/octet-stream' } });
   } });
 }
+/** Refuses protected output directories; all paths must already be canonical, and any .git entry counts. */
+export function assertOutputDirectory(dist, tree, home, hasGit) {
+  const within = relative(dist, tree);
+  const containsTree = !within || (within !== '..' && !within.startsWith(`..${sep}`) && !isAbsolute(within));
+  assert(!containsTree && dist !== home && dirname(dist) !== dist && !hasGit, `protected delivery directory ${dist}; fix: choose a dedicated page output directory outside these protected locations`);
+}
+
 export async function build(argv = process.argv) {
   let game = await selectGame(argv);
-  const dist = resolve(process.env.GAME_WEB_DIST ?? game.dist);
+  let dist = resolve(process.env.GAME_WEB_DIST ?? game.dist);
+  const written = new Set();
+  const output = path => {
+    const name = relative(dist, resolve(path));
+    return name && name !== '..' && !name.startsWith(`..${sep}`) && !isAbsolute(name) ? name : null;
+  };
+  const writeFile = async (path, bytes) => { await writeDisk(path, bytes); const name = output(path); if (name) written.add(name); };
+  const copyFile = async (from, to) => { await mkdir(dirname(to), { recursive: true }); await copyDisk(from, to); const name = output(to); if (name) written.add(name); };
   const development = argv.includes('--development'), seeded = argv.includes('--seed');
   const seed = seeded ? argv[argv.indexOf('--seed') + 1] : '';
   if (seeded) {
@@ -365,7 +402,7 @@ export async function build(argv = process.argv) {
   assertFreeSpace(await freeSpace());
   let rustLines = 0, shippedJsLines = 0, buildJsLines = 0;
   for await (const file of new Bun.Glob('**/*.{rs,mjs}').scan('game/web')) {
-    if (/^(dist|target)\/|(^|\/)tests\/|^check.mjs$|(^|\/)page\.mjs$/.test(file)) continue;
+    if (/(^|\/)(dist(?:-kept)?|target|tests)\/|^check.mjs$|(^|\/)page\.mjs$/.test(file)) continue;
     const lines = (await readFile(`game/web/${file}`, 'utf8')).trimEnd().split('\n').length;
     if (file.endsWith('.rs')) rustLines += lines;
     else if (file === 'build-ledger.mjs') assert(lines <= 90, 'ledger source ceiling: 90 lines');
@@ -381,9 +418,10 @@ export async function build(argv = process.argv) {
   const publicationRust = await Promise.all(['core/src/publish.rs', 'session/src/publications.rs', 'web/src/bridge.rs'].map(async path => (await readFile(`game/${path}`, 'utf8')).split(/\n#\[cfg\((?:test|all\(test, debug_assertions\))\)\]\nmod /)[0].split('\n').length));
   assert(publicationRust.reduce((a, b) => a + b, 0) <= 711, 'publication production Rust ceiling: 590 + 90 lines, and 31 for names in a sorted list so a page links no hash table');
   const jsLines = shippedJsLines + buildJsLines;
-  // Capability and build ceilings count their source even when a page omits them.
-  // The optional host bridge adds Rust 120, 86 script lines (typed input, callbacks, withdrawals, acknowledged packets, bounded sends, holds reconciled) and this file 11; a page's record kept with its save, 1; a tier allowance, 1; the bake's refusal naming what makes a page's assets, 1; the page host's lifecycle rules (close, stop, loss, suspension and refusals), 6 script lines; one refused save kept for reset, 1 script line; every byte row's numeric tier allowance and the Bun pin, 8 build lines; a refused save kept in the store's own place, never over an earlier one, and held in place when it cannot be, 28 script lines; attended wall time and captured save metadata, 27 script lines; a wake retained through recovery, 14 script lines; one usable turn admits every owed absence, 9 script lines; the away topic shape checked before delivery, 1 build line; the Bun pin's guard in a module of its own, which every door imports, and a tier's limit with the record's slack, -1 build line.
-  const ceilings = [946 + 685 + 120 + 120, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1 + 1 + 6 + 6 + 2];
+  // The optional host bridge adds Rust 120, 86 script lines (typed input, callbacks, withdrawals, acknowledged packets, bounded sends, holds reconciled) and this file 11; a page's record kept with its save, 1; a tier allowance, 1; the bake's refusal naming what makes a page's assets, 1; the page host's lifecycle rules (close, stop, loss, suspension and refusals), 6 script lines; one refused save kept for reset, 1 script line; every byte row's numeric tier allowance and the Bun pin, 8 build lines; a refused save kept in the store's own place, never over an earlier one, and held in place when it cannot be, 28 script lines; attended wall time and captured save metadata, 27 script lines; a wake retained through recovery, 14 script lines; one usable turn admits every owed absence, 9 script lines; the away topic shape checked before delivery, 1 build line; the Bun pin's guard in a module of its own, which every door imports, and a tier's limit with the record's slack, -1 build line; the named module kept beside the build for the delivery-symbol check, 1 build line.
+  // Directory-bound claims add 10 build lines: 7 for the pure protected-path rule, 2 for canonical paths and .git inspection, 1 for this explanation.
+  // Atomic first publication adds 4 build lines: 1 for a lone regular temporary file, 2 for rename and write tracking, 1 for this explanation.
+  const ceilings = [946 + 685 + 120 + 120, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1 + 1 + 6 + 6 + 2 + 6 + 40 + 1 + 10 + 4];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
   const markers = [...deliveryRefusalMarkers, ...(game.refusals?.marker ? [[`${game.name} refusal`, game.refusals.marker]] : [])];
@@ -396,7 +434,20 @@ export async function build(argv = process.argv) {
   assert(probe.exitCode === 0, `toolchain ${toolchain.name} is not installed; fix: rustup toolchain install ${toolchain.name} --profile minimal --component rust-src --component llvm-tools`);
   toolchain.version = probe.stdout.toString().trim();
   await mkdir(dist, { recursive: true });
-  for (const old of ['ring', 'check', 'schema.mjs', 'protocol.mjs', 'refusal.mjs', 'wire.mjs', 'worker-wire.mjs', 'bridge-read.mjs', 'record.mjs', 'store.mjs', 'browser-check.mjs', 'looks', 'fixture.named.wasm']) await rm(`${dist}/${old}`, { recursive: true, force: true });
+  dist = await realpath(dist);
+  const git = await lstat(join(dist, '.git')).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  const tree = await realpath('.'); assertOutputDirectory(dist, tree, await realpath(homedir()), !!git);
+  const claim = join(dist, 'bytes.json'), entries = (await readdir(dist)).sort();
+  const info = await lstat(claim).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  const mark = info?.isFile() && await readFile(claim, 'utf8').then(JSON.parse).catch(error => { if (!(error instanceof SyntaxError)) throw error; });
+  const compressor = `Bun ${Bun.version} gzipSync and brotliCompressSync defaults`;
+  const pending = entries.length === 1 && entries[0] === 'bytes.json.next' && (await lstat(claim + '.next')).isFile();
+  assert(!entries.length || pending || ((mark?.directory === Bun.hash(dist).toString(16) || (mark && !('directory' in mark) && dist.startsWith(tree + sep))) && Array.isArray(mark?.files) && /^Bun [\d.]+ gzipSync and brotliCompressSync defaults$/.test(mark?.compressor)), `unclaimed delivery directory ${dist} contains ${entries.slice(0, 20).map(name => JSON.stringify(name)).join(', ')}${entries.length > 20 ? ` and ${entries.length - 20} more` : ''}; fix: choose an empty GAME_WEB_DIST or move these entries out`);
+  for (const name of entries.filter(name => name !== 'bytes.json')) await rm(join(dist, name), { recursive: true, force: true });
+  await rm(claim, { force: true });
+  await writeDisk(claim + '.next', JSON.stringify({ directory: Bun.hash(dist).toString(16), files: [], compressor }) + '\n');
+  await rename(claim + '.next', claim);
+  written.add('bytes.json');
   const sysroot = await run(['rustc', '--print', 'sysroot'], base);
   if (toolchain.nightly) for (const [path, component] of [['lib/rustlib/src/rust/library/Cargo.lock', 'rust-src'], ...(process.platform === 'darwin' ? [[`lib/rustlib/${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin/lib/libLLVM.dylib`, 'llvm-tools']] : [])]) {
     assert(await Bun.file(`${sysroot}/${path}`).exists(), `${toolchain.name} lacks ${component}; fix: rustup component add ${component} --toolchain ${toolchain.name}`);
@@ -412,13 +463,14 @@ export async function build(argv = process.argv) {
   assert(speed.every(([p, level = '3']) => ['render-core', 'store', 'core'].includes(p) && ['1', '2', '3', 's', 'z'].includes(level)), 'unknown speed package or level');
   const optimizations = development ? [] : speed.flatMap(([p, level = '3']) => ['--config', `profile.release.package.exact-game-${p}.opt-level=${isNaN(Number(level)) ? JSON.stringify(level) : level}`]);
   const wasmBuild = (extra, pkg = game.package) => run(['cargo', 'build', '--manifest-path', 'game/Cargo.toml', '-p', pkg, ...extra, ...optimizations, '--target', 'wasm32-unknown-unknown', ...(development ? [] : ['--release']), '--locked', ...(toolchain.nightly ? NIGHTLY_CARGO : [])], env);
+  const description = game.looks && resolve('game/target', `${game.wasm}.look-description`);
   if (game.looks) {
-    const description = resolve('game/target', `${game.wasm}.look-description`);
     await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', game.package, '--example', 'description', '--quiet', '--', description], native);
     const lookPackage = game.package.replaceAll('-', '_').toUpperCase();
     env[`EXACT_LOOK_ROWS_${lookPackage}`] = resolve('game/target', `${game.wasm}.look-constants.rs`);
     env[`EXACT_LOOK_DESCRIPTION_${lookPackage}`] = (await readFile(description)).readBigUInt64LE((await readFile(description)).length - 8).toString();
     await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-scene-text', '--bin', 'scene-check', '--quiet', '--', description, join(game.dir, game.looks), '--look-package', game.package, '--look-rust', env[`EXACT_LOOK_ROWS_${lookPackage}`], ...(development ? ['--looks', `${dist}/looks`] : [])], native);
+    if (development) written.add('looks');
   }
   await wasmBuild(game.entry ? ['--example', game.entry] : []);
   const profile = development ? 'debug' : 'release';
@@ -429,7 +481,7 @@ export async function build(argv = process.argv) {
   const schemaBuild = `${dist}/.bridge-schema.mjs`;
   if (game.embed || game.away) await writeFile(schemaBuild, shapes);
   const schemaValues = (game.embed || game.away) && await import(schemaBuild);
-  if (game.embed || game.away) await rm(schemaBuild);
+  if (game.embed || game.away) { await rm(schemaBuild); written.delete(output(schemaBuild)); }
   if (game.away) assert(schemaValues.messagesIn?.[game.away.topic] === 'U64', 'away topic must take U64 milliseconds; fix: export its message shape');
   const sidecar = JSON.parse(namesLine.replace(/;$/, ''));
   await writeFile(`${dist}/names.json`, JSON.stringify(sidecar));
@@ -453,9 +505,11 @@ export async function build(argv = process.argv) {
   assert.deepEqual(WebAssembly.Module.imports(module), [], 'wasm has no imports');
   if (game.assets) {
     const description = resolve(target, `${game.wasm}.description`), from = join(game.dir, game.assets);
+    const cache = resolve(target, 'asset-cache', game.wasm);
     await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', game.package, '--example', 'description', '--quiet', '--', description], native);
-    const bake = ['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-scene-text', '--bin', 'scene-check', '--quiet', '--', description, from, '--assets', from, `${dist}/assets`];
+    const bake = ['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-scene-text', '--bin', 'scene-check', '--quiet', '--', description, from, '--assets', from, cache];
     await run(bake, native).catch(e => { throw game.made ? new Error(`${e.message}: the page's assets are not all there; fix: \`${game.made}\` makes them and builds the page`) : e; });
+    for (const name of await runtimeAssets(cache, '')) if (name !== 'memo' && name !== '.lock') await copyFile(join(cache, name), join(dist, 'assets', name));
   }
   if (!development) assertNoNames(wasm, sidecar, game.namesHeld?.[toolchain.kind] ?? []);
   const messages = protocolOf(JSON.parse(await readFile('game/web/messages.json', 'utf8')), [...(heard ? ['sound'] : []), ...(bridge ? ['bridge'] : []), ...(game.away ? ['away'] : []), ...(development && game.looks ? ['looks'] : [])]);
@@ -500,6 +554,11 @@ export async function build(argv = process.argv) {
   if (game.assets) baseSources['./assets.mjs'] = await readFile('game/web/assets.mjs', 'utf8');
   if (seed) { const { ringSeed } = await import('./tests/inject.mjs'); baseSources['./ring/ring.mjs'] = ringSeed(baseSources['./ring/ring.mjs'], seed); }
   const files = ['fixture.wasm', 'index.html', ...(development && game.looks ? ['looks'] : [])];
+  for (const name of game.files ?? []) {
+    assert(typeof name === 'string' && output(join(dist, name)) === name, `${name} is not a relative asset path; fix: list a file inside the page directory`);
+    assert(!files.includes(name) && !written.has(name), `${name} replaces a build output; fix: choose another asset path`);
+    await copyFile(join(game.dir, name), join(dist, name)); files.push(name);
+  }
   if (game.embed) { await writeFile(`${dist}/embed.html`, await readFile(join(game.dir, game.embed.html), 'utf8')); files.push('embed.html'); }
   let prodSources = baseSources, prodHtml = html, sourceModules;
   if (development) {
@@ -573,9 +632,10 @@ export async function build(argv = process.argv) {
   if (recording && ledgerKind) { const { functions: _f, ...reference } = wasmLedger; ledgers[ledgerKind] = reference; await writeFile('game/web/bytes-ledger-recorded.json', JSON.stringify(ledgers, null, 2) + '\n'); }
   const ledgerDelta = compareLedger(wasmLedger, ledgers[ledgerKind], ledgerKind, recordCommand);
   await writeFile(`${dist}/ledger.json`, JSON.stringify({ ...wasmLedger, delta: ledgerDelta }, null, 2) + '\n');
-  const byteTable = { game: game.name, profile, toolchain: { name: toolchain.name, version: toolchain.version }, optimizer: development ? null : OPTIMIZER_VERSION, seed: seed || null, files: bytes, total, onRefusal, ...(sourceModules ? { sourceModules } : {}), ...(mixer ? { mixer } : {}), ceiling: game.ceiling, within: total.brotli <= game.ceiling, shaders: game.shaders, ledger: { file: 'ledger.json', total: wasmLedger.total, rows: wasmLedger.rows, delta: ledgerDelta }, functionBodies: kinds, codeBytes: accounting.codeBodies, dataBytes: accounting.dataBytes, compressor: `Bun ${Bun.version} gzipSync and brotliCompressSync defaults` };
+  const byteTable = { directory: Bun.hash(dist).toString(16), game: game.name, profile, toolchain: { name: toolchain.name, version: toolchain.version }, optimizer: development ? null : OPTIMIZER_VERSION, seed: seed || null, files: bytes, total, onRefusal, ...(sourceModules ? { sourceModules } : {}), ...(mixer ? { mixer } : {}), ceiling: game.ceiling, within: total.brotli <= game.ceiling, shaders: game.shaders, ledger: { file: 'ledger.json', total: wasmLedger.total, rows: wasmLedger.rows, delta: ledgerDelta }, functionBodies: kinds, codeBytes: accounting.codeBodies, dataBytes: accounting.dataBytes, compressor };
   await verifyByteTable(dist, byteTable);
-  await writeFile(`${dist}/bytes.json`, JSON.stringify(byteTable, null, 2) + '\n');
+  await writeDisk(claim + '.next', JSON.stringify(byteTable, null, 2) + '\n');
+  await rename(claim + '.next', claim);
   if (argv.includes('--check') && game.check?.example) {
     const { example, wasm: probe, instrument: instrumented } = game.check, { instrument, probing, pictureCheck, soundCheck } = await import('./tests/inject.mjs');
     await mkdir(`${dist}/check`, { recursive: true });
@@ -591,13 +651,14 @@ export async function build(argv = process.argv) {
     if (development) for (const [id, code] of Object.entries(checkSources).filter(([id]) => id.startsWith('./check/'))) await writeFile(`${dist}/${id.slice(2)}`, marked(code));
     else for (const entry of ['./check/host.mjs', './check/worker.mjs']) { const b = await bundleJs(entry, checkSources, { marks: true }), emitted = b.chunks.map(c => c.file); for (const c of b.chunks) { assertMinifiedJs(c.file, c.code, emitted); await writeFile(`${dist}/check/${c.file}`, c.code); } if (entry.endsWith('worker.mjs')) assertWorkerWasmUrl(b.main.code, true); }
   }
+  if (!development) await checkOutput(dist, written);
   if (recording && !records[recordKind]) await writeFile(RECORD, JSON.stringify({ ...records, [recordKind]: { total: total.brotli, grow: [], ...(tierAllowance ? { tierAllowance } : {}) } }, null, 2) + '\n');
   const recorded = recordKind && recordedRow(JSON.parse(await readFile(RECORD, 'utf8')), recordKind, recordCommand);
   if (argv.includes('--check') && recorded && !seed) assertRecorded(total.brotli, recorded, recordKind, game.ceiling);
   const result = { build: 'plain exports', game: game.name, profile, toolchain: `${toolchain.name} (${toolchain.version})`, seed: seed || null, bytes: total, ceiling: game.ceiling, recorded: recorded ? recorded.total + recorded.grow.reduce((n, g) => n + g.bytes, 0) : null, source: { rustLines, jsLines, shippedJsLines, buildJsLines } };
   if (argv.includes('--bytes')) Object.assign(result, byteTable);
   console.log(JSON.stringify(result));
-  return { game, dist };
+  return { game, dist, description };
 }
 
 if (import.meta.main) {

@@ -20,7 +20,7 @@ export const splitFixtureShared = {
   './sound.mjs': 'import { level, addLevel } from "./shared.mjs"; import { clicks, bumpClicks } from "./entry.mjs"; export function activate() { const before = { level, clicks }; addLevel(10); bumpClicks(); return { before, after: { level, clicks }, readLive: () => ({ level, clicks }) }; }',
 };
 
-/** Builds both live-binding split fixtures into `directory/check/split-*`, loads them in the browser, and verifies on-demand fetching and live bindings. */
+/** Builds both live-binding split fixtures in the check's directory, loads them in the browser, and verifies on-demand fetching and live bindings. */
 export async function splitBundleCase(browser, origin, directory, served) {
   const results = {};
   for (const [name, sources] of [['direct', splitFixtureDirect], ['shared', splitFixtureShared]]) {

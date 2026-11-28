@@ -1,6 +1,6 @@
 // A plain reference: two texts, with edits merged by the values in this fixture.
 // It shares no session or rewrite code. Every operation is followed by comparison.
-export const LIGHT = 'table of Light\n  clear { sun: 3, colour: [1, 1, 1], fog: 0, near: {}, far: {}, steps: [1, 2], mode: Soft }\n';
+export const LIGHT = (process.env.TUNE_LOOK_BLOCKS ? 'looks' : 'table') + ' of Light\n  clear { sun: 3, colour: [1, 1, 1], fog: 0, near: {}, far: {}, steps: [1, 2], mode: Soft }\n';
 export const OTHER = 'table of Other\n  clear { value: 4 }\n';
 export const fields = ['Light/clear/sun', 'Light/clear/colour/0', 'Light/clear/colour/1', 'Light/clear/colour/2', 'Other/clear/value'];
 export const fileOf = path => path.startsWith('Other/') ? 'other.scene' : 'light.scene';

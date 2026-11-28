@@ -2,7 +2,7 @@ import { assertBunVersion } from '../bun-pin.mjs';
 assertBunVersion();
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { messageCases, splitBundleCase } from './messages.mjs';
 import { soundSeeds } from './heard.mjs';
 import { startSeeds } from './start.mjs';
@@ -258,7 +258,7 @@ export async function panicCase(browser, origin, profile, aborts) {
   } finally { await doomed.close(); }
 }
 
-export async function acceptance(browser, origin, seed, profile = 'release', directory = 'game/web/dist', served = []) {
+export async function acceptance(browser, origin, seed, profile = 'release', directory = 'game/web/dist', served = [], checkFiles = directory) {
   const toolchain = JSON.parse(await readFile(`${directory}/bytes.json`, 'utf8')).toolchain.name;
   const aborts = await builtAborts(directory);
   const { refusals, receiptOverflow, table, incompatible } = await refusalCases(browser, origin, profile, aborts, served);
@@ -266,7 +266,7 @@ export async function acceptance(browser, origin, seed, profile = 'release', dir
   const messagesTable = JSON.parse(await readFile('game/web/messages.json', 'utf8'));
   const messageResult = await messageCases(browser, origin, messagesTable, profile, aborts);
   checks.push('messages');
-  const split = profile === 'release' ? await splitBundleCase(browser, origin, directory, served) : null;
+  const split = profile === 'release' ? await splitBundleCase(browser, origin, checkFiles, served) : null;
   if (split) checks.push('split');
   const open = async (query = '', ratio = 1) => {
     const page = await browser.newPage({ viewport: { width: 800, height: 800 }, deviceScaleFactor: ratio });
@@ -279,7 +279,9 @@ export async function acceptance(browser, origin, seed, profile = 'release', dir
     const production = await browser.newPage({ viewport: { width: 800, height: 800 }, deviceScaleFactor: 1 }); pages.push(production);
     await production.goto(`${origin}/index.html?held`); await production.evaluate(() => window.game);
     await call(production, 'advance', 60); await picture(production, await call(production, 'draw', 1));
-    await production.screenshot({ path: `${directory}/drift.png` }); await production.close();
+    // The picture is for a person to look at: a delivery's directory holds only what its build wrote.
+    await mkdir('game/target/web-check', { recursive: true });
+    await production.screenshot({ path: `game/target/web-check/drift-${profile}.png` }); await production.close();
     let page = await open();
     await call(page, 'advance', 60);
     const draw = await call(page, 'draw', 1);

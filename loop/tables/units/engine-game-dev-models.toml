@@ -1,4 +1,4 @@
-check = "bun test game/dev"
+check = "TUNE_IDENTITY_DEPTH=4 bun test game/dev && TUNE_LOOK_BLOCKS=1 bun test game/dev/tests/conservation.test.mjs game/dev/tests/model-walks.test.mjs game/dev/tests/shapes.test.mjs game/dev/tests/explore.test.mjs"
 
 builds = "The tests build the scene checker and Lantern Field's description example before they run."
 exclusive = ["build-directory"]

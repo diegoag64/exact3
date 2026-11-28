@@ -14,7 +14,7 @@ test('the host and shipped script source stay within their ceilings', async () =
   const host = await count('host.mjs') + await count('worker.mjs');
   let shipped = 0;
   for await (const file of new Bun.Glob('**/*.mjs').scan('game/web')) {
-    if (/^(dist|target)\/|(^|\/)tests\/|(^|\/)page\.mjs$/.test(file) || ['build.mjs', 'build-ledger.mjs', 'pages.mjs', 'head.mjs', 'check.mjs', 'bun-pin.mjs'].includes(file)) continue;
+    if (/(^|\/)(dist(?:-kept)?|target|tests)\/|(^|\/)page\.mjs$/.test(file) || ['build.mjs', 'build-ledger.mjs', 'pages.mjs', 'head.mjs', 'check.mjs', 'bun-pin.mjs'].includes(file)) continue;
     shipped += await count(file);
   }
   const ceiling = { host: 488, shipped: 1314 };

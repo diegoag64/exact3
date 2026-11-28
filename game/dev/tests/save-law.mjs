@@ -2,7 +2,7 @@
 import { expect } from 'bun:test';
 
 export function valueReader(text) {
-  const tokens = [...text.matchAll(/\/\/[^\n]*|"(?:\\.|[^"\\])*"|[{}()[\],:]|[^\s{}()[\],:]+/g)]
+  const tokens = [...text.matchAll(/\/\/[^\n]*|"(?:\\.|[^"\\])*"|(?:[A-Za-z_]\w*::)+[A-Za-z_]\w*|[{}()[\],:]|[^\s{}()[\],:]+/g)]
     .filter(m => !m[0].startsWith('//')).map(m => ({ text: m[0], start: m.index, end: m.index + m[0].length }));
   let at = 0;
   const take = () => tokens[at++];
@@ -49,8 +49,8 @@ export function scene(text) {
   let type;
   while (reader.peek()) {
     const word = reader.take().text;
-    if (word === 'table') {
-      if (reader.take().text !== 'of') throw new Error('missing table type');
+    if (word === 'table' || word === 'looks') {
+      if (reader.take().text !== 'of') throw new Error('missing row type');
       type = reader.take().text;
     } else rows[`${type}/${word}`] = reader.value();
   }

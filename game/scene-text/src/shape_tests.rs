@@ -197,6 +197,9 @@ fn generated_row_descriptions() {
     let mut manifest = String::new();
     for (i, recipe) in recipes.iter().enumerate() {
         let mut d = make(recipe);
+        if std::env::var_os("TUNE_LOOK_BLOCKS").is_some() {
+            d.tools[0].role = Role::Look;
+        }
         for mode in ["required", "default"] {
             if mode == "default" {
                 let row = d.tools[0].node as usize;
@@ -311,6 +314,9 @@ fn empty_defaults_round_trip() {
 #[test]
 fn model_walk_descriptions() {
     let mut d = make(&[9, 2]);
+    if std::env::var_os("TUNE_LOOK_BLOCKS").is_some() {
+        d.tools[0].role = Role::Look;
+    }
     let row = d.tools[0].node as usize;
     let Node::Record(_, _, _, fields) = &d.nodes[row] else {
         unreachable!()

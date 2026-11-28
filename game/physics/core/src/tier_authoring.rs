@@ -117,7 +117,7 @@ pub fn spawn_body(w: &mut World, def: BodyDef, shapes: &[BodyShape]) -> Result<E
         root,
         Rigid {
             motion_kind: def.motion as u8,
-            ccd_mode: def.ccd_mode() | u8::from(!def.sleep_allowed) * NO_SLEEP,
+            ccd_mode: def.ccd_mode() | (u8::from(!def.sleep_allowed) * NO_SLEEP),
             reserved: [0; 2],
             gravity_scale: def.gravity_scale,
             linear_damping: def.linear_damping,

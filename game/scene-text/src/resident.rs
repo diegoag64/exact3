@@ -202,6 +202,11 @@ fn answer(request: Request, held: &mut Option<(Vec<u8>, Desc)>, seeds: Seeds) ->
     let desc = &held.as_ref().expect("a description is held").1;
     let digest = format!("\"{:#018x}\"", desc.digest);
     let op = request.op.as_str();
+    if op != "check" {
+        if let Some(message) = crate::edit::ambiguous_blocks(desc, &files) {
+            return no("path-ambiguous", &message, &[]);
+        }
+    }
     if op == "edit" {
         return edit(
             desc,
@@ -328,10 +333,25 @@ fn baked(
     checked: &crate::Verdict,
     files: &[(String, String)],
 ) -> Result<String, String> {
-    let part = encode(&bake(desc, checked)?);
-    let mut h = Hasher::new();
-    h.bytes(&part);
+    let (part, digest) = if checked
+        .parts
+        .iter()
+        .any(|p| p.kind == crate::PartKind::Looks)
+        || desc
+            .description
+            .tools
+            .iter()
+            .any(|t| t.role == exact_game_core::authoring::Role::LookKey)
+    {
+        let part = crate::look_part(desc, checked)?;
+        (encode(&part), part.digest())
+    } else {
+        let part = encode(&bake(desc, checked)?);
+        let mut h = Hasher::new();
+        h.bytes(&part);
+        (part, h.finish())
+    };
     let hex: String = part.iter().map(|b| format!("{b:02x}")).collect();
     let values = crate::inspect::values(desc, files);
-    Ok(format!("\"part\":\"{hex}\",\"digest\":\"{:#018x}\",\"description\":\"{:#018x}\",\"values\":{values}", h.finish(), desc.digest))
+    Ok(format!("\"part\":\"{hex}\",\"digest\":\"{:#018x}\",\"description\":\"{:#018x}\",\"values\":{values}", digest, desc.digest))
 }

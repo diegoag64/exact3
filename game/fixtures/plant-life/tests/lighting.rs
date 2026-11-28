@@ -1,4 +1,6 @@
 //! The literal picture is the reference for the saved look rows (LLP 1183.012 law 15).
+#[path = "lighting/rows.rs"]
+mod rows;
 mod support;
 #[path = "lighting/view.rs"]
 mod view;
@@ -152,6 +154,7 @@ fn compare(
 
 #[test]
 fn saved_picture_matches_literals_through_the_day() {
+    rows::compare(include_str!("../looks/picture.scene")).unwrap();
     let mut g = Garden::of(Sim::new::<Drawn>(Args::default(), SEED, IDENTITY).unwrap());
     let day = balance::seconds(balance::DAY_S);
     let choice = g.edit(|w| w.spawn((drawn::Shown::DEFAULT,)));
@@ -198,6 +201,30 @@ fn saved_picture_matches_literals_through_the_day() {
         worst.0,
         worst.1
     );
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn seeded_saved_values_hidden_by_a_frame_or_formula_are_refused() {
+    let original = include_str!("../looks/picture.scene");
+    for (from, to, refused) in [
+        ("sun_strength: 3.4", "sun_strength: 5", "Daylight/clear"),
+        (
+            "sky_grey: [0.45, 0.6, 0.25]",
+            "sky_grey: [0.46, 0.6, 0.25]",
+            "Daylight/clear",
+        ),
+        (
+            "begins_below_horizon: -0.05",
+            "begins_below_horizon: -0.05001",
+            "Night/night",
+        ),
+    ] {
+        let changed = original.replacen(from, to, 1);
+        let error = rows::compare(&changed).unwrap_err();
+        assert!(error.contains(refused), "{error}");
+        println!("refused saved {from}: {refused}");
+    }
 }
 
 #[test]
@@ -278,4 +305,51 @@ fn seeded_view_values_are_refused_through_the_reader() {
         assert!(error.contains(refused), "{name}: {error}");
         println!("refused {name}: {error}");
     }
+}
+
+#[cfg(debug_assertions)]
+fn tuning_scopes(seed: bool) {
+    let mut g = Garden::of(Sim::new::<Drawn>(Args::default(), SEED, IDENTITY).unwrap());
+    g.sim.present(&Settings::default());
+    let text = include_str!("../looks/picture.scene").replacen(
+        "sun_strength: 3.4",
+        "sun_strength: 7.0",
+        1,
+    );
+    g.sim
+        .lend_look_rows(std::rc::Rc::new(support::look_rows_from(&text)));
+    if seed {
+        g.sim.inject(exact_game_core::Fault::RerunEveryScope);
+    }
+    let changed = g.sim.present(&Settings::default());
+    assert_eq!(
+        changed.scopes_rerun, 1,
+        "one dependency-tracked scope reran"
+    );
+    assert_eq!(changed.scopes_always, 0);
+    g.sim
+        .lend_look_rows(std::rc::Rc::new(support::look_rows_from(&text)));
+    let equal = g.sim.present(&Settings::default());
+    assert_eq!(equal.scopes_rerun + equal.scopes_always, 0);
+    println!(
+        "Plant Life scopes: sun_strength={} equal=0",
+        changed.scopes_rerun
+    );
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn installing_daylight_reruns_one_scope_and_equal_rows_rerun_nothing() {
+    tuning_scopes(false);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn seeded_all_scopes_on_a_tuning_edit_is_refused() {
+    let failure = std::panic::catch_unwind(|| tuning_scopes(true)).unwrap_err();
+    let message = failure.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("one dependency-tracked scope reran"),
+        "{message}"
+    );
 }

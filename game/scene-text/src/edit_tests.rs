@@ -93,11 +93,18 @@ fn panel_descriptions_round_trip() {
             }
         }
     }
-    for (name, value) in [
+    for (name, mut value) in [
         ("light", description),
         ("integer", integer),
         ("removed", removed),
     ] {
+        if std::env::var_os("TUNE_LOOK_BLOCKS").is_some() {
+            for tool in &mut value.tools {
+                if tool.path.ends_with("Light") {
+                    tool.role = exact_game_core::authoring::Role::Look;
+                }
+            }
+        }
         let bytes = value.export();
         assert!(Desc::read(&bytes).is_ok());
         if let Ok(dir) = std::env::var("TUNE_DESCRIPTIONS") {

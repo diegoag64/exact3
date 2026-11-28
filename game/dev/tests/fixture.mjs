@@ -1,6 +1,6 @@
 // A session double the panel's browser check drives: two look types and a dozen rows holding
-// every shape of LLP 1183.012 V5, with the hints `describe` gives (stated here until the
-// checker's description carries them). It answers in `Session`'s shapes: each field's structural
+// every shape of LLP 1183.012 V5, with the hints `describe` gives. It answers in
+// `Session`'s shapes: each field's structural
 // shape, its effective value (a default where it is left out, with no written text) and its nested
 // fields by path; a revision a change; `stale` for a set older than its path's last change; a
 // refusal for a number that is not one; and, once `refuse` is called, a refused description that

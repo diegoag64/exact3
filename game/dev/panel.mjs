@@ -255,17 +255,25 @@ function fieldOf(f, seen) {
   return e.root;
 }
 
-/** Rebuilds the rows as sections by type, row and group, keeping the focused control. */
+const signature = ({ value, saved, written, fields, ...f }) => JSON.stringify([f, shapeOf({ ...f, value, fields: [] })]);
+
+/** Rebuilds sections while retaining each unchanged control and its author's draft. */
 function build(types) {
   const focused = document.activeElement?.id, before = new Map(fields);
   fields.clear();
+  const keep = f => {
+    const e = before.get(f.path);
+    if (!e || signature(e.f) !== signature(f)) return fieldOf(f, e?.seen ?? -1);
+    fields.set(f.path, e);
+    return e.root;
+  };
   const sections = Object.entries(types).map(([type, rows]) =>
     el('section', {}, { 'aria-labelledby': `t-${type}` }, el('h2', { id: `t-${type}`, textContent: type }),
       ...rows.map(row => {
         const groups = new Map([[null, []]]);
         for (const f of row.fields) (groups.get(f.hints.group) ?? groups.set(f.hints.group, []).get(f.hints.group)).push(f);
         const parts = [...groups].filter(([, list]) => list.length).map(([group, list]) =>
-          group === null ? el('div', {}, {}, ...list.map(f => fieldOf(f, before.get(f.path)?.seen ?? -1))) : el('fieldset', {}, {}, el('legend', { textContent: group }), ...list.map(f => fieldOf(f, before.get(f.path)?.seen ?? -1))),
+          group === null ? el('div', {}, {}, ...list.map(keep)) : el('fieldset', {}, {}, el('legend', { textContent: group }), ...list.map(keep)),
         );
         const heading = el('h3', { id: `r-${type}-${row.key}`, textContent: `${type} ${row.key}` });
         return el('section', { className: 'row' }, { 'aria-labelledby': heading.id }, heading, ...parts);
@@ -302,7 +310,7 @@ function mark(e) {
   e.root.classList.toggle('blocking', blocks);
   e.left.textContent = e.written === null ? 'left out: the default' : '';
   const back = el('button', { type: 'button', textContent: 'Put back' }, { 'aria-label': `Put back ${nameOf(f)} to ${e.saved ?? 'left out'}` });
-  back.addEventListener('click', () => enqueue({ op: 'revert', body: { path: f.path } }));
+  back.addEventListener('click', () => enqueue({ op: 'revert', body: { path: f.path, revision: e.seen } }));
   const was = `was ${e.saved ?? 'left out'}${blocks ? '; it blocks the new description' : ''}`;
   e.was.replaceChildren(...(changed && !c ? [el('span', { id: `${idOf(f.path)}-was`, textContent: was }), ...(revertable() ? [back] : [])] : []));
   if (!c) return e.conflict.replaceChildren();
@@ -310,7 +318,7 @@ function mark(e) {
   const keep = el('button', { type: 'button', textContent: `Keep yours (${c.ours})`, disabled: broken !== null }, { 'aria-label': `Keep yours, ${c.ours}, at ${nameOf(f)}` });
   const take = el('button', { type: 'button', textContent: `Take the file's (${theirs})`, disabled: !revertable() }, { 'aria-label': `Take the file's, ${theirs}, at ${nameOf(f)}` });
   keep.addEventListener('click', () => enqueue({ op: 'set', path: f.path, value: c.ours, revision: e.seen }));
-  take.addEventListener('click', () => enqueue({ op: 'revert', body: { path: f.path } }));
+  take.addEventListener('click', () => enqueue({ op: 'revert', body: { path: f.path, revision: e.seen } }));
   e.conflict.replaceChildren(el('span', { textContent: `Changed on disk too: the file holds ${theirs}; yours is ${c.ours}.` }), keep, take);
 }
 
@@ -329,14 +337,15 @@ function count() {
  * control is disabled while it holds, since a set is refused. */
 function hold(next) {
   broken = next ?? null;
-  const paths = blocking(), kind = broken?.refused;
+  const paths = blocking(), kind = broken?.refused, seen = revision;
   const lead = paths.length ? BLOCKED.paths(paths.length) : ['description', 'refused', 'utf8'].includes(kind) ? BLOCKED.disk : BLOCKED.other;
   const back = (text, label, ps) => {
     const b = el('button', { type: 'button', textContent: text }, { 'aria-label': label });
-    b.addEventListener('click', () => ps.forEach(path => enqueue({ op: 'revert', body: { path } })));
+    b.addEventListener('click', () => ps.forEach(path => enqueue({ op: 'revert', body: { path, revision: seen } })));
     return b;
   };
   const loose = paths.filter(p => ![...fields.keys()].some(at => within(p, at))).map(p => back(`Put back ${p}`, `Put back ${p}`, [p]));
+  for (const held of broken?.unplaced ?? []) loose.push(back(`Put back ${held.identity.join(' / ')}`, `Put back ${held.identity.join(' / ')}`, [held.token]));
   const all = paths.length ? [back('Put back all that block it', 'Put back all that block the new description', paths)] : [];
   const text = broken ? [lead, broken.message, ...(broken.diagnostics ?? []).map(d => d.text)].join('\n') : '';
   $('broken').replaceChildren(...(broken ? [el('p', { textContent: text }), ...loose, ...all] : []));
@@ -357,7 +366,7 @@ function render(answer) {
   };
   for (const [type, rows] of Object.entries(answer.types ?? {})) types[type] = rows.map(r => ({ ...r, fields: r.fields.flatMap(f => flat(f, type, r.key)) }));
   const all = Object.values(types).flat().flatMap(r => r.fields);
-  const shape = JSON.stringify(all.map(({ value, saved, written, fields, ...f }) => [f, shapeOf({ ...f, value, fields: [] })]));
+  const shape = JSON.stringify(all.map(signature));
   if (shape !== built) build(types);
   built = shape;
   conflicts = new Map((answer.conflicts ?? []).map(c => [c.path, c]));
@@ -392,6 +401,13 @@ function sentence(answer, f) {
 function receive(item, body, answer) {
   if (answer.refused === 'caller') return stop(answer.message);
   if (!(answer.revision >= revision)) return;
+  // Only an acknowledgement of this queue's preceding edit advances a waiting request.
+  if (answer.ok && ['set', 'revert'].includes(item.op)) {
+    for (const next of queue) {
+      const waiting = next.body ?? next;
+      if (['set', 'revert'].includes(next.op) && waiting.path === body.path && waiting.revision === body.revision) waiting.revision = answer.revision;
+    }
+  }
   const jumped = answer.revision > revision + (item.op === 'set' && answer.ok ? 1 : 0);
   if (item.op === 'revert' && answer.ok && answer.revision === revision + 1) {
     for (const e of (answer.reverted ?? []).map(p => fields.get(p)).filter(Boolean)) {

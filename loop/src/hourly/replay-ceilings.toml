@@ -192,6 +192,7 @@ grow = [
   [1, "The reference executor's suite runs hourly as its own row on the shared GPU build directory."],
   [1, "The core product row relinks Hello and two container products in the shared build directory."],
   [1, "The hourly interior-edge, mesh sweep and mesh save row adds a shared writer of the game build directory."],
+  [1, "The tuning session's, the page build's and Plant Life's rows add writers that each build in their own workspace's build directory."],
 ]
 
 [measured_seconds]

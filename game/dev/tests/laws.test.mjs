@@ -107,7 +107,7 @@ async function underneath(kind) {
   const refused = await session.save();
   expect(await disk('tuning.scene')).toBe(TUNING.replace('bell_radius: 8.25', 'bell_radius: 7'));
   expect([refused.ok, refused.refused]).toEqual([false, 'conflict']);
-  expect(refused.conflicts).toEqual([{ path: RADIUS, file: 'tuning.scene', saved: '8.25', theirs: '7', ours: '9' }]);
+  expect(refused.conflicts.map(({ identity, ...c }) => c)).toEqual([{ path: RADIUS, file: 'tuning.scene', saved: '8.25', theirs: '7', ours: '9' }]);
   expect((await session.changed()).changed).toEqual([{ path: RADIUS, was: '7', is: '9' }]);
   expect((await session.set(RADIUS, '9', refused.revision)).ok).toBe(true);
   await edit('tuning.scene', 'sense_radius: 9.75', 'sense_radius: 8');

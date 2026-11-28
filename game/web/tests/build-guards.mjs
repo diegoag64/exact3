@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm, copyFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm, copyFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseAst } from 'rolldown/parseAst';
@@ -36,11 +36,25 @@ async function buildCase({ fault, removedGuard, record, allowance } = {}) {
     await copyFile('game/web/bytes-ledger-recorded.json', ledgerFile);
     const beforeLedger = await readFile(ledgerFile, 'utf8');
     await copyFile('game/web/fixture/Cargo.toml', join(dir, 'Cargo.toml'));
-    const page = (await readFile('game/web/fixture/page.mjs', 'utf8'))
+    let page = (await readFile('game/web/fixture/page.mjs', 'utf8'))
       .replace("name: 'drift'", "name: 'guard-page'")
       .replace("record: { nightly: 'nightly', stable: 'stable' }", `record: { nightly: 'nightly', stable: '${key}' }`)
       .replace("keys: { ArrowRight: 'right', KeyD: 'right', ArrowLeft: 'left', KeyA: 'left', Space: 'gust' }", "keys: { KeyS: 'SOUND', KeyA: 'ASSETS', KeyE: 'EMBED', KeyB: 'BRIDGE' }")
       .replace('!!options.rest', '!!options.SOUND');
+    if (fault?.startsWith('subscriber:')) {
+      const file = fault.slice('subscriber:'.length);
+      if (!file.startsWith('check/')) {
+        await mkdir(join(dir, 'dist', dirname(file)), { recursive: true });
+        await writeFile(join(dir, 'dist', file), "import '/tune/page.mjs';");
+        const html = (await readFile('game/web/index.html', 'utf8')) + `<script type="module" src="./${file}"></script>`;
+        await writeFile(join(dir, 'index.html'), html);
+        page = page.replace("name: 'guard-page'", "name: 'guard-page', html: 'index.html'");
+      }
+    }
+    if (fault === 'written-text') {
+      await writeFile(join(dir, 'extra.txt'), await readFile('game/dev/page.mjs'));
+      page = page.replace("name: 'guard-page'", "name: 'guard-page', files: ['extra.txt']");
+    }
     await writeFile(join(dir, 'page.mjs'), page);
     let source = await readFile('game/web/build.mjs', 'utf8');
     if (fault === 'history') source = change(source,
@@ -59,6 +73,12 @@ async function buildCase({ fault, removedGuard, record, allowance } = {}) {
     if (removedGuard === 'row') source = change(source, source.split('\n').find(line => line.includes('const recorded = recordKind && recordedRow')), '  const recorded = null;');
     if (removedGuard === 'ceiling') source = change(source, source.split('\n').find(line => line.includes('assert(total.brotli <= tierLimit(game.ceiling')), '');
     if (removedGuard === 'history') source = change(source, '  assertBridgeExports(exports);', '');
+    if (fault === 'subscriber:check/index.html') source = change(source,
+      'writeFile(`${dist}/check/index.html`, test.html)',
+      "writeFile(`${dist}/check/index.html`, test.html + '<script src=\"/tune/page.mjs\"></script>')");
+    if (fault === 'subscriber:check/host.mjs') source = change(source,
+      'writeFile(`${dist}/check/${c.file}`, c.code)',
+      "writeFile(`${dist}/check/${c.file}`, c.code + (c.file === 'host.mjs' ? '/* tuneFollowed */' : ''))");
     const module = join(dir, 'build.mjs');
     await writeFile(module, importsAt(source, resolve('game/web/build.mjs')));
     const args = [process.execPath, module, '--game', fault === 'history' ? 'plant-life' : dir, ...(fault === 'history' ? ['--development'] : record ? ['--record', '--toolchain', 'stable'] : ['--check']), ...(allowance ? ['--record-allowance', String(allowance.bytes), allowance.for] : [])];
@@ -122,4 +142,18 @@ export async function recordGuard() {
   assert.deepEqual(allowed.records[allowed.key].tierAllowance, allowance);
   await assert.rejects(accept('ceiling'), /expected the first over-ceiling record to be refused/);
   console.log(JSON.stringify({ guard: 'initial record ceiling', removed: 'REFUSED', tierAllowance: 'retained in row' }));
+}
+
+export async function subscriberGuard() {
+  for (const file of ['extra.mjs', 'nested/extra.cjs', 'check/index.html', 'check/host.mjs']) {
+    const result = await buildCase({ fault: `subscriber:${file}` });
+    assert.notEqual(result.status, 0, `${file}: expected the build to refuse the tuning subscriber`);
+    assert(result.err.includes(file.startsWith('check/') ? `${file} holds the tuning subscriber` : 'unclaimed delivery directory'), result.err);
+  }
+}
+
+export async function textAssetGuard() {
+  const result = await buildCase({ fault: 'written-text' });
+  assert.notEqual(result.status, 0, 'a build-written text asset must be scanned');
+  assert(result.err.includes('extra.txt holds the tuning subscriber'), result.err);
 }

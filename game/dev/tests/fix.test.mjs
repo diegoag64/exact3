@@ -56,7 +56,7 @@ async function scenario(steps) {
     if (process.env.TUNE_SEEDS) console.log(`compare ${steps.join(', ')} after ${step}`);
     expect(Object.fromEntries(session.text)).toEqual(model.text);
     expect(leaves(actual.changed).toSorted((a, b) => a.path.localeCompare(b.path))).toEqual(model.changed().toSorted((a, b) => a.path.localeCompare(b.path)));
-    expect(actual.conflicts).toEqual(model.conflicts);
+    expect(actual.conflicts.map(({ identity, ...c }) => c)).toEqual(model.conflicts);
     expect(await readFile(join(dir, 'light.scene'))).toEqual(disk);
     if (step === 'save') expect((await readFile(join(dir, 'light.scene'))).toString()).toBe(model.disk['light.scene']);
   }

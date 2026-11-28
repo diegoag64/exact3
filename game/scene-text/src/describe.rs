@@ -4,7 +4,7 @@ use crate::near::Near;
 use crate::parse::{Value, V};
 use crate::resident::{opt, q};
 use crate::{Desc, Seeds};
-use exact_game_core::authoring::{Form, Member, Node, Role};
+use exact_game_core::authoring::{Form, Member, Node};
 use exact_game_core::data::{DecodeError, Reader};
 
 pub(crate) fn default_text(desc: &Desc, m: &Member) -> Option<String> {
@@ -198,6 +198,25 @@ pub(crate) fn members(
     }
 }
 
+fn hints(desc: &Desc, node: u32) -> String {
+    let (extent, step, group, kind) = match &desc.description.nodes[node as usize] {
+        Node::Hint {
+            extent,
+            step,
+            group,
+            kind,
+            ..
+        } => (
+            extent.map_or("null".into(), |[a, b]| format!("[{a},{b}]")),
+            step.map_or("null".into(), |v| v.to_string()),
+            opt((!group.is_empty()).then_some(group.as_str())),
+            opt((!kind.is_empty()).then_some(kind.as_str())),
+        ),
+        _ => ("null".into(), "null".into(), "null".into(), "null".into()),
+    };
+    format!("{{\"extent\":{extent},\"step\":{step},\"group\":{group},\"kind\":{kind}}}")
+}
+
 fn fields(desc: &Desc, node: u32, written: Option<&Value>, text: &str, source: bool) -> String {
     let mut out = Vec::new();
     members(desc, node, written, text, |m, effective, raw| {
@@ -213,7 +232,7 @@ fn fields(desc: &Desc, node: u32, written: Option<&Value>, text: &str, source: b
             Node::Enum(_, _, vs) => vs.iter().map(|v| q(&v.name)).collect::<Vec<_>>().join(","),
             _ => String::new(),
         };
-        out.push(format!("{{\"name\":{},\"type\":{},\"unit\":{},\"variants\":[{variants}],\"value\":{},\"written\":{},\"shape\":{},\"fields\":[{children}]}}", q(&m.name), q(desc.type_name(m.node)), q(&m.unit), opt(effective), opt(raw.filter(|_| source)), shape(desc, m.node)));
+        out.push(format!("{{\"name\":{},\"type\":{},\"unit\":{},\"variants\":[{variants}],\"value\":{},\"written\":{},\"shape\":{},\"fields\":[{children}],\"hints\":{}}}", q(&m.name), q(desc.type_name(m.node)), q(&m.unit), opt(effective), opt(raw.filter(|_| source)), shape(desc, m.node), hints(desc, m.node)));
     });
     out.join(",")
 }
@@ -222,8 +241,8 @@ pub(crate) fn describe(desc: &Desc, files: &[(String, String)]) -> Vec<String> {
     let near = Near::new(0, Seeds::default());
     trees(files)
         .into_iter()
-        .filter_map(|(file, ty, key, v)| {
-            let (node, _) = desc.tool(Role::Row, &ty, &near).ok()?;
+        .filter_map(|(file, role, ty, key, v)| {
+            let (node, _) = desc.tool(role, &ty, &near).ok()?;
             let fields = fields(desc, node, Some(&v), &files[file].1, true);
             Some(format!(
                 "{{\"type\":{},\"key\":{},\"file\":{},\"fields\":[{fields}]}}",

@@ -9,9 +9,41 @@ import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
 
 const under = (path, of) => path === of || path.startsWith(`${of}/`);
-const overlaps = (a, b) => under(a, b) || under(b, a);
+// Exact changes use the path; a trailing slash holds its latest descendant change.
+function* prefixes(path) {
+  while (path) {
+    yield path;
+    const at = path.lastIndexOf('/');
+    path = at < 0 ? '' : path.slice(0, at);
+  }
+}
+function stamp(history, path, revision) {
+  history.set(path, revision);
+  for (const prefix of prefixes(path)) history.set(`${prefix}/`, revision);
+  history.set('/', revision);
+}
+function latest(history, path) {
+  if (path === undefined) return history.get('/') ?? 0;
+  let revision = history.get(`${path}/`) ?? 0;
+  for (const prefix of prefixes(path)) revision = Math.max(revision, history.get(prefix) ?? 0);
+  return revision;
+}
 const equal = (a, b) => a?.canonical === b?.canonical;
 const index = answer => new Map((answer.values ?? []).map(v => [v.path, v]));
+const identityKey = identity => JSON.stringify(identity.slice(0, 3)) + (identity[3] ? '/' + identity[3] : '');
+const identityIndex = values => {
+  const out = new Map();
+  for (const v of values.values()) {
+    const key = identityKey(v.identity);
+    out.set(key, out.has(key) ? null : v);
+  }
+  return out;
+};
+const placed = (values, destinations) => new Map([...values.values()].map(v => {
+  const at = destinations.get(identityKey(v.identity));
+  const path = at?.path ?? `@${identityKey(v.identity)}`;
+  return [path, { ...v, path, file: at?.file ?? v.file }];
+}));
 
 // Descend only when both values have the same children; a resized list is one change.
 function difference(before, after) {
@@ -27,7 +59,7 @@ function difference(before, after) {
     if (equal(a, b)) return;
     const below = children.get(path) ?? [];
     if (below.length && below.every(p => before.has(p) && after.has(p))) below.forEach(visit);
-    else out.push({ path, file: (b ?? a).file, was: a?.value ?? null, is: b?.value ?? null });
+    else out.push({ path, identity: (b ?? a).identity, file: (b ?? a).file, was: a?.value ?? null, is: b?.value ?? null });
   }
   for (const p of new Set([...before.keys(), ...after.keys()])) if (p.split('/').length === 2) visit(p);
   return out;
@@ -57,14 +89,15 @@ export const ending = n => n ? `${n} unsaved change${n === 1 ? '' : 's'} discard
 
 export class Session {
   /** `io` supplies file operations; a replacement checker can retain this session's texts. */
-  constructor({ checker, description, dir, io = fs }) {
-    Object.assign(this, { checker, description, dir, io });
+  constructor({ checker, description, dir, io = fs, readDescription = fs.readFile }) {
+    Object.assign(this, { checker, description, dir, io, readDescription });
     this.disk = new Map();
     this.text = new Map();
     this.base = new Map();
     this.view = new Map();
     this.conflicts = new Map();
     this.touched = new Map();
+    this.pathTouched = new Map(); // Value and owner revisions retain vacant paths until the session ends.
     this.revision = 0;
     this.last = null;
     this.broken = null;
@@ -116,41 +149,66 @@ export class Session {
       return;
     }
     const changed = [...disks].filter(([name, d]) => !this.disk.has(name) || !d.bytes.equals(this.disk.get(name).bytes));
-    const description = await fs.readFile(this.description);
+    const description = await this.readDescription(this.description);
     if (!changed.length && this.descriptionBytes?.equals(description)) return;
     const texts = new Map([...disks].map(([n, d]) => [n, d.text]));
     const candidate = { descriptionBytes: description };
     const checked = await this.ask('inspect', texts, candidate);
+    if (checked.refused === 'path-ambiguous') {
+      this.broken = { ...checked, paths: [] };
+      return;
+    }
+    if (!checked.ok && !checked.values) {
+      this.broken = checked;
+      return;
+    }
+    const destinations = identityIndex(checked.values ?? []);
     let priorBase = this.base, priorView = this.view, pending = difference(this.base, this.view);
+    const unplaced = pending.filter(c => !destinations.get(identityKey(c.identity))).map(c => ({
+      ...c, token: `@${identityKey(c.identity)}`,
+      message: `${c.identity[0]} ${c.identity[1]}/${c.identity[2]}/${c.identity[3]} has no unique path: put back this held edit or restore the value`,
+    }));
+    if (unplaced.length) {
+      this.broken = { ok: false, refused: 'description', paths: unplaced.map(c => c.path), unplaced,
+        placements: pending.map(c => [c.path, destinations.get(identityKey(c.identity))?.path ?? null]),
+        message: unplaced.map(c => c.message).join('; '), diagnostics: checked.diagnostics ?? [] };
+      return;
+    }
     if (this.descriptionBytes && !this.descriptionBytes.equals(description)) {
       const saved = await this.ask('inspect', this.disks(), candidate);
       const current = await this.ask('inspect', this.text, candidate);
-      const a = index(saved), b = index(current);
+      const a = identityIndex(index(saved)), b = identityIndex(index(current));
       const valid = v => v && !v.canonical.startsWith('invalid:');
-      const paths = pending.filter(c => !valid(a.get(c.path)) || !valid(b.get(c.path)) || equal(a.get(c.path), b.get(c.path))).map(c => c.path);
+      const paths = pending.filter(c => !valid(a.get(identityKey(c.identity))) || !valid(b.get(identityKey(c.identity))) || equal(a.get(identityKey(c.identity)), b.get(identityKey(c.identity)))).map(c => c.path);
       if (paths.length) {
         this.broken = { ok: false, refused: 'description', paths, message: 'the new description cannot retain these pending paths: revert them or restore their description before setting or saving', diagnostics: [...(saved.diagnostics ?? []), ...(current.diagnostics ?? [])] };
         return;
       }
       // Only pending paths cross descriptions; removed, untouched fields need not survive.
-      priorBase = a;
-      priorView = b;
-      pending = pending.map(c => ({ ...c, was: a.get(c.path).value, is: b.get(c.path).value }));
+      priorBase = placed(index(saved), destinations);
+      priorView = placed(index(current), destinations);
+      pending = pending.map(c => ({ ...c, was: a.get(identityKey(c.identity)).value, is: b.get(identityKey(c.identity)).value }));
     }
     if (!checked.ok) {
       this.broken = this.descriptionBytes && !this.descriptionBytes.equals(description)
         ? { ...checked, refused: 'description', paths: [], message: 'the new description refuses the disk texts: fix them to adopt it before setting or saving; revert remains available' }
-        : { ...checked, refused: 'refused', message: 'the disk texts do not check: fix them before saving' };
+        : { ...checked, refused: checked.refused ?? 'refused', message: checked.message ?? 'the disk texts do not check: fix them before saving' };
       return;
     }
-    const base = index(checked), next = new Map(texts), conflicts = new Map(this.conflicts);
+    priorBase = placed(priorBase, destinations);
+    priorView = placed(priorView, destinations);
+    pending = pending.map(c => ({ ...c, path: destinations.get(identityKey(c.identity)).path }));
+    const base = index(checked), next = new Map(texts), conflicts = new Map([...this.conflicts.values()].map(c => {
+      const path = destinations.get(identityKey(c.identity))?.path ?? c.path;
+      return [path, { ...c, path }];
+    }));
     for (const c of pending) {
       const a = priorBase.get(c.path), b = priorView.get(c.path), d = base.get(c.path);
       if (equal(d, b)) {
         conflicts.delete(c.path);
         continue;
       }
-      if (!equal(d, a)) conflicts.set(c.path, { path: c.path, file: c.file, saved: c.was, theirs: d?.value ?? null, ours: c.is });
+      if (!equal(d, a)) conflicts.set(c.path, { path: c.path, identity: c.identity, file: d.file, saved: c.was, theirs: d?.value ?? null, ours: c.is });
       const done = await this.merge(next, c, description);
       if (!done.ok) {
         this.broken = done.refused === 'checker' ? done : { ...done, message: 'the session value cannot be merged: restore its row on disk' };
@@ -159,11 +217,11 @@ export class Session {
       next.set(done.file, done.text);
     }
     const baked = await this.ask('bake', next, candidate);
-    if (baked.refused === 'checker') {
+    if (!baked.ok) {
       this.broken = baked;
       return;
     }
-    const projection = baked.ok ? baked : await this.ask('inspect', next, candidate);
+    const projection = baked;
     if (projection.ok && projection.description !== checked.description) {
       this.broken = { ok: false, refused: 'description', message: 'the description changed during the merge: restore it and retry', diagnostics: [] };
       return;
@@ -172,10 +230,18 @@ export class Session {
       this.broken = { ...projection, message: 'the merged texts do not check: repair the disk text or description' };
       return;
     }
-    const changes = difference(priorBase, base);
-    if (changes.length) this.revision += 1;
-    for (const c of changes) this.touched.set(c.path, this.revision);
-    Object.assign(this, { descriptionBytes: description, disk: disks, base, text: next, view: index(projection), conflicts, last: baked.ok ? baked : this.last });
+    const view = index(projection);
+    // The base as it was held, not as the new description reads the old text: a default that
+    // changed beneath a held edit moves neither the reprojected base nor the view.
+    const changes = [...difference(priorBase, base), ...difference(placed(this.base, destinations), base), ...difference(placed(this.view, destinations), view)];
+    const rebound = [...new Set([...this.view.keys(), ...view.keys()])].filter(path => {
+      const before = this.view.get(path), after = view.get(path);
+      return !before || !after || identityKey(before.identity) !== identityKey(after.identity);
+    });
+    if (changes.length || rebound.length) this.revision += 1;
+    for (const c of changes) stamp(this.touched, identityKey(c.identity), this.revision);
+    for (const path of rebound) stamp(this.pathTouched, path, this.revision);
+    Object.assign(this, { descriptionBytes: description, disk: disks, base, text: next, view, conflicts, last: baked.ok ? baked : this.last });
   }
   async merge(files, change, descriptionBytes = this.descriptionBytes) {
     let path = change.path;
@@ -195,8 +261,16 @@ export class Session {
     if (baked.description !== this.last?.description) throw new Error('the description changed during the edit: restore it and retry');
     Object.assign(this, { text: next, view: index(baked), last: baked });
   }
-  stale(path, file, revision) {
-    return [...this.touched].some(([p, r]) => r > revision && overlaps(p, path));
+  stale(path, revision) {
+    if (revision === undefined) return false;
+    const value = this.view.get(path), key = value && identityKey(value.identity);
+    return latest(this.pathTouched, path) > revision
+      || (path === undefined || key !== undefined) && latest(this.touched, key) > revision;
+  }
+  refuseStale(path, revision) {
+    const value = this.view.get(path);
+    return this.answer({ ok: false, refused: 'stale', path, identity: value?.identity, value: value?.value ?? null,
+      message: `${path ?? 'all paths'} changed after revision ${revision}: set it again if you still mean it` });
   }
   describe() {
     return this.serial(async () => {
@@ -214,42 +288,50 @@ export class Session {
   }
   set(path, value, revision) {
     return this.serial(async () => {
-      if (typeof path !== 'string' || !['string', 'number'].includes(typeof value) || !Number.isInteger(revision)) return this.answer({ ok: false, refused: 'request', message: 'set takes a path, a value and the revision its caller saw' });
+      if (typeof path !== 'string' || !['string', 'number'].includes(typeof value) || revision !== undefined && !Number.isInteger(revision)) return this.answer({ ok: false, refused: 'request', message: 'set takes a path, a value and optionally the integer revision its caller saw' });
       await this.refresh();
       if (this.broken) return this.answer(this.broken);
       const read = await this.ask('rewrite', this.text, { path, value: null });
-      if (!read.ok) return this.answer(read);
+      if (!read.ok) return !path.endsWith('/') && this.pathTouched.has(path) && this.stale(path, revision) ? this.refuseStale(path, revision) : this.answer(read);
       path = read.path;
-      if (this.stale(path, read.file, revision)) return this.answer({ ok: false, refused: 'stale', path, value: read.was, message: `${path} changed after revision ${revision}: set it again if you still mean it` });
+      if (!this.view.has(path)) return this.answer({ ok: false, refused: 'path', message: `${path} has no checked identity: refresh the description before setting it` });
+      if (this.stale(path, revision)) return this.refuseStale(path, revision);
+      const identity = this.view.get(path).identity;
       const baked = await this.ask('edit', this.text, { path, value: String(value).trim() });
-      if (!baked.ok) return this.answer({ ...baked, path, message: `${path}: ${baked.message}` });
+      if (!baked.ok) return this.answer({ ...baked, path, identity, message: `${path}: ${baked.message}` });
       if (baked.unchanged) {
         for (const p of this.conflicts.keys()) if (under(p, path)) this.conflicts.delete(p);
-        return this.answer({ ok: true, path, part: this.last?.part, digest: this.last?.digest });
+        return this.answer({ ok: true, path, identity, part: this.last?.part, digest: this.last?.digest });
       }
       const next = new Map(this.text).set(baked.file, baked.text);
       await this.install(next, baked);
       for (const p of this.conflicts.keys()) if (under(p, path)) this.conflicts.delete(p);
       this.revision += 1;
-      this.touched.set(path, this.revision);
-      return this.answer({ ok: true, path, part: baked.part, digest: baked.digest });
+      stamp(this.touched, identityKey(this.view.get(path).identity), this.revision);
+      stamp(this.pathTouched, path, this.revision);
+      return this.answer({ ok: true, path, identity, part: baked.part, digest: baked.digest });
     });
   }
   changed() {
     return this.serial(async () => {
       await this.refresh();
-      return this.answer({ ok: !this.broken, changed: difference(this.base, this.view).map(({ path, was, is }) => ({ path, was, is })), conflicts: [...this.conflicts.values()] });
+      const placements = new Map(this.broken?.placements);
+      return this.answer({ ok: !this.broken, changed: difference(this.base, this.view).map(({ path, was, is }) => ({ path: placements.has(path) ? placements.get(path) : path, was, is })), held: difference(this.base, this.view).map(c => ({ ...c, path: placements.has(c.path) ? placements.get(c.path) : c.path })), conflicts: [...this.conflicts.values()] });
     });
   }
-  revert(path) {
+  revert(path, revision) {
     return this.serial(async () => {
+      if (path !== undefined && typeof path !== 'string' || revision !== undefined && !Number.isInteger(revision)) return this.answer({ ok: false, refused: 'request', message: 'revert takes an optional path and integer revision its caller saw' });
       await this.refresh();
       if (this.broken && this.broken.refused !== 'description') return this.answer(this.broken);
+      path = this.broken?.unplaced?.find(c => c.token === path)?.path ?? path;
       if (path !== undefined) {
         const read = await this.ask('rewrite', this.text, { path, value: null });
-        if (!read.ok) return this.answer(read);
+        if (!read.ok) return !path.endsWith('/') && this.pathTouched.has(path) && this.stale(path, revision) ? this.refuseStale(path, revision) : this.answer(read);
         path = read.path;
       }
+      if (this.stale(path, revision)) return this.refuseStale(path, revision);
+      const identity = this.view.get(path)?.identity;
       const changes = difference(this.base, this.view);
       const gone = changes.filter(c => path === undefined || under(c.path, path));
       const next = new Map(this.text), files = new Set(gone.map(c => c.file));
@@ -266,10 +348,11 @@ export class Session {
       if (gone.length) this.revision += 1;
       for (const c of gone) {
         this.conflicts.delete(c.path);
-        this.touched.set(c.path, this.revision);
+        stamp(this.touched, identityKey(c.identity), this.revision);
+        stamp(this.pathTouched, c.path, this.revision);
       }
       await this.refresh();
-      return this.answer({ ok: true, reverted: gone.map(c => c.path), part: this.last.part, digest: this.last.digest });
+      return this.answer({ ok: true, identity, identities: gone.map(c => c.identity), reverted: gone.map(c => c.path), part: this.last.part, digest: this.last.digest });
     });
   }
   save() {

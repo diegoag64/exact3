@@ -11,16 +11,27 @@ use exact_game_core::authoring::{Node, Role};
 pub(crate) fn values(desc: &Desc, files: &[(String, String)]) -> String {
     let mut out = Vec::new();
     let near = Near::new(0, Seeds::default());
-    for (file, ty, key, value) in trees(files) {
-        let Ok((node, _)) = desc.tool(Role::Row, &ty, &near) else {
+    for (file, role, ty, key, value) in trees(files) {
+        let Ok((node, qualified)) = desc.tool(role, &ty, &near) else {
             continue;
         };
+        let identity = [
+            match role {
+                Role::Row => "table",
+                Role::Look => "look",
+                _ => unreachable!("only table and look blocks have tuning values"),
+            },
+            qualified,
+            &key,
+        ]
+        .map(q)
+        .join(",");
         visit(
             desc,
             node,
             "",
             &value,
-            &format!("{ty}/{key}"),
+            (&format!("{ty}/{key}"), &identity),
             &files[file],
             &mut out,
         );
@@ -33,7 +44,7 @@ fn visit(
     node: u32,
     unit: &str,
     v: &Value,
-    path: &str,
+    (path, identity): (&str, &str),
     file: &(String, String),
     out: &mut Vec<String>,
 ) {
@@ -48,9 +59,10 @@ fn visit(
         canonical = format!("invalid:{}", text.unwrap_or_default());
     }
     let (p, f, text) = (q(path), q(&file.0), opt(text));
+    let field = path.split('/').skip(2).collect::<Vec<_>>().join("/");
     out.push(format!(
-        "{{\"path\":{p},\"file\":{f},\"value\":{text},\"canonical\":{}}}",
-        q(canonical)
+        "{{\"path\":{p},\"identity\":[{identity},{}],\"file\":{f},\"value\":{text},\"canonical\":{}}}",
+        q(field), q(canonical)
     ));
     crate::describe::members(desc, node, Some(v), &file.1, |m, text, _| {
         if let Some((text, child)) =
@@ -61,7 +73,7 @@ fn visit(
                 m.node,
                 &m.unit,
                 &child,
-                &format!("{path}/{}", m.name),
+                (&format!("{path}/{}", m.name), identity),
                 &(file.0.clone(), text.into()),
                 out,
             );
@@ -71,7 +83,15 @@ fn visit(
         (desc.node(crate::describe::unwrapped(desc, node)), &v.v)
     {
         for (i, child) in items.iter().enumerate() {
-            visit(desc, *item, unit, child, &format!("{path}/{i}"), file, out);
+            visit(
+                desc,
+                *item,
+                unit,
+                child,
+                (&format!("{path}/{i}"), identity),
+                file,
+                out,
+            );
         }
     }
 }
@@ -82,8 +102,8 @@ pub(crate) fn same(desc: &Desc, before: &[(String, String)], after: &[(String, S
         let near = Near::new(0, Seeds::default());
         trees(files)
             .into_iter()
-            .map(|(_, ty, key, v)| {
-                let (node, _) = desc.tool(Role::Row, &ty, &near).ok()?;
+            .map(|(_, role, ty, key, v)| {
+                let (node, _) = desc.tool(role, &ty, &near).ok()?;
                 let mut ctx = Ctx::new(desc, Err("no parameters"), &near);
                 let mut out = Checked::default();
                 ctx.tables = true;

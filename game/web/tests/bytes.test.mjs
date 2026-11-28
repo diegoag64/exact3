@@ -1,4 +1,4 @@
-import { descriptionGuard, importsAt, missingRowGuard, recordGuard } from './build-guards.mjs';
+import { descriptionGuard, importsAt, missingRowGuard, recordGuard, subscriberGuard, textAssetGuard } from './build-guards.mjs';
 import assert from 'node:assert/strict';
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -619,9 +619,12 @@ describe('stable delivery name checking through the build path', () => {
 });
 
 describe('delivery JavaScript bundling and minification', () => {
-  const runBuild = async (args, staleStore = false) => {
-    const dir = await mkdtemp(join(tmpdir(), 'exact-game-js-min-'));
-    if (staleStore) await writeFile(join(dir, 'store.mjs'), 'export const stale = true;\n');
+  const runBuild = async (args, previousStore = false, dir = null) => {
+    dir ??= await mkdtemp(join(tmpdir(), 'exact-game-js-min-'));
+    if (previousStore) {
+      const prior = await runBuild([...args, '--store'], false, dir);
+      assert.equal(prior.code, 0, prior.err);
+    }
     const child = Bun.spawn([process.execPath, 'game/web/build.mjs', ...args], {
       stdout: 'pipe',
       stderr: 'pipe',
@@ -652,6 +655,9 @@ describe('delivery JavaScript bundling and minification', () => {
       await rm(seeded.dir, { recursive: true, force: true });
     }
   }, 120_000);
+
+  test('a subscriber in retained or later-written distribution files is refused', subscriberGuard, 600_000);
+  test('a delivery scans build-written text assets as bytes', textAssetGuard, 600_000);
 
   test('preserves message names, fields, named exports, dynamic import() chunks and refuses seeded omissions', async () => {
     const all = JSON.parse(await readFile('game/web/messages.json', 'utf8'));
@@ -963,7 +969,7 @@ test('a game that registers sound and exports no sound hook is refused, naming t
 });
 
 test('a delivery mixer carries no audio refusal sentence: its page reads the sidecar', async () => {
-  const mixer = await readFile('game/web/dist/sounding/mixer.wasm');
+  const mixer = await readFile('game/web/sounding/dist/mixer.wasm');
   assertNoRefusalSentences(mixer);
   // The seed: a mixer that kept its sentences.
   assert.throws(() => assertNoRefusalSentences(Buffer.concat([mixer, Buffer.from('past 7: a batch is missing')])), /audio batch refusal/);

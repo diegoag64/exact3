@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { parseAst } from 'rolldown/parseAst';
 import { validName } from './store.mjs';
 
@@ -20,7 +20,6 @@ export const LINKED = {
   capabilities: ['exact-game-collide', 'exact-game-physics-kinematic', 'exact-game-steer', 'exact-game-spatial', 'exact-game-camera', 'exact-game-post'],
   whole: ['exact-game-clips', 'exact-game-tiles', 'exact-game-scene', 'exact-game-input'],
 };
-/** A page's description's fields that have no default, and the form of each. */
 const FIELDS = { name: 'a short name for --game', package: 'its Cargo package', title: 'what the page is called', tier: Object.keys(TIERS).join(' | '), start: 'options => ({ ...its arguments })', keys: "{ KeyCode: 'action', ... }" };
 /** The workspace's members, each with its package and the page it describes (`page.mjs`), if any; and so the games in the tree by name. */
 const members = await Promise.all(Bun.TOML.parse(await readFile('game/Cargo.toml', 'utf8')).workspace.members.map(async member => {
@@ -33,12 +32,13 @@ export async function selectGame(argv) {
   const at = argv.indexOf('--game'), named = at >= 0 ? argv[at + 1] ?? '' : '', dir = games[named]?.dir ?? named.replace(/\/(?:page\.mjs)?$/, '');
   assert(named && await Bun.file(`${dir}/page.mjs`).exists(), `${named ? `unknown game ${JSON.stringify(named)}` : 'no game named'}; fix: pass --game ${Object.keys(games).join(', --game ')}, or --game <the directory of a page.mjs>`);
   const game = await readPage(dir);
+  if (argv.includes('--looks')) game.looks = relative(resolve(game.dir), resolve(argv[argv.indexOf('--looks') + 1]));
   if (!argv.includes('--store')) return game;
   assert(argv.includes('--check') && game.check?.instrument && game.check.store, '--store needs --check and an instrumented game; fix: pass --game drift or --game sounding with --check --store');
   return {
     ...game,
     entry: game.check.store,
-    dist: join(game.dist, 'kept'),
+    dist: `${game.dist}-kept`,
     record: { nightly: `${game.name}-kept-nightly`, stable: `${game.name}-kept-stable` },
     store: { save: 'whole-save', settings: 'player-settings', persist: true },
     ceiling: game.ceiling + STORE,
