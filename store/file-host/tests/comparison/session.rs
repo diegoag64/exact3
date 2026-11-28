@@ -1,4 +1,7 @@
-use super::FileIo;
+use super::{
+    split::{Activity, BatchWork, Call, Timeline},
+    FileIo,
+};
 use exact_store_api::{Batch, Durability, Range, Refusal, Space, Store, Value};
 use std::{
     cell::{Cell, OnceCell},
@@ -7,6 +10,9 @@ use std::{
 
 const MAX_BUSY_RETRIES: u64 = 65_536;
 pub(super) type Request = (usize, usize);
+pub(super) type Maintain<'a, S> = dyn FnMut(&mut S) -> Result<bool, Refusal> + 'a;
+pub(super) type Pending<S> = fn(&mut S, Request, &mut Maintain<'_, S>) -> Result<bool, Refusal>;
+pub(super) type Serve<S> = fn(&mut S, Request, &mut Maintain<'_, S>) -> Result<(), Refusal>;
 
 fn request(batch: &Batch) -> Request {
     batch
@@ -90,11 +96,13 @@ pub(super) struct Session<'a, S> {
     inner: Option<S>,
     close: &'a dyn Fn(S) -> Result<(), Refusal>,
     meter: &'a dyn Fn(&S) -> FileIo,
-    pending: fn(&mut S, Request) -> Result<bool, Refusal>,
+    pending: Pending<S>,
     retries: &'a Cell<u64>,
     native: bool,
     /// The worker's service before an offer: the work owed ahead of it.
-    pub serve: fn(&mut S, Request) -> Result<(), Refusal>,
+    pub serve: Serve<S>,
+    observe: &'a dyn Fn(&S) -> Activity,
+    timeline: Option<Timeline>,
 }
 
 impl<'a, S: Store> Session<'a, S> {
@@ -102,7 +110,8 @@ impl<'a, S: Store> Session<'a, S> {
         inner: S,
         close: &'a dyn Fn(S) -> Result<(), Refusal>,
         meter: &'a dyn Fn(&S) -> FileIo,
-        pending: fn(&mut S, Request) -> Result<bool, Refusal>,
+        pending: Pending<S>,
+        observe: &'a dyn Fn(&S) -> Activity,
         retries: &'a Cell<u64>,
         native: bool,
     ) -> Self {
@@ -113,7 +122,9 @@ impl<'a, S: Store> Session<'a, S> {
             pending,
             retries,
             native,
-            serve: |_, _| Ok(()),
+            serve: |_, _, _| Ok(()),
+            observe,
+            timeline: None,
         }
     }
 
@@ -126,32 +137,45 @@ impl<'a, S: Store> Session<'a, S> {
     }
 
     pub fn pending(&mut self, request: Request) -> Result<bool, Refusal> {
-        (self.pending)(self.inner.as_mut().unwrap(), request)
+        let pending = self.pending;
+        self.service(|store, call| pending(store, request, call))
+    }
+
+    fn service<T>(
+        &mut self,
+        run: impl FnOnce(&mut S, &mut Maintain<'_, S>) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let meter = self.meter;
+        let observe = self.observe;
+        let mut call = |store: &mut S| match &mut self.timeline {
+            Some(timeline) => timeline.maintain(store, meter, observe),
+            None => store.maintain(),
+        };
+        run(self.inner.as_mut().unwrap(), &mut call)
+    }
+
+    pub fn maintain_counted(&mut self) -> Result<(bool, Call), Refusal> {
+        let (result, _, _, call) =
+            Call::measure(self.inner.as_mut().unwrap(), self.meter, self.observe);
+        result.map(|more| (more, call))
     }
 
     pub fn commit_with(
         &mut self,
         batch: &Batch,
         mode: Durability,
-        progress: impl FnMut(&mut Self, Request) -> Result<(), Refusal>,
-    ) -> Result<Duration, Refusal> {
-        self.commit_using(batch, progress, |store| {
-            store.inner.as_mut().unwrap().commit(batch, mode)
-        })
-    }
-
-    fn commit_using(
-        &mut self,
-        batch: &Batch,
         mut progress: impl FnMut(&mut Self, Request) -> Result<(), Refusal>,
-        offer: impl FnMut(&mut Self) -> Result<(), Refusal>,
     ) -> Result<Duration, Refusal> {
         let held = OnceCell::new();
         let start = Instant::now();
-        (self.serve)(self.inner.as_mut().unwrap(), request(batch))?;
-        let offered = retry(self, self.retries, offer, |store| {
-            progress(store, *held.get_or_init(|| request(batch)))
-        })?;
+        let serve = self.serve;
+        self.service(|store, call| serve(store, request(batch), call))?;
+        let offered = retry(
+            self,
+            self.retries,
+            |store| store.inner.as_mut().unwrap().commit(batch, mode),
+            |store| progress(store, *held.get_or_init(|| request(batch))),
+        )?;
         Ok(if self.native {
             start.elapsed()
         } else {
@@ -159,24 +183,18 @@ impl<'a, S: Store> Session<'a, S> {
         })
     }
 
-    pub fn commit_counted(
-        &mut self,
-        batch: &Batch,
-        mode: Durability,
-        offers: &mut FileIo,
-        service: &mut FileIo,
-    ) -> Duration {
-        self.commit_using(
-            batch,
-            |store, request| store.pending(request).map(|_| ()),
-            |store| {
-                super::workload::count_io(service, store.take());
-                let reply = store.inner.as_mut().unwrap().commit(batch, mode);
-                super::workload::count_io(offers, store.take());
-                reply
-            },
-        )
-        .unwrap()
+    pub fn commit_counted(&mut self, batch: &Batch, mode: Durability) -> BatchWork {
+        let timeline = Timeline::new();
+        let retries = self.retries.get();
+        assert!(self.timeline.is_none());
+        self.timeline = Some(timeline);
+        let reply = self.commit_with(batch, mode, |store, request| {
+            store.pending(request).map(|_| ())
+        });
+        let end = Instant::now();
+        let timeline = self.timeline.take().unwrap();
+        reply.unwrap();
+        timeline.finish(end, self.take(), self.retries.get() - retries)
     }
 
     pub fn commit_timed(&mut self, batch: &Batch, mode: Durability) -> Duration {

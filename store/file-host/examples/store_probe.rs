@@ -36,7 +36,16 @@ fn main() {
             );
         }
         _ => panic!(
-            "usage: store-probe DIRECTORY barrier|loaded CASE LAYOUT or store-probe DIRECTORY store|maintenance files|native|sqlite SHAPE SESSION [edits=KIND]\n{}",
+            concat!(
+                "usage: store-probe DIRECTORY barrier|loaded CASE LAYOUT\n",
+                "       store-probe DIRECTORY store|maintenance files|native|sqlite SHAPE SESSION [edits=KIND]\n",
+                "{}\n",
+                "Store output is JSON Lines. The strict-100 phases report ranks, totals, kinds, batches and calls, in that order.\n",
+                "Times are nanoseconds. Reply starts before batch classification. Offer includes time outside maintenance calls.\n",
+                "I/O counts write bytes, file barriers and directory syncs. A call's kind covers its full time and I/O.\n",
+                "Native floor and tail work can share a call with another job. Other includes log freezes and unpublished work.\n",
+                "edit-rest and fill-rest add summaries and service calls for the final drain."
+            ),
             values::EditKind::USAGE
         ),
     }

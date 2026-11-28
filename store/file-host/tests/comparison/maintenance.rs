@@ -1,5 +1,6 @@
 use super::{
     session::{Request, Session},
+    split::Drain,
     values::EditKind,
     workload::{count_io, disk, durability, put, shape, Reading, Shape},
     FileIo,
@@ -121,13 +122,24 @@ pub(super) fn run<S: Store>(reading: Reading<'_>, mut store: Session<'_, S>, pat
     }
     fill.offer(&mut store, &Batch::default(), Durability::Strict, true);
     let rest = Instant::now();
-    while fill.slice(&mut store, None).unwrap() {
+    let mut drain = Drain::new(None);
+    loop {
+        let (more, call) = store.maintain_counted().unwrap();
+        fill.slices.push(call.nanos());
+        count_io(&mut fill.slice_io, call.io);
+        drain.calls.push(call);
+        fill.record_disk();
+        if !more {
+            break;
+        }
         assert!(
             rest.elapsed() < Duration::from_secs(120),
             "maintenance did not settle"
         );
     }
-    let rest_ns = super::nanos(rest);
+    let elapsed = rest.elapsed();
+    drain.emit(reading, "fill-rest", elapsed);
+    let rest_ns = elapsed.as_nanos().try_into().unwrap();
     let bytes = disk(path);
     let input = shape.payload() + fill.edit_bytes;
     count_io(&mut fill.fill_io, fill.slice_io);

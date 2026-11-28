@@ -2,6 +2,7 @@
 
 use super::{
     session::Session,
+    split::{Batches, STRICT_BATCHES, STRICT_WIDTH},
     values::{EditKind, Revisions, Row},
     workload, FileIo,
 };
@@ -18,7 +19,7 @@ struct Phase {
     input: usize,
     calls: Vec<u64>,
     drain: Vec<u64>,
-    strict_io: Option<(FileIo, FileIo)>,
+    strict: Option<Batches>,
     #[cfg(feature = "profile-reads")]
     profile: bool,
 }
@@ -31,7 +32,7 @@ impl Phase {
             input: 0,
             calls: Vec::new(),
             drain: Vec::new(),
-            strict_io: None,
+            strict: None,
             #[cfg(feature = "profile-reads")]
             profile: false,
         }
@@ -46,9 +47,12 @@ impl Phase {
             .entries()
             .map(|(k, v)| k.len() + v.unwrap().len())
             .sum::<usize>();
-        let elapsed = match &mut self.strict_io {
-            Some((offers, service)) if batch.entries().next().is_some() => {
-                store.commit_counted(&batch, mode, offers, service)
+        let elapsed = match &mut self.strict {
+            Some(batches) if batch.entries().next().is_some() => {
+                let work = store.commit_counted(&batch, mode);
+                let reply = work.reply;
+                batches.0.push(work);
+                reply
             }
             _ => store.commit_timed(&batch, mode),
         };
@@ -128,7 +132,7 @@ pub(super) fn run<'a, S: Store + 'a>(
     }
     let mut phase = Phase::new(edits);
     if mode == "write-strict" {
-        phase.strict_io = Some(Default::default());
+        phase.strict = Some(Default::default());
     }
     #[cfg(feature = "profile-reads")]
     {
@@ -163,7 +167,7 @@ pub(super) fn run<'a, S: Store + 'a>(
             let (width, count, durability) = if mode == "write-relaxed" {
                 (1, 2_000, Durability::Relaxed)
             } else {
-                (100, 100, Durability::Strict)
+                (STRICT_WIDTH, STRICT_BATCHES, Durability::Strict)
             };
             let mut revisions = Revisions::new(edits, shape.rows);
             for n in 0..count {
@@ -189,21 +193,20 @@ pub(super) fn run<'a, S: Store + 'a>(
     let io = store.take();
     let wall = super::nanos(phase.start);
     let (_, disk) = workload::disk(path);
-    let strict = phase.strict_io.map(|(offer, mut service)| {
-        workload::count_io(&mut service, io);
-        let batches = phase.calls.len() - 1;
-        assert_eq!(batches, 100);
-        println!(
-            "STRICT-IO,{backend},{label},{edits},{batches},{},{},{},{},{wall}",
-            offer.write_bytes, offer.sync_calls, service.write_bytes, service.sync_calls,
-        );
-        StrictIo { offer, service }
-    });
     let mut total = io;
-    if let Some(reading) = &strict {
-        total = reading.service;
-        workload::count_io(&mut total, reading.offer);
-    }
+    let strict = phase.strict.take().map(|batches| {
+        batches.check(backend);
+        let (offer, batch_io) = batches.io();
+        workload::count_io(&mut total, batch_io);
+        println!(
+            "STRICT-IO,{backend},{label},{edits},{STRICT_BATCHES},{},{},{},{},{wall}",
+            offer.write_bytes,
+            offer.sync_calls,
+            total.write_bytes - offer.write_bytes,
+            total.sync_calls - offer.sync_calls,
+        );
+        StrictIo { offer, batches }
+    });
     phase.emit(mode, total, disk, wall);
     #[cfg(feature = "profile-reads")]
     if profile {
@@ -227,7 +230,7 @@ pub(super) fn run<'a, S: Store + 'a>(
 
 pub(super) struct StrictIo {
     pub offer: FileIo,
-    service: FileIo,
+    pub batches: Batches,
 }
 
 #[cfg(feature = "profile-reads")]

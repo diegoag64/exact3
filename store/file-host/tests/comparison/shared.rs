@@ -16,6 +16,8 @@ mod ratios;
 #[allow(dead_code)]
 mod session;
 #[allow(dead_code)]
+mod split;
+#[allow(dead_code)]
 mod strict;
 mod values;
 #[allow(dead_code)]

@@ -1,6 +1,9 @@
+#[cfg(feature = "profile-reads")]
+use super::split::Drain;
 use super::{
     collection,
-    session::{Request, Session},
+    session::{Maintain, Pending, Request, Serve, Session},
+    split::{self, Activity, Batches, STRICT_BATCHES, STRICT_WIDTH},
     values::{EditKind, Revisions, Row},
     vfs,
     write::StrictIo,
@@ -83,7 +86,7 @@ impl Reading<'_> {
         // An exclusive open of an existing SQLite store calls the host's
         // directory sync once, outside the SQLite VFS meter.
         if self.backend == "sqlite" {
-            io.directory_syncs = 1;
+            io.directory_syncs += 1;
         }
         self.elapsed_row("open-cost", elapsed, io, io.directory_syncs, index as u64);
     }
@@ -475,22 +478,35 @@ fn writes<S: Store>(reading: Reading<'_>, store: &mut Session<'_, S>, path: &Pat
     for (phase, mode, width, n, first) in [
         ("strict", Durability::Strict, 1, 200, 0),
         ("relaxed", Durability::Relaxed, 1, 2_000, 10_000),
-        ("strict-100", Durability::Strict, 100, 100, 0),
+        (
+            "strict-100",
+            Durability::Strict,
+            STRICT_WIDTH,
+            STRICT_BATCHES,
+            0,
+        ),
     ] {
-        if width > 1 && !reading.json {
+        if phase == "strict-100" && !reading.json {
             break;
         }
         store.take();
+        let mut make_batch = |n| {
+            Batch::new((0..width).map(|i| {
+                let id = ((n * width + i) * 7_919) % shape.rows;
+                let revision = edits.next(id, first + n + 1);
+                shape.row(id).put(Some(revision), reading.edits)
+            }))
+            .unwrap()
+        };
+        if phase == "strict-100" {
+            let batches = (0..n)
+                .map(|n| store.commit_counted(&make_batch(n), mode))
+                .collect();
+            Batches(batches).emit(reading, width.into());
+            break;
+        }
         let times: Vec<_> = (0..n)
-            .map(|n| {
-                let batch = Batch::new((0..width).map(|i| {
-                    let id = ((n * width + i) * 7_919) % shape.rows;
-                    let revision = edits.next(id, first + n + 1);
-                    shape.row(id).put(Some(revision), reading.edits)
-                }))
-                .unwrap();
-                store.commit_timed(&batch, mode).as_nanos() as u64
-            })
+            .map(|n| store.commit_timed(&make_batch(n), mode).as_nanos() as u64)
             .collect();
         if reading.json {
             reading.samples(phase, &times, store.take(), width.into(), 0);
@@ -635,10 +651,20 @@ fn byte_work<'a, S: Store + 'a>(
             exact_store_web::observe::write::driver("rest");
         }
         let start = Instant::now();
-        store.commit_timed(&Batch::default(), Durability::Strict);
-        drain(&mut store);
-        let io = meter(&store);
-        reading.row("edit-rest", start, io, 0, 0);
+        let barrier = store.commit_counted(&Batch::default(), Durability::Strict);
+        let mut drain = Drain::new(Some(barrier));
+        loop {
+            let (more, call) = store.maintain_counted().unwrap();
+            drain.calls.push(call);
+            if !more {
+                break;
+            }
+            assert!(drain.calls.len() < 1_000_000, "maintenance did not settle");
+        }
+        let elapsed = start.elapsed();
+        drain.emit(reading, "edit-rest", elapsed);
+        let io = drain.io();
+        reading.elapsed_row("edit-rest", elapsed, io, 0, 0);
         if profile {
             super::write::finish_profile(io, Some("rest"));
         }
@@ -733,8 +759,9 @@ fn drive<S: Store>(
     open: impl Fn(&Path) -> S,
     close: impl Fn(S) -> Result<(), Refusal>,
     take: impl Fn(&S) -> FileIo,
-    pending: fn(&mut S, Request) -> Result<bool, Refusal>,
-    serve: fn(&mut S, Request) -> Result<(), Refusal>,
+    pending: Pending<S>,
+    serve: Serve<S>,
+    observe: impl Fn(&S) -> Activity,
 ) -> Option<StrictIo> {
     let retries = Cell::new(0);
     let openings = RefCell::new(Vec::new());
@@ -747,6 +774,7 @@ fn drive<S: Store>(
             &close,
             &take,
             pending,
+            &observe,
             &retries,
             reading.backend == "native",
         );
@@ -827,15 +855,19 @@ fn new_store(path: &Path) -> bool {
 /// The worker's service before a native offer (LLP 1172.026.004.002.002 §3.3): a bulk
 /// request waits for the slices owed before it, and a light one goes ahead of them,
 /// eight in a row.
-pub(super) fn serve(store: &mut Handle, (bytes, entries): Request) -> Result<(), Refusal> {
+fn serve(
+    store: &mut Handle,
+    (bytes, entries): Request,
+    maintain: &mut Maintain<'_, Handle>,
+) -> Result<(), Refusal> {
     if bytes <= 65_536 && entries <= 32 {
         if !store.jump(false) {
-            store.maintain()?;
+            maintain(store)?;
         }
         return Ok(());
     }
     while store.commit_held(0, 0) {
-        store.maintain()?;
+        maintain(store)?;
     }
     Ok(())
 }
@@ -876,8 +908,9 @@ pub(super) fn dispatch(
                 open,
                 close,
                 Handle::take_io,
-                |store, _| store.maintain(),
-                |_, _| Ok(()),
+                |store, _, maintain| maintain(store),
+                |_, _, _| Ok(()),
+                |_| Activity::Other,
             )
         }
         "native" => {
@@ -895,13 +928,14 @@ pub(super) fn dispatch(
                 |store| directory.close(store),
                 Handle::take_io,
                 // A refused request waits for room: slices until it fits.
-                |store, (bytes, entries)| loop {
-                    let more = store.maintain()?;
+                |store, (bytes, entries), maintain| loop {
+                    let more = maintain(store)?;
                     if !more || !store.commit_held(bytes, entries) {
                         return Ok(more);
                     }
                 },
                 serve,
+                split::native_activity,
             )
         }
         "sqlite" => {
@@ -922,8 +956,9 @@ pub(super) fn dispatch(
                 open,
                 close,
                 |_| vfs.take(),
-                |store, _| store.maintain(),
-                |_, _| Ok(()),
+                |store, _, maintain| maintain(store),
+                |_, _, _| Ok(()),
+                |_| Activity::Sqlite(vfs.checkpoints()),
             )
         }
         _ => panic!("unknown comparison backend {backend}: use files, native or sqlite"),
@@ -935,7 +970,7 @@ pub fn run(args: &[String]) {
     // ran none; a law or a comparison that returns is one test.
     let law = matches!(
         args.first().map(String::as_str),
-        Some("read-law" | "compare" | "edit-law")
+        Some("read-law" | "compare" | "edit-law" | "split-law")
     );
     if law {
         println!("running 1 test");
@@ -947,12 +982,13 @@ pub fn run(args: &[String]) {
 }
 
 fn modes(args: &[String]) {
-    const USAGE: &str = "usage: compare RUNS SHAPE... [edits=KIND] or MODE BACKEND SHAPE RUN PATH [edits=KIND] or read-law | retry-law | edit-law";
+    const USAGE: &str = "usage: compare RUNS SHAPE... [edits=KIND] or MODE BACKEND SHAPE RUN PATH [edits=KIND] or read-law | retry-law | edit-law | split-law";
     match args {
         [mode] if mode == "--help" => println!("{USAGE}\n{}", EditKind::USAGE),
         [mode] if mode == "read-law" => super::ratios::run(),
         [mode] if mode == "edit-law" => super::strict::run(),
         [mode] if mode == "retry-law" => super::session::retry_law(),
+        [mode] if mode == "split-law" => super::split::check(),
         [mode, backend, shape, run, path, choice @ ..]
             if mode != "compare" && choice.len() <= 1 =>
         {
@@ -1047,6 +1083,13 @@ fn modes(args: &[String]) {
 }
 
 impl Reading<'_> {
+    pub fn detail(self, phase: &str, fields: std::fmt::Arguments<'_>) {
+        let (backend, shape, run, edits) = (self.backend, self.shape, self.run, self.edits);
+        println!(
+            r#"{{"kind":"store","backend":"{backend}","shape":"{shape}","session":{run},"phase":"{phase}","edits":"{edits}",{fields}}}"#
+        );
+    }
+
     pub fn samples(self, phase: &str, times: &[u64], io: FileIo, a: u64, b: u64) {
         let (backend, shape, run) = (self.backend, self.shape, self.run);
         let io = [

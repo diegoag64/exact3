@@ -25,6 +25,7 @@ struct CountedFile {
     base: FileMethods,
     writes: *const Cell<FileIo>,
     wal_work: *const Cell<WalWork>,
+    wal_directory_sync: Cell<bool>,
 }
 
 pub struct Meter(Box<CountedVfs>);
@@ -61,6 +62,10 @@ impl Meter {
         io.read_calls = reads.database.calls + reads.wal.calls;
         io.read_bytes = reads.database.bytes + reads.wal.bytes;
         io
+    }
+
+    pub fn checkpoints(&self) -> usize {
+        self.0.wal_work.get().checkpoints
     }
 
     pub fn take_wal_work(&self) -> WalWork {
@@ -101,6 +106,12 @@ unsafe extern "C" fn open_counted(
             base,
             writes: &raw const (*vfs.cast::<CountedVfs>()).writes,
             wal_work: &raw const (*vfs.cast::<CountedVfs>()).wal_work,
+            // Unix xSync syncs the directory on the first successful sync of a
+            // WAL opened with CREATE, including a reopening of that WAL.
+            wal_directory_sync: Cell::new(
+                flags & (SQLITE_OPEN_WAL | SQLITE_OPEN_CREATE)
+                    == SQLITE_OPEN_WAL | SQLITE_OPEN_CREATE,
+            ),
         });
         (*file).pMethods = Box::into_raw(counted).cast();
         result
@@ -154,6 +165,9 @@ unsafe extern "C" fn sync_counted(file: *mut sqlite3_file, flags: c_int) -> c_in
         let meter = &*methods.writes;
         let mut counts = meter.get();
         counts.sync_calls += 1;
+        if result == SQLITE_OK && methods.wal_directory_sync.replace(false) {
+            counts.directory_syncs += 1;
+        }
         meter.set(counts);
         result
     }
