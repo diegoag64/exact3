@@ -2,9 +2,9 @@
   "recorded": "Unsigned release device executables. The content digest excludes the LC_UUID payload and is printed for comparison.",
   "hello": {
     "executable_bytes": 3873064,
-    "sha256": "0a7a6b6798b39fdde26e6e99d43b9ea6b594b7b6fb45d140b5be9dfa10f5a75a",
-    "content_sha256": "03c4e5a6c097b5a3d7ce29ea864e669d63480a2661ec829d090f0cda1d42a9ef",
-    "why": "A session forgets the turn records behind the newest unless a reader holds them, and a written value is encoded only when a record is exported.",
+    "sha256": "171b794ef8219b46a7fdfe61df443feab78278f50cf9b556d1863a984c9a35c0",
+    "content_sha256": "dcd9e983aed458c922c5d4f914fc184a187f88ceec6bb4ff50ca5f0e1ab20a72",
+    "why": "Sibling ordering stops at each node that owns a view, so a view inside a mounted child is not re-added when the container orders its children.",
     "sections": {
       "__DATA,__bss": 168,
       "__DATA,__data": 9320,
@@ -37,15 +37,15 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 270,
       "__TEXT,__swift5_types": 32,
-      "__TEXT,__text": 3320600,
+      "__TEXT,__text": 3320836,
       "__TEXT,__unwind_info": 22208
     }
   },
   "notes": {
     "executable_bytes": 4380656,
-    "sha256": "47757f02b768ac6fa91991150d884406ad2e7dc078f41cae2bbdcf721d7dd3c9",
-    "content_sha256": "a63ec79d5396e324331241b15ee963569739a795272bf7d17b0599f793094dce",
-    "why": "A session forgets the turn records behind the newest unless a reader holds them, and a written value is encoded only when a record is exported.",
+    "sha256": "fe9690ac4fbe4708e95fe9a40a3fd23ff34d9a05c080468349358b4bb63fa55d",
+    "content_sha256": "15495326c7989c045fdb940c4d1853950bd920a20b82395eadb303f15319031f",
+    "why": "Sibling ordering stops at each node that owns a view, so a view inside a mounted child is not re-added when the container orders its children.",
     "sections": {
       "__DATA,__bss": 984,
       "__DATA,__data": 10712,
@@ -65,7 +65,7 @@
       "__TEXT,__const": 256684,
       "__TEXT,__constg_swiftt": 1136,
       "__TEXT,__cstring": 37414,
-      "__TEXT,__eh_frame": 29476,
+      "__TEXT,__eh_frame": 29532,
       "__TEXT,__gcc_except_tab": 3460,
       "__TEXT,__objc_classname": 821,
       "__TEXT,__objc_methlist": 3284,
@@ -81,15 +81,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1700,
       "__TEXT,__swift5_types": 96,
-      "__TEXT,__text": 3754672,
-      "__TEXT,__unwind_info": 26800
+      "__TEXT,__text": 3755056,
+      "__TEXT,__unwind_info": 26808
     }
   },
   "images": {
     "executable_bytes": 4301976,
-    "sha256": "0f97b4918362e44257493db0f4e853e1e5b8bdc1be815eeed29fb220a028d8e2",
-    "content_sha256": "4d2debf7fa4ee4f80e2fac2c49ef0580fee20674c192506b2c225fd1378b6761",
-    "why": "A session forgets the turn records behind the newest unless a reader holds them, and a written value is encoded only when a record is exported.",
+    "sha256": "cbd5e561f1ec966dc7009c1d28b75f127c34e78a487337b1f2487c184ed026b1",
+    "content_sha256": "1a33816d71bd61bde4637fbf955958647fa4385dc87d97ff0a3f593e5f02f090",
+    "why": "Sibling ordering stops at each node that owns a view, so a view inside a mounted child is not re-added when the container orders its children.",
     "sections": {
       "__DATA,__bss": 696,
       "__DATA,__data": 11240,
@@ -125,15 +125,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1412,
       "__TEXT,__swift5_types": 104,
-      "__TEXT,__text": 3683192,
+      "__TEXT,__text": 3683304,
       "__TEXT,__unwind_info": 26984
     }
   },
   "list": {
-    "executable_bytes": 4459152,
-    "sha256": "32ee7b06704890bad5a4e4dbc2553563adb79b26decb5d4a50f5f941ec7fa050",
-    "content_sha256": "d6fbc903128dcbf1bbe615518dcb0d244b561a81bd644adade9a4a67147f9360",
-    "why": "A session forgets the turn records behind the newest unless a reader holds them, and a written value is encoded only when a record is exported.",
+    "executable_bytes": 4459232,
+    "sha256": "2f35ecd5bf51be908809eaa9b6855adf02d8016d5d099473ddc3609717b6226b",
+    "content_sha256": "c645a53031619f1e69b05de862f79e9c44f215f27841ed6da35b19a88fa62142",
+    "why": "Sibling ordering stops at each node that owns a view, so a view inside a mounted child is not re-added when the container orders its children.",
     "sections": {
       "__DATA,__bss": 216,
       "__DATA,__data": 10776,
@@ -146,7 +146,7 @@
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
       "__DATA_CONST,__const": 130568,
-      "__DATA_CONST,__got": 2632,
+      "__DATA_CONST,__got": 2640,
       "__DATA_CONST,__objc_classlist": 112,
       "__DATA_CONST,__objc_imageinfo": 8,
       "__DATA_CONST,__objc_protolist": 72,
@@ -160,7 +160,7 @@
       "__TEXT,__objc_methname": 9420,
       "__TEXT,__objc_methtype": 6047,
       "__TEXT,__objc_stubs": 2944,
-      "__TEXT,__stubs": 3216,
+      "__TEXT,__stubs": 3228,
       "__TEXT,__swift5_capture": 96,
       "__TEXT,__swift5_entry": 8,
       "__TEXT,__swift5_fieldmd": 160,
@@ -169,15 +169,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1054,
       "__TEXT,__swift5_types": 84,
-      "__TEXT,__text": 3846212,
+      "__TEXT,__text": 3846300,
       "__TEXT,__unwind_info": 26016
     }
   },
   "navigation": {
     "executable_bytes": 4601328,
-    "sha256": "ce669dc203c80a2338a7b0573a44f6601d02fe27cc1f8d64bde70f9e15e2b03a",
-    "content_sha256": "85aa7aad052f8acce9134a0293bea993747bee08246eaa1af9df0b2cd93618b2",
-    "why": "A session forgets the turn records behind the newest unless a reader holds them, and a written value is encoded only when a record is exported.",
+    "sha256": "a0e1b2a7d1da45a34e2f36d409f077b1aef5c3459a7c5377aa0416847cb8086b",
+    "content_sha256": "4f38a323031d6d81ae5cb499c5632d558d63d507d39d26924b10bf090784e362",
+    "why": "Sibling ordering stops at each node that owns a view, so a view inside a mounted child is not re-added when the container orders its children.",
     "sections": {
       "__DATA,__bss": 4920,
       "__DATA,__data": 12024,
@@ -197,7 +197,7 @@
       "__TEXT,__const": 268476,
       "__TEXT,__constg_swiftt": 1660,
       "__TEXT,__cstring": 37798,
-      "__TEXT,__eh_frame": 32844,
+      "__TEXT,__eh_frame": 32892,
       "__TEXT,__gcc_except_tab": 3456,
       "__TEXT,__objc_classname": 1045,
       "__TEXT,__objc_methlist": 2964,
@@ -210,8 +210,8 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 2227,
       "__TEXT,__swift5_types": 144,
-      "__TEXT,__text": 3938600,
-      "__TEXT,__unwind_info": 28856
+      "__TEXT,__text": 3938920,
+      "__TEXT,__unwind_info": 28864
     },
     "control_linked_text_bytes": 4265572,
     "linked_text_bytes": 4265980,
@@ -221,9 +221,9 @@
     "unwind_info_bytes": 28344
   },
   "text-line-height": {
-    "executable_bytes": 4162336,
-    "sha256": "2fd53a6220c46bcac4283098bb1698c6ea4b62f53bf4715771f1b6b997b0f7d6",
-    "content_sha256": "1ed8162dcfc49209f3f682ffdfc6f3d7514ecbc4ae00790af6791cbb0303318a",
-    "why": "A session forgets the turn records behind the newest unless a reader holds them, and a written value is encoded only when a record is exported."
+    "executable_bytes": 4162264,
+    "sha256": "7472c35988981d09050b4990e1a72251959b3abc2a7fe18315012d3d6bbf2052",
+    "content_sha256": "88b548ec9dd3d1d0304cb22c4065a7123fb653f3da7b4bb776156acbd93d09ce",
+    "why": "Sibling ordering stops at each node that owns a view, so a view inside a mounted child is not re-added when the container orders its children."
   }
 }
