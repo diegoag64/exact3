@@ -266,7 +266,7 @@ pub struct Interim<S: Answering = Declared> {
     seed_legacy_rescan: bool,
     #[cfg(test)]
     seed_second_transfer_scan: bool,
-    encoded_slots: slots::EncodedSlots,
+    slot_snapshot: slots::SlotSnapshot,
     #[cfg(any(debug_assertions, exact_slot_tests))]
     slot_work: slots::Work,
     scene: host::Host,
@@ -557,7 +557,7 @@ impl<S: Answering> Interim<S> {
             seed_legacy_rescan: false,
             #[cfg(test)]
             seed_second_transfer_scan: false,
-            encoded_slots: Default::default(),
+            slot_snapshot: Default::default(),
             #[cfg(any(debug_assertions, exact_slot_tests))]
             slot_work: Default::default(),
             scene,
@@ -614,18 +614,6 @@ impl<S: Answering> Interim<S> {
         };
         self.scene.walk(runner.kernel(), &facts).map(Some)
     }
-    fn slots(&self) -> Vec<(String, String)> {
-        self.plan
-            .slots
-            .iter()
-            .filter_map(|s| {
-                let name = self.plan.str(s.name);
-                #[cfg(any(debug_assertions, exact_slot_tests))]
-                let json = |value| self.counted_slot_value(value);
-                Some((name.into(), json(self.runner.as_ref()?.slot(name)?)))
-            })
-            .collect()
-    }
     #[inline(always)]
     fn turn(&mut self, cause: Cause<Firing<S>>, act: impl FnOnce(&mut Self) -> Verdict) -> Verdict {
         self.refresh_slots(true);
@@ -651,29 +639,8 @@ impl<S: Answering> Interim<S> {
         if verdict == Verdict::CommitRefused {
             layout::invalidate_unfinished_input(&mut self.scene, &self.plan, self.runner.as_ref());
         }
-        let assignments = self
-            .runner
-            .as_mut()
-            .map(|r| r.take_assignment_writes())
-            .unwrap_or_default();
-        let previous = self.refresh_slots(false);
-        let (before, after) = self.encoded_slots.changed(previous.as_deref());
-        let after = after.iter().filter(|w| !before.contains(w)).cloned();
-        let mut writes = after
-            .map(|(slot, value)| Write {
-                source: assignments
-                    .iter()
-                    .rev()
-                    .find(|(_, s, v)| {
-                        self.plan.str(self.plan.slots[*s as usize].name) == slot && json(v) == value
-                    })
-                    .and_then(|(pc, _, _)| {
-                        self.map.as_ref()?(build::At::Write(*pc), &mut self.at.files)
-                    }),
-                slot,
-                value,
-            })
-            .collect::<Vec<_>>();
+        let mut old = Vec::new();
+        let mut writes = self.slot_writes(&mut old);
         if S::CALLS {
             if let Some(runner) = self.runner.as_mut() {
                 S::wrote(runner, &mut writes);
@@ -687,20 +654,18 @@ impl<S: Answering> Interim<S> {
             }
         }
         if self.map.is_some() {
-            let old = |w: &Write| {
-                before
-                    .iter()
-                    .find(|(s, _)| *s == w.slot)
-                    .map(|b| b.1.clone())
-            };
+            if S::CALLS {
+                // The hook appends resource writes beyond the plan slots.
+                old.resize_with(writes.len(), || None);
+            }
             self.at.details.push(Detail {
                 target,
                 handler,
-                old: writes.iter().map(old).collect(),
+                old,
                 refusal: self.at.refusal.take(),
             });
         }
-        self.forget_slots_after_write();
+        self.recheck_slots_after_write();
         self.record_turn(Turn {
             index: self.turns.len() as u64,
             cause,

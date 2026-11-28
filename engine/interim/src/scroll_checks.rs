@@ -394,7 +394,7 @@ component App
                 start.elapsed()
             );
             #[cfg(exact_native)]
-            assert_eq!(work, [2, 2, 1, 1, 1]);
+            assert_eq!(work, [2, 2, 1, 0, 1]);
         }
         #[cfg(exact_native)]
         assert_eq!(engine.take_revision().is_err(), refused_sibling);

@@ -1,15 +1,22 @@
 use super::*;
 use std::collections::BTreeSet;
 
+#[path = "window_state_tests.rs"]
+mod state;
+
 const ROW: usize = 32;
 const START: usize = 3;
 const WINDOW: usize = 9;
 const PHASES: [&str; 5] = ["input", "publication", "empty", "acknowledgement", "work"];
 const WORK: usize = 4;
-// Two polls of three calls. On arm64 macOS the bracket reads 18,026 to 18,128
-// retired instructions at every size and position, nearly all of it the
-// bracket's own counter calls.
-const WORK_CEILING: u64 = 20_000;
+// Two polls of three calls. Nearly all of the bracket's reading is its own
+// counter calls, and that cost moves with the machine and its load: on one
+// arm64 Mac in one day the total read 18,026 and 20,167 for the same code.
+// The ceiling is therefore two empty brackets, the cheapest of nine read in
+// this run, plus an allowance for the polls and for work the system charges
+// to a longer bracket.
+const WORK_POLLS: u64 = 2;
+const WORK_ALLOWANCE: u64 = 3_000;
 const EDGE_SIZE: usize = 10;
 const SIZES: [usize; 4] = [12, 100, 1000, 10000];
 const MOVES: [usize; 4] = [1, 2, 4, 8];
@@ -22,6 +29,7 @@ enum Seed {
     PrefixLookup,
     FinalWorkPoll,
     EnteredPairs,
+    UnchangedArray,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -29,6 +37,7 @@ struct ExtraWork<'a> {
     prefix: &'a [Value],
     final_poll: &'a [Value],
     entered: &'a [Value],
+    unchanged_array: Option<&'a exact_plan::Value>,
 }
 
 #[derive(Clone, Copy)]
@@ -123,6 +132,11 @@ fn reported(s: &Snapshot, node: Node, row: usize) -> Event {
 fn window_input(engine: &mut Interim, report: Event, offset: usize, extra: ExtraWork<'_>) {
     walk_prefix(extra.prefix, offset);
     walk_entered_pairs(extra.entered);
+    if let Some(array) = extra.unchanged_array {
+        let mut encoded = String::new();
+        exact_runner::agent::untyped_json(array, &mut encoded);
+        std::hint::black_box(encoded);
+    }
     // The worker offers a report to the engine's worker receiver first.
     let verdict = engine
         .post_worker(report, None)
@@ -235,23 +249,24 @@ fn add(total: &mut Cost, cost: Cost) {
 }
 
 fn window_sample(
-    plan: &[u8],
+    plan: Fixture<'_>,
     n: usize,
     position: Position,
     rows: usize,
     counter: Counter,
     seed: Seed,
 ) -> Costs {
-    let mut engine = interim(plan);
+    let mut engine = interim(plan.bytes());
     let mut s = Snapshot::default();
     engine.open("/").unwrap();
-    let ticket = work(&mut engine, "GET", "/notes");
-    let body = bodies(n, false);
-    accepted(engine.deliver(&ticket, response(&body)));
+    if matches!(plan, Fixture::Reply(_)) {
+        let ticket = work(&mut engine, "GET", "/notes");
+        accepted(engine.deliver(&ticket, response(&bodies(n, false))));
+    }
     let start = position.start(n);
     let end = start + rows;
     let retained = if seed != Seed::None {
-        let retained: Vec<Value> = serde_json::from_slice(&body).unwrap();
+        let retained: Vec<Value> = serde_json::from_slice(&bodies(n, false)).unwrap();
         assert_eq!(retained.len(), n);
         retained
     } else {
@@ -266,6 +281,9 @@ fn window_sample(
         &mut phases,
         ExtraWork::default(),
     );
+    if matches!(plan, Fixture::State(_)) {
+        assert!(published_rows(&s).contains(&1), "state rows appear on open");
+    }
     event(&mut engine, reported(&s, node, start));
     drain(
         &mut engine,
@@ -278,10 +296,25 @@ fn window_sample(
     let before = check_window(&s, node, n, start);
     let report = reported(&s, node, end);
     let mut extra = ExtraWork::default();
+    let array;
     match seed {
         Seed::None => (),
         Seed::PrefixLookup => extra.prefix = &retained,
         Seed::FinalWorkPoll => extra.final_poll = &retained,
+        Seed::UnchangedArray => {
+            array = exact_plan::Value::list(
+                retained
+                    .iter()
+                    .map(|row| {
+                        exact_plan::Value::record(vec![
+                            exact_plan::Value::Number(row["id"].as_f64().unwrap()),
+                            exact_plan::Value::str(row["title"].as_str().unwrap()),
+                        ])
+                    })
+                    .collect(),
+            );
+            extra.unchanged_array = Some(&array);
+        }
         Seed::EnteredPairs => {
             let first_entered = start - START + WINDOW;
             extra.entered = &retained[first_entered..first_entered + rows];
@@ -294,6 +327,15 @@ fn window_sample(
     let after = check_window(&s, node, n, end);
     assert_eq!(after.difference(&before).count(), rows);
     assert_eq!(before.difference(&after).count(), rows);
+    if matches!(plan, Fixture::State(_)) {
+        let turns = engine.turns(0);
+        assert!(turns
+            .last()
+            .unwrap()
+            .writes
+            .iter()
+            .all(|w| w.slot != "list"));
+    }
     phases
 }
 
@@ -312,7 +354,7 @@ fn check_window(s: &Snapshot, node: Node, n: usize, offset: usize) -> BTreeSet<u
 }
 
 fn cell(
-    plan: &[u8],
+    plan: Fixture<'_>,
     n: usize,
     position: Position,
     rows: usize,
@@ -340,9 +382,30 @@ fn cell(
     println!(
         "WINDOW {}",
         json!({"n":n, "position":position.name(), "start":position.start(n),
-            "entered":rows, "seeded":seed != Seed::None, "phases":readings})
+            "entered":rows, "source":plan.source(), "seeded":seed != Seed::None, "phases":readings})
     );
     phases
+}
+
+#[derive(Clone, Copy)]
+enum Fixture<'a> {
+    Reply(&'a [u8]),
+    State(&'a [u8]),
+}
+
+impl<'a> Fixture<'a> {
+    fn bytes(self) -> &'a [u8] {
+        match self {
+            Self::Reply(bytes) | Self::State(bytes) => bytes,
+        }
+    }
+
+    fn source(self) -> &'static str {
+        match self {
+            Self::Reply(_) => "reply",
+            Self::State(_) => "state",
+        }
+    }
 }
 
 fn flat(phase: &str, ratio: f64, reading: &str) -> Result<(), String> {
@@ -361,9 +424,24 @@ fn compare(counter: Counter, phase: &str, a: &Cost, b: &Cost, reading: &str) -> 
     )
 }
 
+fn empty_bracket() -> u64 {
+    (0..9)
+        .map(|_| measured(|| ()).1.instructions)
+        .min()
+        .unwrap()
+}
+
 fn work_ceiling(costs: &Costs, reading: &str) -> Result<(), String> {
-    ceiling(costs[WORK].instructions, WORK_CEILING)
-        .map_err(|e| format!("window work at {reading}: {e}"))
+    let empty = empty_bracket();
+    println!(
+        "WINDOW WORK {}",
+        json!({"reading": reading, "work": costs[WORK].instructions, "empty_bracket": empty})
+    );
+    ceiling(
+        costs[WORK].instructions,
+        WORK_POLLS * empty + WORK_ALLOWANCE,
+    )
+    .map_err(|e| format!("window work at {reading}: {e}"))
 }
 
 fn marginal_law(phase: &str, counts: [u64; MOVES.len()]) -> Vec<String> {
@@ -402,18 +480,19 @@ fn entered_law(counter: Counter, moved: &[Costs; MOVES.len()]) -> Vec<String> {
 }
 
 fn read_window(sizes: &[usize], counter: Counter) -> Vec<String> {
-    let plan = wide_plan(true);
+    let bytes = wide_plan(true);
+    let plan = Fixture::Reply(&bytes);
     let first = Position::First;
-    cell(&plan, EDGE_SIZE, first, 1, counter, Seed::None);
+    cell(plan, EDGE_SIZE, first, 1, counter, Seed::None);
     let smallest = SIZES[0];
     let baseline =
-        Position::ALL.map(|position| cell(&plan, smallest, position, 1, counter, Seed::None));
+        Position::ALL.map(|position| cell(plan, smallest, position, 1, counter, Seed::None));
     let mut errors = Vec::new();
     for &n in sizes {
         let one = if n == smallest {
             baseline.clone()
         } else {
-            Position::ALL.map(|position| cell(&plan, n, position, 1, counter, Seed::None))
+            Position::ALL.map(|position| cell(plan, n, position, 1, counter, Seed::None))
         };
         if matches!(counter, Counter::Instructions) {
             for (position, costs) in Position::ALL.into_iter().zip(&one) {
@@ -452,7 +531,7 @@ fn read_window(sizes: &[usize], counter: Counter) -> Vec<String> {
                 if i == 0 {
                     one[0].clone()
                 } else {
-                    cell(&plan, n, first, MOVES[i], counter, Seed::None)
+                    cell(plan, n, first, MOVES[i], counter, Seed::None)
                 }
             });
             let marginal = entered_law(counter, &moved);
@@ -477,14 +556,17 @@ pub(in crate::tests) fn window_blocking() -> Vec<String> {
 }
 
 pub(in crate::tests) fn window_hourly() -> Vec<String> {
-    read_window(&SIZES, Counter::Instructions)
+    let mut errors = read_window(&SIZES, Counter::Instructions);
+    errors.extend(state::window_move(Counter::Instructions));
+    errors
 }
 
 #[test]
 fn a_host_scroll_exchanges_one_row_with_one_or_two_spacers() {
-    let plan = wide_plan(true);
+    let bytes = wide_plan(true);
+    let plan = Fixture::Reply(&bytes);
     window_sample(
-        &plan,
+        plan,
         EDGE_SIZE,
         Position::First,
         1,
@@ -493,7 +575,7 @@ fn a_host_scroll_exchanges_one_row_with_one_or_two_spacers() {
     );
     for n in SIZES[..2].iter().copied() {
         for position in Position::ALL {
-            window_sample(&plan, n, position, 1, Counter::Off, Seed::None);
+            window_sample(plan, n, position, 1, Counter::Off, Seed::None);
         }
     }
 }
@@ -501,31 +583,21 @@ fn a_host_scroll_exchanges_one_row_with_one_or_two_spacers() {
 #[test]
 #[ignore = "measurement: fixed viewport, one row and marginal cost"]
 fn window_move() {
-    finish(read_window(&SIZES, Counter::for_host()));
+    let counter = Counter::for_host();
+    let mut errors = read_window(&SIZES, counter);
+    errors.extend(state::window_move(counter));
+    finish(errors);
 }
 
 #[test]
 #[ignore = "negative command: walking retained rows must fail the input law"]
 fn seeded_window_walk_fails_the_input_law() {
-    let plan = wide_plan(true);
+    let bytes = wide_plan(true);
+    let plan = Fixture::Reply(&bytes);
     let counter = Counter::for_host();
     let (small, large) = (SIZES[0], SIZES[3]);
-    let first_small = cell(
-        &plan,
-        small,
-        Position::First,
-        1,
-        counter,
-        Seed::PrefixLookup,
-    );
-    let first_large = cell(
-        &plan,
-        large,
-        Position::First,
-        1,
-        counter,
-        Seed::PrefixLookup,
-    );
+    let first_small = cell(plan, small, Position::First, 1, counter, Seed::PrefixLookup);
+    let first_large = cell(plan, large, Position::First, 1, counter, Seed::PrefixLookup);
     compare(
         counter,
         PHASES[0],
@@ -534,8 +606,8 @@ fn seeded_window_walk_fails_the_input_law() {
         "seeded first, small to large",
     )
     .expect("walking to the first offset passes the old law");
-    let last_small = cell(&plan, small, Position::Last, 1, counter, Seed::PrefixLookup);
-    let last_large = cell(&plan, large, Position::Last, 1, counter, Seed::PrefixLookup);
+    let last_small = cell(plan, small, Position::Last, 1, counter, Seed::PrefixLookup);
+    let last_large = cell(plan, large, Position::Last, 1, counter, Seed::PrefixLookup);
     finish(
         [
             compare(
@@ -562,11 +634,12 @@ fn seeded_window_walk_fails_the_input_law() {
 #[test]
 #[ignore = "negative command: walking retained rows in the final work poll must fail"]
 fn seeded_final_work_poll_fails_the_work_law() {
-    let plan = wide_plan(true);
+    let bytes = wide_plan(true);
+    let plan = Fixture::Reply(&bytes);
     let counter = Counter::for_host();
     let n = SIZES[3];
-    let baseline = cell(&plan, n, Position::First, 1, counter, Seed::None);
-    let seeded = cell(&plan, n, Position::First, 1, counter, Seed::FinalWorkPoll);
+    let baseline = cell(plan, n, Position::First, 1, counter, Seed::None);
+    let seeded = cell(plan, n, Position::First, 1, counter, Seed::FinalWorkPoll);
     let mut errors = Vec::new();
     if matches!(counter, Counter::Instructions) {
         errors.extend(work_ceiling(&seeded, "seeded final poll").err());
@@ -594,11 +667,12 @@ fn seeded_fixed_cost_cannot_hide_quadratic_window_work() {
 #[test]
 #[ignore = "negative command: quadratic work must fail marginal input and publication"]
 fn seeded_entered_pairs_fail_the_marginal_law() {
-    let plan = wide_plan(true);
+    let bytes = wide_plan(true);
+    let plan = Fixture::Reply(&bytes);
     let counter = Counter::for_host();
     let moved = MOVES.map(|rows| {
         cell(
-            &plan,
+            plan,
             SIZES[3],
             Position::First,
             rows,

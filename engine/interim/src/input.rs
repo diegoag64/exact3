@@ -59,10 +59,6 @@ impl<S: Answering> Interim<S> {
         self.at.scroll_work.take()
     }
 
-    #[cfg(debug_assertions)]
-    pub(super) fn count_scroll_work(&self, column: usize) {
-        super::layout::count(&self.at.scroll_work, column);
-    }
     /// The viewport and turn boundary read by the image report catalogue.
     #[doc(hidden)]
     pub fn scroll_publication_inputs(&self) -> (Viewport, usize, bool) {

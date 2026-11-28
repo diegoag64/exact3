@@ -82,9 +82,10 @@ the final empty take, acknowledgement and work poll each stay within 1.25
 times the single-row reading. Each publication and
 acknowledgement is counted until an empty take. A fifth bracket counts the
 worker's work take, cancellation take and URL read after every publication
-attempt, including the final empty attempt. Their total has a 20,000-instruction
-ceiling per report (it reads about 18,100 on arm64 macOS, nearly all the
-bracket's own counter calls). The fixture emits no work or cancellations and leaves the
+attempt, including the final empty attempt. Their total is nearly all the
+bracket's own counter calls, whose cost moves with the machine and its load
+(18,026 to 20,167 instructions on one arm64 Mac in one day), so its ceiling
+is two empty brackets read in the same run plus 3,000 instructions. The fixture emits no work or cancellations and leaves the
 URL at `/`. The retained row count, spacer shape and the number of entered rows
 are checked outside the brackets. The instruction law uses the cheapest of
 seven samples for each phase. Work paid only on some samples can escape it.

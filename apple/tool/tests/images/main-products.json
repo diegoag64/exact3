@@ -2,9 +2,9 @@
   "recorded": "Unsigned release device executables. The content digest excludes the LC_UUID payload and is printed for comparison.",
   "hello": {
     "executable_bytes": 3873064,
-    "sha256": "3986313db0c228f746a3dd7e2d2d4ddb2e6cb9ed54e74fa3b881b90e5b8d01e6",
-    "content_sha256": "9305bd761a66ef5da9e59cda481e94a1123c56590148e6f569b4776a6f85b1c1",
-    "why": "A refused action leaves the asked scheme, the root size, the modes and a call's skipped commands as they were. A product that dispatches actions holds the restore, about half a kilobyte of code, and every product gains a few unwind entries.",
+    "sha256": "2142499bb328a70d3898c8b02e3b101579f9a40c84018891252271e584eb73a5",
+    "content_sha256": "5fa5028be710b9dac4988a8a6b6676e6e0fe7cc358c3f9f6947c1eccad5df2d4",
+    "why": "A turn records the state slots it wrote from the runner’s own values, compared by identity, in place of an encoded copy of every slot",
     "sections": {
       "__DATA,__bss": 168,
       "__DATA,__data": 9320,
@@ -16,7 +16,7 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 119520,
+      "__DATA_CONST,__const": 119496,
       "__DATA_CONST,__got": 1880,
       "__DATA_CONST,__objc_classlist": 48,
       "__DATA_CONST,__objc_imageinfo": 8,
@@ -37,15 +37,15 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 270,
       "__TEXT,__swift5_types": 32,
-      "__TEXT,__text": 3320028,
+      "__TEXT,__text": 3320260,
       "__TEXT,__unwind_info": 22112
     }
   },
   "notes": {
     "executable_bytes": 4380656,
-    "sha256": "7373d84db4030fa5090663ccc179513e99e469888d82a0e15a789cb40b8c3568",
-    "content_sha256": "6ef0be85e8e5421f7b8d0e618c9e0b4926f9f22d19b328916a57c602db914ab0",
-    "why": "A refused action leaves the asked scheme, the root size, the modes and a call's skipped commands as they were. A product that dispatches actions holds the restore, about half a kilobyte of code, and every product gains a few unwind entries.",
+    "sha256": "2d1f048f4a9ddf59ca868b7f72f7497abdd50469b91369bdc422efc209ec51dc",
+    "content_sha256": "c7eede311c4a2de0ece8c91faa819509fcb408d0cac58af688f68951bb332228",
+    "why": "A turn records the state slots it wrote from the runner’s own values, compared by identity, in place of an encoded copy of every slot",
     "sections": {
       "__DATA,__bss": 984,
       "__DATA,__data": 10712,
@@ -57,7 +57,7 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 129520,
+      "__DATA_CONST,__const": 129496,
       "__DATA_CONST,__got": 2704,
       "__DATA_CONST,__objc_classlist": 120,
       "__DATA_CONST,__objc_imageinfo": 8,
@@ -81,15 +81,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1700,
       "__TEXT,__swift5_types": 96,
-      "__TEXT,__text": 3754696,
-      "__TEXT,__unwind_info": 26824
+      "__TEXT,__text": 3754936,
+      "__TEXT,__unwind_info": 26840
     }
   },
   "images": {
     "executable_bytes": 4301976,
-    "sha256": "fbf1c49ebd93859eff5fd91f6cabb78b24c8e22df163a8281856ef2bb2c4af06",
-    "content_sha256": "372b2e0efdc85ac949445eb66c8589e2e2d4710f4529a6b0a84213fa1371f689",
-    "why": "A refused action leaves the asked scheme, the root size, the modes and a call's skipped commands as they were. A product that dispatches actions holds the restore, about half a kilobyte of code, and every product gains a few unwind entries.",
+    "sha256": "4e7c71e43e7d4da5142110518f5dcda560c331920a1103aacf888a8095ce4a82",
+    "content_sha256": "bf1c08777fe25fa7aab7ed5f1fb69456b58e31baf16b04d64cea399bf5cd0c62",
+    "why": "A turn records the state slots it wrote from the runner’s own values, compared by identity, in place of an encoded copy of every slot",
     "sections": {
       "__DATA,__bss": 696,
       "__DATA,__data": 11240,
@@ -101,7 +101,7 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 126688,
+      "__DATA_CONST,__const": 126664,
       "__DATA_CONST,__got": 3064,
       "__DATA_CONST,__objc_classlist": 144,
       "__DATA_CONST,__objc_imageinfo": 8,
@@ -125,15 +125,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1412,
       "__TEXT,__swift5_types": 104,
-      "__TEXT,__text": 3683448,
-      "__TEXT,__unwind_info": 25928
+      "__TEXT,__text": 3683648,
+      "__TEXT,__unwind_info": 25920
     }
   },
   "list": {
     "executable_bytes": 4459152,
-    "sha256": "546befeb50ec5539bce24ffd75cf61db4b6927f3403253baa4759be1e520ff0b",
-    "content_sha256": "82a5d3a5463d85c364d960127d49fc98af316f3967d8229a01de9645f7752088",
-    "why": "A refused action leaves the asked scheme, the root size, the modes and a call's skipped commands as they were. A product that dispatches actions holds the restore, about half a kilobyte of code, and every product gains a few unwind entries.",
+    "sha256": "5822dbb20670e3f49b6bc5eb1f487185453f341114ec2936751ffbf139eb0ec2",
+    "content_sha256": "39db89a79712be16b336035ce23813b8c516c2df7ada4136e50980b854506ffa",
+    "why": "A turn records the state slots it wrote from the runner’s own values, compared by identity, in place of an encoded copy of every slot",
     "sections": {
       "__DATA,__bss": 216,
       "__DATA,__data": 10776,
@@ -145,7 +145,7 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 130592,
+      "__DATA_CONST,__const": 130568,
       "__DATA_CONST,__got": 2632,
       "__DATA_CONST,__objc_classlist": 112,
       "__DATA_CONST,__objc_imageinfo": 8,
@@ -169,15 +169,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1054,
       "__TEXT,__swift5_types": 84,
-      "__TEXT,__text": 3845156,
-      "__TEXT,__unwind_info": 26032
+      "__TEXT,__text": 3845364,
+      "__TEXT,__unwind_info": 26040
     }
   },
   "navigation": {
     "executable_bytes": 4601328,
-    "sha256": "b5231ed018936040b8ae92a438cc93f15aed6444e65f5fb05ffe4c29dba8ddc3",
-    "content_sha256": "ae6d34463f2d1fcaa4e08cb19c8fd1b0097cea86ef6d7e04280e5faeb8d55dcf",
-    "why": "A refused action leaves the asked scheme, the root size, the modes and a call's skipped commands as they were. A product that dispatches actions holds the restore, about half a kilobyte of code, and every product gains a few unwind entries.",
+    "sha256": "ae67c60b2164b00339954fef479e5b1430e345dcf3a5e4ecaa18a3167aca343b",
+    "content_sha256": "bb73761fefb41f8839414256abcabf16e9dbd9534d604af81be9337ae4989ef0",
+    "why": "A turn records the state slots it wrote from the runner’s own values, compared by identity, in place of an encoded copy of every slot",
     "sections": {
       "__DATA,__bss": 4920,
       "__DATA,__data": 12024,
@@ -189,7 +189,7 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 131616,
+      "__DATA_CONST,__const": 131592,
       "__DATA_CONST,__got": 3344,
       "__DATA_CONST,__objc_classlist": 168,
       "__DATA_CONST,__objc_imageinfo": 8,
@@ -210,8 +210,8 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 2227,
       "__TEXT,__swift5_types": 144,
-      "__TEXT,__text": 3946512,
-      "__TEXT,__unwind_info": 28936
+      "__TEXT,__text": 3946612,
+      "__TEXT,__unwind_info": 28928
     },
     "control_linked_text_bytes": 4265572,
     "linked_text_bytes": 4265980,
@@ -222,8 +222,8 @@
   },
   "text-line-height": {
     "executable_bytes": 4162336,
-    "sha256": "363bba523ba2fb8e763ee3d1a3fec06d3b14794129dde67fedc15a2d0297a087",
-    "content_sha256": "987d500bd346309c68aa01291a6e166685c01f6da753b35bdae2b20e751bfa17",
-    "why": "A refused action leaves the asked scheme, the root size, the modes and a call's skipped commands as they were. A product that dispatches actions holds the restore, about half a kilobyte of code, and every product gains a few unwind entries."
+    "sha256": "c2472d73c8db4038887cfd385c1a99306cd02350066247940e5899ab5b0dedf0",
+    "content_sha256": "fd8648caca02da0c73ca6ed14982c5583e6cfce265bf5537240030c8893a38c1",
+    "why": "A turn records the state slots it wrote from the runner’s own values, compared by identity, in place of an encoded copy of every slot"
   }
 }

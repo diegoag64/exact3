@@ -7,7 +7,7 @@ fn recorded_turns_count_slot_encodings() {
 }
 
 #[test]
-fn a_layout_commit_charges_one_refresh_on_the_next_turn() {
+fn a_layout_commit_encodes_only_written_slots_on_the_next_turn() {
     let failures = layout_encoding_budget(false);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -15,10 +15,10 @@ fn a_layout_commit_charges_one_refresh_on_the_next_turn() {
 #[test]
 fn uncached_slot_encodings_exceed_the_layout_turn_budget() {
     let failures = layout_encoding_budget(true);
-    assert_eq!(failures.len(), 12, "{failures:?}");
+    assert_eq!(failures.len(), 18, "{failures:?}");
     assert_eq!(
         failures[0],
-        "4 slots quiet scroll after font encoded [8, 20], expected [4, 10]"
+        "4 slots quiet scroll after font encoded [8, 20], expected [0, 0]"
     );
     println!("uncached layout seed refused: {}", failures.join("\n"));
 }
@@ -104,7 +104,7 @@ fn layout_encoding_budget(uncached: bool) -> Vec<String> {
                         slots,
                         &format!("press after {change}"),
                         start,
-                        [2 * slots, 2 * slots + 11],
+                        [1, 4],
                     );
                     let turns = engine.turns(from);
                     assert_eq!(turns.len(), 1);
@@ -112,11 +112,7 @@ fn layout_encoding_budget(uncached: bool) -> Vec<String> {
                     assert_eq!(turns[0].writes[0].value, "true");
                 } else {
                     for (offset, step, expected) in [
-                        (
-                            202.,
-                            format!("quiet scroll after {change}"),
-                            [slots, slots + 6],
-                        ),
+                        (202., format!("quiet scroll after {change}"), [0; 2]),
                         (203., format!("later quiet scroll after {change}"), [0; 2]),
                     ] {
                         let start = Instant::now();
@@ -216,7 +212,7 @@ fn encoding_budget(uncached: bool) -> Vec<String> {
                 Some(Event::Press { node: mark }),
                 Verdict::Accepted,
                 1,
-                9,
+                4,
             ),
             (
                 "field",
@@ -226,14 +222,14 @@ fn encoding_budget(uncached: bool) -> Vec<String> {
                 }),
                 Verdict::Accepted,
                 1,
-                14,
+                7,
             ),
             (
                 "timer",
                 Some(Event::Clock { by_ms: Some(10.) }),
                 Verdict::Accepted,
                 1,
-                14,
+                1,
             ),
             (
                 "refusal",
@@ -271,7 +267,7 @@ fn encoding_budget(uncached: bool) -> Vec<String> {
             let expected = if writes == 0 {
                 [0; 2]
             } else {
-                [slots, changed_bytes + slots - 4]
+                [1, changed_bytes]
             };
             if counts != expected {
                 failures.push(format!(
