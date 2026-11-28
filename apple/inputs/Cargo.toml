@@ -26,5 +26,12 @@ serde_json = "1"
 [dev-dependencies]
 contract = { path = "../../contract/cli" }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+exact-engine-cost = { path = "../../engine/cost" }
+libc = "0.2"
+
+[[test]]
+name = "scroll_window_cost"
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact_apple_canvas)', 'cfg(exact_app_calls)', 'cfg(exact_canvas_seek)', 'cfg(feature, values("shown-archive"))'] }

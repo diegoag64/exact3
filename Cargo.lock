@@ -720,9 +720,11 @@ dependencies = [
  "contract",
  "exact-apple-session",
  "exact-engine-api",
+ "exact-engine-cost",
  "exact-engine-interim",
  "exact-loader",
  "exact-scene",
+ "libc",
  "serde_json",
 ]
 
