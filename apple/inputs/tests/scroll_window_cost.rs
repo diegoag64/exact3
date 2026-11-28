@@ -77,7 +77,7 @@ impl Drop for Request {
     }
 }
 
-unsafe fn registry(plan: &[u8]) -> *mut c_void {
+unsafe fn registry(plan: &[u8], source: RowSource) -> *mut c_void {
     let required = Interim::required_links(plan).unwrap();
     macro_rules! select {
         ($($name:ident => $field:ident [$($selection:tt)*]),*) => {
@@ -86,13 +86,13 @@ unsafe fn registry(plan: &[u8]) -> *mut c_void {
     }
     let rows: Vec<_> = apple_links!(select).into_iter().flatten().collect();
     // HTTP uses the captured carrier. The registry's transport row is for sequences.
-    assert_eq!(rows, ["requests", "lists"]);
+    assert_eq!(rows, ["requests", "lists"], "{source:?}: registry rows");
     let links = exact_links_create();
     for row in rows {
         match row {
             "requests" => transport::requests::exact_links_requests(links),
             "lists" => links::lists::select(links),
-            _ => unreachable!("unexpected registry row {row}"),
+            _ => unreachable!("{source:?}: unexpected registry row {row}"),
         }
     }
     links
@@ -112,22 +112,31 @@ unsafe fn deliver_rows(session: *mut c_void, body: &[u8]) {
     }
     let mut work = Work::default();
     exact_clock_shown_carrier_poll(session, ptr::from_mut(&mut work).cast(), start, abort);
-    assert!(work.cancelled.is_empty());
+    assert!(work.cancelled.is_empty(), "Reply: unexpected cancellation");
     let [request] = <[_; 1]>::try_from(work.requests)
         .ok()
-        .expect("one HTTP request");
+        .expect("Reply: expected one HTTP request");
     let mut len = 0;
     let url = transport::exact_carrier_url(request.0, &mut len);
     assert_eq!(
         slice::from_raw_parts(url, len),
-        b"https://cost.example/notes"
+        b"https://cost.example/notes",
+        "Reply: request URL"
     );
     let method = transport::exact_carrier_method(request.0, &mut len);
-    assert_eq!(slice::from_raw_parts(method, len), b"GET");
+    assert_eq!(
+        slice::from_raw_parts(method, len),
+        b"GET",
+        "Reply: request method"
+    );
     let reply = transport::exact_carrier_response(200);
     transport::exact_carrier_body(reply, body.as_ptr(), body.len());
     let verdict = exact_clock_shown_carrier_deliver(session, request.0, reply, &mut len);
-    assert_eq!(slice::from_raw_parts(verdict, len), b"Accepted");
+    assert_eq!(
+        slice::from_raw_parts(verdict, len),
+        b"Accepted",
+        "Reply: delivery verdict"
+    );
 }
 
 unsafe extern "C" fn measure_text(
@@ -157,34 +166,40 @@ unsafe fn error(session: *mut c_void) -> String {
     String::from_utf8(slice::from_raw_parts(bytes, count).to_vec()).unwrap()
 }
 
-unsafe fn show(session: *mut c_void, held: *mut c_void, revision: &Taken) {
+unsafe fn show(session: *mut c_void, held: *mut c_void, revision: &Taken, source: RowSource) {
     let h = *exact_revision_header(revision.0);
     assert!(
         exact_snapshot_apply(held, revision.0),
-        "held snapshot refused revision {}",
+        "{source:?}: held snapshot refused revision {}",
         h.revision
     );
     let ack = Acknowledgement::new(h.session, h.revision, h.generation);
     assert!(
         product::exact_session_acknowledge(session, &ack),
-        "{}",
+        "{source:?}: {}",
         error(session)
     );
 }
 
-unsafe fn settle(session: *mut c_void, held: *mut c_void) {
+unsafe fn settle(session: *mut c_void, held: *mut c_void, source: RowSource) {
     for _ in 0..64 {
         let revision = Taken(product::exact_session_take(session));
         if revision.0.is_null() {
-            assert_eq!(error(session), "");
+            assert_eq!(error(session), "", "{source:?}: settling publication");
             return;
         }
-        show(session, held, &revision);
+        show(session, held, &revision, source);
     }
-    panic!("scroll publication did not settle");
+    panic!("{source:?}: scroll publication did not settle");
 }
 
-unsafe fn check_window(held: *mut c_void, node: u32, n: usize, offset: usize) -> BTreeSet<usize> {
+unsafe fn check_window(
+    held: *mut c_void,
+    node: u32,
+    n: usize,
+    offset: usize,
+    source: RowSource,
+) -> BTreeSet<usize> {
     let mut count = 0;
     let all = exact_snapshot_all(held, &mut count);
     let mut rows = BTreeSet::new();
@@ -194,7 +209,7 @@ unsafe fn check_window(held: *mut c_void, node: u32, n: usize, offset: usize) ->
         let text = std::str::from_utf8(slice::from_raw_parts(text, len)).unwrap();
         if let Some(row) = text.strip_prefix("Note ") {
             let row = row.split_once(' ').unwrap().0.parse::<usize>().unwrap();
-            assert!(rows.insert(row), "duplicate row {row}");
+            assert!(rows.insert(row), "{source:?}: duplicate row {row}");
         }
     }
     let first = offset - START + 1;
@@ -202,16 +217,17 @@ unsafe fn check_window(held: *mut c_void, node: u32, n: usize, offset: usize) ->
     assert_eq!(
         rows,
         (first..=last).collect(),
-        "{n} rows at offset {offset}"
+        "{source:?}: {n} rows at offset {offset}"
     );
     let list = exact_snapshot_node(held, node)
         .as_ref()
         .expect("missing list in held snapshot");
-    assert_eq!(list.height, PORT as f32);
+    assert_eq!(list.height, PORT as f32, "{source:?}: port height");
     exact_snapshot_children(held, node, &mut count);
     assert_eq!(
         count,
-        WINDOW + usize::from(first > 1) + usize::from(last < n)
+        WINDOW + usize::from(first > 1) + usize::from(last < n),
+        "{source:?}: window children"
     );
     rows
 }
@@ -256,7 +272,7 @@ struct Payload {
     non_text_bytes: usize,
 }
 
-unsafe fn payload(revision: &Taken, departing: &[u64]) -> Payload {
+unsafe fn payload(revision: &Taken, departing: &[u64], source: RowSource) -> Payload {
     let schema = &*revision.0.cast::<Revision>();
     let mut payload = Payload::default();
     let mut texts: &[Text] = &[];
@@ -266,11 +282,15 @@ unsafe fn payload(revision: &Taken, departing: &[u64]) -> Payload {
         let mut count = 0;
         let rows = exact_revision_rows(revision.0, array as u32, &mut count);
         let (expected, expected_count) = schema.array(array);
-        assert_eq!(count, expected_count, "{array:?}: C array count");
+        assert_eq!(count, expected_count, "{source:?} {array:?}: C array count");
         if count == 0 {
             continue;
         }
-        assert_eq!(rows, expected.cast(), "{array:?}: C array pointer");
+        assert_eq!(
+            rows,
+            expected.cast(),
+            "{source:?} {array:?}: C array pointer"
+        );
         match array {
             Array::Nodes => payload.items = count,
             Array::Removals => {
@@ -296,7 +316,7 @@ unsafe fn payload(revision: &Taken, departing: &[u64]) -> Payload {
         }
     }
     removed.sort_unstable();
-    assert_eq!(removed, departing, "C node removals");
+    assert_eq!(removed, departing, "{source:?}: C node removals");
     payload.non_text_bytes = schema.size() - payload.text_bytes;
     payload.records = payload.items + payload.removals + payload.sides;
     let utf8 = std::str::from_utf8(utf8).expect("the text arena must be UTF-8");
@@ -320,6 +340,12 @@ struct Reading {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum RowSource {
+    Reply,
+    State,
+}
+
+#[derive(Clone, Copy, Debug)]
 enum Position {
     First,
     Last,
@@ -335,6 +361,7 @@ impl Position {
 }
 
 unsafe fn sample(
+    source: RowSource,
     plan: &[u8],
     body: &[u8],
     n: usize,
@@ -350,21 +377,29 @@ unsafe fn sample(
         v.height,
         v.font,
         Some(measure_text),
-        registry(plan),
+        registry(plan, source),
     ));
     let raw = session.0;
-    assert!(!raw.is_null(), "captured constructor returned no session");
+    assert!(
+        !raw.is_null(),
+        "{source:?}: captured constructor returned no session"
+    );
     assert!(
         exact_clock_shown_live_clock(raw, uptime_ms),
-        "{}",
+        "{source:?}: {}",
         error(raw)
     );
-    deliver_rows(raw, body);
+    if matches!(source, RowSource::Reply) {
+        deliver_rows(raw, body);
+    }
     let held = HeldSnapshot(exact_snapshot_create());
-    settle(raw, held.0);
+    settle(raw, held.0, source);
     let mut count = 0;
     let all = exact_snapshot_all(held.0, &mut count);
-    assert!(count > 0 && !all.is_null(), "the product showed no nodes");
+    assert!(
+        count > 0 && !all.is_null(),
+        "{source:?}: the product showed no nodes"
+    );
     let scrolls: Vec<_> = slice::from_raw_parts(all, count)
         .iter()
         .copied()
@@ -377,7 +412,7 @@ unsafe fn sample(
         })
         .collect();
     let [node] = scrolls[..] else {
-        panic!("expected one list, shown scroll nodes: {scrolls:?}");
+        panic!("{source:?}: expected one list, shown scroll nodes: {scrolls:?}");
     };
     let start = position.start(n, entered);
     let first = start - START + 1;
@@ -398,18 +433,22 @@ unsafe fn sample(
             &target(h),
             (start * ROW) as f64
         ),
-        "{}",
+        "{source:?}: {}",
         error(raw)
     );
-    settle(raw, held.0);
-    let before = check_window(held.0, node, n, start);
+    settle(raw, held.0, source);
+    let before = check_window(held.0, node, n, start, source);
     let departing = departing_nodes(held.0, node, n, first, entered);
 
     let h = *exact_snapshot_header(held.0);
     let target = target(h);
     let offset = (start + entered) * ROW;
     let mut load = 0.0;
-    assert_eq!(libc::getloadavg(&mut load, 1), 1);
+    assert_eq!(
+        libc::getloadavg(&mut load, 1),
+        1,
+        "{source:?}: load average"
+    );
     let (mut at, mut leeway, mut arm) = (0., 0., ptr::null_mut());
     // All work in this process is synchronous during this bracket.
     let ((posted, armed, revision), cost) = measured(|| {
@@ -420,30 +459,36 @@ unsafe fn sample(
     exact_apple_inputs::captured::exact_armed_deadline_release(arm);
     assert!(
         !armed && arm.is_null(),
-        "the idle list must leave no deadline armed"
+        "{source:?}: the idle list must leave no deadline armed"
     );
-    assert!(posted && !revision.0.is_null(), "{}", error(raw));
+    assert!(
+        posted && !revision.0.is_null(),
+        "{source:?}: {}",
+        error(raw)
+    );
     let delta = *exact_revision_header(revision.0);
-    assert_eq!(delta.whole, 0);
-    assert_eq!(delta.base, h.revision);
-    let payload = payload(&revision, &departing);
-    show(raw, held.0, &revision);
-    let after = check_window(held.0, node, n, start + entered);
+    assert_eq!(delta.whole, 0, "{source:?}: expected a delta");
+    assert_eq!(delta.base, h.revision, "{source:?}: base revision");
+    let payload = payload(&revision, &departing, source);
+    show(raw, held.0, &revision, source);
+    let after = check_window(held.0, node, n, start + entered, source);
     assert_eq!(
         before.difference(&after).copied().collect::<Vec<_>>(),
-        (first..first + entered).collect::<Vec<_>>()
+        (first..first + entered).collect::<Vec<_>>(),
+        "{source:?}: departed rows"
     );
     assert_eq!(
         after.difference(&before).copied().collect::<Vec<_>>(),
-        (first + WINDOW..first + WINDOW + entered).collect::<Vec<_>>()
+        (first + WINDOW..first + WINDOW + entered).collect::<Vec<_>>(),
+        "{source:?}: entered rows"
     );
-    assert_eq!(payload.list_rows, entered);
+    assert_eq!(payload.list_rows, entered, "{source:?}: entering text rows");
     let remaining = Taken(product::exact_session_take(raw));
     assert!(
         remaining.0.is_null(),
-        "one report published more than one revision"
+        "{source:?}: one report published more than one revision"
     );
-    assert_eq!(error(raw), "");
+    assert_eq!(error(raw), "", "{source:?}: final take");
     Reading {
         payload,
         cost,
@@ -451,25 +496,41 @@ unsafe fn sample(
     }
 }
 
-fn plan() -> Vec<u8> {
+fn plan(rows: RowSource, n: usize) -> Vec<u8> {
     let source = include_str!("../../../engine/cost/fixtures/rows.contract");
     let list_body = "      column\n        for";
     assert_eq!(
         source.matches(list_body).count(),
         1,
-        "find the row fixture's list body"
+        "{rows:?}: find the row fixture's list body"
     );
-    let source = source.replace(list_body, &format!(
+    let mut source = source.replace(list_body, &format!(
         "      list testId=\"window\" virtualized=true height={PORT} estimated-item-height={ROW} scrollTop=offset\n        for"
     ));
-    let plan = contract::compile(&source).unwrap();
+    if matches!(rows, RowSource::State) {
+        let reply = "  resource list = rows() as shape Row[] else empty()";
+        let refresh = "mutation refreshed as shape Row queue refreshes list";
+        for anchor in [reply, refresh] {
+            assert_eq!(source.matches(anchor).count(), 1, "{rows:?}: {anchor}");
+        }
+        source = source
+            .replace(
+                reply,
+                &format!(
+                    "  state list: Row[] = range({n}).map(i => Row(id=i + 1, title=`Note ${{i + 1}}`))"
+                ),
+            )
+            .replace(refresh, "mutation refreshed as shape Row queue");
+    }
+    let plan = contract::compile(&source)
+        .unwrap_or_else(|error| panic!("{rows:?}: row fixture did not compile: {error:?}"));
     assert!(
         !plan.fetches.is_empty(),
-        "the fixture must select the HTTP carrier"
+        "{rows:?}: the fixture must select the HTTP carrier"
     );
     assert!(
         !exact_engine_interim::never_wakes(&plan),
-        "the fixture must select the clock entries"
+        "{rows:?}: the fixture must select the clock entries"
     );
     plan.encode()
 }
@@ -481,20 +542,13 @@ fn body(n: usize) -> Vec<u8> {
     let body = serde_json::to_vec(&rows).unwrap();
     assert!(
         body.len() <= transport::exact_carrier_body_ceiling(),
-        "the loader's reply exceeds the carrier body ceiling"
+        "Reply: the loader's reply exceeds the carrier body ceiling"
     );
     body
 }
 
-#[test]
-#[ignore = "reads macOS instructions; run alone in release mode"]
-fn scroll_window_cost() {
+fn check_fixture(source: RowSource) -> Vec<String> {
     use Position::{First, Last};
-    assert!(
-        !cfg!(debug_assertions),
-        "the instruction law holds for optimized code; run with --release"
-    );
-    let plan = plan();
     let mut medians = Vec::new();
     for (position, n, entered) in [
         (First, 11, 1),
@@ -507,24 +561,33 @@ fn scroll_window_cost() {
         (Last, 100, 1),
         (Last, 10000, 1),
     ] {
-        let body = body(n);
+        let case = format!("{source:?} position={position:?} n={n} entered={entered}");
+        println!("reading {case}");
+        let plan = plan(source, n);
+        let body = match source {
+            RowSource::Reply => body(n),
+            RowSource::State => Vec::new(),
+        };
         for _ in 0..2 {
-            unsafe { sample(&plan, &body, n, entered, position) };
+            unsafe { sample(source, &plan, &body, n, entered, position) };
         }
         let mut samples: Vec<_> = (0..7)
-            .map(|_| unsafe { sample(&plan, &body, n, entered, position) })
+            .map(|_| unsafe { sample(source, &plan, &body, n, entered, position) })
             .collect();
         for reading in &samples {
-            assert_eq!(reading.payload, samples[0].payload);
+            assert_eq!(
+                reading.payload, samples[0].payload,
+                "{case}: sample payload"
+            );
             println!(
-                "sample position={position:?} n={n} entered={entered} instructions={} ns={} load={:.2}",
+                "sample {case} instructions={} ns={} load={:.2}",
                 reading.cost.instructions, reading.cost.ns, reading.load
             );
         }
         samples.sort_by_key(|r| r.cost.instructions);
         let reading = samples.swap_remove(3);
         println!(
-            "median position={position:?} n={n} entered={entered} {:?} instructions={} ns={} load={:.2}",
+            "median {case} {:?} instructions={} ns={} load={:.2}",
             reading.payload, reading.cost.instructions, reading.cost.ns, reading.load
         );
         medians.push(reading);
@@ -537,22 +600,36 @@ fn scroll_window_cost() {
         (First, 10000, 0, &medians[1], &medians[3]),
         (Last, 10000, 4, &medians[7], &medians[8]),
     ] {
-        if (Payload {
-            text_bytes: reading.payload.text_bytes - text_growth,
-            ..reading.payload
-        }) != baseline.payload
-        {
+        let expected = Payload {
+            text_bytes: baseline.payload.text_bytes + text_growth,
+            ..baseline.payload
+        };
+        if reading.payload != expected {
             failures.push(format!(
-                "{position:?}: one-row payload at {rows} rows is {:?}; at 100 rows it is {:?}",
-                reading.payload, baseline.payload
+                "{source:?} {position:?}: one-row payload at {rows} rows is {:?}, expected {expected:?}",
+                reading.payload
             ));
         }
         if reading.cost.instructions * 100 > baseline.cost.instructions * 110 {
             failures.push(format!(
-                "{position:?}: one-row scroll from 100 to {rows} list rows rose from {} to {} instructions",
+                "{source:?} {position:?}: one-row scroll from 100 to {rows} list rows rose from {} to {} instructions",
                 baseline.cost.instructions, reading.cost.instructions
             ));
         }
     }
+    failures
+}
+
+#[test]
+#[ignore = "reads macOS instructions; run alone in release mode"]
+fn scroll_window_cost() {
+    assert!(
+        !cfg!(debug_assertions),
+        "the instruction law holds for optimized code; run with --release"
+    );
+    let failures: Vec<_> = [RowSource::Reply, RowSource::State]
+        .into_iter()
+        .flat_map(check_fixture)
+        .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
