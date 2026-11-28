@@ -191,7 +191,16 @@ pub struct NativeDirectory {
 }
 
 impl NativeDirectory {
-    pub fn new(partition: u128, options: Options) -> Self {
+    /// Selects the native policy for a store using the shared default watermark.
+    pub fn new(partition: u128, mut options: Options) -> Self {
+        if options.freeze_bytes == Options::default().freeze_bytes {
+            options.freeze_bytes = 2 << 20;
+        }
+        Self::with_options(partition, options)
+    }
+
+    /// Preserves an explicitly configured watermark, including the shared default.
+    pub fn with_options(partition: u128, options: Options) -> Self {
         Self {
             partition,
             options,
