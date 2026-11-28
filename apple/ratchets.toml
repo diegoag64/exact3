@@ -9,8 +9,8 @@ swift_lines = 8104 # A field waits for its own outstanding edit without holding 
 # Link cuts on the runner path for the router, collection and Canvas bring the ceiling to the owed figure.
 [device.hello]
 owed = 3781968
-executable_bytes = 3889448 # why: The Apple constructors take the reply and seek entries from the registry, so a product with no list links no list code and one with no reply source no fulfilment; every executable is smaller. The typed registry entries, the kept-reply and the posted-observation paths add a few hundred bytes of code and unwind entries to the archives that hold them.
-bundle_bytes = 3891202 # why: The Apple constructors take the reply and seek entries from the registry, so a product with no list links no list code and one with no reply source no fulfilment; every executable is smaller. The typed registry entries, the kept-reply and the posted-observation paths add a few hundred bytes of code and unwind entries to the archives that hold them.
+executable_bytes = 3873064 # why: Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls.
+bundle_bytes = 3874818 # why: Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls.
 
 [device.reference]
 executable_bytes = 91880 # Measured stripped device reference; no growth allowance.

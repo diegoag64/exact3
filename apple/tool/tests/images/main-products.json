@@ -1,10 +1,10 @@
 {
   "recorded": "Unsigned release device executables. The content digest excludes the LC_UUID payload and is printed for comparison.",
   "hello": {
-    "executable_bytes": 3889448,
-    "sha256": "d9cac0a8e8de2855a3b5508bc0da5c84858e79624093f9f8cfd3a3263e4e7beb",
-    "content_sha256": "15aa622de6872f7059a6d64b91e6e6e2698278fb87d35fbb9e604ce144202937",
-    "why": "A product with a scroll container and no list links none of the list window code, so the Navigation executable is about 169 KB smaller. Scroll geometry and collection feedback go through the lists entry: the separate detach step and the collection lookup add about half a kilobyte to a product without a list, and the entry calls about four hundred bytes to the list product.",
+    "executable_bytes": 3873064,
+    "sha256": "4e19d282786715c9674d4507b84762197e15f14e9cce3ff22de7f52b13b9a3df",
+    "content_sha256": "3de229c7e6d91b9a1de7273467ec5e4fb3f3cd81b4fc80ffd7935889dc469e3e",
+    "why": "Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls.",
     "sections": {
       "__DATA,__bss": 168,
       "__DATA,__data": 9320,
@@ -16,14 +16,14 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 119576,
+      "__DATA_CONST,__const": 119520,
       "__DATA_CONST,__got": 1880,
       "__DATA_CONST,__objc_classlist": 48,
       "__DATA_CONST,__objc_imageinfo": 8,
       "__DATA_CONST,__objc_protolist": 32,
-      "__TEXT,__const": 250788,
+      "__TEXT,__const": 250580,
       "__TEXT,__constg_swiftt": 432,
-      "__TEXT,__cstring": 32903,
+      "__TEXT,__cstring": 32762,
       "__TEXT,__eh_frame": 27048,
       "__TEXT,__gcc_except_tab": 3456,
       "__TEXT,__objc_classname": 303,
@@ -37,15 +37,15 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 270,
       "__TEXT,__swift5_types": 32,
-      "__TEXT,__text": 3335364,
-      "__TEXT,__unwind_info": 22160
+      "__TEXT,__text": 3320200,
+      "__TEXT,__unwind_info": 22072
     }
   },
   "notes": {
     "executable_bytes": 4380656,
-    "sha256": "68b816943f9e5f656e9c563c1ab0bd4f33eaff947a52eca125f5a9d8ab2230b0",
-    "content_sha256": "7c7820c96105f0b8d53c8f8e81044feab6becf596278f6f264f615a8629e2ee6",
-    "why": "A product with a scroll container and no list links none of the list window code, so the Navigation executable is about 169 KB smaller. Scroll geometry and collection feedback go through the lists entry: the separate detach step and the collection lookup add about half a kilobyte to a product without a list, and the entry calls about four hundred bytes to the list product.",
+    "sha256": "12e90826370e3c67485bd3ade0b12006b53354bd4a120f8002424018d0781032",
+    "content_sha256": "21854ac0c010269a01ac60a1fe0cb5393f46735f830a473c9f992d6d0ec56c42",
+    "why": "Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls.",
     "sections": {
       "__DATA,__bss": 984,
       "__DATA,__data": 10712,
@@ -57,7 +57,7 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 129472,
+      "__DATA_CONST,__const": 129520,
       "__DATA_CONST,__got": 2704,
       "__DATA_CONST,__objc_classlist": 120,
       "__DATA_CONST,__objc_imageinfo": 8,
@@ -81,15 +81,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1700,
       "__TEXT,__swift5_types": 96,
-      "__TEXT,__text": 3754360,
+      "__TEXT,__text": 3754216,
       "__TEXT,__unwind_info": 26808
     }
   },
   "images": {
     "executable_bytes": 4301976,
-    "sha256": "a2aa394c5619450fd224f7d900a7d89289e2f5f137e21d4575e088fe7794d420",
-    "content_sha256": "124044305088bf6af53a0f9c5c90822f5d44172c90f40d46c51a7024f08c0bc0",
-    "why": "A product with a scroll container and no list links none of the list window code, so the Navigation executable is about 169 KB smaller. Scroll geometry and collection feedback go through the lists entry: the separate detach step and the collection lookup add about half a kilobyte to a product without a list, and the entry calls about four hundred bytes to the list product.",
+    "sha256": "098b90175dd05535700a6f7f5d4ff501a191156e78d5ccf0eb2d63ab8feb970f",
+    "content_sha256": "3cecc4a0b9c7fc94fee6152f25439a86343ab174d5a8e094d08fad2194570dfb",
+    "why": "Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls.",
     "sections": {
       "__DATA,__bss": 696,
       "__DATA,__data": 11240,
@@ -101,7 +101,7 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 126640,
+      "__DATA_CONST,__const": 126688,
       "__DATA_CONST,__got": 3064,
       "__DATA_CONST,__objc_classlist": 144,
       "__DATA_CONST,__objc_imageinfo": 8,
@@ -125,15 +125,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1412,
       "__TEXT,__swift5_types": 104,
-      "__TEXT,__text": 3683512,
-      "__TEXT,__unwind_info": 25904
+      "__TEXT,__text": 3683584,
+      "__TEXT,__unwind_info": 25896
     }
   },
   "list": {
     "executable_bytes": 4459152,
-    "sha256": "b8f9be73dd0fcee17f8dd72a66f4090ccf1a955f30d2c12caa2dbb1b74f47489",
-    "content_sha256": "1bb6cfd5af9ef8e4f535274317f4e9a518178468de8948cfafc2f041deb956aa",
-    "why": "A product with a scroll container and no list links none of the list window code, so the Navigation executable is about 169 KB smaller. Scroll geometry and collection feedback go through the lists entry: the separate detach step and the collection lookup add about half a kilobyte to a product without a list, and the entry calls about four hundred bytes to the list product.",
+    "sha256": "47e50bee8c07887a3d88cc3b70ddf370577bc9f67fbfa0c77385c122e3920472",
+    "content_sha256": "576d54194f8215ff6f72fc4825abf3cf695743d769e5d50cce5bb8fe991b00f4",
+    "why": "Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls.",
     "sections": {
       "__DATA,__bss": 216,
       "__DATA,__data": 10776,
@@ -145,7 +145,7 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 130544,
+      "__DATA_CONST,__const": 130592,
       "__DATA_CONST,__got": 2632,
       "__DATA_CONST,__objc_classlist": 112,
       "__DATA_CONST,__objc_imageinfo": 8,
@@ -169,15 +169,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1054,
       "__TEXT,__swift5_types": 84,
-      "__TEXT,__text": 3844796,
+      "__TEXT,__text": 3844652,
       "__TEXT,__unwind_info": 26016
     }
   },
   "navigation": {
-    "executable_bytes": 4617712,
-    "sha256": "909adc01101d4c2c86b6d4de9907a00c0ffa48d4c7c1e4a807c04c0eacd1a757",
-    "content_sha256": "65c30eb4a22f430b6cca026eaae24000b1625f0cba5a1f94bc51276907ca3297",
-    "why": "A product with a scroll container and no list links none of the list window code, so the Navigation executable is about 169 KB smaller. Scroll geometry and collection feedback go through the lists entry: the separate detach step and the collection lookup add about half a kilobyte to a product without a list, and the entry calls about four hundred bytes to the list product.",
+    "executable_bytes": 4601328,
+    "sha256": "996ece24668074f496465f22128031e5db67e1bb874416d301c3eda4b65520b9",
+    "content_sha256": "19d3861202cac652c075add58ca56e167d87e280426ce6dd967b2fef93580f6d",
+    "why": "Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls.",
     "sections": {
       "__DATA,__bss": 4920,
       "__DATA,__data": 12024,
@@ -189,14 +189,14 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 131672,
+      "__DATA_CONST,__const": 131616,
       "__DATA_CONST,__got": 3344,
       "__DATA_CONST,__objc_classlist": 168,
       "__DATA_CONST,__objc_imageinfo": 8,
       "__DATA_CONST,__objc_protolist": 48,
-      "__TEXT,__const": 268732,
+      "__TEXT,__const": 268540,
       "__TEXT,__constg_swiftt": 1660,
-      "__TEXT,__cstring": 38120,
+      "__TEXT,__cstring": 37979,
       "__TEXT,__eh_frame": 32908,
       "__TEXT,__gcc_except_tab": 3456,
       "__TEXT,__objc_classname": 1045,
@@ -210,8 +210,8 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 2227,
       "__TEXT,__swift5_types": 144,
-      "__TEXT,__text": 3961140,
-      "__TEXT,__unwind_info": 28968
+      "__TEXT,__text": 3946744,
+      "__TEXT,__unwind_info": 28904
     },
     "control_linked_text_bytes": 4265572,
     "linked_text_bytes": 4265980,
@@ -221,9 +221,9 @@
     "unwind_info_bytes": 28344
   },
   "text-line-height": {
-    "executable_bytes": 4178720,
-    "sha256": "4058f80a34879d499c002c453a0f8b41deb4f4073d8251317f6e55a96abee01a",
-    "content_sha256": "ff89e10e78f768fd5adf5ca51f8093c68cb57c4d5847615f0032807478d39fbb",
-    "why": "Scroll geometry and collection feedback go through the lists entry: the separate detach step and the collection lookup add about half a kilobyte to a product without a list."
+    "executable_bytes": 4162336,
+    "sha256": "e69e4756b4cdbdb9cf756b2206356df97dd01cf1241ee78e8550ac25cd3fa755",
+    "content_sha256": "f4514adfc8b1676d306963116212ccebada0174cdb93eb2d97b9e2480ef0752a",
+    "why": "Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls."
   }
 }

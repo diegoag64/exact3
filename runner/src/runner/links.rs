@@ -1,8 +1,8 @@
 //! What a host links of the answers the runner gives itself (LLP 1047 D3).
 
 use super::{
-    canvas2d, into_view::SeekDriver, reply::ReplyDriver, router, DataSource, RequestLinks, Runner,
-    RunnerError, TransportLinks,
+    canvas2d, into_view::SeekDriver, reply::ReplyDriver, router, DataSource, RequestEntry,
+    RequestLinks, Runner, RunnerError, TransportLinks,
 };
 use crate::{instance::collection::IntoView, DataError};
 use exact_kernel::{
@@ -51,6 +51,7 @@ pub struct RunnerSelection<D: DataSource> {
     pub(super) links: RunnerLinks,
     pub(super) seek: Option<SeekDriver<D>>,
     pub(super) reply: Option<ReplyDriver<D>>,
+    pub(super) request_entry: Option<super::request_links::AppendRequest<D>>,
 }
 
 impl<D: DataSource> Copy for RunnerSelection<D> {}
@@ -79,18 +80,34 @@ impl<D: DataSource> RunnerSelection<D> {
         Self::with_entries(links, requests, reply, seek.then(Runner::seek_driver))
     }
 
-    /// Use the two typed entries supplied by the product registry.
+    /// Select request settlement whenever the host supplies the protocol.
+    #[inline(always)]
     pub fn with_entries(
-        mut links: RunnerLinks,
+        links: RunnerLinks,
         requests: Option<&'static RequestLinks>,
         reply: Option<ReplyDriver<D>>,
         seek: Option<SeekDriver<D>>,
     ) -> Self {
-        links.requests = requests;
+        let requests = requests.map(|protocol| (protocol, RequestEntry::LINKED));
+        Self::with_registry_entries(links, requests, reply, seek)
+    }
+
+    /// Use the typed entries supplied by a product's registry.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn with_registry_entries(
+        mut links: RunnerLinks,
+        requests: Option<(&'static RequestLinks, RequestEntry<D>)>,
+        reply: Option<ReplyDriver<D>>,
+        seek: Option<SeekDriver<D>>,
+    ) -> Self {
+        let (protocol, request_entry) = requests.map(|(link, entry)| (link, entry.0)).unzip();
+        links.requests = protocol;
         Self {
             links,
             seek,
-            reply: requests.and(reply),
+            reply: protocol.and(reply),
+            request_entry,
         }
     }
 

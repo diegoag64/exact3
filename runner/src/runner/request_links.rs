@@ -1,8 +1,18 @@
-//! The request part carries protocol operations, without interpreter entry points.
+//! The linked request protocol and its data-source-specific settlement entry.
 use super::*;
 use crate::Reply;
 use exact_plan::TypesId;
 use std::sync::{Arc, Mutex};
+
+pub(super) type AppendRequest<D> = fn(&mut Runner<D>, Target, String, Vec<Value>, Request, bool);
+
+/// The settlement entry selected by the requests row for this data source.
+#[doc(hidden)]
+pub struct RequestEntry<D: DataSource>(pub(super) AppendRequest<D>);
+
+impl<D: DataSource> RequestEntry<D> {
+    pub const LINKED: Self = Self(Runner::append_request);
+}
 
 pub(super) trait PendingReply: Send + Sync {
     fn complete(&self, outcome: Outcome);

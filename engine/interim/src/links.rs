@@ -1,5 +1,5 @@
 use super::*;
-use exact_runner::runner::RequestLinks;
+use exact_runner::runner::{RequestEntry, RequestLinks};
 use exact_runner::RunnerLinks;
 use std::ops::{Deref, DerefMut};
 
@@ -27,16 +27,18 @@ impl SelectedRequests {
     }
 }
 
-/// The requests row's committed-work collector and fulfilment entry.
+/// The requests row's settlement, committed-work collector and fulfilment entries.
 #[doc(hidden)]
 pub struct ReplyEntry<S: Answering> {
     collect: ReplyLinks<S>,
+    settlement: RequestEntry<S>,
     driver: exact_runner::runner::ReplyDriver<S>,
 }
 
 impl<S: Answering> ReplyEntry<S> {
     pub const LINKED: Self = Self {
         collect: ReplyLinks::LINKED,
+        settlement: RequestEntry::LINKED,
         driver: Runner::reply_driver(),
     };
 }
@@ -46,19 +48,25 @@ impl<S: Answering> SelectedLinks<S> {
     #[doc(hidden)]
     pub const SEEK: SeekDriver<S> = Runner::seek_driver();
 
-    /// Assemble a product's entry selection without taking either driver's address.
+    /// Assemble a product's typed entries from its registry.
     #[doc(hidden)]
     pub fn from_registry(
         Linked(links, publish): Linked,
         reply: Option<ReplyEntry<S>>,
         seek: Option<SeekDriver<S>>,
     ) -> Self {
-        let (replies, driver) = reply.map(|entry| (entry.collect, entry.driver)).unzip();
-        let requests = replies.and(links.requests).map(|link| link.protocol);
+        let (requests, replies, driver) = match reply {
+            Some(entry) => (
+                links.requests.map(|link| (link.protocol, entry.settlement)),
+                Some(entry.collect),
+                Some(entry.driver),
+            ),
+            None => (None, None, None),
+        };
         Self {
             router: links.router,
             publish,
-            runner: RunnerSelection::with_entries(links.runner, requests, driver, seek),
+            runner: RunnerSelection::with_registry_entries(links.runner, requests, driver, seek),
             replies,
         }
     }
@@ -176,3 +184,7 @@ impl CheckedRouterRequest for RouterSelection {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "links_tests.rs"]
+mod tests;

@@ -1,6 +1,6 @@
 use super::*;
 use exact_engine_api::{Acknowledgement, Engine, Metrics, Platform, Reply, Verdict};
-use exact_engine_interim::{Interim, Links, DEFAULT_VIEWPORT};
+use exact_engine_interim::{Interim, Links, ReplyEntry, SelectedLinks, DEFAULT_VIEWPORT};
 
 const ONE_REPLY: &str = include_str!("../fixtures/one_reply.contract");
 
@@ -18,14 +18,16 @@ impl Platform for Fixed {
 
 #[test]
 fn a_plan_without_reply_sources_refuses_delivery_without_publishing() {
-    let open = |source, session, links| {
+    let open = |source, session, links: Links| {
         let bytes = contract::compile(source).unwrap().encode();
-        let mut engine = Interim::from_plan_inputs::<false>(
+        let reply = links.requests.map(|_| ReplyEntry::LINKED);
+        let selected = SelectedLinks::from_registry(links.into(), reply, None);
+        let mut engine = Interim::from_plan_selected::<false>(
             &bytes,
             session,
             Box::new(Fixed),
             DEFAULT_VIEWPORT,
-            links,
+            selected,
         )
         .unwrap();
         engine.open("/").unwrap();

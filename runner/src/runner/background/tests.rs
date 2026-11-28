@@ -1,7 +1,7 @@
 //! The background ticket, the runner half (LLP 1097 D5): a scripted module
 //! whose background work is a count of rounds, no engine.
 use super::super::*;
-use crate::{Outcome, Request, Response, Store};
+use crate::{Outcome, Reply, Request, Response, Store, Work};
 use exact_kernel::Kernel;
 
 /// `save(v)` answers `v` now and leaves `rounds` operations to the
@@ -16,6 +16,7 @@ struct Saving {
     fail: bool,
     logs: Vec<String>,
     landed: u64,
+    module: Option<ModuleIdentity>,
 }
 
 impl DataSource for Saving {
@@ -68,6 +69,10 @@ impl DataSource for Saving {
 
     fn take_logs(&mut self) -> Vec<String> {
         std::mem::take(&mut self.logs)
+    }
+
+    fn module_identity(&self, _: &str) -> Option<ModuleIdentity> {
+        self.module.clone()
     }
 }
 
@@ -201,4 +206,116 @@ fn a_refused_update_keeps_the_round_and_the_next_commit_stands() {
     assert_eq!(r.fulfill(ticket, done()).unwrap(), None);
     assert!(round(&mut r).is_some(), "the rounds go on");
     assert!(r.journal().all(|l| !l.contains("dropped")));
+}
+
+#[test]
+fn a_request_free_plan_releases_its_sources_background_round() {
+    let mut r = request_free(
+        "component App\n  view\n    text \"Ready\"\n",
+        Saving {
+            left: 1,
+            ..Saving::default()
+        },
+    );
+    let ticket = round(&mut r).expect("the source's background round");
+    assert!(r.holds(ticket));
+    assert!(r.fulfill(ticket, done()).unwrap().is_none());
+    assert!(round(&mut r).is_none());
+    assert!(!r.holds(ticket));
+    assert_eq!(r.data().landed, 1);
+}
+
+fn request_free(source: &str, data: Saving) -> Runner<Saving> {
+    let plan = contract::compile(source).unwrap();
+    let links = RunnerLinks::required(&plan);
+    assert!(links.requests.is_none());
+    Runner::boot_with_delivery_linked(
+        links,
+        plan,
+        data,
+        Kernel::with_monospace(),
+        None,
+        Vec::new(),
+        Default::default(),
+        Default::default(),
+        "/",
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_request_free_plan_matches_its_background_generations_retirement() {
+    let module = ModuleIdentity::default();
+    let mut r = request_free(
+        "component App\n  view\n    text \"Ready\"\n",
+        Saving {
+            left: 1,
+            module: Some(module.clone()),
+            ..Saving::default()
+        },
+    );
+    let ticket = round(&mut r).expect("the source's background round");
+    module.retire("the storage worker retired".into());
+    r.collect_aborts();
+    let (failed, outcome) = r
+        .take_aborted_answer()
+        .expect("the retired round is cancelled");
+    assert_eq!(failed, ticket);
+    assert!(outcome.summary().contains("the storage worker retired"));
+    assert!(r.fulfill(ticket, outcome).unwrap().is_none());
+    assert!(!r.holds(ticket));
+    assert!(r.failed_tickets.is_empty());
+    assert!(round(&mut r).is_none());
+}
+
+#[test]
+fn a_request_free_plan_can_service_a_host_call_and_run_a_tool() {
+    let mut r = request_free(
+        r#"component App
+  state shown = "Ready"
+  tool show writes additive closed "Show the result." = show
+  action show
+    shown = "Done"
+  view
+    text shown
+"#,
+        Saving::default(),
+    );
+    let native = r.native_slot();
+    native.host(Some(std::sync::Arc::new(|body, reply| {
+        assert_eq!(body, b"{}");
+        reply.send(done());
+    })));
+    let Dispatch::Run(Work::Later(work)) = r.native_work(&Request::native(b"{}".to_vec())) else {
+        panic!("the host supplied a native handler");
+    };
+    work(Reply::new(|outcome| {
+        assert!(matches!(outcome, Outcome::Response(_)))
+    }));
+    r.call_tool(
+        "show",
+        "{}",
+        crate::CallHow {
+            door: "agent".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    r.advance(0.0).unwrap();
+    assert_eq!(r.slot("shown"), Some(&Value::str("Done")));
+    assert!(round(&mut r).is_none());
+}
+
+#[test]
+fn a_request_free_background_round_passes_the_fault_dispatch_hook() {
+    let mut runner = request_free(
+        "component App\n  view\n    text \"Ready\"\n",
+        Saving {
+            left: 1,
+            ..Saving::default()
+        },
+    );
+    let [request] = runner.take_requests().try_into().unwrap();
+    assert!(runner.fault_dispatch(&request).is_none());
+    assert!(runner.holds(request.ticket));
 }

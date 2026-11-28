@@ -1067,8 +1067,11 @@ impl<D: DataSource> Runner<D> {
         let first = self.pending.len();
         let launch = matches!(target, Target::Resource(i) if self.launch.contains(&i));
         let refresh = forced && !launch;
+        let append = self
+            .request_entry
+            .expect("request link admitted before loading the plan");
         for request in requests {
-            self.append_request(target, source.clone(), args.clone(), request, refresh);
+            append(self, target, source.clone(), args.clone(), request, refresh);
         }
         let origin = self.pending[first].origin;
         for p in &mut self.pending[first..] {

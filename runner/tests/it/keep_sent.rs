@@ -806,3 +806,79 @@ fn retirement_during_keep_sent_is_heard_before_an_immediate_reply() {
 fn retirement_after_keep_sent_is_heard_before_an_immediate_reply() {
     retirement_before_reply(false);
 }
+
+#[test]
+#[ignore = "emits the request selection comparison transcript"]
+fn request_selection_transcript() {
+    for keeps in [false, true] {
+        for (kind, request) in [
+            ("read", Request::get("https://example.test/row")),
+            (
+                "write",
+                Request::post_json("https://example.test/row", "{}"),
+            ),
+            (
+                "upload",
+                Request::post_json("https://example.test/row", "").body_from("app:/data/a"),
+            ),
+        ] {
+            let (mut runner, seen) = boot_request(keeps, request);
+            let scenario = format!("{kind}-keeps-{keeps}");
+            println!("request-selection scenario {scenario}");
+            let observe = |runner: &mut Runner<Source>, step: &str, verdict: &str| {
+                let requests = runner.take_requests();
+                let seen = seen.lock().unwrap();
+                println!(
+                    "request-selection {scenario} {step} {verdict} requests={requests:?}                      pending={:?} in_flight={:?} held={:?} queued={:?} effects={}                      row={:?} args={:?} posted={:?} offered={:?} landed={:?} journal={:?}",
+                    runner.pending(),
+                    runner.in_flight(),
+                    runner.held_requests(),
+                    runner.queued(),
+                    runner.effects_in_flight(),
+                    runner.resource("row"),
+                    runner.resource_args("row"),
+                    runner.slot("posted"),
+                    seen.offered,
+                    seen.landed,
+                    runner.journal().collect::<Vec<_>>(),
+                );
+                requests
+            };
+            let first = observe(&mut runner, "boot", "accepted");
+            let first = first.iter().find(|out| out.target == "row").unwrap().ticket;
+            let run = |runner: &mut Runner<Source>, action| {
+                runner
+                    .act(action, vec![])
+                    .err()
+                    .map(|error| format!("{error:?}"))
+            };
+
+            assert_eq!(run(&mut runner, "post"), None);
+            let posted = observe(&mut runner, "post", "accepted")[0].ticket;
+            for action in ["refusing", "landing"] {
+                let refusal = run(&mut runner, action).expect("settlement must refuse the turn");
+                assert!(observe(&mut runner, action, &format!("refused {refusal}")).is_empty());
+                assert!(runner.holds(posted));
+            }
+            assert_eq!(run(&mut runner, "bump"), None);
+            let newer = observe(&mut runner, "bump", "accepted");
+            let newer = newer.iter().find(|out| out.target == "row").unwrap().ticket;
+            assert!(runner.fulfill(newer, ok()).unwrap().is_some());
+            observe(&mut runner, "newer-reply", "accepted");
+
+            runner.refuse_request(posted, "executor admission limit", true);
+            let early = runner.take_request_refusal(false);
+            assert!(early.is_none());
+            let answer = runner.take_request_refusal(true).expect("ordered refusal");
+            assert_eq!(answer.0, posted);
+            println!("request-selection {scenario} pump early={early:?} answer={answer:?}");
+            runner.fulfill(answer.0, answer.1).unwrap();
+            observe(&mut runner, "refused-admission", "accepted");
+            assert_eq!(
+                runner.fulfill(first, ok()).unwrap().is_some(),
+                keeps && kind != "read"
+            );
+            observe(&mut runner, "original-reply", "accepted");
+        }
+    }
+}

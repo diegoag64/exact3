@@ -1,5 +1,7 @@
 #[path = "linking/reply.rs"]
 mod reply;
+#[path = "linking/request_settlement.rs"]
+mod request_settlement;
 #[path = "linking/scroll.rs"]
 mod scroll;
 #[path = "linking/seek.rs"]
