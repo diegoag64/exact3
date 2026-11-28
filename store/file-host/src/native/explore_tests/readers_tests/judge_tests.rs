@@ -2,6 +2,7 @@
 use super::super::*;
 use exact_store_reader::read_native_synced;
 use exact_store_web::native::Slots;
+use std::os::unix::fs::FileExt;
 
 /// What a history promises at one cut, in commits numbered from one.
 #[derive(Clone, Debug)]
@@ -119,18 +120,104 @@ pub fn independent(image: &Image) -> Read {
     store_of(read_native(PARTITION, &selector, &files))
 }
 
-/// The writer opens a copy of `image`, scans, runs its first maintenance slice (the sweep
-/// among it), scans again, and is killed; the independent reader then reads what the
-/// slice left, and a second open must return every row the first returned.
-pub fn writer_leg(image: &Image, host: &NativeDirectory, seed: Seed) -> Leg {
-    let root = materialize(image);
-    let before = Tree::take(root.path());
+/// The one directory a run's writer legs share. Each image is placed over what the last leg
+/// left there: a name the image lacks is removed, a file whose bytes differ is written again
+/// with its zero tail given as length rather than written, and a file the image holds alike
+/// is left as it is. The writer finds the same names and bytes a fresh copy would hold.
+pub struct Scratch {
+    dir: tempfile::TempDir,
+    /// What the directory holds, as the last leg left it.
+    left: Image,
+    /// Files written, and the bytes written to them before each zero tail.
+    pub files: usize,
+    pub bytes: u64,
+    /// The seed: a name the image lacks is left in place.
+    stale: bool,
+}
+
+impl Scratch {
+    pub fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            left: Image::new(),
+            files: 0,
+            bytes: 0,
+            stale: false,
+        }
+    }
+
+    /// Places `image` and answers the tree the writer finds, with each file's inode.
+    fn place(&mut self, image: &Image) -> Tree {
+        let root = self.dir.path().to_owned();
+        // In reverse order a directory's entries come before the directory itself.
+        let gone = self.left.keys().rev().filter(|n| !image.contains_key(*n));
+        for name in gone.filter(|_| !self.stale) {
+            match name.ends_with('/') {
+                true => fs::remove_dir(root.join(name)).unwrap(),
+                false => fs::remove_file(root.join(name)).unwrap(),
+            }
+        }
+        let mut tree = Tree {
+            root: root.clone(),
+            files: Vec::new(),
+            folders: Vec::new(),
+        };
+        for (name, b) in image {
+            let path = root.join(name);
+            if name.ends_with('/') {
+                fs::create_dir_all(&path).unwrap();
+                tree.folders.push(path);
+                continue;
+            }
+            if self.left.get(name) != Some(b) {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let file = fs::File::create(&path).unwrap();
+                let end = written_end(b);
+                file.write_all_at(&b[..end], 0).unwrap();
+                file.set_len(b.len() as u64).unwrap();
+                self.files += 1;
+                self.bytes += end as u64;
+            }
+            let ino = fs::metadata(&path).unwrap().ino();
+            tree.files.push((path, ino, b.clone()));
+        }
+        tree
+    }
+}
+
+/// The end of `b` past which every byte is zero, in whole pages but for the last.
+fn written_end(b: &[u8]) -> usize {
+    const ZERO: [u8; 4096] = [0; 4096];
+    let mut end = b.len();
+    while end > 0 {
+        let page = (end - 1) / ZERO.len() * ZERO.len();
+        if b[page..end] != ZERO[..end - page] {
+            break;
+        }
+        end = page;
+    }
+    end
+}
+
+/// The writer opens `image` placed in `scratch`, scans, runs its first maintenance slice
+/// (the sweep among it), scans again, and is killed; the independent reader then reads what
+/// the slice left, and a second open must return every row the first returned.
+pub fn writer_leg(image: &Image, host: &NativeDirectory, seed: Seed, scratch: &mut Scratch) -> Leg {
+    let before = scratch.place(image);
+    let (leg, after) = leg(before, host, seed);
+    scratch.left = after.unwrap_or_else(|| Tree::take(scratch.dir.path()).image());
+    leg
+}
+
+/// The leg, and the directory it leaves when nothing after the slice's reading changed it.
+fn leg(before: Tree, host: &NativeDirectory, seed: Seed) -> (Leg, Option<Image>) {
+    let root = before.root.clone();
     host.events.take();
     if seed == Seed::RetireEarly {
         host.medium.borrow_mut().defect = Defect::RetireEarly;
     }
-    let open = || match host.open(root.path(), 1) {
-        Err(Refusal::Superseded { recorded, .. }) => host.open(root.path(), recorded),
+    let open = || match host.open(&root, 1) {
+        Err(Refusal::Superseded { recorded, .. }) => host.open(&root, recorded),
         other => other,
     };
     let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(open));
@@ -148,18 +235,18 @@ pub fn writer_leg(image: &Image, host: &NativeDirectory, seed: Seed) -> Leg {
             leg.reading = Err(format!("open refused: {e:?}"));
             leg.ops = host.events.take();
             leg.opened = leg.ops.len();
-            return leg;
+            return (leg, None);
         }
         Err(_) => {
             leg.reading = Err("open panicked".into());
-            return leg;
+            return (leg, None);
         }
     };
     let rows = match all_rows(&h) {
         Ok(rows) => rows,
         Err(e) => {
             leg.reading = Err(format!("scan refused: {e:?}"));
-            return leg;
+            return (leg, None);
         }
     };
     leg.ops = host.events.take();
@@ -181,10 +268,10 @@ pub fn writer_leg(image: &Image, host: &NativeDirectory, seed: Seed) -> Leg {
     leg.ops.extend(host.events.take());
     drop(h);
     if seed == Seed::SweepNamed {
-        remove_named(root.path());
+        remove_named(&root);
     }
     // Every file the selected root names still exists: the independent reader reads it.
-    let after = Tree::take(root.path()).image();
+    let after = Tree::take(&root).image();
     match independent(&after) {
         Ok((r, _)) if r == rows => {}
         other => leg.broken.push((
@@ -195,7 +282,7 @@ pub fn writer_leg(image: &Image, host: &NativeDirectory, seed: Seed) -> Leg {
             ),
         )),
     }
-    match host.open(root.path(), 1).map(|h| all_rows(&h)) {
+    match host.open(&root, 1).map(|h| all_rows(&h)) {
         Ok(Ok(again)) if rows.iter().all(|r| again.contains(r)) => {}
         other => leg.broken.push((
             "second-open-lost",
@@ -205,8 +292,8 @@ pub fn writer_leg(image: &Image, host: &NativeDirectory, seed: Seed) -> Leg {
             ),
         )),
     }
-    host.events.take();
-    leg
+    let quiet = !host.events.take().iter().any(NativeOp::changes);
+    (leg, quiet.then_some(after))
 }
 
 /// The live log the selected root names, removed from a partition directory.
@@ -390,4 +477,88 @@ pub fn live_unit(image: &Image) -> Option<(&'static str, String, usize)> {
     let slots = read_slots(files.get("0")?, s.store).ok()?;
     let name = format!("{:032x}/m{}", s.store, slots.root.manifest);
     Some(("a live manifest (seeded)", name, 0))
+}
+
+/// Where placing `images` in turn in one scratch directory, then a writer's leg on a store's
+/// image, leaves the directory otherwise than a fresh copy would hold it: names, bytes,
+/// zero tails and inodes. The seed `stale` leaves a name an image lacks.
+fn placement_differs(stale: bool) -> Vec<String> {
+    let tail = |head: &[u8], len: usize| {
+        let mut b = head.to_vec();
+        b.resize(len, 0);
+        b
+    };
+    let image = |files: &[(&str, Vec<u8>)]| -> Image {
+        files
+            .iter()
+            .map(|(n, b)| (n.to_string(), b.clone()))
+            .collect()
+    };
+    let images = [
+        image(&[
+            ("d/", vec![]),
+            ("d/x", tail(&[1, 2], 9000)),
+            ("d/y", vec![5; 10]),
+            ("z", vec![7]),
+        ]),
+        image(&[
+            ("d/", vec![]),
+            ("d/x", tail(&[1, 2, 3], 5000)),
+            ("z", vec![7]),
+        ]),
+        image(&[("e/", vec![]), ("e/w", tail(&[], 4096)), ("z", vec![0, 7])]),
+    ];
+    let mut scratch = Scratch::new();
+    scratch.stale = stale;
+    let mut out = Vec::new();
+    for (i, image) in images.iter().enumerate() {
+        let tree = scratch.place(image);
+        scratch.left = image.clone();
+        let found = Tree::take(scratch.dir.path());
+        if found.image() != *image {
+            out.push(format!(
+                "image {i}: the directory holds {:?}",
+                found.image().keys()
+            ));
+        }
+        let inodes = |t: &Tree| -> BTreeMap<PathBuf, u64> {
+            t.files
+                .iter()
+                .map(|(p, ino, _)| (p.clone(), *ino))
+                .collect()
+        };
+        if inodes(&tree) != inodes(&found) {
+            out.push(format!("image {i}: the placed tree's inodes differ"));
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let host = NativeDirectory::new(PARTITION, Default::default());
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    h.commit(&put(&[1], 50), Durability::Strict).unwrap();
+    drop(h);
+    let store = Tree::take(root.path()).image();
+    let leg = writer_leg(&store, &host, Seed::None, &mut scratch);
+    if leg.reading.as_ref().map(Vec::len) != Ok(1) || !leg.broken.is_empty() {
+        out.push(format!(
+            "the leg read {:?}, broke {:?}",
+            leg.reading, leg.broken
+        ));
+    }
+    if scratch.left != Tree::take(scratch.dir.path()).image() {
+        out.push("after the leg the directory is not what the scratch recorded".into());
+    }
+    out
+}
+
+#[test]
+fn a_placed_image_is_what_a_fresh_copy_holds() {
+    let differs = placement_differs(false);
+    assert!(differs.is_empty(), "{differs:#?}");
+}
+
+#[test]
+fn seeded_placement_that_leaves_a_stale_name_is_refused() {
+    let differs = placement_differs(true);
+    assert!(!differs.is_empty(), "the stale placement is not refused");
+    println!("stale placement refused: {differs:?}");
 }

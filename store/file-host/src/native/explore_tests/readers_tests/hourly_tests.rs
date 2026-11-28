@@ -84,13 +84,13 @@ fn hourly_readers_layout() {
 #[test]
 #[ignore = "hourly: store-native-readers-hourly"]
 fn hourly_readers_relocation() {
-    whole("relocation", [5_000, 5_000]);
+    whole("relocation", [30_000, 85_000]);
 }
 
 #[test]
 #[ignore = "hourly: store-native-readers-hourly"]
 fn hourly_readers_sliced_merges() {
-    whole("sliced merges", [5_000, 5_000]);
+    whole("sliced merges", [28_000, 23_000]);
 }
 
 /// `seed` over `name`'s first `calls` calls breaks `law` in a group beginning `group`, on

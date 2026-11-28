@@ -222,6 +222,9 @@ struct Counts {
     kinds: BTreeMap<String, usize>,
     /// Second cuts made before each kind of operation.
     cut: BTreeMap<String, usize>,
+    /// Files the writer's legs had written in their directory, and bytes written to them.
+    files: usize,
+    bytes: u64,
 }
 
 impl Counts {
@@ -257,6 +260,7 @@ struct Run<'a> {
     cache: BTreeMap<u64, Reading>,
     found: Vec<Violation>,
     counts: Counts,
+    scratch: judge_tests::Scratch,
 }
 
 impl Run<'_> {
@@ -271,13 +275,12 @@ impl Run<'_> {
     }
 
     /// The three readings of `image`, and the writer's leg when it ran now.
-    fn read(&mut self, image: &Image) -> (Reading, Option<Leg>) {
-        let d = digest(image);
+    fn read(&mut self, image: &Image, d: u64) -> (Reading, Option<Leg>) {
         if let Some(r) = self.cache.get(&d) {
             return (r.clone(), None);
         }
         let host = (self.history.host)();
-        let leg = judge_tests::writer_leg(image, &host, self.bounds.seed);
+        let leg = judge_tests::writer_leg(image, &host, self.bounds.seed, &mut self.scratch);
         let reading = Reading {
             synced: judge_tests::synced(image, self.bounds.seed),
             independent: judge_tests::independent(image),
@@ -291,8 +294,9 @@ impl Run<'_> {
     /// Judges one image under `p`: the three readers, the dead-unit mutation, and, where
     /// `second` and the open wrote, a second cut at every operation of the open and slice.
     fn judge(&mut self, image: &Image, p: &Promise, place: &str, group: &str, second: bool) {
-        let reproduction = format!("{} {place} image {:016x}", self.history.name, digest(image));
-        let (reading, leg) = self.read(image);
+        let d = digest(image);
+        let reproduction = format!("{} {place} image {d:016x}", self.history.name);
+        let (reading, leg) = self.read(image, d);
         let fresh = leg.is_some();
         for (law, detail) in laws(&reading, p, &self.prefix) {
             self.violation(law, group.into(), &reproduction, detail);
@@ -302,9 +306,9 @@ impl Run<'_> {
             self.violation(law, group.into(), &reproduction, detail.clone());
         }
         self.counts.unique += usize::from(fresh);
-        self.mutate(image, &reading, group, &reproduction);
+        self.mutate(image, d, &reading, group, &reproduction);
         let writes = leg.ops.iter().any(NativeOp::changes);
-        let chosen = self.bounds.second > 0 && digest(image) % self.bounds.second == 0;
+        let chosen = self.bounds.second > 0 && d % self.bounds.second == 0;
         let mut kinds = kinds(&leg);
         kinds.sort();
         kinds.dedup();
@@ -319,7 +323,14 @@ impl Run<'_> {
     }
 
     /// One dead unit of `image` damaged: nothing any of the three readers returns changes.
-    fn mutate(&mut self, image: &Image, reading: &Reading, group: &str, reproduction: &str) {
+    fn mutate(
+        &mut self,
+        image: &Image,
+        d: u64,
+        reading: &Reading,
+        group: &str,
+        reproduction: &str,
+    ) {
         let units = match self.bounds.seed {
             Seed::LiveUnit => live_unit(image).into_iter().collect(),
             _ => dead_units(image),
@@ -327,11 +338,11 @@ impl Run<'_> {
         if units.is_empty() {
             return;
         }
-        let (class, file, at) = units[(digest(image) % units.len() as u64) as usize].clone();
+        let (class, file, at) = units[(d % units.len() as u64) as usize].clone();
         *self.counts.mutated.entry(class).or_default() += 1;
         let mutant = damaged(image, &file, at);
         let host = (self.history.host)();
-        let leg = judge_tests::writer_leg(&mutant, &host, Seed::None);
+        let leg = judge_tests::writer_leg(&mutant, &host, Seed::None, &mut self.scratch);
         let after = Reading {
             synced: judge_tests::synced(&mutant, self.bounds.seed),
             independent: judge_tests::independent(&mutant),
@@ -402,11 +413,12 @@ impl Run<'_> {
             m.images(&before.root, |j| images.push(j));
             for j in images {
                 self.counts.second += 1;
-                let unique = !self.cache.contains_key(&digest(&j));
+                let dj = digest(&j);
+                let unique = !self.cache.contains_key(&dj);
                 self.counts.second_unique += usize::from(unique);
                 let place = format!("{at}, then its open cut before {class} ({k})");
                 let group = format!("second cut, before {class}");
-                let (r, leg) = self.read(&j);
+                let (r, leg) = self.read(&j, dj);
                 for (law, detail) in laws(&r, &q, &self.prefix) {
                     self.violation(law, group.clone(), &place, detail);
                 }
@@ -468,6 +480,7 @@ fn explore(history: &History, bounds: Bounds) -> (Vec<Violation>, Counts) {
         cache: BTreeMap::new(),
         found: Vec::new(),
         counts: Counts::default(),
+        scratch: judge_tests::Scratch::new(),
     };
     let (mut track, mut offered, mut promised, mut returned) = (Track::default(), 0, 0, None);
     for (s, &call) in history.calls.iter().enumerate().take(bounds.calls) {
@@ -539,6 +552,8 @@ fn explore(history: &History, bounds: Bounds) -> (Vec<Violation>, Counts) {
         run.counts.images += images;
         *run.counts.by_call.entry(label).or_default() += images;
     }
+    run.counts.files = run.scratch.files;
+    run.counts.bytes = run.scratch.bytes;
     (run.found, run.counts)
 }
 
@@ -547,8 +562,8 @@ fn reading(history: &History, bounds: Bounds) -> (Vec<Violation>, Counts, String
     let t = std::time::Instant::now();
     let (found, c) = explore(history, bounds);
     let mut line = format!(
-        "{}: {} images ({} unique, {} writer legs); by call {:?}; mutated {:?}; {} second cuts of {} images ({} unique); {:?}",
-        history.name, c.images, c.unique, c.writers, c.by_call, c.mutated, c.reopened, c.second, c.second_unique, t.elapsed()
+        "{}: {} images ({} unique, {} writer legs); by call {:?}; mutated {:?}; {} second cuts of {} images ({} unique); {} files written, {} bytes; {:?}",
+        history.name, c.images, c.unique, c.writers, c.by_call, c.mutated, c.reopened, c.second, c.second_unique, c.files, c.bytes, t.elapsed()
     );
     for (kind, legs) in &c.kinds {
         let cut = c.cut.get(kind).copied().unwrap_or(0);
