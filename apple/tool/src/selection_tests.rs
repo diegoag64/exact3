@@ -330,6 +330,35 @@ fn list_seek_registry_refuses_a_replacement_that_adds_a_seek() {
     }
 }
 
+/// Runs a Cargo build and returns the static archive Cargo reports for `package`'s library.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn built_archive(build: &mut std::process::Command, package: &str) -> std::path::PathBuf {
+    let output = build
+        .arg("--message-format=json-render-diagnostics")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{build:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let library = package.replace('-', "_");
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| {
+            message["reason"] == "compiler-artifact"
+                && message["target"]["name"]
+                    .as_str()
+                    .is_some_and(|name| name.replace('-', "_") == library)
+        })
+        .flat_map(|message| message["filenames"].as_array().cloned().unwrap_or_default())
+        .filter_map(|file| file.as_str().map(std::path::PathBuf::from))
+        .find(|file| file.extension().is_some_and(|extension| extension == "a"))
+        .unwrap_or_else(|| panic!("Cargo reported no static archive for {package}"))
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "builds and links the release session archive with the Linux linker"]
@@ -348,21 +377,24 @@ fn list_seek_registry_archive_keeps_seek_code_outside_the_window_row() {
 
     let root = crate::root();
     let target = root.join("target");
-    run(Command::new("cargo")
-        .current_dir(&root)
-        .env("CARGO_INCREMENTAL", "0")
-        .args([
-            "build",
-            "--locked",
-            "-p",
-            "exact-apple-session",
-            "--lib",
-            "--release",
-            "--config",
-            "apple/tool/release.toml",
-            "--target-dir",
-        ])
-        .arg(&target));
+    let archive = built_archive(
+        Command::new("cargo")
+            .current_dir(&root)
+            .env("CARGO_INCREMENTAL", "0")
+            .args([
+                "build",
+                "--locked",
+                "-p",
+                "exact-apple-session",
+                "--lib",
+                "--release",
+                "--config",
+                "apple/tool/release.toml",
+                "--target-dir",
+            ])
+            .arg(&target),
+        "exact-apple-session",
+    );
     let work = target.join(format!("apple-seek-rows-{}", std::process::id()));
     fs::create_dir(&work).unwrap();
     let source = work.join("rows.c");
@@ -382,7 +414,7 @@ fn list_seek_registry_archive_keeps_seek_code_outside_the_window_row() {
         .unwrap();
         run(Command::new("cc")
             .arg(&source)
-            .arg(target.join("release/libexact_apple_session.a"))
+            .arg(&archive)
             .args(["-Wl,--gc-sections", "-ldl", "-lpthread", "-lm", "-o"])
             .arg(&binary));
         run(&mut Command::new(&binary));
@@ -434,34 +466,30 @@ fn canvas_input_archive_omits_the_captured_constructors() {
 
     let root = crate::root();
     let target = root.join("target");
-    let build = Command::new("cargo")
-        .current_dir(&root)
-        .env("CARGO_INCREMENTAL", "0")
-        .env(
-            "RUSTFLAGS",
-            "--cfg exact_native --cfg exact_canvas_draw --cfg exact_apple_canvas",
-        )
-        .args([
-            "build",
-            "--locked",
-            "-p",
-            "exact-apple-inputs",
-            "--lib",
-            "--features",
-            "exact-apple-session/canvas-draw",
-            "--target-dir",
-        ])
-        .arg(&target)
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
+    let archive = built_archive(
+        Command::new("cargo")
+            .current_dir(&root)
+            .env("CARGO_INCREMENTAL", "0")
+            .env(
+                "RUSTFLAGS",
+                "--cfg exact_native --cfg exact_canvas_draw --cfg exact_apple_canvas",
+            )
+            .args([
+                "build",
+                "--locked",
+                "-p",
+                "exact-apple-inputs",
+                "--lib",
+                "--features",
+                "exact-apple-session/canvas-draw",
+                "--target-dir",
+            ])
+            .arg(&target),
+        "exact-apple-inputs",
     );
     let nm = Command::new("xcrun")
         .args(["nm", "--no-llvm-bc", "-gUj"])
-        .arg(target.join("debug/libexact_apple_inputs.a"))
+        .arg(&archive)
         .output()
         .unwrap();
     assert!(
@@ -558,37 +586,30 @@ fn hello_session_archives_omit_unselected_reply_and_seek() {
     let window = list_plan("");
     let seek_plan = list_plan(ROW_SEEK);
     let mut failures = Vec::new();
-    for (name, package, archive, prefix) in [
-        ("fixed", "exact-apple-session", "session", "exact_session"),
-        (
-            "fixed-transport",
-            "exact-apple-transport",
-            "transport",
-            "exact_session",
-        ),
-        (
-            "captured",
-            "exact-apple-inputs",
-            "inputs",
-            "exact_clock_shown",
-        ),
-        ("shown", "exact-apple-shown", "shown", "exact_clock_shown"),
+    for (name, package, prefix) in [
+        ("fixed", "exact-apple-session", "exact_session"),
+        ("fixed-transport", "exact-apple-transport", "exact_session"),
+        ("captured", "exact-apple-inputs", "exact_clock_shown"),
+        ("shown", "exact-apple-shown", "exact_clock_shown"),
     ] {
-        run(Command::new("cargo")
-            .current_dir(&root)
-            .env("CARGO_INCREMENTAL", "0")
-            .args([
-                "build",
-                "--locked",
-                "-p",
-                package,
-                "--lib",
-                "--release",
-                "--config",
-                "apple/tool/release.toml",
-                "--target-dir",
-            ])
-            .arg(&target));
+        let archive = built_archive(
+            Command::new("cargo")
+                .current_dir(&root)
+                .env("CARGO_INCREMENTAL", "0")
+                .args([
+                    "build",
+                    "--locked",
+                    "-p",
+                    package,
+                    "--lib",
+                    "--release",
+                    "--config",
+                    "apple/tool/release.toml",
+                    "--target-dir",
+                ])
+                .arg(&target),
+            package,
+        );
         for (product, bytes, reply, seek) in [
             ("hello", &hello, false, false),
             ("reply", &reply_plan, true, false),
@@ -630,7 +651,7 @@ fn hello_session_archives_omit_unselected_reply_and_seek() {
                     format!("-DFREE={prefix}_free"),
                     format!("-Wl,-dead_strip,-map,{}", map.display()),
                 ])
-                .arg(target.join(format!("release/libexact_apple_{archive}.a")))
+                .arg(&archive)
                 .args(["-liconv", "-o"])
                 .arg(&binary));
             run(Command::new(&binary).arg(&plan));
