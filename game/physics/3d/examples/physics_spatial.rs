@@ -88,3 +88,7 @@ mod added_hull {
         }
     }
 }
+
+#[cfg(physics_added_symbol)]
+#[path = "../../core/tests/shared/added_symbol.rs"]
+mod added_symbol;

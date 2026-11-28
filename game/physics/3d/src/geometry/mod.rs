@@ -163,6 +163,14 @@ impl Geometry {
         out.centre = b.origin() + b.rot.rotate(self.centre);
         out.axes = self.axes.map(|v| b.rot.rotate(v));
     }
+    pub fn sweep_slop(&self, slop: f32) -> f32 {
+        slop.min(match &self.kind {
+            Kind::Round { radius, .. } => *radius,
+            Kind::Box(h) => h.x.min(h.y).min(h.z),
+            Kind::Hull(h) => h.inner_radius,
+            Kind::Mesh(_) | Kind::Empty => slop,
+        })
+    }
     pub fn placed(&self, b: &Body) -> Self {
         let mut out = self.clone();
         self.place(b, &mut out);

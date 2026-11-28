@@ -673,7 +673,7 @@ fn survey(
                     error = f64::INFINITY;
                 }
                 cell.worst = cell.worst.max(error.min(1e9));
-                if !(error <= 1.) {
+                if error > 1. {
                     cell.wrong += 1;
                     wrong.push(format!(
                         "{} {} got {got:?} expected {expected:?} hit {:?} reference normal {normal:?} {request:?} body {pose:?}",

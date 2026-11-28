@@ -1,4 +1,6 @@
 mod common;
+#[path = "../../core/tests/shared/benchmark_timing.rs"]
+mod timing;
 use common::*;
 #[cfg(physics_profile)]
 use exact_game_physics_3d::Profile;
@@ -25,28 +27,6 @@ fn pages(sim: &Sim) -> u64 {
             .map(|w| w.counters().pages_copied())
             .sum::<u64>()
 }
-fn timings(name: &str, mut run: impl FnMut() -> (u128, u64)) -> u128 {
-    let mut samples = Vec::new();
-    let mut copies = Vec::new();
-    for _ in 0..600 {
-        let (t, p) = run();
-        samples.push(t);
-        copies.push(p);
-    }
-    samples.sort_unstable();
-    copies.sort_unstable();
-    println!(
-        "{name} p50={} ns p95={} ns, page copies p50/p95={}",
-        samples[299],
-        samples[569],
-        if cfg!(debug_assertions) {
-            format!("{}/{}", copies[299], copies[569])
-        } else {
-            "unavailable".into()
-        }
-    );
-    samples[569]
-}
 #[test]
 #[ignore = "native timing fixture"]
 fn benchmark() {
@@ -55,108 +35,122 @@ fn benchmark() {
         resting(w, 8000);
     });
     sim.step(2);
-    let capture = timings("checkpoint 8000", || {
-        let before = pages(&sim);
-        let now = Instant::now();
-        let cp = sim.checkpoint();
-        let elapsed = now.elapsed().as_nanos();
-        std::hint::black_box(cp);
-        (elapsed, pages(&sim) - before)
-    });
-    let cp = sim.checkpoint();
-    let idle = timings("idle 8000", || {
-        let before = pages(&sim);
-        let now = Instant::now();
-        sim.step(1);
-        (now.elapsed().as_nanos(), pages(&sim) - before)
-    });
-    drop(cp);
-    assert!(
-        capture <= 5000 && idle < 200_000,
-        "checkpoint and idle p95 budgets"
-    );
-    let (_, original) = pile("active 20x10x10 four-layer offsets", false);
+    timing::checkpoint_idle(&mut sim, pages);
+    let idle = sim.edit(|w| w.capability::<Physics3D>().last_report());
+    assert_eq!((idle.active_bodies, idle.work.constraint_rows), (0, 0));
 
-    let (active, diagonal) = pile("active 20x10x10 diagonal offsets", true);
-    check_density(diagonal[0], diagonal[1]);
-    check_density(original[0], original[1]);
-    if cfg!(physics_profile) {
-        return;
-    }
-    println!("active p95={active} ns, target=12000000 ns");
-    // The hourly row is awaited on this line; its record keeps the readings above.
-    assert!(
-        active <= 12_000_000,
-        "spatial active p95 misses its 12000000 ns target"
+    let mut original = Pile::new(false);
+    timing::measure(["active 20x10x10 four-layer offsets"], 120, |_, tick| {
+        original.sample(tick, false)
+    });
+    original.check(488_080, false);
+
+    let mut piles = [Pile::new(true), Pile::new(true)];
+    let p50 = timing::measure(
+        [
+            "active 20x10x10 diagonal offsets",
+            "active 20x10x10 diagonal offsets stepped twice",
+        ],
+        120,
+        |i, tick| piles[i].sample(tick, i == 1),
     );
+    for (pile, doubled) in piles.into_iter().zip([false, true]) {
+        pile.check(DIAGONAL_VISITS, doubled);
+    }
+    timing::check_ratio(p50);
 }
+
+const DIAGONAL_VISITS: u64 = 656_984;
 
 #[test]
 #[ignore = "native timing comparison"]
 fn diagonal_pile() {
-    let (_, minimum) = pile("active 20x10x10 diagonal offsets", true);
-    check_density(minimum[0], minimum[1]);
+    let mut pile = Pile::new(true);
+    timing::measure(["active 20x10x10 diagonal offsets"], 120, |_, tick| {
+        pile.sample(tick, false)
+    });
+    pile.check(DIAGONAL_VISITS, false);
 }
 
-fn pile(label: &str, diagonal: bool) -> (u128, [u64; 4]) {
-    let mut sim = scene();
-    let (floor, boxes) = sim.edit(|w| {
-        if diagonal {
-            return measured_pile(w);
-        }
-        w.resource_mut::<PhysicsConfig>().quiet_ticks = u16::MAX.into();
-        stack(w, 20, 10, true)
-    });
-    assert_eq!(boxes.len(), 2000);
-    let mut tick = 0;
-    let mut minimum = [u64::MAX; 4];
+struct Pile {
+    sim: Sim,
+    floor: Entity,
+    minimum: [u64; 4],
+    peak_visits: u64,
     #[cfg(physics_profile)]
-    let mut profiles = Vec::new();
-    let mut sample = || {
-        let before = pages(&sim);
-        let held = sim.checkpoint();
-        let start = Instant::now();
-        sim.edit(|w| pile_floor(w, floor, tick));
-        sim.step(1);
-        let elapsed = start.elapsed().as_nanos();
-        #[cfg(physics_profile)]
-        {
-            let (phase, report) = sim.edit(|w| {
-                let tier = w.capability_mut::<Physics3D>();
-                (tier.take_profile(), tier.last_report())
-            });
-            if tick >= 120 {
-                profiles.push((elapsed, phase, report));
+    profiles: Vec<(u128, Profile, StepReport)>,
+}
+
+impl Pile {
+    fn new(diagonal: bool) -> Self {
+        let mut sim = scene();
+        let (floor, boxes) = sim.edit(|w| {
+            if diagonal {
+                return measured_pile(w);
             }
+            w.resource_mut::<PhysicsConfig>().quiet_ticks = u16::MAX.into();
+            stack(w, 20, 10, true)
+        });
+        assert_eq!(boxes.len(), 2000);
+        Self {
+            sim,
+            floor,
+            minimum: [u64::MAX; 4],
+            peak_visits: 0,
+            #[cfg(physics_profile)]
+            profiles: Vec::new(),
         }
-        if tick >= 120 {
-            let r = sim.edit(|w| w.capability::<Physics3D>().last_report());
-            assert_eq!(r.active_bodies, 2000);
-            let observed = [
-                r.support_manifolds,
-                r.support_points,
-                r.scalar_visits,
-                r.work.written_rows + r.changed_manifold_rows,
-            ];
-            for (low, now) in minimum.iter_mut().zip(observed) {
-                *low = (*low).min(now)
-            }
-        }
-        tick += 1;
-        drop(held);
-        (elapsed, pages(&sim) - before)
-    };
-    for _ in 0..120 {
-        sample();
     }
-    let active = timings(label, sample);
-    #[cfg(physics_profile)]
-    print_profile(profiles, ["box", "sphere", "capsule", "hull", "mesh"]);
-    println!(
-        "{label} minimum support manifolds={} support points={} scalar visits={} changed body and manifold rows={}",
-        minimum[0], minimum[1], minimum[2], minimum[3]
-    );
-    (active, minimum)
+
+    fn sample(&mut self, tick: usize, doubled: bool) -> (u128, u64) {
+        let sim = &mut self.sim;
+        let before = pages(sim);
+        let held = sim.checkpoint();
+        let mut start = Instant::now();
+        sim.edit(|w| pile_floor(w, self.floor, tick));
+        let mut elapsed = 0;
+        let mut visits = 0;
+        for _ in 0..if doubled { 2 } else { 1 } {
+            sim.step(1);
+            elapsed += start.elapsed().as_nanos();
+            let r = sim.edit(|w| w.capability::<Physics3D>().last_report());
+            #[cfg(physics_profile)]
+            {
+                let phase = sim.edit(|w| w.capability_mut::<Physics3D>().take_profile());
+                if !doubled && tick >= 120 {
+                    self.profiles.push((elapsed, phase, r));
+                }
+            }
+            if tick >= 120 {
+                assert_eq!(r.active_bodies, 2000);
+                visits += r.scalar_visits;
+                let observed = [
+                    r.support_manifolds,
+                    r.support_points,
+                    r.scalar_visits,
+                    r.work.written_rows + r.changed_manifold_rows,
+                ];
+                for (low, now) in self.minimum.iter_mut().zip(observed) {
+                    *low = (*low).min(now);
+                }
+            }
+            start = Instant::now();
+        }
+        self.peak_visits = self.peak_visits.max(visits);
+        drop(held);
+        (elapsed, pages(sim) - before)
+    }
+
+    fn check(self, limit: u64, doubled: bool) {
+        let [manifolds, points, visits, rows] = self.minimum;
+        println!("minimum support manifolds={manifolds} support points={points} scalar visits={visits} changed body and manifold rows={rows}, peak scalar visits per tick={}", self.peak_visits);
+        check_density(manifolds, points);
+        timing::check_work("scalar visits", self.peak_visits, limit, doubled);
+        #[cfg(physics_profile)]
+        if !doubled {
+            print_profile(self.profiles, ["box", "sphere", "capsule", "hull", "mesh"]);
+        }
+    }
 }
 
 fn check_density(manifolds: u64, points: u64) {

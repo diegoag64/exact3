@@ -140,3 +140,15 @@ pub fn record(ticks: usize) -> Vec<String> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn rolling_platform() -> Sim {
+    let (_, build) = cases()
+        .into_iter()
+        .find(|case| case.0 == "raw kinematic target")
+        .unwrap();
+    let mut sim = Sim::new::<Raw>((), 3, Identity::default()).unwrap();
+    sim.edit(|w| build(w));
+    sim
+}

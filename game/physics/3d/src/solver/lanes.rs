@@ -244,11 +244,11 @@ fn kernel<const SEED: bool>(
     };
     let row = |k: usize| &rows[pack.rows[k]];
     let mut j: [F; 4] = core::array::from_fn(|s| each(|k| row(k).j[pack.slot[k][s]]));
-    let gaps: [F; 4] = core::array::from_fn(|s| each(|k| row(k).points[pack.slot[k][s]].gap));
+    let gaps: [F; 4] = core::array::from_fn(|s| each(|k| row(k).support_gap(pack.slot[k][s])));
     let mut responded: [M; 4] =
         core::array::from_fn(|s| mask(|k| row(k).points[pack.slot[k][s]].responded));
     let mut visits = [0u64; L];
-    let (slop, cap) = (F::splat(c.slop), F::splat(c.max_push_out_speed));
+    let (slop, cap) = (each(|k| row(k).depth), F::splat(c.max_push_out_speed));
     let normal = pack.normal;
     for stage in 0..2 {
         let (i, jj) = (2 * stage, 2 * stage + 1);
@@ -346,7 +346,7 @@ fn kernel<const SEED: bool>(
     let [t, u] = pack.basis;
     let mut tangent = [[ZERO; 2]; 4];
     for (p, f) in pack.points.iter().enumerate() {
-        let gap = each(|k| row(k).points[p].gap);
+        let gap = each(|k| row(k).support_gap(p));
         let act = and(and(pack.has[p], pack.rough), not(gap.gt(ZERO)));
         for k in 0..L {
             visits[k] += 2 * u64::from(act[k] & 1);

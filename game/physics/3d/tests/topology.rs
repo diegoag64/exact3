@@ -2,67 +2,79 @@ mod common;
 use common::*;
 #[test]
 fn seeded_missing_projectile_wake_cascade() {
-    let mut sim = scene();
-    let (_, boxes) = sim.edit(|w| stack(w, 1, 10, false));
-    sim.step(240);
-    for &e in &boxes {
-        assert_eq!(sim.world().get::<Velocity3D>(e).unwrap().flags, FLAG_ASLEEP);
-    }
-    sim.edit(|w| {
-        let ball = body(w, -1.5, 0.5, 2, circle(0.2));
-        velocity(w, ball, 90., 0.);
-    });
-    sim.step(1);
-    let awake = |sim: &Sim| {
-        boxes.iter().all(|&e| {
-            let v = *sim.world().get::<Velocity3D>(e).unwrap();
-            (v.flags, v.quiet_ticks) == (0, 0)
-        })
-    };
-    assert!(awake(&sim));
-    sim.edit(|w| {
-        for &e in &boxes[1..] {
-            set(
-                w,
-                e,
-                Velocity3D {
-                    flags: FLAG_ASLEEP,
-                    quiet_ticks: 30,
-                    ..Default::default()
-                },
-            );
+    for swept in [false, true] {
+        let mut sim = scene();
+        let (_, boxes) = sim.edit(|w| {
+            w.resource_mut::<Limits>().max_impacts = 8192;
+            let (floor, boxes) = stack(w, 1, 10, false);
+            for &e in &boxes {
+                select_sweep(w, e, swept);
+            }
+            (floor, boxes)
+        });
+        sim.step(240);
+        for &e in &boxes {
+            assert_eq!(sim.world().get::<Velocity3D>(e).unwrap().flags, FLAG_ASLEEP);
         }
-    });
-    assert!(!awake(&sim));
+        sim.edit(|w| {
+            let ball = body(w, -1.5, 0.5, 2, circle(0.2));
+            velocity(w, ball, 90., 0.);
+        });
+        sim.step(1);
+        let awake = |sim: &Sim| {
+            boxes.iter().all(|&e| {
+                let v = *sim.world().get::<Velocity3D>(e).unwrap();
+                (v.flags, v.quiet_ticks) == (0, 0)
+            })
+        };
+        assert!(awake(&sim));
+        sim.edit(|w| {
+            for &e in &boxes[1..] {
+                set(
+                    w,
+                    e,
+                    Velocity3D {
+                        flags: FLAG_ASLEEP,
+                        quiet_ticks: 30,
+                        ..Default::default()
+                    },
+                );
+            }
+        });
+        assert!(!awake(&sim));
+    }
 }
 #[test]
 fn changing_gravity_wakes_sleepers_and_moving_support_keeps_them_awake() {
-    let mut sim = scene();
-    let (support, box_) = sim.edit(|w| {
-        let support = body(w, 0., -0.5, 1, block(4., 0.5));
-        let box_ = body(w, 0., 0.5, 2, block(0.5, 0.5));
-        (support, box_)
-    });
-    let velocity = |sim: &Sim| *sim.world().get::<Velocity3D>(box_).unwrap();
-    sim.step(240);
-    assert_eq!(velocity(&sim).flags, FLAG_ASLEEP);
-    sim.edit(|w| {
-        w.insert_resource(Gravity3D {
-            acceleration: [0., -6., 0.],
-        })
-    });
-    sim.step(1);
-    assert_eq!((velocity(&sim).flags, velocity(&sim).quiet_ticks), (0, 0));
-    sim.step(240);
-    assert_eq!(velocity(&sim).flags, FLAG_ASLEEP);
-    for _ in 0..60 {
+    for swept in [false, true] {
+        let mut sim = scene();
+        let (support, box_) = sim.edit(|w| {
+            let support = body(w, 0., -0.5, 1, block(4., 0.5));
+            let box_ = body(w, 0., 0.5, 2, block(0.5, 0.5));
+            select_sweep(w, box_, swept);
+            (support, box_)
+        });
+        let velocity = |sim: &Sim| *sim.world().get::<Velocity3D>(box_).unwrap();
+        sim.step(240);
+        assert_eq!(velocity(&sim).flags, FLAG_ASLEEP);
         sim.edit(|w| {
-            let mut pose = w.require::<Transform>(support).0;
-            pose.translation.x += 0.0001;
-            w.insert(support, KinematicTarget { active: 1, pose });
+            w.insert_resource(Gravity3D {
+                acceleration: [0., -6., 0.],
+            })
         });
         sim.step(1);
         assert_eq!((velocity(&sim).flags, velocity(&sim).quiet_ticks), (0, 0));
+        sim.step(240);
+        assert_eq!(velocity(&sim).flags, FLAG_ASLEEP);
+        for _ in 0..60 {
+            sim.edit(|w| {
+                let mut pose = w.require::<Transform>(support).0;
+                pose.translation.x += 0.0001;
+                w.insert(support, KinematicTarget { active: 1, pose });
+            });
+            sim.step(1);
+            assert_eq!((velocity(&sim).flags, velocity(&sim).quiet_ticks), (0, 0));
+        }
     }
 }
 

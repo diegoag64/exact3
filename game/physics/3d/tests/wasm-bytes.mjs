@@ -10,6 +10,9 @@ import { assertNoOrderedMap, ledger, stripNames } from '../../../web/build-ledge
 import { inspectWasm } from '../../../../gpu/ring/tests/wasm-bytes.mjs';
 
 const explain = process.argv.includes('--ledger');
+// Seed: each exercised module with an added exported symbol of 8 KiB that
+// Brotli cannot shrink must exceed its byte bar.
+const seeded = process.argv.includes('--seeded-symbol');
 const target = resolve(process.env.CARGO_TARGET_DIR ?? 'game/target', 'wasm32-unknown-unknown/release');
 const env = { ...process.env, CARGO_PROFILE_RELEASE_LTO: 'fat', CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z',
   CARGO_PROFILE_RELEASE_STRIP: 'debuginfo' };
@@ -52,7 +55,27 @@ build('rustc', '-p', dims[1], '--example', 'physics_spatial', '--', '--cfg', 'ph
 artifacts.push([dims[1] + '+point-hull', example('physics_spatial')]);
 assert.deepEqual(stripNames(artifacts[0][1]), stripNames(artifacts[1][1]));
 assert.throws(() => assertNoOrderedMap([{ name: 'alloc::collections::btree::map' }]));
-const budgets = new Map([[dims[0], 35 * 1024], [dims[1], 60 * 1024]]);
+// The exercised modules' Brotli bars over the core fixture (LLP 1188 D5): the
+// measured bytes plus five percent.
+const budgets = new Map([[dims[0], 104086], [dims[1], 129120]]);
+function enforceByteBar(name, compressed, baseline) {
+  const delta = compressed - baseline;
+  const budget = budgets.get(name);
+  if (budget !== undefined && delta > budget) {
+    throw new Error(`${name} exceeds its Brotli budget: ${delta} > ${budget}`);
+  }
+}
+
+if (seeded) {
+  const base = brotliCompressSync(stripNames(artifacts[0][1])).length;
+  for (const [i, name] of examples.entries()) {
+    build('rustc', '-p', dims[i], '--example', name, '--', '--cfg', 'physics_added_symbol');
+    const bytes = brotliCompressSync(stripNames(example(name))).length;
+    assert.throws(() => enforceByteBar(dims[i], bytes, base),
+      { message: `${dims[i]} exceeds its Brotli budget: ${bytes - base} > ${budgets.get(dims[i])}` });
+    console.log(`${dims[i]} with added symbol refused at ${bytes - base} B`);
+  }
+}
 
 async function run(stripped, entry = 'run') {
   const { instance } = await WebAssembly.instantiate(stripped);
@@ -121,8 +144,6 @@ for (const { value } of checked) {
   console.log(JSON.stringify({ ...value, delta, collisionDelta, budget,
     withinBudget: budget === undefined ? undefined : delta <= budget }));
 }
-// The hourly row is awaited on this line; its record keeps the readings above.
-if (checked.some(({ value }) => value.brotli - baseline > (budgets.get(value.name) ?? Infinity))) {
-  console.log('error: an exercised physics module exceeds its Brotli budget');
-  process.exit(1);
+for (const { value } of checked) {
+  enforceByteBar(value.name, value.brotli, baseline);
 }

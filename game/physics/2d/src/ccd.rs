@@ -1,8 +1,20 @@
 use super::*;
 use exact_game_math::Quat;
+use exact_game_spatial::Aabb;
+#[path = "../../core/src/tier_sweep_paths.rs"]
+mod paths;
+
+fn displacement(body: &Body, h: f32) -> Option<(Vec3, f32)> {
+    let v = body.v * h;
+    check_vec2(body.p + v).ok()?;
+    Some((space(v), body.spin.abs() * h))
+}
+fn query_path(w: &World, d: &Derived, path: Aabb, mut hit: impl FnMut(u32)) {
+    d.grid.query(w, path, |e| hit(e.index));
+}
 
 #[derive(Clone, Copy)]
-struct Hit(V, Axis, f32);
+struct Hit(V, Axis, f32, [V; 2]);
 #[derive(Clone, Copy, Default)]
 struct Flight {
     at: f32,
@@ -90,7 +102,7 @@ fn at_time(
 fn turning_advance(
     motion: [(Body, V, f32); 2],
     n: V,
-    (left, eps): (f32, f32),
+    (left, eps, slop): (f32, f32, f32),
     key: ManifoldKey,
     placed: impl Fn(&Body, u32) -> (Geometry, usize, usize),
     end_at: impl Fn(f32) -> Result<[Body; 2], StepError>,
@@ -109,14 +121,21 @@ fn turning_advance(
         ga.part(ia).lowest(-n, a.p) + gb.part(ib).lowest(n, a.p)
     };
     let gap0 = gap(start, n);
-    if !gap0.is_finite() || gap0 < -eps {
+    if !gap0.is_finite() || gap0 < -slop.max(eps) {
         return Ok(0.);
     }
     let pivot = |b: Body| if b.target.is_some() { b.origin() } else { b.p };
     let distance = (pivot(start[1]) - pivot(start[0])).length();
     let speed = (motion[1].1 - motion[0].1).length();
     let spins = start.map(|b| b.spin.abs());
-    let floor = gap0.min(0.);
+    // A convex pair touching to within the slop is held above that floor,
+    // as the support-plane advance holds it; a pair with a chain segment is
+    // held at its first gap (`slop` is zero for it).
+    let floor = if slop > 0. && gap0 <= eps {
+        -slop
+    } else {
+        gap0.min(0.)
+    };
     // An interval is clear when the gap, bounded below by a parabola of the
     // curvature bound through both endpoints, stays above the floor.
     #[allow(unused_mut)]
@@ -172,15 +191,16 @@ fn turning_advance(
 
 fn search(
     (b, flight): (&[Body], &[Flight]),
-    &(key, ids, _): &Sweep,
+    &(key, ids, restitution, supported): &Sweep,
     d: &Derived,
-    (clock, remain): (f32, f32),
+    (clock, remain, config): (f32, f32, PhysicsConfig),
     budget: u32,
     work: &mut SweepWork,
     #[cfg(test)] (visits, repeat_distance): (&mut u64, bool),
 ) -> Result<Option<(f32, Option<Hit>, u32)>, StepError> {
     #[cfg(test)]
     let whole = work.whole_chain_seed;
+    let slop = config.slop;
     let low = d.body(key.low).unwrap();
     let high = d.body(key.high).unwrap();
     let placed = |b: &Body, i: u32| {
@@ -200,6 +220,7 @@ fn search(
     {
         *visits += 1;
     }
+    let allowance = low.parts.sweep_slop(slop).min(high.parts.sweep_slop(slop));
     let mut time = 0.;
     let mut tiny = false;
     let mut follows_touch = false;
@@ -242,23 +263,53 @@ fn search(
             return Ok(Some((time, None, advances)));
         }
         let turning = a.spin.abs() * ra + z.spin.abs() * rz;
+        // Angular travel beyond the resting band requires a geometric
+        // certificate until a contact row or an impact supplies support.
+        let allowance = if !supported && turning * (config.dt / config.substeps as f32) > allowance
+        {
+            0.
+        } else {
+            allowance
+        };
         let beta = (-(vz - va).dot(p.n) + a.spin.abs() * ra) + z.spin.abs() * rz;
-        if beta <= 0. || sigma > beta * (remain - time) + eps {
-            return Ok(None);
-        }
+        // A convex pair touching to within the slop (the depth a resting
+        // contact holds) is clear while it cannot pass that floor, and
+        // otherwise is met at contact: a body sliding on another keeps its
+        // motion. A chain segment's bound is one plane over the segment and
+        // its ends, which does not hold a corner's depth, so a pair with a
+        // chain is held at contact.
+        let segment = ga.part(ia).is_segment() || gz.part(iz).is_segment();
         let closing = p.points[..p.count]
             .iter()
             .filter(|pt| (pt.b - pt.a).dot(p.n) <= eps)
             .map(|pt| {
-                let arms = [pt.a - a.p, pt.b - z.p].map(|r| V::splat(cross(r, p.n)));
+                let raw = [pt.a - a.p, pt.b - z.p];
+                let arms = raw.map(|r| V::splat(cross(r, p.n)));
                 let axis = Axis::new(arms, &a, &z);
-                (axis.speed(&a, &z, p.n).x, axis)
+                (axis.speed(&a, &z, p.n).x, (axis, raw))
             })
             .min_by(|a, b| norm_zero(a.0).total_cmp(&norm_zero(b.0)));
-        if let Some((vn, contact)) = closing {
+        let moving =
+            (vz - va).length() + a.spin.abs() * low.body.radius + z.spin.abs() * high.body.radius
+                > config.linear_sleep_speed;
+        let owes_impact = advances < budget
+            && closing.is_some_and(|(vn, _)| paths::owes_impact(vn, moving, restitution, config));
+        let left = remain - time;
+        if beta <= 0. || sigma > beta * left + eps {
+            return Ok(None);
+        }
+        if !owes_impact
+            && !segment
+            && allowance > 0.
+            && sigma <= eps
+            && sigma + allowance > beta * left + if allowance < slop { -eps } else { eps }
+        {
+            return Ok(None);
+        }
+        if let Some((vn, (contact, raw))) = closing {
             if vn < -1e-6 && advances < budget {
                 let hit = (contact.diag.x > 0. && contact.diag.x.is_finite())
-                    .then_some(Hit(p.n, contact, vn));
+                    .then_some(Hit(p.n, contact, vn, raw));
                 return Ok(Some((time, hit, advances + 1)));
             }
             if vn >= -1e-6 && turning > 0. {
@@ -269,7 +320,11 @@ fn search(
                 follows_touch = true;
             }
         }
-        if follows_touch {
+        // A pivot can retain a small positive gap while the angular bound
+        // predicts closure. The chord also certifies this part of its turn.
+        let pivot =
+            supported && !segment && nearest.is_some() && turning > (vz - va).dot(p.n).abs();
+        if follows_touch || pivot {
             if advances == budget || ids.into_iter().any(|i| flight[i].carrier.is_some()) {
                 return Ok(Some((time, None, advances)));
             }
@@ -287,7 +342,7 @@ fn search(
             let dt = turning_advance(
                 [(a, va, ra), (z, vz, rz)],
                 p.n,
-                (left, eps),
+                (left, eps, if segment { 0. } else { allowance }),
                 key,
                 placed,
                 end_at,
@@ -330,12 +385,17 @@ pub(crate) struct Drift {
     #[cfg(test)]
     pub delivery_seed: bool,
     flight: Vec<Flight>,
+    changed_paths: Vec<(u32, Aabb)>,
 }
 impl Drift {
     #[cfg(test)]
     pub(crate) fn held_bytes(&self) -> usize {
         use crate::work_laws::bytes;
-        bytes(&self.sweeps) + bytes(&self.impacts) + bytes(&self.discovered) + bytes(&self.flight)
+        bytes(&self.sweeps)
+            + bytes(&self.impacts)
+            + bytes(&self.discovered)
+            + bytes(&self.flight)
+            + bytes(&self.changed_paths)
     }
     pub fn drift(
         &mut self,
@@ -356,20 +416,31 @@ impl Drift {
                 body.v.x += 1e-3;
             }
         }
-        if self.sweeps.is_empty() {
-            for b in b {
-                b.drift(h)?;
+        self.changed_paths.clear();
+        if b.iter()
+            .any(|body| body.rigid.ccd_mode & !NO_SLEEP == CcdMode::SWEPT)
+        {
+            for body in b.iter().filter(|b| b.dynamic()) {
+                Self::stage_path(&mut self.changed_paths, d, body, h);
             }
-            return Ok(());
         }
-        self.sweep(b, (w, d), (sub, h), c, l)
+        if self.sweeps.is_empty() {
+            for body in b {
+                body.drift(h)?;
+            }
+        } else {
+            self.sweep(b, d, (sub, h), c, l)?;
+        }
+        self.gather_paths(w, d);
+        Ok(())
     }
+
     /// The swept event loop, kept out of line so a step without sweeps stays small.
     #[inline(never)]
     fn sweep(
         &mut self,
         b: &mut [Body],
-        (w, d): (&World, &Derived),
+        d: &Derived,
         (sub, h): (u32, f32),
         c: PhysicsConfig,
         l: Limits,
@@ -395,8 +466,8 @@ impl Drift {
                     l.max_ccd_advances,
                 );
             }
-            let mut first: Option<(f32, Option<Hit>, &Sweep, u32)> = None;
-            for sweep in &self.sweeps {
+            let mut first: Option<(f32, Option<Hit>, &mut Sweep, u32)> = None;
+            for sweep in &mut self.sweeps {
                 #[cfg(test)]
                 {
                     self.phase_sweep += 1;
@@ -413,7 +484,7 @@ impl Drift {
                     (b, flight),
                     sweep,
                     d,
-                    (clock, remaining),
+                    (clock, remaining, c),
                     cap,
                     &mut self.work,
                     #[cfg(test)]
@@ -424,9 +495,10 @@ impl Drift {
                     }
                 }
             }
-            let Some((dt, hit, &(key, ids, restitution), count)) = first else {
+            let Some((dt, hit, sweep, count)) = first else {
                 break;
             };
+            let (key, ids, restitution, ..) = *sweep;
             if remaining == 0. && hit.is_none() {
                 break;
             }
@@ -469,14 +541,14 @@ impl Drift {
                                 flight[x].carrier = Some((y, relative.0, relative.1));
                                 let mut end = b[y];
                                 end.drift(h - flight[y].at)?;
-                                let mut ridden = b[x];
-                                carry(&mut ridden, &end, relative)?;
                                 for id in d.family(b[x].id.index) {
                                     let p = d.get(id).unwrap();
-                                    let path = bounds(&[b[x].p, ridden.p], p.body.radius);
-                                    d.grid.query(w, path, |e| {
-                                        self.discovered.extend(d.candidate(p, e.index, path))
-                                    });
+                                    let radius =
+                                        p.body.radius + (b[x].p - blocker.origin()).length();
+                                    let path = bounds(&[blocker.origin(), end.origin()], radius);
+                                    if !p.bound.contains(&path) {
+                                        self.changed_paths.push((id, path));
+                                    }
                                 }
                             }
                         }
@@ -486,28 +558,51 @@ impl Drift {
                         .checked_add(1)
                         .ok_or(StepError::Overflow("clamped CCD"))?;
                 }
-                Some(Hit(n, f, vn)) => {
+                Some(Hit(n, f, vn, raw)) => {
                     let k = f.diag.x;
+                    sweep.3 = true;
                     let bounce = f32::from(vn < -c.restitution_threshold) * restitution;
                     let impulse = check_finite(-(1. + bounce) * vn / k)?;
+                    // An impact slower than the restitution threshold holds a
+                    // body on a surface: it bounds friction by its impulse as
+                    // a contact row does, the slip left after the normal
+                    // impulse removed up to `mu` times that impulse. A faster
+                    // impact is the normal solve alone.
+                    let slow = vn >= -c.restitution_threshold;
+                    let [i, j] = ids;
+                    let mut x = at_time(b, flight, (i, 0.), clock)?.0;
+                    let mut y = at_time(b, flight, (j, 0.), clock)?.0;
+                    x.v -= n * (impulse * x.mass.inv_mass);
+                    x.spin -= impulse * x.mass.inv_inertia * f.arm[0].x;
+                    y.v += n * (impulse * y.mass.inv_mass);
+                    y.spin += impulse * y.mass.inv_inertia * f.arm[1].x;
+                    let t = tangent_2d(n);
+                    let point = |b: &Body, r: V| b.v + V::new(-b.spin * r.y, b.spin * r.x);
+                    let slip = (point(&y, raw[1]) - point(&x, raw[0])).dot(t);
+                    let arm = raw.map(|r| cross(r, t));
+                    let kt = (x.mass.inv_mass + y.mass.inv_mass)
+                        + arm[0] * arm[0] * x.mass.inv_inertia
+                        + arm[1] * arm[1] * y.mass.inv_inertia;
+                    let friction = |k: EntityKey| d.body(k).map_or(0., |p| p.material.friction);
+                    let bound = combine_friction(friction(key.low), friction(key.high)) * impulse;
+                    let jt = if kt > 0. && slow {
+                        // Bounded by `max` and `min`: `f32::clamp` links float
+                        // formatting for its panic message.
+                        check_finite((-slip / kt).max(-bound).min(bound))?
+                    } else {
+                        0.
+                    };
                     for (end, i) in ids.into_iter().enumerate() {
                         if flight[i].clamped {
                             continue;
                         }
                         let body = &mut b[i];
-                        let j = if end == 0 { -impulse } else { impulse };
-                        body.v += n * (j * body.mass.inv_mass);
-                        body.spin += j * body.mass.inv_inertia * f.arm[end].x;
-                        if !body.dynamic() {
-                            continue;
-                        }
-                        let end = check_vec2(body.p + body.v * remaining)?;
-                        for id in d.family(body.id.index) {
-                            let p = d.get(id).unwrap();
-                            let path = bounds(&[body.p, end], p.body.radius);
-                            d.grid.query(w, path, |e| {
-                                self.discovered.extend(d.candidate(p, e.index, path))
-                            });
+                        let sign = if end == 0 { -1. } else { 1. };
+                        let (j, jt) = (sign * impulse, sign * jt);
+                        body.v += (n * j + t * jt) * body.mass.inv_mass;
+                        body.spin += (j * f.arm[end].x + jt * arm[end]) * body.mass.inv_inertia;
+                        if body.dynamic() {
+                            Self::stage_path(&mut self.changed_paths, d, body, remaining);
                         }
                     }
                     self.impacts.push(Impact {
@@ -561,7 +656,7 @@ pub(crate) fn certify(
             [1, 0],
         ),
     };
-    let sweep: Sweep = (boundary::key(key, 0, 0), ids, 0.);
+    let sweep: Sweep = (boundary::key(key, 0, 0), ids, 0., false);
     let flight = [Flight::default(); 2];
     let mut work = SweepWork {
         zero_reach_seed: seed,
@@ -571,7 +666,7 @@ pub(crate) fn certify(
         (&bodies, &flight),
         &sweep,
         d,
-        (0., remain),
+        (0., remain, PhysicsConfig::default()),
         Limits::default().max_ccd_advances,
         &mut work,
         (&mut 0, false),

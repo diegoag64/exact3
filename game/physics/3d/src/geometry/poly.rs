@@ -8,6 +8,7 @@ pub struct ConvexHull3D {
     edges: Vec<[u32; 4]>,
     pub(super) lo: V,
     pub(super) hi: V,
+    pub(super) inner_radius: f32,
 }
 impl Data for ConvexHull3D {
     fn shape() -> exact_game_data::Shape {
@@ -70,7 +71,14 @@ impl ConvexHull3D {
             )?;
             edges.push([e[0].0, e[0].1, e[0].3 as u32, e[1].3 as u32]);
         }
+        let centre = vertices.iter().copied().fold(V::ZERO, |a, b| a + b) / vertices.len() as f32;
+        let inner_radius = faces
+            .iter()
+            .zip(&normals)
+            .map(|(f, n)| (vertices[f[0] as usize] - centre).dot(*n))
+            .fold(f32::INFINITY, f32::min);
         Ok(Self {
+            inner_radius,
             vertices,
             faces,
             normals,

@@ -242,6 +242,7 @@ impl TriMesh3D {
     /// shared only within the cluster gives no axis: the cluster's plane
     /// answers for it, so a body sliding on that plane is clear of the
     /// triangle ahead by the plane, not by the edge it nears.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn regions(
         &self,
         g: &Geometry,
@@ -333,10 +334,10 @@ impl TriMesh3D {
                         axis(c - q);
                     }
                     // A vertex exposed only through other triangles.
-                    for j in 0..3 {
+                    for (j, &corner) in tri.iter().enumerate() {
                         let edges = (8 << j) | (8 << ((j + 2) % 3));
                         if interior & (1 << j) == 0 && interior & edges == edges {
-                            axis(c - tri[j]);
+                            axis(c - corner);
                         }
                     }
                 }
@@ -596,7 +597,7 @@ pub(super) fn contact(
                 let axis = seg[1] - seg[0];
                 let p = seg[0] + axis * if axis.dot(normal) < 0. { hi } else { lo };
                 test(p, p - normal * (p - tri[0]).dot(normal), 6);
-                if rounded::face_parallel(axis, normal) {
+                if rounded::spans_face(axis, normal) {
                     // Each end passes the admission any feature passes.
                     let ends = interval.map(|t| {
                         let p = seg[0] + axis * t;

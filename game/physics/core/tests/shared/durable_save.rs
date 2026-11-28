@@ -166,11 +166,21 @@ fn record_scene() {
     record(scene_boundary());
 }
 
-#[test]
-fn the_earlier_builds_save_continues_each_tick() {
-    let fixture = parse(crate::SCENE);
+/// Both the live scene and its saved boundary produce every pinned tick.
+pub(crate) fn check_scene(current: Option<(usize, &str)>) {
+    let mut fixture = parse(crate::SCENE);
+    if let Some((first, observations)) = current {
+        assert_eq!(
+            first_divergence(&fixture, scene_boundary(), None),
+            Some((first, "loaded")),
+            "the rolling contact first changes the saved placement at this tick"
+        );
+        let rolling = parse(observations);
+        assert_eq!(rolling.ticks[..first - 1], fixture.ticks[..first - 1]);
+        assert_ne!(rolling.ticks[first - 1], fixture.ticks[first - 1]);
+        fixture.ticks = rolling.ticks;
+    }
     assert_eq!(first_divergence(&fixture, scene_boundary(), None), None);
-    println!("{TICKS} ticks of saves and placements match the earlier build");
 }
 
 /// A reader that took each body's angular damping for its linear damping,

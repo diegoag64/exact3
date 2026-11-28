@@ -532,7 +532,6 @@ fn attempt(
             let ids = || [a.body.id, b.body.id].map(|k| slot(k.index));
             if swept && active && mechanical {
                 l.scratch_bytes(admitted, scratch.ccd.sweeps.len() as u64 + 1, SWEEP_STRIDE)?;
-                scratch.ccd.sweeps.push((k, ids(), restitution()));
             }
             profile_start!(read_prior);
             let old = meta_at(&k);
@@ -583,6 +582,12 @@ fn attempt(
                 p
             };
             let gap = p.nearest().map_or(f32::INFINITY, |p| p.0);
+            if swept && active && mechanical {
+                scratch
+                    .ccd
+                    .sweeps
+                    .push((k, ids(), restitution(), gap <= c.slop));
+            }
             touch |= gap <= 0.;
             if p.count == 0
                 || !mechanical
@@ -593,7 +598,9 @@ fn attempt(
             }
             let ids = ids();
             let mu = check_finite(combine_friction(a.material.friction, b.material.friction))?;
-            if swept && gap > 0. {
+            // A swept pair has no speculative row in open space; within the
+            // slop it rests on its manifold as an unswept pair does.
+            if swept && gap > c.slop {
                 profile_end!(match_points, scratch.profile, "manifold matching", 0);
                 continue;
             }
@@ -607,6 +614,8 @@ fn attempt(
             };
             let prior = impulse_at(&k);
             let seed = old.zip(prior).filter(|_| !clear_seeds);
+            let depth = a.parts.sweep_slop(c.slop).min(b.parts.sweep_slop(c.slop));
+            let thin = depth < c.slop;
             let mut r = Row {
                 ids,
                 key: k,
@@ -615,16 +624,27 @@ fn attempt(
                 n: p.n,
                 mu,
                 restitution: restitution(),
-                coeff: Some(soft),
+                // Thin solids cannot carry the soft spring's compression beyond
+                // their contact band. Solve the normal without impulse decay.
+                coeff: Some(if thin {
+                    SoftCoeffs {
+                        bias_rate: soft.bias_rate,
+                        ..SoftCoeffs::HARD
+                    }
+                } else {
+                    soft
+                }),
+                depth,
                 swept,
+                disc_radius: [a.parts.disc_radius(), b.parts.disc_radius()],
                 count: p.count,
                 ..Default::default()
             };
             let mut jn = [0.; 2];
             let mut jt = [0.; 2];
             for (i, pt) in p.points[..p.count].iter().enumerate() {
-                r.anchors[0][i] = unrotate(a.body.rot, pt.a - a.body.p);
-                r.anchors[1][i] = unrotate(b.body.rot, pt.b - b.body.p);
+                r.anchors[0][i] = unrotate(a.body.rot, (pt.a - a.body.p) - p.n * r.disc_radius[0]);
+                r.anchors[1][i] = unrotate(b.body.rot, (pt.b - b.body.p) + p.n * r.disc_radius[1]);
                 if let Some(((m, _), (v, _))) = seed {
                     let features = &m.features[..usize::from(m.count).min(2)];
                     if let Some(j) = features.iter().position(|f| *f == pt.feature) {

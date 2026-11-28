@@ -47,3 +47,7 @@ mod collision_fixture;
 #[cfg(physics_surface_fixture)]
 #[path = "../../core/tests/shared/surface_bytes.rs"]
 mod surface_fixture;
+
+#[cfg(physics_added_symbol)]
+#[path = "../../core/tests/shared/added_symbol.rs"]
+mod added_symbol;

@@ -1,7 +1,11 @@
 use super::*;
 
-/// A capsule is face-parallel within one percent of its axial length.
+/// Two capsules are parallel within one percent of their axial lengths.
 const AXIAL_SLOPE: f32 = 0.01;
+/// A capsule tilted from a face by at most 30 degrees (its farther end within
+/// half its core's length of the face's plane) clips its core to the face, a
+/// point at each end: the farther end has its own point before it lands.
+const FACE_TILT: f32 = 0.5;
 pub(super) const SPAN_END: u32 = 0x4000_0000;
 
 /// Clip a core segment against the inward plane of one footprint edge.
@@ -15,8 +19,8 @@ pub(super) fn clip_interval(span: &mut [f32; 2], [a, b]: [f32; 2]) {
     }
 }
 
-pub(super) fn face_parallel(axis: V, normal: V) -> bool {
-    axis != V::ZERO && axis.dot(normal).abs() <= AXIAL_SLOPE * axis.length()
+pub(super) fn spans_face(axis: V, normal: V) -> bool {
+    axis != V::ZERO && axis.dot(normal).abs() <= FACE_TILT * axis.length()
 }
 
 pub(super) fn core(g: &Geometry) -> ([V; 2], f32) {
@@ -281,7 +285,7 @@ fn face_span(segment: [V; 2], radius: f32, b: &Geometry, base: Patch) -> Patch {
     }
     let face = b.incident(base.n);
     let normal = b.normal(face);
-    if normal.dot(base.n) > -0.9999 || !face_parallel(axis, normal) {
+    if normal.dot(base.n) > -0.9999 || !spans_face(axis, normal) {
         return base;
     }
     let corners = b.face(face);

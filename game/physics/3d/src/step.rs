@@ -591,7 +591,6 @@ fn attempt(
                 .map_or(V::ZERO, |(m, _)| vec3(m.normal));
             if swept && active && mechanical {
                 l.scratch_bytes(admitted, scratch.ccd.sweeps.len() as u64 + 1, SWEEP_STRIDE)?;
-                scratch.ccd.sweeps.push((k, ids(), restitution(), approach));
             }
             profile_end!(
                 read_prior,
@@ -629,6 +628,12 @@ fn attempt(
             profile_start!(match_points);
             scratch.degraded += u64::from(p.degraded);
             let gap = p.nearest().map_or(f32::INFINITY, |p| p.0);
+            if swept && active && mechanical {
+                scratch
+                    .ccd
+                    .sweeps
+                    .push((k, ids(), restitution(), approach, gap <= c.slop));
+            }
             touch |= gap <= 0.;
             if p.count == 0
                 || !mechanical
@@ -639,7 +644,9 @@ fn attempt(
             }
             let ids = ids();
             let mu = check_finite(combine_friction(a.material.friction, b.material.friction))?;
-            if swept && gap > 0. {
+            // A swept pair has no speculative row in open space; within the
+            // slop it rests on its manifold as an unswept pair does.
+            if swept && gap > c.slop {
                 profile_end!(match_points, scratch.profile, "manifold matching", 0);
                 continue;
             }
@@ -653,6 +660,8 @@ fn attempt(
             };
             let prior = impulse_at(&k);
             let seed = old.zip(prior).filter(|_| !clear_seeds);
+            let depth = a.parts.sweep_slop(c.slop).min(b.parts.sweep_slop(c.slop));
+            let thin = depth < c.slop;
             let mut r = Row {
                 ids,
                 key: k,
@@ -661,7 +670,18 @@ fn attempt(
                 n: p.n,
                 mu,
                 restitution: restitution(),
-                coeff: Some(soft),
+                // Thin solids cannot carry the soft spring's compression beyond
+                // their contact band. Solve the normal without impulse decay.
+                coeff: Some(if thin {
+                    SoftCoeffs {
+                        bias_rate: soft.bias_rate,
+                        ..SoftCoeffs::HARD
+                    }
+                } else {
+                    soft
+                }),
+                depth,
+                thin,
                 swept,
                 count: p.count,
                 ..Default::default()
@@ -686,6 +706,24 @@ fn attempt(
                         let impulse = check_vec3(old * v.jn[j] + u * v.jt1[j] + t * v.jt2[j])?;
                         r.j[i] = impulse.dot(p.n).max(0.);
                         r.t[i] = disk([impulse.dot(t1), impulse.dot(t2)], mu * r.j[i]);
+                    }
+                }
+            }
+            if swept && a.body.dynamic() && b.body.dynamic() && (-depth..=0.).contains(&gap) {
+                // A retained support impulse changes the two centre speeds by
+                // different amounts. Keep that differential displacement inside
+                // the remaining band without spending it on spring compression.
+                let imbalance = (a.body.mass.inv_mass - b.body.mass.inv_mass).abs();
+                let displacement = h * (r.j.iter().sum::<f32>() * imbalance);
+                if displacement > 0. && displacement >= gap + depth {
+                    let travel = (b.body.v - a.body.v).length()
+                        + a.body.spin.length() * a.body.radius
+                        + b.body.spin.length() * b.body.radius;
+                    if travel * h <= depth {
+                        r.coeff = Some(SoftCoeffs {
+                            bias_rate: soft.bias_rate,
+                            ..SoftCoeffs::HARD
+                        });
                     }
                 }
             }

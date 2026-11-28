@@ -130,3 +130,32 @@ pub fn resting(w: &mut World, n: usize) -> Vec<Entity> {
         })
         .collect()
 }
+
+pub fn select_sweep(w: &mut World, e: Entity, swept: bool) {
+    if swept {
+        let mut row = *w.require::<RigidBody2D>(e);
+        row.ccd_mode = CcdMode::SWEPT;
+        set(w, e, row);
+    }
+}
+
+/// Compare each moving body's planar centre with the earlier build's
+/// positions in entity order. The unchanged prefix is exact.
+pub fn position_difference(sim: &Sim, bodies: &[u32], row: &str) -> f32 {
+    let mut coords = row.split_whitespace().map(|x| x.parse::<f32>().unwrap());
+    let mut count = 0;
+    let mut peak = 0f32;
+    sim.world().query::<&Transform>().for_each_entity(|e, t| {
+        if bodies.contains(&e.index) {
+            let dx = t.0.translation.x - coords.next().unwrap();
+            let dy = t.0.translation.y - coords.next().unwrap();
+            let diff = dx.hypot(dy);
+            assert!(diff.is_finite());
+            peak = peak.max(diff);
+            count += 1;
+        }
+    });
+    assert_eq!(count, bodies.len());
+    assert!(coords.next().is_none());
+    peak
+}

@@ -2,13 +2,15 @@ mod common;
 use common::*;
 fn mass_ratio(ratio: f32, g: f32, depth: f32, inverted: bool) {
     let cap = if ratio == 100. && !inverted { 6. } else { 3. };
-    let outcome = settle(ratio, g, inverted, cap);
-    assert!(
-        outcome.deepest <= depth && outcome.lifted < 0.001,
-        "mass {ratio} inverted {inverted} {outcome:?}"
-    );
-    assert!(outcome.asleep, "mass {ratio} inverted {inverted}");
-    assert!(outcome.held, "mass {ratio} inverted {inverted}");
+    for swept in [false, true] {
+        let outcome = settle(ratio, g, inverted, cap, swept);
+        assert!(
+            outcome.deepest <= depth && outcome.lifted < 0.001,
+            "mass {ratio} inverted {inverted} {outcome:?}"
+        );
+        assert!(outcome.asleep, "mass {ratio} inverted {inverted}");
+        assert!(outcome.held, "mass {ratio} inverted {inverted}");
+    }
 }
 #[derive(Debug)]
 struct Outcome {
@@ -17,14 +19,18 @@ struct Outcome {
     asleep: bool,
     held: bool,
 }
-fn settle(ratio: f32, g: f32, inverted: bool, cap: f32) -> Outcome {
+fn settle(ratio: f32, g: f32, inverted: bool, cap: f32, swept: bool) -> Outcome {
     let mut sim = scene();
     let bodies = sim.edit(|w| {
         w.resource_mut::<PhysicsConfig>().max_push_out_speed = cap;
         w.insert_resource(Gravity2D {
             acceleration: [0., -g],
         });
+        w.resource_mut::<Limits>().max_impacts = 8192;
         let (_, b) = stack(w, 1, 10, false);
+        for &e in &b {
+            select_sweep(w, e, swept);
+        }
         set(
             w,
             b[if inverted { 0 } else { 9 }],
@@ -79,7 +85,13 @@ fn heavy_mass_ratio_keeps_support() {
 /// test asserts the recorded miss and fails once the default cap meets the bar.
 #[test]
 fn heavy_top_at_the_default_cap_misses_as_recorded() {
-    let outcome = settle(100., 9., false, PhysicsConfig::default().max_push_out_speed);
+    let outcome = settle(
+        100.,
+        9.,
+        false,
+        PhysicsConfig::default().max_push_out_speed,
+        false,
+    );
     println!("planar 100:1 top-heavy at the default cap: {outcome:?}");
     let met = outcome.deepest <= 0.08 && outcome.lifted < 0.001 && outcome.asleep && outcome.held;
     assert!(
@@ -93,25 +105,34 @@ fn heavy_base_keeps_support() {
 }
 #[test]
 fn x9_settles_and_holds_exact_poses_for_600_shared_ticks() {
-    for h in [10, 20] {
-        let mut sim = scene();
-        let (_, b) = sim.edit(|w| stack(w, 500 / h, h, false));
-        sim.step(1200);
-        let before: Vec<_> = b
-            .iter()
-            .map(|&e| sim.world().get::<Transform>(e).unwrap().0)
-            .collect();
-        for &e in &b {
-            assert_eq!(sim.world().get::<Velocity2D>(e).unwrap().flags, FLAG_ASLEEP);
+    for swept in [false, true] {
+        for h in [10, 20] {
+            let mut sim = scene();
+            let (_, b) = sim.edit(|w| {
+                w.resource_mut::<Limits>().max_impacts = 32768;
+                let (floor, boxes) = stack(w, 500 / h, h, false);
+                for &e in &boxes {
+                    select_sweep(w, e, swept);
+                }
+                (floor, boxes)
+            });
+            sim.step(1200);
+            let before: Vec<_> = b
+                .iter()
+                .map(|&e| sim.world().get::<Transform>(e).unwrap().0)
+                .collect();
+            for &e in &b {
+                assert_eq!(sim.world().get::<Velocity2D>(e).unwrap().flags, FLAG_ASLEEP);
+            }
+            sim.reset_counters();
+            let hold = sim.checkpoint();
+            sim.step(600);
+            assert_eq!(sim.counters().pages_copied(), 0);
+            assert!(b
+                .iter()
+                .zip(before)
+                .all(|(&e, p)| sim.world().get::<Transform>(e).unwrap().0 == p));
+            drop(hold);
         }
-        sim.reset_counters();
-        let hold = sim.checkpoint();
-        sim.step(600);
-        assert_eq!(sim.counters().pages_copied(), 0);
-        assert!(b
-            .iter()
-            .zip(before)
-            .all(|(&e, p)| sim.world().get::<Transform>(e).unwrap().0 == p));
-        drop(hold);
     }
 }

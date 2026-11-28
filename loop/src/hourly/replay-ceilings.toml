@@ -194,6 +194,8 @@ grow = [
   [1, "The hourly interior-edge, mesh sweep and mesh save row adds a shared writer of the game build directory."],
   [1, "The tuning session's, the page build's and Plant Life's rows add writers that each build in their own workspace's build directory."],
   [1, "The late pictures' checks' rows add writers that each build in their own workspace's build directory."],
+  [1, "The swept rest families' hourly row builds the two tiers' release test targets in the shared build directory."],
+  [1, "The swept energy row builds the planar and spatial test targets in the shared build directory."],
 ]
 
 [measured_seconds]
@@ -237,4 +239,6 @@ grow = [
   [249, "The iOS Simulator row reserves the simulator, so it runs in the chain the other Simulator rows share, and the browser check's reading is measured."],
   [14, "The core cost rows add the two engines' Rows and Notes readings, their peak footprints and release products to the macOS path."],
   [60, "The measured interior-edge, mesh sweep and mesh save row extends the measured cold replay."],
+  [49, "The serial spatial pile benchmark and the measured swept contact and energy rows extend the cold replay."],
+  [2, "The serial reference pile benchmarks and swept energy checks extend the measured cold replay."],
 ]

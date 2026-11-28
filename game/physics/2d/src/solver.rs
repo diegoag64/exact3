@@ -32,7 +32,7 @@ pub(crate) struct SolverScratch {
     pub seed_skip_row: bool,
     pub ccd: ccd::Drift,
 }
-pub(crate) type Sweep = (ManifoldKey, [usize; 2], f32);
+pub(crate) type Sweep = (ManifoldKey, [usize; 2], f32, bool);
 // Each coordinate holds the two points along one manifold axis.
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Axis {
@@ -93,18 +93,25 @@ pub(crate) struct Row {
     pub joint: Option<Entity>,
     pub locator: usize,
     pub anchors: [[V; 2]; 2],
+    pub disc_radius: [f32; 2],
     pub n: V,
     pub mu: f32,
+    pub depth: f32,
     pub restitution: f32,
     pub rest: f32,
     pub coeff: Option<SoftCoeffs>,
     pub j: V,
     pub t: V,
     pub swept: bool,
+    /// A swept pair within the slop when the step's rows were prepared: it
+    /// rests on this manifold for the step.
+    pub touching: bool,
     pub count: usize,
     pub normal: Axis,
     pub tangent: Axis,
     pub gap: V,
+    pub geometric_gap: V,
+    pub closing_gap: [bool; 2],
     pub approach: [f32; 2],
     pub responded: [bool; 2],
 }
@@ -112,10 +119,23 @@ impl Row {
     pub fn width(&self) -> u64 {
         self.count as u64 * (1 + u64::from(self.joint.is_none()))
     }
-    fn refresh(&mut self, b: &[Body]) {
+    /// A swept pair has no speculative row. One within the slop when the
+    /// step's rows are prepared (`start`) is touching for the step: a point of
+    /// its manifold within the slop is at depth zero, so the pair rests on its
+    /// manifold and its friction as an unswept pair does. A point beyond the
+    /// slop, and a pair that arrives within it during the step, is open: the
+    /// sweep answers it.
+    fn refresh(&mut self, b: &[Body], slop: f32, start: bool) {
         let [a, z] = self.ids.map(|i| &b[i]);
-        let [ra, rz] = [(a, self.anchors[0]), (z, self.anchors[1])]
-            .map(|(b, points)| points.map(|v| rotate(b.rot, v)));
+        // A disc turns about its core. Its surface point remains on
+        // the contact normal while the core follows the body frame.
+        let mut ra = self.anchors[0].map(|point| rotate(a.rot, point));
+        let mut rz = self.anchors[1].map(|point| rotate(z.rot, point));
+        if self.disc_radius != [0.; 2] {
+            let [first, second] = self.disc_radius.map(|r| self.n * r);
+            ra = ra.map(|point| point + first);
+            rz = rz.map(|point| point - second);
+        }
         let delta = z.p - a.p;
         let d = [delta + (rz[0] - ra[0]), delta + (rz[1] - ra[1])];
         if self.joint.is_some() {
@@ -126,6 +146,18 @@ impl Row {
             };
         }
         self.gap = V::new(d[0].dot(self.n), d[1].dot(self.n)) - V::splat(self.rest);
+        self.geometric_gap = self.gap;
+        if start {
+            let near = self.gap.x <= slop || (self.count > 1 && self.gap.y <= slop);
+            self.touching = self.swept && self.joint.is_none() && near;
+        }
+        if self.touching {
+            let touch = |g: f32, open: bool| if !open && g > 0. && g <= slop { 0. } else { g };
+            self.gap = V::new(
+                touch(self.gap.x, self.closing_gap[0]),
+                touch(self.gap.y, self.closing_gap[1]),
+            );
+        }
         let arms = |dir| [ra, rz].map(|[x, y]| V::new(cross(x, dir), cross(y, dir)));
         let axis = |dir| Axis::new(arms(dir), a, z);
         self.normal = axis(self.n);
@@ -142,11 +174,19 @@ impl Row {
                 * (self.normal.arm[i].dot(j) + self.tangent.arm[i].dot(t));
         }
     }
-    fn capture(&mut self, b: &[Body], h: f32) {
+    fn capture(&mut self, b: &[Body], h: f32, threshold: f32) {
         let [a, z] = self.ids.map(|i| &b[i]);
         let vn = array(self.normal.speed(a, z, self.n));
         for (i, &v) in vn.iter().enumerate().take(self.count) {
-            let gap = array(self.gap)[i];
+            let gap = array(self.geometric_gap)[i];
+            self.closing_gap[i] = self.swept && self.restitution > 0. && gap > 0. && v < -threshold;
+            if self.closing_gap[i] {
+                if i == 0 {
+                    self.gap.x = gap;
+                } else {
+                    self.gap.y = gap;
+                }
+            }
             if gap > 0. && v < 0. && self.approach[i] == f32::INFINITY {
                 self.approach[i] = 0.;
                 self.responded[i] = false;
@@ -196,7 +236,7 @@ impl Row {
                     clamp_ordered(gap * rate, -cap, cap),
                 );
             }
-            let bias = (s.bias_rate * (gap + c.slop).min(0.)).max(-cap);
+            let bias = (s.bias_rate * (gap + self.depth).min(0.)).max(-cap);
             (s.mass_scale, s.impulse_scale, bias)
         };
         let scales = [soft(self.gap.x), soft(self.gap.y)];
@@ -239,10 +279,34 @@ impl Row {
                 clamp_ordered(old - v / k, -limit, limit)
             }
         };
-        let limit = j * self.mu;
+        // A two-point face can carry part of its normal load on the
+        // speculative corner. Its closed corner carries the face's dry
+        // friction while the other corner is within the support slop.
+        let mut limit = j * self.mu;
+        if self.count == 2 && !joint && self.gap.x.max(self.gap.y) <= c.slop {
+            if self.gap.x <= 0. && self.gap.y > 0. {
+                limit.x += (limit.y - self.t.y.abs()).max(0.);
+            }
+            if self.gap.y <= 0. && self.gap.x > 0. {
+                limit.y += (limit.x - self.t.x.abs()).max(0.);
+            }
+        }
         let x = friction(self.gap.x, t.diag.x, vt.x, self.t.x, limit.x);
         let v = vt.y + t.off * (x - self.t.x);
         let y = friction(self.gap.y, t.diag.y, v, self.t.y, limit.y);
+        // With the second tangent fixed at its friction limit, solve
+        // the first coordinate against that final impulse.
+        let x = if y != self.t.y && self.count == 2 && y.abs() == limit.y {
+            friction(
+                self.gap.x,
+                t.diag.x,
+                vt.x + t.off * (y - self.t.y),
+                self.t.x,
+                limit.x,
+            )
+        } else {
+            x
+        };
         let jt = V::new(x, y);
         self.apply(b, dj, jt - self.t);
         self.t = jt;
@@ -257,7 +321,7 @@ impl Row {
             }
             let [a, z] = self.ids.map(|i| &b[i]);
             let scale = a.p.length().max(z.p.length()).max(1.);
-            if array(self.gap)[i] > scale.next_up() - scale {
+            if array(self.geometric_gap)[i] > scale.next_up() - scale {
                 continue;
             }
             let k = array(self.normal.diag)[i];
@@ -357,7 +421,7 @@ impl SolverScratch {
         let h = c.dt / c.substeps as f32;
         self.rows.iter_mut().for_each(|r| {
             visit!(r);
-            r.refresh(b);
+            r.refresh(b, c.slop, true);
             tally!(prepared, r);
         });
         #[cfg(test)]
@@ -365,7 +429,7 @@ impl SolverScratch {
             for _ in 0..512 {
                 for r in &mut self.rows {
                     visit!(r);
-                    r.refresh(b);
+                    r.refresh(b, c.slop, true);
                 }
             }
         }
@@ -390,7 +454,7 @@ impl SolverScratch {
                 let mut captured = 0;
                 self.rows.iter_mut().for_each(|r| {
                     visit!(r);
-                    r.capture(b, h);
+                    r.capture(b, h, c.restitution_threshold);
                     tally!(captured, r);
                 });
                 profile_end!(capture, self.profile, "capture", sub, 0, captured);
@@ -439,7 +503,7 @@ impl SolverScratch {
             for row in &mut self.rows {
                 visit!(row);
                 profile_start!(row_refresh);
-                row.refresh(b);
+                row.refresh(b, c.slop, false);
                 tally!(refreshed, row);
                 #[cfg(physics_profile)]
                 {

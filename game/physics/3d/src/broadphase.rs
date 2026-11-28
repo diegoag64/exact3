@@ -177,7 +177,7 @@ impl Derived {
             + self.tree.held_bytes()
     }
     #[cfg(test)]
-    fn visit(&self, n: u64) {
+    pub(crate) fn visit(&self, n: u64) {
         self.broad_visits.set(self.broad_visits.get() + n);
     }
     /// What a rebuild from the rows must reproduce: every proxy's read state
@@ -237,6 +237,10 @@ impl Derived {
     pub fn children(&self, root: u32) -> &[u32] {
         self.children.get(root as usize).map_or(&[], Vec::as_slice)
     }
+    pub fn family(&self, root: u32) -> impl Iterator<Item = u32> + '_ {
+        std::iter::once(root).chain(self.children(root).iter().copied())
+    }
+
     fn owner(w: &World, e: Entity) -> Result<Option<(Entity, Pose)>, StepError> {
         let mut local = Pose::IDENTITY;
         let mut owner = e;

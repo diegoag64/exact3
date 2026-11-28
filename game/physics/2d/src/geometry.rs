@@ -84,6 +84,7 @@ impl Shapes2D {
 pub(crate) struct Geometry {
     inline: [V; 4],
     sealed: Option<Box<[V]>>,
+    inner_radius: f32,
     count: usize,
     chain: bool,
     interior_ends: [bool; 2],
@@ -170,6 +171,20 @@ impl Geometry {
             shape.inline[1].y = h;
             shape.count = 1 + usize::from(h > 0.);
         }
+        let v = shape.vertices();
+        shape.inner_radius = if shape.chain {
+            0.
+        } else if v.len() <= 2 {
+            shape.radius
+        } else {
+            let centre = v.iter().copied().fold(V::ZERO, |a, b| a + b) / v.len() as f32;
+            (0..v.len())
+                .map(|i| {
+                    let edge = v[(i + 1) % v.len()] - v[i];
+                    cross(edge, centre - v[i]).abs() / edge.length()
+                })
+                .fold(f32::INFINITY, f32::min)
+        };
         for p in shape.vertices_mut() {
             *p = check_vec2(*p + xy(c.offset))?;
         }
@@ -292,6 +307,19 @@ impl Geometry {
     pub fn bounds(&self, margin: f32) -> exact_game_spatial::Aabb {
         bounds(self.vertices(), self.radius + margin)
     }
+    pub fn disc_radius(&self) -> f32 {
+        if self.vertices().len() == 1 {
+            self.radius
+        } else {
+            0.
+        }
+    }
+    /// No penetration allowance for a part too thin to contain a disc of
+    /// the slop's radius. The mean of a convex polygon's vertices is inside.
+    pub fn sweep_slop(&self, slop: f32) -> f32 {
+        self.inner_radius.min(slop)
+    }
+
     pub fn reach(&self, centre: V) -> f32 {
         self.turn(centre) + self.radius
     }
@@ -318,6 +346,10 @@ pub(crate) struct Hull<'a> {
     axis: Option<V>,
 }
 impl Hull<'_> {
+    /// Whether this part is a chain segment, a surface rather than a solid.
+    pub(crate) fn is_segment(&self) -> bool {
+        self.ghosts.is_some()
+    }
     pub(crate) fn lowest(&self, n: V, origin: V) -> f32 {
         (self.v[self.support(-n)] - origin).dot(n) - self.radius
     }
@@ -447,9 +479,13 @@ pub(crate) fn patch(a: &Hull, b: &Hull, last: V) -> Patch {
         }
     }
     let t = tangent_2d(n);
+    // A capsule tilted from the other side by at most 30 degrees (its farther
+    // end within half its core's length) keeps a point at each end, so the
+    // farther end has its own point before it lands.
     let side = |s: &Hull, dir: V| {
         let [mut i, mut j] = s.side(dir);
-        if !parallel_capsules && s.radius > 0. && (s.v[j] - s.v[i]).dot(dir).abs() > 1e-6 {
+        let core = s.v[j] - s.v[i];
+        if !parallel_capsules && s.radius > 0. && core.dot(dir).abs() > 0.5 * core.length() {
             j = i;
         }
         if s.v[i].dot(t) > s.v[j].dot(t) {

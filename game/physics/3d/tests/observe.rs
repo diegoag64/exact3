@@ -518,17 +518,36 @@ fn record_continuations() {
 }
 
 #[test]
-fn saves_from_the_build_before_batches_continue_as_it_continued_them() {
+fn saved_worlds_continue_with_the_pinned_observations() {
     let mut differ = Vec::new();
     for (name, _) in continued() {
         let save =
             unhex(&std::fs::read_to_string(saves().join(format!("{name}.save.hex"))).unwrap());
         let expected = std::fs::read_to_string(expected(&name)).unwrap();
         let mut loaded = Sim::load::<Observed>(&save).unwrap();
+        assert_eq!(loaded.save(), save, "{name}: loaded boundary");
         let (lines, _) = observe(&name, &mut loaded, 20, |_, _| {});
+        if let Some(change) = first_difference::pinned(&name) {
+            let original =
+                std::fs::read_to_string(self::expected(&format!("saved-{name}"))).unwrap();
+            let saved: Vec<_> = original.lines().collect();
+            assert_eq!(saved.len(), lines.len(), "{name}");
+            let first = saved.iter().zip(&lines).position(|(&old, new)| old != new);
+            assert_eq!(first, Some(2 * change.tick), "{name}: {}", change.reason);
+            let i = first.unwrap();
+            assert_eq!(
+                change.apply(saved[i]),
+                lines[i],
+                "{name}: {}",
+                change.reason
+            );
+        }
         if lines.iter().map(String::as_str).ne(expected.lines()) {
             differ.push(name);
         }
     }
     assert!(differ.is_empty(), "continuations differ: {differ:?}");
 }
+
+#[path = "observe/first_difference.rs"]
+mod first_difference;

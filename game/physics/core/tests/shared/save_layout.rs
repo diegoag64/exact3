@@ -154,6 +154,7 @@ fn recorded(ledger: &'static str) -> Vec<Layout> {
 
 /// For each migration the loader runs, the check that loads a save of the
 /// older layout through it and compares the accepted continuation.
+#[allow(clippy::type_complexity)]
 const VERIFIED: &[(u32, fn() -> Result<(), String>)] = &[];
 
 fn violations(ledger: &'static str, rows: &[Layout], observed: &Digests) -> Vec<String> {

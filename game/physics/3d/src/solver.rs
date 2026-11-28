@@ -60,7 +60,7 @@ pub(crate) struct SolverScratch {
 }
 /// A swept pair: its key, its bodies' slots, its restitution and its accepted
 /// approach side (zero when none).
-pub(crate) type Sweep = (ManifoldKey, [usize; 2], f32, V);
+pub(crate) type Sweep = (ManifoldKey, [usize; 2], f32, V, bool);
 /// A row's island, kind, gravity bucket, manifold key and joint, then its index.
 type RowOrder = (usize, bool, i32, ManifoldKey, Option<Entity>, usize);
 fn root(roots: &mut [usize], mut i: usize) -> usize {
@@ -235,7 +235,7 @@ impl SolverScratch {
             visit!(rows[i]);
             rows[i].prepare();
             visit!(rows[i]);
-            rows[i].refresh(b);
+            rows[i].refresh(b, c.slop);
             tally!(prepared, rows[i].width());
         }
         #[cfg(test)]
@@ -243,7 +243,7 @@ impl SolverScratch {
             for _ in 0..512 {
                 for &i in sequence {
                     visit!(rows[i]);
-                    rows[i].refresh(b);
+                    rows[i].refresh(b, c.slop);
                 }
             }
         }
@@ -283,7 +283,7 @@ impl SolverScratch {
                 let mut captured = 0;
                 for &i in sequence {
                     visit!(rows[i]);
-                    rows[i].capture(b, h);
+                    rows[i].capture(b, h, c.restitution_threshold);
                     tally!(captured, rows[i].width());
                 }
                 profile_end!(capture, self.profile, "capture", sub, 0, captured);

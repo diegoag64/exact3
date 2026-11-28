@@ -18,3 +18,29 @@ fn exchange_dampings(w: &mut World) {
         set(w, e, row);
     }
 }
+
+#[test]
+fn the_saved_scene_continues_with_each_pinned_tick() {
+    shared::check_scene(Some((17, include_str!("main-durable/rolling.ticks"))));
+}
+
+#[test]
+fn saved_positions_remain_within_the_continuation_bound() {
+    let mut sim = Sim::load::<Scene>(&shared::parse(SCENE).save).unwrap();
+    let rows: Vec<_> = include_str!("main-durable/scene.xy").lines().collect();
+    assert_eq!(rows.len(), 120);
+    let mut peak = 0f32;
+    for (i, row) in rows.into_iter().enumerate() {
+        sim.step(1);
+        let delta = common::position_difference(&sim, &[1, 3], row);
+        if i + 1 < 17 {
+            assert_eq!(delta, 0.);
+        }
+        if i + 1 == 17 {
+            assert!(delta > 0.);
+        }
+        peak = peak.max(delta);
+    }
+    println!("120-tick scene maximum displacement {peak}");
+    assert!(peak <= 0.031, "displacement {peak} exceeds 0.031");
+}

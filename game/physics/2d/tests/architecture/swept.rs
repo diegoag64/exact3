@@ -65,7 +65,7 @@ fn specs() -> Vec<Spec> {
             ..spec(0., 5., MotionKind::DYNAMIC, block(0.5, 0.02))
         },
         spec(0.45, 5.12, MotionKind::STATIC, circle(0.05)),
-        // A ball between two walls 0.5 apart crosses the gap twice in a substep.
+        // A ball between two walls 0.5 apart crosses the gap twice in one tick.
         Spec {
             linear: Vec2::new(-90., 0.),
             restitution: 1.,
@@ -98,7 +98,7 @@ fn specs() -> Vec<Spec> {
         },
         spec(0.4, 20.05, MotionKind::DYNAMIC, circle(0.1)),
     ];
-    // Two projectiles whose walls are exactly one substep of travel away.
+    // Two projectiles whose walls are exactly one tick of travel away.
     for y in [25., 28.] {
         s.push(Spec {
             linear: Vec2::new(60., 0.),

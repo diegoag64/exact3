@@ -62,38 +62,47 @@ fn sealed_chain_and_convex_traverse_seam() {
 }
 #[test]
 fn seeded_missing_projectile_wake_cascade() {
-    let mut sim = scene();
-    let (_, boxes) = sim.edit(|w| stack(w, 1, 10, false));
-    sim.step(240);
-    for &e in &boxes {
-        assert_eq!(sim.world().get::<Velocity2D>(e).unwrap().flags, FLAG_ASLEEP);
-    }
-    sim.edit(|w| {
-        let ball = body(w, -1.5, 0.5, 2, circle(0.2));
-        velocity(w, ball, 90., 0.);
-    });
-    sim.step(1);
-    let awake = |sim: &Sim| {
-        boxes.iter().all(|&e| {
-            let v = *sim.world().get::<Velocity2D>(e).unwrap();
-            (v.flags, v.quiet_ticks) == (0, 0)
-        })
-    };
-    assert!(awake(&sim));
-    sim.edit(|w| {
-        for &e in &boxes[1..] {
-            set(
-                w,
-                e,
-                Velocity2D {
-                    flags: FLAG_ASLEEP,
-                    quiet_ticks: 30,
-                    ..Default::default()
-                },
-            );
+    for swept in [false, true] {
+        let mut sim = scene();
+        let (_, boxes) = sim.edit(|w| {
+            w.resource_mut::<Limits>().max_impacts = 8192;
+            let (floor, boxes) = stack(w, 1, 10, false);
+            for &e in &boxes {
+                select_sweep(w, e, swept);
+            }
+            (floor, boxes)
+        });
+        sim.step(240);
+        for &e in &boxes {
+            assert_eq!(sim.world().get::<Velocity2D>(e).unwrap().flags, FLAG_ASLEEP);
         }
-    });
-    assert!(!awake(&sim));
+        sim.edit(|w| {
+            let ball = body(w, -1.5, 0.5, 2, circle(0.2));
+            velocity(w, ball, 90., 0.);
+        });
+        sim.step(1);
+        let awake = |sim: &Sim| {
+            boxes.iter().all(|&e| {
+                let v = *sim.world().get::<Velocity2D>(e).unwrap();
+                (v.flags, v.quiet_ticks) == (0, 0)
+            })
+        };
+        assert!(awake(&sim));
+        sim.edit(|w| {
+            for &e in &boxes[1..] {
+                set(
+                    w,
+                    e,
+                    Velocity2D {
+                        flags: FLAG_ASLEEP,
+                        quiet_ticks: 30,
+                        ..Default::default()
+                    },
+                );
+            }
+        });
+        assert!(!awake(&sim));
+    }
 }
 #[test]
 fn seeded_unordered_pairs_violate_publication_order() {

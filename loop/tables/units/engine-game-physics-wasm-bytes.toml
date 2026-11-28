@@ -1,13 +1,12 @@
-check = "bun game/physics/3d/tests/wasm-bytes.mjs --ledger"
+check = "bun game/physics/3d/tests/wasm-bytes.mjs --ledger --seeded-symbol"
 
 builds = "The fixture builds stripped release Wasm with and without physics, with a second control that runs a collider query."
 exclusive = ["build-directory"]
 
 gate = false
-awaited = { reason = "The exercised planar and spatial modules exceed their Brotli budgets of 35,840 B and 61,440 B; their readings are in game/physics/awaited.toml, and the record keeps each run's per-module deltas.", until = "Both exercised modules are within their Brotli budgets and pass the shipment checks.", diagnostic = "error: an exercised physics module exceeds its Brotli budget" }
 
 requires = ["command -v bun", "command -v c++filt"]
 
 paths = ["game/physics", "game/core", "game/web/build-ledger.mjs", "gpu/ring/tests/wasm-bytes.mjs"]
 
-reason = "The shipment fixture checks byte identity for unused physics and measures both exercised modules against their Brotli budgets and reports the incremental cost over a shared collider query."
+reason = "The shipment fixture checks byte identity for unused physics and holds both exercised modules to their Brotli bars, refusing each with an added symbol, and reports the incremental cost over a shared collider query."

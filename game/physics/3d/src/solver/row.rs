@@ -37,6 +37,7 @@ pub(crate) struct Point {
     pub(super) kn: f32,
     pub(super) kt: [f32; 3],
     pub(super) gap: f32,
+    pub(super) closing_gap: bool,
     pub(super) approach: f32,
     pub(super) responded: bool,
 }
@@ -50,12 +51,17 @@ pub(crate) struct Row {
     pub anchors: [[V; 4]; 2],
     pub n: V,
     pub mu: f32,
+    pub depth: f32,
+    pub thin: bool,
     pub restitution: f32,
     pub rest: f32,
     pub coeff: Option<SoftCoeffs>,
     pub j: [f32; 4],
     pub t: [[f32; 2]; 4],
     pub swept: bool,
+    /// A swept pair within the slop when the step's rows were prepared: it
+    /// rests on this manifold for the step.
+    pub(crate) support_slop: f32,
     pub count: usize,
     pub(crate) basis: [V; 2],
     pub(crate) order: [usize; 4],
@@ -80,13 +86,34 @@ impl Row {
     /// effective masses and block inverses are computed at the start of the step and
     /// held through its substeps, so a pass only multiplies and adds; a joint's
     /// direction moves with its bodies, so its terms follow every refresh.
-    pub(super) fn refresh(&mut self, b: &[Body]) {
-        self.place(b, true)
+    ///
+    /// A swept pair has no speculative row. One within the slop when the
+    /// step's rows are prepared is touching for the step: a point of its
+    /// manifold within the slop is at depth zero, so the pair rests on its
+    /// manifold and its friction as an unswept pair does. A point beyond the
+    /// slop, and a pair that arrives within it during the step, is open: the
+    /// sweep answers it.
+    pub(super) fn refresh(&mut self, b: &[Body], slop: f32) {
+        self.locate(b, true);
+        let near = self.points[..self.count].iter().any(|p| p.gap <= slop);
+        self.support_slop = if self.swept && self.joint.is_none() && near {
+            slop
+        } else {
+            0.
+        };
     }
     pub(super) fn relax_refresh(&mut self, b: &[Body]) {
-        self.place(b, self.joint.is_some())
+        self.locate(b, self.joint.is_some());
     }
-    fn place(&mut self, b: &[Body], masses: bool) {
+    pub(super) fn support_gap(&self, i: usize) -> f32 {
+        let p = &self.points[i];
+        if !p.closing_gap && p.gap > 0. && p.gap <= self.support_slop {
+            0.
+        } else {
+            p.gap
+        }
+    }
+    fn locate(&mut self, b: &[Body], masses: bool) {
         let [a, z] = self.ids.map(|i| &b[i]);
         if !masses && self.joint.is_none() {
             // A held contact's depths: each anchor against the normal turned into
@@ -137,6 +164,14 @@ impl Row {
                     mass(t, rt, u, p.wt[1]),
                     mass(u, ru, u, p.wt[1]),
                 ];
+                // A thin contact has a hard normal. Use a scalar upper bound on
+                // tangent effective inverse mass so projection onto the friction
+                // disk opposes slip even when the two arms are anisotropic.
+                if self.thin {
+                    let [xx, xy, yy] = p.kt;
+                    let k = xx.max(yy) + xy.abs();
+                    p.kt = [k, 0., k];
+                }
             }
         }
         if !masses {
@@ -159,10 +194,11 @@ impl Row {
         a.spin -= mul_vec(a.inertia, self.points[i].arms[0].cross(p));
         z.spin += mul_vec(z.inertia, self.points[i].arms[1].cross(p));
     }
-    pub(super) fn capture(&mut self, b: &[Body], h: f32) {
+    pub(super) fn capture(&mut self, b: &[Body], h: f32, threshold: f32) {
         let [a, z] = self.ids.map(|i| &b[i]);
         for p in &mut self.points[..self.count] {
             let v = relative(a, z, p.arms).dot(self.n);
+            p.closing_gap = self.swept && self.restitution > 0. && p.gap > 0. && v < -threshold;
             if p.gap > 0. && v < 0. && p.approach == f32::INFINITY {
                 p.approach = 0.;
                 p.responded = false;
@@ -178,7 +214,7 @@ impl Row {
             let mut sum = V::ZERO;
             let mut moment = [V::ZERO; 2];
             for &i in &self.order[start..(start + 2).min(self.count)] {
-                if self.joint.is_none() && self.points[i].gap > 0. {
+                if self.joint.is_none() && self.support_gap(i) > 0. {
                     self.t[i] = [0.; 2];
                     if self.swept {
                         self.j[i] = 0.;
@@ -221,8 +257,9 @@ impl Row {
                 if RELAX {
                     return (vn, 1., 0., 0.);
                 }
-                if !joint && p.gap > 0. {
-                    return (vn, 1., 0., p.gap / h);
+                let gap = self.support_gap(i);
+                if !joint && gap > 0. {
+                    return (vn, 1., 0., gap / h);
                 }
                 let cap = c.max_push_out_speed;
                 if joint {
@@ -238,7 +275,7 @@ impl Row {
                         clamp_ordered(p.gap * rate, -cap, cap),
                     );
                 }
-                let bias = (s.bias_rate * (p.gap + c.slop).min(0.)).max(-cap);
+                let bias = (s.bias_rate * (p.gap + self.depth).min(0.)).max(-cap);
                 (vn, s.mass_scale, s.impulse_scale, bias)
             };
             // Each point's speed is read once, for its block right side or its single row.
@@ -256,7 +293,7 @@ impl Row {
             };
             let enabled = |i: usize| {
                 self.points[i].kn > 0.
-                    && (joint || self.points[i].gap <= 0. || !RELAX && !self.swept)
+                    && (joint || self.support_gap(i) <= 0. || !RELAX && !self.swept)
             };
             let (x, y) = (rhs(i, j, si), rhs(j, i, sj));
             let (aa, bb) = (self.points[i].kn, self.points[j].kn);
@@ -303,7 +340,7 @@ impl Row {
         }
         for i in 0..self.count {
             let p = self.points[i];
-            let gap = p.gap;
+            let gap = self.support_gap(i);
             if joint || gap > 0. || self.mu == 0. {
                 continue;
             }

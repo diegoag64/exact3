@@ -16,7 +16,7 @@ fn seeded_hard_relaxation_changes_soft_joint_velocity() {
         coeff: Some(SoftCoeffs::compute(h, 4., 1.)),
         ..Default::default()
     };
-    joint.refresh(&bodies);
+    joint.refresh(&bodies, PhysicsConfig::default().slop, true);
     joint.solve::<true>(&mut bodies, config, h);
     assert_eq!(bodies[1].v, V::X);
     assert_eq!(joint.j.x, 0.);
@@ -70,7 +70,7 @@ fn capped_soft_contact_still_decays_a_warm_seed() {
         }),
         ..Default::default()
     };
-    row.refresh(&bodies);
+    row.refresh(&bodies, PhysicsConfig::default().slop, true);
     row.solve::<false>(&mut bodies, config, h);
     assert_eq!(row.j.x, 3.5, "bias cap still subtracts seed decay");
 }
@@ -96,7 +96,7 @@ fn scalar_contact_update_cancels_velocity_and_bias_before_the_seed() {
         }),
         ..Default::default()
     };
-    row.refresh(&bodies);
+    row.refresh(&bodies, PhysicsConfig::default().slop, true);
     row.solve::<false>(&mut bodies, config, h);
     assert_eq!(row.j.x, 2f32.powi(-27), "(v_n + bias) is formed first");
 }

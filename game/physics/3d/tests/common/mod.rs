@@ -175,3 +175,11 @@ pub fn pile_floor(w: &mut World, floor: Entity, tick: usize) {
     pose.translation.x = (1. - (phase as f32 - 30.).abs() / 15.) / 1024.;
     w.insert(floor, KinematicTarget { active: 1, pose });
 }
+
+pub fn select_sweep(w: &mut World, e: Entity, swept: bool) {
+    if swept {
+        let mut row = *w.require::<RigidBody3D>(e);
+        row.ccd_mode = CcdMode::SWEPT;
+        set(w, e, row);
+    }
+}

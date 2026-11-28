@@ -296,7 +296,7 @@ fn flat_mesh(seed: u32, raised: bool) -> TriMesh3D {
     let mut v = Vec::new();
     for x in 0..=n {
         for z in 0..=n {
-            let edge = x == 0 || z == 0 || x == n || z == n || seed % 2 == 0;
+            let edge = x == 0 || z == 0 || x == n || z == n || seed.is_multiple_of(2);
             let (jx, jz) = if edge {
                 (0., 0.)
             } else {

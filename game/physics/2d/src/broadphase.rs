@@ -173,7 +173,7 @@ impl Derived {
             + self.adjacent.iter().map(bytes).sum::<usize>()
     }
     #[cfg(test)]
-    fn visit(&self, n: u64) {
+    pub(crate) fn visit(&self, n: u64) {
         self.broad_visits.set(self.broad_visits.get() + n);
     }
     /// What a rebuild from the rows must reproduce: every proxy's read state

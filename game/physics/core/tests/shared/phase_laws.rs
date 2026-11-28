@@ -110,3 +110,51 @@ fn seeded_excess_phase_work_and_retention_are_refused() {
 pub(crate) fn bytes<T>(v: &Vec<T>) -> usize {
     v.capacity() * std::mem::size_of::<T>()
 }
+
+#[test]
+#[ignore = "hourly: sweep work of thin stacks"]
+fn thin_stack_work_follows_the_swept_pairs() {
+    for height in [2, 20] {
+        let mut sim = scene();
+        sim.edit(|w| {
+            body(w, 0., -0.5, MotionKind::STATIC, block(2., 0.5));
+            for i in 0..height {
+                let e = body(
+                    w,
+                    0.,
+                    (2 * i + 1) as f32 * 0.002,
+                    MotionKind::DYNAMIC,
+                    block(0.5, 0.002),
+                );
+                swept(w, e);
+            }
+        });
+        let boundary = sim.save();
+        let start = Instant::now();
+        let mut peak = 0;
+        let mut warm_peak = 0;
+        for tick in 1..=600 {
+            sim.step(1);
+            let sweep = sim.edit(reading).0[3];
+            peak = peak.max(sweep);
+            if tick > 64 {
+                warm_peak = warm_peak.max(sweep);
+            }
+        }
+        // The original pile has one swept trajectory. Here every plate is swept.
+        let limit = height * bound(Load::Pile, height)[3];
+        println!(
+            "thin stack n={height} peak sweep={peak} limit={limit} after warm-up={warm_peak} elapsed={:?}",
+            start.elapsed()
+        );
+        assert!(peak > 0 && peak <= limit);
+        assert!(warm_peak <= bound(Load::Pile, height)[3]);
+        assert_eq!(sim.edit(reading).0[3], 0, "the settled stack owes no sweep");
+        let mut repeated = Sim::load::<common::Scene>(&boundary).unwrap();
+        repeated.edit(|w| inject(w, Seed::Sweep));
+        repeated.step(1);
+        let work = repeated.edit(reading).0[3];
+        println!("thin stack n={height} repeated distances={work} limit={limit}");
+        assert!(work > limit, "the same ceiling must refuse repeated probes");
+    }
+}

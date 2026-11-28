@@ -1,4 +1,16 @@
 use super::*;
+use exact_game_spatial::Aabb;
+#[path = "../../core/src/tier_sweep_paths.rs"]
+mod paths;
+
+fn displacement(body: &Body, h: f32) -> Option<(Vec3, f32)> {
+    let v = body.v * h;
+    check_vec3(body.p + v).ok()?;
+    Some((v, body.spin.length() * h))
+}
+fn query_path(_: &World, d: &Derived, path: Aabb, hit: impl FnMut(u32)) {
+    d.tree.query(path, hit);
+}
 
 #[derive(Clone, Copy)]
 struct Hit(V, [V; 2], f32, f32);
@@ -66,7 +78,7 @@ fn at_time(
 fn turning_advance(
     motion: [(Body, V, f32); 2],
     n: V,
-    (left, eps): (f32, f32),
+    (left, eps, slop): (f32, f32, f32),
     shape: [(&Geometry, usize); 2],
     end_at: impl Fn(f32) -> Result<[Body; 2], StepError>,
     #[cfg(test)] probes: &mut u64,
@@ -85,14 +97,20 @@ fn turning_advance(
         ga.part(ka).lowest(-n, a.p) + gb.part(kb).lowest(n, a.p)
     };
     let gap0 = gap(start, n);
-    if !gap0.is_finite() || gap0 < -eps {
+    if !gap0.is_finite() || gap0 < -slop.max(eps) {
         return Ok(0.);
     }
     let pivot = |b: Body| if b.target.is_some() { b.origin() } else { b.p };
     let distance = (pivot(start[1]) - pivot(start[0])).length();
     let speed = (motion[1].1 - motion[0].1).length();
     let spins = start.map(|b| b.spin.length());
-    let floor = gap0.min(0.);
+    // A pair touching to within the slop is held above that floor, as the
+    // support-plane advance holds it.
+    let floor = if slop > 0. && gap0 <= eps {
+        -slop
+    } else {
+        gap0.min(0.)
+    };
     #[allow(unused_mut)]
     let mut clear = |dt| -> Result<bool, StepError> {
         let end = end_at(dt)?;
@@ -146,19 +164,21 @@ fn turning_advance(
 
 fn search(
     (b, flight): (&[Body], &[Flight]),
-    &(key, ids, _, approach): &Sweep,
+    &(key, ids, restitution, approach, supported): &Sweep,
     d: &Derived,
-    (clock, remain, slop): (f32, f32, f32),
+    (clock, remain, config): (f32, f32, PhysicsConfig),
     budget: u32,
     scratch: &mut GeoScratch,
     #[cfg(test)] (work, repeat_distance): (&mut u64, bool),
 ) -> Result<Option<(f32, Option<Hit>, u32)>, StepError> {
+    let slop = config.slop;
     let low = d.body(key.low).unwrap();
     let high = d.body(key.high).unwrap();
     #[cfg(test)]
     {
         *work += 1;
     }
+    let allowance = low.parts.sweep_slop(slop).min(high.parts.sweep_slop(slop));
     let mut time = 0.;
     let mut tiny = false;
     let mut follows_touch = false;
@@ -200,33 +220,68 @@ fn search(
         let p = distance();
         let nearest = p.nearest();
         let turning = a.spin.length() * ra + z.spin.length() * rz;
+        // Angular travel beyond the resting band requires a geometric
+        // certificate until a contact row or an impact supplies support.
+        // Mesh regions bound travel against each front face, including
+        // the next facet of a supported body crossing a crease.
+        let face = pa.is_mesh() || pz.is_mesh();
+        let allowance =
+            if !face && !supported && turning * (config.dt / config.substeps as f32) > allowance {
+                0.
+            } else {
+                allowance
+            };
         let closing = |n: V| (-(vz - va).dot(n) + a.spin.length() * ra) + z.spin.length() * rz;
         let left = remain - time;
         // The bound on the pair's separation: one plane for convex parts; for a
         // mesh cluster the least time over each region the other shape can reach.
         // `None` is clear for the remainder, `Some(None)` uncertified.
-        let mut bound: Option<Option<f32>> = None;
         // The time an axis grants: `INFINITY` for the remainder, a distance
         // advance, or `None`. A pair apart along `n` by more than `eps` is
-        // clear while it cannot close that gap. Against a mesh region, a pair
-        // touching to within the slop (the depth a resting contact holds) is
-        // clear while it cannot pass that floor: a body sliding on a cluster
+        // clear while it cannot close that gap. A pair touching to within the
+        // slop (the depth a resting contact holds), convex or a mesh region,
+        // is clear while it cannot pass that floor: a body sliding on another
         // keeps its motion, and no body ends a remainder deeper than a
-        // resting contact.
+        // resting contact. A mesh region that can pass it advances to it; a
+        // convex pair that can is met at contact.
+        let witness = p.points[..p.count]
+            .iter()
+            .filter(|pt| (pt.b - pt.a).dot(p.n) <= eps)
+            .map(|pt| {
+                let arms = [pt.a - a.p, pt.b - z.p];
+                (relative(&a, &z, arms).dot(p.n), arms)
+            })
+            .min_by(|a, b| norm_zero(a.0).total_cmp(&norm_zero(b.0)));
+        // The penetration allowance is for resting motion. A closing
+        // point on a moving pair is an impact at the geometric surface.
+        let moving =
+            (vz - va).length() + a.spin.length() * reaches[0] + z.spin.length() * reaches[1]
+                > config.linear_sleep_speed;
+        let owes_impact = |vn: f32| paths::owes_impact(vn, moving, restitution, config);
+        let contact = witness.is_some_and(|(vn, _)| owes_impact(vn));
+        let mut bound: Option<Option<f32>> = (contact && advances < budget).then_some(None);
         let grant = |n: V, sigma: f32, eps: f32, region: bool| {
             let beta = closing(n);
-            let floor = if region && sigma <= eps {
-                // A region overlapping deeper than the slop has no plane.
-                if sigma < -slop {
+            // A convex contact normal bounds separation even in overlap.
+            // Mesh candidate axes also include planes behind the triangle.
+            if !region && beta <= 0. {
+                return Some(f32::INFINITY);
+            }
+            let floor = if sigma <= eps {
+                // A pair overlapping deeper than the slop has no plane.
+                if sigma < -allowance - eps {
                     return None;
                 }
-                -slop
+                -allowance
             } else {
                 0.
             };
-            if beta <= 0. || sigma - floor > beta * left + eps {
+            if beta <= 0.
+                || sigma - floor > beta * left + eps
+                || floor < 0. && allowance < slop && sigma - floor + eps >= beta * left
+            {
                 Some(f32::INFINITY)
-            } else if floor < 0. {
+            } else if floor < 0. && region {
                 Some((sigma - floor - eps).max(0.) / beta)
             } else {
                 (sigma > 0. && beta > 1e-6).then(|| sigma / beta)
@@ -245,6 +300,9 @@ fn search(
                 let vn = relative(&a, &z, arms).dot(n);
                 if vn < -1e-6 && region_hit.is_none_or(|old| vn < old.0) {
                     region_hit = Some((vn, n, arms));
+                    if owes_impact(vn) && advances < budget {
+                        bound = Some(None);
+                    }
                 }
             }
             let dt = match grant(n, sigma, eps, region) {
@@ -296,21 +354,18 @@ fn search(
             scratch.region_visits += visits;
             *work += visits;
         }
-        if let Some((vn, n, arms)) = region_hit.filter(|_| advances < budget) {
+        // The relaxed floor may absorb a resting point, but a closing
+        // point of a moving pair calls for a velocity change at contact.
+        if bound.is_none() && !moving {
+            return Ok(None);
+        }
+        if let Some((vn, n, arms)) = region_hit.filter(|_| bound.is_some() && advances < budget) {
             let k = effective(&a, &z, arms, n, n);
             let hit = (k > 0. && k.is_finite()).then_some(Hit(n, arms, vn, k));
             return Ok(Some((time, hit, advances + 1)));
         }
-        let closing = p.points[..p.count]
-            .iter()
-            .filter(|pt| (pt.b - pt.a).dot(p.n) <= eps)
-            .map(|pt| {
-                let arms = [pt.a - a.p, pt.b - z.p];
-                (relative(&a, &z, arms).dot(p.n), arms)
-            })
-            .min_by(|a, b| norm_zero(a.0).total_cmp(&norm_zero(b.0)));
-        if let Some((vn, contact)) = closing {
-            if vn < -1e-6 && advances < budget {
+        if let Some((vn, contact)) = witness {
+            if bound.is_some() && vn < -1e-6 && advances < budget {
                 let k = effective(&a, &z, contact, p.n, p.n);
                 let hit = (k > 0. && k.is_finite()).then_some(Hit(p.n, contact, vn, k));
                 return Ok(Some((time, hit, advances + 1)));
@@ -344,7 +399,7 @@ fn search(
             let dt = turning_advance(
                 [(a, va, ra), (z, vz, rz)],
                 p.n,
-                (left, eps),
+                (left, eps, allowance),
                 [
                     (&low.parts, key.low_subshape as usize),
                     (&high.parts, key.high_subshape as usize),
@@ -390,6 +445,7 @@ pub(crate) struct Drift {
     pub delivery_seed: bool,
     pub(crate) geometry: GeoScratch,
     flight: Vec<Flight>,
+    changed_paths: Vec<(u32, Aabb)>,
 }
 impl Drift {
     #[cfg(test)]
@@ -399,12 +455,13 @@ impl Drift {
             + bytes(&self.impacts)
             + bytes(&self.discovered)
             + bytes(&self.flight)
+            + bytes(&self.changed_paths)
             + self.geometry.held_bytes()
     }
     pub fn drift(
         &mut self,
         b: &mut [Body],
-        (_w, d): (&World, &Derived),
+        (w, d): (&World, &Derived),
         sub: u32,
         c: PhysicsConfig,
         l: Limits,
@@ -413,55 +470,38 @@ impl Drift {
         #[cfg(test)]
         if self.delivery_seed {
             let mut first = None;
-            _w.query::<&RigidBody3D>().for_each_entity(|e, _| {
+            w.query::<&RigidBody3D>().for_each_entity(|e, _| {
                 first.get_or_insert(e.index);
             });
             if let Some(body) = b.iter_mut().find(|body| Some(body.id.index) == first) {
                 body.v.x += 1e-3;
             }
         }
-        // A swept body the solve sent beyond its predicted bound meets the
-        // meshes along its new path, as it meets any body after an impact.
-        for body in b.iter() {
-            if !body.dynamic() || body.rigid.ccd_mode & !NO_SLEEP != 1 {
-                continue;
-            }
-            for id in
-                std::iter::once(body.id.index).chain(d.children(body.id.index).iter().copied())
-            {
-                let end = body.p + body.v * h;
-                let Some(p) = d.get(id).filter(|_| check_vec3(end).is_ok()) else {
-                    continue;
-                };
-                let path = bounds(&[body.p, end], p.body.radius);
-                let inside = (0..3).all(|k| {
-                    array(path.min)[k] >= array(p.bound.min)[k]
-                        && array(path.max)[k] <= array(p.bound.max)[k]
-                });
-                if !inside {
-                    d.tree.query(path, |j| {
-                        let mesh = d.get(j).is_some_and(|q| q.placed.part(0).is_mesh());
-                        if mesh {
-                            self.discovered.extend(d.candidate(p, j, path));
-                        }
-                    });
-                }
+        self.changed_paths.clear();
+        if b.iter()
+            .any(|body| body.rigid.ccd_mode & !NO_SLEEP == CcdMode::SWEPT)
+        {
+            for body in b.iter().filter(|b| b.dynamic()) {
+                Self::stage_path(&mut self.changed_paths, d, body, h);
             }
         }
         if self.sweeps.is_empty() {
-            for b in b {
-                b.drift(h)?;
+            for body in b {
+                body.drift(h)?;
             }
-            return Ok(());
+        } else {
+            self.sweep(b, d, (sub, h), c, l)?;
         }
-        self.sweep(b, (_w, d), (sub, h), c, l)
+        self.gather_paths(w, d);
+        Ok(())
     }
+
     /// The swept event loop, kept out of line so a step without sweeps stays small.
     #[inline(never)]
     fn sweep(
         &mut self,
         b: &mut [Body],
-        (_w, d): (&World, &Derived),
+        d: &Derived,
         (sub, h): (u32, f32),
         c: PhysicsConfig,
         l: Limits,
@@ -487,8 +527,8 @@ impl Drift {
                     l.max_ccd_advances,
                 );
             }
-            let mut first: Option<(f32, Option<Hit>, &Sweep, u32)> = None;
-            for sweep in &self.sweeps {
+            let mut first: Option<(f32, Option<Hit>, &mut Sweep, u32)> = None;
+            for sweep in &mut self.sweeps {
                 #[cfg(test)]
                 {
                     self.phase_sweep += 1;
@@ -505,7 +545,7 @@ impl Drift {
                     (b, flight),
                     sweep,
                     d,
-                    (clock, remaining, c.slop),
+                    (clock, remaining, c),
                     cap,
                     &mut self.geometry,
                     #[cfg(test)]
@@ -516,9 +556,10 @@ impl Drift {
                     }
                 }
             }
-            let Some((dt, hit, &(key, ids, restitution, _), count)) = first else {
+            let Some((dt, hit, sweep, count)) = first else {
                 break;
             };
+            let (key, ids, restitution, ..) = *sweep;
             if remaining == 0. && hit.is_none() {
                 break;
             }
@@ -543,7 +584,10 @@ impl Drift {
                                 clamped: true,
                                 ..Flight::default()
                             };
-                            b[x].wake = true;
+                            // A supported body can exhaust the resting band at
+                            // quiet speed. The ordinary island speed tests still
+                            // keep a moving body awake.
+                            b[x].wake |= !sweep.4;
                             // A body clamped against a prescribed blocker, or against a body
                             // riding one, rides that blocker for the remainder; candidates
                             // along that path are found before its end is placed.
@@ -561,16 +605,14 @@ impl Drift {
                                 flight[x].carrier = Some((y, relative.0, relative.1));
                                 let mut end = b[y];
                                 end.drift(h - flight[y].at)?;
-                                let mut ridden = b[x];
-                                carry(&mut ridden, &end, relative)?;
-                                for id in std::iter::once(b[x].id.index)
-                                    .chain(d.children(b[x].id.index).iter().copied())
-                                {
+                                for id in d.family(b[x].id.index) {
                                     let p = d.get(id).unwrap();
-                                    let path = bounds(&[b[x].p, ridden.p], p.body.radius);
-                                    d.tree.query(path, |id| {
-                                        self.discovered.extend(d.candidate(p, id, path))
-                                    });
+                                    let radius =
+                                        p.body.radius + (b[x].p - blocker.origin()).length();
+                                    let path = bounds(&[blocker.origin(), end.origin()], radius);
+                                    if !p.bound.contains(&path) {
+                                        self.changed_paths.push((id, path));
+                                    }
                                 }
                             }
                         }
@@ -581,29 +623,53 @@ impl Drift {
                         .ok_or(StepError::Overflow("clamped CCD"))?;
                 }
                 Some(Hit(n, f, vn, k)) => {
+                    sweep.4 = true;
                     let bounce = f32::from(vn < -c.restitution_threshold) * restitution;
                     let impulse = check_finite(-(1. + bounce) * vn / k)?;
+                    // An impact slower than the restitution threshold holds a
+                    // body on a surface: it bounds friction by its impulse as
+                    // a contact row does, the slip left after the normal
+                    // impulse removed up to `mu` times that impulse. A faster
+                    // impact is the normal solve alone.
+                    let slow = vn >= -c.restitution_threshold;
+                    let [i, j] = ids;
+                    let mut x = at_time(b, flight, (i, 0.), clock)?.0;
+                    let mut y = at_time(b, flight, (j, 0.), clock)?.0;
+                    let normal = n * impulse;
+                    x.v -= normal * x.mass.inv_mass;
+                    x.spin -= mul_vec(x.inertia, f[0].cross(normal));
+                    y.v += normal * y.mass.inv_mass;
+                    y.spin += mul_vec(y.inertia, f[1].cross(normal));
+                    let mut push = normal;
+                    if slow {
+                        let friction = |key| d.body(key).unwrap().material.friction;
+                        let bound =
+                            combine_friction(friction(key.low), friction(key.high)) * impulse;
+                        if bound > 0. {
+                            let (t, u) = tangent_basis_3d(n);
+                            let rel = relative(&x, &y, f);
+                            let (jt, ju) = solve_2x2_friction(
+                                effective(&x, &y, f, t, t),
+                                effective(&x, &y, f, t, u),
+                                effective(&x, &y, f, u, u),
+                                -rel.dot(t),
+                                -rel.dot(u),
+                            );
+                            let [jt, ju] = disk([jt, ju], bound);
+                            push += t * jt + u * ju;
+                        }
+                    }
+                    let push = check_vec3(push)?;
                     for (end, i) in ids.into_iter().enumerate() {
                         if flight[i].clamped {
                             continue;
                         }
                         let body = &mut b[i];
-                        let j = if end == 0 { -impulse } else { impulse };
-                        body.v += n * (j * body.mass.inv_mass);
-                        body.spin += mul_vec(body.inertia, f[end].cross(n * j));
-                        if !body.dynamic() {
-                            continue;
-                        }
-                        for id in std::iter::once(body.id.index)
-                            .chain(d.children(body.id.index).iter().copied())
-                        {
-                            let p = d.get(id).unwrap();
-                            let path = bounds(
-                                &[body.p, check_vec3(body.p + body.v * remaining)?],
-                                p.body.radius,
-                            );
-                            d.tree
-                                .query(path, |id| self.discovered.extend(d.candidate(p, id, path)));
+                        let j = if end == 0 { -push } else { push };
+                        body.v += j * body.mass.inv_mass;
+                        body.spin += mul_vec(body.inertia, f[end].cross(j));
+                        if body.dynamic() {
+                            Self::stage_path(&mut self.changed_paths, d, body, remaining);
                         }
                     }
                     self.impacts.push(Impact {
@@ -656,15 +722,14 @@ pub(crate) fn certify(
             [1, 0],
         ),
     };
-    let sweep: Sweep = (boundary::key(key, 0, 0), ids, 0., V::ZERO);
+    let sweep: Sweep = (boundary::key(key, 0, 0), ids, 0., V::ZERO, false);
     let flight = [Flight::default(); 2];
     let mut scratch = GeoScratch::default();
-    let slop = PhysicsConfig::default().slop;
     let found = search(
         (&bodies, &flight),
         &sweep,
         d,
-        (0., remain, slop),
+        (0., remain, PhysicsConfig::default()),
         Limits::default().max_ccd_advances,
         &mut scratch,
         (&mut 0, false),

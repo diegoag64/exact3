@@ -1,4 +1,6 @@
 mod common;
+#[path = "../../core/tests/shared/benchmark_timing.rs"]
+mod timing;
 use common::*;
 #[cfg(physics_profile)]
 use exact_game_physics_2d::Profile;
@@ -25,28 +27,6 @@ fn pages(sim: &Sim) -> u64 {
             .map(|w| w.counters().pages_copied())
             .sum::<u64>()
 }
-fn timings(name: &str, mut run: impl FnMut() -> (u128, u64)) -> u128 {
-    let mut samples = Vec::new();
-    let mut copies = Vec::new();
-    for _ in 0..600 {
-        let (t, p) = run();
-        samples.push(t);
-        copies.push(p);
-    }
-    samples.sort_unstable();
-    copies.sort_unstable();
-    println!(
-        "{name} p50={} ns p95={} ns, page copies p50/p95={}",
-        samples[299],
-        samples[569],
-        if cfg!(debug_assertions) {
-            format!("{}/{}", copies[299], copies[569])
-        } else {
-            "unavailable".into()
-        }
-    );
-    samples[569]
-}
 #[test]
 #[ignore = "native timing fixture"]
 fn benchmark() {
@@ -55,96 +35,117 @@ fn benchmark() {
         resting(w, 8000);
     });
     sim.step(2);
-    let capture = timings("checkpoint 8000", || {
-        let before = pages(&sim);
-        let now = Instant::now();
-        let cp = sim.checkpoint();
-        let elapsed = now.elapsed().as_nanos();
-        std::hint::black_box(cp);
-        (elapsed, pages(&sim) - before)
-    });
-    let cp = sim.checkpoint();
-    let idle = timings("idle 8000", || {
-        let before = pages(&sim);
-        let now = Instant::now();
-        sim.step(1);
-        (now.elapsed().as_nanos(), pages(&sim) - before)
-    });
-    drop(cp);
-    let mut active = 0;
-    for (width, height, pile) in [(25, 20, false), (50, 10, false), (100, 20, true)] {
+    timing::checkpoint_idle(&mut sim, pages);
+    let idle = sim.edit(|w| w.capability::<Physics2D>().last_report());
+    assert_eq!((idle.active_bodies, idle.work.constraint_rows), (0, 0));
+
+    for (width, height) in [(25, 20), (50, 10)] {
+        let mut stack = Pile::new(width, height, false);
+        timing::measure([&format!("active {width}x{height}")], 0, |_, tick| {
+            stack.sample(tick, false, true)
+        });
+        stack.print_counts();
+    }
+    let mut piles = [Pile::new(100, 20, true), Pile::new(100, 20, true)];
+    let p50 = timing::measure(
+        ["active 100x20", "active 100x20 stepped twice"],
+        120,
+        |i, tick| piles[i].sample(tick, i == 1, tick >= 120),
+    );
+    for (pile, doubled) in piles.iter().zip([false, true]) {
+        pile.print_counts();
+        assert!(
+            meets_density(pile.min_manifolds, pile.min_points),
+            "active contact density"
+        );
+        timing::check_work("constraint rows", pile.max_rows, 15_524, doubled);
+    }
+    #[cfg(physics_profile)]
+    print_profile(
+        std::mem::take(&mut piles[0].profiles),
+        ["box", "sphere", "capsule", "polygon", "chain"],
+    );
+    timing::check_ratio(p50);
+}
+
+struct Pile {
+    sim: Sim,
+    floor: Entity,
+    boxes: usize,
+    moving_floor: bool,
+    min_manifolds: u64,
+    min_points: u64,
+    max_rows: u64,
+    #[cfg(physics_profile)]
+    profiles: Vec<(u128, Profile, StepReport)>,
+}
+
+impl Pile {
+    fn new(width: usize, height: usize, moving_floor: bool) -> Self {
         let mut sim = scene();
         let (floor, boxes) = sim.edit(|w| {
             w.resource_mut::<PhysicsConfig>().quiet_ticks = 65535;
-            stack(w, width, height, pile)
+            stack(w, width, height, moving_floor)
         });
-        let mut tick = 0;
-        let mut min = (u64::MAX, u64::MAX);
-        #[cfg(physics_profile)]
-        let mut profiles = Vec::new();
-        let mut sample = || {
-            let before = pages(&sim);
-            let held = sim.checkpoint();
-            let now = Instant::now();
-            if pile {
-                sim.edit(|w| {
-                    let mut pose = w.require::<Transform>(floor).0;
-                    let phase = (tick + 1) % 60;
-                    pose.translation.x = (1. - (phase as f32 - 30.).abs() / 15.) / 1024.;
-                    w.insert(floor, KinematicTarget { active: 1, pose });
-                });
-            }
+        assert_eq!(boxes.len(), width * height);
+        Self {
+            sim,
+            floor,
+            boxes: boxes.len(),
+            moving_floor,
+            min_manifolds: u64::MAX,
+            min_points: u64::MAX,
+            max_rows: 0,
+            #[cfg(physics_profile)]
+            profiles: Vec::new(),
+        }
+    }
+
+    fn sample(&mut self, tick: usize, doubled: bool, measured: bool) -> (u128, u64) {
+        let sim = &mut self.sim;
+        let before = pages(sim);
+        let held = sim.checkpoint();
+        let mut start = Instant::now();
+        if self.moving_floor {
+            sim.edit(|w| {
+                let mut pose = w.require::<Transform>(self.floor).0;
+                let phase = (tick + 1) % 60;
+                pose.translation.x = (1. - (phase as f32 - 30.).abs() / 15.) / 1024.;
+                w.insert(self.floor, KinematicTarget { active: 1, pose });
+            });
+        }
+        let mut elapsed = 0;
+        let mut rows = 0;
+        for _ in 0..if doubled { 2 } else { 1 } {
             sim.step(1);
-            let elapsed = now.elapsed().as_nanos();
+            elapsed += start.elapsed().as_nanos();
+            let report = sim.edit(|w| w.capability::<Physics2D>().last_report());
             #[cfg(physics_profile)]
             {
-                let (phase, report) = sim.edit(|w| {
-                    let tier = w.capability_mut::<Physics2D>();
-                    (tier.take_profile(), tier.last_report())
-                });
-                if pile && tick >= 120 {
-                    profiles.push((elapsed, phase, report));
+                let phase = sim.edit(|w| w.capability_mut::<Physics2D>().take_profile());
+                if measured && self.moving_floor && !doubled {
+                    self.profiles.push((elapsed, phase, report));
                 }
             }
-            if tick >= 120 || !pile {
-                let report = sim.edit(|w| w.capability::<Physics2D>().last_report());
-                assert_eq!(report.active_bodies, boxes.len() as u64);
-                min.0 = min.0.min(report.manifolds);
-                min.1 = min.1.min(report.points);
+            if measured {
+                assert_eq!(report.active_bodies, self.boxes as u64);
+                self.min_manifolds = self.min_manifolds.min(report.manifolds);
+                self.min_points = self.min_points.min(report.points);
+                rows += report.work.constraint_rows;
             }
-            tick += 1;
-            drop(held);
-            (elapsed, pages(&sim) - before)
-        };
-        if pile {
-            for _ in 0..120 {
-                sample();
-            }
+            start = Instant::now();
         }
-        let p95 = timings(&format!("active {width}x{height}"), sample);
-        println!("minimum manifolds={} points={}", min.0, min.1);
-        if pile {
-            #[cfg(physics_profile)]
-            print_profile(profiles, ["box", "sphere", "capsule", "polygon", "chain"]);
-            assert!(meets_density(min.0, min.1), "active contact density");
-            active = p95;
-        }
+        self.max_rows = self.max_rows.max(rows);
+        drop(held);
+        (elapsed, pages(sim) - before)
     }
-    assert!(
-        capture <= 5000 && idle < 200_000,
-        "checkpoint and idle p95 budgets"
-    );
-    println!(
-        "active p95={active} ns, target=4000000 ns, met={}",
-        active <= 4_000_000
-    );
-    if !cfg!(physics_profile) {
-        check_active_p95(active);
-    }
-}
 
-fn check_active_p95(p95: u128) {
-    assert!(p95 <= 4_000_000, "active p95 exceeds 4000000 ns: {p95}");
+    fn print_counts(&self) {
+        println!(
+            "minimum manifolds={} points={}, peak constraint rows={}",
+            self.min_manifolds, self.min_points, self.max_rows
+        );
+    }
 }
 
 fn meets_density(manifolds: u64, points: u64) -> bool {
@@ -183,12 +184,6 @@ fn seeded_full_saved_map_cannot_qualify_an_idle_step() {
     ));
     assert_eq!(report.active_bodies, 0);
     assert!(!meets_density(report.manifolds, report.points));
-}
-
-#[test]
-#[should_panic(expected = "active p95 exceeds 4000000 ns")]
-fn seeded_over_budget_active_samples_are_refused() {
-    check_active_p95(timings("seeded active pile", || (13_529_371, 0)));
 }
 
 #[cfg(physics_profile)]

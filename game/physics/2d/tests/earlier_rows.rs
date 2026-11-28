@@ -1,4 +1,5 @@
-//! Raw worlds an earlier tree admitted continue as that tree stepped them.
+//! Earlier raw worlds keep their tick observations, with the rolling platform
+//! replay pinned beside the observations from the saved build.
 mod tier {
     pub use exact_game_physics_2d as physics;
     pub type Velocity = physics::Velocity2D;
@@ -33,18 +34,39 @@ fn raw_worlds_continue_as_the_earlier_tree_stepped_them() {
     }
     let earlier: Vec<&str> = include_str!("earlier_rows.txt").lines().collect();
     assert_eq!(now.len(), earlier.len(), "case count");
-    let differ: Vec<_> = now
-        .iter()
-        .zip(&earlier)
-        .filter(|(a, b)| a != b)
-        .map(|(a, _)| a.chars().take(48).collect::<String>())
-        .collect();
-    for case in &differ {
-        println!("differs: {case}");
+    let rolling = include_str!("main-durable/rolling-platform.obs").trim_end();
+    let mut platforms = 0;
+    for (current, saved) in now.iter().zip(earlier) {
+        if saved.starts_with("raw kinematic target ") {
+            platforms += 1;
+            // The platform starts moving on the first tick. Its disc
+            // keeps the contact radius along the platform normal.
+            assert_eq!(saved.split_whitespace().nth(3), Some("93cc57ff23df3480"));
+            assert_eq!(current.split_whitespace().nth(3), Some("0f93d18ea9bbc0d8"));
+            assert_eq!(current, rolling);
+        } else {
+            assert_eq!(current, saved);
+        }
     }
-    assert!(
-        differ.is_empty(),
-        "{} cases differ from the earlier tree",
-        differ.len()
-    );
+    assert_eq!(platforms, 1);
+}
+
+mod common;
+
+#[test]
+fn saved_positions_remain_within_the_continuation_bound() {
+    let mut sim = shared::rolling_platform();
+    let rows: Vec<_> = include_str!("main-durable/platform.xy").lines().collect();
+    assert_eq!(rows.len(), 90);
+    let mut peak = 0f32;
+    for (i, row) in rows.into_iter().enumerate() {
+        sim.edit(tier::physics::step).unwrap();
+        let delta = common::position_difference(&sim, &[2], row);
+        if i + 1 == 1 {
+            assert!(delta > 0.);
+        }
+        peak = peak.max(delta);
+    }
+    println!("90-tick platform maximum displacement {peak}");
+    assert!(peak <= 0.0001, "displacement {peak} exceeds 0.0001");
 }

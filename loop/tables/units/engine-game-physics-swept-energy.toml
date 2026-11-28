@@ -1,0 +1,7 @@
+check = "cargo test --release --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test swept_energy -- --include-ignored --nocapture"
+
+gate = false
+
+paths = ["game/physics"]
+
+reason = "Thin plates slide and sleep, small balls roll, and cleared resting pairs publish no impact. Six hundred ticks bound energy, settled height, sleep and support-relative drift."

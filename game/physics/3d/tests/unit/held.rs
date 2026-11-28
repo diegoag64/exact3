@@ -32,7 +32,7 @@ fn contact(b: &[Body; 2], count: usize, mu: f32) -> Row {
         r.anchors[1][k] = unrotate(b[1].rot, arm - V::Y * 0.01);
     }
     r.prepare();
-    r.refresh(b);
+    r.refresh(b, PhysicsConfig::default().slop);
     r
 }
 /// The largest relative velocity left along `d` at the row's points after one pass,

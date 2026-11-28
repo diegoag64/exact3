@@ -93,3 +93,8 @@ fn the_earlier_builds_hull_save_continues_each_tick() {
     println!("exchanged dampings diverge at {found:?}");
     assert!(matches!(found, Some((_, "loaded"))), "{found:?}");
 }
+
+#[test]
+fn the_saved_scene_continues_with_each_pinned_tick() {
+    shared::check_scene(None);
+}

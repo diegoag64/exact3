@@ -74,7 +74,7 @@ fn group(m: &mut Mix, len: usize, case: usize) -> (Vec<Row>, Vec<Body>) {
             r.t[i] = [0.1 * m.next(), 0.1 * m.next()];
         }
         r.prepare();
-        r.refresh(&bodies);
+        r.refresh(&bodies, PhysicsConfig::default().slop);
         rows.push(r);
     }
     (rows, bodies)

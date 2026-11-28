@@ -442,7 +442,14 @@ fn seeded_retry_exceeds_clamp_bound() {
     assert_clamp_iterations(3, 1, 0);
 }
 
-fn turning_bar(hold: bool) -> (Stage, f32) {
+#[derive(Clone, Copy, PartialEq)]
+enum BarMotion {
+    Contact,
+    Held,
+    Free,
+}
+
+fn turning_bar(motion: BarMotion) -> (Stage, f32) {
     let mut s = Stage::new(|w| {
         let bar = track(
             w,
@@ -451,13 +458,14 @@ fn turning_bar(hold: bool) -> (Stage, f32) {
             MotionKind::DYNAMIC,
         );
         launch(w, &bar, Vec3::new(0., -0.25, 0.), 85.);
-        let ball = track(w, Vec3::Y * 0.07, rounded(0.05), MotionKind::STATIC);
+        let ball_y = if motion == BarMotion::Free { 2. } else { 0.07 };
+        let ball = track(w, Vec3::Y * ball_y, rounded(0.05), MotionKind::STATIC);
         w.capability_mut::<PhysicsTier>()
             .state
             .2
             .ccd
             .geometry
-            .hold_turning_seed = hold;
+            .hold_turning_seed = motion == BarMotion::Held;
         vec![bar, ball]
     });
     let start = end_pose(&s.sim, s.tracked[0].entity).rotation;
@@ -470,26 +478,50 @@ fn turning_bar(hold: bool) -> (Stage, f32) {
 #[test]
 #[ignore = "the rotating separation witness runs hourly"]
 fn separating_witness_is_not_clear_with_angular_travel() {
-    turning_bar(false);
+    turning_bar(BarMotion::Contact);
 }
 
 /// The bar moves away from its first touch before the ball blocks further rotation.
 #[test]
 #[ignore = "the rotating support-plane witness runs hourly"]
 fn a_touching_turning_bar_keeps_turning() {
-    assert_bar_turn(false);
+    assert_bar_turn(BarMotion::Contact);
 }
 
 #[test]
 #[ignore = "negative control for the hourly turning witness"]
 #[should_panic(expected = "the bar turned only 0 rad")]
 fn seeded_turning_hold_stops_the_bar() {
-    assert_bar_turn(true);
+    assert_bar_turn(BarMotion::Held);
 }
 
-fn assert_bar_turn(hold: bool) {
-    let (_, turned) = turning_bar(hold);
-    println!("the bar turned {turned} rad");
+fn assert_bar_turn(motion: BarMotion) {
+    let (s, turned) = turning_bar(motion);
+    let centre = end_pose(&s.sim, s.tracked[0].entity).translation;
+    println!("bar centre {centre:?}, angle {turned}");
     assert!(turned > 0.05, "the bar turned only {turned} rad");
-    assert!(turned < 0.1, "the bar turned too far, {turned} rad");
+    within_ball_clearance(centre, turned);
+}
+
+// In the plane of the turn, the ball must stay above the bar's upper
+// face. For the angles traversed here its projection lies on the bar.
+fn within_ball_clearance(centre: Vec3, turned: f32) {
+    let dx = -f64::from(centre.x);
+    let dy = 0.07 - f64::from(centre.y);
+    assert!(dx.hypot(dy) < 0.5);
+    let limit = ((0.02 + 0.05 - f64::from(SLOP)) / dx.hypot(dy))
+        .min(1.)
+        .acos()
+        - dx.atan2(dy);
+    assert!(
+        f64::from(turned) <= limit + 1e-4,
+        "bar rotation {turned} exceeds clearance {limit}"
+    );
+}
+
+#[test]
+#[ignore = "negative control for the hourly turning witness"]
+#[should_panic(expected = "exceeds clearance")]
+fn a_freely_turning_bar_fails_the_clearance_check() {
+    assert_bar_turn(BarMotion::Free);
 }

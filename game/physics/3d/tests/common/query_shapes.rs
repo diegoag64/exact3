@@ -1,3 +1,4 @@
+#[allow(clippy::duplicate_mod)]
 #[path = "../../../hulls/src/hulls.rs"]
 #[allow(dead_code)]
 mod added_hulls;
