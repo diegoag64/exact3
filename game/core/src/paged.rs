@@ -49,7 +49,7 @@ fn check(registration: &Registration) -> Result<(), crate::SimError> {
     Ok(())
 }
 
-/// A canonical map with logarithmic lookup; structural writes stage pages and poison on unwind.
+/// A canonical map with logarithmic lookup; structural writes poison on unwind.
 ///
 /// Its entries are rows in pages, found by a directory of their keys. Where
 /// the value is nothing (a zero-sized type: the map is a set), the directory
@@ -208,15 +208,14 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> PagedMap<K, V> {
                 false => std::mem::replace(&mut self.rows_mut().get_mut(at).unwrap().value, value),
             })
         } else {
-            let mut index = self.index.clone();
-            index.insert(key, self.rows.as_ref().map_or(0, |rows| rows.len()));
+            self.index
+                .insert(key, self.rows.as_ref().map_or(0, |rows| rows.len()));
             assert!(!self.fault_is(2), "seeded allocation failure");
             let _shared = self.fault_is(3).then(|| self.rows.clone());
             match Self::SET {
                 true => self.unit = Some(value),
                 false => self.rows_mut().push(Entry { key, value }),
             }
-            self.index = index;
             None
         }
     }
@@ -225,12 +224,11 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> PagedMap<K, V> {
         self.poisoned = true;
         let old = if let Some((stored, &at)) = self.index.get(key) {
             let value = *self.at(stored, at).1;
-            let mut index = self.index.clone();
-            index.remove(key);
+            self.index.remove(key);
             if !Self::SET {
                 let last = self.rows().len() - 1;
                 if at != last && !self.fault_is(1) {
-                    index.insert(self.rows().get(last).unwrap().key, at);
+                    self.index.insert(self.rows().get(last).unwrap().key, at);
                 }
                 let _shared = self.fault_is(3).then(|| self.rows.clone());
                 assert!(!self.fault_is(2), "seeded allocation failure");
@@ -240,7 +238,6 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> PagedMap<K, V> {
                     self.rows_mut().swap_remove(at);
                 }
             }
-            self.index = index;
             Some(value)
         } else {
             None

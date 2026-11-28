@@ -162,3 +162,87 @@ fn seeded_two_maps_of_different_types_sharing_one_identity_are_refused() {
         "{refused:?}"
     );
 }
+
+fn structural_edit_paths(skip_replacement: bool) {
+    use std::collections::BTreeMap;
+    let mut unshared = PagedMap::<u32, u32>::new();
+    let mut shared = PagedMap::<u32, u32>::new();
+    let mut expected = BTreeMap::new();
+    let phases: [Vec<(u32, Option<u32>)>; 6] = [
+        (0..1024).map(|k| (k, Some(k))).collect(),
+        (0..1024).step_by(7).map(|k| (k, Some(k ^ 0x55))).collect(),
+        (0..1000).map(|k| (k, None)).collect(),
+        (1024..1280).rev().map(|k| (k, Some(k))).collect(),
+        (0..1280).map(|k| (k, None)).collect(),
+        (0..128).rev().map(|k| (k, Some(k))).collect(),
+    ];
+    for (phase, edits) in phases.into_iter().enumerate() {
+        let retained = shared.clone();
+        let saved = data::encode(&retained);
+        let retained_digest = retained.digest(true);
+        for (key, value) in edits {
+            // Retain each current root so splits also take the copying path.
+            let _at_edit = shared.clone();
+            let old = match value {
+                Some(value) => expected.insert(key, value),
+                None => expected.remove(&key),
+            };
+            let apply = |map: &mut PagedMap<u32, u32>| match value {
+                Some(value) => map.insert(key, value),
+                None => map.remove(&key),
+            };
+            assert_eq!(apply(&mut unshared), old);
+            if !(skip_replacement && value.is_some() && old.is_some()) {
+                assert_eq!(apply(&mut shared), old);
+            }
+        }
+        let entries: Vec<_> = expected.iter().map(|(&k, &v)| (k, v)).collect();
+        let mut bytes = data::Writer::new();
+        bytes.len(entries.len());
+        let mut digest = 0u64;
+        for &(key, value) in &entries {
+            key.encode(&mut bytes);
+            value.encode(&mut bytes);
+            let mut row = data::Writer::new();
+            key.encode(&mut row);
+            value.encode(&mut row);
+            let mut hash = data::Hasher::new();
+            hash.bytes(row.as_bytes());
+            digest = digest.wrapping_add(hash.finish());
+        }
+        for map in [&unshared, &shared] {
+            assert_eq!(
+                map.iter().map(|(&k, &v)| (k, v)).collect::<Vec<_>>(),
+                entries,
+                "entry sequence"
+            );
+            assert_eq!(map.digest(true), digest, "cached digest");
+            assert_eq!(map.digest(false), digest, "recomputed digest");
+            assert_eq!(map.digest(true), digest, "filled digest cache");
+            assert_eq!(data::encode(map), bytes.as_bytes(), "encoded entries");
+        }
+        assert_eq!(data::encode(&retained), saved);
+        assert_eq!(retained.digest(true), retained_digest);
+        assert_eq!(retained.digest(false), retained_digest);
+        if phase == 0 {
+            assert!(
+                unshared.depth() >= 3,
+                "insertion splits the root and leaves"
+            );
+        } else if phase == 4 {
+            assert_eq!(unshared.depth(), 1, "removal prunes every branch");
+        }
+    }
+}
+
+#[test]
+fn unshared_and_retained_structural_edits_have_identical_contents() {
+    structural_edit_paths(false);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "entry sequence")]
+fn seeded_retained_path_omitting_replacements_is_refused() {
+    structural_edit_paths(true);
+}
