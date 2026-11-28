@@ -698,7 +698,7 @@ fn composite_index(name: &str) -> f64 {
 }
 
 #[test]
-fn seeded_twelve_operators_draw_and_unbounded_ones_refuse_a_clip() {
+fn seeded_every_operator_draws_under_a_clip_and_by_its_name() {
     let fill = |name: &str, clipped: bool| {
         let op = [composite_index(name)];
         let mut records: Vec<(Op, &[f64])> = vec![];
@@ -722,19 +722,14 @@ fn seeded_twelve_operators_draw_and_unbounded_ones_refuse_a_clip() {
         .iter()
         .filter(|&&name| fill(name, false).is_ok())
         .count();
-    assert_eq!(drawn, 12);
+    assert_eq!(drawn, exact_canvas::COMPOSITE.len());
+    assert_eq!(drawn, 26);
     assert_eq!(fill("xor", true), Ok(Some(CompositeOp::Xor)));
     assert_eq!(fill("source-in", false), Ok(Some(CompositeOp::SourceIn)));
-    assert_eq!(
-        fill("source-in", true),
-        Err(CanvasError::Unsupported(
-            "an unbounded operator under a clip"
-        ))
-    );
-    assert_eq!(
-        fill("multiply", false),
-        Err(CanvasError::Unsupported("multiply"))
-    );
+    assert_eq!(fill("source-in", true), Ok(Some(CompositeOp::SourceIn)));
+    assert_eq!(fill("multiply", true), Ok(Some(CompositeOp::Multiply)));
+    assert_eq!(fill("luminosity", false), Ok(Some(CompositeOp::Luminosity)));
+    assert_eq!(fill("color", false), Ok(Some(CompositeOp::Color)));
 }
 
 #[test]

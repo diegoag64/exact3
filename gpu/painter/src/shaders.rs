@@ -1,5 +1,7 @@
 use exact_gpu_device::*;
-pub const PAINTER_WGSL: &str = r#"
+macro_rules! painter_wgsl {
+    () => {
+        r#"
 @group(0) @binding(0) var<uniform> viewport: vec4f;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 struct V {
@@ -26,7 +28,13 @@ struct V {
     let pitch=textureDimensions(atlas).x;
     return v.color*textureLoad(atlas,vec2i(i32(offset%pitch),i32(offset/pitch)),0).r;
 }
-"#;
+"#
+    };
+}
+pub const PAINTER_WGSL: &str = painter_wgsl!();
+/// The painter's module with the entries that read the destination, which a
+/// host registers only for a painter made `with_destination`.
+pub const DESTINATION_WGSL: &str = concat!(painter_wgsl!(), include_str!("destination.wgsl"));
 pub(crate) const STRIDE: u32 = 36;
 pub fn vertex_layout() -> VertexLayout {
     VertexLayout {

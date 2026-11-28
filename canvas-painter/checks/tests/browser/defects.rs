@@ -27,8 +27,10 @@ pub enum Defect {
     OpaqueUpload,
     DroppedPatternDraw,
     PatternMatrixIgnored,
-    /// The named operator is drawn as source-over.
-    SourceOverFor(&'static str),
+    /// The first operator is drawn as the second: source-over for a
+    /// fixed-function one, its nearest neighbour for one that reads the
+    /// destination.
+    Instead(&'static str, &'static str),
     /// Each gradient loses the last stop added to it.
     LastStopDropped,
     /// An unbounded operator leaves what its shape does not cover.
@@ -63,7 +65,25 @@ impl Defect {
             "destination-in",
             "destination-atop",
         ] {
-            all.push(SourceOverFor(op));
+            all.push(Instead(op, "source-over"));
+        }
+        for pair in [
+            ("multiply", "darken"),
+            ("overlay", "hard-light"),
+            ("darken", "multiply"),
+            ("lighten", "screen"),
+            ("color-dodge", "lighten"),
+            ("color-burn", "darken"),
+            ("hard-light", "overlay"),
+            ("soft-light", "overlay"),
+            ("difference", "exclusion"),
+            ("exclusion", "difference"),
+            ("hue", "color"),
+            ("saturation", "hue"),
+            ("color", "hue"),
+            ("luminosity", "color"),
+        ] {
+            all.push(Instead(pair.0, pair.1));
         }
         all
     }
@@ -198,9 +218,9 @@ impl Defect {
                             }
                         }
                         (PatternMatrixIgnored, Op::PatternTransform) => false,
-                        (SourceOverFor(name), Op::Composite) => {
+                        (Instead(name, other), Op::Composite) => {
                             if operands[0] == composite(name) {
-                                operands[0] = composite("source-over");
+                                operands[0] = composite(other);
                             }
                             true
                         }

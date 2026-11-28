@@ -132,7 +132,8 @@ variants!(FrontFace { Ccw=0, Cw=1 });
 variants!(IndexFormat { Uint16=0, Uint32=1 });
 variants!(Compare { Never=0, Less=1, Equal=2, LessEqual=3, Greater=4, NotEqual=5, GreaterEqual=6, Always=7 });
 variants!(StencilOp { Keep=0, Zero=1, Replace=2, Invert=3, IncrementClamp=4, DecrementClamp=5, IncrementWrap=6, DecrementWrap=7 });
-variants!(BlendFactor { Zero=0, One=1, Src=2, OneMinusSrc=3, SrcAlpha=4, OneMinusSrcAlpha=5, Dst=6, OneMinusDst=7, DstAlpha=8, OneMinusDstAlpha=9 });
+// `Constant` and `OneMinusConstant` read the blend constant the pass has set (`SetBlendConstant`); a draw that reads one before it is set is refused.
+variants!(BlendFactor { Zero=0, One=1, Src=2, OneMinusSrc=3, SrcAlpha=4, OneMinusSrcAlpha=5, Dst=6, OneMinusDst=7, DstAlpha=8, OneMinusDstAlpha=9, Constant=10, OneMinusConstant=11 });
 variants!(BlendOp { Add=0, Subtract=1, ReverseSubtract=2, Min=3, Max=4 });
 variants!(AddressMode { ClampToEdge=0, Repeat=1, MirrorRepeat=2 });
 variants!(Filter { Nearest=0, Linear=1 });
@@ -184,6 +185,26 @@ record!(BlendState {
     alpha: BlendComponent
 });
 record!(ColorTarget { format:Format, blend:Option<BlendState>, write_mask:u32 });
+impl BlendState {
+    /// Whether a factor reads the pass's blend constant.
+    pub fn reads_constant(&self) -> bool {
+        [
+            self.color.src,
+            self.color.dst,
+            self.alpha.src,
+            self.alpha.dst,
+        ]
+        .iter()
+        .any(|f| matches!(f, BlendFactor::Constant | BlendFactor::OneMinusConstant))
+    }
+}
+// The colour a blend factor `Constant` reads: each channel finite and in 0 to 1.
+record!(BlendConstant {
+    red: Scalar,
+    green: Scalar,
+    blue: Scalar,
+    alpha: Scalar
+});
 record!(StencilFace {
     compare: Compare,
     fail: StencilOp,
@@ -303,7 +324,9 @@ variants!(Command {
     CreateMipTexture(handle:Handle<Texture>, desc:TextureDesc, levels:u32)=26,
     WriteTextureMip(texture:Handle<Texture>, region:Rect, bytes:ByteRange, bytes_per_row:u32, layer:u32, mip:u32)=27,
     #[native_only = "wasm32"]
-    CreateBakedShaderModule(handle:Handle<ShaderModule>, key:ShaderKey, requires:Capabilities)=28
+    CreateBakedShaderModule(handle:Handle<ShaderModule>, key:ShaderKey, requires:Capabilities)=28,
+    SetBlendConstant(constant:BlendConstant)=29,
+    CopyTexture {source:Handle<Texture>, region:Rect, target:Handle<Texture>, x:u32, y:u32}=30
 });
 record!(Frame { commands:Vec<Command>, bytes:Vec<u8> });
 macro_rules! copies { ($($t:ty),*) => { $(impl Copy for $t {})* }; }

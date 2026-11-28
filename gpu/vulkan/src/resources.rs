@@ -316,6 +316,8 @@ pub(super) struct Pipeline {
     pub raw: ffi::Owned<vk::Pipeline>,
     pub layout: Rc<PipelineLayout>,
     pub minimums: BTreeMap<(u32, u32), u64>,
+    /// Whether a target's blend reads the pass's blend constant.
+    pub constant: bool,
 }
 
 impl Pipeline {
@@ -419,8 +421,18 @@ impl Pipeline {
             })
             .collect();
         let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blends);
+        // Only a pipeline that reads the blend constant takes it as dynamic state.
+        let constant = desc
+            .targets
+            .iter()
+            .any(|t| t.blend.as_ref().is_some_and(BlendState::reads_constant));
+        let states = [
+            vk::DynamicState::VIEWPORT,
+            vk::DynamicState::SCISSOR,
+            vk::DynamicState::BLEND_CONSTANTS,
+        ];
         let dynamic = vk::PipelineDynamicStateCreateInfo::default()
-            .dynamic_states(&[vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR]);
+            .dynamic_states(&states[..2 + usize::from(constant)]);
         let formats: Vec<_> = desc.targets.iter().map(|t| cv::format(t.format)).collect();
         let mut rendering = vk::PipelineRenderingCreateInfo::default()
             .color_attachment_formats(&formats)
@@ -455,6 +467,7 @@ impl Pipeline {
             raw: cx.pipeline(info)?,
             layout,
             minimums,
+            constant,
         })
     }
 

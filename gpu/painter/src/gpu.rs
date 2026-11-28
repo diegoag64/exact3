@@ -1,6 +1,10 @@
 use crate::{
     blur::{BLUR_SAMPLES, blur_samples},
-    resources::{ADD_COLOUR, BLENDS, DIMINISH, MIB, Resources, append},
+    destination::SCRATCH,
+    resources::{
+        ADD_COLOUR, BLENDS, DIMINISH, MIB, PIPELINES, Resources, SCRATCH_GROUP, SCRATCH_TEXTURE,
+        append,
+    },
     shaders::STRIDE,
     *,
 };
@@ -25,11 +29,9 @@ pub enum Ink {
     Shaded(std::sync::Arc<dyn Shade>),
     /// A premultiplied 8-bit colour and its alpha byte, drawn `source-over`
     /// as an 8-bit store blends it, `s + ⌊d × (256 − a) / 256⌋` in each
-    /// colour channel: one draw scales the destination's colour by
-    /// `1 − a / 256` and lowers it by just under half a step, so it rounds
-    /// to the floor; a second adds the colour and blends alpha as
-    /// `a + d × (1 − a)`, rounded. Any other operator draws it as
-    /// [`Ink::Solid`].
+    /// channel: one draw scales the destination by `1 − a / 256` and lowers
+    /// it by just under half a step, so it rounds to the floor; a second
+    /// adds the colour. Any other operator draws it as [`Ink::Solid`].
     Floored([u8; 4]),
 }
 impl Ink {
@@ -57,17 +59,73 @@ impl Ink {
         }
     }
 }
-struct Batch {
-    spans: std::vec::IntoIter<RowSpan>,
-    leading: u32,
-    ink: Ink,
-    pipeline: u32,
-    scissor: d::Rect,
+pub(crate) struct Batch {
+    pub spans: std::vec::IntoIter<RowSpan>,
+    pub leading: u32,
+    pub ink: Ink,
+    pub pipeline: u32,
+    pub scissor: d::Rect,
+    /// The blend constant the pipeline reads, if it reads one.
+    pub constant: Option<[f32; 4]>,
+    /// The canvas regions copied into the scratch before the batch draws.
+    pub copies: Vec<d::Rect>,
+    /// The instance and atlas bytes this batch and the rest of its group
+    /// need in one submission, which it starts only where they fit.
+    pub group: Option<(u32, u32)>,
+}
+/// Whether `instances` instance bytes and `atlas` coverage bytes fit one
+/// submission's staging and atlas half after what it holds.
+pub(crate) fn fits(instances: u32, atlas: u32) -> bool {
+    instances + STRIDE <= MIB / 2 && atlas <= atlas_capacity(instances + STRIDE)
+}
+/// The coverage bytes a submission's staging holds beside `used` instance bytes.
+fn atlas_capacity(used: u32) -> u32 {
+    let dim = ATLAS_DIM;
+    ((MIB - (used + 16).next_multiple_of(16384)) / dim.max(256) * dim.max(256)).min(dim * dim / 2)
+}
+/// `spans` split into the runs of full coverage, which carry no bytes, and
+/// the runs of fractional coverage.
+fn by_coverage(spans: Vec<RowSpan>) -> (Vec<RowSpan>, Vec<RowSpan>) {
+    let (mut full, mut part) = (vec![], vec![]);
+    for s in spans {
+        if s.bytes.is_empty() {
+            full.push(s);
+            continue;
+        }
+        let mut i = 0;
+        while i < s.bytes.len() {
+            let whole = s.bytes[i] == 255;
+            let j = (i..s.bytes.len())
+                .find(|&j| (s.bytes[j] == 255) != whole)
+                .unwrap_or(s.bytes.len());
+            let piece = RowSpan {
+                x: s.x + i as u32,
+                y: s.y,
+                width: (j - i) as u32,
+                bytes: match whole {
+                    true => vec![],
+                    false => s.bytes[i..j].to_vec(),
+                },
+            };
+            match whole {
+                true => full.push(piece),
+                false => part.push(piece),
+            }
+            i = j;
+        }
+    }
+    (full, part)
 }
 /// Prepared CPU spans for one canvas update. Keep its surface private until completion.
 pub struct Replay {
     batches: VecDeque<Batch>,
+    canvas: Handle<Texture>,
     view: Handle<TextureView>,
+    /// Whether a batch reads the destination through the scratch.
+    reads: bool,
+    /// What the list's destination reads cost, which its tests read.
+    #[cfg(test)]
+    pub(crate) copies: crate::destination::Budget,
     size: d::Size,
     last: Option<SubmissionId>,
     /// Why the list cannot be drawn, found before any of it was rasterised
@@ -86,6 +144,7 @@ impl Replay {
         let mut batches = VecDeque::new();
         let mut clips = ClipStack::new(width, height);
         let (mut blur_left, mut refused) = (BLUR_SAMPLES, None);
+        let mut plan = crate::destination::Copies::default();
         for cmd in &list.0 {
             let (shape, ink, op) = match cmd {
                 PainterCommand::Save => {
@@ -173,36 +232,54 @@ impl Replay {
                     )
                 }
             };
-            let mut push = |m: SparseStripMask, ink, pipeline| {
+            let scissor = match &clips.current {
+                ClipState::ScissorRect(r) => r.clone(),
+                _ => d::Rect {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                },
+            };
+            let fractional = matches!(clips.current, ClipState::Mask(_));
+            if (op.reads_destination() && !ink.transparent())
+                || (op.unbounded() && op != CompositeOp::Copy && fractional)
+            {
+                let shape = clips.apply(shape).spans;
+                let extent = op.unbounded().then(|| clips.extent().spans);
+                let planned = crate::destination::batches(
+                    op,
+                    shape,
+                    extent,
+                    ink,
+                    scissor,
+                    &mut plan,
+                    &mut batches,
+                );
+                if let Err(refusal) = planned {
+                    refused = Some(refusal);
+                    break;
+                }
+                continue;
+            }
+            // A draw that does not read the destination may change what a
+            // later one reads, so it closes the open group of copies.
+            plan.close();
+            let mut push_with = |m: SparseStripMask, ink, pipeline, constant| {
                 if !m.spans.is_empty() {
                     batches.push_back(Batch {
-                        scissor: match &clips.current {
-                            ClipState::ScissorRect(r) => r.clone(),
-                            _ => d::Rect {
-                                x: 0,
-                                y: 0,
-                                width,
-                                height,
-                            },
-                        },
+                        scissor: scissor.clone(),
                         spans: m.spans.into_iter(),
                         leading: 0,
                         ink,
                         pipeline,
+                        constant,
+                        copies: vec![],
+                        group: None,
                     })
                 }
             };
-            if op.unbounded()
-                && op != CompositeOp::Copy
-                && matches!(clips.current, ClipState::Mask(_))
-            {
-                // Inside the shape a fractional clip keeps the destination's
-                // share, which these blends cannot add back.
-                refused = Some(format!(
-                    "{op:?} under a clip that is not an integer rectangle"
-                ));
-                break;
-            }
+            let mut push = |m, ink, pipeline| push_with(m, ink, pipeline, None);
             let erase = CompositeOp::DestinationOut as u32;
             if op == CompositeOp::Copy {
                 push(clips.extent(), Ink::Solid([1.; 4]), erase);
@@ -220,17 +297,46 @@ impl Replay {
                         // Just under half a step, so the store rounds to the floor.
                         let e = (0.5 - 1. / 512.) / 255.;
                         let added = Ink::Solid(c.map(|v| f32::from(v) / 255.));
-                        push(shape.clone(), Ink::Solid([e, e, e, k]), DIMINISH);
-                        push(shape, added, ADD_COLOUR);
+                        let lower = Some([0., 0., 0., e / k]);
+                        // Where coverage is fractional the browser scales
+                        // the source by it before the floored blend, which
+                        // keeps an opaque destination opaque; one draw of
+                        // the colour over the destination does too, within
+                        // a step.
+                        let (full, part) = by_coverage(shape.spans);
+                        let mask = |spans| SparseStripMask {
+                            spans,
+                            stats: Default::default(),
+                        };
+                        push_with(
+                            mask(part),
+                            added.clone(),
+                            CompositeOp::SourceOver as u32,
+                            None,
+                        );
+                        push_with(
+                            mask(full.clone()),
+                            Ink::Solid([e, e, e, k]),
+                            DIMINISH,
+                            lower,
+                        );
+                        push_with(mask(full), added, ADD_COLOUR, None);
                     }
                 }
+                _ if op.reads_destination() => {}
                 _ if op.unbounded() || !ink.transparent() => push(shape, ink, op as u32),
                 _ => {}
             }
         }
+        // A list reads the destination only if a batch it emits does.
+        let reads = batches.iter().any(|b| b.pipeline >= BLENDS.len() as u32);
         Self {
             batches,
+            canvas,
             view,
+            reads,
+            #[cfg(test)]
+            copies: plan.spent,
             size: d::Size { width, height },
             last: None,
             refused,
@@ -244,7 +350,7 @@ pub enum Progress {
     Complete,
 }
 /// Share one painter across the session's canvases. Reserve its handle indices starting
-/// at `first_handle` (fourteen fresh indices per trim cycle) and its submission ID range.
+/// at `first_handle` (32 fresh indices per trim cycle) and its submission ID range.
 pub struct Painter {
     key: ShaderKey,
     base: u32,
@@ -252,6 +358,13 @@ pub struct Painter {
     resources: Option<Resources>,
     /// The pipelines `resources` has made, a bit for each.
     pipelines: u32,
+    /// The module with the destination-reading entries, if the host has it.
+    destination: Option<ShaderKey>,
+    /// Whether `resources` holds the destination scratch.
+    scratch: bool,
+    /// The pipelines and scratch a submission in flight makes, undone if
+    /// it is refused.
+    making: Vec<(SubmissionId, u32, bool)>,
     slots: [Option<SubmissionId>; 2],
     peak: u64,
     other: Vec<Reply>,
@@ -269,6 +382,9 @@ impl Painter {
             next: first_submission.0,
             resources: None,
             pipelines: 0,
+            destination: None,
+            scratch: false,
+            making: vec![],
             slots: [None; 2],
             peak: 0,
             other: vec![],
@@ -279,11 +395,19 @@ impl Painter {
             fault: None,
         }
     }
+    /// Draw the operators that read the destination with `key`, the baked
+    /// `DESTINATION_WGSL` the host registered; without it a list that reads
+    /// the destination is refused by name before anything is submitted.
+    pub fn with_destination(mut self, key: ShaderKey) -> Self {
+        self.destination = Some(key);
+        self
+    }
     pub fn charged_bytes(&self) -> u64 {
         if self.resources.is_none() {
             return 0;
         }
-        // Reserve a MiB for uniform and completion storage, alignment and backing-page rounding.
+        // Reserve a MiB for uniform and completion storage, the 256 KiB destination scratch,
+        // alignment and backing-page rounding.
         u64::from(ATLAS_DIM).pow(2)
             + u64::from(MIB) * (2 + self.slots.iter().flatten().count() as u64)
     }
@@ -303,10 +427,24 @@ impl Painter {
             if matches!(reply.body, ReplyBody::DeviceLost { .. }) {
                 self.resources = None;
                 self.slots = [None; 2];
+                self.making.clear();
                 self.creating = None;
                 self.retiring = None;
                 self.fatal = true;
                 self.fault = Some("device lost; rebuild the painter".into())
+            }
+            if let Some(k) = self.making.iter().position(|m| m.0 == reply.submission) {
+                match reply.body {
+                    ReplyBody::Refused(_) => {
+                        let (_, pipelines, scratch) = self.making.remove(k);
+                        self.pipelines &= !pipelines;
+                        self.scratch &= !scratch;
+                    }
+                    ReplyBody::Committed => {
+                        self.making.remove(k);
+                    }
+                    _ => {}
+                }
             }
             let slot = self
                 .slots
@@ -348,7 +486,7 @@ impl Painter {
                     self.retiring = None;
                     self.trimming = false;
                     self.resources = None;
-                    self.base = self.base.saturating_add(BLENDS.len() as u32)
+                    self.base = self.base.saturating_add(PIPELINES)
                 }
                 _ => {}
             }
@@ -363,6 +501,13 @@ impl Painter {
         self.poll(device)?;
         if let Some(refusal) = &replay.refused {
             return Err(refusal.clone());
+        }
+        if replay.reads && self.destination.is_none() {
+            return Err(
+                "a list reads the destination and the painter has no destination \
+                 shader; fix: register DESTINATION_WGSL and make the painter with_destination"
+                    .into(),
+            );
         }
         if self.trimming || self.creating.is_some() {
             return Ok(Progress::Pending);
@@ -390,7 +535,7 @@ impl Painter {
         let r = if let Some(r) = self.resources {
             r
         } else {
-            if self.base > u32::MAX - BLENDS.len() as u32 {
+            if self.base > u32::MAX - PIPELINES {
                 return Err("painter handle range exhausted".into());
             }
             let r = Resources {
@@ -407,6 +552,15 @@ impl Painter {
         assert!(self.peak <= PAINTER_MEMORY_CAP_BYTES);
         if self.creating == Some(id) {
             self.pipelines = 0;
+            self.scratch = false;
+        }
+        let (pipelines, scratch) = (self.pipelines, self.scratch);
+        if let Some(key) = self.destination
+            && replay.reads
+            && !self.scratch
+        {
+            r.create_scratch(&mut frame, key);
+            self.scratch = true;
         }
         encode(
             &mut frame,
@@ -415,7 +569,12 @@ impl Painter {
             slot as u32,
             replay,
             &mut self.pipelines,
+            self.scratch,
         );
+        if self.pipelines != pipelines || self.scratch != scratch {
+            self.making
+                .push((id, self.pipelines & !pipelines, self.scratch && !scratch));
+        }
         // A one-texel readback carries GPU completion. Committed only acknowledges submission.
         frame.commands.push(Command::ReadTexture {
             texture: r.h(1),
@@ -457,7 +616,7 @@ impl Painter {
         }
         let id = self.id();
         self.retiring = Some(id);
-        d.submit(id, &r.destroy(self.pipelines));
+        d.submit(id, &r.destroy(self.pipelines, self.scratch));
         Ok(Progress::Submitted)
     }
     pub fn trim(&mut self, d: &mut impl Device) -> Result<(), String> {
@@ -467,6 +626,12 @@ impl Painter {
         Ok(())
     }
 }
+/// A submission's work in order: a copy into the scratch, or a draw of `n`
+/// instances with its pipeline, scissor and blend constant.
+enum Step {
+    Copy(d::Rect),
+    Draw(u32, d::Rect, Option<[f32; 4]>, u32),
+}
 fn encode(
     f: &mut Frame,
     r: Resources,
@@ -474,10 +639,11 @@ fn encode(
     slot: u32,
     replay: &mut Replay,
     pipelines: &mut u32,
+    scratch: bool,
 ) {
     let mut atlas = Vec::new();
     let mut instances = Vec::new();
-    let mut draws = Vec::<(u32, d::Rect, u32)>::new();
+    let mut steps = Vec::<Step>::new();
     let atlas_base = slot * dim * dim / 2;
     let instance_base = slot * MIB / 2;
     // Pack masked bytes consecutively across atlas rows. Reserve the padded final row.
@@ -490,12 +656,23 @@ fn encode(
         if used > MIB / 2 {
             break;
         }
-        let capacity = (MIB - (used + 16).next_multiple_of(16384)) / dim.max(256) * dim.max(256);
-        let free = capacity
-            .min(dim * dim / 2)
-            .saturating_sub(atlas.len() as u32);
+        let capacity = atlas_capacity(used);
+        let free = capacity.saturating_sub(atlas.len() as u32);
         if atlas.len() as u32 > capacity || (!s.bytes.is_empty() && free == 0) {
             break;
+        }
+        // A group starts where all of it fits, so its copies are made once
+        // and every batch of it draws in this submission.
+        if let Some((i, a)) = batch.group {
+            if !steps.is_empty() && !fits(instances.len() as u32 + i, atlas.len() as u32 + a) {
+                break;
+            }
+            batch.group = None;
+            steps.extend(
+                std::mem::take(&mut batch.copies)
+                    .into_iter()
+                    .map(Step::Copy),
+            );
         }
         let left = s.width - batch.leading;
         // A shaded draw samples its colour once a pixel, one instance each.
@@ -527,13 +704,19 @@ fn encode(
                 .into_iter()
                 .flat_map(f32::to_le_bytes),
         );
-        if let Some((pipe, scissor, n)) = draws.last_mut()
+        if let Some(Step::Draw(pipe, scissor, constant, n)) = steps.last_mut()
             && *pipe == batch.pipeline
             && *scissor == batch.scissor
+            && *constant == batch.constant
         {
             *n += 1
         } else {
-            draws.push((batch.pipeline, batch.scissor.clone(), 1))
+            steps.push(Step::Draw(
+                batch.pipeline,
+                batch.scissor.clone(),
+                batch.constant,
+                1,
+            ))
         }
         if width == left {
             batch.spans.next();
@@ -582,28 +765,72 @@ fn encode(
         offset: u64::from(slot) * 256,
         bytes,
     });
-    for &(blend, ..) in &draws {
-        let p = crate::resources::pipeline(blend);
-        if *pipelines & 1 << p == 0 {
-            r.create_pipeline(f, p);
-            *pipelines |= 1 << p;
+    for step in &steps {
+        if let Step::Draw(blend, ..) = step {
+            let p = crate::resources::pipeline(*blend);
+            if *pipelines & 1 << p == 0 {
+                r.create_pipeline(f, p);
+                *pipelines |= 1 << p;
+            }
         }
     }
-    f.commands.push(Command::BeginRenderPass(d::PassDesc {
-        colors: vec![d::ColorAttachment {
-            view: replay.view,
-            resolve: None,
-            load: d::ColorLoad::Load,
-            store: d::Store::Store,
-        }],
-        depth: None,
-        reads: vec![r.h(0)],
-        pass: 0,
-    }));
-    f.commands.push(Command::SetBindGroup(0, r.h(slot)));
+    let begin = |f: &mut Frame| {
+        f.commands.push(Command::BeginRenderPass(d::PassDesc {
+            colors: vec![d::ColorAttachment {
+                view: replay.view,
+                resolve: None,
+                load: d::ColorLoad::Load,
+                store: d::Store::Store,
+            }],
+            depth: None,
+            reads: match scratch {
+                true => vec![r.h(0), r.h(SCRATCH_TEXTURE)],
+                false => vec![r.h(0)],
+            },
+            pass: 0,
+        }));
+        f.commands.push(Command::SetBindGroup(0, r.h(slot)));
+    };
     let mut offset = instance_base;
-    for (pipe, scissor, n) in draws {
+    let (mut open, mut bound, mut constant) = (false, false, None);
+    for step in steps {
+        let (pipe, scissor, k, n) = match step {
+            Step::Copy(region) => {
+                if std::mem::take(&mut open) {
+                    f.commands.push(Command::EndRenderPass);
+                }
+                f.commands.push(Command::CopyTexture {
+                    source: replay.canvas,
+                    x: region.x % SCRATCH,
+                    y: region.y % SCRATCH,
+                    region,
+                    target: r.h(SCRATCH_TEXTURE),
+                });
+                continue;
+            }
+            Step::Draw(pipe, scissor, k, n) => (pipe, scissor, k, n),
+        };
+        if !open {
+            begin(f);
+            (open, bound, constant) = (true, false, None);
+        }
+        if pipe >= BLENDS.len() as u32 && !bound {
+            f.commands
+                .push(Command::SetBindGroup(1, r.h(SCRATCH_GROUP)));
+            bound = true;
+        }
         let size = n * STRIDE;
+        if let Some([red, green, blue, alpha]) = k
+            && constant != k
+        {
+            constant = k;
+            f.commands.push(Command::SetBlendConstant(d::BlendConstant {
+                red: d::Scalar::new(red),
+                green: d::Scalar::new(green),
+                blue: d::Scalar::new(blue),
+                alpha: d::Scalar::new(alpha),
+            }));
+        }
         f.commands.extend([
             Command::SetPipeline(r.h(crate::resources::pipeline(pipe))),
             Command::SetScissor(scissor),
@@ -612,7 +839,9 @@ fn encode(
         ]);
         offset += size;
     }
-    f.commands.push(Command::EndRenderPass)
+    if open {
+        f.commands.push(Command::EndRenderPass)
+    }
 }
 
 #[cfg(test)]

@@ -198,6 +198,33 @@ impl WgpuDevice {
                 let (texture, desc) = &self.resources.textures[&h.index];
                 self.copy_out(texture, desc, *id, index);
             }
+            CopyTexture {
+                source,
+                region: r,
+                target,
+                x,
+                y,
+            } => {
+                let copy = |h: &Handle<Texture>, x, y| wgpu::TexelCopyTextureInfo {
+                    texture: &self.resources.textures[&h.index].0,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                };
+                let mut encoder = self
+                    .raw
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                encoder.copy_texture_to_texture(
+                    copy(source, r.x, r.y),
+                    copy(target, *x, *y),
+                    wgpu::Extent3d {
+                        width: r.width,
+                        height: r.height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                self.queue.submit([encoder.finish()]);
+            }
             Present { target } => match target {
                 PresentTarget::Surface { surface, texture } => {
                     self.present_surface(*surface, *texture);
@@ -212,6 +239,7 @@ impl WgpuDevice {
             | SetIndexBuffer(..)
             | SetViewport(_)
             | SetScissor(_)
+            | SetBlendConstant(_)
             | Draw(..)
             | DrawIndexed(..)
             | DrawIndirect(..)
@@ -387,6 +415,12 @@ impl WgpuDevice {
                         v.max_depth.value(),
                     ),
                     Command::SetScissor(r) => pass.set_scissor_rect(r.x, r.y, r.width, r.height),
+                    Command::SetBlendConstant(k) => pass.set_blend_constant(wgpu::Color {
+                        r: k.red.value().into(),
+                        g: k.green.value().into(),
+                        b: k.blue.value().into(),
+                        a: k.alpha.value().into(),
+                    }),
                     Command::Draw(v, i) => pass.draw(v.start..v.end, i.start..i.end),
                     Command::DrawIndexed(v, base, i) => {
                         pass.draw_indexed(v.start..v.end, *base, i.start..i.end)

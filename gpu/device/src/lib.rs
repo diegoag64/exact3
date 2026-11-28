@@ -109,6 +109,11 @@ impl Device for Recorder {
 }
 #[cfg(test)]
 mod coverage;
+// The shared fixtures name this crate as their users do.
+#[cfg(test)]
+extern crate self as exact_gpu_device;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod refusal_tests;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod javascript;

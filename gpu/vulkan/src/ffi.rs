@@ -984,6 +984,12 @@ impl Encoder {
         unsafe { self.cx.raw.cmd_set_viewport(self.cmd, 0, &[v]) };
     }
 
+    pub fn blend_constants(&self, v: [f32; 4]) {
+        // SAFETY: The bound pipeline declares blend constants dynamic and each channel was
+        // checked finite.
+        unsafe { self.cx.raw.cmd_set_blend_constants(self.cmd, &v) };
+    }
+
     pub fn scissor(&self, v: vk::Rect2D) {
         // SAFETY: The rectangle was checked against the active render area before encoding.
         unsafe { self.cx.raw.cmd_set_scissor(self.cmd, 0, &[v]) };

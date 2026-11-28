@@ -504,3 +504,216 @@ fn portable_draw_visits_the_same_entries_with_large_retained_tables() {
         eprintln!("DRAW retained={n} seeded_total={copied} bound={total}");
     }
 }
+
+#[test]
+fn malformed_blend_constants_are_refused_by_name() {
+    let constant = |v: f32| {
+        Command::SetBlendConstant(BlendConstant {
+            red: Scalar::new(0.5),
+            green: Scalar::new(v),
+            blue: Scalar::new(0.),
+            alpha: Scalar::new(1.),
+        })
+    };
+    let frame = |rest: Vec<Command>| Frame {
+        commands: [
+            vec![
+                Command::CreateTexture(
+                    Handle::new(0, 1),
+                    color_texture(TextureUsage::RENDER_ATTACHMENT),
+                ),
+                Command::CreateTextureView(Handle::new(0, 1), Handle::new(0, 1)),
+            ],
+            rest,
+        ]
+        .concat(),
+        bytes: vec![],
+    };
+    let table = ResourceTable::new(1, Capabilities::default());
+    let pass = |c| {
+        vec![
+            Command::BeginRenderPass(color_pass()),
+            c,
+            Command::EndRenderPass,
+        ]
+    };
+    validate(&frame(pass(constant(0.25))), &table).unwrap();
+    validate(&frame(pass(constant(1.))), &table).unwrap();
+    for bad in [f32::NAN, f32::INFINITY, -0.25, 1.5] {
+        refusal(
+            &frame(pass(constant(bad))),
+            &table,
+            3,
+            "invalid blend constant",
+        );
+    }
+    refusal(&frame(vec![constant(0.25)]), &table, 2, "pass ordering");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_draw_reading_an_unset_blend_constant_is_refused() {
+    use Command::*;
+    let mut desc = pipeline_desc();
+    let reads = BlendComponent {
+        src: BlendFactor::Constant,
+        dst: BlendFactor::OneMinusConstant,
+        operation: BlendOp::Add,
+    };
+    desc.targets[0].blend = Some(BlendState {
+        color: reads.clone(),
+        alpha: reads,
+    });
+    let set = SetBlendConstant(BlendConstant {
+        red: Scalar::new(0.5),
+        green: Scalar::new(0.5),
+        blue: Scalar::new(0.5),
+        alpha: Scalar::new(0.5),
+    });
+    let frame = |passes: Vec<Vec<Command>>| Frame {
+        commands: [
+            vec![
+                CreateShaderModule(desc.shader, desc.vertex_entry, Capabilities(0)),
+                CreatePipelineLayout(desc.layout, vec![]),
+                CreateRenderPipeline(Handle::new(0, 1), desc.clone()),
+                CreateTexture(
+                    Handle::new(0, 1),
+                    color_texture(TextureUsage::RENDER_ATTACHMENT),
+                ),
+                CreateTextureView(Handle::new(0, 1), Handle::new(0, 1)),
+            ],
+            passes
+                .into_iter()
+                .flat_map(|body| {
+                    [
+                        vec![BeginRenderPass(color_pass())],
+                        body,
+                        vec![EndRenderPass],
+                    ]
+                    .concat()
+                })
+                .collect(),
+        ]
+        .concat(),
+        bytes: b"vsfs".to_vec(),
+    };
+    let draw = || {
+        vec![
+            SetPipeline(Handle::new(0, 1)),
+            Draw(Span { start: 0, end: 3 }, Span { start: 0, end: 1 }),
+        ]
+    };
+    let table = ResourceTable::new(1, Capabilities::default());
+    validate(&frame(vec![[vec![set.clone()], draw()].concat()]), &table).unwrap();
+    refusal(&frame(vec![draw()]), &table, 7, "blend constant unset");
+    // A constant set in one pass is not the next pass's.
+    let both = vec![[vec![set], draw()].concat(), draw()];
+    refusal(&frame(both), &table, 12, "blend constant unset");
+}
+
+#[test]
+fn malformed_texture_copies_are_refused_by_name() {
+    use Command::*;
+    let texture = |usage| TextureDesc {
+        usage,
+        ..color_texture(TextureUsage(0))
+    };
+    let both = TextureUsage::COPY_SRC | TextureUsage::COPY_DST;
+    let region = |x, width| Rect {
+        x,
+        y: 0,
+        width,
+        height: 2,
+    };
+    let copy = |source, region, target, x| CopyTexture {
+        source: Handle::new(source, 1),
+        region,
+        target: Handle::new(target, 1),
+        x,
+        y: 1,
+    };
+    let frame = |second: TextureDesc, c: Command| Frame {
+        commands: vec![
+            CreateTexture(Handle::new(0, 1), texture(both)),
+            CreateTexture(Handle::new(1, 1), second),
+            c,
+        ],
+        bytes: vec![],
+    };
+    let table = ResourceTable::new(1, Capabilities::default());
+    validate(&frame(texture(both), copy(0, region(1, 3), 1, 0)), &table).unwrap();
+    let refused = |second, c, reason| refusal(&frame(second, c), &table, 2, reason);
+    refused(
+        texture(TextureUsage::COPY_SRC),
+        copy(0, region(0, 2), 1, 0),
+        "copy usage",
+    );
+    refused(
+        TextureDesc {
+            layers: 2,
+            ..texture(both)
+        },
+        copy(0, region(0, 2), 1, 0),
+        "copy usage",
+    );
+    refused(
+        TextureDesc {
+            format: Format::Bgra8Unorm,
+            ..texture(both)
+        },
+        copy(0, region(0, 2), 1, 0),
+        "copy textures",
+    );
+    refused(texture(both), copy(0, region(0, 2), 0, 2), "copy textures");
+    refused(texture(both), copy(0, region(2, 3), 1, 0), "copy region");
+    refused(texture(both), copy(0, region(0, 2), 1, 3), "copy region");
+    refused(texture(both), copy(0, region(0, 0), 1, 0), "copy region");
+    refused(
+        texture(both),
+        copy(0, region(0, u32::MAX), 1, 0),
+        "copy region",
+    );
+    // A depth texture copies whole or not at all, after a write that must
+    // not run.
+    let depth = TextureDesc {
+        format: Format::Depth32Float,
+        ..texture(both)
+    };
+    let frame = |c: Command| Frame {
+        commands: vec![
+            CreateBuffer(
+                Handle::new(0, 1),
+                BufferDesc {
+                    size: 4,
+                    usage: BufferUsage::COPY_DST,
+                },
+            ),
+            WriteBuffer {
+                buffer: Handle::new(0, 1),
+                offset: 0,
+                bytes: ByteRange {
+                    offset: 0,
+                    length: 4,
+                },
+            },
+            CreateTexture(Handle::new(0, 1), depth.clone()),
+            CreateTexture(Handle::new(1, 1), depth.clone()),
+            c,
+        ],
+        bytes: vec![7; 4],
+    };
+    let whole = Rect {
+        x: 0,
+        y: 0,
+        width: 4,
+        height: 4,
+    };
+    let mut entire = copy(0, whole, 1, 0);
+    if let CopyTexture { y, .. } = &mut entire {
+        *y = 0;
+    }
+    validate(&frame(entire), &table).unwrap();
+    for partial in [copy(0, region(0, 1), 1, 0), copy(0, region(1, 2), 1, 0)] {
+        refusal(&frame(partial), &table, 4, "depth copy region");
+    }
+}

@@ -71,9 +71,8 @@ impl Shade for Counted {
     }
 }
 
-#[test]
-fn seeded_extra_shading_is_outside_the_covered_pixel_law() {
-    for n in [64u32, 512] {
+fn shading_law(sizes: [u32; 2]) {
+    for n in sizes {
         let start = std::time::Instant::now();
         let render = |twice| {
             let shade = std::sync::Arc::new(Counted(Default::default(), twice));
@@ -94,7 +93,7 @@ fn seeded_extra_shading_is_outside_the_covered_pixel_law() {
                     base: 16,
                     generation: 1,
                 };
-                encode(&mut frame, r, ATLAS_DIM, 0, &mut replay, &mut 0);
+                encode(&mut frame, r, ATLAS_DIM, 0, &mut replay, &mut 0, false);
                 for cmd in frame.commands {
                     if let Command::Draw(_, span) = cmd {
                         instances += span.end - span.start;
@@ -120,6 +119,16 @@ fn seeded_extra_shading_is_outside_the_covered_pixel_law() {
             "a second lookup a pixel missed the bound"
         );
     }
+}
+
+#[test]
+fn seeded_extra_shading_is_outside_the_covered_pixel_law() {
+    shading_law([8, 64])
+}
+#[test]
+#[ignore = "hourly: gpu-painter-sweeps"]
+fn seeded_extra_shading_is_outside_the_covered_pixel_law_at_512() {
+    shading_law([64, 512])
 }
 
 /// Pixels per pipeline, and instances, a replay's batches would draw.
@@ -268,7 +277,12 @@ fn a_blur_past_its_charge_is_refused_before_it_is_rasterised() {
         assert!(p.step(&mut d, &mut replay).is_err());
         assert!(d.frames().is_empty(), "nothing is submitted");
     }
-    // A thousand blurs each within the cap exceed it together.
+}
+/// A thousand blurs each within the charge exceed it together.
+#[test]
+#[ignore = "hourly: gpu-painter-sweeps"]
+fn a_thousand_blurs_within_the_charge_exceed_it_together() {
+    let shape = std::sync::Arc::new(Path::rect(2., 2., 4., 4.));
     let list = PaintList(
         (0..1000)
             .map(|_| PainterCommand::Blurred {
@@ -284,7 +298,7 @@ fn a_blur_past_its_charge_is_refused_before_it_is_rasterised() {
 }
 
 #[test]
-fn an_unbounded_operator_under_a_fractional_clip_is_refused_at_the_painter() {
+fn an_unbounded_operator_under_a_fractional_clip_reads_the_destination() {
     let mut list = PaintList::default();
     list.clip(
         Path::rect(0.5, 0., 3., 4.),
@@ -298,7 +312,28 @@ fn an_unbounded_operator_under_a_fractional_clip_is_refused_at_the_painter() {
         op: CompositeOp::SourceIn,
     });
     let replay = Replay::new(Handle::new(1, 1), Handle::new(1, 1), 4, 4, &list);
-    assert!(replay.refused.is_some());
+    // The copy, then the clip's erase over its extent, then the shape's term
+    // added over the destination as it was.
+    let kinds: Vec<_> = replay
+        .batches
+        .iter()
+        .map(|b| (b.copies.first().cloned(), b.pipeline))
+        .collect();
+    let region = d::Rect {
+        x: 0,
+        y: 0,
+        width: 4,
+        height: 4,
+    };
+    let added = BLENDS.len() as u32 + 14;
+    assert_eq!(
+        kinds,
+        [
+            (Some(region), CompositeOp::DestinationOut as u32),
+            (None, added)
+        ]
+    );
+    assert!(replay.reads && replay.refused.is_none());
     // An integer clip keeps nothing of the destination inside the shape.
     list.0[0] = PainterCommand::Clip {
         path: Path::rect(1., 0., 2., 4.),
@@ -306,18 +341,35 @@ fn an_unbounded_operator_under_a_fractional_clip_is_refused_at_the_painter() {
         transform: Transform::identity(),
     };
     let replay = Replay::new(Handle::new(1, 1), Handle::new(1, 1), 4, 4, &list);
-    assert!(replay.refused.is_none());
+    assert!(replay.refused.is_none() && !replay.reads); // Under a fractional clip a shape outside it adds nothing: the clip's
+    // erase is the base pipeline's, and the list does not read the
+    // destination.
+    list.0[0] = PainterCommand::Clip {
+        path: Path::rect(0.5, 0., 1., 4.),
+        rule: FillRule::NonZero,
+        transform: Transform::identity(),
+    };
+    if let PainterCommand::Draw { path, .. } = &mut list.0[1] {
+        *path = std::sync::Arc::new(Path::rect(3., 0., 1., 4.));
+    }
+    let replay = Replay::new(Handle::new(1, 1), Handle::new(1, 1), 4, 4, &list);
+    assert!(replay.refused.is_none() && !replay.reads);
+    assert!(replay.batches.iter().all(|b| b.copies.is_empty()));
 }
 
-#[test]
-fn seeded_a_floored_draw_is_two_batches_of_the_shape_spans() {
-    for n in [64u32, 512] {
+/// A floored draw is three batches: its fractional-coverage spans drawn
+/// once source-over, which keeps an opaque destination opaque, and its fully
+/// covered spans twice, the diminish then the colour. At 64 and 8 times that
+/// a side, the pixels drawn are at most twice the shape's; a seed drawing the
+/// shape a third time exceeds the bound.
+fn floored_law(sizes: [u32; 2]) {
+    for n in sizes {
         let path = std::sync::Arc::new(Path::round_rect(
             3.,
             2.,
             n as f32 * 0.7,
             n as f32 * 0.6,
-            [9.; 4],
+            [n as f32 / 8.; 4],
         ));
         let draw = |ink| {
             let list = PaintList(vec![PainterCommand::Draw {
@@ -326,28 +378,335 @@ fn seeded_a_floored_draw_is_two_batches_of_the_shape_spans() {
                 ink,
                 op: CompositeOp::SourceOver,
             }]);
-            let replay = Replay::new(Handle::new(1, 1), Handle::new(1, 1), n, n, &list);
-            let spans: Vec<usize> = replay.batches.iter().map(|b| b.spans.len()).collect();
-            (
-                spans,
-                replay
-                    .batches
-                    .iter()
-                    .map(|b| b.pipeline)
-                    .collect::<Vec<_>>(),
-            )
+            Replay::new(Handle::new(1, 1), Handle::new(1, 1), n, n, &list)
         };
-        let (solid, _) = draw(Ink::Solid([0.1, 0.2, 0.3, 0.4]));
-        let (floored, pipelines) = draw(Ink::Floored([20, 30, 40, 100]));
-        // The law: twice the shape's spans, the diminish then the colour.
-        let bound = |spans: &[usize]| spans.iter().sum::<usize>() <= 2 * solid[0];
-        assert!(bound(&floored), "n={n}: {floored:?}");
+        let pixels = |b: &Batch| b.spans.as_slice().iter().map(|s| s.width).sum::<u32>();
+        let solid = draw(Ink::Solid([0.1, 0.2, 0.3, 0.4]));
+        let shape: u32 = solid.batches.iter().map(pixels).sum();
+        let floored = draw(Ink::Floored([20, 30, 40, 100]));
+        let drawn: Vec<u32> = floored.batches.iter().map(pixels).collect();
+        let pipelines: Vec<u32> = floored.batches.iter().map(|b| b.pipeline).collect();
         assert_eq!(
             pipelines,
-            [crate::resources::DIMINISH, crate::resources::ADD_COLOUR]
+            [
+                CompositeOp::SourceOver as u32,
+                crate::resources::DIMINISH,
+                crate::resources::ADD_COLOUR
+            ]
         );
-        eprintln!("floored n={n} spans={floored:?}");
+        // No fractional pixel is diminished: only full coverage floors.
+        let full = |b: &Batch| b.spans.as_slice().iter().all(|s| s.bytes.is_empty());
+        assert!(full(&floored.batches[1]) && full(&floored.batches[2]));
+        assert_eq!(drawn[0] + drawn[1], shape, "n={n}: {drawn:?}");
+        let bound = |drawn: &[u32]| drawn.iter().sum::<u32>() <= 2 * shape;
+        assert!(bound(&drawn), "n={n}: {drawn:?}");
+        eprintln!("floored n={n} pixels={drawn:?} of {shape}");
         // The seed: a third pass over the shape exceeds the bound.
-        assert!(!bound(&[floored[0], floored[1], solid[0]]));
+        assert!(!bound(&[drawn[0], drawn[1], drawn[2], shape]));
     }
+}
+#[test]
+fn seeded_a_floored_draw_floors_only_full_coverage() {
+    floored_law([8, 64])
+}
+#[test]
+#[ignore = "hourly: gpu-painter-sweeps"]
+fn seeded_a_floored_draw_floors_only_full_coverage_at_512() {
+    floored_law([64, 512])
+}
+
+/// What a list's destination reads cost, from its encoded submissions:
+/// copies, copied pixels, passes and submissions.
+fn destination_work(frames: &[Frame]) -> [u64; 4] {
+    let mut work = [0, 0, 0, frames.len() as u64];
+    for c in frames.iter().flat_map(|f| &f.commands) {
+        match c {
+            Command::CopyTexture { region, .. } => {
+                work[0] += 1;
+                work[1] += u64::from(region.width) * u64::from(region.height);
+            }
+            Command::BeginRenderPass(_) => work[2] += 1,
+            _ => {}
+        }
+    }
+    work
+}
+
+fn encoded(list: &PaintList, n: u32) -> Vec<Frame> {
+    let mut replay = Replay::new(Handle::new(1, 1), Handle::new(1, 1), n, n, list);
+    assert!(
+        replay.refused.is_none() && replay.reads,
+        "{:?}",
+        replay.refused
+    );
+    let planned = replay.copies;
+    let mut frames = vec![];
+    while !replay.batches.is_empty() {
+        let mut frame = Frame {
+            commands: vec![],
+            bytes: vec![],
+        };
+        let r = Resources {
+            base: 16,
+            generation: 1,
+        };
+        encode(&mut frame, r, ATLAS_DIM, 0, &mut replay, &mut 0, true);
+        frames.push(frame);
+    }
+    // What the list was charged before anything was submitted is what it
+    // made: every copy, its pixels and the pass breaks.
+    let [copies, pixels, ..] = destination_work(&frames);
+    assert_eq!((planned.copies.into(), planned.pixels), (copies, pixels));
+    frames
+}
+
+fn multiply(x: f32, y: f32, w: f32, h: f32) -> PainterCommand {
+    PainterCommand::Draw {
+        path: std::sync::Arc::new(Path::rect(x, y, w, h)),
+        rule: FillRule::NonZero,
+        ink: Ink::Solid([0.2, 0.4, 0.1, 0.6]),
+        op: CompositeOp::Multiply,
+    }
+}
+
+/// LLP 1187 D4.5's cost: a draw whose operator reads the destination copies
+/// the box its spans cover, cut at the 256-pixel grid and into runs of rows
+/// that fit a submission, once; draws whose boxes and places in the scratch
+/// are clear of each other share one pass break. At n pixels a side, a
+/// multiply over the canvas copies n² pixels in ⌈n / 256⌉² copies; a shaded
+/// one copies each pixel once however many submissions it takes; n / 4
+/// disjoint 4 x 4 multiplies copy 16 pixels each and break the pass once a
+/// tile. The seed copying the whole canvas a draw is refused by the same law.
+fn copy_law(sizes: [u32; 2]) {
+    let law = |frames: &[Frame], copies: u64, pixels: u64, breaks: u64| {
+        let [c, p, passes, submissions] = destination_work(frames);
+        c <= copies && p <= pixels && passes <= submissions + breaks
+    };
+    for n in sizes {
+        let start = std::time::Instant::now();
+        let frames = encoded(&PaintList(vec![multiply(0., 0., n as f32, n as f32)]), n);
+        let tiles = u64::from(n.div_ceil(SCRATCH)).pow(2);
+        let pixels = u64::from(n * n);
+        let work = destination_work(&frames);
+        assert!(law(&frames, tiles, pixels, tiles), "{work:?}");
+        let shaded = PaintList(vec![PainterCommand::Draw {
+            path: std::sync::Arc::new(Path::rect(0., 0., n as f32, n as f32)),
+            rule: FillRule::NonZero,
+            ink: Ink::Shaded(std::sync::Arc::new(Counted::default())),
+            op: CompositeOp::Multiply,
+        }]);
+        let gradient = encoded(&shaded, n);
+        let [c, p, ..] = destination_work(&gradient);
+        assert_eq!(p, pixels, "a shaded tile copies each pixel once");
+        assert!(c <= gradient.len() as u64 + tiles);
+        let small = PaintList(
+            (0..n / 4)
+                .map(|i| multiply((i * 4 % n) as f32, (i * 4 / n * 4) as f32, 4., 4.))
+                .collect(),
+        );
+        let few = encoded(&small, n);
+        let k = u64::from(n / 4);
+        assert!(law(&few, k, 16 * k, tiles), "{:?}", destination_work(&few));
+        eprintln!(
+            "destination n={n}: full {work:?}, shaded {:?}, {k} small {:?} \
+             (copies, pixels, passes, submissions), wall {:?}",
+            destination_work(&gradient),
+            destination_work(&few),
+            start.elapsed()
+        );
+        // The seed: each copy is the whole canvas.
+        let mut seeded = few.clone();
+        for c in seeded.iter_mut().flat_map(|f| &mut f.commands) {
+            if let Command::CopyTexture { region, .. } = c {
+                *region = d::Rect {
+                    x: 0,
+                    y: 0,
+                    width: n,
+                    height: n,
+                };
+            }
+        }
+        assert!(
+            !law(&seeded, k, 16 * k, tiles),
+            "the whole-canvas copy met the bound"
+        );
+    }
+}
+#[test]
+fn seeded_destination_reads_copy_each_pixel_once() {
+    copy_law([8, 64])
+}
+#[test]
+#[ignore = "hourly: gpu-painter-sweeps"]
+fn seeded_destination_reads_copy_each_pixel_once_at_512() {
+    copy_law([64, 512])
+}
+
+/// Thousands of one-pixel draws apart from each other: a copy each and one
+/// pass break, held to [`COPY_BUDGET`]'s copies; one past refuses the list.
+#[test]
+#[ignore = "hourly: gpu-painter-sweeps"]
+fn thousands_of_one_pixel_destination_draws_are_charged_and_bounded() {
+    let charged = |list: Vec<PainterCommand>, n: u32| {
+        Replay::new(Handle::new(1, 1), Handle::new(1, 1), n, n, &PaintList(list))
+    };
+    let k = COPY_BUDGET.copies;
+    let dots = |k: u32| (0..k).map(|i| multiply((i % 64) as f32, (i / 64) as f32, 1., 1.));
+    let r = charged(dots(k).collect(), 64);
+    let pixels = u64::from(k);
+    assert_eq!(
+        (r.copies.copies, r.copies.breaks, r.copies.pixels),
+        (k, 1, pixels)
+    );
+    assert!(r.refused.is_none());
+    let mut past = dots(k).collect::<Vec<_>>();
+    past.push(multiply(0., 64., 1., 1.));
+    assert!(charged(past, 128).refused.unwrap().contains("4096 copies"));
+}
+
+/// The lists a page can make to cost copies: draws over one box, draws a
+/// clip hides, each charged before anything is submitted and held to
+/// [`COPY_BUDGET`]; one draw past it refuses the list by name with the
+/// painter as it was. Thousands of one-pixel draws run hourly.
+#[test]
+fn hostile_destination_lists_are_charged_and_bounded() {
+    let charged = |list: Vec<PainterCommand>, n: u32| {
+        Replay::new(Handle::new(1, 1), Handle::new(1, 1), n, n, &PaintList(list))
+    };
+    // Draws over one box: each reads what the last drew, a pass break each.
+    let over = |k| (0..k).map(|_| multiply(2., 2., 8., 8.)).collect::<Vec<_>>();
+    let r = charged(over(COPY_BUDGET.breaks), 64);
+    assert!(r.refused.is_none());
+    assert_eq!(r.copies.breaks, COPY_BUDGET.breaks);
+    let refusal = charged(over(COPY_BUDGET.breaks + 1), 64).refused.unwrap();
+    assert!(refusal.contains("pass breaks"), "{refusal}");
+    // The refused list leaves the painter as it was: nothing submitted.
+    let mut d = Recorder::new(1, Capabilities::default());
+    let mut p =
+        Painter::new(ShaderKey([0; 32]), 16, SubmissionId(10)).with_destination(ShaderKey([1; 32]));
+    let list = PaintList(over(COPY_BUDGET.breaks + 1));
+    let mut replay = Replay::new(Handle::new(1, 1), Handle::new(1, 1), 64, 64, &list);
+    assert!(p.step(&mut d, &mut replay).unwrap_err().contains("budget"));
+    assert!(d.frames().is_empty() && p.charged_bytes() == 0);
+    // A draw the clip hides costs nothing and reads nothing, so a painter
+    // with no destination module draws the visible source-over before it.
+    let mut list = PaintList::default();
+    list.fill_rect(
+        0.,
+        0.,
+        4.,
+        4.,
+        Color {
+            r: 9,
+            g: 9,
+            b: 9,
+            a: 255,
+        },
+    );
+    list.clip(
+        Path::rect(0., 0., 4., 4.),
+        FillRule::NonZero,
+        Transform::identity(),
+    );
+    list.0.push(multiply(10., 10., 4., 4.));
+    let mut replay = Replay::new(Handle::new(1, 1), Handle::new(1, 1), 16, 16, &list);
+    assert!(!replay.reads && replay.copies == Budget::default());
+    let mut p = Painter::new(ShaderKey([0; 32]), 16, SubmissionId(10));
+    assert_eq!(p.step(&mut d, &mut replay), Ok(Progress::Submitted));
+    eprintln!(
+        "hostile lists: 4096 dots, {} overlapping, budget {COPY_BUDGET:?}",
+        COPY_BUDGET.breaks
+    );
+}
+
+/// The floored source-over's constant: one `SetBlendConstant` for each run of
+/// draws with one alpha in a submission, whatever the canvas size. Alphas
+/// 40, 40, 90, 90, 40 set it three times, in that order, at both sizes; a
+/// seed that sets it again for the second 40 is refused by the same count.
+fn constant_law(sizes: [u32; 2]) {
+    for n in sizes {
+        let alphas = [40u8, 40, 90, 90, 40];
+        let list = PaintList(
+            alphas
+                .iter()
+                .map(|&a| PainterCommand::Draw {
+                    path: std::sync::Arc::new(Path::rect(0., 0., n as f32, n as f32 / 2.)),
+                    rule: FillRule::NonZero,
+                    ink: Ink::Floored([10, 20, 30, a]),
+                    op: CompositeOp::SourceOver,
+                })
+                .collect(),
+        );
+        let mut replay = Replay::new(Handle::new(1, 1), Handle::new(1, 1), n, n, &list);
+        let mut frame = Frame {
+            commands: vec![],
+            bytes: vec![],
+        };
+        let r = Resources {
+            base: 16,
+            generation: 1,
+        };
+        encode(&mut frame, r, ATLAS_DIM, 0, &mut replay, &mut 0, false);
+        assert!(replay.batches.is_empty(), "one submission");
+        let sets = |f: &Frame| -> Vec<f32> {
+            f.commands
+                .iter()
+                .filter_map(|c| match c {
+                    Command::SetBlendConstant(k) => Some(k.alpha.value()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let lowering = |a: u8| (0.5 - 1. / 512.) / 255. / (f32::from(a) / 256.);
+        let want = [lowering(40), lowering(90), lowering(40)];
+        assert_eq!(sets(&frame), want, "n={n}");
+        eprintln!("constant n={n}: {:?} sets", sets(&frame));
+        // The seed: the constant set again before the second 40's diminish.
+        let mut seeded = frame.clone();
+        let second = seeded
+            .commands
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                matches!(c, Command::SetPipeline(h) if h.index == 16 + crate::resources::DIMINISH)
+            })
+            .map(|(i, _)| i)
+            .nth(1)
+            .expect("a second diminish");
+        let again = Command::SetBlendConstant(d::BlendConstant {
+            red: d::Scalar::new(0.),
+            green: d::Scalar::new(0.),
+            blue: d::Scalar::new(0.),
+            alpha: d::Scalar::new(lowering(40)),
+        });
+        seeded.commands.insert(second, again);
+        assert_ne!(sets(&seeded), want, "the seed met the count");
+    }
+}
+#[test]
+fn seeded_the_blend_constant_is_set_once_a_run_of_one_alpha() {
+    constant_law([8, 64])
+}
+#[test]
+#[ignore = "hourly: gpu-painter-sweeps"]
+fn seeded_the_blend_constant_is_set_once_a_run_of_one_alpha_at_512() {
+    constant_law([64, 512])
+}
+
+/// A list that reads the destination, on a painter its host gave no
+/// destination module, is refused by name before anything is submitted.
+#[test]
+fn a_destination_read_without_its_module_is_refused_before_submitting() {
+    let mut d = Recorder::new(1, Capabilities::default());
+    let mut p = Painter::new(ShaderKey([0; 32]), 16, SubmissionId(10));
+    let list = PaintList(vec![PainterCommand::Draw {
+        path: std::sync::Arc::new(Path::rect(0., 0., 4., 4.)),
+        rule: FillRule::NonZero,
+        ink: Ink::Solid([0.5; 4]),
+        op: CompositeOp::Multiply,
+    }]);
+    let mut replay = Replay::new(Handle::new(1, 1), Handle::new(1, 1), 8, 8, &list);
+    let refusal = p.step(&mut d, &mut replay).unwrap_err();
+    assert!(refusal.contains("with_destination"), "{refusal}");
+    assert!(d.frames().is_empty() && p.charged_bytes() == 0);
 }

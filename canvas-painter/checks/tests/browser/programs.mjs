@@ -507,6 +507,61 @@ function past() {
     add("operator-past/" + op + "/empty-outline", destination + set + 'ctx.setLineDash([0,6]); ctx.lineWidth = 4;'
       + 'ctx.beginPath(); ctx.moveTo(4,30); ctx.lineTo(60,30); ctx.stroke();');
   }
+  return [...cases, ...modes()];
+}
+
+/** The operators that read the destination's colour (Compositing and Blending
+ * Level 1), each a family of controls: every pair of eight colours, chosen so
+ * each branch of each formula is reached (channels 0 and 255, either side of
+ * one half and one quarter, darker and lighter, low and high saturation and
+ * luminosity), opaque and translucent source over opaque and translucent
+ * ground; an antialiased shape; a self-overlapping path; a clip with
+ * fractional edges; global alpha; a gradient and a pattern source. */
+export const MODES = ["multiply", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light",
+  "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"];
+function modes() {
+  const cases = [];
+  const add = (name, body, whole = false) => cases.push({ name, body, whole });
+  const colors = [[0, 0, 0], [255, 255, 255], [255, 0, 0], [0, 128, 255], [230, 200, 30], [40, 100, 60],
+    [128, 128, 128], [191, 51, 102]];
+  const rgba = (c, a) => 'rgba(' + c.join(",") + ',' + a + ')';
+  // Grounds in rows, sources in columns, eight pixels each.
+  const grounds = a => colors.map((c, i) => 'ctx.fillStyle = "' + rgba(c, a) + '"; ctx.fillRect(0,' + 8 * i + ',64,8);').join('');
+  const sources = a => colors.map((c, i) => 'ctx.fillStyle = "' + rgba(c, a) + '"; ctx.fillRect(' + 8 * i + ',0,8,64);').join('');
+  const sharp = 'ctx.imageSmoothingEnabled = false;';
+  for (const op of MODES) {
+    const set = 'ctx.globalCompositeOperation = "' + op + '";';
+    for (const [s, sa] of [["opaque", 1], ["translucent", 0.6]]) {
+      for (const [g, ga] of [["opaque", 1], ["translucent", 0.7]]) {
+        add("mode/" + op + "/" + s + "-over-" + g, grounds(ga) + set + sources(sa), true);
+      }
+    }
+    add("mode/" + op + "/global-alpha", grounds(1) + set + 'ctx.globalAlpha = 0.55;' + sources(1), true);
+    add("mode/" + op + "/shape", grounds(1) + 'ctx.clearRect(32,0,32,64);' + grounds(0.5).replaceAll('fillRect(0,', 'fillRect(32,').replaceAll(',64,8)', ',32,8)')
+      + set + 'ctx.fillStyle = "rgba(240,150,40,0.8)"; ctx.fillRect(6.5,8.25,33.25,40.5);'
+      + 'ctx.fillStyle = "#3070d0"; ctx.translate(32,32); ctx.rotate(0.5); ctx.fillRect(-26.5,-6.25,53,12.5);');
+    add("mode/" + op + "/self-overlapping", grounds(0.8) + set + 'ctx.fillStyle = "rgba(250,140,20,0.7)";'
+      + 'ctx.beginPath(); ctx.moveTo(32,3); ctx.lineTo(52,58); ctx.lineTo(4,22); ctx.lineTo(60,22); ctx.lineTo(12,58);'
+      + 'ctx.closePath(); ctx.fill();');
+    add("mode/" + op + "/fractional-clip", grounds(1) + 'ctx.beginPath(); ctx.rect(10.25,9.5,40.5,41.25); ctx.clip();'
+      + set + sources(0.85));
+    add("mode/" + op + "/gradient", grounds(0.9) + set + 'const g = ctx.createLinearGradient(2,0,62,40);'
+      + 'g.addColorStop(0,"#f0e020"); g.addColorStop(0.5,"rgba(20,200,220,0.9)"); g.addColorStop(1,"rgba(96,16,160,0.6)");'
+      + 'ctx.fillStyle = g; ctx.fillRect(0,0,64,64);', true);
+    add("mode/" + op + "/pattern", grounds(1) + sharp + set + 'ctx.fillStyle = ctx.createPattern(photo, "repeat");'
+      + 'ctx.fillRect(14.5,12,36,40);');
+  }
+  // Near greys, whose channels differ by one, over saturated grounds: the
+  // non-separable operators take the source's hue from its unrounded colour.
+  const saturated = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [0, 255, 255], [255, 0, 255], [127, 254, 1],
+    [200, 100, 50]];
+  const greys = [[103, 102, 102], [102, 103, 102], [102, 102, 103], [127, 128, 128], [128, 127, 127], [1, 0, 1],
+    [254, 255, 254], [60, 61, 60]];
+  for (const op of MODES.slice(10)) {
+    add("mode/" + op + "/near-grey", saturated.map((c, i) => 'ctx.fillStyle = "' + rgba(c, 1) + '"; ctx.fillRect(0,' + 8 * i + ',64,8);').join('')
+      + 'ctx.globalCompositeOperation = "' + op + '";'
+      + greys.map((c, i) => 'ctx.fillStyle = "' + rgba(c, 0.8) + '"; ctx.fillRect(' + 8 * i + ',0,8,64);').join(''), true);
+  }
   return cases;
 }
 

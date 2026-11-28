@@ -105,6 +105,61 @@ impl<'a> Recording<'a> {
                     );
                     count.upload_bytes(len as u64);
                 }
+                CopyTexture {
+                    source,
+                    region: area,
+                    target,
+                    x,
+                    y,
+                } => {
+                    let (from, to) = (r.texture(source.index), r.texture(target.index));
+                    let (a, b) = (from.range(0, 1, 0, 1), to.range(0, 1, 0, 1));
+                    self.access.define(encoder, count, source.index, from, a);
+                    self.access.define(encoder, count, target.index, to, b);
+                    self.access.image(
+                        source.index,
+                        from,
+                        a,
+                        Layout::TRANSFER_SRC_OPTIMAL,
+                        TRANSFER_READ,
+                        false,
+                    );
+                    self.access.image(
+                        target.index,
+                        to,
+                        b,
+                        Layout::TRANSFER_DST_OPTIMAL,
+                        TRANSFER_WRITE,
+                        true,
+                    );
+                    self.access.flush(encoder, count);
+                    let layers = |range: vk::ImageSubresourceRange| {
+                        vk::ImageSubresourceLayers::default()
+                            .aspect_mask(range.aspect_mask)
+                            .mip_level(0)
+                            .base_array_layer(0)
+                            .layer_count(1)
+                    };
+                    let offset = |x: u32, y: u32| vk::Offset3D {
+                        x: x as i32,
+                        y: y as i32,
+                        z: 0,
+                    };
+                    encoder.copy_image(
+                        &from.raw,
+                        &to.raw,
+                        vk::ImageCopy::default()
+                            .src_subresource(layers(a))
+                            .src_offset(offset(area.x, area.y))
+                            .dst_subresource(layers(b))
+                            .dst_offset(offset(*x, *y))
+                            .extent(vk::Extent3D {
+                                width: area.width,
+                                height: area.height,
+                                depth: 1,
+                            }),
+                    );
+                }
                 ReadTexture { texture: h, into } => {
                     let texture = r.texture(h.index);
                     self.access
@@ -314,6 +369,7 @@ pub(super) fn has_work(frame: &Frame) -> bool {
         | Command::WriteTextureMip(..)
         | Command::BeginRenderPass(..)
         | Command::ReadTexture { .. }
+        | Command::CopyTexture { .. }
         | Command::Present { .. } => true,
         _ => false,
     })

@@ -28,7 +28,7 @@ function read26(r){return {format:read27(r),offset:r.u64(),location:r.u32()};}
 function read25(r){const n=r.length(),out=[];for(let i=0;i<n;i++)out.push(read26(r));return out;}
 function read23(r){return {stride:r.u64(),step:read24(r),attributes:read25(r)};}
 function read22(r){const n=r.length(),out=[];for(let i=0;i<n;i++)out.push(read23(r));return out;}
-function read33(r){switch(r.u32()){case 0:return {tag:0,name:'Zero'};case 1:return {tag:1,name:'One'};case 2:return {tag:2,name:'Src'};case 3:return {tag:3,name:'OneMinusSrc'};case 4:return {tag:4,name:'SrcAlpha'};case 5:return {tag:5,name:'OneMinusSrcAlpha'};case 6:return {tag:6,name:'Dst'};case 7:return {tag:7,name:'OneMinusDst'};case 8:return {tag:8,name:'DstAlpha'};case 9:return {tag:9,name:'OneMinusDstAlpha'};default:r.fail('unknown wire tag');}}
+function read33(r){switch(r.u32()){case 0:return {tag:0,name:'Zero'};case 1:return {tag:1,name:'One'};case 2:return {tag:2,name:'Src'};case 3:return {tag:3,name:'OneMinusSrc'};case 4:return {tag:4,name:'SrcAlpha'};case 5:return {tag:5,name:'OneMinusSrcAlpha'};case 6:return {tag:6,name:'Dst'};case 7:return {tag:7,name:'OneMinusDst'};case 8:return {tag:8,name:'DstAlpha'};case 9:return {tag:9,name:'OneMinusDstAlpha'};case 10:return {tag:10,name:'Constant'};case 11:return {tag:11,name:'OneMinusConstant'};default:r.fail('unknown wire tag');}}
 function read34(r){switch(r.u32()){case 0:return {tag:0,name:'Add'};case 1:return {tag:1,name:'Subtract'};case 2:return {tag:2,name:'ReverseSubtract'};case 3:return {tag:3,name:'Min'};case 4:return {tag:4,name:'Max'};default:r.fail('unknown wire tag');}}
 function read32(r){return {src:read33(r),dst:read33(r),operation:read34(r)};}
 function read31(r){return {color:read32(r),alpha:read32(r)};}
@@ -130,15 +130,16 @@ function SetPipeline(r,s){
   const p=r.take(8);
   const v0=r.view.getUint32(p+0,true),v1=r.view.getUint32(p+4,true);
   
-  if(!s.pass)r.fail('render pass absent');
+  if(!s.pass)r.fail('pass ordering');
   const h0=s.ref('RenderPipeline',v0,v1);
+  s.reads=h0.desc.targets.some(t=>t.blend&&[t.blend.color,t.blend.alpha].some(c=>c.src.tag>9||c.dst.tag>9));
   if(s.run){if(s.defer)s.defer.push(()=>s.pass.setPipeline(h0.value));else s.pass.setPipeline(h0.value);}
 }
 function SetBindGroup(r,s){
   const p=r.take(12);
   const v0=r.view.getUint32(p+0,true),v1=r.view.getUint32(p+4,true),v2=r.view.getUint32(p+8,true);
   
-  if(!s.pass)r.fail('render pass absent');
+  if(!s.pass)r.fail('pass ordering');
   const h0=s.ref('BindGroup',v1,v2);
   if(s.run){if(s.defer)s.defer.push(()=>s.pass.setBindGroup(v0,h0.value));else s.pass.setBindGroup(v0,h0.value);}
 }
@@ -146,7 +147,7 @@ function SetVertexBuffer(r,s){
   const p=r.take(28);
   const v0=r.view.getUint32(p+0,true),v1=r.view.getUint32(p+4,true),v2=r.view.getUint32(p+8,true),v3=r.safe(r.view.getUint32(p+12,true)+r.view.getUint32(p+16,true)*4294967296),v4=r.safe(r.view.getUint32(p+20,true)+r.view.getUint32(p+24,true)*4294967296);
   
-  if(!s.pass)r.fail('render pass absent');
+  if(!s.pass)r.fail('pass ordering');
   const h0=s.ref('Buffer',v1,v2);
   if(s.run){if(s.defer)s.defer.push(()=>s.pass.setVertexBuffer(v0,h0.value,v3,v4));else s.pass.setVertexBuffer(v0,h0.value,v3,v4);}
 }
@@ -154,7 +155,7 @@ function SetIndexBuffer(r,s){
   const p=r.take(28);
   const v0=r.view.getUint32(p+0,true),v1=r.view.getUint32(p+4,true),v2=r.view.getUint32(p+8,true),v3=r.safe(r.view.getUint32(p+12,true)+r.view.getUint32(p+16,true)*4294967296),v4=r.safe(r.view.getUint32(p+20,true)+r.view.getUint32(p+24,true)*4294967296);
   if(v2!==0&&v2!==1)r.fail('unknown wire tag');
-  if(!s.pass)r.fail('render pass absent');
+  if(!s.pass)r.fail('pass ordering');
   const h0=s.ref('Buffer',v0,v1);
   if(s.run){if(s.defer)s.defer.push(()=>s.pass.setIndexBuffer(h0.value,(v2===0?'uint16':v2===1?'uint32':r.fail('unknown wire tag')),v3,v4));else s.pass.setIndexBuffer(h0.value,(v2===0?'uint16':v2===1?'uint32':r.fail('unknown wire tag')),v3,v4);}
 }
@@ -162,7 +163,7 @@ function SetViewport(r,s){
   const p=r.take(24);
   const v0=r.view.getFloat32(p+0,true),v1=r.view.getFloat32(p+4,true),v2=r.view.getFloat32(p+8,true),v3=r.view.getFloat32(p+12,true),v4=r.view.getFloat32(p+16,true),v5=r.view.getFloat32(p+20,true);
   
-  if(!s.pass)r.fail('render pass absent');
+  if(!s.pass)r.fail('pass ordering');
   
   if(s.run){if(s.defer)s.defer.push(()=>s.pass.setViewport(v0,v1,v2,v3,v4,v5));else s.pass.setViewport(v0,v1,v2,v3,v4,v5);}
 }
@@ -170,7 +171,7 @@ function SetScissor(r,s){
   const p=r.take(16);
   const v0=r.view.getUint32(p+0,true),v1=r.view.getUint32(p+4,true),v2=r.view.getUint32(p+8,true),v3=r.view.getUint32(p+12,true);
   
-  if(!s.pass)r.fail('render pass absent');
+  if(!s.pass)r.fail('pass ordering');
   
   if(s.run){if(s.defer)s.defer.push(()=>s.pass.setScissorRect(v0,v1,v2,v3));else s.pass.setScissorRect(v0,v1,v2,v3);}
 }
@@ -178,32 +179,36 @@ function Draw(r,s){
   const p=r.take(16);
   const v0=r.view.getUint32(p+0,true),v1=r.view.getUint32(p+4,true),v2=r.view.getUint32(p+8,true),v3=r.view.getUint32(p+12,true);
   
-  if(!s.pass)r.fail('render pass absent');
+  if(!s.pass)r.fail('pass ordering');
   
+  if(s.reads&&!s.constant)r.fail('blend constant unset');
   if(s.run){if(s.defer)s.defer.push(()=>s.pass.draw(v1-v0,v3-v2,v0,v2));else s.pass.draw(v1-v0,v3-v2,v0,v2);}
 }
 function DrawIndexed(r,s){
   const p=r.take(20);
   const v0=r.view.getUint32(p+0,true),v1=r.view.getUint32(p+4,true),v2=r.view.getInt32(p+8,true),v3=r.view.getUint32(p+12,true),v4=r.view.getUint32(p+16,true);
   
-  if(!s.pass)r.fail('render pass absent');
+  if(!s.pass)r.fail('pass ordering');
   
+  if(s.reads&&!s.constant)r.fail('blend constant unset');
   if(s.run){if(s.defer)s.defer.push(()=>s.pass.drawIndexed(v1-v0,v4-v3,v0,v2,v3));else s.pass.drawIndexed(v1-v0,v4-v3,v0,v2,v3);}
 }
 function DrawIndirect(r,s){
   const p=r.take(16);
   const v0=r.view.getUint32(p+0,true),v1=r.view.getUint32(p+4,true),v2=r.safe(r.view.getUint32(p+8,true)+r.view.getUint32(p+12,true)*4294967296);
   
-  if(!s.pass)r.fail('render pass absent');
+  if(!s.pass)r.fail('pass ordering');
   const h0=s.ref('Buffer',v0,v1);
+  if(s.reads&&!s.constant)r.fail('blend constant unset');
   if(s.run){if(s.defer)s.defer.push(()=>s.pass.drawIndirect(h0.value,v2));else s.pass.drawIndirect(h0.value,v2);}
 }
 function DrawIndexedIndirect(r,s){
   const p=r.take(16);
   const v0=r.view.getUint32(p+0,true),v1=r.view.getUint32(p+4,true),v2=r.safe(r.view.getUint32(p+8,true)+r.view.getUint32(p+12,true)*4294967296);
   
-  if(!s.pass)r.fail('render pass absent');
+  if(!s.pass)r.fail('pass ordering');
   const h0=s.ref('Buffer',v0,v1);
+  if(s.reads&&!s.constant)r.fail('blend constant unset');
   if(s.run){if(s.defer)s.defer.push(()=>s.pass.drawIndexedIndirect(h0.value,v2));else s.pass.drawIndexedIndirect(h0.value,v2);}
 }
 function EndRenderPass(r,s){
@@ -229,6 +234,20 @@ function CreateMipTexture(r,s){
 function WriteTextureMip(r,s){
   if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
   const c={tag:27,name:'WriteTextureMip',texture:read0(r),region:read46(r),bytes:read11(r),bytes_per_row:r.u32(),layer:r.u32(),mip:r.u32()};
+  s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
+}
+function SetBlendConstant(r,s){
+  const p=r.take(16);
+  const v0=r.view.getFloat32(p+0,true),v1=r.view.getFloat32(p+4,true),v2=r.view.getFloat32(p+8,true),v3=r.view.getFloat32(p+12,true);
+  
+  if(!s.pass)r.fail('pass ordering');
+  
+  if(![v0,v1,v2,v3].every(c=>c>=0&&c<=1))r.fail('invalid blend constant');s.constant=1;
+  if(s.run){if(s.defer)s.defer.push(()=>s.pass.setBlendConstant([v0,v1,v2,v3]));else s.pass.setBlendConstant([v0,v1,v2,v3]);}
+}
+function CopyTexture(r,s){
+  if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
+  const c={tag:30,name:'CopyTexture',source:read0(r),region:read46(r),target:read0(r),x:r.u32(),y:r.u32()};
   s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
 }
 const commandReaders=[];
@@ -260,6 +279,8 @@ commandReaders[24]=ReadTexture;
 commandReaders[25]=Present;
 if(mipCommands)commandReaders[26]=CreateMipTexture;
 if(mipCommands)commandReaders[27]=WriteTextureMip;
+commandReaders[29]=SetBlendConstant;
+commandReaders[30]=CopyTexture;
 Object.freeze(commandReaders);
 export function readCommand(tag,r,s){const read=commandReaders[tag];if(!read)r.fail('unknown wire tag');return read(r,s); }
 export const frameMagic="EGPU",frameVersion=5;

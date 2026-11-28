@@ -328,6 +328,7 @@ fn validate_with<V: Validation>(
         groups: BTreeMap::new(),
         vertices: BTreeSet::new(),
         indexed: None,
+        constant: false,
     };
     for (i, c) in frame.commands.iter().enumerate() {
         let result = v.command::<V>(c);
@@ -370,6 +371,8 @@ struct Validator<'a> {
     groups: BTreeMap<u32, Handle<BindGroup>>,
     vertices: BTreeSet<u32>,
     indexed: Option<IndexFormat>,
+    /// Whether this pass has set its blend constant; a pass begins with none.
+    constant: bool,
 }
 pub struct ValidationView<'a, 'frame>(
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))] &'a Validator<'frame>,
@@ -422,6 +425,7 @@ impl Validator<'_> {
                 | SetIndexBuffer(..)
                 | SetViewport(..)
                 | SetScissor(..)
+                | SetBlendConstant(..)
                 | Draw(..)
                 | DrawIndexed(..)
                 | DrawIndirect(..)
@@ -780,6 +784,7 @@ impl Validator<'_> {
                     )?;
                 }
                 self.pass = Some(p.clone());
+                self.constant = false;
                 self.pipeline = None;
                 self.groups.clear();
                 self.vertices.clear();
@@ -830,6 +835,15 @@ impl Validator<'_> {
                     "empty scissor; fix: supply nonempty rectangle",
                 )?;
             }
+            SetBlendConstant(k) => {
+                require(
+                    [k.red, k.green, k.blue, k.alpha]
+                        .iter()
+                        .all(|c| (0.0..=1.0).contains(&c.value())),
+                    "invalid blend constant; fix: supply finite channels from 0 to 1",
+                )?;
+                self.constant = true;
+            }
             Draw(a, b) | DrawIndexed(a, _, b) => {
                 self.draw(matches!(c, DrawIndexed(..)))?;
                 require(
@@ -854,6 +868,46 @@ impl Validator<'_> {
                 )?;
             }
             EndRenderPass => self.pass = None,
+            CopyTexture {
+                source,
+                region: r,
+                target,
+                x,
+                y,
+            } => {
+                let (s, t) = (self.table.texture(source)?, self.table.texture(target)?);
+                let plain = |d: &TextureDesc, usage| {
+                    d.usage.contains(usage)
+                        && !d.usage.contains(TextureUsage::TRANSIENT)
+                        && d.samples == SampleCount::One
+                        && d.layers == 0
+                };
+                require(
+                    plain(s, TextureUsage::COPY_SRC) && plain(t, TextureUsage::COPY_DST),
+                    "copy usage; fix: copy from a COPY_SRC to a COPY_DST single sample texture, neither an array nor transient",
+                )?;
+                require(
+                    s.format == t.format && source.index != target.index,
+                    "copy textures; fix: copy between two textures of one format",
+                )?;
+                let fits = |x: u32, y: u32, size: &Size| {
+                    x.checked_add(r.width).is_some_and(|v| v <= size.width)
+                        && y.checked_add(r.height).is_some_and(|v| v <= size.height)
+                };
+                require(
+                    r.width > 0 && r.height > 0 && fits(r.x, r.y, &s.size) && fits(*x, *y, &t.size),
+                    "copy region; fix: copy a nonempty region inside both textures",
+                )?;
+                // WebGPU copies a depth texture only whole.
+                let whole = |x: u32, y: u32, size: &Size| {
+                    x == 0 && y == 0 && r.width == size.width && r.height == size.height
+                };
+                require(
+                    s.format != Format::Depth32Float
+                        || (whole(r.x, r.y, &s.size) && whole(*x, *y, &t.size)),
+                    "depth copy region; fix: copy the whole of a depth texture",
+                )?;
+            }
             ReadTexture {
                 texture: h,
                 into: _,
@@ -934,6 +988,14 @@ impl Validator<'_> {
         require(
             !indexed || self.indexed.is_some(),
             "draw with no index buffer; fix: SetIndexBuffer",
+        )?;
+        require(
+            self.constant
+                || !d
+                    .targets
+                    .iter()
+                    .any(|t| t.blend.as_ref().is_some_and(BlendState::reads_constant)),
+            "blend constant unset; fix: SetBlendConstant in this pass before a draw whose blend reads it",
         )?;
         if indexed && matches!(d.topology, Topology::LineStrip | Topology::TriangleStrip) {
             require(

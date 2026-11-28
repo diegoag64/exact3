@@ -260,9 +260,10 @@ export class RingDevice {
         if(s.pass)fail('nested render pass');
         for(const a of c.desc.colors){get('TextureView',a.view);if(a.resolve)get('TextureView',a.resolve);}
         if(c.desc.depth)get('TextureView',c.desc.depth.view);
-        for(const h of c.desc.reads)get('Texture',h);s.pass=true;break;
+        for(const h of c.desc.reads)get('Texture',h);s.pass=true;s.constant=s.reads=false;break;
       case 'EndRenderPass':if(!s.pass)fail('render pass absent');s.pass=false;break;
       case 'ReadTexture':get('Texture',c.texture);break;
+      case 'CopyTexture':get('Texture',c.source);get('Texture',c.target);break;
       case 'Present':{
         const image=c.target.image;
         get('Texture',c.target.texture??image.texture);
@@ -270,7 +271,7 @@ export class RingDevice {
         break;
       }
     }
-    if(s.pass&&['Destroy','WriteBuffer','WriteTexture',...(mipCommands?['WriteTextureMip']:[]),'ReadTexture','Present'].includes(c.name))fail('command inside render pass');
+    if(s.pass&&['Destroy','WriteBuffer','WriteTexture',...(mipCommands?['WriteTextureMip']:[]),'ReadTexture','CopyTexture','Present'].includes(c.name))fail('command inside render pass');
     if(kind)this.#insert(overlay,kind,c.handle.index,{generation:this.#epoch,desc:c.desc??c.entries});
   }
   #preflight(frame) {
@@ -301,6 +302,15 @@ export class RingDevice {
         const d=texture(c.texture),bpp=d.format.name==='R8Unorm'?1:d.format.name==='Rgba16Float'?8:4;
         if(!(d.usage&1)||d.samples.tag!==1||d.layers!==0)fail('readback usage; fix: use a single sample COPY_SRC texture that is no array');
         if(Math.ceil(d.size.width*bpp/256)*256*d.size.height>limits.maxBufferSize)fail('readback exceeds buffer limit');
+      }
+      if(c.name==='CopyTexture') {
+        const a=texture(c.source),b=texture(c.target),r=c.region;
+        const plain=(d,usage)=>d.usage&usage&&!(d.usage&16)&&d.samples.tag===1&&d.layers===0;
+        if(!plain(a,1)||!plain(b,2))fail('copy usage');
+        if(a.format.name!==b.format.name||c.source.index===c.target.index)fail('copy textures');
+        if(!r.width||!r.height||r.x+r.width>a.size.width||r.y+r.height>a.size.height||c.x+r.width>b.size.width||c.y+r.height>b.size.height)fail('copy region');
+        const whole=(x,y,d)=>!x&&!y&&r.width===d.size.width&&r.height===d.size.height;
+        if(a.format.name==='Depth32Float'&&!(whole(r.x,r.y,a)&&whole(c.x,c.y,b)))fail('depth copy region');
       }
       if(c.name==='Present') {
         const d=texture(c.target.texture??c.target.image.texture);
@@ -562,6 +572,7 @@ export class RingDevice {
         }
         case 'EndRenderPass':s.pass.end();s.pass=null;this.#reply(id,{name:'PassTime',pass:passId,nanos:null});break;
         case 'ReadTexture':flush();this.#readback(c,id,staged);work.submitted=(work.submitted??0)+1;break;
+        case 'CopyTexture':commandEncoder().copyTextureToTexture({texture:get('Texture',c.source),origin:{x:c.region.x,y:c.region.y}},{texture:get('Texture',c.target),origin:{x:c.x,y:c.y}},{width:c.region.width,height:c.region.height});break;
         case 'Present':{
           if(c.target.name==='Surface') {
             const p=c.presentation??=(()=>{

@@ -30,7 +30,8 @@ convert!(factor, BlendFactor, BlendFactor,
     Zero => ZERO, One => ONE, Src => SRC_COLOR, OneMinusSrc => ONE_MINUS_SRC_COLOR,
     SrcAlpha => SRC_ALPHA, OneMinusSrcAlpha => ONE_MINUS_SRC_ALPHA,
     Dst => DST_COLOR, OneMinusDst => ONE_MINUS_DST_COLOR,
-    DstAlpha => DST_ALPHA, OneMinusDstAlpha => ONE_MINUS_DST_ALPHA);
+    DstAlpha => DST_ALPHA, OneMinusDstAlpha => ONE_MINUS_DST_ALPHA,
+    Constant => CONSTANT_COLOR, OneMinusConstant => ONE_MINUS_CONSTANT_COLOR);
 convert!(operation, BlendOp, BlendOp,
     Add => ADD, Subtract => SUBTRACT, ReverseSubtract => REVERSE_SUBTRACT, Min => MIN, Max => MAX);
 convert!(address, AddressMode, SamplerAddressMode,

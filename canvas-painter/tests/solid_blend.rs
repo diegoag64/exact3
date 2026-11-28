@@ -1,8 +1,7 @@
 //! Every solid colour and alpha a page can set, filled source-over through
 //! the adapter, stores as the browser's 8-bit premultiplied source-over
-//! does: over a transparent destination in every channel, and over opaque
-//! and translucent destinations in every colour channel for a hundred
-//! layers. The library's suite keeps the named points and their seeds.
+//! does, in every channel, over a transparent destination and over opaque
+//! and translucent destinations for a hundred layers. The library's suite keeps the named points and their seeds.
 use exact_canvas::list::{Op, Writer};
 use exact_canvas_painter::canvas_list;
 use exact_gpu_painter::{Ink, PainterCommand};
@@ -37,12 +36,10 @@ fn stored(ink: &Ink, d: [u8; 4]) -> [u8; 4] {
         Ink::Floored(c) if c[3] < 255 => {
             let k = f32::from(c[3]) / 256.;
             let e = (0.5 - 1. / 512.) / 255.;
-            let once: [u8; 3] = std::array::from_fn(|i| round(d[i] * (1. - k) - e));
-            let a = f32::from(c[3]) / 255.;
-            std::array::from_fn(|i| match i {
-                3 => round(a + d[3] * (1. - a)),
-                _ => once[i].saturating_add(c[i]),
-            })
+            // Alpha's lowering is the source's k times the constant e / k.
+            let lower = [e, e, e, k * (e / k)];
+            let once: [u8; 4] = std::array::from_fn(|i| round(d[i] * (1. - k) - lower[i]));
+            std::array::from_fn(|i| once[i].saturating_add(c[i]))
         }
         Ink::Floored(c) => *c,
         Ink::Shaded(_) => unreachable!(),
@@ -76,7 +73,7 @@ fn every_solid_colour_and_alpha_stores_as_the_browser() {
 }
 
 #[test]
-fn a_hundred_translucent_layers_store_as_the_browser_in_every_colour_channel() {
+fn a_hundred_translucent_layers_store_as_the_browser_in_every_channel() {
     for a8 in 1..255u32 {
         for (c, g, ga) in [
             (0u8, 100u8, 255u8),
@@ -93,7 +90,7 @@ fn a_hundred_translucent_layers_store_as_the_browser_in_every_colour_channel() {
             for _ in 0..100 {
                 ours = stored(&ink, ours);
                 theirs = browser([c, c, c], a8, theirs);
-                assert_eq!(ours[..3], theirs[..3], "{c} over {g},{ga} at {a8}");
+                assert_eq!(ours, theirs, "{c} over {g},{ga} at {a8}");
             }
         }
     }

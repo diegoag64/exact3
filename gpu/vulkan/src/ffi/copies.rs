@@ -87,6 +87,42 @@ impl Encoder {
     }
 }
 
+impl Encoder {
+    pub fn copy_image(&self, src: &Image, dst: &Image, region: vk::ImageCopy) {
+        let (src, dst) = (src.raw(), dst.raw());
+        let (from, to) = (
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+        );
+        let raw = &self.cx.raw;
+        // SAFETY: Shared validation checks two distinct single-sample, single-layer images
+        // of one format and a region inside both; the tracker put each in its transfer layout.
+        unsafe {
+            if self.cx.profile.copies == Path::Legacy {
+                raw.cmd_copy_image(self.cmd, src, from, dst, to, &[region]);
+            } else {
+                let regions = [vk::ImageCopy2::default()
+                    .src_subresource(region.src_subresource)
+                    .src_offset(region.src_offset)
+                    .dst_subresource(region.dst_subresource)
+                    .dst_offset(region.dst_offset)
+                    .extent(region.extent)];
+                let info = vk::CopyImageInfo2::default()
+                    .src_image(src)
+                    .src_image_layout(from)
+                    .dst_image(dst)
+                    .dst_image_layout(to)
+                    .regions(&regions);
+                if let Some(ext) = &self.cx.extensions.copies {
+                    ext.cmd_copy_image2(self.cmd, &info);
+                } else {
+                    raw.cmd_copy_image2(self.cmd, &info);
+                }
+            }
+        }
+    }
+}
+
 fn region2(r: vk::BufferImageCopy) -> vk::BufferImageCopy2<'static> {
     vk::BufferImageCopy2::default()
         .buffer_offset(r.buffer_offset)

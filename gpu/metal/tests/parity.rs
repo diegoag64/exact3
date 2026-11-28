@@ -1,6 +1,12 @@
 #![cfg(target_os = "macos")]
 #[path = "../../wgpu/tests/fixtures/arrays.rs"]
 mod arrays;
+#[allow(dead_code)]
+#[path = "../../wgpu/tests/fixtures/blend_constant.rs"]
+mod blend_constant;
+#[allow(dead_code)]
+#[path = "../../wgpu/tests/fixtures/copy_texture.rs"]
+mod copy_texture;
 #[path = "../../wgpu/tests/fixtures/render_modes.rs"]
 mod modes;
 #[path = "support/present_order.rs"]
@@ -744,4 +750,86 @@ fn texture_upload_spans_two_staging_runs_with_padding() {
     let row = pitch as usize;
     let last = pixels[0].chunks_exact(row).last().unwrap();
     assert_eq!(&last[..8], &[0, 0, 0, 0, 0, (height - 1) as u8, 2, 255]);
+}
+
+/// The blend constant judged against arithmetic as well as against the reference.
+#[test]
+fn parity_blend_constant_matches_arithmetic() {
+    let read = assert_byte_equal_with_wgpu(&[blend_constant::frame()]);
+    assert_eq!(read, [blend_constant::expected()]);
+}
+#[test]
+#[should_panic(expected = "differing")]
+fn seeded_ignored_blend_constant_fails_parity() {
+    parity_with_native_change(&[blend_constant::frame()], Capabilities::default(), |f| {
+        for c in &mut f[0].commands {
+            if let Command::SetBlendConstant(k) = c {
+                k.alpha = Scalar::new(0.);
+            }
+        }
+    });
+}
+
+/// Texture copies judged against the bytes they must move.
+#[test]
+fn parity_texture_copies_match_arithmetic() {
+    let read = assert_byte_equal_with_wgpu(&[copy_texture::frame()]);
+    assert_eq!(read, copy_texture::expected());
+}
+#[test]
+#[should_panic(expected = "differing")]
+fn seeded_misplaced_copy_fails_parity() {
+    parity_with_native_change(&[copy_texture::frame()], Capabilities::default(), |f| {
+        for c in &mut f[0].commands {
+            if let Command::CopyTexture { region, x, y, .. } = c {
+                (*x, *y) = (region.x, region.y);
+            }
+        }
+    });
+}
+
+/// A copy out of or into a texture whose pass discarded it reads zeros, as
+/// the reference does, outside what the copy writes too.
+#[test]
+fn parity_a_discarded_texture_copies_as_zero() {
+    let read = assert_byte_equal_with_wgpu(&[copy_texture::discarded()]);
+    assert_eq!(read, copy_texture::discarded_expected());
+}
+
+#[allow(dead_code)]
+#[path = "../../wgpu/tests/fixtures/refusals.rs"]
+mod refusals;
+
+/// Metal refuses each malformed frame of the refusal corpus by the
+/// validator's name, committing nothing, and runs the others.
+#[test]
+fn metal_refuses_each_malformed_frame_by_name() {
+    let cases = refusals::cases();
+    for (i, c) in cases.iter().enumerate() {
+        let recording = bake(std::slice::from_ref(&c.frame));
+        let mut native = exact_gpu_metal::MetalDevice::new(Capabilities::default()).unwrap();
+        native.register_shaders(recording.metal_variants).unwrap();
+        let id = SubmissionId(i as u64 + 1);
+        native.submit(id, &recording.frames[0]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let body = loop {
+            if let Some(r) = native.poll().into_iter().find(|r| {
+                matches!(
+                    r.body,
+                    ReplyBody::Refused(_) | ReplyBody::Committed | ReplyBody::Fault { .. }
+                )
+            }) {
+                break r.body;
+            }
+            assert!(std::time::Instant::now() < deadline, "{}", c.name);
+        };
+        match (body, c.refusal) {
+            (ReplyBody::Committed, None) => {}
+            (ReplyBody::Refused(r), Some(name)) => {
+                assert!(r.reason.starts_with(name), "{}: {r:?}", c.name)
+            }
+            (body, want) => panic!("{}: {body:?} where {want:?} was due", c.name),
+        }
+    }
+    eprintln!("Metal: {} frames as the validator names them", cases.len());
 }

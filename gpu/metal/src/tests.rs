@@ -7,6 +7,7 @@ pub(super) enum Seed {
     ReuseBeforeCompletion,
     SkipBufferZero,
     KeepStagedBuffer,
+    KeepDiscarded,
 }
 
 pub(super) fn extra_buffer(d: &mut MetalDevice) {
@@ -294,4 +295,91 @@ fn larger_steady_uploads_reuse_completed_chunks() {
 #[should_panic(expected = "steady allocations")]
 fn seeded_allocating_each_upload_fails_steady_law() {
     assert_eq!(upload_allocations(2 << 20, true), 0, "steady allocations");
+}
+
+#[allow(dead_code)]
+#[path = "../../wgpu/tests/fixtures/copy_texture.rs"]
+mod copy_fixture;
+
+fn discarded_reads(seed: Seed) -> Vec<Vec<u8>> {
+    let mut d = device();
+    d.seed = seed;
+    d.submit(SubmissionId(1), &copy_fixture::discarded());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut reads = vec![None; 3];
+    while reads.iter().any(Option::is_none) {
+        for reply in d.poll() {
+            match reply.body {
+                ReplyBody::Readback { id, bytes, .. } => reads[id as usize] = Some(bytes),
+                ReplyBody::Committed | ReplyBody::PassTime { .. } => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(std::time::Instant::now() < deadline);
+    }
+    reads.into_iter().flatten().collect()
+}
+
+/// A texture a pass discarded reads as zero when a copy reads it or writes
+/// part of it; the seed that keeps the store's undefined contents is
+/// refused by the same bytes.
+#[test]
+fn seeded_a_discarded_texture_left_undefined_is_refused() {
+    let expected = copy_fixture::discarded_expected();
+    assert_eq!(discarded_reads(Seed::None), expected);
+    let kept = discarded_reads(Seed::KeepDiscarded);
+    assert_ne!(kept, expected, "the kept discard read as zero");
+    eprintln!("kept discard reads texture 0 as {:?}", &kept[0][..4]);
+}
+
+/// The record of discarded textures changes only with a frame that runs: a
+/// frame refused between the discarding passes and the copies leaves it, and
+/// the copies still read zero.
+#[test]
+fn a_refused_frame_leaves_the_discarded_record() {
+    let mut d = device();
+    let whole = copy_fixture::discarded();
+    let at = whole
+        .commands
+        .iter()
+        .position(|c| matches!(c, Command::CopyTexture { .. }))
+        .unwrap();
+    let (passes, copies) = whole.commands.split_at(at);
+    let settled = |d: &mut MetalDevice, n: u64, f: &Frame| {
+        d.submit(SubmissionId(n), f);
+        d.poll()
+            .into_iter()
+            .map(|r| r.body)
+            .find(|b| !matches!(b, ReplyBody::PassTime { .. }))
+            .unwrap()
+    };
+    assert_eq!(
+        settled(&mut d, 1, &frame(passes.to_vec())),
+        ReplyBody::Committed
+    );
+    let before = d.discarded.clone();
+    assert_eq!(before.len(), 2, "two textures discarded");
+    let mut refused = copies.to_vec();
+    if let Some(Command::CopyTexture { region, .. }) = refused.first_mut() {
+        region.width = 0;
+    }
+    assert!(matches!(
+        settled(&mut d, 2, &frame(refused)),
+        ReplyBody::Refused(_)
+    ));
+    assert_eq!(d.discarded, before);
+    d.submit(SubmissionId(3), &frame(copies.to_vec()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut reads = vec![None; 3];
+    while reads.iter().any(Option::is_none) {
+        for reply in d.poll() {
+            if let ReplyBody::Readback { id, bytes, .. } = reply.body {
+                reads[id as usize] = Some(bytes);
+            }
+        }
+        assert!(std::time::Instant::now() < deadline);
+    }
+    let reads: Vec<_> = reads.into_iter().flatten().collect();
+    assert_eq!(reads, copy_fixture::discarded_expected());
+    assert!(d.discarded.is_empty(), "each read texture is defined");
 }

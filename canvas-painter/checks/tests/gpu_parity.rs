@@ -1,6 +1,9 @@
 #![cfg(target_os = "macos")]
 #[path = "support/atlas_overflow.rs"]
 mod atlas_overflow;
+#[allow(dead_code)]
+#[path = "support/blending.rs"]
+mod blending;
 #[path = "support/cpu.rs"]
 mod cpu;
 #[path = "../../../gpu/painter/tests/support/device.rs"]
@@ -14,31 +17,40 @@ use exact_gpu_painter::*;
 use scenes::Build;
 #[test]
 fn simulator_bake_verifies() {
-    let v = exact_gpu_bake::bake_metal(
-        PAINTER_WGSL,
-        &[vertex_layout()],
-        MetalTarget::IosSimulator,
-        MetalMathMode::Safe,
-    )
-    .unwrap();
-    let held = v
-        .stages
-        .iter()
-        .map(|s| (s.entry_wgsl.as_str(), s.stage))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        held,
-        [("vs_main", Stages::Vertex), ("fs_main", Stages::Fragment)]
-    );
-    assert_eq!(v.libraries.len(), 2);
-    v.verify(
-        MetalTarget::IosSimulator,
-        BUFFER_LIMIT,
-        TEXTURE_LIMIT,
-        SAMPLER_LIMIT,
-    )
-    .unwrap();
-    assert_eq!(v.key, shader().key);
+    // The painter's module holds the vertex entry and the fixed-function
+    // blends' fragment entry; the destination module those and one entry for
+    // each destination-reading operator and unbounded addition.
+    for (wgsl, entries, key) in [
+        (PAINTER_WGSL, 2, shader().key),
+        (DESTINATION_WGSL, 20, destination_shader().key),
+    ] {
+        let v = exact_gpu_bake::bake_metal(
+            wgsl,
+            &[vertex_layout()],
+            MetalTarget::IosSimulator,
+            MetalMathMode::Safe,
+        )
+        .unwrap();
+        let held = v
+            .stages
+            .iter()
+            .map(|s| (s.entry_wgsl.as_str(), s.stage))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            held[..2],
+            [("vs_main", Stages::Vertex), ("fs_main", Stages::Fragment)]
+        );
+        assert!(held[2..].iter().all(|(_, s)| *s == Stages::Fragment));
+        assert_eq!((held.len(), v.libraries.len()), (entries, entries));
+        v.verify(
+            MetalTarget::IosSimulator,
+            BUFFER_LIMIT,
+            TEXTURE_LIMIT,
+            SAMPLER_LIMIT,
+        )
+        .unwrap();
+        assert_eq!(v.key, key);
+    }
 }
 struct Scene {
     name: &'static str,
@@ -54,7 +66,8 @@ fn gallery() -> &'static [Scene] {
             device: native(),
             frames: vec![],
         };
-        let mut painter = Painter::new(shader().key, 100, SubmissionId(100));
+        let mut painter = Painter::new(shader().key, 100, SubmissionId(100))
+            .with_destination(destination_shader().key);
         scenes::scenes()
             .into_iter()
             .enumerate()
@@ -160,8 +173,18 @@ fn cpu_parity(scale: u32, max_edge: u8) {
             worst[bin] = worst[bin].max(d);
         }
         let mean = sum as f64 / scene.pixels.len() as f64;
+        // Every scene, the operators that read the destination too, within
+        // LLP 1187 D6.4's step on interiors; the reference composites those
+        // operators by the specification's arithmetic (`support/cpu.rs`).
+        if blending::OPERATORS.contains(&scene.name) {
+            eprintln!(
+                "{scale}x {}: interior/edge {worst:?} mean {mean:.3}",
+                scene.name
+            );
+        }
+        let interior = 1;
         worst_mean = worst_mean.max(mean);
-        if worst[0] > 1 || worst[1] > max_edge || mean > 4.0 {
+        if worst[0] > interior || worst[1] > max_edge || mean > 4.0 {
             differences.push((scene.name, worst, mean))
         }
         for i in 0..2 {
@@ -173,6 +196,35 @@ fn cpu_parity(scale: u32, max_edge: u8) {
         differences.is_empty(),
         "CPU interior/edge differences: {differences:?}"
     );
+}
+/// The seed: each operator scene judged by a neighbour operator's
+/// arithmetic is past the interior step, so the comparison reads them.
+#[test]
+fn seeded_a_neighbour_operator_fails_cpu_parity() {
+    for (name, neighbour) in [
+        ("hue", CompositeOp::Saturation),
+        ("color", CompositeOp::Luminosity),
+        ("multiply", CompositeOp::Darken),
+        ("color-dodge", CompositeOp::Lighten),
+    ] {
+        let scene = gallery().iter().find(|s| s.name == name).unwrap();
+        let mut list = scene.list.clone();
+        if let Some(PainterCommand::Fill { op, .. }) = list.0.last_mut() {
+            *op = neighbour;
+        }
+        let reference = cpu::reference(&list, 64, 64, 32);
+        let worst = scene
+            .pixels
+            .iter()
+            .zip(reference)
+            .enumerate()
+            .filter(|(j, _)| !scene.edges[j / 4])
+            .map(|(_, (a, b))| a.abs_diff(b))
+            .max()
+            .unwrap();
+        eprintln!("{name} judged as {neighbour:?}: interior worst {worst}");
+        assert!(worst > 1, "{name} judged as {neighbour:?}: {worst}");
+    }
 }
 #[test]
 fn native_resolution_cpu_parity() {
@@ -334,8 +386,8 @@ fn pipelines_are_made_on_first_use() {
     let one = PaintList(vec![fill(CompositeOp::SourceOver)]);
     let mut all = PaintList(ops.map(fill).to_vec());
     all.0.push(floored);
-    // Copy and lighter share a blend; the rest differ.
-    for (name, list, expected) in [("one operator", one, 1), ("every operator", all, 13)] {
+    // Copy, lighter and the floored draw's second blend share one; the rest differ.
+    for (name, list, expected) in [("one operator", one, 1), ("every operator", all, 12)] {
         let mut device = Recording {
             device: native(),
             frames: vec![],
@@ -364,4 +416,114 @@ fn pipelines_are_made_on_first_use() {
         eprintln!("pipelines, {name}: {made} made, cold replay {cold:?}");
         assert_eq!(made, expected, "{name}");
     }
+}
+
+/// What reading the destination costs a frame on this GPU: one draw over the
+/// whole canvas under source-over and under multiply, at 64 and 512 pixels a
+/// side, alternated after a warm replay of each, each the median of fifteen
+/// replays to completion and a readback. The counts are the painter's law
+/// (`seeded_destination_reads_copy_each_draws_box_once`).
+#[test]
+fn destination_read_cost_is_measured() {
+    let mut device = native();
+    let mut painter = Painter::new(shader().key, 200, SubmissionId(1_000))
+        .with_destination(destination_shader().key);
+    for (i, n) in [64u32, 512].into_iter().enumerate() {
+        let handle = 50 + i as u32;
+        run(&mut device, SubmissionId(1), &canvas(handle, n, n));
+        let list = |op| {
+            PaintList(vec![PainterCommand::Draw {
+                path: std::sync::Arc::new(Path::rect(0., 0., n as f32, n as f32)),
+                rule: FillRule::NonZero,
+                ink: Ink::Solid([0.2, 0.4, 0.1, 0.6]),
+                op,
+            }])
+        };
+        let lists = [list(CompositeOp::SourceOver), list(CompositeOp::Multiply)];
+        let mut times = [vec![], vec![]];
+        for round in 0..16 {
+            for (k, list) in lists.iter().enumerate() {
+                let start = std::time::Instant::now();
+                painter
+                    .replay(
+                        &mut device,
+                        Handle::new(handle, 1),
+                        Handle::new(handle, 1),
+                        n,
+                        n,
+                        list,
+                    )
+                    .unwrap();
+                run(&mut device, SubmissionId(2), &read(handle));
+                if round > 0 {
+                    times[k].push(start.elapsed());
+                }
+            }
+        }
+        let [over, multiply] = times.map(|mut t| {
+            t.sort();
+            t[t.len() / 2]
+        });
+        eprintln!("destination read n={n}: source-over {over:?}, multiply {multiply:?}");
+    }
+}
+
+/// A refused submission that would have made the destination scratch leaves
+/// the painter as if it had not been tried: a trim then destroys only what
+/// exists, and the next list that reads the destination makes it again.
+#[test]
+fn a_refused_scratch_is_not_kept() {
+    let mut device = Recording {
+        device: native(),
+        frames: vec![],
+    };
+    // A canvas the painter may draw into but not copy from, and one it may.
+    let mut frame = canvas(70, 8, 8);
+    if let Command::CreateTexture(_, d) = &mut frame.commands[0] {
+        d.usage = TextureUsage::RENDER_ATTACHMENT;
+    }
+    run(&mut device, SubmissionId(1), &frame);
+    run(&mut device, SubmissionId(2), &canvas(71, 8, 8));
+    let mut painter = Painter::new(shader().key, 300, SubmissionId(3_000))
+        .with_destination(destination_shader().key);
+    let fill = |op| {
+        PaintList(vec![PainterCommand::Draw {
+            path: std::sync::Arc::new(Path::rect(0., 0., 4., 4.)),
+            rule: FillRule::NonZero,
+            ink: Ink::Solid([0.5; 4]),
+            op,
+        }])
+    };
+    let mut replay = |h, op| {
+        painter.replay(
+            &mut device,
+            Handle::new(h, 1),
+            Handle::new(h, 1),
+            8,
+            8,
+            &fill(op),
+        )
+    };
+    replay(70, CompositeOp::SourceOver).unwrap();
+    let refusal = replay(70, CompositeOp::Multiply).unwrap_err();
+    assert!(refusal.contains("copy usage"), "{refusal}");
+    painter.trim(&mut device).unwrap();
+    // The next destination read makes the scratch again and draws.
+    painter
+        .replay(
+            &mut device,
+            Handle::new(71, 1),
+            Handle::new(71, 1),
+            8,
+            8,
+            &fill(CompositeOp::Multiply),
+        )
+        .unwrap();
+    let made = device
+        .frames
+        .iter()
+        .flat_map(|(_, f)| &f.commands)
+        .filter(|c| matches!(c, Command::CreatePipelineLayout(..)))
+        .count();
+    assert_eq!(made, 4, "two setups, two scratch pipeline layouts");
 }

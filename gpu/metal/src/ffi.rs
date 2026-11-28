@@ -604,6 +604,40 @@ pub(super) fn copy_image(
     }
 }
 
+pub(super) fn copy_region(
+    blit: &ProtocolObject<dyn MTLBlitCommandEncoder>,
+    src: &ProtocolObject<dyn MTLTexture>,
+    region: &Rect,
+    dst: &ProtocolObject<dyn MTLTexture>,
+    [x, y]: [u32; 2],
+) {
+    let origin = |x: u32, y: u32| MTLOrigin {
+        x: x as usize,
+        y: y as usize,
+        z: 0,
+    };
+    let size = MTLSize {
+        width: region.width as usize,
+        height: region.height as usize,
+        depth: 1,
+    };
+    // SAFETY: Shared validation checks that both textures are live, distinct, of one
+    // format, single sample and slice, blit-capable, and that the region fits both.
+    unsafe {
+        blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+            src,
+            0,
+            0,
+            origin(region.x, region.y),
+            size,
+            dst,
+            0,
+            0,
+            origin(x, y),
+        )
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 #[path = "../tests/support/ffi_faults.rs"]
 mod tests;

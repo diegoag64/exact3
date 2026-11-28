@@ -266,6 +266,9 @@ struct RenderState {
     layout: Option<vk::PipelineLayout>,
     vertices: BTreeMap<u32, (u32, u64, u64)>,
     index: Option<(u32, IndexFormat, u64, u64)>,
+    /// The pass's blend constant, zero at its start, and whether the command buffer holds it.
+    constant: [f32; 4],
+    constant_set: bool,
 }
 
 impl RenderState {
@@ -284,6 +287,8 @@ impl RenderState {
                 encoder.bind_pipeline(p.raw.raw);
                 count.pipeline_binds(1);
                 self.pipeline = Some(h.index);
+                // A pipeline with a static blend constant leaves the dynamic one undefined.
+                self.constant_set &= p.constant;
             }
             SetBindGroup(slot, h) => {
                 if self.groups.insert(*slot, h.index) != Some(h.index) {
@@ -305,6 +310,10 @@ impl RenderState {
                 }
             }
             SetScissor(s) => encoder.scissor(rect(s.x, s.y, s.width, s.height)),
+            SetBlendConstant(k) => {
+                self.constant = [k.red, k.green, k.blue, k.alpha].map(|c| c.value());
+                self.constant_set = false;
+            }
             SetViewport(v) => encoder.viewport(viewport(
                 v.x.value(),
                 v.y.value(),
@@ -315,6 +324,10 @@ impl RenderState {
             )),
             Draw(..) | DrawIndexed(..) | DrawIndirect(..) | DrawIndexedIndirect(..) => {
                 let pipeline = r.pipeline(self.pipeline.expect("validated pipeline"));
+                if pipeline.constant && !self.constant_set {
+                    encoder.blend_constants(self.constant);
+                    self.constant_set = true;
+                }
                 let layout = pipeline.layout.raw.raw;
                 if self.layout.replace(layout) != Some(layout) {
                     self.dirty_groups.extend(0..pipeline.groups() as u32);

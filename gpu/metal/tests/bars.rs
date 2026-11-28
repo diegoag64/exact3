@@ -516,6 +516,7 @@ fn capture_counted_submissions() {
     }
 }
 
+#[allow(dead_code)]
 #[path = "../../painter/src/shaders.rs"]
 mod painter_shaders;
 

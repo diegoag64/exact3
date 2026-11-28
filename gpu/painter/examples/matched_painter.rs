@@ -29,7 +29,9 @@ fn main() {
     );
     let mut painter = exact_gpu_painter::Painter::new(shader.key, 100, SubmissionId(100));
     device.register_shaders(vec![shader]).unwrap();
-    for (i, (_, list)) in scenes::scenes().into_iter().enumerate() {
+    // The base module's measurement: the scenes a painter without the
+    // destination module draws.
+    for (i, (_, list)) in scenes::base().into_iter().enumerate() {
         let i = i as u32;
         readback::run(&mut device, SubmissionId(1), &target::canvas(i, 64, 64));
         painter

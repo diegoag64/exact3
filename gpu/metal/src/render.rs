@@ -137,6 +137,12 @@ pub(super) fn render(
                 znear: v.min_depth.value().into(),
                 zfar: v.max_depth.value().into(),
             }),
+            Command::SetBlendConstant(k) => enc.setBlendColorRed_green_blue_alpha(
+                k.red.value(),
+                k.green.value(),
+                k.blue.value(),
+                k.alpha.value(),
+            ),
             Command::SetScissor(v) => {
                 let x = width.min(v.x as usize);
                 let y = height.min(v.y as usize);

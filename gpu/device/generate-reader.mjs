@@ -17,6 +17,26 @@ function read(t) {
   else throw Error('uncovered schema');
   helpers.push(`function ${name}(r){${body}}`);return `${name}(r)`;
 }
+// Refusals the reader names as the shared validator does; the ring's
+// preflight names its own, which the refusal corpus holds to the validator's.
+const validation=await readFile(new URL('./src/validate.rs',import.meta.url),'utf8');
+// The ring names a refusal as the validator does and appends its own fix.
+const reason=name=>{const m=validation.match(new RegExp(`"(${name}; fix: [^"]*)"`,'g'));assert.equal(m?.length,1,`one refusal named ${name}`);return name;};
+const reasons={pass:reason('pass ordering'),constant:reason('invalid blend constant'),unset:reason('blend constant unset')};
+// The blend factors that read the constant, by their wire tags.
+const factorTags=new Set();
+const walk=t=>{if(Array.isArray(t)){if(t.length===3&&typeof t[0]==='number'&&['Constant','OneMinusConstant'].includes(t[1]))factorTags.add(t[0]);t.forEach(walk);}else if(t&&typeof t==='object')Object.values(t).forEach(walk);};
+walk(frameSchema.record);assert.equal(factorTags.size,2,'two blend factors read the constant');
+// They are the last two factors, so a tag past the others reads it.
+const blendFactors=[];const collect=t=>{if(Array.isArray(t)){if(t.length===3&&typeof t[0]==='number'&&t[1]==='OneMinusDstAlpha')blendFactors.push(t[0]);t.forEach(collect);}else if(t&&typeof t==='object')Object.values(t).forEach(collect);};
+collect(frameSchema.record);const below=Math.min(...factorTags)-1;
+assert(blendFactors.length&&blendFactors.every(t=>t===below)&&Math.max(...factorTags)===below+2,'the constant factors follow the others');
+// What a pass command checks past its fields: a blend constant's channels, the bound pipeline's reading of it, and a draw's.
+const guards={
+  SetPipeline:`s.reads=h0.desc.targets.some(t=>t.blend&&[t.blend.color,t.blend.alpha].some(c=>c.src.tag>${below}||c.dst.tag>${below}));`,
+  SetBlendConstant:`if(![v0,v1,v2,v3].every(c=>c>=0&&c<=1))r.fail('${reasons.constant}');s.constant=1;`,
+};
+for(const name of ['Draw','DrawIndexed','DrawIndirect','DrawIndexedIndirect'])guards[name]=`if(s.reads&&!s.constant)r.fail('${reasons.unset}');`;
 // Only WebGPU actions live here. Fields, tags, offsets and enum choices come from Rust.
 const actions={
   SetPipeline:"s.pass.setPipeline(@RenderPipeline:handle)",
@@ -25,6 +45,7 @@ const actions={
   SetIndexBuffer:"s.pass.setIndexBuffer(@Buffer:buffer,$format,$offset,$size)",
   SetViewport:"s.pass.setViewport($viewport.x,$viewport.y,$viewport.width,$viewport.height,$viewport.min_depth,$viewport.max_depth)",
   SetScissor:"s.pass.setScissorRect($rect.x,$rect.y,$rect.width,$rect.height)",
+  SetBlendConstant:"s.pass.setBlendConstant([$constant.red,$constant.green,$constant.blue,$constant.alpha])",
   Draw:"s.pass.draw($vertices.end-$vertices.start,$instances.end-$instances.start,$vertices.start,$instances.start)",
   DrawIndexed:"s.pass.drawIndexed($indices.end-$indices.start,$instances.end-$instances.start,$indices.start,$base_vertex,$instances.start)",
   DrawIndirect:"s.pass.drawIndirect(@Buffer:buffer,$offset)",
@@ -40,7 +61,7 @@ const functions=rows.map(([tag,name,fields])=>{
       const p=`p+${offset}`,v=`v${fieldsByPath.size}`;let expr;
       if(t.variants){assert(t.variants.every(r=>!r[2].length));expr=`r.view.getUint32(${p},true)`;checks.push(`if(${t.variants.map(([n])=>`${v}!==${n}`).join('&&')})r.fail('unknown wire tag');`);offset+=4;}
       else if(t==='u64'){expr=`r.safe(r.view.getUint32(${p},true)+r.view.getUint32(p+${offset+4},true)*4294967296)`;offset+=8;}
-      else {assert(['u32','i32'].includes(t));expr=`r.view.get${name==='SetViewport'?'Float32':t==='i32'?'Int32':'Uint32'}(${p},true)`;offset+=4;}
+      else {assert(['u32','i32'].includes(t));expr=`r.view.get${['SetViewport','SetBlendConstant'].includes(name)?'Float32':t==='i32'?'Int32':'Uint32'}(${p},true)`;offset+=4;}
       fieldsByPath.set(path,{v,expr,t});
     };
     for(const [k,v] of fields)flatten(v,k);
@@ -53,7 +74,7 @@ const functions=rows.map(([tag,name,fields])=>{
       if(f.t.variants)return `(${f.t.variants.map(([n,k])=>`${f.v}===${n}?'${k.toLowerCase()}':`).join('')}r.fail('unknown wire tag'))`;
       return f.v;
     });
-    body=`const p=r.take(${offset});\n  const ${[...fieldsByPath.values()].map(f=>`${f.v}=${f.expr}`).join(',')};\n  ${checks.join('')}\n  if(!s.pass)r.fail('render pass absent');\n  ${refs.join('')}\n  if(s.run){if(s.defer)s.defer.push(()=>${action});else ${action};}`;
+    body=`const p=r.take(${offset});\n  const ${[...fieldsByPath.values()].map(f=>`${f.v}=${f.expr}`).join(',')};\n  ${checks.join('')}\n  if(!s.pass)r.fail('${reasons.pass}');\n  ${refs.join('')}\n  ${guards[name]?guards[name]+'\n  ':''}if(s.run){if(s.defer)s.defer.push(()=>${action});else ${action};}`;
   } else {
     body=`if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);\n  const c={tag:${tag},name:'${name}'${fields.map(([k,v])=>`,${k}:${read(v)}`).join('')}};\n  s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);`;
   }

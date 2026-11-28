@@ -191,7 +191,7 @@ pub(super) fn compare(
     );
     assert_eq!(accepted, frames, "every generated frame is legal");
     assert!(frames >= seeds.len() * 2, "too few generated frames");
-    assert_eq!(coverage.len(), 29, "{coverage:?}");
+    assert_eq!(coverage.len(), 31, "{coverage:?}");
     failures
 }
 

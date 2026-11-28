@@ -57,11 +57,9 @@ fn seeded_a_diagonal_far_outside_the_box_keeps_its_crossing() {
     );
 }
 
-#[test]
-fn seeded_flattening_stops_when_its_allowance_is_spent() {
+fn flattening_law(far: f32) {
     let mut path = Path::new();
-    path.move_to(0., 0.)
-        .cubic_to(1e30, 0., -1e30, 1e30, 1e30, 1e30);
+    path.move_to(0., 0.).cubic_to(far, 0., -far, far, far, far);
     let n = path.user_contours(Transform::identity())[0].points.len();
     let mut exact = Allowance(n);
     assert!(
@@ -71,4 +69,13 @@ fn seeded_flattening_stops_when_its_allowance_is_spent() {
     assert_eq!(exact, Allowance(0));
     let short = path.user_contours_within(Transform::identity(), &mut Allowance(n - 1));
     assert!(matches!(short, Err(Exhausted)));
+}
+#[test]
+fn seeded_flattening_stops_when_its_allowance_is_spent() {
+    flattening_law(1e4)
+}
+#[test]
+#[ignore = "hourly: gpu-painter-sweeps"]
+fn seeded_flattening_stops_when_its_allowance_is_spent_at_1e30() {
+    flattening_law(1e30)
 }

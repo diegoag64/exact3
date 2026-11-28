@@ -166,6 +166,9 @@ impl Transfers {
         let initial_encoders = device.count.encoders_opened;
         let mut last_texture_writes = None;
         let mut blit = Blit::default();
+        // Committed with the frame: a frame that fails to encode leaves it.
+        let mut discarded = device.discarded.clone();
+        let zeros = device.zeros.clone();
         let mut surfaces = Vec::new();
         let mut iter = frame.commands.iter();
         while let Some(c) = iter.next() {
@@ -175,6 +178,35 @@ impl Transfers {
             };
             match c {
                 Command::BeginRenderPass(pass) => {
+                    let loads = pass.colors.iter().filter(|a| a.load == ColorLoad::Load);
+                    let loads = loads.map(|a| a.view.index).chain(
+                        pass.depth
+                            .iter()
+                            .filter(|a| matches!(a.load, DepthLoad::Load))
+                            .map(|a| a.view.index),
+                    );
+                    let read: Vec<_> = loads.map(|v| r.view(v)).collect();
+                    for t in read.iter().filter_map(|v| by_object(&r, v)) {
+                        define(
+                            &mut discarded,
+                            t,
+                            &mut blit,
+                            scope,
+                            &zeros,
+                            &mut device.count,
+                        )?;
+                    }
+                    for h in &pass.reads {
+                        let t = r.texture(h.index);
+                        define(
+                            &mut discarded,
+                            t,
+                            &mut blit,
+                            scope,
+                            &zeros,
+                            &mut device.count,
+                        )?;
+                    }
                     blit.end();
                     let commands = iter.as_slice();
                     let end = commands
@@ -183,9 +215,28 @@ impl Transfers {
                         .expect("validated pass");
                     render::render(scope, pass, &commands[..end], &r, &mut device.count)?;
                     iter.nth(end);
+                    let stores = pass.colors.iter().map(|a| (a.view, a.store, a.resolve));
+                    let depth = pass.depth.iter().map(|a| (a.view, a.store, None));
+                    for (view, store, resolve) in stores.chain(depth) {
+                        let raw = r.view(view.index);
+                        let key = Retained::as_ptr(raw) as usize;
+                        let ordinary = by_object(&r, raw)
+                            .is_some_and(|t| !t.desc.usage.contains(TextureUsage::TRANSIENT));
+                        #[cfg(all(test, target_os = "macos", debug_assertions))]
+                        let ordinary = ordinary && device.seed != tests::Seed::KeepDiscarded;
+                        if store == Store::Discard && resolve.is_none() && ordinary {
+                            discarded.insert(key);
+                        } else {
+                            discarded.remove(&key);
+                        }
+                        if let Some(h) = resolve {
+                            discarded.remove(&(Retained::as_ptr(r.view(h.index)) as usize));
+                        }
+                    }
                 }
                 Command::CreateTexture(h, _) | Command::CreateMipTexture(h, _, _) => {
                     let t = r.texture(h.index);
+                    discarded.remove(&(Retained::as_ptr(&t.raw) as usize));
                     if !t.desc.usage.contains(TextureUsage::TRANSIENT) {
                         if t.desc.samples != SampleCount::One {
                             blit.end();
@@ -220,6 +271,14 @@ impl Transfers {
                 Command::WriteTexture(h, rect, bytes, source_pitch, layer)
                 | Command::WriteTextureMip(h, rect, bytes, source_pitch, layer, _) => {
                     let t = r.texture(h.index);
+                    define(
+                        &mut discarded,
+                        t,
+                        &mut blit,
+                        scope,
+                        &zeros,
+                        &mut device.count,
+                    )?;
                     let raw = t.raw.clone();
                     let row = rect.width as usize * t.desc.format.bytes_per_pixel() as usize;
                     let pitch = row.next_multiple_of(256);
@@ -292,8 +351,44 @@ impl Transfers {
                     };
                     surfaces.push((*surface, image));
                 }
+                Command::CopyTexture {
+                    source,
+                    region,
+                    target,
+                    x,
+                    y,
+                } => {
+                    // A discarded target is zeroed too: the copy leaves the
+                    // rest of it as the reference does.
+                    for h in [source, target] {
+                        let t = r.texture(h.index);
+                        define(
+                            &mut discarded,
+                            t,
+                            &mut blit,
+                            scope,
+                            &zeros,
+                            &mut device.count,
+                        )?;
+                    }
+                    ffi::copy_region(
+                        blit.get(scope, &mut device.count)?,
+                        &r.texture(source.index).raw,
+                        region,
+                        &r.texture(target.index).raw,
+                        [*x, *y],
+                    )
+                }
                 Command::ReadTexture { texture, into } => {
                     let t = r.texture(texture.index);
+                    define(
+                        &mut discarded,
+                        t,
+                        &mut blit,
+                        scope,
+                        &zeros,
+                        &mut device.count,
+                    )?;
                     let Size { width, height } = t.desc.size;
                     let pitch = (width as usize * t.desc.format.bytes_per_pixel() as usize)
                         .next_multiple_of(256);
@@ -326,6 +421,7 @@ impl Transfers {
                 _ => {}
             }
         }
+        device.discarded = discarded;
         // Drawable acquisition follows every offscreen encoder, even for interleaved presents.
         blit.end();
         let mut drawables = Vec::new();
@@ -368,7 +464,10 @@ fn last_writes(commands: &[Command], start: usize, r: &Resources<'_>) -> Texture
         };
         match command {
             Command::WriteTexture(texture, ..)
-            | Command::WriteTextureMip(texture, _, _, _, _, 0) => {
+            | Command::WriteTextureMip(texture, _, _, _, _, 0)
+            | Command::CopyTexture {
+                target: texture, ..
+            } => {
                 written(Retained::as_ptr(&r.texture(texture.index).raw));
             }
             Command::BeginRenderPass(pass) => {
@@ -395,6 +494,41 @@ pub(super) fn shared(
     device
         .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
         .ok_or_else(|| "Metal staging allocation failed".into())
+}
+/// The texture whose object `raw` is: a view's own texture.
+fn by_object<'a>(
+    r: &Resources<'a>,
+    raw: &ProtocolObject<dyn MTLTexture>,
+) -> Option<&'a TextureData> {
+    let key = raw as *const _;
+    r.staged
+        .values()
+        .chain(r.live.values())
+        .find_map(|o| match o {
+            Object::Texture(t) if Retained::as_ptr(&t.raw) == key => Some(t),
+            _ => None,
+        })
+}
+/// Zeroes `t` if a discarding store left it undefined.
+fn define<'a>(
+    discarded: &mut std::collections::BTreeSet<usize>,
+    t: &TextureData,
+    blit: &mut Blit<'a>,
+    scope: &'a ffi::EncoderScope<'a>,
+    zeros: &ProtocolObject<dyn MTLBuffer>,
+    count: &mut MetalCounters,
+) -> Result<(), String> {
+    let key = Retained::as_ptr(&t.raw) as usize;
+    if !discarded.remove(&key) {
+        return Ok(());
+    }
+    if t.desc.samples != SampleCount::One {
+        blit.end();
+        clear_multisample(scope, t, count)
+    } else {
+        clear_texture(blit.get(scope, count)?, zeros, t);
+        Ok(())
+    }
 }
 fn clear_texture(
     blit: &ProtocolObject<dyn MTLBlitCommandEncoder>,

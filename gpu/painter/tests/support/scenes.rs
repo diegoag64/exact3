@@ -127,6 +127,20 @@ pub fn scenes() -> Vec<(&'static str, PaintList)> {
         ("source-out", CompositeOp::SourceOut),
         ("destination-in", CompositeOp::DestinationIn),
         ("destination-atop", CompositeOp::DestinationAtop),
+        ("multiply", CompositeOp::Multiply),
+        ("overlay", CompositeOp::Overlay),
+        ("darken", CompositeOp::Darken),
+        ("lighten", CompositeOp::Lighten),
+        ("color-dodge", CompositeOp::ColorDodge),
+        ("color-burn", CompositeOp::ColorBurn),
+        ("hard-light", CompositeOp::HardLight),
+        ("soft-light", CompositeOp::SoftLight),
+        ("difference", CompositeOp::Difference),
+        ("exclusion", CompositeOp::Exclusion),
+        ("hue", CompositeOp::Hue),
+        ("saturation", CompositeOp::Saturation),
+        ("color", CompositeOp::Color),
+        ("luminosity", CompositeOp::Luminosity),
     ] {
         let mut p = PaintList::default();
         p.fill(
@@ -157,5 +171,51 @@ pub fn scenes() -> Vec<(&'static str, PaintList)> {
         op: over,
     });
     out.push(("floored-source-over", p));
+    // An unbounded operator under a clip with fractional edges: the copy,
+    // the clip's erase and the shape's addition over the destination as it was.
+    let mut p = PaintList::default();
+    p.fill(
+        Path::rect(2., 3., 44., 46.),
+        FillRule::NonZero,
+        id,
+        BLUE,
+        0.6,
+        over,
+    );
+    p.clip_rect(10.25, 9.5, 40.5, 41.25);
+    p.fill(
+        star(),
+        FillRule::NonZero,
+        id,
+        ORANGE,
+        0.7,
+        CompositeOp::SourceIn,
+    );
+    out.push(("source-in-under-a-fractional-clip", p));
     out
+}
+
+/// The scenes a painter made without the destination module draws: none
+/// has an operator that reads the destination, nor an unbounded one under
+/// a clip.
+#[allow(dead_code)]
+pub fn base() -> Vec<(&'static str, PaintList)> {
+    let reads = |list: &PaintList| {
+        let clipped = list
+            .0
+            .iter()
+            .any(|c| matches!(c, PainterCommand::Clip { .. }));
+        list.0.iter().any(|c| match c {
+            PainterCommand::Fill { op, .. }
+            | PainterCommand::Stroke { op, .. }
+            | PainterCommand::Draw { op, .. } => {
+                op.reads_destination() || (clipped && op.unbounded() && *op != CompositeOp::Copy)
+            }
+            _ => false,
+        })
+    };
+    scenes()
+        .into_iter()
+        .filter(|(_, list)| !reads(list))
+        .collect()
 }

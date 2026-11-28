@@ -15,7 +15,7 @@ convert!(filter,Filter,FilterMode,{Nearest=>Nearest,Linear=>Linear});
 convert!(mipmap,Filter,MipmapFilterMode,{Nearest=>Nearest,Linear=>Linear});
 convert!(address,AddressMode,AddressMode,{ClampToEdge=>ClampToEdge,Repeat=>Repeat,MirrorRepeat=>MirrorRepeat});
 convert!(store,Store,StoreOp,{Store=>Store,Discard=>Discard});
-convert!(factor,BlendFactor,BlendFactor,{Zero=>Zero,One=>One,Src=>Src,OneMinusSrc=>OneMinusSrc,SrcAlpha=>SrcAlpha,OneMinusSrcAlpha=>OneMinusSrcAlpha,Dst=>Dst,OneMinusDst=>OneMinusDst,DstAlpha=>DstAlpha,OneMinusDstAlpha=>OneMinusDstAlpha});
+convert!(factor,BlendFactor,BlendFactor,{Zero=>Zero,One=>One,Src=>Src,OneMinusSrc=>OneMinusSrc,SrcAlpha=>SrcAlpha,OneMinusSrcAlpha=>OneMinusSrcAlpha,Dst=>Dst,OneMinusDst=>OneMinusDst,DstAlpha=>DstAlpha,OneMinusDstAlpha=>OneMinusDstAlpha,Constant=>Constant,OneMinusConstant=>OneMinusConstant});
 convert!(blend_op,BlendOp,BlendOperation,{Add=>Add,Subtract=>Subtract,ReverseSubtract=>ReverseSubtract,Min=>Min,Max=>Max});
 convert!(stencil_op,StencilOp,StencilOperation,{Keep=>Keep,Zero=>Zero,Replace=>Replace,Invert=>Invert,IncrementClamp=>IncrementClamp,DecrementClamp=>DecrementClamp,IncrementWrap=>IncrementWrap,DecrementWrap=>DecrementWrap});
 pub(crate) fn stencil(f: &d::StencilFace) -> wgpu::StencilFaceState {

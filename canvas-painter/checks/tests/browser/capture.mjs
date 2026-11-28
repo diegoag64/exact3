@@ -177,18 +177,27 @@ const dir = mkdtempSync(join(target, "canvas-oracle-"));
 try {
   const page = join(dir, "index.html");
   const input = JSON.stringify(cases.map(({ name, body, p3, whole }) => ({ name, body, p3, whole }))).replaceAll("<", "\\u003c");
-  writeFileSync(page, `<!doctype html><pre id="out"></pre><script>
+  // The record is hidden, so the browser never paints its tens of megabytes
+  // of text; the dumped document still holds it.
+  writeFileSync(page, `<!doctype html><pre id="out" hidden></pre><script>
     try {
       const PHOTO = ${JSON.stringify(PHOTO)};
       out.textContent = JSON.stringify({rows:(${browserCapture})(${input}, ${SIZE}, ${isolate})});
     } catch (error) { out.textContent = JSON.stringify({error:String(error)}); }
     </script>`);
-  const browser = spawnSync(chrome, [
-    "--headless", "--force-device-scale-factor=1", "--no-first-run",
-    `--user-data-dir=${join(dir, "profile")}`, "--dump-dom", new URL(`file://${page}`).href,
-  ], { encoding: "utf8", timeout: 120_000, maxBuffer: 256 * 1024 * 1024 });
-  if (browser.status !== 0) throw Error(`browser capture failed: ${browser.error ?? browser.status}\n${browser.stderr.slice(-2000)}`);
-  const encoded = browser.stdout.match(/<pre id="out">(.*?)<\/pre>/s)?.[1];
+  // A browser that exits early is reported and run again, at most five times.
+  let browser;
+  for (let attempt = 1; ; attempt++) {
+    browser = spawnSync(chrome, [
+      "--headless", "--force-device-scale-factor=1", "--no-first-run",
+      `--user-data-dir=${join(dir, "profile-" + attempt)}`, "--dump-dom", new URL(`file://${page}`).href,
+    ], { encoding: "utf8", timeout: 120_000, maxBuffer: 256 * 1024 * 1024 });
+    if (browser.status === 0) break;
+    const failure = `browser capture failed: ${browser.error ?? browser.status}\n${browser.stderr.slice(-2000)}`;
+    if (attempt === 5) throw Error(failure);
+    console.error(`attempt ${attempt}: ${failure}`);
+  }
+  const encoded = browser.stdout.match(/<pre id="out" hidden="">(.*?)<\/pre>/s)?.[1];
   if (!encoded) throw Error("browser did not publish its pixel record");
   const capture = JSON.parse(encoded.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&"));
   if (capture.error) throw Error(capture.error);

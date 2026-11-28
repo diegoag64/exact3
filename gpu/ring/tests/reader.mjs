@@ -12,6 +12,7 @@ const hot={
   SetIndexBuffer:c=>['setIndexBuffer',c.buffer.index,c.format.name.toLowerCase(),Number(c.offset),Number(c.size)],
   SetViewport:c=>['setViewport',...Object.values(c.viewport).map(bits=>{const b=new DataView(new ArrayBuffer(4));b.setUint32(0,bits,true);return b.getFloat32(0,true);})],
   SetScissor:c=>['setScissorRect',...Object.values(c.rect)],
+  SetBlendConstant:c=>['setBlendConstant',Object.values(c.constant).map(bits=>{const b=new DataView(new ArrayBuffer(4));b.setUint32(0,bits,true);return b.getFloat32(0,true);})],
   Draw:c=>['draw',c.vertices.end-c.vertices.start,c.instances.end-c.instances.start,c.vertices.start,c.instances.start],
   DrawIndexed:c=>['drawIndexed',c.indices.end-c.indices.start,c.instances.end-c.instances.start,c.indices.start,c.base_vertex,c.instances.start],
   DrawIndirect:c=>['drawIndirect',c.buffer.index,Number(c.offset)],DrawIndexedIndirect:c=>['drawIndexedIndirect',c.buffer.index,Number(c.offset)],
@@ -24,8 +25,9 @@ export async function readerCheck(seed='') {
     if(!hot[c.name]){const frame={commands:[]};readCommand(c.tag,r,{run:false,frame,index:0,check(){}});assert.deepEqual(frame.commands[0],c,'generated descriptors equal the Rust corpus');descriptors++;continue;}
     const expected=hot[c.name](c),calls=[],refs=[];
     if(seed==='reader-field'&&c.name==='SetBindGroup'){const view=r.view;r.view=new Proxy(view,{get:(o,k)=>k==='getUint32'?(p,le)=>o.getUint32(p,le)+(p===20?1:0):typeof o[k]==='function'?o[k].bind(o):o[k]});}
-    const s={run:true,pass:new Proxy({}, {get:(_,name)=>(...args)=>calls.push([name,...args])}),ref:(kind,index,generation)=>{refs.push({kind,index,generation});return {value:index};}};
+    const s={run:true,pass:new Proxy({}, {get:(_,name)=>(...args)=>calls.push([name,...args])}),ref:(kind,index,generation)=>{refs.push({kind,index,generation});return {value:index,desc:{targets:[]}};}};
     if(expected.some(v=>typeof v==='number'&&Number.isInteger(v)&&!Number.isSafeInteger(v)))assert.throws(()=>readCommand(c.tag,r,s),/integer exceeds/);
+    else if(c.name==='SetBlendConstant'&&!expected[1].every(v=>v>=0&&v<=1))assert.throws(()=>readCommand(c.tag,r,s),/invalid blend constant/);
     else {
       readCommand(c.tag,r,s);
       assert.deepEqual(calls,[expected],'generated fixed offsets preserve every hot command field');

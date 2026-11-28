@@ -9,7 +9,7 @@ mod generated_frames;
 pub fn main() {
     use exact_gpu_bake::{SpirvValidator, bake_vulkan};
     use exact_gpu_device::*;
-    use exact_gpu_painter::{PAINTER_WGSL, vertex_layout};
+    use exact_gpu_painter::{DESTINATION_WGSL, PAINTER_WGSL, vertex_layout};
     use std::{collections::BTreeMap, fmt::Write, path::PathBuf};
 
     for path in [
@@ -20,6 +20,8 @@ pub fn main() {
         "../wgpu/tests/fixtures/arrays.rs",
         "../wgpu/tests/fixtures/render_modes.rs",
         "../wgpu/tests/fixtures/packed_upload.rs",
+        "../wgpu/tests/fixtures/blend_constant.rs",
+        "../wgpu/tests/fixtures/copy_texture.rs",
     ] {
         println!("cargo:rerun-if-changed={path}");
     }
@@ -36,6 +38,7 @@ pub fn main() {
 
     let mut shaders = BTreeMap::<String, Vec<Vec<VertexLayout>>>::new();
     shaders.insert(PAINTER_WGSL.into(), vec![vec![vertex_layout()]]);
+    shaders.insert(DESTINATION_WGSL.into(), vec![vec![vertex_layout()]]);
     let generated = fixtures::Case {
         name: "generated",
         bytes: 0,

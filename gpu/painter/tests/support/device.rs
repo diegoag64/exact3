@@ -2,7 +2,7 @@ use exact_gpu_bake::bake_metal;
 use exact_gpu_device::*;
 use exact_gpu_manifest::{BakedMetalVariant, MetalMathMode, MetalTarget};
 use exact_gpu_metal::MetalDevice;
-use exact_gpu_painter::{PAINTER_WGSL, vertex_layout};
+use exact_gpu_painter::{DESTINATION_WGSL, PAINTER_WGSL, vertex_layout};
 use exact_gpu_wgpu::{WgpuDevice, WgpuShaderSource};
 use std::sync::OnceLock;
 pub fn shader() -> &'static BakedMetalVariant {
@@ -17,18 +17,38 @@ pub fn shader() -> &'static BakedMetalVariant {
         .unwrap()
     })
 }
+/// The module with the entries that read the destination.
+pub fn destination_shader() -> &'static BakedMetalVariant {
+    static VARIANT: OnceLock<BakedMetalVariant> = OnceLock::new();
+    VARIANT.get_or_init(|| {
+        bake_metal(
+            DESTINATION_WGSL,
+            &[vertex_layout()],
+            MetalTarget::MacOs,
+            MetalMathMode::Safe,
+        )
+        .unwrap()
+    })
+}
 pub fn native() -> MetalDevice {
     let mut d = MetalDevice::new(Capabilities::default()).unwrap();
-    d.register_shaders(vec![shader().clone()]).unwrap();
+    d.register_shaders(vec![shader().clone(), destination_shader().clone()])
+        .unwrap();
     d
 }
 pub fn oracle() -> WgpuDevice {
     let mut d =
         pollster::block_on(WgpuDevice::new_native_comparison(Capabilities::default())).unwrap();
-    d.register_shaders(vec![WgpuShaderSource {
-        wgsl: PAINTER_WGSL.into(),
-        reflection: shader().reflection.clone(),
-    }])
+    d.register_shaders(vec![
+        WgpuShaderSource {
+            wgsl: PAINTER_WGSL.into(),
+            reflection: shader().reflection.clone(),
+        },
+        WgpuShaderSource {
+            wgsl: DESTINATION_WGSL.into(),
+            reflection: destination_shader().reflection.clone(),
+        },
+    ])
     .unwrap();
     d
 }

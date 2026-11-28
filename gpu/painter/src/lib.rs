@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod blur;
 mod clip;
+mod destination;
 mod gpu;
 mod path;
 mod raster;
@@ -11,10 +12,11 @@ mod stroke;
 pub use {
     blur::{BLUR_SAMPLES, blur_samples},
     clip::*,
+    destination::{Budget, COPY_BUDGET, SCRATCH},
     gpu::*,
     path::*,
     raster::*,
-    shaders::{PAINTER_WGSL, vertex_layout},
+    shaders::{DESTINATION_WGSL, PAINTER_WGSL, vertex_layout},
     stroke::stroke_within,
 };
 
@@ -59,10 +61,11 @@ impl Default for StrokeStyle {
         }
     }
 }
-/// Canvas 2D's operators a fixed-function blend draws exactly. `Copy` and
-/// the last four are unbounded: they replace what the clip admits outside
-/// the shape with the transparent source; the others change only pixels
-/// the shape covers.
+/// Canvas 2D's operators. Those to `DestinationAtop` are fixed-function
+/// blends; `Copy` and the four from `SourceIn` are unbounded: they replace
+/// what the clip admits outside the shape with the transparent source. The
+/// others change only pixels the shape covers; those from `Multiply` read
+/// the destination's colour in the shader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompositeOp {
     SourceOver,
@@ -77,11 +80,26 @@ pub enum CompositeOp {
     SourceOut,
     DestinationIn,
     DestinationAtop,
+    Multiply,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
 }
 impl CompositeOp {
     /// Operators whose transparent source clears the destination.
     pub fn unbounded(self) -> bool {
-        self == Self::Copy || self as u32 >= Self::SourceIn as u32
+        self == Self::Copy
+            || (Self::SourceIn as u32..=Self::DestinationAtop as u32).contains(&(self as u32))
     }
 }
 #[derive(Clone, Debug)]

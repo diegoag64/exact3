@@ -913,13 +913,6 @@ impl Context {
         op: Op,
     ) -> Result<(), CanvasError> {
         let composite = composite(self.state.composite)?;
-        // Inside the shape a fractional clip keeps the destination's share,
-        // which these blends cannot add back.
-        if composite.unbounded() && composite != CompositeOp::Copy && self.state.clip.is_some() {
-            return Err(CanvasError::Unsupported(
-                "an unbounded operator under a clip",
-            ));
-        }
         // An empty outline from a nonempty path still erases under an
         // operator whose transparent source clears the destination.
         let empty = |p: &Option<Arc<Path>>| p.as_ref().is_none_or(|p| p.verbs().is_empty());
@@ -1078,11 +1071,6 @@ impl Context {
         shade: ImageShade,
     ) -> Result<(), CanvasError> {
         let op = composite(self.state.composite)?;
-        if op.unbounded() && op != CompositeOp::Copy && self.state.clip.is_some() {
-            return Err(CanvasError::Unsupported(
-                "an unbounded operator under a clip",
-            ));
-        }
         let path = Arc::new(path);
         // The image is the draw's paint, so a shadow of it is refused.
         if self.shadow_offset()?.is_some() {
@@ -1229,6 +1217,20 @@ fn composite(name: &'static str) -> Result<CompositeOp, CanvasError> {
         "source-out" => SourceOut,
         "destination-in" => DestinationIn,
         "destination-atop" => DestinationAtop,
+        "multiply" => Multiply,
+        "overlay" => Overlay,
+        "darken" => Darken,
+        "lighten" => Lighten,
+        "color-dodge" => ColorDodge,
+        "color-burn" => ColorBurn,
+        "hard-light" => HardLight,
+        "soft-light" => SoftLight,
+        "difference" => Difference,
+        "exclusion" => Exclusion,
+        "hue" => Hue,
+        "saturation" => Saturation,
+        "color" => Color,
+        "luminosity" => Luminosity,
         other => return Err(CanvasError::Unsupported(other)),
     })
 }
@@ -1255,11 +1257,26 @@ impl Shade for ImageData {
 /// A solid colour as the browser stores and blends it: alpha rounded to
 /// 8 bits, each 8-bit channel premultiplied by it with rounding, and
 /// source-over as `s + ⌊d × (256 − a) / 256⌋`, which the floored draw
-/// ([`Ink::Floored`]) is in every colour channel. Its alpha is the plain
-/// blend `a + d × (1 − a / 255)`, rounded where the browser floors: a step
-/// a layer at most over a translucent destination, until it settles. The
-/// exact rule for alpha needs the destination's alpha in the shader.
+/// ([`Ink::Floored`]) is in every channel.
 pub(crate) fn solid([r, g, b, a]: [f32; 4], global: f32, composite: CompositeOp) -> Ink {
+    // An operator that reads the destination takes the source as the
+    // browser does: each channel times the alpha in floating point, then, in
+    // its integer pipeline, to a step, half up; color-dodge, color-burn and
+    // soft-light, in floating point, keep it; the non-separable four keep
+    // the colour, whose hue, saturation and luminance their shader takes at
+    // a finer step, and step the alpha, so a source under half a step of
+    // alpha is transparent.
+    if composite.reads_destination() {
+        use CompositeOp::*;
+        let a = a * global;
+        let step = |v: f32| (v * 255. + 0.5).floor() / 255.;
+        let (colour, alpha): (fn(f32) -> f32, fn(f32) -> f32) = match composite {
+            ColorDodge | ColorBurn | SoftLight => (|v| v, |v| v),
+            Hue | Saturation | Color | Luminosity => (|v| v, step),
+            _ => (step, step),
+        };
+        return Ink::Solid([colour(r * a), colour(g * a), colour(b * a), alpha(a)]);
+    }
     let a8 = (a * global * 255.).round();
     let premultiplied = |c: f32| {
         let p = (c * 255.).round() as u32 * a8 as u32 + 128;

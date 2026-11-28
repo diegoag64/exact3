@@ -1,6 +1,6 @@
 use super::*;
 use exact_gpu_manifest::vulkan::{ScalarKind, StageInterface, Varying};
-use exact_gpu_painter::{PAINTER_WGSL, Painter};
+use exact_gpu_painter::{DESTINATION_WGSL, PAINTER_WGSL, Painter};
 use exact_gpu_wgpu::{WgpuDevice, WgpuShaderSource};
 use std::time::{Duration, Instant};
 #[path = "../../../measurements/canvas.rs"]
@@ -393,12 +393,73 @@ fn validated_corpus_matches_on_the_same_adapter() {
     let all = fixtures::cases();
     let frames: usize = all.iter().map(|case| case.frames.len()).sum();
     let bytes: usize = all.iter().map(|case| parity(case, false, true)).sum();
-    assert_eq!((all.len(), frames), (35, 40), "fixture inventory");
+    assert_eq!((all.len(), frames), (37, 42), "fixture inventory");
     assert_eq!(bytes, all.iter().map(|case| case.bytes).sum::<usize>());
     eprintln!(
         "{} fixtures, {frames} frames, {bytes} equal readback bytes",
         all.len()
     );
+}
+
+/// The blend constant judged against arithmetic as well as against the reference; the
+/// seeded frame with every constant zero must differ from it.
+#[test]
+fn blend_constant_matches_arithmetic() {
+    use fixtures::blend_constant::*;
+    let read = |frame: &Frame| {
+        let frame = rewrite(frame, &baked());
+        let mut vk = native(Capabilities::default());
+        let keys: Vec<_> = frame
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                Command::CreateBakedShaderModule(_, key, _) => Some(*key),
+                _ => None,
+            })
+            .collect();
+        vk.register(
+            baked()
+                .into_iter()
+                .filter(|(_, s)| keys.contains(&s.reflection.key))
+                .map(|(_, s)| s)
+                .collect(),
+        )
+        .unwrap();
+        let replies = replay(&mut vk, SubmissionId(1), &frame);
+        let bytes = replies.into_iter().find_map(|r| match r.body {
+            ReplyBody::Readback { bytes, .. } => Some(bytes),
+            _ => None,
+        });
+        bytes.expect("one readback")
+    };
+    assert_eq!(read(&frame()), expected());
+    assert_ne!(read(&ignoring_constants()), expected());
+}
+
+/// Texture copies judged against the bytes they must move; the seeded frame that copies
+/// each region to its own place must differ.
+#[test]
+fn texture_copies_match_arithmetic() {
+    use fixtures::copy_texture::*;
+    let read = |frame: &Frame| {
+        let mut vk = native(Capabilities::default());
+        let mut reads: Vec<_> = replay(&mut vk, SubmissionId(1), frame)
+            .into_iter()
+            .filter_map(|r| match r.body {
+                ReplyBody::Readback { id, bytes, .. } => Some((id, bytes)),
+                _ => None,
+            })
+            .collect();
+        reads.sort();
+        reads
+            .into_iter()
+            .map(|(_, bytes)| bytes)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(read(&frame()), expected());
+    assert_ne!(read(&misplaced()), expected());
+    // A discarded texture copies as zero, outside what a copy writes too.
+    assert_eq!(read(&discarded()), discarded_expected());
 }
 
 #[test]
@@ -436,27 +497,37 @@ fn painter_gallery_recordings_match() {
         frames: vec![],
     };
     same_adapter(&vk, &reference.reference);
-    let (_, artifact) = baked()
-        .into_iter()
-        .find(|(s, _)| *s == PAINTER_WGSL)
+    // The painter's module and the one with the destination-reading entries.
+    let modules = || {
+        baked()
+            .into_iter()
+            .filter(|(s, _)| [PAINTER_WGSL, DESTINATION_WGSL].contains(s))
+            .collect::<Vec<_>>()
+    };
+    let key = |wgsl: &str| {
+        modules()
+            .into_iter()
+            .find(|(s, _)| *s == wgsl)
+            .unwrap()
+            .1
+            .reflection
+            .key
+    };
+    let sources = || {
+        modules()
+            .iter()
+            .map(|(wgsl, s)| source(wgsl, s))
+            .collect::<Vec<_>>()
+    };
+    reference.reference.register_shaders(sources()).unwrap();
+    vk.register(modules().into_iter().map(|(_, s)| s).collect())
         .unwrap();
-    let key = artifact.reflection.key;
-    reference
-        .reference
-        .register_shaders(vec![source(PAINTER_WGSL, &artifact)])
-        .unwrap();
-    vk.register(vec![artifact]).unwrap();
-    let mut painter = Painter::new(key, 100, SubmissionId(100));
+    let mut painter = Painter::new(key(PAINTER_WGSL), 100, SubmissionId(100))
+        .with_destination(key(DESTINATION_WGSL));
     let mut frames = 0;
     let mut bytes = 0;
     let mut expected_replay = oracle(Capabilities::default());
-    let (_, artifact) = baked()
-        .into_iter()
-        .find(|(s, _)| *s == PAINTER_WGSL)
-        .unwrap();
-    expected_replay
-        .register_shaders(vec![source(PAINTER_WGSL, &artifact)])
-        .unwrap();
+    expected_replay.register_shaders(sources()).unwrap();
     for (i, (name, list)) in scenes::scenes().into_iter().enumerate() {
         let i = i as u32;
         replay(&mut reference, SubmissionId(1), &canvas::canvas(i, 64, 64));

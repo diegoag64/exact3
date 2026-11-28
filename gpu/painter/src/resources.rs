@@ -1,8 +1,12 @@
-use crate::vertex_layout;
+use crate::{
+    destination::{ENTRIES, SCRATCH},
+    vertex_layout,
+};
 use exact_gpu_device::*;
 pub(crate) const MIB: u32 = 1 << 20;
 use BlendFactor::*;
 use BlendOp::{Add, ReverseSubtract};
+use exact_gpu_device::BlendFactor::Constant;
 /// One channel group's blend: source factor, destination factor, operation.
 type Part = (BlendFactor, BlendFactor, BlendOp);
 /// Each `CompositeOp`'s premultiplied blend, in its order, colour then
@@ -33,15 +37,28 @@ pub(crate) const BLENDS: [(Part, Part); 14] = [
         (OneMinusDstAlpha, SrcAlpha, Add),
         (OneMinusDstAlpha, SrcAlpha, Add),
     ),
-    // Diminish: c = d × (1 − k) − e; alpha kept.
-    ((One, OneMinusSrcAlpha, ReverseSubtract), (Zero, One, Add)),
-    // Add the colour: c = d + s, alpha = a + d × (1 − a).
-    ((One, One, Add), (One, OneMinusSrcAlpha, Add)),
+    // Diminish: c = d × (1 − k) − e in every channel; alpha's e is k times
+    // the blend constant, so coverage scales it as it scales the source.
+    (
+        (One, OneMinusSrcAlpha, ReverseSubtract),
+        (Constant, OneMinusSrcAlpha, ReverseSubtract),
+    ),
+    // Add the colour: c = d + s in every channel.
+    ((One, One, Add), (One, One, Add)),
 ];
 pub(crate) const DIMINISH: u32 = 12;
 pub(crate) const ADD_COLOUR: u32 = 13;
-/// The pipeline that draws blend `i`: the first with the same blend.
+/// Every pipeline's handle: the blends, then one a destination-reading entry.
+pub(crate) const PIPELINES: u32 = BLENDS.len() as u32 + ENTRIES.len() as u32;
+/// The scratch texture, view, layout, group and pipeline layout's handles.
+pub(crate) const SCRATCH_TEXTURE: u32 = 2;
+pub(crate) const SCRATCH_GROUP: u32 = 2;
+/// The pipeline that draws blend `i`: the first with the same blend; a
+/// destination-reading entry's is its own.
 pub(crate) fn pipeline(i: u32) -> u32 {
+    if i >= BLENDS.len() as u32 {
+        return i;
+    }
     let same = |j: &usize| {
         let (a, b) = (BLENDS[*j], BLENDS[i as usize]);
         let key = |(c, a): (Part, Part)| {
@@ -152,11 +169,73 @@ impl Resources {
         }
         cmds.push(Command::CreatePipelineLayout(self.h(0), vec![self.h(0)]));
     }
-    /// Make pipeline `i`, for blend `i` and every blend equal to it.
+    /// Make the scratch a destination-reading draw samples: the module with
+    /// its entries, a 256 x 256 canvas-format texture, its view, the bind
+    /// group layout and group of group 1 and the pipeline layout of both.
+    pub fn create_scratch(self, frame: &mut Frame, key: ShaderKey) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = key;
+            let source = append(frame, crate::DESTINATION_WGSL.as_bytes());
+            frame.commands.push(Command::CreateShaderModule(
+                self.h(1),
+                source,
+                Capabilities::default(),
+            ));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        frame.commands.push(Command::CreateBakedShaderModule(
+            self.h(1),
+            key,
+            Capabilities::default(),
+        ));
+        frame.commands.extend([
+            Command::CreateTexture(
+                self.h(SCRATCH_TEXTURE),
+                TextureDesc {
+                    size: Size {
+                        width: SCRATCH,
+                        height: SCRATCH,
+                    },
+                    format: Format::Bgra8Unorm,
+                    usage: TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+                    samples: SampleCount::One,
+                    layers: 0,
+                },
+            ),
+            Command::CreateTextureView(self.h(1), self.h(SCRATCH_TEXTURE)),
+            Command::CreateBindGroupLayout(
+                self.h(1),
+                vec![BindingLayout {
+                    binding: 0,
+                    visibility: Stages::Fragment,
+                    kind: BindingKind::Texture,
+                }],
+            ),
+            Command::CreateBindGroup(
+                self.h(SCRATCH_GROUP),
+                self.h(1),
+                vec![Binding {
+                    binding: 0,
+                    resource: BindingResource::Texture(self.h(1)),
+                }],
+            ),
+            Command::CreatePipelineLayout(self.h(1), vec![self.h(0), self.h(1)]),
+        ]);
+    }
+    /// Make pipeline `i`, for blend `i` and every blend equal to it; past the
+    /// blends, a destination-reading entry, which replaces the destination
+    /// with its result, or adds an unbounded operator's term to it.
     pub fn create_pipeline(self, frame: &mut Frame, i: u32) {
         let vertex = append(frame, b"vs_main");
-        let fragment = append(frame, b"fs_main");
-        let ((cs, cd, co), (as_, ad, ao)) = BLENDS[i as usize];
+        // A destination-reading entry's module and layout are the scratch's.
+        let (entry, layout, blend) = match i.checked_sub(BLENDS.len() as u32) {
+            None => ("fs_main", 0, BLENDS[i as usize]),
+            Some(e) if e < 14 => (ENTRIES[e as usize], 1, ((One, Zero, Add), (One, Zero, Add))),
+            Some(e) => (ENTRIES[e as usize], 1, ((One, One, Add), (One, One, Add))),
+        };
+        let fragment = append(frame, entry.as_bytes());
+        let ((cs, cd, co), (as_, ad, ao)) = blend;
         let component = |src, dst, operation| BlendComponent {
             src,
             dst,
@@ -165,8 +244,8 @@ impl Resources {
         frame.commands.push(Command::CreateRenderPipeline(
             self.h(i),
             PipelineDesc {
-                layout: self.h(0),
-                shader: self.h(0),
+                layout: self.h(layout),
+                shader: self.h(layout),
                 vertex_entry: vertex,
                 fragment_entry: Some(fragment),
                 vertices: vec![vertex_layout()],
@@ -187,11 +266,22 @@ impl Resources {
             },
         ));
     }
-    /// Destroy what `setup` made and the pipelines in `pipelines`, a bit each.
-    pub fn destroy(self, pipelines: u32) -> Frame {
+    /// Destroy what `setup` made, the scratch if `scratch`, and the
+    /// pipelines in `pipelines`, a bit each.
+    pub fn destroy(self, pipelines: u32, scratch: bool) -> Frame {
         let mut commands = vec![];
-        for i in (0..BLENDS.len() as u32).filter(|i| pipelines & 1 << i != 0) {
+        for i in (0..PIPELINES).filter(|i| pipelines & 1 << i != 0) {
             commands.push(Command::Destroy(Kind::RenderPipeline, self.h(i)))
+        }
+        if scratch {
+            commands.extend([
+                Command::Destroy(Kind::PipelineLayout, self.h(1)),
+                Command::Destroy(Kind::BindGroup, self.h(SCRATCH_GROUP)),
+                Command::Destroy(Kind::BindGroupLayout, self.h(1)),
+                Command::Destroy(Kind::TextureView, self.h(1)),
+                Command::Destroy(Kind::Texture, self.h(SCRATCH_TEXTURE)),
+                Command::Destroy(Kind::ShaderModule, self.h(1)),
+            ]);
         }
         for (kind, count) in [
             (Kind::BindGroup, 2),

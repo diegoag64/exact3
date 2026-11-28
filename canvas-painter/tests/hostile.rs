@@ -89,7 +89,10 @@ const PEAK_BYTES: u64 = 48 << 20;
 fn draw(cx: &mut Context, list: &[u8]) -> Result<usize, String> {
     let list = cx.translate(&[list]).map_err(|e| e.to_string())?;
     let mut device = Completing::default();
-    let mut painter = Painter::new(ShaderKey([0; 32]), 16, SubmissionId(10));
+    // The adapter accepts every operator, so the painter has the module
+    // that reads the destination.
+    let mut painter =
+        Painter::new(ShaderKey([0; 32]), 16, SubmissionId(10)).with_destination(ShaderKey([1; 32]));
     let mut replay = Replay::new(Handle::new(1, 1), Handle::new(1, 1), SIZE, SIZE, &list);
     let mut steps = 0;
     // The adapter accepted the callback: the painter must draw it.

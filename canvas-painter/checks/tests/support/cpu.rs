@@ -223,6 +223,22 @@ pub fn reference(list: &PaintList, w: u32, h: u32, scale: u32) -> Vec<u8> {
             let m = mask.data()[i];
             *c = ((u16::from(*c) * u16::from(m) + 127) / 255) as u8
         }
+        if op.reads_destination() {
+            // tiny-skia's 8-bit pipeline divides by 255 approximately and
+            // its non-separable modes are not the specification's: the
+            // operators take Compositing and Blending Level 1's arithmetic
+            // over tiny-skia's coverage and backdrop.
+            let name = crate::blending::OPERATORS[*op as usize - CompositeOp::Multiply as usize];
+            let cs = [color.r, color.g, color.b].map(|c| f64::from(c) / 255.);
+            let a_s = f64::from(color.a) / 255. * f64::from(*alpha);
+            for (i, px) in dest.data_mut().chunks_exact_mut(4).enumerate() {
+                let c = f64::from(covered.data()[i]) / 255.;
+                let (cb, ab) = crate::blending::unpremultiply([px[0], px[1], px[2], px[3]]);
+                let out = crate::blending::composite(name, cs, a_s, cb, ab, c);
+                px.copy_from_slice(&crate::blending::stored(out));
+            }
+            continue;
+        }
         paint.set_color(
             sk::Color::from_rgba(
                 color.r as f32 / 255.,
@@ -245,6 +261,20 @@ pub fn reference(list: &PaintList, w: u32, h: u32, scale: u32) -> Vec<u8> {
             CompositeOp::SourceOut => sk::BlendMode::SourceOut,
             CompositeOp::DestinationIn => sk::BlendMode::DestinationIn,
             CompositeOp::DestinationAtop => sk::BlendMode::DestinationAtop,
+            CompositeOp::Multiply => sk::BlendMode::Multiply,
+            CompositeOp::Overlay => sk::BlendMode::Overlay,
+            CompositeOp::Darken => sk::BlendMode::Darken,
+            CompositeOp::Lighten => sk::BlendMode::Lighten,
+            CompositeOp::ColorDodge => sk::BlendMode::ColorDodge,
+            CompositeOp::ColorBurn => sk::BlendMode::ColorBurn,
+            CompositeOp::HardLight => sk::BlendMode::HardLight,
+            CompositeOp::SoftLight => sk::BlendMode::SoftLight,
+            CompositeOp::Difference => sk::BlendMode::Difference,
+            CompositeOp::Exclusion => sk::BlendMode::Exclusion,
+            CompositeOp::Hue => sk::BlendMode::Hue,
+            CompositeOp::Saturation => sk::BlendMode::Saturation,
+            CompositeOp::Color => sk::BlendMode::Color,
+            CompositeOp::Luminosity => sk::BlendMode::Luminosity,
         };
         dest.fill_rect(full, &paint, sk::Transform::identity(), Some(&covered));
     }

@@ -123,7 +123,8 @@ impl Session {
                 frames: vec![],
             },
             reference: oracle(),
-            painter: Painter::new(shader().key, 100_000, SubmissionId(10_000)),
+            painter: Painter::new(shader().key, 100_000, SubmissionId(10_000))
+                .with_destination(destination_shader().key),
             size,
             next: 1,
             bytes_compared: 0,
@@ -553,6 +554,12 @@ fn evaluate(thin: bool) -> (String, Vec<String>) {
             asum / n
         );
     }
+    // A translucent solid colour is the browser's in every channel over
+    // the whole grid.
+    assert!(
+        thin || grid.len() == 4 && grid.values().all(|g| g[0] == 0. && g[2] == 0.),
+        "the translucent grid differs from the browser: {grid:?}"
+    );
     let survived = match thin {
         true => vec![],
         false => defects_caught(&mut session, &rows, &matched_cases, size),

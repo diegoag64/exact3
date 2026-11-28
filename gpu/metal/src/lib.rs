@@ -106,6 +106,10 @@ pub struct MetalDevice {
     failed_encoding: Option<ffi::FailedEncoding>,
     replies: Vec<Reply>,
     count: MetalCounters,
+    /// Textures, by object, whose contents a discarding store left
+    /// undefined; each is zeroed before anything reads it, as the reference
+    /// reads it.
+    discarded: std::collections::BTreeSet<usize>,
     max_buffer: u64,
     max_dimension: u32,
     #[cfg(debug_assertions)]
@@ -196,6 +200,7 @@ impl MetalDevice {
                 failed_encoding: None,
                 replies: vec![],
                 count: MetalCounters::default(),
+                discarded: Default::default(),
                 #[cfg(debug_assertions)]
                 frame_record: Default::default(),
                 #[cfg(debug_assertions)]
@@ -508,6 +513,7 @@ impl MetalDevice {
             | Command::WriteTextureMip(..)
             | Command::BeginRenderPass(_)
             | Command::ReadTexture { .. }
+            | Command::CopyTexture { .. }
             | Command::Present { .. } => true,
             _ => false,
         });

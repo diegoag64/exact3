@@ -27,6 +27,12 @@ fn scene(generation: u32) -> Frame {
 #[path = "../../../wgpu/tests/fixtures/arrays.rs"]
 mod arrays;
 #[allow(dead_code)]
+#[path = "../../../wgpu/tests/fixtures/blend_constant.rs"]
+pub mod blend_constant;
+#[allow(dead_code)]
+#[path = "../../../wgpu/tests/fixtures/copy_texture.rs"]
+pub mod copy_texture;
+#[allow(dead_code)]
 #[path = "../../../wgpu/tests/fixtures/render_modes.rs"]
 mod modes;
 #[allow(dead_code)]
@@ -53,6 +59,8 @@ pub fn cases() -> Vec<Case> {
         })
     };
     one("instanced quads", scene(1), 256 * 256 * 4);
+    one("blend constant", blend_constant::frame(), 256);
+    one("texture copies", copy_texture::frame(), 512);
     one(
         "four-sample resolve",
         modes::frame(SampleCount::Four, false, false),
