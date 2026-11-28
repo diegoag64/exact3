@@ -696,21 +696,11 @@ impl GridFrame {
         Ok(())
     }
 
-    fn scroll_axes(style: &BoxStyle) -> [[bool; 2]; 2] {
-        let inline = matches!(
-            style.justify_content,
-            JustifyContent::Center | JustifyContent::End | JustifyContent::FlexEnd
-        );
-        let block = matches!(
-            style.align_content,
-            AlignContent::Center | AlignContent::End | AlignContent::FlexEnd
-        );
-        let start = if style.writing.mode == WritingMode::HorizontalTb {
-            [inline, block]
-        } else {
-            [block, inline]
-        };
-        [style.writing.reversed_physical_axes(), start]
+    /// A grid scroll container's reversed physical axes; content alignment
+    /// opens no start side (the pinned browser's `scroll-content-alignment`
+    /// controls).
+    fn scroll_axes(style: &BoxStyle) -> [bool; 2] {
+        style.writing.reversed_physical_axes()
     }
 
     fn place_fragment(
@@ -870,7 +860,7 @@ impl GridFrame {
         };
         let style = ctx.tree.style(ctx.node);
         let size = physical_size(geometry.writing, self.logical_size());
-        let [reverse, start] = Self::scroll_axes(style);
+        let reverse = Self::scroll_axes(style);
         let spans = [0, 1].map(|axis| self.axes[axis].as_ref().and_then(AxisSizing::track_span));
         let container = self.logical_size();
         if let (Some(scroll), [Some(inline), Some(block)]) = (&mut self.scroll_content, spans) {
@@ -890,7 +880,7 @@ impl GridFrame {
         }
         let scroll = self
             .scroll_content
-            .and_then(|content| content.finish(style, size, reverse, start));
+            .and_then(|content| content.finish(style, size, reverse));
         self.refs.root = Some(ctx.arena.insert(Fragment {
             node: ctx.node,
             key: ctx.key.expect("grid layout has a space key"),

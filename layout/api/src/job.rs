@@ -396,6 +396,17 @@ impl LayoutJob {
         if self.tree.deps(q.node).nan_lengths != 0 {
             return Err(LayoutRefusal::InvalidLength(UnitDiagnostic::NanInput));
         }
+        // A column container and the block flow it measures at the same
+        // node answer different questions, including on a cache hit.
+        if q.solver == Solver::Block
+            && self.tree.style(q.node).establishes_columns()
+            && !work
+                .stack
+                .last()
+                .is_some_and(|caller| caller.node == q.node)
+        {
+            q.solver = Solver::Columns;
+        }
         let cache = self.caches.get(&q.node);
         let kind = if matches!(q.kind, QuestionKind::Measure(_)) {
             CacheKind::Measure
@@ -428,26 +439,7 @@ impl LayoutJob {
                 CacheInput::Intrinsic(*i)
             }
         };
-        // A block question for a multi-column container, asked by anyone but
-        // the container itself, is the columns solver's; it is answered and
-        // cached as the block question it is. Asked only on a cache miss.
-        let frame = if q.solver == Solver::Block
-            && self.tree.style(q.node).establishes_columns()
-            && !work
-                .stack
-                .last()
-                .is_some_and(|caller| caller.node == q.node)
-        {
-            self.registry.frame(
-                &self.tree,
-                &Question {
-                    solver: Solver::Columns,
-                    ..q.clone()
-                },
-            )
-        } else {
-            self.registry.frame(&self.tree, &q)
-        };
+        let frame = self.registry.frame(&self.tree, &q);
         match frame {
             Ok(solver) => {
                 self.caches

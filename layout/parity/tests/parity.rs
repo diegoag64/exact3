@@ -1,5 +1,9 @@
 //! Geometry ledger for recorded browser cases and generated layout worlds.
 //! The first line of the ledger gives the totals of the full comparison.
+#[path = "suite/attribution.rs"]
+mod attribution;
+#[path = "suite/attribution_checks.rs"]
+mod attribution_checks;
 #[path = "suite/census.rs"]
 mod census;
 #[path = "suite/column_census.rs"]
@@ -10,6 +14,8 @@ mod columns;
 mod corpus;
 #[path = "suite/departures.rs"]
 mod departures;
+#[path = "suite/document.rs"]
+mod document;
 #[path = "suite/engine.rs"]
 mod engine;
 #[path = "suite/floor.rs"]
@@ -25,6 +31,7 @@ mod wrapper;
 use exact_layout::Available;
 use std::{collections::BTreeMap, fmt::Write, path::Path};
 
+#[derive(Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 struct Node {
     id: u32,
     parent: Option<u32>,
@@ -256,6 +263,10 @@ fn check(stride: usize, refresh: bool) {
     let mut file: BTreeMap<String, [usize; 7]> = BTreeMap::new();
     let mut contexts: BTreeMap<String, [usize; 7]> = BTreeMap::new();
     let departures = departures::Departures::load();
+    let attributed = attribution::load();
+    let mut unattributed = Vec::new();
+    // The stored departures whose first difference and page are current.
+    let mut held = std::collections::BTreeSet::new();
     let mut current_departs = Vec::new();
     let mut changes = vec![];
     let mut current = Vec::new();
@@ -283,7 +294,17 @@ fn check(stride: usize, refresh: bool) {
                         world.context == "columns",
                     );
                 }
+                if departures.holds(&entry.id, &world.outcome, world.difference_page) {
+                    held.insert(entry.id.as_str());
+                }
                 let outcome = departures.classify(&entry.id, world.outcome, world.difference_page);
+                if stride == 1 {
+                    if let Some(stale) =
+                        attribution::stale(&attributed, &entry.id, &outcome, world.difference_page)
+                    {
+                        unattributed.push(stale);
+                    }
+                }
                 (world.context, outcome, Some(world.digest))
             }
             input => {
@@ -393,6 +414,12 @@ fn check(stride: usize, refresh: bool) {
             changes.push(format!("{header} => {stated}"));
         }
     }
+    assert!(
+        refresh || unattributed.is_empty(),
+        "{} generated differences lack a current attribution row (run the attribution test with EXACT_ATTRIBUTION_REFRESH=1):\n{}",
+        unattributed.len(),
+        unattributed.join("\n")
+    );
     let acceptance_floor = if stride == 1 { 11_768 } else { 509 };
     assert!(
         accepted >= acceptance_floor,
@@ -413,9 +440,13 @@ fn check(stride: usize, refresh: bool) {
             true,
         );
         assert!(units.is_empty(), "unit floor: {}", units.join("\n"));
-        // A departure stays one, or comes to match.
+        // A departure stays one, or comes to match, while `departures.tsv`
+        // holds its current first difference and page.
         let departs = floor::changes(
-            expected.iter().filter_map(|row| departs_id(row)),
+            expected
+                .iter()
+                .filter_map(|row| departs_id(row))
+                .filter(|id| held.contains(id)),
             current_departs.iter().copied(),
             true,
         );

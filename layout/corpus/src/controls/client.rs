@@ -18,8 +18,13 @@ impl Client {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn start() -> Result<Self, String> {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/browser-v2.mjs");
+        Self::start_with(&script, &[])
+    }
+
+    pub(super) fn start_with(script: &Path, args: &[&str]) -> Result<Self, String> {
         let mut child = Command::new("bun")
             .arg(script)
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -47,6 +52,17 @@ impl Client {
             return Err("browser exited before replying; see its diagnostic".into());
         }
         Ok(line.trim_end().to_owned())
+    }
+
+    #[cfg(test)]
+    pub fn intervals(&mut self, pages: &[String]) -> Result<Vec<Vec<Option<[i32; 4]>>>, String> {
+        writeln!(
+            self.input.as_mut().unwrap(),
+            "{}",
+            json!({"intervals": pages})
+        )
+        .map_err(|e| format!("write endpoint request: {e}"))?;
+        serde_json::from_str(&self.line()?).map_err(|e| format!("read endpoints: {e}"))
     }
 
     /// The frames of every `data-box` in each page, in box order.

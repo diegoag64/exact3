@@ -51,18 +51,87 @@ pub fn run(
     baseline: bool,
     observe_columns: bool,
 ) -> Reading {
+    judge(inputs(family, seed, rounds, baseline), observe_columns)
+}
+
+fn inputs(family: &str, seed: u64, rounds: usize, baseline: bool) -> ProofCounts {
     let mode = if baseline {
         Comparison::Baseline
     } else {
         Comparison::Geometry
     };
-    let inputs = match family {
+    match family {
         "random" => run_random(seed, rounds, mode),
         "panes" => run_panes_counted(seed, rounds, mode),
         "multicol" => run_multicol_counted(seed, mode),
         _ => unreachable!(),
-    };
-    judge(inputs, observe_columns)
+    }
+}
+
+/// Visits each turn of a world: its number, the kernel after it and the case
+/// drawn from that kernel.
+fn walk_world(
+    ProofCounts {
+        mut world,
+        first,
+        rounds,
+    }: ProofCounts,
+    mut visit: impl FnMut(usize, &Kernel, Case),
+) {
+    let mut k = Kernel::with_monospace();
+    k.apply(0, 0, &first).unwrap();
+    let mut applied = 1;
+    for turn in 0..=rounds {
+        if turn > 0 {
+            world.mutate();
+        }
+        for batch in &world.log[applied..] {
+            k.apply(0, applied as u64, batch).unwrap();
+            applied += 1;
+        }
+        visit(turn, &k, kernel_case(&k));
+    }
+}
+
+/// One turn's case of a generated world, without its frames; the world is
+/// walked no further.
+pub fn walk_to(
+    family: &str,
+    seed: u64,
+    rounds: usize,
+    baseline: bool,
+    turn: usize,
+    visit: impl FnOnce(&Case),
+) {
+    let ProofCounts {
+        mut world, first, ..
+    } = inputs(family, seed, rounds, baseline);
+    let mut k = Kernel::with_monospace();
+    k.apply(0, 0, &first).unwrap();
+    let mut applied = 1;
+    for t in 0..=turn {
+        if t > 0 {
+            world.mutate();
+        }
+        for batch in &world.log[applied..] {
+            k.apply(0, applied as u64, batch).unwrap();
+            applied += 1;
+        }
+    }
+    visit(&kernel_case(&k));
+}
+
+/// Each turn of a generated world with its case and the recording's frames.
+pub fn walk(
+    family: &str,
+    seed: u64,
+    rounds: usize,
+    baseline: bool,
+    mut visit: impl FnMut(usize, &Case, &dyn Fn() -> super::Expected),
+) {
+    walk_world(inputs(family, seed, rounds, baseline), |turn, k, case| {
+        visit(turn, &case, &|| kernel_frames(k, &case.nodes))
+    });
 }
 
 fn dimension(d: &Dimension) -> String {
@@ -130,8 +199,8 @@ fn declarations(s: &StyleProps) -> String {
     rows.join(";")
 }
 
-fn kernel_case(k: &Kernel) -> Case {
-    let mut case = Case {
+pub(super) fn document_case() -> Case {
+    Case {
         offer: super::definite(320., 480.),
         advance: exact_kernel::MonospaceMeasurer::default().advance_em,
         root_margins: true,
@@ -141,7 +210,11 @@ fn kernel_case(k: &Kernel) -> Case {
         // bit for bit; any difference is a difference here too.
         rule: super::ComparisonRule::Exact,
         ..Default::default()
-    };
+    }
+}
+
+fn kernel_case(k: &Kernel) -> Case {
+    let mut case = document_case();
     let mut stack = vec![1];
     while let Some(id) = stack.pop() {
         let n = k.node(id).unwrap();
@@ -181,23 +254,13 @@ fn kernel_frames(k: &Kernel, nodes: &[Node]) -> super::Expected {
         .collect()
 }
 
-fn judge(
-    ProofCounts {
-        mut world,
-        first,
-        rounds,
-    }: ProofCounts,
-    observe_columns: bool,
-) -> Reading {
+fn judge(inputs: ProofCounts, observe_columns: bool) -> Reading {
     let mut first_missing = None;
     let mut first_partial = None;
     let mut first_unit = None;
     let mut first_difference = None;
     let mut difference_page = None;
     let mut digest = Digest::new();
-    let mut k = Kernel::with_monospace();
-    k.apply(0, 0, &first).unwrap();
-    let mut applied = 1;
     let mut accepted = 0;
     let mut matched = 0;
     let mut units = 0;
@@ -206,16 +269,8 @@ fn judge(
     let mut columns = column_census::Uses::default();
     let mut styles = style_census::Uses::default();
     let mut style_reader = style_census::Reader::default();
-    for turn in 0..=rounds {
+    walk_world(inputs, |turn, k, case| {
         visited += 1;
-        if turn > 0 {
-            world.mutate();
-        }
-        for batch in &world.log[applied..] {
-            k.apply(0, applied as u64, batch).unwrap();
-            applied += 1;
-        }
-        let case = kernel_case(&k);
         if observe_columns {
             columns.extend(column_census::Uses::read(&case));
             styles.extend(style_reader.read(&case, |_| false));
@@ -223,7 +278,7 @@ fn judge(
         if turn == 0 {
             context = engine::context(&case).to_string();
         }
-        let result = engine::with_expected(&case, 0., || kernel_frames(&k, &case.nodes));
+        let result = engine::with_expected(&case, 0., || kernel_frames(k, &case.nodes));
         if !matches!(result, Outcome::Unsupported(_)) {
             accepted += 1;
         }
@@ -272,7 +327,7 @@ fn judge(
             Outcome::Derived(why) => panic!("a generated world derives no field: {why}"),
             Outcome::Departs(why) => panic!("a turn is never classified a departure: {why}"),
         }
-    }
+    });
     let (context, outcome) = first_difference
         .or(first_missing)
         .or(first_partial)
@@ -459,7 +514,7 @@ fn generated_root_keeps_the_kernel_margin_offset() {
 }
 
 #[test]
-fn generated_viewport_does_not_restyle_a_static_flex_root() {
+fn generated_static_root_contains_its_positioned_child() {
     let mut k = sized_kernel(40., Dimension::Points(40.), Some((10., 10.)));
     let mut style = StyleProps::default();
     style.position_type = PositionType::Absolute;
@@ -485,14 +540,11 @@ fn generated_viewport_does_not_restyle_a_static_flex_root() {
     for (_, fields) in &mut case.expected {
         fields[4..].fill(None);
     }
-    assert_eq!(
-        evaluate(&case),
-        Outcome::Differs("#2 x expected 53 got 50".into())
-    );
+    assert_eq!(evaluate(&case), Outcome::Matched);
 }
 
 #[test]
-fn generated_viewport_preserves_authored_relative_insets() {
+fn generated_relative_root_is_placed_by_its_margins() {
     let mut k = sized_kernel(20., Dimension::Points(20.), None);
     let mut style = StyleProps::default();
     style.position_type = PositionType::Relative;
@@ -512,10 +564,7 @@ fn generated_viewport_preserves_authored_relative_insets() {
     .unwrap();
     let mut case = kernel_case(&k);
     case.expected = kernel_frames(&k, &case.nodes);
-    assert_eq!(
-        evaluate(&case),
-        Outcome::Differs("#1 x expected 0 got 13".into())
-    );
+    assert_eq!(evaluate(&case), Outcome::Matched);
 }
 
 #[test]

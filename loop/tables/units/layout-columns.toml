@@ -1,7 +1,7 @@
 check = "cargo test -p exact-layout-columns"
-measured_ms = 277
+measured_ms = 290
 budget_ms = 600
-readings_ms = [277, 257, 254, 261, 259]
+readings_ms = [270, 270, 290, 278, 266]
 
 gate = true
 package = "exact-layout-columns"

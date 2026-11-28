@@ -22,6 +22,15 @@ pub fn read(control: &Control) -> Result<Frames, String> {
 /// factory, which takes the stack path where it admits a line, or the
 /// general path alone.
 pub fn read_with(control: &Control, flex: SolverFactory) -> Result<Frames, String> {
+    layout(control, flex).map(|(frames, _)| frames)
+}
+
+type Intervals = Vec<Option<[i32; 4]>>;
+
+pub(super) fn layout(
+    control: &Control,
+    flex: SolverFactory,
+) -> Result<(Frames, Intervals), String> {
     let mut tree = SimpleTree::default();
     let (style, text) = viewport().computed(Direction::Ltr, &TextStyle::default(), Display::Block);
     let shell = tree.insert(None, style);
@@ -165,7 +174,8 @@ fn project(
     root: FragmentId,
     measured: &[Option<usize>],
     count: usize,
-) -> Result<Frames, String> {
+) -> Result<(Frames, Intervals), String> {
+    let mut intervals = vec![None; count];
     let tree = job.tree();
     let mut frames: Frames = vec![None; count];
     let mut seen = vec![0; count];
@@ -219,16 +229,31 @@ fn project(
             [o.y.raw(), o.y.raw() + o.height.raw()],
             content.map(|c| (c[1], c[3])),
         );
+        // A scroll container's scrolling area is its published scrollable
+        // overflow, as the corpus reads it (`engine::project`).
+        if let Some(s) = f.scroll {
+            let low = [s.overflow.x, s.overflow.y];
+            // The browser scrolls in integer offsets from its integer
+            // scroll origin. It snaps the extent separately, so the
+            // positive endpoint of a reversed axis can be one pixel.
+            let [x, y] = low.map(|u| u.raw() / 64);
+            let dx = browser_pixels(s.overflow.width.raw()) - browser_pixels(s.port.width.raw());
+            let dy = browser_pixels(s.overflow.height.raw()) - browser_pixels(s.port.height.raw());
+            intervals[index] = Some([x, y, x + dx, y + dy]);
+        }
+        let extents = f.scroll.map_or([sx, sy], |scroll| {
+            [scroll.overflow.width.raw(), scroll.overflow.height.raw()]
+        });
         frames[index] = Some(Frame::new(
             [x, y, size[0], size[1]],
-            [sx, sy].map(browser_pixels),
+            extents.map(browser_pixels),
             None,
         ));
     }
     if let Some(node) = seen.iter().position(|&n| n > 1) {
         return Err(format!("box {node} has {} fragments", seen[node]));
     }
-    Ok(frames)
+    Ok((frames, intervals))
 }
 
 /// As `engine::axis_extent`.

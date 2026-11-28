@@ -517,7 +517,6 @@ impl LeafFrame {
                 style,
                 LayoutSize { width, height },
                 space.writing.reversed_physical_axes(),
-                [false; 2],
             ),
             baselines: Baselines {
                 first: baseline,

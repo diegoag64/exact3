@@ -1,0 +1,8 @@
+check = "cargo test --locked -p exact-layout-parity --test parity attribution_checks:: -- --nocapture"
+measured_ms = 427
+budget_ms = 900
+readings_ms = [412, 413, 417, 419, 427]
+gate = true
+package = "exact-layout-parity"
+paths = ["layout/parity", "kernel/tests/it/fixtures", "llp/1186-css-layoutng-and-unified-text-engine.rfc.md"]
+reason = "Redraw the stored case inputs, bind the page and measuring script, and compare every attribution with the ledger in both directions. Recount the distributions in both published accounts."

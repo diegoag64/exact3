@@ -381,7 +381,7 @@ impl BlockFrame {
                 width: self.metrics.used(0, self.width),
                 height: self.height,
             });
-            let axes = [owner.writing.reversed_physical_axes(), [false; 2]];
+            let axes = owner.writing.reversed_physical_axes();
             if positioned(style) {
                 scroll.include_positioned(r, offset, f.size, port, axes);
             } else {
@@ -709,12 +709,7 @@ impl BlockFrame {
         };
         let style = ctx.tree.style(ctx.node);
         let scroll = self.scroll_content.and_then(|content| {
-            content.finish(
-                style,
-                size,
-                style.writing.reversed_physical_axes(),
-                [false; 2],
-            )
+            content.finish(style, size, style.writing.reversed_physical_axes())
         });
         if scroll.is_none() {
             self.include_overflow(

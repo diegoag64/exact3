@@ -140,7 +140,6 @@ impl ScrollGeometry {
 #[derive(Clone, Copy)]
 pub struct ScrollContent {
     bounds: [i64; 4],
-    flow: [i64; 4],
     #[cfg(debug_assertions)]
     visits: u32,
 }
@@ -150,7 +149,6 @@ impl Default for ScrollContent {
         let empty = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
         Self {
             bounds: empty,
-            flow: empty,
             #[cfg(debug_assertions)]
             visits: 0,
         }
@@ -213,16 +211,16 @@ impl ScrollContent {
 
     /// An in-flow box's visual contribution wholly in the unreachable region
     /// of either axis extends neither (CSS Overflow 3 §2.2). The region lies
-    /// before the scrollport's start edge, the end edge of a reversed axis.
-    /// An axis whose alignment opens its start side is not tested, since the
-    /// flow that bounds that side is not complete yet. The box's flow
-    /// contribution, which places end padding, is included separately.
+    /// before the scrollport's start edge, the end edge of a reversed axis;
+    /// content alignment opens no start side (the pinned browser's
+    /// `scroll-content-alignment` controls). The box's flow contribution,
+    /// which places end padding, is included separately.
     pub fn include_in_flow(
         &mut self,
         overflow: LayoutRect,
         offset: LayoutPoint,
         port: LayoutRect,
-        [reverse, open_start]: [[bool; 2]; 2],
+        reverse: [bool; 2],
     ) {
         #[cfg(debug_assertions)]
         {
@@ -234,9 +232,8 @@ impl ScrollContent {
         ];
         for (axis, (origin, extent, start, length)) in axes.into_iter().enumerate() {
             let (low, high) = (raw(origin), raw(origin) + raw(extent));
-            if !open_start[axis]
-                && ((reverse[axis] && raw(start) >= high)
-                    || (!reverse[axis] && raw(start) + raw(length) <= low))
+            if (reverse[axis] && raw(start) >= high)
+                || (!reverse[axis] && raw(start) + raw(length) <= low)
             {
                 return;
             }
@@ -252,7 +249,7 @@ impl ScrollContent {
         offset: LayoutPoint,
         size: LayoutSize,
         port: LayoutRect,
-        [reverse, allow_start]: [[bool; 2]; 2],
+        reverse: [bool; 2],
     ) {
         #[cfg(debug_assertions)]
         {
@@ -277,7 +274,7 @@ impl ScrollContent {
             (port.y, port.height, offset_y, height),
         ];
         for (axis, (origin, extent, start, length)) in axes.into_iter().enumerate() {
-            let (low, high) = self.start_edges(axis, origin, extent, allow_start[axis]);
+            let (low, high) = (raw(origin), raw(origin) + raw(extent));
             if (reverse[axis] && raw(start) >= high)
                 || (!reverse[axis] && raw(start) + raw(length) <= low)
             {
@@ -312,7 +309,6 @@ impl ScrollContent {
             y + raw(size.height) + bottom,
         ];
         include(&mut self.bounds, margin_box);
-        include(&mut self.flow, margin_box);
     }
 
     pub fn include_block_flow_end(&mut self, bottom: LayoutSum) {
@@ -321,24 +317,12 @@ impl ScrollContent {
             self.visits += 1;
         }
         self.bounds[3] = self.bounds[3].max(bottom.raw());
-        self.flow[3] = self.flow[3].max(bottom.raw());
     }
 
     pub fn shift_block(&mut self, shift: U) {
-        for edges in [&mut self.bounds, &mut self.flow] {
-            edges[1] = edges[1].saturating_add(raw(shift));
-            edges[3] = edges[3].saturating_add(raw(shift));
-        }
-    }
-
-    fn start_edges(&self, axis: usize, origin: U, extent: U, aligned: bool) -> (i64, i64) {
-        let low = raw(origin);
-        let high = low + raw(extent);
-        if aligned {
-            (low.min(self.flow[axis]), high.max(self.flow[axis + 2]))
-        } else {
-            (low, high)
-        }
+        let edges = &mut self.bounds;
+        edges[1] = edges[1].saturating_add(raw(shift));
+        edges[3] = edges[3].saturating_add(raw(shift));
     }
 
     pub fn finish(
@@ -346,7 +330,6 @@ impl ScrollContent {
         style: &BoxStyle,
         size: LayoutSize,
         reverse: [bool; 2],
-        allow_start_overflow: [bool; 2],
     ) -> Option<ScrollGeometry> {
         if !style.is_scroll_container() {
             return None;
@@ -355,9 +338,7 @@ impl ScrollContent {
         let axes = [0, 1].map(|axis| {
             let origin = [port.x, port.y][axis];
             let span = [port.width, port.height][axis];
-            let (low, high) = self.start_edges(axis, origin, span, allow_start_overflow[axis]);
-            // CSS Align 3 §5.3 opens the start side as far as the
-            // alignment subject, including when positioned content overflows it.
+            let (low, high) = (raw(origin), raw(origin) + raw(span));
             let (low, high) = if reverse[axis] {
                 (low.min(self.bounds[axis]), high)
             } else {

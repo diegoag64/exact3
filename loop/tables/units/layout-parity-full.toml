@@ -1,4 +1,4 @@
-check = "cargo test --release -p exact-layout-parity --test parity recorded_geometry_full"
+check = "cargo test --locked --release -p exact-layout-parity --test parity recorded_geometry_full"
 measured_ms = 7534
 budget_ms = 15100
 readings_ms = [6629, 7534, 6632, 6646, 6949]

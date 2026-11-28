@@ -4,6 +4,7 @@
 
 mod balance;
 mod cut;
+mod intrinsic;
 mod record;
 
 use cut::Resume;
@@ -23,10 +24,11 @@ pub fn columns_factory(
 ) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
     let space = match kind {
         QuestionKind::Layout(space) | QuestionKind::Measure(space) => space,
-        QuestionKind::Intrinsic(_) => {
-            return Err(LayoutRefusal::UnsupportedFragmentation(
-                "intrinsic column sizing",
-            ));
+        QuestionKind::Intrinsic(input) => {
+            if input.writing.mode != WritingMode::HorizontalTb {
+                return Err(LayoutRefusal::UnsupportedWritingMode);
+            }
+            return Ok(Box::new(intrinsic::Intrinsic::new(*input)));
         }
     };
     if space.writing.mode != WritingMode::HorizontalTb {
@@ -104,6 +106,16 @@ fn gap_px(
         return Err(LayoutRefusal::InvalidLength(UnitDiagnostic::NanInput));
     }
     Ok(px.max(0.))
+}
+
+fn spans(style: &BoxStyle) -> bool {
+    style.column_style().spans_all
+        && !exact_layout_block::positioned(style)
+        && style.float == FloatSide::None
+        && matches!(
+            style.display,
+            Display::Block | Display::Flex | Display::Grid
+        )
 }
 
 enum Phase {
@@ -279,8 +291,15 @@ impl Columns {
         let remaining = self.metrics.inner(1).map(|inner| inner - self.row);
         let last = self.segment + 1 == self.segments.len();
         let pixel = U::from_raw(64);
+        // A sequentially filled last row with an automatic height is as
+        // tall as its content, under a pixel as well; a definite height
+        // gets columns of at least a pixel, so content always advances.
         if style.column_style().fill == ColumnFill::Auto && last {
-            return Ok(remaining.unwrap_or(natural.min(cap)).max(pixel));
+            return Ok(match remaining {
+                Some(remaining) => remaining.max(pixel),
+                None if natural < pixel => natural,
+                None => natural.min(cap).max(pixel),
+            });
         }
         Err(balance::Balancer::new(
             segment.clone(),
@@ -543,8 +562,7 @@ impl Columns {
         let reverse = style.writing.reversed_physical_axes();
         for (rect, offset, size) in std::mem::take(&mut self.scrolled) {
             let port = style.scrollport(self.size);
-            self.scroll
-                .include_in_flow(rect, offset, port, [reverse, [false; 2]]);
+            self.scroll.include_in_flow(rect, offset, port, reverse);
             let padding = self.metrics.padding;
             self.scroll
                 .include_flow(offset, size, LayoutSides::default(), padding, reverse);
@@ -570,12 +588,9 @@ impl Columns {
                 },
             );
         }
-        let scroll = self.scroll.finish(
-            style,
-            self.size,
-            style.writing.reversed_physical_axes(),
-            [false; 2],
-        );
+        let scroll = self
+            .scroll
+            .finish(style, self.size, style.writing.reversed_physical_axes());
         let overflow = scroll.map_or_else(
             || self.scroll.border_overflow(self.size),
             |scroll| scroll.border_overflow(self.size),
@@ -674,14 +689,7 @@ impl SolverFrame for Columns {
                 let mut first = 0;
                 for (i, child) in content.children.iter().enumerate() {
                     let style = ctx.tree.style(ctx.arena.get(child.fragment).node);
-                    // Only an in-flow block-level box spans (Multicol 1 §6).
-                    let eligible = !exact_layout_block::positioned(style)
-                        && style.float == FloatSide::None
-                        && matches!(
-                            style.display,
-                            Display::Block | Display::Flex | Display::Grid
-                        );
-                    if style.column_style().spans_all && eligible {
+                    if spans(style) {
                         self.segments.push(first..i);
                         first = i + 1;
                     }

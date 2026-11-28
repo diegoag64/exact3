@@ -161,9 +161,12 @@ fn a_refused_update_leaves_the_accepted_scroll_geometry() {
 }
 
 #[test]
-fn alignment_reaches_start_aligned_content_but_not_farther_positioned_boxes() {
+/// Content alignment opens no start side: content placed before the start
+/// edge, and a positioned box farther out, are unreachable (the pinned
+/// browser's `scroll-content-alignment` controls).
+fn alignment_opens_no_start_side_and_farther_positioned_boxes_stay_unreachable() {
     for (direction, child_x, beyond, extent_x) in [
-        (FlexDirection::Row, -60, -150., -60),
+        (FlexDirection::Row, -60, -150., 0),
         (FlexDirection::RowReverse, 0, 190., 0),
     ] {
         let mut tree = SimpleTree::default();
@@ -202,7 +205,7 @@ fn alignment_reaches_start_aligned_content_but_not_farther_positioned_boxes() {
         let placed = finish(&mut job, 1);
         let f = job.arena().get(placed.root);
         assert_eq!(f.children.get(0).unwrap().offset.x, px(child_x));
-        assert_eq!(f.scroll.unwrap().overflow, rect(extent_x, 0, 160, 50));
+        assert_eq!(f.scroll.unwrap().overflow, rect(extent_x, 0, 100, 50));
     }
 }
 
@@ -428,13 +431,13 @@ fn empty_grid_tracks_extend_scrollable_overflow() {
             let placed = finish(&mut job, 1);
             let scroll = job.arena().get(placed.root).scroll.unwrap();
             // End alignment overflows the start side, which stays unreachable
-            // except as far as the alignment subject (CSS Align 3 §5.3).
-            // The end padding follows the tracks on the end side only.
+            // (the pinned browser's `scroll-content-alignment` controls). The
+            // end padding follows the tracks on the end side only.
             let (x, width) = match (direction, start) {
                 (Direction::Ltr, 0) => (0, 314),
-                (Direction::Ltr, _) => (-193, 307),
+                (Direction::Ltr, _) => (0, 114),
                 (_, 0) => (-200, 314),
-                _ => (0, 307),
+                _ => (0, 114),
             };
             assert_eq!(
                 (

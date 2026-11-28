@@ -426,7 +426,7 @@ impl Layout {
         let scrolling = parent.is_scroll_container();
         if scrolling {
             let port = parent.scrollport(self.border_size());
-            let axes = self.scroll_axes(parent);
+            let axes = self.scroll_axes();
             self.bounds
                 .include_in_flow(f.overflow_for_parent(style), offset, port, axes);
         } else {
@@ -528,7 +528,7 @@ impl Layout {
                 let parent = ctx.tree.style(ctx.node);
                 if parent.is_scroll_container() {
                     let port = parent.scrollport(self.border_size());
-                    let axes = self.scroll_axes(parent);
+                    let axes = self.scroll_axes();
                     self.bounds
                         .include_positioned(overflow, offset, fragment.size, port, axes);
                 } else {
@@ -554,21 +554,9 @@ impl Layout {
             c.writing,
         )
     }
-    fn scroll_axes(&self, parent: &BoxStyle) -> [[bool; 2]; 2] {
-        let c = self.c;
-        let a = c.main;
-        let b = 1 - a;
-        let mut start = [false; 2];
-        start[physical(a, c.writing)] = matches!(
-            Packing::justify(parent.justify_content, c.flex_reverse[a]),
-            Packing::Center(_) | Packing::End
-        );
-        start[physical(b, c.writing)] = parent.flex_wrap != FlexWrap::Nowrap
-            && matches!(
-                Packing::lines(parent.align_content, c.flex_reverse[b]),
-                Packing::Center(_) | Packing::End
-            );
-        [c.physical_reverse(), start]
+    /// A flex scroll container's reversed physical axes.
+    fn scroll_axes(&self) -> [bool; 2] {
+        self.c.physical_reverse()
     }
     pub fn step(
         &mut self,
@@ -1018,8 +1006,7 @@ impl Layout {
             Phase::Finish => {
                 let inner = self.inner();
                 let size = self.border_size();
-                let [reverse, start] = self.scroll_axes(parent);
-                let scroll = self.bounds.finish(parent, size, reverse, start);
+                let scroll = self.bounds.finish(parent, size, self.scroll_axes());
                 let overflow = scroll.map_or_else(
                     || self.bounds.border_overflow(size),
                     |scroll| scroll.border_overflow(size),

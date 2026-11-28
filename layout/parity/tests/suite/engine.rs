@@ -186,6 +186,8 @@ struct Frames {
     anonymous: HashMap<u32, Geometry>,
     /// The first laid-out scroll container published without scroll geometry.
     absent_scroll: Option<u32>,
+    /// The boxes whose computed overflow makes them scroll containers.
+    scrollers: HashSet<u32>,
     columns: super::columns::Observations,
 }
 
@@ -293,6 +295,39 @@ pub fn with_expected(
     )
 }
 
+/// The solver's published values of each node, in the recording's fields:
+/// x, y, width, height and the two extents, with a scroll container's port
+/// relative to its border box.
+pub struct Solved {
+    pub nodes: HashMap<u32, ([f64; 6], Option<[f64; 4]>)>,
+    /// The boxes the input's computed overflow makes scroll containers,
+    /// whether or not the solver published a port for them.
+    pub scrollers: HashSet<u32>,
+}
+
+/// The solver's values of a case. `Err` names why the solver gave no layout.
+pub fn solved(case: &Case) -> Result<Solved, Outcome> {
+    let mut nodes = None;
+    let outcome = judge(
+        case,
+        &Default::default(),
+        Vec::new,
+        |registry| registry,
+        |_, frames| {
+            let values = frames
+                .nodes
+                .iter()
+                .map(|(&id, g)| (id, (g.edges, g.scroll.map(|s| s.port))));
+            nodes = Some(Solved {
+                nodes: values.collect(),
+                scrollers: frames.scrollers.clone(),
+            });
+            Outcome::Matched
+        },
+    );
+    nodes.ok_or(outcome)
+}
+
 fn judge(
     case: &Case,
     inputs: &std::collections::BTreeMap<u32, super::corpus::native::Native>,
@@ -321,7 +356,7 @@ fn judge(
             node.parent.map(|p| &computed[&p]),
             &mut tree.calc,
             super::style::default_overflow(&node.kind),
-            case.columns.is_some(),
+            true,
         ) {
             Ok(s) => s,
             Err(reason) => return Outcome::unsupported(reason),
@@ -371,9 +406,17 @@ fn judge(
                 return Outcome::unsupported("scroll extent end border");
             }
         }
+        // A generated world's root is the root of the offer, as the
+        // recording's engine lays it out: its own margins place it and a
+        // static root is relative, so it contains every positioned box no
+        // positioned ancestor holds. Only an absolutely positioned root is
+        // wrapped, in the offer that contains it.
+        let absolute = matches!(s.position, Position::Absolute | Position::Fixed);
         let wrapped = parent.is_none()
-            && (matches!(s.position, Position::Absolute | Position::Fixed)
-                || (case.flex_root_in_viewport && solver(s) == Solver::Flex));
+            && (absolute
+                || (case.flex_root_in_viewport
+                    && !case.kernel_publication
+                    && solver(s) == Solver::Flex));
         let parent = if wrapped {
             // Flex returns pending positions to its caller. The fixture's
             // outer rectangle receives them and lays out positioned roots.
@@ -392,12 +435,20 @@ fn judge(
         } else {
             parent
         };
-        // An in-flow root's top margin collapses through the outer rectangle,
-        // which has no edges of its own, and so moves that rectangle, the
-        // containing block of the root's positioned descendants, with it.
         let mut s = s.clone();
         let s = &mut s;
-        if wrapped && !matches!(s.position, Position::Absolute | Position::Fixed) {
+        if parent.is_none() && case.kernel_publication && s.position == Position::Static {
+            s.position = Position::Relative;
+        }
+        // A browser capture's flex root sits in the page's body. Its top
+        // margin collapses through that body, which has no edges of its own,
+        // and moves it, the containing block of the root's positioned
+        // descendants, with it. The outer rectangle is a relative block, not
+        // a formatting context, so the margin is lifted onto its offset.
+        if wrapped
+            && !case.kernel_publication
+            && !matches!(s.position, Position::Absolute | Position::Fixed)
+        {
             let width = match case.offer[0] {
                 Available::Definite(v) => Some(v),
                 _ => None,
@@ -490,9 +541,7 @@ fn judge(
         registry.register_measured_leaves();
         exact_layout_flex::register_flex(&mut registry);
         exact_layout_grid::register_grid(&mut registry);
-        if case.columns.is_some() {
-            exact_layout_columns::register_columns(&mut registry);
-        }
+        exact_layout_columns::register_columns(&mut registry);
         let (flex, grid) = (registry.flex, registry.grid);
         let faces = Rc::new(faces);
         let metrics = faces.clone();
@@ -599,6 +648,7 @@ fn judge(
             .collect();
         let mut placed = HashMap::new();
         let mut absent_scroll = None;
+        let mut fragmented = false;
         let mut columns = super::columns::Observations::default();
         let column_ids = case.columns.as_ref().map(|_| {
             keys.iter()
@@ -637,12 +687,21 @@ fn judge(
             if let Some(id) = column_ids.as_ref().and_then(|ids| ids.get(&f.node)) {
                 columns.add(*id, job.arena(), &f, frame.edges);
             }
-            placed.insert(f.node, frame);
+            // A box the columns divide has a fragment a column; a recording
+            // without a column capture holds one frame a box.
+            if placed.insert(f.node, frame).is_some() && case.columns.is_none() {
+                fragmented = true;
+            }
             stack.extend(
                 f.children
                     .iter()
                     .map(|c| (c.fragment, x + c.offset.x.to_f64(), y + c.offset.y.to_f64())),
             );
+        }
+        if fragmented {
+            return Err(LayoutRefusal::UnsupportedFragmentation(
+                "a box divided across columns, which the recording holds as one frame",
+            ));
         }
         if case.kernel_publication {
             publish_hidden_rows(case, &computed, &keys, &mut placed);
@@ -656,14 +715,13 @@ fn judge(
             nodes: collect(keys),
             anonymous: collect(anonymous),
             absent_scroll,
+            scrollers: scrollers.values().map(|&(id, _)| id).collect(),
             columns,
         })
     }));
     match result {
         Ok(Ok(frames)) => compare_frames(&expected, frames),
-        Ok(Err(LayoutRefusal::UnsupportedFragmentation(reason))) if case.columns.is_some() => {
-            Outcome::unsupported(reason)
-        }
+        Ok(Err(LayoutRefusal::UnsupportedFragmentation(reason))) => Outcome::unsupported(reason),
         Ok(Err(reason)) => Outcome::Differs(format!("solver refused: {reason:?}")),
         Err(message) => {
             let m = message

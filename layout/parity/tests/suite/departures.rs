@@ -4,7 +4,10 @@
 //! block; box-sizing: content-box`), an `Image` an `img` with no source (a
 //! 0 × 0 replaced box without a natural size, as the recording's), and text
 //! in the pinned Ahem at the node's font size with `-0.4em` letter spacing
-//! and a `1.2em` line, the recording measurer's 0.6 em advance and line. A
+//! and a `1.2em` line, the recording measurer's 0.6 em advance and line. The
+//! page is well-formed XML; the browser parses it as such, so a button inside
+//! a button stays where the turn puts it. The attribution test
+//! (`attribution.rs`) writes `departures.tsv` from the pinned browser. A
 //! row of `departures.tsv` names such a page by digest, the first difference
 //! it was captured for and the browser's value of that field; the ledger
 //! counts the case as `departs` only while its first difference and page are
@@ -13,14 +16,35 @@ use super::{Case, Digest, Outcome};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-/// The page of a case, inside the 320 × 480 containing block the generated
-/// worlds offer.
+/// The authored root is the page body's only child. The browser viewport
+/// supplies the offer. Margins place an in-flow root, its insets are
+/// ignored, and a static root contains its absolute descendants.
 pub fn page(case: &Case) -> String {
+    page_with(case, true)
+}
+
+/// The page, with or without the static root made relative (a seed of the
+/// document checks draws it without).
+pub fn page_with(case: &Case, relative_root: bool) -> String {
     let mut children: BTreeMap<Option<u32>, Vec<usize>> = BTreeMap::new();
     for (at, node) in case.nodes.iter().enumerate() {
         children.entry(node.parent).or_default().push(at);
     }
-    let mut out = String::from(r#"<div style="position:relative;width:320px;height:480px">"#);
+    let [width, height] = case.offer.map(|axis| match axis {
+        exact_layout::Available::Definite(value) => value.to_f64(),
+        _ => panic!("a generated document needs a definite offer"),
+    });
+    let document = format!(
+        r#" xmlns="http://www.w3.org/1999/xhtml" data-width="{width}" data-height="{height}""#
+    );
+    // The seed gives a static root a positioned outer container.
+    let mut out = if relative_root {
+        String::new()
+    } else {
+        format!(
+            r#"<div{document} style="position:relative;width:{width}px;height:{height}px;display:flow-root">"#
+        )
+    };
     let root = children.get(&None).and_then(|roots| roots.first()).copied();
     // An explicit stack: a page is drawn for any depth.
     let mut stack: Vec<(Option<usize>, f64)> = root.map(|at| (Some(at), 16.)).into_iter().collect();
@@ -57,6 +81,9 @@ pub fn page(case: &Case) -> String {
         let base = match node.kind.as_str() {
             "Pressable" => "all:unset;display:block;box-sizing:content-box;",
             "ScrollView" => "overflow:auto;",
+            // The turn's image is a box like any other node, not an
+            // inline replaced element on a line.
+            "Image" => "display:block;",
             _ => "",
         };
         let font = format!(
@@ -64,10 +91,30 @@ pub fn page(case: &Case) -> String {
             -0.4 * size,
             1.2 * size
         );
-        let style = format!("{base}scrollbar-width:none;{font}{style}");
+        let mut style = format!("{base}scrollbar-width:none;{font}{style}");
+        let position = node
+            .css
+            .split(';')
+            .find_map(|d| d.strip_prefix("position:"))
+            .unwrap_or("static");
+        if relative_root && node.parent.is_none() && position != "absolute" {
+            // The recording's engine places an in-flow root by its margins
+            // alone: its insets move nothing (Taffy's root location).
+            style.push_str("position:relative;top:auto;right:auto;bottom:auto;left:auto;");
+            // The root is its own formatting context: no child's margin
+            // collapses through it (the web's root element is one too).
+            if matches!(declared_display(&node.css), "block") {
+                style.push_str("display:flow-root;");
+            }
+        }
+        let attrs = if relative_root && node.parent.is_none() {
+            document.as_str()
+        } else {
+            ""
+        };
         let id = node.id;
         if node.kind == "Image" {
-            write!(out, r#"<img alt="" id="n{id}" style="{style}">"#).unwrap();
+            write!(out, r#"<img{attrs} alt="" id="n{id}" style="{style}"/>"#).unwrap();
             continue;
         }
         let tag = if node.kind == "Pressable" {
@@ -80,7 +127,7 @@ pub fn page(case: &Case) -> String {
             .replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;");
-        write!(out, r#"<{tag} id="n{id}" style="{style}">{text}"#).unwrap();
+        write!(out, r#"<{tag}{attrs} id="n{id}" style="{style}">{text}"#).unwrap();
         closing.push(if tag == "button" {
             "</button>"
         } else {
@@ -91,8 +138,17 @@ pub fn page(case: &Case) -> String {
             stack.push((Some(child), size));
         }
     }
-    out.push_str("</div>");
+    if !relative_root {
+        out.push_str("</div>");
+    }
     out
+}
+
+/// A box's declared display, `block` when it declares none.
+fn declared_display(css: &str) -> &str {
+    css.split(';')
+        .find_map(|d| d.strip_prefix("display:"))
+        .unwrap_or("block")
 }
 
 pub fn digest(page: &str) -> u64 {
@@ -101,43 +157,152 @@ pub fn digest(page: &str) -> u64 {
     digest.0
 }
 
+/// How the browser reads a field: a box edge exactly, in layout units, and
+/// a scroll size in whole pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reading {
+    Exact,
+    WholePixel(Option<f64>),
+}
+
+impl Reading {
+    pub fn name(self) -> String {
+        match self {
+            Self::Exact => "exact".into(),
+            Self::WholePixel(None) => "whole-pixel@unknown".into(),
+            Self::WholePixel(Some(f)) => format!("whole-pixel@{f}"),
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "exact" => Some(Self::Exact),
+            "whole-pixel@unknown" => Some(Self::WholePixel(None)),
+            _ => {
+                let f = name.strip_prefix("whole-pixel@")?.parse::<f64>().ok()?;
+                (0.0..1.0).contains(&f).then_some(Self::WholePixel(Some(f)))
+            }
+        }
+    }
+
+    /// The scroll getter reports a rounded extent. The two candidates
+    /// must also have different snapped sizes at the measured offset.
+    pub fn distinguishes(self, a: f64, b: f64) -> bool {
+        match self {
+            Self::Exact => true,
+            Self::WholePixel(None) => (a - b).abs() >= 1.,
+            Self::WholePixel(Some(f)) => snapped_size(f, a) != snapped_size(f, b),
+        }
+    }
+}
+
+pub fn snapped_size(f: f64, size: f64) -> f64 {
+    if size == 0. {
+        0.
+    } else {
+        ((f + size).round() - f.round()).max(1.)
+    }
+}
+
+/// The side a value comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    Solver,
+    Recording,
+}
+
+/// The one rule for whether a value agrees with the browser's reading,
+/// used by the attribution's comparison, its classes and the ledger's
+/// departures alike. An exact reading agrees in binary32 or, for a
+/// recording off the 1/64 px grid, at its nearest grid value (the
+/// recording's own arithmetic, `Recording units` in the awaited record). A
+/// DOM scroll-size getter rounds the extent itself. At a disputed extent
+/// `distinguishes` additionally checks the two snapped endpoints.
+pub fn reads(browser: f64, value: f64, reading: Reading, side: Side) -> bool {
+    match reading {
+        Reading::Exact => {
+            browser as f32 == value as f32
+                || (side == Side::Recording
+                    && super::ComparisonRule::recording_unit(browser, value))
+        }
+        Reading::WholePixel(_) => value >= 0. && value.round() == browser,
+    }
+}
+
 struct Row {
     difference: String,
     page: u64,
     browser: f64,
-    /// Half a pixel for a field the browser reads only in whole pixels (a
-    /// scroll size), else zero.
-    tolerance: f64,
+    reading: Reading,
 }
 
 /// The stored departures, by ledger case name.
 pub struct Departures(BTreeMap<String, Row>);
 
-fn path() -> std::path::PathBuf {
+pub fn path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("departures.tsv")
 }
 
 impl Departures {
     pub fn load() -> Self {
-        let text = std::fs::read_to_string(path()).unwrap_or_default();
-        Self(
-            text.lines()
-                .filter(|line| !line.starts_with('#'))
-                .map(|line| {
-                    let fields: Vec<&str> = line.split('\t').collect();
-                    let [id, difference, browser, tolerance, page] = fields[..] else {
-                        panic!("malformed departure row {line}")
-                    };
-                    let row = Row {
-                        difference: difference.to_owned(),
-                        page: u64::from_str_radix(page, 16).unwrap(),
-                        browser: browser.parse().unwrap(),
-                        tolerance: tolerance.parse().unwrap(),
-                    };
-                    (id.to_owned(), row)
-                })
-                .collect(),
-        )
+        let text = std::fs::read_to_string(path()).unwrap();
+        super::attribution::check_script(&text)
+            .and_then(|_| Self::parse(&text))
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Stored rows; a malformed or repeated case is refused.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut rows = BTreeMap::new();
+        for line in text.lines().filter(|line| !line.starts_with('#')) {
+            let fields: Vec<&str> = line.split('\t').collect();
+            let [id, difference, browser, reading, page] = fields[..] else {
+                return Err(format!("malformed departure row {line}"));
+            };
+            let malformed = || format!("malformed departure row {line}");
+            let row = Row {
+                difference: difference.to_owned(),
+                page: u64::from_str_radix(page, 16).map_err(|_| malformed())?,
+                browser: browser.parse().map_err(|_| malformed())?,
+                reading: Reading::parse(reading).ok_or_else(malformed)?,
+            };
+            if rows.insert(id.to_owned(), row).is_some() {
+                return Err(format!("departures.tsv holds {id} twice"));
+            }
+        }
+        Ok(Self(rows))
+    }
+
+    /// One stored row, as the attribution writes it.
+    pub fn single(id: &str, difference: &str, page: u64, browser: f64, reading: Reading) -> Self {
+        let row = Row {
+            difference: difference.to_owned(),
+            page,
+            browser,
+            reading,
+        };
+        Self(BTreeMap::from([(id.to_owned(), row)]))
+    }
+
+    /// A stored row names this difference on this page.
+    pub fn holds(&self, id: &str, outcome: &Outcome, page: Option<u64>) -> bool {
+        let Outcome::Differs(difference) = outcome else {
+            return false;
+        };
+        self.0
+            .get(id)
+            .is_some_and(|row| row.difference == *difference && Some(row.page) == page)
+    }
+
+    /// The stored rows, by case.
+    pub fn rows(&self) -> impl Iterator<Item = (&str, u64, String)> {
+        self.0.iter().map(|(id, row)| {
+            (
+                id.as_str(),
+                row.page,
+                format!("{} {}", row.browser, row.reading.name()),
+            )
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -145,7 +310,8 @@ impl Departures {
     }
 
     /// A difference the stored row names, on the page it was captured from,
-    /// whose browser value is the solver's, is the recording's departure.
+    /// that the browser reads as the solver's value and not the recording's,
+    /// is the recording's departure.
     pub fn classify(&self, id: &str, outcome: Outcome, page: Option<u64>) -> Outcome {
         let Outcome::Differs(difference) = &outcome else {
             return outcome;
@@ -157,11 +323,12 @@ impl Departures {
             let expected = head.rsplit_once(" expected ")?.1.parse::<f64>().ok()?;
             Some((expected, got.parse::<f64>().ok()?))
         });
-        let near = |value: f64| (value - row.browser).abs() <= row.tolerance + 1. / 128.;
-        if row.difference != *difference
-            || page != Some(row.page)
-            || values.is_none_or(|(recorded, solver)| !near(solver) || near(recorded))
-        {
+        let departs = values.is_some_and(|(recorded, solver)| {
+            row.reading.distinguishes(solver, recorded)
+                && reads(row.browser, solver, row.reading, Side::Solver)
+                && !reads(row.browser, recorded, row.reading, Side::Recording)
+        });
+        if row.difference != *difference || page != Some(row.page) || !departs {
             return outcome;
         }
         Outcome::Departs(format!(
@@ -181,7 +348,7 @@ fn a_departure_needs_its_page_and_the_browser_beside_the_solver() {
         difference: difference.into(),
         page: 0xabc,
         browser,
-        tolerance: 0.,
+        reading: Reading::Exact,
     };
     let departures = |browser| Departures(BTreeMap::from([("world/a".to_owned(), row(browser))]));
     let differs = || Outcome::Differs(difference.into());
@@ -229,10 +396,13 @@ fn the_page_draws_each_node_with_the_recording_font() {
         ..Node::view(2_000, Some(parent), String::new())
     });
     let page = page(&case);
+    assert!(page.starts_with(
+        r#"<div xmlns="http://www.w3.org/1999/xhtml" data-width="800" data-height="600" id="n1""#
+    ));
     assert_eq!(page.matches(" id=\"n").count(), 2_000);
     assert!(page.contains("border-left-width:2px;"));
     assert!(page.contains(
         r#"<button id="n2000" style="all:unset;display:block;box-sizing:content-box;scrollbar-width:none;font-size:12px;letter-spacing:-4.8000px;line-height:14.4000px;">"#
     ));
-    assert!(page.ends_with(&format!("</button>{}", "</div>".repeat(2_000))));
+    assert!(page.ends_with(&format!("</button>{}", "</div>".repeat(1_999))));
 }

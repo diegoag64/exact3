@@ -22,7 +22,11 @@ mod clamp;
 mod clearance_nested;
 mod client;
 #[cfg(test)]
+mod column_intrinsic;
+#[cfg(test)]
 mod column_nested;
+#[cfg(test)]
+mod column_short;
 mod columns;
 #[cfg(test)]
 mod cyclic_leaf;
@@ -67,6 +71,8 @@ mod read;
 mod repairs;
 #[cfg(test)]
 mod replaced;
+#[cfg(test)]
+mod scroll_alignment;
 #[cfg(test)]
 mod scroll_flex;
 #[cfg(test)]
