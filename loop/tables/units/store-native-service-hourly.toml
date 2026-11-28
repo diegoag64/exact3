@@ -1,11 +1,11 @@
-check = "cargo test --release -p exact-store-file-host --features observe --lib --test files --test comparison -- service_tests:: pace::four_histories edit-law --ignored --nocapture"
+check = "cargo test --release -p exact-store-file-host --features observe --lib --test files --test comparison -- service_tests:: pace::four_histories witness:: edit-law --ignored --nocapture"
 
 gate = false
 hourly_seconds = 1000.0
 requires = ["test \"$(uname -s)\" = Darwin || test \"$(uname -s)\" = Linux"]
 
-paths = ["store/file-host/src/lib.rs", "store/file-host/src/debt.rs", "store/file-host/src/service_tests.rs", "store/file-host/tests/native/pace.rs", "store/file-host/tests/comparison", "store/web/src/native"]
+paths = ["store/file-host/src/lib.rs", "store/file-host/src/debt.rs", "store/file-host/src/service_tests.rs", "store/file-host/tests/native/pace.rs", "store/file-host/src/native/witness.rs", "store/file-host/tests/native/witness.rs", "store/file-host/tests/comparison", "store/web/src/native"]
 
 package = "exact-store-file-host"
 
-reason = "The worker's service on format 2 at 24,000 mixed rows: no commit call runs maintenance, a strict batch of 100 writes only its log and head, no offer is refused while the logs have room, and owed slices equal the records' 256 KiB units, with the debt gate and a flat charge seeded; the sequential and scattered fills, sustained edits and the aged history keep the runs a read consults within six and both logs within their bound at one, two and three worker opportunities an offer and under the service. Count writes and barriers for strict batches of 100 under stamp, whole and resize at both mixed sizes."
+reason = "The worker's service on format 2 at 24,000 mixed rows: no commit call runs maintenance, a strict batch of 100 writes only its log and head, no offer is refused while the logs have room, and owed slices equal the records' 256 KiB units, with the debt gate and a flat charge seeded; the sequential and scattered fills, sustained edits and the aged history keep the runs a read consults within six and both logs within their bound at one, two and three worker opportunities an offer and under the service. Count writes and barriers for strict batches of 100 under stamp, whole and resize at both mixed sizes. Every acknowledged uncopied strict group is witnessed within eight requests and 4.5 MiB of maintenance on the aged histories at 3,000 and 24,000 rows, the fills and a backlog, at most 0.05 floors a strict batch outside freezes, with the floor only at idle, the deadline in slices and a floor at every slice seeded."

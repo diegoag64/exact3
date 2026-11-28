@@ -20,6 +20,7 @@ mod log;
 mod names;
 mod open;
 mod volume;
+mod witness;
 use log::STEP;
 use names::Names;
 pub(crate) use open::Opened;

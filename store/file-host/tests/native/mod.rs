@@ -376,7 +376,8 @@ fn witnessed_damage_preserves_files_and_large_groups_seal() {
             .unwrap();
         agree(root.path(), &store, 1);
         if large {
-            store.maintain().unwrap();
+            // The worker at idle writes the witness the uncopied group owes.
+            while store.maintain().unwrap() {}
         } else {
             store.commit(&row("newer", 30), Durability::Strict).unwrap();
         }

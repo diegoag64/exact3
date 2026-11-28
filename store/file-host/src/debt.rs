@@ -149,6 +149,12 @@ pub enum ServiceSeed {
     OnePerCommit,
     /// No space bound: a bulk commit is admitted whatever the run files hold.
     NoSpaceBound,
+    /// An owed witness waits for idle, a freeze or a close: no deadline in work.
+    FloorAtIdleOnly,
+    /// The witness's deadline counts maintenance in slices among the eight, not in bytes.
+    DeadlineInSlices,
+    /// Every maintenance slice begins with the floor the live log owes.
+    FloorEverySlice,
 }
 
 impl Service {

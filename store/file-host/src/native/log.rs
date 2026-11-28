@@ -13,6 +13,8 @@ pub(super) struct Log {
     pub physical: u64,
     /// The end the last successful barrier on the file covered, which a head names.
     pub synced: u64,
+    /// The end the last barrier on the file covered, inside a group or not.
+    pub durable: u64,
     /// The file's length: its allocated extent.
     pub allocated: u64,
     pub image: Vec<u8>,
@@ -29,6 +31,7 @@ impl Log {
             logical: UNIT as u64,
             physical: UNIT as u64,
             synced: 0,
+            durable: 0,
             allocated: 0,
             last: before(b),
             image: b.to_vec(),
@@ -41,8 +44,8 @@ impl Log {
         let replay = replay(b, &ids)?;
         let mut l = Self::new(&replay.logical[..UNIT], ids);
         l.logical = replay.logical.len() as u64;
-        (l.physical, l.synced, l.allocated) =
-            (replay.end as u64, replay.end as u64, b.len() as u64);
+        let end = replay.end as u64;
+        (l.physical, l.synced, l.durable, l.allocated) = (end, end, end, b.len() as u64);
         // A record too short to hold its commit is judged by format 1's record check.
         if let Some(&(at, n)) = replay.records.last() {
             l.last = commit_at(&replay.logical[at..at + n], at as u64).unwrap_or(l.last);
@@ -59,6 +62,7 @@ impl Log {
             last: self.last,
             physical: self.physical,
             synced: self.synced,
+            durable: self.durable,
             allocated: self.allocated,
             image: self.image.clone(),
             repair: self.repair.clone(),
@@ -70,7 +74,7 @@ impl Log {
     pub fn resume(&mut self) {
         if let Some(r) = self.repair.take() {
             self.stream = Group::at(self.ids, r.end as u64);
-            (self.physical, self.synced) = (r.end as u64, r.end as u64);
+            (self.physical, self.synced, self.durable) = (r.end as u64, r.end as u64, r.end as u64);
             self.image = r.logical;
         }
     }
@@ -100,7 +104,7 @@ impl Log {
     /// The barrier on the file succeeded.
     pub fn settled(&mut self) {
         self.stream.settled();
-        self.synced = self.physical;
+        (self.synced, self.durable) = (self.physical, self.physical);
     }
     /// The floor an uncopied group owes, with its copy, under a barrier of its own.
     pub fn seal(&mut self, file: &File, io: &mut Names) -> io::Result<()> {
@@ -112,11 +116,24 @@ impl Log {
         }
         Ok(())
     }
+    /// The owed witness in one barrier: where a group is open, its first frame, already
+    /// written after the uncopied group, made durable by a barrier that closes nothing, so
+    /// the engine's next record continues the group; otherwise the floor (LLP
+    /// 1172.026.004.002.003 §8). A barrier writes no byte, so it adds no image a cut reaches.
+    pub fn witness(&mut self, file: &File, io: &mut Names) -> io::Result<()> {
+        if !self.stream.open() {
+            return self.seal(file, io);
+        }
+        io.arm();
+        io.barrier(file)?;
+        self.durable = self.physical;
+        Ok(())
+    }
     /// A floor and its copy are synced: the log ends after the copy's unit, where the next
     /// session may begin.
     fn floored(&mut self) {
         self.physical = self.stream.place();
-        self.synced = self.physical;
+        (self.synced, self.durable) = (self.physical, self.physical);
     }
     /// A close: an open group covered as a strict commit's is, then a floor with its copy
     /// under its own barrier after any group since the last floor (§3).

@@ -135,5 +135,9 @@ mod pace;
 mod read_work;
 
 #[cfg(feature = "observe")]
+#[path = "native/witness.rs"]
+mod witness;
+
+#[cfg(feature = "observe")]
 #[path = "native/open_work.rs"]
 mod open_work;

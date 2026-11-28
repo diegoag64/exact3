@@ -29,6 +29,16 @@ use exact_store_web::native::runs::{Config, Native};
 use exact_store_web::{Host, Options, WebDirectory};
 use std::{cell::RefCell, path::Path};
 
+/// Each log's number, synced end and whether it owes a witness, the live log's number, and
+/// the witnesses written: at a freeze, the deadline, idle and a seeded slice.
+#[cfg(any(test, feature = "observe"))]
+#[derive(Clone, Debug, Default)]
+pub struct Witnesses {
+    pub live: u32,
+    pub logs: Vec<(u32, u64, bool)>,
+    pub counts: [u64; 4],
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Io {
     pub read_calls: u64,
@@ -262,6 +272,13 @@ impl Handle {
     #[cfg(any(test, feature = "observe"))]
     pub fn seed_service(&mut self, seed: ServiceSeed) {
         self.service.seed = seed;
+        self.disk.witnesses(Some(seed));
+    }
+
+    /// The logs and the witnesses written (LLP 1172.026.004.002.003 §8).
+    #[cfg(any(test, feature = "observe"))]
+    pub fn witnesses(&self) -> Witnesses {
+        self.disk.witnesses(None)
     }
 
     /// The slices owed before the next bulk commit.
@@ -357,6 +374,10 @@ impl Handle {
                 self.store.serving(false);
                 result = Ok(self.store.written().owes);
             }
+            // Idle: an owed witness is written now.
+            if result == Ok(false) {
+                result = self.disk.idle().map(|()| false);
+            }
         }
         self.disk.settle(false, result)
     }
@@ -394,12 +415,16 @@ impl Handle {
 impl Store for Handle {
     fn get(&self, key: &[u8]) -> Result<Option<Value>, Refusal> {
         self.disk.begin(true)?;
-        self.disk.settle(true, self.store.get(key))
+        let result = self.store.get(key);
+        self.disk
+            .settle(true, result.and_then(|v| self.disk.served().map(|()| v)))
     }
 
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
         self.disk.begin(true)?;
-        self.disk.settle(true, self.store.get_many(keys))
+        let result = self.store.get_many(keys);
+        self.disk
+            .settle(true, result.and_then(|v| self.disk.served().map(|()| v)))
     }
 
     fn range(
@@ -411,13 +436,15 @@ impl Store for Handle {
         let owed = self.store.written().owes;
         let result = self.store.range(range, visit);
         self.debt.borrow_mut().read(owed, self.store.written());
-        self.disk.settle(true, result)
+        self.disk
+            .settle(true, result.and_then(|()| self.disk.served()))
     }
 
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
         self.disk.begin(false)?;
         let result = self.commit_call(batch, durability);
-        self.disk.settle(false, result)
+        self.disk
+            .settle(false, result.and_then(|()| self.disk.served()))
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {

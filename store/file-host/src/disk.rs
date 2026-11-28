@@ -539,6 +539,30 @@ impl Disk {
         }
         Ok(())
     }
+    /// A request was served: the eighth after a strict reply whose group is uncopied
+    /// writes its witness (LLP 1172.026.004.002.003 §8). A refused request is not served.
+    pub fn served(&self) -> Result<(), Refusal> {
+        if let Self::Two(v) = self {
+            v.borrow_mut().served().map_err(host_error)?;
+        }
+        Ok(())
+    }
+    /// The worker reached idle: an owed witness is written.
+    pub fn idle(&self) -> Result<(), Refusal> {
+        if let Self::Two(v) = self {
+            v.borrow_mut().idle().map_err(host_error)?;
+        }
+        Ok(())
+    }
+    /// Seeds the witness's deadline, and answers each log's number, synced end and whether
+    /// it owes a witness, with the witnesses written by cause.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn witnesses(&self, seed: Option<crate::ServiceSeed>) -> crate::Witnesses {
+        match self {
+            Self::One(_) => Default::default(),
+            Self::Two(v) => v.borrow_mut().witnesses(seed),
+        }
+    }
     pub fn seal(&self) -> Result<(), Refusal> {
         if let Self::Two(v) = self {
             v.borrow_mut().seal().map_err(host_error)?;

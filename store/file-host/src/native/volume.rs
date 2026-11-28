@@ -67,7 +67,7 @@ pub(crate) struct Volume {
     pub(super) files: BTreeMap<u32, Entry>,
     /// Numbers the engine made that no write has given a kind yet: a file is made at its
     /// final name, `l<n>` or `r<n>`, by its first write.
-    pending: std::collections::BTreeSet<u32>,
+    pub(super) pending: std::collections::BTreeSet<u32>,
     pub(super) names: Names,
     /// Manifests a publication replaced, unlinked once the root naming its successor has
     /// its first head synced.
@@ -82,6 +82,8 @@ pub(crate) struct Volume {
     /// Each manifest slot as it was before a write the next flush publishes: a publication
     /// refused before its first visible write leaves the slot as it was (§4).
     replaced: [Option<Vec<u8>>; 2],
+    /// The witness an uncopied strict group owes, and the work served since its reply.
+    pub(super) witness: super::witness::Witness,
 }
 /// The host's names inside an incarnation besides `0`, matched exactly: `l`, `r` or `m`
 /// followed by a decimal number without leading zeros.
@@ -143,6 +145,7 @@ impl Volume {
             swept: false,
             creating: false,
             replaced: Default::default(),
+            witness: Default::default(),
         })
     }
     /// Reads the store the selector names, refusing an epoch below the root's before
@@ -792,8 +795,7 @@ impl Volume {
         Ok(())
     }
     /// A maintenance slice begins: the session's first removes the files no root names
-    /// (LLP 1172.026.004.002.001 §3), then the floor the live log owes is written, with its
-    /// copy, under its own barrier.
+    /// (LLP 1172.026.004.002.001 §3). It writes no floor (LLP 1172.026.004.002.003 §8).
     pub fn seal(&mut self) -> io::Result<()> {
         self.names.check()?;
         if !self.swept && !self.seeded("NoSweep") {
@@ -801,12 +803,7 @@ impl Volume {
             self.sweep_partition()?;
             self.swept = true;
         }
-        if let Some(e) = self.files.get_mut(&self.root.logs[1]) {
-            if let Contents::Log(l) = &mut e.contents {
-                l.seal(opened(&e.file, &e.path)?, &mut self.names)?;
-            }
-        }
-        Ok(())
+        self.slicing()
     }
     /// Once the root records that the selector naming this incarnation is durable, every
     /// other incarnation in the partition, staged or not, and a staged selector are what
@@ -940,8 +937,9 @@ impl FileLayer for Volume {
         }
         #[cfg(test)]
         if self.names.medium.borrow().defect == super::explore_tests::Defect::FloorFirst {
-            self.seal().map_err(|e| FileError::Host(e.to_string()))?;
+            self.idle().map_err(|e| FileError::Host(e.to_string()))?;
         }
+        let fresh = self.maintaining(n, b).map_err(file_error)?;
         // A file's first write gives its kind, and so its name.
         if self.pending.contains(&n) {
             let mut bytes = b.get(..16).ok_or(FileError::ShortRead)?.to_vec();
@@ -991,7 +989,7 @@ impl FileLayer for Volume {
         if let Some(length) = &mut e.length {
             *length = (*length).max(at + b.len() as u64);
         }
-        Ok(())
+        self.frozen(fresh).map_err(file_error)
     }
     fn truncate(&mut self, n: u32, len: u64) -> Result<(), FileError> {
         let e = self.files.get_mut(&n).ok_or(FileError::NotFound)?;
