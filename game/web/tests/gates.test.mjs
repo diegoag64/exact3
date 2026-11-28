@@ -4,9 +4,26 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'bun:test';
 import { acceptsReplay, expectedReplayCases, replayFailure } from '../../replay/scripts/wasm.mjs';
+import { artifactPath } from '../../scripts/artifact.mjs';
+
+test('Cargo artifact selection accepts exactly one target of the named kind', () => {
+  const row = (path, name = 'drive', kind = 'example') => ({
+    reason: 'compiler-artifact',
+    target: { name, kind: [kind] },
+    filenames: [path],
+    executable: kind === 'example' && !path.endsWith('.wasm') ? path : null,
+  });
+  assert.equal(artifactPath([row('/tmp/other.wasm', 'other'), row('/tmp/drive.wasm')], {
+    name: 'drive', kind: 'example', extension: 'wasm',
+  }), '/tmp/drive.wasm');
+  assert.throws(() => artifactPath([], { name: 'drive', kind: 'example', extension: 'wasm' }), /found 0/);
+  assert.throws(() => artifactPath([row('/tmp/a/drive.wasm'), row('/tmp/b/drive.wasm')], {
+    name: 'drive', kind: 'example', extension: 'wasm',
+  }), /found 2/);
+});
 
 test('the cells architecture gate refuses an empty run and the measure gate propagates its runner', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'game-cells-gate-'));
+  const dir = await mkdtemp(join(tmpdir(), 'game cells gate '));
   const command = async (name, body) => writeFile(join(dir, name), `#!/bin/sh\n${body}`, { mode: 0o755 });
   const scripts = join(dir, 'game/trials/cells/scripts'), target = join(dir, 'target');
   const runGate = async (source, native, wasm) => {
@@ -18,11 +35,17 @@ test('the cells architecture gate refuses an empty run and the measure gate prop
   };
   try {
     await mkdir(scripts, { recursive: true });
-    await mkdir(join(target, 'release/examples'), { recursive: true });
-    await command('cargo', `if [ "$1" = metadata ]; then printf '%s\\n' '{"target_directory":"${target}"}'; fi\nexit 0\n`);
-    await command('bun', 'printf %s "$WASM_READING"\n');
+    await mkdir(target, { recursive: true });
+    await command('cargo', 'exit 0\n');
+    await command('bun', `case "$*" in
+  *'--name cells_digest '*) printf '%s\\n' '${join(target, 'cells-digest')}' ;;
+  *'--name cells_digest_wasm '*) printf '%s\\n' '${join(target, 'cells-digest.wasm')}' ;;
+  *'--name measure '*) printf '%s\\n' '${join(target, 'measure-runner')}' ;;
+  *) printf %s "$WASM_READING" ;;
+esac
+`);
     await command('rustc', "printf 'host: test-host\\n'\n");
-    await writeFile(join(target, 'release/examples/cells_digest'), '#!/bin/sh\nprintf %s "$NATIVE_READING"\n', { mode: 0o755 });
+    await writeFile(join(target, 'cells-digest'), '#!/bin/sh\nprintf %s "$NATIVE_READING"\n', { mode: 0o755 });
     const source = await readFile('game/trials/cells/scripts/two-architectures', 'utf8');
     const nativeGuard = "[ -n \"$native\" ] || { echo 'native digest did not run or was empty' >&2; exit 1; }\n";
     const wasmGuard = "[ -n \"$wasm\" ] || { echo 'wasm32 digest did not run or was empty' >&2; exit 1; }\n";
@@ -35,17 +58,20 @@ test('the cells architecture gate refuses an empty run and the measure gate prop
     assert(!/wasm32 digest/.test((await runGate(source.replace(wasmGuard, ''), 'same', '')).stderr), 'seeded missing wasm guard was not exposed');
 
     await command('sysctl', "printf '{ 1.0 1.0 1.0 }\\n'\n");
-    await command('bun', 'exit 0\n');
-    await mkdir(join(target, 'z/release/examples'), { recursive: true });
-    await writeFile(join(target, 'z/release/examples/measure'), '#!/bin/sh\nexit 7\n', { mode: 0o755 });
+    const runnerLog = join(dir, 'runner.log');
+    await writeFile(join(target, 'measure-runner'), '#!/bin/sh\nprintf ran > "$RUNNER_LOG"\nexit 7\n', { mode: 0o755 });
     const measure = await readFile('game/trials/cells/scripts/measure', 'utf8');
     const runMeasure = async text => {
       await writeFile(join(scripts, 'measure'), text, { mode: 0o755 });
-      const child = Bun.spawn(['sh', join(scripts, 'measure'), '1'], { stdout: 'ignore', stderr: 'ignore', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CELLS_TARGET: target, CELLS_BUILDS: 'native-z' } });
+      await rm(runnerLog, { force: true });
+      const child = Bun.spawn(['sh', join(scripts, 'measure'), '1'], { stdout: 'ignore', stderr: 'ignore', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CELLS_TARGET: target, CELLS_BUILDS: 'native-z', RUNNER_LOG: runnerLog } });
       return child.exited;
     };
-    assert.notEqual(await runMeasure(measure), 0, 'the measure accepted its failed runner');
-    assert.equal(await runMeasure(measure.replace('reading=$($cmd "$ticks" $only)', 'reading=$($cmd "$ticks" $only) || :')), 0, 'seeded runner failure was not hidden');
+    assert.equal(await runMeasure(measure), 7, 'the measure did not propagate its runner exit');
+    assert.equal(await readFile(runnerLog, 'utf8'), 'ran', 'the measure did not run its reported runner');
+    const suppressed = measure.replace('native-z) reading=$("$native_z" "$ticks" $only) ;;', 'native-z) reading=$("$native_z" "$ticks" $only) || : ;;');
+    assert.notEqual(suppressed, measure, 'the runner-suppression seed changed no command');
+    assert.equal(await runMeasure(suppressed), 0, 'seeded runner failure was not hidden');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

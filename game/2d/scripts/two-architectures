@@ -2,13 +2,14 @@
 set -eu
 cd "$(dirname "$0")/.."
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
-target=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+work=$(mktemp -d "${TMPDIR:-/tmp}/exact-2d-architectures.XXXXXX")
+trap 'rm -rf "$work"' EXIT HUP INT TERM
 native=$(cargo run --quiet --release -p exact-game-2d --example text_layout_hash)
-cargo build --quiet --release -p exact-game-2d --example text_layout_hash_wasm --target wasm32-unknown-unknown
-wasm=$(bun scripts/layout-wasm.mjs "$target/wasm32-unknown-unknown/release/examples/text_layout_hash_wasm.wasm")
+module=$(bun ../scripts/artifact.mjs --name text_layout_hash_wasm --kind example --extension wasm -- build --quiet --release -p exact-game-2d --example text_layout_hash_wasm --target wasm32-unknown-unknown)
+cp "$module" "$work/text-layout.wasm"
+wasm=$(bun scripts/layout-wasm.mjs "$work/text-layout.wasm")
 test "$native" = "$wasm" || { echo "text layout differs: native $native, wasm $wasm" >&2; exit 1; }
-path="$target/wasm32-unknown-unknown/release/examples/text_layout_hash_wasm"
-bun ../scripts/optimizer.mjs "$path.wasm" "$path.optimized.wasm"
-optimized=$(bun scripts/layout-wasm.mjs "$path.optimized.wasm")
+bun ../scripts/optimizer.mjs "$work/text-layout.wasm" "$work/text-layout.optimized.wasm"
+optimized=$(bun scripts/layout-wasm.mjs "$work/text-layout.optimized.wasm")
 test "$native" = "$optimized" || { echo "text layout differs: native $native, optimized wasm $optimized" >&2; exit 1; }
 echo "$native"

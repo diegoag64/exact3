@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { brotliCompressSync } from 'node:zlib';
 import { optimizeWasm } from '../../scripts/optimizer.mjs';
 import { ledger, stripNames } from '../../web/build-ledger.mjs';
+import { cargoArtifact } from '../../scripts/artifact.mjs';
 
 const dir = resolve('game/target/particle-bytes');
 function noRuntimeTableOrRing(reading) {
@@ -28,11 +29,10 @@ if (process.argv.includes('--read')) {
 } else {
   await mkdir(dir, { recursive: true });
   async function build(name, cfg) {
-    const p = Bun.spawn(['cargo', 'build', '--release', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-2d', '--example', 'particles_wasm', '--target', 'wasm32-unknown-unknown'], {
-      env: { ...process.env, CARGO_BUILD_JOBS: '4', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0', RUSTFLAGS: `--cfg exact_particles_small ${cfg}` }, stdout: 'inherit', stderr: 'inherit',
+    const module = await cargoArtifact(['build', '--release', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-2d', '--example', 'particles_wasm', '--target', 'wasm32-unknown-unknown'], { name: 'particles_wasm', kind: 'example', extension: 'wasm' }, {
+      env: { CARGO_BUILD_JOBS: '4', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0', RUSTFLAGS: `--cfg exact_particles_small ${cfg}` },
     });
-    assert.equal(await p.exited, 0);
-    const bytes = await optimizeWasm('game/target/wasm32-unknown-unknown/release/examples/particles_wasm.wasm', false);
+    const bytes = await optimizeWasm(module, false);
     const reading = ledger(bytes), shipped = stripNames(bytes);
     await writeFile(`${dir}/${name}-ledger.json`, JSON.stringify(reading));
     await writeFile(`${dir}/${name}.wasm`, bytes);

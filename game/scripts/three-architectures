@@ -10,6 +10,8 @@ pinned=$(sed -n 's/^const PINNED: u64 = \(0x[0-9a-f_]*\);$/\1/p' core/tests/slic
 [ -n "$pinned" ] || { echo "no pinned hash in core/tests/slice.rs"; exit 2; }
 echo "pinned                    $pinned"
 status=0
+temporary=$(mktemp -d "${TMPDIR:-/tmp}/exact-game-architectures.XXXXXX")
+trap 'rm -rf "$temporary"' EXIT HUP INT TERM
 
 leg() { # name, the command that builds it, the command that prints the hash
     if ! $2 2>/dev/null; then
@@ -25,18 +27,21 @@ leg() { # name, the command that builds it, the command that prints the hash
     fi
 }
 
-example="cargo build -q --release -p exact-game-drift --example hash"
-build_native() { $example; }
-run_native() { target/release/examples/hash; }
-build_x86() { $example --target x86_64-apple-darwin; }
-run_x86() { target/x86_64-apple-darwin/release/examples/hash; }
-build_wasm() { cargo build -q --release -p exact-game-drift --lib --target wasm32-unknown-unknown; }
-run_wasm() { bun scripts/hash-wasm.mjs target/wasm32-unknown-unknown/release/exact_game_drift.wasm; }
+artifact=scripts/artifact.mjs
+build_native() { native_path=$(bun "$artifact" --name hash --kind example --executable -- build -q --release -p exact-game-drift --example hash); }
+run_native() { "$native_path"; }
+build_x86() { x86_path=$(bun "$artifact" --name hash --kind example --executable -- build -q --release -p exact-game-drift --example hash --target x86_64-apple-darwin); }
+run_x86() { "$x86_path"; }
+build_wasm() {
+    wasm_path=$(bun "$artifact" --name exact_game_drift --kind cdylib --extension wasm -- build -q --release -p exact-game-drift --lib --target wasm32-unknown-unknown)
+    cp "$wasm_path" "$temporary/drift.wasm"
+}
+run_wasm() { bun scripts/hash-wasm.mjs "$temporary/drift.wasm"; }
 
 leg "$(rustc -vV | sed -n 's/^host: //p')" build_native run_native
 leg x86_64-apple-darwin build_x86 run_x86
-build_optimized() { bun scripts/optimizer.mjs target/wasm32-unknown-unknown/release/exact_game_drift.wasm target/wasm32-unknown-unknown/release/exact_game_drift.optimized.wasm; }
-run_optimized() { bun scripts/hash-wasm.mjs target/wasm32-unknown-unknown/release/exact_game_drift.optimized.wasm; }
+build_optimized() { bun scripts/optimizer.mjs "$temporary/drift.wasm" "$temporary/drift.optimized.wasm"; }
+run_optimized() { bun scripts/hash-wasm.mjs "$temporary/drift.optimized.wasm"; }
 leg wasm32-unknown-unknown build_wasm run_wasm
 leg wasm32-optimized build_optimized run_optimized
 exit $status

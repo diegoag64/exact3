@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { inspectWasm } from '../../../gpu/ring/tests/wasm-bytes.mjs';
+import { cargoArtifact } from '../../scripts/artifact.mjs';
 
 const seed = process.argv.includes('--seed')
   ? 'shape'
@@ -17,15 +18,16 @@ const seed = process.argv.includes('--seed')
       : process.argv.includes('--seed-module')
         ? 'module'
       : '';
-const path = 'game/web/target/wasm32-unknown-unknown/release/exact_game_web_fixture.wasm';
+const more = {};
 if (seed) {
   const sysroot = execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8' }).trim();
   const flags = [[homedir(), '/home'], [resolve('.'), '/src'], [sysroot, '/rust/sysroot']].map(([a,b]) => `--remap-path-prefix=${a}=${b}`);
   flags.push(`--cfg=exact_2d_seed_${seed}`);
-  execFileSync('cargo', ['build', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-web-fixture', '--target', 'wasm32-unknown-unknown', '--release', '--locked'], {
-    stdio: 'inherit', env: { ...process.env, CARGO_BUILD_JOBS: '4', CARGO_TARGET_DIR: resolve('game/web/target'), CARGO_PROFILE_RELEASE_STRIP: 'debuginfo', CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z', CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f') },
-  });
+  more.CARGO_ENCODED_RUSTFLAGS = flags.join('\x1f');
 }
+const path = await cargoArtifact(['build', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-web-fixture', '--target', 'wasm32-unknown-unknown', '--release', '--locked'], { name: 'exact_game_web_fixture', kind: 'cdylib', extension: 'wasm' }, {
+  env: { CARGO_TARGET_DIR: resolve('game/web/target'), CARGO_PROFILE_RELEASE_STRIP: 'debuginfo', CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z', ...more },
+});
 const bytes = await readFile(path);
 const functions = inspectWasm(bytes).functions;
 assert(functions.some(f => !f.name.startsWith('unnamed:')), 'build with function names retained');

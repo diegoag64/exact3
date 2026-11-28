@@ -9,21 +9,19 @@ assertBunVersion();
 //
 // Usage: bun game/scenario/tests/wasm_drive.mjs [--seeds]
 import { readFileSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
+import { cargoArtifact } from '../../scripts/artifact.mjs';
 
 const root = resolve(import.meta.dir, '../../..');
-const wasm = resolve(root, 'game/target/wasm32-unknown-unknown/debug/examples/scenario_drive_wasm.wasm');
+let wasm;
 const DRIVES = 1000;
 
-function build() {
-  const result = spawnSync('cargo', ['build', '--manifest-path', 'game/Cargo.toml', '-p',
+async function build() {
+  wasm = await cargoArtifact(['build', '--manifest-path', 'game/Cargo.toml', '-p',
     'exact-game-scenario', '--example', 'scenario_drive_wasm', '--target', 'wasm32-unknown-unknown'], {
-    cwd: root, stdio: 'inherit', env: { ...process.env, CARGO_BUILD_JOBS: '4',
-      CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' },
-  });
-  assert.equal(result.status, 0, 'the drive fixture builds');
+    name: 'scenario_drive_wasm', kind: 'example', extension: 'wasm',
+  }, { cwd: root, env: { CARGO_BUILD_JOBS: '4', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' } });
 }
 
 async function check() {
@@ -66,7 +64,7 @@ async function check() {
   return { first, last };
 }
 
-build();
+await build();
 const { first, last } = await check();
 console.log(`PASS wasm32 ${DRIVES} drives and ${DRIVES} refused in one instance: memory ${first} bytes after the first pair, ${last} after the last; a ${0xffff_ffff}-byte drive refused`);
 
@@ -88,7 +86,7 @@ if (process.argv.includes('--seeds')) {
         changed = changed.replace(before, after);
       }
       writeFileSync(path, changed);
-      build();
+      await build();
       let refusal = null;
       try { await check(); } catch (error) { refusal = error; }
       assert(refusal, `seed ${name} was accepted`);

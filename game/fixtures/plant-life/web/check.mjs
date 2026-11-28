@@ -10,6 +10,7 @@ const { assertPresented, checkPage, pageBuild } = await import('../../../web/tes
 const { make } = await import('../art/pin.mjs');
 const { hidden, starting } = await import('./hidden.mjs');
 const { migrate } = await import('./migrate.mjs');
+const { cargoArtifact } = await import('../../../scripts/artifact.mjs');
 
 /**
  * Plant Life's browser check. It plays the hostless scenario's session through the page's
@@ -50,11 +51,11 @@ process.env.EXACT_LOOK_DESCRIPTION_EXACT_GAME_PLANT_LIFE = description.readBigUI
 const SESSION = JSON.parse(execFileSync('cargo', ['run', '-q', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--example', 'session'], { encoding: 'utf8' }));
 // The pinned frames drawn natively, as this page draws them (`examples/frame.rs`), built before any browser runs.
 const frameTarget = resolve('game/fixtures/plant-life/target/frame');
-execFileSync('cargo', ['build', '-q', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--example', 'frame'], { env: { ...process.env, CARGO_TARGET_DIR: frameTarget }, stdio: 'inherit' });
+const frameBinary = await cargoArtifact(['build', '-q', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--example', 'frame'], { name: 'frame', kind: 'example', executable: true }, { env: { CARGO_TARGET_DIR: frameTarget } });
 /** The SHA-256 of the first, opening, night, storm, grown, twilight, rain, snow and overview frames native sessions draw from the assets served in `directory`, attached at a view's CSS size and ratio and then resized to where the page settled. */
 function native(directory, attached, settled) {
   const out = ['first', 'opening', 'night', 'storm', 'grown', 'twilight', 'rain', 'snow', 'overview'].map(name => join(directory, `native-${name}.frame`));
-  execFileSync(join(frameTarget, 'debug/examples/frame'), [join(directory, 'assets'), ...[...attached, ...settled].map(String), ...out], { stdio: 'inherit' });
+  execFileSync(frameBinary, [join(directory, 'assets'), ...[...attached, ...settled].map(String), ...out], { stdio: 'inherit' });
   if (SEED === 'native-grown-opening') writeFileSync(out[4], readFileSync(out[1]));
   return out.map(file => createHash('sha256').update(readFileSync(file)).digest('hex'));
 }

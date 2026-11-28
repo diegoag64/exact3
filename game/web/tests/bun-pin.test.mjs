@@ -98,7 +98,9 @@ function commandDiscovery(root = ROOT, { scanLaunchers = true } = {}) {
   const unimported = modules.filter(file => {
     if (file.endsWith('.test.mjs') || ['page.mjs', 'worker.mjs', 'worklet.mjs'].includes(file.split('/').at(-1)) || file === 'game/dev/panel.mjs' || imported.has(file)) return false;
     if (!file.includes('/tests/')) return true;
-    return /\b(?:Bun\.)?spawn(?:Sync)?\(|\bexecFileSync\(|from ['"]node:child_process['"]/.test(readFileSync(join(root, file), 'utf8'));
+    const source = readFileSync(join(root, file), 'utf8');
+    return /\b(?:Bun\.)?spawn(?:Sync)?\(|\bexecFileSync\(|from ['"]node:child_process['"]/.test(source)
+      || /\bcargoArtifact\(/.test(scanner.transformSync(source));
   });
   const commands = [...new Set([
     ...launchers.flatMap(file => commandsIn(file, /\.(?:mjs|js|sh)$/.test(file) || readFileSync(join(root, file), 'utf8').startsWith('#!') ? 'script' : 'launcher', undefined, root, modules, origins)),
@@ -164,6 +166,14 @@ test('temporary Rust, shell and package launchers alone enter discovery and the 
     assert(commandedDoors(fixture).includes(command), `${command} enters through ${launcher}`);
     assert.throws(() => refused(door(['bun', command], { cwd: fixture }), command), /ran under an older Bun/);
   }
+});
+
+test('a commented cargoArtifact call does not make a test file a command', () => {
+  const fixture = join(scratch, 'commented-cargo-artifact');
+  mkdirSync(join(fixture, 'game', 'tests'), { recursive: true });
+  writeFileSync(join(fixture, 'game', 'tests', 'notes.mjs'), '// cargoArtifact([\'build\'], selection);\nexport const note = true;\n');
+  initRepository(fixture);
+  assert(!commandedDoors(fixture).includes('game/tests/notes.mjs'));
 });
 
 test('the guide and READMEs restore their three documented commands', () => {

@@ -12,17 +12,20 @@ test('architecture comparisons require both wasm legs and refuse either changed 
     await script('cargo', 'case "$*" in *"run "*" -- run "*) echo "0 0x1234 0x5678";; esac\n');
     await script('uname', 'echo x86_64\n');
     await script('bun', `case "$1" in
+      */artifact.mjs) printf '%s\n' "$MODULE"; exit 0;;
       */optimizer.mjs) echo optimized >> "$TRACE"; exit 0;;
     esac
-    case "$2" in *.optimized.wasm) leg=optimized;; *) leg=compiler;; esac
+    case "$*" in *optimized.wasm*) leg=optimized;; *) leg=compiler;; esac
     echo "$leg" >> "$TRACE"
     if [ "$FAULT" = "$leg" ]; then echo "0 0x9999 0x5678"; else echo "0 0x1234 0x5678"; fi
     `);
     const accept = async fault => {
       const trace = join(dir, 'trace');
+      const module = join(dir, 'module.wasm');
       await writeFile(trace, '');
+      await writeFile(module, 'module');
       const child = Bun.spawn(['sh', driver, 'fixture', 'drive'], {
-        stdout: 'pipe', stderr: 'pipe', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, TRACE: trace, FAULT: fault },
+        stdout: 'pipe', stderr: 'pipe', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, TRACE: trace, FAULT: fault, MODULE: module },
       });
       const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
       return { code, text: out + err, legs: (await readFile(trace, 'utf8')).trim().split('\n') };

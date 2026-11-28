@@ -1,12 +1,12 @@
 // A resident checker: byte-counted requests and one JSON answer per request.
-import { resolve } from 'node:path';
+import { cargoArtifact } from '../scripts/artifact.mjs';
 
 /** Builds the native checker, refusing a failed build. */
 export async function checkerBinary(env = process.env) {
   const build = ['cargo', 'build', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-scene-text', '--bin', 'scene-check', '--quiet'];
-  const child = Bun.spawn(build, { stdout: 'inherit', stderr: 'inherit', env: { ...env, CARGO_BUILD_JOBS: env.CARGO_BUILD_JOBS ?? '4', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' } });
-  if (await child.exited !== 0) throw new Error(`${build.join(' ')} failed; fix: build the scene checker and start again`);
-  return resolve(env.CARGO_TARGET_DIR ?? 'game/target', 'debug', 'scene-check');
+  return cargoArtifact(build.slice(1), { name: 'scene-check', kind: 'bin', executable: true }, {
+    env: { ...env, CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' },
+  });
 }
 
 /** Encodes lengths in bytes, with `-` only for an absent rewrite value. */

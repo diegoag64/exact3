@@ -6,8 +6,9 @@ import { decodeRefusal } from '../../../web/refusal.mjs';
 
 const table = refusalTable(await readFile('game/core/src/present/scopes.rs', 'utf8'), 5);
 const sentence = 'look row `Colour` key `undeclared` is unavailable or undeclared; add it to `looks: [Colour => KEYS]` and bake its `looks of Colour` text';
-async function acceptance(target, profile = 'debug') {
-  const bytes = await readFile(`game/target/${target}/wasm32-unknown-unknown/${profile}/examples/undeclared.wasm`);
+// Each module where the fixture's build left it (`build.mjs --native`), by the build's own name.
+async function acceptance(name) {
+  const bytes = await readFile(`game/target/look-rows-build/${name}.wasm`);
   const { instance } = await WebAssembly.instantiate(bytes);
   const wasm = instance.exports, session = wasm.session_new(1, 1n);
   assert(session);
@@ -25,6 +26,6 @@ async function acceptance(target, profile = 'debug') {
   assert(!other.panicked(other.session_new(1, 2n)), 'another instance remains usable');
 }
 test('a development Wasm read preserves E0751 and its sentence through the host', () => acceptance('look-receipt'), 60000);
-test('a stable delivery preserves E0751 and its sentence through the host', () => acceptance('look-receipt-stable', 'release'), 60000);
-test('a nightly delivery preserves E0751 and its sentence through the host', () => acceptance('look-receipt-nightly', 'release'), 60000);
+test('a stable delivery preserves E0751 and its sentence through the host', () => acceptance('look-receipt-stable'), 60000);
+test('a nightly delivery preserves E0751 and its sentence through the host', () => acceptance('look-receipt-nightly'), 60000);
 test('dropping the real panic payload is refused', () => assert.rejects(acceptance('look-receipt-seed'), /typed payload/), 60000);

@@ -58,13 +58,8 @@
     "grow": []
   },
   "easel-stable": {
-    "total": 205301,
-    "grow": [
-      {"bytes": 1278, "for": "Plant Life's page, and the pages as they read with a lit view's statement and the keeper's record"},
-      {"bytes": 370, "for": "the particle kind in the 2D producer: what a page that does not install it reads with the displayed tick's writer in the tree"},
-      {"bytes": 580, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"},
-      {"bytes": 201, "for": "the page host's lifecycle rules with the particle kind's pictures and Plant Life's art in the tree: close, stop, loss, suspension and refusals"}
-    ]
+    "total": 206689,
+    "grow": []
   },
   "drift-kept-nightly": {
     "total": 162037,

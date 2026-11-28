@@ -23,12 +23,29 @@ here=$(cd "$(dirname "$0")" && pwd)
 game=$(cd "$here/../.." && pwd)
 harness="$CMP_TARGET/frame-harness"
 readings="$CMP_TARGET/readings"
-exact2_bin="$CMP_TARGET/release/compare-exact2-frame"
-exact3_bin="$game/target/release/exact-game-compare"
+exact2_bin="$CMP_TARGET/compare-frame-exact2"
+exact3_bin="$CMP_TARGET/compare-frame-exact3-release"
 export CARGO_BUILD_JOBS=4
 
 CUBES="8000 64000 128000"
 CELLS="all one-percent still"
+
+reported_executable() {
+	name=$1
+	messages=$2
+	lines=$(awk -v name="$name" 'index($0, "\"reason\":\"compiler-artifact\"") && index($0, "\"name\":\"" name "\"") && index($0, "\"kind\":[\"bin\"") { print }' "$messages")
+	count=$(printf '%s\n' "$lines" | awk 'NF { n++ } END { print n + 0 }')
+	[ "$count" -eq 1 ] || {
+		echo "one Cargo executable for $name; found $count" >&2
+		return 2
+	}
+	path=$(printf '%s\n' "$lines" | sed -n 's/.*"executable":"\([^"\\]*\)".*/\1/p')
+	[ -n "$path" ] || {
+		echo "Cargo reported an executable path for $name that the shell cannot decode safely; fix: use a checkout and target path without quotes, backslashes or control characters" >&2
+		return 2
+	}
+	printf '%s\n' "$path"
+}
 
 build() {
 	toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$EXACT2/rust-toolchain.toml")
@@ -88,11 +105,33 @@ build() {
 	EOF
 	# The game workspace's lock pins what exact2 resolves for its renderer.
 	[ -f "$harness/Cargo.lock" ] || cp "$EXACT2/game/Cargo.lock" "$harness/Cargo.lock"
-	(cd "$harness" && CARGO_TARGET_DIR="$CMP_TARGET" cargo "+$toolchain" build --release --offline)
-	cargo build --release --manifest-path "$game/Cargo.toml" -p exact-game-compare
+	messages=$(mktemp "${TMPDIR:-/tmp}/exact-game-compare-frame.XXXXXX")
+	trap 'rm -f "$messages"' EXIT HUP INT TERM
+	if ! (cd "$harness" && CARGO_TARGET_DIR="$CMP_TARGET" cargo "+$toolchain" build --release --offline --message-format=json-render-diagnostics) >"$messages"; then
+		cat "$messages" >&2
+		exit 1
+	fi
+	cp "$(reported_executable compare-exact2-frame "$messages")" "$exact2_bin"
+	if ! cargo build --release --manifest-path "$game/Cargo.toml" -p exact-game-compare --message-format=json-render-diagnostics >"$messages"; then
+		cat "$messages" >&2
+		exit 1
+	fi
+	cp "$(reported_executable exact-game-compare "$messages")" "$exact3_bin"
+	rm -f "$messages"
+	trap - EXIT HUP INT TERM
+}
+
+require_build() {
+	for executable do
+		[ -x "$executable" ] || {
+			echo 'run build before the comparison steps' >&2
+			exit 2
+		}
+	done
 }
 
 coverage() {
+	require_build "$exact2_bin" "$exact3_bin"
 	mkdir -p "$readings"
 	"$exact2_bin" coverage 8000 "$readings/coverage-exact2-8000.rgba"
 	"$exact3_bin" frame-coverage 8000 "$readings/coverage-exact3-8000.rgba"
@@ -109,6 +148,7 @@ cell() {
 }
 
 measure() {
+	require_build "$exact2_bin" "$exact3_bin"
 	mkdir -p "$readings"
 	for n in $CUBES; do
 		for c in $CELLS; do cell "$n" "$c"; done
@@ -119,6 +159,7 @@ measure() {
 }
 
 report() {
+	require_build "$exact3_bin"
 	"$exact3_bin" frame-report "$readings"
 }
 

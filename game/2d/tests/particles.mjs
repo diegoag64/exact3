@@ -10,6 +10,7 @@ import { optimizeWasm } from '../../scripts/optimizer.mjs';
 import { brotliCompressSync } from 'node:zlib';
 import { ledger, stripNames } from '../../web/build-ledger.mjs';
 import { canvasPixels } from '../../web/tests/page.mjs';
+import { cargoArtifact } from '../../scripts/artifact.mjs';
 
 const dir = resolve('game/target/particle-page');
 const env = { ...process.env, CARGO_BUILD_JOBS: '4', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' };
@@ -20,16 +21,16 @@ async function run(args, more = {}) {
 await mkdir(`${dir}/shared`, { recursive: true });
 await run(['cargo', 'test', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-2d', '--test', 'particle_readback', 'shader_means_the_table_on_device'], { PARTICLE_RECORD: dir });
 const ringTarget = resolve('gpu/target/ring-development');
-await run(['cargo', 'build', '--manifest-path', 'gpu/Cargo.toml', '-p', 'exact-gpu-ring-fixture', '--release', '--target', 'wasm32-unknown-unknown', '--locked'], { CARGO_TARGET_DIR: ringTarget, CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true' });
-await copyFile(`${ringTarget}/wasm32-unknown-unknown/release/exact_gpu_ring_fixture.wasm`, `${dir}/fixture.wasm`);
+const ringModule = await cargoArtifact(['build', '--manifest-path', 'gpu/Cargo.toml', '-p', 'exact-gpu-ring-fixture', '--release', '--target', 'wasm32-unknown-unknown', '--locked'], { name: 'exact_gpu_ring_fixture', kind: 'cdylib', extension: 'wasm' }, { env: { ...env, CARGO_TARGET_DIR: ringTarget, CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true' } });
+await copyFile(ringModule, `${dir}/fixture.wasm`);
 for (const file of ['command-reader.mjs', 'reply-schema.mjs', 'page.mjs']) await copyFile(`gpu/ring/${file}`, `${dir}/${file}`);
 await copyFile('gpu/web/shared/replies.mjs', `${dir}/shared/replies.mjs`);
-const build = ['cargo', 'build', '--release', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-2d', '--example', 'particles_wasm', '--target', 'wasm32-unknown-unknown'];
-const modulePath = 'game/target/wasm32-unknown-unknown/release/examples/particles_wasm.wasm';
-await run(build);
+const build = ['build', '--release', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-2d', '--example', 'particles_wasm', '--target', 'wasm32-unknown-unknown'];
+const buildModule = more => cargoArtifact(build, { name: 'particles_wasm', kind: 'example', extension: 'wasm' }, { env: { ...env, ...more } });
+let modulePath = await buildModule();
 const installed = await optimizeWasm(modulePath, false);
 await writeFile(`${dir}/particles.wasm`, installed);
-await run(build, { RUSTFLAGS: '--cfg exact_particles_unused' });
+modulePath = await buildModule({ RUSTFLAGS: '--cfg exact_particles_unused' });
 const absent = await optimizeWasm(modulePath, false);
 const kindBytes = brotliCompressSync(stripNames(installed)).length - brotliCompressSync(stripNames(absent)).length;
 // Local generations and density history, with region frames and CPU reports selected separately.
@@ -54,14 +55,14 @@ function unused(module) {
 }
 unused(absent);
 assert.throws(() => unused(installed), /unused displayed-time writer/);
-await run(build, { RUSTFLAGS: '--cfg exact_particles_regions' });
+modulePath = await buildModule({ RUSTFLAGS: '--cfg exact_particles_regions' });
 const regions = await optimizeWasm(modulePath, false);
 const generalRegionKind = brotliCompressSync(stripNames(regions)).length - brotliCompressSync(stripNames(absent)).length;
 ceiling(generalRegionKind, regionCeiling, 'general region kind');
 console.log(JSON.stringify({ generalKind: kindBytes, generalRegionKind }));
-await run(build, { RUSTFLAGS: '--cfg exact_particles_sparse' });
+modulePath = await buildModule({ RUSTFLAGS: '--cfg exact_particles_sparse' });
 await writeFile(`${dir}/sparse.wasm`, await optimizeWasm(modulePath, false));
-await run(build, { RUSTFLAGS: '--cfg exact_particles_arrival' });
+modulePath = await buildModule({ RUSTFLAGS: '--cfg exact_particles_arrival' });
 await writeFile(`${dir}/arrival.wasm`, await optimizeWasm(modulePath, false));
 assert(!Buffer.from(absent).includes(Buffer.from('fn fx_slot')), 'a page without the kind retains its shader');
 assert(Buffer.from(installed).includes(Buffer.from('fn fx_slot')), 'the installed kind has no particle shader');

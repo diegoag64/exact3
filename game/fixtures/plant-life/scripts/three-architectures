@@ -25,6 +25,7 @@ cargo run -q --release -p $package --example architecture_hash -- write "$drive"
 echo "pinned                    $pinned"
 status=0
 reference=
+artifact=scripts/artifact.mjs
 
 leg() { # name, the command that builds it, the command that prints the pins
     if ! $2 >/dev/null 2>&1; then
@@ -42,15 +43,14 @@ leg() { # name, the command that builds it, the command that prints the pins
     fi
 }
 
-build_native() { cargo build -q --release -p $package --example architecture_hash; }
-run_native() { target/release/examples/architecture_hash run "$drive"; }
-build_x86() { cargo build -q --release -p $package --example architecture_hash --target x86_64-apple-darwin; }
-run_x86() { target/x86_64-apple-darwin/release/examples/architecture_hash run "$drive"; }
-wasm=target/wasm32-unknown-unknown/release/examples/wasm_drive
-build_wasm() { cargo build -q --release -p $package --example wasm_drive --target wasm32-unknown-unknown; }
-run_wasm() { bun "$here/scripts/drive.mjs" "$wasm.wasm" "$drive"; }
-build_optimized() { bun scripts/optimizer.mjs "$wasm.wasm" "$wasm.optimized.wasm"; }
-run_optimized() { bun "$here/scripts/drive.mjs" "$wasm.optimized.wasm" "$drive"; }
+build_native() { native_path=$(bun "$artifact" --name architecture_hash --kind example --executable -- build -q --release -p "$package" --example architecture_hash); }
+run_native() { "$native_path" run "$drive"; }
+build_x86() { x86_path=$(bun "$artifact" --name architecture_hash --kind example --executable -- build -q --release -p "$package" --example architecture_hash --target x86_64-apple-darwin); }
+run_x86() { "$x86_path" run "$drive"; }
+build_wasm() { wasm_path=$(bun "$artifact" --name wasm_drive --kind example --extension wasm -- build -q --release -p "$package" --example wasm_drive --target wasm32-unknown-unknown); cp "$wasm_path" "$work/drive.wasm"; }
+run_wasm() { bun "$here/scripts/drive.mjs" "$work/drive.wasm" "$drive"; }
+build_optimized() { bun scripts/optimizer.mjs "$work/drive.wasm" "$work/drive.optimized.wasm"; }
+run_optimized() { bun "$here/scripts/drive.mjs" "$work/drive.optimized.wasm" "$drive"; }
 
 leg "$(rustc -vV | sed -n 's/^host: //p')" build_native run_native
 leg x86_64-apple-darwin build_x86 run_x86

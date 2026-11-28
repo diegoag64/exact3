@@ -6,27 +6,19 @@ set -eu
 cd "$(dirname "$0")/../../.."
 manifest=game/Cargo.toml
 pins=game/physics/scripts/digests.txt
-target=$(cargo metadata --format-version 1 --no-deps --manifest-path "$manifest" |
-    bun -e 'console.log(JSON.parse(await Bun.stdin.text()).target_directory)')
-
-build() {
-    cargo build --quiet --release --manifest-path "$manifest" \
-        -p exact-game-physics-2d -p exact-game-physics-3d "$@"
-}
 native() {
-    directory=$1
-    shift
-    build --example planar_digest --example spatial_digest "$@" || return
-    planar=$("$directory/planar_digest") || return
-    spatial=$("$directory/spatial_digest") || return
+    planar_path=$(bun game/scripts/artifact.mjs --name planar_digest --kind example --executable -- build --quiet --release --manifest-path "$manifest" -p exact-game-physics-2d --example planar_digest "$@") || return
+    spatial_path=$(bun game/scripts/artifact.mjs --name spatial_digest --kind example --executable -- build --quiet --release --manifest-path "$manifest" -p exact-game-physics-3d --example spatial_digest "$@") || return
+    planar=$("$planar_path") || return
+    spatial=$("$spatial_path") || return
     printf '2d %s\n3d %s\n' "$planar" "$spatial"
 }
 wasm() {
     triple=wasm32-unknown-unknown
-    build --example planar_digest_wasm --example spatial_digest_wasm --target "$triple" || return
-    directory="$target/$triple/release/examples"
+    planar_path=$(bun game/scripts/artifact.mjs --name planar_digest_wasm --kind example --extension wasm -- build --quiet --release --manifest-path "$manifest" -p exact-game-physics-2d --example planar_digest_wasm --target "$triple") || return
+    spatial_path=$(bun game/scripts/artifact.mjs --name spatial_digest_wasm --kind example --extension wasm -- build --quiet --release --manifest-path "$manifest" -p exact-game-physics-3d --example spatial_digest_wasm --target "$triple") || return
     bun game/physics/3d/tests/architecture/digest-wasm.mjs \
-        "$directory/planar_digest_wasm.wasm" "$directory/spatial_digest_wasm.wasm"
+        "$planar_path" "$spatial_path"
 }
 status=0
 leg() {
@@ -53,17 +45,17 @@ variant() {
 if [ "${1:-}" = --variants ]; then
     variant '-C target-feature=-simd128' 'wasm32 -simd128' wasm
     variant '-C target-feature=+simd128' 'wasm32 +simd128' wasm
-    variant '--cfg physics_profile' "$(uname -m) profiled" native "$target/release/examples"
+    variant '--cfg physics_profile' "$(uname -m) profiled" native
     exit "$status"
 fi
 case "$(uname -sm)" in
     'Darwin arm64')
-        leg arm64 native "$target/release/examples"
+        leg arm64 native
         triple=x86_64-apple-darwin
-        leg x86-64 native "$target/$triple/release/examples" --target "$triple"
+        leg x86-64 native --target "$triple"
         ;;
     'Linux x86_64')
-        leg x86-64 native "$target/release/examples"
+        leg x86-64 native
         printf '%s\n' 'arm64: requires the arm64 macOS host for all three legs'
         ;;
     *)

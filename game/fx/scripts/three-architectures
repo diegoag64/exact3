@@ -3,16 +3,18 @@
 set -eu
 cd "$(dirname "$0")/../.."
 export CARGO_BUILD_JOBS=4 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
-cargo build --manifest-path Cargo.toml --release -p exact-game-fx --example reading
-native=$(target/release/examples/reading)
+native_path=$(bun scripts/artifact.mjs --name reading --kind example --executable -- build --manifest-path Cargo.toml --release -p exact-game-fx --example reading)
+native=$("$native_path")
 printf '%s\n' "$native"
 pinned=$(printf '%s\n' "$native" | sed -n 's/^digest //p')
-cargo build --manifest-path Cargo.toml --release -p exact-game-fx --example reading --target x86_64-apple-darwin
+x86_path=$(bun scripts/artifact.mjs --name reading --kind example --executable -- build --manifest-path Cargo.toml --release -p exact-game-fx --example reading --target x86_64-apple-darwin)
 echo 'x86-64 builds; not run on this machine'
-cargo build --manifest-path Cargo.toml --release -p exact-game-fx --example reading_wasm --target wasm32-unknown-unknown
-wasm=target/wasm32-unknown-unknown/release/examples/reading_wasm.wasm
+wasm=$(bun scripts/artifact.mjs --name reading_wasm --kind example --extension wasm -- build --manifest-path Cargo.toml --release -p exact-game-fx --example reading_wasm --target wasm32-unknown-unknown)
+work=$(mktemp -d "${TMPDIR:-/tmp}/exact-fx-architectures.XXXXXX")
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+cp "$wasm" "$work/reading.wasm"
 echo wasm32
-bun fx/scripts/read-wasm.mjs "$wasm" "$pinned"
-bun scripts/optimizer.mjs "$wasm" "$wasm.optimized.wasm"
+bun fx/scripts/read-wasm.mjs "$work/reading.wasm" "$pinned"
+bun scripts/optimizer.mjs "$work/reading.wasm" "$work/reading.optimized.wasm"
 echo wasm32-optimized
-bun fx/scripts/read-wasm.mjs "$wasm.optimized.wasm" "$pinned"
+bun fx/scripts/read-wasm.mjs "$work/reading.optimized.wasm" "$pinned"

@@ -12,6 +12,7 @@ import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 const { chromium: choose } = await import('../../../tools/browser/launch.mjs');
 import { NIGHTLY, NIGHTLY_CARGO, NIGHTLY_RUSTC, assertNoRefusalSentences } from '../../web/build.mjs';
+import { cargoArtifact } from '../../scripts/artifact.mjs';
 
 const seed = process.argv.includes('--seed') ? process.argv[process.argv.indexOf('--seed') + 1] : '';
 assert(['', 'host-constant'].includes(seed), `unknown seed ${seed}; fix: name host-constant or none`);
@@ -36,24 +37,24 @@ const cfg = seed ? ['--cfg=exact_3d_seed_host'] : [];
 const pages = [['stable', [], [], {}], ['nightly', NIGHTLY_CARGO, NIGHTLY_RUSTC, { RUSTUP_TOOLCHAIN: NIGHTLY }]];
 for (const [name, cargo, rustc, more] of pages) {
   const target = resolve(`game/target/lit3d-${name}`);
-  await run(['cargo', 'build', '--release', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--example', example, '--target', 'wasm32-unknown-unknown', ...cargo], {
+  const module = await cargoArtifact(['build', '--release', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--example', example, '--target', 'wasm32-unknown-unknown', ...cargo], { name: example, kind: 'example', extension: 'wasm' }, { env: {
     ...more, MODEL_ASSETS: `${dist}/assets.bin`, CARGO_TARGET_DIR: target, CARGO_ENCODED_RUSTFLAGS: [...remaps, ...rustc, ...cfg].join('\x1f'),
     CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z', CARGO_PROFILE_RELEASE_STRIP: 'debuginfo',
-  });
-  await copyFile(`${target}/wasm32-unknown-unknown/release/examples/${example}.wasm`, `${dist}/${name}.wasm`);
+  } });
+  await copyFile(module, `${dist}/${name}.wasm`);
   if (models) assertNoRefusalSentences(await readFile(`${dist}/${name}.wasm`));
   if (models) await run([process.execPath, 'game/scripts/optimizer.mjs', `${dist}/${name}.wasm`, `${dist}/${name}-optimized.wasm`]);
   if (models) {
-    await run(['cargo', 'build', '--release', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--example', 'sampling_wasm', '--target', 'wasm32-unknown-unknown', ...cargo], {
+    const sampling = await cargoArtifact(['build', '--release', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--example', 'sampling_wasm', '--target', 'wasm32-unknown-unknown', ...cargo], { name: 'sampling_wasm', kind: 'example', extension: 'wasm' }, { env: {
       ...more, CARGO_TARGET_DIR: target, CARGO_ENCODED_RUSTFLAGS: [...remaps, ...rustc].join('\x1f'),
       CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z', CARGO_PROFILE_RELEASE_STRIP: 'debuginfo',
-    });
-    await copyFile(`${target}/wasm32-unknown-unknown/release/examples/sampling_wasm.wasm`, `${dist}/sampling-${name}.wasm`);
+    } });
+    await copyFile(sampling, `${dist}/sampling-${name}.wasm`);
     await run([process.execPath, 'game/scripts/optimizer.mjs', `${dist}/sampling-${name}.wasm`, `${dist}/sampling-${name}-optimized.wasm`]);
   }
 }
-await run(['cargo', 'build', '--release', '--manifest-path', 'gpu/Cargo.toml', '-p', 'exact-gpu-ring-fixture', '--target', 'wasm32-unknown-unknown'], { CARGO_TARGET_DIR: resolve('gpu/target/lit-ring'), CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true' });
-await copyFile('gpu/target/lit-ring/wasm32-unknown-unknown/release/exact_gpu_ring_fixture.wasm', `${dist}/fixture.wasm`);
+const ring = await cargoArtifact(['build', '--release', '--manifest-path', 'gpu/Cargo.toml', '-p', 'exact-gpu-ring-fixture', '--target', 'wasm32-unknown-unknown'], { name: 'exact_gpu_ring_fixture', kind: 'cdylib', extension: 'wasm' }, { env: { ...base, CARGO_TARGET_DIR: resolve('gpu/target/lit-ring'), CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true' } });
+await copyFile(ring, `${dist}/fixture.wasm`);
 for (const name of ['command-reader.mjs', 'reply-schema.mjs', 'page.mjs', 'ring.mjs']) await copyFile(`gpu/ring/${name}`, `${dist}/${name}`);
 await copyFile('gpu/web/shared/replies.mjs', `${dist}/shared/replies.mjs`);
 for (const name of clusters ? ['room'] : models ? [] : ['example', 'shadowed']) {

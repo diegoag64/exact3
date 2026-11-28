@@ -1,14 +1,37 @@
 """LLP 1187 §3. Build and execute the fixtures and retain the unstripped link maps."""
 from collections import Counter
+import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 FIXTURES = Path(__file__).resolve().parent
 GPU = FIXTURES.parent
 ORACLE = ("wgpu", "wgpu_core", "wgpu_hal", "wgpu_types", "naga")
+
+
+def cargo_artifact(arguments, name, kind):
+    separator = arguments.index("--") if "--" in arguments else len(arguments)
+    command = ["cargo", *arguments[:separator], "--message-format", "json-render-diagnostics", *arguments[separator:]]
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+    paths = []
+    for line in process.stdout:
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if message.get("reason") == "compiler-message" and message["message"].get("rendered"):
+            print(message["message"]["rendered"], end="", file=sys.stderr)
+        target = message.get("target", {})
+        if message.get("reason") == "compiler-artifact" and target.get("name") == name and kind in target.get("kind", []):
+            if message.get("executable"):
+                paths.append(Path(message["executable"]))
+    assert process.wait() == 0, "Cargo build failed"
+    assert len(paths) == 1, f"one Cargo artifact for {name} of kind {kind}; found {len(paths)}"
+    return paths[0]
 
 
 def text_bytes(binary, link_map):
@@ -38,11 +61,10 @@ def reading(package, dest):
     target = GPU / "target"
     example = f"matched_{package}"
     mapfile = dest / f"{example}.map"
-    subprocess.run(
-        ["cargo", "rustc", "--manifest-path", GPU / package / "Cargo.toml", "--target-dir", target, "--release", "--example", example, "--",
-         "-C", f"link-arg=-Wl,-map,{mapfile}"], check=True,
+    binary = cargo_artifact(
+        ["rustc", "--manifest-path", GPU / package / "Cargo.toml", "--target-dir", target, "--release", "--example", example, "--",
+         "-C", f"link-arg=-Wl,-map,{mapfile}"], example, "example",
     )
-    binary = target / "release/examples" / example
     shader = "painter" if package == "painter" else "quads"
     resources = [] if package == "wgpu" else [
         dest / f"{shader}.{i}.metallib" for i in range(2)

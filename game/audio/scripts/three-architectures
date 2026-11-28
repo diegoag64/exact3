@@ -9,7 +9,8 @@ cd "$(dirname "$0")/.."
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 pinned=$(sed -n 's/^const PINNED_DIGEST: u64 = \(0x[0-9a-f_]*\);$/\1/p' tests/audio.rs | tr -d _)
 [ -n "$pinned" ] || { echo "no pinned digest in tests/audio.rs"; exit 2; }
-target=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+work=$(mktemp -d "${TMPDIR:-/tmp}/exact-audio-architectures.XXXXXX")
+trap 'rm -rf "$work"' EXIT HUP INT TERM
 echo "pinned                    $pinned"
 status=0
 
@@ -27,15 +28,15 @@ leg() { # name, the command that builds it, the command that prints the digest
     fi
 }
 
-example="cargo build -q --release -p exact-game-audio --example"
-build_native() { $example audio_digest; }
-run_native() { "$target/release/examples/audio_digest"; }
-build_x86() { $example audio_digest --target x86_64-apple-darwin; }
-run_x86() { "$target/x86_64-apple-darwin/release/examples/audio_digest"; }
-build_wasm() { $example audio_digest_wasm --target wasm32-unknown-unknown; }
-run_wasm() { bun scripts/digest-wasm.mjs "$target/wasm32-unknown-unknown/release/examples/audio_digest_wasm.wasm"; }
-build_optimized() { bun ../scripts/optimizer.mjs "$target/wasm32-unknown-unknown/release/examples/audio_digest_wasm.wasm" "$target/wasm32-unknown-unknown/release/examples/audio_digest_wasm.optimized.wasm"; }
-run_optimized() { bun scripts/digest-wasm.mjs "$target/wasm32-unknown-unknown/release/examples/audio_digest_wasm.optimized.wasm"; }
+artifact=../scripts/artifact.mjs
+build_native() { native_path=$(bun "$artifact" --name audio_digest --kind example --executable -- build -q --release -p exact-game-audio --example audio_digest); }
+run_native() { "$native_path"; }
+build_x86() { x86_path=$(bun "$artifact" --name audio_digest --kind example --executable -- build -q --release -p exact-game-audio --example audio_digest --target x86_64-apple-darwin); }
+run_x86() { "$x86_path"; }
+build_wasm() { wasm_path=$(bun "$artifact" --name audio_digest_wasm --kind example --extension wasm -- build -q --release -p exact-game-audio --example audio_digest_wasm --target wasm32-unknown-unknown); cp "$wasm_path" "$work/audio.wasm"; }
+run_wasm() { bun scripts/digest-wasm.mjs "$work/audio.wasm"; }
+build_optimized() { bun ../scripts/optimizer.mjs "$work/audio.wasm" "$work/audio.optimized.wasm"; }
+run_optimized() { bun scripts/digest-wasm.mjs "$work/audio.optimized.wasm"; }
 
 leg "$(rustc -vV | sed -n 's/^host: //p')" build_native run_native
 leg x86_64-apple-darwin build_x86 run_x86

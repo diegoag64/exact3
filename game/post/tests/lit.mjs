@@ -5,9 +5,10 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile, copyFile, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 const { chromium: choose } = await import('../../../tools/browser/launch.mjs');
+import { cargoArtifact } from '../../scripts/artifact.mjs';
 const seed = process.argv.includes('--seed-bias');
 const dist = resolve('game/target/lit-page');
-const env = { ...process.env, CARGO_BUILD_JOBS: '6', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' };
+const env = { ...process.env, CARGO_BUILD_JOBS: '4', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' };
 async function run(args, more = {}) {
   const child = Bun.spawn(args, { stdout: 'inherit', stderr: 'inherit', env: { ...env, ...more } });
   assert.equal(await child.exited, 0, args.join(' '));
@@ -15,10 +16,10 @@ async function run(args, more = {}) {
 await mkdir(`${dist}/shared`, { recursive: true });
 await run(['cargo','test','--manifest-path','game/Cargo.toml','-p','exact-game-post','--test','lit','native_lit_frames_match_the_look_report'], { LIT_RECORD: `${dist}/native.json` });
 await run(['cargo','test','--manifest-path','gpu/Cargo.toml','-p','exact-gpu-wgpu','--test','render_modes','depth_bias_moves'], { BIAS_RECORD: `${dist}/bias.hex` });
-await run(['cargo','build','--release','--manifest-path','game/Cargo.toml','-p','exact-game-post','--example','lit_wasm','--target','wasm32-unknown-unknown']);
-await run(['cargo','build','--release','--manifest-path','gpu/Cargo.toml','-p','exact-gpu-ring-fixture','--target','wasm32-unknown-unknown'], { CARGO_TARGET_DIR: resolve('gpu/target/lit-ring'), CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true' });
-await copyFile('game/target/wasm32-unknown-unknown/release/examples/lit_wasm.wasm',`${dist}/lit.wasm`);
-await copyFile('gpu/target/lit-ring/wasm32-unknown-unknown/release/exact_gpu_ring_fixture.wasm',`${dist}/fixture.wasm`);
+const litModule=await cargoArtifact(['build','--release','--manifest-path','game/Cargo.toml','-p','exact-game-post','--example','lit_wasm','--target','wasm32-unknown-unknown'],{name:'lit_wasm',kind:'example',extension:'wasm'},{env});
+const ringModule=await cargoArtifact(['build','--release','--manifest-path','gpu/Cargo.toml','-p','exact-gpu-ring-fixture','--target','wasm32-unknown-unknown'],{name:'exact_gpu_ring_fixture',kind:'cdylib',extension:'wasm'},{env:{...env,CARGO_TARGET_DIR:resolve('gpu/target/lit-ring'),CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS:'true'}});
+await copyFile(litModule,`${dist}/lit.wasm`);
+await copyFile(ringModule,`${dist}/fixture.wasm`);
 for (const name of ['command-reader.mjs','reply-schema.mjs','page.mjs']) await copyFile(`gpu/ring/${name}`,`${dist}/${name}`);
 await copyFile('gpu/web/shared/replies.mjs',`${dist}/shared/replies.mjs`);
 let ring = await readFile('gpu/ring/ring.mjs','utf8');

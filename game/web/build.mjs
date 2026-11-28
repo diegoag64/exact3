@@ -395,7 +395,7 @@ export async function build(argv = process.argv) {
   assert(probe.exitCode === 0, `toolchain ${toolchain.name} is not installed; fix: rustup toolchain install ${toolchain.name} --profile minimal --component rust-src --component llvm-tools`);
   toolchain.version = probe.stdout.toString().trim();
   await mkdir(dist, { recursive: true });
-  for (const old of ['ring', 'check', 'schema.mjs', 'protocol.mjs', 'refusal.mjs', 'wire.mjs', 'worker-wire.mjs', 'bridge-read.mjs', 'record.mjs', 'store.mjs', 'browser-check.mjs', 'looks']) await rm(`${dist}/${old}`, { recursive: true, force: true });
+  for (const old of ['ring', 'check', 'schema.mjs', 'protocol.mjs', 'refusal.mjs', 'wire.mjs', 'worker-wire.mjs', 'bridge-read.mjs', 'record.mjs', 'store.mjs', 'browser-check.mjs', 'looks', 'fixture.named.wasm']) await rm(`${dist}/${old}`, { recursive: true, force: true });
   const sysroot = await run(['rustc', '--print', 'sysroot'], base);
   if (toolchain.nightly) for (const [path, component] of [['lib/rustlib/src/rust/library/Cargo.lock', 'rust-src'], ...(process.platform === 'darwin' ? [[`lib/rustlib/${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin/lib/libLLVM.dylib`, 'llvm-tools']] : [])]) {
     assert(await Bun.file(`${sysroot}/${path}`).exists(), `${toolchain.name} lacks ${component}; fix: rustup component add ${component} --toolchain ${toolchain.name}`);
@@ -443,6 +443,7 @@ export async function build(argv = process.argv) {
     if (!heard && !exports.includes('messages_attach')) assertNoDeliveryQueue(game.name, names);
   }
   const named = await optimizeWasm(sourcePath, development, { check: bytes => assertCompilerLinks(bytes, { game, kind: toolchain.kind, sidecar, heard }) });
+  if (development) await rm(`${target}/${game.name}-${toolchain.name}-release.named.wasm`, { force: true }); else await writeFile(`${target}/${game.name}-${toolchain.name}-release.named.wasm`, named);
   const stripped = stripNames(named), module = await WebAssembly.compile(stripped);
   const seedName = argv.includes('--seed-name') ? argv[argv.indexOf('--seed-name') + 1] : '';
   if (argv.includes('--seed-name')) assert(seedName, '--seed-name requires a sidecar name');

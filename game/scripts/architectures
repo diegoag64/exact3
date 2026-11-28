@@ -58,9 +58,9 @@ trap 'rm -rf "$temporary"' EXIT HUP INT TERM
 encoded="$temporary/drive.bin"
 CARGO_BUILD_JOBS=4 cargo run --quiet --release --manifest-path "$root/Cargo.toml" -p "$package" --example "$drive" -- write "$encoded"
 native=$(CARGO_BUILD_JOBS=4 cargo run --quiet --release --manifest-path "$root/Cargo.toml" -p "$package" --example "$drive" -- run "$encoded")
-RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg exact_architecture" CARGO_BUILD_JOBS=4 cargo build --quiet --release --manifest-path "$root/Cargo.toml" -p "$package" --target wasm32-unknown-unknown
-wasm_path="$root/target/wasm32-unknown-unknown/release/$crate"
-bun "$root/scripts/optimizer.mjs" "$wasm_path.wasm" "$wasm_path.optimized.wasm"
+wasm_path=$(RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg exact_architecture" CARGO_BUILD_JOBS=4 bun "$root/scripts/artifact.mjs" --name "$crate" --kind cdylib --extension wasm -- build --quiet --release --manifest-path "$root/Cargo.toml" -p "$package" --target wasm32-unknown-unknown)
+cp "$wasm_path" "$temporary/compiler.wasm"
+bun "$root/scripts/optimizer.mjs" "$temporary/compiler.wasm" "$temporary/optimized.wasm"
 
 native_arch=$(uname -m)
 ran_x86=no
@@ -70,7 +70,7 @@ else
   ran_x86=yes
 fi
 for leg in compiler optimized; do
-  if [ "$leg" = compiler ]; then path="$wasm_path.wasm"; else path="$wasm_path.optimized.wasm"; fi
+  if [ "$leg" = compiler ]; then path="$temporary/compiler.wasm"; else path="$temporary/optimized.wasm"; fi
   wasm=$(bun "$root/scripts/architectures.mjs" "$path" "$encoded")
   if [ "$native" != "$wasm" ]; then
     first=$(printf '%s\n' "$native" | awk -v wasm="$wasm" '

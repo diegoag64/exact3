@@ -2,6 +2,8 @@
 #![cfg(debug_assertions)]
 use exact_game_scene_text::{check, look_rust, Desc};
 use std::{
+    cell::RefCell,
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -46,6 +48,7 @@ fn main() {
 struct Build {
     root: PathBuf,
     env: Vec<(String, String)>,
+    artifacts: RefCell<BTreeMap<String, PathBuf>>,
 }
 impl Drop for Build {
     fn drop(&mut self) {
@@ -54,7 +57,7 @@ impl Drop for Build {
 }
 impl Build {
     fn cargo(&self, extra: &[&str]) -> Output {
-        Command::new("cargo")
+        let output = Command::new("cargo")
             .args(["build", "--manifest-path"])
             .arg(self.root.join("Cargo.toml"))
             .args(["--workspace", "--message-format=json"])
@@ -67,13 +70,43 @@ impl Build {
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("RUSTFLAGS")
             .output()
-            .unwrap()
+            .unwrap();
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if !line.contains("compiler-artifact") {
+                continue;
+            }
+            let Some(name) = cargo_target_name(line) else {
+                continue;
+            };
+            if let Some(path) =
+                json_string_after(line, "\"executable\":").filter(|path| !path.ends_with(".wasm"))
+            {
+                self.artifacts
+                    .borrow_mut()
+                    .insert(format!("{name}:executable"), path.into());
+            }
+            if let Some(path) = json_strings_after(line, "\"filenames\":[")
+                .and_then(|files| files.into_iter().find(|path| path.ends_with(".wasm")))
+            {
+                self.artifacts
+                    .borrow_mut()
+                    .insert(format!("{name}:wasm"), path.into());
+            }
+        }
+        output
     }
     fn run(&self, game: &str, args: &[&Path]) -> Output {
-        Command::new(self.root.join("target/debug").join(game))
+        Command::new(self.artifact(game, "executable"))
             .args(args)
             .output()
             .unwrap()
+    }
+    fn artifact(&self, name: &str, kind: &str) -> PathBuf {
+        self.artifacts
+            .borrow()
+            .get(&format!("{name}:{kind}"))
+            .unwrap_or_else(|| panic!("Cargo reported no {kind} artifact for {name}"))
+            .clone()
     }
     fn bake(&mut self, game: &str, value: u32) {
         let description = self.root.join(format!("{game}.description"));
@@ -98,6 +131,113 @@ impl Build {
             self.env.push((name, value));
         }
     }
+}
+fn json_string_prefix(text: &str) -> Option<(String, &str)> {
+    let mut at = 1;
+    let mut value = String::new();
+    if !text.starts_with('"') {
+        return None;
+    }
+    while at < text.len() {
+        let c = text[at..].chars().next()?;
+        at += c.len_utf8();
+        match c {
+            '"' => return Some((value, &text[at..])),
+            '\\' => {
+                let escaped = text[at..].chars().next()?;
+                at += escaped.len_utf8();
+                match escaped {
+                    '"' | '\\' | '/' => value.push(escaped),
+                    'b' => value.push('\u{0008}'),
+                    'f' => value.push('\u{000c}'),
+                    'n' => value.push('\n'),
+                    'r' => value.push('\r'),
+                    't' => value.push('\t'),
+                    'u' => {
+                        let first = json_hex_quad(text, at)?;
+                        at += 4;
+                        let code = if (0xd800..=0xdbff).contains(&first) {
+                            if !text[at..].starts_with("\\u") {
+                                return None;
+                            }
+                            at += 2;
+                            let second = json_hex_quad(text, at)?;
+                            at += 4;
+                            if !(0xdc00..=0xdfff).contains(&second) {
+                                return None;
+                            }
+                            0x10000 + ((u32::from(first) - 0xd800) << 10) + u32::from(second)
+                                - 0xdc00
+                        } else if (0xdc00..=0xdfff).contains(&first) {
+                            return None;
+                        } else {
+                            u32::from(first)
+                        };
+                        value.push(char::from_u32(code)?);
+                    }
+                    _ => return None,
+                }
+            }
+            c if c <= '\u{001f}' => return None,
+            _ => value.push(c),
+        }
+    }
+    None
+}
+fn json_hex_quad(text: &str, at: usize) -> Option<u16> {
+    let digits = text.get(at..at.checked_add(4)?)?;
+    if !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return None;
+    }
+    u16::from_str_radix(digits, 16).ok()
+}
+fn json_string_after(text: &str, marker: &str) -> Option<String> {
+    json_string_prefix(text.split_once(marker)?.1).map(|(value, _)| value)
+}
+fn cargo_target_name(line: &str) -> Option<String> {
+    let target = line.split_once("\"target\":").map(|(_, value)| value)?;
+    json_string_after(target, "\"name\":")
+}
+fn json_strings_after(text: &str, marker: &str) -> Option<Vec<String>> {
+    let mut rest = text.split_once(marker)?.1;
+    let mut values = Vec::new();
+    loop {
+        rest = rest.trim_start();
+        if rest.starts_with(']') {
+            return Some(values);
+        }
+        let (value, after) = json_string_prefix(rest)?;
+        values.push(value);
+        rest = after.trim_start();
+        if let Some(after) = rest.strip_prefix(',') {
+            rest = after;
+        } else if rest.starts_with(']') {
+            return Some(values);
+        } else {
+            return None;
+        }
+    }
+}
+#[test]
+fn cargo_json_string_decodes_escaped_paths() {
+    assert_eq!(
+        json_string_after(
+            r#"{"executable":"a path/with\"quote\\slash/and-\ud83d\ude80"}"#,
+            "\"executable\":"
+        ),
+        Some("a path/with\"quote\\slash/and-🚀".into())
+    );
+}
+#[test]
+fn cargo_json_unicode_escape_is_four_hexadecimal_digits() {
+    assert_eq!(
+        json_string_after(r#"{"value":"\u+041"}"#, "\"value\":"),
+        None
+    );
+}
+#[test]
+fn compiler_artifact_without_target_is_skipped() {
+    assert_eq!(cargo_target_name(r#"{"reason":"compiler-artifact"}"#), None);
 }
 fn success(output: Output) -> String {
     assert!(
@@ -131,7 +271,11 @@ fn fresh(output: &str, name: &str, expected: bool) {
 #[test]
 fn game_owned_bakes_track_cargo_inputs_and_refuse_foreign_missing_and_stale_files() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/look-build-law");
-    let mut build = Build { root, env: vec![] };
+    let mut build = Build {
+        root,
+        env: vec![],
+        artifacts: RefCell::new(BTreeMap::new()),
+    };
     fs::create_dir_all(&build.root).unwrap();
     let core = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../core")
@@ -187,9 +331,7 @@ pub extern "C" fn draw() -> u64 {
         "--exclude",
         "game-b",
     ]));
-    let quiet_path = build
-        .root
-        .join("target/wasm32-unknown-unknown/release/quiet.wasm");
+    let quiet_path = build.artifact("quiet", "wasm");
     let quiet = fs::read(&quiet_path).unwrap();
     success(build.cargo(&[]));
     build.bake("game-a", 17);
@@ -274,7 +416,11 @@ pub extern "C" fn draw() -> u64 {
 #[test]
 fn dependent_delivery_cannot_remove_its_games_listing() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/look-dependency-law");
-    let build = Build { root, env: vec![] };
+    let build = Build {
+        root,
+        env: vec![],
+        artifacts: RefCell::new(BTreeMap::new()),
+    };
     fs::create_dir_all(build.root.join("src")).unwrap();
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../fixtures/look-rows")

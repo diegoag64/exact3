@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { optimizeWasm } from '../../scripts/optimizer.mjs';
+import { cargoArtifact } from '../../scripts/artifact.mjs';
 const { chromium: choose } = await import('../../../tools/browser/launch.mjs');
 
 const SEEDS = ['bound', 'ring-layer', 'ring-view'];
@@ -38,12 +39,11 @@ const dist = resolve('game/target/layered'), record = `${dist}/native.json`;
 await rm(dist, { recursive: true, force: true });
 await mkdir(`${dist}/shared`, { recursive: true });
 await run(['cargo', 'test', '-q', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-2d', '--test', 'layers', 'layered'], { LAYERED_RECORD: record });
-await run(['cargo', 'build', '-q', '--release', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-2d', '--example', 'layered_wasm', '--target', 'wasm32-unknown-unknown']);
+const compilerPath = await cargoArtifact(['build', '-q', '--release', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-2d', '--example', 'layered_wasm', '--target', 'wasm32-unknown-unknown'], { name: 'layered_wasm', kind: 'example', extension: 'wasm' }, { env });
 // The ring with the device's shared validation, as a development page has it.
 const ringTarget = resolve('gpu/target/ring-development');
-await run(['cargo', 'build', '-q', '--manifest-path', 'gpu/Cargo.toml', '-p', 'exact-gpu-ring-fixture', '--release', '--target', 'wasm32-unknown-unknown', '--locked'], { CARGO_TARGET_DIR: ringTarget, CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true' });
-await copyFile(`${ringTarget}/wasm32-unknown-unknown/release/exact_gpu_ring_fixture.wasm`, `${dist}/fixture.wasm`);
-const compilerPath = 'game/target/wasm32-unknown-unknown/release/examples/layered_wasm.wasm';
+const ringPath = await cargoArtifact(['build', '-q', '--manifest-path', 'gpu/Cargo.toml', '-p', 'exact-gpu-ring-fixture', '--release', '--target', 'wasm32-unknown-unknown', '--locked'], { name: 'exact_gpu_ring_fixture', kind: 'cdylib', extension: 'wasm' }, { env: { ...env, CARGO_TARGET_DIR: ringTarget, CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true' } });
+await copyFile(ringPath, `${dist}/fixture.wasm`);
 await copyFile(compilerPath, `${dist}/layered.wasm`);
 await writeFile(`${dist}/layered-optimized.wasm`, await optimizeWasm(compilerPath, false));
 for (const name of ['command-reader.mjs', 'reply-schema.mjs', 'page.mjs']) await copyFile(`gpu/ring/${name}`, `${dist}/${name}`);
