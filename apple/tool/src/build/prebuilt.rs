@@ -27,6 +27,18 @@ pub(super) fn links() -> (String, String) {
     apple_links!(emit)
 }
 
+/// The registry source and whether it links the router. A resident host opens plans it has
+/// not seen, so it calls every row; a product calls the rows its plan requires. A Canvas
+/// product whose alert can become inert keeps every row, because the dialog host retires an
+/// inert alert only where the navigation adapter is compiled.
+pub(super) fn registry(every_row: bool, bytes: &[u8]) -> Result<((String, String), bool)> {
+    if every_row {
+        Ok((links(), true))
+    } else {
+        crate::selection::swift_registry(bytes)
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn list_seek_registry_resident_selects_both_rows_in_order() {

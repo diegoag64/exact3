@@ -1,0 +1,16 @@
+check = "cargo test -p exact-apple-tool --test canvas_registry -- --ignored --exact standalone_canvas_registry_links_list_window_and_seek_by_use --nocapture"
+
+builds = "Each standalone Canvas product is linked in release under a name of its own and removed."
+
+prebuilt = ["cache:apple-simulator"]
+
+gate = false
+platform = "macos"
+
+package = "exact-apple-tool"
+
+paths = ["apple", "engine", "scene", "kernel", "plan", "runner", "contract", "canvas"]
+
+requires = ["xcrun --sdk iphonesimulator --show-sdk-path"]
+
+reason = "A standalone Canvas product with no list links none of the list window or the seek driver; one with a list and a seek links both; one whose alert can become inert keeps every row."

@@ -617,11 +617,8 @@ fn build_at(
             sources.push(root().join("apple/tool/tests/alerts/Checks.swift"));
         }
         typography |= crate::selection::typography(&plan) || native_hints;
-        let ((mut header, mut registry), router) = if resident.is_some() || canvas {
-            (prebuilt::links(), true)
-        } else {
-            crate::selection::swift_registry(&bytes)?
-        };
+        let every_row = resident.is_some() || (canvas && alerts && authored_inert);
+        let ((mut header, mut registry), router) = prebuilt::registry(every_row, &bytes)?;
         navigation = router;
         appearance = canvas || colour_scopes || hover || crate::selection::appearance(&plan);
         let plan_paints = crate::selection::emits_paint(&plan);
