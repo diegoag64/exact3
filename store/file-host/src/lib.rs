@@ -213,7 +213,7 @@ impl Handle {
         if request.light() {
             return false;
         }
-        match request.admit(
+        let held = match request.admit(
             self.store.log_occupancy(),
             &self.options,
             Durability::Strict,
@@ -221,7 +221,9 @@ impl Handle {
             Ok(()) => self.service.owed > 0 || self.over_space(&request),
             Err(Refusal::Busy) => true,
             Err(_) => false,
-        }
+        };
+        self.service.waits.set(held);
+        held
     }
 
     /// Whether the worker serves one more light commit, read or due refill before owed
@@ -308,6 +310,13 @@ impl Handle {
         self.store.value_files()
     }
 
+    /// Each file of parts: its number, its stream and whether it is the spare, its bytes
+    /// and its reachable bytes.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn part_files(&self) -> Vec<(u32, Option<(usize, bool)>, u64, u64)> {
+        self.store.part_files()
+    }
+
     #[cfg(any(test, feature = "observe"))]
     pub fn layout_tables(
         &mut self,
@@ -366,6 +375,7 @@ impl Handle {
         let flush_log = self.service.needs_room();
         self.store.serving(self.service.serving());
         let serving = self.service.serving();
+        let waits = self.service.waits.take();
         let mut result = self.slice(flush_log);
         if matches!(self.disk, Disk::Two(_)) {
             self.service.sliced(*result.as_ref().unwrap_or(&true));
@@ -374,8 +384,8 @@ impl Handle {
                 self.store.serving(false);
                 result = Ok(self.store.written().owes);
             }
-            // Idle: an owed witness is written now.
-            if result == Ok(false) {
+            // Idle, with no request waiting: an owed witness is written now.
+            if result == Ok(false) && !waits {
                 result = self.disk.idle().map(|()| false);
             }
         }

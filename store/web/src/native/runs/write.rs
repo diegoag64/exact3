@@ -2,8 +2,6 @@
 //! the job, its components walked by the plan and cut by the cutter; each written part as
 //! format 1's run image; the output's table; and the publication, which syncs each run
 //! file the job appended to and then writes the root slot.
-#[cfg(test)]
-use crate::checks::Defect;
 use crate::format::{boundary, file_error, header, ENTRY_HEADER, UNIT};
 use crate::maintenance::Job;
 use crate::run::{BlockBuilder, Tree, BLOCK_BYTES};
@@ -102,6 +100,8 @@ pub(crate) struct Appends {
     /// Whether the stream's files hold values.
     #[cfg_attr(not(any(test, feature = "observe")), allow(dead_code))]
     values: bool,
+    /// Where the bytes go until a call appends them (`hold`).
+    writes: super::hold::Writes,
     /// A seeded job makes its file inline, at these numbers, with these identities.
     #[cfg(any(test, feature = "observe"))]
     inline: Option<(u32, Vec<(u32, u64)>)>,
@@ -109,7 +109,8 @@ pub(crate) struct Appends {
 
 impl Appends {
     /// Appends `bytes`, going on in the spare where the open file would pass its seal, and
-    /// answers their place.
+    /// answers their place. A call appends them later (`hold`).
+    #[cfg_attr(not(any(test, feature = "observe")), allow(unused_variables))]
     pub(crate) fn append<F: FileLayer + RunFiles>(
         &mut self,
         files: &mut F,
@@ -134,7 +135,8 @@ impl Appends {
             }
         }
         let (file, at) = (self.file, self.end);
-        crate::write_span!(Write, bytes.len(), files.write(file, at, bytes)).map_err(file_error)?;
+        let value = matches!(cause, Cause::Value);
+        super::hold::hold(&self.writes, file, at, bytes, value);
         self.end = at + bytes.len() as u64;
         match self.touched.iter_mut().find(|(f, _)| *f == file) {
             Some((_, end)) => *end = self.end,
@@ -391,6 +393,7 @@ impl Parts {
             seal: self.seal,
             apart: None,
             values: stream == super::spare::VALUES,
+            writes: self.writes.clone(),
             #[cfg(any(test, feature = "observe"))]
             inline: (self.seed == super::Seed::FreshFile).then(|| (_ahead, Vec::new())),
         }
@@ -412,8 +415,8 @@ impl Parts {
         Ok(Run::new(root, sums, Some(parts)))
     }
 
-    /// Takes the stream's spare where the job went on in it, publishes the list, and
-    /// charges what it wrote.
+    /// Takes the stream's spare where the job went on in it and prepares its publication;
+    /// each call charges what it appends.
     pub(crate) fn finish_job<F: FileLayer + FileInventory + RunFiles>(
         &mut self,
         s: &mut WebStore<F>,
@@ -444,7 +447,6 @@ impl Parts {
         }
         (self.stalled, self.values_stalled) = (false, false);
         self.publish(s, out, stream, job)?;
-        s.written.1 += out.total();
         #[cfg(any(test, feature = "observe"))]
         {
             let mut counts = self.counts.get();
@@ -823,9 +825,10 @@ impl Parts {
         }
     }
 
-    /// Appends the pages of the run-file list that changed to `out`, syncs each run file the
-    /// job appended to, then writes and syncs the root slot naming the list; then hands the
-    /// host the files no root reaches.
+    /// Prepares the publication of what `out` appended: the pages of the run-file list
+    /// that changed, appended to `out`; the files to sync before the root, the run files'
+    /// values first; and the layout the root names, without the files no root reaches,
+    /// which the root hands to the host. The root itself is the holder's (`hold`).
     pub(crate) fn publish<F: FileLayer + FileInventory + RunFiles>(
         &mut self,
         s: &mut WebStore<F>,
@@ -861,24 +864,18 @@ impl Parts {
             || (self.seed == super::Seed::RelocationBeforeValues && self.relocating.is_some());
         #[cfg(not(any(test, feature = "observe")))]
         let late = false;
-        if !early {
-            let values = apart.iter().filter(|_| !late);
-            for &(file, _) in values.chain(&out.touched) {
-                crate::write_span!(Sync, 0, files.flush(file)).map_err(file_error)?;
-            }
-        }
-        let (state, retired) = if job.frozen {
-            self.commit = self.frozen_last.take().unwrap_or(self.commit);
-            let state = Manifest {
-                frozen: None,
-                ..advance(s.state, s.state.epoch, s.state.log)?
-            };
-            (state, s.state.frozen)
-        } else {
-            (advance(s.state, s.state.epoch, s.state.log)?, None)
+        let all: Vec<u32> = apart.iter().chain(&out.touched).map(|t| t.0).collect();
+        let (synced, late) = match (early, late) {
+            (true, _) => (Vec::new(), all),
+            (false, true) => (
+                out.touched.iter().map(|t| t.0).collect(),
+                apart.iter().map(|t| t.0).collect(),
+            ),
+            (false, false) => (all, Vec::new()),
         };
-        let slot = 1 - s.slot;
-        manifest::write(files, slot, state)?;
+        if job.frozen {
+            self.commit = self.frozen_last.unwrap_or(self.commit);
+        }
         let layout = Layout {
             store: self.store,
             tables: self.list.iter().map(|run| run.root).collect(),
@@ -888,29 +885,20 @@ impl Parts {
             list: listed,
             commit: self.commit,
         };
-        files.publish_layout(&layout, slot).map_err(file_error)?;
-        self.listed(layout.list);
-        if early || late {
-            for &(file, _) in apart.iter().chain(&out.touched) {
-                files.flush(file).map_err(file_error)?;
-            }
-        }
-        s.state = state;
-        s.slot = slot;
-        s.written.1 += PAGE as u64;
-        if job.frozen {
-            s.frozen = Default::default();
-            (s.frozen_extent, s.frozen_records) = (0, 0);
-        }
+        self.listed(layout.list.clone());
         for number in &dead {
             self.files.remove(number);
             self.pages
                 .borrow_mut()
                 .retain(|place, _| place.0 != *number);
         }
-        s.requests.finished.extend(retired.into_iter().chain(dead));
-        #[cfg(any(test, feature = "observe"))]
-        self.count_files();
+        self.prepared = Some(super::hold::Publication {
+            synced,
+            late,
+            layout,
+            dead,
+            job,
+        });
         Ok(())
     }
 

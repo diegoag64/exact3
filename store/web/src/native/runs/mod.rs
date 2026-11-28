@@ -32,6 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 mod clean;
+mod hold;
 pub mod list;
 mod policy;
 mod read;
@@ -207,6 +208,9 @@ pub(crate) struct Parts {
     /// Where a check stops a merge's slice; zero for three sixteenths of the seal.
     #[cfg(any(test, feature = "observe"))]
     slice: u64,
+    /// The most one call appends; zero for 512 KiB.
+    #[cfg(any(test, feature = "observe"))]
+    call: u64,
     #[cfg(any(test, feature = "observe"))]
     limits: super::parts::Limits,
     /// The run files a slot lists before its list passes to list pages; zero for 138.
@@ -224,6 +228,13 @@ pub(crate) struct Parts {
     /// The stream that last appended to each file this session.
     #[cfg(any(test, feature = "observe"))]
     pub(crate) origin: RefCell<BTreeMap<u32, usize>>,
+    /// The writes a job made that no call has appended, the publication the job last
+    /// prepared, and the job that holds appends past published ends (`hold`).
+    writes: hold::Writes,
+    prepared: Option<hold::Publication>,
+    holder: Option<hold::Holder>,
+    /// The files a discarded holder appended to, synced before the next root.
+    unsynced: BTreeSet<u32>,
 }
 
 /// What a development build counts of the layout's work.
@@ -290,6 +301,17 @@ pub struct Counts {
     pub admitted: i64,
     /// What owed merges of marked files wrote, and the bytes of the files they retired.
     pub forced: [u64; 2],
+    /// Calls a holder took by step: appends, syncs of the files it appended to, and roots.
+    pub steps: [u64; 3],
+    /// The kind of the job that holds or last held appends: flush, merge, cleaning and
+    /// relocation from 1; the most jobs that held appends at once; and holders discarded.
+    pub holding: u64,
+    pub holders: u64,
+    pub discarded: u64,
+    /// One while a job holds appends.
+    pub holds: u64,
+    /// The most append calls one published job took, by kind as `holding` counts from 1.
+    pub spans: [u64; 4],
 }
 
 /// The mutations the layout's checks refuse (LLP 1177.010 W1), compiled only where a
@@ -403,6 +425,21 @@ pub enum Seed {
     RelocatedDropped,
     /// A relocated pointer names the bytes of the pointer relocated before it.
     RelocatedDuplicated,
+    /// A job appends, syncs and publishes in the call that begins it.
+    WholeCall,
+    /// A relocation appends, syncs and publishes in the call that begins it.
+    RelocationInOneCall,
+    /// A flush begins while another job holds appends.
+    TwoHolders,
+    /// A holder is kept after a call refused before its first visible write.
+    KeptAfterFull,
+    /// A value cut at a call's end is published without the rest of its bytes.
+    PublishBeforeWhole,
+    /// A job skips an append its file's length on the medium already covers, trusting the
+    /// tail an earlier session left past the published end.
+    TrustedTail,
+    /// The next root names a discarded holder's files without syncing their tails.
+    UnsyncedTails,
 }
 
 /// What a host gives the layout beside its files: the key families, and in a
@@ -419,6 +456,9 @@ pub struct Config {
     /// three sixteenths of the seal.
     #[cfg(any(test, feature = "observe"))]
     pub slice: u64,
+    /// The most one call appends, for a check's short history; zero for 512 KiB.
+    #[cfg(any(test, feature = "observe"))]
+    pub call: u64,
     /// The part limits, scaled down for a check's short history.
     #[cfg(any(test, feature = "observe"))]
     pub limits: super::parts::Limits,
@@ -494,6 +534,8 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             #[cfg(any(test, feature = "observe"))]
             slice: 0,
             #[cfg(any(test, feature = "observe"))]
+            call: config.call,
+            #[cfg(any(test, feature = "observe"))]
             limits: config.limits,
             #[cfg(any(test, feature = "observe"))]
             slot: config.slot,
@@ -506,6 +548,10 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             seed: config.seed,
             #[cfg(any(test, feature = "observe"))]
             origin: RefCell::default(),
+            writes: hold::Writes::default(),
+            prepared: None,
+            holder: None,
+            unsynced: BTreeSet::new(),
         };
         parts.listed(layout.list.clone());
         #[cfg(any(test, feature = "observe"))]
@@ -596,6 +642,26 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         files.map(view).collect()
     }
 
+    /// Each file of parts: its number, the stream that appends to it or keeps it as its
+    /// spare with whether it is the spare, its bytes past its header unit and the bytes
+    /// reachable in it. A check's view.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn part_files(&self) -> Vec<(u32, Option<(usize, bool)>, u64, u64)> {
+        let Some(parts) = &self.parts else {
+            return Vec::new();
+        };
+        let files = parts.files.values().filter(|f| !f.values);
+        let view = |f: &RunFile| {
+            let streams = parts.streams.iter().enumerate();
+            let stream = streams
+                .filter(|(_, s)| s.open == Some(f.number) || s.spare == Some(f.number))
+                .map(|(i, s)| (i, s.spare == Some(f.number)))
+                .next();
+            (f.number, stream, parts.used(f), parts.live(f))
+        };
+        files.map(view).collect()
+    }
+
     /// The listed runs' tables: their parts, read whole. A check's view.
     #[cfg(any(test, feature = "observe"))]
     pub fn tables(&mut self) -> Result<Vec<Vec<Part>>, Refusal> {
@@ -628,6 +694,7 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
     fn owes(&self, parts: &Parts) -> bool {
         let s = &self.store;
         s.state.frozen.is_some()
+            || parts.holding()
             || s.freeze_due()
             || (s.pressed && s.log.end > UNIT)
             || !s.requests.finished.is_empty()
@@ -672,9 +739,10 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
 
     /// One call's work: count the next run files' tails until every one is counted, then
     /// forget files the host removed, then a freeze where one is owed and no log is frozen,
-    /// then a stream's spare where one is missing, then the flush of a frozen log, then a
-    /// merge between levels, then cleaning. A freeze appends no part, so it goes before the
-    /// spare and keeps the time it falls due.
+    /// then the next step of the job that holds appends, then a stream's spare where one is
+    /// missing, then the flush of a frozen log, then a merge between levels, then cleaning.
+    /// A freeze appends no part, so it goes before the spare and keeps the time it falls
+    /// due; no other job begins, and no spare is made, while a job holds appends.
     fn slice(&mut self, force: bool) -> Result<bool, Refusal> {
         let parts = self.parts.as_mut().expect("a layout");
         let s = &mut self.store;
@@ -699,22 +767,35 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             // A freeze not yet made waits on the log it asked the host for.
             return Ok(true);
         }
+        if parts.holding() {
+            // Seeded: a flush begins beside the holder.
+            #[cfg(any(test, feature = "observe"))]
+            if let (Seed::TwoHolders, Some(job)) = (parts.seed, parts.flush_job(&s.options)) {
+                if s.state.frozen.is_some() && job.frozen {
+                    return parts.second_holder(s, job).map(|()| true);
+                }
+            }
+            return parts.step(s).map(|()| true);
+        }
         if let Some(stream) = parts.lacking() {
             return parts.make_spare(s, stream).map(|()| true);
         }
         if s.state.frozen.is_some() {
             let job = parts.flush_job(&s.options);
             let job = job.or_else(|| parts.merge_job(&s.options)).expect("a job");
-            return parts.run_job(s, job).map(|()| true);
+            let kind = if job.frozen { 1 } else { 2 };
+            return parts
+                .begin(s, kind, |p, s| p.run_job(s, job))
+                .map(|()| true);
         }
         if let Some(job) = parts.merge_job(&s.options) {
-            return parts.run_job(s, job).map(|()| true);
+            return parts.begin(s, 2, |p, s| p.run_job(s, job)).map(|()| true);
         }
         if parts.values_owed() {
-            return parts.clean_values(s).map(|()| true);
+            return parts.begin(s, 4, Parts::clean_values).map(|()| true);
         }
         if parts.cleaning_owed() {
-            return parts.clean(s).map(|()| true);
+            return parts.begin(s, 3, Parts::clean).map(|()| true);
         }
         s.pressed = false;
         Ok(!s.requests.finished.is_empty())

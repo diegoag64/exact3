@@ -129,6 +129,9 @@ pub(crate) struct Service {
     /// A request refused at the space bound, until admitted or withdrawn: the worker runs
     /// slices until it fits.
     pub space: bool,
+    /// A bulk request was told to wait since the last slice: it is queued, so a slice that
+    /// finds nothing owed is not idle, and the request's reply comes next.
+    pub waits: std::cell::Cell<bool>,
     #[cfg(any(test, feature = "observe"))]
     pub seed: ServiceSeed,
 }

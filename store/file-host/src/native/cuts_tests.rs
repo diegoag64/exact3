@@ -579,7 +579,8 @@ pub(super) fn restart(
         .map_err(|e| format!("the writer refused the surviving root: {e:?}"))?;
     // A tail a cut left past a file's published end is counted, as dead bytes, by the
     // session's first slice (§2.7).
-    h.maintain().map_err(|e| format!("{e:?}"))?;
+    let refused = |e| format!("the restarted writer's maintenance refused: {e:?}");
+    h.maintain().map_err(refused)?;
     let counts = h.layout_counts();
     let Disk::Two(v) = &h.disk else {
         unreachable!()
@@ -595,7 +596,7 @@ pub(super) fn restart(
             "the first slice counted {counted} B of run files {lengths} B long past their headers"
         ));
     }
-    while h.maintain().map_err(|e| format!("{e:?}"))? {}
+    while h.maintain().map_err(refused)? {}
     let mut actual = Vec::new();
     let all = Range {
         lo: exact_store_api::Bound::Unbounded,
@@ -607,7 +608,7 @@ pub(super) fn restart(
         actual.push((k.to_vec(), v.to_vec()));
         true
     })
-    .map_err(|e| format!("{e:?}"))?;
+    .map_err(|e| format!("the restarted writer's scan refused: {e:?}"))?;
     if actual != expected {
         return Err("the restarted writer recovered other rows".into());
     }
@@ -639,7 +640,7 @@ pub(super) fn restart(
 
 /// Each image the model gives for a cut now: the reader finds a prefix of the rows ending
 /// in `range`, and a restart from the first two images not seen before agrees.
-fn explore(
+pub(super) fn explore(
     m: &NativeCut,
     root: &Path,
     range: std::ops::RangeInclusive<usize>,
@@ -659,7 +660,10 @@ fn explore(
             return;
         };
         let Outcome::Store(s) = read_native(7, &selector, &files) else {
-            error = Some("the reader refused a cut image".to_string());
+            error = Some(format!(
+                "the reader refused a cut image {:016x}",
+                digest(&image)
+            ));
             return;
         };
         let n = s.last_commit as usize;
@@ -676,7 +680,8 @@ fn explore(
         // Two restarts a cut keep the explorer's time in bounds; the reader sees every image.
         if restarts < 2 && seen.insert(digest(&image)) {
             restarts += 1;
-            error = restart(&image, &expected, seed).err();
+            error = (restart(&image, &expected, seed).err())
+                .map(|e| format!("{e}, from image {:016x}", digest(&image)));
         }
     });
     error.map_or(Ok(count), Err)
@@ -895,10 +900,12 @@ fn seeded_append_below_the_published_end_is_refused() {
     println!("{}", layout_cuts(seed, false).unwrap_err());
 }
 
-/// A publication that appends parts creates no file (LLP 1172.026.004.002.000 §2.6): it
-/// makes one barrier a run file it appended to and one for the slot, with no rename and no
-/// directory sync beyond a retirement's. A run file is made, at its final name, by a call
-/// that appends nothing. Answers the publications seen and the run files created.
+/// A publication that appends parts creates no file (LLP 1172.026.004.002.000 §2.6): over
+/// the calls that append it and its root's (LLP 1172.026.004.002.003 §9), it makes one
+/// barrier a run file it appended to, and its root call one for the slot and one for its
+/// head, with no rename and no directory sync beyond a retirement's. A run file is made, at
+/// its final name, by a call that appends nothing. Answers the publications seen and the
+/// run files created.
 fn publications(seed: exact_store_web::native::runs::Seed) -> Result<String, String> {
     let options = Options {
         freeze_bytes: 1,
@@ -917,11 +924,15 @@ fn publications(seed: exact_store_web::native::runs::Seed) -> Result<String, Str
         .ino();
     events(&h);
     let (mut runs, mut created, mut plain) = (BTreeSet::new(), 0, 0);
+    // The run files the held publication has appended to, and their barriers so far.
+    let (mut held, mut held_syncs) = (BTreeSet::new(), 0);
     for n in 1..=40u8 {
         put(&mut h, n, Durability::Strict);
         events(&h);
         loop {
+            let roots = h.layout_counts().steps[2];
             let more = h.maintain().map_err(|e| format!("{e:?}"))?;
+            let root_call = h.layout_counts().steps[2] > roots;
             let ops = events(&h);
             let (mut appended, mut renames, mut dirs, mut unlinks, mut syncs) =
                 (BTreeSet::new(), 0, 0, 0, 0);
@@ -939,6 +950,7 @@ fn publications(seed: exact_store_web::native::runs::Seed) -> Result<String, Str
                     NativeOp::Sync(id) => {
                         syncs += 1;
                         slot |= *id == slots;
+                        held_syncs += usize::from(held.contains(id) || appended.contains(id));
                     }
                     NativeOp::Directory(_) => dirs += 1,
                     NativeOp::Unlink(_) => unlinks += 1,
@@ -955,15 +967,19 @@ fn publications(seed: exact_store_web::native::runs::Seed) -> Result<String, Str
             if made > 1 {
                 return Err(format!("a call made {made} run files"));
             }
-            if slot && !appended.is_empty() {
+            held.extend(appended);
+            if root_call && !held.is_empty() {
                 plain += 1;
-                // Each appended file, the root, and the root's first head.
-                if syncs != appended.len() + 2 {
+                // Each appended file, then the root and the root's first head.
+                if held_syncs != held.len() || !slot || syncs != 2 {
                     return Err(format!(
-                        "a publication appending to {} files made {syncs} barriers",
-                        appended.len(),
+                        "a publication appending to {} files made {held_syncs} barriers on them and {syncs} in its root call",
+                        held.len(),
                     ));
                 }
+            }
+            if root_call {
+                (held, held_syncs) = (BTreeSet::new(), 0);
             }
             if !more {
                 break;

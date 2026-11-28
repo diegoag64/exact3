@@ -200,6 +200,9 @@ impl<F: FileLayer + super::RunFiles> Pages for PageIo<'_, F> {
 impl<F: FileLayer + super::RunFiles> PageIo<'_, F> {
     fn read_file(&mut self, at: Ref, page: &mut [u8]) -> Result<(), Refusal> {
         self.parts.check(self.files, at.file, Some(false))?;
+        if self.parts.read_held(at.file, at.offset, page) {
+            return Ok(());
+        }
         self.files
             .read(at.file, at.offset, page)
             .map_err(file_error)?;

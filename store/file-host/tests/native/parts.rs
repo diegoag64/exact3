@@ -95,6 +95,17 @@ fn agrees_from(
     start: u64,
     probe_groups: &[u8; 400],
 ) -> Result<String, String> {
+    agrees_paced(seed, start, probe_groups, false)
+}
+
+/// The history from `start`, with `follow` its probes drawn from the batches' generator, so
+/// each batch follows the calls the product took before it, as `probe_groups` replays.
+fn agrees_paced(
+    seed: exact_store_web::native::runs::Seed,
+    start: u64,
+    probe_groups: &[u8; 400],
+    follow: bool,
+) -> Result<String, String> {
     use exact_store_api::Bound;
     let root = tempfile::tempdir().unwrap();
     let host = NativeDirectory::new(
@@ -137,7 +148,7 @@ fn agrees_from(
             }
         }
         let mut probes = Random(batches.0);
-        for _ in 0..6 * usize::from(groups) {
+        for _ in 0..6 * usize::from(groups) * usize::from(!follow) {
             batches.below(1);
         }
         let batch_ops = Batch::new(ops).unwrap();
@@ -261,6 +272,9 @@ fn agrees_from(
                 break;
             }
         }
+        if follow {
+            batches = Random(probes.0);
+        }
     }
     while h.maintain().map_err(|e| format!("{e:?}"))? {}
     let counts = h.layout_counts();
@@ -275,6 +289,7 @@ fn agrees_from(
         counts.emptied,
         counts.beside,
     );
+    let reading = format!("{reading}; {}", crate::pace::at_rest(&h, 256 << 10));
     let jobs: u64 = counts.jobs.iter().sum();
     if counts.slices < jobs + 20 || counts.narrowed < 20 || midway < 20 {
         return Err(format!("{reading}: too few merges were sliced"));
@@ -306,7 +321,10 @@ fn every_get_and_range_agrees_with_a_map_through_every_job() {
 #[ignore = "a seed refused only late in its history, hourly"]
 fn seeded_cleaning_that_leaves_a_table_naming_its_retired_file_is_refused() {
     let seed = exact_store_web::native::runs::Seed::PartsOnly;
-    let refusal = agrees(seed).unwrap_err();
+    // The replayed second history counts the calls a product without held appends took;
+    // under held appends a cleaned file holding a table page no changed part's path
+    // reaches comes in the history that follows this product's calls.
+    let refusal = agrees_paced(seed, 0x1172_026e, &MULTI_PAGE, true).unwrap_err();
     assert!(refusal.contains("the reader refused"), "{refusal}");
     println!("{refusal}");
 }

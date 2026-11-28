@@ -114,6 +114,7 @@ impl Parts {
         // third stream.
         let mut out = self.appends(2, s.ahead);
         self.publish(s, &mut out, 2, none)?;
+        self.publish_now(s)?;
         s.written.1 += out.written[1];
         Ok(())
     }

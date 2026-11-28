@@ -26,6 +26,9 @@ enum Call {
     Kill,
     /// An open after a close or a kill.
     Open,
+    /// Maintenance until a job holds appends, then calls without space until one discards
+    /// the holder (`held_tests::refuse`).
+    Full,
 }
 
 /// A history and the store it runs on.
@@ -84,9 +87,29 @@ fn layout(name: &'static str, key: fn(usize) -> u8, value: fn(usize) -> Vec<u8>)
     }
 }
 
+/// The held cut explorer's history (`held_tests`): jobs whose appends span calls, and a
+/// holder discarded after `Full`.
+fn held() -> History {
+    use super::super::held_tests::{self as held, Call as Held};
+    let calls = (held::history().into_iter())
+        .map(|c| match c {
+            Held::Commit => Call::Strict,
+            Held::Rest => Call::Maintain,
+            Held::Full => Call::Full,
+        })
+        .collect();
+    History {
+        name: "held appends",
+        calls,
+        key: held::key,
+        value: held::value,
+        host: held::host,
+    }
+}
+
 /// Every history: the layout's, values relocated by cleaning, merges sliced across four
-/// key families, a close followed by commits whose heads a cut tears, and a kill followed
-/// by a recovery.
+/// key families, a close followed by commits whose heads a cut tears, a kill followed by a
+/// recovery, and jobs whose appends span calls.
 fn histories() -> Vec<History> {
     use Call::*;
     let mut sliced = layout(
@@ -109,6 +132,7 @@ fn histories() -> Vec<History> {
             value: small,
             host: plain_host,
         },
+        held(),
     ]
 }
 
@@ -502,6 +526,10 @@ fn explore(history: &History, bounds: Bounds) -> (Vec<Violation>, Counts) {
                 }
             }
             Call::Maintain => while h.as_mut().unwrap().maintain().unwrap() {},
+            Call::Full => {
+                let h = h.as_mut().unwrap();
+                super::super::held_tests::refuse(h, &host, |_, _| {}).unwrap();
+            }
             Call::Close => {
                 host.close(h.take().unwrap()).unwrap();
                 promised = offered;

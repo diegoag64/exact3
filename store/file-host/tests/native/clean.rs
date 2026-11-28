@@ -6,7 +6,7 @@ use exact_store_web::native::runs::Seed;
 /// One history's reading under the service.
 fn line(history: History, rows: u32, s: &Served) -> String {
     format!(
-        "{history:?} {rows}: {:.3} written a byte ({} / {}), {} refusals of {} offers, stuck {}, dead value bytes peak {} rest {}, rest {:.3} of live, largest slice {}, values {:?} plan {} admitted {}, files {:?}",
+        "{history:?} {rows}: {:.3} written a byte ({} / {}), {} refusals of {} offers, stuck {}, dead value bytes peak {} rest {}, rest {:.3} of live, largest slice {}, values {:?} plan {} admitted {}, files {:?}; {}",
         s.written as f64 / s.input as f64,
         s.written,
         s.input,
@@ -20,7 +20,8 @@ fn line(history: History, rows: u32, s: &Served) -> String {
         s.counts.values,
         s.counts.plan,
         s.counts.admitted,
-        s.counts.files
+        s.counts.files,
+        s.parts
     )
 }
 
@@ -219,9 +220,10 @@ fn bound(
     Ok(reading)
 }
 
-/// The slices a request may wait on space, and the dead value bytes the accreting history
-/// may peak at with the bound and must pass without it.
-const SPACE_WAIT: u64 = 16;
+/// The calls a request may wait on space: sixteen publications, each at most seven calls
+/// of 512 KiB, its sync and its root (LLP 1172.026.004.002.003 §9); and the dead value
+/// bytes the accreting history may peak at with the bound and must pass without it.
+const SPACE_WAIT: u64 = 16 * (7 + 2);
 const DEAD_PEAK: u64 = 450 << 20;
 
 #[test]
@@ -485,8 +487,8 @@ const FIGURES: [(History, u32, bool, f64, f64); 12] = [
     (History::Scattered, 24_000, false, 2.071, 2.072),
     (History::Edits, 24_000, false, 3.321, 2.346),
     (History::Aged, 24_000, false, 3.017, 2.134),
-    (History::Sequential, 64_000, true, 2.047, 2.047),
-    (History::Scattered, 64_000, true, 4.737, 4.737),
+    (History::Sequential, 64_000, true, 2.047, 2.081),
+    (History::Scattered, 64_000, true, 4.737, 3.661),
     (History::Edits, 64_000, true, 5.480, 5.323),
     (History::Aged, 64_000, true, 9.876, 7.833),
 ];
@@ -501,8 +503,8 @@ const AGED: f64 = 4.19;
 
 /// The checks of one history's reading: nothing refused, bytes within the replay's bound
 /// and the ratchet, value files at rest within 1.5 times their referenced bytes and the
-/// rest allowance, mixed edits resting within 1.5 times live, and no publication over
-/// 4 MiB.
+/// rest allowance, the mixed edits and aged histories resting within 1.5 times live, and
+/// no publication over 4 MiB.
 fn judged(
     (history, rows, control, replay, ours): (History, u32, bool, f64, f64),
     s: &Served,
@@ -531,7 +533,7 @@ fn judged(
             format!("value files rest at {used} B over {referenced} B referenced"),
         ),
         (
-            history == History::Edits && rows <= 24_000 && s.rest > 1.5,
+            matches!(history, History::Edits | History::Aged) && !control && s.rest > 1.5,
             format!("rests at {:.3} of live", s.rest),
         ),
         (
@@ -579,7 +581,8 @@ fn the_histories_write_within_their_bounds_under_the_service() {
     }
     assert!(readings.iter().all(Result::is_ok));
     // The seeds: the flat trigger, over the 24,000-row aged history's ratchet, and the
-    // fullest file first, over the 3,000-row one's; the flat 16 MiB allowance, resting the
+    // fullest file first, which with jobs appended over calls writes within the 3,000-row
+    // one's and rests it past 1.5 times live; the flat 16 MiB allowance, resting the
     // 3,000-row edits past 1.5 times live.
     for (seed, rows) in [
         (Seed::FlatValueTrigger, 24_000),
@@ -589,7 +592,9 @@ fn the_histories_write_within_their_bounds_under_the_service() {
             .remove(0)
             .unwrap_err();
         assert!(
-            refusal.contains("ratchet") || refusal.contains("replay"),
+            refusal.contains("ratchet")
+                || refusal.contains("replay")
+                || refusal.contains("rests at"),
             "{seed:?}: {refusal}"
         );
         println!("{seed:?}: {refusal}");

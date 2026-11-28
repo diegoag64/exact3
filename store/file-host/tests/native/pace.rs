@@ -79,11 +79,14 @@ fn strict_fill_stays_inside_the_log_bounds() {
     );
 }
 
-/// The slices of one freeze and the flush of the log it froze: the bound counts both
-/// logs, so the freeze alone makes no room. The flush before it took the spares of its
-/// part stream and of the value stream, its values being apart, and each is made again
-/// in a slice of its own before the next flush.
-const FREEZE: usize = 4;
+/// The slices of one freeze and the flush of `bytes` of log it froze: the bound counts
+/// both logs, so the freeze alone makes no room. The flush before it took the spares of
+/// its part stream and of the value stream, its values being apart, and each is made
+/// again in a slice of its own before the next flush; the flush appends 512 KiB a slice,
+/// then syncs its files in one and writes its root in the next.
+fn freeze_slices(bytes: usize) -> usize {
+    3 + bytes.div_ceil(512 << 10) + 2
+}
 
 fn row(key: u8, bytes: usize) -> Batch {
     Batch::new([Operation::Put(vec![key], vec![key; bytes])]).unwrap()
@@ -163,7 +166,7 @@ fn replay_room(small: usize, seed: ServiceSeed) -> Result<(), &'static str> {
         let mut waited = 0;
         while store.commit(&row(3, 0), Durability::Relaxed) == Err(Refusal::Busy) {
             waited += 1;
-            if !store.maintain().unwrap() || waited > FREEZE {
+            if !store.maintain().unwrap() || waited > freeze_slices(limit + small + (128 << 10)) {
                 return Err("a light edit waited past one freeze");
             }
         }
@@ -401,6 +404,8 @@ pub(crate) struct Served {
     pub(crate) slices: u64,
     /// At rest, the value files' bytes past their header units and their referenced bytes.
     pub(crate) values: (u64, u64),
+    /// At rest, the files of parts by kind (`at_rest`).
+    pub(crate) parts: String,
 }
 
 /// Serves `history` at `rows`: `supply` worker slices before each offer, or with `None`
@@ -573,6 +578,7 @@ pub(crate) fn serve_seeded(
     s.dead = h.layout_counts().dead[3];
     s.counts = h.layout_counts();
     s.values = (h.value_files().iter()).fold((0, 0), |(u, r), f| (u + f.1, r + f.2));
+    s.parts = at_rest(&h, 16 << 20);
     let disk: u64 = std::fs::read_dir(dir.path())
         .unwrap()
         .flat_map(|e| {
@@ -660,4 +666,30 @@ pub(crate) fn history_edits() -> EditKind {
         .ok()
         .map(|kind| format!("edits={kind}"));
     EditKind::argument(word.as_deref())
+}
+
+/// The files of parts at rest by kind: open by stream, spares and sealed, each with its
+/// count, its bytes past the header unit and the dead among them, and the sealed files a
+/// quarter dead or more, which cleaning would take.
+pub(crate) fn at_rest(h: &exact_store_file_host::Handle, seal: u64) -> String {
+    let files = h.part_files();
+    let mut kinds = std::collections::BTreeMap::<String, [u64; 3]>::new();
+    let mut takeable = 0;
+    for &(_, stream, used, live) in &files {
+        let kind = match stream {
+            Some((_, true)) => "spare".to_string(),
+            Some((s, false)) => format!("open in stream {s}"),
+            None => "sealed".to_string(),
+        };
+        let dead = used.saturating_sub(live);
+        takeable += u64::from(stream.is_none() && dead > 0 && dead * 4 >= used);
+        let k = kinds.entry(kind).or_default();
+        (k[0], k[1], k[2]) = (k[0] + 1, k[1] + used, k[2] + dead);
+    }
+    let (used, live) = files.iter().fold((0, 0), |(u, l), f| (u + f.2, l + f.3));
+    let dead = used - live;
+    let over = (used * 2 > live * 3 && dead > seal / 4) || dead > seal;
+    format!(
+        "files of parts at rest (count, bytes past headers, dead) {kinds:?}; {used} B over {live} B reachable, {dead} B dead; the trigger is {over}, {takeable} sealed files a quarter dead"
+    )
 }

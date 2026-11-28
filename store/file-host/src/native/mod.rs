@@ -258,6 +258,13 @@ impl NativeDirectory {
         (self.parts.limits, self.parts.slice) = (limits, slice);
         self
     }
+
+    /// Ends each call's appends once `bytes` are appended, for a check's short history.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn with_calls(mut self, bytes: u64) -> Self {
+        self.parts.call = bytes;
+        self
+    }
     /// Whether the instruments seeded `d`.
     #[inline(always)]
     fn seeded(&self, _d: &str) -> bool {
@@ -482,6 +489,10 @@ mod cuts_tests;
 mod explore_tests;
 #[cfg(test)]
 mod fence_tests;
+#[cfg(test)]
+mod held_tests;
+#[cfg(test)]
+mod hold_tests;
 #[cfg(test)]
 mod laws_tests;
 #[cfg(test)]

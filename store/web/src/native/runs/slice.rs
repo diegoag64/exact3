@@ -29,6 +29,7 @@ use std::rc::Rc;
 /// A merge in progress: its inputs' places in the list, the last key its output holds,
 /// the parts it narrowed, which it rewrites rather than moves, and the families keeping a
 /// small part in its output.
+#[derive(Clone)]
 pub(crate) struct Merging {
     /// Whether the merge is a flush, whose frozen log is retired at its end.
     frozen: bool,

@@ -2385,6 +2385,8 @@ grow = [
     [120, "An open opens a run file at its first use and asks its length by name, reads a log in one call through one descriptor, and counts its reading file operations by kind of file in development builds, with the seeded open of every run file its law refuses (LLP 1172.026.004.002.001 §1, item 5; LLP 1177.010 W10). 2,106 to 2,226 counted lines."],
     [16, "A run file's length is asked by its name at its first use, not at open, and the host's held size counts a file not yet measured at its published end."],
     [155, "The witness an uncopied strict group owes comes by a deadline counted in work (LLP 1172.026.004.002.003 §8, slice 4): the requests served and the maintenance bytes appended since its reply, counted on the volume, one barrier on the live log at the eighth request, before the write past 4 MiB, at idle and before a freeze's fresh log, a barrier alone where a group is open, whose first frame is then the witness, or else the floor; a slice writes none; the counts by cause and three seeds its explorer refuses."],
+    [2, "Declare the unit tests of a holder discarded at a definite refusal of its append."],
+    [7, "Declare the cut explorer of jobs appended across calls, and the per-call size a check scales calls to."],
 ]
 
 [[piece]]
@@ -2406,6 +2408,8 @@ grow = [
     [328, "Values kept apart (LLP 1172.026.004.002.002 §2): a flush writes each value of 4 KiB or more to the value stream and its pointer in its row, every job moves pointers and accounts the bytes they name at its published boundary, a read makes one checked read a value, levels and deletes weigh value bytes, run files are counted at their physical length, an open splits streams by the root's kinds, checks every file that references nothing and refuses one shorter than its published end, and a read asks for its file's kind; with the seven seeds its checks refuse. 3,099 to 3,427 counted lines."],
     [585, "Value files cleaned by relocation under a space bound (LLP 1172.026.004.002.002 §2.6, §3.2): the owed rule with its rest allowance, candidates confirmed by reading their listed rows and cached by interval, the victim and R over its whole rewrite plan, the owed merge of the deadest marked file while the bound binds, the relocation that copies live values and rewrites the confirmed parts within a slice and continues after it, its stalled mark, the space and bound the host admits against, and the counts and twelve seeds its checks refuse. 3,427 to 4,012 counted lines."],
     [56, "A run file's length is checked at its first use after the open, and the session's first slices count every file's tail and check unreferenced files' headers, 64 files a slice, before any job; with the seeds that refuse a length at open, an unmeasured first use, a whole count and jobs before it."],
+    [391, "A job's appends are held and appended 512 KiB a call, its files synced in a call of their own and its root in the next, with one holder at a time; a held range is read from the holder, and a definite refusal of an append discards the holder and seals its files (LLP 1172.026.004.002.003 §9, slice 8). 4,068 to 4,459 counted lines."],
+    [61, "A discarded holder's files are synced before the next root names them, calls end at a check's own size, and the counts of each job's append calls and of files of parts at rest, with the three seeds the checks refuse. 4,459 to 4,520 counted lines."],
 ]
 
 # Seeded refusals are kept as tests.

@@ -307,18 +307,27 @@ fn every_owed_witness_comes_within_its_window_on_the_histories() {
 fn seeded_deadline_in_slices_or_a_floor_every_slice_is_refused() {
     let rows = std::env::var("EXACT_WITNESS_ROWS").map_or(3_000, |r| r.parse().unwrap());
     let backlog = judged(Shape::Backlog(rows), ServiceSeed::None);
-    let slices = judged(Shape::Backlog(rows), ServiceSeed::DeadlineInSlices);
     let every = judged(
         Shape::Mixed(History::Aged, rows),
         ServiceSeed::FloorEverySlice,
     );
     backlog.unwrap();
-    let slices = slices.unwrap_err();
-    assert!(
-        slices.contains("bytes of maintenance unwitnessed"),
-        "{slices}"
+    // A slice appends at most 512 KiB and a part, so eight slices rarely pass the window:
+    // a deadline counted in slices is refused by its window or by the deadline floors it
+    // writes past the deadline counted in work.
+    let (work, slices) = (
+        explore(Shape::Backlog(rows), ServiceSeed::None),
+        explore(Shape::Backlog(rows), ServiceSeed::DeadlineInSlices),
     );
-    println!("seed DeadlineInSlices: {slices}");
+    let refused = match slices.late.first() {
+        Some(late) => format!("{late}"),
+        None if slices.counts[1] > work.counts[1] => format!(
+            "{} deadline floors where the deadline in work writes {}",
+            slices.counts[1], work.counts[1]
+        ),
+        None => panic!("the deadline in slices is refused by nothing"),
+    };
+    println!("seed DeadlineInSlices: {refused}");
     let every = every.unwrap_err();
     assert!(every.contains("floors a batch outside freezes"), "{every}");
     println!("seed FloorEverySlice: {every}");

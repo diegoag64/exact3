@@ -1081,3 +1081,6 @@ fn a_frame_never_takes_another_logs_record_under_its_header() {
 
 #[cfg(feature = "observe")]
 mod parts;
+
+#[cfg(feature = "observe")]
+mod slices;

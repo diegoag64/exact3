@@ -93,6 +93,12 @@ fn hourly_readers_sliced_merges() {
     whole("sliced merges", [28_000, 23_000]);
 }
 
+#[test]
+#[ignore = "hourly: store-native-readers-hourly"]
+fn hourly_readers_held_appends() {
+    whole("held appends", [90_000, 13_000]);
+}
+
 /// `seed` over `name`'s first `calls` calls breaks `law` in a group beginning `group`, on
 /// an image its reproduction names.
 fn refused(name: &str, calls: usize, second: u64, seed: Seed, law: &str, group: &str) {
