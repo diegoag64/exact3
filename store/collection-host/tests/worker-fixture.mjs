@@ -148,7 +148,9 @@ if (query.has('quota') || query.has('settle')) {
       self.postMessage({id, ok: true});
     } else if (op === 'retry-barrier') {
       phase = 'barrier';
-      gate();
+      // No turn is held yet when the pump is refreshing its files after the step that
+      // reported pressure; its next turn then passes unheld.
+      gate?.();
     } else if (op === 'refusals') self.postMessage({id, ok: true, value: refused});
     else serve(event);
   };

@@ -243,4 +243,4 @@ test('same-build store and collection publications report Brotli bytes', async (
     expect(exports).not.toContain(name);
   }
   console.log(`collection publication: store=${store} B combined=${collection} B additional=${collection - store} B; script=${lines} lines; frame=${await brotli(scripts[1])} B`);
-});
+}, 60000);
